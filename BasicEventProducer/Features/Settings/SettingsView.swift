@@ -1,0 +1,70 @@
+import SwiftUI
+
+struct SettingsView: View {
+    @Environment(AppSettings.self) private var settings
+
+    var body: some View {
+        @Bindable var settings = settings
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("https://api.example.com/produce", text: $settings.produceURLString)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .keyboardType(.URL)
+                    endpointHint(for: settings.produceURLString, url: settings.produceURL,
+                                 emptyHint: "No endpoint — events stay in the local Outbox.")
+                } header: {
+                    Text("Produce (push) endpoint")
+                } footer: {
+                    Text("Events are POSTed here as multipart/form-data. Leave blank to store everything locally.")
+                }
+
+                Section {
+                    TextField("https://api.example.com/consume", text: $settings.consumeURLString)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .keyboardType(.URL)
+                } header: {
+                    Text("Consume (pull) endpoint")
+                } footer: {
+                    Text("Reserved for the future Inbox / fetch-incoming-events flow.")
+                }
+
+                Section("Auth") {
+                    SecureField("Bearer token (optional)", text: $settings.authToken)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                }
+
+                Section("Behaviour") {
+                    Toggle("Auto-send on capture", isOn: $settings.autoSend)
+                    Toggle("Attach device context", isOn: $settings.attachDeviceContext)
+                    Stepper(value: $settings.streamingInterval, in: 1...300, step: 1) {
+                        Text("Streaming interval: \(Int(settings.streamingInterval))s")
+                    }
+                }
+
+                Section("About") {
+                    LabeledContent("App version", value: DeviceContext.appVersion)
+                    LabeledContent("Device", value: DeviceContext.modelIdentifier)
+                }
+            }
+            .navigationTitle("Settings")
+        }
+    }
+
+    @ViewBuilder
+    private func endpointHint(for raw: String, url: URL?, emptyHint: String) -> some View {
+        if raw.trimmingCharacters(in: .whitespaces).isEmpty {
+            Label(emptyHint, systemImage: "internaldrive")
+                .font(.caption).foregroundStyle(.secondary)
+        } else if url == nil {
+            Label("Not a valid URL", systemImage: "exclamationmark.triangle")
+                .font(.caption).foregroundStyle(.orange)
+        } else {
+            Label("Ready", systemImage: "checkmark.circle")
+                .font(.caption).foregroundStyle(.green)
+        }
+    }
+}

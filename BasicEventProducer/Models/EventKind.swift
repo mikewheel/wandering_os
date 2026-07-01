@@ -1,0 +1,70 @@
+import Foundation
+
+/// The modality of a captured event.
+enum EventType: String, Codable, CaseIterable, Sendable {
+    case note
+    case location
+    case locationStream
+    case photo
+    case video
+    case audio
+    case bluetooth
+    case sensorSnapshot
+    case llm
+
+    var label: String {
+        switch self {
+        case .note: return "Note"
+        case .location: return "Location"
+        case .locationStream: return "Location (stream)"
+        case .photo: return "Photo"
+        case .video: return "Video"
+        case .audio: return "Audio"
+        case .bluetooth: return "Bluetooth"
+        case .sensorSnapshot: return "Sensor snapshot"
+        case .llm: return "LLM"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .note: return "text.alignleft"
+        case .location: return "location.fill"
+        case .locationStream: return "location.north.line.fill"
+        case .photo: return "photo"
+        case .video: return "video"
+        case .audio: return "waveform"
+        case .bluetooth: return "dot.radiowaves.right"
+        case .sensorSnapshot: return "gauge.with.dots.needle.bottom.50percent"
+        case .llm: return "brain"
+        }
+    }
+}
+
+/// Delivery status of an event in the local outbox.
+enum EventStatus: String, Codable, Sendable {
+    /// Captured and stored locally, not yet delivered. This is also the
+    /// no-endpoint / auto-send-off fallback state.
+    case pending
+    case sending
+    case sent
+    case failed
+
+    var label: String {
+        switch self {
+        case .pending: return "Pending"
+        case .sending: return "Sending…"
+        case .sent: return "Sent"
+        case .failed: return "Failed"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .pending: return "clock"
+        case .sending: return "arrow.up.circle"
+        case .sent: return "checkmark.circle.fill"
+        case .failed: return "exclamationmark.triangle.fill"
+        }
+    }
+}

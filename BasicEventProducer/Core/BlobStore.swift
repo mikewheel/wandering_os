@@ -1,0 +1,45 @@
+import Foundation
+
+/// On-disk storage for event binary payloads (images, video, audio, BLE dumps).
+///
+/// Files live under Application Support/Blobs and are referenced from `Event` by
+/// filename only, so the SwiftData store stays small.
+struct BlobStore {
+    static let shared = BlobStore()
+
+    let directory: URL
+
+    init() {
+        let base = (try? FileManager.default.url(for: .applicationSupportDirectory,
+                                                 in: .userDomainMask,
+                                                 appropriateFor: nil,
+                                                 create: true)) ?? URL.temporaryDirectory
+        let dir = base.appendingPathComponent("Blobs", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        self.directory = dir
+    }
+
+    /// Write raw bytes and return the generated filename + size.
+    @discardableResult
+    func write(_ data: Data, fileExtension: String) throws -> (filename: String, byteCount: Int) {
+        let filename = UUID().uuidString + (fileExtension.isEmpty ? "" : ".\(fileExtension)")
+        try data.write(to: url(for: filename), options: .atomic)
+        return (filename, data.count)
+    }
+
+    /// Copy an already-recorded file (audio/video) into the blob store.
+    @discardableResult
+    func adopt(fileAt source: URL) throws -> (filename: String, byteCount: Int) {
+        let ext = source.pathExtension
+        let filename = UUID().uuidString + (ext.isEmpty ? "" : ".\(ext)")
+        let dest = url(for: filename)
+        try? FileManager.default.removeItem(at: dest)
+        try FileManager.default.copyItem(at: source, to: dest)
+        let size = ((try? FileManager.default.attributesOfItem(atPath: dest.path))?[.size] as? Int) ?? 0
+        return (filename, size)
+    }
+
+    func url(for filename: String) -> URL { directory.appendingPathComponent(filename) }
+    func data(for filename: String) -> Data? { try? Data(contentsOf: url(for: filename)) }
+    func delete(_ filename: String) { try? FileManager.default.removeItem(at: url(for: filename)) }
+}

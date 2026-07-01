@@ -1,0 +1,81 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>$(DEVELOPMENT_LANGUAGE)</string>
+	<key>CFBundleDisplayName</key>
+	<string>Event Producer</string>
+	<key>CFBundleExecutable</key>
+	<string>$(EXECUTABLE_NAME)</string>
+	<key>CFBundleIdentifier</key>
+	<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>$(PRODUCT_NAME)</string>
+	<key>CFBundlePackageType</key>
+	<string>$(PRODUCT_BUNDLE_PACKAGE_TYPE)</string>
+	<key>CFBundleShortVersionString</key>
+	<string>$(MARKETING_VERSION)</string>
+	<key>CFBundleVersion</key>
+	<string>$(CURRENT_PROJECT_VERSION)</string>
+	<key>LSRequiresIPhoneOS</key>
+	<true/>
+	<key>UILaunchScreen</key>
+	<dict/>
+	<key>UIApplicationSupportsIndirectInputEvents</key>
+	<true/>
+	<key>UISupportedInterfaceOrientations</key>
+	<array>
+		<string>UIInterfaceOrientationPortrait</string>
+		<string>UIInterfaceOrientationLandscapeLeft</string>
+		<string>UIInterfaceOrientationLandscapeRight</string>
+	</array>
+	<key>UISupportedInterfaceOrientations~ipad</key>
+	<array>
+		<string>UIInterfaceOrientationPortrait</string>
+		<string>UIInterfaceOrientationPortraitUpsideDown</string>
+		<string>UIInterfaceOrientationLandscapeLeft</string>
+		<string>UIInterfaceOrientationLandscapeRight</string>
+	</array>
+
+	<!-- ===== Permission usage descriptions ===== -->
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>Used to capture a timestamped location point when you tap the button or start tracking.</string>
+	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
+	<string>Allows continuous location tracking to keep streaming points even while the app is in the background.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>Used to capture a photo or video to attach to an event.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Used to record a voice memo to send as an event.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>Used to pick an existing photo or video to send as an event.</string>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>Used to connect to a BLE peripheral and capture its data stream.</string>
+	<key>NSMotionUsageDescription</key>
+	<string>Used to snapshot motion, orientation and barometric-altitude sensors.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Used to transcribe a voice memo on-device before sending it.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Used to reach a local/LAN API endpoint when you are testing without a public server.</string>
+
+	<!-- ===== Background execution ===== -->
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>location</string>
+		<string>bluetooth-central</string>
+	</array>
+
+	<!-- ===== App Transport Security =====
+	     Relaxed for local/dev testing so you can POST to a plain-HTTP endpoint
+	     on localhost or your LAN. Tighten this before shipping anything real. -->
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+		<key>NSAllowsArbitraryLoads</key>
+		<true/>
+	</dict>
+</dict>
+</plist>
