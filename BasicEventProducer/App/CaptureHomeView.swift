@@ -17,6 +17,12 @@ struct CaptureHomeView: View {
                         CaptureRow(type: .location, subtitle: "Single point or continuous tracking")
                     }
                 }
+
+                Section("Media") {
+                    NavigationLink { MediaCaptureView() } label: {
+                        CaptureRow(type: .photo, subtitle: "Photo or video + caption")
+                    }
+                }
                 // END capture-rows
 
                 Section {
