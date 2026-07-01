@@ -1,0 +1,79 @@
+import Foundation
+import SwiftData
+
+/// A single timestamped event captured on the device.
+///
+/// Text-ish payloads (note body, caption, LLM prompt/response, transcript) live in
+/// `text`; structured data lives in `metadataJSON`; large binaries (images, video,
+/// audio, BLE dumps) are written to `BlobStore` and referenced here by filename.
+@Model
+final class Event {
+    @Attribute(.unique) var id: UUID
+    var createdAt: Date
+    var typeRaw: String
+    var statusRaw: String
+
+    var text: String?
+    var metadataJSON: String?
+
+    var blobFilename: String?
+    var blobMIMEType: String?
+    var blobByteCount: Int?
+
+    // Delivery bookkeeping.
+    var lastAttemptAt: Date?
+    var lastError: String?
+    var remoteID: String?
+    var sentAt: Date?
+
+    init(type: EventType,
+         createdAt: Date = Date(),
+         text: String? = nil,
+         metadata: [String: JSONValue]? = nil,
+         blobFilename: String? = nil,
+         blobMIMEType: String? = nil,
+         blobByteCount: Int? = nil) {
+        self.id = UUID()
+        self.createdAt = createdAt
+        self.typeRaw = type.rawValue
+        self.statusRaw = EventStatus.pending.rawValue
+        self.text = text
+        self.metadataJSON = metadata.flatMap(Self.encodeMetadata)
+        self.blobFilename = blobFilename
+        self.blobMIMEType = blobMIMEType
+        self.blobByteCount = blobByteCount
+    }
+}
+
+extension Event {
+    var type: EventType { EventType(rawValue: typeRaw) ?? .note }
+
+    var status: EventStatus {
+        get { EventStatus(rawValue: statusRaw) ?? .pending }
+        set { statusRaw = newValue.rawValue }
+    }
+
+    var metadata: [String: JSONValue] {
+        get { Self.decodeMetadata(metadataJSON) }
+        set { metadataJSON = newValue.isEmpty ? nil : Self.encodeMetadata(newValue) }
+    }
+
+    var metadataPretty: String { JSONValue.prettyJSON(metadata) }
+
+    var hasBlob: Bool { blobFilename != nil }
+
+    var isImage: Bool { blobMIMEType?.hasPrefix("image/") ?? false }
+
+    static func encodeMetadata(_ dict: [String: JSONValue]) -> String? {
+        guard !dict.isEmpty,
+              let data = try? JSONEncoder().encode(dict) else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    static func decodeMetadata(_ json: String?) -> [String: JSONValue] {
+        guard let json, let data = json.data(using: .utf8),
+              let dict = try? JSONDecoder().decode([String: JSONValue].self, from: data)
+        else { return [:] }
+        return dict
+    }
+}

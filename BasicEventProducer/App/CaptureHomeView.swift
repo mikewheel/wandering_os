@@ -1,0 +1,64 @@
+import SwiftUI
+
+/// Home screen: a menu of capture modalities. Each feature adds its own row/section.
+struct CaptureHomeView: View {
+    var body: some View {
+        NavigationStack {
+            List {
+                // BEGIN capture-rows  (feature branches insert their sections here)
+                Section("Text") {
+                    NavigationLink { NoteComposerView() } label: {
+                        CaptureRow(type: .note, subtitle: "Longer-form text note")
+                    }
+                }
+                // END capture-rows
+
+                Section {
+                    EndpointStatusView()
+                }
+            }
+            .navigationTitle("Capture")
+        }
+    }
+}
+
+/// A standard row for a capture modality.
+struct CaptureRow: View {
+    let type: EventType
+    let subtitle: String
+
+    var body: some View {
+        Label {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(type.label)
+                Text(subtitle).font(.caption).foregroundStyle(.secondary)
+            }
+        } icon: {
+            Image(systemName: type.systemImage)
+                .foregroundStyle(.tint)
+        }
+    }
+}
+
+/// Small banner telling the user where captures currently go.
+struct EndpointStatusView: View {
+    @Environment(AppSettings.self) private var settings
+
+    var body: some View {
+        if let url = settings.produceURL {
+            Label {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Pushing to endpoint").font(.caption).bold()
+                    Text(url.absoluteString).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                }
+            } icon: { Image(systemName: "antenna.radiowaves.left.and.right").foregroundStyle(.green) }
+        } else {
+            Label {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Storing locally").font(.caption).bold()
+                    Text("No endpoint set — captures stay in the Outbox.").font(.caption2).foregroundStyle(.secondary)
+                }
+            } icon: { Image(systemName: "internaldrive").foregroundStyle(.orange) }
+        }
+    }
+}
