@@ -35,6 +35,12 @@ struct CaptureHomeView: View {
                         CaptureRow(type: .bluetooth, subtitle: "Capture a BLE byte stream")
                     }
                 }
+
+                Section("Sensors") {
+                    NavigationLink { SensorSnapshotView() } label: {
+                        CaptureRow(type: .sensorSnapshot, subtitle: "Motion, barometer, magnetometer, steps")
+                    }
+                }
                 // END capture-rows
 
                 Section {
