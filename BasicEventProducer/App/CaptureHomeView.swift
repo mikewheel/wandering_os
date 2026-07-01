@@ -11,6 +11,12 @@ struct CaptureHomeView: View {
                         CaptureRow(type: .note, subtitle: "Longer-form text note")
                     }
                 }
+
+                Section("Location") {
+                    NavigationLink { LocationCaptureView() } label: {
+                        CaptureRow(type: .location, subtitle: "Single point or continuous tracking")
+                    }
+                }
                 // END capture-rows
 
                 Section {
