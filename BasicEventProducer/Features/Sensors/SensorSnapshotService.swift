@@ -93,10 +93,15 @@ final class SensorSnapshotService {
         return await withCheckedContinuation { continuation in
             final class Once { var done = false }
             let once = Once()
+            // queryPedometerData's completion runs on an arbitrary queue; hop both
+            // it and the timeout onto main so the `once` guard is never raced.
             pedometer.queryPedometerData(from: start, to: Date()) { data, _ in
-                guard !once.done else { return }
-                once.done = true
-                continuation.resume(returning: data?.numberOfSteps.intValue)
+                let steps = data?.numberOfSteps.intValue
+                DispatchQueue.main.async {
+                    guard !once.done else { return }
+                    once.done = true
+                    continuation.resume(returning: steps)
+                }
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
                 guard !once.done else { return }

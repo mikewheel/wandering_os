@@ -72,6 +72,7 @@ final class BluetoothService: NSObject, @preconcurrency CBCentralManagerDelegate
         capturedByteCount = 0
         packetCount = 0
         lastPacketHex = nil
+        subscribedCharacteristics = []
     }
 
     func capturedData() -> Data { buffer }
@@ -112,6 +113,9 @@ final class BluetoothService: NSObject, @preconcurrency CBCentralManagerDelegate
 
     func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
         connectedName = nil
+        connected = nil
+        subscribedCharacteristics = []
+        if let error { lastError = error.localizedDescription }
     }
 
     // MARK: CBPeripheralDelegate
