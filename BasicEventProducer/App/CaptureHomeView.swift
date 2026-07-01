@@ -29,6 +29,12 @@ struct CaptureHomeView: View {
                         CaptureRow(type: .audio, subtitle: "Voice memo + optional transcript")
                     }
                 }
+
+                Section("Devices") {
+                    NavigationLink { BluetoothCaptureView() } label: {
+                        CaptureRow(type: .bluetooth, subtitle: "Capture a BLE byte stream")
+                    }
+                }
                 // END capture-rows
 
                 Section {
