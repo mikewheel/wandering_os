@@ -23,6 +23,12 @@ struct CaptureHomeView: View {
                         CaptureRow(type: .photo, subtitle: "Photo or video + caption")
                     }
                 }
+
+                Section("Audio") {
+                    NavigationLink { AudioCaptureView() } label: {
+                        CaptureRow(type: .audio, subtitle: "Voice memo + optional transcript")
+                    }
+                }
                 // END capture-rows
 
                 Section {

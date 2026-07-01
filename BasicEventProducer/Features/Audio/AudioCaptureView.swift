@@ -1,0 +1,124 @@
+import SwiftUI
+
+/// "Send an audio recording" — record a bounded voice memo, optionally transcribe
+/// it on-device, and send it all at once.
+struct AudioCaptureView: View {
+    @Environment(EventStore.self) private var store
+    @Environment(EventProducer.self) private var producer
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var recorder = AudioRecorder()
+    @State private var caption = ""
+    @State private var transcript = ""
+    @State private var isTranscribing = false
+    @State private var isSending = false
+
+    var body: some View {
+        Form {
+            Section("Recorder") {
+                Button(action: { Task { await toggleRecording() } }) {
+                    HStack {
+                        Label(recorder.isRecording ? "Stop" : "Record",
+                              systemImage: recorder.isRecording ? "stop.circle.fill" : "record.circle")
+                            .foregroundStyle(recorder.isRecording ? .red : .accentColor)
+                        Spacer()
+                        Text(timeString(recorder.isRecording ? recorder.elapsed : recorder.recordedDuration))
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                if recorder.recordedURL != nil && !recorder.isRecording {
+                    Label("Recorded \(timeString(recorder.recordedDuration))", systemImage: "checkmark.circle")
+                        .foregroundStyle(.green)
+                        .font(.caption)
+                }
+            }
+
+            if recorder.recordedURL != nil {
+                Section("Transcript (on-device)") {
+                    if Transcriber.isOnDeviceAvailable {
+                        Button(action: { Task { await runTranscription() } }) {
+                            if isTranscribing {
+                                HStack { ProgressView(); Text("Transcribing…") }
+                            } else {
+                                Label("Transcribe on device", systemImage: "text.viewfinder")
+                            }
+                        }
+                        .disabled(isTranscribing)
+                    } else {
+                        Text("On-device transcription isn't available for this device/locale.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    if !transcript.isEmpty {
+                        Text(transcript).textSelection(.enabled)
+                    }
+                }
+            }
+
+            Section("Caption / notes") {
+                TextField("Optional caption", text: $caption, axis: .vertical).lineLimit(1...4)
+            }
+
+            if let error = recorder.lastError {
+                Section {
+                    Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                }
+            }
+        }
+        .navigationTitle("Audio")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button(action: { Task { await send() } }) {
+                    if isSending { ProgressView() } else { Text("Send") }
+                }
+                .disabled(recorder.recordedURL == nil || recorder.isRecording || isSending)
+            }
+        }
+    }
+
+    private func toggleRecording() async {
+        if recorder.isRecording {
+            recorder.stop()
+        } else {
+            transcript = ""
+            await recorder.start()
+        }
+    }
+
+    private func runTranscription() async {
+        guard let url = recorder.recordedURL else { return }
+        isTranscribing = true
+        defer { isTranscribing = false }
+        do {
+            transcript = try await Transcriber.transcribe(url: url)
+        } catch {
+            recorder.lastError = error.localizedDescription
+        }
+    }
+
+    private func send() async {
+        guard let url = recorder.recordedURL else { return }
+        isSending = true
+        defer { isSending = false }
+
+        let text = caption.trimmingCharacters(in: .whitespacesAndNewlines)
+        var metadata: [String: JSONValue] = ["durationSeconds": .double(recorder.recordedDuration)]
+        if !transcript.isEmpty { metadata["transcript"] = .string(transcript) }
+
+        let event = store.create(
+            type: .audio,
+            fileURL: url,
+            mimeType: "audio/mp4",
+            text: text.isEmpty ? nil : text,
+            metadata: metadata
+        )
+        await producer.trySend(event)
+        dismiss()
+    }
+
+    private func timeString(_ interval: TimeInterval) -> String {
+        let total = Int(interval)
+        return String(format: "%02d:%02d", total / 60, total % 60)
+    }
+}
