@@ -17,7 +17,7 @@ enum LocationError: LocalizedError {
 /// running even if you navigate away from the location screen.
 @MainActor
 @Observable
-final class LocationService: NSObject, CLLocationManagerDelegate {
+final class LocationService: NSObject, @preconcurrency CLLocationManagerDelegate {
     private let manager = CLLocationManager()
 
     var authorizationStatus: CLAuthorizationStatus

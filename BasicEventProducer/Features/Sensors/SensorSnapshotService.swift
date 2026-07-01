@@ -19,7 +19,7 @@ final class SensorSnapshotService {
         device.isProximityMonitoringEnabled = true
         if device.batteryLevel >= 0 { m["batteryLevel"] = .double(Double(device.batteryLevel)) }
         m["proximityClose"] = .bool(device.proximityState)
-        m["screenBrightness"] = .double(Double(UIScreen.main.brightness))
+        if let brightness = Self.screenBrightness() { m["screenBrightness"] = .double(brightness) }
         m["thermalState"] = .string(Self.thermal(ProcessInfo.processInfo.thermalState))
         m["lowPowerMode"] = .bool(ProcessInfo.processInfo.isLowPowerModeEnabled)
         device.isProximityMonitoringEnabled = false
@@ -104,6 +104,14 @@ final class SensorSnapshotService {
                 continuation.resume(returning: nil)
             }
         }
+    }
+
+    /// Screen brightness via the active window scene (UIScreen.main is deprecated in iOS 26).
+    private static func screenBrightness() -> Double? {
+        let scene = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .first
+        return scene.map { Double($0.screen.brightness) }
     }
 
     private static func thermal(_ state: ProcessInfo.ThermalState) -> String {

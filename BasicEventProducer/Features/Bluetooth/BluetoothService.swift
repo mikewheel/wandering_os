@@ -16,7 +16,7 @@ struct DiscoveredPeripheral: Identifiable {
 /// and is out of reach for a sideloaded app.
 @MainActor
 @Observable
-final class BluetoothService: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
+final class BluetoothService: NSObject, @preconcurrency CBCentralManagerDelegate, @preconcurrency CBPeripheralDelegate {
     var stateDescription = "Unknown"
     var isPoweredOn = false
     var isScanning = false
