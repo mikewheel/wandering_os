@@ -43,7 +43,11 @@ final class AudioRecorder: NSObject, AVAudioRecorderDelegate {
             let recorder = try AVAudioRecorder(url: url, settings: settings)
             recorder.delegate = self
             recorder.isMeteringEnabled = true
-            recorder.record()
+            guard recorder.record() else {
+                lastError = "Couldn't start recording."
+                try? session.setActive(false, options: .notifyOthersOnDeactivation)
+                return
+            }
 
             self.recorder = recorder
             recordedURL = nil
@@ -54,10 +58,13 @@ final class AudioRecorder: NSObject, AVAudioRecorderDelegate {
             startTimer()
         } catch {
             lastError = error.localizedDescription
+            recorder = nil
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         }
     }
 
     func stop() {
+        if let recorder, recorder.isRecording { elapsed = recorder.currentTime }
         recorder?.stop()
     }
 
@@ -88,8 +95,21 @@ final class AudioRecorder: NSObject, AVAudioRecorderDelegate {
             if flag {
                 self.recordedURL = url
                 self.recordedDuration = self.elapsed
+            } else {
+                self.lastError = "Recording failed to finalize."
             }
-            try? AVAudioSession.sharedInstance().setActive(false)
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        }
+    }
+
+    nonisolated func audioRecorderEncodeErrorDidOccur(_ recorder: AVAudioRecorder, error: Error?) {
+        let message = error?.localizedDescription
+        Task { @MainActor in
+            self.timer?.invalidate()
+            self.timer = nil
+            self.isRecording = false
+            self.lastError = message ?? "Audio encoding error."
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         }
     }
 }

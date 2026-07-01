@@ -65,7 +65,10 @@ struct BluetoothCaptureView: View {
         }
         .navigationTitle("Bluetooth")
         .navigationBarTitleDisplayMode(.inline)
-        .onDisappear { bluetooth.stopScan() }
+        .onDisappear {
+            bluetooth.stopScan()
+            bluetooth.disconnectAndReset()
+        }
     }
 
     private var sortedDevices: [DiscoveredPeripheral] {

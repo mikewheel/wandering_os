@@ -57,7 +57,7 @@ struct MediaCaptureView: View {
             CameraPicker(allowsMovies: cameraAllowsMovies) { capture in
                 switch capture {
                 case .image(let image): pendingImage = image; pendingVideoURL = nil
-                case .movie(let url): pendingVideoURL = url; pendingImage = nil
+                case .movie(let url): pendingVideoURL = Self.stableCopy(of: url) ?? url; pendingImage = nil
                 }
             }
             .ignoresSafeArea()
@@ -124,6 +124,20 @@ struct MediaCaptureView: View {
             )
             await producer.trySend(event)
             dismiss()
+        }
+    }
+
+    /// Copy a picker-provided temp video into our own temp dir so it survives
+    /// until the user taps Send (the camera's URL may be cleaned up).
+    private static func stableCopy(of url: URL) -> URL? {
+        let ext = url.pathExtension.isEmpty ? "mov" : url.pathExtension
+        let dest = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString + "." + ext)
+        do {
+            try? FileManager.default.removeItem(at: dest)
+            try FileManager.default.copyItem(at: url, to: dest)
+            return dest
+        } catch {
+            return nil
         }
     }
 
