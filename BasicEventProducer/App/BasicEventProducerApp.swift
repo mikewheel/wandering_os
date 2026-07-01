@@ -8,6 +8,7 @@ struct BasicEventProducerApp: App {
     @State private var store: EventStore
     @State private var producer: EventProducer
     @State private var location: LocationService
+    @State private var inbox: InboxService
 
     init() {
         let settings = AppSettings()
@@ -25,6 +26,7 @@ struct BasicEventProducerApp: App {
         _store = State(initialValue: store)
         _producer = State(initialValue: producer)
         _location = State(initialValue: LocationService())
+        _inbox = State(initialValue: InboxService(settings: settings))
     }
 
     var body: some Scene {
@@ -34,6 +36,7 @@ struct BasicEventProducerApp: App {
                 .environment(store)
                 .environment(producer)
                 .environment(location)
+                .environment(inbox)
         }
         .modelContainer(container)
     }
