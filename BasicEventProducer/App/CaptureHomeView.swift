@@ -41,6 +41,12 @@ struct CaptureHomeView: View {
                         CaptureRow(type: .sensorSnapshot, subtitle: "Motion, barometer, magnetometer, steps")
                     }
                 }
+
+                Section("Intelligence") {
+                    NavigationLink { LLMChatView() } label: {
+                        CaptureRow(type: .llm, subtitle: "Prompt the on-device model, push call + response")
+                    }
+                }
                 // END capture-rows
 
                 Section {
