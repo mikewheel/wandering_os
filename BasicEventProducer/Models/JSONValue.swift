@@ -78,4 +78,13 @@ extension JSONValue {
               let string = String(data: data, encoding: .utf8) else { return "{}" }
         return string
     }
+
+    /// Pretty-printed JSON for any single value.
+    static func prettyValue(_ value: JSONValue) -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        guard let data = try? encoder.encode(value),
+              let string = String(data: data, encoding: .utf8) else { return value.displayString }
+        return string
+    }
 }
