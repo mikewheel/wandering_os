@@ -1,0 +1,95 @@
+import Foundation
+import AVFoundation
+import Observation
+
+/// Records a bounded voice memo to an AAC `.m4a` file that can be sent all at once.
+@MainActor
+@Observable
+final class AudioRecorder: NSObject, AVAudioRecorderDelegate {
+    var isRecording = false
+    var elapsed: TimeInterval = 0
+    var recordedURL: URL?
+    var recordedDuration: TimeInterval = 0
+    var lastError: String?
+
+    @ObservationIgnored private var recorder: AVAudioRecorder?
+    @ObservationIgnored private var timer: Timer?
+
+    func requestPermission() async -> Bool {
+        await withCheckedContinuation { continuation in
+            AVAudioApplication.requestRecordPermission { granted in
+                continuation.resume(returning: granted)
+            }
+        }
+    }
+
+    func start() async {
+        guard await requestPermission() else {
+            lastError = "Microphone access denied. Enable it in Settings."
+            return
+        }
+        do {
+            let session = AVAudioSession.sharedInstance()
+            try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker])
+            try session.setActive(true)
+
+            let url = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".m4a")
+            let settings: [String: Any] = [
+                AVFormatIDKey: Int(kAudioFormatMPEG4AAC),
+                AVSampleRateKey: 44_100.0,
+                AVNumberOfChannelsKey: 1,
+                AVEncoderAudioQualityKey: AVAudioQuality.high.rawValue,
+            ]
+            let recorder = try AVAudioRecorder(url: url, settings: settings)
+            recorder.delegate = self
+            recorder.isMeteringEnabled = true
+            recorder.record()
+
+            self.recorder = recorder
+            recordedURL = nil
+            recordedDuration = 0
+            elapsed = 0
+            isRecording = true
+            lastError = nil
+            startTimer()
+        } catch {
+            lastError = error.localizedDescription
+        }
+    }
+
+    func stop() {
+        recorder?.stop()
+    }
+
+    func reset() {
+        recordedURL = nil
+        recordedDuration = 0
+        elapsed = 0
+    }
+
+    private func startTimer() {
+        timer?.invalidate()
+        let timer = Timer(timeInterval: 0.2, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, let recorder = self.recorder, recorder.isRecording else { return }
+                self.elapsed = recorder.currentTime
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        self.timer = timer
+    }
+
+    nonisolated func audioRecorderDidFinishRecording(_ recorder: AVAudioRecorder, successfully flag: Bool) {
+        let url = recorder.url
+        Task { @MainActor in
+            self.timer?.invalidate()
+            self.timer = nil
+            self.isRecording = false
+            if flag {
+                self.recordedURL = url
+                self.recordedDuration = self.elapsed
+            }
+            try? AVAudioSession.sharedInstance().setActive(false)
+        }
+    }
+}
