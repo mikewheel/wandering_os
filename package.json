@@ -18,8 +18,12 @@
     "typecheck": "npm run typecheck --workspaces --if-present"
   },
   "devDependencies": {
+    "@testcontainers/redpanda": "^12.0.4",
     "@types/node": "^26.1.0",
     "@vitest/coverage-v8": "^4.1.9",
+    "aws-sdk-client-mock": "^4.1.0",
+    "testcontainers": "^12.0.4",
+    "tsx": "^4.22.5",
     "typescript": "^6.0.3",
     "vitest": "^4.1.9"
   }
