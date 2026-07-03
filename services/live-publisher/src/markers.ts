@@ -1,0 +1,61 @@
+import { GetCommand, PutCommand, type DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb'
+import type { LiveStatsRecord } from './stats.js'
+
+/**
+ * Per-trip publish marker (PRD §9.3): the debounce timestamp plus the
+ * last-known `live_stats.v1` record. Kept as one DynamoDB item in the ledger
+ * table — `TRIP#<tripId>/PUBLISH`, right next to the §5.7 `TRIP#<id>/STATE`
+ * row — so no new table and no S3 sidecar read on every batch. (Documented
+ * choice: DDB over an S3 sidecar because the read sits on the hot path of
+ * every consumer invocation and must not fight CloudFront caching.)
+ */
+export interface PublishMarker {
+  lastPublishedAt?: string
+  headEventId?: string
+  stats?: LiveStatsRecord
+}
+
+export interface MarkerStore {
+  get(tripId: string): Promise<PublishMarker | undefined>
+  put(tripId: string, marker: PublishMarker): Promise<void>
+}
+
+export function createDdbMarkerStore(
+  ddb: DynamoDBDocumentClient,
+  table: string,
+): MarkerStore {
+  return {
+    async get(tripId) {
+      const result = await ddb.send(
+        new GetCommand({ TableName: table, Key: { pk: `TRIP#${tripId}`, sk: 'PUBLISH' } }),
+      )
+      if (!result.Item) return undefined
+      const { pk: _pk, sk: _sk, ...marker } = result.Item
+      return marker as PublishMarker
+    },
+    async put(tripId, marker) {
+      await ddb.send(
+        new PutCommand({
+          TableName: table,
+          Item: { pk: `TRIP#${tripId}`, sk: 'PUBLISH', ...marker },
+        }),
+      )
+    },
+  }
+}
+
+export function createMemoryMarkerStore(): MarkerStore & {
+  markers: Map<string, PublishMarker>
+} {
+  const markers = new Map<string, PublishMarker>()
+  return {
+    markers,
+    async get(tripId) {
+      const marker = markers.get(tripId)
+      return marker ? structuredClone(marker) : undefined
+    },
+    async put(tripId, marker) {
+      markers.set(tripId, structuredClone(marker))
+    },
+  }
+}

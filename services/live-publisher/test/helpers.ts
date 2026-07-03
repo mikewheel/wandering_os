@@ -1,0 +1,119 @@
+import { TOPICS, newSeq, type Envelope, type PrivacyZone } from '@wos/shared'
+import {
+  buildSnapshotFromEnvelopes,
+  type PublishPorts,
+  type PublishedAsset,
+} from '@wos/publisher'
+import { createMemoryMarkerStore } from '../src/markers.js'
+import type { LivePublisherDeps } from '../src/live.js'
+
+let seqCounter = 0
+
+export function makeEnvelope(partial: Partial<Envelope> & { eventId: string }): Envelope {
+  seqCounter += 1
+  return {
+    schema: 1,
+    type: 'note',
+    createdAt: '2026-07-02T15:05:00.000Z',
+    tzOffsetMin: -420,
+    tripId: null,
+    streamSessionId: null,
+    text: null,
+    meta: {},
+    seq: newSeq(1_751_500_000_000 + seqCounter * 1000),
+    receivedAt: '2026-07-02T15:05:01.000Z',
+    ...partial,
+  }
+}
+
+export const eid = (n: number): string =>
+  `0197ec00-0000-4000-8000-${String(n).padStart(12, '0')}`
+
+export const at = (sec: number, base = Date.parse('2026-07-02T15:05:00.000Z')): string =>
+  new Date(base + sec * 1000).toISOString()
+
+/** Encode messages the way a Lambda self-managed-Kafka ESM delivers them. */
+export function esmEvent(
+  messages: { value: unknown; topic?: string }[],
+): { records: Record<string, unknown[]> } {
+  const records: Record<string, { topic: string; partition: number; offset: number; timestamp: number; key: null; value: string; headers: never[] }[]> = {}
+  messages.forEach((message, i) => {
+    const topic = message.topic ?? TOPICS.events
+    const key = `${topic}-0`
+    records[key] ??= []
+    records[key].push({
+      topic,
+      partition: 0,
+      offset: i,
+      timestamp: 0,
+      key: null,
+      value: Buffer.from(JSON.stringify(message.value)).toString('base64'),
+      headers: [],
+    })
+  })
+  return { records }
+}
+
+export interface FakeWorld {
+  deps: LivePublisherDeps
+  /** what the graph "contains" — the fake source snapshots this on every load */
+  store: Envelope[]
+  zones: PrivacyZone[]
+  writer: { puts: { key: string; body: unknown; cacheControl: string }[]; files: Map<string, unknown> }
+  markers: ReturnType<typeof createMemoryMarkerStore>
+  clock: { now: number; advanceSec(sec: number): void }
+  dataWrites(tripId: string): unknown[]
+}
+
+/** A controllable little universe: fake clock, in-memory graph/web/markers. */
+export function fakeWorld(options: {
+  store?: Envelope[]
+  zones?: PrivacyZone[]
+  debounceSec?: number
+  startMs?: number
+} = {}): FakeWorld {
+  const store = options.store ?? []
+  const zones = options.zones ?? []
+  const clock = {
+    now: options.startMs ?? Date.parse('2026-07-02T16:00:00.000Z'),
+    advanceSec(sec: number) {
+      this.now += sec * 1000
+    },
+  }
+  const puts: FakeWorld['writer']['puts'] = []
+  const files = new Map<string, unknown>()
+  const writer = {
+    puts,
+    files,
+    async putJson(key: string, body: unknown, cacheControl: string) {
+      puts.push({ key, body: structuredClone(body), cacheControl })
+      files.set(key, structuredClone(body))
+    },
+  }
+  const publish: PublishPorts = {
+    source: { load: async (tripId) => buildSnapshotFromEnvelopes(tripId, store) },
+    loadZones: async () => zones,
+    assets: {
+      async publishPhoto(_tripId, eventId): Promise<PublishedAsset> {
+        return { src: `assets/${eventId}.jpg`, thumb: `assets/${eventId}.thumb.jpg`, w: 1600, h: 1067 }
+      },
+    },
+    writer,
+  }
+  const markers = createMemoryMarkerStore()
+  const deps: LivePublisherDeps = {
+    publish,
+    markers,
+    debounceSec: options.debounceSec ?? 45,
+    now: () => new Date(clock.now),
+  }
+  return {
+    deps,
+    store,
+    zones,
+    writer,
+    markers,
+    clock,
+    dataWrites: (tripId) => puts.filter((p) => p.key === `trips/${tripId}/data.json`).map((p) => p.body),
+  }
+}
