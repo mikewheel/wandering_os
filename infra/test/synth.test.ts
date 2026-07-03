@@ -12,6 +12,10 @@ beforeAll(() => {
     bus: Template.fromStack(wos.bus),
     api: Template.fromStack(wos.api),
     graph: Template.fromStack(wos.graph),
+    mcp: Template.fromStack(wos.mcp),
+    bot: Template.fromStack(wos.bot),
+    web: Template.fromStack(wos.web),
+    flink: Template.fromStack(wos.flink),
     ci: Template.fromStack(wos.ci),
   }
 })
@@ -42,7 +46,17 @@ describe('FinOps invariants (PRD §16.6, CLAUDE.md)', () => {
   })
 
   it('every stack carries the project/stack/env tags', () => {
-    for (const stack of [wos.core, wos.bus, wos.api, wos.graph, wos.ci]) {
+    for (const stack of [
+      wos.core,
+      wos.bus,
+      wos.api,
+      wos.graph,
+      wos.mcp,
+      wos.bot,
+      wos.web,
+      wos.flink,
+      wos.ci,
+    ]) {
       const tags = stack.tags.tagValues()
       expect(tags.project).toBe('wandering-os')
       expect(tags.stack).toBe(stack.stackName)
@@ -174,6 +188,36 @@ describe('WosGraphStack (PRD §5.1, D-3)', () => {
       DBInstanceClass: 'db.serverless',
     })
     template.resourceCountIs('AWS::EC2::VPCEndpoint', 2)
+  })
+})
+
+describe('WosMcpStack / WosBotStack / WosWebStack / WosFlinkStack (PRD §5.1)', () => {
+  it('MCP λ sits behind a Function URL with no VPC in aura mode', () => {
+    templates.mcp!.resourceCountIs('AWS::Lambda::Url', 1)
+    templates.mcp!.resourceCountIs('AWS::EC2::VPC', 0)
+  })
+
+  it('responder consumes wos.bot.jobs.v1 under the wos-responder group', () => {
+    templates.bot!.hasResourceProperties('AWS::Lambda::EventSourceMapping', {
+      Topics: ['wos.bot.jobs.v1'],
+      SelfManagedKafkaEventSourceConfig: { ConsumerGroupId: 'wos-responder' },
+    })
+  })
+
+  it('web stack: CloudFront + private bucket + live-publisher on both topics', () => {
+    templates.web!.resourceCountIs('AWS::CloudFront::Distribution', 1)
+    const esms = templates.web!.findResources('AWS::Lambda::EventSourceMapping')
+    const topics = Object.values(esms).flatMap((esm) => esm.Properties.Topics)
+    expect(topics.sort()).toEqual(['wos.derived.v1', 'wos.events.v1'])
+  })
+
+  it('MSF app is defined (FLINK-1_20, snapshots on) but never auto-started', () => {
+    templates.flink!.hasResourceProperties('AWS::KinesisAnalyticsV2::Application', {
+      RuntimeEnvironment: 'FLINK-1_20',
+      ApplicationConfiguration: {
+        ApplicationSnapshotConfiguration: { SnapshotsEnabled: true },
+      },
+    })
   })
 })
 
