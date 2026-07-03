@@ -25,7 +25,7 @@ locally** as a fallback when no endpoint is configured or a send fails.
 ⚠️ **On-device LLM won't generate on your iPhone 12 Pro** — Apple Intelligence needs
 an A17 Pro / M-series chip; the A14 reports `.deviceNotEligible`. The feature ships
 and degrades gracefully (and runs for real on eligible devices). See
-[`docs/WHATS_MISSING.md`](docs/WHATS_MISSING.md).
+[`../docs/WHATS_MISSING.md`](../docs/WHATS_MISSING.md).
 
 ## Quick start
 
@@ -34,7 +34,7 @@ open BasicEventProducer.xcodeproj      # set your signing team, pick your iPhone
 ```
 
 Full device instructions (free Apple ID, Developer Mode, cert trust, limits) are in
-[`docs/FLASHING.md`](docs/FLASHING.md).
+[`../docs/FLASHING.md`](../docs/FLASHING.md).
 
 ### Try it with no backend
 Leave the **Produce endpoint** blank in Settings → every capture is stored locally
@@ -42,7 +42,7 @@ and appears in the **Outbox** as `pending`. This is the default fallback.
 
 ### Try it against the local mock server
 ```bash
-python3 tools/mock_server.py                 # POST /produce, GET /consume on :8080
+python3 ../tools/mock_server.py                 # POST /produce, GET /consume on :8080
 ipconfig getifaddr en0                        # your Mac's LAN IP for the app Settings
 ```
 The server prints each event's JSON and saves blobs to `./received_blobs/`.
@@ -55,7 +55,7 @@ The server prints each event's JSON and saves blobs to `./received_blobs/`.
 - **Consume (pull):** `GET` returning a JSON array of events (or an object wrapping
   `events`/`messages`). Stubbed for the future Kafka/queue "inbox".
 
-Details + example payload: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
+Details + example payload: [`../docs/ARCHITECTURE.md`](../docs/ARCHITECTURE.md).
 
 ## Project layout
 
@@ -68,14 +68,14 @@ BasicEventProducer/
   Core/                           BlobStore, EventStore, EventProducer, AppSettings, DeviceContext
   Features/                       Notes, Location, Media, Audio, Bluetooth, Sensors, LLM, Inbox, Outbox, Settings
 docs/                             ARCHITECTURE, WHATS_MISSING, FLASHING
-tools/mock_server.py              zero-dependency local produce/consume server
+../tools/mock_server.py              zero-dependency local produce/consume server
 ```
 
 ## Docs
 
-- [Architecture & data/transport contract](docs/ARCHITECTURE.md)
-- [What you might be missing — sensors, connectivity & iOS limits](docs/WHATS_MISSING.md)
-- [Flashing to your iPhone](docs/FLASHING.md)
+- [Architecture & data/transport contract](../docs/ARCHITECTURE.md)
+- [What you might be missing — sensors, connectivity & iOS limits](../docs/WHATS_MISSING.md)
+- [Flashing to your iPhone](../docs/FLASHING.md)
 
 ## Notes & caveats
 

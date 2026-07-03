@@ -1,0 +1,861 @@
+# Wandering OS v1.2 — "First Trip" PRD
+
+**Owner:** Mike · **Date:** 2026-07-02 · **Status:** Ready for build · **Supersedes:** v1.1
+
+**Changelog v1.0 → v1.1:** Kafka replaces SQS as the event bus (S3 demoted to archive/system-of-record); Flink added as WB-8 (stay-point detection + live stats); Neptune is now permanent, always-on infrastructure; graph labels redesigned (`:Fix` → `:Geo` + per-modality labels, spatial edges renamed `TRACK`); privacy zones extended to lodging with in-app creation; WB-7 added (retroactive photo import + gap-fill); live/archived publishing modes + in-app blog mirror; WB-9 added (on-device intelligence — new iPhone confirmed); per-component GitHub Actions pipelines; device flash script; full TDD testing strategy.
+
+**Changelog v1.1 → v1.2:** graph provider is now decision **D-3** with **Neo4j AuraDB Professional as the default** (`graphMode=neptune` preserved as the stay-in-AWS alternative); §16 rewritten as a full **FinOps section** — scenario cost model (lowkey vs viral), provider landscape with verified pricing (graph, Kafka, Flink, Snowflake sidebar), data-transfer map, budgets/monitoring/tagging machinery, monthly review ritual, and a kill-switch runbook.
+
+---
+
+## 0. How to use this document
+
+Organized into **work blocks (WB-1 … WB-9)**, each independently shippable, with a session order in §16. Hand Claude Code one block per session using the prompts in §16.3. Sections §2–§3 (architecture + event contract) are shared context — include them in every session.
+
+---
+
+## 1. Context, goal, and definition of done
+
+### 1.1 Where things stand
+
+The iOS field app (v0.1.0, SwiftUI, iPhone 12 Pro / iOS 26.5) captures notes, single locations, location streams, photos+captions, audio+transcript, BLE byte streams, and sensor snapshots. It has an Outbox with per-event status/error display, an unwired Inbox tab, and Settings with produce/consume endpoints + bearer token. Events POST as `multipart/form-data`. ~170 events from the SF / AI Engineer World's Fair wander are sitting in the Outbox — **that is trip zero**, and it backfills the moment the produce endpoint goes live.
+
+### 1.2 Goal
+
+> Phone captures events → Kafka event bus → S3 archive + Neptune knowledge graph (spatial track + temporal spine) → an always-on MCP server lets friends' AI tools query trips → "@bot" messages get Claude replies back in the phone's Inbox → a published web page shows each trip as a brushed-and-linked map + slideshow, **live while the trip is running** → old photo archives import retroactively as first-class trips.
+
+Secondary but explicit goal: **this project is the Kafka + Flink upskilling vehicle.** Where a simpler primitive would do, the design still uses the real event-streaming pattern, and teaching notes are embedded where the concepts bite (partitioning, consumer groups, at-least-once, watermarks, savepoints).
+
+### 1.3 Design tenets
+
+1. **Kafka is the bus; S3 is the tape; the graph is a projection.** Every event flows through the `wos.events.v1` topic. An archiver consumer persists each envelope to S3 (attachments go to S3 directly at ingest). Cheap Kafka tiers have finite retention, so **S3 remains the permanent system of record**; replay = read S3, re-produce to Kafka. Neptune is always rebuildable.
+2. **Events are the only write path.** Bot replies, trip summaries, retro-imported photos, Flink-derived stays — everything is an event on the bus. No side doors.
+3. **The graph is always on.** It *is* the AI-native blog — friends' agents and the published viewer can hit it 24/7. Cost is accepted and actively managed (§16); the provider is decision D-3 (§16.2).
+4. **Spartan graph, two spines.** A **spatial track** (chain of `:Geo` nodes via `TRACK` edges) and a **temporal spine** (chain of `:Event` nodes via `NEXT` edges, bucketed under `:Day`). Primary query: follow a chain of movements through space and time. No landmark enrichment in v1.
+5. **Outsiders read, owner writes.** Friend access is read-only, enforced at IAM, not just in code.
+6. **Time is capture time.** Device `createdAt` is authoritative for ordering and graph placement; `receivedAt` is diagnostics. This is what makes backdated gap-fill and retro import work through the unchanged pipeline.
+7. **Backward compatible with the shipped app.** The server accepts the v0.1.0 payload forever.
+
+### 1.4 Definition of done (demo script)
+
+1. **Start Trip** on the phone → `trip_start` event.
+2. Walk with a stream on the Stroll profile; photo captioned `@bot what do you think of this place?`; a note.
+3. Events drain → 202s → archived in S3 → nodes/edges in Neptune within ~30 s.
+4. Inbox shows a Claude reply < 60 s; the reply is a `:Reply` node with `REPLIES_TO`.
+5. The trip page shows **LIVE**, updating within ~1 min of each capture; the in-app Blog tab shows the identical page.
+6. A friend's Claude answers "Where was Mike around 2pm and what did he see?" via MCP.
+7. **End Trip** → summary prompt → `trip_summary` + `trip_end`; page flips to archived mode.
+8. `tools/import-photos.ts` on a folder of old geotagged photos → a fully browsable archived trip, no app involved.
+9. In owner mode on the viewer, insert a backdated note into a gap → it splices into both spines and appears in place.
+10. `just replay --trip <id> --reset` rebuilds the trip's subgraph from S3, byte-for-byte counts.
+
+---
+
+## 2. System architecture
+
+```mermaid
+flowchart LR
+  subgraph Phone["iPhone field app (Swift)"]
+    CAP[Capture] --> OB[Outbox]
+    IB[Inbox]
+    BLOG["Blog tab (WKWebView)"]
+  end
+
+  OB -->|"POST /v1/produce (multipart)"| PAPI["API GW + produce λ"]
+  PAPI -->|attachments| S3[("S3<br/>archive + assets")]
+  PAPI --> LED[("DynamoDB ledger<br/>idempotency + trip state")]
+  PAPI -->|"envelope, key=tripId"| K[["Kafka<br/>wos.events.v1"]]
+
+  K --> ARC["archiver λ (ESM)"] --> S3
+  K --> GW["graph-writer λ (ESM)"] --> NEP[("Graph DB — AuraDB Pro (default)<br/>always-on, Cypher · D-3")]
+  GW -->|"@bot detected"| KB[["wos.bot.jobs.v1"]]
+  K --> FLK["Flink (MSF)<br/>runs while live"] --> KD[["wos.derived.v1"]]
+  KD --> GW
+  KD --> LP
+  K --> LP["live-publisher λ (ESM)"] --> WEB[("S3 + CloudFront<br/>data.json · live.json · assets")]
+
+  KB --> BOT["responder λ"] --> ANT["Anthropic API"]
+  BOT -->|"bot_reply via produce"| PAPI
+  BOT --> INB[("DynamoDB inbox")]
+  IB -->|"GET /v1/consume"| CAPI["consume λ"] --> INB
+
+  NEP --> MCP["MCP server λ (always-on)"] --> FR["Friends' AI clients"]
+  NEP --> PUB["publisher (final pass)"] --> WEB
+  WEB --> BLOG
+  WEB --> FRW["Friends' browsers"]
+```
+
+**Kafka teaching note #1 — why the bus earns its keep here:** three independent consumer groups (archiver, graph-writer, live-publisher) read the *same* stream at their own pace. That fan-out is the thing SQS can't do cleanly and the live blog is the first consumer that genuinely needs it. Partition key = `tripId` makes the partition the ordering domain: everything in one trip is totally ordered, trips are parallel — the Kafka-native replacement for SQS FIFO message groups.
+
+**Repo layout** (npm workspaces + Gradle + Xcode):
+
+```
+wandering-os/
+├── CLAUDE.md                # §16.2
+├── docs/PRD.md              # this file
+├── .github/workflows/       # backend.yml · web.yml · flink.yml · app.yml (§13)
+├── app/                     # SwiftUI app (WB-1)
+├── infra/                   # CDK, TypeScript — stacks in §5.1
+├── services/
+│   ├── shared/              # zod event schema, kafka client, neptune client, auth, zones
+│   ├── api/                 # produce, consume, privacy-zones handlers
+│   ├── graph-writer/        # ESM consumer + splice logic
+│   ├── archiver/            # ESM consumer → S3
+│   ├── live-publisher/      # ESM consumer → data.json/live.json
+│   ├── responder/           # bot (WB-5)
+│   ├── mcp/                 # WB-4
+│   └── publisher/           # final-pass publish (WB-6)
+├── flink/                   # Java 17 + Gradle, wos-stream-intelligence (WB-8)
+├── web/                     # Vite + React viewer (WB-6)
+├── tools/                   # replay.ts · import-photos.ts · fixtures.ts · mint-token.ts · flash.sh
+└── justfile
+```
+
+---
+
+## 3. Event contract v1 (shared context for every session)
+
+### 3.1 Transport
+
+`POST /v1/produce` as `multipart/form-data` — parts: `event` (JSON envelope) **or** `events` (JSON array, batch, no attachments), plus optional `attachment` (binary, content-type + filename). Auth: `Authorization: Bearer <owner-token>`. Responses: `202 {"eventId","duplicate"}` or `4xx {"error":"short actionable reason"}` (rendered verbatim in the app's "Last error"). **Attachment hard cap 4 MB** (API GW→Lambda ~6 MB sync payload minus base64 inflation); the app compresses photos to ≤ ~2 MB by default (D-1, §4.4).
+
+### 3.2 Envelope
+
+```json
+{
+  "schema": 1,
+  "eventId": "uuid (client) — idempotency key",
+  "type": "note | location | location_stream | photo | audio | sensor_snapshot |
+           bluetooth | llm_exchange | trip_start | trip_end | trip_summary |
+           bot_reply | stay",
+  "createdAt": "ISO8601 UTC — capture time, authoritative",
+  "tzOffsetMin": -420,
+  "tripId": "uuid | null",
+  "streamSessionId": "uuid | null",
+  "text": "caption / note / question / summary",
+  "meta": {
+    "device": { "…" },
+    "importedAt": "ISO8601 — set by retro importer",
+    "recalledAt": "ISO8601 — set on backdated gap-fill notes",
+    "replyTo": "eventId — bot_reply only",
+    "draftCaption": "string — WB-9 on-device draft, optional",
+    "tags": ["string — WB-9, optional"],
+    "…type-specific (lat/lon/alt/hAcc for location types, width/height for photo, …)"
+  }
+}
+```
+
+**Back-compat (hard requirement):** the shipped v0.1.0 app sends only `text` + `meta`. The produce λ synthesizes: `eventId = uuidFrom(sha256(rawBody))`, `createdAt` from `meta.timestamp` or receipt time, `tripId` from the ledger's active-trip window, `tzOffsetMin = null`. Keep a captured real payload as a golden test fixture forever.
+
+### 3.3 Label taxonomy (graph identity of each event)
+
+Every node gets `:Event` **plus a modality label**, plus cross-cutting labels where they apply (Neptune openCypher supports multi-label nodes):
+
+| Dimension | Labels |
+|---|---|
+| Modality | `:Note` `:Location` `:Photo` `:Audio` `:Sensor` `:Bluetooth` `:Reply` `:Marker` (trip_start/end/summary) `:Stay` |
+| Cross-cutting | `:Geo` — node carries its **own** coordinates → member of the spatial track |
+| | `:Imported` — retro-imported or backdated provenance |
+| | `:Derived` — system-generated (Flink stays, WB-9 chapters) |
+
+The `type` property is retained verbatim for exactness; labels exist for query ergonomics (`MATCH (p:Photo:Geo)`). Examples: a live stream tick = `:Event:Location:Geo`; a geotagged 2019 photo = `:Event:Photo:Geo:Imported`; a Flink dwell = `:Event:Stay:Geo:Derived`.
+
+**Terminology note:** the GNSS term of art for a position sample is, ironically, a *fix*; GPX vocabulary calls recorded samples *trackpoints* and deliberate marks *waypoints*. We adopt `:Geo` as the explicit membership label and name the spatial chain **`TRACK`** — which also makes GPX export a trivial future MCP tool.
+
+### 3.4 Identifiers, ordering, bot trigger
+
+Client `eventId` = UUIDv4 (dedupe only). Server assigns a **ULID** `seq` at receipt (Inbox cursors, tie-breaking). Ordering and graph placement use device `createdAt` (tenet 6). **Bot trigger:** any inbound event whose `text` starts with `@bot` (case-insensitive), never fired by `type = bot_reply`.
+
+---
+
+## 4. WB-1 — Mobile app polish (Swift)
+
+*Flight-friendly: builds locally. Adapt to the actual codebase structure found in `app/`.*
+
+### 4.1 Trips
+1. `TripManager` (`@Observable`, persisted): active trip `{id, name, startedAt}`.
+2. **Start Trip** (Capture header): sheet, name pre-filled `"<Locality> · <Mon YYYY>"` from reverse-geocode → `trip_start`. Active-trip banner on Capture/Outbox.
+3. **End Trip**: optional summary sheet ("Skip" allowed) → `trip_summary` (if written) + `trip_end`.
+4. Every event stamped with `tripId`, `tzOffsetMin`, fresh `eventId`; streams stamp `streamSessionId`.
+5. Outbox grouped by trip; "Untripped" section for the rest.
+
+### 4.2 Maps instead of JSON
+1. `location` detail: MapKit `Map` with marker; raw metadata collapses behind a disclosure.
+2. Stream detail: `MapPolyline` of the whole session, current fix highlighted; footer stats (fixes, duration, km, avg hAcc).
+3. Outbox collapses contiguous stream fixes into one session row ("Location stream · 47 fixes · 1:26–1:41 PM").
+
+### 4.3 Location engine: battery vs accuracy profiles
+Replace the fixed 2 s timer — at 2 s the cellular radio never sleeps, and radio (not GPS) dominates drain. Use `CLLocationUpdate.liveUpdates` with **distance-based** capture and **batched upload**:
+
+| Profile | desiredAccuracy | distanceFilter | activityType | Rough drain* |
+|---|---|---|---|---|
+| **Stroll** (default) | nearestTenMeters | 12 m | otherNavigation | ~4–6%/hr |
+| **Transit** | hundredMeters | 100 m | automotiveNavigation | ~1–2%/hr |
+| **Precision** | best | 5 m | fitness | ~8–12%/hr ("battery hungry") |
+| **Camp** (auto) | significant-change | – | – | ~0 |
+
+*Estimates — measure on-device, revise labels.*
+
+- Auto-camp: speed < 0.5 m/s for 5 min → significant-change monitoring; `CMMotionActivityManager` resumes the profile. Camped = emit nothing (the graph infers dwell from the gap; Flink names it, §11).
+- **Batched flush:** buffer fixes; flush as one `events` batch every 60 s OR 20 fixes OR immediately when any other event is captured. One radio wake per minute instead of thirty.
+- Background: `allowsBackgroundLocationUpdates = true`, `showsBackgroundLocationIndicator = true`, `CLBackgroundActivitySession`; handle auto-pause explicitly.
+- Settings: profile picker + live stats row replaces the interval stepper.
+- Garmin GLO 2 is MFi — when paired, CoreLocation fixes just get better system-wide; no code path needed.
+
+### 4.4 Upload robustness
+1. **Compression default ON** (D-1): long-edge 2048 px JPEG q≈0.8 (~1–2 MB). Toggle `Optimized / Original`; Original warns of the 4 MB cap until presigned uploads ship (§14). Originals stay in Photos regardless.
+2. Exponential backoff + jitter per event; `URLSession` background configuration for attachment sends.
+3. Wi-Fi-only toggle for attachments > 2 MB.
+4. Drain oldest-first within a trip (writer's fast path benefits; not required).
+
+### 4.5 Inbox
+Poll `GET /v1/consume?cursor=<ulid>` on foreground, after each successful send, and every 2 min while a trip is active. Render `bot_reply` as chat-style cards (question excerpt above reply); tap opens the source event; unread badge; persist cursor.
+
+### 4.6 Privacy zones (home **and lodging**)
+Model: `{id, name, center{lat,lon}, radiusM (default 400), kind: home|lodging}`. Zones are **permanent scrub filters** — a hotel stays sensitive after checkout (the fixes walking to it on night one exist even though capture was suppressed during the stay).
+
+Creation paths:
+1. Settings → map long-press → zone (set the West End one first).
+2. **"I'm staying here"** quick action (Capture header while a trip is active): creates a lodging zone at the current fix — the SF-hotel case, two taps.
+3. **Auto-prompt:** after an overnight Camp dwell (> 6 h spanning 00:00–05:00 local), next foreground: *"Looks like you stayed near ⟨reverse-geocode⟩ — create a privacy zone here?"*
+
+Enforcement is layered: (a) **client capture-drop** — fixes inside any zone are never queued (what never leaves the phone can't leak); (b) publisher scrub; (c) MCP scrub; (d) live.json scrub. Sync: `PUT /v1/privacy-zones` (owner token) → DynamoDB `zones` table → client pulls on launch; server layers always use the server copy, so scrubbing is retroactive to fixes captured before a zone existed. Dropped fixes leave a route gap by design — the gap is the feature.
+
+### 4.7 Blog tab (in-app mirror)
+New tab: WKWebView loading the trip's published URL — **byte-identical to what friends see, by construction.** Pull-to-refresh; LIVE badge when the active trip is live; owner token injected (query param on first load → viewer stores it) so owner mode (§9.4) works in-app. Requires connectivity; capture tabs remain the offline workhorse.
+
+### 4.8 Deploying to the device (`tools/flash.sh`)
+
+One-time prerequisites: (1) Xcode signed into the Apple ID, team selected under Signing & Capabilities, unique bundle id; (2) iPhone: Settings → Privacy & Security → **Developer Mode** on (reboots); (3) plug in via USB, "Trust This Computer". **Strong recommendation: the paid Apple Developer Program ($99/yr).** A free personal team's provisioning profile **expires after 7 days** — the app stops launching mid-trip until re-flashed — and caps you at 3 sideloaded apps. Paid = 1-year profiles.
+
+```bash
+#!/usr/bin/env bash
+# tools/flash.sh [Debug|Release] — build, install, launch on the connected iPhone
+set -euo pipefail
+SCHEME=WanderingOS; PROJ=app/WanderingOS.xcodeproj; CONFIG=${1:-Release}
+DEVICE=${WOS_DEVICE:-$(xcrun devicectl list devices 2>/dev/null \
+  | awk '/iPhone/ && /connected/ {print $(NF-2); exit}')}
+[ -n "${DEVICE:-}" ] || { echo "No iPhone found. Plug in via USB, trust this Mac, or export WOS_DEVICE=<udid>."; exit 1; }
+xcodebuild -project "$PROJ" -scheme "$SCHEME" -configuration "$CONFIG" \
+  -destination "generic/platform=iOS" -allowProvisioningUpdates \
+  -derivedDataPath build build
+APP="build/Build/Products/${CONFIG}-iphoneos/${SCHEME}.app"
+xcrun devicectl device install app --device "$DEVICE" "$APP"
+BUNDLE_ID=$(defaults read "$(pwd)/$APP/Info" CFBundleIdentifier)
+xcrun devicectl device process launch --device "$DEVICE" "$BUNDLE_ID"
+echo "✈  ${SCHEME} (${CONFIG}) running on ${DEVICE}"
+```
+
+`devicectl` output columns shift between Xcode versions — if the awk misfires, run `xcrun devicectl list devices`, copy the UDID, and `export WOS_DEVICE=<udid>`. Claude Code: also document the manual Xcode fallback (select device in the run destination bar, ⌘R) in `app/README.md`.
+
+### 4.9 Acceptance
+- [ ] Start/End Trip round-trips; all events carry tripId + eventId + tzOffsetMin
+- [ ] Stream sessions render as polylines; Outbox collapses sessions
+- [ ] 30-min Stroll walk: ≤ ~3% battery, ≤ 30 network requests
+- [ ] Duplicate send → `duplicate: true`, treated as success
+- [ ] Inbox shows a bot reply end-to-end; Blog tab renders the live trip
+- [ ] "I'm staying here" creates a synced zone; a walk through any zone yields zero queued fixes
+
+---
+
+## 5. WB-2 — Event bus + ingest (CDK, Kafka, Lambdas)
+
+*The "tonight" block: once deployed, point the phone's Settings at it and drain the SF outbox.*
+
+### 5.1 CDK stacks
+
+| Stack | Contents | Notes |
+|---|---|---|
+| `WosCoreStack` | S3 archive+assets buckets, DynamoDB ledger/inbox/zones, SSM params, secrets | permanent |
+| `WosBusStack` | Kafka wiring (per D-2 mode): secrets, ESM configs, DLT | permanent |
+| `WosApiStack` | HTTP API + produce/consume/zones λ | permanent |
+| `WosGraphStack` | graph-writer λ + graph connection secret. `graphMode=aura` (default): **no VPC at all**. `graphMode=neptune`: VPC (2 AZ), Neptune Serverless 1–4 NCU IAM-auth, S3+DDB gateway endpoints | **permanent — always-on (tenet 3)** |
+| `WosMcpStack` | MCP λ (VPC) + Function URL | permanent |
+| `WosBotStack` | responder λ | permanent, ~zero idle |
+| `WosWebStack` | blog bucket + CloudFront, live-publisher + publisher λ | permanent |
+| `WosFlinkStack` | MSF application (JAR from artifacts bucket) | app **started only while a trip is live** (§11) |
+| `WosCiStack` | GitHub OIDC provider + deploy role (trust-scoped to repo/branch) | permanent |
+
+**Graph provider is decision D-3 (§16.2). Default: Neo4j AuraDB Professional**, provisioned in AWS us-east-1 via the marketplace listing (full Cypher, storage/IO/backup/transfer bundled into the GB price, no VPC needed, credentials in Secrets Manager). An **AuraDB Free** instance is the CI/dev target. `graphMode=neptune` stays fully specced for an all-inside-AWS deployment; if chosen it must be Serverless, never `db.t4g.medium` (T-family instances can't use the DFE statistics that make openCypher perform). No NAT gateways in either mode. Tagging + budgets per §16.6.
+
+### 5.2 Decision D-2 — which Kafka
+
+| Option | ~Cost | Verdict |
+|---|---|---|
+| **Confluent Cloud Basic** (default) | usage-based, no base fee — expect low single-digit $/mo at this volume (verify current pricing) | Real Kafka API + optional Schema Registry, zero ops, 10-min signup. Finite retention on cheap tiers → the S3 archiver is why that's fine. |
+| **Self-managed KRaft, single node** (`kafkaMode=selfhost`) | t4g.small EC2 + 20 GB EBS ≈ $15/mo | **Maximum upskilling** — you run the broker, configs, upgrades. Downtime is survivable by design: the phone's Outbox is the durability buffer and retries until the broker returns. Do this the week you want to learn broker ops, not the night before a trip. |
+| MSK Serverless | $0.75/cluster-hour ≈ **$547/mo base** before data | Documented trap for personal scale. No. |
+| MSK Provisioned | minimum 3 brokers ≈ $460/mo | No. |
+
+CDK context flag `kafkaMode: confluent | selfhost` selects wiring; both use Lambda **event source mappings** (self-managed-Kafka type; Confluent auth = BASIC_AUTH secret with the API key/secret). Implement `confluent` first.
+
+### 5.3 Topics
+
+| Topic | Key | Partitions | Producers → Consumers (group) |
+|---|---|---|---|
+| `wos.events.v1` | `tripId ?? deviceId` | 6 | produce λ, replay, responder → `wos-archiver`, `wos-graph-writer`, `wos-live-publisher`, Flink |
+| `wos.derived.v1` | `tripId` | 3 | Flink → `wos-graph-writer`, `wos-live-publisher` |
+| `wos.bot.jobs.v1` | `tripId` | 3 | graph-writer → `wos-responder` |
+| `wos.events.dlt` | – | 1 | ESM failure destinations → manual triage |
+
+Messages are the §3.2 envelope as JSON (attachments never ride the bus — S3 keys do). Producer config: idempotent, `acks=all` (**teaching note #2:** this is the exactly-once-ish producer story — dedupe on retry at the broker; consumers still must be idempotent because delivery is at-least-once). Retention on `wos.events.v1`: 7–30 days per tier — irrelevant to durability because of the archiver. Schema Registry + Avro is a stretch goal (§14).
+
+### 5.4 `POST /v1/produce`
+1. Bearer check (constant-time hash compare vs SSM `/wos/tokens`; roles owner|friend — only owner produces).
+2. Parse multipart; zod-validate (`services/shared/schema.ts`); apply §3.2 back-compat synthesis; assign ULID `seq`.
+3. If attachment: put `assets/{eventId}/attachment.<ext>` to S3; set `meta.s3Key`.
+4. Ledger conditional put (`attribute_not_exists`) — duplicate → `202 {duplicate:true}`, stop.
+5. Produce envelope to `wos.events.v1` (key per §5.3, `acks=all`).
+6. `202`. Batch mode: steps 2–5 per envelope → `{accepted, duplicates}`. p50 < 400 ms excl. upload.
+
+### 5.5 Consumers (thin ESM handlers)
+- **archiver:** envelope → `events/{yyyy}/{mm}/{dd}/{eventId}/event.json`. Idempotent by key overwrite.
+- **graph-writer:** §6.2. Per-partition sequential delivery = per-trip ordering (**teaching note #3:** one consumer invocation per partition at a time — this is where partition-count = max parallelism becomes visceral).
+- **live-publisher:** §9.3.
+All consumers: idempotency check first (ledger status / content hash) — write the duplicate-delivery test before the handler (§15). Failures → retry → `wos.events.dlt` + CloudWatch alarm on DLT depth and consumer lag (`OffsetLag`).
+
+### 5.6 `GET /v1/consume` and `PUT /v1/privacy-zones`
+Consume: `?cursor=<ulid>&limit=50` → inbox table query → `{items, nextCursor}`; TTL 30 d; owner only. Zones: owner PUTs full zone list → DDB `zones`; GET returns it for client sync.
+
+### 5.7 Ledger (DynamoDB single table, on-demand)
+`EV#<eventId>/META`: status (`received→archived/graphed→failed`), s3Key, type, tripId, createdAt, receivedAt, seq. `TRIP#<tripId>/STATE`: name, startedAt, endedAt, lastEventId/At, lastGeoEventId/At, counts, status live|archived. GSI1 tripId/seq.
+
+### 5.8 Acceptance
+- [ ] Clean-account deploy; `/v1/health` returns build info; Confluent topics visible
+- [ ] Real v0.1.0 payload (golden fixture) ingests; duplicate POST → `duplicate:true`, one Kafka record (idempotent producer verified via offsets)
+- [ ] Archiver lands event.json for every produced envelope; 5 MB attachment → 413 with actionable message
+- [ ] Kill graph-writer ESM for 10 min mid-drain → no loss, lag drains on re-enable (Outbox→bus→consumer resilience demonstrated)
+- [ ] Phone drains the SF outbox (~170 events), zero stuck rows
+
+---
+
+## 6. WB-3 — Knowledge graph (graph DB + graph-writer)
+
+### 6.1 Schema
+
+```mermaid
+graph LR
+  T[Trip] -->|INCLUDES| E[Event]
+  T -->|COVERS| D[Day]
+  T -->|FIRST| E
+  E -->|"NEXT {dtSec}"| E2[Event]
+  E -->|ON| D
+  D -->|NEXT| D2[Day]
+  G["Event:…:Geo"] -->|"TRACK {dtSec, meters}"| G2["Event:…:Geo"]
+  E -->|"AT {dtSec}"| G
+  R["Event:Reply"] -->|REPLIES_TO| E
+```
+
+- `:Trip {tripId, name, startedAt, endedAt, summary, tz, status}` · `:Day {date, tz}` bucketed in **trip-local time** (`createdAt + tzOffsetMin`; fallback trip tz, else UTC).
+- Event nodes per the §3.3 taxonomy, properties `{eventId, seq, type, createdAt, text, s3Key, mime, lat, lon, alt, hAcc, streamSessionId}`.
+- Edges: `INCLUDES`, `ON`, `COVERS`, `FIRST`; temporal `NEXT` between consecutive Events `{dtSec}`; spatial `TRACK` between consecutive `:Geo` nodes `{dtSec, meters}` (haversine, writer-computed); `AT` from each non-Geo event to the nearest-in-time Geo within 15 min; `REPLIES_TO`.
+- Device metadata never enters the graph (S3 only) — it can't leak through MCP or the blog.
+
+### 6.2 Writer algorithm — append fast path + **splice**
+
+Per message: load envelope → read `TRIP#` state → one openCypher transaction → update state → mark `graphed` → if `@bot`, produce to `wos.bot.jobs.v1`.
+
+- **Fast path** (`createdAt ≥ trip.lastEventAt`, the live-capture common case): chain from the ledger's `lastEventId` / `lastGeoEventId` pointers. No graph reads.
+- **Splice path** (retro import into an existing trip, backdated gap-fill notes, stragglers from batched uploads): find temporal neighbors —
+  `pred = MATCH (t)-[:INCLUDES]->(a:Event) WHERE a.createdAt <= $t RETURN a ORDER BY a.createdAt DESC, a.seq DESC LIMIT 1` (succ symmetric). If `(pred)-[:NEXT]->(succ)` exists, delete it; wire `pred→new→succ` with recomputed `dtSec`. Repeat among `:Geo` nodes for `TRACK` with recomputed `meters` on both new edges. New-earliest event takes over `FIRST`. Same transaction handles `AT` re-anchoring for non-Geo inserts.
+- Type specials: `trip_start` → Trip + FIRST; `trip_end` → endedAt + status archived; `trip_summary` → summary; `bot_reply` → `REPLIES_TO`; `stay` (from `wos.derived.v1`) → `:Event:Stay:Geo:Derived`, INCLUDES/ON only (not spliced into TRACK — a stay spans it).
+
+**Dialect notes for Claude Code:** abstract both providers behind one client in `services/shared/graph.ts`. With `graphMode=aura` (default), use the official `neo4j-driver`; the writer wraps every statement in `session.executeWrite` and gets full Cypher. With `graphMode=neptune`, openCypher is a compliance subset — no APOC, limited functions; HTTPS endpoint `https://<cluster>:8182/opencypher`, params via the `parameters` field, SigV4-signed under IAM auth — so keep queries inside the common subset. Either way, write the integration test against the real always-on instance in hour one (the AuraDB Free CI instance by default), using tripId prefix `test-` + teardown.
+
+### 6.3 Replay
+`tools/replay.ts [--trip --since --reset --dry-run]`: stream `events/**/event.json` from S3 in seq order, re-produce to `wos.events.v1` with header `wos-replay: true`; `--reset` clears `graphed` status for the scope first so the writer reprocesses. The graph remains a disposable projection even though it's now always-on — replay is the disaster-recovery and reprocess-after-schema-change tool.
+
+### 6.4 Canonical queries (`docs/queries.md`, mirrored as MCP examples)
+
+```cypher
+-- The track of a trip, in order (index-friendly)
+MATCH (t:Trip {tripId:$tripId})-[:INCLUDES]->(g:Geo)
+RETURN g.lat, g.lon, g.createdAt ORDER BY g.seq;
+
+-- Walk the track with cumulative distance (chain form)
+MATCH (t:Trip {tripId:$tripId})-[:FIRST]->(:Event)
+MATCH p = (g0:Geo)-[:TRACK*..500]->(gn:Geo) WHERE (t)-[:INCLUDES]->(g0)
+RETURN gn, reduce(m=0.0, r IN relationships(p) | m + r.meters) AS metersSoFar;
+
+-- Where was I when I captured event X?
+MATCH (e:Event {eventId:$id})-[:AT]->(g:Geo) RETURN g;
+
+-- Geotagged photos from any era near a point (retro import payoff)
+MATCH (p:Photo:Geo) WHERE abs(p.lat-$lat) < 0.005 AND abs(p.lon-$lon) < 0.005
+RETURN p.text, p.createdAt ORDER BY p.createdAt;
+
+-- Dwells of a trip, longest first
+MATCH (t:Trip {tripId:$tripId})-[:INCLUDES]->(s:Stay)
+RETURN s.lat, s.lon, s.durationMin ORDER BY s.durationMin DESC;
+```
+
+### 6.5 Acceptance
+- [ ] SF outbox → trip visible with correct per-label counts; TRACK distances sane
+- [ ] Mid-stream photo has `AT` to the temporally nearest Geo; late-evening PDT event lands on the local Day
+- [ ] **Splice property test passes** (§15): N events inserted in random order ≡ chains of the sorted order
+- [ ] `replay --reset` rebuild ≡ original node/edge counts
+
+---
+
+## 7. WB-4 — MCP server (always-on)
+
+### 7.1 Deployment & auth
+`@modelcontextprotocol/sdk` (TS), streamable HTTP, stateless, one λ behind a Function URL — verify current SDK server patterns at https://docs.claude.com/en/docs_site_map.md before building. Auth: `Authorization: Bearer <friend-token>` (minted by `tools/mint-token.ts`); accept `?token=` for header-less clients. Friend connect instructions in README: `claude mcp add --transport http wandering-os <url> --header "Authorization: Bearer …"`. **Read-only enforced twice.** `graphMode=aura` (default): every MCP query runs inside `session.executeRead` — a read transaction the server itself rejects write clauses in — plus an app-layer denylist (`CREATE|MERGE|DELETE|SET|REMOVE|CALL|LOAD`) for friendly errors. (Full RBAC users are a Business Critical tier feature, so the read transaction is the enforcement primitive on Pro.) `graphMode=neptune`: λ IAM role has only `neptune-db:connect` + `neptune-db:ReadDataViaQuery` (writes die at the engine), plus the same denylist. Inject `LIMIT 200` when absent; 10 s timeout.
+
+### 7.2 Tools & resources
+
+| Tool | Signature → Returns |
+|---|---|
+| `list_trips` | – → trips with name, dates, counts, km, status (live!) |
+| `get_trip` | `{tripId}` → metadata + summary + per-label stats + days |
+| `get_route` | `{tripId, maxPoints=500}` → GeoJSON LineString (turf-simplified) |
+| `get_timeline` | `{tripId, types?, cursor?, limit=50}` → ordered events with coords |
+| `get_stays` | `{tripId}` → dwells with duration + nearby event counts |
+| `get_event` | `{eventId}` → full event + 15-min presigned attachment URL |
+| `where_at` | `{iso_time}` → nearest Geo + 5 nearest-in-time events |
+| `query_graph` | `{cypher, params?}` → read-only openCypher escape hatch |
+
+Resources: `graph://schema` (§6.1 + §3.3 as LLM-consumable markdown: labels, properties, edge directions, the `ORDER BY seq` idiom, three worked queries) and `graph://stats`. **Prompts (this is the non-AI-forward-friend bridge):** ship the top eight from §12 as MCP prompt templates so they appear as slash-commands in clients.
+
+### 7.3 Privacy scrubbing
+Every tool output: device metadata absent (never graphed); privacy-zone Geo rows dropped — including inside `query_graph` results (post-filter any row bearing lat/lon). Presigned URLs: 15-min TTL, asset objects only.
+
+### 7.4 Acceptance
+- [ ] From a second machine with a friend token, Claude answers "Where was Mike Tuesday afternoon and what did he see?" correctly
+- [ ] `query_graph` CREATE → app error; friend IAM role also rejected at Neptune
+- [ ] Integration test: no output ever contains `battery`, `idfv`, or a zone-interior coordinate
+
+---
+
+## 8. WB-5 — Bot responder
+
+### 8.1 Flow
+Consume `wos.bot.jobs.v1` →
+1. Assemble context: trip header + last 20 events compact-rendered (`[13:26 photo] "Tiny shop with a long line…" @ 37.762,-122.435`) + the asking event.
+2. Photo asks: fetch from S3, downscale ≤ 1568 px, attach as an image block — `@bot what do you think of this?` must *see* it.
+3. `@anthropic-ai/sdk` (key in Secrets Manager), `model: env.MODEL ?? "claude-sonnet-4-6"`, `max_tokens: 600`, provider behind a 20-line interface (Bedrock swappable). Verify current model IDs via https://docs.claude.com/en/docs_site_map.md.
+4. System prompt (starter): *"You are the traveling companion riding along in Mike's field-logging app. You see his recent trail of captures. Reply to his latest message in 2–5 sentences: concrete, curious, grounded ONLY in the provided events and image. Never invent facts about the location. No headers, no bullets."*
+5. Emit the reply as a `bot_reply` **through `/v1/produce`** (internal owner token, `meta.replyTo`) + inbox item.
+
+**Interview mode:** on `@bot interview`, instead of a normal reply: query the trip for gaps (temporal Δ > 90 min, or TRACK jump > 2 km with no content events), pick the largest, and ask one concrete question about it in the Inbox reply ("You went quiet between the ferry photo at 11:04 and the ramen note at 13:40 — where did those two and a half hours go?"), including the gap timestamps so an owner-mode insert (§9.4) drops the answer in the right place. Repeat invocations walk down the gap list. (Auto-inserting conversational answers as backdated notes = P2.)
+
+### 8.2 Guards & cost
+Trigger only via graph-writer; never on `bot_reply`; 30 replies/day (SSM); context ≤ ~4k tokens. Fractions of a cent per ask at Sonnet pricing; `claude-haiku-4-5-20251001` via env if it ever matters.
+
+### 8.3 Acceptance
+- [ ] Photo + `@bot` caption → reply referencing visible image content < 60 s; `REPLIES_TO` edge exists; replies never cascade
+- [ ] `@bot interview` on the SF trip surfaces a real gap with timestamps
+- [ ] Anthropic outage → job retries → DLT; nothing else stalls
+
+---
+
+## 9. WB-6 — Viewer + live publishing
+
+*Flight-friendly: `tools/fixtures.ts` emits a fake trip `data.json` + `live.json` (200-fix SF walk, 15 content events, picsum images) so the frontend builds fully offline.*
+
+### 9.1 Stack
+Vite + React + TS in `web/`; **MapLibre GL JS** with the OpenFreeMap `liberty` style (`https://tiles.openfreemap.org/styles/liberty` — no key; style URL config-swappable, OSM raster fallback). Hosted from `WosWebStack` at `/trips/<slug>/`. Claude Code: apply the frontend-design skill — dark, editorial, map-forward; not a component-library default.
+
+### 9.2 Publisher (final pass) — `just publish --trip <id>`
+Pull from Neptune (S3+ledger fallback so publishing never *requires* the graph); route = TRACK Geos → GeoJSON simplified ≤ 2,000 pts, **zones scrubbed**; assets re-encoded with sharp (docker bundling; jimp fallback flag) — **EXIF fully stripped by re-encode** (iPhone JPEGs embed GPS + serials), 1600 px web + 320 px thumb; emit `data.json`:
+
+```json
+{ "trip":   {"id","name","startedAt","endedAt","summary","status",
+             "stats":{"km":31.4,"days":4,"events":183}},
+  "route":  {"type":"LineString","coordinates":[[lon,lat],…]},
+  "stays":  [{"coords":[lon,lat],"start","end","durationMin"}],
+  "events": [{"id","type":"photo","t","text","coords":[lon,lat],
+              "asset":{"src","thumb","w","h"},"replyTo":null}, …] }
+```
+
+`events` = content events (note/photo/audio/bot_reply/markers); raw Geo ticks, sensor, bluetooth excluded; every content event gets coords from itself or its `AT` Geo.
+
+### 9.3 Live mode
+A trip is **live** from `trip_start` until `trip_end`. The **live-publisher** ESM consumer debounces (45 s) and regenerates `data.json` + `live.json {status, lastEventAt, headEventId, stats}` (stats merged from `wos.derived.v1` while Flink runs — km so far, current pace). CloudFront TTLs: `live.json` no-cache, `data.json` 30 s, assets immutable. App Settings toggle **"Publish while live"** (default ON; OFF = final-pass publish at trip end only).
+
+Viewer behavior: fetch `live.json` on load → if live, poll 30 s, append new events; **"● LIVE · following"** pill with `activeIndex` tracking the head. Scrubbing/arrowing back **detaches** — you're time-traveling — and a **"◉ Jump to live"** chip returns to the head. Staleness is storytelling: when `now − lastEventAt > 15 min`, show *"Last heard from Mike 2h 14m ago"* (off-grid suspense, not an error). Archived trips: no polling, pure time-travel.
+
+### 9.4 Owner mode (gap-fill surface)
+Gear icon → paste owner token (kept in browser storage on his own site). Unlocks **"+ insert here"** affordances between adjacent slideshow cards → note composer POSTs to `/v1/produce` with `createdAt` = midpoint of the neighbors and `meta.recalledAt = now` → splice (§6.2) puts it in place; live-publisher refreshes the page within a minute. Because the in-app Blog tab is the same page (§4.7), gap-fill works from the phone with zero extra Swift.
+
+### 9.5 Brushing & linking
+
+```
+┌────────────────────────────┬──────────────────────────┐
+│  MAP — route polyline,     │  ‹  Event 12 / 34  ›     │
+│  colored event markers,    │  photo / note / audio /  │
+│  translucent stay circles, │  bot card · caption ·    │
+│  active marker ring+pulse  │  time                    │
+├────────────────────────────┴──────────────────────────┤
+│ ●──●───●─●────●──●───●──●── timeline scrubber ── LIVE │
+└────────────────────────────────────────────────────────┘
+```
+
+**One source of truth: `activeIndex`.** Writers: card nav (‹›, ←/→, Home/End, swipe), marker clicks, scrubber drag/click (snap to nearest), `hashchange` (`#e=<eventId>` deep links), live-follow. Effects: card transition; marker ring-pulse; `easeTo` **preserving zoom, only when the marker leaves the viewport** (no seasick panning); scrubber cursor; `history.replaceState` hash; adjacent-image preload.
+
+```tsx
+// web/src/useBrushLink.ts (illustrative core)
+export function useBrushLink(events: Ev[], map: maplibregl.Map | null) {
+  const [active, setActive] = useState(0);
+  useEffect(() => {
+    const e = events[active]; if (!e || !map) return;
+    if (e.coords && !map.getBounds().contains(e.coords))
+      map.easeTo({ center: e.coords, duration: 450 });
+    history.replaceState(null, '', `#e=${e.id}`);
+  }, [active]);
+  return { active, setActive };
+}
+```
+
+Timeline: SVG (D3 scales welcome) — x = time, a tick per content event colored by type, faint density micro-ticks for the track, translucent bands for stays, draggable cursor. This is the scrubbable map+timeline that has been the point of Wandering OS since day one; budget polish here. Colors (markers/ticks/card accents): photo `#4A90D9`, note `#E8A33D`, audio `#9B6DD6`, bot `#6BCB77`, markers start/end `#3EB8A5`/`#E05C5C`; route neutral warm gray 80%. Header: name, dates, stats, summary as intro. Responsive: side-by-side ≥ 900 px, else map-top (45vh). A11y: keyboard-complete, captions as alt text. Comments = P2 (§14); reserve a card-footer slot.
+
+### 9.6 Acceptance
+- [ ] Against fixtures: all five `activeIndex` writers stay in perfect sync, zero drift
+- [ ] Live fixture: follow → scrub back → detach → "Jump to live" reattaches; staleness banner at 15 min
+- [ ] Published SF trip < 2 s on 4G; exiftool finds zero GPS EXIF in published assets; no zone points in route/events
+- [ ] Owner-mode insert appears in place on refresh; deep link `#e=…` restores event + map position
+
+---
+
+## 10. WB-7 — Retroactive import + gap-fill
+
+The label redesign makes this natural: a geotagged photo **is** a `:Geo` node, so a folder of old photos becomes a sparse but real TRACK — a trip skeleton made of the places you stopped to shoot.
+
+### 10.1 `tools/import-photos.ts` (bulk, desktop)
+1. Input: a folder of **unmodified originals** (Photos.app → File → Export → Export Unmodified Originals — modified exports may strip EXIF).
+2. Parse with `exifr`: `DateTimeOriginal` + offset, GPS lat/lon/alt. Sort ascending.
+3. Synthesize the trip: `--name "Iceland · Sep 2023"`, tripId = new UUID; `trip_start`/`trip_end` from first/last timestamps.
+4. Per photo: **`eventId = uuidFrom(sha256(fileBytes))`** — re-running the import is a no-op (idempotency doing real work); compressed upload variant via sharp (original stays local); envelope with EXIF coords when present → `:Event:Photo:Geo:Imported`; `meta.importedAt = now`; `text` from any EXIF/IPTC caption.
+5. POST chronologically, concurrency 3 (fast path applies for a fresh trip; splice covers stragglers). ~170 photos ≈ minutes.
+6. Finish by printing `just publish --trip <id>` and the trip URL.
+
+### 10.2 In-app light importer (P1 within this block)
+PhotoKit date-range picker → same synthesis on-device, for casual "yesterday without the app" days. The CLI is the archive shovel; this is the teaspoon.
+
+### 10.3 Filling the gaps
+Three complementary mechanisms, all riding tenet 6 (capture-time authority) + splice:
+1. **Owner-mode inserts** (§9.4) — the primary tool; works for any trip, from any browser, including the in-app Blog tab.
+2. **Bot interview** (§8.1) — `@bot interview` surfaces the biggest holes with timestamps, turning curation into answering questions instead of staring at a timeline.
+3. **Trip summary** — send a `trip_summary` event anytime (owner-mode composer offers it for imported trips, which never had an End-Trip sheet).
+
+### 10.4 Acceptance
+- [ ] A real old photo folder → browsable archived trip with a photo-built TRACK; re-run import → zero duplicates
+- [ ] Photos lacking GPS import as non-Geo `:Photo:Imported` and anchor via `AT` when neighbors exist
+- [ ] Interview → owner insert → splice: note lands between the right neighbors on both spines
+- [ ] Published imported trip passes the same EXIF/zone scrub checks
+
+---
+
+## 11. WB-8 — Stream intelligence (Flink)
+
+*The Flink upskill block. Deliberately Java 17 + the DataStream API (the industry-standard Flink skillset), Gradle project in `flink/`. Honest note: at this volume a Lambda could compute stays — Flink is here because learning Flink is a stated goal, so the design hands it jobs where Flink concepts genuinely bite.*
+
+### 11.1 The application: `wos-stream-intelligence`
+One MSF application, two keyed operators over `wos.events.v1` (keyBy tripId, **event time** from `createdAt`):
+
+1. **Stay-point detector** — watermarks with ~5 min bounded out-of-orderness (**teaching note #4:** the app's batched uploads make late data a real, daily phenomenon here, not a textbook hypothetical — watermarks earn their keep). Custom `KeyedProcessFunction` (or session windows): cluster consecutive `:Geo` events within 150 m; when a cluster spans ≥ 10 min and breaks, emit a `stay` envelope `{centroid, start, end, durationMin}` → `wos.derived.v1` → graph-writer persists `:Event:Stay:Geo:Derived`, live-publisher badges the map.
+2. **Live stats** — 60 s tumbling windows per live trip: km-so-far (haversine over Geo deltas), rolling pace, event counts → `wos.derived.v1` → merged into `live.json`.
+
+### 11.2 Lifecycle & cost
+MSF bills $0.11/KPU-hr with a 2-KPU minimum while a streaming app runs (1 processing + 1 orchestration) → ~**$5.30/day while live, $0 otherwise**. So: `just live-up` starts the app at trip start (stop with a **savepoint** at trip end — teaching note #5: savepoint → restore is the Flink state-management muscle) and `just live-down` stops it. Retro trips get stays by replaying the trip through the topic with the app up for an hour, or via local `flink run` on the Docker compose in `flink/dev/`.
+
+### 11.3 Acceptance
+- [ ] MiniCluster harness test: synthetic trip with deliberately late batches → correct stays, none duplicated, none split by lateness within the watermark bound
+- [ ] Live walk: stay appears on the live page within ~2 min of leaving a 15-min coffee stop; km-so-far within 5% of the app's own tally
+- [ ] `live-down` savepoints; `live-up` restores without reprocessing the whole topic
+
+---
+
+## 12. Friend prompt book (ship in README + as MCP prompts + a printable card)
+
+The bridge for not-so-AI-forward friends is **zero blank-page**: the top eight ship as MCP prompt templates (slash-commands in their client), the trip page footer shows three copy-paste starters + a QR to the MCP setup instructions.
+
+**Starters (copy-paste, no skill required)**
+1. "Where's Mike right now?" *(live mode: current head, staleness and all)*
+2. "What's the latest thing Mike saw? Show me."
+3. "Give me the 60-second recap of Mike's trip."
+4. "Pick his best photo of the day and tell me why you think he took it."
+
+**Storytelling**
+5. "Narrate Mike's Tuesday like a nature documentary. He is the wildlife."
+6. "You're a noir detective. Reconstruct his afternoon strictly from the evidence: timestamps, positions, one suspicious coffee shop."
+7. "Write the postcard he forgot to send from wherever he lingered longest."
+8. "Tell the day from the city's point of view — the sidewalk, the ferry, the ramen counter watching him pass."
+9. "Read his notes in order and chart the emotional arc of the trip in one paragraph."
+
+**Investigations (the graph flexes)**
+10. "Where did he dwell longest, and what did he capture there?" *(stays + AT)*
+11. "Did he ever double back? Was he lost, or did something pull him back?" *(TRACK self-proximity)*
+12. "Find the strangest 20 minutes of the trip and defend your choice."
+13. "Reconstruct lunch: when, where, and cite your evidence."
+14. "How was he moving at 3pm — walking, riding, driving? Show your reasoning from the fix spacing."
+15. "What was the weather doing when he took this photo?" *(their AI joins timestamp+coords to a web lookup — cross-source is where agents shine)*
+
+**Companion / practical**
+16. "Turn his best three hours into a walking itinerary I can do next month, with times."
+17. "I'm standing at ⟨place⟩ — was Mike ever near here? What did he think?" *(cross-trip, unlocked by WB-7)*
+18. "What would he have seen if he'd turned left at the park instead? Speculate, then flag it as speculation."
+
+**Games**
+19. "Quiz me: read me a caption, I guess the neighborhood. Three rounds, keep score."
+20. "Two truths and a lie about Mike's Tuesday — build all three from the data."
+21. "Ghost race: his walking route, my bike. Estimate my time to beat him."
+
+**Meta**
+22. "Summarize the running conversation between Mike and his bot. What's their dynamic?"
+
+---
+
+## 13. CI/CD — GitHub Actions (per-component, path-filtered)
+
+Bootstrap once: deploy `WosCiStack` (GitHub OIDC provider + a deploy role trust-scoped to `repo:mike/wandering-os:ref:refs/heads/main`) — **no long-lived AWS keys in GitHub.** All workflows: `concurrency: {group: <name>, cancel-in-progress: false}`; deploys gated to `main` with `environment: prod`.
+
+| Workflow | `paths:` | PR jobs | `main` jobs |
+|---|---|---|---|
+| `backend.yml` | `services/**`, `infra/**` | workspace tests + coverage gates, `cdk synth` | OIDC assume → `cdk deploy --all --require-approval never` → post-deploy smoke (§15) |
+| `web.yml` | `web/**` | vitest + Playwright vs fixtures, build | build → `aws s3 sync` → CloudFront invalidation |
+| `flink.yml` | `flink/**` | `gradle test` (MiniCluster) | `gradle shadowJar` → upload to artifacts bucket (MSF picks up on next `live-up`) |
+| `app.yml` | `app/**` | `xcodebuild test` on `macos-latest` (iPhone simulator destination) — CI only, no signing | – (device deploys are local via `tools/flash.sh`) |
+
+Illustrative header (pattern for all four):
+
+```yaml
+name: backend
+on:
+  pull_request: { paths: ["services/**", "infra/**"] }
+  push: { branches: [main], paths: ["services/**", "infra/**"] }
+permissions: { id-token: write, contents: read }
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci && npm test --workspaces -- --coverage
+      - run: npx cdk synth --quiet
+        working-directory: infra
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    needs: test
+    environment: prod
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aws-actions/configure-aws-credentials@v4
+        with: { role-to-assume: "${{ vars.WOS_DEPLOY_ROLE }}", aws-region: us-east-1 }
+      - run: npm ci && npx cdk deploy --all --require-approval never
+        working-directory: infra
+      - run: npm run smoke   # §15 post-deploy check
+```
+
+---
+
+## 14. Out of scope — backlog (do not build now)
+
+1. Comments (tiny API → DynamoDB, moderation flag, read-only render; footer slot reserved).
+2. Presigned two-phase upload — originals + video > 4 MB.
+3. Auto-insert of conversational interview answers as backdated notes.
+4. inReach MapShare KML poller (the off-grid Maine answer; Starlink at camp already just drains the Outbox).
+5. Landmark/POI enrichment (`:Place` nodes) — deferred to keep v1 spartan.
+6. Schema Registry + Avro on the bus (a fine second Kafka lesson).
+7. GPX export MCP tool; offline map tiles; multi-user auth beyond bearer tokens; cheaper graph deployment (revisit when the Neptune line item annoys you).
+
+---
+
+## 15. Testing strategy — TDD from the start
+
+**Directive (also in CLAUDE.md):** for every behavior in `services/`, `flink/`, and `web/src/lib`, write the failing test first. Infra and SwiftUI view code are exempt from test-first but not from acceptance tests. CI gates (§13): services ≥ 80% line coverage; **100% branch coverage** on the pure-logic modules where bugs are silent and costly: `scrub.ts` (zones + device-metadata filtering), `splice.ts` (chain rewiring), `batching.swift`/`zoneFilter.swift`, `envelope.ts` (back-compat synthesis).
+
+| Layer | Tooling | Non-negotiable cases |
+|---|---|---|
+| Event contract | vitest + zod | **Golden fixtures**: real captured v0.1.0 payloads (location, stream, photo, note) parse forever; synthesized eventId is stable |
+| Produce/consume λ | vitest + `aws-sdk-client-mock` | multipart golden files; 4 MB boundary → 413 wording; duplicate → single Kafka record; token roles |
+| Kafka path | **testcontainers (Redpanda)** | produce→consume round-trip; **duplicate-delivery test for every consumer** (at-least-once is a promise the tests must cash); DLT routing on poison message |
+| graph-writer | integration vs the real always-on cluster (`test-` tripId prefix + teardown) | fast path; **property-based splice test**: N events, random insertion order → NEXT and TRACK chains ≡ sorted order, FIRST correct, AT re-anchored; Day bucketing across tz boundaries; Neptune openCypher dialect assertions |
+| Scrubbing | vitest + `exiftool` in CI | zone interior/boundary/exterior points; retroactive zone applies to pre-zone fixes; published asset has zero GPS EXIF (shell out to exiftool and assert) |
+| Bot | vitest, mocked Anthropic | trigger parsing; loop guard; image downscale path; interview gap-finder on a fixture trip |
+| MCP | integration | read-only denylist + IAM rejection; LIMIT injection; privacy filter inside `query_graph` rows |
+| Flink | JUnit + MiniCluster harness | late-batch stay correctness within watermark bound; window boundaries; savepoint→restore idempotency |
+| Web | vitest + testing-library; Playwright vs fixtures | **brush-link invariant**: all five `activeIndex` writers converge, no drift after 100 random interactions; live follow→detach→rejoin; deep-link restore |
+| Swift | XCTest (logic extracted into pure types) | batch flush policy (60 s / 20 fixes / on-capture); zone filter; envelope builder; TripManager lifecycle |
+| E2E smoke | `npm run smoke` post-deploy in Actions | POST fixture event → poll ledger to `graphed` → assert node via MCP `get_event` → cleanup |
+
+---
+
+## 16. FinOps — cost model, monitoring & budget
+
+### 16.1 The shape of the bill
+
+**~95% of this system's cost is fixed always-on infrastructure; viewer traffic is approximately free.** Pages serve through CloudFront (always-free tier: 1 TB egress + 10M requests/month), basemap tiles come from OpenFreeMap's servers (their bandwidth, not ours), and ingest is owner-only at KB–MB scale. A fully engaged visitor pulls ~10–20 MB (data.json + thumbs + a dozen full images), so 1,000 viral visitors ≈ 20 GB ≪ 1 TB. **"20 viewers vs 1,000 viewers" moves the bill by single-digit dollars, not multiples** — the levers that matter are which boxes are on 24/7.
+
+Steady-month scenarios, default lean config (**Aura Pro 1 GB + Confluent Basic + MSF-on-live**):
+
+| Component | Lowkey (~20 viewers) | Viral month (~1,000 viewers + agent swarm) |
+|---|---|---|
+| AuraDB Professional, 1 GB (~$0.09/hr, storage/IO/backup/transfer bundled) | ~$66 | ~$66 — capacity-priced, so load makes it *slower*, never *pricier* |
+| Confluent Basic (no base price; throughput ~$0.014–0.05/GB + storage ~$0.08/GB-mo post-3× replication) | ~$1–5 | ~$2–8 (three consumer groups re-read everything) |
+| Flink (MSF): $0.11/KPU-hr × 2-KPU min, per-second billing | ~$5.30/live-day | same |
+| API GW + λ + DynamoDB + S3 | < $4 | ~$5–10 (MCP invocations, ledger reads) |
+| CloudFront + AWS egress | ~$0 (inside free tiers) | ~$1–5 (presigned S3 image pulls by agents — see 16.5) |
+| Anthropic API (owner-triggered only) | ~$1–3 | ~$1–3 |
+| **Total** | **~$72–85** + live-days | **~$78–100** + live-days |
+
+For comparison, the v1.1 spec with Neptune Serverless runs ~$20–35/mo higher at the floor, and Neptune's usage-priced NCUs can *scale up* under a viral agent swarm (more cost), where Aura's fixed capacity degrades gracefully (more latency). For a personal blog, "slow for an afternoon" is the better failure mode than "surprise bill."
+
+### 16.2 D-3 — graph provider (default: **Neo4j AuraDB Professional**)
+
+- **Pricing:** Pro bills hourly by provisioned capacity — smallest instance 1 GB at ~$0.09/hr ≈ $66/mo — and the price **bundles storage, IO, backups, and data transfer** (vs Neptune's unbundled instance+storage+IO model). Minimum 1 GB, single-zone, daily backups with 7-day retention, no SLA — all fine for a blog.
+- **Free tier as CI:** AuraDB Free (limits listed variously as 200k nodes/400k rels or 50k/175k — check the console) is the permanent integration-test target, so CI never touches prod. Free instances pause when idle; add a keep-alive query to the nightly CI run or resume manually.
+- **What we gain:** full Cypher (no openCypher-subset landmines), the neo4j-driver ecosystem, deletion of the entire VPC + endpoints from `WosGraphStack` (≈ –$8/mo and much less CDK), a résumé-transferable skill, and an escape from single-cloud gravity.
+- **What we give up:** Neptune's IAM-level read-only enforcement (replaced by `executeRead` read transactions + denylist, §7.1 — RBAC users would need Business Critical at ~$146/GB, not worth it) and single-console AWS billing.
+- **Placement:** provision on **AWS us-east-1** via the marketplace listing so the wire to the λs is short and billing lands on the AWS invoice.
+- **Exit costs are ~zero by design:** tenet 1 means switching Aura ↔ Neptune ↔ anything-Cypher is `just replay` against a new endpoint. The S3 archive makes the graph provider a two-hour decision, not a marriage. Revisit if the graph outgrows 1–2 GB RAM (years away at KB-scale events).
+
+### 16.3 Streaming landscape (D-2 extended)
+
+| Option | ~Cost at this volume | Tradeoff summary |
+|---|---|---|
+| **Confluent Cloud Basic** (default) | **no base price, scale-to-zero when idle**; throughput ~$0.014–0.05/GB, storage ~$0.03–0.08/GB-mo (billed post-3×-replication) → low single digits/mo; $400/30-day signup credit | Real Kafka API, Schema Registry available, zero ops. Finite cheap-tier retention → the S3 archiver stays system-of-record. |
+| **Redpanda Serverless** | usage-based (ingress/egress/partitions/retention), no base cost; priced comparably to Confluent Basic; $100–300 trial credits | Kafka-compatible, 99.9% SLA, PrivateLink available on the cheap tier. Legit peer of Confluent here — pick on DX taste. Not "real" Apache Kafka internals, which matters only for the upskilling story. |
+| **Self-managed KRaft, 1 node** (`kafkaMode=selfhost`) | t4g.small + 20 GB EBS ≈ $15/mo | Maximum broker-ops learning; the phone's Outbox buffers through downtime. Do it deliberately, not the night before a trip. |
+| MSK Serverless / Provisioned | ~$547/mo base / min 3 brokers ~$460/mo | Ruled out at personal scale. |
+| **Flink — MSF, on-live** (default) | $0.11/KPU-hr, 2-KPU min, per-second billing → ~$5.30/live-day, $0 idle | Real Apache Flink, savepoint lifecycle practice built in. |
+| Confluent Cloud for Apache Flink | $0.21/CFU-hr | One vendor for bus+compute; only worth it if always-on stream compute emerges. |
+| Self-hosted Flink (Docker, `flink/dev/`) | $0 | Already required for local dev + retro batch runs. |
+| *Honesty row:* a Lambda could compute stays | ~$0 | Flink is here because learning Flink is a requirement; the on-live lifecycle keeps that honesty cheap. |
+
+### 16.4 Snowflake sidebar
+
+Snowflake is neither a graph nor a bus, so it can't replace Aura or Kafka here. Where it *could* slot: as an **analytics sink** — the Kafka connector or Snowpipe Streaming lands events in a RAW table, and Dynamic Tables give declarative incremental transforms (the batch cousin of the Flink job). The economics say not yet: warehouse credits (~$2–4/credit, and an XS warehouse burns 1 credit/hr while running) mean an hour of casual querying costs more than a day of this entire stack, and it's a second cloud with its own egress. **The zero-copy path instead (backlog):** evolve the S3 archive to **Iceberg** format — then Snowflake, Athena, or DuckDB can query the event log *in place*, no pipeline, no second copy, no transfer. That gets the résumé line without the invoice.
+
+### 16.5 Data-transfer map
+
+| Flow | Rate | Monthly reality |
+|---|---|---|
+| Phone → API GW (ingest) | inbound to AWS: free | $0 |
+| produce λ → Confluent (~1–2 GB/mo active) | AWS DTO $0.09/GB worst case (public path; less if same-region AWS-hosted) + Confluent's per-GB write | well under $1 |
+| Confluent → λ ESMs (3 groups, ~3–6 GB/mo) | inbound to AWS free; Confluent bills its own per-GB egress | ~$0.10–0.30 |
+| λ ↔ Aura (KB-scale queries; transfer bundled in Aura's price; instance on AWS us-east-1) | ~free | ~$0 |
+| S3 → CloudFront → browsers | free to 1 TB/mo | $0 even viral |
+| **S3 presigned → agents (MCP `get_event` images)** | standard DTO $0.09/GB after the account's free 100 GB | **the one real leak at viral scale** (~1,000 agents × 10 images × 1.5 MB ≈ 15 GB ≈ $1.35). FinOps action: switch attachment links to **CloudFront signed URLs** so this rides the free tier — promoted from backlog to do-when-convenient. |
+| OpenFreeMap tiles → browsers | their bill | $0 (be a good citizen — donate) |
+
+Rule of thumb: at KB envelopes and ≤ 2 MB compressed photos, transfer is noise. The design only springs a leak if full-resolution video enters the pipeline — which D-1 keeps out of scope.
+
+### 16.6 Monitoring, budgets, and guardrails (the machinery)
+
+1. **Tagging standard:** `project=wandering-os`, `stack=<WosXxx>`, `env=prod|ci` on every construct, enforced by a CDK Aspect with a **synth-time test that fails untagged resources** (TDD applies to FinOps too). Activate cost-allocation tags; save a Cost Explorer report grouped by `stack`.
+2. **AWS Budgets:** $60/mo — alerts at 50/80/100% of actual and 100% of forecast → email + SNS. Hard-review threshold $120; CloudWatch billing alarm at $150 as belt-and-suspenders.
+3. **Cost Anomaly Detection:** account monitor, alert on ≥ $10 impact.
+4. **Vendor-side limits:** Confluent billing alert at $10; Aura consumption checked in-console monthly; Anthropic workspace spend cap $10/mo.
+5. **`just cost-report`:** Cost Explorer API → last 30 days by stack, plus vendor line items pasted from consoles, plus the two **unit-economics KPIs: $/live-trip-day and $/published-trip**. If the platform can't publish a trip for single-digit dollars, something regressed.
+6. **Monthly ritual (first Friday, 15 min):** run cost-report; check DLT depth is zero (poison-message loops silently burn λ + Confluent reads); delete `test-` graph data and CI leftovers; eyeball the presigned-bytes metric; kill any §14 experiments left running.
+7. **Alarms (existing, restated):** DLT depth ≥ 1, consumer `OffsetLag` sustained, API 5xx rate, budget thresholds.
+
+### 16.7 Kill-switch runbook (ordered; if a bill spikes or virality bites)
+
+1. `just live-down` — Flink to $0 immediately.
+2. Raise live-publisher debounce 45 s → 5 min (cuts page regeneration and Confluent re-reads).
+3. Flip MCP attachment links to CloudFront signed URLs (zeroes S3 DTO).
+4. Rate-limit friend tokens at the MCP λ (env var, e.g. 60 req/hr/token).
+5. Pause the Aura instance — **the published pages keep serving**, because data.json is static and publishing never requires the graph to be up (§9.2). Only MCP and owner-mode inserts pause with it.
+6. Nuclear (never needed for a blog): CloudFront behavior swap to a static "back soon" page.
+
+### 16.8 Security
+
+32-byte random tokens stored as SHA-256 hashes in SSM; owner vs friend roles; friends reach only the MCP λ; graph creds (Aura) or IAM auth (Neptune) per D-3; buckets private behind CloudFront OAC; Anthropic + Confluent + Aura credentials in Secrets Manager; no secrets in repo or CDK context; GitHub deploys via OIDC only. Ops commands: `just deploy-core | deploy-api | live-up | live-down | replay | publish --trip | mint-token | cost-report | flash`. One structured JSON logger in `services/shared`.
+
+---
+
+## 17. WB-9 — Device intelligence (new iPhone — committed)
+
+Requires Apple Intelligence hardware (iPhone 15 Pro or later; the 12 Pro cannot run Apple Foundation Models — this block activates when the new phone arrives). All on-device outputs are **drafts the owner reviews** except tags. Envelope fields already reserved (§3.2), so no schema change.
+
+1. **Offline captioning** — FoundationModels drafts photo captions and audio-memo summaries in airplane mode / backcountry → `meta.draftCaption`, surfaced for one-tap accept/edit before send. The feature that matters where Starlink isn't up.
+2. **Auto-chapters** — hourly on-device summarization of the last hour's local events into a draft `note` (`meta.chapter = true`, graphed as `:Note:Derived`). A stream of fragments becomes a narrated day with zero typing.
+3. **Entity/tag extraction** — guided generation pulls tags/entities from note text pre-ingest → `meta.tags[]`; the same pre-resolution-layer pattern as the receptionist architecture, applied to travel, cheapening and sharpening graph writes.
+4. **End-Trip narrator** — drafts the trip summary from the full local event list, prefilled into the summary sheet.
+5. **SpeechAnalyzer transcription** — replace the audio capture's transcript path with the iOS 26 on-device analyzer; faster and better offline.
+
+Acceptance: airplane-mode day → captions/chapters queue and drain intact on reconnect; tags appear as node properties; narrator prefill edits cleanly.
+
+---
+
+## 18. Claude Code run plan
+
+### 18.1 Session order
+
+| Session | Blocks | When | Output |
+|---|---|---|---|
+| S0 | Scaffold repo + CLAUDE.md + justfile + CI skeletons + shared schema pkg | Tonight, ~45 min | compiling skeleton, green trivial CI |
+| S1 | WB-2 (Confluent mode) + WB-3 fast path | Tonight | phone on prod; **SF outbox drained into the graph** |
+| S2 | WB-1 (§4.1–4.7) + flash.sh | Flight | trips, maps, profiles, zones, inbox, blog tab |
+| S3 | WB-6 viewer + live mode vs fixtures | Flight | brushed-and-linked viewer locally |
+| S4 | WB-3 completion (splice, replay) + WB-4 MCP | Landed | friends can query |
+| S5 | WB-5 bot + interview | Landed | @bot round-trip |
+| S6 | Publishers (live + final) + publish "SF · Jun–Jul 2026" | Landed | first live post |
+| S7 | WB-7 importer + owner mode + first retro trip | Weekend | the back-catalog opens |
+| S8 | WB-8 Flink | Next week | stays + live stats |
+| S9 | WB-9 | New phone in hand | offline intelligence |
+
+S2/S3 build and test fully locally (Xcode; Vite + fixtures) — resilient to plane Wi-Fi. If Confluent signup drags tonight, it's a 10-minute detour, not a blocker; do not fall back to SQS — the bus is a design requirement.
+
+### 18.2 `CLAUDE.md` starter (repo root)
+
+```markdown
+# Wandering OS
+
+Field-data platform: iOS capture app → Kafka event bus → S3 archive + Neptune
+knowledge graph → MCP + bot + live-published trip pages. Spec: docs/PRD.md —
+read the relevant work-block section plus §2–§3 before any task.
+
+## Invariants (do not violate)
+- Kafka (wos.events.v1) is the only path between ingest and consumers; S3 is
+  the permanent archive; Neptune must always rebuild via `just replay`.
+- /v1/produce accepts the v0.1.0 app payload (PRD §3.2) forever — golden
+  fixtures prove it.
+- Device `createdAt` is authoritative for ordering; the graph-writer splice
+  path must keep both spines correct for out-of-order arrivals.
+- Friend-facing surfaces (MCP, published pages, live.json) never expose device
+  metadata or privacy-zone coordinates.
+- TDD: failing test first for services/, flink/, web/src/lib. Coverage gates
+  per PRD §15 are CI-blocking.
+- FinOps invariants (PRD §16): every resource tagged project/stack/env (synth
+  test enforces); budgets + anomaly alerts stay wired; no NAT gateways, no MSK;
+  any new always-on resource needs a §16.1 cost-table entry in the same PR.
+
+## Conventions
+- TypeScript server-side; zod schemas in services/shared are the single event
+  contract — import, never redefine. Flink is Java 17 + Gradle in flink/.
+- CDK: one stack per PRD §5.1 row; `cdk synth` green before any commit.
+- Kafka consumers are idempotent; every consumer ships a duplicate-delivery
+  test before its handler logic.
+- Graph dialect follows graphMode: aura (default) = full Cypher via
+  neo4j-driver executeRead/executeWrite; neptune = openCypher subset. All
+  access goes through services/shared/graph.ts. Integration tests hit the
+  AuraDB Free CI instance, tripId prefix `test-`, with teardown.
+- Swift: match existing app style; SwiftUI + SwiftData; no new deps unasked.
+
+## Commands
+just deploy-core | deploy-api | live-up | live-down | replay | publish --trip <id> | flash
+npm test --workspaces · cd web && npm run dev · ./gradlew -p flink test
+
+## Verify against docs (don't trust memory)
+Anthropic SDK/models: https://docs.claude.com/en/docs_site_map.md
+MCP SDK: modelcontextprotocol.io · Aura/neo4j-driver: neo4j.com/docs
+MSF + Neptune (if graphMode=neptune): AWS docs · Confluent ESM auth: AWS Lambda docs
+Confluent ESM auth: AWS Lambda self-managed-Kafka event source docs
+```
+
+### 18.3 Session prompts (copy-paste)
+
+- **S0:** "Read docs/PRD.md §2, §3, §13, §15. Scaffold the repo layout, CLAUDE.md, justfile, the four workflow skeletons, and services/shared with the zod event schema + golden legacy fixtures. TDD: schema tests first. Everything must build and CI must run green on a trivial PR."
+- **S1:** "Read PRD §2, §3, §5, §6.1–6.2, §16.2. Implement WosCore/Bus/Api/Graph stacks (kafkaMode=confluent, graphMode=aura), produce/consume/zones handlers, archiver, and the graph-writer fast path. I'll provision the AuraDB Pro instance (prod) and Free instance (CI) in the console and hand you the connection secrets. Tests first per §15 (Redpanda testcontainers for the bus path; splice/graph tests against Aura Free). Deploy, then post tools/fixtures/legacy-event.http and show me the trip in the graph."
+- **S2:** "Read PRD §3 and §4. In app/, implement §4.1–4.7 in order, one commit each, building after each; extract batch policy and zone filter as pure tested types first. Then write tools/flash.sh and app/README.md per §4.8. Flag conflicts with the existing code structure instead of forcing the spec."
+- **S3:** "Read PRD §9. Generate tools/fixtures.ts (live + archived variants), then build web/ against fixtures with your frontend-design skill. The brush-link invariant test and the live follow/detach Playwright test come first."
+- **S4–S9:** same pattern — cite the section, tests first, acceptance checklist green before done.
+
+---
+
+*End of PRD v1.1. The Outbox is still full. Session 1 empties it.*
