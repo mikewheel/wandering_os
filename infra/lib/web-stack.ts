@@ -185,7 +185,12 @@ export class WebStack extends Stack {
           selfManagedEventSource: {
             endpoints: { kafkaBootstrapServers: props.bus.bootstrapServers },
           },
-          selfManagedKafkaEventSourceConfig: { consumerGroupId: 'wos-live-publisher' },
+          // per-topic group: (endpoints, group) is the ESM identity — a
+          // duplicate group across topics 409s (see KafkaConsumer)
+          selfManagedKafkaEventSourceConfig: {
+            consumerGroupId:
+              index === 0 ? 'wos-live-publisher' : `wos-live-publisher-${topic.split('.')[1]}`,
+          },
           sourceAccessConfigurations: [
             { type: 'BASIC_AUTH', uri: props.bus.kafkaSecret.secretArn },
           ],

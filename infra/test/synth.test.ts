@@ -171,11 +171,11 @@ describe('WosGraphStack (PRD §5.1, D-3)', () => {
     const esms = templates.graph!.findResources('AWS::Lambda::EventSourceMapping')
     const topics = Object.values(esms).flatMap((esm) => esm.Properties.Topics)
     expect(topics.sort()).toEqual(['wos.derived.v1', 'wos.events.v1'])
-    for (const esm of Object.values(esms)) {
-      expect(esm.Properties.SelfManagedKafkaEventSourceConfig.ConsumerGroupId).toBe(
-        'wos-graph-writer',
-      )
-    }
+    // (endpoints, group) is the ESM identity — groups must be distinct per topic
+    const groups = Object.values(esms)
+      .map((esm) => esm.Properties.SelfManagedKafkaEventSourceConfig.ConsumerGroupId)
+      .sort()
+    expect(groups).toEqual(['wos-graph-writer', 'wos-graph-writer-derived'])
   })
 
   it('neptune mode: serverless 1–4 NCU with IAM auth in a NAT-less VPC', () => {

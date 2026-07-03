@@ -76,6 +76,12 @@ export class KafkaConsumer extends Construct {
       }),
     )
 
+    // Lambda identifies a self-managed-Kafka ESM by (endpoints, consumer
+    // group) — the topic is NOT part of the identity, so a second ESM with
+    // the same group 409s with AlreadyExists. Multi-topic consumers get a
+    // per-topic group suffix (deviation from the PRD §5.3 single-group
+    // sketch; offsets are per (group, topic) anyway, so semantics are
+    // unchanged).
     this.esms = props.topics.map(
       (topic, index) =>
         new lambda.CfnEventSourceMapping(this, index === 0 ? 'Esm' : `Esm${index}`, {
@@ -88,7 +94,12 @@ export class KafkaConsumer extends Construct {
           selfManagedEventSource: {
             endpoints: { kafkaBootstrapServers: props.bootstrapServers },
           },
-          selfManagedKafkaEventSourceConfig: { consumerGroupId: props.consumerGroupId },
+          selfManagedKafkaEventSourceConfig: {
+            consumerGroupId:
+              index === 0
+                ? props.consumerGroupId
+                : `${props.consumerGroupId}-${topic.split('.')[1] ?? index}`,
+          },
           sourceAccessConfigurations: [
             { type: 'BASIC_AUTH', uri: props.kafkaSecret.secretArn },
           ],
