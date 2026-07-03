@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import type { APIGatewayProxyEventV2 } from 'aws-lambda'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
@@ -7,6 +8,7 @@ import { randomUUID } from 'node:crypto'
 import type { Envelope, PrivacyZone } from '@wos/shared'
 import { writeEnvelope } from '@wos/graph-writer/src/writer.js'
 import { dockerUp, eid, makeEnvelope, startHarness, type Harness } from '@wos/graph-writer/test/harness.js'
+import { createMcpHandler } from '../src/handler.js'
 import { createWosMcpServer } from '../src/server.js'
 import { containsZoneCoord } from '../src/scrub.js'
 
@@ -377,5 +379,75 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('MCP tools against a se
         )
       }
     }
+  })
+
+  it('public tier end-to-end: an anonymous query_graph call over the λ handler is scrubbed', async () => {
+    // The full wire path a stranger takes once WOS_MCP_PUBLIC is on: no
+    // token, POST /mcp through the Function URL adapter, query_graph against
+    // the real graph — and the zone-interior row still does not exist.
+    const handler = createMcpHandler({
+      loadTokens: async () => [],
+      createServer: (role) =>
+        createWosMcpServer({
+          graph: harness.graph,
+          zones: { load: async () => [ZONE] },
+          presign: async (s3Key) => `https://assets.test/${s3Key}`,
+          role,
+        }),
+      publicAccess: true,
+      log: { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} },
+    })
+    const event = {
+      version: '2.0',
+      routeKey: '$default',
+      rawPath: '/mcp',
+      rawQueryString: '',
+      headers: {
+        host: 'travel.michaelwheeler.ai',
+        'content-type': 'application/json',
+        accept: 'application/json, text/event-stream',
+      },
+      requestContext: {
+        accountId: 'anonymous',
+        apiId: 'cf',
+        domainName: 'travel.michaelwheeler.ai',
+        domainPrefix: 'travel',
+        http: {
+          method: 'POST',
+          path: '/mcp',
+          protocol: 'HTTP/1.1',
+          sourceIp: '198.51.100.9',
+          userAgent: 'int-test',
+        },
+        requestId: 'req-int',
+        routeKey: '$default',
+        stage: '$default',
+        time: '',
+        timeEpoch: 0,
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 99,
+        method: 'tools/call',
+        params: {
+          name: 'query_graph',
+          arguments: {
+            cypher:
+              'MATCH (t:Trip {tripId:$tripId})-[:INCLUDES]->(g:Geo) RETURN g.lat AS lat, g.lon AS lon',
+            params: { tripId: TRIP },
+          },
+        },
+      }),
+      isBase64Encoded: false,
+    } as APIGatewayProxyEventV2
+    const response = await handler(event)
+    expect(response.statusCode).toBe(200)
+    const rpc = JSON.parse(response.body ?? 'null') as {
+      result: { isError?: boolean; content: { type: string; text: string }[] }
+    }
+    expect(rpc.result.isError).toBeFalsy()
+    const parsed = JSON.parse(rpc.result.content[0]!.text) as { rowCount: number; rows: unknown[] }
+    expect(parsed.rows).toHaveLength(4) // 5 Geo rows seeded, the zone-interior one absent
+    expect(containsZoneCoord(parsed.rows, [ZONE])).toBe(false)
   })
 })
