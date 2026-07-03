@@ -1,0 +1,111 @@
+import { CfnOutput, Duration, Stack, type StackProps } from 'aws-cdk-lib'
+import type { Construct } from 'constructs'
+import { join } from 'node:path'
+import type * as ec2 from 'aws-cdk-lib/aws-ec2'
+import * as iam from 'aws-cdk-lib/aws-iam'
+import * as lambda from 'aws-cdk-lib/aws-lambda'
+import { NodejsFunction, OutputFormat, type NodejsFunctionProps } from 'aws-cdk-lib/aws-lambda-nodejs'
+import { applyStandardTags } from './tags.js'
+import { servicesDir } from './bus-stack.js'
+import type { WosConfig } from './config.js'
+import type { CoreStack } from './core-stack.js'
+import type { GraphStack } from './graph-stack.js'
+
+export interface McpStackProps extends StackProps {
+  config: WosConfig
+  core: CoreStack
+  graph: GraphStack
+  /**
+   * Neptune parity: pass the graph VPC so the λ can reach the cluster
+   * endpoint. aura (default) needs no VPC at all — AuraDB is reached over the
+   * public internet.
+   */
+  vpc?: ec2.IVpc
+  /** neptune only: the cluster HTTPS endpoint (https://<cluster>:8182). */
+  neptuneEndpoint?: string
+  /**
+   * §16.7 kill switch #4: per-token requests/hour at the MCP λ. Omit (the
+   * default) for no limiting; set e.g. 60 when a bill spikes.
+   */
+  rateLimitPerHour?: number
+}
+
+/**
+ * WosMcpStack (PRD §5.1/§7): the always-on friend-facing MCP server — one
+ * stateless λ behind a Function URL. URL auth is NONE on purpose: bearer
+ * tokens (or ?token= for header-less clients) are enforced in-app, and the
+ * graph is read-only twice over (executeRead / read-only IAM + app denylist).
+ */
+export class McpStack extends Stack {
+  readonly fn: NodejsFunction
+  readonly functionUrl: lambda.FunctionUrl
+
+  constructor(scope: Construct, id: string, props: McpStackProps) {
+    super(scope, id, props)
+
+    const bundling: NodejsFunctionProps['bundling'] = {
+      format: OutputFormat.ESM,
+      target: 'node22',
+      sourceMap: true,
+      mainFields: ['module', 'main'],
+      banner:
+        "import { createRequire } from 'module'; const require = createRequire(import.meta.url);",
+    }
+
+    const environment: Record<string, string> = {
+      WOS_GRAPH_MODE: props.config.graphMode,
+      WOS_ZONES_TABLE: props.core.zonesTable.tableName,
+      WOS_ASSETS_BUCKET: props.core.assetsBucket.bucketName,
+      WOS_TOKENS_PARAM: props.core.tokensParam.parameterName,
+    }
+    if (props.rateLimitPerHour !== undefined) {
+      environment.WOS_RATE_LIMIT_PER_HOUR = String(props.rateLimitPerHour)
+    }
+    if (props.config.graphMode === 'aura') {
+      const secret = props.graph.graphSecret
+      if (!secret) throw new Error('graphMode=aura requires GraphStack.graphSecret')
+      environment.WOS_GRAPH_URI = secret.secretValueFromJson('uri').unsafeUnwrap()
+      environment.WOS_GRAPH_USER = secret.secretValueFromJson('username').unsafeUnwrap()
+      environment.WOS_GRAPH_PASSWORD = secret.secretValueFromJson('password').unsafeUnwrap()
+    } else {
+      if (!props.neptuneEndpoint) {
+        throw new Error('graphMode=neptune requires the neptuneEndpoint prop')
+      }
+      environment.WOS_NEPTUNE_ENDPOINT = props.neptuneEndpoint
+    }
+
+    this.fn = new NodejsFunction(this, 'McpFn', {
+      entry: join(servicesDir, 'mcp', 'src', 'handler.ts'),
+      handler: 'handler',
+      runtime: lambda.Runtime.NODEJS_22_X,
+      timeout: Duration.seconds(29), // tools cap graph queries at 10 s (§7.1)
+      memorySize: 512,
+      bundling,
+      environment,
+      ...(props.vpc ? { vpc: props.vpc } : {}), // aura: no VPC (§5.1)
+    })
+
+    props.core.zonesTable.grantReadData(this.fn)
+    props.core.assetsBucket.grantRead(this.fn) // presigned GETs are signed with this role (§7.3)
+    props.core.tokensParam.grantRead(this.fn)
+    props.graph.graphSecret?.grantRead(this.fn)
+    if (props.config.graphMode === 'neptune') {
+      // Read-only enforcement #2 for neptune: no WriteDataViaQuery (§7.1).
+      this.fn.addToRolePolicy(
+        new iam.PolicyStatement({
+          actions: ['neptune-db:connect', 'neptune-db:ReadDataViaQuery'],
+          resources: ['*'],
+        }),
+      )
+    }
+
+    // Bearer auth happens in-app — friends' MCP clients can't SigV4-sign.
+    this.functionUrl = this.fn.addFunctionUrl({
+      authType: lambda.FunctionUrlAuthType.NONE,
+    })
+
+    new CfnOutput(this, 'McpUrl', { value: this.functionUrl.url })
+
+    applyStandardTags(this)
+  }
+}
