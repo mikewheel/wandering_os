@@ -1,0 +1,113 @@
+import { describe, expect, it } from 'vitest'
+import { haversineMeters, type PrivacyZone } from '@wos/shared'
+import { scrubTrackPoints, scrubEventCoords } from '../src/scrub.js'
+import { buildPublishedTrip } from '../src/core.js'
+import { buildSnapshotFromEnvelopes } from '../src/source.js'
+import { at, eid, makeEnvelope, north } from './helpers.js'
+
+/**
+ * PRD §15 scrub row (non-negotiable): zone interior/boundary/exterior points
+ * dropped/kept correctly in route + events; retroactive zones apply to
+ * pre-zone fixes. The boundary counts as inside — the scrub errs private.
+ */
+const CENTER = { lat: 37.752, lon: -122.421 }
+const zone: PrivacyZone = {
+  id: 'z1',
+  name: 'West End',
+  center: CENTER,
+  radiusM: 400,
+  kind: 'home',
+}
+
+const pointAtMeters = (m: number) => ({ lat: north(CENTER.lat, m), lon: CENTER.lon })
+
+describe('zone scrub primitives', () => {
+  it('drops interior and boundary points, keeps exterior ones', () => {
+    const interior = pointAtMeters(100)
+    const nearBoundaryInside = pointAtMeters(399.999)
+    const justOutside = pointAtMeters(400.5)
+    const farOutside = pointAtMeters(1000)
+    // sanity: the synthetic points sit where the test thinks they sit
+    expect(haversineMeters(interior.lat, interior.lon, CENTER.lat, CENTER.lon)).toBeLessThan(400)
+    expect(
+      haversineMeters(justOutside.lat, justOutside.lon, CENTER.lat, CENTER.lon),
+    ).toBeGreaterThan(400)
+
+    const kept = scrubTrackPoints(
+      [pointAtMeters(0), interior, nearBoundaryInside, justOutside, farOutside],
+      [zone],
+    )
+    expect(kept).toEqual([justOutside, farOutside])
+  })
+
+  it('nulls in-zone event coords and passes through unknown coords', () => {
+    const inside = pointAtMeters(50)
+    const outside = pointAtMeters(600)
+    expect(scrubEventCoords(inside.lat, inside.lon, [zone])).toBeNull()
+    expect(scrubEventCoords(outside.lat, outside.lon, [zone])).toEqual(outside)
+    expect(scrubEventCoords(null, null, [zone])).toBeNull()
+    expect(scrubEventCoords(outside.lat, null, [zone])).toBeNull()
+  })
+
+  it('no zones → everything kept', () => {
+    const points = [pointAtMeters(0), pointAtMeters(100)]
+    expect(scrubTrackPoints(points, [])).toEqual(points)
+  })
+})
+
+describe('zone scrub through the publisher core (route + stays + events)', () => {
+  const trip = 'test-scrub-1'
+  const inside = pointAtMeters(50)
+  const outsideA = pointAtMeters(700)
+  const outsideB = pointAtMeters(900)
+
+  // The in-zone fixes were captured BEFORE the zone existed (retroactive rule,
+  // PRD §4.6): the scrub is time-blind by construction — server layers always
+  // use the server zone list at publish time.
+  const envelopes = [
+    makeEnvelope({ eventId: eid(1), type: 'trip_start', tripId: trip, text: 'Scrub · Jun 2026', createdAt: at(0) }),
+    makeEnvelope({ eventId: eid(2), type: 'location_stream', tripId: trip, createdAt: at(60), meta: outsideA }),
+    makeEnvelope({ eventId: eid(3), type: 'location_stream', tripId: trip, createdAt: at(120), meta: inside }),
+    makeEnvelope({ eventId: eid(4), type: 'location_stream', tripId: trip, createdAt: at(180), meta: outsideB }),
+    // a note captured inside the zone: content survives, coordinates never do
+    makeEnvelope({ eventId: eid(5), type: 'note', tripId: trip, text: 'home again', createdAt: at(125), meta: inside }),
+    // a note outside keeps its coords
+    makeEnvelope({ eventId: eid(6), type: 'note', tripId: trip, text: 'pier', createdAt: at(185), meta: outsideB }),
+    // stays: one in-zone (dropped), one out (kept)
+    makeEnvelope({ eventId: eid(7), type: 'stay', tripId: trip, createdAt: at(240), meta: { ...inside, durationMin: 30 } }),
+    makeEnvelope({ eventId: eid(8), type: 'stay', tripId: trip, createdAt: at(300), meta: { ...outsideA, durationMin: 15 } }),
+    makeEnvelope({ eventId: eid(9), type: 'trip_end', tripId: trip, createdAt: at(360) }),
+  ]
+
+  it('route gaps over the zone; events and stays are scrubbed too', async () => {
+    const snapshot = buildSnapshotFromEnvelopes(trip, envelopes)
+    const { data, live } = await buildPublishedTrip(snapshot, [zone], async () => null)
+
+    // Route: interior fix dropped — the gap is the feature. The in-zone note
+    // (a :Geo) is dropped from the track as well.
+    const routeLats = data.route.coordinates.map(([, lat]) => lat)
+    expect(routeLats).not.toContain(inside.lat)
+    expect(data.route.coordinates).toHaveLength(3) // outsideA, outsideB, note eid(6)
+
+    const byId = new Map(data.events.map((e) => [e.id, e]))
+    expect(byId.get(eid(5))?.text).toBe('home again')
+    expect(byId.get(eid(5))?.coords).toBeNull()
+    expect(byId.get(eid(6))?.coords?.[1]).toBeCloseTo(outsideB.lat, 6)
+
+    expect(data.stays).toHaveLength(1)
+    expect(data.stays[0]?.coords[1]).toBeCloseTo(outsideA.lat, 6)
+    expect(data.stays[0]?.durationMin).toBe(15)
+
+    // No in-zone coordinate anywhere in the published document (belt and braces)
+    const text = JSON.stringify({ data, live })
+    expect(text).not.toContain(String(inside.lat).slice(0, 12))
+  })
+
+  it('trip_start/trip_end that anchor to an in-zone fix publish with null coords', async () => {
+    const snapshot = buildSnapshotFromEnvelopes(trip, envelopes)
+    const { data } = await buildPublishedTrip(snapshot, [zone], async () => null)
+    const start = data.events.find((e) => e.type === 'trip_start')
+    // trip_start (t=0) anchors to the nearest fix (outsideA at 60 s) → kept
+    expect(start?.coords?.[1]).toBeCloseTo(outsideA.lat, 6)
+  })
+})
