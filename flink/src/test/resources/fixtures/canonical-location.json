@@ -1,0 +1,21 @@
+{
+  "schema": 1,
+  "eventId": "7C1D2E3F-4A5B-4C6D-8E9F-0A1B2C3D4E5F",
+  "type": "location",
+  "createdAt": "2026-06-03T18:31:44.006Z",
+  "tzOffsetMin": -420,
+  "tripId": "A1B2C3D4-0000-4111-8222-333344445555",
+  "streamSessionId": null,
+  "text": null,
+  "meta": {
+    "lat": 37.78392406041985,
+    "lon": -122.40103469417318,
+    "alt": 16.234519958496094,
+    "hAcc": 5.376028060913086,
+    "device": {
+      "appVersion": "0.1.0 (7)",
+      "idfv": "D1A2B3C4-E5F6-4A5B-8C9D-0E1F2A3B4C5D",
+      "model": "iPhone13,3"
+    }
+  }
+}

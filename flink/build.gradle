@@ -40,6 +40,15 @@ repositories {
     mavenCentral()
 }
 
+configurations.configureEach {
+    resolutionStrategy.capabilitiesResolution.withCapability('org.lz4:lz4-java') {
+        // flink-runtime 1.20.5 ships the at.yawk.lz4 fork of lz4-java; kafka-clients
+        // pulls the original org.lz4 artifact. Both declare the same capability —
+        // pick the highest version (the Flink-aligned fork) wherever both appear.
+        selectHighestVersion()
+    }
+}
+
 dependencies {
     // Provided by the Flink runtime (MSF, or `flink run` on the dev compose) — never bundled.
     compileOnly "org.apache.flink:flink-streaming-java:${flinkVersion}"
