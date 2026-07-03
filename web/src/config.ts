@@ -5,18 +5,35 @@
  *   ?trip=fixtures/sf-live       — trip base path (default: archived fixture)
  *   ?style=<url> | ?style=osm    — map style override (default: OpenFreeMap liberty)
  *   ?api=<base>                  — produce API base for owner mode
+ *   ?mcp=<url>                   — MCP endpoint shown in the footer
  *
- * plus VITE_MAP_STYLE / VITE_API_BASE at build time.
+ * plus VITE_MAP_STYLE / VITE_API_BASE / VITE_MCP_URL at build time.
  */
 
 export const LIBERTY_STYLE_URL = 'https://tiles.openfreemap.org/styles/liberty'
 export const DEFAULT_TRIP = 'fixtures/sf-archived'
 
+/**
+ * Owner-mode API base for production builds. Dev/fixture builds keep '' so a
+ * stray insert fails visibly (see lib/owner.ts) instead of writing to prod.
+ */
+export const DEFAULT_API_BASE = 'https://api.travel.michaelwheeler.ai'
+
 export interface ViewerConfig {
   /** Style URL, or the literal 'osm' for the raster fallback. */
   styleUrl: string
   apiBase: string
+  /** MCP endpoint for the footer; '' = derive `<origin>/mcp` at render time. */
+  mcpUrl: string
   tripPath: string
+}
+
+/** The slice of import.meta.env readConfig reads — injectable in tests. */
+export interface ConfigEnv {
+  PROD?: boolean
+  VITE_MAP_STYLE?: string
+  VITE_API_BASE?: string
+  VITE_MCP_URL?: string
 }
 
 /** Relative paths only — no traversal, no schemes. Bad input → default trip. */
@@ -29,13 +46,13 @@ export function sanitizeTripPath(raw: string | null | undefined): string {
   return trimmed === '' ? DEFAULT_TRIP : trimmed
 }
 
-export function readConfig(search: string): ViewerConfig {
+export function readConfig(search: string, env: ConfigEnv = import.meta.env): ViewerConfig {
   const q = new URLSearchParams(search)
-  const env = import.meta.env as Record<string, string | undefined>
   const styleParam = q.get('style') ?? env.VITE_MAP_STYLE ?? ''
   return {
     styleUrl: styleParam === '' ? LIBERTY_STYLE_URL : styleParam,
-    apiBase: q.get('api') ?? env.VITE_API_BASE ?? '',
+    apiBase: q.get('api') ?? env.VITE_API_BASE ?? (env.PROD ? DEFAULT_API_BASE : ''),
+    mcpUrl: q.get('mcp') ?? env.VITE_MCP_URL ?? '',
     tripPath: sanitizeTripPath(q.get('trip')),
   }
 }
