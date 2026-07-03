@@ -16,6 +16,12 @@ final class Event {
     var text: String?
     var metadataJSON: String?
 
+    // Trip context (stamped at capture, PRD §3.2 / §4.1).
+    var tripId: UUID?
+    var streamSessionId: UUID?
+    /// Minutes east of UTC at capture time (e.g. -420 for PDT).
+    var tzOffsetMin: Int?
+
     var blobFilename: String?
     var blobMIMEType: String?
     var blobByteCount: Int?
@@ -25,11 +31,16 @@ final class Event {
     var lastError: String?
     var remoteID: String?
     var sentAt: Date?
+    /// Consecutive failed delivery attempts — drives exponential backoff (§4.4).
+    var attemptCount: Int = 0
 
     init(type: EventType,
          createdAt: Date = Date(),
          text: String? = nil,
          metadata: [String: JSONValue]? = nil,
+         tripId: UUID? = nil,
+         streamSessionId: UUID? = nil,
+         tzOffsetMin: Int? = nil,
          blobFilename: String? = nil,
          blobMIMEType: String? = nil,
          blobByteCount: Int? = nil) {
@@ -39,6 +50,9 @@ final class Event {
         self.statusRaw = EventStatus.pending.rawValue
         self.text = text
         self.metadataJSON = metadata.flatMap(Self.encodeMetadata)
+        self.tripId = tripId
+        self.streamSessionId = streamSessionId
+        self.tzOffsetMin = tzOffsetMin
         self.blobFilename = blobFilename
         self.blobMIMEType = blobMIMEType
         self.blobByteCount = blobByteCount

@@ -1,12 +1,14 @@
 import SwiftUI
 import CoreLocation
 
-/// "Send a single location point" and "Start location tracking" workflows.
+/// "Send a single location point" and "Track location" (profile-based streaming).
 struct LocationCaptureView: View {
     @Environment(EventStore.self) private var store
     @Environment(EventProducer.self) private var producer
     @Environment(AppSettings.self) private var settings
     @Environment(LocationService.self) private var location
+    @Environment(LocationStreamEngine.self) private var engine
+    @Environment(PrivacyZoneStore.self) private var zoneStore
 
     @State private var isCapturing = false
 
@@ -31,10 +33,22 @@ struct LocationCaptureView: View {
                 Toggle(isOn: streamingBinding) {
                     Label("Track location", systemImage: "location.north.line.fill")
                 }
+                profilePicker
             } header: {
                 Text("Continuous tracking")
             } footer: {
-                Text("Streams a point every \(Int(settings.streamingInterval))s until switched off. \(location.sessionSampleCount) point\(location.sessionSampleCount == 1 ? "" : "s") captured this session.")
+                Text("Distance-based capture on the \(settings.locationProfile.label) profile; fixes upload as one batch per minute. Change the profile in Settings while idle.")
+            }
+
+            if engine.isStreaming {
+                Section("Session") {
+                    LabeledContent("State", value: engine.phase == .camped ? "Camped (auto)" : "Streaming")
+                    LabeledContent("Fixes this session", value: "\(engine.sessionFixCount)")
+                    LabeledContent("Buffered for upload", value: "\(engine.bufferedCount)")
+                    if let flushed = engine.lastFlushAt {
+                        LabeledContent("Last flush", value: flushed.formatted(date: .omitted, time: .standard))
+                    }
+                }
             }
 
             if let latest = location.latest {
@@ -46,7 +60,7 @@ struct LocationCaptureView: View {
                 }
             }
 
-            if let error = location.lastError {
+            if let error = location.lastError ?? engine.lastError {
                 Section {
                     Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
                 }
@@ -56,11 +70,21 @@ struct LocationCaptureView: View {
         .navigationBarTitleDisplayMode(.inline)
     }
 
+    @ViewBuilder private var profilePicker: some View {
+        @Bindable var settings = settings
+        Picker("Profile", selection: $settings.locationProfile) {
+            ForEach(LocationProfile.allCases) { profile in
+                Text(profile.label).tag(profile)
+            }
+        }
+        .disabled(engine.isStreaming)
+    }
+
     private var streamingBinding: Binding<Bool> {
         Binding(
-            get: { location.isStreaming },
+            get: { engine.isStreaming },
             set: { shouldStream in
-                if shouldStream { startStreaming() } else { location.stopStreaming() }
+                if shouldStream { engine.start() } else { engine.stop() }
             }
         )
     }
@@ -70,17 +94,17 @@ struct LocationCaptureView: View {
         defer { isCapturing = false }
         do {
             let fix = try await location.currentLocation()
+            // Capture-drop inside privacy zones (PRD §4.6) applies to single
+            // fixes too — the coordinate never enters the queue.
+            guard !zoneStore.filter.excludes(lat: fix.coordinate.latitude,
+                                             lon: fix.coordinate.longitude) else {
+                location.lastError = "Inside a privacy zone — fix not captured."
+                return
+            }
             let event = store.create(type: .location, metadata: LocationService.metadata(for: fix))
             await producer.trySend(event)
         } catch {
             location.lastError = error.localizedDescription
-        }
-    }
-
-    private func startStreaming() {
-        location.startStreaming(interval: settings.streamingInterval) { fix in
-            let event = store.create(type: .locationStream, metadata: LocationService.metadata(for: fix))
-            Task { await producer.trySend(event) }
         }
     }
 }

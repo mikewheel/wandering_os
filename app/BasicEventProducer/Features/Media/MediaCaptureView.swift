@@ -7,6 +7,7 @@ import AVFoundation
 struct MediaCaptureView: View {
     @Environment(EventStore.self) private var store
     @Environment(EventProducer.self) private var producer
+    @Environment(AppSettings.self) private var settings
     @Environment(\.dismiss) private var dismiss
 
     @State private var pendingImage: UIImage?
@@ -41,6 +42,15 @@ struct MediaCaptureView: View {
             Section("Caption / notes") {
                 TextField("Optional caption", text: $caption, axis: .vertical)
                     .lineLimit(1...4)
+            }
+
+            if settings.photoUploadOriginal, pendingImage != nil {
+                Section {
+                    Label("Uploading at original quality — the server rejects attachments over 4 MB. Switch to Optimized in Settings if the send fails.",
+                          systemImage: "exclamationmark.triangle")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                }
             }
         }
         .navigationTitle("Photo / Video")
@@ -98,15 +108,15 @@ struct MediaCaptureView: View {
         let text = caption.trimmingCharacters(in: .whitespacesAndNewlines)
         let captionOrNil = text.isEmpty ? nil : text
 
-        if let image = pendingImage, let data = image.jpegData(compressionQuality: 0.85) {
+        if let image = pendingImage, let jpeg = encodedJPEG(from: image) {
             let event = store.create(
                 type: .photo,
                 text: captionOrNil,
                 metadata: [
-                    "width": .int(Int(image.size.width * image.scale)),
-                    "height": .int(Int(image.size.height * image.scale)),
+                    "width": .int(jpeg.pixelWidth),
+                    "height": .int(jpeg.pixelHeight),
                 ],
-                blob: (data, "image/jpeg", "jpg")
+                blob: (jpeg.data, "image/jpeg", "jpg")
             )
             await producer.trySend(event)
             dismiss()
@@ -125,6 +135,16 @@ struct MediaCaptureView: View {
             await producer.trySend(event)
             dismiss()
         }
+    }
+
+    /// Compression default ON (PRD §4.4 / D-1): 2048 px long edge, JPEG q≈0.8.
+    /// "Original" re-encodes at high quality without downscaling.
+    private func encodedJPEG(from image: UIImage) -> (data: Data, pixelWidth: Int, pixelHeight: Int)? {
+        if settings.photoUploadOriginal {
+            guard let data = image.jpegData(compressionQuality: 0.95) else { return nil }
+            return (data, Int(image.size.width * image.scale), Int(image.size.height * image.scale))
+        }
+        return ImageOptimizer.optimizedJPEG(from: image)
     }
 
     /// Copy a picker-provided temp video into our own temp dir so it survives
