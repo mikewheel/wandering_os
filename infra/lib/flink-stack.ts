@@ -77,12 +77,18 @@ export class FlinkStack extends Stack {
           propertyGroups: [
             {
               propertyGroupId: 'wos.flink',
+              // Keys MUST match what JobConfig.java reads (bootstrap.servers,
+              // source.topic, sink.topic, group.id, sasl.username/password).
+              // The SASL pair can't reference Secrets Manager here — the job
+              // reads plain runtime properties — so live-up (or the console)
+              // sets the real values after Confluent signup.
               propertyMap: {
-                'kafka.bootstrap.servers': props.config.confluentBootstrap,
-                'kafka.secret.arn': props.bus.kafkaSecret.secretArn,
+                'bootstrap.servers': props.config.confluentBootstrap,
                 'source.topic': 'wos.events.v1',
                 'sink.topic': 'wos.derived.v1',
-                'consumer.group': 'wos-flink',
+                'group.id': 'wos-flink',
+                'sasl.username': 'set-after-confluent-signup',
+                'sasl.password': 'set-after-confluent-signup',
               },
             },
           ],

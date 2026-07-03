@@ -55,17 +55,20 @@ class Handler(BaseHTTPRequestHandler):
         if match:
             boundary = match.group(1).strip().encode()
             for headers, payload in _split_multipart(body, boundary):
-                if 'name="event"' in headers:
+                # v0.1.0 sends `event` + `blob`; the canonical §3.2 transport
+                # sends `event`/`events` + `attachment` — accept both dialects.
+                if 'name="event"' in headers or 'name="events"' in headers:
+                    label = "events" if 'name="events"' in headers else "event"
                     try:
-                        print("event:", json.dumps(json.loads(payload), indent=2))
+                        print(f"{label}:", json.dumps(json.loads(payload), indent=2))
                     except json.JSONDecodeError:
-                        print("event (raw):", payload[:500])
-                elif 'name="blob"' in headers:
+                        print(f"{label} (raw):", payload[:500])
+                elif 'name="blob"' in headers or 'name="attachment"' in headers:
                     os.makedirs(BLOB_DIR, exist_ok=True)
                     name = f"blob-{uuid.uuid4().hex}.bin"
                     with open(os.path.join(BLOB_DIR, name), "wb") as fh:
                         fh.write(payload)
-                    print(f"blob: saved {name} ({len(payload)} bytes)")
+                    print(f"attachment: saved {name} ({len(payload)} bytes)")
         else:
             print("body:", body[:500])
 

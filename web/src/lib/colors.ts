@@ -8,6 +8,7 @@ export const TYPE_COLORS: Record<EvType, string> = {
   bot_reply: '#6BCB77',
   trip_start: '#3EB8A5',
   trip_end: '#E05C5C',
+  trip_summary: '#3EB8A5',
 }
 
 /** Route polyline: neutral warm gray, drawn at 80% opacity. */
@@ -23,6 +24,7 @@ const LABELS: Record<EvType, string> = {
   bot_reply: 'Bot',
   trip_start: 'Trip start',
   trip_end: 'Trip end',
+  trip_summary: 'Trip summary',
 }
 
 export const typeLabel = (t: EvType): string => LABELS[t] ?? t
