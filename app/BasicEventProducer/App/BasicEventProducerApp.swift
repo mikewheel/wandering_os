@@ -28,6 +28,10 @@ struct BasicEventProducerApp: App {
         producer.flushBufferedFixes = { [weak streamEngine] in
             await streamEngine?.flushOnCapture()
         }
+        let inbox = InboxService(settings: settings, trips: trips)
+        producer.onDelivered = { [weak inbox] in
+            inbox?.pollSoon()
+        }
 
         self.container = container
         _settings = State(initialValue: settings)
@@ -36,7 +40,7 @@ struct BasicEventProducerApp: App {
         _producer = State(initialValue: producer)
         _location = State(initialValue: LocationService())
         _streamEngine = State(initialValue: streamEngine)
-        _inbox = State(initialValue: InboxService(settings: settings))
+        _inbox = State(initialValue: inbox)
     }
 
     var body: some Scene {

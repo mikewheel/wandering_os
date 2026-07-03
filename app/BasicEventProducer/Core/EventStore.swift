@@ -91,6 +91,13 @@ final class EventStore {
         save()
     }
 
+    /// Fetch a single event by id (bot_reply `replyTo` lookups, PRD §4.5).
+    func event(withId id: UUID) -> Event? {
+        var descriptor = FetchDescriptor<Event>(predicate: #Predicate { $0.id == id })
+        descriptor.fetchLimit = 1
+        return (try? context.fetch(descriptor))?.first
+    }
+
     func events(matching statuses: [EventStatus]) -> [Event] {
         let wanted = Set(statuses.map(\.rawValue))
         let descriptor = FetchDescriptor<Event>(sortBy: [SortDescriptor(\.createdAt)])

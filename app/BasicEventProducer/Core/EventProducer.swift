@@ -33,6 +33,10 @@ final class EventProducer {
     /// event goes out (PRD §4.3 — piggyback on the same radio wake).
     @ObservationIgnored var flushBufferedFixes: (() async -> Void)?
 
+    /// Fired after each successful delivery — the Inbox polls soon after
+    /// (PRD §4.5), catching bot replies without waiting for the timer.
+    @ObservationIgnored var onDelivered: (() -> Void)?
+
     /// Attachments above this ride Wi-Fi only when the setting is on (§4.4).
     static let wifiOnlyThresholdBytes = 2 * 1024 * 1024
 
@@ -152,6 +156,7 @@ final class EventProducer {
         if let remoteID { event.remoteID = remoteID }
         nextAttemptAt.removeValue(forKey: event.id)
         store.save()
+        onDelivered?()
     }
 
     /// Failure bookkeeping: exponential backoff + jitter per event (§4.4).
