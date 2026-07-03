@@ -125,6 +125,19 @@ Two more places want an owner token:
    cd infra && npx cdk deploy WosBotStack --require-approval never
    ```
 
+   The mint script doesn't print that ARN — it's a CloudFormation stack
+   output. Fetch it with:
+
+   ```bash
+   aws cloudformation describe-stacks --stack-name WosBotStack \
+     --query "Stacks[0].Outputs[?OutputKey=='OwnerTokenSecretArn'].OutputValue" \
+     --output text
+   ```
+
+   or in the console (wandering_os account, us-east-1):
+   **CloudFormation → Stacks → WosBotStack → Outputs**, or Secrets Manager →
+   the `OwnerToken…` secret with the responder description above.
+
 ## 3. Log in on the phone
 
 App → **Settings** tab (labels as they appear on screen):
