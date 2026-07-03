@@ -24,6 +24,8 @@ final class LocationStreamEngine: NSObject, @preconcurrency CLLocationManagerDel
     private(set) var bufferedCount = 0
     private(set) var lastFlushAt: Date?
     private(set) var currentSessionId: UUID?
+    /// Fixes suppressed inside privacy zones this session (PRD §4.6).
+    private(set) var sessionDroppedCount = 0
     var lastError: String?
 
     var isStreaming: Bool { phase != .idle }
@@ -37,6 +39,7 @@ final class LocationStreamEngine: NSObject, @preconcurrency CLLocationManagerDel
     @ObservationIgnored private let settings: AppSettings
     @ObservationIgnored private let store: EventStore
     @ObservationIgnored private let producer: EventProducer
+    @ObservationIgnored private let zones: PrivacyZoneStore
 
     @ObservationIgnored private var updatesTask: Task<Void, Never>?
     @ObservationIgnored private var flushTimerTask: Task<Void, Never>?
@@ -45,15 +48,18 @@ final class LocationStreamEngine: NSObject, @preconcurrency CLLocationManagerDel
     @ObservationIgnored private var oldestBufferedAt: Date?
     @ObservationIgnored private var lastEmitted: CLLocation?
     @ObservationIgnored private var lowSpeedSince: Date?
+    @ObservationIgnored private var campStartedAt: Date?
+    @ObservationIgnored private var campLocation: CLLocation?
     @ObservationIgnored private let motionManager = CMMotionActivityManager()
     /// Wakes the engine from camp on a significant location change; also carries
     /// the background-location flags the PRD asks for.
     @ObservationIgnored private let wakeManager = CLLocationManager()
 
-    init(settings: AppSettings, store: EventStore, producer: EventProducer) {
+    init(settings: AppSettings, store: EventStore, producer: EventProducer, zones: PrivacyZoneStore) {
         self.settings = settings
         self.store = store
         self.producer = producer
+        self.zones = zones
         super.init()
         wakeManager.delegate = self
     }
@@ -71,6 +77,7 @@ final class LocationStreamEngine: NSObject, @preconcurrency CLLocationManagerDel
 
         currentSessionId = UUID()   // fresh streamSessionId per session (PRD §4.1)
         sessionFixCount = 0
+        sessionDroppedCount = 0
         lastError = nil
         lastEmitted = nil
         lowSpeedSince = nil
@@ -126,6 +133,13 @@ final class LocationStreamEngine: NSObject, @preconcurrency CLLocationManagerDel
 
     private func handle(_ fix: CLLocation) {
         updateCampDwell(with: fix)
+
+        // Client capture-drop (PRD §4.6): fixes inside any privacy zone are
+        // never queued. The route gap is the feature.
+        if zones.filter.excludes(lat: fix.coordinate.latitude, lon: fix.coordinate.longitude) {
+            sessionDroppedCount += 1
+            return
+        }
 
         // Engine-side distance filter (liveUpdates has no distanceFilter knob).
         if let lastEmitted, fix.distance(from: lastEmitted) < settings.locationProfile.distanceFilterMeters {
@@ -200,6 +214,8 @@ final class LocationStreamEngine: NSObject, @preconcurrency CLLocationManagerDel
         guard phase == .streaming else { return }
         phase = .camped
         lowSpeedSince = nil
+        campStartedAt = Date()
+        campLocation = fix
         updatesTask?.cancel()
         updatesTask = nil
         Task { await flush() }
@@ -227,6 +243,22 @@ final class LocationStreamEngine: NSObject, @preconcurrency CLLocationManagerDel
         wakeManager.stopMonitoringSignificantLocationChanges()
         motionManager.stopActivityUpdates()
         lowSpeedSince = nil
+        registerOvernightCampIfNeeded()
+    }
+
+    /// PRD §4.6 creation path 3: an overnight camp dwell (> 6 h spanning
+    /// 00:00–05:00 local) queues an auto-prompt for the next foreground.
+    private func registerOvernightCampIfNeeded() {
+        defer {
+            campStartedAt = nil
+            campLocation = nil
+        }
+        guard let start = campStartedAt, let campFix = campLocation,
+              OvernightDwell.qualifies(start: start, end: Date()) else { return }
+        Task { [zones] in
+            let locality = await ReverseGeocoder.locality(for: campFix)
+            zones.registerOvernightCamp(at: campFix.coordinate, locality: locality)
+        }
     }
 
     // MARK: CLLocationManagerDelegate (camp wake)

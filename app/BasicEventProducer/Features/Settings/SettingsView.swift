@@ -79,6 +79,18 @@ struct SettingsView: View {
                     Text("Distance-based capture; fixes upload as one batch every 60 s / 20 fixes. Camp mode engages automatically after 5 min without movement.")
                 }
 
+                Section {
+                    NavigationLink {
+                        PrivacyZonesView()
+                    } label: {
+                        Label("Privacy zones", systemImage: "shield.lefthalf.filled")
+                    }
+                } header: {
+                    Text("Privacy")
+                } footer: {
+                    Text("Fixes inside a zone are dropped at capture and never queued.")
+                }
+
                 Section("About") {
                     LabeledContent("App version", value: DeviceContext.appVersion)
                     LabeledContent("Device", value: DeviceContext.modelIdentifier)

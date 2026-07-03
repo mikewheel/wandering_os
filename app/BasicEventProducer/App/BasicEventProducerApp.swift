@@ -10,6 +10,7 @@ struct BasicEventProducerApp: App {
     @State private var producer: EventProducer
     @State private var location: LocationService
     @State private var streamEngine: LocationStreamEngine
+    @State private var zones: PrivacyZoneStore
     @State private var inbox: InboxService
 
     init() {
@@ -24,7 +25,9 @@ struct BasicEventProducerApp: App {
         let store = EventStore(context: container.mainContext, settings: settings, trips: trips)
         store.resetInterruptedSends()
         let producer = EventProducer(settings: settings, store: store)
-        let streamEngine = LocationStreamEngine(settings: settings, store: store, producer: producer)
+        let zones = PrivacyZoneStore(settings: settings)
+        let streamEngine = LocationStreamEngine(settings: settings, store: store,
+                                                producer: producer, zones: zones)
         producer.flushBufferedFixes = { [weak streamEngine] in
             await streamEngine?.flushOnCapture()
         }
@@ -40,6 +43,7 @@ struct BasicEventProducerApp: App {
         _producer = State(initialValue: producer)
         _location = State(initialValue: LocationService())
         _streamEngine = State(initialValue: streamEngine)
+        _zones = State(initialValue: zones)
         _inbox = State(initialValue: inbox)
     }
 
@@ -52,6 +56,7 @@ struct BasicEventProducerApp: App {
                 .environment(producer)
                 .environment(location)
                 .environment(streamEngine)
+                .environment(zones)
                 .environment(inbox)
         }
         .modelContainer(container)

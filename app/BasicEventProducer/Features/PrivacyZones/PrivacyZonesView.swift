@@ -1,0 +1,121 @@
+import SwiftUI
+import MapKit
+
+/// Privacy-zone management (Settings → Privacy zones): long-press the map to
+/// drop a zone, list/edit/delete existing ones, and see sync state (PRD §4.6).
+struct PrivacyZonesView: View {
+    @Environment(PrivacyZoneStore.self) private var zoneStore
+    @Environment(LocationService.self) private var location
+
+    @State private var draftCenter: CLLocationCoordinate2D?
+    @State private var editingZone: PrivacyZone?
+
+    var body: some View {
+        List {
+            Section {
+                zoneMap
+                    .frame(height: 320)
+                    .listRowInsets(EdgeInsets())
+            } footer: {
+                Text("Long-press the map to create a zone. Fixes inside a zone are never captured — the route gap is the feature.")
+            }
+
+            Section("Zones") {
+                if zoneStore.zones.isEmpty {
+                    Text("No zones yet. Add your home first.")
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(zoneStore.zones) { zone in
+                        Button { editingZone = zone } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: zone.kind.systemImage)
+                                    .foregroundStyle(.tint)
+                                    .frame(width: 26)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(zone.name).foregroundStyle(.primary)
+                                    Text("\(zone.kind.label) · \(Int(zone.radiusM)) m radius")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    }
+                    .onDelete { offsets in
+                        for index in offsets { zoneStore.remove(zoneStore.zones[index]) }
+                    }
+                }
+            }
+
+            Section {
+                Button("Sync now") { Task { await zoneStore.push() } }
+                    .disabled(zoneStore.zonesURL == nil || zoneStore.isSyncing)
+            } footer: {
+                syncFooter
+            }
+        }
+        .navigationTitle("Privacy zones")
+        .navigationBarTitleDisplayMode(.inline)
+        .sheet(item: $draftCenter) { center in
+            ZoneEditorSheet(center: center) { zone in zoneStore.add(zone) }
+        }
+        .sheet(item: $editingZone) { zone in
+            ZoneEditorSheet(zone: zone) { updated in zoneStore.update(updated) }
+        }
+    }
+
+    private var zoneMap: some View {
+        MapReader { proxy in
+            Map(initialPosition: initialPosition) {
+                ForEach(zoneStore.zones) { zone in
+                    let coordinate = CLLocationCoordinate2D(latitude: zone.center.lat,
+                                                            longitude: zone.center.lon)
+                    MapCircle(center: coordinate, radius: zone.radiusM)
+                        .foregroundStyle(.red.opacity(0.18))
+                        .stroke(.red.opacity(0.6), lineWidth: 1.5)
+                    Marker(zone.name, systemImage: zone.kind.systemImage, coordinate: coordinate)
+                        .tint(.red)
+                }
+            }
+            .gesture(
+                LongPressGesture(minimumDuration: 0.4)
+                    .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .local))
+                    .onEnded { value in
+                        guard case .second(true, let drag) = value,
+                              let point = drag?.location,
+                              let coordinate = proxy.convert(point, from: .local) else { return }
+                        draftCenter = coordinate
+                    }
+            )
+        }
+    }
+
+    private var initialPosition: MapCameraPosition {
+        if let zone = zoneStore.zones.first {
+            return .region(MKCoordinateRegion(
+                center: CLLocationCoordinate2D(latitude: zone.center.lat, longitude: zone.center.lon),
+                latitudinalMeters: zone.radiusM * 6, longitudinalMeters: zone.radiusM * 6))
+        }
+        if let fix = location.latest {
+            return .region(MKCoordinateRegion(center: fix.coordinate,
+                                              latitudinalMeters: 3000, longitudinalMeters: 3000))
+        }
+        return .automatic
+    }
+
+    @ViewBuilder private var syncFooter: some View {
+        if zoneStore.zonesURL == nil {
+            Text("Set a produce endpoint to sync zones to the server (PUT /v1/privacy-zones).")
+        } else if let error = zoneStore.lastSyncError {
+            Text("Sync failed: \(error)")
+        } else if let synced = zoneStore.lastSyncedAt {
+            Text("Synced \(synced.formatted(date: .omitted, time: .standard))")
+        } else {
+            Text("Zones sync as a full list with the owner token.")
+        }
+    }
+}
+
+/// Lets `CLLocationCoordinate2D` drive a `.sheet(item:)`.
+extension CLLocationCoordinate2D: @retroactive Identifiable {
+    public var id: String { "\(latitude),\(longitude)" }
+}

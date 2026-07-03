@@ -8,6 +8,7 @@ struct LocationCaptureView: View {
     @Environment(AppSettings.self) private var settings
     @Environment(LocationService.self) private var location
     @Environment(LocationStreamEngine.self) private var engine
+    @Environment(PrivacyZoneStore.self) private var zoneStore
 
     @State private var isCapturing = false
 
@@ -93,6 +94,13 @@ struct LocationCaptureView: View {
         defer { isCapturing = false }
         do {
             let fix = try await location.currentLocation()
+            // Capture-drop inside privacy zones (PRD §4.6) applies to single
+            // fixes too — the coordinate never enters the queue.
+            guard !zoneStore.filter.excludes(lat: fix.coordinate.latitude,
+                                             lon: fix.coordinate.longitude) else {
+                location.lastError = "Inside a privacy zone — fix not captured."
+                return
+            }
             let event = store.create(type: .location, metadata: LocationService.metadata(for: fix))
             await producer.trySend(event)
         } catch {
