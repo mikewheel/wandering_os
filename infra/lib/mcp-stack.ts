@@ -97,8 +97,11 @@ export class McpStack extends Stack {
       environment,
       // a public endpoint must not be able to soak the account's concurrency
       // (or the fixed-capacity graph) — WAF rate rules are the front line,
-      // this is the backstop
-      reservedConcurrentExecutions: 10,
+      // this is the opt-in backstop (off until the account's concurrency
+      // ceiling is raised; fresh accounts can't reserve below the floor)
+      ...(props.config.mcpReservedConcurrency !== undefined
+        ? { reservedConcurrentExecutions: props.config.mcpReservedConcurrency }
+        : {}),
       ...(props.vpc ? { vpc: props.vpc } : {}), // aura: no VPC (§5.1)
     })
 

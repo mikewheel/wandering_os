@@ -135,3 +135,17 @@ just live-down    # stop WITH savepoint → $0
 4. Rate-limit friend tokens (`WOS_RATE_LIMIT_PER_HOUR` on the MCP λ)
 5. Pause the Aura instance — published pages keep serving (data.json is static)
 6. Nuclear: CloudFront behavior swap to a static "back soon" page
+
+## Fresh-account limits (day 2)
+
+A brand-new AWS account starts with a **low Lambda concurrency ceiling**, so
+`mcpReservedConcurrency` is left unset (the WAF rate rule on `/mcp` is the
+front-line control). Once you've requested a concurrency-limit increase
+(Service Quotas → Lambda → "Concurrent executions", or it rises with usage),
+set it to re-enable the flood backstop:
+
+```bash
+# infra/cdk.json context, or -c on deploy
+npx cdk deploy WosMcpStack -c mcpReservedConcurrency=25
+```
+

@@ -276,14 +276,24 @@ describe('public MCP + custom domain (owner decisions, 2026-07-03)', () => {
     })
   })
 
-  it('the MCP λ is public-flagged, origin-locked, and concurrency-capped', () => {
+  it('the MCP λ is public-flagged and origin-locked; concurrency cap is opt-in', () => {
     const fns = templates.mcp!.findResources('AWS::Lambda::Function')
     const mcpFn = Object.values(fns).find(
       (fn) => fn.Properties.Environment?.Variables?.WOS_MCP_PUBLIC !== undefined,
     )!
     expect(mcpFn.Properties.Environment.Variables.WOS_MCP_PUBLIC).toBe('true')
     expect(mcpFn.Properties.Environment.Variables.WOS_ORIGIN_VERIFY).toBeDefined()
-    expect(mcpFn.Properties.ReservedConcurrentExecutions).toBe(10)
+    // unset by default (fresh accounts can't reserve below the 10-unreserved floor)
+    expect(mcpFn.Properties.ReservedConcurrentExecutions).toBeUndefined()
+  })
+
+  it('mcpReservedConcurrency context turns the backstop on', () => {
+    const capped = makeApp({ mcpReservedConcurrency: '25' })
+    const fns = Template.fromStack(capped.mcp).findResources('AWS::Lambda::Function')
+    const mcpFn = Object.values(fns).find(
+      (fn) => fn.Properties.Environment?.Variables?.WOS_MCP_PUBLIC !== undefined,
+    )!
+    expect(mcpFn.Properties.ReservedConcurrentExecutions).toBe(25)
   })
 
   it('mcpPublic=false flips the flag off', () => {
