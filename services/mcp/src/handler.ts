@@ -75,7 +75,12 @@ function toWebRequest(event: APIGatewayProxyEventV2): Request {
   }
   const host = event.headers?.host ?? event.requestContext.domainName
   const query = event.rawQueryString ? `?${event.rawQueryString}` : ''
-  const url = `https://${host}${event.rawPath}${query}`
+  // Path-agnostic on purpose: behind CloudFront the server is mounted at
+  // /mcp and the path is forwarded verbatim, direct Function URL calls hit
+  // /. The streamable-HTTP transport never inspects the path, so any POST
+  // path serves; `|| '/'` just keeps the URL constructor happy if a proxy
+  // hands us an empty rawPath.
+  const url = `https://${host}${event.rawPath || '/'}${query}`
   const body =
     event.body === undefined
       ? undefined

@@ -54,6 +54,7 @@ function makeEvent(
     headers?: Record<string, string>
     query?: string
     sourceIp?: string
+    rawPath?: string
   } = {},
 ): APIGatewayProxyEventV2 {
   const method = overrides.method ?? 'POST'
@@ -61,7 +62,7 @@ function makeEvent(
   return {
     version: '2.0',
     routeKey: '$default',
-    rawPath: '/',
+    rawPath: overrides.rawPath ?? '/',
     rawQueryString,
     headers: {
       host: 'abc123.lambda-url.us-east-1.on.aws',
@@ -382,6 +383,33 @@ describe('origin verification (WOS_ORIGIN_VERIFY)', () => {
     const handler = createMcpHandler(makeDeps())
     const result = await handler(
       makeEvent({ body: INITIALIZE, headers: { ...authed, 'x-origin-verify': 'anything' } }),
+    )
+    expect(result.statusCode).toBe(200)
+  })
+})
+
+describe('path tolerance (mounted at /mcp behind CloudFront)', () => {
+  it.each(['/', '/mcp', '/mcp/'])('serves POST %s', async (rawPath) => {
+    const handler = createMcpHandler(makeDeps())
+    const result = await handler(
+      makeEvent({
+        body: INITIALIZE,
+        rawPath,
+        headers: { authorization: `Bearer ${FRIEND_TOKEN}` },
+      }),
+    )
+    expect(result.statusCode).toBe(200)
+    expect(bodyOf(result)).toMatchObject({ result: { serverInfo: { name: 'wandering-os' } } })
+  })
+
+  it('tolerates an empty rawPath from a misbehaving proxy', async () => {
+    const handler = createMcpHandler(makeDeps())
+    const result = await handler(
+      makeEvent({
+        body: INITIALIZE,
+        rawPath: '',
+        headers: { authorization: `Bearer ${FRIEND_TOKEN}` },
+      }),
     )
     expect(result.statusCode).toBe(200)
   })
