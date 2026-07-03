@@ -9,7 +9,8 @@ archives import retroactively as first-class trips.
 
 Full spec: **[docs/PRD.md](docs/PRD.md)** (v1.2) · working agreements:
 [CLAUDE.md](CLAUDE.md) · graph queries: [docs/queries.md](docs/queries.md) ·
-go-live: [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)
+go-live: [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) · day-2 (tokens, logins,
+first trip): [docs/GETTING_STARTED.md](docs/GETTING_STARTED.md)
 
 ```
 phone → POST /v1/produce → Kafka wos.events.v1 ─┬→ archiver → S3 (system of record)
@@ -32,7 +33,7 @@ graph → MCP server (always-on) → friends' AI clients
 | `services/mcp` | always-on MCP server (8 tools, prompts, privacy scrub) | vitest + container |
 | `services/responder` | `@bot` replies with vision + interview mode | vitest, mocked Anthropic |
 | `services/live-publisher` · `services/publisher` | live + final-pass publishing, EXIF strip, zone scrub | vitest + exiftool |
-| `web/` | brushed-and-linked trip viewer (MapLibre), live + owner modes | vitest (54) + Playwright (5) |
+| `web/` | brushed-and-linked trip viewer (MapLibre), live + owner modes | vitest (63) + Playwright (5) |
 | `flink/` | `wos-stream-intelligence`: stay detector + live stats (Java 17 → 11 bytecode for MSF) | JUnit MiniCluster (27) |
 | `infra/` | CDK stacks per PRD §5.1 with FinOps guardrails | synth tests |
 | `tools/` | replay · import-photos · fixtures · mint-token · flash.sh · cost-report | vitest |
@@ -47,14 +48,16 @@ tools/flash.sh                # build + install + launch on a connected iPhone
 ```
 
 Deploying for real (Confluent + AuraDB + AWS) is a ~30-minute operator
-runbook: [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
+runbook: [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md). Everything after the
+deploy — tokens, phone/browser login, the first trip — is
+[docs/GETTING_STARTED.md](docs/GETTING_STARTED.md).
 
 ## Ask Mike's trips anything (friends)
 
-Connect once (token from Mike):
+Connect once — reads are public, no token needed:
 
 ```bash
-claude mcp add --transport http wandering-os <mcp-url> --header "Authorization: Bearer <token>"
+claude mcp add --transport http wandering-os https://travel.michaelwheeler.ai/mcp
 ```
 
 Then try (the full 22-prompt book is in PRD §12; the top eight ship as
@@ -75,4 +78,5 @@ All work blocks WB-1 … WB-8 are implemented and tested. **WB-9 (on-device
 intelligence) is deliberately not built** — it requires Apple Intelligence
 hardware (iPhone 15 Pro+); the envelope fields it needs (`meta.draftCaption`,
 `meta.tags`) are already reserved. First deploy + the SF-outbox drain are
-operator steps (see the runbook).
+operator steps (see the runbook, then
+[docs/GETTING_STARTED.md](docs/GETTING_STARTED.md)).
