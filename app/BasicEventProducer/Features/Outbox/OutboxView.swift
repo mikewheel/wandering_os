@@ -24,11 +24,26 @@ struct OutboxView: View {
 
                         ForEach(tripGroups) { group in
                             Section(group.title) {
-                                ForEach(group.events) { event in
-                                    NavigationLink { EventDetailView(event: event) } label: { EventRow(event: event) }
+                                ForEach(group.rows) { row in
+                                    switch row {
+                                    case .single(let event):
+                                        NavigationLink { EventDetailView(event: event) } label: {
+                                            EventRow(event: event)
+                                        }
+                                    case .session(let session):
+                                        NavigationLink { StreamSessionDetailView(session: session) } label: {
+                                            StreamSessionRow(session: session)
+                                        }
+                                    }
                                 }
                                 .onDelete { offsets in
-                                    for index in offsets { store.delete(group.events[index]) }
+                                    for index in offsets {
+                                        switch group.rows[index] {
+                                        case .single(let event): store.delete(event)
+                                        case .session(let session):
+                                            for fix in session.events { store.delete(fix) }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -67,10 +82,11 @@ struct OutboxView: View {
     private struct TripGroup: Identifiable {
         let id: String
         let title: String
-        let events: [Event]
+        let rows: [OutboxRow]
     }
 
-    /// Events grouped by tripId (newest trip first), "Untripped" for the rest.
+    /// Events grouped by tripId (newest trip first), "Untripped" for the rest,
+    /// with contiguous stream fixes collapsed into session rows (PRD §4.2).
     private var tripGroups: [TripGroup] {
         var order: [UUID?] = []
         var byTrip: [UUID?: [Event]] = [:]
@@ -81,7 +97,7 @@ struct OutboxView: View {
         return order.map { tripId in
             TripGroup(id: tripId?.uuidString ?? "untripped",
                       title: title(for: tripId),
-                      events: byTrip[tripId] ?? [])
+                      rows: OutboxGrouping.rows(for: byTrip[tripId] ?? []))
         }
     }
 
@@ -112,6 +128,25 @@ struct EventRow: View {
         if let text = event.text, !text.isEmpty { return text }
         if event.hasBlob { return "\(event.blobMIMEType ?? "binary") • \(Formatters.byteCount(event.blobByteCount))" }
         return event.createdAt.formatted(date: .abbreviated, time: .shortened)
+    }
+}
+
+/// A collapsed location-stream session ("Location stream · 47 fixes · 1:26–1:41 PM").
+struct StreamSessionRow: View {
+    let session: StreamSessionGroup
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: EventType.locationStream.systemImage)
+                .foregroundStyle(.tint)
+                .frame(width: 26)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Location stream").font(.subheadline).fontWeight(.medium)
+                Text(session.subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+            Spacer(minLength: 8)
+            StatusBadge(status: session.aggregateStatus)
+        }
     }
 }
 

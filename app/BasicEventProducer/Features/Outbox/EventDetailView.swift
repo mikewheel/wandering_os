@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import MapKit
 
 struct EventDetailView: View {
     @Environment(EventProducer.self) private var producer
@@ -7,6 +8,19 @@ struct EventDetailView: View {
 
     var body: some View {
         List {
+            if let coordinate = event.coordinate {
+                Section {
+                    Map(initialPosition: .region(MKCoordinateRegion(
+                        center: coordinate, latitudinalMeters: 600, longitudinalMeters: 600
+                    ))) {
+                        Marker(event.type.label, systemImage: event.type.systemImage,
+                               coordinate: coordinate)
+                    }
+                    .frame(height: 240)
+                    .listRowInsets(EdgeInsets())
+                }
+            }
+
             Section("Event") {
                 LabeledContent("Type", value: event.type.label)
                 LabeledContent("Status", value: event.status.label)
@@ -33,10 +47,12 @@ struct EventDetailView: View {
             }
 
             if !event.metadata.isEmpty {
-                Section("Metadata") {
-                    Text(event.metadataPretty)
-                        .font(.system(.caption, design: .monospaced))
-                        .textSelection(.enabled)
+                Section {
+                    DisclosureGroup("Raw metadata") {
+                        Text(event.metadataPretty)
+                            .font(.system(.caption, design: .monospaced))
+                            .textSelection(.enabled)
+                    }
                 }
             }
         }
