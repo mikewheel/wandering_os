@@ -1,3 +1,4 @@
+import { createHash, timingSafeEqual } from 'node:crypto'
 import type { APIGatewayProxyEventV2, APIGatewayProxyStructuredResultV2 } from 'aws-lambda'
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb'
 import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb'
@@ -39,6 +40,14 @@ export interface McpHandlerDeps {
    * regardless of this flag: explicit credentials are explicit intent.
    */
   publicAccess?: boolean
+  /**
+   * `WOS_ORIGIN_VERIFY`: when set, every request must carry an
+   * `x-origin-verify` header exactly equal to it (constant-time compare) or
+   * it is 403ed before any other processing. CloudFront injects the header
+   * as an origin custom header, locking the Function URL down to
+   * CloudFront-only traffic. Unset = no check (dev/direct mode).
+   */
+  originVerifySecret?: string
 }
 
 const json = (
@@ -82,6 +91,12 @@ async function fromWebResponse(response: Response): Promise<APIGatewayProxyStruc
   return { statusCode: response.status, headers, body: await response.text() }
 }
 
+/** Constant-time equality: hash both sides so length mismatches can't shortcut. */
+const secretMatches = (presented: string, expected: string): boolean => {
+  const digest = (value: string): Buffer => createHash('sha256').update(value).digest()
+  return timingSafeEqual(digest(presented), digest(expected))
+}
+
 /**
  * Rate-limit identity (§16.7): the token hash when credentials are
  * presented, else the client IP. Behind CloudFront the viewer address is the
@@ -102,6 +117,17 @@ const rateLimitKey = (
 export function createMcpHandler(deps: McpHandlerDeps) {
   return async (event: APIGatewayProxyEventV2): Promise<APIGatewayProxyStructuredResultV2> => {
     try {
+      const headers = lowerHeaders(event)
+      // Origin lock: when the secret is set, only CloudFront (which injects
+      // it as an origin custom header) may reach the Function URL. Checked
+      // before any other processing — a missing or wrong header is a hard 403.
+      if (deps.originVerifySecret !== undefined) {
+        const presented = headers['x-origin-verify']
+        if (presented === undefined || !secretMatches(presented, deps.originVerifySecret)) {
+          return json(403, { error: 'forbidden' })
+        }
+      }
+
       const method = event.requestContext.http.method
       if (method !== 'POST') {
         // Stateless server: no SSE stream to GET, no session to DELETE.
@@ -112,7 +138,6 @@ export function createMcpHandler(deps: McpHandlerDeps) {
         })
       }
 
-      const headers = lowerHeaders(event)
       const token = bearerFrom(headers, event.queryStringParameters)
       const unauthorized = (): APIGatewayProxyStructuredResultV2 =>
         json(
@@ -184,6 +209,8 @@ const defaultDeps = (): McpHandlerDeps => {
       rateLimiter: Number.isFinite(limit) && limit > 0 ? createRateLimiter(limit) : undefined,
       // Public tier: tokenless requests are served as 'public' when set.
       publicAccess: process.env.WOS_MCP_PUBLIC === 'true',
+      // Origin lock: set in prod by the stack that fronts the λ with CloudFront.
+      originVerifySecret: process.env.WOS_ORIGIN_VERIFY || undefined,
       log,
     }
   }

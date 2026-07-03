@@ -336,3 +336,53 @@ describe('rate limit client identity (§16.7 behind CloudFront)', () => {
     expect((await handler(owner)).statusCode).toBe(200)
   })
 })
+
+describe('origin verification (WOS_ORIGIN_VERIFY)', () => {
+  const SECRET = 'cf-shared-secret-123'
+  const authed = { authorization: `Bearer ${FRIEND_TOKEN}` }
+
+  it('403s when the header is missing', async () => {
+    const handler = createMcpHandler(makeDeps({ originVerifySecret: SECRET }))
+    const result = await handler(makeEvent({ body: INITIALIZE, headers: authed }))
+    expect(result.statusCode).toBe(403)
+    expect(bodyOf(result)).toEqual({ error: 'forbidden' })
+  })
+
+  it('403s when the header is wrong, whatever its length', async () => {
+    const handler = createMcpHandler(makeDeps({ originVerifySecret: SECRET }))
+    for (const wrong of ['nope', `${SECRET}x`, SECRET.slice(0, -1), '']) {
+      const result = await handler(
+        makeEvent({ body: INITIALIZE, headers: { ...authed, 'x-origin-verify': wrong } }),
+      )
+      expect(result.statusCode, `header ${JSON.stringify(wrong)}`).toBe(403)
+    }
+  })
+
+  it('passes with the exact header and still runs auth', async () => {
+    const handler = createMcpHandler(makeDeps({ originVerifySecret: SECRET }))
+    const ok = await handler(
+      makeEvent({ body: INITIALIZE, headers: { ...authed, 'x-origin-verify': SECRET } }),
+    )
+    expect(ok.statusCode).toBe(200)
+    const noToken = await handler(
+      makeEvent({ body: INITIALIZE, headers: { 'x-origin-verify': SECRET } }),
+    )
+    expect(noToken.statusCode).toBe(401) // origin ok, auth still enforced
+  })
+
+  it('rejects before anything else: bad origin is 403, never 401 or 405', async () => {
+    const handler = createMcpHandler(makeDeps({ originVerifySecret: SECRET }))
+    // tokenless AND bad origin → the origin check answers first
+    expect((await handler(makeEvent({ body: INITIALIZE }))).statusCode).toBe(403)
+    // wrong method AND bad origin → still the origin check first
+    expect((await handler(makeEvent({ method: 'GET' }))).statusCode).toBe(403)
+  })
+
+  it('does not check when unset — a stray header is ignored', async () => {
+    const handler = createMcpHandler(makeDeps())
+    const result = await handler(
+      makeEvent({ body: INITIALIZE, headers: { ...authed, 'x-origin-verify': 'anything' } }),
+    )
+    expect(result.statusCode).toBe(200)
+  })
+})
