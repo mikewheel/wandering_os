@@ -8,6 +8,7 @@ let templates: Record<string, Template>
 beforeAll(() => {
   wos = makeApp()
   templates = {
+    dns: Template.fromStack(wos.dns),
     core: Template.fromStack(wos.core),
     bus: Template.fromStack(wos.bus),
     api: Template.fromStack(wos.api),
@@ -47,6 +48,7 @@ describe('FinOps invariants (PRD §16.6, CLAUDE.md)', () => {
 
   it('every stack carries the project/stack/env tags', () => {
     for (const stack of [
+      wos.dns,
       wos.core,
       wos.bus,
       wos.api,
@@ -220,6 +222,77 @@ describe('WosMcpStack / WosBotStack / WosWebStack / WosFlinkStack (PRD §5.1)', 
         ApplicationSnapshotConfiguration: { SnapshotsEnabled: true },
       },
     })
+  })
+})
+
+describe('public MCP + custom domain (owner decisions, 2026-07-03)', () => {
+  it('the zone always deploys; certs/aliases wait for domainReady', () => {
+    templates.dns!.resourceCountIs('AWS::Route53::HostedZone', 1)
+    templates.dns!.resourceCountIs('AWS::CertificateManager::Certificate', 0)
+    templates.web!.resourceCountIs('AWS::Route53::RecordSet', 0)
+    templates.api!.resourceCountIs('AWS::ApiGatewayV2::DomainName', 0)
+  })
+
+  it('domainReady=true adds the cert, blog alias, and api custom domain', () => {
+    const ready = makeApp({ domainReady: 'true' })
+    Template.fromStack(ready.dns).hasResourceProperties(
+      'AWS::CertificateManager::Certificate',
+      {
+        DomainName: 'travel.michaelwheeler.ai',
+        SubjectAlternativeNames: ['api.travel.michaelwheeler.ai'],
+      },
+    )
+    Template.fromStack(ready.web).hasResourceProperties('AWS::Route53::RecordSet', {
+      Name: 'travel.michaelwheeler.ai.',
+      Type: 'A',
+    })
+    Template.fromStack(ready.api).hasResourceProperties('AWS::ApiGatewayV2::DomainName', {
+      DomainName: 'api.travel.michaelwheeler.ai',
+    })
+  })
+
+  it('the distribution fronts /mcp with the origin-verify header and a WAF rate rule', () => {
+    const dist = Object.values(templates.web!.findResources('AWS::CloudFront::Distribution'))[0]!
+    const config = dist.Properties.DistributionConfig
+    expect(config.WebACLId).toBeDefined()
+    const mcpBehavior = config.CacheBehaviors.find(
+      (b: { PathPattern: string }) => b.PathPattern === 'mcp*',
+    )
+    expect(mcpBehavior).toBeDefined()
+    expect(mcpBehavior.AllowedMethods).toContain('POST')
+    const mcpOrigin = config.Origins.find((o: { Id: string }) =>
+      JSON.stringify(o).includes('x-origin-verify'),
+    )
+    expect(mcpOrigin).toBeDefined()
+
+    templates.web!.hasResourceProperties('AWS::WAFv2::WebACL', {
+      Scope: 'CLOUDFRONT',
+      Rules: [
+        {
+          Name: 'mcp-rate-per-ip',
+          Statement: { RateBasedStatement: { Limit: 300, AggregateKeyType: 'IP' } },
+        },
+      ],
+    })
+  })
+
+  it('the MCP λ is public-flagged, origin-locked, and concurrency-capped', () => {
+    const fns = templates.mcp!.findResources('AWS::Lambda::Function')
+    const mcpFn = Object.values(fns).find(
+      (fn) => fn.Properties.Environment?.Variables?.WOS_MCP_PUBLIC !== undefined,
+    )!
+    expect(mcpFn.Properties.Environment.Variables.WOS_MCP_PUBLIC).toBe('true')
+    expect(mcpFn.Properties.Environment.Variables.WOS_ORIGIN_VERIFY).toBeDefined()
+    expect(mcpFn.Properties.ReservedConcurrentExecutions).toBe(10)
+  })
+
+  it('mcpPublic=false flips the flag off', () => {
+    const closed = makeApp({ mcpPublic: 'false' })
+    const fns = Template.fromStack(closed.mcp).findResources('AWS::Lambda::Function')
+    const mcpFn = Object.values(fns).find(
+      (fn) => fn.Properties.Environment?.Variables?.WOS_MCP_PUBLIC !== undefined,
+    )!
+    expect(mcpFn.Properties.Environment.Variables.WOS_MCP_PUBLIC).toBe('false')
   })
 })
 

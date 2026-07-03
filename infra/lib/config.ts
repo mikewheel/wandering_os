@@ -8,6 +8,12 @@ export interface WosConfig {
   alertEmail: string
   budgetUsd: number
   githubRepo: string
+  /** anonymous full-toolset MCP access (owner's public-by-intent decision) */
+  mcpPublic: boolean
+  /** custom domain; the hosted zone always deploys, certs/aliases only when ready */
+  domainName: string
+  /** flip to true AFTER the NS delegation for the subdomain is live */
+  domainReady: boolean
 }
 
 export function configFrom(app: App): WosConfig {
@@ -35,5 +41,8 @@ export function configFrom(app: App): WosConfig {
     githubRepo:
       (app.node.tryGetContext('githubRepo') as string | undefined) ??
       'mikewheel/basic_event_producer_ios',
+    mcpPublic: String(app.node.tryGetContext('mcpPublic') ?? 'true') === 'true',
+    domainName: (app.node.tryGetContext('domainName') as string | undefined) ?? 'travel.michaelwheeler.ai',
+    domainReady: String(app.node.tryGetContext('domainReady') ?? 'false') === 'true',
   }
 }

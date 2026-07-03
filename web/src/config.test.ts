@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { DEFAULT_TRIP, LIBERTY_STYLE_URL, readConfig, sanitizeTripPath } from './config'
+import {
+  DEFAULT_API_BASE,
+  DEFAULT_TRIP,
+  LIBERTY_STYLE_URL,
+  readConfig,
+  sanitizeTripPath,
+} from './config'
 
 describe('sanitizeTripPath', () => {
   it('defaults to the archived fixture', () => {
@@ -37,6 +43,43 @@ describe('readConfig', () => {
   it('accepts a custom style URL', () => {
     expect(readConfig('?style=https://tiles.example/style.json').styleUrl).toBe(
       'https://tiles.example/style.json',
+    )
+  })
+})
+
+describe('readConfig api base (owner mode)', () => {
+  it('production builds default to the real API', () => {
+    expect(readConfig('', { PROD: true }).apiBase).toBe(DEFAULT_API_BASE)
+  })
+
+  it('dev/fixture builds keep it empty so inserts fail visibly', () => {
+    expect(readConfig('', { PROD: false }).apiBase).toBe('')
+  })
+
+  it('?api= still wins over the production default', () => {
+    expect(readConfig('?api=https://api.example.com', { PROD: true }).apiBase).toBe(
+      'https://api.example.com',
+    )
+  })
+
+  it('VITE_API_BASE still wins over the production default', () => {
+    expect(readConfig('', { PROD: true, VITE_API_BASE: 'https://staging.example.com' }).apiBase).toBe(
+      'https://staging.example.com',
+    )
+  })
+})
+
+describe('readConfig mcp url (footer)', () => {
+  it("defaults to '' — the footer derives <origin>/mcp at render time", () => {
+    expect(readConfig('').mcpUrl).toBe('')
+  })
+
+  it('is overridable via ?mcp= and VITE_MCP_URL', () => {
+    expect(readConfig('?mcp=https://travel.michaelwheeler.ai/mcp').mcpUrl).toBe(
+      'https://travel.michaelwheeler.ai/mcp',
+    )
+    expect(readConfig('', { VITE_MCP_URL: 'https://mcp.example/x' }).mcpUrl).toBe(
+      'https://mcp.example/x',
     )
   })
 })

@@ -11,11 +11,15 @@ import { servicesDir } from './bus-stack.js'
 import type { WosConfig } from './config.js'
 import type { CoreStack } from './core-stack.js'
 import type { BusStack } from './bus-stack.js'
+import type { DnsStack } from './dns-stack.js'
+import * as route53 from 'aws-cdk-lib/aws-route53'
+import * as targets from 'aws-cdk-lib/aws-route53-targets'
 
 export interface ApiStackProps extends StackProps {
   config: WosConfig
   core: CoreStack
   bus: BusStack
+  dns: DnsStack
 }
 
 /** WosApiStack (PRD §5.1): HTTP API + produce/consume/zones/health λs. */
@@ -121,6 +125,26 @@ export class ApiStack extends Stack {
       comparisonOperator: cloudwatch.ComparisonOperator.GREATER_THAN_THRESHOLD,
       treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
     })
+
+    if (props.config.domainReady && props.dns.certificate) {
+      const apiDomainName = `api.${props.config.domainName}`
+      const domain = new apigwv2.DomainName(this, 'ApiDomain', {
+        domainName: apiDomainName,
+        certificate: props.dns.certificate,
+      })
+      new apigwv2.ApiMapping(this, 'ApiMapping', { api: this.httpApi, domainName: domain })
+      new route53.ARecord(this, 'ApiAlias', {
+        zone: props.dns.zone,
+        recordName: apiDomainName,
+        target: route53.RecordTarget.fromAlias(
+          new targets.ApiGatewayv2DomainProperties(
+            domain.regionalDomainName,
+            domain.regionalHostedZoneId,
+          ),
+        ),
+      })
+      new CfnOutput(this, 'ApiCustomDomain', { value: `https://${apiDomainName}` })
+    }
 
     new CfnOutput(this, 'ApiUrl', { value: this.httpApi.apiEndpoint })
 

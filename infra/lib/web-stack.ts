@@ -14,12 +14,19 @@ import type { WosConfig } from './config.js'
 import type { CoreStack } from './core-stack.js'
 import type { BusStack } from './bus-stack.js'
 import type { GraphStack } from './graph-stack.js'
+import type { McpStack } from './mcp-stack.js'
+import type { DnsStack } from './dns-stack.js'
+import * as wafv2 from 'aws-cdk-lib/aws-wafv2'
+import * as route53 from 'aws-cdk-lib/aws-route53'
+import * as targets from 'aws-cdk-lib/aws-route53-targets'
 
 export interface WebStackProps extends StackProps {
   config: WosConfig
   core: CoreStack
   bus: BusStack
   graph: GraphStack
+  mcp: McpStack
+  dns: DnsStack
 }
 
 /**
@@ -73,17 +80,85 @@ export class WebStack extends Stack {
     })
     // Behaviors match in order; nothing here precludes later adding
     // trustedKeyGroups for CloudFront-signed asset URLs (§16.5 FinOps action).
+    // ---- public MCP path (owner's decision: full anonymous toolset) ----
+    // Served under the SAME domain at /mcp: CloudFront fronts the Function
+    // URL, injects the origin-verify header (the λ 403s without it, so the
+    // URL can't be reached around the WAF), and the WAF rate rule below is
+    // the primary abuse control now that reads are public.
+    const mcpOrigin = new origins.FunctionUrlOrigin(props.mcp.functionUrl, {
+      customHeaders: {
+        'x-origin-verify': props.mcp.originVerifySecret.secretValue.unsafeUnwrap(),
+      },
+    })
+
+    // Cost note (§16 invariant): web ACL + one rate rule ≈ $6/mo + $0.60/M req.
+    const webAcl = new wafv2.CfnWebACL(this, 'WebAcl', {
+      scope: 'CLOUDFRONT',
+      defaultAction: { allow: {} },
+      visibilityConfig: {
+        cloudWatchMetricsEnabled: true,
+        metricName: 'wos-web',
+        sampledRequestsEnabled: true,
+      },
+      rules: [
+        {
+          name: 'mcp-rate-per-ip',
+          priority: 0,
+          action: { block: {} },
+          statement: {
+            rateBasedStatement: {
+              limit: 300, // per 5 min per IP on /mcp — generous for agents, fatal for floods
+              aggregateKeyType: 'IP',
+              scopeDownStatement: {
+                byteMatchStatement: {
+                  fieldToMatch: { uriPath: {} },
+                  positionalConstraint: 'STARTS_WITH',
+                  searchString: '/mcp',
+                  textTransformations: [{ priority: 0, type: 'LOWERCASE' }],
+                },
+              },
+            },
+          },
+          visibilityConfig: {
+            cloudWatchMetricsEnabled: true,
+            metricName: 'wos-mcp-rate',
+            sampledRequestsEnabled: true,
+          },
+        },
+      ],
+    })
+
+    const domainReady = props.config.domainReady && props.dns.certificate !== undefined
     this.distribution = new cloudfront.Distribution(this, 'Distribution', {
-      comment: 'wandering-os blog (PRD §9)',
+      comment: 'wandering-os blog + public MCP (PRD §9)',
       defaultRootObject: 'index.html',
       priceClass: cloudfront.PriceClass.PRICE_CLASS_100, // free-tier friendly
+      webAclId: webAcl.attrArn,
+      ...(domainReady
+        ? { domainNames: [props.config.domainName], certificate: props.dns.certificate }
+        : {}),
       defaultBehavior: behavior(cloudfront.CachePolicy.CACHING_OPTIMIZED), // viewer build
       additionalBehaviors: {
+        'mcp*': {
+          origin: mcpOrigin,
+          viewerProtocolPolicy: cloudfront.ViewerProtocolPolicy.HTTPS_ONLY,
+          allowedMethods: cloudfront.AllowedMethods.ALLOW_ALL,
+          cachePolicy: cloudfront.CachePolicy.CACHING_DISABLED,
+          originRequestPolicy: cloudfront.OriginRequestPolicy.ALL_VIEWER_EXCEPT_HOST_HEADER,
+        },
         '*/live.json': behavior(cloudfront.CachePolicy.CACHING_DISABLED), // no-cache
         '*/data.json': behavior(dataJsonCache),
         'trips/*': behavior(immutableAssetsCache), // remaining trip files = assets
       },
     })
+
+    if (domainReady) {
+      new route53.ARecord(this, 'BlogAlias', {
+        zone: props.dns.zone,
+        recordName: props.config.domainName,
+        target: route53.RecordTarget.fromAlias(new targets.CloudFrontTarget(this.distribution)),
+      })
+    }
 
     // ---- shared λ config ----
     // sharp ships native binaries that esbuild cannot inline, so it is

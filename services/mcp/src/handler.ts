@@ -1,3 +1,4 @@
+import { createHash, timingSafeEqual } from 'node:crypto'
 import type { APIGatewayProxyEventV2, APIGatewayProxyStructuredResultV2 } from 'aws-lambda'
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb'
 import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb'
@@ -17,20 +18,36 @@ import {
 import { loadTokensFromSsm } from './auth.js'
 import { createS3Presigner } from './presign.js'
 import { createRateLimiter, type RateLimiter } from './rate-limit.js'
-import { createWosMcpServer } from './server.js'
+import { createWosMcpServer, type WosRole } from './server.js'
 import { cachedZoneSource, createDdbZoneSource } from './zones.js'
 
 /**
  * Lambda Function URL adapter (PRD §7.1): one stateless λ, streamable HTTP
- * with buffered JSON responses. Auth (bearer or ?token=) and the §16.7 rate
- * limit run *before* any MCP machinery; a fresh McpServer + transport pair is
- * built per request — the stateless pattern from the SDK docs.
+ * with buffered JSON responses. Identity (bearer, ?token=, or the anonymous
+ * public tier) and the §16.7 rate limit run *before* any MCP machinery; a
+ * fresh McpServer + transport pair is built per request — the stateless
+ * pattern from the SDK docs.
  */
 export interface McpHandlerDeps {
   loadTokens(): Promise<TokenEntry[]>
-  createServer(role: 'owner' | 'friend'): McpServer
+  createServer(role: WosRole): McpServer
   rateLimiter?: RateLimiter
   log: Logger
+  /**
+   * `WOS_MCP_PUBLIC === 'true'`: tokenless requests are served as role
+   * 'public' — same read powers as 'friend', every privacy scrub unchanged.
+   * A request that presents a token that fails verification still 401s
+   * regardless of this flag: explicit credentials are explicit intent.
+   */
+  publicAccess?: boolean
+  /**
+   * `WOS_ORIGIN_VERIFY`: when set, every request must carry an
+   * `x-origin-verify` header exactly equal to it (constant-time compare) or
+   * it is 403ed before any other processing. CloudFront injects the header
+   * as an origin custom header, locking the Function URL down to
+   * CloudFront-only traffic. Unset = no check (dev/direct mode).
+   */
+  originVerifySecret?: string
 }
 
 const json = (
@@ -58,7 +75,12 @@ function toWebRequest(event: APIGatewayProxyEventV2): Request {
   }
   const host = event.headers?.host ?? event.requestContext.domainName
   const query = event.rawQueryString ? `?${event.rawQueryString}` : ''
-  const url = `https://${host}${event.rawPath}${query}`
+  // Path-agnostic on purpose: behind CloudFront the server is mounted at
+  // /mcp and the path is forwarded verbatim, direct Function URL calls hit
+  // /. The streamable-HTTP transport never inspects the path, so any POST
+  // path serves; `|| '/'` just keeps the URL constructor happy if a proxy
+  // hands us an empty rawPath.
+  const url = `https://${host}${event.rawPath || '/'}${query}`
   const body =
     event.body === undefined
       ? undefined
@@ -74,9 +96,43 @@ async function fromWebResponse(response: Response): Promise<APIGatewayProxyStruc
   return { statusCode: response.status, headers, body: await response.text() }
 }
 
+/** Constant-time equality: hash both sides so length mismatches can't shortcut. */
+const secretMatches = (presented: string, expected: string): boolean => {
+  const digest = (value: string): Buffer => createHash('sha256').update(value).digest()
+  return timingSafeEqual(digest(presented), digest(expected))
+}
+
+/**
+ * Rate-limit identity (§16.7): the token hash when credentials are
+ * presented, else the client IP. Behind CloudFront the viewer address is the
+ * *first* x-forwarded-for entry (sourceIp would be CloudFront's own). The
+ * `ip:` prefix keeps a crafted XFF value from ever colliding with a
+ * token-hash bucket.
+ */
+const rateLimitKey = (
+  token: string | undefined,
+  headers: Record<string, string | undefined>,
+  event: APIGatewayProxyEventV2,
+): string => {
+  if (token !== undefined) return hashToken(token)
+  const forwarded = headers['x-forwarded-for']?.split(',')[0]?.trim()
+  return `ip:${forwarded || event.requestContext.http.sourceIp}`
+}
+
 export function createMcpHandler(deps: McpHandlerDeps) {
   return async (event: APIGatewayProxyEventV2): Promise<APIGatewayProxyStructuredResultV2> => {
     try {
+      const headers = lowerHeaders(event)
+      // Origin lock: when the secret is set, only CloudFront (which injects
+      // it as an origin custom header) may reach the Function URL. Checked
+      // before any other processing — a missing or wrong header is a hard 403.
+      if (deps.originVerifySecret !== undefined) {
+        const presented = headers['x-origin-verify']
+        if (presented === undefined || !secretMatches(presented, deps.originVerifySecret)) {
+          return json(403, { error: 'forbidden' })
+        }
+      }
+
       const method = event.requestContext.http.method
       if (method !== 'POST') {
         // Stateless server: no SSE stream to GET, no session to DELETE.
@@ -87,22 +143,35 @@ export function createMcpHandler(deps: McpHandlerDeps) {
         })
       }
 
-      const token = bearerFrom(lowerHeaders(event), event.queryStringParameters)
-      const entry = verifyToken(token, await deps.loadTokens())
-      if (!entry) {
-        return json(
+      const token = bearerFrom(headers, event.queryStringParameters)
+      const unauthorized = (): APIGatewayProxyStructuredResultV2 =>
+        json(
           401,
           { error: 'missing or invalid bearer token' },
           { 'www-authenticate': 'Bearer realm="wandering-os-mcp"' },
         )
+      let role: WosRole
+      let label: string | undefined
+      if (token === undefined) {
+        // Anonymous callers are served only when the public tier is enabled.
+        if (!deps.publicAccess) return unauthorized()
+        role = 'public'
+      } else {
+        // Presented credentials must verify even when the public tier is
+        // open — explicit credentials are explicit intent.
+        const entry = verifyToken(token, await deps.loadTokens())
+        if (!entry) return unauthorized()
+        role = entry.role
+        label = entry.label
       }
-      if (deps.rateLimiter && !deps.rateLimiter.allow(hashToken(token!))) {
-        return json(429, { error: 'rate limit exceeded for this token — try again later' })
+      // Belt-and-braces behind the CloudFront+WAF edge limits (§16.7 #4).
+      if (deps.rateLimiter && !deps.rateLimiter.allow(rateLimitKey(token, headers, event))) {
+        return json(429, { error: 'rate limit exceeded — try again later' })
       }
-      // §7.1: both roles may read; the role is recorded in logs.
-      deps.log.info('mcp request', { role: entry.role, label: entry.label })
+      // §7.1: every tier may read; the role is recorded in logs.
+      deps.log.info('mcp request', { role, label })
 
-      const server = deps.createServer(entry.role)
+      const server = deps.createServer(role)
       const transport = new WebStandardStreamableHTTPServerTransport({
         sessionIdGenerator: undefined, // stateless mode
         enableJsonResponse: true, // buffered JSON — fits a non-streaming λ response
@@ -143,6 +212,10 @@ const defaultDeps = (): McpHandlerDeps => {
       createServer: (role) => createWosMcpServer({ graph, zones, presign, log, role }),
       // §16.7 kill switch #4: unset (the default) = no limiting.
       rateLimiter: Number.isFinite(limit) && limit > 0 ? createRateLimiter(limit) : undefined,
+      // Public tier: tokenless requests are served as 'public' when set.
+      publicAccess: process.env.WOS_MCP_PUBLIC === 'true',
+      // Origin lock: set in prod by the stack that fronts the λ with CloudFront.
+      originVerifySecret: process.env.WOS_ORIGIN_VERIFY || undefined,
       log,
     }
   }

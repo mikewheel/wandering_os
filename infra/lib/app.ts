@@ -1,6 +1,7 @@
 import { App, type Environment } from 'aws-cdk-lib'
 import { configFrom } from './config.js'
 import { CoreStack } from './core-stack.js'
+import { DnsStack } from './dns-stack.js'
 import { BusStack } from './bus-stack.js'
 import { ApiStack } from './api-stack.js'
 import { GraphStack } from './graph-stack.js'
@@ -12,6 +13,7 @@ import { CiStack } from './ci-stack.js'
 
 export interface WosApp {
   app: App
+  dns: DnsStack
   core: CoreStack
   bus: BusStack
   api: ApiStack
@@ -27,9 +29,10 @@ export interface WosApp {
 export function makeApp(context: Record<string, unknown> = {}, env?: Environment): WosApp {
   const app = new App({ context })
   const config = configFrom(app)
+  const dns = new DnsStack(app, 'WosDnsStack', { config, env })
   const core = new CoreStack(app, 'WosCoreStack', { config, env })
   const bus = new BusStack(app, 'WosBusStack', { config, core, env })
-  const api = new ApiStack(app, 'WosApiStack', { config, core, bus, env })
+  const api = new ApiStack(app, 'WosApiStack', { config, core, bus, dns, env })
   const graph = new GraphStack(app, 'WosGraphStack', { config, core, bus, env })
   const mcp = new McpStack(app, 'WosMcpStack', {
     config,
@@ -40,8 +43,8 @@ export function makeApp(context: Record<string, unknown> = {}, env?: Environment
     env,
   })
   const bot = new BotStack(app, 'WosBotStack', { config, core, bus, graph, api, env })
-  const web = new WebStack(app, 'WosWebStack', { config, core, bus, graph, env })
+  const web = new WebStack(app, 'WosWebStack', { config, core, bus, graph, mcp, dns, env })
   const flink = new FlinkStack(app, 'WosFlinkStack', { config, core, bus, env })
   const ci = new CiStack(app, 'WosCiStack', { config, env })
-  return { app, core, bus, api, graph, mcp, bot, web, flink, ci }
+  return { app, dns, core, bus, api, graph, mcp, bot, web, flink, ci }
 }

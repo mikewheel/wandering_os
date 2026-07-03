@@ -131,7 +131,7 @@ function Viewer({ initial, initialLive, config }: { initial: TripData; initialLi
         />
         {isLive && <LivePill following={brush.state.following} onJump={brush.jumpToLive} />}
       </div>
-      <FooterPrompts currentTripPath={config.tripPath} />
+      <FooterPrompts currentTripPath={config.tripPath} mcpUrl={config.mcpUrl} />
     </div>
   )
 }

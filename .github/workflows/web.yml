@@ -56,8 +56,10 @@ jobs:
       - run: npm ci && npm run build --workspace web
       - name: sync + invalidate
         run: |
-          aws s3 sync web/dist "s3://$WOS_WEB_BUCKET/app/" --delete
-          aws cloudfront create-invalidation --distribution-id "$WOS_WEB_DISTRIBUTION" --paths "/app/*"
+          # viewer at the bucket root (defaultRootObject: index.html);
+          # published trips live under trips/* and must survive --delete
+          aws s3 sync web/dist "s3://$WOS_WEB_BUCKET/" --delete --exclude "trips/*"
+          aws cloudfront create-invalidation --distribution-id "$WOS_WEB_DISTRIBUTION" --paths "/*"
         env:
           WOS_WEB_BUCKET: ${{ vars.WOS_WEB_BUCKET }}
           WOS_WEB_DISTRIBUTION: ${{ vars.WOS_WEB_DISTRIBUTION }}
