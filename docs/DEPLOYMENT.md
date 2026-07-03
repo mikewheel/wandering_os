@@ -39,6 +39,12 @@ npx cdk deploy --all --require-approval never \
   -c confluentBootstrap=pkc-….us-east-1.aws.confluent.cloud:9092
 ```
 
+> **First-deploy ordering**: `WosFlinkStack` fails with "unable to get the
+> specified fileKey" until the Flink JAR exists — MSF validates it at
+> application creation. After `WosCoreStack` lands, set the
+> `WOS_ARTIFACTS_BUCKET` repo variable, dispatch the `flink` workflow once
+> (uploads the shadowJar), then re-run the backend deploy.
+
 Then fill the secrets the stacks created (placeholders until you do):
 
 ```bash
