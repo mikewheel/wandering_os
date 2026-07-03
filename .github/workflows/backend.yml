@@ -52,3 +52,8 @@ jobs:
         working-directory: infra
       - name: post-deploy smoke (PRD §15)
         run: npm run smoke --workspace tools --if-present
+        env:
+          WOS_API_URL: ${{ vars.WOS_API_URL }}
+          WOS_LEDGER_TABLE: ${{ vars.WOS_LEDGER_TABLE }}
+          WOS_MCP_URL: ${{ vars.WOS_MCP_URL }}
+          WOS_OWNER_TOKEN: ${{ secrets.WOS_OWNER_TOKEN }}

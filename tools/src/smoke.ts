@@ -21,6 +21,16 @@ const need = (name: string): string => {
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
 async function main(): Promise<void> {
+  // Until the operator wires WOS_API_URL/WOS_OWNER_TOKEN/WOS_LEDGER_TABLE into
+  // the repo's Actions vars/secrets, the post-deploy smoke can only skip —
+  // loudly, so nobody mistakes a skip for a pass.
+  const missing = ['WOS_API_URL', 'WOS_OWNER_TOKEN', 'WOS_LEDGER_TABLE'].filter(
+    (name) => !process.env[name],
+  )
+  if (missing.length > 0) {
+    console.log(`SMOKE SKIPPED — not wired yet (missing: ${missing.join(', ')}). See docs/DEPLOYMENT.md §8.`)
+    return
+  }
   const apiUrl = need('WOS_API_URL').replace(/\/$/, '')
   const token = need('WOS_OWNER_TOKEN')
   const ledgerTable = need('WOS_LEDGER_TABLE')
