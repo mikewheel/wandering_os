@@ -85,6 +85,32 @@ test('staleness banner renders for a stale live fixture', async ({ page }) => {
   await expect(page.getByTestId('live-pill')).toBeVisible()
 })
 
+test('owner mode: token unlocks insert-here; the dev-mode POST failure is visible', async ({ page }) => {
+  // Point apiBase at a dead port so the real fetch path fails loudly.
+  await page.goto('/?trip=fixtures/sf-archived&api=http://127.0.0.1:9')
+
+  // No affordances before the token.
+  await expect(page.getByRole('button', { name: /insert here/i })).toHaveCount(0)
+
+  await page.getByRole('button', { name: 'Owner mode' }).click()
+  await page.getByLabel('Owner token').fill('owner-secret')
+  await page.getByRole('button', { name: 'Save' }).click()
+
+  // Move off the first card so a "before" gap exists, open the composer.
+  await page.keyboard.press('ArrowRight')
+  await page.getByRole('button', { name: /insert here \(before this card\)/i }).click()
+  const dialog = page.getByRole('dialog', { name: 'Insert a backdated note' })
+  await expect(dialog).toContainText('this note will be timestamped')
+
+  await dialog.getByLabel('Backdated note').fill('The gap: a very committed pigeon standoff.')
+  await dialog.getByRole('button', { name: 'Insert' }).click()
+
+  // Fixtures/dev mode: no API behind it — the failure is shown, not swallowed.
+  await expect(dialog.getByRole('alert')).toContainText(/Couldn't reach the API/)
+  await dialog.getByRole('button', { name: 'Cancel' }).click()
+  await expect(dialog).toHaveCount(0)
+})
+
 test('archived trip renders header, prompts and timeline', async ({ page }) => {
   await page.goto('/?trip=fixtures/sf-archived')
   await expect(page.getByRole('heading', { level: 1 })).toHaveText(archived.trip.name)
