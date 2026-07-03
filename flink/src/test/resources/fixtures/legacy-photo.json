@@ -1,0 +1,27 @@
+{
+  "blob": {
+    "byteCount": 2148377,
+    "field": "blob",
+    "filename": "5B6C7D8E-9F0A-4B1C-8D2E-3F4A5B6C7D8E.jpg",
+    "mimeType": "image/jpeg"
+  },
+  "createdAt": "2026-06-03T20:26:33.187Z",
+  "id": "1F2E3D4C-5B6A-4978-8695-A4B3C2D1E0F9",
+  "metadata": {
+    "device": {
+      "appVersion": "0.1.0 (7)",
+      "batteryLevel": 0.74,
+      "batteryState": "unplugged",
+      "idfv": "D1A2B3C4-E5F6-4A5B-8C9D-0E1F2A3B4C5D",
+      "lowPowerMode": false,
+      "model": "iPhone13,3",
+      "systemName": "iOS",
+      "systemVersion": "26.5",
+      "thermalState": "fair"
+    },
+    "height": 3024,
+    "width": 4032
+  },
+  "text": "@bot what do you think of this place?",
+  "type": "photo"
+}

@@ -1,0 +1,7 @@
+// Standalone Gradle build for the Flink job (CI runs ./gradlew from flink/).
+plugins {
+    // Auto-provisions the Java 17 toolchain when the local JDK differs (e.g. 21).
+    id 'org.gradle.toolchains.foojay-resolver-convention' version '1.0.0'
+}
+
+rootProject.name = 'wos-stream-intelligence'
