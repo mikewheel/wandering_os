@@ -1,0 +1,63 @@
+# Local stream stack for dev runs and retro batch replays (PRD §11.2):
+# Redpanda (Kafka API, PLAINTEXT) + Flink 1.20 jobmanager/taskmanager on
+# Java 11 — the same Flink line and JVM major as the MSF runtime.
+#
+#   cd flink && ./gradlew shadowJar
+#   docker compose -f dev/docker-compose.yml up -d
+#   docker compose -f dev/docker-compose.yml exec jobmanager \
+#     flink run -d /opt/wos/wos-stream-intelligence-all.jar --bootstrap.servers redpanda:9092
+#
+# Host-side clients (just replay, rpk) reach the broker at localhost:19092.
+name: wos-flink-dev
+
+services:
+  redpanda:
+    image: redpandadata/redpanda:v24.2.7
+    command:
+      - redpanda
+      - start
+      - --mode=dev-container
+      - --smp=1
+      - --memory=1G
+      - --kafka-addr=internal://0.0.0.0:9092,external://0.0.0.0:19092
+      - --advertise-kafka-addr=internal://redpanda:9092,external://localhost:19092
+    ports:
+      - "19092:19092"
+    healthcheck:
+      test: ["CMD-SHELL", "rpk cluster info >/dev/null 2>&1"]
+      interval: 5s
+      timeout: 5s
+      retries: 24
+
+  # One-shot: creates the two topics with prod partition counts (PRD §5.3).
+  topics:
+    image: redpandadata/redpanda:v24.2.7
+    depends_on:
+      redpanda:
+        condition: service_healthy
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        rpk topic create wos.events.v1 --partitions 6 -X brokers=redpanda:9092 || true
+        rpk topic create wos.derived.v1 --partitions 3 -X brokers=redpanda:9092 || true
+
+  jobmanager:
+    image: flink:1.20-scala_2.12-java11
+    command: jobmanager
+    ports:
+      - "8081:8081" # Flink dashboard
+    environment:
+      FLINK_PROPERTIES: |
+        jobmanager.rpc.address: jobmanager
+    volumes:
+      - ../build/libs:/opt/wos:ro
+
+  taskmanager:
+    image: flink:1.20-scala_2.12-java11
+    command: taskmanager
+    depends_on:
+      - jobmanager
+    environment:
+      FLINK_PROPERTIES: |
+        jobmanager.rpc.address: jobmanager
+        taskmanager.numberOfTaskSlots: 4

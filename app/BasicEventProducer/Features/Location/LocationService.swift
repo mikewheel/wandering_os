@@ -11,10 +11,8 @@ enum LocationError: LocalizedError {
     }
 }
 
-/// App-scoped location manager supporting a one-shot fix and interval streaming.
-///
-/// Lives at app scope (injected via environment) so a tracking session keeps
-/// running even if you navigate away from the location screen.
+/// App-scoped one-shot location provider (single fixes, trip-name suggestions,
+/// privacy-zone placement). Continuous streaming lives in `LocationStreamEngine`.
 @MainActor
 @Observable
 final class LocationService: NSObject, @preconcurrency CLLocationManagerDelegate {
@@ -22,16 +20,10 @@ final class LocationService: NSObject, @preconcurrency CLLocationManagerDelegate
 
     var authorizationStatus: CLAuthorizationStatus
     var latest: CLLocation?
-    var isStreaming = false
-    var sessionSampleCount = 0
     var lastError: String?
 
     @ObservationIgnored private var oneShotContinuation: CheckedContinuation<CLLocation, Error>?
     @ObservationIgnored private var pendingOneShot = false
-    @ObservationIgnored private var pendingStreamStart = false
-    @ObservationIgnored private var streamInterval: TimeInterval = 10
-    @ObservationIgnored private var streamTimer: Timer?
-    @ObservationIgnored private var onStreamSample: ((CLLocation) -> Void)?
 
     override init() {
         authorizationStatus = manager.authorizationStatus
@@ -59,54 +51,6 @@ final class LocationService: NSObject, @preconcurrency CLLocationManagerDelegate
         }
     }
 
-    // MARK: Streaming
-
-    func startStreaming(interval: TimeInterval, onSample: @escaping (CLLocation) -> Void) {
-        onStreamSample = onSample
-        streamInterval = max(1, interval)
-        switch manager.authorizationStatus {
-        case .notDetermined:
-            pendingStreamStart = true
-            manager.requestWhenInUseAuthorization()
-        case .authorizedWhenInUse, .authorizedAlways:
-            beginStreaming()
-        case .denied, .restricted:
-            lastError = LocationError.denied.errorDescription
-        @unknown default:
-            beginStreaming()
-        }
-    }
-
-    func stopStreaming() {
-        isStreaming = false
-        streamTimer?.invalidate()
-        streamTimer = nil
-        onStreamSample = nil
-        manager.stopUpdatingLocation()
-        manager.allowsBackgroundLocationUpdates = false
-    }
-
-    private func beginStreaming() {
-        isStreaming = true
-        sessionSampleCount = 0
-        lastError = nil
-        // Requires the "location" background mode (declared in Info.plist).
-        manager.allowsBackgroundLocationUpdates = true
-        manager.startUpdatingLocation()
-        sample() // capture one immediately
-        let timer = Timer(timeInterval: streamInterval, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.sample() }
-        }
-        RunLoop.main.add(timer, forMode: .common)
-        streamTimer = timer
-    }
-
-    private func sample() {
-        guard let location = manager.location ?? latest else { return }
-        sessionSampleCount += 1
-        onStreamSample?(location)
-    }
-
     // MARK: Delegate
 
     func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
@@ -119,10 +63,6 @@ final class LocationService: NSObject, @preconcurrency CLLocationManagerDelegate
         if pendingOneShot {
             if authorized { pendingOneShot = false; manager.requestLocation() }
             else if denied { pendingOneShot = false; resumeOneShot(.failure(LocationError.denied)) }
-        }
-        if pendingStreamStart {
-            if authorized { pendingStreamStart = false; beginStreaming() }
-            else if denied { pendingStreamStart = false; lastError = LocationError.denied.errorDescription }
         }
     }
 

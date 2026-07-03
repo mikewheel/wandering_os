@@ -2,6 +2,7 @@ import SwiftUI
 
 struct SettingsView: View {
     @Environment(AppSettings.self) private var settings
+    @Environment(LocationStreamEngine.self) private var engine
 
     var body: some View {
         @Bindable var settings = settings
@@ -31,6 +32,17 @@ struct SettingsView: View {
                     Text("Reserved for the future Inbox / fetch-incoming-events flow.")
                 }
 
+                Section {
+                    TextField("https://blog.example.com", text: $settings.blogBaseURLString)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .keyboardType(.URL)
+                } header: {
+                    Text("Blog base URL")
+                } footer: {
+                    Text("The Blog tab mirrors <base>/trips/<tripId>/ for the active trip.")
+                }
+
                 Section("Auth") {
                     SecureField("Bearer token (optional)", text: $settings.authToken)
                         .textInputAutocapitalization(.never)
@@ -40,9 +52,54 @@ struct SettingsView: View {
                 Section("Behaviour") {
                     Toggle("Auto-send on capture", isOn: $settings.autoSend)
                     Toggle("Attach device context", isOn: $settings.attachDeviceContext)
-                    Stepper(value: $settings.streamingInterval, in: 1...300, step: 1) {
-                        Text("Streaming interval: \(Int(settings.streamingInterval))s")
+                }
+
+                Section {
+                    Picker("Photo quality", selection: $settings.photoUploadOriginal) {
+                        Text("Optimized").tag(false)
+                        Text("Original").tag(true)
                     }
+                    Toggle("Wi-Fi only for large attachments", isOn: $settings.wifiOnlyLargeAttachments)
+                } header: {
+                    Text("Uploads")
+                } footer: {
+                    if settings.photoUploadOriginal {
+                        Text("⚠︎ Original photos may exceed the server's 4 MB attachment cap and fail to send. Optimized re-encodes to a 2048 px JPEG (~1–2 MB). Attachments over 2 MB wait for Wi-Fi when the toggle is on.")
+                    } else {
+                        Text("Optimized re-encodes photos to a 2048 px JPEG (~1–2 MB). Attachments over 2 MB wait for Wi-Fi when the toggle is on.")
+                    }
+                }
+
+                Section {
+                    Picker("Tracking profile", selection: $settings.locationProfile) {
+                        ForEach(LocationProfile.allCases) { profile in
+                            VStack(alignment: .leading) {
+                                Text(profile.label)
+                                Text(profile.subtitle).font(.caption).foregroundStyle(.secondary)
+                            }
+                            .tag(profile)
+                        }
+                    }
+                    .pickerStyle(.inline)
+                    .labelsHidden()
+                    .disabled(engine.isStreaming)
+                    LabeledContent("Streaming", value: streamStats)
+                } header: {
+                    Text("Location streaming")
+                } footer: {
+                    Text("Distance-based capture; fixes upload as one batch every 60 s / 20 fixes. Camp mode engages automatically after 5 min without movement.")
+                }
+
+                Section {
+                    NavigationLink {
+                        PrivacyZonesView()
+                    } label: {
+                        Label("Privacy zones", systemImage: "shield.lefthalf.filled")
+                    }
+                } header: {
+                    Text("Privacy")
+                } footer: {
+                    Text("Fixes inside a zone are dropped at capture and never queued.")
                 }
 
                 Section("About") {
@@ -51,6 +108,17 @@ struct SettingsView: View {
                 }
             }
             .navigationTitle("Settings")
+        }
+    }
+
+    private var streamStats: String {
+        switch engine.phase {
+        case .idle:
+            return "Idle"
+        case .streaming:
+            return "\(engine.sessionFixCount) fixes · \(engine.bufferedCount) buffered"
+        case .camped:
+            return "Camped · \(engine.sessionFixCount) fixes"
         }
     }
 

@@ -5,6 +5,8 @@ struct CaptureHomeView: View {
     var body: some View {
         NavigationStack {
             List {
+                TripStatusSection()
+
                 // BEGIN capture-rows  (feature branches insert their sections here)
                 Section("Text") {
                     NavigationLink { NoteComposerView() } label: {

@@ -1,0 +1,19 @@
+{
+  "createdAt": "2026-06-03T18:24:07.412Z",
+  "id": "E3B7A0F2-8C4D-4E5A-9B1C-2D3E4F5A6B7C",
+  "metadata": {
+    "device": {
+      "appVersion": "0.1.0 (7)",
+      "batteryLevel": 0.82,
+      "batteryState": "unplugged",
+      "idfv": "D1A2B3C4-E5F6-4A5B-8C9D-0E1F2A3B4C5D",
+      "lowPowerMode": false,
+      "model": "iPhone13,3",
+      "systemName": "iOS",
+      "systemVersion": "26.5",
+      "thermalState": "nominal"
+    }
+  },
+  "text": "Moscone West is buzzing — agent demos on every screen, badge lanyards everywhere.",
+  "type": "note"
+}

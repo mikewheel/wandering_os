@@ -1,10 +1,12 @@
 import SwiftUI
 import SwiftData
 
-/// The local outbox: every captured event, its delivery status, and a way to retry.
+/// The local outbox: every captured event grouped by trip, its delivery status,
+/// and a way to retry.
 struct OutboxView: View {
     @Environment(EventStore.self) private var store
     @Environment(EventProducer.self) private var producer
+    @Environment(TripManager.self) private var trips
     @Query(sort: \Event.createdAt, order: .reverse) private var events: [Event]
 
     var body: some View {
@@ -18,11 +20,32 @@ struct OutboxView: View {
                     )
                 } else {
                     List {
-                        ForEach(events) { event in
-                            NavigationLink { EventDetailView(event: event) } label: { EventRow(event: event) }
-                        }
-                        .onDelete { offsets in
-                            for index in offsets { store.delete(events[index]) }
+                        TripStatusSection()
+
+                        ForEach(tripGroups) { group in
+                            Section(group.title) {
+                                ForEach(group.rows) { row in
+                                    switch row {
+                                    case .single(let event):
+                                        NavigationLink { EventDetailView(event: event) } label: {
+                                            EventRow(event: event)
+                                        }
+                                    case .session(let session):
+                                        NavigationLink { StreamSessionDetailView(session: session) } label: {
+                                            StreamSessionRow(session: session)
+                                        }
+                                    }
+                                }
+                                .onDelete { offsets in
+                                    for index in offsets {
+                                        switch group.rows[index] {
+                                        case .single(let event): store.delete(event)
+                                        case .session(let session):
+                                            for fix in session.events { store.delete(fix) }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -53,6 +76,35 @@ struct OutboxView: View {
     private var pendingCount: Int {
         events.filter { $0.status == .pending || $0.status == .failed }.count
     }
+
+    // MARK: Trip grouping (PRD §4.1)
+
+    private struct TripGroup: Identifiable {
+        let id: String
+        let title: String
+        let rows: [OutboxRow]
+    }
+
+    /// Events grouped by tripId (newest trip first), "Untripped" for the rest,
+    /// with contiguous stream fixes collapsed into session rows (PRD §4.2).
+    private var tripGroups: [TripGroup] {
+        var order: [UUID?] = []
+        var byTrip: [UUID?: [Event]] = [:]
+        for event in events {
+            if byTrip[event.tripId] == nil { order.append(event.tripId) }
+            byTrip[event.tripId, default: []].append(event)
+        }
+        return order.map { tripId in
+            TripGroup(id: tripId?.uuidString ?? "untripped",
+                      title: title(for: tripId),
+                      rows: OutboxGrouping.rows(for: byTrip[tripId] ?? []))
+        }
+    }
+
+    private func title(for tripId: UUID?) -> String {
+        guard let tripId else { return "Untripped" }
+        return trips.name(for: tripId) ?? "Trip \(tripId.uuidString.prefix(8).lowercased())"
+    }
 }
 
 struct EventRow: View {
@@ -76,6 +128,25 @@ struct EventRow: View {
         if let text = event.text, !text.isEmpty { return text }
         if event.hasBlob { return "\(event.blobMIMEType ?? "binary") • \(Formatters.byteCount(event.blobByteCount))" }
         return event.createdAt.formatted(date: .abbreviated, time: .shortened)
+    }
+}
+
+/// A collapsed location-stream session ("Location stream · 47 fixes · 1:26–1:41 PM").
+struct StreamSessionRow: View {
+    let session: StreamSessionGroup
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: EventType.locationStream.systemImage)
+                .foregroundStyle(.tint)
+                .frame(width: 26)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Location stream").font(.subheadline).fontWeight(.medium)
+                Text(session.subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+            Spacer(minLength: 8)
+            StatusBadge(status: session.aggregateStatus)
+        }
     }
 }
 

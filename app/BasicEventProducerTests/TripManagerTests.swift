@@ -1,0 +1,91 @@
+import XCTest
+@testable import BasicEventProducer
+
+/// PRD §4.1 / §15: TripManager lifecycle — start, end, persistence, lookup.
+@MainActor
+final class TripManagerTests: XCTestCase {
+    private var suiteName: String!
+    private var defaults: UserDefaults!
+
+    override func setUp() async throws {
+        suiteName = "TripManagerTests-\(UUID().uuidString)"
+        defaults = UserDefaults(suiteName: suiteName)
+    }
+
+    override func tearDown() async throws {
+        defaults.removePersistentDomain(forName: suiteName)
+    }
+
+    func testStartsIdle() {
+        let manager = TripManager(defaults: defaults)
+        XCTAssertNil(manager.activeTrip)
+        XCTAssertFalse(manager.hasActiveTrip)
+        XCTAssertTrue(manager.pastTrips.isEmpty)
+    }
+
+    func testStartTripActivates() {
+        let manager = TripManager(defaults: defaults)
+        let started = Date(timeIntervalSince1970: 1_000)
+        let trip = manager.startTrip(named: "SF · Jul 2026", at: started)
+
+        XCTAssertEqual(manager.activeTrip, trip)
+        XCTAssertEqual(trip.name, "SF · Jul 2026")
+        XCTAssertEqual(trip.startedAt, started)
+        XCTAssertNil(trip.endedAt)
+        XCTAssertEqual(manager.name(for: trip.id), "SF · Jul 2026")
+    }
+
+    func testEndTripMovesToRegistry() {
+        let manager = TripManager(defaults: defaults)
+        let trip = manager.startTrip(named: "SF · Jul 2026")
+        let endedAt = Date(timeIntervalSince1970: 2_000)
+        let ended = manager.endTrip(at: endedAt)
+
+        XCTAssertNil(manager.activeTrip)
+        XCTAssertEqual(ended?.id, trip.id)
+        XCTAssertEqual(ended?.endedAt, endedAt)
+        XCTAssertEqual(manager.pastTrips.count, 1)
+        // Past trips still resolve for Outbox section titles.
+        XCTAssertEqual(manager.name(for: trip.id), "SF · Jul 2026")
+    }
+
+    func testEndWithoutActiveTripIsNoOp() {
+        let manager = TripManager(defaults: defaults)
+        XCTAssertNil(manager.endTrip())
+        XCTAssertTrue(manager.pastTrips.isEmpty)
+    }
+
+    func testStartingWhileActiveEndsThePreviousTrip() {
+        let manager = TripManager(defaults: defaults)
+        let first = manager.startTrip(named: "First")
+        let second = manager.startTrip(named: "Second")
+
+        XCTAssertEqual(manager.activeTrip?.id, second.id)
+        XCTAssertEqual(manager.pastTrips.map(\.id), [first.id])
+        XCTAssertNotNil(manager.pastTrips.first?.endedAt)
+    }
+
+    func testStatePersistsAcrossInstances() {
+        let first = TripManager(defaults: defaults)
+        let trip = first.startTrip(named: "Persisted")
+
+        let reloaded = TripManager(defaults: defaults)
+        XCTAssertEqual(reloaded.activeTrip?.id, trip.id)
+        XCTAssertEqual(reloaded.activeTrip?.name, "Persisted")
+
+        reloaded.endTrip()
+        let third = TripManager(defaults: defaults)
+        XCTAssertNil(third.activeTrip)
+        XCTAssertEqual(third.pastTrips.map(\.id), [trip.id])
+    }
+
+    func testDefaultNameUsesLocalityWithTripFallback() {
+        let date = Date(timeIntervalSince1970: 1_782_000_000)   // mid-2026
+        let named = TripManager.defaultName(locality: "San Francisco", date: date)
+        XCTAssertTrue(named.hasPrefix("San Francisco · "))
+        let fallback = TripManager.defaultName(locality: nil, date: date)
+        XCTAssertTrue(fallback.hasPrefix("Trip · "))
+        XCTAssertEqual(named.components(separatedBy: " · ").last,
+                       fallback.components(separatedBy: " · ").last)
+    }
+}

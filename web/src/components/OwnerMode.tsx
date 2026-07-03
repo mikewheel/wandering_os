@@ -1,0 +1,167 @@
+import { useState, type FormEvent } from 'react'
+import { formatTime } from '../lib/format'
+import { buildInsertEnvelope, midpointIso, postInsert } from '../lib/owner'
+import type { Ev, TripMeta } from '../types'
+
+export const OWNER_TOKEN_KEY = 'wos.ownerToken'
+
+export function loadOwnerToken(): string | null {
+  try {
+    return localStorage.getItem(OWNER_TOKEN_KEY)
+  } catch {
+    return null
+  }
+}
+
+export function storeOwnerToken(token: string | null): void {
+  try {
+    if (token) localStorage.setItem(OWNER_TOKEN_KEY, token)
+    else localStorage.removeItem(OWNER_TOKEN_KEY)
+  } catch {
+    // private mode etc. — owner mode just won't persist
+  }
+}
+
+/** Gear icon → paste the owner token (kept in browser storage, PRD §9.4). */
+export function OwnerGear({ token, onToken }: { token: string | null; onToken: (t: string | null) => void }) {
+  const [open, setOpen] = useState(false)
+  const [draft, setDraft] = useState('')
+
+  return (
+    <div className="owner-gear">
+      <button
+        type="button"
+        className="gear-btn"
+        aria-label={token ? 'Owner mode (on)' : 'Owner mode'}
+        aria-expanded={open}
+        title="Owner mode"
+        onClick={() => setOpen((o) => !o)}
+      >
+        ⚙{token && <span className="gear-dot" aria-hidden="true" />}
+      </button>
+      {open && (
+        <form
+          className="owner-panel"
+          onSubmit={(e: FormEvent) => {
+            e.preventDefault()
+            const t = draft.trim()
+            onToken(t === '' ? null : t)
+            setDraft('')
+            setOpen(false)
+          }}
+        >
+          <label htmlFor="owner-token">Owner token</label>
+          <input
+            id="owner-token"
+            type="password"
+            value={draft}
+            autoComplete="off"
+            placeholder={token ? '•••••• (saved)' : 'paste token'}
+            onChange={(e) => setDraft(e.target.value)}
+          />
+          <div className="owner-panel-row">
+            <button type="submit">Save</button>
+            {token && (
+              <button
+                type="button"
+                onClick={() => {
+                  onToken(null)
+                  setOpen(false)
+                }}
+              >
+                Sign out
+              </button>
+            )}
+          </div>
+          <p className="owner-hint">Unlocks “+ insert here” gap-fill between cards.</p>
+        </form>
+      )}
+    </div>
+  )
+}
+
+export interface InsertComposerProps {
+  trip: TripMeta
+  before: Ev
+  after: Ev
+  apiBase: string
+  token: string
+  onClose: () => void
+}
+
+/**
+ * The gap-fill composer: a backdated note POSTed as a canonical envelope with
+ * createdAt = midpoint of the neighbours and meta.recalledAt = now (PRD §9.4).
+ * In fixtures/dev mode the POST has nowhere to go — the failure is shown, not
+ * swallowed.
+ */
+export function InsertComposer({ trip, before, after, apiBase, token, onClose }: InsertComposerProps) {
+  const [text, setText] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [done, setDone] = useState(false)
+
+  const midpoint = midpointIso(before.t, after.t)
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault()
+    if (text.trim() === '' || busy) return
+    setBusy(true)
+    setError(null)
+    try {
+      const envelope = buildInsertEnvelope({
+        tripId: trip.id,
+        text: text.trim(),
+        before,
+        after,
+        now: new Date(),
+      })
+      await postInsert({ apiBase, token, envelope })
+      setDone(true)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="composer-backdrop" role="dialog" aria-modal="true" aria-label="Insert a backdated note">
+      <form className="composer" onSubmit={submit}>
+        <h3>Insert here</h3>
+        <p className="composer-context">
+          Between {formatTime(before.t)} and {formatTime(after.t)} — this note will be timestamped{' '}
+          <strong>{formatTime(midpoint)}</strong>.
+        </p>
+        <textarea
+          aria-label="Backdated note"
+          value={text}
+          rows={4}
+          placeholder="What happened in this gap?"
+          onChange={(e) => setText(e.target.value)}
+          disabled={busy || done}
+        />
+        {error && (
+          <p className="composer-error" role="alert">
+            {error}
+          </p>
+        )}
+        {done && (
+          <p className="composer-done" role="status">
+            Inserted — it will splice into place on the next publish pass.
+          </p>
+        )}
+        <div className="composer-row">
+          {!done && (
+            <button type="submit" disabled={busy || text.trim() === ''}>
+              {busy ? 'Inserting…' : 'Insert'}
+            </button>
+          )}
+          <button type="button" onClick={onClose}>
+            {done ? 'Close' : 'Cancel'}
+          </button>
+        </div>
+      </form>
+    </div>
+  )
+}
