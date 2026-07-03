@@ -1,0 +1,13 @@
+{
+  "name": "@wos/tools",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Wandering OS operator tools: replay, import-photos, fixtures, mint-token, smoke",
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@wos/shared": "0.1.0"
+  }
+}
