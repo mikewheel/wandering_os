@@ -16,8 +16,11 @@ Launch Xcode once so it installs any additional required components.
 ## 1. Open the project
 
 ```bash
-open BasicEventProducer.xcodeproj
+open app/BasicEventProducer.xcodeproj
 ```
+
+> The Xcode project lives at `app/BasicEventProducer.xcodeproj`, **not** the repo
+> root. Opening the wrong path fails with *"missing its project.pbxproj file"*.
 
 There are no external dependencies and nothing to `pod install` — it's a plain
 SwiftUI app that opens straight in Xcode.
@@ -44,6 +47,20 @@ SwiftUI app that opens straight in Xcode.
    on ▸ restart. (On the very first install Xcode will prompt you to do this.)
 
 ## 4. Build & run
+
+Once signing (step 2) and the phone (step 3) are set up, the fastest path is one
+command from the repo root — no need to open Xcode:
+
+```bash
+just flash            # Release
+just flash Debug      # Debug
+```
+
+This runs `tools/flash.sh`, which builds, installs and launches on the connected
+iPhone via `xcodebuild`/`devicectl`. If device auto-detection misfires, run
+`xcrun devicectl list devices` and `export WOS_DEVICE=<udid>`.
+
+To do it from Xcode instead:
 
 1. In Xcode's toolbar, set the run destination (next to the scheme) to **your
    iPhone** (not a simulator).
@@ -105,7 +122,7 @@ relaxes App Transport Security for local dev — tighten that before shipping.)
 Compile-check without a device (what was used to verify this project):
 
 ```bash
-xcodebuild -project BasicEventProducer.xcodeproj -scheme BasicEventProducer \
+xcodebuild -project app/BasicEventProducer.xcodeproj -scheme BasicEventProducer \
   -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
   CODE_SIGNING_ALLOWED=NO build
 ```
@@ -113,7 +130,7 @@ xcodebuild -project BasicEventProducer.xcodeproj -scheme BasicEventProducer \
 Install to a connected device from the CLI (needs your team id):
 
 ```bash
-xcodebuild -project BasicEventProducer.xcodeproj -scheme BasicEventProducer \
+xcodebuild -project app/BasicEventProducer.xcodeproj -scheme BasicEventProducer \
   -destination 'platform=iOS,name=<Your iPhone>' \
   -allowProvisioningUpdates DEVELOPMENT_TEAM=<YOUR_TEAM_ID> build
 ```
