@@ -17,6 +17,13 @@ export interface WosMcpDeps {
   zones: ZoneSource
   presign: Presigner
   log?: Logger
+  /**
+   * Caller's token role. Friends only get presigned URLs for image
+   * attachments: raw video/audio ride the pipeline un-re-encoded, so their
+   * embedded metadata (QuickTime GPS atoms, device make/model) was never
+   * stripped. Defaults to the least-privileged role.
+   */
+  role?: 'owner' | 'friend'
 }
 
 type Row = Record<string, unknown>
@@ -286,6 +293,18 @@ export function createWosMcpServer(deps: WosMcpDeps): McpServer {
       if (!payload) return missing
       const s3Key = payload.event.s3Key
       if (typeof s3Key !== 'string') return ok(payload)
+      // Friends: images only. Photos are re-encoded on capture (Optimized
+      // mode strips EXIF); raw videos/audio keep QuickTime GPS + device
+      // metadata and stay owner-only until a re-encode-on-ingest path exists.
+      const mime = payload.event.mime
+      const isImage = typeof mime === 'string' && /^image\//i.test(mime)
+      if (!isImage && deps.role !== 'owner') {
+        return ok({
+          ...payload,
+          attachmentNote:
+            'non-image attachments are owner-only (raw files can embed location metadata)',
+        })
+      }
       return ok({
         ...payload,
         attachmentUrl: await deps.presign(s3Key),

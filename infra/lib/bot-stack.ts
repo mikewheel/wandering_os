@@ -31,12 +31,9 @@ export interface BotStackProps extends StackProps {
  * - OwnerToken     → env WOS_OWNER_TOKEN, the internal owner bearer the
  *   responder uses against /v1/produce (mint with `just mint-token`)
  *
- * NOTE for wiring (orchestrator): the responder bundles `sharp` (native
- * binaries) for the §8.1 image downscale. The shared KafkaConsumer construct
- * bundles with plain esbuild, which cannot inline .node binaries — when this
- * stack is registered, extend KafkaConsumer with a `bundling.nodeModules:
- * ['sharp']` (docker bundling) pass-through, mirroring the publisher's
- * sharp handling (PRD §9.2).
+ * sharp (native binaries, §8.1 image downscale) is installed via the
+ * KafkaConsumer `nodeModules` pass-through rather than bundled — deploying
+ * from a non-Linux host uses docker bundling (PRD §9.2).
  */
 export class BotStack extends Stack {
   readonly anthropicSecret: secretsmanager.Secret
@@ -73,6 +70,8 @@ export class BotStack extends Stack {
       ANTHROPIC_API_KEY: this.anthropicSecret.secretValue.unsafeUnwrap(),
       // guards (§8.2): 30 replies/day
       WOS_BOT_DAILY_CAP: '30',
+      // §7.3 applies to the prompt too: in-zone coords never reach the model
+      WOS_ZONES_TABLE: props.core.zonesTable.tableName,
     }
     if (props.config.graphMode === 'aura' && props.graph.graphSecret) {
       environment.WOS_GRAPH_URI = props.graph.graphSecret
@@ -85,9 +84,9 @@ export class BotStack extends Stack {
         .secretValueFromJson('password')
         .unsafeUnwrap()
     }
-    // graphMode=neptune: the endpoint lives on the Neptune cluster inside
-    // WosGraphStack, which doesn't export it yet — wire WOS_NEPTUNE_ENDPOINT
-    // (and run inside props.graph.vpc) when that mode is deployed.
+    if (props.config.graphMode === 'neptune' && props.graph.neptuneEndpoint) {
+      environment.WOS_NEPTUNE_ENDPOINT = props.graph.neptuneEndpoint
+    }
 
     const responder = new KafkaConsumer(this, 'Responder', {
       entry: join(servicesDir, 'responder', 'src', 'handler.ts'),
@@ -101,6 +100,8 @@ export class BotStack extends Stack {
       timeout: Duration.minutes(2),
       memorySize: 1024,
       batchSize: 10,
+      // sharp ships native binaries — installed, not bundled (§8.1 step 2)
+      nodeModules: ['sharp'],
       ...(props.config.graphMode === 'neptune' && props.graph.vpc
         ? { vpc: props.graph.vpc }
         : {}),
@@ -108,6 +109,7 @@ export class BotStack extends Stack {
 
     // Grants: inbox items + BOTCAP counter + asked-gap scans, asset reads.
     props.core.inboxTable.grantReadWriteData(responder.fn)
+    props.core.zonesTable.grantReadData(responder.fn)
     props.core.assetsBucket.grantRead(responder.fn)
     this.anthropicSecret.grantRead(responder.fn)
     this.ownerTokenSecret.grantRead(responder.fn)

@@ -94,7 +94,12 @@ class PipelineTest {
         assertTrue(stats.size() >= 3, "several 60s windows of stats, got " + stats.size());
         Set<String> statKeys = stats.stream().map(keys::get).collect(Collectors.toSet());
         assertTrue(statKeys.contains(tripId));
-        assertTrue(statKeys.contains("untripped"), "untripped fixes still produce stats under the fallback key");
+        // Untripped windows are NOT publishable trips: the live-publisher
+        // trusts live_stats.tripId, so the fallback key must never be emitted.
+        assertTrue(!statKeys.contains("untripped"),
+                "untripped fixes must not emit stats — the fallback key is not a tripId");
+        stats.forEach(n -> assertEquals(tripId, n.get("tripId").asText(),
+                "every emitted stats record names a real trip"));
 
         // Trip stats: km-so-far monotonic in windowEnd order.
         List<Double> tripKm = stats.stream()

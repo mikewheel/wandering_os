@@ -1,4 +1,4 @@
-import { geoOf, uuidFromSha256, type Envelope, type RunFn } from '@wos/shared'
+import { geoOf, pointInAnyZone, uuidFromSha256, type Envelope, type PrivacyZone, type RunFn } from '@wos/shared'
 import { renderContext, type ContextEvent } from './context.js'
 import { findGaps, interviewQuestion, pickGap, type AskedGap, type Gap } from './gaps.js'
 import type { ReplyImage } from './images.js'
@@ -16,7 +16,15 @@ export const SYSTEM_PROMPT =
   "You are the traveling companion riding along in Mike's field-logging app. " +
   'You see his recent trail of captures. Reply to his latest message in 2–5 sentences: ' +
   'concrete, curious, grounded ONLY in the provided events and image. ' +
-  'Never invent facts about the location. No headers, no bullets.'
+  'Never invent facts about the location. No headers, no bullets. ' +
+  'Never repeat raw GPS coordinates in your reply.'
+
+function scrubContextCoords(event: ContextEvent, zones: PrivacyZone[]): ContextEvent {
+  if (typeof event.lat === 'number' && typeof event.lon === 'number' && pointInAnyZone(event.lat, event.lon, zones)) {
+    return { ...event, lat: null, lon: null }
+  }
+  return event
+}
 
 const NO_TRIP_TEXT =
   'I can only interview you about a trip, and this message is untripped — start a trip and ask again.'
@@ -40,6 +48,8 @@ export interface ResponderPorts {
   reserveDailySlot(day: string): Promise<boolean>
   /** asked gaps recovered from the responder's own inbox writes (see trip.ts note) */
   listInboxAskedGaps(tripId: string): Promise<AskedGap[]>
+  /** privacy zones (server copy) — in-zone coordinates never reach the model */
+  loadZones(): Promise<PrivacyZone[]>
   /** POST /v1/produce + inbox item (PRD §8.1 step 5) */
   emitReply(reply: Envelope): Promise<void>
   now?(): Date
@@ -121,7 +131,11 @@ export async function respond(asking: Envelope, ports: ResponderPorts): Promise<
   }
 
   const recent = tripId ? await fetchRecentEvents(ports.graphRead, tripId, asking.eventId) : []
-  const context = renderContext(trip, recent, contextEventOf(asking))
+  // §7.3 applies to the model too: in-zone coordinates are omitted from the
+  // prompt so the reply text (published + MCP-visible) can never echo them.
+  const zones = await ports.loadZones()
+  const scrubbedRecent = recent.map((event) => scrubContextCoords(event, zones))
+  const context = renderContext(trip, scrubbedRecent, scrubContextCoords(contextEventOf(asking), zones))
   const s3Key = shouldAttachImage(asking)
   const image = s3Key ? await ports.fetchImage(s3Key) : undefined
   const text = await ports.provider.reply({ system: SYSTEM_PROMPT, context, image })

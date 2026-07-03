@@ -104,9 +104,10 @@ export function createLivePublisherHandler(deps: LivePublisherDeps) {
         marker.lastPublishedAt !== undefined ? Date.parse(marker.lastPublishedAt) : undefined
 
       if (!bypass && lastMs !== undefined && nowMs - lastMs < deps.debounceSec * 1000) {
-        // Debounced — but never lose the freshest Flink stats.
-        if (entry.stats) {
-          await deps.markers.put(tripId, { ...marker, stats: mergedStats })
+        // Debounced — but never lose the freshest Flink stats. mergeStats is
+        // race-safe against the concurrent events-topic invocation.
+        if (entry.stats && mergedStats) {
+          await deps.markers.mergeStats(tripId, mergedStats)
         }
         log.info('debounced', {
           tripId,

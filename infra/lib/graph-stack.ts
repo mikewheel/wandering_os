@@ -1,4 +1,4 @@
-import { CfnOutput, Stack, type StackProps } from 'aws-cdk-lib'
+import { Annotations, CfnOutput, Stack, type StackProps } from 'aws-cdk-lib'
 import type { Construct } from 'constructs'
 import { join } from 'node:path'
 import * as ec2 from 'aws-cdk-lib/aws-ec2'
@@ -62,6 +62,15 @@ export class GraphStack extends Stack {
         .secretValueFromJson('password')
         .unsafeUnwrap()
     } else {
+      // Known neptune-mode limitation (documented, not silently broken): the
+      // isolated subnets have no path to Confluent (public internet) or SSM,
+      // so the graph-writer's bot-job production and any SSM reads need
+      // either interface endpoints (+$) or public-subnet placement. The
+      // default aura mode has none of this — one more reason it is D-3's
+      // default. Annotated at synth so a neptune deploy can't miss it.
+      Annotations.of(this).addWarning(
+        'graphMode=neptune: consumers in isolated subnets cannot reach Confluent/SSM — add interface endpoints or accept egress costs before relying on bot jobs (PRD §16.2 trade-offs)',
+      )
       vpc = new ec2.Vpc(this, 'GraphVpc', {
         maxAzs: 2,
         natGateways: 0, // FinOps invariant: no NAT (PRD §16.6)

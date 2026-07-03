@@ -43,13 +43,15 @@ export function createArchiverHandler(deps: ArchiverDeps) {
           ContentType: 'application/json',
         }),
       )
+      // Own field only: `status` belongs to the produce pipeline and
+      // `graphedAt` to the graph-writer — independent consumers must never
+      // clobber each other's idempotency markers.
       await deps.ddb.send(
         new UpdateCommand({
           TableName: deps.env.ledgerTable,
           Key: { pk: `EV#${envelope.eventId}`, sk: 'META' },
-          UpdateExpression: 'SET #st = :status, s3EventKey = :key',
-          ExpressionAttributeNames: { '#st': 'status' },
-          ExpressionAttributeValues: { ':status': 'archived', ':key': key },
+          UpdateExpression: 'SET archivedAt = :at, s3EventKey = :key',
+          ExpressionAttributeValues: { ':at': new Date().toISOString(), ':key': key },
         }),
       )
       log.info('archived', { eventId: envelope.eventId, key })

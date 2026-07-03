@@ -110,6 +110,90 @@ describe.skipIf(!dockerUp && !external)('graph-writer vs a real Cypher engine (P
     expect(count).toMatchObject({ n: 1 })
   })
 
+  it('redelivery after a crash before markGraphed never self-loops the spine', async () => {
+    // The hazard: tripState pointers were persisted (lastEventId = this event)
+    // but graphedAt never landed — e.g. a crash, or a stale read. Reprocessing
+    // must not wire (e)-[:NEXT]->(e) / (e)-[:TRACK]->(e).
+    const ports = h.makePorts()
+    const trip = 'test-redeliver-1'
+    const at = (min: number) => new Date(Date.UTC(2026, 5, 3, 15, min)).toISOString()
+    const first = makeEnvelope({
+      eventId: eid(50), type: 'location_stream', tripId: trip, createdAt: at(0),
+      meta: { lat: 37.7, lon: -122.4 },
+    })
+    const second = makeEnvelope({
+      eventId: eid(51), type: 'location_stream', tripId: trip, createdAt: at(1),
+      meta: { lat: 37.701, lon: -122.401 },
+    })
+    await writeEnvelope(first, ports)
+    await writeEnvelope(second, ports)
+    // simulate the crash window: pointers persisted, graphed marker lost
+    ports.ledger.graphed.delete(eid(51))
+    expect(await writeEnvelope(second, ports)).toBe('graphed')
+
+    const loops = await h.graph.read(
+      `MATCH (e:Event)-[r:NEXT|TRACK]->(e) WHERE e.eventId IN [$a, $b] RETURN count(r) AS n`,
+      { a: eid(50), b: eid(51) },
+    )
+    expect(loops[0]).toMatchObject({ n: 0 })
+    const chain = await h.graph.read(
+      `MATCH (t:Trip {tripId:$trip})-[:INCLUDES]->(:Event)-[r:NEXT]->(:Event) RETURN count(r) AS n`,
+      { trip },
+    )
+    expect(chain[0]).toMatchObject({ n: 1 })
+  })
+
+  it('produces the bot job BEFORE the graphed marker (crash-safe ordering)', async () => {
+    const ports = h.makePorts()
+    const order: string[] = []
+    const failingPorts = {
+      ...ports,
+      ledger: {
+        ...ports.ledger,
+        markGraphed: async (id: string) => {
+          order.push('markGraphed')
+          await ports.ledger.markGraphed(id)
+        },
+      },
+      produceBotJob: async () => {
+        order.push('produceBotJob')
+      },
+    }
+    await writeEnvelope(
+      makeEnvelope({
+        eventId: eid(60), tripId: 'test-botorder-1', text: '@bot hello?',
+        createdAt: '2026-06-03T16:00:00.000Z',
+      }),
+      failingPorts,
+    )
+    expect(order).toEqual(['produceBotJob', 'markGraphed'])
+  })
+
+  it('stays only touch the atomic counter, never the pointer state', async () => {
+    const ports = h.makePorts()
+    const trip = 'test-staycount-1'
+    await writeEnvelope(
+      makeEnvelope({
+        eventId: eid(70), type: 'location_stream', tripId: trip,
+        createdAt: '2026-06-03T17:00:00.000Z', meta: { lat: 37.7, lon: -122.4 },
+      }),
+      ports,
+    )
+    const before = await ports.ledger.getTripState(trip)
+    await writeEnvelope(
+      makeEnvelope({
+        eventId: eid(71), type: 'stay', tripId: trip,
+        createdAt: '2026-06-03T17:30:00.000Z',
+        meta: { lat: 37.7, lon: -122.4, durationMin: 20 },
+      }),
+      ports,
+    )
+    const after = await ports.ledger.getTripState(trip)
+    expect(after?.lastEventId).toBe(before?.lastEventId)
+    expect(after?.lastGeoEventId).toBe(before?.lastGeoEventId)
+    expect(ports.ledger.counts.get(`${trip}/Stay`)).toBe(1)
+  })
+
   it('type specials: summary, end, bot_reply REPLIES_TO, stay off the chains', async () => {
     const ports = h.makePorts()
     const trip = 'test-specials-1'

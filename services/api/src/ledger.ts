@@ -14,9 +14,22 @@ import type { Envelope } from '@wos/shared'
  * - `ACTIVE` / `TRIP` — the active-trip pointer for legacy stamping
  * GSI1 (gsi1pk = TRIP#…, gsi1sk = seq) orders a trip's events by receipt.
  */
+export type PutOutcome =
+  | { kind: 'created' }
+  /** the event was ledgered AND produced before — a true duplicate POST */
+  | { kind: 'duplicate-produced' }
+  /**
+   * the event was ledgered but never confirmed on the bus (a crash between the
+   * conditional put and the Kafka send) — the retry must re-produce it, with
+   * the ORIGINAL seq/receivedAt so replays stay byte-consistent
+   */
+  | { kind: 'duplicate-unproduced'; seq?: string; receivedAt?: string }
+
 export interface Ledger {
-  /** Conditional put — 'duplicate' when the eventId already exists (PRD §5.4 step 4). */
-  putEventIfAbsent(env: Envelope, extra?: { s3Key?: string }): Promise<'created' | 'duplicate'>
+  /** Conditional put (PRD §5.4 step 4) with produce-repair semantics. */
+  putEventIfAbsent(env: Envelope, extra?: { s3Key?: string }): Promise<PutOutcome>
+  /** Confirm the envelope reached the bus — the send/ledger pair is repaired on retry. */
+  markProduced(eventId: string): Promise<void>
   getActiveTripId(): Promise<string | null>
   applyTripLifecycle(env: Envelope): Promise<void>
 }
@@ -45,13 +58,33 @@ export function createLedger(ddb: DynamoDBDocumentClient, table: string): Ledger
             ConditionExpression: 'attribute_not_exists(pk)',
           }),
         )
-        return 'created'
+        return { kind: 'created' }
       } catch (err) {
         if (err instanceof Error && err.name === 'ConditionalCheckFailedException') {
-          return 'duplicate'
+          const existing = await ddb.send(
+            new GetCommand({ TableName: table, Key: { pk: `EV#${env.eventId}`, sk: 'META' } }),
+          )
+          if (existing.Item?.status === 'produced') return { kind: 'duplicate-produced' }
+          return {
+            kind: 'duplicate-unproduced',
+            seq: existing.Item?.seq as string | undefined,
+            receivedAt: existing.Item?.receivedAt as string | undefined,
+          }
         }
         throw err
       }
+    },
+
+    async markProduced(eventId) {
+      await ddb.send(
+        new UpdateCommand({
+          TableName: table,
+          Key: { pk: `EV#${eventId}`, sk: 'META' },
+          UpdateExpression: 'SET #st = :produced',
+          ExpressionAttributeNames: { '#st': 'status' },
+          ExpressionAttributeValues: { ':produced': 'produced' },
+        }),
+      )
     },
 
     async getActiveTripId() {

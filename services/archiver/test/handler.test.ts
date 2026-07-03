@@ -76,7 +76,10 @@ describe('archiver consumer', () => {
 
     const updates = ddbMock.commandCalls(UpdateCommand)
     expect(updates[0]!.args[0].input.Key).toEqual({ pk: `EV#${envelope.eventId}`, sk: 'META' })
-    expect(updates[0]!.args[0].input.ExpressionAttributeValues?.[':status']).toBe('archived')
+    // archiver owns archivedAt only — never the produce-pipeline `status`
+    // field nor the graph-writer's `graphedAt` marker
+    expect(updates[0]!.args[0].input.UpdateExpression).toContain('archivedAt')
+    expect(updates[0]!.args[0].input.UpdateExpression).not.toContain('#st')
   })
 
   it('duplicate delivery is a clean overwrite, not an error (at-least-once)', async () => {

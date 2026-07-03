@@ -37,6 +37,7 @@ const makePorts = () => {
     fetchImage: vi.fn(async () => ({ mediaType: 'image/jpeg' as const, base64: '' })),
     reserveDailySlot: vi.fn(async () => true),
     listInboxAskedGaps: vi.fn(async () => []),
+    loadZones: vi.fn(async () => []),
     emitReply: vi.fn(async (reply: Envelope) => {
       emitted.push(reply)
     }),

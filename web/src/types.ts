@@ -3,7 +3,7 @@
  * publisher/live-publisher lambdas, mirrored by `tools/src/fixtures.ts`.
  */
 
-export type EvType = 'photo' | 'note' | 'audio' | 'bot_reply' | 'trip_start' | 'trip_end'
+export type EvType = 'photo' | 'note' | 'audio' | 'bot_reply' | 'trip_start' | 'trip_end' | 'trip_summary'
 
 export interface Asset {
   src: string

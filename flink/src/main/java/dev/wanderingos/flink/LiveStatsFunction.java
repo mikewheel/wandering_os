@@ -90,9 +90,16 @@ public class LiveStatsFunction extends ProcessWindowFunction<EventRecord, Derive
             lastState.update(prev);
         }
 
+        // Untripped windows (key = device-id fallback) are not publishable
+        // trips — emitting them would hand the live-publisher a garbage
+        // tripId. State still advanced above, so a later trip_start on this
+        // key continues the km tally correctly.
+        if (tripId == null) {
+            return;
+        }
         Double paceMinPerKm = (windowKm > 1e-6 && movingMs > 0) ? (movingMs / 60_000.0) / windowKm : null;
         String json = Envelopes.buildLiveStatsJson(
-                tripId != null ? tripId : key, context.window().getEnd(), kmSoFar, paceMinPerKm, counts);
+                tripId, context.window().getEnd(), kmSoFar, paceMinPerKm, counts);
         out.collect(new DerivedRecord(key, json));
     }
 }

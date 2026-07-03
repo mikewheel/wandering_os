@@ -48,6 +48,7 @@ const makePorts = (overrides: Partial<ResponderPorts> = {}) => {
     fetchImage: vi.fn(async () => ({ mediaType: 'image/jpeg' as const, base64: 'aW1n' })),
     reserveDailySlot: vi.fn(async () => true),
     listInboxAskedGaps: vi.fn(async () => []),
+    loadZones: vi.fn(async () => []),
     emitReply: vi.fn(async (reply: Envelope) => {
       emitted.push(reply)
     }),
@@ -56,6 +57,31 @@ const makePorts = (overrides: Partial<ResponderPorts> = {}) => {
   }
   return { ports, emitted, provider }
 }
+
+describe('privacy: in-zone coordinates never reach the model (§7.3 applies to the prompt)', () => {
+  it('omits zone-interior coords from the rendered context and hardens the system prompt', async () => {
+    const { ports, provider } = makePorts({
+      loadZones: vi.fn(async () => [
+        { id: 'z1', name: 'home', center: { lat: 37.775, lon: -122.42 }, radiusM: 400, kind: 'home' as const },
+      ]),
+      graphRead: fakeGraph({
+        'RETURN t.name': [
+          { name: 'SF · Jun–Jul 2026', startedAt: '2026-06-27T17:00:00.000Z', status: 'live', tz: -420 },
+        ],
+        'coalesce(e.lat, g.lat)': [
+          // one fix inside the zone, one outside
+          { type: 'location_stream', t: Date.parse('2026-06-27T18:00:00Z'), text: null, lat: 37.7751, lon: -122.4201 },
+          { type: 'note', t: Date.parse('2026-06-27T18:10:00Z'), text: 'far away', lat: 37.7, lon: -122.5 },
+        ],
+      }),
+    })
+    await respond(asking({ text: '@bot where have I been?' }), ports)
+    const request = provider.reply.mock.calls[0]![0]
+    expect(request.context).not.toContain('37.775')
+    expect(request.context).toContain('37.700') // exterior coords still render
+    expect(request.system).toContain('Never repeat raw GPS coordinates')
+  })
+})
 
 describe('guards (PRD §8.2)', () => {
   it('never responds to bot_reply jobs — no provider call, no emit, no cap slot', async () => {
