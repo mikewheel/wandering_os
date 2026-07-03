@@ -63,3 +63,7 @@ received_blobs/
 __pycache__/
 .env
 .env.*
+
+# Agent worktrees + stray Xcode user state at the pre-monorepo path
+.claude/worktrees/
+/BasicEventProducer.xcodeproj/

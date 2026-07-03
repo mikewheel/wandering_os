@@ -4,6 +4,7 @@ import * as lambda from 'aws-cdk-lib/aws-lambda'
 import { NodejsFunction, OutputFormat } from 'aws-cdk-lib/aws-lambda-nodejs'
 import * as sqs from 'aws-cdk-lib/aws-sqs'
 import * as iam from 'aws-cdk-lib/aws-iam'
+import type * as ec2 from 'aws-cdk-lib/aws-ec2'
 import * as cloudwatch from 'aws-cdk-lib/aws-cloudwatch'
 import type * as secretsmanager from 'aws-cdk-lib/aws-secretsmanager'
 
@@ -11,7 +12,8 @@ export interface KafkaConsumerProps {
   /** entry file for the handler, e.g. services/archiver/src/handler.ts */
   entry: string
   handler?: string
-  topic: string
+  /** one ESM is created per topic (Kafka ESMs take exactly one topic each) */
+  topics: string[]
   consumerGroupId: string
   bootstrapServers: string[]
   /** Confluent BASIC_AUTH secret with {username, password} keys */
@@ -23,6 +25,8 @@ export interface KafkaConsumerProps {
   timeout?: Duration
   memorySize?: number
   enabled?: boolean
+  /** graphMode=neptune runs the consumer inside the VPC */
+  vpc?: ec2.IVpc
 }
 
 /**
@@ -33,7 +37,7 @@ export interface KafkaConsumerProps {
  */
 export class KafkaConsumer extends Construct {
   readonly fn: NodejsFunction
-  readonly esm: lambda.CfnEventSourceMapping
+  readonly esms: lambda.CfnEventSourceMapping[]
   readonly offsetLagAlarm: cloudwatch.Alarm
 
   constructor(scope: Construct, id: string, props: KafkaConsumerProps) {
@@ -46,6 +50,7 @@ export class KafkaConsumer extends Construct {
       timeout: props.timeout ?? Duration.seconds(60),
       memorySize: props.memorySize ?? 512,
       environment: props.environment,
+      vpc: props.vpc,
       bundling: {
         format: OutputFormat.ESM,
         target: 'node22',
@@ -68,22 +73,25 @@ export class KafkaConsumer extends Construct {
       }),
     )
 
-    this.esm = new lambda.CfnEventSourceMapping(this, 'Esm', {
-      functionName: this.fn.functionName,
-      topics: [props.topic],
-      batchSize: props.batchSize ?? 100,
-      startingPosition: 'TRIM_HORIZON',
-      enabled: props.enabled ?? true,
-      maximumBatchingWindowInSeconds: 2,
-      selfManagedEventSource: {
-        endpoints: { kafkaBootstrapServers: props.bootstrapServers },
-      },
-      selfManagedKafkaEventSourceConfig: { consumerGroupId: props.consumerGroupId },
-      sourceAccessConfigurations: [
-        { type: 'BASIC_AUTH', uri: props.kafkaSecret.secretArn },
-      ],
-      destinationConfig: { onFailure: { destination: props.dlq.queueArn } },
-    })
+    this.esms = props.topics.map(
+      (topic, index) =>
+        new lambda.CfnEventSourceMapping(this, index === 0 ? 'Esm' : `Esm${index}`, {
+          functionName: this.fn.functionName,
+          topics: [topic],
+          batchSize: props.batchSize ?? 100,
+          startingPosition: 'TRIM_HORIZON',
+          enabled: props.enabled ?? true,
+          maximumBatchingWindowInSeconds: 2,
+          selfManagedEventSource: {
+            endpoints: { kafkaBootstrapServers: props.bootstrapServers },
+          },
+          selfManagedKafkaEventSourceConfig: { consumerGroupId: props.consumerGroupId },
+          sourceAccessConfigurations: [
+            { type: 'BASIC_AUTH', uri: props.kafkaSecret.secretArn },
+          ],
+          destinationConfig: { onFailure: { destination: props.dlq.queueArn } },
+        }),
+    )
 
     this.offsetLagAlarm = new cloudwatch.Alarm(this, 'OffsetLagAlarm', {
       alarmDescription: `${props.consumerGroupId} sustained consumer lag (PRD §16.6 #7)`,
