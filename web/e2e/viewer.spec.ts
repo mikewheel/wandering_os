@@ -1,0 +1,96 @@
+import { expect, test } from '@playwright/test'
+import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import type { Ev, TripData } from '../src/types'
+
+const fixturesDir = join(dirname(fileURLToPath(import.meta.url)), '..', 'public', 'fixtures')
+const archived = JSON.parse(readFileSync(join(fixturesDir, 'sf-archived', 'data.json'), 'utf8')) as TripData
+const live = JSON.parse(readFileSync(join(fixturesDir, 'sf-live', 'data.json'), 'utf8')) as TripData
+
+test('live mode: follow → scrub back → detach → "Jump to live" reattaches', async ({ page }) => {
+  await page.goto('/?trip=fixtures/sf-live')
+
+  const head = live.events.length
+  const counter = page.getByTestId('event-counter')
+
+  // On load a live trip follows the head.
+  await expect(page.getByTestId('live-pill')).toContainText('LIVE · following')
+  await expect(counter).toHaveText(`Event ${head} / ${head}`)
+
+  // Arrow back = time-traveling: the pill yields to the reattach chip.
+  await page.keyboard.press('ArrowLeft')
+  await expect(counter).toHaveText(`Event ${head - 1} / ${head}`)
+  await expect(page.getByTestId('live-pill')).toHaveCount(0)
+  const jump = page.getByTestId('jump-to-live')
+  await expect(jump).toBeVisible()
+
+  // Scrub further back on the timeline (keyboard writer of the scrubber).
+  await page.getByRole('slider', { name: 'Timeline scrubber' }).focus()
+  await page.keyboard.press('Home')
+  await expect(counter).toHaveText(`Event 1 / ${head}`)
+
+  // ◉ Jump to live reattaches to the head.
+  await jump.click()
+  await expect(counter).toHaveText(`Event ${head} / ${head}`)
+  await expect(page.getByTestId('live-pill')).toContainText('following')
+  await expect(page.getByTestId('jump-to-live')).toHaveCount(0)
+
+  // The URL hash tracked the head event — brush-link's hash effect.
+  const headId = live.events[head - 1]!.id
+  await expect(page).toHaveURL(new RegExp(`#e=${headId}$`))
+})
+
+test('deep link #e=<eventId> restores the event card and map position', async ({ page }) => {
+  // A mid-trip photo event, nowhere near index 0.
+  const target = archived.events.find((e: Ev) => e.type === 'photo' && e.text?.includes('Pier 7'))!
+  const targetIndex = archived.events.findIndex((e: Ev) => e.id === target.id)
+
+  await page.goto(`/?trip=fixtures/sf-archived#e=${target.id}`)
+
+  // Card restored…
+  await expect(page.getByTestId('event-counter')).toHaveText(
+    `Event ${targetIndex + 1} / ${archived.events.length}`,
+  )
+  await expect(page.getByTestId('event-card')).toContainText('Pier 7')
+
+  // …archived trips show no live chrome…
+  await expect(page.getByTestId('live-pill')).toHaveCount(0)
+  await expect(page.getByTestId('jump-to-live')).toHaveCount(0)
+
+  // …and the map camera has the deep-linked event in view.
+  await page.waitForFunction(() => (window as never as { __wos?: { map?: unknown } }).__wos?.map !== undefined)
+  const inView = await page.evaluate(
+    ([lon, lat]) =>
+      (
+        window as never as {
+          __wos: { map: { getBounds(): { contains(c: [number, number]): boolean } } }
+        }
+      ).__wos.map.getBounds().contains([lon!, lat!]),
+    target.coords!,
+  )
+  expect(inView).toBe(true)
+
+  // The active marker carries the ring class.
+  await expect(page.locator('.wos-marker.is-active')).toHaveCount(1)
+})
+
+test('staleness banner renders for a stale live fixture', async ({ page }) => {
+  // sf-live's lastEventAt is a fixed past instant, so it is always > 15 min stale.
+  await page.goto('/?trip=fixtures/sf-live')
+  const banner = page.getByTestId('staleness-banner')
+  await expect(banner).toBeVisible()
+  await expect(banner).toHaveText(/^Last heard from Mike .+ ago$/)
+  // Storytelling, not an error: the live pill still shows alongside it.
+  await expect(page.getByTestId('live-pill')).toBeVisible()
+})
+
+test('archived trip renders header, prompts and timeline', async ({ page }) => {
+  await page.goto('/?trip=fixtures/sf-archived')
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText(archived.trip.name)
+  await expect(page.getByText('Ask your AI about this trip')).toBeVisible()
+  await expect(page.getByRole('slider', { name: 'Timeline scrubber' })).toBeVisible()
+  // marker click writer: clicking a marker moves the card
+  await page.locator('.wos-marker[data-type="bot_reply"]').first().click()
+  await expect(page.getByTestId('event-card')).toHaveAttribute('data-type', 'bot_reply')
+})
