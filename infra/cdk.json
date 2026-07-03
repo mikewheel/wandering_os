@@ -12,6 +12,6 @@
     "@aws-cdk/aws-lambda-nodejs:useLatestRuntimeVersion": true,
     "mcpPublic": true,
     "domainName": "travel.michaelwheeler.ai",
-    "domainReady": false
+    "domainReady": true
   }
 }
