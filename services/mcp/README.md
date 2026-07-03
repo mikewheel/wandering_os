@@ -6,21 +6,35 @@ travel graph — you bring your own AI client, it brings the evidence.
 
 ## Connect (Claude Code)
 
+No sign-up, no token — the trip data is public on purpose:
+
 ```sh
-claude mcp add --transport http wandering-os <function-url> \
-  --header "Authorization: Bearer <your-token>"
-```
-
-Mike gives you the `<function-url>` and your personal `<your-token>`.
-
-**Client can't send headers?** Append the token to the URL instead:
-
-```
-<function-url>?token=<your-token>
+claude mcp add --transport http wandering-os https://travel.michaelwheeler.ai/mcp
 ```
 
 Works the same in any streamable-HTTP MCP client (Claude Desktop custom
 connectors, etc.) — it is a standard stateless MCP endpoint.
+
+### Friend tokens (the trusted tier)
+
+Anonymous callers and friends see exactly the same data today. A friend
+token marks you as a trusted caller — the tier that future features
+(comments, and whatever comes after) will hang off. If Mike gave you one:
+
+```sh
+claude mcp add --transport http wandering-os https://travel.michaelwheeler.ai/mcp \
+  --header "Authorization: Bearer <your-token>"
+```
+
+**Client can't send headers?** Append the token to the URL instead:
+`https://travel.michaelwheeler.ai/mcp?token=<your-token>`
+
+### Owner token
+
+The owner tier additionally unlocks presigned links for **non-image**
+attachments (video/audio): raw video and audio ride the pipeline
+un-re-encoded, so their embedded device metadata was never stripped —
+everyone else gets image links only.
 
 ## Slash-command prompts (start here)
 
@@ -46,14 +60,16 @@ he see?"*
 Tools: `list_trips`, `get_trip`, `get_route` (GeoJSON), `get_timeline`,
 `get_stays`, `get_event` (15-minute attachment links), `where_at`, and
 `query_graph` — a read-only Cypher escape hatch. Resources: `graph://schema`
-(read this before writing Cypher) and `graph://stats`.
+(read this before writing Cypher) and `graph://stats`. The full set is open
+to every tier, anonymous included.
 
 ## Ground rules
 
 - Read-only, twice over: writes are rejected by the app **and** by the
   database's read transaction.
-- Privacy zones are invisible: anything captured inside them does not exist
-  from where you stand — gaps in routes are deliberate.
+- Privacy zones are invisible to every tier, tokened or not: anything
+  captured inside them does not exist from where you stand — gaps in routes
+  are deliberate.
 - Attachment links expire after 15 minutes; ask again for fresh ones.
-- Tokens are personal; per-token rate limiting may be enabled if things get
-  spicy.
+- Be reasonable: traffic is rate-limited at the edge (CloudFront + WAF),
+  with a per-client backstop in the server itself.
