@@ -1,0 +1,19 @@
+{
+  "name": "@wos/infra",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Wandering OS CDK stacks (PRD §5.1)",
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "synth": "cdk synth --quiet"
+  },
+  "dependencies": {
+    "aws-cdk-lib": "^2.170.0",
+    "constructs": "^10.4.0"
+  },
+  "devDependencies": {
+    "aws-cdk": "^2.170.0"
+  }
+}

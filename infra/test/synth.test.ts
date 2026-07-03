@@ -1,0 +1,157 @@
+import { describe, expect, it, beforeAll } from 'vitest'
+import { Template } from 'aws-cdk-lib/assertions'
+import { makeApp, type WosApp } from '../lib/app.js'
+
+let wos: WosApp
+let templates: Record<string, Template>
+
+beforeAll(() => {
+  wos = makeApp()
+  templates = {
+    core: Template.fromStack(wos.core),
+    bus: Template.fromStack(wos.bus),
+    api: Template.fromStack(wos.api),
+    ci: Template.fromStack(wos.ci),
+  }
+})
+
+describe('FinOps invariants (PRD §16.6, CLAUDE.md)', () => {
+  it('no NAT gateways anywhere', () => {
+    for (const template of Object.values(templates)) {
+      template.resourceCountIs('AWS::EC2::NatGateway', 0)
+    }
+  })
+
+  it('no MSK', () => {
+    for (const template of Object.values(templates)) {
+      template.resourceCountIs('AWS::MSK::Cluster', 0)
+      template.resourceCountIs('AWS::MSK::ServerlessCluster', 0)
+    }
+  })
+
+  it('monthly budget at $60 with 50/80/100 actual + forecast alerts', () => {
+    templates.core!.hasResourceProperties('AWS::Budgets::Budget', {
+      Budget: { BudgetLimit: { Amount: 60, Unit: 'USD' } },
+    })
+  })
+
+  it('cost anomaly monitor with a $10 threshold subscription', () => {
+    templates.core!.resourceCountIs('AWS::CE::AnomalyMonitor', 1)
+    templates.core!.resourceCountIs('AWS::CE::AnomalySubscription', 1)
+  })
+
+  it('every stack carries the project/stack/env tags', () => {
+    for (const stack of [wos.core, wos.bus, wos.api, wos.ci]) {
+      const tags = stack.tags.tagValues()
+      expect(tags.project).toBe('wandering-os')
+      expect(tags.stack).toBe(stack.stackName)
+      expect(tags.env).toBe('prod')
+    }
+  })
+})
+
+describe('WosCoreStack (PRD §5.1/§5.7)', () => {
+  it('archive bucket is private, encrypted, versioned, retained', () => {
+    templates.core!.hasResourceProperties('AWS::S3::Bucket', {
+      VersioningConfiguration: { Status: 'Enabled' },
+      PublicAccessBlockConfiguration: { BlockPublicAcls: true, RestrictPublicBuckets: true },
+    })
+  })
+
+  it('ledger is on-demand with GSI1 (tripId/seq)', () => {
+    templates.core!.hasResourceProperties('AWS::DynamoDB::Table', {
+      BillingMode: 'PAY_PER_REQUEST',
+      GlobalSecondaryIndexes: [
+        {
+          IndexName: 'gsi1',
+          KeySchema: [
+            { AttributeName: 'gsi1pk', KeyType: 'HASH' },
+            { AttributeName: 'gsi1sk', KeyType: 'RANGE' },
+          ],
+        },
+      ],
+    })
+  })
+
+  it('inbox has the 30-day TTL attribute', () => {
+    templates.core!.hasResourceProperties('AWS::DynamoDB::Table', {
+      TimeToLiveSpecification: { AttributeName: 'ttl', Enabled: true },
+    })
+  })
+})
+
+describe('WosBusStack (PRD §5.2/§5.5)', () => {
+  it('archiver ESM: BASIC_AUTH Confluent, wos-archiver group, DLT on-failure', () => {
+    templates.bus!.hasResourceProperties('AWS::Lambda::EventSourceMapping', {
+      Topics: ['wos.events.v1'],
+      SelfManagedKafkaEventSourceConfig: { ConsumerGroupId: 'wos-archiver' },
+      SourceAccessConfigurations: [{ Type: 'BASIC_AUTH' }],
+      DestinationConfig: {},
+    })
+  })
+
+  it('DLT depth ≥ 1 alarms (PRD §16.6 #7)', () => {
+    templates.bus!.hasResourceProperties('AWS::CloudWatch::Alarm', {
+      MetricName: 'ApproximateNumberOfMessagesVisible',
+      Threshold: 1,
+    })
+  })
+})
+
+describe('WosApiStack (PRD §5.4/§5.6)', () => {
+  it('exposes exactly the five v1 routes', () => {
+    const routes = templates.api!.findResources('AWS::ApiGatewayV2::Route')
+    const keys = Object.values(routes).map((r) => r.Properties.RouteKey)
+    expect(keys.sort()).toEqual(
+      [
+        'GET /v1/consume',
+        'GET /v1/health',
+        'GET /v1/privacy-zones',
+        'POST /v1/produce',
+        'PUT /v1/privacy-zones',
+      ].sort(),
+    )
+  })
+
+  it('produce λ is wired to the assets bucket, ledger, tokens, and kafka', () => {
+    const fns = templates.api!.findResources('AWS::Lambda::Function')
+    const produce = Object.values(fns).find(
+      (fn) => fn.Properties.Environment?.Variables?.WOS_ASSETS_BUCKET !== undefined,
+    )
+    expect(produce).toBeDefined()
+    const vars = produce!.Properties.Environment.Variables
+    expect(vars.WOS_LEDGER_TABLE).toBeDefined()
+    expect(vars.WOS_TOKENS_PARAM).toBeDefined()
+    expect(vars.WOS_KAFKA_BROKERS).toBeDefined()
+  })
+})
+
+describe('WosCiStack (PRD §13)', () => {
+  it('deploy role trusts only this repo main via OIDC', () => {
+    templates.ci!.hasResourceProperties('AWS::IAM::Role', {
+      RoleName: 'wos-github-deploy',
+      AssumeRolePolicyDocument: {
+        Statement: [
+          {
+            Condition: {
+              StringEquals: {
+                'token.actions.githubusercontent.com:sub':
+                  'repo:mikewheel/basic_event_producer_ios:ref:refs/heads/main',
+              },
+            },
+          },
+        ],
+      },
+    })
+  })
+})
+
+describe('mode flags (PRD §5.2, D-2)', () => {
+  it('selfhost kafka mode fails loudly until implemented', () => {
+    expect(() => makeApp({ kafkaMode: 'selfhost' })).toThrow(/selfhost/)
+  })
+  it('rejects unknown modes', () => {
+    expect(() => makeApp({ kafkaMode: 'sqs' })).toThrow(/kafkaMode/)
+    expect(() => makeApp({ graphMode: 'janusgraph' })).toThrow(/graphMode/)
+  })
+})

@@ -1,0 +1,129 @@
+import { CfnOutput, Duration, Stack, type StackProps } from 'aws-cdk-lib'
+import type { Construct } from 'constructs'
+import { join } from 'node:path'
+import * as apigwv2 from 'aws-cdk-lib/aws-apigatewayv2'
+import { HttpLambdaIntegration } from 'aws-cdk-lib/aws-apigatewayv2-integrations'
+import * as lambda from 'aws-cdk-lib/aws-lambda'
+import { NodejsFunction, OutputFormat, type NodejsFunctionProps } from 'aws-cdk-lib/aws-lambda-nodejs'
+import * as cloudwatch from 'aws-cdk-lib/aws-cloudwatch'
+import { applyStandardTags } from './tags.js'
+import { servicesDir } from './bus-stack.js'
+import type { WosConfig } from './config.js'
+import type { CoreStack } from './core-stack.js'
+import type { BusStack } from './bus-stack.js'
+
+export interface ApiStackProps extends StackProps {
+  config: WosConfig
+  core: CoreStack
+  bus: BusStack
+}
+
+/** WosApiStack (PRD §5.1): HTTP API + produce/consume/zones/health λs. */
+export class ApiStack extends Stack {
+  readonly httpApi: apigwv2.HttpApi
+
+  constructor(scope: Construct, id: string, props: ApiStackProps) {
+    super(scope, id, props)
+
+    const bundling: NodejsFunctionProps['bundling'] = {
+      format: OutputFormat.ESM,
+      target: 'node22',
+      sourceMap: true,
+      mainFields: ['module', 'main'],
+      banner:
+        "import { createRequire } from 'module'; const require = createRequire(import.meta.url);",
+    }
+
+    const produceFn = new NodejsFunction(this, 'ProduceFn', {
+      entry: join(servicesDir, 'api', 'src', 'produce.ts'),
+      handler: 'handler',
+      runtime: lambda.Runtime.NODEJS_22_X,
+      timeout: Duration.seconds(29), // API GW sync limit
+      memorySize: 1024, // multipart parsing + S3 put; p50 < 400 ms target (§5.4)
+      bundling,
+      environment: {
+        WOS_ASSETS_BUCKET: props.core.assetsBucket.bucketName,
+        WOS_LEDGER_TABLE: props.core.ledgerTable.tableName,
+        WOS_TOKENS_PARAM: props.core.tokensParam.parameterName,
+        WOS_KAFKA_BROKERS: props.config.confluentBootstrap,
+        WOS_KAFKA_API_KEY: props.bus.kafkaSecret.secretValueFromJson('username').unsafeUnwrap(),
+        WOS_KAFKA_API_SECRET: props.bus.kafkaSecret.secretValueFromJson('password').unsafeUnwrap(),
+      },
+    })
+    props.core.assetsBucket.grantWrite(produceFn)
+    props.core.ledgerTable.grantReadWriteData(produceFn)
+    props.core.tokensParam.grantRead(produceFn)
+
+    const consumeFn = new NodejsFunction(this, 'ConsumeFn', {
+      entry: join(servicesDir, 'api', 'src', 'consume.ts'),
+      handler: 'handler',
+      runtime: lambda.Runtime.NODEJS_22_X,
+      timeout: Duration.seconds(10),
+      bundling,
+      environment: {
+        WOS_INBOX_TABLE: props.core.inboxTable.tableName,
+        WOS_TOKENS_PARAM: props.core.tokensParam.parameterName,
+      },
+    })
+    props.core.inboxTable.grantReadData(consumeFn)
+    props.core.tokensParam.grantRead(consumeFn)
+
+    const zonesFn = new NodejsFunction(this, 'ZonesFn', {
+      entry: join(servicesDir, 'api', 'src', 'zones.ts'),
+      handler: 'handler',
+      runtime: lambda.Runtime.NODEJS_22_X,
+      timeout: Duration.seconds(10),
+      bundling,
+      environment: {
+        WOS_ZONES_TABLE: props.core.zonesTable.tableName,
+        WOS_TOKENS_PARAM: props.core.tokensParam.parameterName,
+      },
+    })
+    props.core.zonesTable.grantReadWriteData(zonesFn)
+    props.core.tokensParam.grantRead(zonesFn)
+
+    const healthFn = new NodejsFunction(this, 'HealthFn', {
+      entry: join(servicesDir, 'api', 'src', 'health.ts'),
+      handler: 'handler',
+      runtime: lambda.Runtime.NODEJS_22_X,
+      timeout: Duration.seconds(5),
+      bundling,
+      environment: { WOS_BUILD_SHA: process.env.GITHUB_SHA ?? 'dev' },
+    })
+
+    this.httpApi = new apigwv2.HttpApi(this, 'HttpApi', { apiName: 'wos-api' })
+    this.httpApi.addRoutes({
+      path: '/v1/produce',
+      methods: [apigwv2.HttpMethod.POST],
+      integration: new HttpLambdaIntegration('ProduceIntegration', produceFn),
+    })
+    this.httpApi.addRoutes({
+      path: '/v1/consume',
+      methods: [apigwv2.HttpMethod.GET],
+      integration: new HttpLambdaIntegration('ConsumeIntegration', consumeFn),
+    })
+    this.httpApi.addRoutes({
+      path: '/v1/privacy-zones',
+      methods: [apigwv2.HttpMethod.PUT, apigwv2.HttpMethod.GET],
+      integration: new HttpLambdaIntegration('ZonesIntegration', zonesFn),
+    })
+    this.httpApi.addRoutes({
+      path: '/v1/health',
+      methods: [apigwv2.HttpMethod.GET],
+      integration: new HttpLambdaIntegration('HealthIntegration', healthFn),
+    })
+
+    new cloudwatch.Alarm(this, 'Api5xxAlarm', {
+      alarmDescription: 'wos-api sustained 5xx (PRD §16.6 #7)',
+      metric: this.httpApi.metricServerError({ period: Duration.minutes(5), statistic: 'Sum' }),
+      threshold: 5,
+      evaluationPeriods: 3,
+      comparisonOperator: cloudwatch.ComparisonOperator.GREATER_THAN_THRESHOLD,
+      treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
+    })
+
+    new CfnOutput(this, 'ApiUrl', { value: this.httpApi.apiEndpoint })
+
+    applyStandardTags(this)
+  }
+}
