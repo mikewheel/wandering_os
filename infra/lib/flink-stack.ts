@@ -30,8 +30,8 @@ export class FlinkStack extends Stack {
     const executionRole = new iam.Role(this, 'MsfExecutionRole', {
       assumedBy: new iam.ServicePrincipal('kinesisanalytics.amazonaws.com'),
     })
-    props.core.artifactsBucket.grantRead(executionRole)
-    props.bus.kafkaSecret.grantRead(executionRole)
+    const jarGrant = props.core.artifactsBucket.grantRead(executionRole)
+    const secretGrant = props.bus.kafkaSecret.grantRead(executionRole)
 
     const logGroup = new logs.LogGroup(this, 'MsfLogs', {
       retention: logs.RetentionDays.TWO_WEEKS,
@@ -95,6 +95,13 @@ export class FlinkStack extends Stack {
         },
       },
     })
+
+    // MSF validates S3 access to the JAR at application creation, and grants
+    // materialize as a SEPARATE AWS::IAM::Policy resource the CfnApplication
+    // doesn't implicitly depend on — without these the first deploy races the
+    // policy attachment and fails with "unable to get the specified fileKey".
+    jarGrant.applyBefore(this.application)
+    secretGrant.applyBefore(this.application)
 
     new kda.CfnApplicationCloudWatchLoggingOption(this, 'AppLogging', {
       applicationName: this.application.ref,
