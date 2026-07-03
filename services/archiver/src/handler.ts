@@ -1,0 +1,74 @@
+import { PutObjectCommand, S3Client } from '@aws-sdk/client-s3'
+import { DynamoDBClient } from '@aws-sdk/client-dynamodb'
+import { DynamoDBDocumentClient, UpdateCommand } from '@aws-sdk/lib-dynamodb'
+import {
+  createLogger,
+  decodeKafkaEvent,
+  parseEnvelopeRecord,
+  type Envelope,
+} from '@wos/shared'
+
+const log = createLogger('archiver')
+
+export interface ArchiverDeps {
+  s3: S3Client
+  ddb: DynamoDBDocumentClient
+  env: { archiveBucket: string; ledgerTable: string }
+}
+
+/** events/{yyyy}/{mm}/{dd}/{eventId}/event.json, bucketed by capture date (tenet 6). */
+export function archiveKeyFor(envelope: Envelope): string {
+  const day = envelope.createdAt.slice(0, 10) // UTC date portion of the ISO timestamp
+  const [yyyy, mm, dd] = day.split('-')
+  return `events/${yyyy}/${mm}/${dd}/${envelope.eventId}/event.json`
+}
+
+/**
+ * The archiver is deliberately thin (PRD §5.5): envelope → S3, idempotent by
+ * key overwrite. Duplicate delivery re-writes the same bytes to the same key;
+ * poison records throw so the ESM retries and eventually routes to the DLT.
+ */
+export function createArchiverHandler(deps: ArchiverDeps) {
+  return async (event: { records: Record<string, never[]> } | unknown): Promise<void> => {
+    const records = decodeKafkaEvent(event as Parameters<typeof decodeKafkaEvent>[0])
+    // Parse everything first: a poison record fails the batch before any partial writes.
+    const envelopes = records.map(parseEnvelopeRecord)
+    for (const envelope of envelopes) {
+      const key = archiveKeyFor(envelope)
+      await deps.s3.send(
+        new PutObjectCommand({
+          Bucket: deps.env.archiveBucket,
+          Key: key,
+          Body: JSON.stringify(envelope),
+          ContentType: 'application/json',
+        }),
+      )
+      await deps.ddb.send(
+        new UpdateCommand({
+          TableName: deps.env.ledgerTable,
+          Key: { pk: `EV#${envelope.eventId}`, sk: 'META' },
+          UpdateExpression: 'SET #st = :status, s3EventKey = :key',
+          ExpressionAttributeNames: { '#st': 'status' },
+          ExpressionAttributeValues: { ':status': 'archived', ':key': key },
+        }),
+      )
+      log.info('archived', { eventId: envelope.eventId, key })
+    }
+  }
+}
+
+let defaults: ArchiverDeps | undefined
+
+const defaultDeps = (): ArchiverDeps => {
+  defaults ??= {
+    s3: new S3Client({}),
+    ddb: DynamoDBDocumentClient.from(new DynamoDBClient({})),
+    env: {
+      archiveBucket: process.env.WOS_ARCHIVE_BUCKET ?? '',
+      ledgerTable: process.env.WOS_LEDGER_TABLE ?? '',
+    },
+  }
+  return defaults
+}
+
+export const handler = (event: unknown): Promise<void> => createArchiverHandler(defaultDeps())(event)

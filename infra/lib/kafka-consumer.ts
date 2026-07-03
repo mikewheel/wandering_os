@@ -1,0 +1,103 @@
+import { Duration } from 'aws-cdk-lib'
+import { Construct } from 'constructs'
+import * as lambda from 'aws-cdk-lib/aws-lambda'
+import { NodejsFunction, OutputFormat } from 'aws-cdk-lib/aws-lambda-nodejs'
+import * as sqs from 'aws-cdk-lib/aws-sqs'
+import * as iam from 'aws-cdk-lib/aws-iam'
+import * as cloudwatch from 'aws-cdk-lib/aws-cloudwatch'
+import type * as secretsmanager from 'aws-cdk-lib/aws-secretsmanager'
+
+export interface KafkaConsumerProps {
+  /** entry file for the handler, e.g. services/archiver/src/handler.ts */
+  entry: string
+  handler?: string
+  topic: string
+  consumerGroupId: string
+  bootstrapServers: string[]
+  /** Confluent BASIC_AUTH secret with {username, password} keys */
+  kafkaSecret: secretsmanager.ISecret
+  /** on-failure destination (the operational stand-in for wos.events.dlt) */
+  dlq: sqs.IQueue
+  environment?: Record<string, string>
+  batchSize?: number
+  timeout?: Duration
+  memorySize?: number
+  enabled?: boolean
+}
+
+/**
+ * A thin ESM consumer (PRD §5.5): NodejsFunction + a self-managed-Kafka event
+ * source mapping with BASIC_AUTH (Confluent), failure destination on the DLT
+ * queue, and an OffsetLag alarm. One invocation per partition at a time —
+ * partition count = max parallelism (teaching note #3).
+ */
+export class KafkaConsumer extends Construct {
+  readonly fn: NodejsFunction
+  readonly esm: lambda.CfnEventSourceMapping
+  readonly offsetLagAlarm: cloudwatch.Alarm
+
+  constructor(scope: Construct, id: string, props: KafkaConsumerProps) {
+    super(scope, id)
+
+    this.fn = new NodejsFunction(this, 'Fn', {
+      entry: props.entry,
+      handler: props.handler ?? 'handler',
+      runtime: lambda.Runtime.NODEJS_22_X,
+      timeout: props.timeout ?? Duration.seconds(60),
+      memorySize: props.memorySize ?? 512,
+      environment: props.environment,
+      bundling: {
+        format: OutputFormat.ESM,
+        target: 'node22',
+        sourceMap: true,
+        // kafkajs is bundled; the AWS SDK v3 ships in the runtime
+        mainFields: ['module', 'main'],
+        banner:
+          "import { createRequire } from 'module'; const require = createRequire(import.meta.url);",
+      },
+    })
+
+    props.kafkaSecret.grantRead(this.fn)
+    props.dlq.grantSendMessages(this.fn)
+    // ESM failure destinations are delivered by the Lambda service using the
+    // function's execution role.
+    this.fn.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ['sqs:SendMessage'],
+        resources: [props.dlq.queueArn],
+      }),
+    )
+
+    this.esm = new lambda.CfnEventSourceMapping(this, 'Esm', {
+      functionName: this.fn.functionName,
+      topics: [props.topic],
+      batchSize: props.batchSize ?? 100,
+      startingPosition: 'TRIM_HORIZON',
+      enabled: props.enabled ?? true,
+      maximumBatchingWindowInSeconds: 2,
+      selfManagedEventSource: {
+        endpoints: { kafkaBootstrapServers: props.bootstrapServers },
+      },
+      selfManagedKafkaEventSourceConfig: { consumerGroupId: props.consumerGroupId },
+      sourceAccessConfigurations: [
+        { type: 'BASIC_AUTH', uri: props.kafkaSecret.secretArn },
+      ],
+      destinationConfig: { onFailure: { destination: props.dlq.queueArn } },
+    })
+
+    this.offsetLagAlarm = new cloudwatch.Alarm(this, 'OffsetLagAlarm', {
+      alarmDescription: `${props.consumerGroupId} sustained consumer lag (PRD §16.6 #7)`,
+      metric: new cloudwatch.Metric({
+        namespace: 'AWS/Lambda',
+        metricName: 'OffsetLag',
+        dimensionsMap: { FunctionName: this.fn.functionName },
+        statistic: 'Maximum',
+        period: Duration.minutes(5),
+      }),
+      threshold: 1000,
+      evaluationPeriods: 6,
+      comparisonOperator: cloudwatch.ComparisonOperator.GREATER_THAN_THRESHOLD,
+      treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
+    })
+  }
+}

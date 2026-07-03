@@ -13,6 +13,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "kafkajs": "^2.2.4",
     "ulid": "^3.0.2",
     "zod": "^4.4.3"
   }
