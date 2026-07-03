@@ -25,5 +25,19 @@ export {
   type GeoPoint,
 } from './envelope.js'
 export { uuidFromSha256, newSeq, isSeq } from './ids.js'
+export {
+  TOPICS,
+  kafkaConfigFromEnv,
+  createKafka,
+  getProducer,
+  messageKeyFor,
+  produceEnvelopes,
+  decodeKafkaEvent,
+  parseEnvelopeRecord,
+  type KafkaConfig,
+  type KafkaRecord,
+} from './kafka.js'
+export { mintToken, hashToken, verifyToken, bearerFrom, type TokenEntry } from './tokens.js'
+export { zoneSchema, zoneListSchema, pointInZone, pointInAnyZone, type PrivacyZone } from './zones.js'
 export { haversineMeters } from './geo.js'
 export { createLogger, type Logger } from './logger.js'

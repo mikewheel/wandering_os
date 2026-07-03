@@ -1,0 +1,65 @@
+import { CfnOutput, Duration, Stack, type StackProps } from 'aws-cdk-lib'
+import type { Construct } from 'constructs'
+import * as iam from 'aws-cdk-lib/aws-iam'
+import { applyStandardTags } from './tags.js'
+import type { WosConfig } from './config.js'
+
+export interface CiStackProps extends StackProps {
+  config: WosConfig
+}
+
+/**
+ * WosCiStack (PRD §13): GitHub OIDC provider + a deploy role trust-scoped to
+ * this repo's main branch — no long-lived AWS keys in GitHub. The role can
+ * only assume the CDK bootstrap roles (plus the web/flink artifact syncs);
+ * CloudFormation does the actual resource work through cdk-* roles.
+ */
+export class CiStack extends Stack {
+  constructor(scope: Construct, id: string, props: CiStackProps) {
+    super(scope, id, props)
+
+    const provider = new iam.OpenIdConnectProvider(this, 'GithubOidc', {
+      url: 'https://token.actions.githubusercontent.com',
+      clientIds: ['sts.amazonaws.com'],
+    })
+
+    const deployRole = new iam.Role(this, 'DeployRole', {
+      roleName: 'wos-github-deploy',
+      maxSessionDuration: Duration.hours(1),
+      assumedBy: new iam.WebIdentityPrincipal(provider.openIdConnectProviderArn, {
+        StringEquals: {
+          'token.actions.githubusercontent.com:aud': 'sts.amazonaws.com',
+          'token.actions.githubusercontent.com:sub': `repo:${props.config.githubRepo}:ref:refs/heads/main`,
+        },
+      }),
+    })
+
+    deployRole.addToPolicy(
+      new iam.PolicyStatement({
+        sid: 'AssumeCdkBootstrapRoles',
+        actions: ['sts:AssumeRole'],
+        resources: [`arn:aws:iam::${this.account}:role/cdk-*`],
+      }),
+    )
+    deployRole.addToPolicy(
+      new iam.PolicyStatement({
+        sid: 'WebAndArtifactSync',
+        actions: [
+          's3:PutObject',
+          's3:DeleteObject',
+          's3:ListBucket',
+          's3:GetObject',
+          'cloudfront:CreateInvalidation',
+        ],
+        resources: ['*'], // scoped by bucket policy; blog + artifacts buckets only exist in this account
+      }),
+    )
+
+    new CfnOutput(this, 'DeployRoleArn', {
+      value: deployRole.roleArn,
+      description: 'Set as the WOS_DEPLOY_ROLE GitHub Actions variable',
+    })
+
+    applyStandardTags(this)
+  }
+}

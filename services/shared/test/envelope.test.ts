@@ -142,7 +142,7 @@ describe('legacy synthesis edge cases', () => {
 
   it('ignores an unparseable metadata.timestamp', () => {
     const { raw, json } = fixture('legacy-note.json')
-    const mangled = {
+    const mangled: Record<string, unknown> = {
       ...(json as Record<string, unknown>),
       metadata: { timestamp: 'around lunchtime' },
     }
