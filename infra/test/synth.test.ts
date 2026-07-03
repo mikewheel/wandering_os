@@ -150,8 +150,10 @@ describe('WosCiStack (PRD §13)', () => {
           {
             Condition: {
               StringEquals: {
-                'token.actions.githubusercontent.com:sub':
+                'token.actions.githubusercontent.com:sub': [
                   'repo:mikewheel/basic_event_producer_ios:ref:refs/heads/main',
+                  'repo:mikewheel/basic_event_producer_ios:environment:prod',
+                ],
               },
             },
           },

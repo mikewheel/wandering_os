@@ -29,7 +29,13 @@ export class CiStack extends Stack {
       assumedBy: new iam.WebIdentityPrincipal(provider.openIdConnectProviderArn, {
         StringEquals: {
           'token.actions.githubusercontent.com:aud': 'sts.amazonaws.com',
-          'token.actions.githubusercontent.com:sub': `repo:${props.config.githubRepo}:ref:refs/heads/main`,
+          // Jobs bound to a GitHub environment present `environment:<name>`
+          // as the sub claim INSTEAD of the ref — the deploy jobs use
+          // `environment: prod` (PRD §13), so both subjects must be trusted.
+          'token.actions.githubusercontent.com:sub': [
+            `repo:${props.config.githubRepo}:ref:refs/heads/main`,
+            `repo:${props.config.githubRepo}:environment:prod`,
+          ],
         },
       }),
     })
