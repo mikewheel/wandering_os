@@ -71,5 +71,9 @@ to every tier, anonymous included.
   captured inside them does not exist from where you stand — gaps in routes
   are deliberate.
 - Attachment links expire after 15 minutes; ask again for fresh ones.
-- Be reasonable: traffic is rate-limited at the edge (CloudFront + WAF),
-  with a per-client backstop in the server itself.
+- Tokens are optional: every tool is public without one. A token only marks
+  your tier (friend/owner) for the features that hang off it — it never gates
+  the read toolset.
+- Per-IP rate limiting is always on: `https://travel.michaelwheeler.ai/mcp`
+  sits behind CloudFront + WAF, capped at 300 requests / 5 min / IP, with a
+  per-client backstop in the server itself.
