@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import type * as ec2 from 'aws-cdk-lib/aws-ec2'
 import * as iam from 'aws-cdk-lib/aws-iam'
 import * as lambda from 'aws-cdk-lib/aws-lambda'
+import * as secretsmanager from 'aws-cdk-lib/aws-secretsmanager'
 import { NodejsFunction, OutputFormat, type NodejsFunctionProps } from 'aws-cdk-lib/aws-lambda-nodejs'
 import { applyStandardTags } from './tags.js'
 import { servicesDir } from './bus-stack.js'
@@ -39,6 +40,7 @@ export interface McpStackProps extends StackProps {
 export class McpStack extends Stack {
   readonly fn: NodejsFunction
   readonly functionUrl: lambda.FunctionUrl
+  readonly originVerifySecret: secretsmanager.Secret
 
   constructor(scope: Construct, id: string, props: McpStackProps) {
     super(scope, id, props)
@@ -52,11 +54,22 @@ export class McpStack extends Stack {
         "import { createRequire } from 'module'; const require = createRequire(import.meta.url);",
     }
 
+    // CloudFront injects this as an origin custom header; the handler 403s
+    // anything without it, so the Function URL can't be hit around the WAF.
+    this.originVerifySecret = new secretsmanager.Secret(this, 'OriginVerify', {
+      description: 'x-origin-verify shared secret between CloudFront and the MCP λ',
+      generateSecretString: { excludePunctuation: true, passwordLength: 48 },
+    })
+
     const environment: Record<string, string> = {
       WOS_GRAPH_MODE: props.config.graphMode,
       WOS_ZONES_TABLE: props.core.zonesTable.tableName,
       WOS_ASSETS_BUCKET: props.core.assetsBucket.bucketName,
       WOS_TOKENS_PARAM: props.core.tokensParam.parameterName,
+      // anonymous full-toolset reads (owner's public-by-intent decision);
+      // scrubbing + owner-only presign rules unchanged
+      WOS_MCP_PUBLIC: props.config.mcpPublic ? 'true' : 'false',
+      WOS_ORIGIN_VERIFY: this.originVerifySecret.secretValue.unsafeUnwrap(),
     }
     if (props.rateLimitPerHour !== undefined) {
       environment.WOS_RATE_LIMIT_PER_HOUR = String(props.rateLimitPerHour)
@@ -82,6 +95,10 @@ export class McpStack extends Stack {
       memorySize: 512,
       bundling,
       environment,
+      // a public endpoint must not be able to soak the account's concurrency
+      // (or the fixed-capacity graph) — WAF rate rules are the front line,
+      // this is the backstop
+      reservedConcurrentExecutions: 10,
       ...(props.vpc ? { vpc: props.vpc } : {}), // aura: no VPC (§5.1)
     })
 
