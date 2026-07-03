@@ -1,4 +1,4 @@
-import { GetCommand, PutCommand, type DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb'
+import { GetCommand, PutCommand, UpdateCommand, type DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb'
 import type { LiveStatsRecord } from './stats.js'
 
 /**
@@ -18,6 +18,12 @@ export interface PublishMarker {
 export interface MarkerStore {
   get(tripId: string): Promise<PublishMarker | undefined>
   put(tripId: string, marker: PublishMarker): Promise<void>
+  /**
+   * Race-safe stats refresh: the two ESMs (events + derived topics) invoke
+   * the handler concurrently, and a full-item put from one could clobber a
+   * newer stats window written by the other. Newest windowEnd wins.
+   */
+  mergeStats(tripId: string, stats: LiveStatsRecord): Promise<void>
 }
 
 export function createDdbMarkerStore(
@@ -41,6 +47,25 @@ export function createDdbMarkerStore(
         }),
       )
     },
+    async mergeStats(tripId, stats) {
+      try {
+        await ddb.send(
+          new UpdateCommand({
+            TableName: table,
+            Key: { pk: `TRIP#${tripId}`, sk: 'PUBLISH' },
+            UpdateExpression: 'SET stats = :stats',
+            ConditionExpression:
+              'attribute_not_exists(stats) OR stats.windowEnd < :windowEnd',
+            ExpressionAttributeValues: { ':stats': stats, ':windowEnd': stats.windowEnd },
+          }),
+        )
+      } catch (err) {
+        if (err instanceof Error && err.name === 'ConditionalCheckFailedException') {
+          return // a newer window is already stored — nothing to do
+        }
+        throw err
+      }
+    },
   }
 }
 
@@ -56,6 +81,12 @@ export function createMemoryMarkerStore(): MarkerStore & {
     },
     async put(tripId, marker) {
       markers.set(tripId, structuredClone(marker))
+    },
+    async mergeStats(tripId, stats) {
+      const existing = markers.get(tripId) ?? {}
+      if (existing.stats === undefined || existing.stats.windowEnd < stats.windowEnd) {
+        markers.set(tripId, structuredClone({ ...existing, stats }))
+      }
     },
   }
 }
