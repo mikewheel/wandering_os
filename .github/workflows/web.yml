@@ -1,5 +1,6 @@
 name: web
 on:
+  workflow_dispatch: {} # first publish / republishes without a code push
   pull_request:
     paths: ["web/**", ".github/workflows/web.yml"]
   push:
