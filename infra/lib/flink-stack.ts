@@ -1,0 +1,104 @@
+import { Stack, type StackProps, CfnOutput } from 'aws-cdk-lib'
+import type { Construct } from 'constructs'
+import * as iam from 'aws-cdk-lib/aws-iam'
+import * as logs from 'aws-cdk-lib/aws-logs'
+import * as kda from 'aws-cdk-lib/aws-kinesisanalyticsv2'
+import { applyStandardTags } from './tags.js'
+import type { WosConfig } from './config.js'
+import type { CoreStack } from './core-stack.js'
+import type { BusStack } from './bus-stack.js'
+
+export interface FlinkStackProps extends StackProps {
+  config: WosConfig
+  core: CoreStack
+  bus: BusStack
+}
+
+/**
+ * WosFlinkStack (PRD §5.1/§11.2): the MSF application definition. The app is
+ * **started only while a trip is live** — `just live-up` starts it (restoring
+ * from the latest snapshot), `just live-down` stops it with a savepoint
+ * (teaching note #5). Defining it costs $0; running it is ~$5.30/day
+ * (2-KPU minimum, §16.3).
+ */
+export class FlinkStack extends Stack {
+  readonly application: kda.CfnApplication
+
+  constructor(scope: Construct, id: string, props: FlinkStackProps) {
+    super(scope, id, props)
+
+    const executionRole = new iam.Role(this, 'MsfExecutionRole', {
+      assumedBy: new iam.ServicePrincipal('kinesisanalytics.amazonaws.com'),
+    })
+    props.core.artifactsBucket.grantRead(executionRole)
+    props.bus.kafkaSecret.grantRead(executionRole)
+
+    const logGroup = new logs.LogGroup(this, 'MsfLogs', {
+      retention: logs.RetentionDays.TWO_WEEKS,
+    })
+    const logStream = logGroup.addStream('MsfStream')
+    executionRole.addToPolicy(
+      new iam.PolicyStatement({
+        actions: ['logs:PutLogEvents', 'logs:DescribeLogGroups', 'logs:DescribeLogStreams'],
+        resources: [logGroup.logGroupArn, `${logGroup.logGroupArn}:*`],
+      }),
+    )
+
+    this.application = new kda.CfnApplication(this, 'App', {
+      applicationName: 'wos-stream-intelligence',
+      runtimeEnvironment: 'FLINK-1_20',
+      serviceExecutionRole: executionRole.roleArn,
+      applicationConfiguration: {
+        applicationCodeConfiguration: {
+          codeContent: {
+            s3ContentLocation: {
+              bucketArn: props.core.artifactsBucket.bucketArn,
+              fileKey: 'flink/wos-stream-intelligence-all.jar',
+            },
+          },
+          codeContentType: 'ZIPFILE',
+        },
+        applicationSnapshotConfiguration: { snapshotsEnabled: true },
+        flinkApplicationConfiguration: {
+          parallelismConfiguration: {
+            configurationType: 'CUSTOM',
+            parallelism: 2,
+            parallelismPerKpu: 1,
+            autoScalingEnabled: false, // 2-KPU floor is the §16.3 cost model; no surprise scale-ups
+          },
+          checkpointConfiguration: { configurationType: 'DEFAULT' },
+          monitoringConfiguration: {
+            configurationType: 'CUSTOM',
+            logLevel: 'INFO',
+            metricsLevel: 'APPLICATION',
+          },
+        },
+        environmentProperties: {
+          propertyGroups: [
+            {
+              propertyGroupId: 'wos.flink',
+              propertyMap: {
+                'kafka.bootstrap.servers': props.config.confluentBootstrap,
+                'kafka.secret.arn': props.bus.kafkaSecret.secretArn,
+                'source.topic': 'wos.events.v1',
+                'sink.topic': 'wos.derived.v1',
+                'consumer.group': 'wos-flink',
+              },
+            },
+          ],
+        },
+      },
+    })
+
+    new kda.CfnApplicationCloudWatchLoggingOption(this, 'AppLogging', {
+      applicationName: this.application.ref,
+      cloudWatchLoggingOption: {
+        logStreamArn: `arn:aws:logs:${this.region}:${this.account}:log-group:${logGroup.logGroupName}:log-stream:${logStream.logStreamName}`,
+      },
+    })
+
+    new CfnOutput(this, 'ApplicationName', { value: 'wos-stream-intelligence' })
+
+    applyStandardTags(this)
+  }
+}

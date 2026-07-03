@@ -4,6 +4,10 @@ import { CoreStack } from './core-stack.js'
 import { BusStack } from './bus-stack.js'
 import { ApiStack } from './api-stack.js'
 import { GraphStack } from './graph-stack.js'
+import { McpStack } from './mcp-stack.js'
+import { BotStack } from './bot-stack.js'
+import { WebStack } from './web-stack.js'
+import { FlinkStack } from './flink-stack.js'
 import { CiStack } from './ci-stack.js'
 
 export interface WosApp {
@@ -12,10 +16,14 @@ export interface WosApp {
   bus: BusStack
   api: ApiStack
   graph: GraphStack
+  mcp: McpStack
+  bot: BotStack
+  web: WebStack
+  flink: FlinkStack
   ci: CiStack
 }
 
-/** One factory for bin/wos.ts and the synth tests. */
+/** One factory for bin/wos.ts and the synth tests — one stack per PRD §5.1 row. */
 export function makeApp(context: Record<string, unknown> = {}, env?: Environment): WosApp {
   const app = new App({ context })
   const config = configFrom(app)
@@ -23,6 +31,17 @@ export function makeApp(context: Record<string, unknown> = {}, env?: Environment
   const bus = new BusStack(app, 'WosBusStack', { config, core, env })
   const api = new ApiStack(app, 'WosApiStack', { config, core, bus, env })
   const graph = new GraphStack(app, 'WosGraphStack', { config, core, bus, env })
+  const mcp = new McpStack(app, 'WosMcpStack', {
+    config,
+    core,
+    graph,
+    vpc: graph.vpc,
+    neptuneEndpoint: graph.neptuneEndpoint,
+    env,
+  })
+  const bot = new BotStack(app, 'WosBotStack', { config, core, bus, graph, api, env })
+  const web = new WebStack(app, 'WosWebStack', { config, core, bus, graph, env })
+  const flink = new FlinkStack(app, 'WosFlinkStack', { config, core, bus, env })
   const ci = new CiStack(app, 'WosCiStack', { config, env })
-  return { app, core, bus, api, graph, ci }
+  return { app, core, bus, api, graph, mcp, bot, web, flink, ci }
 }

@@ -28,6 +28,8 @@ export interface GraphStackProps extends StackProps {
 export class GraphStack extends Stack {
   readonly graphSecret?: secretsmanager.Secret
   readonly vpc?: ec2.Vpc
+  /** https://<cluster>:8182 — only in neptune mode; consumers wire WOS_NEPTUNE_ENDPOINT from it */
+  readonly neptuneEndpoint?: string
 
   constructor(scope: Construct, id: string, props: GraphStackProps) {
     super(scope, id, props)
@@ -96,7 +98,8 @@ export class GraphStack extends Stack {
         dbInstanceClass: 'db.serverless',
         dbClusterIdentifier: cluster.ref,
       })
-      environment.WOS_NEPTUNE_ENDPOINT = `https://${cluster.attrEndpoint}:8182`
+      this.neptuneEndpoint = `https://${cluster.attrEndpoint}:8182`
+      environment.WOS_NEPTUNE_ENDPOINT = this.neptuneEndpoint
     }
 
     // graph-writer consumes wos.events.v1 AND wos.derived.v1 (stays) under one
