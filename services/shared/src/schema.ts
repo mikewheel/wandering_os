@@ -1,0 +1,101 @@
+import { z } from 'zod'
+
+/**
+ * Canonical event types (PRD §3.2) plus the extras the shipped v0.1.0 app
+ * already produces (`video`, and `llm` → `llm_exchange`). Back-compat is a
+ * hard requirement (tenet 7), so the canonical enum is a superset of both.
+ */
+export const CANONICAL_TYPES = [
+  'note',
+  'location',
+  'location_stream',
+  'photo',
+  'video',
+  'audio',
+  'sensor_snapshot',
+  'bluetooth',
+  'llm_exchange',
+  'trip_start',
+  'trip_end',
+  'trip_summary',
+  'bot_reply',
+  'stay',
+] as const
+export type CanonicalType = (typeof CANONICAL_TYPES)[number]
+
+/** v0.1.0 `EventType.rawValue` strings → canonical types. */
+export const LEGACY_TYPE_MAP = {
+  note: 'note',
+  location: 'location',
+  locationStream: 'location_stream',
+  photo: 'photo',
+  video: 'video',
+  audio: 'audio',
+  bluetooth: 'bluetooth',
+  sensorSnapshot: 'sensor_snapshot',
+  llm: 'llm_exchange',
+} as const satisfies Record<string, CanonicalType>
+export const LEGACY_TYPES = Object.keys(LEGACY_TYPE_MAP) as [
+  keyof typeof LEGACY_TYPE_MAP,
+  ...(keyof typeof LEGACY_TYPE_MAP)[],
+]
+
+export type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue }
+export const jsonValueSchema: z.ZodType<JsonValue> = z.lazy(() =>
+  z.union([
+    z.string(),
+    z.number(),
+    z.boolean(),
+    z.null(),
+    z.array(jsonValueSchema),
+    z.record(z.string(), jsonValueSchema),
+  ]),
+)
+
+const isoDateTime = z.iso.datetime({ offset: true })
+
+/** ULID: 26 chars of Crockford base32 (no I, L, O, U). */
+export const SEQ_RE = /^[0-9A-HJKMNP-TV-Z]{26}$/
+
+/**
+ * The canonical envelope (PRD §3.2). `seq` and `receivedAt` are assigned by
+ * the produce λ at receipt; everything else is client-authored. Device
+ * `createdAt` is authoritative for ordering (tenet 6).
+ */
+export const envelopeSchema = z.object({
+  schema: z.literal(1),
+  eventId: z.uuid(),
+  type: z.enum(CANONICAL_TYPES),
+  createdAt: isoDateTime,
+  tzOffsetMin: z.number().int().min(-840).max(840).nullable().default(null),
+  tripId: z.string().min(1).nullable().default(null),
+  streamSessionId: z.string().min(1).nullable().default(null),
+  text: z.string().nullable().default(null),
+  meta: z.record(z.string(), jsonValueSchema).default({}),
+  seq: z.string().regex(SEQ_RE).optional(),
+  receivedAt: isoDateTime.optional(),
+})
+export type Envelope = z.infer<typeof envelopeSchema>
+
+/**
+ * The exact v0.1.0 wire shape (see `fixtures/legacy-*.json`, captured from the
+ * shipped app): `{id, type, createdAt, text?, metadata?, blob?}` with the
+ * binary multipart part named by `blob.field` (always `"blob"`).
+ */
+export const legacyBlobSchema = z.object({
+  field: z.string(),
+  filename: z.string(),
+  mimeType: z.string(),
+  byteCount: z.number().int().nonnegative(),
+})
+export type LegacyBlobDescriptor = z.infer<typeof legacyBlobSchema>
+
+export const legacyEnvelopeSchema = z.object({
+  id: z.string().optional(),
+  type: z.enum(LEGACY_TYPES),
+  createdAt: isoDateTime.optional(),
+  text: z.string().nullable().optional(),
+  metadata: z.record(z.string(), jsonValueSchema).optional(),
+  blob: legacyBlobSchema.nullable().optional(),
+})
+export type LegacyEnvelope = z.infer<typeof legacyEnvelopeSchema>

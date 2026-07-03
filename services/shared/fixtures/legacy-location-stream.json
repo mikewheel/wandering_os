@@ -1,0 +1,24 @@
+{
+  "createdAt": "2026-06-03T18:33:12.451Z",
+  "id": "9E8D7C6B-5A4F-4E3D-9C2B-1A0F9E8D7C6B",
+  "metadata": {
+    "altitude": 14.897212982177734,
+    "device": {
+      "appVersion": "0.1.0 (7)",
+      "batteryLevel": 0.81,
+      "batteryState": "unplugged",
+      "idfv": "D1A2B3C4-E5F6-4A5B-8C9D-0E1F2A3B4C5D",
+      "lowPowerMode": false,
+      "model": "iPhone13,3",
+      "systemName": "iOS",
+      "systemVersion": "26.5",
+      "thermalState": "nominal"
+    },
+    "horizontalAccuracy": 4.712345123291016,
+    "latitude": 37.78441512340012,
+    "longitude": -122.40218734912345,
+    "timestamp": "2026-06-03T18:33:12.440Z",
+    "verticalAccuracy": 2.998172760009766
+  },
+  "type": "locationStream"
+}

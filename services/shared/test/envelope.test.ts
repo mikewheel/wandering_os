@@ -1,0 +1,233 @@
+import { readFileSync } from 'node:fs'
+import { join, dirname } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { describe, expect, it } from 'vitest'
+import {
+  normalizeEnvelope,
+  geoOf,
+  isBotTrigger,
+  isBotEvent,
+  localDayOf,
+  type Envelope,
+} from '../src/index.js'
+
+const fixturesDir = join(dirname(fileURLToPath(import.meta.url)), '..', 'fixtures')
+const fixture = (name: string): { raw: string; json: unknown } => {
+  const raw = readFileSync(join(fixturesDir, name), 'utf8')
+  return { raw, json: JSON.parse(raw) }
+}
+
+const receivedAt = new Date('2026-07-02T09:00:00.000Z')
+
+describe('v0.1.0 golden fixtures (back-compat, PRD §3.2 — hard requirement)', () => {
+  it('normalizes a legacy note', () => {
+    const { raw, json } = fixture('legacy-note.json')
+    const { envelope, blob, legacy } = normalizeEnvelope(json, { rawEventJson: raw, receivedAt })
+    expect(legacy).toBe(true)
+    expect(blob).toBeUndefined()
+    expect(envelope.schema).toBe(1)
+    expect(envelope.type).toBe('note')
+    // client UUID is preserved (lowercased) as the idempotency key
+    expect(envelope.eventId).toBe('e3b7a0f2-8c4d-4e5a-9b1c-2d3e4f5a6b7c')
+    expect(envelope.createdAt).toBe('2026-06-03T18:24:07.412Z')
+    expect(envelope.tzOffsetMin).toBeNull()
+    expect(envelope.tripId).toBeNull()
+    expect(envelope.text).toContain('Moscone West')
+    // metadata rides through verbatim (device context reaches S3, never the graph)
+    expect((envelope.meta.device as Record<string, unknown>).model).toBe('iPhone13,3')
+  })
+
+  it('maps legacy type names to canonical ones', () => {
+    const { raw, json } = fixture('legacy-location-stream.json')
+    const { envelope } = normalizeEnvelope(json, { rawEventJson: raw, receivedAt })
+    expect(envelope.type).toBe('location_stream')
+  })
+
+  it('normalizes a legacy location with coordinates intact', () => {
+    const { raw, json } = fixture('legacy-location.json')
+    const { envelope } = normalizeEnvelope(json, { rawEventJson: raw, receivedAt })
+    expect(envelope.type).toBe('location')
+    const geo = geoOf(envelope)
+    expect(geo).not.toBeNull()
+    expect(geo!.lat).toBeCloseTo(37.78392406041985, 10)
+    expect(geo!.lon).toBeCloseTo(-122.40103469417318, 10)
+    expect(geo!.alt).toBeCloseTo(16.234519958496094, 6)
+    expect(geo!.hAcc).toBeCloseTo(5.376028060913086, 6)
+  })
+
+  it('normalizes a legacy photo and surfaces the blob descriptor', () => {
+    const { raw, json } = fixture('legacy-photo.json')
+    const { envelope, blob } = normalizeEnvelope(json, { rawEventJson: raw, receivedAt })
+    expect(envelope.type).toBe('photo')
+    expect(blob).toEqual({
+      field: 'blob',
+      filename: '5B6C7D8E-9F0A-4B1C-8D2E-3F4A5B6C7D8E.jpg',
+      mimeType: 'image/jpeg',
+      byteCount: 2148377,
+    })
+    // photo without EXIF coords is not a Geo event
+    expect(geoOf(envelope)).toBeNull()
+  })
+
+  it('stamps the ledger active trip onto legacy events', () => {
+    const { raw, json } = fixture('legacy-note.json')
+    const tripId = '0197d2a6-1111-7222-8333-444455556666'
+    const { envelope } = normalizeEnvelope(json, { rawEventJson: raw, receivedAt, activeTripId: tripId })
+    expect(envelope.tripId).toBe(tripId)
+  })
+})
+
+describe('legacy synthesis edge cases', () => {
+  it('derives a stable eventId from the raw body when id is missing', () => {
+    const { raw, json } = fixture('legacy-note.json')
+    const noId = { ...(json as Record<string, unknown>) }
+    delete noId.id
+    const a = normalizeEnvelope(noId, { rawEventJson: raw, receivedAt })
+    const b = normalizeEnvelope(noId, { rawEventJson: raw, receivedAt })
+    expect(a.envelope.eventId).toBe(b.envelope.eventId)
+    expect(a.envelope.eventId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
+  })
+
+  it('derives a stable eventId when id is not a UUID', () => {
+    const { raw, json } = fixture('legacy-note.json')
+    const badId = { ...(json as Record<string, unknown>), id: 'not-a-uuid' }
+    const a = normalizeEnvelope(badId, { rawEventJson: raw, receivedAt })
+    expect(a.envelope.eventId).toMatch(/^[0-9a-f-]{36}$/)
+  })
+
+  it('falls back to metadata.timestamp, then receipt time, for createdAt', () => {
+    const { raw, json } = fixture('legacy-location.json')
+    const noCreatedAt = { ...(json as Record<string, unknown>) }
+    delete noCreatedAt.createdAt
+    const a = normalizeEnvelope(noCreatedAt, { rawEventJson: raw, receivedAt })
+    expect(a.envelope.createdAt).toBe('2026-06-03T18:31:43.998Z')
+
+    const noteRaw = fixture('legacy-note.json')
+    const bare = { ...(noteRaw.json as Record<string, unknown>) }
+    delete bare.createdAt
+    const b = normalizeEnvelope(bare, { rawEventJson: noteRaw.raw, receivedAt })
+    expect(b.envelope.createdAt).toBe('2026-07-02T09:00:00.000Z')
+  })
+
+  it('rejects payloads that are neither canonical nor legacy', () => {
+    expect(() => normalizeEnvelope({ hello: 'world' }, { rawEventJson: '{}', receivedAt })).toThrow(/envelope/i)
+    expect(() => normalizeEnvelope(null, { rawEventJson: 'null', receivedAt })).toThrow()
+    expect(() => normalizeEnvelope({ id: 'x', type: 'teleport' }, { rawEventJson: '{}', receivedAt })).toThrow()
+  })
+
+  it('rejects a canonical-shaped envelope with invalid fields', () => {
+    expect(() =>
+      normalizeEnvelope(
+        { schema: 1, eventId: 'not-a-uuid', type: 'note', createdAt: '2026-07-02T09:00:00.000Z' },
+        { rawEventJson: '{}', receivedAt },
+      ),
+    ).toThrow(/invalid envelope/i)
+  })
+
+  it('normalizes the minimal legacy shape (no text, no metadata, no blob)', () => {
+    const minimal = {
+      id: 'A1B2C3D4-E5F6-4A5B-8C9D-0E1F2A3B4C5D',
+      type: 'sensorSnapshot',
+      createdAt: '2026-06-03T19:00:00.000Z',
+    }
+    const { envelope, blob } = normalizeEnvelope(minimal, {
+      rawEventJson: JSON.stringify(minimal),
+      receivedAt,
+    })
+    expect(envelope.type).toBe('sensor_snapshot')
+    expect(envelope.text).toBeNull()
+    expect(envelope.meta).toEqual({})
+    expect(blob).toBeUndefined()
+  })
+
+  it('ignores an unparseable metadata.timestamp', () => {
+    const { raw, json } = fixture('legacy-note.json')
+    const mangled = {
+      ...(json as Record<string, unknown>),
+      metadata: { timestamp: 'around lunchtime' },
+    }
+    delete mangled.createdAt
+    const { envelope } = normalizeEnvelope(mangled, { rawEventJson: raw, receivedAt })
+    expect(envelope.createdAt).toBe('2026-07-02T09:00:00.000Z')
+  })
+})
+
+describe('canonical envelopes pass through untouched', () => {
+  const canonical: Envelope = {
+    schema: 1,
+    eventId: '0197d2a6-aaaa-4bbb-8ccc-ddddeeeeffff',
+    type: 'trip_start',
+    createdAt: '2026-07-04T16:00:00.000Z',
+    tzOffsetMin: -420,
+    tripId: '0197d2a6-1111-7222-8333-444455556666',
+    streamSessionId: null,
+    text: 'SF · Jul 2026',
+    meta: {},
+  }
+
+  it('accepts and returns the canonical shape', () => {
+    const { envelope, legacy } = normalizeEnvelope(canonical, { rawEventJson: JSON.stringify(canonical), receivedAt })
+    expect(legacy).toBe(false)
+    expect(envelope).toEqual(canonical)
+  })
+
+  it('does not override an explicit null tripId with the active trip', () => {
+    const { envelope } = normalizeEnvelope(
+      { ...canonical, tripId: null },
+      { rawEventJson: '', receivedAt, activeTripId: 'active-trip' },
+    )
+    expect(envelope.tripId).toBeNull()
+  })
+
+  it('reads canonical lat/lon meta through geoOf', () => {
+    const withGeo = { ...canonical, type: 'location' as const, meta: { lat: 37.7, lon: -122.4, hAcc: 5 } }
+    const { envelope } = normalizeEnvelope(withGeo, { rawEventJson: '', receivedAt })
+    expect(geoOf(envelope)).toEqual({ lat: 37.7, lon: -122.4, alt: undefined, hAcc: 5 })
+  })
+})
+
+describe('bot trigger (PRD §3.4)', () => {
+  it.each([
+    ['@bot what is this?', true],
+    ['@BOT LOUD ASK', true],
+    ['  @bot leading whitespace', true],
+    ['email @bot mid-text', false],
+    ['plain note', false],
+    ['', false],
+  ])('%j → %s', (text, expected) => {
+    expect(isBotTrigger(text)).toBe(expected)
+  })
+
+  it('never fires for bot_reply events', () => {
+    const reply: Envelope = {
+      schema: 1,
+      eventId: '0197d2a6-aaaa-4bbb-8ccc-ddddeeeeffff',
+      type: 'bot_reply',
+      createdAt: '2026-07-04T16:00:00.000Z',
+      tzOffsetMin: null,
+      tripId: null,
+      streamSessionId: null,
+      text: '@bot yes I am recursive',
+      meta: {},
+    }
+    expect(isBotEvent(reply)).toBe(false)
+    expect(isBotEvent({ ...reply, type: 'note' })).toBe(true)
+  })
+})
+
+describe('Day bucketing in trip-local time (PRD §6.1, acceptance §6.5)', () => {
+  it('lands a late-evening PDT event on the local day', () => {
+    // 05:30Z on the 4th is 22:30 PDT on the 3rd
+    expect(localDayOf('2026-06-04T05:30:00.000Z', -420)).toBe('2026-06-03')
+  })
+  it('uses UTC when no offset is known', () => {
+    expect(localDayOf('2026-06-04T05:30:00.000Z', null)).toBe('2026-06-04')
+  })
+  it('uses the fallback (trip) offset when the event has none', () => {
+    expect(localDayOf('2026-06-04T05:30:00.000Z', null, -420)).toBe('2026-06-03')
+  })
+  it('handles positive offsets across midnight', () => {
+    // 23:30Z on the 3rd is 01:00 on the 4th at UTC+1:30
+    expect(localDayOf('2026-06-03T23:30:00.000Z', 90)).toBe('2026-06-04')
+  })
+})
