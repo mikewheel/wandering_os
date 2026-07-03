@@ -17,20 +17,28 @@ import {
 import { loadTokensFromSsm } from './auth.js'
 import { createS3Presigner } from './presign.js'
 import { createRateLimiter, type RateLimiter } from './rate-limit.js'
-import { createWosMcpServer } from './server.js'
+import { createWosMcpServer, type WosRole } from './server.js'
 import { cachedZoneSource, createDdbZoneSource } from './zones.js'
 
 /**
  * Lambda Function URL adapter (PRD §7.1): one stateless λ, streamable HTTP
- * with buffered JSON responses. Auth (bearer or ?token=) and the §16.7 rate
- * limit run *before* any MCP machinery; a fresh McpServer + transport pair is
- * built per request — the stateless pattern from the SDK docs.
+ * with buffered JSON responses. Identity (bearer, ?token=, or the anonymous
+ * public tier) and the §16.7 rate limit run *before* any MCP machinery; a
+ * fresh McpServer + transport pair is built per request — the stateless
+ * pattern from the SDK docs.
  */
 export interface McpHandlerDeps {
   loadTokens(): Promise<TokenEntry[]>
-  createServer(role: 'owner' | 'friend'): McpServer
+  createServer(role: WosRole): McpServer
   rateLimiter?: RateLimiter
   log: Logger
+  /**
+   * `WOS_MCP_PUBLIC === 'true'`: tokenless requests are served as role
+   * 'public' — same read powers as 'friend', every privacy scrub unchanged.
+   * A request that presents a token that fails verification still 401s
+   * regardless of this flag: explicit credentials are explicit intent.
+   */
+  publicAccess?: boolean
 }
 
 const json = (
@@ -74,6 +82,23 @@ async function fromWebResponse(response: Response): Promise<APIGatewayProxyStruc
   return { statusCode: response.status, headers, body: await response.text() }
 }
 
+/**
+ * Rate-limit identity (§16.7): the token hash when credentials are
+ * presented, else the client IP. Behind CloudFront the viewer address is the
+ * *first* x-forwarded-for entry (sourceIp would be CloudFront's own). The
+ * `ip:` prefix keeps a crafted XFF value from ever colliding with a
+ * token-hash bucket.
+ */
+const rateLimitKey = (
+  token: string | undefined,
+  headers: Record<string, string | undefined>,
+  event: APIGatewayProxyEventV2,
+): string => {
+  if (token !== undefined) return hashToken(token)
+  const forwarded = headers['x-forwarded-for']?.split(',')[0]?.trim()
+  return `ip:${forwarded || event.requestContext.http.sourceIp}`
+}
+
 export function createMcpHandler(deps: McpHandlerDeps) {
   return async (event: APIGatewayProxyEventV2): Promise<APIGatewayProxyStructuredResultV2> => {
     try {
@@ -87,22 +112,36 @@ export function createMcpHandler(deps: McpHandlerDeps) {
         })
       }
 
-      const token = bearerFrom(lowerHeaders(event), event.queryStringParameters)
-      const entry = verifyToken(token, await deps.loadTokens())
-      if (!entry) {
-        return json(
+      const headers = lowerHeaders(event)
+      const token = bearerFrom(headers, event.queryStringParameters)
+      const unauthorized = (): APIGatewayProxyStructuredResultV2 =>
+        json(
           401,
           { error: 'missing or invalid bearer token' },
           { 'www-authenticate': 'Bearer realm="wandering-os-mcp"' },
         )
+      let role: WosRole
+      let label: string | undefined
+      if (token === undefined) {
+        // Anonymous callers are served only when the public tier is enabled.
+        if (!deps.publicAccess) return unauthorized()
+        role = 'public'
+      } else {
+        // Presented credentials must verify even when the public tier is
+        // open — explicit credentials are explicit intent.
+        const entry = verifyToken(token, await deps.loadTokens())
+        if (!entry) return unauthorized()
+        role = entry.role
+        label = entry.label
       }
-      if (deps.rateLimiter && !deps.rateLimiter.allow(hashToken(token!))) {
-        return json(429, { error: 'rate limit exceeded for this token — try again later' })
+      // Belt-and-braces behind the CloudFront+WAF edge limits (§16.7 #4).
+      if (deps.rateLimiter && !deps.rateLimiter.allow(rateLimitKey(token, headers, event))) {
+        return json(429, { error: 'rate limit exceeded — try again later' })
       }
-      // §7.1: both roles may read; the role is recorded in logs.
-      deps.log.info('mcp request', { role: entry.role, label: entry.label })
+      // §7.1: every tier may read; the role is recorded in logs.
+      deps.log.info('mcp request', { role, label })
 
-      const server = deps.createServer(entry.role)
+      const server = deps.createServer(role)
       const transport = new WebStandardStreamableHTTPServerTransport({
         sessionIdGenerator: undefined, // stateless mode
         enableJsonResponse: true, // buffered JSON — fits a non-streaming λ response
@@ -143,6 +182,8 @@ const defaultDeps = (): McpHandlerDeps => {
       createServer: (role) => createWosMcpServer({ graph, zones, presign, log, role }),
       // §16.7 kill switch #4: unset (the default) = no limiting.
       rateLimiter: Number.isFinite(limit) && limit > 0 ? createRateLimiter(limit) : undefined,
+      // Public tier: tokenless requests are served as 'public' when set.
+      publicAccess: process.env.WOS_MCP_PUBLIC === 'true',
       log,
     }
   }

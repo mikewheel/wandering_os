@@ -11,6 +11,14 @@ import type { ZoneSource } from './zones.js'
 
 const QUERY_TIMEOUT_MS = 10_000
 
+/**
+ * Access tiers. `public` (anonymous, behind the WOS_MCP_PUBLIC flag) and
+ * `friend` (tokened — the trusted tier) have identical read powers; `owner`
+ * additionally gets presigned URLs for non-image attachments. The §7.3
+ * privacy scrub applies to every tier alike.
+ */
+export type WosRole = 'owner' | 'friend' | 'public'
+
 export interface WosMcpDeps {
   /** Read-only by construction: GraphClient.read runs inside executeRead (aura). */
   graph: Pick<GraphClient, 'read'>
@@ -18,12 +26,12 @@ export interface WosMcpDeps {
   presign: Presigner
   log?: Logger
   /**
-   * Caller's token role. Friends only get presigned URLs for image
+   * Caller's tier. Non-owners only get presigned URLs for image
    * attachments: raw video/audio ride the pipeline un-re-encoded, so their
    * embedded metadata (QuickTime GPS atoms, device make/model) was never
-   * stripped. Defaults to the least-privileged role.
+   * stripped. Defaults to the least-privileged tier.
    */
-  role?: 'owner' | 'friend'
+  role?: WosRole
 }
 
 type Row = Record<string, unknown>
@@ -293,9 +301,10 @@ export function createWosMcpServer(deps: WosMcpDeps): McpServer {
       if (!payload) return missing
       const s3Key = payload.event.s3Key
       if (typeof s3Key !== 'string') return ok(payload)
-      // Friends: images only. Photos are re-encoded on capture (Optimized
-      // mode strips EXIF); raw videos/audio keep QuickTime GPS + device
-      // metadata and stay owner-only until a re-encode-on-ingest path exists.
+      // Non-owners (friend and public tiers alike): images only. Photos are
+      // re-encoded on capture (Optimized mode strips EXIF); raw videos/audio
+      // keep QuickTime GPS + device metadata and stay owner-only until a
+      // re-encode-on-ingest path exists.
       const mime = payload.event.mime
       const isImage = typeof mime === 'string' && /^image\//i.test(mime)
       if (!isImage && deps.role !== 'owner') {
