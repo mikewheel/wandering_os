@@ -1,5 +1,6 @@
 name: backend
 on:
+  workflow_dispatch: {} # first deploy / redeploys without a code push
   pull_request:
     paths: ["services/**", "infra/**", "tools/**", "package.json", ".github/workflows/backend.yml"]
   push:
@@ -30,6 +31,9 @@ jobs:
   deploy:
     # Gated on main AND on the OIDC deploy role being configured (WosCiStack bootstrap).
     if: github.ref == 'refs/heads/main' && vars.WOS_DEPLOY_ROLE != ''
+    concurrency:
+      group: backend-deploy
+      cancel-in-progress: false
     needs: test
     environment: prod
     runs-on: ubuntu-latest
