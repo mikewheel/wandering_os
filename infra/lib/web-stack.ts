@@ -1,0 +1,219 @@
+import { CfnOutput, Duration, RemovalPolicy, Stack, type StackProps } from 'aws-cdk-lib'
+import type { Construct } from 'constructs'
+import { join } from 'node:path'
+import * as s3 from 'aws-cdk-lib/aws-s3'
+import * as cloudfront from 'aws-cdk-lib/aws-cloudfront'
+import * as origins from 'aws-cdk-lib/aws-cloudfront-origins'
+import * as lambda from 'aws-cdk-lib/aws-lambda'
+import { NodejsFunction, OutputFormat, type NodejsFunctionProps } from 'aws-cdk-lib/aws-lambda-nodejs'
+import * as iam from 'aws-cdk-lib/aws-iam'
+import * as cloudwatch from 'aws-cdk-lib/aws-cloudwatch'
+import { applyStandardTags } from './tags.js'
+import { servicesDir } from './bus-stack.js'
+import type { WosConfig } from './config.js'
+import type { CoreStack } from './core-stack.js'
+import type { BusStack } from './bus-stack.js'
+import type { GraphStack } from './graph-stack.js'
+
+export interface WebStackProps extends StackProps {
+  config: WosConfig
+  core: CoreStack
+  bus: BusStack
+  graph: GraphStack
+}
+
+/**
+ * WosWebStack (PRD §5.1/§9): the private blog bucket behind CloudFront (OAC),
+ * TTLs per §9.3 (live.json no-cache · data.json 30 s · assets immutable), the
+ * live-publisher consumer (group `wos-live-publisher`, both topics) and the
+ * final-pass publisher λ (manual invoke; `just publish` runs the same core
+ * from the CLI). Permanent, ~zero idle: CloudFront rides the always-free
+ * tier and both λs bill per invocation (§16.1).
+ */
+export class WebStack extends Stack {
+  readonly blogBucket: s3.Bucket
+  readonly distribution: cloudfront.Distribution
+  readonly publisherFn: NodejsFunction
+  readonly livePublisherFn: NodejsFunction
+
+  constructor(scope: Construct, id: string, props: WebStackProps) {
+    super(scope, id, props)
+
+    // Private bucket, OAC-only access (PRD §16.8) — the viewer build lands at
+    // the root, published trips under trips/<tripId>/.
+    this.blogBucket = new s3.Bucket(this, 'BlogBucket', {
+      blockPublicAccess: s3.BlockPublicAccess.BLOCK_ALL,
+      encryption: s3.BucketEncryption.S3_MANAGED,
+      enforceSSL: true,
+      removalPolicy: RemovalPolicy.RETAIN, // republishable from S3+graph, but cheap to keep
+    })
+
+    // ---- CloudFront (PRD §9.3 TTLs as cache behaviors by path pattern) ----
+    const origin = origins.S3BucketOrigin.withOriginAccessControl(this.blogBucket)
+    const dataJsonCache = new cloudfront.CachePolicy(this, 'DataJsonCache', {
+      comment: 'data.json — 30 s (PRD §9.3): near-live without an origin hit per poll',
+      minTtl: Duration.seconds(0),
+      defaultTtl: Duration.seconds(30),
+      maxTtl: Duration.seconds(30),
+      enableAcceptEncodingGzip: true,
+      enableAcceptEncodingBrotli: true,
+    })
+    const immutableAssetsCache = new cloudfront.CachePolicy(this, 'ImmutableAssetsCache', {
+      comment: 'published assets are eventId-addressed — cache forever (PRD §9.3)',
+      minTtl: Duration.days(1),
+      defaultTtl: Duration.days(365),
+      maxTtl: Duration.days(365),
+      enableAcceptEncodingGzip: true,
+      enableAcceptEncodingBrotli: true,
+    })
+    const behavior = (cachePolicy: cloudfront.ICachePolicy): cloudfront.BehaviorOptions => ({
+      origin,
+      viewerProtocolPolicy: cloudfront.ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
+      cachePolicy,
+    })
+    // Behaviors match in order; nothing here precludes later adding
+    // trustedKeyGroups for CloudFront-signed asset URLs (§16.5 FinOps action).
+    this.distribution = new cloudfront.Distribution(this, 'Distribution', {
+      comment: 'wandering-os blog (PRD §9)',
+      defaultRootObject: 'index.html',
+      priceClass: cloudfront.PriceClass.PRICE_CLASS_100, // free-tier friendly
+      defaultBehavior: behavior(cloudfront.CachePolicy.CACHING_OPTIMIZED), // viewer build
+      additionalBehaviors: {
+        '*/live.json': behavior(cloudfront.CachePolicy.CACHING_DISABLED), // no-cache
+        '*/data.json': behavior(dataJsonCache),
+        'trips/*': behavior(immutableAssetsCache), // remaining trip files = assets
+      },
+    })
+
+    // ---- shared λ config ----
+    // sharp ships native binaries that esbuild cannot inline, so it is
+    // npm-installed into the bundle asset instead (the reason this stack
+    // wires its own consumer rather than reusing the KafkaConsumer
+    // construct, whose bundling has no nodeModules escape hatch). Deploys
+    // from CI (linux) install the right binary natively; deploying from a
+    // mac needs Docker bundling (PRD §9.2 "sharp (docker bundling)").
+    const bundling: NodejsFunctionProps['bundling'] = {
+      format: OutputFormat.ESM,
+      target: 'node22',
+      sourceMap: true,
+      mainFields: ['module', 'main'],
+      banner:
+        "import { createRequire } from 'module'; const require = createRequire(import.meta.url);",
+      nodeModules: ['sharp'],
+    }
+
+    const environment: Record<string, string> = {
+      WOS_WEB_BUCKET: this.blogBucket.bucketName,
+      WOS_ASSETS_BUCKET: props.core.assetsBucket.bucketName,
+      WOS_ARCHIVE_BUCKET: props.core.archiveBucket.bucketName, // publish never requires the graph (§9.2)
+      WOS_ZONES_TABLE: props.core.zonesTable.tableName, // server-side zone copy — scrub layer (§4.6)
+      WOS_GRAPH_MODE: props.config.graphMode,
+    }
+    if (props.graph.graphSecret) {
+      environment.WOS_GRAPH_URI = props.graph.graphSecret
+        .secretValueFromJson('uri')
+        .unsafeUnwrap()
+      environment.WOS_GRAPH_USER = props.graph.graphSecret
+        .secretValueFromJson('username')
+        .unsafeUnwrap()
+      environment.WOS_GRAPH_PASSWORD = props.graph.graphSecret
+        .secretValueFromJson('password')
+        .unsafeUnwrap()
+    }
+    // graphMode=neptune: the cluster endpoint isn't exported by WosGraphStack
+    // yet, so the publishers run archive-only there — by design they publish
+    // without a graph (§16.7 #5); export the endpoint when neptune goes live.
+
+    // ---- final-pass publisher (PRD §9.2) — manual invoke / CLI twin ----
+    this.publisherFn = new NodejsFunction(this, 'PublisherFn', {
+      entry: join(servicesDir, 'publisher', 'src', 'handler.ts'),
+      handler: 'handler',
+      runtime: lambda.Runtime.NODEJS_22_X,
+      timeout: Duration.minutes(5), // a photo-heavy trip re-encodes everything
+      memorySize: 1536, // sharp is CPU-bound; memory buys vCPU
+      bundling,
+      environment,
+    })
+    this.blogBucket.grantWrite(this.publisherFn)
+    props.core.assetsBucket.grantRead(this.publisherFn)
+    props.core.archiveBucket.grantRead(this.publisherFn)
+    props.core.zonesTable.grantReadData(this.publisherFn)
+    props.graph.graphSecret?.grantRead(this.publisherFn)
+
+    // ---- live-publisher (PRD §9.3) — group wos-live-publisher, both topics ----
+    this.livePublisherFn = new NodejsFunction(this, 'LivePublisherFn', {
+      entry: join(servicesDir, 'live-publisher', 'src', 'handler.ts'),
+      handler: 'handler',
+      runtime: lambda.Runtime.NODEJS_22_X,
+      timeout: Duration.minutes(2),
+      memorySize: 1536,
+      bundling,
+      environment: {
+        ...environment,
+        WOS_LEDGER_TABLE: props.core.ledgerTable.tableName, // TRIP#<id>/PUBLISH marker
+        WOS_DEBOUNCE_SEC: '45', // §16.7 #2 kill-switch lever: raise to 300 under load
+      },
+    })
+    this.blogBucket.grantReadWrite(this.livePublisherFn) // read = skipExisting asset HEADs
+    props.core.assetsBucket.grantRead(this.livePublisherFn)
+    props.core.archiveBucket.grantRead(this.livePublisherFn)
+    props.core.zonesTable.grantReadData(this.livePublisherFn)
+    props.core.ledgerTable.grantReadWriteData(this.livePublisherFn)
+    props.graph.graphSecret?.grantRead(this.livePublisherFn)
+
+    // ESM wiring per topic (Kafka ESMs take exactly one topic each), matching
+    // the KafkaConsumer construct's shape: BASIC_AUTH via the Confluent
+    // secret, failure destination on the DLT queue, OffsetLag alarm.
+    props.bus.kafkaSecret.grantRead(this.livePublisherFn)
+    props.bus.dlq.grantSendMessages(this.livePublisherFn)
+    this.livePublisherFn.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ['sqs:SendMessage'],
+        resources: [props.bus.dlq.queueArn],
+      }),
+    )
+    const topics = ['wos.events.v1', 'wos.derived.v1']
+    topics.forEach(
+      (topic, index) =>
+        new lambda.CfnEventSourceMapping(this, index === 0 ? 'Esm' : `Esm${index}`, {
+          functionName: this.livePublisherFn.functionName,
+          topics: [topic],
+          batchSize: 100,
+          startingPosition: 'TRIM_HORIZON',
+          enabled: true,
+          maximumBatchingWindowInSeconds: 2,
+          selfManagedEventSource: {
+            endpoints: { kafkaBootstrapServers: props.bus.bootstrapServers },
+          },
+          selfManagedKafkaEventSourceConfig: { consumerGroupId: 'wos-live-publisher' },
+          sourceAccessConfigurations: [
+            { type: 'BASIC_AUTH', uri: props.bus.kafkaSecret.secretArn },
+          ],
+          destinationConfig: { onFailure: { destination: props.bus.dlq.queueArn } },
+        }),
+    )
+    new cloudwatch.Alarm(this, 'OffsetLagAlarm', {
+      alarmDescription: 'wos-live-publisher sustained consumer lag (PRD §16.6 #7)',
+      metric: new cloudwatch.Metric({
+        namespace: 'AWS/Lambda',
+        metricName: 'OffsetLag',
+        dimensionsMap: { FunctionName: this.livePublisherFn.functionName },
+        statistic: 'Maximum',
+        period: Duration.minutes(5),
+      }),
+      threshold: 1000,
+      evaluationPeriods: 6,
+      comparisonOperator: cloudwatch.ComparisonOperator.GREATER_THAN_THRESHOLD,
+      treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
+    })
+
+    // CI vars: the viewer build syncs to the bucket + invalidates the distribution.
+    new CfnOutput(this, 'BlogBucketName', { value: this.blogBucket.bucketName })
+    new CfnOutput(this, 'DistributionId', { value: this.distribution.distributionId })
+    new CfnOutput(this, 'DistributionDomainName', {
+      value: this.distribution.distributionDomainName,
+    })
+
+    applyStandardTags(this)
+  }
+}
