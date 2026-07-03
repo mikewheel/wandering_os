@@ -32,6 +32,17 @@ struct SettingsView: View {
                     Text("Reserved for the future Inbox / fetch-incoming-events flow.")
                 }
 
+                Section {
+                    TextField("https://blog.example.com", text: $settings.blogBaseURLString)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .keyboardType(.URL)
+                } header: {
+                    Text("Blog base URL")
+                } footer: {
+                    Text("The Blog tab mirrors <base>/trips/<tripId>/ for the active trip.")
+                }
+
                 Section("Auth") {
                     SecureField("Bearer token (optional)", text: $settings.authToken)
                         .textInputAutocapitalization(.never)

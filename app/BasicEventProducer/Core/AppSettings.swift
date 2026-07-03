@@ -6,6 +6,8 @@ import Observation
 final class AppSettings {
     var produceURLString: String { didSet { defaults.set(produceURLString, forKey: Key.produceURL) } }
     var consumeURLString: String { didSet { defaults.set(consumeURLString, forKey: Key.consumeURL) } }
+    /// Published-blog base URL; trip pages live at `<base>/trips/<tripId>/` (§4.7).
+    var blogBaseURLString: String { didSet { defaults.set(blogBaseURLString, forKey: Key.blogBaseURL) } }
     var authToken: String { didSet { defaults.set(authToken, forKey: Key.authToken) } }
     var autoSend: Bool { didSet { defaults.set(autoSend, forKey: Key.autoSend) } }
     var attachDeviceContext: Bool { didSet { defaults.set(attachDeviceContext, forKey: Key.attachContext) } }
@@ -22,6 +24,7 @@ final class AppSettings {
         self.defaults = defaults
         produceURLString = defaults.string(forKey: Key.produceURL) ?? ""
         consumeURLString = defaults.string(forKey: Key.consumeURL) ?? ""
+        blogBaseURLString = defaults.string(forKey: Key.blogBaseURL) ?? ""
         authToken = defaults.string(forKey: Key.authToken) ?? ""
         autoSend = defaults.object(forKey: Key.autoSend) as? Bool ?? true
         attachDeviceContext = defaults.object(forKey: Key.attachContext) as? Bool ?? true
@@ -37,6 +40,7 @@ final class AppSettings {
 
     var produceURL: URL? { Self.validURL(produceURLString) }
     var consumeURL: URL? { Self.validURL(consumeURLString) }
+    var blogBaseURL: URL? { Self.validURL(blogBaseURLString) }
 
     private static func validURL(_ raw: String) -> URL? {
         let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -47,6 +51,7 @@ final class AppSettings {
     private enum Key {
         static let produceURL = "settings.produceURL"
         static let consumeURL = "settings.consumeURL"
+        static let blogBaseURL = "settings.blogBaseURL"
         static let authToken = "settings.authToken"
         static let autoSend = "settings.autoSend"
         static let attachContext = "settings.attachDeviceContext"

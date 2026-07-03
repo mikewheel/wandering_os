@@ -14,6 +14,8 @@ struct RootView: View {
             InboxView()
                 .tabItem { Label("Inbox", systemImage: "tray.and.arrow.down") }
                 .badge(inbox.unreadCount)
+            BlogView()
+                .tabItem { Label("Blog", systemImage: "globe.americas") }
             SettingsView()
                 .tabItem { Label("Settings", systemImage: "gearshape") }
         }
