@@ -63,7 +63,7 @@ export function createProduceHandler(deps: ProduceDeps) {
     rawJson: string,
     file?: ParsedFile,
     blobDescriptor?: LegacyBlobDescriptor,
-  ): Promise<{ envelope: Envelope; duplicate: boolean }> => {
+  ): Promise<{ envelope: Envelope; duplicate: boolean; mustProduce: boolean }> => {
     const receivedAt = now()
     const isLegacyShaped = typeof input === 'object' && input !== null && !('schema' in input)
     const activeTripId = isLegacyShaped ? await ledger.getActiveTripId() : null
@@ -98,11 +98,20 @@ export function createProduceHandler(deps: ProduceDeps) {
     }
 
     const outcome = await ledger.putEventIfAbsent(envelope, { s3Key })
-    if (outcome === 'duplicate') {
-      return { envelope, duplicate: true }
+    if (outcome.kind === 'duplicate-unproduced') {
+      // A prior attempt died between the ledger put and the Kafka send —
+      // repair with the ORIGINAL receipt identifiers so replays stay stable.
+      envelope.seq = outcome.seq ?? envelope.seq
+      envelope.receivedAt = outcome.receivedAt ?? envelope.receivedAt
     }
+    // Lifecycle writes are idempotent — run them on every path so a crash
+    // between the conditional put and these writes is repaired by the retry.
     await ledger.applyTripLifecycle(envelope)
-    return { envelope, duplicate: false }
+    return {
+      envelope,
+      duplicate: outcome.kind !== 'created',
+      mustProduce: outcome.kind !== 'duplicate-produced',
+    }
   }
 
   return async (event: APIGatewayProxyEventV2): Promise<ApiResult> => {
@@ -137,16 +146,19 @@ export function createProduceHandler(deps: ProduceDeps) {
           return error(400, 'events part is not valid JSON')
         }
         if (!Array.isArray(parsed)) return error(400, 'events part must be a JSON array')
-        const accepted: Envelope[] = []
-        let duplicates = 0
+        const results: { envelope: Envelope; duplicate: boolean; mustProduce: boolean }[] = []
         for (const item of parsed) {
-          const { envelope, duplicate } = await stampAndStore(item, JSON.stringify(item))
-          if (duplicate) duplicates += 1
-          else accepted.push(envelope)
+          results.push(await stampAndStore(item, JSON.stringify(item)))
         }
-        if (accepted.length > 0) await deps.sendEnvelopes(accepted)
-        log.info('batch accepted', { accepted: accepted.length, duplicates })
-        return json(202, { accepted: accepted.length, duplicates })
+        const toProduce = results.filter((r) => r.mustProduce)
+        if (toProduce.length > 0) {
+          await deps.sendEnvelopes(toProduce.map((r) => r.envelope))
+          for (const r of toProduce) await ledger.markProduced(r.envelope.eventId)
+        }
+        const accepted = results.filter((r) => !r.duplicate).length
+        const duplicates = results.length - accepted
+        log.info('batch accepted', { accepted, duplicates })
+        return json(202, { accepted, duplicates })
       }
 
       if (fields.event === undefined) {
@@ -158,8 +170,11 @@ export function createProduceHandler(deps: ProduceDeps) {
       } catch {
         return error(400, 'event part is not valid JSON')
       }
-      const { envelope, duplicate } = await stampAndStore(parsed, fields.event, file)
-      if (!duplicate) await deps.sendEnvelopes([envelope])
+      const { envelope, duplicate, mustProduce } = await stampAndStore(parsed, fields.event, file)
+      if (mustProduce) {
+        await deps.sendEnvelopes([envelope])
+        await ledger.markProduced(envelope.eventId)
+      }
       log.info('accepted', { eventId: envelope.eventId, type: envelope.type, duplicate })
       return json(202, { eventId: envelope.eventId, duplicate })
     } catch (err) {

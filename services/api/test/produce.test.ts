@@ -133,13 +133,23 @@ describe('POST /v1/produce — golden v0.1.0 payloads (PRD §5.4, acceptance §5
   })
 })
 
-describe('idempotency (PRD §5.4 step 4)', () => {
-  it('duplicate POST → 202 {duplicate:true} and zero kafka records', async () => {
-    ddbMock.on(PutCommand).rejects(
-      Object.assign(new Error('The conditional request failed'), {
-        name: 'ConditionalCheckFailedException',
-      }),
-    )
+describe('idempotency (PRD §5.4 step 4) + produce-repair', () => {
+  const conditionalFailure = () =>
+    Object.assign(new Error('The conditional request failed'), {
+      name: 'ConditionalCheckFailedException',
+    })
+
+  it('true duplicate POST (already produced) → 202 {duplicate:true}, zero kafka records', async () => {
+    ddbMock.on(PutCommand).callsFake((input) => {
+      if ((input.Item?.pk as string)?.startsWith('EV#')) throw conditionalFailure()
+      return {}
+    })
+    ddbMock
+      .on(GetCommand, {
+        TableName: 'wos-ledger',
+        Key: { pk: 'EV#e3b7a0f2-8c4d-4e5a-9b1c-2d3e4f5a6b7c', sk: 'META' },
+      })
+      .resolves({ Item: { status: 'produced' } })
     const { deps, sent } = makeDeps()
     const handler = createProduceHandler(deps)
     const body = multipartBody(boundary, [{ name: 'event', data: readFixture('legacy-note.json') }])
@@ -147,6 +157,56 @@ describe('idempotency (PRD §5.4 step 4)', () => {
     expect(result.statusCode).toBe(202)
     expect(parseBody(result)).toMatchObject({ duplicate: true })
     expect(sent).toHaveLength(0)
+  })
+
+  it('retry after a crash between ledger put and kafka send RE-PRODUCES with the original seq', async () => {
+    // the first attempt ledgered the event (status 'received') but never sent it
+    ddbMock.on(PutCommand).callsFake((input) => {
+      if ((input.Item?.pk as string)?.startsWith('EV#')) throw conditionalFailure()
+      return {}
+    })
+    ddbMock
+      .on(GetCommand, {
+        TableName: 'wos-ledger',
+        Key: { pk: 'EV#e3b7a0f2-8c4d-4e5a-9b1c-2d3e4f5a6b7c', sk: 'META' },
+      })
+      .resolves({
+        Item: {
+          status: 'received',
+          seq: '01ARZ3NDEKTSV4RRFFQ69G5FAV',
+          receivedAt: '2026-07-02T08:59:00.000Z',
+        },
+      })
+    const { deps, sent } = makeDeps()
+    const handler = createProduceHandler(deps)
+    const body = multipartBody(boundary, [{ name: 'event', data: readFixture('legacy-note.json') }])
+    const result = await handler(post(body))
+    expect(result.statusCode).toBe(202)
+    expect(parseBody(result)).toMatchObject({ duplicate: true })
+    // the event is NOT lost: it reaches the bus with its original identifiers
+    expect(sent).toHaveLength(1)
+    expect(sent[0]![0]!.seq).toBe('01ARZ3NDEKTSV4RRFFQ69G5FAV')
+    expect(sent[0]![0]!.receivedAt).toBe('2026-07-02T08:59:00.000Z')
+    // and the repair is sealed
+    const produced = ddbMock
+      .commandCalls(UpdateCommand)
+      .some(
+        (c) =>
+          c.args[0].input.Key?.pk === 'EV#e3b7a0f2-8c4d-4e5a-9b1c-2d3e4f5a6b7c' &&
+          c.args[0].input.ExpressionAttributeValues?.[':produced'] === 'produced',
+      )
+    expect(produced).toBe(true)
+  })
+
+  it('marks fresh events produced after the send', async () => {
+    const { deps } = makeDeps()
+    const handler = createProduceHandler(deps)
+    const body = multipartBody(boundary, [{ name: 'event', data: readFixture('legacy-note.json') }])
+    await handler(post(body))
+    const produced = ddbMock
+      .commandCalls(UpdateCommand)
+      .some((c) => c.args[0].input.ExpressionAttributeValues?.[':produced'] === 'produced')
+    expect(produced).toBe(true)
   })
 })
 
@@ -208,9 +268,10 @@ describe('batch mode (`events` part, PRD §3.1/§5.4)', () => {
     meta: { lat: 37.7 + n / 1000, lon: -122.4 },
   })
 
-  it('accepts a batch and reports accepted/duplicates', async () => {
+  it('accepts a batch and reports accepted/duplicates (produced duplicates stay off the bus)', async () => {
     let calls = 0
-    ddbMock.on(PutCommand).callsFake(() => {
+    ddbMock.on(PutCommand).callsFake((input) => {
+      if (!(input.Item?.pk as string)?.startsWith('EV#')) return {}
       calls += 1
       if (calls === 2) {
         throw Object.assign(new Error('The conditional request failed'), {
@@ -219,6 +280,12 @@ describe('batch mode (`events` part, PRD §3.1/§5.4)', () => {
       }
       return {}
     })
+    ddbMock
+      .on(GetCommand, {
+        TableName: 'wos-ledger',
+        Key: { pk: `EV#${envelopeN(2).eventId}`, sk: 'META' },
+      })
+      .resolves({ Item: { status: 'produced' } })
     const { deps, sent } = makeDeps()
     const handler = createProduceHandler(deps)
     const body = multipartBody(boundary, [
@@ -229,6 +296,26 @@ describe('batch mode (`events` part, PRD §3.1/§5.4)', () => {
     expect(parseBody(result)).toEqual({ accepted: 2, duplicates: 1 })
     expect(sent).toHaveLength(1)
     expect(sent[0]!.map((e) => e.eventId)).toEqual([envelopeN(1).eventId, envelopeN(3).eventId])
+  })
+
+  it('a batch retry after a crashed send re-produces every unconfirmed event', async () => {
+    ddbMock.on(PutCommand).callsFake((input) => {
+      if ((input.Item?.pk as string)?.startsWith('EV#')) {
+        throw Object.assign(new Error('The conditional request failed'), {
+          name: 'ConditionalCheckFailedException',
+        })
+      }
+      return {}
+    })
+    ddbMock.on(GetCommand).resolves({ Item: { status: 'received' } })
+    const { deps, sent } = makeDeps()
+    const handler = createProduceHandler(deps)
+    const body = multipartBody(boundary, [
+      { name: 'events', data: JSON.stringify([envelopeN(1), envelopeN(2)]) },
+    ])
+    const result = await handler(post(body))
+    expect(parseBody(result)).toEqual({ accepted: 0, duplicates: 2 })
+    expect(sent[0]!.map((e) => e.eventId)).toEqual([envelopeN(1).eventId, envelopeN(2).eventId])
   })
 
   it('rejects attachments in batch mode', async () => {

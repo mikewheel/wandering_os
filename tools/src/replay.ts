@@ -95,13 +95,11 @@ export async function replay(argv: string[]): Promise<void> {
         new UpdateCommand({
           TableName: table,
           Key: { pk: `EV#${env.eventId}`, sk: 'META' },
-          UpdateExpression: 'SET #st = :archived',
-          ExpressionAttributeNames: { '#st': 'status' },
-          ExpressionAttributeValues: { ':archived': 'archived' },
+          UpdateExpression: 'REMOVE graphedAt',
         }),
       )
     }
-    console.log(`reset ${ordered.length} ledger rows to 'archived' (writer will reprocess)`)
+    console.log(`cleared graphedAt on ${ordered.length} ledger rows (writer will reprocess)`)
   }
 
   const kafka = createKafka(kafkaConfigFromEnv())

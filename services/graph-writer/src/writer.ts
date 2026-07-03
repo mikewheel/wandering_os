@@ -23,19 +23,27 @@ export interface TripState {
   lastEventSeq?: string
   lastGeoEventId?: string
   lastGeoEventT?: number
+  lastGeoEventSeq?: string
   lastGeoLat?: number
   lastGeoLon?: number
   firstEventId?: string
   firstEventT?: number
   firstEventSeq?: string
-  counts?: Record<string, number>
 }
 
 export interface WriterLedger {
-  getEventStatus(eventId: string): Promise<string | undefined>
+  /** graphedAt marker — a field of our own so the archiver can't clobber it. */
+  hasGraphed(eventId: string): Promise<boolean>
   markGraphed(eventId: string): Promise<void>
   getTripState(tripId: string): Promise<TripState | undefined>
-  putTripState(state: TripState): Promise<void>
+  /** SET of pointer/meta fields — never counts (those are atomic ADDs). */
+  updateTripState(state: TripState): Promise<void>
+  /**
+   * Atomic per-label counter. Stays arrive on the derived topic concurrently
+   * with the events topic; an atomic ADD keeps them from racing the
+   * read-modify-write of the pointer fields.
+   */
+  incrementTripCount(tripId: string, label: string): Promise<void>
 }
 
 export interface WriterPorts {
@@ -63,7 +71,7 @@ const seqOf = (env: Envelope): string => env.seq ?? ''
  * (neptune); per-trip ordering is guaranteed by the partition key.
  */
 export async function writeEnvelope(env: Envelope, ports: WriterPorts): Promise<WriteOutcome> {
-  if ((await ports.ledger.getEventStatus(env.eventId)) === 'graphed') {
+  if (await ports.ledger.hasGraphed(env.eventId)) {
     return 'duplicate'
   }
 
@@ -124,20 +132,24 @@ export async function writeEnvelope(env: Envelope, ports: WriterPorts): Promise<
     }
 
     if (fastPath) {
-      if (state.lastEventId !== undefined) {
+      // lastEventId === env.eventId means WE are already the head: a crash
+      // landed between the pointer write and markGraphed. Re-running the
+      // chain writes would create a NEXT self-loop — skip them (the earlier
+      // graph tx committed atomically).
+      if (state.lastEventId !== undefined && state.lastEventId !== env.eventId) {
         await run(
           `MATCH (p:Event {eventId:$predId}), (n:Event {eventId:$newId})
            MERGE (p)-[r:NEXT]->(n) SET r.dtSec = $dtSec`,
           { predId: state.lastEventId, newId: env.eventId, dtSec: (t - state.lastEventT!) / 1000 },
         )
-      } else {
+      } else if (state.lastEventId === undefined) {
         await run(
           `MATCH (t:Trip {tripId:$tripId}), (e:Event {eventId:$eventId})
            MERGE (t)-[:FIRST]->(e)`,
           { tripId, eventId: env.eventId },
         )
       }
-      if (geo && state.lastGeoEventId !== undefined) {
+      if (geo && state.lastGeoEventId !== undefined && state.lastGeoEventId !== env.eventId) {
         await run(
           `MATCH (p:Event {eventId:$predId}), (n:Event {eventId:$newId})
            MERGE (p)-[r:TRACK]->(n) SET r.dtSec = $dtSec, r.meters = $meters`,
@@ -203,13 +215,14 @@ export async function writeEnvelope(env: Envelope, ports: WriterPorts): Promise<
   })
 
   if (!isStay) {
+    // Pointer/meta writes stay on the events-topic path only, which is
+    // single-writer per trip (partition ordering); stays ride the derived
+    // topic concurrently and must not read-modify-write this state.
     updateStatePointers(state, env, t, geo)
+    applyTripSpecialsToState(state, env)
+    await ports.ledger.updateTripState(state)
   }
-  applyTripSpecialsToState(state, env)
-  const counts = state.counts ?? {}
-  counts[labels[1]!] = (counts[labels[1]!] ?? 0) + 1
-  state.counts = counts
-  await ports.ledger.putTripState(state)
+  await ports.ledger.incrementTripCount(tripId, labels[1]!)
   await finish(env, ports)
   return 'graphed'
 }
@@ -218,10 +231,14 @@ const isBefore = (t1: number, seq1: string, t2: number, seq2: string): boolean =
   t1 < t2 || (t1 === t2 && seq1 < seq2)
 
 async function finish(env: Envelope, ports: WriterPorts): Promise<void> {
-  await ports.ledger.markGraphed(env.eventId)
+  // Bot job BEFORE the graphed marker: a crash in between redelivers the
+  // record and re-produces the job (the responder's deterministic reply
+  // eventId dedupes), whereas the reverse order would lose the @bot ask
+  // forever behind the duplicate short-circuit.
   if (isBotEvent(env)) {
     await ports.produceBotJob(env)
   }
+  await ports.ledger.markGraphed(env.eventId)
 }
 
 async function mergeEventNode(
@@ -406,10 +423,13 @@ function updateStatePointers(
   }
   if (
     geo &&
-    (state.lastGeoEventT === undefined || t >= state.lastGeoEventT)
+    (state.lastGeoEventT === undefined ||
+      t > state.lastGeoEventT ||
+      (t === state.lastGeoEventT && seq >= (state.lastGeoEventSeq ?? '')))
   ) {
     state.lastGeoEventId = env.eventId
     state.lastGeoEventT = t
+    state.lastGeoEventSeq = seq
     state.lastGeoLat = geo.lat
     state.lastGeoLon = geo.lon
   }
