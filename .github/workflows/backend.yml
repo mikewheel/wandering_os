@@ -1,0 +1,50 @@
+name: backend
+on:
+  pull_request:
+    paths: ["services/**", "infra/**", "tools/**", "package.json", ".github/workflows/backend.yml"]
+  push:
+    branches: [main]
+    paths: ["services/**", "infra/**", "tools/**", "package.json", ".github/workflows/backend.yml"]
+permissions:
+  id-token: write
+  contents: read
+concurrency:
+  group: backend
+  cancel-in-progress: false
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck --workspaces --if-present
+      - run: npm test --workspaces --if-present
+      - name: cdk synth
+        if: ${{ hashFiles('infra/cdk.json') != '' }}
+        run: npx cdk synth --quiet
+        working-directory: infra
+  deploy:
+    # Gated on main AND on the OIDC deploy role being configured (WosCiStack bootstrap).
+    if: github.ref == 'refs/heads/main' && vars.WOS_DEPLOY_ROLE != ''
+    needs: test
+    environment: prod
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.WOS_DEPLOY_ROLE }}
+          aws-region: us-east-1
+      - run: npm ci
+      - run: npx cdk deploy --all --require-approval never
+        working-directory: infra
+      - name: post-deploy smoke (PRD §15)
+        run: npm run smoke --workspace tools --if-present

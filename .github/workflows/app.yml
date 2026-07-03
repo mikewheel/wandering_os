@@ -1,0 +1,36 @@
+name: app
+on:
+  pull_request:
+    paths: ["app/**", ".github/workflows/app.yml"]
+  push:
+    branches: [main]
+    paths: ["app/**", ".github/workflows/app.yml"]
+permissions:
+  contents: read
+concurrency:
+  group: app
+  cancel-in-progress: false
+jobs:
+  build:
+    # CI only, no signing — device deploys are local via tools/flash.sh (PRD §13).
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: build for simulator
+        run: |
+          xcodebuild -project app/BasicEventProducer.xcodeproj \
+            -scheme BasicEventProducer \
+            -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' \
+            CODE_SIGNING_ALLOWED=NO build
+      - name: run unit tests if a test target exists
+        run: |
+          if xcodebuild -list -project app/BasicEventProducer.xcodeproj | grep -q "Tests"; then
+            DEST=$(xcrun simctl list devices available | awk -F '[()]' '/iPhone/ {print $2; exit}')
+            xcodebuild -project app/BasicEventProducer.xcodeproj \
+              -scheme BasicEventProducer \
+              -destination "platform=iOS Simulator,id=$DEST" \
+              CODE_SIGNING_ALLOWED=NO test
+          else
+            echo "No test target yet — skipping"
+          fi

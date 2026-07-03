@@ -1,0 +1,20 @@
+{
+  "name": "wandering-os",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Field-data platform: iOS capture → Kafka → S3 + knowledge graph → MCP + bot + live trip pages",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "workspaces": [
+    "services/*",
+    "infra",
+    "tools",
+    "web"
+  ],
+  "scripts": {
+    "test": "npm test --workspaces --if-present",
+    "typecheck": "npm run typecheck --workspaces --if-present"
+  }
+}

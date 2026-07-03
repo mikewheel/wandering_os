@@ -1,0 +1,48 @@
+name: web
+on:
+  pull_request:
+    paths: ["web/**", ".github/workflows/web.yml"]
+  push:
+    branches: [main]
+    paths: ["web/**", ".github/workflows/web.yml"]
+permissions:
+  id-token: write
+  contents: read
+concurrency:
+  group: web
+  cancel-in-progress: false
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm test --workspace web --if-present
+      - run: npm run build --workspace web --if-present
+  deploy:
+    if: github.ref == 'refs/heads/main' && vars.WOS_DEPLOY_ROLE != ''
+    needs: test
+    environment: prod
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.WOS_DEPLOY_ROLE }}
+          aws-region: us-east-1
+      - run: npm ci && npm run build --workspace web
+      - name: sync + invalidate
+        run: |
+          aws s3 sync web/dist "s3://$WOS_WEB_BUCKET/app/" --delete
+          aws cloudfront create-invalidation --distribution-id "$WOS_WEB_DISTRIBUTION" --paths "/app/*"
+        env:
+          WOS_WEB_BUCKET: ${{ vars.WOS_WEB_BUCKET }}
+          WOS_WEB_DISTRIBUTION: ${{ vars.WOS_WEB_DISTRIBUTION }}
