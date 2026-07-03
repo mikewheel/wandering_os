@@ -14,6 +14,13 @@ export interface WosConfig {
   domainName: string
   /** flip to true AFTER the NS delegation for the subdomain is live */
   domainReady: boolean
+  /**
+   * MCP λ reserved concurrency (public-flood backstop). Undefined = unset:
+   * a brand-new account's concurrency ceiling is too low to reserve any
+   * (AWS enforces a 10-unreserved floor), so this stays off until the
+   * account limit is raised. The WAF rate rule is the front-line control.
+   */
+  mcpReservedConcurrency?: number
 }
 
 export function configFrom(app: App): WosConfig {
@@ -44,5 +51,8 @@ export function configFrom(app: App): WosConfig {
     mcpPublic: String(app.node.tryGetContext('mcpPublic') ?? 'true') === 'true',
     domainName: (app.node.tryGetContext('domainName') as string | undefined) ?? 'travel.michaelwheeler.ai',
     domainReady: String(app.node.tryGetContext('domainReady') ?? 'false') === 'true',
+    mcpReservedConcurrency: app.node.tryGetContext('mcpReservedConcurrency') !== undefined
+      ? Number(app.node.tryGetContext('mcpReservedConcurrency'))
+      : undefined,
   }
 }
