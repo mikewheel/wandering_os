@@ -1,0 +1,57 @@
+/**
+ * Brush-link core (PRD §9.5): ONE source of truth — `activeIndex`.
+ *
+ * All five writers (card nav, marker clicks, scrubber, hashchange deep links,
+ * live-follow) funnel into this pure reducer; every surface (card, markers,
+ * scrubber cursor, URL hash, camera) renders from its state. Live-follow
+ * semantics (PRD §9.3): while `following`, the head event is active and
+ * appended events advance it; any manual nav away from the head detaches
+ * (time-traveling); `jumpToLive` — or navigating back onto the head —
+ * reattaches.
+ */
+
+export type NavSource = 'card' | 'marker' | 'scrubber' | 'hash' | 'live'
+
+export interface BrushState {
+  activeIndex: number
+  count: number
+  live: boolean
+  following: boolean
+}
+
+export type BrushAction =
+  /** Manual writers: card nav / marker click / scrubber / hashchange. */
+  | { kind: 'nav'; index: number; source: NavSource }
+  /** Live poll landed: new count, where the previously-active event went. */
+  | { kind: 'sync'; count: number; mappedIndex: number | null; live: boolean }
+  /** The "◉ Jump to live" chip. */
+  | { kind: 'jumpToLive' }
+
+const clamp = (i: number, count: number): number => Math.max(0, Math.min(count - 1, i))
+
+export function initialBrush(count: number, live: boolean, deepLinkIndex: number | null): BrushState {
+  const head = Math.max(0, count - 1)
+  const activeIndex = deepLinkIndex !== null ? clamp(deepLinkIndex, count) : live ? head : 0
+  return { activeIndex, count, live, following: live && activeIndex === head }
+}
+
+export function brushReducer(s: BrushState, a: BrushAction): BrushState {
+  switch (a.kind) {
+    case 'nav': {
+      const activeIndex = clamp(a.index, s.count)
+      const following = s.live && activeIndex === s.count - 1
+      if (activeIndex === s.activeIndex && following === s.following) return s
+      return { ...s, activeIndex, following }
+    }
+    case 'sync': {
+      const count = Math.max(0, a.count)
+      const following = s.following && a.live
+      const activeIndex = following
+        ? Math.max(0, count - 1)
+        : clamp(a.mappedIndex ?? s.activeIndex, count)
+      return { activeIndex, count, live: a.live, following }
+    }
+    case 'jumpToLive':
+      return { ...s, activeIndex: Math.max(0, s.count - 1), following: s.live }
+  }
+}

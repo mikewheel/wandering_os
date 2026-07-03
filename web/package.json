@@ -1,0 +1,31 @@
+{
+  "name": "@wos/web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Wandering OS trip viewer: brushed-and-linked map + slideshow + timeline, live mode, owner gap-fill",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:e2e": "playwright test",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.61.1",
+    "@testing-library/react": "^16.3.2",
+    "@types/react": "^19.2.17",
+    "@types/react-dom": "^19.2.3",
+    "@vitejs/plugin-react": "^6.0.3",
+    "@wos/shared": "^0.1.0",
+    "jsdom": "^29.1.1",
+    "vite": "^8.1.3"
+  },
+  "dependencies": {
+    "maplibre-gl": "^5.24.0",
+    "react": "^19.2.7",
+    "react-dom": "^19.2.7"
+  }
+}

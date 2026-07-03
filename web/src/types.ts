@@ -1,0 +1,65 @@
+/**
+ * Published trip page shapes (PRD §9.2/§9.3) — the output contract of the
+ * publisher/live-publisher lambdas, mirrored by `tools/src/fixtures.ts`.
+ */
+
+export type EvType = 'photo' | 'note' | 'audio' | 'bot_reply' | 'trip_start' | 'trip_end'
+
+export interface Asset {
+  src: string
+  thumb: string
+  w: number
+  h: number
+}
+
+export interface Ev {
+  id: string
+  type: EvType
+  t: string
+  text: string | null
+  coords: [number, number] | null
+  asset: Asset | null
+  replyTo: string | null
+}
+
+export interface Stay {
+  coords: [number, number]
+  start: string
+  end: string
+  durationMin: number
+}
+
+export interface TripStats {
+  km: number
+  days: number
+  events: number
+}
+
+export interface TripMeta {
+  id: string
+  name: string
+  startedAt: string
+  endedAt: string | null
+  summary: string
+  status: 'live' | 'archived'
+  stats: TripStats
+}
+
+export interface LineString {
+  type: 'LineString'
+  coordinates: [number, number][]
+}
+
+export interface TripData {
+  trip: TripMeta
+  route: LineString
+  stays: Stay[]
+  events: Ev[]
+}
+
+export interface LiveInfo {
+  status: 'live' | 'archived'
+  lastEventAt: string
+  headEventId: string
+  stats: TripStats
+}
