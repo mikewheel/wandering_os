@@ -1,10 +1,12 @@
 import SwiftUI
 import SwiftData
 
-/// The local outbox: every captured event, its delivery status, and a way to retry.
+/// The local outbox: every captured event grouped by trip, its delivery status,
+/// and a way to retry.
 struct OutboxView: View {
     @Environment(EventStore.self) private var store
     @Environment(EventProducer.self) private var producer
+    @Environment(TripManager.self) private var trips
     @Query(sort: \Event.createdAt, order: .reverse) private var events: [Event]
 
     var body: some View {
@@ -18,11 +20,17 @@ struct OutboxView: View {
                     )
                 } else {
                     List {
-                        ForEach(events) { event in
-                            NavigationLink { EventDetailView(event: event) } label: { EventRow(event: event) }
-                        }
-                        .onDelete { offsets in
-                            for index in offsets { store.delete(events[index]) }
+                        TripStatusSection()
+
+                        ForEach(tripGroups) { group in
+                            Section(group.title) {
+                                ForEach(group.events) { event in
+                                    NavigationLink { EventDetailView(event: event) } label: { EventRow(event: event) }
+                                }
+                                .onDelete { offsets in
+                                    for index in offsets { store.delete(group.events[index]) }
+                                }
+                            }
                         }
                     }
                 }
@@ -52,6 +60,34 @@ struct OutboxView: View {
 
     private var pendingCount: Int {
         events.filter { $0.status == .pending || $0.status == .failed }.count
+    }
+
+    // MARK: Trip grouping (PRD §4.1)
+
+    private struct TripGroup: Identifiable {
+        let id: String
+        let title: String
+        let events: [Event]
+    }
+
+    /// Events grouped by tripId (newest trip first), "Untripped" for the rest.
+    private var tripGroups: [TripGroup] {
+        var order: [UUID?] = []
+        var byTrip: [UUID?: [Event]] = [:]
+        for event in events {
+            if byTrip[event.tripId] == nil { order.append(event.tripId) }
+            byTrip[event.tripId, default: []].append(event)
+        }
+        return order.map { tripId in
+            TripGroup(id: tripId?.uuidString ?? "untripped",
+                      title: title(for: tripId),
+                      events: byTrip[tripId] ?? [])
+        }
+    }
+
+    private func title(for tripId: UUID?) -> String {
+        guard let tripId else { return "Untripped" }
+        return trips.name(for: tripId) ?? "Trip \(tripId.uuidString.prefix(8).lowercased())"
     }
 }
 

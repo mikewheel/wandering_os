@@ -1,0 +1,98 @@
+import Foundation
+
+/// The canonical PRD §3.2 event envelope (schema 1), sent as the JSON `event`
+/// multipart part (or as an element of the `events` batch array).
+///
+/// The binary payload (if any) travels as a separate `attachment` multipart part;
+/// its filename and content type live on the part itself, not in the envelope.
+struct EnvelopeV1: Codable, Equatable {
+    var schema: Int = 1
+    let eventId: String
+    let type: String
+    let createdAt: String
+    let tzOffsetMin: Int?
+    let tripId: String?
+    let streamSessionId: String?
+    let text: String?
+    let meta: [String: JSONValue]?
+}
+
+/// Builds canonical envelopes from captured-event fields.
+///
+/// Pure logic — no SwiftData, no networking — so the wire format is unit-testable
+/// (golden JSON snapshot in `EnvelopeBuilderTests`). Canonical `type` names are
+/// snake_case (`location_stream`, `sensor_snapshot`, `llm_exchange`); local
+/// `EventType` raw values are unchanged so stored events keep decoding.
+enum EnvelopeBuilder {
+    /// Canonical wire name for a local event type (PRD §3.2).
+    static func canonicalType(for type: EventType) -> String {
+        switch type {
+        case .note: return "note"
+        case .location: return "location"
+        case .locationStream: return "location_stream"
+        case .photo: return "photo"
+        case .video: return "video"
+        case .audio: return "audio"
+        case .bluetooth: return "bluetooth"
+        case .sensorSnapshot: return "sensor_snapshot"
+        case .llm: return "llm_exchange"
+        case .tripStart: return "trip_start"
+        case .tripEnd: return "trip_end"
+        case .tripSummary: return "trip_summary"
+        }
+    }
+
+    /// Build an envelope from plain values. `eventId` is the event UUID, lowercased.
+    static func envelope(eventId: UUID,
+                         type: EventType,
+                         createdAt: Date,
+                         tzOffsetMin: Int?,
+                         tripId: UUID? = nil,
+                         streamSessionId: UUID? = nil,
+                         text: String? = nil,
+                         meta: [String: JSONValue] = [:]) -> EnvelopeV1 {
+        EnvelopeV1(eventId: eventId.uuidString.lowercased(),
+                   type: canonicalType(for: type),
+                   createdAt: Formatters.iso(createdAt),
+                   tzOffsetMin: tzOffsetMin,
+                   tripId: tripId?.uuidString.lowercased(),
+                   streamSessionId: streamSessionId?.uuidString.lowercased(),
+                   text: text,
+                   meta: meta.isEmpty ? nil : meta)
+    }
+
+    /// Deterministic JSON for one envelope (sorted keys — stable for tests/dedupe).
+    static func encode(_ envelope: EnvelopeV1) throws -> Data {
+        try encoder.encode(envelope)
+    }
+
+    /// Deterministic JSON array for the `events` batch part (no attachments allowed).
+    static func encodeBatch(_ envelopes: [EnvelopeV1]) throws -> Data {
+        try encoder.encode(envelopes)
+    }
+
+    /// Minutes east of UTC for a capture instant (e.g. -420 for PDT).
+    static func tzOffsetMinutes(at date: Date = Date(), in timeZone: TimeZone = .current) -> Int {
+        timeZone.secondsFromGMT(for: date) / 60
+    }
+
+    private static var encoder: JSONEncoder {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        return encoder
+    }
+}
+
+extension EnvelopeBuilder {
+    /// Envelope for a stored outbox event.
+    static func envelope(for event: Event) -> EnvelopeV1 {
+        envelope(eventId: event.id,
+                 type: event.type,
+                 createdAt: event.createdAt,
+                 tzOffsetMin: event.tzOffsetMin,
+                 tripId: event.tripId,
+                 streamSessionId: event.streamSessionId,
+                 text: event.text,
+                 meta: event.metadata)
+    }
+}

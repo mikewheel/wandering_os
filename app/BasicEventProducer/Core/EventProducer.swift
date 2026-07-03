@@ -16,9 +16,10 @@ enum ProducerError: LocalizedError {
 /// Delivers events to the configured `produce` endpoint, falling back to the local
 /// outbox when there is no endpoint, auto-send is off, or a request fails.
 ///
-/// Wire format: `multipart/form-data` with a JSON `event` part and an optional
-/// binary `blob` part. A 2xx response marks the event `sent`; anything else keeps
-/// it in the outbox to retry later.
+/// Wire format (PRD §3.1/§3.2, envelope v1): `multipart/form-data` with a JSON
+/// `event` part (canonical envelope, built by `EnvelopeBuilder`) and an optional
+/// binary `attachment` part. A 2xx response marks the event `sent`; anything else
+/// keeps it in the outbox to retry later.
 @MainActor
 @Observable
 final class EventProducer {
@@ -107,9 +108,7 @@ final class EventProducer {
             request.setValue("Bearer \(settings.authToken)", forHTTPHeaderField: "Authorization")
         }
 
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        let envelopeData = try encoder.encode(EventEnvelope(event: event))
+        let envelopeData = try EnvelopeBuilder.encode(EnvelopeBuilder.envelope(for: event))
 
         var body = Data()
         func appendString(_ string: String) { body.append(Data(string.utf8)) }
@@ -122,7 +121,7 @@ final class EventProducer {
 
         if let filename = event.blobFilename, let blobData = BlobStore.shared.data(for: filename) {
             appendString("--\(boundary)\r\n")
-            appendString("Content-Disposition: form-data; name=\"blob\"; filename=\"\(filename)\"\r\n")
+            appendString("Content-Disposition: form-data; name=\"attachment\"; filename=\"\(filename)\"\r\n")
             appendString("Content-Type: \(event.blobMIMEType ?? "application/octet-stream")\r\n\r\n")
             body.append(blobData)
             appendString("\r\n")
