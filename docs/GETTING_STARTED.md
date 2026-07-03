@@ -55,6 +55,25 @@ region         = us-east-1
 AWS_PROFILE=wandering-os aws sts get-caller-identity   # expect account 458443189947
 ```
 
+> **If your management-account profile holds root credentials, Option A fails**
+> with `Roles may not be assumed by root accounts` — AWS forbids the root user
+> from calling `sts:AssumeRole`, and no policy can change that. One-time fix:
+> create a minimal IAM user in the management account whose only permission is
+> assuming the org role, and use it as the `source_profile`:
+>
+> ```bash
+> aws iam create-user --user-name organization_access
+> aws iam put-user-policy --user-name organization_access \
+>   --policy-name assume-organization-account-access-role \
+>   --policy-document '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"sts:AssumeRole","Resource":"arn:aws:iam::*:role/OrganizationAccountAccessRole"}]}'
+> aws iam create-access-key --user-name organization_access
+> # store the key under [organization_access] in ~/.aws/credentials,
+> # then set source_profile = organization_access above
+> ```
+>
+> The wildcard resource means this same user works for every child account the
+> foundry creates, now and later.
+
 **Option B — claim root on the child account.** Password-reset the account's
 root email `mbw+wandering_os@mbw.dev` from the AWS sign-in page, log in as
 root, create an IAM admin user + access key, and configure that as a profile.
