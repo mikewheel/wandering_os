@@ -72,7 +72,7 @@ export class BusStack extends Stack {
     // The archiver: first consumer group on the bus (PRD §5.5).
     const archiver = new KafkaConsumer(this, 'Archiver', {
       entry: join(servicesDir, 'archiver', 'src', 'handler.ts'),
-      topic: 'wos.events.v1',
+      topics: ['wos.events.v1'],
       consumerGroupId: 'wos-archiver',
       bootstrapServers: this.bootstrapServers,
       kafkaSecret: this.kafkaSecret,

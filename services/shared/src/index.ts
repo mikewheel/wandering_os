@@ -39,5 +39,13 @@ export {
 } from './kafka.js'
 export { mintToken, hashToken, verifyToken, bearerFrom, type TokenEntry } from './tokens.js'
 export { zoneSchema, zoneListSchema, pointInZone, pointInAnyZone, type PrivacyZone } from './zones.js'
+export {
+  graphConfigFromEnv,
+  createGraphClient,
+  type GraphClient,
+  type GraphConfig,
+  type GraphMode,
+  type RunFn,
+} from './graph.js'
 export { haversineMeters } from './geo.js'
 export { createLogger, type Logger } from './logger.js'

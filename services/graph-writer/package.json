@@ -1,0 +1,16 @@
+{
+  "name": "@wos/graph-writer",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Kafka → graph projection: temporal NEXT spine + spatial TRACK, fast path + splice (PRD §6)",
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@aws-sdk/client-dynamodb": "^3.700.0",
+    "@aws-sdk/lib-dynamodb": "^3.700.0",
+    "@wos/shared": "0.1.0"
+  }
+}

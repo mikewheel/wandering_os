@@ -1,0 +1,223 @@
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { haversineMeters } from '@wos/shared'
+import { writeEnvelope } from '../src/writer.js'
+import { startHarness, makeEnvelope, eid, dockerUp, type Harness } from './harness.js'
+
+const external = process.env.WOS_GRAPH_URI !== undefined
+
+describe.skipIf(!dockerUp && !external)('graph-writer vs a real Cypher engine (PRD §6)', () => {
+  let h: Harness
+
+  beforeAll(async () => {
+    h = await startHarness()
+  })
+
+  afterAll(async () => {
+    await h?.stop()
+  })
+
+  it('fast path: a live trip builds both spines with no graph reads', async () => {
+    const ports = h.makePorts()
+    const trip = 'test-fast-1'
+    const at = (min: number) => new Date(Date.UTC(2026, 5, 3, 18, min)).toISOString()
+
+    await writeEnvelope(
+      makeEnvelope({ eventId: eid(1), type: 'trip_start', tripId: trip, text: 'SF · Jun 2026', createdAt: at(0) }),
+      ports,
+    )
+    await writeEnvelope(
+      makeEnvelope({
+        eventId: eid(2), type: 'location_stream', tripId: trip, createdAt: at(1),
+        meta: { lat: 37.7839, lon: -122.401, hAcc: 5 },
+      }),
+      ports,
+    )
+    await writeEnvelope(
+      makeEnvelope({
+        eventId: eid(3), type: 'photo', tripId: trip, createdAt: at(2),
+        text: 'coffee line', meta: { width: 100, height: 100 },
+      }),
+      ports,
+    )
+    await writeEnvelope(
+      makeEnvelope({
+        eventId: eid(4), type: 'location_stream', tripId: trip, createdAt: at(3),
+        meta: { lat: 37.7845, lon: -122.4025, hAcc: 4 },
+      }),
+      ports,
+    )
+
+    const [trips] = await h.graph.read(
+      `MATCH (t:Trip {tripId:$trip}) RETURN t.name AS name, t.status AS status`,
+      { trip },
+    )
+    expect(trips).toMatchObject({ name: 'SF · Jun 2026', status: 'live' })
+
+    const next = await h.graph.read(
+      `MATCH (t:Trip {tripId:$trip})-[:INCLUDES]->(a)-[r:NEXT]->(b)
+       WITH a, b, r ORDER BY a.t
+       RETURN a.eventId AS a, b.eventId AS b, r.dtSec AS dtSec`,
+      { trip },
+    )
+    expect(next.map((r) => [r.a, r.b])).toEqual([
+      [eid(1), eid(2)],
+      [eid(2), eid(3)],
+      [eid(3), eid(4)],
+    ])
+    expect(next.every((r) => (r.dtSec as number) === 60)).toBe(true)
+
+    const track = await h.graph.read(
+      `MATCH (a:Geo)-[r:TRACK]->(b:Geo) WHERE a.eventId IN [$e2,$e4] OR b.eventId IN [$e2,$e4]
+       RETURN a.eventId AS a, b.eventId AS b, r.meters AS meters`,
+      { e2: eid(2), e4: eid(4) },
+    )
+    expect(track).toHaveLength(1)
+    expect(track[0]).toMatchObject({ a: eid(2), b: eid(4) })
+    const expectedMeters = haversineMeters(37.7839, -122.401, 37.7845, -122.4025)
+    expect(Math.abs((track[0]!.meters as number) - expectedMeters)).toBeLessThan(0.001)
+
+    // the photo anchors to its temporally nearest fix (60 s to either; tie → earlier)
+    const at_ = await h.graph.read(
+      `MATCH (p:Event {eventId:$photo})-[at:AT]->(g) RETURN g.eventId AS g, at.dtSec AS dtSec`,
+      { photo: eid(3) },
+    )
+    expect(at_).toHaveLength(1)
+    expect(at_[0]).toMatchObject({ g: eid(2), dtSec: 60 })
+
+    const [first] = await h.graph.read(
+      `MATCH (t:Trip {tripId:$trip})-[:FIRST]->(e) RETURN e.eventId AS id`,
+      { trip },
+    )
+    expect(first).toMatchObject({ id: eid(1) })
+
+    const [labels] = await h.graph.read(
+      `MATCH (e:Event {eventId:$id}) RETURN labels(e) AS labels`,
+      { id: eid(2) },
+    )
+    expect((labels!.labels as string[]).sort()).toEqual(['Event', 'Geo', 'Location'])
+  })
+
+  it('duplicate delivery is a no-op (at-least-once cashed)', async () => {
+    const ports = h.makePorts()
+    const trip = 'test-dup-1'
+    const env = makeEnvelope({ eventId: eid(10), tripId: trip, text: 'once', createdAt: '2026-06-03T18:00:00.000Z' })
+    expect(await writeEnvelope(env, ports)).toBe('graphed')
+    expect(await writeEnvelope(env, ports)).toBe('duplicate')
+    const [count] = await h.graph.read(
+      `MATCH (e:Event {eventId:$id}) RETURN count(e) AS n`,
+      { id: eid(10) },
+    )
+    expect(count).toMatchObject({ n: 1 })
+  })
+
+  it('type specials: summary, end, bot_reply REPLIES_TO, stay off the chains', async () => {
+    const ports = h.makePorts()
+    const trip = 'test-specials-1'
+    const at = (min: number) => new Date(Date.UTC(2026, 5, 4, 12, min)).toISOString()
+
+    await writeEnvelope(
+      makeEnvelope({
+        eventId: eid(20), type: 'photo', tripId: trip, createdAt: at(0),
+        text: '@bot what is this?', meta: { lat: 37.78, lon: -122.4 },
+      }),
+      ports,
+    )
+    await writeEnvelope(
+      makeEnvelope({
+        eventId: eid(21), type: 'bot_reply', tripId: trip, createdAt: at(1),
+        text: 'A very fine wall.', meta: { replyTo: eid(20) },
+      }),
+      ports,
+    )
+    await writeEnvelope(
+      makeEnvelope({
+        eventId: eid(22), type: 'stay', tripId: trip, createdAt: at(2),
+        meta: { lat: 37.781, lon: -122.401, durationMin: 25 },
+      }),
+      ports,
+    )
+    await writeEnvelope(
+      makeEnvelope({ eventId: eid(23), type: 'trip_summary', tripId: trip, createdAt: at(3), text: 'short walk' }),
+      ports,
+    )
+    await writeEnvelope(
+      makeEnvelope({ eventId: eid(24), type: 'trip_end', tripId: trip, createdAt: at(4) }),
+      ports,
+    )
+
+    // @bot fired for the photo, never for the reply
+    expect(ports.botJobs.map((j) => j.eventId)).toEqual([eid(20)])
+
+    const [reply] = await h.graph.read(
+      `MATCH (r:Reply {eventId:$id})-[:REPLIES_TO]->(q) RETURN q.eventId AS q`,
+      { id: eid(21) },
+    )
+    expect(reply).toMatchObject({ q: eid(20) })
+
+    const [stay] = await h.graph.read(
+      `MATCH (s:Stay {eventId:$id}) RETURN labels(s) AS labels`,
+      { id: eid(22) },
+    )
+    expect((stay!.labels as string[]).sort()).toEqual(['Derived', 'Event', 'Geo', 'Stay'])
+    const stayChains = await h.graph.read(
+      `MATCH (s:Stay {eventId:$id})-[r:NEXT|TRACK]-() RETURN count(r) AS n`,
+      { id: eid(22) },
+    )
+    expect(stayChains[0]).toMatchObject({ n: 0 })
+
+    const [tripRow] = await h.graph.read(
+      `MATCH (t:Trip {tripId:$trip}) RETURN t.summary AS summary, t.status AS status, t.endedAt AS endedAt`,
+      { trip },
+    )
+    expect(tripRow).toMatchObject({ summary: 'short walk', status: 'archived' })
+    expect(tripRow!.endedAt).toBeTruthy()
+  })
+
+  it('Day bucketing: a late-evening PDT event lands on the local Day (acceptance §6.5)', async () => {
+    const ports = h.makePorts()
+    const trip = 'test-days-1'
+    await writeEnvelope(
+      makeEnvelope({
+        eventId: eid(30), tripId: trip, createdAt: '2026-06-04T05:30:00.000Z', tzOffsetMin: -420, text: 'late night',
+      }),
+      ports,
+    )
+    await writeEnvelope(
+      makeEnvelope({
+        eventId: eid(31), tripId: trip, createdAt: '2026-06-04T17:30:00.000Z', tzOffsetMin: -420, text: 'next morning',
+      }),
+      ports,
+    )
+    const days = await h.graph.read(
+      `MATCH (t:Trip {tripId:$trip})-[:COVERS]->(d:Day) RETURN d.date AS date ORDER BY d.date`,
+      { trip },
+    )
+    expect(days.map((d) => d.date)).toEqual(['2026-06-03', '2026-06-04'])
+
+    const dayNext = await h.graph.read(
+      `MATCH (t:Trip {tripId:$trip})-[:COVERS]->(a:Day)-[:NEXT]->(b:Day)
+       RETURN a.date AS a, b.date AS b`,
+      { trip },
+    )
+    expect(dayNext).toEqual([{ a: '2026-06-03', b: '2026-06-04' }])
+
+    const [on] = await h.graph.read(
+      `MATCH (e:Event {eventId:$id})-[:ON]->(d:Day) RETURN d.date AS date`,
+      { id: eid(30) },
+    )
+    expect(on).toMatchObject({ date: '2026-06-03' })
+  })
+
+  it('untripped events become standalone nodes', async () => {
+    const ports = h.makePorts()
+    await writeEnvelope(
+      makeEnvelope({ eventId: eid(40), text: 'no trip', createdAt: '2026-06-05T10:00:00.000Z' }),
+      ports,
+    )
+    const [row] = await h.graph.read(
+      `MATCH (e:Event {eventId:$id}) OPTIONAL MATCH (e)-[r]-() RETURN e.text AS text, count(r) AS rels`,
+      { id: eid(40) },
+    )
+    expect(row).toMatchObject({ text: 'no trip', rels: 0 })
+  })
+})

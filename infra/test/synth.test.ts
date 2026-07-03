@@ -11,6 +11,7 @@ beforeAll(() => {
     core: Template.fromStack(wos.core),
     bus: Template.fromStack(wos.bus),
     api: Template.fromStack(wos.api),
+    graph: Template.fromStack(wos.graph),
     ci: Template.fromStack(wos.ci),
   }
 })
@@ -41,7 +42,7 @@ describe('FinOps invariants (PRD §16.6, CLAUDE.md)', () => {
   })
 
   it('every stack carries the project/stack/env tags', () => {
-    for (const stack of [wos.core, wos.bus, wos.api, wos.ci]) {
+    for (const stack of [wos.core, wos.bus, wos.api, wos.graph, wos.ci]) {
       const tags = stack.tags.tagValues()
       expect(tags.project).toBe('wandering-os')
       expect(tags.stack).toBe(stack.stackName)
@@ -143,6 +144,36 @@ describe('WosCiStack (PRD §13)', () => {
         ],
       },
     })
+  })
+})
+
+describe('WosGraphStack (PRD §5.1, D-3)', () => {
+  it('aura (default): no VPC at all, AuraDB secret, dual-topic graph-writer ESMs', () => {
+    templates.graph!.resourceCountIs('AWS::EC2::VPC', 0)
+    templates.graph!.resourceCountIs('AWS::Neptune::DBCluster', 0)
+    templates.graph!.resourceCountIs('AWS::SecretsManager::Secret', 1)
+    const esms = templates.graph!.findResources('AWS::Lambda::EventSourceMapping')
+    const topics = Object.values(esms).flatMap((esm) => esm.Properties.Topics)
+    expect(topics.sort()).toEqual(['wos.derived.v1', 'wos.events.v1'])
+    for (const esm of Object.values(esms)) {
+      expect(esm.Properties.SelfManagedKafkaEventSourceConfig.ConsumerGroupId).toBe(
+        'wos-graph-writer',
+      )
+    }
+  })
+
+  it('neptune mode: serverless 1–4 NCU with IAM auth in a NAT-less VPC', () => {
+    const neptuneApp = makeApp({ graphMode: 'neptune' })
+    const template = Template.fromStack(neptuneApp.graph)
+    template.resourceCountIs('AWS::EC2::NatGateway', 0)
+    template.hasResourceProperties('AWS::Neptune::DBCluster', {
+      ServerlessScalingConfiguration: { MinCapacity: 1, MaxCapacity: 4 },
+      IamAuthEnabled: true,
+    })
+    template.hasResourceProperties('AWS::Neptune::DBInstance', {
+      DBInstanceClass: 'db.serverless',
+    })
+    template.resourceCountIs('AWS::EC2::VPCEndpoint', 2)
   })
 })
 
