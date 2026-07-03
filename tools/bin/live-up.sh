@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+# tools/bin/live-up.sh — start the MSF Flink application for a live trip
+# (PRD §11.2). Restores from the latest snapshot (savepoint) when one exists —
+# teaching note #5: stop-with-savepoint + restore is the Flink state muscle.
+# Billing: 2-KPU minimum ≈ $5.30/day while RUNNING (PRD §16.3).
+set -euo pipefail
+
+APP_NAME="${WOS_MSF_APP:-wos-stream-intelligence}"
+REGION="${AWS_REGION:-us-east-1}"
+
+if ! command -v aws >/dev/null 2>&1; then
+  echo "live-up: the aws CLI is not installed." >&2
+  echo "         Install it (https://docs.aws.amazon.com/cli/) and run 'aws configure'." >&2
+  exit 1
+fi
+
+if ! aws sts get-caller-identity --region "$REGION" >/dev/null 2>&1; then
+  echo "live-up: the aws CLI has no working credentials for region $REGION." >&2
+  echo "         Run 'aws configure' (or set AWS_PROFILE / SSO login) and retry." >&2
+  exit 1
+fi
+
+STATUS="$(aws kinesisanalyticsv2 describe-application \
+  --application-name "$APP_NAME" --region "$REGION" \
+  --query 'ApplicationDetail.ApplicationStatus' --output text 2>/dev/null || true)"
+
+if [[ -z "$STATUS" || "$STATUS" == "None" ]]; then
+  echo "live-up: MSF application '$APP_NAME' not found in $REGION." >&2
+  echo "         Deploy it first (see flink/README.md) or point WOS_MSF_APP at the right name." >&2
+  exit 1
+fi
+
+case "$STATUS" in
+  RUNNING)
+    echo "live-up: '$APP_NAME' is already RUNNING — nothing to do."
+    exit 0
+    ;;
+  READY) ;;
+  *)
+    echo "live-up: '$APP_NAME' is in state $STATUS — wait until it settles to READY, then retry." >&2
+    exit 1
+    ;;
+esac
+
+SNAPSHOT_COUNT="$(aws kinesisanalyticsv2 list-application-snapshots \
+  --application-name "$APP_NAME" --region "$REGION" \
+  --query 'length(SnapshotSummaries)' --output text)"
+
+if [[ "$SNAPSHOT_COUNT" != "0" ]]; then
+  RESTORE_TYPE="RESTORE_FROM_LATEST_SNAPSHOT"
+  echo "live-up: starting '$APP_NAME' from the latest snapshot ($SNAPSHOT_COUNT available) — no topic reprocessing."
+else
+  RESTORE_TYPE="SKIP_RESTORE_FROM_SNAPSHOT"
+  echo "live-up: no snapshots yet — starting '$APP_NAME' fresh."
+fi
+
+aws kinesisanalyticsv2 start-application \
+  --application-name "$APP_NAME" --region "$REGION" \
+  --run-configuration "{\"ApplicationRestoreConfiguration\":{\"ApplicationRestoreType\":\"$RESTORE_TYPE\"}}" \
+  >/dev/null
+
+printf 'live-up: waiting for RUNNING'
+for _ in $(seq 1 60); do
+  sleep 10
+  STATUS="$(aws kinesisanalyticsv2 describe-application \
+    --application-name "$APP_NAME" --region "$REGION" \
+    --query 'ApplicationDetail.ApplicationStatus' --output text)"
+  if [[ "$STATUS" == "RUNNING" ]]; then
+    printf '\n'
+    echo "live-up: '$APP_NAME' is RUNNING. Reminder: ~\$5.30/day while live — 'just live-down' at trip end."
+    exit 0
+  fi
+  printf '.'
+done
+
+printf '\n'
+echo "live-up: timed out after 10 min; '$APP_NAME' is $STATUS. Check the MSF console." >&2
+exit 1
