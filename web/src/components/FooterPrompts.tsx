@@ -13,9 +13,20 @@ interface TripIndexEntry {
   status: string
 }
 
-export function FooterPrompts({ currentTripPath }: { currentTripPath: string }) {
+export interface FooterPromptsProps {
+  currentTripPath: string
+  /** Config override (?mcp= / VITE_MCP_URL); '' derives `<origin>/mcp`. */
+  mcpUrl?: string
+}
+
+export function FooterPrompts({ currentTripPath, mcpUrl = '' }: FooterPromptsProps) {
   const [copied, setCopied] = useState<number | null>(null)
   const [trips, setTrips] = useState<TripIndexEntry[]>([])
+
+  // The MCP server hangs off the same domain as the page (§12): /mcp.
+  const mcpEndpoint = mcpUrl || `${window.location.origin}/mcp`
+  const connectCmd = `claude mcp add --transport http wandering-os ${mcpEndpoint}`
+  const CONNECT_IDX = PROMPTS.length
 
   // Optional tiny trip index — present for fixtures, harmless when absent.
   useEffect(() => {
@@ -56,14 +67,23 @@ export function FooterPrompts({ currentTripPath }: { currentTripPath: string }) 
             </li>
           ))}
         </ul>
-        <p className="connect-line">
-          <a className="connect-link" href="#connect-your-ai" aria-describedby="connect-note">
-            Connect your AI →
-          </a>
-          <span id="connect-note" className="connect-note">
-            (MCP setup instructions coming with the server)
-          </span>
-        </p>
+        <div className="connect" id="connect-your-ai">
+          <p className="connect-lead">
+            Connect your AI: this trip is served over MCP, and reads are public — no token
+            needed. One command in Claude Code:
+          </p>
+          <div className="connect-cmd">
+            <code data-testid="connect-cmd">{connectCmd}</code>
+            <button type="button" className="copy-btn" onClick={() => copy(connectCmd, CONNECT_IDX)}>
+              {copied === CONNECT_IDX ? 'Copied ✓' : 'Copy'}
+            </button>
+          </div>
+          <p className="connect-note">
+            Any streamable-HTTP MCP client works — in Claude Desktop, add{' '}
+            <code>{mcpEndpoint}</code> as a custom connector. Once connected, the prompts above
+            also ship as slash commands.
+          </p>
+        </div>
       </section>
       {trips.length > 1 && (
         <nav className="trip-switcher" aria-label="Other trips">

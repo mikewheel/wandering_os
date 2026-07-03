@@ -58,14 +58,40 @@ aws secretsmanager put-secret-value --secret-id <WosGraphStack AuraSecret arn> \
 Redeploy `WosApiStack WosGraphStack WosBotStack` after updating secrets (env
 vars resolve secret values at deploy time).
 
+### 4.1 Custom domain — one manual DNS step
+
+`WosDnsStack` deploys the delegated hosted zone for
+`travel.michaelwheeler.ai` into this account; the parent zone
+(`michaelwheeler.ai`) lives in the **management account** (166047286217). The
+stack's `NameServers` output lists four name servers — the one manual step:
+
+1. In the management account's `michaelwheeler.ai` hosted zone, add an **NS
+   record named `travel`** pointing at those four servers.
+2. Flip `"domainReady": true` in `infra/cdk.json` (via PR) and let the deploy
+   run. That adds the ACM cert (`travel` + `api.travel`, DNS-validated — gated
+   on the flag because validation can't complete before the delegation is
+   live), the CloudFront alias, and the API custom domain.
+
+The result: blog at `https://travel.michaelwheeler.ai`, API at
+`https://api.travel.michaelwheeler.ai`, MCP at
+`https://travel.michaelwheeler.ai/mcp`. Until then the raw URLs work —
+CloudFront `https://d2na1bvnmer5k1.cloudfront.net/`, execute-api
+`https://0gvffzr8i6.execute-api.us-east-1.amazonaws.com`, and the MCP Function
+URL from the WosMcpStack output.
+
+**Cost delta (§16 invariant — new always-on resources):** Route 53 hosted
+zone $0.50/mo, WAF web ACL + the `/mcp` rate rule ~$6/mo, ACM certs free —
+add ~$6.50/mo to the §16.1 steady-state table (lowkey floor ~$72–85 →
+~$79–92).
+
 ## 5. Tokens
 
-```bash
-just mint-token --role owner --label mike     # prints the token ONCE
-just mint-token --role friend --label <name>  # one per friend
-```
-
-Hashes land in SSM `/wos/tokens`; raw tokens go in your password manager.
+Token minting moved to the day-2 runbook — it needs CLI credentials in the
+account, and the owner token then fans out to the phone, the browser, the
+`WOS_OWNER_TOKEN` repo secret, and the responder's own secret. Follow
+[GETTING_STARTED.md](GETTING_STARTED.md) §1–2. (Short version:
+`just mint-token --role owner --label mike` prints the token ONCE; hashes land
+in SSM `/wos/tokens`, raw tokens go in your password manager.)
 
 ## 6. GitHub Actions (CI deploys)
 
@@ -74,14 +100,17 @@ Hashes land in SSM `/wos/tokens`; raw tokens go in your password manager.
 - `WOS_DEPLOY_ROLE` = that ARN (deploy jobs are skipped until this exists)
 - `WOS_WEB_BUCKET` / `WOS_WEB_DISTRIBUTION` = WosWebStack outputs
 - `WOS_ARTIFACTS_BUCKET` = WosCoreStack output
+- `WOS_API_URL` / `WOS_MCP_URL` / `WOS_LEDGER_TABLE` = WosApiStack /
+  WosMcpStack / WosCoreStack outputs (the post-deploy smoke's targets)
+
+Plus one **secret**, `WOS_OWNER_TOKEN`, which arms the post-deploy smoke —
+minted in [GETTING_STARTED.md](GETTING_STARTED.md) §2.
 
 ## 7. Phone
 
-Settings → produce endpoint `https://<api>/v1/produce`, consume
-`https://<api>/v1/consume`, owner token, blog base URL
-`https://<cloudfront-domain>`. **Send all** on the Outbox — the ~170 SF events
-drain, the archiver + graph-writer fan out, and the trip appears in the graph
-(§5.8 acceptance).
+Settings-field walkthrough, the Outbox **Send all** drain of the ~170 SF
+events, and the browser login live in
+[GETTING_STARTED.md](GETTING_STARTED.md) §3–4.
 
 ## 8. Post-deploy smoke
 
