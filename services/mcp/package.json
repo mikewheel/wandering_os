@@ -1,0 +1,25 @@
+{
+  "name": "@wos/mcp",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Friend-facing MCP server: read-only graph tools, resources, prompt book (PRD §7)",
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@aws-sdk/client-dynamodb": "^3.700.0",
+    "@aws-sdk/client-s3": "^3.700.0",
+    "@aws-sdk/client-ssm": "^3.700.0",
+    "@aws-sdk/lib-dynamodb": "^3.700.0",
+    "@aws-sdk/s3-request-presigner": "^3.700.0",
+    "@modelcontextprotocol/sdk": "^1.29.0",
+    "@wos/shared": "0.1.0",
+    "zod": "^4.4.3"
+  },
+  "devDependencies": {
+    "@types/aws-lambda": "^8.10.145",
+    "@wos/graph-writer": "0.1.0"
+  }
+}

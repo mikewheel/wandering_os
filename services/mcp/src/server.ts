@@ -1,0 +1,441 @@
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
+import type { CallToolResult, GetPromptResult } from '@modelcontextprotocol/sdk/types.js'
+import { z } from 'zod'
+import { createLogger, type GraphClient, type Logger, type PrivacyZone } from '@wos/shared'
+import { guardCypher, withTimeout } from './cypher-guard.js'
+import { scrubLineStringCoords, scrubRows } from './scrub.js'
+import { GRAPH_SCHEMA_MD } from './schema-resource.js'
+import { PROMPTS } from './prompts.js'
+import type { Presigner } from './presign.js'
+import type { ZoneSource } from './zones.js'
+
+const QUERY_TIMEOUT_MS = 10_000
+
+export interface WosMcpDeps {
+  /** Read-only by construction: GraphClient.read runs inside executeRead (aura). */
+  graph: Pick<GraphClient, 'read'>
+  zones: ZoneSource
+  presign: Presigner
+  log?: Logger
+}
+
+type Row = Record<string, unknown>
+
+const ok = (payload: unknown): CallToolResult => ({
+  content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }],
+})
+
+const fail = (message: string): CallToolResult => ({
+  content: [{ type: 'text', text: message }],
+  isError: true,
+})
+
+const userMessage = (text: string): GetPromptResult => ({
+  messages: [{ role: 'user', content: { type: 'text', text } }],
+})
+
+/** Every-nth decimation to ≤ maxPoints, always keeping the last point (turf simplify is the future upgrade). */
+export function decimate<T>(points: T[], maxPoints: number): T[] {
+  if (points.length <= maxPoints) return points
+  const step = Math.ceil(points.length / maxPoints)
+  const out: T[] = []
+  for (let i = 0; i < points.length; i += step) out.push(points[i]!)
+  const last = points[points.length - 1]!
+  if (out[out.length - 1] !== last) out.push(last)
+  return out.slice(0, Math.max(maxPoints, 2))
+}
+
+/** Timeline cursor: `${t}|${seq}` — opaque to clients. */
+const parseCursor = (cursor: string | undefined): { t: number; seq: string } | null => {
+  if (cursor === undefined) return { t: -1, seq: '' }
+  const split = cursor.indexOf('|')
+  if (split < 1) return null
+  const t = Number(cursor.slice(0, split))
+  if (!Number.isFinite(t)) return null
+  return { t, seq: cursor.slice(split + 1) }
+}
+
+/**
+ * Transport-agnostic server factory (PRD §7): all eight tools, the
+ * graph://schema + graph://stats resources, and the §12 prompt book. Stateless
+ * transports create one of these per request. Every tool output passes through
+ * the §7.3 scrub.
+ */
+export function createWosMcpServer(deps: WosMcpDeps): McpServer {
+  const log = deps.log ?? createLogger('mcp')
+  const server = new McpServer(
+    { name: 'wandering-os', version: '0.1.0' },
+    {
+      instructions:
+        "Mike's field data: trips, GPS track, photos, notes, dwells — a knowledge graph over " +
+        'everything he captures while wandering. Start with list_trips; read graph://schema ' +
+        'before using query_graph.',
+    },
+  )
+
+  const read = async (cypher: string, params?: Row): Promise<Row[]> =>
+    withTimeout(deps.graph.read(cypher, params), QUERY_TIMEOUT_MS, 'graph query timed out after 10 s')
+
+  /** The one exit door: rows leave tools only through the §7.3 scrub. */
+  const scrubbed = async <T>(rows: T[]): Promise<T[]> => scrubRows(rows, await deps.zones.load())
+
+  const guardTool =
+    <A>(name: string, fn: (args: A) => Promise<CallToolResult>) =>
+    async (args: A): Promise<CallToolResult> => {
+      try {
+        return await fn(args)
+      } catch (err) {
+        log.error('tool failed', { tool: name, err })
+        return fail(err instanceof Error ? err.message : 'internal error')
+      }
+    }
+
+  // ---------------------------------------------------------------- tools
+
+  server.registerTool(
+    'list_trips',
+    {
+      title: 'List trips',
+      description:
+        'All trips: name, dates, event count, distance in km (sum of TRACK meters), and ' +
+        'status — "live" means the trip is happening right now.',
+      inputSchema: {},
+    },
+    guardTool('list_trips', async () => {
+      const rows = await read(
+        `MATCH (t:Trip)
+         OPTIONAL MATCH (t)-[:INCLUDES]->(e:Event)
+         WITH t, count(e) AS eventCount
+         OPTIONAL MATCH (t)-[:INCLUDES]->(:Geo)-[tr:TRACK]->(:Geo)
+         WITH t, eventCount, sum(tr.meters) AS meters
+         RETURN t.tripId AS tripId, t.name AS name, t.startedAt AS startedAt,
+                t.endedAt AS endedAt, t.status AS status, eventCount,
+                meters / 1000.0 AS km
+         ORDER BY t.startedAt`,
+      )
+      return ok({ trips: await scrubbed(rows) })
+    }),
+  )
+
+  server.registerTool(
+    'get_trip',
+    {
+      title: 'Trip detail',
+      description: 'Metadata + summary + per-label stats + days for one trip.',
+      inputSchema: { tripId: z.string().describe('Trip id from list_trips') },
+    },
+    guardTool('get_trip', async ({ tripId }: { tripId: string }) => {
+      const [trip] = await read(
+        `MATCH (t:Trip {tripId:$tripId})
+         RETURN t.tripId AS tripId, t.name AS name, t.startedAt AS startedAt,
+                t.endedAt AS endedAt, t.status AS status, t.summary AS summary, t.tz AS tz`,
+        { tripId },
+      )
+      if (!trip) return fail(`no trip with tripId ${tripId} — try list_trips`)
+      const labels = await read(
+        `MATCH (:Trip {tripId:$tripId})-[:INCLUDES]->(e:Event)
+         UNWIND labels(e) AS label
+         WITH label, count(*) AS count WHERE label <> 'Event'
+         RETURN label, count ORDER BY count DESC`,
+        { tripId },
+      )
+      const days = await read(
+        `MATCH (:Trip {tripId:$tripId})-[:COVERS]->(d:Day)
+         OPTIONAL MATCH (e:Event)-[:ON]->(d)
+         WITH d, count(e) AS events
+         RETURN d.date AS date, events ORDER BY date`,
+        { tripId },
+      )
+      const [track] = await read(
+        `MATCH (:Trip {tripId:$tripId})-[:INCLUDES]->(:Geo)-[tr:TRACK]->(:Geo)
+         RETURN sum(tr.meters) / 1000.0 AS km`,
+        { tripId },
+      )
+      const [payload] = await scrubbed([
+        { ...trip, km: track?.km ?? 0, labelCounts: labels, days },
+      ])
+      return ok(payload ?? {})
+    }),
+  )
+
+  server.registerTool(
+    'get_route',
+    {
+      title: 'Trip route',
+      description:
+        'The trip track as a GeoJSON LineString Feature, downsampled to at most maxPoints ' +
+        '(every-nth decimation; segments inside privacy zones are elided — gaps are deliberate).',
+      inputSchema: {
+        tripId: z.string(),
+        maxPoints: z.number().int().min(2).max(10_000).default(500),
+      },
+    },
+    guardTool('get_route', async ({ tripId, maxPoints }: { tripId: string; maxPoints: number }) => {
+      const rows = await read(
+        `MATCH (:Trip {tripId:$tripId})-[:INCLUDES]->(g:Geo)
+         WHERE NOT g:Stay
+         WITH g ORDER BY g.t, g.seq
+         RETURN g.lat AS lat, g.lon AS lon`,
+        { tripId },
+      )
+      const zones = await deps.zones.load()
+      const all = rows.map((row): [number, number] => [row.lon as number, row.lat as number])
+      const outside = scrubLineStringCoords(all, zones) // scrub first (§7.3c), decimate second
+      const coordinates = decimate(outside, maxPoints)
+      return ok({
+        type: 'Feature',
+        properties: { tripId, totalPoints: rows.length, returnedPoints: coordinates.length },
+        geometry: { type: 'LineString', coordinates },
+      })
+    }),
+  )
+
+  server.registerTool(
+    'get_timeline',
+    {
+      title: 'Trip timeline',
+      description:
+        'Ordered events (by capture time, receipt-ULID tie-break) with coordinates — their own ' +
+        'or via their AT anchor. Paginate with the returned nextCursor.',
+      inputSchema: {
+        tripId: z.string(),
+        types: z.array(z.string()).optional().describe('Filter to event types, e.g. ["photo","note"]'),
+        cursor: z.string().optional().describe('Opaque cursor from a previous page'),
+        limit: z.number().int().min(1).max(200).default(50),
+      },
+    },
+    guardTool(
+      'get_timeline',
+      async ({ tripId, types, cursor, limit }: { tripId: string; types?: string[]; cursor?: string; limit: number }) => {
+        const after = parseCursor(cursor)
+        if (!after) return fail('invalid cursor — pass the nextCursor value from the previous page')
+        const rows = await read(
+          `MATCH (:Trip {tripId:$tripId})-[:INCLUDES]->(e:Event)
+           WHERE ($types IS NULL OR e.type IN $types)
+             AND (e.t > $afterT OR (e.t = $afterT AND coalesce(e.seq, '') > $afterSeq))
+           WITH e ORDER BY e.t, e.seq LIMIT ${limit}
+           OPTIONAL MATCH (e)-[:AT]->(g:Geo)
+           WITH e, g ORDER BY e.t, e.seq
+           RETURN e.eventId AS eventId, e.type AS type, e.createdAt AS createdAt,
+                  e.text AS text, coalesce(e.lat, g.lat) AS lat, coalesce(e.lon, g.lon) AS lon,
+                  e.t AS t, coalesce(e.seq, '') AS seq`,
+          { tripId, types: types ?? null, afterT: after.t, afterSeq: after.seq },
+        )
+        const last = rows[rows.length - 1]
+        const nextCursor =
+          rows.length === limit && last ? `${last.t as number}|${last.seq as string}` : null
+        return ok({ events: await scrubbed(rows), nextCursor })
+      },
+    ),
+  )
+
+  server.registerTool(
+    'get_stays',
+    {
+      title: 'Trip dwells',
+      description:
+        'Detected dwells (stays) of a trip, longest first, with duration and the count of ' +
+        'events captured inside each dwell window.',
+      inputSchema: { tripId: z.string() },
+    },
+    guardTool('get_stays', async ({ tripId }: { tripId: string }) => {
+      const rows = await read(
+        `MATCH (t:Trip {tripId:$tripId})-[:INCLUDES]->(s:Stay)
+         OPTIONAL MATCH (t)-[:INCLUDES]->(e:Event)
+         WHERE NOT e:Stay AND e.t >= s.t AND e.t <= s.t + coalesce(s.durationMin, 0) * 60000
+         WITH s, count(e) AS nearbyEvents
+         RETURN s.eventId AS eventId, s.lat AS lat, s.lon AS lon,
+                s.createdAt AS startedAt, s.durationMin AS durationMin,
+                s.text AS text, nearbyEvents
+         ORDER BY durationMin DESC`,
+        { tripId },
+      )
+      return ok({ stays: await scrubbed(rows) })
+    }),
+  )
+
+  server.registerTool(
+    'get_event',
+    {
+      title: 'Event detail',
+      description:
+        'The full event node (labels + properties, plus its AT-anchor coordinates when it has ' +
+        'no own fix). Events with an attachment include a presigned URL valid for 15 minutes.',
+      inputSchema: { eventId: z.string() },
+    },
+    guardTool('get_event', async ({ eventId }: { eventId: string }) => {
+      const [row] = await read(
+        `MATCH (e:Event {eventId:$eventId})
+         OPTIONAL MATCH (e)-[:AT]->(g:Geo)
+         RETURN properties(e) AS event, labels(e) AS labels, g.lat AS atLat, g.lon AS atLon`,
+        { eventId },
+      )
+      const missing = fail(`no event ${eventId} is available`)
+      if (!row) return missing
+      const hasAt = row.atLat !== null && row.atLat !== undefined
+      // Reshape so the AT anchor is a scrub-recognizable lat/lon pair, then
+      // scrub. In-zone events are indistinguishable from missing ones — the
+      // scrub errs private.
+      const [payload] = await scrubbed([
+        {
+          event: row.event as Row,
+          labels: row.labels,
+          ...(hasAt ? { at: { lat: row.atLat, lon: row.atLon } } : {}),
+        },
+      ])
+      if (!payload) return missing
+      const s3Key = payload.event.s3Key
+      if (typeof s3Key !== 'string') return ok(payload)
+      return ok({
+        ...payload,
+        attachmentUrl: await deps.presign(s3Key),
+        attachmentExpiresInSec: 900,
+      })
+    }),
+  )
+
+  server.registerTool(
+    'where_at',
+    {
+      title: 'Where was he?',
+      description:
+        'Nearest fix to a moment in time, plus the 5 nearest-in-time events across all trips.',
+      inputSchema: {
+        iso_time: z.string().describe('ISO8601 instant, e.g. 2026-06-03T18:00:00Z'),
+      },
+    },
+    guardTool('where_at', async ({ iso_time }: { iso_time: string }) => {
+      const t = Date.parse(iso_time)
+      if (Number.isNaN(t)) return fail(`"${iso_time}" is not an ISO8601 time`)
+      const zones = await deps.zones.load()
+      // Over-fetch candidates: zone-interior fixes are scrubbed, the nearest
+      // *visible* fix wins.
+      const fixes = await read(
+        `MATCH (g:Geo) WHERE NOT g:Stay
+         WITH g, abs(g.t - $t) AS dtMs
+         ORDER BY dtMs ASC LIMIT 25
+         RETURN g.eventId AS eventId, g.lat AS lat, g.lon AS lon,
+                g.createdAt AS createdAt, dtMs / 1000.0 AS dtSec`,
+        { t },
+      )
+      const [nearest] = scrubRows(fixes, zones)
+      const events = await read(
+        `MATCH (e:Event)
+         WITH e, abs(e.t - $t) AS dtMs
+         ORDER BY dtMs ASC LIMIT 5
+         OPTIONAL MATCH (e)-[:AT]->(g:Geo)
+         WITH e, g, dtMs ORDER BY dtMs
+         RETURN e.eventId AS eventId, e.type AS type, e.createdAt AS createdAt,
+                e.text AS text, coalesce(e.lat, g.lat) AS lat, coalesce(e.lon, g.lon) AS lon,
+                dtMs / 1000.0 AS dtSec`,
+        { t },
+      )
+      return ok({ time: iso_time, nearestFix: nearest ?? null, nearbyEvents: scrubRows(events, zones) })
+    }),
+  )
+
+  server.registerTool(
+    'query_graph',
+    {
+      title: 'Query the graph (read-only)',
+      description:
+        'Read-only openCypher escape hatch. Writes are rejected (twice: here, and by the ' +
+        'read-transaction/engine). LIMIT 200 injected when absent; 10 s timeout; results are ' +
+        'privacy-scrubbed. Read graph://schema first.',
+      inputSchema: {
+        cypher: z.string().describe('openCypher common-subset query'),
+        params: z.record(z.string(), z.unknown()).optional(),
+      },
+    },
+    guardTool(
+      'query_graph',
+      async ({ cypher, params }: { cypher: string; params?: Record<string, unknown> }) => {
+        const guard = guardCypher(cypher)
+        if (!guard.ok) return fail(guard.error)
+        let rows: Row[]
+        try {
+          // Enforcement #2 happens inside GraphClient.read: aura wraps the
+          // statement in executeRead, so a write clause the regex missed dies
+          // in the server's read transaction (Neptune: read-only IAM role).
+          rows = await read(guard.cypher, params)
+        } catch (err) {
+          log.warn('query_graph rejected', { err })
+          const detail = err instanceof Error ? err.message : String(err)
+          return fail(`query failed: ${detail}`)
+        }
+        return ok({ rowCount: rows.length, rows: await scrubbed(rows) })
+      },
+    ),
+  )
+
+  // ------------------------------------------------------------ resources
+
+  server.registerResource(
+    'graph-schema',
+    'graph://schema',
+    {
+      title: 'Graph schema',
+      description:
+        'Labels, properties, edge directions, the t/seq ordering idiom, and worked queries — ' +
+        'read this before query_graph.',
+      mimeType: 'text/markdown',
+    },
+    async () => ({
+      contents: [{ uri: 'graph://schema', mimeType: 'text/markdown', text: GRAPH_SCHEMA_MD }],
+    }),
+  )
+
+  server.registerResource(
+    'graph-stats',
+    'graph://stats',
+    {
+      title: 'Graph stats',
+      description: 'Node and edge counts by label/type.',
+      mimeType: 'application/json',
+    },
+    async () => {
+      const nodes = await read(
+        `MATCH (n) UNWIND labels(n) AS label
+         WITH label, count(*) AS count
+         RETURN label, count ORDER BY label`,
+      )
+      const edges = await read(
+        `MATCH ()-[r]->()
+         WITH type(r) AS type, count(*) AS count
+         RETURN type, count ORDER BY type`,
+      )
+      return {
+        contents: [
+          {
+            uri: 'graph://stats',
+            mimeType: 'application/json',
+            text: JSON.stringify({ nodes, edges }, null, 2),
+          },
+        ],
+      }
+    },
+  )
+
+  // -------------------------------------------------------------- prompts
+
+  for (const prompt of PROMPTS) {
+    const { name, title, description, args } = prompt
+    if (args) {
+      const argsSchema = Object.fromEntries(
+        Object.entries(args).map(([argName, argDescription]) => [
+          argName,
+          z.string().optional().describe(argDescription),
+        ]),
+      )
+      server.registerPrompt(name, { title, description, argsSchema }, async (received) =>
+        userMessage(prompt.build(received)),
+      )
+    } else {
+      server.registerPrompt(name, { title, description }, async () =>
+        userMessage(prompt.build({})),
+      )
+    }
+  }
+
+  return server
+}
