@@ -28,7 +28,7 @@ import { cachedZoneSource, createDdbZoneSource } from './zones.js'
  */
 export interface McpHandlerDeps {
   loadTokens(): Promise<TokenEntry[]>
-  createServer(): McpServer
+  createServer(role: 'owner' | 'friend'): McpServer
   rateLimiter?: RateLimiter
   log: Logger
 }
@@ -102,7 +102,7 @@ export function createMcpHandler(deps: McpHandlerDeps) {
       // §7.1: both roles may read; the role is recorded in logs.
       deps.log.info('mcp request', { role: entry.role, label: entry.label })
 
-      const server = deps.createServer()
+      const server = deps.createServer(entry.role)
       const transport = new WebStandardStreamableHTTPServerTransport({
         sessionIdGenerator: undefined, // stateless mode
         enableJsonResponse: true, // buffered JSON — fits a non-streaming λ response
@@ -140,7 +140,7 @@ const defaultDeps = (): McpHandlerDeps => {
     const limit = Number(process.env.WOS_RATE_LIMIT_PER_HOUR)
     cached = {
       loadTokens: () => loadTokensFromSsm(),
-      createServer: () => createWosMcpServer({ graph, zones, presign, log }),
+      createServer: (role) => createWosMcpServer({ graph, zones, presign, log, role }),
       // §16.7 kill switch #4: unset (the default) = no limiting.
       rateLimiter: Number.isFinite(limit) && limit > 0 ? createRateLimiter(limit) : undefined,
       log,

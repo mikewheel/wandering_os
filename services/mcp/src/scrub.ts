@@ -57,19 +57,49 @@ export function coordOf(value: unknown): { lat: number; lon: number } | null {
   return { lat, lon }
 }
 
+const plausibleLat = (n: number): boolean => n >= -90 && n <= 90
+const plausibleLon = (n: number): boolean => n >= -180 && n <= 180
+
+/**
+ * Aliasing defense: `query_graph` callers control column names, so
+ * `RETURN g.lat AS x, g.lon AS y` (or `collect([g.lat, g.lon])`) would slip
+ * past a key-name check. Any ordered pair of numbers in the SAME container
+ * that lands inside a zone as (lat, lon) marks the row — false positives are
+ * acceptable (the scrub errs private). A determined adversary could still
+ * exfiltrate via arithmetic or string casts; query_graph protects against
+ * accidental leakage by friendly agents, not adversarial queries.
+ */
+function numericPairInZone(values: unknown[], zones: PrivacyZone[]): boolean {
+  const nums = values.filter((item): item is number => typeof item === 'number')
+  for (let i = 0; i < nums.length; i += 1) {
+    const lat = nums[i]!
+    if (!plausibleLat(lat)) continue
+    for (let j = 0; j < nums.length; j += 1) {
+      if (i === j) continue
+      const lon = nums[j]!
+      if (plausibleLon(lon) && pointInAnyZone(lat, lon, zones)) return true
+    }
+  }
+  return false
+}
+
 /**
  * §7.3(a): does this row carry a zone-interior coordinate anywhere? The spec
  * floor is "top-level or nested one level"; we recurse to any depth because
- * the scrub errs private — a deeper pair is still a leak.
+ * the scrub errs private — a deeper pair is still a leak. Both key-named
+ * pairs and same-container anonymous numeric pairs are checked.
  */
 export function containsZoneCoord(value: unknown, zones: PrivacyZone[]): boolean {
   const coord = coordOf(value)
   if (coord !== null && pointInAnyZone(coord.lat, coord.lon, zones)) return true
   if (Array.isArray(value)) {
+    if (numericPairInZone(value, zones)) return true
     return value.some((item) => containsZoneCoord(item, zones))
   }
   if (isRecord(value)) {
-    return Object.values(value).some((item) => containsZoneCoord(item, zones))
+    const values = Object.values(value)
+    if (numericPairInZone(values, zones)) return true
+    return values.some((item) => containsZoneCoord(item, zones))
   }
   return false
 }

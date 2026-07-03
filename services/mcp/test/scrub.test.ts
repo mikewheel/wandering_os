@@ -135,6 +135,32 @@ describe('containsZoneCoord (§7.3a)', () => {
   })
 })
 
+describe('containsZoneCoord — aliasing defense (query_graph column renames)', () => {
+  it('catches an aliased pair in the same object: RETURN g.lat AS x, g.lon AS y', () => {
+    expect(containsZoneCoord({ x: INTERIOR.lat, y: INTERIOR.lon }, ZONES)).toBe(true)
+  })
+  it('catches a collected pair: collect([g.lat, g.lon])', () => {
+    expect(containsZoneCoord({ pair: [INTERIOR.lat, INTERIOR.lon] }, ZONES)).toBe(true)
+  })
+  it('catches pairs separated by other fields in the same container', () => {
+    expect(
+      containsZoneCoord({ a: INTERIOR.lat, pad: 'text', n: 7, b: INTERIOR.lon }, ZONES),
+    ).toBe(true)
+  })
+  it('catches reversed traversal order (lon listed before lat)', () => {
+    expect(containsZoneCoord({ first: INTERIOR.lon, second: INTERIOR.lat }, ZONES)).toBe(true)
+  })
+  it('leaves benign numeric rows alone', () => {
+    // (40.7, 74.0) has the wrong longitude sign; (74.0, …) is not a plausible lat pair for this zone
+    expect(containsZoneCoord({ km: 40.7, count: 74.0 }, ZONES)).toBe(false)
+    expect(containsZoneCoord({ dtSec: 300, n: 12 }, ZONES)).toBe(false)
+    expect(containsZoneCoord({ big: 4070.5, other: -74.0 }, ZONES)).toBe(false)
+  })
+  it('exterior pairs under any alias pass', () => {
+    expect(containsZoneCoord({ x: EXTERIOR.lat, y: EXTERIOR.lon }, ZONES)).toBe(false)
+  })
+})
+
 describe('scrubRows', () => {
   it('drops zone-interior rows and strips device keys from survivors', () => {
     const rows = [

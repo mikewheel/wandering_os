@@ -1,6 +1,6 @@
 import { S3Client } from '@aws-sdk/client-s3'
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb'
-import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb'
+import { DynamoDBDocumentClient, GetCommand } from '@aws-sdk/lib-dynamodb'
 import {
   createGraphClient,
   createLogger,
@@ -61,6 +61,13 @@ const defaultPorts = (): ResponderPorts => {
         ownerToken: process.env.WOS_OWNER_TOKEN ?? '',
         inboxTable,
       }),
+      loadZones: async () => {
+        const table = process.env.WOS_ZONES_TABLE ?? ''
+        const result = await ddb.send(
+          new GetCommand({ TableName: table, Key: { pk: 'OWNER', sk: 'ZONES' } }),
+        )
+        return (result.Item?.zones ?? []) as import('@wos/shared').PrivacyZone[]
+      },
     }
   }
   return cached
