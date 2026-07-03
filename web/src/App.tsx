@@ -1,0 +1,196 @@
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { EventCard } from './components/EventCard'
+import { FooterPrompts } from './components/FooterPrompts'
+import { HeaderIntro } from './components/HeaderIntro'
+import { LivePill, StalenessBanner } from './components/LiveStatus'
+import { MapView } from './components/MapView'
+import { loadOwnerToken, OwnerGear, storeOwnerToken } from './components/OwnerMode'
+import { TimelineScrubber } from './components/TimelineScrubber'
+import { readConfig, type ViewerConfig } from './config'
+import { useBrushLink } from './hooks/useBrushLink'
+import { mappedActiveIndex } from './lib/liveFeed'
+import type { MapPort } from './lib/mapPort'
+import { stalenessMessage } from './lib/staleness'
+import type { LiveInfo, TripData } from './types'
+
+const POLL_MS = 30_000
+
+async function fetchJson<T>(url: string): Promise<T> {
+  const res = await fetch(url, { cache: 'no-cache' })
+  if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`)
+  return (await res.json()) as T
+}
+
+/** §4.7: the in-app Blog tab hands the owner token over as ?token= on first load. */
+function adoptQueryToken(): void {
+  const url = new URL(window.location.href)
+  const token = url.searchParams.get('token')
+  if (!token) return
+  storeOwnerToken(token)
+  url.searchParams.delete('token')
+  history.replaceState(null, '', url.toString())
+}
+
+function Viewer({ initial, initialLive, config }: { initial: TripData; initialLive: LiveInfo | null; config: ViewerConfig }) {
+  const [events, setEvents] = useState(initial.events)
+  const [liveInfo, setLiveInfo] = useState(initialLive)
+  const [now, setNow] = useState(() => Date.now())
+  const [ownerToken, setOwnerToken] = useState<string | null>(() => loadOwnerToken())
+
+  const isLive = (liveInfo?.status ?? initial.trip.status) === 'live'
+  const portRef = useRef<MapPort | null>(null)
+  const brush = useBrushLink(events, isLive, portRef)
+
+  const brushRef = useRef(brush)
+  brushRef.current = brush
+  const eventsRef = useRef(events)
+  eventsRef.current = events
+
+  // Live mode (PRD §9.3): poll every 30 s, append, keep the brush anchored.
+  // Archived trips never poll.
+  useEffect(() => {
+    if (!isLive) return
+    const base = `${import.meta.env.BASE_URL}${config.tripPath}`
+    const tick = async () => {
+      setNow(Date.now())
+      try {
+        const [data, live] = await Promise.all([
+          fetchJson<TripData>(`${base}/data.json`),
+          fetchJson<LiveInfo>(`${base}/live.json`),
+        ])
+        const prev = eventsRef.current
+        const mapped = mappedActiveIndex(prev, data.events, brushRef.current.state.activeIndex)
+        setEvents(data.events)
+        setLiveInfo(live)
+        brushRef.current.sync(data.events.length, mapped, live.status === 'live')
+      } catch {
+        // unreachable mid-trip is a story the staleness banner tells, not an error
+      }
+    }
+    const id = setInterval(tick, POLL_MS)
+    return () => clearInterval(id)
+  }, [isLive, config.tripPath])
+
+  const { t0, t1 } = useMemo(() => {
+    const start = Date.parse(initial.trip.startedAt)
+    let end = start
+    for (const e of events) end = Math.max(end, Date.parse(e.t))
+    for (const s of initial.stays) end = Math.max(end, Date.parse(s.end))
+    if (initial.trip.endedAt) end = Math.max(end, Date.parse(initial.trip.endedAt))
+    if (liveInfo?.lastEventAt) end = Math.max(end, Date.parse(liveInfo.lastEventAt))
+    return { t0: start, t1: end }
+  }, [initial, events, liveInfo])
+
+  const staleMsg = isLive && liveInfo ? stalenessMessage(liveInfo.lastEventAt, now) : null
+
+  const onToken = (t: string | null) => {
+    storeOwnerToken(t)
+    setOwnerToken(t)
+  }
+
+  return (
+    <div className="viewer">
+      <HeaderIntro
+        trip={initial.trip}
+        live={isLive}
+        ownerSlot={<OwnerGear token={ownerToken} onToken={onToken} />}
+      />
+      <main className="stage">
+        <section className="map-cell">
+          <MapView
+            route={initial.route}
+            stays={initial.stays}
+            events={events}
+            activeIndex={brush.state.activeIndex}
+            styleUrl={config.styleUrl}
+            onMarkerClick={(i) => brush.nav(i, 'marker')}
+            portRef={portRef}
+          />
+          {staleMsg && <StalenessBanner message={staleMsg} />}
+        </section>
+        <section className="card-cell" aria-label="Trip events">
+          <EventCard
+            events={events}
+            activeIndex={brush.state.activeIndex}
+            onNav={brush.nav}
+            trip={initial.trip}
+            apiBase={config.apiBase}
+            ownerToken={ownerToken}
+          />
+        </section>
+      </main>
+      <div className="timeline-row">
+        <TimelineScrubber
+          events={events}
+          stays={initial.stays}
+          routeCount={initial.route.coordinates.length}
+          t0={t0}
+          t1={t1}
+          activeIndex={brush.state.activeIndex}
+          onSelect={(i) => brush.nav(i, 'scrubber')}
+        />
+        {isLive && <LivePill following={brush.state.following} onJump={brush.jumpToLive} />}
+      </div>
+      <FooterPrompts currentTripPath={config.tripPath} />
+    </div>
+  )
+}
+
+export default function App() {
+  const config = useMemo(() => {
+    adoptQueryToken()
+    return readConfig(window.location.search)
+  }, [])
+  const [loaded, setLoaded] = useState<{ data: TripData; live: LiveInfo | null } | null>(null)
+  const [error, setError] = useState<string | null>(null)
+
+  useEffect(() => {
+    let cancelled = false
+    const base = `${import.meta.env.BASE_URL}${config.tripPath}`
+    ;(async () => {
+      try {
+        const data = await fetchJson<TripData>(`${base}/data.json`)
+        let live: LiveInfo | null = null
+        try {
+          live = await fetchJson<LiveInfo>(`${base}/live.json`)
+        } catch {
+          live = null // live.json is optional; trip.status carries the truth
+        }
+        if (cancelled) return
+        document.title = `${data.trip.name} — Wandering OS`
+        setLoaded({ data, live })
+      } catch (e) {
+        if (!cancelled) {
+          setError(
+            `Couldn't load “${config.tripPath}” — ${e instanceof Error ? e.message : String(e)}`,
+          )
+        }
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [config])
+
+  if (error) {
+    return (
+      <div className="load-state" role="alert">
+        <p className="kicker">Wandering OS</p>
+        <p>{error}</p>
+        <p className="load-hint">
+          Try <a href="?trip=fixtures/sf-archived">the archived fixture</a> or{' '}
+          <a href="?trip=fixtures/sf-live">the live fixture</a>.
+        </p>
+      </div>
+    )
+  }
+  if (!loaded) {
+    return (
+      <div className="load-state" aria-busy="true">
+        <p className="kicker">Wandering OS</p>
+        <p>Loading trip…</p>
+      </div>
+    )
+  }
+  return <Viewer key={config.tripPath} initial={loaded.data} initialLive={loaded.live} config={config} />
+}
