@@ -11,6 +11,10 @@ final class AppSettings {
     var attachDeviceContext: Bool { didSet { defaults.set(attachDeviceContext, forKey: Key.attachContext) } }
     /// Battery-vs-accuracy profile for location streaming (PRD §4.3).
     var locationProfileRaw: String { didSet { defaults.set(locationProfileRaw, forKey: Key.locationProfile) } }
+    /// Upload photos at original quality instead of the 2048 px optimized JPEG (§4.4).
+    var photoUploadOriginal: Bool { didSet { defaults.set(photoUploadOriginal, forKey: Key.photoOriginal) } }
+    /// Hold attachments over 2 MB until the network path is not expensive (§4.4).
+    var wifiOnlyLargeAttachments: Bool { didSet { defaults.set(wifiOnlyLargeAttachments, forKey: Key.wifiOnly) } }
 
     @ObservationIgnored private let defaults: UserDefaults
 
@@ -22,6 +26,8 @@ final class AppSettings {
         autoSend = defaults.object(forKey: Key.autoSend) as? Bool ?? true
         attachDeviceContext = defaults.object(forKey: Key.attachContext) as? Bool ?? true
         locationProfileRaw = defaults.string(forKey: Key.locationProfile) ?? LocationProfile.stroll.rawValue
+        photoUploadOriginal = defaults.object(forKey: Key.photoOriginal) as? Bool ?? false
+        wifiOnlyLargeAttachments = defaults.object(forKey: Key.wifiOnly) as? Bool ?? false
     }
 
     var locationProfile: LocationProfile {
@@ -45,5 +51,7 @@ final class AppSettings {
         static let autoSend = "settings.autoSend"
         static let attachContext = "settings.attachDeviceContext"
         static let locationProfile = "settings.locationProfile"
+        static let photoOriginal = "settings.photoUploadOriginal"
+        static let wifiOnly = "settings.wifiOnlyLargeAttachments"
     }
 }

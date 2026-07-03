@@ -79,6 +79,18 @@ final class EventStore {
         catch { print("[EventStore] save failed: \(error)") }
     }
 
+    /// Events stuck in `sending` from a previous process (e.g. killed mid-upload)
+    /// go back to `failed` so they retry. Safe: `eventId` is the dedupe key.
+    func resetInterruptedSends() {
+        let stuck = events(matching: [.sending])
+        guard !stuck.isEmpty else { return }
+        for event in stuck {
+            event.status = .failed
+            event.lastError = "Interrupted — will retry"
+        }
+        save()
+    }
+
     func events(matching statuses: [EventStatus]) -> [Event] {
         let wanted = Set(statuses.map(\.rawValue))
         let descriptor = FetchDescriptor<Event>(sortBy: [SortDescriptor(\.createdAt)])

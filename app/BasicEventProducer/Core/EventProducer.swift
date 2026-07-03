@@ -33,6 +33,14 @@ final class EventProducer {
     /// event goes out (PRD §4.3 — piggyback on the same radio wake).
     @ObservationIgnored var flushBufferedFixes: (() async -> Void)?
 
+    /// Attachments above this ride Wi-Fi only when the setting is on (§4.4).
+    static let wifiOnlyThresholdBytes = 2 * 1024 * 1024
+
+    /// Earliest next automatic retry per event (exponential backoff + jitter).
+    /// In-memory on purpose: a relaunch retries immediately, which is fine.
+    @ObservationIgnored private var nextAttemptAt: [UUID: Date] = [:]
+    @ObservationIgnored private let connectivity = ConnectivityMonitor()
+
     init(settings: AppSettings, store: EventStore) {
         self.settings = settings
         self.store = store
@@ -65,7 +73,9 @@ final class EventProducer {
         isFlushing = true
         defer { isFlushing = false }
 
+        let now = Date()
         let pending = store.events(matching: [.pending, .failed])
+            .filter { (nextAttemptAt[$0.id] ?? .distantPast) <= now }   // backoff gate
         guard !pending.isEmpty else { lastFlushSummary = "Nothing to send"; return }
 
         var streams: [Event] = []
@@ -97,34 +107,70 @@ final class EventProducer {
             return false
         }
 
+        // Wi-Fi-only gate for large attachments (§4.4) — no backoff, just wait.
+        if settings.wifiOnlyLargeAttachments, connectivity.isExpensive,
+           let bytes = event.blobByteCount, bytes > Self.wifiOnlyThresholdBytes {
+            event.status = .pending
+            event.lastError = "Waiting for Wi-Fi (attachment over 2 MB)"
+            store.save()
+            return false
+        }
+
         event.status = .sending
         event.lastAttemptAt = Date()
         store.save()
 
         do {
             let (request, body) = try makeRequest(for: event, endpoint: endpoint)
-            let (data, response) = try await URLSession.shared.upload(for: request, from: body)
+            let (data, response): (Data, URLResponse)
+            if event.hasBlob {
+                // Background session: an in-flight attachment survives suspension.
+                (data, response) = try await BackgroundUploader.shared.upload(request, body: body)
+            } else {
+                (data, response) = try await URLSession.shared.upload(for: request, from: body)
+            }
             guard let http = response as? HTTPURLResponse else { throw ProducerError.badResponse }
 
             if (200..<300).contains(http.statusCode) {
-                event.status = .sent
-                event.sentAt = Date()
-                event.lastError = nil
-                event.remoteID = Self.parseRemoteID(from: data)
-                store.save()
+                markSent(event, remoteID: Self.parseRemoteID(from: data))
                 return true
             } else {
-                event.status = .failed
-                event.lastError = "HTTP \(http.statusCode)"
-                store.save()
+                registerFailure(event, message: Self.errorMessage(from: data, statusCode: http.statusCode))
                 return false
             }
         } catch {
-            event.status = .failed
-            event.lastError = error.localizedDescription
-            store.save()
+            registerFailure(event, message: error.localizedDescription)
             return false
         }
+    }
+
+    private func markSent(_ event: Event, remoteID: String?) {
+        event.status = .sent
+        event.sentAt = Date()
+        event.lastError = nil
+        event.attemptCount = 0
+        if let remoteID { event.remoteID = remoteID }
+        nextAttemptAt.removeValue(forKey: event.id)
+        store.save()
+    }
+
+    /// Failure bookkeeping: exponential backoff + jitter per event (§4.4).
+    private func registerFailure(_ event: Event, message: String) {
+        event.status = .failed
+        event.lastError = message
+        event.attemptCount += 1
+        nextAttemptAt[event.id] = Date().addingTimeInterval(
+            RetryPolicy.delay(forAttempt: event.attemptCount))
+        store.save()
+    }
+
+    /// Prefer the server's actionable `{"error": "…"}` message over a bare code.
+    private static func errorMessage(from data: Data, statusCode: Int) -> String {
+        if let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let error = object["error"] as? String, !error.isEmpty {
+            return error
+        }
+        return "HTTP \(statusCode)"
     }
 
     /// Deliver a batch of attachment-less events as one `events` multipart part
@@ -149,31 +195,19 @@ final class EventProducer {
 
         do {
             let (request, body) = try makeBatchRequest(for: events, endpoint: endpoint)
-            let (_, response) = try await URLSession.shared.upload(for: request, from: body)
+            let (data, response) = try await URLSession.shared.upload(for: request, from: body)
             guard let http = response as? HTTPURLResponse else { throw ProducerError.badResponse }
 
             if (200..<300).contains(http.statusCode) {
-                for event in events {
-                    event.status = .sent
-                    event.sentAt = Date()
-                    event.lastError = nil
-                }
-                store.save()
+                for event in events { markSent(event, remoteID: nil) }
                 return true
             } else {
-                for event in events {
-                    event.status = .failed
-                    event.lastError = "HTTP \(http.statusCode)"
-                }
-                store.save()
+                let message = Self.errorMessage(from: data, statusCode: http.statusCode)
+                for event in events { registerFailure(event, message: message) }
                 return false
             }
         } catch {
-            for event in events {
-                event.status = .failed
-                event.lastError = error.localizedDescription
-            }
-            store.save()
+            for event in events { registerFailure(event, message: error.localizedDescription) }
             return false
         }
     }

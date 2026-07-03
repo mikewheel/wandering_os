@@ -31,6 +31,8 @@ final class Event {
     var lastError: String?
     var remoteID: String?
     var sentAt: Date?
+    /// Consecutive failed delivery attempts — drives exponential backoff (§4.4).
+    var attemptCount: Int = 0
 
     init(type: EventType,
          createdAt: Date = Date(),

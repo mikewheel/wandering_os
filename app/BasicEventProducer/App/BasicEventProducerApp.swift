@@ -22,6 +22,7 @@ struct BasicEventProducerApp: App {
             fatalError("Failed to create ModelContainer: \(error)")
         }
         let store = EventStore(context: container.mainContext, settings: settings, trips: trips)
+        store.resetInterruptedSends()
         let producer = EventProducer(settings: settings, store: store)
         let streamEngine = LocationStreamEngine(settings: settings, store: store, producer: producer)
         producer.flushBufferedFixes = { [weak streamEngine] in

@@ -44,6 +44,22 @@ struct SettingsView: View {
                 }
 
                 Section {
+                    Picker("Photo quality", selection: $settings.photoUploadOriginal) {
+                        Text("Optimized").tag(false)
+                        Text("Original").tag(true)
+                    }
+                    Toggle("Wi-Fi only for large attachments", isOn: $settings.wifiOnlyLargeAttachments)
+                } header: {
+                    Text("Uploads")
+                } footer: {
+                    if settings.photoUploadOriginal {
+                        Text("⚠︎ Original photos may exceed the server's 4 MB attachment cap and fail to send. Optimized re-encodes to a 2048 px JPEG (~1–2 MB). Attachments over 2 MB wait for Wi-Fi when the toggle is on.")
+                    } else {
+                        Text("Optimized re-encodes photos to a 2048 px JPEG (~1–2 MB). Attachments over 2 MB wait for Wi-Fi when the toggle is on.")
+                    }
+                }
+
+                Section {
                     Picker("Tracking profile", selection: $settings.locationProfile) {
                         ForEach(LocationProfile.allCases) { profile in
                             VStack(alignment: .leading) {
