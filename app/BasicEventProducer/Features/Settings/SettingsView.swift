@@ -2,6 +2,7 @@ import SwiftUI
 
 struct SettingsView: View {
     @Environment(AppSettings.self) private var settings
+    @Environment(LocationStreamEngine.self) private var engine
 
     var body: some View {
         @Bindable var settings = settings
@@ -40,9 +41,26 @@ struct SettingsView: View {
                 Section("Behaviour") {
                     Toggle("Auto-send on capture", isOn: $settings.autoSend)
                     Toggle("Attach device context", isOn: $settings.attachDeviceContext)
-                    Stepper(value: $settings.streamingInterval, in: 1...300, step: 1) {
-                        Text("Streaming interval: \(Int(settings.streamingInterval))s")
+                }
+
+                Section {
+                    Picker("Tracking profile", selection: $settings.locationProfile) {
+                        ForEach(LocationProfile.allCases) { profile in
+                            VStack(alignment: .leading) {
+                                Text(profile.label)
+                                Text(profile.subtitle).font(.caption).foregroundStyle(.secondary)
+                            }
+                            .tag(profile)
+                        }
                     }
+                    .pickerStyle(.inline)
+                    .labelsHidden()
+                    .disabled(engine.isStreaming)
+                    LabeledContent("Streaming", value: streamStats)
+                } header: {
+                    Text("Location streaming")
+                } footer: {
+                    Text("Distance-based capture; fixes upload as one batch every 60 s / 20 fixes. Camp mode engages automatically after 5 min without movement.")
                 }
 
                 Section("About") {
@@ -51,6 +69,17 @@ struct SettingsView: View {
                 }
             }
             .navigationTitle("Settings")
+        }
+    }
+
+    private var streamStats: String {
+        switch engine.phase {
+        case .idle:
+            return "Idle"
+        case .streaming:
+            return "\(engine.sessionFixCount) fixes · \(engine.bufferedCount) buffered"
+        case .camped:
+            return "Camped · \(engine.sessionFixCount) fixes"
         }
     }
 

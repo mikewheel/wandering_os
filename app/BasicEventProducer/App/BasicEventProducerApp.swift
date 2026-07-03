@@ -9,6 +9,7 @@ struct BasicEventProducerApp: App {
     @State private var store: EventStore
     @State private var producer: EventProducer
     @State private var location: LocationService
+    @State private var streamEngine: LocationStreamEngine
     @State private var inbox: InboxService
 
     init() {
@@ -22,6 +23,10 @@ struct BasicEventProducerApp: App {
         }
         let store = EventStore(context: container.mainContext, settings: settings, trips: trips)
         let producer = EventProducer(settings: settings, store: store)
+        let streamEngine = LocationStreamEngine(settings: settings, store: store, producer: producer)
+        producer.flushBufferedFixes = { [weak streamEngine] in
+            await streamEngine?.flushOnCapture()
+        }
 
         self.container = container
         _settings = State(initialValue: settings)
@@ -29,6 +34,7 @@ struct BasicEventProducerApp: App {
         _store = State(initialValue: store)
         _producer = State(initialValue: producer)
         _location = State(initialValue: LocationService())
+        _streamEngine = State(initialValue: streamEngine)
         _inbox = State(initialValue: InboxService(settings: settings))
     }
 
@@ -40,6 +46,7 @@ struct BasicEventProducerApp: App {
                 .environment(store)
                 .environment(producer)
                 .environment(location)
+                .environment(streamEngine)
                 .environment(inbox)
         }
         .modelContainer(container)

@@ -29,6 +29,10 @@ final class EventProducer {
     var isFlushing = false
     var lastFlushSummary: String?
 
+    /// Set by the app so buffered stream fixes flush as a batch before any other
+    /// event goes out (PRD §4.3 — piggyback on the same radio wake).
+    @ObservationIgnored var flushBufferedFixes: (() async -> Void)?
+
     init(settings: AppSettings, store: EventStore) {
         self.settings = settings
         self.store = store
@@ -36,16 +40,26 @@ final class EventProducer {
 
     /// Try to deliver a freshly-captured event. Respects the auto-send setting.
     func trySend(_ event: Event) async {
+        if event.type != .locationStream { await flushBufferedFixes?() }
         guard settings.autoSend else { return }        // intentionally left pending
         await deliver(event)
     }
 
     /// Force a delivery attempt regardless of the auto-send setting (manual "Send").
     func send(_ event: Event) async {
+        if event.type != .locationStream { await flushBufferedFixes?() }
         await deliver(event)
     }
 
-    /// Retry every pending/failed event in the outbox.
+    /// Deliver stream fixes as one `events` batch. Respects the auto-send setting
+    /// (off / no endpoint leaves them pending in the Outbox, as with singles).
+    func trySendBatch(_ events: [Event]) async {
+        guard settings.autoSend else { return }
+        await deliverBatch(events)
+    }
+
+    /// Retry every pending/failed event in the outbox — attachment-less stream
+    /// fixes drain as `events` batches, everything else one at a time.
     func flushPending() async {
         guard !isFlushing else { return }
         isFlushing = true
@@ -54,8 +68,22 @@ final class EventProducer {
         let pending = store.events(matching: [.pending, .failed])
         guard !pending.isEmpty else { lastFlushSummary = "Nothing to send"; return }
 
+        var streams: [Event] = []
+        var singles: [Event] = []
+        for event in pending {
+            if event.type == .locationStream, !event.hasBlob { streams.append(event) }
+            else { singles.append(event) }
+        }
+
         var sent = 0
-        for event in pending where await deliver(event) { sent += 1 }
+        var index = 0
+        while index < streams.count {
+            let chunk = Array(streams[index..<min(index + 20, streams.count)])
+            if await deliverBatch(chunk) { sent += chunk.count }
+            index += 20
+        }
+        for event in singles where await deliver(event) { sent += 1 }
+
         let remaining = pending.count - sent
         lastFlushSummary = "Sent \(sent) • \(remaining) still pending"
     }
@@ -99,7 +127,74 @@ final class EventProducer {
         }
     }
 
-    private func makeRequest(for event: Event, endpoint: URL) throws -> (URLRequest, Data) {
+    /// Deliver a batch of attachment-less events as one `events` multipart part
+    /// (PRD §3.1). All-or-nothing status bookkeeping.
+    @discardableResult
+    private func deliverBatch(_ events: [Event]) async -> Bool {
+        guard !events.isEmpty else { return true }
+        guard let endpoint = settings.produceURL else {
+            for event in events {
+                event.status = .pending
+                event.lastError = ProducerError.noEndpoint.localizedDescription
+            }
+            store.save()
+            return false
+        }
+
+        for event in events {
+            event.status = .sending
+            event.lastAttemptAt = Date()
+        }
+        store.save()
+
+        do {
+            let (request, body) = try makeBatchRequest(for: events, endpoint: endpoint)
+            let (_, response) = try await URLSession.shared.upload(for: request, from: body)
+            guard let http = response as? HTTPURLResponse else { throw ProducerError.badResponse }
+
+            if (200..<300).contains(http.statusCode) {
+                for event in events {
+                    event.status = .sent
+                    event.sentAt = Date()
+                    event.lastError = nil
+                }
+                store.save()
+                return true
+            } else {
+                for event in events {
+                    event.status = .failed
+                    event.lastError = "HTTP \(http.statusCode)"
+                }
+                store.save()
+                return false
+            }
+        } catch {
+            for event in events {
+                event.status = .failed
+                event.lastError = error.localizedDescription
+            }
+            store.save()
+            return false
+        }
+    }
+
+    private func makeBatchRequest(for events: [Event], endpoint: URL) throws -> (URLRequest, Data) {
+        let (request, boundary) = baseRequest(endpoint: endpoint)
+        let envelopesData = try EnvelopeBuilder.encodeBatch(events.map(EnvelopeBuilder.envelope(for:)))
+
+        var body = Data()
+        func appendString(_ string: String) { body.append(Data(string.utf8)) }
+
+        appendString("--\(boundary)\r\n")
+        appendString("Content-Disposition: form-data; name=\"events\"\r\n")
+        appendString("Content-Type: application/json\r\n\r\n")
+        body.append(envelopesData)
+        appendString("\r\n")
+        appendString("--\(boundary)--\r\n")
+        return (request, body)
+    }
+
+    private func baseRequest(endpoint: URL) -> (URLRequest, String) {
         var request = URLRequest(url: endpoint)
         request.httpMethod = "POST"
         let boundary = "Boundary-\(UUID().uuidString)"
@@ -107,7 +202,11 @@ final class EventProducer {
         if !settings.authToken.isEmpty {
             request.setValue("Bearer \(settings.authToken)", forHTTPHeaderField: "Authorization")
         }
+        return (request, boundary)
+    }
 
+    private func makeRequest(for event: Event, endpoint: URL) throws -> (URLRequest, Data) {
+        let (request, boundary) = baseRequest(endpoint: endpoint)
         let envelopeData = try EnvelopeBuilder.encode(EnvelopeBuilder.envelope(for: event))
 
         var body = Data()
