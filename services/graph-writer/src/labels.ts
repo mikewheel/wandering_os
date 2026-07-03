@@ -60,5 +60,9 @@ export function nodePropsFor(env: Envelope): NodeProps {
   if (typeof env.meta.s3Key === 'string') props.s3Key = env.meta.s3Key
   if (typeof env.meta.mime === 'string') props.mime = env.meta.mime
   if (typeof env.meta.durationMin === 'number') props.durationMin = env.meta.durationMin
+  // Interview replies carry the gap they asked about (§8.1) so repeat
+  // invocations can discover already-asked gaps from Reply nodes.
+  if (typeof env.meta.gapStart === 'string') props.gapStart = env.meta.gapStart
+  if (typeof env.meta.gapEnd === 'string') props.gapEnd = env.meta.gapEnd
   return props
 }

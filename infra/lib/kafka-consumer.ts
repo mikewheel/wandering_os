@@ -27,6 +27,8 @@ export interface KafkaConsumerProps {
   enabled?: boolean
   /** graphMode=neptune runs the consumer inside the VPC */
   vpc?: ec2.IVpc
+  /** packages with native binaries (e.g. sharp) — installed instead of bundled */
+  nodeModules?: string[]
 }
 
 /**
@@ -59,6 +61,7 @@ export class KafkaConsumer extends Construct {
         mainFields: ['module', 'main'],
         banner:
           "import { createRequire } from 'module'; const require = createRequire(import.meta.url);",
+        ...(props.nodeModules ? { nodeModules: props.nodeModules } : {}),
       },
     })
 

@@ -116,6 +116,22 @@ describe('node properties (PRD §6.1)', () => {
     expect('streamSessionId' in props).toBe(false)
   })
 
+  it('interview replies carry their gap bounds (asked-gap discovery, §8.1)', () => {
+    const reply = {
+      ...base,
+      type: 'bot_reply' as const,
+      meta: {
+        replyTo: 'x',
+        gapStart: '2026-06-03T11:04:00.000Z',
+        gapEnd: '2026-06-03T13:40:00.000Z',
+      },
+    }
+    const props = nodePropsFor(reply)
+    expect(props.gapStart).toBe('2026-06-03T11:04:00.000Z')
+    expect(props.gapEnd).toBe('2026-06-03T13:40:00.000Z')
+    expect('gapStart' in nodePropsFor(base)).toBe(false)
+  })
+
   it('stay nodes carry durationMin', () => {
     const stay = {
       ...base,
