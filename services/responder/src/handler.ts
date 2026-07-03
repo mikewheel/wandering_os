@@ -1,0 +1,70 @@
+import { S3Client } from '@aws-sdk/client-s3'
+import { DynamoDBClient } from '@aws-sdk/client-dynamodb'
+import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb'
+import {
+  createGraphClient,
+  createLogger,
+  decodeKafkaEvent,
+  graphConfigFromEnv,
+  parseEnvelopeRecord,
+} from '@wos/shared'
+import { DEFAULT_DAILY_CAP, createDdbDailyCap } from './cap.js'
+import { createInboxAskedGaps, createReplyEmitter } from './emit.js'
+import { createS3ImageFetcher } from './images.js'
+import { createAnthropicProvider } from './provider.js'
+import { respond, type ResponderPorts } from './respond.js'
+
+const log = createLogger('responder')
+
+/**
+ * ESM consumer on wos.bot.jobs.v1, group wos-responder (PRD §5.3/§8). The job
+ * payload is the asking envelope, §3.2 canonical. Poison records and any
+ * mid-flight failure throw → ESM retry → DLT, with no partial reply emitted
+ * (§8.2/§8.3: an Anthropic outage stalls nothing else).
+ */
+export function createResponderHandler(ports: ResponderPorts) {
+  return async (event: unknown): Promise<void> => {
+    const records = decodeKafkaEvent(event as Parameters<typeof decodeKafkaEvent>[0])
+    for (const record of records) {
+      const asking = parseEnvelopeRecord(record)
+      const outcome = await respond(asking, ports)
+      log.info('job processed', {
+        eventId: asking.eventId,
+        type: asking.type,
+        tripId: asking.tripId,
+        outcome,
+        topic: record.topic,
+        offset: record.offset,
+      })
+    }
+  }
+}
+
+let cached: ResponderPorts | undefined
+
+const defaultPorts = (): ResponderPorts => {
+  if (!cached) {
+    const graph = createGraphClient(graphConfigFromEnv())
+    const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}), {
+      marshallOptions: { removeUndefinedValues: true },
+    })
+    const inboxTable = process.env.WOS_INBOX_TABLE ?? ''
+    const cap = Number(process.env.WOS_BOT_DAILY_CAP ?? DEFAULT_DAILY_CAP)
+    cached = {
+      graphRead: graph.read,
+      provider: createAnthropicProvider(),
+      fetchImage: createS3ImageFetcher(new S3Client({}), process.env.WOS_ASSETS_BUCKET ?? ''),
+      reserveDailySlot: createDdbDailyCap(ddb, inboxTable, cap),
+      listInboxAskedGaps: createInboxAskedGaps(ddb, inboxTable),
+      emitReply: createReplyEmitter(ddb, {
+        produceUrl: process.env.WOS_PRODUCE_URL ?? '',
+        ownerToken: process.env.WOS_OWNER_TOKEN ?? '',
+        inboxTable,
+      }),
+    }
+  }
+  return cached
+}
+
+export const handler = (event: unknown): Promise<void> =>
+  createResponderHandler(defaultPorts())(event)
