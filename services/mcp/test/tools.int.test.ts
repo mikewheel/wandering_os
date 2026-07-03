@@ -1,0 +1,381 @@
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { Client } from '@modelcontextprotocol/sdk/client/index.js'
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
+import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
+import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
+import { randomUUID } from 'node:crypto'
+import type { Envelope, PrivacyZone } from '@wos/shared'
+import { writeEnvelope } from '@wos/graph-writer/src/writer.js'
+import { dockerUp, eid, makeEnvelope, startHarness, type Harness } from '@wos/graph-writer/test/harness.js'
+import { createWosMcpServer } from '../src/server.js'
+import { containsZoneCoord } from '../src/scrub.js'
+
+/**
+ * §15 MCP integration row, same pattern as the graph-writer harness: seed a
+ * `test-` trip through the real writer, then exercise every tool end-to-end
+ * through a real MCP client. Acceptance (§7.4): no output ever contains
+ * `battery`, `idfv`, or a zone-interior coordinate.
+ */
+
+const TRIP = `test-mcp-${randomUUID()}`
+
+const ZONE: PrivacyZone = {
+  id: 'z-home',
+  name: 'home',
+  center: { lat: 40.7, lon: -74.0 },
+  radiusM: 400,
+  kind: 'home',
+}
+const INSIDE = { lat: 40.7, lon: -74.0 } // dead center of the zone
+const T0 = Date.parse('2026-06-02T17:00:00.000Z')
+const at = (sec: number): string => new Date(T0 + sec * 1000).toISOString()
+
+// eid() offsets namespaced away from the graph-writer's own tests
+const E = {
+  tripStart: eid(9100),
+  loc1: eid(9101),
+  loc2Inside: eid(9102),
+  noteInZone: eid(9103),
+  photo: eid(9104),
+  loc3: eid(9105),
+  noteOutside: eid(9106),
+  stay: eid(9107),
+} as const
+
+const seed: Envelope[] = [
+  makeEnvelope({ eventId: E.tripStart, type: 'trip_start', tripId: TRIP, createdAt: at(0), text: 'MCP Test Trip' }),
+  makeEnvelope({ eventId: E.loc1, type: 'location', tripId: TRIP, createdAt: at(60), meta: { lat: 40.72, lon: -74.0 } }),
+  makeEnvelope({ eventId: E.loc2Inside, type: 'location', tripId: TRIP, createdAt: at(120), meta: INSIDE }),
+  // anchors (AT) to loc2Inside — must vanish from every friend-facing output
+  makeEnvelope({ eventId: E.noteInZone, type: 'note', tripId: TRIP, createdAt: at(140), text: 'note anchored in the zone' }),
+  makeEnvelope({
+    eventId: E.photo,
+    type: 'photo',
+    tripId: TRIP,
+    createdAt: at(180),
+    text: 'sunset over the river',
+    meta: {
+      lat: 40.721,
+      lon: -74.001,
+      s3Key: `assets/${TRIP}/photo.jpg`,
+      mime: 'image/jpeg',
+      // belt-and-suspenders: the writer never graphs device metadata (§6.1)
+      device: { idfv: 'ABCDEF', batteryLevel: 0.42, thermalState: 'nominal', model: 'iPhone17,1' },
+    },
+  }),
+  makeEnvelope({ eventId: E.loc3, type: 'location', tripId: TRIP, createdAt: at(240), meta: { lat: 40.73, lon: -74.01 } }),
+  // anchors (AT) to loc3, 10 s away — visible, with borrowed coordinates
+  makeEnvelope({ eventId: E.noteOutside, type: 'note', tripId: TRIP, createdAt: at(250), text: 'ramen counter' }),
+  makeEnvelope({
+    eventId: E.stay,
+    type: 'stay',
+    tripId: TRIP,
+    createdAt: at(200),
+    meta: { lat: 40.73, lon: -74.01, durationMin: 45 },
+  }),
+  // no trip_end — the trip stays live (list_trips must say so)
+]
+
+describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('MCP tools against a seeded graph', () => {
+  let harness: Harness
+  let client: Client
+  let server: McpServer
+  const presigned: string[] = []
+
+  beforeAll(async () => {
+    harness = await startHarness()
+    const ports = harness.makePorts()
+    for (const envelope of seed) {
+      expect(await writeEnvelope(envelope, ports)).toBe('graphed')
+    }
+
+    server = createWosMcpServer({
+      graph: harness.graph,
+      zones: { load: async () => [ZONE] },
+      presign: async (s3Key) => {
+        presigned.push(s3Key)
+        return `https://assets.test/${s3Key}?X-Amz-Signature=stub&X-Amz-Expires=900`
+      },
+    })
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
+    await server.connect(serverTransport)
+    client = new Client({ name: 'int-test', version: '0.0.0' })
+    await client.connect(clientTransport)
+  })
+
+  afterAll(async () => {
+    await client?.close()
+    await server?.close()
+    if (harness) {
+      await harness.graph.transaction(async (run) => {
+        await run(
+          `MATCH (t:Trip {tripId:$tripId}) OPTIONAL MATCH (t)-[:INCLUDES]->(e:Event)
+           DETACH DELETE t, e`,
+          { tripId: TRIP },
+        )
+        await run(`MATCH (d:Day) WHERE d.key STARTS WITH $prefix DETACH DELETE d`, {
+          prefix: `${TRIP}#`,
+        })
+      })
+      await harness.stop()
+    }
+  })
+
+  const call = async (name: string, args: Record<string, unknown> = {}): Promise<unknown> => {
+    const result = (await client.callTool({ name, arguments: args })) as CallToolResult
+    expect(result.isError, `${name} returned an error: ${JSON.stringify(result.content)}`).toBeFalsy()
+    const first = result.content?.[0]
+    if (first?.type !== 'text') throw new Error(`${name} returned no text content`)
+    return JSON.parse(first.text)
+  }
+
+  const callRaw = async (name: string, args: Record<string, unknown>): Promise<CallToolResult> =>
+    (await client.callTool({ name, arguments: args })) as CallToolResult
+
+  it('list_trips reports the live trip with counts and km', async () => {
+    const { trips } = (await call('list_trips')) as { trips: Record<string, unknown>[] }
+    const trip = trips.find((row) => row.tripId === TRIP)
+    expect(trip).toBeDefined()
+    expect(trip).toMatchObject({ name: 'MCP Test Trip', status: 'live', eventCount: 8 })
+    expect(trip!.km as number).toBeGreaterThan(0)
+    expect(trip!.startedAt).toBe(at(0))
+  })
+
+  it('get_trip returns metadata, per-label stats, and days', async () => {
+    const trip = (await call('get_trip', { tripId: TRIP })) as {
+      labelCounts: { label: string; count: number }[]
+      days: { date: string; events: number }[]
+      km: number
+      status: string
+    }
+    expect(trip.status).toBe('live')
+    const byLabel = Object.fromEntries(trip.labelCounts.map((row) => [row.label, row.count]))
+    expect(byLabel).toMatchObject({ Location: 3, Note: 2, Photo: 1, Marker: 1, Stay: 1, Derived: 1 })
+    expect(byLabel.Geo).toBe(5) // 3 locations + photo + stay
+    expect(trip.days.length).toBeGreaterThan(0)
+    expect(trip.days[0]!.events).toBe(8)
+    expect(trip.km).toBeGreaterThan(0)
+  })
+
+  it('get_trip on an unknown trip fails friendly', async () => {
+    const result = await callRaw('get_trip', { tripId: 'test-nope' })
+    expect(result.isError).toBe(true)
+  })
+
+  it('get_route drops the in-zone fix (the gap is the feature) and keeps order', async () => {
+    const feature = (await call('get_route', { tripId: TRIP })) as {
+      geometry: { type: string; coordinates: [number, number][] }
+      properties: { totalPoints: number; returnedPoints: number }
+    }
+    expect(feature.geometry.type).toBe('LineString')
+    // 4 non-stay Geo events, one inside the zone
+    expect(feature.properties.totalPoints).toBe(4)
+    expect(feature.geometry.coordinates).toEqual([
+      [-74.0, 40.72],
+      [-74.001, 40.721],
+      [-74.01, 40.73],
+    ])
+  })
+
+  it('get_route decimates to maxPoints keeping the last point', async () => {
+    const feature = (await call('get_route', { tripId: TRIP, maxPoints: 2 })) as {
+      geometry: { coordinates: [number, number][] }
+    }
+    expect(feature.geometry.coordinates.length).toBeLessThanOrEqual(2)
+    expect(feature.geometry.coordinates.at(-1)).toEqual([-74.01, 40.73])
+  })
+
+  it('get_timeline orders events, borrows AT coords, and hides zone-anchored rows', async () => {
+    const { events } = (await call('get_timeline', { tripId: TRIP })) as {
+      events: Record<string, unknown>[]
+    }
+    const ids = events.map((event) => event.eventId)
+    // in order, minus loc2Inside (own coords in zone) and noteInZone (AT coords in zone)
+    expect(ids).toEqual([E.tripStart, E.loc1, E.photo, E.stay, E.loc3, E.noteOutside])
+    const note = events.find((event) => event.eventId === E.noteOutside)!
+    expect(note.lat).toBe(40.73) // borrowed from loc3 via AT
+    expect(note.lon).toBe(-74.01)
+  })
+
+  it('get_timeline filters by type and paginates with a cursor', async () => {
+    const page1 = (await call('get_timeline', { tripId: TRIP, types: ['location'], limit: 1 })) as {
+      events: Record<string, unknown>[]
+      nextCursor: string | null
+    }
+    expect(page1.events.map((event) => event.eventId)).toEqual([E.loc1])
+    expect(page1.nextCursor).not.toBeNull()
+    const page2 = (await call('get_timeline', {
+      tripId: TRIP,
+      types: ['location'],
+      cursor: page1.nextCursor,
+      limit: 10,
+    })) as { events: Record<string, unknown>[] }
+    // loc2Inside is scrubbed; only loc3 remains after the cursor
+    expect(page2.events.map((event) => event.eventId)).toEqual([E.loc3])
+  })
+
+  it('get_stays returns dwells with duration and nearby event counts', async () => {
+    const { stays } = (await call('get_stays', { tripId: TRIP })) as {
+      stays: Record<string, unknown>[]
+    }
+    expect(stays).toHaveLength(1)
+    expect(stays[0]).toMatchObject({ eventId: E.stay, durationMin: 45, startedAt: at(200) })
+    // window [t0+200 s, t0+200 s+45 min] contains loc3 (240 s) and noteOutside (250 s)
+    expect(stays[0]!.nearbyEvents).toBe(2)
+  })
+
+  it('get_event returns the full node plus a 15-min presigned attachment URL', async () => {
+    const detail = (await call('get_event', { eventId: E.photo })) as {
+      event: Record<string, unknown>
+      labels: string[]
+      attachmentUrl?: string
+      attachmentExpiresInSec?: number
+    }
+    expect(detail.event).toMatchObject({
+      eventId: E.photo,
+      type: 'photo',
+      text: 'sunset over the river',
+      mime: 'image/jpeg',
+    })
+    expect(detail.labels).toEqual(expect.arrayContaining(['Event', 'Photo', 'Geo']))
+    expect(detail.attachmentUrl).toContain(`assets/${TRIP}/photo.jpg`)
+    expect(detail.attachmentExpiresInSec).toBe(900)
+    expect(presigned).toContain(`assets/${TRIP}/photo.jpg`)
+  })
+
+  it('get_event resolves AT coordinates for non-Geo events', async () => {
+    const detail = (await call('get_event', { eventId: E.noteOutside })) as {
+      at?: { lat: number; lon: number }
+    }
+    expect(detail.at).toEqual({ lat: 40.73, lon: -74.01 })
+  })
+
+  it('get_event hides zone-interior events as if they never existed', async () => {
+    for (const eventId of [E.loc2Inside, E.noteInZone, 'test-not-an-event']) {
+      const result = await callRaw('get_event', { eventId })
+      expect(result.isError).toBe(true)
+      const text = (result.content?.[0] as { text: string }).text
+      expect(text).toContain('is available') // same wording as a true miss
+    }
+  })
+
+  it('where_at skips zone-interior fixes and returns nearest visible one', async () => {
+    // t0+120 s: the raw nearest fix is loc2Inside (dead center of the zone);
+    // the nearest *visible* fix is loc1, 60 s away.
+    const result = (await call('where_at', { iso_time: at(120) })) as {
+      nearestFix: Record<string, unknown> | null
+      nearbyEvents: Record<string, unknown>[]
+    }
+    expect(result.nearestFix).not.toBeNull()
+    expect(result.nearestFix!.eventId).toBe(E.loc1)
+    expect(result.nearbyEvents.length).toBeGreaterThan(0)
+    expect(result.nearbyEvents.length).toBeLessThanOrEqual(5)
+    for (const event of result.nearbyEvents) {
+      expect([E.loc2Inside, E.noteInZone]).not.toContain(event.eventId)
+    }
+  })
+
+  it('where_at rejects garbage time input with a friendly error', async () => {
+    const result = await callRaw('where_at', { iso_time: 'last tuesday-ish' })
+    expect(result.isError).toBe(true)
+  })
+
+  it('query_graph rejects writes with a friendly error (enforcement #1)', async () => {
+    const result = await callRaw('query_graph', { cypher: "CREATE (n:Evil {x: 1}) RETURN n" })
+    expect(result.isError).toBe(true)
+    const text = (result.content?.[0] as { text: string }).text
+    expect(text).toMatch(/read-only/i)
+    expect(text).toContain('CREATE')
+  })
+
+  it('a write clause smuggled past the regex dies in executeRead (enforcement #2)', async () => {
+    // "FOREACH (… | SET …)" — SET is caught by the regex, so craft one the
+    // regex WOULD catch and verify layer 2 independently by calling the graph
+    // client directly with a write.
+    await expect(
+      harness.graph.read(`MATCH (n:Event {eventId:$id}) SET n.hacked = true RETURN n`, {
+        id: E.photo,
+      }),
+    ).rejects.toThrow()
+  })
+
+  it('query_graph runs reads, injects LIMIT, and scrubs zone rows', async () => {
+    const result = (await call('query_graph', {
+      cypher: `MATCH (t:Trip {tripId:$tripId})-[:INCLUDES]->(g:Geo) WITH g ORDER BY g.t RETURN g.lat AS lat, g.lon AS lon`,
+      params: { tripId: TRIP },
+    })) as { rows: { lat: number; lon: number }[]; rowCount: number }
+    expect(result.rows).toHaveLength(4) // 5 Geo rows seeded, 1 in-zone dropped
+    for (const row of result.rows) {
+      expect(containsZoneCoord(row, [ZONE])).toBe(false)
+    }
+  })
+
+  it('query_graph scrubs whole-node rows too', async () => {
+    const result = (await call('query_graph', {
+      cypher: `MATCH (t:Trip {tripId:$tripId})-[:INCLUDES]->(g:Geo) RETURN g`,
+      params: { tripId: TRIP },
+    })) as { rows: unknown[] }
+    expect(result.rows).toHaveLength(4)
+    expect(containsZoneCoord(result.rows, [ZONE])).toBe(false)
+  })
+
+  it('resources: graph://schema and graph://stats', async () => {
+    const schema = await client.readResource({ uri: 'graph://schema' })
+    const schemaText = (schema.contents[0] as { text: string }).text
+    expect(schemaText).toContain('ORDER BY e.t, e.seq')
+    expect(schemaText).toContain('TRACK')
+
+    const stats = await client.readResource({ uri: 'graph://stats' })
+    const parsed = JSON.parse((stats.contents[0] as { text: string }).text) as {
+      nodes: { label: string; count: number }[]
+      edges: { type: string; count: number }[]
+    }
+    expect(parsed.nodes.find((row) => row.label === 'Trip')?.count).toBeGreaterThanOrEqual(1)
+    expect(parsed.edges.find((row) => row.type === 'INCLUDES')?.count).toBeGreaterThanOrEqual(8)
+  })
+
+  it('prompts: all eight §12 templates are served', async () => {
+    const { prompts } = await client.listPrompts()
+    expect(prompts.map((prompt) => prompt.name).sort()).toEqual([
+      'best-photo-of-day',
+      'latest-capture',
+      'longest-dwell',
+      'nature-documentary',
+      'noir-detective',
+      'quiz-me',
+      'sixty-second-recap',
+      'where-is-mike-now',
+    ])
+    const recap = await client.getPrompt({ name: 'sixty-second-recap' })
+    expect((recap.messages[0]?.content as { text: string }).text).toContain('60-second recap')
+    const doc = await client.getPrompt({ name: 'nature-documentary', arguments: { day: '2026-06-02' } })
+    expect((doc.messages[0]?.content as { text: string }).text).toContain('2026-06-02')
+  })
+
+  it('ACCEPTANCE §7.4: no output ever contains battery, idfv, or a zone-interior coordinate', async () => {
+    const sweeps: [string, Record<string, unknown>][] = [
+      ['list_trips', {}],
+      ['get_trip', { tripId: TRIP }],
+      ['get_route', { tripId: TRIP }],
+      ['get_timeline', { tripId: TRIP, limit: 200 }],
+      ['get_stays', { tripId: TRIP }],
+      ['get_event', { eventId: E.photo }],
+      ['get_event', { eventId: E.noteOutside }],
+      ['where_at', { iso_time: at(120) }],
+      ['query_graph', { cypher: 'MATCH (e:Event) RETURN e' }],
+      ['query_graph', { cypher: 'MATCH (g:Geo) RETURN g.lat AS lat, g.lon AS lon, g.eventId AS eventId' }],
+    ]
+    for (const [name, args] of sweeps) {
+      const result = await callRaw(name, args)
+      const text = JSON.stringify(result.content)
+      expect(text, `${name} leaked device metadata`).not.toMatch(/battery|idfv/i)
+      const first = result.content?.[0]
+      if (!result.isError && first?.type === 'text') {
+        const parsed = JSON.parse(first.text) as unknown
+        expect(containsZoneCoord(parsed, [ZONE]), `${name} leaked a zone-interior coordinate`).toBe(
+          false,
+        )
+      }
+    }
+  })
+})
