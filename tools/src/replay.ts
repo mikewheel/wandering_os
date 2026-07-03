@@ -1,0 +1,130 @@
+#!/usr/bin/env npx tsx
+/**
+ * just replay [--trip <id>] [--since <iso>] [--reset] [--dry-run]
+ *
+ * Stream archived envelopes from S3 in seq order and re-produce them to
+ * wos.events.v1 with the `wos-replay: true` header (PRD §6.3). The graph is a
+ * disposable projection: replay is the disaster-recovery and
+ * reprocess-after-schema-change tool. `--reset` clears `graphed` status for
+ * the scope first so the writer reprocesses.
+ */
+import { GetObjectCommand, ListObjectsV2Command, S3Client } from '@aws-sdk/client-s3'
+import { DynamoDBClient } from '@aws-sdk/client-dynamodb'
+import { DynamoDBDocumentClient, UpdateCommand } from '@aws-sdk/lib-dynamodb'
+import {
+  TOPICS,
+  createKafka,
+  envelopeSchema,
+  kafkaConfigFromEnv,
+  produceEnvelopes,
+  type Envelope,
+} from '@wos/shared'
+
+export interface ReplayScope {
+  trip?: string
+  since?: string
+}
+
+/** Scope filter — pure, unit-tested. */
+export function inScope(envelope: Envelope, scope: ReplayScope): boolean {
+  if (scope.trip !== undefined && envelope.tripId !== scope.trip) return false
+  if (scope.since !== undefined && envelope.createdAt < scope.since) return false
+  return true
+}
+
+/** Replay order is receipt order (seq), the same order the bus saw (PRD §6.3). */
+export function sortForReplay(envelopes: Envelope[]): Envelope[] {
+  return [...envelopes].sort((a, b) => (a.seq ?? '').localeCompare(b.seq ?? ''))
+}
+
+export function parseArgs(argv: string[]): ReplayScope & { reset: boolean; dryRun: boolean } {
+  const result: ReplayScope & { reset: boolean; dryRun: boolean } = { reset: false, dryRun: false }
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i]
+    if (arg === '--trip') result.trip = argv[++i]
+    else if (arg === '--since') result.since = argv[++i]
+    else if (arg === '--reset') result.reset = true
+    else if (arg === '--dry-run') result.dryRun = true
+    else throw new Error(`unknown argument: ${arg}`)
+  }
+  return result
+}
+
+async function* listArchivedEnvelopes(s3: S3Client, bucket: string): AsyncGenerator<Envelope> {
+  let token: string | undefined
+  do {
+    const page = await s3.send(
+      new ListObjectsV2Command({ Bucket: bucket, Prefix: 'events/', ContinuationToken: token }),
+    )
+    for (const object of page.Contents ?? []) {
+      if (!object.Key?.endsWith('/event.json')) continue
+      const body = await s3.send(new GetObjectCommand({ Bucket: bucket, Key: object.Key }))
+      const text = await body.Body!.transformToString()
+      yield envelopeSchema.parse(JSON.parse(text))
+    }
+    token = page.NextContinuationToken
+  } while (token)
+}
+
+export async function replay(argv: string[]): Promise<void> {
+  const args = parseArgs(argv)
+  const bucket = process.env.WOS_ARCHIVE_BUCKET
+  if (!bucket) throw new Error('WOS_ARCHIVE_BUCKET is not set')
+  const s3 = new S3Client({})
+
+  const scoped: Envelope[] = []
+  for await (const envelope of listArchivedEnvelopes(s3, bucket)) {
+    if (inScope(envelope, args)) scoped.push(envelope)
+  }
+  const ordered = sortForReplay(scoped)
+  console.log(`replay scope: ${ordered.length} envelopes${args.trip ? ` (trip ${args.trip})` : ''}`)
+  if (args.dryRun) {
+    for (const env of ordered.slice(0, 10)) {
+      console.log(`  ${env.seq} ${env.createdAt} ${env.type} ${env.eventId}`)
+    }
+    if (ordered.length > 10) console.log(`  … and ${ordered.length - 10} more`)
+    return
+  }
+
+  if (args.reset) {
+    const table = process.env.WOS_LEDGER_TABLE
+    if (!table) throw new Error('WOS_LEDGER_TABLE is not set (needed for --reset)')
+    const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}))
+    for (const env of ordered) {
+      await ddb.send(
+        new UpdateCommand({
+          TableName: table,
+          Key: { pk: `EV#${env.eventId}`, sk: 'META' },
+          UpdateExpression: 'SET #st = :archived',
+          ExpressionAttributeNames: { '#st': 'status' },
+          ExpressionAttributeValues: { ':archived': 'archived' },
+        }),
+      )
+    }
+    console.log(`reset ${ordered.length} ledger rows to 'archived' (writer will reprocess)`)
+  }
+
+  const kafka = createKafka(kafkaConfigFromEnv())
+  const producer = kafka.producer({ idempotent: true, maxInFlightRequests: 5 })
+  await producer.connect()
+  try {
+    const BATCH = 100
+    for (let i = 0; i < ordered.length; i += BATCH) {
+      await produceEnvelopes(producer, TOPICS.events, ordered.slice(i, i + BATCH), {
+        'wos-replay': 'true',
+      })
+      console.log(`produced ${Math.min(i + BATCH, ordered.length)}/${ordered.length}`)
+    }
+  } finally {
+    await producer.disconnect()
+  }
+  console.log('replay complete — consumers will drain at their own pace')
+}
+
+const invokedDirectly = process.argv[1]?.endsWith('replay.ts')
+if (invokedDirectly) {
+  replay(process.argv.slice(2)).catch((err) => {
+    console.error(err instanceof Error ? err.message : err)
+    process.exitCode = 1
+  })
+}
