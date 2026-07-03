@@ -21,7 +21,7 @@ which is persisted locally and then (optionally) pushed to one endpoint.
 
 ## The unified event model
 
-`Event` (SwiftData `@Model`, see [`Models/Event.swift`](../BasicEventProducer/Models/Event.swift)):
+`Event` (SwiftData `@Model`, see [`Models/Event.swift`](../app/BasicEventProducer/Models/Event.swift)):
 
 | Field | Meaning |
 | --- | --- |
@@ -84,7 +84,7 @@ events"). Today it just displays them.
 ## Dependency wiring
 
 `AppSettings`, `EventStore`, `EventProducer`, `LocationService` and `InboxService`
-are created once in [`BasicEventProducerApp`](../BasicEventProducer/App/BasicEventProducerApp.swift)
+are created once in [`BasicEventProducerApp`](../app/BasicEventProducer/App/BasicEventProducerApp.swift)
 and injected via SwiftUI's `@Environment` (Observation). `LocationService` is
 app-scoped so a tracking session survives navigation; capture-only services
 (audio, bluetooth, sensors, llm) are created per-screen.

@@ -38,3 +38,28 @@ Carthage/Build/
 *.cer
 *.certSigningRequest
 Secrets.xcconfig
+
+# Node / TypeScript
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+
+# CDK
+infra/cdk.out/
+cdk.context.json
+
+# Gradle / Flink
+.gradle/
+flink/build/
+
+# Web
+web/dist/
+playwright-report/
+test-results/
+
+# Local tools output
+received_blobs/
+__pycache__/
+.env
+.env.*

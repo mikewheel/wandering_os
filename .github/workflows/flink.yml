@@ -1,0 +1,47 @@
+name: flink
+on:
+  pull_request:
+    paths: ["flink/**", ".github/workflows/flink.yml"]
+  push:
+    branches: [main]
+    paths: ["flink/**", ".github/workflows/flink.yml"]
+permissions:
+  id-token: write
+  contents: read
+concurrency:
+  group: flink
+  cancel-in-progress: false
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+      - run: ./gradlew test
+        working-directory: flink
+  upload-jar:
+    if: github.ref == 'refs/heads/main' && vars.WOS_DEPLOY_ROLE != ''
+    needs: test
+    environment: prod
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+      - run: ./gradlew shadowJar
+        working-directory: flink
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.WOS_DEPLOY_ROLE }}
+          aws-region: us-east-1
+      - name: upload to artifacts bucket (MSF picks up on next live-up)
+        run: aws s3 cp flink/build/libs/wos-stream-intelligence-all.jar "s3://$WOS_ARTIFACTS_BUCKET/flink/wos-stream-intelligence-all.jar"
+        env:
+          WOS_ARTIFACTS_BUCKET: ${{ vars.WOS_ARTIFACTS_BUCKET }}

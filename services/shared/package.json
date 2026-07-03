@@ -1,0 +1,19 @@
+{
+  "name": "@wos/shared",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Wandering OS event contract: zod schemas, v0.1.0 back-compat synthesis, ids, geo, logger",
+  "exports": {
+    ".": "./src/index.ts",
+    "./fixtures/*": "./fixtures/*"
+  },
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "ulid": "^3.0.2",
+    "zod": "^4.4.3"
+  }
+}
