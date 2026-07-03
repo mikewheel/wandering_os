@@ -1,5 +1,6 @@
 name: flink
 on:
+  workflow_dispatch: {} # first-deploy JAR upload (see docs/DEPLOYMENT.md §4)
   pull_request:
     paths: ["flink/**", ".github/workflows/flink.yml"]
   push:
