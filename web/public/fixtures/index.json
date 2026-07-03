@@ -1,0 +1,14 @@
+{
+  "trips": [
+    {
+      "path": "fixtures/sf-archived",
+      "name": "SF · Jun 2026",
+      "status": "archived"
+    },
+    {
+      "path": "fixtures/sf-live",
+      "name": "SF · Jul 2026",
+      "status": "live"
+    }
+  ]
+}
