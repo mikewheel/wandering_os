@@ -19,7 +19,33 @@ tested. Order matters.
    | `wos.events.v1` | 6 |
    | `wos.derived.v1` | 3 |
    | `wos.bot.jobs.v1` | 3 |
-3. Create an API key (cluster-scoped). Note the **bootstrap server** (`pkc-….us-east-1.aws.confluent.cloud:9092`), **key**, **secret**.
+3. Create a **Kafka (cluster) API key**. Note the **bootstrap server**
+   (`pkc-….us-east-1.aws.confluent.cloud:9092`), **key**, **secret** — they go
+   into the `WosBusStack ConfluentSecret` in §4.
+
+   **Which account / permissions?** The console asks you to own the key with
+   either *My account* or a *service account*, and a service account makes you
+   pick ACLs across **Cluster / Consumer group / Topic / Transactional ID**.
+   ACLs attach to the *service account*, not the key — the key just inherits
+   them.
+   - **Simplest (default):** own it with **My account**. A user-account key
+     inherits your full cluster permissions, so there are no ACLs to set. This
+     one key is shared by every stack (producer + all consumers).
+   - **Least-privilege (service account):** this single key both produces and
+     consumes across the whole system, so grant the service account:
+
+     | resource type | pattern | prefixed? | operation |
+     |---|---|---|---|
+     | Topic | `wos.` | yes | READ, WRITE |
+     | Consumer group | `wos-` | yes | READ |
+
+     Nothing on **Cluster** (the producer is idempotent, not transactional —
+     since Kafka 2.8/3.0 idempotent produce needs only topic WRITE, not the old
+     cluster `IDEMPOTENT_WRITE`) and nothing on **Transactional ID** (no
+     `transactional.id` in use). The `wos.` prefix covers `wos.events.v1` /
+     `wos.derived.v1` / `wos.bot.jobs.v1`; the `wos-` prefix covers every
+     consumer group (`wos-archiver`, `wos-graph-writer[-derived]`,
+     `wos-responder`, `wos-live-publisher[-derived]`, `wos-flink`).
 
 ## 2. Neo4j AuraDB (D-3 default)
 
