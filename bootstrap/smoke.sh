@@ -24,8 +24,14 @@ if [[ -z "${WOS_OWNER_TOKEN:-}" ]]; then
 fi
 
 echo "Smoke -> $api_url"
-WOS_API_URL="$api_url" \
-WOS_LEDGER_TABLE="$ledger" \
-${mcp_url:+WOS_MCP_URL="$mcp_url"} \
-WOS_OWNER_TOKEN="$WOS_OWNER_TOKEN" \
+# Run through `env` so the conditional ${mcp_url:+…} assignment is parsed at
+# runtime. A bare `NAME=val cmd` prefix only works for words that *literally*
+# start with NAME=; the parameter expansion starts with `$`, so bash would
+# stop treating words as assignments and try to exec the expanded WOS_MCP_URL=…
+# as a command. `env` parses NAME=value args itself, after expansion.
+env \
+  WOS_API_URL="$api_url" \
+  WOS_LEDGER_TABLE="$ledger" \
+  ${mcp_url:+WOS_MCP_URL="$mcp_url"} \
+  WOS_OWNER_TOKEN="$WOS_OWNER_TOKEN" \
   npm run smoke --workspace tools
