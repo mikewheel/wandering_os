@@ -55,6 +55,40 @@ describe('zone scrub primitives', () => {
   })
 })
 
+describe('mask-to-point zones (West End → North Station)', () => {
+  const MASK = { lat: 37.7549, lon: -122.421 } // "the platform": inside the zone, by design
+  const maskZone: PrivacyZone = { ...zone, id: 'z-mask', maskTo: MASK }
+  const insideA = pointAtMeters(50)
+  const insideB = pointAtMeters(120)
+  const outside = pointAtMeters(900)
+
+  it('relocates in-zone track points to the mask target instead of dropping', () => {
+    const kept = scrubTrackPoints([outside, insideA, insideB], [maskZone])
+    expect(kept).toEqual([outside, { ...insideA, ...MASK }, { ...insideB, ...MASK }])
+  })
+
+  it('collapses a masked run to one route point when asked', () => {
+    const kept = scrubTrackPoints([outside, insideA, insideB, outside], [maskZone], {
+      collapseMaskRuns: true,
+    })
+    expect(kept).toEqual([outside, { ...insideA, ...MASK }, outside])
+  })
+
+  it('event coords mask to the target, content untouched', () => {
+    expect(scrubEventCoords(insideA.lat, insideA.lon, [maskZone])).toEqual(MASK)
+    expect(scrubEventCoords(outside.lat, outside.lon, [maskZone])).toEqual(outside)
+  })
+
+  it('the mask target itself survives even though it is inside the zone', () => {
+    expect(scrubTrackPoints([{ ...MASK }], [maskZone])).toEqual([{ ...MASK }])
+  })
+
+  it('an overlapping maskless zone still drops — errs private', () => {
+    expect(scrubTrackPoints([insideA], [maskZone, zone])).toEqual([])
+    expect(scrubEventCoords(insideA.lat, insideA.lon, [maskZone, zone])).toBeNull()
+  })
+})
+
 describe('zone scrub through the publisher core (route + stays + events)', () => {
   const trip = 'test-scrub-1'
   const inside = pointAtMeters(50)

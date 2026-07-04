@@ -55,6 +55,41 @@ describe('PUT /v1/privacy-zones (PRD §4.6/§5.6)', () => {
     expect(put.Item?.zones).toHaveLength(1)
   })
 
+  it('accepts polygon geofence zones with a maskTo target (West End → North Station)', async () => {
+    const handler = createZonesHandler(makeDeps())
+    const polygonZone = {
+      // NOTE: the shipped app decodes zone ids as UUIDs — real deployments
+      // must mint UUID ids or the phone's zone sync rejects the whole list
+      id: '0197f4a1-9999-4000-8000-000000000001',
+      name: 'West End (Boston)',
+      kind: 'home',
+      center: { lat: 42.3651, lon: -71.0645 },
+      radiusM: 800,
+      polygon: [
+        [-71.071, 42.3608],
+        [-71.0672, 42.3689],
+        [-71.058, 42.3655],
+        [-71.0602, 42.3607],
+      ],
+      maskTo: { lat: 42.36664, lon: -71.06196, name: 'North Station commuter rail platform' },
+    }
+    const result = await handler(
+      apiEvent({
+        method: 'PUT',
+        path: '/v1/privacy-zones',
+        headers: { authorization: `Bearer ${OWNER}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ zones: [polygonZone] }),
+        isBase64Encoded: false,
+      }),
+    )
+    expect(result.statusCode).toBe(200)
+    const put = ddbMock.commandCalls(PutCommand)[0]!.args[0].input
+    expect((put.Item?.zones as unknown[])[0]).toMatchObject({
+      polygon: polygonZone.polygon,
+      maskTo: polygonZone.maskTo,
+    })
+  })
+
   it('rejects invalid zones with a zod summary', async () => {
     const handler = createZonesHandler(makeDeps())
     const result = await handler(

@@ -210,3 +210,55 @@ describe('scrubLineStringCoords (§7.3c — the gap is the feature)', () => {
     expect(scrubLineStringCoords([], ZONES)).toEqual([])
   })
 })
+
+describe('mask-to-point zones (West End → North Station)', () => {
+  const MASK = { lat: 40.7031, lon: -74.0 } // inside the zone, by design
+  const MASK_ZONE: PrivacyZone = { ...HOME, id: 'z-mask', maskTo: MASK }
+  const MZ = [MASK_ZONE]
+
+  it('rewrites key-named coords to the mask target instead of dropping the row', () => {
+    const rows = [
+      { eventId: 'a', ...INTERIOR, text: 'laundry attempt' },
+      { eventId: 'b', ...EXTERIOR, text: 'pier' },
+    ]
+    expect(scrubRows(rows, MZ)).toEqual([
+      { eventId: 'a', ...MASK, text: 'laundry attempt' },
+      { eventId: 'b', ...EXTERIOR, text: 'pier' },
+    ])
+  })
+
+  it('rewrites nested and legacy latitude/longitude keys too', () => {
+    const rows = [{ g: { properties: { latitude: INTERIOR.lat, longitude: INTERIOR.lon, kind: 'fix' } } }]
+    expect(scrubRows(rows, MZ)).toEqual([
+      { g: { properties: { latitude: MASK.lat, longitude: MASK.lon, kind: 'fix' } } },
+    ])
+  })
+
+  it('still drops rows whose only zone evidence is an anonymous numeric pair — errs private', () => {
+    // `RETURN g.lat AS x, g.lon AS y` cannot be safely rewritten, so it drops
+    const rows = [{ x: INTERIOR.lat, y: INTERIOR.lon }]
+    expect(scrubRows(rows, MZ)).toEqual([])
+  })
+
+  it('the mask target itself is never re-scrubbed', () => {
+    const rows = [{ eventId: 'm', ...MASK }]
+    expect(scrubRows(rows, MZ)).toEqual(rows)
+  })
+
+  it('masks coord objects nested inside arrays (collect() rows)', () => {
+    const rows = [{ fixes: [{ ...INTERIOR }, { ...EXTERIOR }] }]
+    expect(scrubRows(rows, MZ)).toEqual([{ fixes: [{ ...MASK }, { ...EXTERIOR }] }])
+  })
+
+  it('an overlapping maskless zone wins: the row drops', () => {
+    const rows = [{ eventId: 'a', ...INTERIOR }]
+    expect(scrubRows(rows, [MASK_ZONE, HOME])).toEqual([])
+  })
+
+  it('LineStrings substitute the mask position and collapse the masked run', () => {
+    const pos = (p: { lat: number; lon: number }): [number, number] => [p.lon, p.lat]
+    const nearCenter = { lat: 40.7002, lon: -74.0001 }
+    const coords = [pos(EXTERIOR), pos(INTERIOR), pos(nearCenter), pos(EXTERIOR)]
+    expect(scrubLineStringCoords(coords, MZ)).toEqual([pos(EXTERIOR), pos(MASK), pos(EXTERIOR)])
+  })
+})
