@@ -11,10 +11,26 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 source bootstrap/_common.sh
 require_aws
 
-ask() { # ask <prompt> -> echoes the (hidden) entered value on stdout
-  local val=""
-  read -rsp "$1" val </dev/tty
+ask() { # ask <prompt> [reveal] -> echoes the (hidden) entered value on stdout.
+  # Prints a paste-sanity line on stderr (never stdout, so the $(…) capture stays
+  # clean) to confirm a paste landed: character count, plus a warning on empty
+  # input or stray leading/trailing whitespace. With reveal=1 it also shows the
+  # masked ends (head…tail) — fine for API keys/URIs, which providers display
+  # truncated anyway; leave it off for passwords.
+  local prompt="$1" reveal="${2:-}" val="" n note
+  read -rsp "$prompt" val </dev/tty
   echo >&2                       # newline after the hidden input, on stderr
+  n=${#val}
+  if [[ "$n" -eq 0 ]]; then
+    note="⚠ empty — nothing captured"
+  else
+    case "$val" in
+      ' '*|*' ') note="⚠ $n chars, but has stray whitespace — re-check the paste" ;;
+      *) note="✓ $n chars"
+         if [[ "$reveal" == 1 && "$n" -ge 12 ]]; then note="$note  ${val:0:4}…${val: -4}"; fi ;;
+    esac
+  fi
+  printf '   %s\n' "$note" >&2
   printf '%s' "$val"
 }
 
@@ -36,7 +52,7 @@ put() { aws secretsmanager put-secret-value --secret-id "$1" --secret-string="$2
 kafka_arn="$(cfnout WosBusStack KafkaSecretArn)"
 [[ -n "$kafka_arn" ]] || wos_die "WosBusStack.KafkaSecretArn not found — deploy the backend first."
 echo "== Confluent Kafka API key (WosBusStack) =="
-k_user="$(ask '  API key:    ')"
+k_user="$(ask '  API key:    ' 1)"
 k_pass="$(ask '  API secret: ')"
 put "$kafka_arn" "$(kv_json username "$k_user" password "$k_pass")"
 echo "  stored."
@@ -45,7 +61,7 @@ echo "  stored."
 graph_arn="$(cfnout WosGraphStack GraphSecretArn)"
 [[ -n "$graph_arn" ]] || wos_die "WosGraphStack.GraphSecretArn not found — deploy the backend first."
 echo "== Neo4j AuraDB connection (WosGraphStack) =="
-g_uri="$(ask '  URI (neo4j+s://…): ')"
+g_uri="$(ask '  URI (neo4j+s://…): ' 1)"
 g_user="$(ask '  username [neo4j]:  ')"; g_user="${g_user:-neo4j}"
 g_pass="$(ask '  password:          ')"
 put "$graph_arn" "$(kv_json uri "$g_uri" username "$g_user" password "$g_pass")"
@@ -55,7 +71,7 @@ echo "  stored."
 anthropic_arn="$(cfnout WosBotStack AnthropicSecretArn)"
 [[ -n "$anthropic_arn" ]] || wos_die "WosBotStack.AnthropicSecretArn not found — deploy the backend first."
 echo "== Anthropic API key (WosBotStack) =="
-a_key="$(ask '  API key (sk-ant-…): ')"
+a_key="$(ask '  API key (sk-ant-…): ' 1)"
 put "$anthropic_arn" "$a_key"
 echo "  stored."
 
