@@ -107,31 +107,21 @@ in SSM `/wos/tokens`, raw tokens go in your password manager.)
 
 ## 6. GitHub Actions (CI deploys)
 
-Set the repo Variables from their stack outputs — these five each map to a
-named CloudFormation output, so `gh` can read them directly (deploy jobs are
-skipped until `WOS_DEPLOY_ROLE` exists):
+Set the repo Variables straight from the stack outputs — each maps to a named
+CloudFormation output, so `gh` reads them directly (deploy jobs are skipped
+until `WOS_DEPLOY_ROLE` exists):
 
 ```bash
 cfnout() { aws cloudformation describe-stacks --stack-name "$1" \
   --query "Stacks[0].Outputs[?OutputKey=='$2'].OutputValue" --output text; }
 
-gh variable set WOS_DEPLOY_ROLE     --body "$(cfnout WosCiStack  DeployRoleArn)"
-gh variable set WOS_WEB_BUCKET      --body "$(cfnout WosWebStack BlogBucketName)"
-gh variable set WOS_WEB_DISTRIBUTION --body "$(cfnout WosWebStack DistributionId)"
-gh variable set WOS_API_URL         --body "$(cfnout WosApiStack ApiUrl)"
-gh variable set WOS_MCP_URL         --body "$(cfnout WosMcpStack McpUrl)"
-```
-
-Two more the smoke needs — `WOS_ARTIFACTS_BUCKET` and `WOS_LEDGER_TABLE` — come
-from `WosCoreStack`, but that stack does **not** expose them as named outputs
-yet (only auto-keyed CDK cross-stack exports), so `cfnout` can't fetch them.
-Read the physical names from the console (**CloudFormation → WosCoreStack →
-Resources**, the `ArtifactsBucket…` bucket and `LedgerTable…` table) and set
-them manually:
-
-```bash
-gh variable set WOS_ARTIFACTS_BUCKET --body "<artifacts bucket name>"
-gh variable set WOS_LEDGER_TABLE      --body "<ledger table name>"
+gh variable set WOS_DEPLOY_ROLE      --body "$(cfnout WosCiStack   DeployRoleArn)"
+gh variable set WOS_WEB_BUCKET       --body "$(cfnout WosWebStack  BlogBucketName)"
+gh variable set WOS_WEB_DISTRIBUTION --body "$(cfnout WosWebStack  DistributionId)"
+gh variable set WOS_ARTIFACTS_BUCKET --body "$(cfnout WosCoreStack ArtifactsBucketName)"
+gh variable set WOS_API_URL          --body "$(cfnout WosApiStack  ApiUrl)"
+gh variable set WOS_MCP_URL          --body "$(cfnout WosMcpStack  McpUrl)"
+gh variable set WOS_LEDGER_TABLE     --body "$(cfnout WosCoreStack LedgerTableName)"
 ```
 
 Plus one **secret**, `WOS_OWNER_TOKEN`, which arms the post-deploy smoke —
