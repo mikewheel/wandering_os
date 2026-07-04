@@ -48,7 +48,15 @@ jobs:
           role-to-assume: ${{ vars.WOS_DEPLOY_ROLE }}
           aws-region: us-east-1
       - run: npm ci
-      - run: npx cdk deploy --all --require-approval never
+      - name: resolve Confluent bootstrap (preserve the stored broker)
+        id: kafka
+        run: |
+          # confluentBootstrap lives only in cdk context; without re-passing it a
+          # `cdk deploy --all` reverts the bus to the signup placeholder default.
+          v="$(aws ssm get-parameter --name /wos/kafka/bootstrap --query Parameter.Value --output text 2>/dev/null || true)"
+          [ "$v" = "None" ] && v=""
+          echo "ctx=${v:+-c confluentBootstrap=$v}" >> "$GITHUB_OUTPUT"
+      - run: npx cdk deploy --all --require-approval never ${{ steps.kafka.outputs.ctx }}
         working-directory: infra
       - name: post-deploy smoke (PRD §15)
         run: npm run smoke --workspace tools --if-present

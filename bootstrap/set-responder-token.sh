@@ -23,7 +23,8 @@ token="$(printf '%s\n' "$mint_out" | sed -n 's/^token (shown once[^:]*: *//p' | 
 echo "Storing it in the responder's secret + redeploying WosBotStack…"
 aws secretsmanager put-secret-value --secret-id "$arn" --secret-string="$token" >/dev/null
 unset token mint_out
-( cd infra && npx cdk deploy WosBotStack --require-approval never )
+# shellcheck disable=SC2046 # kafka_bootstrap_ctx is a space-free two-token arg
+( cd infra && npx cdk deploy WosBotStack --require-approval never $(kafka_bootstrap_ctx) )
 
 echo
 echo "Responder token set. (@bot replies work once the Anthropic secret is filled too.)"

@@ -80,7 +80,8 @@ unset k_user k_pass g_uri g_user g_pass a_key
 
 echo
 echo "Redeploying the stacks that read these at deploy time…"
-( cd infra && npx cdk deploy WosApiStack WosGraphStack WosBotStack --require-approval never )
+# shellcheck disable=SC2046 # kafka_bootstrap_ctx is a space-free two-token arg
+( cd infra && npx cdk deploy WosApiStack WosGraphStack WosBotStack --require-approval never $(kafka_bootstrap_ctx) )
 
 echo
 echo "Secrets filled + stacks redeployed."

@@ -69,3 +69,32 @@ cfnout() {
   [[ "$val" == "None" ]] && val=""
   printf '%s' "$val"
 }
+
+# kafka_bootstrap -> the Confluent bootstrap server this deployment is pinned to,
+# read from its single source of truth: the SSM param WosBusStack publishes.
+# Empty if the param doesn't exist yet (before the first backend deploy). Never
+# fails (safe under set -e).
+kafka_bootstrap() {
+  local val
+  val="$(aws ssm get-parameter --name /wos/kafka/bootstrap \
+    --query Parameter.Value --output text 2>/dev/null)" || return 0
+  [[ "$val" == "None" ]] && val=""
+  printf '%s' "$val"
+}
+
+# kafka_bootstrap_ctx -> the `-c confluentBootstrap=<server>` cdk argument, or
+# nothing when the value isn't stored yet. Every PARTIAL redeploy must pass this:
+# `confluentBootstrap` is read only from cdk context (infra/lib/config.ts), so a
+# `cdk deploy` that omits it silently reverts the bus to the signup placeholder.
+# The value is a single space-free hostname, so word-splitting the unquoted
+# `$(kafka_bootstrap_ctx)` at the call site yields exactly the two cdk args.
+kafka_bootstrap_ctx() {
+  local val; val="$(kafka_bootstrap)"
+  [[ -n "$val" ]] || return 0
+  case "$val" in
+    *pending-signup*)
+      echo "warning: /wos/kafka/bootstrap is still the signup placeholder ($val)." >&2
+      echo "         run 'just bootstrap-deploy-backend --confluent-bootstrap <server:9092>' to set the real broker." >&2 ;;
+  esac
+  printf '%s' "-c confluentBootstrap=$val"
+}

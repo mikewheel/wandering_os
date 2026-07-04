@@ -20,10 +20,21 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-[[ -n "$bootstrap_server" ]] || wos_die "the Confluent bootstrap server is required.
+# Re-running to pick up a code change? Preserve the broker already stored in SSM
+# (single source of truth) so an omitted flag doesn't revert the bus to the
+# signup placeholder. An explicit flag/env still overrides it — that's how you
+# SET or CHANGE the broker. The flag is only required on the first deploy, before
+# /wos/kafka/bootstrap exists (the placeholder value doesn't count as "stored").
+if [[ -z "$bootstrap_server" ]]; then
+  stored="$(kafka_bootstrap)"
+  case "$stored" in ''|*pending-signup*) ;; *) bootstrap_server="$stored" ;; esac
+fi
+
+[[ -n "$bootstrap_server" ]] || wos_die "the Confluent bootstrap server is required on the first deploy.
        Pass --confluent-bootstrap pkc-….us-east-1.aws.confluent.cloud:9092
        (or export WOS_CONFLUENT_BOOTSTRAP). It's the 'bootstrap server' shown on
-       the Confluent cluster's API-key screen (GETTING_STARTED -> Confluent)."
+       the Confluent cluster's API-key screen (GETTING_STARTED -> Confluent).
+       After the first deploy it's remembered in SSM /wos/kafka/bootstrap."
 
 echo "Deploying all stacks with confluentBootstrap=${bootstrap_server}…"
 echo "(If domainReady=true and the DNS delegation isn't live yet, WosDnsStack will"
