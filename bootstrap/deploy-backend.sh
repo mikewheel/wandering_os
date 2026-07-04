@@ -25,7 +25,7 @@ done
        (or export WOS_CONFLUENT_BOOTSTRAP). It's the 'bootstrap server' shown on
        the Confluent cluster's API-key screen (GETTING_STARTED -> Confluent)."
 
-echo "Deploying all stacks with confluentBootstrap=$bootstrap_server…"
+echo "Deploying all stacks with confluentBootstrap=${bootstrap_server}…"
 echo "(If domainReady=true and the DNS delegation isn't live yet, WosDnsStack will"
 echo " pause on ACM validation — add the NS record from the DNS step to unblock it.)"
 ( cd infra && npx cdk deploy --all --require-approval never \

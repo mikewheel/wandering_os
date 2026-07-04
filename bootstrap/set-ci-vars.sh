@@ -30,7 +30,7 @@ mappings=(
 
 known=" WOS_DEPLOY_ROLE WOS_ARTIFACTS_BUCKET WOS_LEDGER_TABLE WOS_WEB_BUCKET WOS_WEB_DISTRIBUTION WOS_API_URL WOS_MCP_URL "
 wanted=("$@")
-for v in "${wanted[@]}"; do
+for v in "$@"; do
   [[ "$known" == *" $v "* ]] || wos_die "unknown variable '$v'. Known:${known%% }"
 done
 
