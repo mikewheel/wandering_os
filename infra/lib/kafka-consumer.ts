@@ -2,6 +2,7 @@ import { Duration } from 'aws-cdk-lib'
 import { Construct } from 'constructs'
 import * as lambda from 'aws-cdk-lib/aws-lambda'
 import { NodejsFunction, OutputFormat } from 'aws-cdk-lib/aws-lambda-nodejs'
+import { sharpLinuxBundling } from './bundling.js'
 import * as sqs from 'aws-cdk-lib/aws-sqs'
 import * as iam from 'aws-cdk-lib/aws-iam'
 import type * as ec2 from 'aws-cdk-lib/aws-ec2'
@@ -53,16 +54,20 @@ export class KafkaConsumer extends Construct {
       memorySize: props.memorySize ?? 512,
       environment: props.environment,
       vpc: props.vpc,
-      bundling: {
-        format: OutputFormat.ESM,
-        target: 'node22',
-        sourceMap: true,
-        // kafkajs is bundled; the AWS SDK v3 ships in the runtime
-        mainFields: ['module', 'main'],
-        banner:
-          "import { createRequire } from 'module'; const require = createRequire(import.meta.url);",
-        ...(props.nodeModules ? { nodeModules: props.nodeModules } : {}),
-      },
+      bundling: (() => {
+        const base = {
+          format: OutputFormat.ESM,
+          target: 'node22',
+          sourceMap: true,
+          // kafkajs is bundled; the AWS SDK v3 ships in the runtime
+          mainFields: ['module', 'main'],
+          banner:
+            "import { createRequire } from 'module'; const require = createRequire(import.meta.url);",
+          ...(props.nodeModules ? { nodeModules: props.nodeModules } : {}),
+        }
+        // sharp needs its linux-x64 binaries staged regardless of deploy host
+        return props.nodeModules?.includes('sharp') ? sharpLinuxBundling(base) : base
+      })(),
     })
 
     props.kafkaSecret.grantRead(this.fn)
