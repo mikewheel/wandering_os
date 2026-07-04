@@ -55,7 +55,7 @@ export async function buildPublishedTrip(
     opts.endedAtOverride ?? (status === 'archived' ? snapshot.endedAt : null)
 
   // Scrub before simplifying: in-zone points must never influence the output.
-  const scrubbedTrack = scrubTrackPoints(snapshot.track, zones)
+  const scrubbedTrack = scrubTrackPoints(snapshot.track, zones, { collapseMaskRuns: true })
   const coordinates = decimate(scrubbedTrack).map(
     (fix) => [round6(fix.lon), round6(fix.lat)] as [number, number],
   )

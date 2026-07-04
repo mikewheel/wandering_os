@@ -1,4 +1,4 @@
-import { geoOf, pointInAnyZone, uuidFromSha256, type Envelope, type PrivacyZone, type RunFn } from '@wos/shared'
+import { geoOf, uuidFromSha256, zoneVerdict, type Envelope, type PrivacyZone, type RunFn } from '@wos/shared'
 import { renderContext, type ContextEvent } from './context.js'
 import { findGaps, interviewQuestion, pickGap, type AskedGap, type Gap } from './gaps.js'
 import type { ReplyImage } from './images.js'
@@ -20,9 +20,10 @@ export const SYSTEM_PROMPT =
   'Never repeat raw GPS coordinates in your reply.'
 
 function scrubContextCoords(event: ContextEvent, zones: PrivacyZone[]): ContextEvent {
-  if (typeof event.lat === 'number' && typeof event.lon === 'number' && pointInAnyZone(event.lat, event.lon, zones)) {
-    return { ...event, lat: null, lon: null }
-  }
+  if (typeof event.lat !== 'number' || typeof event.lon !== 'number') return event
+  const verdict = zoneVerdict(event.lat, event.lon, zones)
+  if (verdict.kind === 'drop') return { ...event, lat: null, lon: null }
+  if (verdict.kind === 'mask') return { ...event, lat: verdict.lat, lon: verdict.lon }
   return event
 }
 

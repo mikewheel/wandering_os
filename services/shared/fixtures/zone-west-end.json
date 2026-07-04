@@ -1,0 +1,32 @@
+{
+  "_provenance": {
+    "note": "APPROXIMATE hand-traced ring of Boston's West End neighborhood (river/Nashua St -> Charles River Dam Rd -> Causeway/Beverly -> Congress & Sudbury -> Cambridge St -> Charles Circle). Swap for the authoritative BPDA polygon when network egress allows; the schema takes any [lon,lat] ring verbatim.",
+    "authoritative": "https://services.arcgis.com/sFnw0xNflSi8J0uh/arcgis/rest/services/Boston_Neighborhoods/FeatureServer/0/query?where=Name='West End'&outFields=*&outSR=4326&f=geojson",
+    "alternate": "https://data.boston.gov/dataset/bpda-neighborhood-boundaries (field name is lowercase `name` on the BPDA-hosted layer)",
+    "crs": "EPSG:4326, GeoJSON [lon, lat] vertex order"
+  },
+  "zone": {
+    "id": "z-west-end",
+    "name": "West End (Boston)",
+    "kind": "home",
+    "center": { "lat": 42.3651, "lon": -71.0645 },
+    "radiusM": 800,
+    "polygon": [
+      [-71.071, 42.3608],
+      [-71.0703, 42.364],
+      [-71.0688, 42.3663],
+      [-71.0672, 42.3689],
+      [-71.063, 42.3697],
+      [-71.0597, 42.3679],
+      [-71.058, 42.3655],
+      [-71.0583, 42.363],
+      [-71.0602, 42.3607],
+      [-71.0662, 42.3596]
+    ],
+    "maskTo": {
+      "lat": 42.36664,
+      "lon": -71.06196,
+      "name": "North Station commuter rail platform"
+    }
+  }
+}

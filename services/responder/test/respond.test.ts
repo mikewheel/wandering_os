@@ -81,6 +81,33 @@ describe('privacy: in-zone coordinates never reach the model (§7.3 applies to t
     expect(request.context).toContain('37.700') // exterior coords still render
     expect(request.system).toContain('Never repeat raw GPS coordinates')
   })
+
+  it('mask zones relocate in-zone coords to the mask target before prompting', async () => {
+    const { ports, provider } = makePorts({
+      loadZones: vi.fn(async () => [
+        {
+          id: 'z-we',
+          name: 'West End',
+          center: { lat: 37.775, lon: -122.42 },
+          radiusM: 400,
+          kind: 'home' as const,
+          maskTo: { lat: 37.7722, lon: -122.4167, name: 'North Station' },
+        },
+      ]),
+      graphRead: fakeGraph({
+        'RETURN t.name': [
+          { name: 'July 4th · 2026', startedAt: '2026-07-03T21:00:00.000Z', status: 'live', tz: -240 },
+        ],
+        'coalesce(e.lat, g.lat)': [
+          { type: 'note', t: Date.parse('2026-07-04T02:00:00Z'), text: 'laundry attempt', lat: 37.7751, lon: -122.4201 },
+        ],
+      }),
+    })
+    await respond(asking({ text: '@bot how was the night?' }), ports)
+    const request = provider.reply.mock.calls[0]![0]
+    expect(request.context).not.toContain('37.775,') // true in-zone coord never renders
+    expect(request.context).toContain('37.772') // the decoy platform renders instead
+  })
 })
 
 describe('guards (PRD §8.2)', () => {
