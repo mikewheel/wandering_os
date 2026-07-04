@@ -36,7 +36,7 @@ correctness/privacy follow-ups · **P2** enhancements & nice-to-haves.
   test event.** Verify a note round-trips (Outbox → produce → Inbox) before
   relying on it in the field. _Source: PRD §5.8 acceptance._
 
-## Standing infrastructure (one-time, see docs/DEPLOYMENT.md)
+## Standing infrastructure (one-time, see docs/GETTING_STARTED.md)
 
 - [ ] **T-05 · P0 · Confluent Cloud**: Basic cluster us-east-1, create the
   three topics, mint a cluster API key. Put key/secret into
@@ -47,7 +47,7 @@ correctness/privacy follow-ups · **P2** enhancements & nice-to-haves.
 - [ ] **T-07 · P0 · Anthropic API key** with a $10/mo workspace spend cap →
   `WosBotStack` secret. This is the key the `@bot` responder uses.
 - [ ] **T-08 · P1 · Custom domain DNS**: delegate the four name servers from
-  the web stack's `NameServers` output. _Source: docs/DEPLOYMENT.md §4.1._
+  the web stack's `NameServers` output. _Source: docs/GETTING_STARTED.md §4.7._
 
 ## Privacy & correctness follow-ups (this branch surfaced them)
 

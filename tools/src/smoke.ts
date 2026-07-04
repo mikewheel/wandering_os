@@ -28,7 +28,7 @@ async function main(): Promise<void> {
     (name) => !process.env[name],
   )
   if (missing.length > 0) {
-    console.log(`SMOKE SKIPPED — not wired yet (missing: ${missing.join(', ')}). See docs/DEPLOYMENT.md §8.`)
+    console.log(`SMOKE SKIPPED — not wired yet (missing: ${missing.join(', ')}). See docs/GETTING_STARTED.md §9.`)
     return
   }
   const apiUrl = need('WOS_API_URL').replace(/\/$/, '')

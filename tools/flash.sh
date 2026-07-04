@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # tools/flash.sh [Debug|Release] — build, install, launch on the connected iPhone.
 #
-# One-time prerequisites (see docs/FLASHING.md and app/README.md):
+# One-time prerequisites (see docs/GETTING_STARTED.md §6 and app/README.md):
 #   1. Xcode signed into your Apple ID, team selected under Signing & Capabilities.
 #   2. iPhone: Settings → Privacy & Security → Developer Mode → on (reboots).
 #   3. Plug in via USB and "Trust This Computer".
