@@ -6,6 +6,8 @@
 
 **Changelog v1.1 → v1.2:** graph provider is now decision **D-3** with **Neo4j AuraDB Professional as the default** (`graphMode=neptune` preserved as the stay-in-AWS alternative); §16 rewritten as a full **FinOps section** — scenario cost model (lowkey vs viral), provider landscape with verified pricing (graph, Kafka, Flink, Snowflake sidebar), data-transfer map, budgets/monitoring/tagging machinery, monthly review ritual, and a kill-switch runbook.
 
+**Amendment 2026-07-04:** dropped the dedicated **AuraDB Free** CI instance — CI and local integration tests run against an ephemeral **Neo4j 5 testcontainer**; `WOS_GRAPH_URI`/`_USER`/`_PASSWORD` remain an optional override to point a single run at an external graph. Prod is unchanged (AuraDB Professional, D-3).
+
 ---
 
 ## 0. How to use this document
@@ -276,7 +278,7 @@ echo "✈  ${SCHEME} (${CONFIG}) running on ${DEVICE}"
 | `WosFlinkStack` | MSF application (JAR from artifacts bucket) | app **started only while a trip is live** (§11) |
 | `WosCiStack` | GitHub OIDC provider + deploy role (trust-scoped to repo/branch) | permanent |
 
-**Graph provider is decision D-3 (§16.2). Default: Neo4j AuraDB Professional**, provisioned in AWS us-east-1 via the marketplace listing (full Cypher, storage/IO/backup/transfer bundled into the GB price, no VPC needed, credentials in Secrets Manager). An **AuraDB Free** instance is the CI/dev target. `graphMode=neptune` stays fully specced for an all-inside-AWS deployment; if chosen it must be Serverless, never `db.t4g.medium` (T-family instances can't use the DFE statistics that make openCypher perform). No NAT gateways in either mode. Tagging + budgets per §16.6.
+**Graph provider is decision D-3 (§16.2). Default: Neo4j AuraDB Professional**, provisioned in AWS us-east-1 via the marketplace listing (full Cypher, storage/IO/backup/transfer bundled into the GB price, no VPC needed, credentials in Secrets Manager). CI and local integration tests run against an ephemeral **Neo4j testcontainer** — no separate instance to provision. `graphMode=neptune` stays fully specced for an all-inside-AWS deployment; if chosen it must be Serverless, never `db.t4g.medium` (T-family instances can't use the DFE statistics that make openCypher perform). No NAT gateways in either mode. Tagging + budgets per §16.6.
 
 ### 5.2 Decision D-2 — which Kafka
 
@@ -360,7 +362,7 @@ Per message: load envelope → read `TRIP#` state → one openCypher transaction
   `pred = MATCH (t)-[:INCLUDES]->(a:Event) WHERE a.createdAt <= $t RETURN a ORDER BY a.createdAt DESC, a.seq DESC LIMIT 1` (succ symmetric). If `(pred)-[:NEXT]->(succ)` exists, delete it; wire `pred→new→succ` with recomputed `dtSec`. Repeat among `:Geo` nodes for `TRACK` with recomputed `meters` on both new edges. New-earliest event takes over `FIRST`. Same transaction handles `AT` re-anchoring for non-Geo inserts.
 - Type specials: `trip_start` → Trip + FIRST; `trip_end` → endedAt + status archived; `trip_summary` → summary; `bot_reply` → `REPLIES_TO`; `stay` (from `wos.derived.v1`) → `:Event:Stay:Geo:Derived`, INCLUDES/ON only (not spliced into TRACK — a stay spans it).
 
-**Dialect notes for Claude Code:** abstract both providers behind one client in `services/shared/graph.ts`. With `graphMode=aura` (default), use the official `neo4j-driver`; the writer wraps every statement in `session.executeWrite` and gets full Cypher. With `graphMode=neptune`, openCypher is a compliance subset — no APOC, limited functions; HTTPS endpoint `https://<cluster>:8182/opencypher`, params via the `parameters` field, SigV4-signed under IAM auth — so keep queries inside the common subset. Either way, write the integration test against the real always-on instance in hour one (the AuraDB Free CI instance by default), using tripId prefix `test-` + teardown.
+**Dialect notes for Claude Code:** abstract both providers behind one client in `services/shared/graph.ts`. With `graphMode=aura` (default), use the official `neo4j-driver`; the writer wraps every statement in `session.executeWrite` and gets full Cypher. With `graphMode=neptune`, openCypher is a compliance subset — no APOC, limited functions; HTTPS endpoint `https://<cluster>:8182/opencypher`, params via the `parameters` field, SigV4-signed under IAM auth — so keep queries inside the common subset. Either way, write the integration test in hour one against a real Cypher engine — a **Neo4j testcontainer** by default (set `WOS_GRAPH_URI` to point at an external instance instead), using tripId prefix `test-` + teardown.
 
 ### 6.3 Replay
 `tools/replay.ts [--trip --since --reset --dry-run]`: stream `events/**/event.json` from S3 in seq order, re-produce to `wos.events.v1` with header `wos-replay: true`; `--reset` clears `graphed` status for the scope first so the writer reprocesses. The graph remains a disposable projection even though it's now always-on — replay is the disaster-recovery and reprocess-after-schema-change tool.
@@ -706,7 +708,7 @@ For comparison, the v1.1 spec with Neptune Serverless runs ~$20–35/mo higher a
 ### 16.2 D-3 — graph provider (default: **Neo4j AuraDB Professional**)
 
 - **Pricing:** Pro bills hourly by provisioned capacity — smallest instance 1 GB at ~$0.09/hr ≈ $66/mo — and the price **bundles storage, IO, backups, and data transfer** (vs Neptune's unbundled instance+storage+IO model). Minimum 1 GB, single-zone, daily backups with 7-day retention, no SLA — all fine for a blog.
-- **Free tier as CI:** AuraDB Free (limits listed variously as 200k nodes/400k rels or 50k/175k — check the console) is the permanent integration-test target, so CI never touches prod. Free instances pause when idle; add a keep-alive query to the nightly CI run or resume manually.
+- **CI uses a throwaway container, not prod:** integration tests spin up an ephemeral Neo4j 5 testcontainer per run, so CI never touches — or bills — the prod graph, with no shared state to collide across concurrent runs. `WOS_GRAPH_URI` can still point a run at a managed instance if Aura-specific behaviour ever needs validating.
 - **What we gain:** full Cypher (no openCypher-subset landmines), the neo4j-driver ecosystem, deletion of the entire VPC + endpoints from `WosGraphStack` (≈ –$8/mo and much less CDK), a résumé-transferable skill, and an escape from single-cloud gravity.
 - **What we give up:** Neptune's IAM-level read-only enforcement (replaced by `executeRead` read transactions + denylist, §7.1 — RBAC users would need Business Critical at ~$146/GB, not worth it) and single-console AWS billing.
 - **Placement:** provision on **AWS us-east-1** via the marketplace listing so the wire to the λs is short and billing lands on the AWS invoice.
@@ -833,8 +835,9 @@ read the relevant work-block section plus §2–§3 before any task.
   test before its handler logic.
 - Graph dialect follows graphMode: aura (default) = full Cypher via
   neo4j-driver executeRead/executeWrite; neptune = openCypher subset. All
-  access goes through services/shared/graph.ts. Integration tests hit the
-  AuraDB Free CI instance, tripId prefix `test-`, with teardown.
+  access goes through services/shared/graph.ts. Integration tests hit a Neo4j
+  testcontainer (locally and in CI); set WOS_GRAPH_URI to point a run at an
+  external instance instead, tripId prefix `test-`, with teardown.
 - Swift: match existing app style; SwiftUI + SwiftData; no new deps unasked.
 
 ## Commands
@@ -852,7 +855,7 @@ Confluent ESM auth: AWS Lambda self-managed-Kafka event source docs
 ### 18.3 Session prompts (copy-paste)
 
 - **S0:** "Read docs/PRD.md §2, §3, §13, §15. Scaffold the repo layout, CLAUDE.md, justfile, the four workflow skeletons, and services/shared with the zod event schema + golden legacy fixtures. TDD: schema tests first. Everything must build and CI must run green on a trivial PR."
-- **S1:** "Read PRD §2, §3, §5, §6.1–6.2, §16.2. Implement WosCore/Bus/Api/Graph stacks (kafkaMode=confluent, graphMode=aura), produce/consume/zones handlers, archiver, and the graph-writer fast path. I'll provision the AuraDB Pro instance (prod) and Free instance (CI) in the console and hand you the connection secrets. Tests first per §15 (Redpanda testcontainers for the bus path; splice/graph tests against Aura Free). Deploy, then post tools/fixtures/legacy-event.http and show me the trip in the graph."
+- **S1:** "Read PRD §2, §3, §5, §6.1–6.2, §16.2. Implement WosCore/Bus/Api/Graph stacks (kafkaMode=confluent, graphMode=aura), produce/consume/zones handlers, archiver, and the graph-writer fast path. I'll provision the AuraDB Pro instance (prod) in the console and hand you the connection secrets. Tests first per §15 (Redpanda testcontainers for the bus path; splice/graph tests against a Neo4j testcontainer). Deploy, then post tools/fixtures/legacy-event.http and show me the trip in the graph."
 - **S2:** "Read PRD §3 and §4. In app/, implement §4.1–4.7 in order, one commit each, building after each; extract batch policy and zone filter as pure tested types first. Then write tools/flash.sh and app/README.md per §4.8. Flag conflicts with the existing code structure instead of forcing the spec."
 - **S3:** "Read PRD §9. Generate tools/fixtures.ts (live + archived variants), then build web/ against fixtures with your frontend-design skill. The brush-link invariant test and the live follow/detach Playwright test come first."
 - **S4–S9:** same pattern — cite the section, tests first, acceptance checklist green before done.
