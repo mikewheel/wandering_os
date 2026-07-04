@@ -69,19 +69,23 @@ const inScrubZone = (lat: number, lon: number, zones: PrivacyZone[]): boolean =>
   zoneVerdict(lat, lon, zones).kind !== 'clear'
 
 /**
- * §7.3(d): rewrite key-named coordinates that fall in a mask zone to the
- * zone's mask target, at any depth. Only `lat`/`lon` (and the v0.1.0
- * `latitude`/`longitude`) keys are rewritten — anonymous pairs can't be
- * attributed safely and are left for the drop check.
+ * §7.3(a)/(d): rewrite key-named coordinates at any depth. Mask zones relocate
+ * the pair to the mask target; drop zones null it out — the row's non-spatial
+ * content survives, matching the publisher (DECISION, JULY4 report S5: the
+ * public blog already shows a drop-zone note's text with coords:null, so MCP
+ * hiding the whole row protected nothing and made friends see less than the
+ * public). Only `lat`/`lon` (and the v0.1.0 `latitude`/`longitude`) keys are
+ * rewritten — anonymous pairs can't be attributed safely and are left for the
+ * drop check in `containsZoneCoord`, which stays the unweakened final gate.
  */
-export function applyZoneMasks<T>(value: T, zones: PrivacyZone[]): T {
+export function rewriteZoneCoords<T>(value: T, zones: PrivacyZone[]): T {
   if (Array.isArray(value)) {
-    return value.map((item) => applyZoneMasks(item, zones)) as unknown as T
+    return value.map((item) => rewriteZoneCoords(item, zones)) as unknown as T
   }
   if (!isRecord(value)) return value
   const out: Rec = {}
   for (const [key, item] of Object.entries(value)) {
-    out[key] = applyZoneMasks(item, zones)
+    out[key] = rewriteZoneCoords(item, zones)
   }
   const coord = coordOf(out)
   if (coord !== null) {
@@ -91,6 +95,11 @@ export function applyZoneMasks<T>(value: T, zones: PrivacyZone[]): T {
       if (typeof out.lon === 'number') out.lon = verdict.lon
       if (typeof out.latitude === 'number') out.latitude = verdict.lat
       if (typeof out.longitude === 'number') out.longitude = verdict.lon
+    } else if (verdict.kind === 'drop') {
+      if (typeof out.lat === 'number') out.lat = null
+      if (typeof out.lon === 'number') out.lon = null
+      if (typeof out.latitude === 'number') out.latitude = null
+      if (typeof out.longitude === 'number') out.longitude = null
     }
   }
   return out as T
@@ -141,12 +150,15 @@ export function containsZoneCoord(value: unknown, zones: PrivacyZone[]): boolean
 }
 
 /**
- * Mask what can be masked, drop what remains zone-interior (drop zones,
- * unmaskable aliased pairs), strip device keys from the survivors.
+ * Rewrite what can be rewritten (mask-zone coords relocate, drop-zone coords
+ * null out), drop what remains zone-interior (unattributable aliased pairs),
+ * strip device keys from the survivors. `containsZoneCoord` stays in the
+ * pipeline as the final gate: if a rewrite ever misses a key-named pair, the
+ * row still drops rather than leaking.
  */
 export function scrubRows<T>(rows: T[], zones: PrivacyZone[]): T[] {
   return rows
-    .map((row) => applyZoneMasks(row, zones))
+    .map((row) => rewriteZoneCoords(row, zones))
     .filter((row) => !containsZoneCoord(row, zones))
     .map((row) => stripDeviceKeys(row))
 }

@@ -162,7 +162,7 @@ describe('containsZoneCoord — aliasing defense (query_graph column renames)', 
 })
 
 describe('scrubRows', () => {
-  it('drops zone-interior rows and strips device keys from survivors', () => {
+  it('nulls zone-interior coords and strips device keys (S5: rows survive)', () => {
     const rows = [
       { eventId: 'a', ...EXTERIOR, batteryLevel: 0.4 },
       { eventId: 'b', ...INTERIOR },
@@ -170,13 +170,17 @@ describe('scrubRows', () => {
     ]
     expect(scrubRows(rows, ZONES)).toEqual([
       { eventId: 'a', ...EXTERIOR },
+      { eventId: 'b', lat: null, lon: null },
       { eventId: 'c', text: 'no coords' },
     ])
   })
 
-  it('drops rows with nested zone coordinates (query_graph node rows)', () => {
+  it('nulls nested zone coordinates (query_graph node rows) in place', () => {
     const rows = [{ g: { properties: INTERIOR } }, { g: { properties: EXTERIOR } }]
-    expect(scrubRows(rows, ZONES)).toEqual([{ g: { properties: EXTERIOR } }])
+    expect(scrubRows(rows, ZONES)).toEqual([
+      { g: { properties: { lat: null, lon: null } } },
+      { g: { properties: EXTERIOR } },
+    ])
   })
 
   it('returns everything (device-stripped) when there are no zones', () => {
@@ -250,9 +254,11 @@ describe('mask-to-point zones (West End → North Station)', () => {
     expect(scrubRows(rows, MZ)).toEqual([{ fixes: [{ ...MASK }, { ...EXTERIOR }] }])
   })
 
-  it('an overlapping maskless zone wins: the row drops', () => {
+  it('an overlapping maskless zone wins: coords null, never the decoy', () => {
+    // Strictest-first (drop beats mask): the point must NOT relocate to the
+    // mask target; S5 keeps the row but the coordinate pair nulls out.
     const rows = [{ eventId: 'a', ...INTERIOR }]
-    expect(scrubRows(rows, [MASK_ZONE, HOME])).toEqual([])
+    expect(scrubRows(rows, [MASK_ZONE, HOME])).toEqual([{ eventId: 'a', lat: null, lon: null }])
   })
 
   it('LineStrings substitute the mask position and collapse the masked run', () => {
@@ -260,5 +266,50 @@ describe('mask-to-point zones (West End → North Station)', () => {
     const nearCenter = { lat: 40.7002, lon: -74.0001 }
     const coords = [pos(EXTERIOR), pos(INTERIOR), pos(nearCenter), pos(EXTERIOR)]
     expect(scrubLineStringCoords(coords, MZ)).toEqual([pos(EXTERIOR), pos(MASK), pos(EXTERIOR)])
+  })
+})
+
+describe('drop-zone rows keep their content, lose their coordinates (S5)', () => {
+  // DECISION (JULY4 report S5): the publisher shows a drop-zone note's text
+  // with coords:null on the PUBLIC blog; MCP dropping the whole row meant a
+  // friend's agent saw LESS than the public page. Align: keep the row, null
+  // the coordinates. Zone-interior coordinates still never survive.
+  it('keeps text, nulls key-named coords', () => {
+    const rows = [{ eventId: 'a', text: 'porch debrief', ...INTERIOR }]
+    expect(scrubRows(rows, ZONES)).toEqual([
+      { eventId: 'a', text: 'porch debrief', lat: null, lon: null },
+    ])
+  })
+
+  it('nulls nested coords, keeps the row structure', () => {
+    const rows = [{ g: { properties: { ...INTERIOR, kind: 'fix' } } }]
+    expect(scrubRows(rows, ZONES)).toEqual([
+      { g: { properties: { lat: null, lon: null, kind: 'fix' } } },
+    ])
+  })
+
+  it('nulls legacy latitude/longitude keys too', () => {
+    const rows = [{ id: 'b', latitude: INTERIOR.lat, longitude: INTERIOR.lon }]
+    expect(scrubRows(rows, ZONES)).toEqual([{ id: 'b', latitude: null, longitude: null }])
+  })
+
+  it('aliased anonymous pairs still drop the whole row — errs private', () => {
+    const rows = [{ x: INTERIOR.lat, y: INTERIOR.lon, msg: 'caught' }]
+    expect(scrubRows(rows, ZONES)).toEqual([])
+  })
+
+  it('nulls coords AND strips device keys on the same row', () => {
+    const rows = [{ eventId: 'c', ...INTERIOR, idfv: 'X', batteryLevel: 0.5 }]
+    expect(scrubRows(rows, ZONES)).toEqual([{ eventId: 'c', lat: null, lon: null }])
+  })
+
+  it('exterior rows pass through untouched (control)', () => {
+    const rows = [{ eventId: 'd', text: 'fine', ...EXTERIOR }]
+    expect(scrubRows(rows, ZONES)).toEqual(rows)
+  })
+
+  it('boundary counts as inside — coords null (errs private)', () => {
+    const rows = [{ eventId: 'e', ...BOUNDARY }]
+    expect(scrubRows(rows, [BOUNDARY_ZONE])).toEqual([{ eventId: 'e', lat: null, lon: null }])
   })
 })
