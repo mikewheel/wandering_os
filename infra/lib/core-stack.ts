@@ -163,6 +163,14 @@ export class CoreStack extends Stack {
 
     new CfnOutput(this, 'ArchiveBucketName', { value: this.archiveBucket.bucketName })
     new CfnOutput(this, 'AssetsBucketName', { value: this.assetsBucket.bucketName })
+    new CfnOutput(this, 'ArtifactsBucketName', {
+      value: this.artifactsBucket.bucketName,
+      description: 'Set as the WOS_ARTIFACTS_BUCKET GitHub Actions variable',
+    })
+    new CfnOutput(this, 'LedgerTableName', {
+      value: this.ledgerTable.tableName,
+      description: 'Set as the WOS_LEDGER_TABLE GitHub Actions variable',
+    })
 
     applyStandardTags(this)
   }
