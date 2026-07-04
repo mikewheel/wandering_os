@@ -45,14 +45,26 @@ npx cdk deploy --all --require-approval never \
 > `WOS_ARTIFACTS_BUCKET` repo variable, dispatch the `flink` workflow once
 > (uploads the shadowJar), then re-run the backend deploy.
 
-Then fill the secrets the stacks created (placeholders until you do):
+Then fill the secrets the stacks created (placeholders until you do). Each
+`--secret-id` is read straight from its stack's CloudFormation output, so
+there's nothing to copy-paste — fill in the secret **values** only:
 
 ```bash
-aws secretsmanager put-secret-value --secret-id <WosBusStack ConfluentSecret arn> \
+aws secretsmanager put-secret-value \
+  --secret-id "$(aws cloudformation describe-stacks --stack-name WosBusStack \
+    --query "Stacks[0].Outputs[?OutputKey=='KafkaSecretArn'].OutputValue" --output text)" \
   --secret-string '{"username":"<confluent api key>","password":"<confluent api secret>"}'
-aws secretsmanager put-secret-value --secret-id <WosGraphStack AuraSecret arn> \
+
+aws secretsmanager put-secret-value \
+  --secret-id "$(aws cloudformation describe-stacks --stack-name WosGraphStack \
+    --query "Stacks[0].Outputs[?OutputKey=='GraphSecretArn'].OutputValue" --output text)" \
   --secret-string '{"uri":"neo4j+s://….databases.neo4j.io","username":"neo4j","password":"…"}'
-# Anthropic key secret — created by WosBotStack
+
+# Anthropic key (WosBotStack) — stored as the raw key, not JSON
+aws secretsmanager put-secret-value \
+  --secret-id "$(aws cloudformation describe-stacks --stack-name WosBotStack \
+    --query "Stacks[0].Outputs[?OutputKey=='AnthropicSecretArn'].OutputValue" --output text)" \
+  --secret-string '<anthropic api key>'
 ```
 
 Redeploy `WosApiStack WosGraphStack WosBotStack` after updating secrets (env
@@ -95,13 +107,32 @@ in SSM `/wos/tokens`, raw tokens go in your password manager.)
 
 ## 6. GitHub Actions (CI deploys)
 
-`WosCiStack` outputs `DeployRoleArn`. In the repo settings → Variables:
+Set the repo Variables from their stack outputs — these five each map to a
+named CloudFormation output, so `gh` can read them directly (deploy jobs are
+skipped until `WOS_DEPLOY_ROLE` exists):
 
-- `WOS_DEPLOY_ROLE` = that ARN (deploy jobs are skipped until this exists)
-- `WOS_WEB_BUCKET` / `WOS_WEB_DISTRIBUTION` = WosWebStack outputs
-- `WOS_ARTIFACTS_BUCKET` = WosCoreStack output
-- `WOS_API_URL` / `WOS_MCP_URL` / `WOS_LEDGER_TABLE` = WosApiStack /
-  WosMcpStack / WosCoreStack outputs (the post-deploy smoke's targets)
+```bash
+cfnout() { aws cloudformation describe-stacks --stack-name "$1" \
+  --query "Stacks[0].Outputs[?OutputKey=='$2'].OutputValue" --output text; }
+
+gh variable set WOS_DEPLOY_ROLE     --body "$(cfnout WosCiStack  DeployRoleArn)"
+gh variable set WOS_WEB_BUCKET      --body "$(cfnout WosWebStack BlogBucketName)"
+gh variable set WOS_WEB_DISTRIBUTION --body "$(cfnout WosWebStack DistributionId)"
+gh variable set WOS_API_URL         --body "$(cfnout WosApiStack ApiUrl)"
+gh variable set WOS_MCP_URL         --body "$(cfnout WosMcpStack McpUrl)"
+```
+
+Two more the smoke needs — `WOS_ARTIFACTS_BUCKET` and `WOS_LEDGER_TABLE` — come
+from `WosCoreStack`, but that stack does **not** expose them as named outputs
+yet (only auto-keyed CDK cross-stack exports), so `cfnout` can't fetch them.
+Read the physical names from the console (**CloudFormation → WosCoreStack →
+Resources**, the `ArtifactsBucket…` bucket and `LedgerTable…` table) and set
+them manually:
+
+```bash
+gh variable set WOS_ARTIFACTS_BUCKET --body "<artifacts bucket name>"
+gh variable set WOS_LEDGER_TABLE      --body "<ledger table name>"
+```
 
 Plus one **secret**, `WOS_OWNER_TOKEN`, which arms the post-deploy smoke —
 minted in [GETTING_STARTED.md](GETTING_STARTED.md) §2.
@@ -115,10 +146,13 @@ events, and the browser login live in
 ## 8. Post-deploy smoke
 
 ```bash
-WOS_API_URL=https://<api> WOS_OWNER_TOKEN=<token> npm run smoke --workspace tools
+WOS_API_URL="$(aws cloudformation describe-stacks --stack-name WosApiStack \
+  --query "Stacks[0].Outputs[?OutputKey=='ApiUrl'].OutputValue" --output text)" \
+  WOS_OWNER_TOKEN=<token> npm run smoke --workspace tools
 ```
 
 POSTs a fixture event, polls the ledger to `graphed`, asserts via MCP, cleans up (§15).
+(`ApiUrl` is the raw execute-api endpoint; swap in `ApiCustomDomain` once §4.1 is live.)
 
 ## 9. Flink lifecycle (only while a trip is live)
 
