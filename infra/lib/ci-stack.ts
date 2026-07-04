@@ -49,6 +49,18 @@ export class CiStack extends Stack {
     )
     deployRole.addToPolicy(
       new iam.PolicyStatement({
+        // The backend deploy re-passes the Confluent broker from its SSM home
+        // (single source of truth) as cdk context — read runs AS this role,
+        // before any cdk-* role is assumed. Without it the resolve step fails
+        // and (before it failed loudly) a deploy silently reverted the bus to
+        // the signup placeholder.
+        sid: 'ReadKafkaBootstrapParam',
+        actions: ['ssm:GetParameter'],
+        resources: [`arn:aws:ssm:${this.region}:${this.account}:parameter/wos/kafka/bootstrap`],
+      }),
+    )
+    deployRole.addToPolicy(
+      new iam.PolicyStatement({
         sid: 'WebAndArtifactSync',
         actions: [
           's3:PutObject',
