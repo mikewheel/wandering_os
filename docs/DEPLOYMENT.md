@@ -47,6 +47,13 @@ tested. Order matters.
      consumer group (`wos-archiver`, `wos-graph-writer[-derived]`,
      `wos-responder`, `wos-live-publisher[-derived]`, `wos-flink`).
 
+   **Pick Global access, not Granular.** When the wizard asks for the key's
+   scope, *Granular access* ties the key to a single resource and its picker
+   only takes one concrete topic — it can't express the `wos.` prefix (don't
+   create a throwaway topic to get past that screen). *Global access* grants
+   nothing on its own; the owning principal's ACLs/RBAC (above) are what
+   authorize it. Choose Global for either account type.
+
 ## 2. Neo4j AuraDB (D-3 default)
 
 1. console.neo4j.io → new **AuraDB Professional** instance, 1 GB, **AWS us-east-1** (≈$66/mo — §16.2). Save the connection URI + password.
