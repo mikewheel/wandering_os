@@ -18,6 +18,13 @@ export const CANONICAL_TYPES = [
   'trip_start',
   'trip_end',
   'trip_summary',
+  // Intentional-silence markers (JULY4 report S6): client button → the
+  // interview gap-finder treats the paused span as deliberate, not a gap.
+  'trip_pause',
+  'trip_resume',
+  // Apple Watch / HealthKit-shaped capture (S9). Coordinates in meta make it
+  // :Geo like any content event; health metrics stay in meta, out of the graph.
+  'workout',
   'bot_reply',
   'stay',
 ] as const

@@ -14,6 +14,9 @@ const MODALITY: Record<CanonicalType, string> = {
   trip_start: 'Marker',
   trip_end: 'Marker',
   trip_summary: 'Marker',
+  trip_pause: 'Marker',
+  trip_resume: 'Marker',
+  workout: 'Workout',
   bot_reply: 'Reply',
   stay: 'Stay',
 }
@@ -60,6 +63,9 @@ export function nodePropsFor(env: Envelope): NodeProps {
   if (typeof env.meta.s3Key === 'string') props.s3Key = env.meta.s3Key
   if (typeof env.meta.mime === 'string') props.mime = env.meta.mime
   if (typeof env.meta.durationMin === 'number') props.durationMin = env.meta.durationMin
+  // Workouts carry their activity kind; health metrics (heart rate, kcal…)
+  // stay in meta and never become node properties (§6.1 allowlist).
+  if (typeof env.meta.activityType === 'string') props.activityType = env.meta.activityType
   // Interview replies carry the gap they asked about (§8.1) so repeat
   // invocations can discover already-asked gaps from Reply nodes.
   if (typeof env.meta.gapStart === 'string') props.gapStart = env.meta.gapStart

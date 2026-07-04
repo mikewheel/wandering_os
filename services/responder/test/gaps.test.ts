@@ -142,3 +142,54 @@ describe('interviewQuestion — one concrete question naming the gap timestamps'
     expect(question).toContain('2026-06-29 09:00')
   })
 })
+
+describe('paused spans are intentional silence (JULY4 report S6)', () => {
+  const pausedTrip: GapEvent[] = [
+    { eventId: 'p01', type: 'note', t: at('2026-07-04T14:00:00Z'), text: 'pie in the sky', lat: 41.5265, lon: -70.6712 },
+    { eventId: 'p02', type: 'trip_pause', t: at('2026-07-04T14:05:00Z') },
+    // 2 h of deliberate coffee-shop stillness — NOT a gap
+    { eventId: 'p03', type: 'trip_resume', t: at('2026-07-04T16:05:00Z') },
+    { eventId: 'p04', type: 'note', t: at('2026-07-04T16:10:00Z'), text: 'back on the path', lat: 41.5301, lon: -70.6689 },
+  ]
+
+  it('a 2 h pause→resume silence is not a temporal gap', () => {
+    expect(findGaps(pausedTrip)).toHaveLength(0)
+  })
+
+  it('silence following a pause is intentional even if resume never came', () => {
+    const noResume: GapEvent[] = [
+      { eventId: 'q1', type: 'trip_pause', t: at('2026-07-04T14:05:00Z') },
+      { eventId: 'q2', type: 'note', t: at('2026-07-04T17:00:00Z'), text: 'oops, forgot to resume' },
+    ]
+    expect(findGaps(noResume)).toHaveLength(0)
+  })
+
+  it('a >2 km jump across a paused span is not a jump gap', () => {
+    const pausedJump: GapEvent[] = [
+      { eventId: 'r1', type: 'location', t: at('2026-07-04T14:00:00Z'), lat: 41.5265, lon: -70.6712 },
+      { eventId: 'r2', type: 'trip_pause', t: at('2026-07-04T14:05:00Z') },
+      { eventId: 'r3', type: 'trip_resume', t: at('2026-07-04T14:50:00Z') },
+      { eventId: 'r4', type: 'location', t: at('2026-07-04T15:00:00Z'), lat: 41.5741, lon: -70.6255 }, // ~6.6 km away
+    ]
+    expect(findGaps(pausedJump).filter((g) => g.kind === 'jump')).toHaveLength(0)
+  })
+
+  it('an unpaused 2 h silence still gapes (control)', () => {
+    const control: GapEvent[] = [
+      { eventId: 's1', type: 'note', t: at('2026-07-04T14:00:00Z'), text: 'a' },
+      { eventId: 's2', type: 'note', t: at('2026-07-04T16:05:00Z'), text: 'b' },
+    ]
+    expect(findGaps(control)).toHaveLength(1)
+  })
+})
+
+describe('workout counts as capture (JULY4 report S9)', () => {
+  it('a >2 km hop with a workout between the fixes is not a jump gap', () => {
+    const bikePath: GapEvent[] = [
+      { eventId: 'w1', type: 'location', t: at('2026-07-04T15:00:00Z'), lat: 41.5741, lon: -70.6255 },
+      { eventId: 'w2', type: 'workout', t: at('2026-07-04T15:20:00Z'), text: 'Shining Sea ride' },
+      { eventId: 'w3', type: 'location', t: at('2026-07-04T15:40:00Z'), lat: 41.5265, lon: -70.6712 }, // ~6.6 km
+    ]
+    expect(findGaps(bikePath).filter((g) => g.kind === 'jump')).toHaveLength(0)
+  })
+})
