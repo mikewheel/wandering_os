@@ -21,7 +21,7 @@ token="$(printf '%s\n' "$mint_out" | sed -n 's/^token (shown once[^:]*: *//p' | 
 [[ -n "$token" ]] || wos_die "couldn't parse the minted token from mint-token output."
 
 echo "Storing it in the responder's secret + redeploying WosBotStack…"
-aws secretsmanager put-secret-value --secret-id "$arn" --secret-string "$token" >/dev/null
+aws secretsmanager put-secret-value --secret-id "$arn" --secret-string="$token" >/dev/null
 unset token mint_out
 ( cd infra && npx cdk deploy WosBotStack --require-approval never )
 

@@ -30,7 +30,7 @@ kv_json() { # kv_json k1 v1 k2 v2 … -> {"k1":"v1",…}; jq-escaped when jq exi
   fi
 }
 
-put() { aws secretsmanager put-secret-value --secret-id "$1" --secret-string "$2" >/dev/null; }
+put() { aws secretsmanager put-secret-value --secret-id "$1" --secret-string="$2" >/dev/null; }
 
 # --- Confluent Kafka API key -> WosBusStack / KafkaSecretArn ----------------
 kafka_arn="$(cfnout WosBusStack KafkaSecretArn)"
