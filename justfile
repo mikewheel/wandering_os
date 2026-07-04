@@ -48,17 +48,13 @@ bootstrap-smoke:
     bootstrap/smoke.sh
 # ────────────────────────────────────────────────────────────────────────────
 
-# Deploy the permanent core stacks (S3, DynamoDB, SSM)
-deploy-core:
-    cd infra && npx cdk deploy WosCoreStack --require-approval never
-
-# Deploy the API + bus + graph stacks
-deploy-api:
-    cd infra && npx cdk deploy WosBusStack WosApiStack WosGraphStack --require-approval never
-
-# Deploy everything
-deploy-all:
-    cd infra && npx cdk deploy --all --require-approval never
+# Deploying the stacks — one path per phase, on purpose:
+#   • First deploy / break-glass → the `bootstrap-*` recipes above (guarded,
+#     ordered, account-checked). See docs/GETTING_STARTED.md.
+#   • Every change after go-live → merge to main; CI (.github/workflows) runs
+#     `cdk deploy --all` through the OIDC role.
+# No hand-run `cdk deploy` recipe lives here: it would skip the account guard
+# and drift from what CI ships. Use the bootstrap recipes or let CI deploy.
 
 # Start the Flink app for a live trip (billed while running)
 live-up:

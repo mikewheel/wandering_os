@@ -764,7 +764,7 @@ Rule of thumb: at KB envelopes and ≤ 2 MB compressed photos, transfer is noise
 
 ### 16.8 Security
 
-32-byte random tokens stored as SHA-256 hashes in SSM; owner vs friend roles; friends reach only the MCP λ; graph creds (Aura) or IAM auth (Neptune) per D-3; buckets private behind CloudFront OAC; Anthropic + Confluent + Aura credentials in Secrets Manager; no secrets in repo or CDK context; GitHub deploys via OIDC only. Ops commands: `just deploy-core | deploy-api | live-up | live-down | replay | publish --trip | mint-token | cost-report | flash`. One structured JSON logger in `services/shared`.
+32-byte random tokens stored as SHA-256 hashes in SSM; owner vs friend roles; friends reach only the MCP λ; graph creds (Aura) or IAM auth (Neptune) per D-3; buckets private behind CloudFront OAC; Anthropic + Confluent + Aura credentials in Secrets Manager; no secrets in repo or CDK context; GitHub deploys via OIDC only (routine deploys ship via CI on merge to main; first deploy / break-glass is the `just bootstrap-*` recipes). Ops commands: `just live-up | live-down | replay | publish --trip | mint-token | cost-report | flash`. One structured JSON logger in `services/shared`.
 
 ---
 
@@ -838,7 +838,8 @@ read the relevant work-block section plus §2–§3 before any task.
 - Swift: match existing app style; SwiftUI + SwiftData; no new deps unasked.
 
 ## Commands
-just deploy-core | deploy-api | live-up | live-down | replay | publish --trip <id> | flash
+Deploy: just bootstrap-* for the first deploy / break-glass (GETTING_STARTED); every change after go-live ships via CI on merge to main.
+just live-up | live-down | replay | publish --trip <id> | flash
 npm test --workspaces · cd web && npm run dev · ./gradlew -p flink test
 
 ## Verify against docs (don't trust memory)
