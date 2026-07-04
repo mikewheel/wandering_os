@@ -9,6 +9,45 @@ default:
 test:
     npm test --workspaces --if-present
 
+# ──── bootstrap: one-time go-live ───────────────────────────────────────────
+# Wraps the operator steps that take a clean AWS account to a live trip. Run in
+# this order — each recipe prints the next. The full narrative plus the manual
+# console steps (signups, DNS delegation, owner token) is docs/GETTING_STARTED.md.
+
+# Verify local tooling + AWS/GitHub access before a first deploy (read-only)
+bootstrap-preflight:
+    bootstrap/preflight.sh
+
+# Deploy the permanent core + CI stacks (unblocks the CI role + Flink upload)
+bootstrap-deploy-core:
+    bootstrap/deploy-core.sh
+
+# Push CloudFormation outputs into GitHub Actions repo variables (idempotent;
+# pass names to set a subset, e.g. `just bootstrap-ci-vars WOS_ARTIFACTS_BUCKET`)
+bootstrap-ci-vars *VARS:
+    bootstrap/set-ci-vars.sh {{VARS}}
+
+# Dispatch the flink workflow to build + upload the first shadowJar
+bootstrap-flink-jar:
+    bootstrap/dispatch-flink-jar.sh
+
+# Deploy the full backend (pass --confluent-bootstrap <server:9092>)
+bootstrap-deploy-backend *ARGS:
+    bootstrap/deploy-backend.sh {{ARGS}}
+
+# Fill the Confluent / AuraDB / Anthropic secrets, then redeploy their stacks
+bootstrap-secrets:
+    bootstrap/put-secrets.sh
+
+# Mint the responder's own owner token into its secret + redeploy the bot
+bootstrap-responder-token:
+    bootstrap/set-responder-token.sh
+
+# Post-deploy smoke: POST a fixture, poll to graphed, assert via MCP
+bootstrap-smoke:
+    bootstrap/smoke.sh
+# ────────────────────────────────────────────────────────────────────────────
+
 # Deploy the permanent core stacks (S3, DynamoDB, SSM)
 deploy-core:
     cd infra && npx cdk deploy WosCoreStack --require-approval never

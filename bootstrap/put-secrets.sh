@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# bootstrap/put-secrets.sh — fill the three Secrets Manager secrets the stacks
+# created as placeholders (Confluent Kafka API key, AuraDB connection, Anthropic
+# key), then redeploy the stacks whose λ env vars resolve them at deploy time.
+# Each --secret-id is read straight from its stack output (nothing to paste but
+# the values); values are read from a hidden prompt, never echoed, and never
+# land in your shell history. `just bootstrap-secrets`.
+set -euo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+# shellcheck source=bootstrap/_common.sh
+source bootstrap/_common.sh
+require_aws
+
+ask() { # ask <prompt> -> echoes the (hidden) entered value on stdout
+  local val=""
+  read -rsp "$1" val </dev/tty
+  echo >&2                       # newline after the hidden input, on stderr
+  printf '%s' "$val"
+}
+
+kv_json() { # kv_json k1 v1 k2 v2 … -> {"k1":"v1",…}; jq-escaped when jq exists
+  if command -v jq >/dev/null 2>&1; then
+    local out='{}'
+    while [[ $# -gt 0 ]]; do out="$(jq -c --arg k "$1" --arg v "$2" '. + {($k):$v}' <<<"$out")"; shift 2; done
+    printf '%s' "$out"
+  else
+    local sep='' out='{'
+    while [[ $# -gt 0 ]]; do out+="${sep}\"$1\":\"$2\""; sep=','; shift 2; done
+    printf '%s}' "$out"
+  fi
+}
+
+put() { aws secretsmanager put-secret-value --secret-id "$1" --secret-string "$2" >/dev/null; }
+
+# --- Confluent Kafka API key -> WosBusStack / KafkaSecretArn ----------------
+kafka_arn="$(cfnout WosBusStack KafkaSecretArn)"
+[[ -n "$kafka_arn" ]] || wos_die "WosBusStack.KafkaSecretArn not found — deploy the backend first."
+echo "== Confluent Kafka API key (WosBusStack) =="
+k_user="$(ask '  API key:    ')"
+k_pass="$(ask '  API secret: ')"
+put "$kafka_arn" "$(kv_json username "$k_user" password "$k_pass")"
+echo "  stored."
+
+# --- AuraDB connection -> WosGraphStack / GraphSecretArn --------------------
+graph_arn="$(cfnout WosGraphStack GraphSecretArn)"
+[[ -n "$graph_arn" ]] || wos_die "WosGraphStack.GraphSecretArn not found — deploy the backend first."
+echo "== Neo4j AuraDB connection (WosGraphStack) =="
+g_uri="$(ask '  URI (neo4j+s://…): ')"
+g_user="$(ask '  username [neo4j]:  ')"; g_user="${g_user:-neo4j}"
+g_pass="$(ask '  password:          ')"
+put "$graph_arn" "$(kv_json uri "$g_uri" username "$g_user" password "$g_pass")"
+echo "  stored."
+
+# --- Anthropic key -> WosBotStack / AnthropicSecretArn (raw string, not JSON)
+anthropic_arn="$(cfnout WosBotStack AnthropicSecretArn)"
+[[ -n "$anthropic_arn" ]] || wos_die "WosBotStack.AnthropicSecretArn not found — deploy the backend first."
+echo "== Anthropic API key (WosBotStack) =="
+a_key="$(ask '  API key (sk-ant-…): ')"
+put "$anthropic_arn" "$a_key"
+echo "  stored."
+
+# Don't leave secret material sitting in the environment longer than needed.
+unset k_user k_pass g_uri g_user g_pass a_key
+
+echo
+echo "Redeploying the stacks that read these at deploy time…"
+( cd infra && npx cdk deploy WosApiStack WosGraphStack WosBotStack --require-approval never )
+
+echo
+echo "Secrets filled + stacks redeployed."
+echo "Next: the responder still needs its own owner token — 'just bootstrap-responder-token'."
