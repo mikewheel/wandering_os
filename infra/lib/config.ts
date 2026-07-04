@@ -3,7 +3,11 @@ import type { App } from 'aws-cdk-lib'
 export interface WosConfig {
   kafkaMode: 'confluent' | 'selfhost'
   graphMode: 'aura' | 'neptune'
-  /** Confluent bootstrap servers — set after signup via `-c confluentBootstrap=…` or cdk.context.json. */
+  /** Confluent bootstrap servers. Seeded on the first backend deploy via
+   *  `--confluent-bootstrap`; thereafter every deploy path re-passes it from SSM
+   *  `/wos/kafka/bootstrap` (bootstrap/_common.sh `kafka_bootstrap_ctx`, and the
+   *  CI backend workflow) so a partial `cdk deploy` never reverts it to the
+   *  placeholder default below. */
   confluentBootstrap: string
   alertEmail: string
   budgetUsd: number
