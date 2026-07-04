@@ -41,9 +41,9 @@ correctness/privacy follow-ups · **P2** enhancements & nice-to-haves.
 - [ ] **T-05 · P0 · Confluent Cloud**: Basic cluster us-east-1, create the
   three topics, mint a cluster API key. Put key/secret into
   `WosBusStack ConfluentSecret`.
-- [ ] **T-06 · P0 · Neo4j AuraDB**: one Professional (prod) + one Free (CI/dev)
-  instance. Put URI/password into `WosGraphStack AuraSecret`; set
-  `WOS_GRAPH_URI`/`_USER`/`_PASSWORD` repo secrets for the Free CI instance.
+- [ ] **T-06 · P0 · Neo4j AuraDB**: one Professional (prod) instance. Put
+  URI/password into `WosGraphStack AuraSecret`. (CI + local tests use a Neo4j
+  testcontainer — no Free instance needed.)
 - [ ] **T-07 · P0 · Anthropic API key** with a $10/mo workspace spend cap →
   `WosBotStack` secret. This is the key the `@bot` responder uses.
 - [ ] **T-08 · P1 · Custom domain DNS**: delegate the four name servers from

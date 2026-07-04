@@ -186,12 +186,13 @@ hold these values; you fill them in §4.6, so keep the keys handy.
 
 ### 3.2 Neo4j AuraDB
 
-1. console.neo4j.io → new **AuraDB Professional** instance, 1 GB, **AWS
-   us-east-1** (≈$66/mo — PRD §16.2). Save the connection URI + password (they
-   go into `WosGraphStack`'s secret in §4.6).
-2. Also create an **AuraDB Free** instance — the CI/dev integration target
-   (local tests use a Neo4j testcontainer instead; the Free instance is for CI
-   without Docker or for `WOS_GRAPH_URI`-pointed runs).
+console.neo4j.io → new **AuraDB Professional** instance, 1 GB, **AWS
+us-east-1** (≈$66/mo — PRD §16.2). Save the connection URI + password (they
+go into `WosGraphStack`'s secret in §4.6).
+
+CI and local integration tests run against a throwaway Neo4j testcontainer, so
+no separate instance is needed for them. (To point a single test run at an
+external graph instead, set `WOS_GRAPH_URI`/`_USER`/`_PASSWORD`.)
 
 ### 3.3 Anthropic
 

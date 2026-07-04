@@ -36,8 +36,8 @@ task.
 - Graph dialect follows `graphMode`: `aura` (default) = full Cypher via
   neo4j-driver executeRead/executeWrite; `neptune` = openCypher subset. All
   access goes through `services/shared/src/graph.ts`. Integration tests hit a
-  Neo4j testcontainer locally / the AuraDB Free CI instance when
-  `WOS_GRAPH_URI` is set, tripId prefix `test-`, with teardown.
+  Neo4j testcontainer (locally and in CI); set `WOS_GRAPH_URI` to point a run
+  at an external instance instead, tripId prefix `test-`, with teardown.
 - Swift: match existing app style; SwiftUI + SwiftData; no new deps unasked.
   The Xcode project uses synchronized folders — new Swift files under
   `app/BasicEventProducer/` are picked up automatically.
