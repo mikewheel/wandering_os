@@ -9,17 +9,52 @@ default:
 test:
     npm test --workspaces --if-present
 
-# Deploy the permanent core stacks (S3, DynamoDB, SSM)
-deploy-core:
-    cd infra && npx cdk deploy WosCoreStack --require-approval never
+# ──── bootstrap: one-time go-live ───────────────────────────────────────────
+# Wraps the operator steps that take a clean AWS account to a live trip. Run in
+# this order — each recipe prints the next. The full narrative plus the manual
+# console steps (signups, DNS delegation, owner token) is docs/GETTING_STARTED.md.
 
-# Deploy the API + bus + graph stacks
-deploy-api:
-    cd infra && npx cdk deploy WosBusStack WosApiStack WosGraphStack --require-approval never
+# Verify local tooling + AWS/GitHub access before a first deploy (read-only)
+bootstrap-preflight:
+    bootstrap/preflight.sh
 
-# Deploy everything
-deploy-all:
-    cd infra && npx cdk deploy --all --require-approval never
+# Deploy the permanent core + CI stacks (unblocks the CI role + Flink upload)
+bootstrap-deploy-core:
+    bootstrap/deploy-core.sh
+
+# Push CloudFormation outputs into GitHub Actions repo variables (idempotent;
+# pass names to set a subset, e.g. `just bootstrap-ci-vars WOS_ARTIFACTS_BUCKET`)
+bootstrap-ci-vars *VARS:
+    bootstrap/set-ci-vars.sh {{VARS}}
+
+# Dispatch the flink workflow to build + upload the first shadowJar
+bootstrap-flink-jar:
+    bootstrap/dispatch-flink-jar.sh
+
+# Deploy the full backend (pass --confluent-bootstrap <server:9092>)
+bootstrap-deploy-backend *ARGS:
+    bootstrap/deploy-backend.sh {{ARGS}}
+
+# Fill the Confluent / AuraDB / Anthropic secrets, then redeploy their stacks
+bootstrap-secrets:
+    bootstrap/put-secrets.sh
+
+# Mint the responder's own owner token into its secret + redeploy the bot
+bootstrap-responder-token:
+    bootstrap/set-responder-token.sh
+
+# Post-deploy smoke: POST a fixture, poll to graphed, assert via MCP
+bootstrap-smoke:
+    bootstrap/smoke.sh
+# ────────────────────────────────────────────────────────────────────────────
+
+# Deploying the stacks — one path per phase, on purpose:
+#   • First deploy / break-glass → the `bootstrap-*` recipes above (guarded,
+#     ordered, account-checked). See docs/GETTING_STARTED.md.
+#   • Every change after go-live → merge to main; CI (.github/workflows) runs
+#     `cdk deploy --all` through the OIDC role.
+# No hand-run `cdk deploy` recipe lives here: it would skip the account guard
+# and drift from what CI ships. Use the bootstrap recipes or let CI deploy.
 
 # Start the Flink app for a live trip (billed while running)
 live-up:

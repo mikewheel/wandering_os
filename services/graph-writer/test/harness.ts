@@ -23,8 +23,8 @@ export interface Harness {
 /**
  * Integration harness (PRD §6.2 dialect note): a real always-on Cypher engine.
  * Locally + CI this is a Neo4j 5 container; set WOS_GRAPH_URI/USER/PASSWORD to
- * point at the AuraDB Free CI instance instead (tripId prefix `test-` +
- * teardown still applies).
+ * point at an external instance instead (tripId prefix `test-` + teardown
+ * still applies).
  */
 export async function startHarness(): Promise<Harness> {
   let container: StartedNeo4jContainer | undefined

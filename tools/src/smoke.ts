@@ -28,7 +28,7 @@ async function main(): Promise<void> {
     (name) => !process.env[name],
   )
   if (missing.length > 0) {
-    console.log(`SMOKE SKIPPED — not wired yet (missing: ${missing.join(', ')}). See docs/DEPLOYMENT.md §8.`)
+    console.log(`SMOKE SKIPPED — not wired yet (missing: ${missing.join(', ')}). See docs/GETTING_STARTED.md §9.`)
     return
   }
   const apiUrl = need('WOS_API_URL').replace(/\/$/, '')
@@ -69,19 +69,30 @@ async function main(): Promise<void> {
   }
   console.log(`✓ produced ${envelope.eventId}`)
 
-  // 2. poll the ledger to graphed (archiver + graph-writer both ran)
+  // 2. poll the ledger until the graph-writer has marked it graphed. Field
+  //    ownership (PRD §5.7): the produce pipeline owns `status` (which stays
+  //    'produced'), the archiver owns `archivedAt`, and the graph-writer owns
+  //    `graphedAt`. "Graphed" is the presence of graphedAt — no consumer ever
+  //    sets status to 'graphed', so poll that marker, not status.
   const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}))
   const key = { pk: `EV#${envelope.eventId}`, sk: 'META' }
+  let graphedAt: string | undefined
   let status: string | undefined
+  let archivedAt: string | undefined
   const deadline = Date.now() + 90_000
   while (Date.now() < deadline) {
-    const item = await ddb.send(new GetCommand({ TableName: ledgerTable, Key: key }))
-    status = item.Item?.status as string | undefined
-    if (status === 'graphed') break
+    const { Item } = await ddb.send(new GetCommand({ TableName: ledgerTable, Key: key }))
+    graphedAt = Item?.graphedAt as string | undefined
+    status = Item?.status as string | undefined
+    archivedAt = Item?.archivedAt as string | undefined
+    if (graphedAt) break
     await sleep(3000)
   }
-  if (status !== 'graphed') {
-    throw new Error(`ledger status is '${status ?? 'missing'}' after 90 s — check consumer lag/DLT`)
+  if (!graphedAt) {
+    throw new Error(
+      `ledger not graphed after 90 s (status=${status ?? 'missing'}, ` +
+        `archivedAt=${archivedAt ?? 'none'}) — check consumer lag/DLT`,
+    )
   }
   console.log('✓ ledger reached graphed')
 

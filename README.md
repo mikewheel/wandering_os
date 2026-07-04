@@ -9,8 +9,8 @@ archives import retroactively as first-class trips.
 
 Full spec: **[docs/PRD.md](docs/PRD.md)** (v1.2) · working agreements:
 [CLAUDE.md](CLAUDE.md) · graph queries: [docs/queries.md](docs/queries.md) ·
-go-live: [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) · day-2 (tokens, logins,
-first trip): [docs/GETTING_STARTED.md](docs/GETTING_STARTED.md)
+go-live + day-2 — deploy, tokens, logins, first trip:
+[docs/GETTING_STARTED.md](docs/GETTING_STARTED.md)
 
 ```
 phone → POST /v1/produce → Kafka wos.events.v1 ─┬→ archiver → S3 (system of record)
@@ -47,10 +47,9 @@ cd web && npm run dev         # the viewer against committed fixtures — fully 
 tools/flash.sh                # build + install + launch on a connected iPhone
 ```
 
-Deploying for real (Confluent + AuraDB + AWS) is a ~30-minute operator
-runbook: [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md). Everything after the
-deploy — tokens, phone/browser login, the first trip — is
-[docs/GETTING_STARTED.md](docs/GETTING_STARTED.md).
+Deploying for real (Confluent + AuraDB + AWS), and everything after the
+deploy — tokens, phone/browser login, the first trip — is one operator
+runbook: [docs/GETTING_STARTED.md](docs/GETTING_STARTED.md).
 
 ## Ask Mike's trips anything (friends)
 
@@ -78,5 +77,4 @@ All work blocks WB-1 … WB-8 are implemented and tested. **WB-9 (on-device
 intelligence) is deliberately not built** — it requires Apple Intelligence
 hardware (iPhone 15 Pro+); the envelope fields it needs (`meta.draftCaption`,
 `meta.tags`) are already reserved. First deploy + the SF-outbox drain are
-operator steps (see the runbook, then
-[docs/GETTING_STARTED.md](docs/GETTING_STARTED.md)).
+operator steps ([docs/GETTING_STARTED.md](docs/GETTING_STARTED.md)).

@@ -66,7 +66,7 @@ open app/BasicEventProducer.xcodeproj
 Select your iPhone in the run-destination bar (next to the scheme selector),
 then **⌘R**. If signing complains, pick your team under the target's
 Signing & Capabilities tab. Full walkthrough (free Apple ID, Developer Mode,
-cert trust, limits): [`../docs/FLASHING.md`](../docs/FLASHING.md).
+cert trust, limits): [docs/GETTING_STARTED.md §6](../docs/GETTING_STARTED.md).
 
 ## Quick start without a backend
 

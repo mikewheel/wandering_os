@@ -36,15 +36,18 @@ task.
 - Graph dialect follows `graphMode`: `aura` (default) = full Cypher via
   neo4j-driver executeRead/executeWrite; `neptune` = openCypher subset. All
   access goes through `services/shared/src/graph.ts`. Integration tests hit a
-  Neo4j testcontainer locally / the AuraDB Free CI instance when
-  `WOS_GRAPH_URI` is set, tripId prefix `test-`, with teardown.
+  Neo4j testcontainer (locally and in CI); set `WOS_GRAPH_URI` to point a run
+  at an external instance instead, tripId prefix `test-`, with teardown.
 - Swift: match existing app style; SwiftUI + SwiftData; no new deps unasked.
   The Xcode project uses synchronized folders — new Swift files under
   `app/BasicEventProducer/` are picked up automatically.
 
 ## Commands
 
-- `just deploy-core | deploy-api | live-up | live-down | replay | publish --trip <id> | flash`
+- Deploy: `just bootstrap-*` for the first deploy / break-glass (see
+  docs/GETTING_STARTED.md); every change after go-live ships via CI on merge to
+  main. No hand-run `cdk deploy` recipe — it would skip the account guard.
+- `just live-up | live-down | replay | publish --trip <id> | flash`
 - `npm test --workspaces` · `cd web && npm run dev` · `./gradlew -p flink test`
 
 ## Verify against docs (don't trust memory)
