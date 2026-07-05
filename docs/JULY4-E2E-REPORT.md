@@ -56,6 +56,25 @@ built TDD (failing tests → implementation, all four exit layers):
 
 ## Seams found (ranked)
 
+> **Status update (2026-07-05, PR "live-publisher sharp + seams"):**
+> **S1 ✅ fixed** (server version guard + UUID fixture id + per-zone-tolerant
+> client decode + `{zones}` push body — the app's bare-array PUT had never
+> matched `zoneListSchema` at all) · **S2 ✅ fixed** (client polygon +
+> maskTo-zones-upload rule) · **S3 deferred** (design stands) ·
+> **S4 deferred** (enhancement scaffolding below) · **S5 ✅ decided+fixed**
+> (MCP keeps drop-zone rows, coords null — matches the publisher; `where_at`
+> still answers with the nearest *visible* fix) · **S6 ✅ fixed**
+> (`trip_pause`/`trip_resume` markers; gap-finder skips paused spans) ·
+> **S7 ✅ decided** (llm_exchange stays unpublished — documented at the
+> whitelist) · **S8 deferred** (design below) · **S9 ✅ fixed** (`workout`
+> type, `:Geo` when coords present; health metrics never surface) ·
+> **S10 open** (batch attachments — known limitation) · **S11 ✅ fixed**
+> (CI runs `--coverage`; shared's graph client is tested against a real
+> Neo4j + a mocked Neptune). Also fixed along the way, same PR: sharp
+> Lambda bundles are deploy-host independent (the live-publisher DLT
+> spiral), and the CI broker-resolve fails loudly instead of silently
+> reverting the bus to the signup placeholder.
+
 ### S1 — The shipped app will reject the new zone list, then clobber it (data loss)
 `PrivacyZone.swift` decodes `id` as `UUID`. Any zone with a non-UUID id makes
 `parseZoneList` return nil for the WHOLE list; `pull()` silently keeps the
