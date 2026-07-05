@@ -50,12 +50,12 @@ export class ApiStack extends Stack {
         WOS_LEDGER_TABLE: props.core.ledgerTable.tableName,
         WOS_TOKENS_PARAM: props.core.tokensParam.parameterName,
         WOS_KAFKA_BROKERS: props.config.confluentBootstrap,
-        WOS_KAFKA_API_KEY: props.bus.kafkaSecret.secretValueFromJson('username').unsafeUnwrap(),
-        WOS_KAFKA_API_SECRET: props.bus.kafkaSecret.secretValueFromJson('password').unsafeUnwrap(),
-        // forces CFN to re-resolve the secret refs above when bumped (config.ts)
-        WOS_SECRETS_EPOCH: props.config.secretsEpoch,
+        // ARN, not value: resolved at cold start (services/shared secrets.ts) —
+        // deploy-time {{resolve:secretsmanager:…}} refs go stale (2026-07-05)
+        WOS_KAFKA_SECRET_ARN: props.bus.kafkaSecret.secretArn,
       },
     })
+    props.bus.kafkaSecret.grantRead(produceFn)
     props.core.assetsBucket.grantWrite(produceFn)
     props.core.ledgerTable.grantReadWriteData(produceFn)
     props.core.tokensParam.grantRead(produceFn)

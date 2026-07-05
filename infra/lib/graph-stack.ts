@@ -38,10 +38,9 @@ export class GraphStack extends Stack {
       WOS_GRAPH_MODE: props.config.graphMode,
       WOS_LEDGER_TABLE: props.core.ledgerTable.tableName,
       WOS_KAFKA_BROKERS: props.config.confluentBootstrap,
-      WOS_KAFKA_API_KEY: props.bus.kafkaSecret.secretValueFromJson('username').unsafeUnwrap(),
-      WOS_KAFKA_API_SECRET: props.bus.kafkaSecret.secretValueFromJson('password').unsafeUnwrap(),
-      // forces CFN to re-resolve the secret refs above when bumped (config.ts)
-      WOS_SECRETS_EPOCH: props.config.secretsEpoch,
+      // ARNs, not values: resolved at cold start (services/shared secrets.ts) —
+      // deploy-time {{resolve:secretsmanager:…}} refs go stale (2026-07-05)
+      WOS_KAFKA_SECRET_ARN: props.bus.kafkaSecret.secretArn,
     }
 
     let vpc: ec2.Vpc | undefined
@@ -58,11 +57,7 @@ export class GraphStack extends Stack {
           excludePunctuation: true,
         },
       })
-      environment.WOS_GRAPH_URI = this.graphSecret.secretValueFromJson('uri').unsafeUnwrap()
-      environment.WOS_GRAPH_USER = this.graphSecret.secretValueFromJson('username').unsafeUnwrap()
-      environment.WOS_GRAPH_PASSWORD = this.graphSecret
-        .secretValueFromJson('password')
-        .unsafeUnwrap()
+      environment.WOS_GRAPH_SECRET_ARN = this.graphSecret.secretArn
     } else {
       // Known neptune-mode limitation (documented, not silently broken): the
       // isolated subnets have no path to Confluent (public internet) or SSM,
