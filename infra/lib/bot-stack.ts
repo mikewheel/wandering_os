@@ -72,6 +72,8 @@ export class BotStack extends Stack {
       WOS_BOT_DAILY_CAP: '30',
       // §7.3 applies to the prompt too: in-zone coords never reach the model
       WOS_ZONES_TABLE: props.core.zonesTable.tableName,
+      // forces CFN to re-resolve the secret refs in this env when bumped (config.ts)
+      WOS_SECRETS_EPOCH: props.config.secretsEpoch,
     }
     if (props.config.graphMode === 'aura' && props.graph.graphSecret) {
       environment.WOS_GRAPH_URI = props.graph.graphSecret

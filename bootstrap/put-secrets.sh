@@ -80,8 +80,15 @@ unset k_user k_pass g_uri g_user g_pass a_key
 
 echo
 echo "Redeploying the stacks that read these at deploy time…"
+# secretsEpoch: CFN only re-resolves {{resolve:secretsmanager:…}} env vars when
+# the Environment property CHANGES — without the epoch bump this redeploy is a
+# no-op and every λ keeps whatever it resolved at first deploy (exactly what
+# stranded MCP + the publishers on the 'pending.databases.neo4j.io'
+# placeholder). Stack list = every secret-embedding λ: Api (Kafka key), Graph
+# (Kafka + Aura), Mcp (Aura), Web (Aura), Bot (Aura + Anthropic + owner token).
 # shellcheck disable=SC2046 # kafka_bootstrap_ctx is a space-free two-token arg
-( cd infra && npx cdk deploy WosApiStack WosGraphStack WosBotStack --require-approval never $(kafka_bootstrap_ctx) )
+( cd infra && npx cdk deploy WosApiStack WosGraphStack WosMcpStack WosWebStack WosBotStack \
+    --require-approval never $(kafka_bootstrap_ctx) -c "secretsEpoch=$(date +%s)" )
 
 echo
 echo "Secrets filled + stacks redeployed."

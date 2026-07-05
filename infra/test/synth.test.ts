@@ -345,3 +345,31 @@ describe('public MCP endpoint output (CI smoke target)', () => {
     expect(value).not.toContain('lambda-url') // the raw Function URL 403s by design
   })
 })
+
+describe('secrets epoch (deploy-time env re-resolution)', () => {
+  // CFN dynamic references ({{resolve:secretsmanager:…}}) re-resolve ONLY
+  // when the Environment property itself changes — filling a secret and
+  // redeploying an unchanged template is a no-op, which left MCP + both
+  // publishers running on the AuraSecret placeholder (2026-07-05). The
+  // secretsEpoch context var rides in every secret-embedding Environment so
+  // `put-secrets.sh` / `deploy-backend --rotate-secrets` can force the
+  // property to change and drag fresh secret values in with it.
+  it('every secret-embedding lambda env carries WOS_SECRETS_EPOCH', () => {
+    const expectHasEpoch = (template: Template, marker: string) => {
+      const fns = template.findResources('AWS::Lambda::Function')
+      const withMarker = Object.values(fns).filter((fn) => {
+        const env = fn.Properties.Environment?.Variables ?? {}
+        return marker in env
+      })
+      expect(withMarker.length, `no fn with ${marker}`).toBeGreaterThan(0)
+      for (const fn of withMarker) {
+        expect(fn.Properties.Environment.Variables.WOS_SECRETS_EPOCH).toBeDefined()
+      }
+    }
+    expectHasEpoch(templates.api!, 'WOS_KAFKA_API_KEY')
+    expectHasEpoch(templates.graph!, 'WOS_KAFKA_API_KEY')
+    expectHasEpoch(templates.mcp!, 'WOS_GRAPH_URI')
+    expectHasEpoch(templates.web!, 'WOS_GRAPH_URI')
+    expectHasEpoch(templates.bot!, 'ANTHROPIC_API_KEY')
+  })
+})

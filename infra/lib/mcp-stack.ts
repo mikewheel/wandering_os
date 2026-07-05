@@ -70,6 +70,8 @@ export class McpStack extends Stack {
       // scrubbing + owner-only presign rules unchanged
       WOS_MCP_PUBLIC: props.config.mcpPublic ? 'true' : 'false',
       WOS_ORIGIN_VERIFY: this.originVerifySecret.secretValue.unsafeUnwrap(),
+      // forces CFN to re-resolve the secret refs in this env when bumped (config.ts)
+      WOS_SECRETS_EPOCH: props.config.secretsEpoch,
     }
     if (props.rateLimitPerHour !== undefined) {
       environment.WOS_RATE_LIMIT_PER_HOUR = String(props.rateLimitPerHour)

@@ -14,6 +14,15 @@ export interface WosConfig {
   githubRepo: string
   /** anonymous full-toolset MCP access (owner's public-by-intent decision) */
   mcpPublic: boolean
+  /**
+   * Bump to force CloudFormation to re-resolve the secret-derived λ env vars.
+   * Dynamic references ({{resolve:secretsmanager:…}}) only re-resolve when
+   * the Environment property changes, so filling a secret + redeploying an
+   * unchanged template is a NO-OP — MCP and the publishers once kept the
+   * AuraSecret placeholder through several deploys because of this. Passed by
+   * put-secrets.sh / deploy-backend --rotate-secrets as -c secretsEpoch=<ts>.
+   */
+  secretsEpoch: string
   /** custom domain; the hosted zone always deploys, certs/aliases only when ready */
   domainName: string
   /** flip to true AFTER the NS delegation for the subdomain is live */
@@ -53,6 +62,7 @@ export function configFrom(app: App): WosConfig {
       (app.node.tryGetContext('githubRepo') as string | undefined) ??
       'mikewheel/basic_event_producer_ios',
     mcpPublic: String(app.node.tryGetContext('mcpPublic') ?? 'true') === 'true',
+    secretsEpoch: String(app.node.tryGetContext('secretsEpoch') ?? '0'),
     domainName: (app.node.tryGetContext('domainName') as string | undefined) ?? 'travel.michaelwheeler.ai',
     domainReady: String(app.node.tryGetContext('domainReady') ?? 'false') === 'true',
     mcpReservedConcurrency: app.node.tryGetContext('mcpReservedConcurrency') !== undefined

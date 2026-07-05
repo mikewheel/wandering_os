@@ -181,6 +181,8 @@ export class WebStack extends Stack {
       WOS_ARCHIVE_BUCKET: props.core.archiveBucket.bucketName, // publish never requires the graph (§9.2)
       WOS_ZONES_TABLE: props.core.zonesTable.tableName, // server-side zone copy — scrub layer (§4.6)
       WOS_GRAPH_MODE: props.config.graphMode,
+      // forces CFN to re-resolve the graph-secret refs below when bumped (config.ts)
+      WOS_SECRETS_EPOCH: props.config.secretsEpoch,
     }
     if (props.graph.graphSecret) {
       environment.WOS_GRAPH_URI = props.graph.graphSecret
