@@ -55,5 +55,6 @@ export {
   type GraphMode,
   type RunFn,
 } from './graph.js'
+export { resolveSecretString, resolveSecretEnv, resetSecretCache } from './secrets.js'
 export { haversineMeters } from './geo.js'
 export { createLogger, type Logger } from './logger.js'
