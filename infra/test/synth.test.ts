@@ -334,3 +334,14 @@ describe('CI smoke permissions (PRD §15 post-deploy smoke)', () => {
     expect(JSON.stringify(ddb[0]!.Resource)).not.toContain('"*"')
   })
 })
+
+describe('public MCP endpoint output (CI smoke target)', () => {
+  it('WosWebStack exports the CloudFront /mcp URL, not the origin-locked Function URL', () => {
+    const outputs = templates.web!.toJSON().Outputs as Record<string, { Value: unknown }>
+    const mcp = outputs.McpPublicUrl
+    expect(mcp).toBeDefined()
+    const value = JSON.stringify(mcp!.Value)
+    expect(value).toContain('/mcp')
+    expect(value).not.toContain('lambda-url') // the raw Function URL 403s by design
+  })
+})

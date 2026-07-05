@@ -25,7 +25,9 @@ mappings=(
   "WOS_WEB_BUCKET|WosWebStack|BlogBucketName"
   "WOS_WEB_DISTRIBUTION|WosWebStack|DistributionId"
   "WOS_API_URL|WosApiStack|ApiUrl"
-  "WOS_MCP_URL|WosMcpStack|McpUrl"
+  # the PUBLIC CloudFront /mcp endpoint — WosMcpStack's McpUrl is the raw
+  # Function URL, origin-locked to 403 anyone who isn't CloudFront
+  "WOS_MCP_URL|WosWebStack|McpPublicUrl"
 )
 
 known=" WOS_DEPLOY_ROLE WOS_ARTIFACTS_BUCKET WOS_LEDGER_TABLE WOS_WEB_BUCKET WOS_WEB_DISTRIBUTION WOS_API_URL WOS_MCP_URL "
