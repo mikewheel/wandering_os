@@ -37,7 +37,7 @@ export {
   type KafkaConfig,
   type KafkaRecord,
 } from './kafka.js'
-export { mintToken, hashToken, verifyToken, bearerFrom, type TokenEntry } from './tokens.js'
+export { mintToken, hashToken, verifyToken, isExpired, bearerFrom, type TokenEntry } from './tokens.js'
 export {
   zoneSchema,
   zoneListSchema,

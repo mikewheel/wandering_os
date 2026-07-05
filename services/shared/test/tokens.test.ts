@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest'
-import { hashToken, mintToken, verifyToken, bearerFrom, type TokenEntry } from '../src/index.js'
+import {
+  hashToken,
+  mintToken,
+  verifyToken,
+  isExpired,
+  bearerFrom,
+  type TokenEntry,
+} from '../src/index.js'
 
 describe('bearer tokens (PRD §16.8: 32-byte random, stored as SHA-256 hashes)', () => {
   const owner = mintToken()
@@ -32,6 +39,40 @@ describe('bearer tokens (PRD §16.8: 32-byte random, stored as SHA-256 hashes)',
 
   it('hashes are stable hex sha256', () => {
     expect(hashToken('abc')).toBe('ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad')
+  })
+})
+
+describe('verifyToken expiry (optional expiresAt)', () => {
+  const tok = mintToken()
+  const T0 = Date.parse('2026-07-05T00:00:00Z')
+  const entry = (expiresAt?: string): TokenEntry => ({
+    hash: hashToken(tok),
+    role: 'friend',
+    label: 'temp',
+    expiresAt,
+  })
+
+  it('accepts a token before its expiry', () => {
+    expect(verifyToken(tok, [entry('2026-07-06T00:00:00Z')], T0)?.role).toBe('friend')
+  })
+
+  it('rejects a token at or after its expiry', () => {
+    expect(verifyToken(tok, [entry('2026-07-05T00:00:00Z')], T0)).toBeNull() // exactly at
+    expect(verifyToken(tok, [entry('2026-07-04T00:00:00Z')], T0)).toBeNull() // past
+  })
+
+  it('treats entries without expiresAt as never expiring', () => {
+    expect(verifyToken(tok, [entry(undefined)], T0)?.label).toBe('temp')
+  })
+
+  it('fails closed on an unparseable expiresAt', () => {
+    expect(verifyToken(tok, [entry('not-a-date')], T0)).toBeNull()
+  })
+
+  it('isExpired reflects the boundary and honours a missing date', () => {
+    expect(isExpired(entry('2026-07-04T00:00:00Z'), T0)).toBe(true)
+    expect(isExpired(entry('2026-07-06T00:00:00Z'), T0)).toBe(false)
+    expect(isExpired(entry(undefined), T0)).toBe(false)
   })
 })
 
