@@ -23,7 +23,9 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run typecheck --workspaces --if-present
-      - run: npm test --workspaces --if-present
+      # --coverage makes each workspace's vitest thresholds (PRD §15) actually
+      # CI-blocking — without it they were declared but never checked (S11).
+      - run: npm test --workspaces --if-present -- --coverage
       - name: cdk synth
         if: ${{ hashFiles('infra/cdk.json') != '' }}
         run: npx cdk synth --quiet
@@ -53,8 +55,24 @@ jobs:
         run: |
           # confluentBootstrap lives only in cdk context; without re-passing it a
           # `cdk deploy --all` reverts the bus to the signup placeholder default.
-          v="$(aws ssm get-parameter --name /wos/kafka/bootstrap --query Parameter.Value --output text 2>/dev/null || true)"
+          # FAIL LOUDLY on anything except ParameterNotFound (a true first
+          # deploy): a swallowed AccessDenied here once deployed the placeholder
+          # over a working bus (2026-07-04). Silence is not an empty parameter.
+          set +e
+          v="$(aws ssm get-parameter --name /wos/kafka/bootstrap --query Parameter.Value --output text 2>&1)"
+          rc=$?
+          set -e
+          if [ $rc -ne 0 ]; then
+            if echo "$v" | grep -q ParameterNotFound; then
+              echo "no stored broker yet (first deploy) — using the synth default"
+              v=""
+            else
+              echo "::error::cannot read /wos/kafka/bootstrap — refusing to deploy (it would revert the bus): $v"
+              exit 1
+            fi
+          fi
           [ "$v" = "None" ] && v=""
+          case "$v" in *pending-signup*) echo "::warning::stored broker is still the signup placeholder" ;; esac
           echo "ctx=${v:+-c confluentBootstrap=$v}" >> "$GITHUB_OUTPUT"
       - run: npx cdk deploy --all --require-approval never ${{ steps.kafka.outputs.ctx }}
         working-directory: infra

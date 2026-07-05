@@ -20,5 +20,8 @@
     "neo4j-driver": "^6.2.0",
     "ulid": "^3.0.2",
     "zod": "^4.4.3"
+  },
+  "devDependencies": {
+    "@testcontainers/neo4j": "^12.0.4"
   }
 }

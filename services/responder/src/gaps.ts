@@ -38,8 +38,13 @@ export const TEMPORAL_GAP_MS = 90 * 60_000
 /** TRACK jump > 2 km between consecutive fixes with nothing captured between. */
 export const JUMP_METERS = 2_000
 
-/** Modalities that count as "something was captured" inside a jump. */
-const CONTENT_TYPES = new Set(['note', 'photo', 'audio', 'video', 'llm_exchange'])
+/** Modalities that count as "something was captured" inside a jump. A workout
+ * is capture (a swim between two fixes explains the hop — S9). */
+const CONTENT_TYPES = new Set(['note', 'photo', 'audio', 'video', 'llm_exchange', 'workout'])
+
+/** Silence bounded by pause/resume markers is deliberate, never a gap (S6). */
+const isPause = (e: GapEvent): boolean => e.type === 'trip_pause'
+const isResume = (e: GapEvent): boolean => e.type === 'trip_resume'
 
 const hasCoords = (e: GapEvent): e is GapEvent & { lat: number; lon: number } =>
   typeof e.lat === 'number' && typeof e.lon === 'number'
@@ -68,6 +73,9 @@ export function findGaps(events: GapEvent[]): Gap[] {
   for (let i = 0; i < sorted.length - 1; i += 1) {
     const start = sorted[i]!
     const end = sorted[i + 1]!
+    // Intentional silence: everything after a pause is deliberate until the
+    // resume (even a forgotten resume — the pause said "stop asking").
+    if (isPause(start) || isResume(end)) continue
     if (end.t - start.t > TEMPORAL_GAP_MS) {
       const meters =
         hasCoords(start) && hasCoords(end)
@@ -87,6 +95,9 @@ export function findGaps(events: GapEvent[]): Gap[] {
       (e) => CONTENT_TYPES.has(e.type) && e.t > start.t && e.t < end.t,
     )
     if (contentBetween) continue
+    // A pause between the fixes means "paused, then traveled" — deliberate.
+    const pausedBetween = sorted.some((e) => isPause(e) && e.t > start.t && e.t < end.t)
+    if (pausedBetween) continue
     const key = `${start.eventId}|${end.eventId}`
     const existing = byPair.get(key)
     if (existing) {

@@ -141,3 +141,54 @@ describe('node properties (PRD §6.1)', () => {
     expect(nodePropsFor(stay).durationMin).toBe(42)
   })
 })
+
+describe('pause/resume markers + workout (JULY4 report S6/S9)', () => {
+  it('trip_pause and trip_resume are :Event:Marker', () => {
+    expect(labelsFor({ ...base, type: 'trip_pause' as never })).toEqual(['Event', 'Marker'])
+    expect(labelsFor({ ...base, type: 'trip_resume' as never })).toEqual(['Event', 'Marker'])
+  })
+
+  it('a workout with coordinates is :Event:Workout:Geo', () => {
+    const swim = {
+      ...base,
+      type: 'workout' as never,
+      meta: { lat: 41.55, lon: -70.61, activityType: 'swim', durationMin: 24 },
+    }
+    expect(labelsFor(swim)).toEqual(['Event', 'Workout', 'Geo'])
+  })
+
+  it('a workout without coordinates is :Event:Workout (anchors via AT like a note)', () => {
+    const gym = { ...base, type: 'workout' as never, meta: { activityType: 'run' } }
+    expect(labelsFor(gym)).toEqual(['Event', 'Workout'])
+  })
+
+  it('workout nodes carry activityType and durationMin, never health metrics', () => {
+    const swim = {
+      ...base,
+      type: 'workout' as never,
+      meta: {
+        lat: 41.55, lon: -70.61, activityType: 'swim', durationMin: 24,
+        // HealthKit-ish payload that must NOT reach the graph (§6.1)
+        avgHeartRate: 132, kcal: 310,
+      },
+    }
+    const props = nodePropsFor(swim)
+    expect(props.activityType).toBe('swim')
+    expect(props.durationMin).toBe(24)
+    expect('avgHeartRate' in props).toBe(false)
+    expect('kcal' in props).toBe(false)
+  })
+})
+
+describe('stream session props (S11 branch-gate backfill)', () => {
+  it('stream ticks carry their streamSessionId; others omit it', () => {
+    const tick = {
+      ...base,
+      type: 'location_stream' as const,
+      streamSessionId: 's1',
+      meta: { lat: 37.7, lon: -122.4 },
+    }
+    expect(nodePropsFor(tick).streamSessionId).toBe('s1')
+    expect('streamSessionId' in nodePropsFor(base)).toBe(false)
+  })
+})

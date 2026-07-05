@@ -2,7 +2,12 @@ import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
-import { dataJsonSchema, liveJsonSchema } from '../src/schema.js'
+import {
+  PUBLISHED_EVENT_TYPES,
+  dataJsonSchema,
+  liveJsonSchema,
+  publishedEventSchema,
+} from '../src/schema.js'
 
 /**
  * The viewer's data contract is already shipped as committed fixtures
@@ -69,5 +74,24 @@ describe('published contract (PRD §9.2/§9.3) vs the committed viewer fixtures'
         deviceId: 'leak', // friend-facing surfaces never expose device metadata
       }),
     ).toThrow()
+  })
+})
+
+describe('pause/resume + workout publish (JULY4 report S6/S9)', () => {
+  it('trip_pause, trip_resume and workout are published event types', () => {
+    for (const type of ['trip_pause', 'trip_resume', 'workout']) {
+      expect(PUBLISHED_EVENT_TYPES).toContain(type)
+      expect(() =>
+        publishedEventSchema.parse({
+          id: 'e1',
+          type,
+          t: '2026-07-04T14:05:00.000Z',
+          text: null,
+          coords: null,
+          asset: null,
+          replyTo: null,
+        }),
+      ).not.toThrow()
+    }
   })
 })

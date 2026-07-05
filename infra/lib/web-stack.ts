@@ -6,6 +6,7 @@ import * as cloudfront from 'aws-cdk-lib/aws-cloudfront'
 import * as origins from 'aws-cdk-lib/aws-cloudfront-origins'
 import * as lambda from 'aws-cdk-lib/aws-lambda'
 import { NodejsFunction, OutputFormat, type NodejsFunctionProps } from 'aws-cdk-lib/aws-lambda-nodejs'
+import { sharpLinuxBundling } from './bundling.js'
 import * as iam from 'aws-cdk-lib/aws-iam'
 import * as cloudwatch from 'aws-cdk-lib/aws-cloudwatch'
 import { applyStandardTags } from './tags.js'
@@ -162,20 +163,17 @@ export class WebStack extends Stack {
 
     // ---- shared λ config ----
     // sharp ships native binaries that esbuild cannot inline, so it is
-    // npm-installed into the bundle asset instead (the reason this stack
-    // wires its own consumer rather than reusing the KafkaConsumer
-    // construct, whose bundling has no nodeModules escape hatch). Deploys
-    // from CI (linux) install the right binary natively; deploying from a
-    // mac needs Docker bundling (PRD §9.2 "sharp (docker bundling)").
-    const bundling: NodejsFunctionProps['bundling'] = {
+    // npm-installed into the bundle asset instead. sharpLinuxBundling pins
+    // that staged install to the Lambda target (linux-x64/glibc) so deploys
+    // from a mac produce the same working bundle CI does — no Docker needed.
+    const bundling: NodejsFunctionProps['bundling'] = sharpLinuxBundling({
       format: OutputFormat.ESM,
       target: 'node22',
       sourceMap: true,
       mainFields: ['module', 'main'],
       banner:
         "import { createRequire } from 'module'; const require = createRequire(import.meta.url);",
-      nodeModules: ['sharp'],
-    }
+    })
 
     const environment: Record<string, string> = {
       WOS_WEB_BUCKET: this.blogBucket.bucketName,

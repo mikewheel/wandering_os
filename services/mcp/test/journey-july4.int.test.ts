@@ -270,12 +270,21 @@ const E = {
     text: '@bot rate this coffee line — Pie In The Sky, first coffee of the 4th',
     meta: { ...PIE_SKY, width: 2048, height: 1536 },
   }),
-  // the pause: 08:50–09:25 sitting still — Flink-derived dwell stands in
+  // the coffee stop, told twice (S6): button-pressed pause/resume markers
+  // bracket the deliberate stillness, and the Flink-derived dwell stands in
+  pausePieSky: ev(78, 'trip_pause', '2026-07-04T08:48'),
   pieSkyStay: ev(37, 'stay', '2026-07-04T08:50', {
     meta: { ...PIE_SKY, durationMin: 35 },
   }),
+  resumePieSky: ev(79, 'trip_resume', '2026-07-04T09:24'),
   s4a: fix(38, '2026-07-04T09:25', BIKE[0]!, 's4'),
   s4b: fix(39, '2026-07-04T09:40', BIKE[1]!, 's4'),
+  // Apple-Watch-shaped capture on the bike path (S9): coordinates make it
+  // :Geo; the health payload stays in meta and must never reach any surface
+  bikeWorkout: ev(80, 'workout', '2026-07-04T09:50', {
+    text: 'Shining Sea Bikeway — harbor to the ponds',
+    meta: { ...BIKE[1]!, activityType: 'ride', durationMin: 55, avgHeartRate: 128, kcal: 410 },
+  }),
   s4c: fix(40, '2026-07-04T09:55', BIKE[2]!, 's4'),
   s4d: fix(41, '2026-07-04T10:10', BIKE[3]!, 's4'),
   s4e: fix(42, '2026-07-04T10:25', BIKE[4]!, 's4'),
@@ -386,8 +395,8 @@ const MAINLINE: CanonicalEvent[] = [
   E.dawnNote, E.s2a, E.s2b, E.s2c, E.s2d, E.s2e, E.s2f, E.dinerPhoto, E.busNote,
   E.s3a, E.s3b, E.s3c, E.s3d, E.s3e, E.s3f,
   E.docksNote, E.mblPhoto, E.boatsPhoto, E.bellPhoto, E.ballfieldPhoto,
-  E.pieSkyPhoto, E.pieSkyStay,
-  E.s4a, E.s4b, E.s4c, E.s4d, E.s4e, E.s4f, E.swimNote, E.postSwimSnapshot,
+  E.pieSkyPhoto, E.pausePieSky, E.pieSkyStay, E.resumePieSky,
+  E.s4a, E.s4b, E.bikeWorkout, E.s4c, E.s4d, E.s4e, E.s4f, E.swimNote, E.postSwimSnapshot,
 ]
 const LATE_BATCH: CanonicalEvent[] = [E.bournePhotoLate, E.busThoughtsLate]
 const AFTERNOON: CanonicalEvent[] = [
@@ -732,7 +741,7 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('July 4th journey e2e',
     expect(coords.some(([lon, lat]) => pointInZone(lat, lon, WEST_FALMOUTH))).toBe(false)
   })
 
-  it('get_timeline: home-anchored events read as North Station; the drop-zone note vanishes', async () => {
+  it('get_timeline: home-anchored events read as North Station; the drop-zone note keeps its text, loses its coords', async () => {
     const { events } = (await call('get_timeline', { tripId: TRIP, limit: 200 })) as {
       events: Record<string, unknown>[]
     }
@@ -746,8 +755,15 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('July 4th journey e2e',
       lat: NORTH_STATION.lat,
       lon: NORTH_STATION.lon,
     })
-    // the West Falmouth porch note is dropped wholesale (row-level scrub)
-    expect(byId.has(E.parentsNote.eventId)).toBe(false)
+    // DECISION (S5): the West Falmouth porch note survives with nulled
+    // coordinates — matching the published page, where its text was always
+    // public. Friends' agents no longer see LESS than the public blog.
+    expect(byId.get(E.parentsNote.eventId)).toMatchObject({
+      type: 'note',
+      text: "at my parents' — unpacking, iced tea, front-porch debrief",
+      lat: null,
+      lon: null,
+    })
     // Woods Hole content is untouched
     expect(byId.get(E.pieSkyPhoto.eventId)).toMatchObject({ lat: PIE_SKY.lat, lon: PIE_SKY.lon })
   })
@@ -771,7 +787,11 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('July 4th journey e2e',
       expect(leaks([row.lon, row.lat]), `${row.eventId} leaked ${row.lat},${row.lon}`).toBe(false)
     }
     expect(rows.some((r) => r.lat === NORTH_STATION.lat)).toBe(true)
-    expect(rows.some((r) => r.eventId === E.s6d.eventId)).toBe(false) // WF house fix dropped
+    // S5: the WF house fix row survives as a coordinate-less husk — its
+    // lat/lon null out; the real position never leaves. (The route
+    // LineString still shows a clean gap — scrubLineStringCoords drops.)
+    const wfFix = rows.find((r) => r.eventId === E.s6d.eventId)
+    expect(wfFix).toMatchObject({ lat: null, lon: null })
   })
 
   it('§7.4 sweep: no output ever contains battery, idfv, or a zone-interior coordinate', async () => {
@@ -816,8 +836,8 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('July 4th journey e2e',
     ).toHaveLength(1)
 
     const byId = new Map(data.events.map((e) => [e.id, e]))
-    // West Falmouth note publishes its text but no location (publisher keeps
-    // content; MCP drops the row — a deliberate strictness asymmetry)
+    // West Falmouth note publishes its text but no location — and since S5,
+    // MCP agrees (row kept, coords nulled): one story on every surface
     expect(byId.get(E.parentsNote.eventId)).toMatchObject({ coords: null })
     expect(byId.get(E.parentsNote.eventId)?.text).toMatch(/front-porch/)
     // home-anchored shower note publishes at the decoy
@@ -845,10 +865,89 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('July 4th journey e2e',
     expect(data.events.some((e) => e.id === legacyLlmEventId)).toBe(false)
   })
 
+  // ------------------------------------------------- S6/S9: new event types
+
+  it('S6: pause/resume markers graph as :Event:Marker, chain the spine, and publish', async () => {
+    const rows = (await harness.graph.read(
+      `MATCH (:Trip {tripId:$tripId})-[:INCLUDES]->(e:Event)
+       WHERE e.type IN ['trip_pause','trip_resume']
+       RETURN e.eventId AS id, labels(e) AS labels ORDER BY e.t`,
+      { tripId: TRIP },
+    )) as { id: string; labels: string[] }[]
+    expect(rows.map((r) => r.id)).toEqual([E.pausePieSky.eventId, E.resumePieSky.eventId])
+    for (const row of rows) expect([...row.labels].sort()).toEqual(['Event', 'Marker'])
+
+    // markers chain NEXT like any event (the 08:50 stay hangs off-spine), so
+    // the 08:48 pause chains straight to the 09:24 resume
+    const [next] = await harness.graph.read(
+      `MATCH (:Event {eventId:$pause})-[:NEXT]->(b:Event) RETURN b.eventId AS id`,
+      { pause: E.pausePieSky.eventId },
+    )
+    expect(next!.id).toBe(E.resumePieSky.eventId)
+
+    // friends' agents can see the intentional quiet span…
+    const { events } = (await call('get_timeline', {
+      tripId: TRIP,
+      types: ['trip_pause', 'trip_resume'],
+    })) as { events: { eventId: string }[] }
+    expect(events.map((e) => e.eventId).sort()).toEqual(
+      [E.pausePieSky.eventId, E.resumePieSky.eventId].sort(),
+    )
+
+    // …and so can the published page (PUBLISHED_EVENT_TYPES includes markers)
+    const writer = memoryWebWriter()
+    await publishTrip(TRIP, {
+      source: createGraphTripSource(harness.graph),
+      loadZones: async () => ZONES,
+      assets: { publishPhoto: async () => null },
+      writer,
+    })
+    const data = dataJsonSchema.parse(writer.files.get(`trips/${TRIP}/data.json`))
+    const types = new Map(data.events.map((e) => [e.id, e.type]))
+    expect(types.get(E.pausePieSky.eventId)).toBe('trip_pause')
+    expect(types.get(E.resumePieSky.eventId)).toBe('trip_resume')
+    // the responder's gap-finder skipping this span is pinned in
+    // services/responder/test/gaps.test.ts ("paused spans are intentional")
+  })
+
+  it('S9: the bike-path workout is :Event:Workout:Geo; health metrics never surface', async () => {
+    const [node] = await harness.graph.read(
+      `MATCH (e:Event {eventId:$id}) RETURN labels(e) AS labels, properties(e) AS props`,
+      { id: E.bikeWorkout.eventId },
+    )
+    expect(([...(node!.labels as string[])]).sort()).toEqual(['Event', 'Geo', 'Workout'])
+    const props = node!.props as Record<string, unknown>
+    expect(props.activityType).toBe('ride')
+    expect(props.durationMin).toBe(55)
+    // HealthKit-ish metrics stay in the wire meta, never on the node (§6.1)
+    expect('avgHeartRate' in props).toBe(false)
+    expect('kcal' in props).toBe(false)
+
+    const { events } = (await call('get_timeline', { tripId: TRIP, types: ['workout'] })) as {
+      events: { eventId: string; lat: number; lon: number }[]
+    }
+    expect(events.map((e) => e.eventId)).toEqual([E.bikeWorkout.eventId])
+    expect(events[0]).toMatchObject({ lat: BIKE[1]!.lat, lon: BIKE[1]!.lon })
+
+    const writer = memoryWebWriter()
+    await publishTrip(TRIP, {
+      source: createGraphTripSource(harness.graph),
+      loadZones: async () => ZONES,
+      assets: { publishPhoto: async () => null },
+      writer,
+    })
+    const data = dataJsonSchema.parse(writer.files.get(`trips/${TRIP}/data.json`))
+    const workout = data.events.find((e) => e.id === E.bikeWorkout.eventId)
+    expect(workout).toMatchObject({
+      type: 'workout',
+      coords: [BIKE[1]!.lon, BIKE[1]!.lat],
+    })
+    expect(workout?.text).toMatch(/Shining Sea/)
+    expect(JSON.stringify(data)).not.toMatch(/avgHeartRate|kcal/i)
+  })
+
   // -------------------------------------------------------- deferred seams
 
-  it.todo('trip pause/resume markers — no event type exists; the coffee stop leans on Flink stays')
-  it.todo('Apple Watch swim workout (HealthKit) as a `workout` event type — future enhancement')
   it.todo('share-from-Photos retro import with EXIF → :Photo:Geo:Imported (WB-7 in-app importer)')
   it.todo('KG-connected LLM: the responder cannot write notes/links back into the graph today')
 })

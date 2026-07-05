@@ -9,15 +9,28 @@ import { z } from 'zod'
  * from leaking onto friend-facing surfaces (CLAUDE.md invariant).
  */
 
-/** Content-event types that publish (§9.2): note/photo/audio/bot_reply + markers. */
+/**
+ * Content-event types that publish (§9.2): note/photo/audio/bot_reply/workout
+ * + markers (incl. pause/resume so friends see intentional quiet spans).
+ *
+ * DECISION (JULY4 report S7): `llm_exchange` is deliberately NOT published.
+ * Notes to the on-device LLM are internal deliberation — owner context, not
+ * part of the public trip narrative (they still reach owner surfaces via MCP
+ * timelines). Raw geo ticks, sensor, bluetooth and video stay excluded too.
+ * Adding a type here retroactively exposes it on EVERY already-published
+ * trip's next republish — treat additions as a privacy decision, not a tweak.
+ */
 export const PUBLISHED_EVENT_TYPES = [
   'note',
   'photo',
   'audio',
+  'workout',
   'bot_reply',
   'trip_start',
   'trip_end',
   'trip_summary',
+  'trip_pause',
+  'trip_resume',
 ] as const
 export type PublishedEventType = (typeof PUBLISHED_EVENT_TYPES)[number]
 

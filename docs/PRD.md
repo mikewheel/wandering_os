@@ -470,7 +470,7 @@ Pull from Neptune (S3+ledger fallback so publishing never *requires* the graph);
               "asset":{"src","thumb","w","h"},"replyTo":null}, …] }
 ```
 
-`events` = content events (note/photo/audio/bot_reply/markers); raw Geo ticks, sensor, bluetooth excluded; every content event gets coords from itself or its `AT` Geo.
+`events` = content events (note/photo/audio/workout/bot_reply/markers, where markers now include `trip_pause`/`trip_resume`); raw Geo ticks, sensor, bluetooth excluded; every content event gets coords from itself or its `AT` Geo. **`llm_exchange` is deliberately excluded** (decision, JULY4 report S7): notes to the on-device LLM are internal deliberation, owner-context only — adding a type to the whitelist retroactively exposes it on every republish, so treat additions as privacy decisions.
 
 ### 9.3 Live mode
 A trip is **live** from `trip_start` until `trip_end`. The **live-publisher** ESM consumer debounces (45 s) and regenerates `data.json` + `live.json {status, lastEventAt, headEventId, stats}` (stats merged from `wos.derived.v1` while Flink runs — km so far, current pace). CloudFront TTLs: `live.json` no-cache, `data.json` 30 s, assets immutable. App Settings toggle **"Publish while live"** (default ON; OFF = final-pass publish at trip end only).
