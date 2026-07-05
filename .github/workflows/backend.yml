@@ -23,7 +23,9 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run typecheck --workspaces --if-present
-      - run: npm test --workspaces --if-present
+      # --coverage makes each workspace's vitest thresholds (PRD §15) actually
+      # CI-blocking — without it they were declared but never checked (S11).
+      - run: npm test --workspaces --if-present -- --coverage
       - name: cdk synth
         if: ${{ hashFiles('infra/cdk.json') != '' }}
         run: npx cdk synth --quiet

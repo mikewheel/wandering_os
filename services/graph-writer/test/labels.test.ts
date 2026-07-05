@@ -179,3 +179,16 @@ describe('pause/resume markers + workout (JULY4 report S6/S9)', () => {
     expect('kcal' in props).toBe(false)
   })
 })
+
+describe('stream session props (S11 branch-gate backfill)', () => {
+  it('stream ticks carry their streamSessionId; others omit it', () => {
+    const tick = {
+      ...base,
+      type: 'location_stream' as const,
+      streamSessionId: 's1',
+      meta: { lat: 37.7, lon: -122.4 },
+    }
+    expect(nodePropsFor(tick).streamSessionId).toBe('s1')
+    expect('streamSessionId' in nodePropsFor(base)).toBe(false)
+  })
+})
