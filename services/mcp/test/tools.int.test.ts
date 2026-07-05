@@ -187,16 +187,25 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('MCP tools against a se
     expect(feature.geometry.coordinates.at(-1)).toEqual([-74.01, 40.73])
   })
 
-  it('get_timeline orders events, borrows AT coords, and hides zone-anchored rows', async () => {
+  it('get_timeline orders events, borrows AT coords, and nulls zone-anchored coords (S5)', async () => {
     const { events } = (await call('get_timeline', { tripId: TRIP })) as {
       events: Record<string, unknown>[]
     }
     const ids = events.map((event) => event.eventId)
-    // in order, minus loc2Inside (own coords in zone) and noteInZone (AT coords in zone)
-    expect(ids).toEqual([E.tripStart, E.loc1, E.photo, E.stay, E.loc3, E.noteOutside])
+    // every event, in order — S5 keeps drop-zone rows with nulled coordinates
+    expect(ids).toEqual([
+      E.tripStart, E.loc1, E.loc2Inside, E.noteInZone, E.photo, E.stay, E.loc3, E.noteOutside,
+    ])
     const note = events.find((event) => event.eventId === E.noteOutside)!
     expect(note.lat).toBe(40.73) // borrowed from loc3 via AT
     expect(note.lon).toBe(-74.01)
+    // the in-zone fix and its anchored note survive, but their coords null out
+    for (const eventId of [E.loc2Inside, E.noteInZone]) {
+      expect(events.find((event) => event.eventId === eventId)).toMatchObject({
+        lat: null,
+        lon: null,
+      })
+    }
   })
 
   it('get_timeline filters by type and paginates with a cursor', async () => {
@@ -212,8 +221,9 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('MCP tools against a se
       cursor: page1.nextCursor,
       limit: 10,
     })) as { events: Record<string, unknown>[] }
-    // loc2Inside is scrubbed; only loc3 remains after the cursor
-    expect(page2.events.map((event) => event.eventId)).toEqual([E.loc3])
+    // S5: loc2Inside survives with nulled coords, then loc3
+    expect(page2.events.map((event) => event.eventId)).toEqual([E.loc2Inside, E.loc3])
+    expect(page2.events[0]).toMatchObject({ lat: null, lon: null })
   })
 
   it('get_stays returns dwells with duration and nearby event counts', async () => {
@@ -252,13 +262,23 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('MCP tools against a se
     expect(detail.at).toEqual({ lat: 40.73, lon: -74.01 })
   })
 
-  it('get_event hides zone-interior events as if they never existed', async () => {
-    for (const eventId of [E.loc2Inside, E.noteInZone, 'test-not-an-event']) {
-      const result = await callRaw('get_event', { eventId })
-      expect(result.isError).toBe(true)
-      const text = (result.content?.[0] as { text: string }).text
-      expect(text).toContain('is available') // same wording as a true miss
+  it('get_event returns drop-zone events with nulled coords (S5); true misses still error', async () => {
+    // the in-zone fix: own lat/lon null out, the row survives
+    const fix = (await call('get_event', { eventId: E.loc2Inside })) as {
+      event: Record<string, unknown>
     }
+    expect(fix.event).toMatchObject({ eventId: E.loc2Inside, lat: null, lon: null })
+    // the anchored note: its AT anchor nulls out
+    const note = (await call('get_event', { eventId: E.noteInZone })) as {
+      event: Record<string, unknown>
+      at?: { lat: unknown; lon: unknown }
+    }
+    expect(note.event.eventId).toBe(E.noteInZone)
+    expect(note.at).toEqual({ lat: null, lon: null })
+    // a genuinely missing event still reads as unavailable
+    const result = await callRaw('get_event', { eventId: 'test-not-an-event' })
+    expect(result.isError).toBe(true)
+    expect((result.content?.[0] as { text: string }).text).toContain('is available')
   })
 
   it('where_at skips zone-interior fixes and returns nearest visible one', async () => {
@@ -272,8 +292,12 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('MCP tools against a se
     expect(result.nearestFix!.eventId).toBe(E.loc1)
     expect(result.nearbyEvents.length).toBeGreaterThan(0)
     expect(result.nearbyEvents.length).toBeLessThanOrEqual(5)
+    // S5: in-zone rows may appear, but never with a zone-interior coordinate
     for (const event of result.nearbyEvents) {
-      expect([E.loc2Inside, E.noteInZone]).not.toContain(event.eventId)
+      expect(containsZoneCoord(event, [ZONE])).toBe(false)
+      if (event.eventId === E.loc2Inside || event.eventId === E.noteInZone) {
+        expect(event).toMatchObject({ lat: null, lon: null })
+      }
     }
   })
 
@@ -305,8 +329,10 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('MCP tools against a se
     const result = (await call('query_graph', {
       cypher: `MATCH (t:Trip {tripId:$tripId})-[:INCLUDES]->(g:Geo) WITH g ORDER BY g.t RETURN g.lat AS lat, g.lon AS lon`,
       params: { tripId: TRIP },
-    })) as { rows: { lat: number; lon: number }[]; rowCount: number }
-    expect(result.rows).toHaveLength(4) // 5 Geo rows seeded, 1 in-zone dropped
+    })) as { rows: { lat: number | null; lon: number | null }[]; rowCount: number }
+    // S5: all 5 Geo rows return; the in-zone one is a coordinate-less husk
+    expect(result.rows).toHaveLength(5)
+    expect(result.rows.filter((row) => row.lat === null && row.lon === null)).toHaveLength(1)
     for (const row of result.rows) {
       expect(containsZoneCoord(row, [ZONE])).toBe(false)
     }
@@ -317,7 +343,7 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('MCP tools against a se
       cypher: `MATCH (t:Trip {tripId:$tripId})-[:INCLUDES]->(g:Geo) RETURN g`,
       params: { tripId: TRIP },
     })) as { rows: unknown[] }
-    expect(result.rows).toHaveLength(4)
+    expect(result.rows).toHaveLength(5) // S5: the in-zone node survives, coords nulled
     expect(containsZoneCoord(result.rows, [ZONE])).toBe(false)
   })
 
@@ -447,7 +473,9 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('MCP tools against a se
     }
     expect(rpc.result.isError).toBeFalsy()
     const parsed = JSON.parse(rpc.result.content[0]!.text) as { rowCount: number; rows: unknown[] }
-    expect(parsed.rows).toHaveLength(4) // 5 Geo rows seeded, the zone-interior one absent
+    // S5: 5 Geo rows, the zone-interior one a coordinate-less husk — the
+    // real position still never leaves, even for an anonymous caller
+    expect(parsed.rows).toHaveLength(5)
     expect(containsZoneCoord(parsed.rows, [ZONE])).toBe(false)
   })
 })

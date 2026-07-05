@@ -337,7 +337,8 @@ export function createWosMcpServer(deps: WosMcpDeps): McpServer {
       if (Number.isNaN(t)) return fail(`"${iso_time}" is not an ISO8601 time`)
       const zones = await deps.zones.load()
       // Over-fetch candidates: zone-interior fixes are scrubbed, the nearest
-      // *visible* fix wins.
+      // *visible* fix wins. S5 keeps drop-zone rows as coordinate-less husks,
+      // and a nearest FIX must still carry coordinates — skip nulled rows.
       const fixes = await read(
         `MATCH (g:Geo) WHERE NOT g:Stay
          WITH g, abs(g.t - $t) AS dtMs
@@ -346,7 +347,9 @@ export function createWosMcpServer(deps: WosMcpDeps): McpServer {
                 g.createdAt AS createdAt, dtMs / 1000.0 AS dtSec`,
         { t },
       )
-      const [nearest] = scrubRows(fixes, zones)
+      const nearest = scrubRows(fixes, zones).find(
+        (row) => typeof row.lat === 'number' && typeof row.lon === 'number',
+      )
       const events = await read(
         `MATCH (e:Event)
          WITH e, abs(e.t - $t) AS dtMs
