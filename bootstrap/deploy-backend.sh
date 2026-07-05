@@ -12,14 +12,12 @@ source bootstrap/_common.sh
 require_aws
 
 bootstrap_server="${WOS_CONFLUENT_BOOTSTRAP:-}"
-rotate_secrets=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --confluent-bootstrap)   bootstrap_server="${2:-}"; shift 2 ;;
     --confluent-bootstrap=*) bootstrap_server="${1#*=}"; shift ;;
-    # Force CFN to re-resolve secret-derived λ env vars (see config.ts
-    # secretsEpoch): use after changing any Secrets Manager value out-of-band.
-    --rotate-secrets)        rotate_secrets=1; shift ;;
+    # --rotate-secrets is gone: λ env vars carry secret ARNs resolved at cold
+    # start (services/shared secrets.ts) — a rotation is just a secret write.
     *) wos_die "unknown argument: $1" ;;
   esac
 done
@@ -43,10 +41,8 @@ fi
 echo "Deploying all stacks with confluentBootstrap=${bootstrap_server}…"
 echo "(If domainReady=true and the DNS delegation isn't live yet, WosDnsStack will"
 echo " pause on ACM validation — add the NS record from the DNS step to unblock it.)"
-# shellcheck disable=SC2046 # the epoch expansion is a space-free two-token arg
 ( cd infra && npx cdk deploy --all --require-approval never \
-    -c "confluentBootstrap=$bootstrap_server" \
-    ${rotate_secrets:+-c "secretsEpoch=$(date +%s)"} )
+    -c "confluentBootstrap=$bootstrap_server" )
 
 echo
 echo "Done. Next:"

@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # bootstrap/put-secrets.sh — fill the three Secrets Manager secrets the stacks
 # created as placeholders (Confluent Kafka API key, AuraDB connection, Anthropic
-# key), then redeploy the stacks whose λ env vars resolve them at deploy time.
-# Each --secret-id is read straight from its stack output (nothing to paste but
-# the values); values are read from a hidden prompt, never echoed, and never
-# land in your shell history. `just bootstrap-secrets`.
+# key). λ env vars carry only the secret ARNs — each service resolves values at
+# cold start (services/shared secrets.ts) — so writing the secret IS the whole
+# rotation; no redeploy. Each --secret-id is read straight from its stack output
+# (nothing to paste but the values); values are read from a hidden prompt, never
+# echoed, and never land in your shell history. `just bootstrap-secrets`.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 # shellcheck source=bootstrap/_common.sh
@@ -79,17 +80,7 @@ echo "  stored."
 unset k_user k_pass g_uri g_user g_pass a_key
 
 echo
-echo "Redeploying the stacks that read these at deploy time…"
-# secretsEpoch: CFN only re-resolves {{resolve:secretsmanager:…}} env vars when
-# the Environment property CHANGES — without the epoch bump this redeploy is a
-# no-op and every λ keeps whatever it resolved at first deploy (exactly what
-# stranded MCP + the publishers on the 'pending.databases.neo4j.io'
-# placeholder). Stack list = every secret-embedding λ: Api (Kafka key), Graph
-# (Kafka + Aura), Mcp (Aura), Web (Aura), Bot (Aura + Anthropic + owner token).
-# shellcheck disable=SC2046 # kafka_bootstrap_ctx is a space-free two-token arg
-( cd infra && npx cdk deploy WosApiStack WosGraphStack WosMcpStack WosWebStack WosBotStack \
-    --require-approval never $(kafka_bootstrap_ctx) -c "secretsEpoch=$(date +%s)" )
-
-echo
-echo "Secrets filled + stacks redeployed."
+echo "Secrets filled — no redeploy needed. Each λ resolves the values at cold"
+echo "start (env vars carry only the ARNs); warm containers pick them up as"
+echo "they recycle, typically within minutes."
 echo "Next: the responder still needs its own owner token — 'just bootstrap-responder-token'."
