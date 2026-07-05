@@ -181,6 +181,8 @@ export class WebStack extends Stack {
       WOS_ARCHIVE_BUCKET: props.core.archiveBucket.bucketName, // publish never requires the graph (§9.2)
       WOS_ZONES_TABLE: props.core.zonesTable.tableName, // server-side zone copy — scrub layer (§4.6)
       WOS_GRAPH_MODE: props.config.graphMode,
+      // forces CFN to re-resolve the graph-secret refs below when bumped (config.ts)
+      WOS_SECRETS_EPOCH: props.config.secretsEpoch,
     }
     if (props.graph.graphSecret) {
       environment.WOS_GRAPH_URI = props.graph.graphSecret
@@ -290,6 +292,16 @@ export class WebStack extends Stack {
     new CfnOutput(this, 'DistributionId', { value: this.distribution.distributionId })
     new CfnOutput(this, 'DistributionDomainName', {
       value: this.distribution.distributionDomainName,
+    })
+    // The MCP endpoint the outside world can actually reach: the CloudFront
+    // /mcp behavior. WosMcpStack's McpUrl is the raw Function URL, which is
+    // origin-locked (x-origin-verify) and 403s direct callers by design —
+    // the CI smoke pointed there once and read the lock as an outage.
+    new CfnOutput(this, 'McpPublicUrl', {
+      value: domainReady
+        ? `https://${props.config.domainName}/mcp`
+        : `https://${this.distribution.distributionDomainName}/mcp`,
+      description: 'Public MCP endpoint (CloudFront); set as WOS_MCP_URL',
     })
 
     applyStandardTags(this)

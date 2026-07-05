@@ -52,6 +52,8 @@ export class ApiStack extends Stack {
         WOS_KAFKA_BROKERS: props.config.confluentBootstrap,
         WOS_KAFKA_API_KEY: props.bus.kafkaSecret.secretValueFromJson('username').unsafeUnwrap(),
         WOS_KAFKA_API_SECRET: props.bus.kafkaSecret.secretValueFromJson('password').unsafeUnwrap(),
+        // forces CFN to re-resolve the secret refs above when bumped (config.ts)
+        WOS_SECRETS_EPOCH: props.config.secretsEpoch,
       },
     })
     props.core.assetsBucket.grantWrite(produceFn)
