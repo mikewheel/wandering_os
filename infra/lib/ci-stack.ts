@@ -3,9 +3,12 @@ import type { Construct } from 'constructs'
 import * as iam from 'aws-cdk-lib/aws-iam'
 import { applyStandardTags } from './tags.js'
 import type { WosConfig } from './config.js'
+import type { CoreStack } from './core-stack.js'
 
 export interface CiStackProps extends StackProps {
   config: WosConfig
+  /** The post-deploy smoke polls (GetItem) and cleans (DeleteItem) the ledger. */
+  core: CoreStack
 }
 
 /**
@@ -57,6 +60,17 @@ export class CiStack extends Stack {
         sid: 'ReadKafkaBootstrapParam',
         actions: ['ssm:GetParameter'],
         resources: [`arn:aws:ssm:${this.region}:${this.account}:parameter/wos/kafka/bootstrap`],
+      }),
+    )
+    deployRole.addToPolicy(
+      new iam.PolicyStatement({
+        // The post-deploy smoke (PRD §15) posts a fixture event, polls the
+        // ledger row to graphedAt, and deletes it on success — runs AS this
+        // role, after cdk. First reached 2026-07-05: every earlier smoke run
+        // died before the poll, so the missing grant was invisible.
+        sid: 'SmokeLedgerPollAndCleanup',
+        actions: ['dynamodb:GetItem', 'dynamodb:DeleteItem'],
+        resources: [props.core.ledgerTable.tableArn],
       }),
     )
     deployRole.addToPolicy(

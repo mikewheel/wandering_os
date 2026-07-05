@@ -315,3 +315,22 @@ describe('mode flags (PRD §5.2, D-2)', () => {
     expect(() => makeApp({ graphMode: 'janusgraph' })).toThrow(/graphMode/)
   })
 })
+
+describe('CI smoke permissions (PRD §15 post-deploy smoke)', () => {
+  it('the deploy role can poll + clean the ledger, and nothing more of DynamoDB', () => {
+    const policies = templates.ci!.findResources('AWS::IAM::Policy')
+    const statements = Object.values(policies).flatMap(
+      (p) => p.Properties.PolicyDocument.Statement as { Action: unknown; Resource: unknown }[],
+    )
+    const ddb = statements.filter((s) =>
+      (Array.isArray(s.Action) ? s.Action : [s.Action]).some(
+        (a) => typeof a === 'string' && a.startsWith('dynamodb:'),
+      ),
+    )
+    expect(ddb).toHaveLength(1)
+    const actions = (Array.isArray(ddb[0]!.Action) ? ddb[0]!.Action : [ddb[0]!.Action]) as string[]
+    expect(actions.sort()).toEqual(['dynamodb:DeleteItem', 'dynamodb:GetItem'])
+    // scoped to the ledger table import, never a wildcard
+    expect(JSON.stringify(ddb[0]!.Resource)).not.toContain('"*"')
+  })
+})
