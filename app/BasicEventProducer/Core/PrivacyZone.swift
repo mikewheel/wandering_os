@@ -1,8 +1,17 @@
 import Foundation
 
 /// A permanent scrub filter around a sensitive place (PRD §4.6):
-/// `{id, name, center{lat,lon}, radiusM (default 400), kind: home|lodging}`.
+/// `{id, name, center{lat,lon}, radiusM (default 400), kind: home|lodging,
+///   polygon?, maskTo?}`.
 /// The Codable shape matches the `/v1/privacy-zones` wire format exactly.
+///
+/// `id` is a String (JULY4 report S1): the server mints/accepts arbitrary
+/// string ids, and decoding them as UUID made ONE unfamiliar zone nil the
+/// whole list on sync. Client-created zones still default to a fresh UUID
+/// string. `polygon` ([lon, lat] GeoJSON vertex order) replaces the circle
+/// test when present; the circle stays required on the wire so old clients
+/// degrade to over-dropping. `maskTo` marks a mask-to-point zone: the server
+/// relocates its coordinates to the decoy at every exit layer.
 struct PrivacyZone: Codable, Equatable, Identifiable {
     enum Kind: String, Codable, CaseIterable, Sendable {
         case home
@@ -28,41 +37,113 @@ struct PrivacyZone: Codable, Equatable, Identifiable {
         var lon: Double
     }
 
+    /// Where in-zone coordinates get relocated to (server-side, at every exit).
+    struct MaskPoint: Codable, Equatable {
+        var lat: Double
+        var lon: Double
+        var name: String?
+    }
+
     static let defaultRadiusM: Double = 400
 
-    let id: UUID
+    let id: String
     var name: String
     var center: Center
     var radiusM: Double
     var kind: Kind
+    /// Optional geofence ring, [lon, lat] order; closing vertex optional.
+    var polygon: [[Double]]?
+    /// Present → this zone masks instead of dropping.
+    var maskTo: MaskPoint?
 
-    init(id: UUID = UUID(),
+    init(id: String = UUID().uuidString,
          name: String,
          lat: Double,
          lon: Double,
          radiusM: Double = PrivacyZone.defaultRadiusM,
-         kind: Kind) {
+         kind: Kind,
+         polygon: [[Double]]? = nil,
+         maskTo: MaskPoint? = nil) {
         self.id = id
         self.name = name
         self.center = Center(lat: lat, lon: lon)
         self.radiusM = radiusM
         self.kind = kind
+        self.polygon = polygon
+        self.maskTo = maskTo
     }
 }
 
-/// Client capture-drop enforcement (PRD §4.6, layer a): fixes inside any zone
-/// are never queued — what never leaves the phone can't leak. Pure logic,
-/// unit-tested for interior / boundary / exterior points.
+/// Client capture-drop enforcement (PRD §4.6, layer a): fixes inside a
+/// DROP zone are never queued — what never leaves the phone can't leak.
+///
+/// S2 rule: zones WITH `maskTo` do NOT capture-drop. Their fixes upload so
+/// the server can relocate them to the decoy at every exit layer — dropping
+/// them on-device would leave nothing to mask and the decoy story would
+/// never appear. A zone's own mask target is always capturable (it is
+/// publicly claimed by design), mirroring the server's `zoneVerdict`.
 struct ZoneFilter: Equatable {
     let zones: [PrivacyZone]
 
-    /// True when the coordinate falls inside (or exactly on the boundary of)
-    /// any zone. Boundary counts as inside — when in doubt, drop.
+    /// True when the fix must be capture-dropped: inside a maskless zone
+    /// (polygon when present, else the circle; boundary counts as inside —
+    /// when in doubt, drop), and not exactly a mask target.
     func excludes(lat: Double, lon: Double) -> Bool {
-        zones.contains { zone in
-            GeoMath.haversineMeters(lat1: lat, lon1: lon,
-                                    lat2: zone.center.lat, lon2: zone.center.lon) <= zone.radiusM
+        // Mask targets are publicly claimed decoys — never drop one.
+        if zones.contains(where: { $0.maskTo?.lat == lat && $0.maskTo?.lon == lon }) {
+            return false
         }
+        return zones.contains { zone in
+            zone.maskTo == nil && Self.pointInZone(lat: lat, lon: lon, zone: zone)
+        }
+    }
+
+    /// Geometry mirror of services/shared/src/zones.ts `pointInZone`: the
+    /// polygon REPLACES the circle test when present.
+    static func pointInZone(lat: Double, lon: Double, zone: PrivacyZone) -> Bool {
+        if let ring = zone.polygon, ring.count >= 3 {
+            return pointInRing(lat: lat, lon: lon, ring: ring)
+        }
+        return GeoMath.haversineMeters(lat1: lat, lon1: lon,
+                                       lat2: zone.center.lat, lon2: zone.center.lon) <= zone.radiusM
+    }
+
+    /// Colinearity/on-edge tolerance in degrees (≈ 0.1 mm) — boundary errs private.
+    private static let edgeEps = 1e-9
+
+    private static func onSegment(lon: Double, lat: Double,
+                                  a: [Double], b: [Double]) -> Bool {
+        let cross = (b[0] - a[0]) * (lat - a[1]) - (b[1] - a[1]) * (lon - a[0])
+        if abs(cross) > edgeEps { return false }
+        let dot = (lon - a[0]) * (lon - b[0]) + (lat - a[1]) * (lat - b[1])
+        return dot <= edgeEps
+    }
+
+    /// Ray casting in plate-carrée lon/lat space — fine at neighborhood scale
+    /// away from the poles/antimeridian. Edge and vertex points count as
+    /// inside. Port of the server implementation, kept vertex-for-vertex in
+    /// sync so client and server never disagree about a boundary fix.
+    private static func pointInRing(lat: Double, lon: Double, ring: [[Double]]) -> Bool {
+        // tolerate closed rings (first vertex repeated last)
+        var open = ring
+        if let first = ring.first, let last = ring.last,
+           ring.count > 1, first == last {
+            open = Array(ring.dropLast())
+        }
+        guard open.count >= 3 else { return false }
+        var inside = false
+        var j = open.count - 1
+        for i in 0..<open.count {
+            let a = open[j]
+            let b = open[i]
+            if onSegment(lon: lon, lat: lat, a: a, b: b) { return true }
+            if (a[1] > lat) != (b[1] > lat),
+               lon < ((b[0] - a[0]) * (lat - a[1])) / (b[1] - a[1]) + a[0] {
+                inside.toggle()
+            }
+            j = i
+        }
+        return inside
     }
 }
 

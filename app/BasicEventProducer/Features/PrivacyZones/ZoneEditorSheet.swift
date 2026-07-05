@@ -5,7 +5,10 @@ import CoreLocation
 struct ZoneEditorSheet: View {
     @Environment(\.dismiss) private var dismiss
 
-    private let existingID: UUID?
+    /// The zone being edited (nil = creating). Kept whole so saving an edit
+    /// preserves server-minted fields this sheet doesn't surface (polygon,
+    /// maskTo) instead of silently stripping them.
+    private let existing: PrivacyZone?
     private let center: PrivacyZone.Center
     private let onSave: (PrivacyZone) -> Void
 
@@ -15,7 +18,7 @@ struct ZoneEditorSheet: View {
 
     /// New zone at a map coordinate.
     init(center: CLLocationCoordinate2D, onSave: @escaping (PrivacyZone) -> Void) {
-        self.existingID = nil
+        self.existing = nil
         self.center = PrivacyZone.Center(lat: center.latitude, lon: center.longitude)
         self.onSave = onSave
         _name = State(initialValue: "")
@@ -25,7 +28,7 @@ struct ZoneEditorSheet: View {
 
     /// Edit an existing zone.
     init(zone: PrivacyZone, onSave: @escaping (PrivacyZone) -> Void) {
-        self.existingID = zone.id
+        self.existing = zone
         self.center = zone.center
         self.onSave = onSave
         _name = State(initialValue: zone.name)
@@ -53,7 +56,7 @@ struct ZoneEditorSheet: View {
                     Text(String(format: "Center %.5f, %.5f", center.lat, center.lon))
                 }
             }
-            .navigationTitle(existingID == nil ? "New zone" : "Edit zone")
+            .navigationTitle(existing == nil ? "New zone" : "Edit zone")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -68,12 +71,14 @@ struct ZoneEditorSheet: View {
     }
 
     private func save() {
-        let zone = PrivacyZone(id: existingID ?? UUID(),
+        let zone = PrivacyZone(id: existing?.id ?? UUID().uuidString,
                                name: name.trimmingCharacters(in: .whitespacesAndNewlines),
                                lat: center.lat,
                                lon: center.lon,
                                radiusM: radiusM,
-                               kind: kind)
+                               kind: kind,
+                               polygon: existing?.polygon,
+                               maskTo: existing?.maskTo)
         onSave(zone)
         dismiss()
     }
