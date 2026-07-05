@@ -5,6 +5,7 @@ import {
   createGraphClient,
   createLogger,
   graphConfigFromEnv,
+  resolveSecretEnv,
 } from '@wos/shared'
 import {
   createArchiveTripSource,
@@ -64,6 +65,8 @@ let cached: PublishPorts | undefined
 export const handler = async (event: { tripId?: string }): Promise<PublishResult> => {
   const tripId = event.tripId
   if (!tripId) throw new Error('invoke with {"tripId": "<id>"}')
-  cached ??= portsFromEnv()
+  // WOS_GRAPH_SECRET_ARN materializes into WOS_GRAPH_URI/USER/PASSWORD at cold
+  // start (resolveSecretEnv) — portsFromEnv itself stays sync and env-driven.
+  cached ??= portsFromEnv(await resolveSecretEnv())
   return publishTrip(tripId, cached)
 }

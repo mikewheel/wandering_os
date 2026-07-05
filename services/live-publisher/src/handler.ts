@@ -5,6 +5,7 @@ import {
   createGraphClient,
   createLogger,
   graphConfigFromEnv,
+  resolveSecretEnv,
 } from '@wos/shared'
 import {
   createArchiveTripSource,
@@ -75,7 +76,9 @@ export function depsFromEnv(
 
 let cached: ReturnType<typeof createLivePublisherHandler> | undefined
 
-export const handler = (event: unknown): Promise<void> => {
-  cached ??= createLivePublisherHandler(depsFromEnv())
+export const handler = async (event: unknown): Promise<void> => {
+  // WOS_GRAPH_SECRET_ARN materializes into WOS_GRAPH_URI/USER/PASSWORD at cold
+  // start (resolveSecretEnv) — depsFromEnv itself stays sync and env-driven.
+  cached ??= createLivePublisherHandler(depsFromEnv(await resolveSecretEnv()))
   return cached(event)
 }

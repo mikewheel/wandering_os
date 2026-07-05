@@ -8,7 +8,9 @@ import {
   envelopeSchema,
   getProducer,
   graphConfigFromEnv,
+  kafkaConfigFromEnv,
   produceEnvelopes,
+  resolveSecretEnv,
   type Envelope,
   type GraphClient,
 } from '@wos/shared'
@@ -55,18 +57,22 @@ export function createGraphWriterHandler(deps: HandlerDeps) {
 
 let cached: HandlerDeps | undefined
 
-const defaultDeps = (): HandlerDeps => {
+// Cold-start seam: WOS_GRAPH_SECRET_ARN / WOS_KAFKA_SECRET_ARN resolve here,
+// not at deploy time (resolveSecretEnv). A failed resolve leaves `cached`
+// unset so the next invocation retries instead of caching a broken container.
+const defaultDeps = async (): Promise<HandlerDeps> => {
   if (!cached) {
-    const graph: GraphClient = createGraphClient(graphConfigFromEnv())
+    const env = await resolveSecretEnv()
+    const graph: GraphClient = createGraphClient(graphConfigFromEnv(env))
     const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}), {
       marshallOptions: { removeUndefinedValues: true },
     })
     cached = {
       ports: {
         graph,
-        ledger: createDdbWriterLedger(ddb, process.env.WOS_LEDGER_TABLE ?? ''),
+        ledger: createDdbWriterLedger(ddb, env.WOS_LEDGER_TABLE ?? ''),
         produceBotJob: async (envelope) => {
-          const producer = await getProducer()
+          const producer = await getProducer(kafkaConfigFromEnv(env))
           await produceEnvelopes(producer, TOPICS.botJobs, [envelope])
         },
       },
@@ -75,5 +81,5 @@ const defaultDeps = (): HandlerDeps => {
   return cached
 }
 
-export const handler = (event: unknown): Promise<void> =>
-  createGraphWriterHandler(defaultDeps())(event)
+export const handler = async (event: unknown): Promise<void> =>
+  createGraphWriterHandler(await defaultDeps())(event)
