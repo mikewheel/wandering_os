@@ -200,20 +200,23 @@ export type PublishOutcome = PublishResult | HiddenTripResult
  * re-publishing a trip replaces it.
  *
  * Visibility guard (UNPUBLISH plan step 3, the critical bit): the ledger
- * overlay is read FIRST. A hidden trip produces ZERO web writes — instead any
+ * overlay is read FIRST — and re-read AFTER the slow build, right before the
+ * first web write. A hidden trip produces ZERO web writes — instead any
  * residual `trips/<id>/*` objects are deleted and the trip leaves
  * trips/index.json, so a stray publish (CLI, replayed Kafka batch, manual λ
- * invoke) re-hides rather than re-exposes. Duplicate delivery stays a no-op:
- * the residual delete finds nothing and the index `changed` gate skips the
- * write.
+ * invoke) re-hides rather than re-exposes. The re-check closes the takedown
+ * race: source load + sharp run minutes, and an unpublish landing inside that
+ * window must not be overwritten by the publish that started before it (the
+ * re-check runs after the asset writes, so the takedown branch also sweeps
+ * photos published during the build). Duplicate delivery stays a no-op: the
+ * residual delete finds nothing and the index `changed` gate skips the write.
  */
 export async function publishTrip(
   tripId: string,
   ports: PublishPorts,
   opts: BuildOptions = {},
 ): Promise<PublishOutcome> {
-  const visibility = (await ports.loadVisibility?.(tripId)) ?? 'visible'
-  if (visibility === 'hidden') {
+  const takedown = async (): Promise<HiddenTripResult> => {
     const deletedObjects = await ports.writer.deletePrefix(tripPathFor(tripId))
     const { index, changed } = removeFromTripsIndex(
       await ports.writer.getJson(TRIPS_INDEX_KEY),
@@ -227,6 +230,9 @@ export async function publishTrip(
     })
     return { tripId, status: 'hidden', deletedObjects, indexUpdated: changed }
   }
+
+  const visibility = (await ports.loadVisibility?.(tripId)) ?? 'visible'
+  if (visibility === 'hidden') return takedown()
 
   const snapshot = await ports.source.load(tripId)
   const zones = await ports.loadZones()
@@ -242,6 +248,12 @@ export async function publishTrip(
     },
     opts,
   )
+
+  // Re-check before writing: an unpublish issued during the minutes-long
+  // build above must win — otherwise this publish would silently resurrect
+  // the taken-down page (and a retried DELETE used to short-circuit, leaving
+  // no API path to remove it again).
+  if (((await ports.loadVisibility?.(tripId)) ?? 'visible') === 'hidden') return takedown()
 
   const dataKey = dataKeyFor(tripId)
   const liveKey = liveKeyFor(tripId)

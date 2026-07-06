@@ -76,6 +76,32 @@ describe('publishTrip visibility guard (hide, don’t delete)', () => {
     expect(writer.puts.filter((p) => p.key === TRIPS_INDEX_KEY)).toHaveLength(0)
   })
 
+  it('an unpublish landing during the slow build still takes down — visibility is re-checked before any web write', async () => {
+    // The owner DELETEs while a publish is mid-flight (source load + sharp
+    // runs minutes). The initial check saw `visible`; writing anyway would
+    // resurrect the page seconds after the takedown swept it.
+    const writer = memoryWebWriter()
+    await publishTrip(TRIP, portsFor(writer, 'visible')) // page + index entry exist
+    writer.puts.length = 0
+    writer.deletes.length = 0
+
+    let checks = 0
+    const ports: PublishPorts = {
+      ...portsFor(writer),
+      loadVisibility: async () => (checks++ === 0 ? 'visible' : 'hidden'),
+    }
+    const result = await publishTrip(TRIP, ports)
+
+    expect(result.status).toBe('hidden')
+    expect(checks).toBeGreaterThanOrEqual(2)
+    expect(writer.puts.filter((p) => p.key.startsWith(`trips/${TRIP}/`))).toHaveLength(0)
+    // the takedown branch ran instead: residuals swept, index entry dropped
+    expect(writer.deletes).toEqual([`trips/${TRIP}/`])
+    expect(writer.files.has(`trips/${TRIP}/data.json`)).toBe(false)
+    const index = writer.files.get(TRIPS_INDEX_KEY) as { trips: { id: string }[] }
+    expect(index.trips.find((t) => t.id === TRIP)).toBeUndefined()
+  })
+
   it('a visible trip publishes exactly as before', async () => {
     const writer = memoryWebWriter()
     const result = await publishTrip(TRIP, portsFor(writer, 'visible'))
