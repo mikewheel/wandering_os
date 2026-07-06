@@ -181,7 +181,15 @@ Client `eventId` = UUIDv4 (dedupe only). Server assigns a **ULID** `seq` at rece
 2. **Start Trip** (Capture header): sheet, name pre-filled `"<Locality> · <Mon YYYY>"` from reverse-geocode → `trip_start`. Active-trip banner on Capture/Outbox.
 3. **End Trip**: optional summary sheet ("Skip" allowed) → `trip_summary` (if written) + `trip_end`.
 4. Every event stamped with `tripId`, `tzOffsetMin`, fresh `eventId`; streams stamp `streamSessionId`.
-5. Outbox grouped by trip; "Untripped" section for the rest.
+5. Outbox grouped by trip; "Untripped" section for the rest. Unsent work
+   (pending/sending/failed) stays prominent at the top; sent history tucks
+   into per-trip **"Sent · N"** sections, collapsed by default (expansion is
+   per-visit, not persisted).
+6. Delete semantics are honest about what's at stake: removing a **sent**
+   event is "Remove from phone" — local-only, the event stays archived
+   server-side (a per-section "Clear sent" action batches the same with one
+   confirm). Deleting an **unsent** event destroys the only copy, so it sits
+   behind a destructive confirmation.
 
 ### 4.2 Maps instead of JSON
 1. `location` detail: MapKit `Map` with marker; raw metadata collapses behind a disclosure.
@@ -215,6 +223,8 @@ Replace the fixed 2 s timer — at 2 s the cellular radio never sleeps, and radi
 ### 4.5 Inbox
 Poll `GET /v1/consume?cursor=<ulid>` on foreground, after each successful send, and every 2 min while a trip is active. Render `bot_reply` as chat-style cards (question excerpt above reply); tap opens the source event; unread badge; persist cursor.
 
+Per-item read state: every inbox item carries a nullable `readAt` (optional on decode, so pre-`readAt` `inbox.json` archives keep loading). Items sit in a **New** section and stay there while the tab is open — nothing vanishes mid-read; leaving the tab stamps everything visible as read, and on the next visit those render in a collapsed **Earlier** section (newest first, expansion per-visit). The unread badge is the count of `readAt == nil` items (the legacy single counter migrates once, preserving the badge count). Swipe actions: **Archive** stamps an item read immediately (drops to Earlier); **Delete** removes it from the phone only — bot replies remain archived server-side.
+
 ### 4.6 Privacy zones (home **and lodging**)
 Model: `{id, name, center{lat,lon}, radiusM (default 400), kind: home|lodging}`. Zones are **permanent scrub filters** — a hotel stays sensitive after checkout (the fixes walking to it on night one exist even though capture was suppressed during the stay).
 
@@ -236,10 +246,10 @@ The script itself — [`tools/flash.sh`](../tools/flash.sh) — is the source of
 
 ### 4.9 Acceptance
 - [ ] Start/End Trip round-trips; all events carry tripId + eventId + tzOffsetMin
-- [ ] Stream sessions render as polylines; Outbox collapses sessions
+- [ ] Stream sessions render as polylines; Outbox collapses sessions and tucks sent history into collapsed "Sent · N" sections; deleting an unsent event requires a destructive confirm
 - [ ] 30-min Stroll walk: ≤ ~3% battery, ≤ 30 network requests
 - [ ] Duplicate send → `duplicate: true`, treated as success
-- [ ] Inbox shows a bot reply end-to-end; Blog tab renders the live trip
+- [ ] Inbox shows a bot reply end-to-end; leaving the Inbox tab tucks read items into "Earlier"; Blog tab renders the live trip
 - [ ] "I'm staying here" creates a synced zone; a walk through any zone yields zero queued fixes
 
 ---
