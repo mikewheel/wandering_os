@@ -89,6 +89,49 @@ export function visibleRange(
   return [first, last]
 }
 
+/**
+ * Which hit band a pointer y (relative to the scrubber top) falls in. The
+ * scrubber is one hit target with two coordinate systems stacked: the dot
+ * rail (index space, pannable) on top, the true-time context strip below.
+ * Out-of-range y (a captured drag above the scrubber) stays on the rail.
+ */
+export function hitBand(y: number, railHeight: number): 'rail' | 'strip' {
+  return y >= railHeight ? 'strip' : 'rail'
+}
+
+/**
+ * Inverse of `timeX`: container x → time on the [t0, t1] strip scale.
+ * Extrapolates past the pads — callers snap to a nearest event, which
+ * clamps to the trip's ends naturally.
+ */
+export function timeAtX(
+  x: number,
+  t0: number,
+  t1: number,
+  width: number,
+  pad: number = RAIL_PAD,
+): number {
+  const span = width - 2 * pad
+  if (span <= 0) return t0
+  return t0 + ((x - pad) / span) * (t1 - t0)
+}
+
+/**
+ * Strip-click selection: the index of the event whose capture time is
+ * nearest to the time under container x — the strip is true-time, so its
+ * clicks resolve on the [t0, t1] scale, never by index spacing or pan.
+ */
+export function nearestTimeIndex(
+  times: readonly number[],
+  x: number,
+  t0: number,
+  t1: number,
+  width: number,
+  pad: number = RAIL_PAD,
+): number {
+  return nearestIndex(times, timeAtX(x, t0, t1, width, pad))
+}
+
 /** True-time x for the context strip: linear [t0, t1] → [pad, width − pad]. */
 export function timeX(
   ms: number,

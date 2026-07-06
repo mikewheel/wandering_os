@@ -4,10 +4,13 @@ import {
   clampPan,
   formatClock,
   formatElapsed,
+  hitBand,
   MIN_GAP,
   nearestIndex,
+  nearestTimeIndex,
   RAIL_PAD,
   railLayout,
+  timeAtX,
   timeX,
   visibleRange,
 } from './timeline'
@@ -103,6 +106,69 @@ describe('visibleRange (which dots sit in the panned viewport)', () => {
   it('is [-1, -1] when no dot is visible', () => {
     expect(visibleRange(xs, 200, 40)).toEqual([-1, -1])
     expect(visibleRange([], 0, 100)).toEqual([-1, -1])
+  })
+})
+
+describe('hitBand (rail vs context-strip pointer bands)', () => {
+  it('y above the rail bottom is the rail band', () => {
+    expect(hitBand(0, 36)).toBe('rail')
+    expect(hitBand(35, 36)).toBe('rail')
+  })
+
+  it('y at or below the rail bottom is the strip band', () => {
+    expect(hitBand(36, 36)).toBe('strip')
+    expect(hitBand(60, 36)).toBe('strip')
+  })
+
+  it('out-of-range y (captured drag above the scrubber) stays on the rail', () => {
+    expect(hitBand(-25, 36)).toBe('rail')
+  })
+})
+
+describe('timeAtX (inverse strip scale, container coordinates)', () => {
+  it('inverts timeX: pads map to t0/t1, midpoint to the mid time', () => {
+    expect(timeAtX(RAIL_PAD, 1000, 2000, 500)).toBe(1000)
+    expect(timeAtX(500 - RAIL_PAD, 1000, 2000, 500)).toBe(2000)
+    expect(timeAtX(250, 1000, 2000, 500)).toBe(1500)
+    expect(timeAtX(timeX(1250, 1000, 2000, 500), 1000, 2000, 500)).toBeCloseTo(1250, 6)
+  })
+
+  it('extrapolates past the pads (nearest-by-time clamps downstream)', () => {
+    expect(timeAtX(0, 1000, 2000, 500)).toBeLessThan(1000)
+    expect(timeAtX(500, 1000, 2000, 500)).toBeGreaterThan(2000)
+  })
+
+  it('guards a zero-width scale', () => {
+    expect(timeAtX(10, 1000, 2000, 2 * RAIL_PAD)).toBe(1000)
+    expect(timeAtX(10, 1000, 2000, 0)).toBe(1000)
+  })
+})
+
+describe('nearestTimeIndex (strip clicks select by true time)', () => {
+  // Uneven trip: a morning cluster and one far evening event.
+  const times = [0, 60_000, 120_000, 2_400_000] // T0, +1m, +2m, +40m
+  const t0 = 0
+  const t1 = 2_400_000
+
+  it('returns 0 for an empty trip', () => {
+    expect(nearestTimeIndex([], 480, t0, t1, 960)).toBe(0)
+  })
+
+  it('picks the event nearest in TIME at the clicked x, not by index spacing', () => {
+    // x=700 of 960 → ≈ t0+29.5min: nearest by time is the +40m event (idx 3);
+    // index-space snapping over 4 equal dots would have said idx 2.
+    expect(nearestTimeIndex(times, 700, t0, t1, 960)).toBe(3)
+    // x=480 → ≈ t0+20min: 18min from the +2m event beats 20min from +40m.
+    expect(nearestTimeIndex(times, 480, t0, t1, 960)).toBe(2)
+    // Left pad → trip start.
+    expect(nearestTimeIndex(times, RAIL_PAD, t0, t1, 960)).toBe(0)
+    // Right edge → the evening event.
+    expect(nearestTimeIndex(times, 960 - RAIL_PAD, t0, t1, 960)).toBe(3)
+  })
+
+  it('clamps clicks past either edge to the first/last event', () => {
+    expect(nearestTimeIndex(times, -50, t0, t1, 960)).toBe(0)
+    expect(nearestTimeIndex(times, 5000, t0, t1, 960)).toBe(3)
   })
 })
 

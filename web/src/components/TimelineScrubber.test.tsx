@@ -113,6 +113,26 @@ describe('TimelineScrubber — interaction', () => {
     expect(onSelect).toHaveBeenLastCalledWith(2)
   })
 
+  it('context-strip clicks select by true time; rail clicks stay index-space', () => {
+    // Uneven trip: three events in two minutes, then one 40 minutes in. The
+    // rail spreads them equally (x = 16, 325.3, 634.7, 944) but the strip is
+    // true-time, so the same x means different events in the two bands.
+    const uneven: Ev[] = [
+      mkEv(0, 'trip_start'), // T0
+      { ...mkEv(1, 'photo'), t: new Date(T0 + 60_000).toISOString() }, // +1m
+      { ...mkEv(2, 'note'), t: new Date(T0 + 120_000).toISOString() }, // +2m
+      { ...mkEv(3, 'trip_end'), t: new Date(T0 + 2_400_000).toISOString() }, // +40m
+    ]
+    const { onSelect } = renderScrubber(0, uneven)
+    const slider = screen.getByRole('slider', { name: 'Timeline scrubber' })
+    // Rail band (y < 36): index-space snap — x=700 is nearest dot 2 (634.7).
+    fireEvent.pointerDown(slider, { clientX: 700, clientY: 10, pointerId: 1 })
+    expect(onSelect).toHaveBeenLastCalledWith(2)
+    // Strip band (y ≥ 36): time snap — x=700 ≈ T0+29.5min → the +40m event.
+    fireEvent.pointerDown(slider, { clientX: 700, clientY: 45, pointerId: 1 })
+    expect(onSelect).toHaveBeenLastCalledWith(3)
+  })
+
   it('wheel pans an overflowing rail (min-gap spacing beats the container)', () => {
     const many = Array.from({ length: 60 }, (_, i) => mkEv(i, 'note'))
     const { container } = renderScrubber(0, many)
