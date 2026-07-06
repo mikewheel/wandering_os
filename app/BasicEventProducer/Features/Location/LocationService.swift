@@ -4,9 +4,11 @@ import Observation
 
 enum LocationError: LocalizedError {
     case denied
+    case timedOut
     var errorDescription: String? {
         switch self {
         case .denied: return "Location access denied. Enable it in Settings."
+        case .timedOut: return "Couldn't get a location fix in time."
         }
     }
 }
@@ -24,6 +26,8 @@ final class LocationService: NSObject, @preconcurrency CLLocationManagerDelegate
 
     @ObservationIgnored private var oneShotContinuation: CheckedContinuation<CLLocation, Error>?
     @ObservationIgnored private var pendingOneShot = false
+    /// Guards timeout tasks against resuming a *later* one-shot's continuation.
+    @ObservationIgnored private var oneShotGeneration = 0
 
     override init() {
         authorizationStatus = manager.authorizationStatus
@@ -34,9 +38,21 @@ final class LocationService: NSObject, @preconcurrency CLLocationManagerDelegate
 
     // MARK: One-shot
 
-    func currentLocation() async throws -> CLLocation {
+    /// One timestamped fix. Pass a `timeout` to bound the wait (e.g. content
+    /// geotags race `CaptureLocationPolicy.oneShotTimeout` so location can
+    /// never block a capture); without one, CoreLocation's own pacing applies.
+    func currentLocation(timeout: TimeInterval? = nil) async throws -> CLLocation {
         try await withCheckedThrowingContinuation { continuation in
+            oneShotGeneration += 1
             oneShotContinuation = continuation
+            if let timeout {
+                let generation = oneShotGeneration
+                Task { [weak self] in
+                    try? await Task.sleep(for: .seconds(timeout))
+                    guard let self, self.oneShotGeneration == generation else { return }
+                    self.resumeOneShot(.failure(LocationError.timedOut))
+                }
+            }
             switch manager.authorizationStatus {
             case .notDetermined:
                 pendingOneShot = true
