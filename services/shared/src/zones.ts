@@ -2,23 +2,12 @@ import { z } from 'zod'
 import { haversineMeters } from './geo.js'
 
 /**
- * Privacy zones are permanent scrub filters (PRD §4.6): enforced at client
- * capture-drop, publisher, MCP, and live.json. Server layers always use the
- * server copy so scrubbing is retroactive.
- *
- * Two shapes:
- * - circle (v1): `center` + `radiusM` — what the shipped app understands.
- * - polygon geofence (v1.1): optional `polygon` ring ([lon, lat] vertices,
- *   GeoJSON order) refines the zone to a neighborhood boundary. The bounding
- *   circle stays REQUIRED so old clients degrade to over-dropping inside the
- *   circle — errs private, never leaks.
- *
- * Two behaviors at the exit layers:
- * - no `maskTo` (default): in-zone data is dropped — the gap is the feature.
- * - `maskTo`: in-zone coordinates are relocated to the mask point (e.g. the
- *   whole West End masks to the North Station commuter rail platform). The
- *   mask point is publicly claimed by design, so it is exempt from scrubbing
- *   even when it lies inside its own zone.
+ * Privacy zones (PRD §4.6): permanent scrub filters enforced at client
+ * capture-drop, publisher, MCP, and live.json; server layers read the server
+ * copy, so scrubbing is retroactive. The circle is required (old clients
+ * degrade to over-dropping); the optional `polygon` refines it. No `maskTo` →
+ * in-zone data drops; with `maskTo` → coordinates relocate to the decoy point
+ * (itself exempt). On overlap, drop beats mask. Full model: docs/DATA_MODEL.md.
  */
 const latSchema = z.number().min(-90).max(90)
 const lonSchema = z.number().min(-180).max(180)

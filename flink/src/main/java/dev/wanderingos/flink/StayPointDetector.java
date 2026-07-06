@@ -23,21 +23,13 @@ import java.util.List;
  * cluster end by {@value #GAP_MIN} min with nothing extending it — it emits a
  * canonical §3.2 {@code stay} envelope with a deterministic eventId.
  *
- * <p><b>Why a KeyedProcessFunction and not session windows:</b> a stay
- * boundary is a <em>spatial</em> predicate (150 m from the centroid), not a
- * temporal gap — session windows can only sessionize on time between events,
- * so a slow continuous walk would merge into one giant "session" and a
- * GPS-dense dwell would never split from the walk that follows it. The
- * cluster state (centroid sums, span) and the emit-on-break/emit-on-gap rules
- * map directly onto keyed state + event-time timers.
- *
- * <p><b>Late data (teaching note #4):</b> the app uploads in batches, so
- * out-of-order arrival is a daily reality, not a corner case. Points are
- * buffered in {@link MapState} keyed by timestamp and only folded into the
- * cluster once the watermark passes them, in event-time order. Anything that
- * arrives later than the watermark bound (5 min) is dropped here — the graph
- * replay path will still see it, but a live stay must not flap. Within the
- * bound, lateness therefore cannot split or duplicate a stay.
+ * <p>Why a KeyedProcessFunction and not session windows: a stay boundary is a
+ * <em>spatial</em> predicate (150 m from the centroid), not a temporal gap —
+ * session windows would merge a slow walk and never split a GPS-dense dwell.
+ * Late points buffer in {@link MapState} and fold in event-time order once
+ * the watermark passes them; later than the 5-min bound is dropped here (the
+ * graph replay path still sees it — a live stay must not flap). Design
+ * rationale: flink/README.md.
  */
 public class StayPointDetector extends KeyedProcessFunction<String, EventRecord, DerivedRecord> {
 

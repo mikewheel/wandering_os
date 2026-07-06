@@ -6,10 +6,11 @@ const CACHE_MS = 5 * 60 * 1000
 let cached: { entries: TokenEntry[]; at: number } | undefined
 
 /**
- * Token entries live in SSM `/wos/tokens` as JSON `[{hash, role, label}]`
- * (sha256 hex hashes — PRD §16.8), minted by `tools/mint-token.ts`. Both owner
- * and friend roles may read via MCP (§7.1); the role is recorded in logs.
- * `WOS_TOKENS` env overrides for local dev. Cached five minutes per container.
+ * Token entries live in SSM `/wos/tokens` as a JSON `TokenEntry[]` —
+ * `[{hash, role, label?, createdAt?, expiresAt?}]`, see services/shared
+ * tokens.ts — minted by `tools/mint-token.ts`. Both owner and friend roles
+ * may read via MCP (§7.1); the role is recorded in logs. `WOS_TOKENS` env
+ * overrides for local dev. Cached five minutes per container.
  */
 export async function loadTokensFromSsm(
   ssm: SSMClient = new SSMClient({}),

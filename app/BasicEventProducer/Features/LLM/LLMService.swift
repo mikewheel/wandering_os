@@ -7,12 +7,9 @@ enum LLMAvailability {
 }
 
 /// Wraps Apple's on-device FoundationModels (`SystemLanguageModel`).
-///
-/// Important reality check for this project: Apple Intelligence / FoundationModels
-/// requires an A17 Pro or M-series chip. The **iPhone 12 Pro's A14 is not eligible**,
-/// so on that device `availability` returns `.unavailable(.deviceNotEligible)` and
-/// `respond(to:)` is never reached — the UI degrades gracefully and you can still
-/// push the prompt up so the flow is testable. It runs for real on eligible devices.
+/// FoundationModels needs an A17 Pro or M-series chip — the iPhone 12 Pro's
+/// A14 is NOT eligible, so there `availability` returns `.unavailable` and
+/// the UI degrades gracefully (hardware notes: app/README.md appendix).
 @MainActor
 final class LLMService {
     static func availability() -> LLMAvailability {

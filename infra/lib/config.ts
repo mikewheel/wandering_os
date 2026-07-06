@@ -3,11 +3,9 @@ import type { App } from 'aws-cdk-lib'
 export interface WosConfig {
   kafkaMode: 'confluent' | 'selfhost'
   graphMode: 'aura' | 'neptune'
-  /** Confluent bootstrap servers. Seeded on the first backend deploy via
-   *  `--confluent-bootstrap`; thereafter every deploy path re-passes it from SSM
-   *  `/wos/kafka/bootstrap` (bootstrap/_common.sh `kafka_bootstrap_ctx`, and the
-   *  CI backend workflow) so a partial `cdk deploy` never reverts it to the
-   *  placeholder default below. */
+  /** Confluent bootstrap servers: every deploy path re-passes this from SSM
+   *  `/wos/kafka/bootstrap` so it never reverts to the placeholder default
+   *  below (docs/DELIVERY.md). */
   confluentBootstrap: string
   alertEmail: string
   budgetUsd: number
@@ -16,7 +14,7 @@ export interface WosConfig {
   mcpPublic: boolean
   /** custom domain; the hosted zone always deploys, certs/aliases only when ready */
   domainName: string
-  /** flip to true AFTER the NS delegation for the subdomain is live */
+  /** true in cdk.json (the NS delegation is live); the code default stays false so tests synth the pre-delegation path */
   domainReady: boolean
   /**
    * MCP λ reserved concurrency (public-flood backstop). Undefined = unset:

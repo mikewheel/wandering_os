@@ -4,8 +4,9 @@
     python3 tools/mock_server.py [port]        # default 8080
 
 Endpoints:
-  POST /produce   accepts multipart/form-data (an `event` JSON part + optional
-                  `blob` binary part), prints the event and saves blobs to
+  POST /produce   accepts multipart/form-data in both dialects — the v0.1.0
+                  `event` + `blob` parts and the canonical §3.2 `events` +
+                  `attachment` parts — prints the event JSON, saves binaries to
                   ./received_blobs/, and returns {"id": "<uuid>"}.
   GET  /consume   returns a small sample array of incoming events (for the Inbox).
 

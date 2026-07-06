@@ -53,10 +53,8 @@ export class CiStack extends Stack {
     deployRole.addToPolicy(
       new iam.PolicyStatement({
         // The backend deploy re-passes the Confluent broker from its SSM home
-        // (single source of truth) as cdk context — read runs AS this role,
-        // before any cdk-* role is assumed. Without it the resolve step fails
-        // and (before it failed loudly) a deploy silently reverted the bus to
-        // the signup placeholder.
+        // (single source of truth) as cdk context — the read runs AS this
+        // role, before any cdk-* role is assumed (docs/DELIVERY.md).
         sid: 'ReadKafkaBootstrapParam',
         actions: ['ssm:GetParameter'],
         resources: [`arn:aws:ssm:${this.region}:${this.account}:parameter/wos/kafka/bootstrap`],
@@ -66,8 +64,7 @@ export class CiStack extends Stack {
       new iam.PolicyStatement({
         // The post-deploy smoke (PRD §15) posts a fixture event, polls the
         // ledger row to graphedAt, and deletes it on success — runs AS this
-        // role, after cdk. First reached 2026-07-05: every earlier smoke run
-        // died before the poll, so the missing grant was invisible.
+        // role, after cdk.
         sid: 'SmokeLedgerPollAndCleanup',
         actions: ['dynamodb:GetItem', 'dynamodb:DeleteItem'],
         resources: [props.core.ledgerTable.tableArn],

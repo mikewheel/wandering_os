@@ -28,10 +28,9 @@ import java.time.Duration;
  * </ul>
  *
  * <p>Event time comes from {@code createdAt} with 5 min bounded
- * out-of-orderness (teaching note #4 — the app uploads in batches, so late
- * data is a daily reality). Every stateful operator carries a stable
- * {@code uid} so savepoint→restore keeps working across job changes
- * (teaching note #5).
+ * out-of-orderness (batched uploads make late data a daily reality). Every
+ * stateful operator carries a stable {@code uid} so savepoint→restore keeps
+ * working across job changes. Design notes: flink/README.md.
  */
 public final class StreamIntelligenceJob {
 
@@ -91,13 +90,9 @@ public final class StreamIntelligenceJob {
 
     /**
      * The two keyed operators (keyBy = trip key). Package-visible seam for the
-     * MiniCluster tests, which feed bounded sources instead of Kafka.
-     *
-     * <p>Teaching note (keyBy = partition parallelism): the source can use at
-     * most 6 subtasks (wos.events.v1 has 6 partitions); after keyBy the
-     * per-<em>key</em> ordering guarantee is what the stay detector leans on —
-     * all events of one trip flow through one subtask in arrival order,
-     * whatever the operator parallelism.
+     * MiniCluster tests, which feed bounded sources instead of Kafka. The stay
+     * detector leans on keyBy's per-<em>key</em> ordering — all events of one
+     * trip flow through one subtask in arrival order (flink/README.md).
      */
     public static DataStream<DerivedRecord> buildPipeline(DataStream<EventRecord> events) {
         KeyedStream<EventRecord, String> byKey = events.keyBy(e -> e.key);

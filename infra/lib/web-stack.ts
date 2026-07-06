@@ -82,15 +82,10 @@ export class WebStack extends Stack {
     // Behaviors match in order; nothing here precludes later adding
     // trustedKeyGroups for CloudFront-signed asset URLs (§16.5 FinOps action).
     // ---- public MCP path (owner's decision: full anonymous toolset) ----
-    // Served under the SAME domain at /mcp: CloudFront fronts the Function
-    // URL, injects the origin-verify header (the λ 403s without it, so the
-    // URL can't be reached around the WAF), and the WAF rate rule below is
-    // the primary abuse control now that reads are public.
-    // The one deploy-time secret embed left by design: CloudFront cannot
-    // resolve a secret at request time, so the header value is baked into the
-    // distribution config. Safe from the 2026-07-05 staleness class — the
-    // secret is CFN-generated with its final value, never re-filled; rotating
-    // it would need a web-stack redeploy that touches this origin anyway.
+    // CloudFront fronts the Function URL at /mcp and injects the origin-verify
+    // header (the λ 403s without it, so the WAF rate rule can't be bypassed).
+    // The header value is the one deploy-time secret embed left by design —
+    // CloudFront cannot resolve secrets at request time. See docs/SECURITY_IAM.md.
     const mcpOrigin = new origins.FunctionUrlOrigin(props.mcp.functionUrl, {
       customHeaders: {
         'x-origin-verify': props.mcp.originVerifySecret.secretValue.unsafeUnwrap(),
@@ -192,9 +187,7 @@ export class WebStack extends Stack {
       // deploy-time {{resolve:secretsmanager:…}} refs go stale (2026-07-05)
       environment.WOS_GRAPH_SECRET_ARN = props.graph.graphSecret.secretArn
     }
-    // graphMode=neptune: the cluster endpoint isn't exported by WosGraphStack
-    // yet, so the publishers run archive-only there — by design they publish
-    // without a graph (§16.7 #5); export the endpoint when neptune goes live.
+    // graphMode=neptune: WosGraphStack exports neptuneEndpoint, but it isn't wired into the publisher env here yet — the publishers run archive-only (§16.7 #5).
 
     // ---- final-pass publisher (PRD §9.2) — manual invoke / CLI twin ----
     this.publisherFn = new NodejsFunction(this, 'PublisherFn', {
@@ -292,8 +285,7 @@ export class WebStack extends Stack {
     })
     // The MCP endpoint the outside world can actually reach: the CloudFront
     // /mcp behavior. WosMcpStack's McpUrl is the raw Function URL, which is
-    // origin-locked (x-origin-verify) and 403s direct callers by design —
-    // the CI smoke pointed there once and read the lock as an outage.
+    // origin-locked and 403s direct callers by design (services/mcp/README.md).
     new CfnOutput(this, 'McpPublicUrl', {
       value: domainReady
         ? `https://${props.config.domainName}/mcp`

@@ -26,7 +26,7 @@ export interface BusStackProps extends StackProps {
  * Kafka topic), and the archiver consumer.
  *
  * Topics themselves (wos.events.v1 ×6, wos.derived.v1 ×3, wos.bot.jobs.v1 ×3)
- * are created in the Confluent console/CLI at signup — documented in the PR.
+ * are created in the Confluent console/CLI at signup — see docs/GETTING_STARTED.md.
  */
 export class BusStack extends Stack {
   readonly kafkaSecret: secretsmanager.Secret

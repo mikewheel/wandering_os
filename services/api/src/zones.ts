@@ -28,15 +28,10 @@ const versionOf = (item: Record<string, unknown> | undefined): number => {
 /**
  * PUT /v1/privacy-zones (owner PUTs the full list) and GET for client sync on
  * launch (PRD §4.6/§5.6). Server-side scrub layers read the same table, so
- * zones apply retroactively to fixes captured before the zone existed.
- *
- * Lost-update guard (JULY4 report S1): PUT is full-list replace, so a stale
- * client could silently clobber polygon zones minted elsewhere. Every
- * response carries a `version`; clients send it back as `If-Match` (plain
- * integer; quoted ETag style tolerated). A mismatch is 409 — pull, merge,
- * retry. Old clients that never send If-Match still write unconditionally
- * (no protection, but no break), and the conditional write catches the
- * read-modify-write race either way.
+ * zones apply retroactively. Lost-update guard (JULY4 S1): every response
+ * carries a `version`, clients echo it as `If-Match`, a mismatch is 409;
+ * clients that never send If-Match still write unconditionally. Contract:
+ * services/api/README.md.
  */
 export function createZonesHandler(deps: ZonesDeps) {
   return async (event: APIGatewayProxyEventV2): Promise<ApiResult> => {

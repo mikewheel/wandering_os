@@ -66,7 +66,8 @@ interface InboxItem {
 /**
  * Gaps already asked about, recovered from this responder's own inbox writes
  * (meta.gapStart/gapEnd ride on every interview reply). Complements the
- * Reply-node graph query in trip.ts — see the note there.
+ * Reply-node graph query in trip.ts (covers replies not yet graphed);
+ * respond.ts unions the two.
  */
 export function createInboxAskedGaps(
   ddb: DynamoDBDocumentClient,

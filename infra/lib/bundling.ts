@@ -1,21 +1,9 @@
 import type { BundlingOptions } from 'aws-cdk-lib/aws-lambda-nodejs'
 
 /**
- * Deploy-host-independent bundling for Lambdas that use sharp.
- *
- * sharp >= 0.33 resolves its native binaries via per-platform optional
- * dependencies (@img/sharp-<os>-<cpu>). CDK's `nodeModules` escape hatch
- * npm-installs the package into the staged asset — on a mac that stages
- * darwin binaries, and the function then dies at init on Lambda's
- * linux-x64 runtime ("Could not load the sharp module…", every event
- * retried into the DLT). CI deploys from ubuntu masked this; local
- * `bootstrap/deploy-backend.sh` runs hit it.
- *
- * Fix: write npm platform overrides (.npmrc: os/cpu/libc) into the staging
- * directory BEFORE CDK's one staged install, so the same locked versions
- * resolve to the Lambda target on any deploy host — then hard-fail the
- * bundle if the linux binary didn't land, so a regression breaks the
- * deploy instead of production.
+ * Pins the staged sharp install to the Lambda target (linux/x64/glibc) on any
+ * deploy host, and fails the bundle if the linux binary is missing. History:
+ * infra/README.md (Lambda bundling).
  */
 export function sharpLinuxBundling(base: BundlingOptions): BundlingOptions {
   return {

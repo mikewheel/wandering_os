@@ -2,12 +2,9 @@ import { describe, expect, it } from 'vitest'
 import { sharpLinuxBundling } from '../lib/bundling.js'
 
 /**
- * sharp ships per-platform native binaries (@img/sharp-<os>-<cpu>). A deploy
- * from a mac used to stage darwin binaries into the Lambda asset, crashing
- * every sharp-using function at init ("Could not load the sharp module using
- * the linux-x64 runtime"). sharpLinuxBundling() pins the staged install to
- * the Lambda target (linux/x64/glibc) regardless of deploy host, and fails
- * the bundling step outright if the linux binary did not land.
+ * sharpLinuxBundling() pins the staged sharp install to the Lambda target
+ * (linux/x64/glibc) regardless of deploy host and fails the bundle if the
+ * linux binary did not land. History: infra/README.md (Lambda bundling).
  */
 describe('sharpLinuxBundling (deploy-host-independent sharp)', () => {
   const base = {

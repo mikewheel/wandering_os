@@ -11,14 +11,11 @@ import { z } from 'zod'
 
 /**
  * Content-event types that publish (§9.2): note/photo/audio/bot_reply/workout
- * + markers (incl. pause/resume so friends see intentional quiet spans).
- *
- * DECISION (JULY4 report S7): `llm_exchange` is deliberately NOT published.
- * Notes to the on-device LLM are internal deliberation — owner context, not
- * part of the public trip narrative (they still reach owner surfaces via MCP
- * timelines). Raw geo ticks, sensor, bluetooth and video stay excluded too.
- * Adding a type here retroactively exposes it on EVERY already-published
- * trip's next republish — treat additions as a privacy decision, not a tweak.
+ * + markers (incl. pause/resume). `llm_exchange` is deliberately NOT published
+ * (JULY4 S7 — see docs/DATA_MODEL.md); raw geo ticks, sensor, bluetooth and
+ * video stay excluded too. Adding a type here retroactively exposes it on
+ * EVERY already-published trip's next republish — treat additions as a
+ * privacy decision, not a tweak.
  */
 export const PUBLISHED_EVENT_TYPES = [
   'note',

@@ -347,15 +347,8 @@ describe('public MCP endpoint output (CI smoke target)', () => {
 })
 
 describe('runtime secret resolution (no deploy-time secret embedding)', () => {
-  // CFN dynamic references ({{resolve:secretsmanager:…}}) re-resolve ONLY
-  // when the containing property changes — filling a secret and redeploying
-  // an unchanged template is a no-op, which left MCP + both publishers
-  // running on the AuraSecret placeholder through several deploys
-  // (2026-07-05). λ env vars therefore carry secret ARNs that the services
-  // resolve at cold start (services/shared/src/secrets.ts); the secretsEpoch
-  // stopgap that forced re-resolution is gone. The one embed left by design
-  // is the CloudFront origin custom header (web-stack) — CloudFront cannot
-  // resolve at runtime, and that secret is CFN-generated, never re-filled.
+  // λ env vars carry secret ARNs resolved at cold start — deploy-time
+  // {{resolve:secretsmanager:…}} refs go stale. History: docs/SECURITY_IAM.md.
   it('no lambda environment embeds a secretsmanager dynamic reference', () => {
     for (const [name, template] of Object.entries(templates)) {
       for (const fn of Object.values(template.findResources('AWS::Lambda::Function'))) {
