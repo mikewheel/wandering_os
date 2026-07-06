@@ -88,9 +88,20 @@ export function createS3WebWriter(s3: S3Client, bucket: string): WebWriter {
           object.Key !== undefined ? [{ Key: object.Key }] : [],
         )
         if (keys.length > 0) {
-          await s3.send(
+          const result = await s3.send(
             new DeleteObjectsCommand({ Bucket: bucket, Delete: { Objects: keys, Quiet: true } }),
           )
+          // Quiet mode resolves even when keys fail — per-key failures arrive
+          // ONLY in Errors. Throw so the takedown λ fails and the async-invoke
+          // retry re-sweeps; counting them as deleted would report residuals
+          // gone while the objects stay publicly fetchable.
+          const failed = result.Errors ?? []
+          if (failed.length > 0) {
+            throw new Error(
+              `DeleteObjects left ${failed.length} object(s) under ${prefix}: ` +
+                failed.map((failure) => `${failure.Key} (${failure.Code})`).join(', '),
+            )
+          }
           deleted += keys.length
         }
         token = page.NextContinuationToken

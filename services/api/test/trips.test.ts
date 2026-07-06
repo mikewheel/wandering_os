@@ -350,6 +350,25 @@ describe('DELETE /v1/trips/{tripId} (UNPUBLISH_PLAN — hide, don’t delete)', 
     expect(JSON.stringify(updates[0]!.args[0].input)).not.toContain('takedownCompletedAt')
   })
 
+  it('fails the takedown when DeleteObjects reports per-key Errors — 500, no completion stamp', async () => {
+    // Quiet-mode DeleteObjects resolves even when keys fail: failures arrive
+    // ONLY in the response Errors array. Treating them as deleted would stamp
+    // takedownCompletedAt with objects still public, and the alreadyHidden
+    // retry path would then never re-attempt those keys.
+    s3Mock.on(DeleteObjectsCommand).resolves({
+      Errors: [
+        { Key: `trips/${TRIP}/data.json`, Code: 'InternalError', Message: 'Please try again.' },
+      ],
+    })
+    const handler = createTripsHandler(makeDeps())
+    expect((await handler(deleteEvent(OWNER))).statusCode).toBe(500)
+    // the sweep failed → nothing downstream runs: no invalidation, no stamp
+    expect(cloudFrontMock.commandCalls(CreateInvalidationCommand)).toHaveLength(0)
+    const updates = ddbMock.commandCalls(UpdateCommand)
+    expect(updates).toHaveLength(1) // only the hidden flag
+    expect(JSON.stringify(updates[0]!.args[0].input)).not.toContain('takedownCompletedAt')
+  })
+
   it('hiding a LIVE trip hides the page only — no trip_end, capture continues', async () => {
     // Takedown is a web-visibility verb, not a trip-lifecycle verb (owner
     // decision, 2026-07-06): status stays 'live', nothing is produced to the

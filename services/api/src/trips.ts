@@ -209,12 +209,23 @@ export function createTripsHandler(deps: TripsDeps) {
         object.Key !== undefined ? [{ Key: object.Key }] : [],
       )
       if (keys.length > 0) {
-        await deps.s3.send(
+        const result = await deps.s3.send(
           new DeleteObjectsCommand({
             Bucket: deps.env.webBucket,
             Delete: { Objects: keys, Quiet: true },
           }),
         )
+        // Quiet mode resolves even when keys fail — per-key failures arrive
+        // ONLY in Errors. Throw so the DELETE 500s BEFORE the completion
+        // stamp: counting them as deleted would mark the takedown complete
+        // with objects still public, and no retry would ever re-attempt them.
+        const failed = result.Errors ?? []
+        if (failed.length > 0) {
+          throw new Error(
+            `DeleteObjects left ${failed.length} object(s) under ${prefix}: ` +
+              failed.map((failure) => `${failure.Key} (${failure.Code})`).join(', '),
+          )
+        }
         deleted += keys.length
       }
       token = page.NextContinuationToken

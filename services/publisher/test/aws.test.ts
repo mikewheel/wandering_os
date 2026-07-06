@@ -98,6 +98,23 @@ describe('AWS adapters', () => {
     expect(deletes[1]!.args[0].input.Delete?.Objects).toEqual([{ Key: 'trips/t/assets/e1.jpg' }])
   })
 
+  it('web writer deletePrefix throws when DeleteObjects reports per-key Errors', async () => {
+    // Quiet-mode DeleteObjects resolves even when keys fail — failures arrive
+    // ONLY in the Errors array. Swallowing them would let the takedown branch
+    // report residuals deleted while the objects stay publicly fetchable; the
+    // throw fails the λ so the async-invoke retry re-sweeps.
+    s3Mock.on(ListObjectsV2Command).resolves({
+      Contents: [{ Key: 'trips/t/data.json' }, { Key: 'trips/t/assets/e1.jpg' }],
+    })
+    s3Mock.on(DeleteObjectsCommand).resolves({
+      Errors: [
+        { Key: 'trips/t/assets/e1.jpg', Code: 'InternalError', Message: 'Please try again.' },
+      ],
+    })
+    const writer = createS3WebWriter(s3, 'web')
+    await expect(writer.deletePrefix('trips/t/')).rejects.toThrow('trips/t/assets/e1.jpg')
+  })
+
   it('web writer deletePrefix is a no-op when nothing matches', async () => {
     s3Mock.on(ListObjectsV2Command).resolves({ Contents: [] })
     const writer = createS3WebWriter(s3, 'web')
