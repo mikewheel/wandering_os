@@ -169,27 +169,51 @@ export function tripStrokeColor(index: number): string {
   return `hsl(${Math.round(hue * 10) / 10} 62% 62%)`
 }
 
-async function getJson(url: string, fetchFn: typeof fetch): Promise<unknown | null> {
+type FetchJsonResult =
+  | { ok: true; body: unknown }
+  | { ok: false; notFound: boolean }
+
+async function getJson(url: string, fetchFn: typeof fetch): Promise<FetchJsonResult> {
   try {
     const response = await fetchFn(url)
-    return response.ok ? ((await response.json()) as unknown) : null
+    if (!response.ok) return { ok: false, notFound: response.status === 404 }
+    return { ok: true, body: (await response.json()) as unknown }
   } catch {
-    return null
+    return { ok: false, notFound: false } // network error / unparseable body
   }
 }
 
+export interface LoadAtlasOptions {
+  /**
+   * A 30 s poll re-fetch: the caller already renders a good atlas, so ONLY a
+   * fresh published 200 may replace it. Any failure — transient 5xx, network
+   * blip, even a deleted object — returns null and the caller keeps the
+   * last-good data. Never fall through to fixtures mid-session.
+   */
+  poll?: boolean
+  /** Defaults to import.meta.env.DEV; injectable for tests. */
+  dev?: boolean
+}
+
 /**
- * Published atlas first; the committed fixture (web/public/fixtures/atlas)
- * keeps the local dev homepage alive when no real atlas exists yet —
- * mirroring how the trip fixtures work. Null = nothing reachable.
+ * Published atlas first. The committed fixture (web/public/fixtures/atlas)
+ * exists to keep the homepage alive where no real atlas does: any failure in
+ * dev, or a *definitive 404* on the first production load (nothing published
+ * yet). A transient production failure must NOT present fixture trips as
+ * real content — first load returns null (error state) and a failed poll
+ * keeps the last-good atlas. Null = nothing usable.
  */
 export async function loadAtlasData(
   baseUrl: string,
   fetchFn: typeof fetch = fetch,
+  opts: LoadAtlasOptions = {},
 ): Promise<{ atlas: AtlasData; source: AtlasSource } | null> {
+  const dev = opts.dev ?? import.meta.env.DEV
   const published = await getJson(`${baseUrl}atlas/data.json`, fetchFn)
-  if (published !== null) return { atlas: parseAtlasData(published), source: 'published' }
+  if (published.ok) return { atlas: parseAtlasData(published.body), source: 'published' }
+  if (opts.poll) return null // keep last-good — never swap under a viewer
+  if (!dev && !published.notFound) return null // prod transient failure: no fixture masquerade
   const fixture = await getJson(`${baseUrl}fixtures/atlas/data.json`, fetchFn)
-  if (fixture !== null) return { atlas: parseAtlasData(fixture), source: 'fixture' }
+  if (fixture.ok) return { atlas: parseAtlasData(fixture.body), source: 'fixture' }
   return null
 }

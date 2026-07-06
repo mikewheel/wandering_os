@@ -171,10 +171,23 @@ describe('tripStrokeColor (distinguishable per-trip hues)', () => {
   })
 })
 
-describe('loadAtlasData (published first, committed fixture as the dev fallback)', () => {
+describe('loadAtlasData (published first; fixture only in dev or on a first-load 404)', () => {
   const okJson = (body: unknown) =>
-    ({ ok: true, json: async () => body }) as unknown as Response
-  const notFound = { ok: false, json: async () => null } as unknown as Response
+    ({ ok: true, status: 200, json: async () => body }) as unknown as Response
+  const notFound = { ok: false, status: 404, json: async () => null } as unknown as Response
+  const serverError = { ok: false, status: 503, json: async () => null } as unknown as Response
+
+  let urlsSeenList: string[] = []
+  const urlsSeen = () => urlsSeenList
+  const resetUrls = () => {
+    urlsSeenList = []
+  }
+  const tracking = (respond: (url: string) => Response) =>
+    (async (url: RequestInfo | URL) => {
+      const u = String(url)
+      urlsSeenList.push(u)
+      return respond(u)
+    }) as typeof fetch
 
   it('prefers the published atlas', async () => {
     const fetchFn = (async (url: RequestInfo | URL) => {
@@ -186,21 +199,61 @@ describe('loadAtlasData (published first, committed fixture as the dev fallback)
     expect(loaded!.atlas.trips).toHaveLength(1)
   })
 
-  it('falls back to fixtures/atlas/data.json when the real atlas 404s', async () => {
-    const urls: string[] = []
-    const fetchFn = (async (url: RequestInfo | URL) => {
-      urls.push(String(url))
-      return String(url).includes('fixtures') ? okJson(wire()) : notFound
-    }) as typeof fetch
-    const loaded = await loadAtlasData('/', fetchFn)
-    expect(urls).toEqual(['/atlas/data.json', '/fixtures/atlas/data.json'])
+  it('production first load: a definitive 404 falls back to the committed fixture', async () => {
+    resetUrls()
+    const fetchFn = tracking((u) => (u.includes('fixtures') ? okJson(wire()) : notFound))
+    const loaded = await loadAtlasData('/', fetchFn, { dev: false })
+    expect(urlsSeen()).toEqual(['/atlas/data.json', '/fixtures/atlas/data.json'])
     expect(loaded!.source).toBe('fixture')
+  })
+
+  it('production first load: a transient 5xx returns null — fixtures are never presented as real', async () => {
+    resetUrls()
+    const fetchFn = tracking(() => serverError)
+    expect(await loadAtlasData('/', fetchFn, { dev: false })).toBeNull()
+    expect(urlsSeen()).toEqual(['/atlas/data.json']) // the fixture was not even fetched
+  })
+
+  it('production first load: a network error returns null, no fixture fetch', async () => {
+    resetUrls()
+    const fetchFn = tracking(() => {
+      throw new Error('offline')
+    })
+    expect(await loadAtlasData('/', fetchFn, { dev: false })).toBeNull()
+    expect(urlsSeen()).toEqual(['/atlas/data.json'])
+  })
+
+  it('dev first load: any failure may fall back to the fixture (local homepage stays alive)', async () => {
+    resetUrls()
+    const fetchFn = tracking((u) => (u.includes('fixtures') ? okJson(wire()) : serverError))
+    const loaded = await loadAtlasData('/', fetchFn, { dev: true })
+    expect(loaded!.source).toBe('fixture')
+  })
+
+  it('a failed poll returns null so the caller keeps the last-good atlas — even in dev', async () => {
+    resetUrls()
+    const fetchFn = tracking(() => serverError)
+    expect(await loadAtlasData('/', fetchFn, { poll: true, dev: true })).toBeNull()
+    expect(urlsSeen()).toEqual(['/atlas/data.json'])
+  })
+
+  it('a 404 mid-session (poll) also keeps last-good — never swaps to fixtures', async () => {
+    resetUrls()
+    const fetchFn = tracking(() => notFound)
+    expect(await loadAtlasData('/', fetchFn, { poll: true, dev: false })).toBeNull()
+    expect(urlsSeen()).toEqual(['/atlas/data.json'])
+  })
+
+  it('a successful poll returns the fresh published atlas', async () => {
+    const fetchFn = (async () => okJson(wire())) as typeof fetch
+    const loaded = await loadAtlasData('/', fetchFn, { poll: true, dev: false })
+    expect(loaded!.source).toBe('published')
   })
 
   it('returns null when both are unreachable', async () => {
     const fetchFn = (async () => {
       throw new Error('offline')
     }) as typeof fetch
-    expect(await loadAtlasData('/', fetchFn)).toBeNull()
+    expect(await loadAtlasData('/', fetchFn, { dev: true })).toBeNull()
   })
 })

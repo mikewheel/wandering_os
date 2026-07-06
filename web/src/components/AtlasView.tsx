@@ -305,11 +305,13 @@ export function AtlasView({ config }: { config: ViewerConfig }) {
   }, [])
 
   // Live somewhere → poll the atlas every 30 s (§9.3 pattern); otherwise once.
+  // A failed poll returns null and we keep the last-good atlas on screen —
+  // fixtures never replace real data mid-session.
   const live = loaded !== null && anyLive(loaded.atlas)
   useEffect(() => {
     if (!live) return
     const id = setInterval(async () => {
-      const result = await loadAtlasData(import.meta.env.BASE_URL)
+      const result = await loadAtlasData(import.meta.env.BASE_URL, fetch, { poll: true })
       if (result) setLoaded(result)
     }, POLL_MS)
     return () => clearInterval(id)
