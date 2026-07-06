@@ -1,4 +1,6 @@
 import { useEffect, useState } from 'react'
+import { loadTripLinks, type TripLink } from '../lib/tripIndex'
+import { formatDateRange } from '../lib/format'
 
 /** Three copy-paste starters from the friend prompt book (PRD §12). */
 const PROMPTS = [
@@ -6,12 +8,6 @@ const PROMPTS = [
   "Give me the 60-second recap of Mike's trip.",
   'Narrate Mike’s Tuesday like a nature documentary. He is the wildlife.',
 ]
-
-interface TripIndexEntry {
-  path: string
-  name: string
-  status: string
-}
 
 export interface FooterPromptsProps {
   currentTripPath: string
@@ -21,20 +17,20 @@ export interface FooterPromptsProps {
 
 export function FooterPrompts({ currentTripPath, mcpUrl = '' }: FooterPromptsProps) {
   const [copied, setCopied] = useState<number | null>(null)
-  const [trips, setTrips] = useState<TripIndexEntry[]>([])
+  const [trips, setTrips] = useState<TripLink[]>([])
 
   // The MCP server hangs off the same domain as the page (§12): /mcp.
   const mcpEndpoint = mcpUrl || `${window.location.origin}/mcp`
   const connectCmd = `claude mcp add --transport http wandering-os ${mcpEndpoint}`
   const CONNECT_IDX = PROMPTS.length
 
-  // Optional tiny trip index — present for fixtures, harmless when absent.
+  // Published trips (trips/index.json, publisher-maintained) merged with the
+  // committed fixtures index — either may be absent, the switcher just shrinks.
   useEffect(() => {
     let cancelled = false
-    fetch(`${import.meta.env.BASE_URL}fixtures/index.json`)
-      .then((r) => (r.ok ? r.json() : null))
-      .then((idx: { trips?: TripIndexEntry[] } | null) => {
-        if (!cancelled && idx?.trips) setTrips(idx.trips)
+    loadTripLinks(import.meta.env.BASE_URL)
+      .then((links) => {
+        if (!cancelled) setTrips(links)
       })
       .catch(() => {})
     return () => {
@@ -95,6 +91,12 @@ export function FooterPrompts({ currentTripPath, mcpUrl = '' }: FooterPromptsPro
                   <span aria-current="page">{t.name}</span>
                 ) : (
                   <a href={`?trip=${encodeURIComponent(t.path)}`}>{t.name}</a>
+                )}
+                {t.startedAt && (
+                  <span className="switcher-dates">
+                    {' '}
+                    · {formatDateRange(t.startedAt, t.endedAt ?? null)}
+                  </span>
                 )}
                 {t.status === 'live' && <span className="switcher-live"> · live</span>}
               </li>
