@@ -12,6 +12,7 @@ import {
 } from './schema.js'
 import { decimate, round6 } from './route.js'
 import { scrubEventCoords } from './scrub.js'
+import { TRIPS_INDEX_KEY, parseTripsIndex } from './tripsIndex.js'
 import { buildPublishedTrip, type WebWriter } from './core.js'
 import type { AssetStore } from './assets.js'
 import type { StraySource, TripLister, TripSource } from './source.js'
@@ -102,6 +103,32 @@ export function upsertAtlasTrip(
   const kept = current.trips.filter((t) => t.id !== tripId)
   const trips = (entry ? [...kept, entry] : kept).sort(byStartedAtDesc)
   return stamp(existing, { trips, strays: current.strays }, generatedAt)
+}
+
+/**
+ * trips/index.json entries → placeholder atlas trip entries, used ONLY when
+ * the strays writer must create atlas/data.json from nothing (a live stray
+ * arrived before the one-time `just publish --atlas` backfill ran). Without
+ * this, the fresh object's empty trips half would shadow every already-
+ * published trip on the homepage. Geometry and counts are unknown here
+ * (bbox/route null, counts 0) — each trip's next publish self-heals its own
+ * entry, and the backfill remains the full repair.
+ */
+export function seedTripsFromIndex(rawIndex: unknown): AtlasTrip[] {
+  return parseTripsIndex(rawIndex)
+    .trips.map(
+      (entry): AtlasTrip => ({
+        id: entry.id,
+        name: entry.name,
+        status: entry.status,
+        startedAt: entry.startedAt,
+        endedAt: entry.endedAt,
+        bbox: null,
+        route: null,
+        counts: { events: 0, photos: 0 },
+      }),
+    )
+    .sort(byStartedAtDesc)
 }
 
 /** Rewrite the strays half wholesale; the trips half passes through untouched. */
@@ -210,7 +237,10 @@ export interface AtlasStrayPorts {
  * (already whitelisted by the StraySource): zone-scrub every coordinate,
  * publish photo variants under atlas/assets/, keep location-less strays
  * (coords null — they surface temporally). An EMPTY strays set is a valid
- * result — unlike publishTrip, zero events is not an error here.
+ * result — unlike publishTrip, zero events is not an error here. When no
+ * atlas object exists yet the create seeds the trips half from
+ * trips/index.json (seedTripsFromIndex) so a first stray never publishes an
+ * empty-trips homepage over already-published trips.
  */
 export async function publishAtlasStrays(
   ports: AtlasStrayPorts,
@@ -241,7 +271,24 @@ export async function publishAtlasStrays(
 
   const { changed } = await updateAtlas(
     ports.writer,
-    (existing) => replaceAtlasStrays(existing, strays, new Date().toISOString()),
+    async (existing, exists) => {
+      const generatedAt = new Date().toISOString()
+      if (!exists) {
+        // Creating the atlas from nothing: a live stray beat the backfill, so
+        // seed the trips half from trips/index.json (see seedTripsFromIndex)
+        // instead of shadowing every published trip behind an empty list.
+        return {
+          atlas: {
+            schema: 'atlas.v1',
+            generatedAt,
+            trips: seedTripsFromIndex(await ports.writer.getJson(TRIPS_INDEX_KEY)),
+            strays: [...strays].sort(byTimeAsc),
+          },
+          changed: true,
+        }
+      }
+      return replaceAtlasStrays(existing, strays, generatedAt)
+    },
     ports.log,
   )
   ports.log?.info('atlas strays regenerated', { strays: strays.length, changed })

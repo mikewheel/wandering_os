@@ -94,6 +94,7 @@ export {
   publishAtlasStrays,
   rebuildAtlas,
   replaceAtlasStrays,
+  seedTripsFromIndex,
   updateAtlas,
   upsertAtlasTrip,
   type AtlasRebuildPorts,

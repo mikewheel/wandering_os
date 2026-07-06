@@ -18,6 +18,7 @@ import {
   rebuildAtlas,
   type AtlasStrayPorts,
 } from '../src/atlas.js'
+import { TRIPS_INDEX_CACHE, TRIPS_INDEX_KEY } from '../src/tripsIndex.js'
 import { at, eid, makeEnvelope, memoryWebWriter } from './helpers.js'
 
 const strayNote = (n: number, over: Partial<Envelope> = {}): Envelope =>
@@ -223,6 +224,69 @@ describe('publishAtlasStrays (PRD §9.7)', () => {
     const second = await publishAtlasStrays(ports)
     expect(second.changed).toBe(false)
     expect(ports.writer.puts.filter((p) => p.key === ATLAS_KEY)).toHaveLength(1)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Creating the atlas from nothing — a live stray must never shadow already-
+// published trips behind an empty trips half (pre-backfill deploy ordering).
+// ---------------------------------------------------------------------------
+
+describe('publishAtlasStrays creating atlas/data.json fresh seeds the trips half', () => {
+  const indexEntries = [
+    { id: 'test-b', name: 'B · Jun 2026', startedAt: at(-86_400), endedAt: null, status: 'live' },
+    { id: 'test-a', name: 'A · May 2026', startedAt: at(-172_800), endedAt: at(-100_000), status: 'archived' },
+  ]
+
+  it('no atlas object yet → trips half populated from trips/index.json', async () => {
+    const ports = strayPorts([strayNote(1)])
+    // trips were published before the atlas existed; the backfill has not run
+    await ports.writer.putJson(TRIPS_INDEX_KEY, { trips: indexEntries }, TRIPS_INDEX_CACHE)
+
+    await publishAtlasStrays(ports)
+
+    const atlas = atlasSchema.parse(ports.writer.files.get(ATLAS_KEY))
+    expect(atlas.trips.map((t) => t.id)).toEqual(['test-b', 'test-a']) // newest first
+    expect(atlas.trips.map((t) => t.name)).toEqual(['B · Jun 2026', 'A · May 2026'])
+    expect(atlas.trips.map((t) => t.status)).toEqual(['live', 'archived'])
+    // geometry is unknown at seed time — each trip's next publish self-heals
+    expect(atlas.trips.every((t) => t.bbox === null && t.route === null)).toBe(true)
+    expect(atlas.trips.every((t) => t.counts.events === 0 && t.counts.photos === 0)).toBe(true)
+    expect(atlas.strays.map((s) => s.eventId)).toEqual([eid(1)])
+  })
+
+  it('an EXISTING atlas is never re-seeded — its trips half passes through untouched', async () => {
+    const ports = strayPorts([strayNote(1)])
+    await ports.writer.putJson(TRIPS_INDEX_KEY, { trips: indexEntries }, TRIPS_INDEX_CACHE)
+    await ports.writer.putJson(
+      ATLAS_KEY,
+      { schema: 'atlas.v1', generatedAt: at(0), trips: [], strays: [] },
+      ATLAS_CACHE,
+    )
+
+    await publishAtlasStrays(ports)
+
+    const atlas = atlasSchema.parse(ports.writer.files.get(ATLAS_KEY))
+    expect(atlas.trips).toEqual([]) // the index is NOT merged into a live atlas
+    expect(atlas.strays.map((s) => s.eventId)).toEqual([eid(1)])
+  })
+
+  it('no atlas and no index → a genuinely empty trips half, salvaged rows survive', async () => {
+    const ports = strayPorts([strayNote(1)])
+    await publishAtlasStrays(ports)
+    const atlas = atlasSchema.parse(ports.writer.files.get(ATLAS_KEY))
+    expect(atlas.trips).toEqual([])
+
+    // a corrupt index seeds what it can — never blocks the stray publish
+    const ports2 = strayPorts([strayNote(1)])
+    await ports2.writer.putJson(
+      TRIPS_INDEX_KEY,
+      { trips: [indexEntries[0], { junk: true }] },
+      TRIPS_INDEX_CACHE,
+    )
+    await publishAtlasStrays(ports2)
+    const atlas2 = atlasSchema.parse(ports2.writer.files.get(ATLAS_KEY))
+    expect(atlas2.trips.map((t) => t.id)).toEqual(['test-b'])
   })
 })
 
