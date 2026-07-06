@@ -592,6 +592,7 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('July 4th journey e2e',
     server = createWosMcpServer({
       graph: harness.graph,
       zones: { load: async () => ZONES },
+      hiddenTrips: { load: async () => new Set<string>() },
       presign: async (s3Key) => `https://assets.test/${s3Key}?X-Amz-Expires=900`,
     })
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()

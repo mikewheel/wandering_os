@@ -1,0 +1,206 @@
+import { describe, expect, it } from 'vitest'
+import { Client } from '@modelcontextprotocol/sdk/client/index.js'
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
+import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
+import { createWosMcpServer, type WosMcpDeps } from '../src/server.js'
+
+/**
+ * UNPUBLISH plan step 4: MCP answers about a hidden trip exactly as it would
+ * about a trip that never existed — same wording, same shapes, no existence
+ * leak. The hidden set comes from the ledger overlay, never from a graph
+ * property (a node property would not survive `just replay`).
+ */
+
+const HIDDEN_TRIP = 'test-hidden-1'
+const VISIBLE_TRIP = 'test-visible-1'
+
+interface FakeGraph {
+  reads: { cypher: string; params?: Record<string, unknown> }[]
+  read(cypher: string, params?: Record<string, unknown>): Promise<Record<string, unknown>[]>
+}
+
+/** Rows keyed by a recognizable fragment of each tool's Cypher. */
+function fakeGraph(rowsFor: (cypher: string, params?: Record<string, unknown>) => Record<string, unknown>[]): FakeGraph {
+  const reads: FakeGraph['reads'] = []
+  return {
+    reads,
+    async read(cypher, params) {
+      reads.push({ cypher, params })
+      return rowsFor(cypher, params)
+    },
+  }
+}
+
+async function withClient(
+  deps: Pick<WosMcpDeps, 'graph' | 'hiddenTrips'>,
+  run: (call: (name: string, args?: Record<string, unknown>) => Promise<CallToolResult>) => Promise<void>,
+): Promise<void> {
+  const server = createWosMcpServer({
+    zones: { load: async () => [] },
+    presign: async (key) => `https://stub/${key}`,
+    ...deps,
+  })
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
+  await server.connect(serverTransport)
+  const client = new Client({ name: 'hidden-test', version: '0.0.0' })
+  await client.connect(clientTransport)
+  try {
+    await run(
+      async (name, args = {}) => (await client.callTool({ name, arguments: args })) as CallToolResult,
+    )
+  } finally {
+    await client.close()
+    await server.close()
+  }
+}
+
+const textOf = (result: CallToolResult): string => {
+  const first = result.content?.[0]
+  if (first?.type !== 'text') throw new Error('no text content')
+  return first.text
+}
+
+const hiddenTrips = { load: async () => new Set([HIDDEN_TRIP]) }
+
+describe('list_trips excludes hidden trips', () => {
+  it('a hidden trip vanishes from the listing', async () => {
+    const graph = fakeGraph(() => [
+      { tripId: HIDDEN_TRIP, name: 'gone', startedAt: 'a', endedAt: null, status: 'archived', eventCount: 3, km: 1 },
+      { tripId: VISIBLE_TRIP, name: 'kept', startedAt: 'b', endedAt: null, status: 'archived', eventCount: 5, km: 2 },
+    ])
+    await withClient({ graph, hiddenTrips }, async (call) => {
+      const payload = JSON.parse(textOf(await call('list_trips'))) as { trips: { tripId: string }[] }
+      expect(payload.trips.map((t) => t.tripId)).toEqual([VISIBLE_TRIP])
+    })
+  })
+})
+
+describe('trip-scoped tools answer as if the trip does not exist', () => {
+  it('get_trip: identical wording to a genuinely unknown tripId', async () => {
+    const graph = fakeGraph((cypher) =>
+      cypher.includes('Trip {tripId:$tripId})\n         RETURN') || cypher.includes('t.summary')
+        ? [{ tripId: HIDDEN_TRIP, name: 'gone', startedAt: 'a', endedAt: null, status: 'archived', summary: null, tz: null }]
+        : [],
+    )
+    await withClient({ graph, hiddenTrips }, async (call) => {
+      const hidden = await call('get_trip', { tripId: HIDDEN_TRIP })
+      expect(hidden.isError).toBe(true)
+      const unknownGraph = fakeGraph(() => [])
+      await withClient({ graph: unknownGraph, hiddenTrips }, async (call2) => {
+        const unknown = await call2('get_trip', { tripId: HIDDEN_TRIP })
+        expect(textOf(hidden)).toBe(textOf(unknown)) // byte-identical — no existence leak
+      })
+    })
+  })
+
+  it('get_trip never even reads the graph for a hidden tripId', async () => {
+    const graph = fakeGraph(() => [{ tripId: HIDDEN_TRIP }])
+    await withClient({ graph, hiddenTrips }, async (call) => {
+      await call('get_trip', { tripId: HIDDEN_TRIP })
+      expect(graph.reads).toHaveLength(0)
+    })
+  })
+
+  it('get_route: the same empty LineString an unknown trip returns', async () => {
+    const graph = fakeGraph(() => [
+      { lat: 40.7, lon: -74.0 },
+      { lat: 40.71, lon: -74.01 },
+    ])
+    await withClient({ graph, hiddenTrips }, async (call) => {
+      const payload = JSON.parse(textOf(await call('get_route', { tripId: HIDDEN_TRIP }))) as {
+        properties: { totalPoints: number; returnedPoints: number }
+        geometry: { coordinates: unknown[] }
+      }
+      expect(payload.properties.totalPoints).toBe(0)
+      expect(payload.geometry.coordinates).toEqual([])
+      expect(graph.reads).toHaveLength(0)
+    })
+  })
+
+  it('get_timeline: empty page, null cursor', async () => {
+    const graph = fakeGraph(() => [{ eventId: 'e1', type: 'note', t: 1, seq: 'a' }])
+    await withClient({ graph, hiddenTrips }, async (call) => {
+      const payload = JSON.parse(textOf(await call('get_timeline', { tripId: HIDDEN_TRIP }))) as {
+        events: unknown[]
+        nextCursor: unknown
+      }
+      expect(payload.events).toEqual([])
+      expect(payload.nextCursor).toBeNull()
+      expect(graph.reads).toHaveLength(0)
+    })
+  })
+
+  it('get_stays: empty list', async () => {
+    const graph = fakeGraph(() => [{ eventId: 's1', lat: 40.7, lon: -74.0 }])
+    await withClient({ graph, hiddenTrips }, async (call) => {
+      const payload = JSON.parse(textOf(await call('get_stays', { tripId: HIDDEN_TRIP }))) as {
+        stays: unknown[]
+      }
+      expect(payload.stays).toEqual([])
+      expect(graph.reads).toHaveLength(0)
+    })
+  })
+})
+
+describe('events of a hidden trip', () => {
+  it('get_event: an event owned by a hidden trip reads as unavailable', async () => {
+    const graph = fakeGraph(() => [
+      {
+        event: { eventId: 'e-hidden', type: 'note', text: 'secret' },
+        labels: ['Event', 'Note'],
+        atLat: null,
+        atLon: null,
+        tripId: HIDDEN_TRIP,
+      },
+    ])
+    await withClient({ graph, hiddenTrips }, async (call) => {
+      const result = await call('get_event', { eventId: 'e-hidden' })
+      expect(result.isError).toBe(true)
+      expect(textOf(result)).toBe('no event e-hidden is available') // same as unknown
+    })
+  })
+
+  it('get_event: untripped and visible-trip events still resolve', async () => {
+    const graph = fakeGraph(() => [
+      {
+        event: { eventId: 'e-ok', type: 'note', text: 'fine' },
+        labels: ['Event', 'Note'],
+        atLat: null,
+        atLon: null,
+        tripId: VISIBLE_TRIP,
+      },
+    ])
+    await withClient({ graph, hiddenTrips }, async (call) => {
+      const result = await call('get_event', { eventId: 'e-ok' })
+      expect(result.isError).toBeFalsy()
+    })
+  })
+
+  it('where_at hands the hidden set to the graph so hidden fixes/events never rank', async () => {
+    const graph = fakeGraph(() => [])
+    await withClient({ graph, hiddenTrips }, async (call) => {
+      await call('where_at', { iso_time: '2026-07-04T18:00:00Z' })
+      expect(graph.reads.length).toBeGreaterThan(0)
+      for (const read of graph.reads) {
+        expect(read.params?.hidden).toEqual([HIDDEN_TRIP])
+        expect(read.cypher).toContain('$hidden')
+      }
+    })
+  })
+})
+
+describe('query_graph row filter (the §7.3 choke point)', () => {
+  it('rows referencing a hidden tripId drop from generic query results', async () => {
+    const graph = fakeGraph(() => [
+      { tripId: HIDDEN_TRIP, name: 'gone' },
+      { tripId: VISIBLE_TRIP, name: 'kept' },
+      { aliased: HIDDEN_TRIP }, // column-alias escape attempt
+    ])
+    await withClient({ graph, hiddenTrips }, async (call) => {
+      const payload = JSON.parse(
+        textOf(await call('query_graph', { cypher: 'MATCH (t:Trip) RETURN t.tripId AS tripId, t.name AS name' })),
+      ) as { rows: Record<string, unknown>[] }
+      expect(payload.rows).toEqual([{ tripId: VISIBLE_TRIP, name: 'kept' }])
+    })
+  })
+})

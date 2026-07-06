@@ -3,11 +3,12 @@ import type { CallToolResult, GetPromptResult } from '@modelcontextprotocol/sdk/
 import { z } from 'zod'
 import { createLogger, type GraphClient, type Logger, type PrivacyZone } from '@wos/shared'
 import { guardCypher, withTimeout } from './cypher-guard.js'
-import { scrubLineStringCoords, scrubRows } from './scrub.js'
+import { dropHiddenTripRows, scrubLineStringCoords, scrubRows } from './scrub.js'
 import { GRAPH_SCHEMA_MD } from './schema-resource.js'
 import { PROMPTS } from './prompts.js'
 import type { Presigner } from './presign.js'
 import type { ZoneSource } from './zones.js'
+import type { HiddenTripSource } from './hiddenTrips.js'
 
 const QUERY_TIMEOUT_MS = 10_000
 
@@ -23,6 +24,12 @@ export interface WosMcpDeps {
   /** Read-only by construction: GraphClient.read runs inside executeRead (aura). */
   graph: Pick<GraphClient, 'read'>
   zones: ZoneSource
+  /**
+   * Takedown overlay (UNPUBLISH plan): tripIds hidden via
+   * `DELETE /v1/trips/{tripId}`. Hidden trips must be indistinguishable from
+   * trips that never existed, on every tool, for every tier.
+   */
+  hiddenTrips: HiddenTripSource
   presign: Presigner
   log?: Logger
   /**
@@ -91,8 +98,17 @@ export function createWosMcpServer(deps: WosMcpDeps): McpServer {
   const read = async (cypher: string, params?: Row): Promise<Row[]> =>
     withTimeout(deps.graph.read(cypher, params), QUERY_TIMEOUT_MS, 'graph query timed out after 10 s')
 
-  /** The one exit door: rows leave tools only through the §7.3 scrub. */
-  const scrubbed = async <T>(rows: T[]): Promise<T[]> => scrubRows(rows, await deps.zones.load())
+  /**
+   * The one exit door: rows leave tools only through the §7.3 scrub — zone +
+   * device-metadata filtering, then the hidden-trip drop (takedown overlay).
+   */
+  const scrubbed = async <T>(rows: T[]): Promise<T[]> => {
+    const [zones, hidden] = await Promise.all([deps.zones.load(), deps.hiddenTrips.load()])
+    return dropHiddenTripRows(scrubRows(rows, zones), hidden)
+  }
+
+  const isHidden = async (tripId: string): Promise<boolean> =>
+    (await deps.hiddenTrips.load()).has(tripId)
 
   const guardTool =
     <A>(name: string, fn: (args: A) => Promise<CallToolResult>) =>
@@ -140,13 +156,17 @@ export function createWosMcpServer(deps: WosMcpDeps): McpServer {
       inputSchema: { tripId: z.string().describe('Trip id from list_trips') },
     },
     guardTool('get_trip', async ({ tripId }: { tripId: string }) => {
+      const notFound = (): CallToolResult => fail(`no trip with tripId ${tripId} — try list_trips`)
+      // Hidden trips answer byte-identically to unknown ones — no existence
+      // leak, and no graph read that could differ in timing or shape.
+      if (await isHidden(tripId)) return notFound()
       const [trip] = await read(
         `MATCH (t:Trip {tripId:$tripId})
          RETURN t.tripId AS tripId, t.name AS name, t.startedAt AS startedAt,
                 t.endedAt AS endedAt, t.status AS status, t.summary AS summary, t.tz AS tz`,
         { tripId },
       )
-      if (!trip) return fail(`no trip with tripId ${tripId} — try list_trips`)
+      if (!trip) return notFound()
       const labels = await read(
         `MATCH (:Trip {tripId:$tripId})-[:INCLUDES]->(e:Event)
          UNWIND labels(e) AS label
@@ -186,13 +206,16 @@ export function createWosMcpServer(deps: WosMcpDeps): McpServer {
       },
     },
     guardTool('get_route', async ({ tripId, maxPoints }: { tripId: string; maxPoints: number }) => {
-      const rows = await read(
-        `MATCH (:Trip {tripId:$tripId})-[:INCLUDES]->(g:Geo)
-         WHERE NOT g:Stay
-         WITH g ORDER BY g.t, g.seq
-         RETURN g.lat AS lat, g.lon AS lon`,
-        { tripId },
-      )
+      // Hidden = the same empty Feature an unknown tripId produces (no leak).
+      const rows = (await isHidden(tripId))
+        ? []
+        : await read(
+            `MATCH (:Trip {tripId:$tripId})-[:INCLUDES]->(g:Geo)
+             WHERE NOT g:Stay
+             WITH g ORDER BY g.t, g.seq
+             RETURN g.lat AS lat, g.lon AS lon`,
+            { tripId },
+          )
       const zones = await deps.zones.load()
       const all = rows.map((row): [number, number] => [row.lon as number, row.lat as number])
       const outside = scrubLineStringCoords(all, zones) // scrub first (§7.3c), decimate second
@@ -224,18 +247,21 @@ export function createWosMcpServer(deps: WosMcpDeps): McpServer {
       async ({ tripId, types, cursor, limit }: { tripId: string; types?: string[]; cursor?: string; limit: number }) => {
         const after = parseCursor(cursor)
         if (!after) return fail('invalid cursor — pass the nextCursor value from the previous page')
-        const rows = await read(
-          `MATCH (:Trip {tripId:$tripId})-[:INCLUDES]->(e:Event)
-           WHERE ($types IS NULL OR e.type IN $types)
-             AND (e.t > $afterT OR (e.t = $afterT AND coalesce(e.seq, '') > $afterSeq))
-           WITH e ORDER BY e.t, e.seq LIMIT ${limit}
-           OPTIONAL MATCH (e)-[:AT]->(g:Geo)
-           WITH e, g ORDER BY e.t, e.seq
-           RETURN e.eventId AS eventId, e.type AS type, e.createdAt AS createdAt,
-                  e.text AS text, coalesce(e.lat, g.lat) AS lat, coalesce(e.lon, g.lon) AS lon,
-                  e.t AS t, coalesce(e.seq, '') AS seq`,
-          { tripId, types: types ?? null, afterT: after.t, afterSeq: after.seq },
-        )
+        // Hidden = the same empty page an unknown tripId produces (no leak).
+        const rows = (await isHidden(tripId))
+          ? []
+          : await read(
+              `MATCH (:Trip {tripId:$tripId})-[:INCLUDES]->(e:Event)
+               WHERE ($types IS NULL OR e.type IN $types)
+                 AND (e.t > $afterT OR (e.t = $afterT AND coalesce(e.seq, '') > $afterSeq))
+               WITH e ORDER BY e.t, e.seq LIMIT ${limit}
+               OPTIONAL MATCH (e)-[:AT]->(g:Geo)
+               WITH e, g ORDER BY e.t, e.seq
+               RETURN e.eventId AS eventId, e.type AS type, e.createdAt AS createdAt,
+                      e.text AS text, coalesce(e.lat, g.lat) AS lat, coalesce(e.lon, g.lon) AS lon,
+                      e.t AS t, coalesce(e.seq, '') AS seq`,
+              { tripId, types: types ?? null, afterT: after.t, afterSeq: after.seq },
+            )
         const last = rows[rows.length - 1]
         const nextCursor =
           rows.length === limit && last ? `${last.t as number}|${last.seq as string}` : null
@@ -254,17 +280,20 @@ export function createWosMcpServer(deps: WosMcpDeps): McpServer {
       inputSchema: { tripId: z.string() },
     },
     guardTool('get_stays', async ({ tripId }: { tripId: string }) => {
-      const rows = await read(
-        `MATCH (t:Trip {tripId:$tripId})-[:INCLUDES]->(s:Stay)
-         OPTIONAL MATCH (t)-[:INCLUDES]->(e:Event)
-         WHERE NOT e:Stay AND e.t >= s.t AND e.t <= s.t + coalesce(s.durationMin, 0) * 60000
-         WITH s, count(e) AS nearbyEvents
-         RETURN s.eventId AS eventId, s.lat AS lat, s.lon AS lon,
-                s.createdAt AS startedAt, s.durationMin AS durationMin,
-                s.text AS text, nearbyEvents
-         ORDER BY durationMin DESC`,
-        { tripId },
-      )
+      // Hidden = the same empty list an unknown tripId produces (no leak).
+      const rows = (await isHidden(tripId))
+        ? []
+        : await read(
+            `MATCH (t:Trip {tripId:$tripId})-[:INCLUDES]->(s:Stay)
+             OPTIONAL MATCH (t)-[:INCLUDES]->(e:Event)
+             WHERE NOT e:Stay AND e.t >= s.t AND e.t <= s.t + coalesce(s.durationMin, 0) * 60000
+             WITH s, count(e) AS nearbyEvents
+             RETURN s.eventId AS eventId, s.lat AS lat, s.lon AS lon,
+                    s.createdAt AS startedAt, s.durationMin AS durationMin,
+                    s.text AS text, nearbyEvents
+             ORDER BY durationMin DESC`,
+            { tripId },
+          )
       return ok({ stays: await scrubbed(rows) })
     }),
   )
@@ -282,11 +311,16 @@ export function createWosMcpServer(deps: WosMcpDeps): McpServer {
       const [row] = await read(
         `MATCH (e:Event {eventId:$eventId})
          OPTIONAL MATCH (e)-[:AT]->(g:Geo)
-         RETURN properties(e) AS event, labels(e) AS labels, g.lat AS atLat, g.lon AS atLon`,
+         OPTIONAL MATCH (tp:Trip)-[:INCLUDES]->(e)
+         RETURN properties(e) AS event, labels(e) AS labels, g.lat AS atLat, g.lon AS atLon,
+                tp.tripId AS tripId`,
         { eventId },
       )
       const missing = fail(`no event ${eventId} is available`)
       if (!row) return missing
+      // Events of a hidden trip are indistinguishable from missing ones
+      // (takedown overlay — same wording as a genuinely unknown eventId).
+      if (typeof row.tripId === 'string' && (await isHidden(row.tripId))) return missing
       const hasAt = row.atLat !== null && row.atLat !== undefined
       // Reshape so the AT anchor is a scrub-recognizable lat/lon pair, then
       // scrub. In-zone events are indistinguishable from missing ones — the
@@ -336,22 +370,30 @@ export function createWosMcpServer(deps: WosMcpDeps): McpServer {
       const t = Date.parse(iso_time)
       if (Number.isNaN(t)) return fail(`"${iso_time}" is not an ISO8601 time`)
       const zones = await deps.zones.load()
+      // Takedown overlay: this tool ranks across ALL trips, and its rows
+      // carry no tripId for the row filter to key on — so hidden trips are
+      // excluded in the query itself (untripped events have no Trip, pass).
+      const hidden = [...(await deps.hiddenTrips.load())]
       // Over-fetch candidates: zone-interior fixes are scrubbed, the nearest
       // *visible* fix wins. S5 keeps drop-zone rows as coordinate-less husks,
       // and a nearest FIX must still carry coordinates — skip nulled rows.
       const fixes = await read(
         `MATCH (g:Geo) WHERE NOT g:Stay
+         OPTIONAL MATCH (tp:Trip)-[:INCLUDES]->(g)
+         WITH g, tp WHERE tp IS NULL OR NOT tp.tripId IN $hidden
          WITH g, abs(g.t - $t) AS dtMs
          ORDER BY dtMs ASC LIMIT 25
          RETURN g.eventId AS eventId, g.lat AS lat, g.lon AS lon,
                 g.createdAt AS createdAt, dtMs / 1000.0 AS dtSec`,
-        { t },
+        { t, hidden },
       )
       const nearest = scrubRows(fixes, zones).find(
         (row) => typeof row.lat === 'number' && typeof row.lon === 'number',
       )
       const events = await read(
         `MATCH (e:Event)
+         OPTIONAL MATCH (tp:Trip)-[:INCLUDES]->(e)
+         WITH e, tp WHERE tp IS NULL OR NOT tp.tripId IN $hidden
          WITH e, abs(e.t - $t) AS dtMs
          ORDER BY dtMs ASC LIMIT 5
          OPTIONAL MATCH (e)-[:AT]->(g:Geo)
@@ -359,7 +401,7 @@ export function createWosMcpServer(deps: WosMcpDeps): McpServer {
          RETURN e.eventId AS eventId, e.type AS type, e.createdAt AS createdAt,
                 e.text AS text, coalesce(e.lat, g.lat) AS lat, coalesce(e.lon, g.lon) AS lon,
                 dtMs / 1000.0 AS dtSec`,
-        { t },
+        { t, hidden },
       )
       return ok({ time: iso_time, nearestFix: nearest ?? null, nearbyEvents: scrubRows(events, zones) })
     }),

@@ -43,6 +43,7 @@ async function callGetEvent(
   const server = createWosMcpServer({
     graph: { read: async () => [row] },
     zones: { load: async () => [] },
+    hiddenTrips: { load: async () => new Set<string>() },
     presign: async (key) => {
       presigned.push(key)
       return `https://stub/${key}`

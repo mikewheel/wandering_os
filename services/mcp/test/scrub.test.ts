@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import { haversineMeters, type PrivacyZone } from '@wos/shared'
 import {
+  containsHiddenTripRef,
   containsZoneCoord,
   coordOf,
+  dropHiddenTripRows,
   isDeviceKey,
   scrubLineStringCoords,
   scrubRows,
@@ -309,5 +311,49 @@ describe('drop-zone rows keep their content, lose their coordinates (S5)', () =>
   it('boundary counts as inside — coords null (errs private)', () => {
     const rows = [{ eventId: 'e', ...BOUNDARY }]
     expect(scrubRows(rows, [BOUNDARY_ZONE])).toEqual([{ eventId: 'e', lat: null, lon: null }])
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Hidden-trip filter (UNPUBLISH plan step 4): the ledger visibility overlay
+// reaches MCP through the same choke point as zones — rows referencing a
+// hidden trip drop entirely, so a taken-down trip is indistinguishable from
+// one that never existed. 100% branch coverage is CI-enforced here.
+// ---------------------------------------------------------------------------
+
+describe('containsHiddenTripRef / dropHiddenTripRows (takedown overlay)', () => {
+  const HIDDEN = new Set(['test-hidden-1'])
+
+  it('drops a row whose tripId is hidden; keeps visible trips', () => {
+    const rows = [
+      { tripId: 'test-hidden-1', name: 'gone' },
+      { tripId: 'test-visible', name: 'kept' },
+    ]
+    expect(dropHiddenTripRows(rows, HIDDEN)).toEqual([{ tripId: 'test-visible', name: 'kept' }])
+  })
+
+  it('catches hidden trip refs at any depth — nested objects and arrays', () => {
+    expect(containsHiddenTripRef({ deep: { deeper: { tripId: 'test-hidden-1' } } }, HIDDEN)).toBe(true)
+    expect(containsHiddenTripRef([['test-hidden-1']], HIDDEN)).toBe(true)
+    expect(containsHiddenTripRef({ list: [{ id: 'x' }, 'test-hidden-1'] }, HIDDEN)).toBe(true)
+  })
+
+  it('errs private: ANY string equal to a hidden tripId marks the row (aliasing defense)', () => {
+    // query_graph callers control column names — `RETURN t.tripId AS x`
+    // must not slip past a key-name check.
+    const rows = [{ x: 'test-hidden-1' }, { x: 'other' }]
+    expect(dropHiddenTripRows(rows, HIDDEN)).toEqual([{ x: 'other' }])
+  })
+
+  it('leaves non-string primitives and clear rows alone', () => {
+    expect(containsHiddenTripRef(42, HIDDEN)).toBe(false)
+    expect(containsHiddenTripRef(null, HIDDEN)).toBe(false)
+    expect(containsHiddenTripRef('test-visible', HIDDEN)).toBe(false)
+    expect(containsHiddenTripRef({ a: [1, 2], b: { c: 'ok' } }, HIDDEN)).toBe(false)
+  })
+
+  it('an empty hidden set is a fast no-op that returns the rows untouched', () => {
+    const rows = [{ tripId: 'test-hidden-1' }]
+    expect(dropHiddenTripRows(rows, new Set())).toBe(rows)
   })
 })

@@ -164,6 +164,35 @@ export function scrubRows<T>(rows: T[], zones: PrivacyZone[]): T[] {
 }
 
 /**
+ * Takedown overlay (UNPUBLISH plan step 4, joins the §7.3 scrub list): does
+ * this row reference a hidden trip anywhere? ANY string equal to a hidden
+ * tripId marks the row — not just `tripId`-named keys — because query_graph
+ * callers control column names (`RETURN t.tripId AS x` must not slip past).
+ * False positives (prose that exactly equals a hidden trip id) are
+ * acceptable: the scrub errs private.
+ */
+export function containsHiddenTripRef(value: unknown, hidden: ReadonlySet<string>): boolean {
+  if (typeof value === 'string') return hidden.has(value)
+  if (Array.isArray(value)) {
+    return value.some((item) => containsHiddenTripRef(item, hidden))
+  }
+  if (isRecord(value)) {
+    return Object.values(value).some((item) => containsHiddenTripRef(item, hidden))
+  }
+  return false
+}
+
+/**
+ * Drop rows referencing hidden trips. A hidden trip must be indistinguishable
+ * from one that never existed — the whole row goes, never a redacted husk (a
+ * husk would leak that something was taken down).
+ */
+export function dropHiddenTripRows<T>(rows: T[], hidden: ReadonlySet<string>): T[] {
+  if (hidden.size === 0) return rows
+  return rows.filter((row) => !containsHiddenTripRef(row, hidden))
+}
+
+/**
  * §7.3(c)/(d): drop-zone positions vanish from a GeoJSON coordinate list
  * ([lon, lat] order) — the gap is deliberate; mask-zone positions substitute
  * the mask target, with a masked run collapsing to a single decoy position.

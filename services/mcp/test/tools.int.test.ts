@@ -94,6 +94,7 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('MCP tools against a se
     server = createWosMcpServer({
       graph: harness.graph,
       zones: { load: async () => [ZONE] },
+      hiddenTrips: { load: async () => new Set<string>() },
       presign: async (s3Key) => {
         presigned.push(s3Key)
         return `https://assets.test/${s3Key}?X-Amz-Signature=stub&X-Amz-Expires=900`
@@ -417,6 +418,7 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('MCP tools against a se
         createWosMcpServer({
           graph: harness.graph,
           zones: { load: async () => [ZONE] },
+          hiddenTrips: { load: async () => new Set<string>() },
           presign: async (s3Key) => `https://assets.test/${s3Key}`,
           role,
         }),

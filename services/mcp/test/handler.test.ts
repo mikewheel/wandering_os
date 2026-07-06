@@ -33,6 +33,7 @@ function makeDeps(overrides: Partial<McpHandlerDeps> = {}): McpHandlerDeps {
       createWosMcpServer({
         graph: { read: async () => [] },
         zones: { load: async () => [] },
+        hiddenTrips: { load: async () => new Set<string>() },
         presign: async (key) => `https://stub/${key}`,
       }),
     log: {
