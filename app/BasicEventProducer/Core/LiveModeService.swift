@@ -89,9 +89,17 @@ final class LiveModeService {
             trackSettling()
         } catch {
             lastError = error.localizedDescription
-            // Couldn't confirm the change — pull the server's truth back in so
-            // the switch doesn't lie about a transition that never happened.
-            await refresh()
+            // Snap the switch back to the real cloud state — it should mirror
+            // the Flink resources, not the change we attempted. Prefer a fresh
+            // read; if that also fails, fall back to the last status we knew.
+            // Keep the failure message either way (don't route through
+            // refresh(), which clears it), so a failed change stays visible.
+            if let body = try? await get(url) {
+                apply(body)
+                lastChecked = Date()
+            } else {
+                desiredOn = Self.upStates.contains(status ?? "")
+            }
         }
     }
 
