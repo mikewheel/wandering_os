@@ -74,21 +74,22 @@ struct OutboxView: View {
                 }
             }
             // Deleting unsent work destroys the only copy — confirm first.
+            // A swiped row can be a partially-sent session, so the copy
+            // scopes the destructive warning to the actually-unsent count
+            // (OutboxDeleteConfirmation, PRD §4.1 item 6).
             .confirmationDialog(
-                (pendingDeletion?.count ?? 0) > 1 ? "Delete unsent events?" : "Delete unsent event?",
+                OutboxDeleteConfirmation(events: pendingDeletion ?? []).title,
                 isPresented: deleteConfirmShown,
                 titleVisibility: .visible,
                 presenting: pendingDeletion
             ) { doomed in
-                Button(doomed.count > 1 ? "Delete \(doomed.count) events permanently" : "Delete permanently",
+                Button(OutboxDeleteConfirmation(events: doomed).destructiveButtonLabel,
                        role: .destructive) {
                     for event in doomed { store.delete(event) }
                 }
                 Button("Cancel", role: .cancel) {}
             } message: { doomed in
-                Text(doomed.count > 1
-                     ? "These events haven't been sent — deleting them destroys them permanently."
-                     : "This event hasn't been sent — deleting it destroys it permanently.")
+                Text(OutboxDeleteConfirmation(events: doomed).message)
             }
             // Clearing sent history is local-only — one confirm for the batch.
             .confirmationDialog(
