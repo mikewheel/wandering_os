@@ -420,7 +420,7 @@ Every tool output: device metadata absent (never graphed); privacy-zone Geo rows
 Consume `wos.bot.jobs.v1` →
 1. Assemble context: trip header + last 20 events compact-rendered (`[13:26 photo] "Tiny shop with a long line…" @ 37.762,-122.435`) + the asking event.
 2. Photo asks: fetch from S3, downscale ≤ 1568 px, attach as an image block — `@bot what do you think of this?` must *see* it.
-3. `@anthropic-ai/sdk` (key in Secrets Manager), `model: env.MODEL ?? "claude-sonnet-4-6"`, `max_tokens: 600`, provider behind a 20-line interface (Bedrock swappable). Verify current model IDs via https://docs.claude.com/en/docs_site_map.md.
+3. `@anthropic-ai/sdk` (key in Secrets Manager), `model: env.MODEL ?? "claude-sonnet-4-6"`, `max_tokens: 600`, `thinking: {type: "disabled"}` — Sonnet 5 runs adaptive thinking by default and thinking tokens count toward `max_tokens`, so a 600-token cap without the explicit disable can yield zero visible text (empty reply → retry → burned daily-cap slot). Provider behind a 20-line interface (Bedrock swappable). Verify current model IDs via https://docs.claude.com/en/docs_site_map.md.
 4. System prompt (starter): *"You are the traveling companion riding along in Mike's field-logging app. You see his recent trail of captures. Reply to his latest message in 2–5 sentences: concrete, curious, grounded ONLY in the provided events and image. Never invent facts about the location. No headers, no bullets."*
 5. Emit the reply as a `bot_reply` **through `/v1/produce`** (internal owner token, `meta.replyTo`) + inbox item.
 

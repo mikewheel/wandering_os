@@ -28,12 +28,33 @@ describe('createAnthropicProvider (PRD §8.1 step 3 — mocked Anthropic)', () =
     const reply = await provider.reply({ system: 'You are the traveling companion…', context: 'Trip: …' })
 
     expect(reply).toBe('A concrete, curious reply.')
+    // Exact-match on the WHOLE request object: a silent SDK/model default
+    // regression (params added or dropped) must fail this test.
     expect(create).toHaveBeenCalledWith({
       model: DEFAULT_MODEL,
       max_tokens: 600,
+      thinking: { type: 'disabled' },
       system: 'You are the traveling companion…',
       messages: [{ role: 'user', content: [{ type: 'text', text: 'Trip: …' }] }],
     })
+  })
+
+  it('explicitly disables thinking — sonnet-5 defaults to adaptive, and thinking tokens count toward max_tokens 600, which can truncate visible text to nothing', async () => {
+    create.mockResolvedValue(textResponse('ok'))
+    const provider = createAnthropicProvider({ ANTHROPIC_API_KEY: 'k' })
+    await provider.reply({ system: 's', context: 'c' })
+
+    const request = create.mock.calls[0]![0]
+    // The load-bearing trio: model, output budget, thinking OFF.
+    expect(request.model).toBe(DEFAULT_MODEL)
+    expect(request.max_tokens).toBe(600)
+    expect(request.thinking).toEqual({ type: 'disabled' })
+    // Deterministic call shape: no sampling params, no thinking budget —
+    // sonnet-5 rejects non-default temperature/top_p/top_k and budget_tokens.
+    expect(request).not.toHaveProperty('temperature')
+    expect(request).not.toHaveProperty('top_p')
+    expect(request).not.toHaveProperty('top_k')
+    expect(request.thinking).not.toHaveProperty('budget_tokens')
   })
 
   it('honors the WOS_MODEL env override (haiku fallback, PRD §8.2)', async () => {
