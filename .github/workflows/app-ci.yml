@@ -1,14 +1,14 @@
-name: app
+name: app · CI (build + test)
 on:
   pull_request:
-    paths: ["app/**", ".github/workflows/app.yml"]
+    paths: ["app/**", ".github/workflows/app-ci.yml"]
   push:
     branches: [main]
-    paths: ["app/**", ".github/workflows/app.yml"]
+    paths: ["app/**", ".github/workflows/app-ci.yml"]
 permissions:
   contents: read
 concurrency:
-  group: app
+  group: app-ci
   cancel-in-progress: false
 jobs:
   build:

@@ -47,8 +47,11 @@ task.
 ## Commands
 
 - Deploy: `just bootstrap-*` for the first deploy / break-glass (see
-  docs/GETTING_STARTED.md); every change after go-live ships via CI on merge to
-  main. No hand-run `cdk deploy` recipe — it would skip the account guard.
+  docs/GETTING_STARTED.md). After go-live, CI (`*-ci.yml`) runs tests on every
+  PR and push to main, but deploys do NOT auto-run on merge — dispatch the
+  manual `*-deploy.yml` workflow to ship (e.g. `gh workflow run
+  backend-deploy.yml --ref main`). No hand-run `cdk deploy` recipe — it would
+  skip the account guard.
 - `just live-up | live-down | replay | publish --trip <id> | flash`
 - `npm test --workspaces` · `cd web && npm run dev` · `./gradlew -p flink test`
 
