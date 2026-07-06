@@ -1,7 +1,8 @@
-import { CfnOutput, Duration, Stack, type StackProps } from 'aws-cdk-lib'
+import { CfnOutput, type CfnResource, Duration, Stack, type StackProps } from 'aws-cdk-lib'
 import type { Construct } from 'constructs'
 import * as iam from 'aws-cdk-lib/aws-iam'
 import { applyStandardTags } from './tags.js'
+import { lambdaLogGroup } from './logging.js'
 import type { WosConfig } from './config.js'
 import type { CoreStack } from './core-stack.js'
 
@@ -24,6 +25,20 @@ export class CiStack extends Stack {
     const provider = new iam.OpenIdConnectProvider(this, 'GithubOidc', {
       url: 'https://token.actions.githubusercontent.com',
       clientIds: ['sts.amazonaws.com'],
+    })
+
+    // The provider's custom-resource handler is a raw CfnResource (core
+    // CustomResourceProvider) that neither a logGroup prop nor the app-wide
+    // CustomResourceConfig (SingletonFunction-only) can reach — override its
+    // LoggingConfig directly so it too satisfies the log-retention invariant
+    // (PRD §16.6). A native AWS::IAM::OIDCProvider would drop the λ entirely,
+    // but the URL is account-unique, so replacing the live custom resource
+    // in-place would collide on create — not worth a migration.
+    const oidcHandler = this.node
+      .findChild('Custom::AWSCDKOpenIdConnectProviderCustomResourceProvider')
+      .node.findChild('Handler') as CfnResource
+    oidcHandler.addPropertyOverride('LoggingConfig', {
+      LogGroup: lambdaLogGroup(this, 'OidcProviderLogs').logGroupName,
     })
 
     const deployRole = new iam.Role(this, 'DeployRole', {

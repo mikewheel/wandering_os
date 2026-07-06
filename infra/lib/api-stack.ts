@@ -7,6 +7,7 @@ import * as lambda from 'aws-cdk-lib/aws-lambda'
 import { NodejsFunction, OutputFormat, type NodejsFunctionProps } from 'aws-cdk-lib/aws-lambda-nodejs'
 import * as cloudwatch from 'aws-cdk-lib/aws-cloudwatch'
 import { applyStandardTags } from './tags.js'
+import { lambdaLogGroup } from './logging.js'
 import { servicesDir } from './bus-stack.js'
 import type { WosConfig } from './config.js'
 import type { CoreStack } from './core-stack.js'
@@ -45,6 +46,7 @@ export class ApiStack extends Stack {
       timeout: Duration.seconds(29), // API GW sync limit
       memorySize: 1024, // multipart parsing + S3 put; p50 < 400 ms target (§5.4)
       bundling,
+      logGroup: lambdaLogGroup(this, 'ProduceLogs'),
       environment: {
         WOS_ASSETS_BUCKET: props.core.assetsBucket.bucketName,
         WOS_LEDGER_TABLE: props.core.ledgerTable.tableName,
@@ -66,6 +68,7 @@ export class ApiStack extends Stack {
       runtime: lambda.Runtime.NODEJS_22_X,
       timeout: Duration.seconds(10),
       bundling,
+      logGroup: lambdaLogGroup(this, 'ConsumeLogs'),
       environment: {
         WOS_INBOX_TABLE: props.core.inboxTable.tableName,
         WOS_TOKENS_PARAM: props.core.tokensParam.parameterName,
@@ -80,6 +83,7 @@ export class ApiStack extends Stack {
       runtime: lambda.Runtime.NODEJS_22_X,
       timeout: Duration.seconds(10),
       bundling,
+      logGroup: lambdaLogGroup(this, 'ZonesLogs'),
       environment: {
         WOS_ZONES_TABLE: props.core.zonesTable.tableName,
         WOS_TOKENS_PARAM: props.core.tokensParam.parameterName,
@@ -94,6 +98,7 @@ export class ApiStack extends Stack {
       runtime: lambda.Runtime.NODEJS_22_X,
       timeout: Duration.seconds(5),
       bundling,
+      logGroup: lambdaLogGroup(this, 'HealthLogs'),
       environment: { WOS_BUILD_SHA: process.env.GITHUB_SHA ?? 'dev' },
     })
 

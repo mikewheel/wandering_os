@@ -3,6 +3,7 @@ import { Construct } from 'constructs'
 import * as lambda from 'aws-cdk-lib/aws-lambda'
 import { NodejsFunction, OutputFormat } from 'aws-cdk-lib/aws-lambda-nodejs'
 import { sharpLinuxBundling } from './bundling.js'
+import { lambdaLogGroup } from './logging.js'
 import * as sqs from 'aws-cdk-lib/aws-sqs'
 import * as iam from 'aws-cdk-lib/aws-iam'
 import type * as ec2 from 'aws-cdk-lib/aws-ec2'
@@ -54,6 +55,7 @@ export class KafkaConsumer extends Construct {
       memorySize: props.memorySize ?? 512,
       environment: props.environment,
       vpc: props.vpc,
+      logGroup: lambdaLogGroup(this, 'Logs'),
       bundling: (() => {
         const base = {
           format: OutputFormat.ESM,

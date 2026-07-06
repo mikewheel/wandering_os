@@ -1,4 +1,6 @@
 import { App, type Environment } from 'aws-cdk-lib'
+import { CustomResourceConfig } from 'aws-cdk-lib/custom-resources'
+import * as logs from 'aws-cdk-lib/aws-logs'
 import { configFrom } from './config.js'
 import { CoreStack } from './core-stack.js'
 import { DnsStack } from './dns-stack.js'
@@ -28,6 +30,12 @@ export interface WosApp {
 /** One factory for bin/wos.ts and the synth tests — one stack per PRD §5.1 row. */
 export function makeApp(context: Record<string, unknown> = {}, env?: Environment): WosApp {
   const app = new App({ context })
+  // SingletonFunction-based framework handlers (BucketDeployment,
+  // AwsCustomResource, …) aren't reachable through our constructs — bound
+  // app-wide so any future one lands with retention instead of tripping the
+  // synth test (PRD §16.6). Core CustomResourceProvider handlers are NOT
+  // covered; see the OIDC override in ci-stack.ts.
+  CustomResourceConfig.of(app).addLogRetentionLifetime(logs.RetentionDays.ONE_MONTH)
   const config = configFrom(app)
   const dns = new DnsStack(app, 'WosDnsStack', { config, env })
   const core = new CoreStack(app, 'WosCoreStack', { config, env })

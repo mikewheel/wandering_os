@@ -46,6 +46,27 @@ describe('FinOps invariants (PRD §16.6, CLAUDE.md)', () => {
     templates.core!.resourceCountIs('AWS::CE::AnomalySubscription', 1)
   })
 
+  it('every λ has an explicit log group and every log group bounds retention', () => {
+    // A λ without LoggingConfig auto-creates /aws/lambda/<name> on first
+    // invoke — never-expire and invisible to CFN. Found live 2026-07-06 on
+    // all nine service groups; this pins the fix the same way the tag rule
+    // pins tagging.
+    for (const [name, template] of Object.entries(templates)) {
+      for (const [id, fn] of Object.entries(template.findResources('AWS::Lambda::Function'))) {
+        expect(
+          fn.Properties.LoggingConfig?.LogGroup,
+          `${name}/${id} λ has no explicit log group (would auto-create never-expire)`,
+        ).toBeDefined()
+      }
+      for (const [id, group] of Object.entries(template.findResources('AWS::Logs::LogGroup'))) {
+        expect(
+          group.Properties.RetentionInDays,
+          `${name}/${id} log group never expires`,
+        ).toBeDefined()
+      }
+    }
+  })
+
   it('every stack carries the project/stack/env tags', () => {
     for (const stack of [
       wos.dns,
