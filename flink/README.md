@@ -100,10 +100,19 @@ environment < CLI args. No secrets in code.
 | `--group.id` | `WOS_GROUP_ID` | `wos-flink` |
 | `--sasl.username` | `WOS_SASL_USERNAME` | unset |
 | `--sasl.password` | `WOS_SASL_PASSWORD` | unset |
+| `--secret.arn` | `WOS_KAFKA_SECRET_ARN` | unset |
 
 With SASL credentials set the clients speak `SASL_SSL`/`PLAIN` (Confluent
 Cloud BASIC auth); without them, PLAINTEXT — which is exactly what the local
 redpanda wants.
+
+On MSF neither `sasl.*` value is in the property map: the `wos.flink` group
+carries `secret.arn` (the WosBusStack Confluent secret) and the job fetches
+`{username,password}` from Secrets Manager at startup under its execution
+role — same runtime-resolution pattern as the λ services, so key rotation is
+just a secret write plus a job restart. Explicit `sasl.*` values skip the
+fetch; a secret still holding the `pending-confluent-api-key` placeholder
+fails fast at startup instead of dying in Kafka auth.
 
 ## Local dev (`dev/docker-compose.yml`)
 
