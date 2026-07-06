@@ -8,7 +8,12 @@ import {
 } from '@aws-sdk/client-s3'
 import { DynamoDBDocumentClient, GetCommand } from '@aws-sdk/lib-dynamodb'
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb'
-import { createDdbZoneLoader, createS3ArchiveReader, createS3WebWriter } from '../src/aws.js'
+import {
+  createDdbVisibilityLoader,
+  createDdbZoneLoader,
+  createS3ArchiveReader,
+  createS3WebWriter,
+} from '../src/aws.js'
 import { portsFromEnv, handler } from '../src/handler.js'
 
 const s3Mock = mockClient(S3Client)
@@ -32,6 +37,40 @@ describe('AWS adapters', () => {
 
     ddbMock.on(GetCommand).resolves({}) // no zones configured yet
     await expect(load()).resolves.toEqual([])
+  })
+
+  it('visibility loader: hidden flag → true; absent item or field → visible', async () => {
+    const isHidden = createDdbVisibilityLoader(ddb, 'ledger')
+    ddbMock
+      .on(GetCommand)
+      .resolvesOnce({ Item: { pk: 'TRIP#t1', sk: 'STATE', visibility: 'hidden' } })
+      .resolvesOnce({ Item: { pk: 'TRIP#t2', sk: 'STATE' } })
+      .resolvesOnce({}) // no STATE row at all
+    await expect(isHidden('t1')).resolves.toBe(true)
+    await expect(isHidden('t2')).resolves.toBe(false)
+    await expect(isHidden('t3')).resolves.toBe(false)
+  })
+
+  it('visibility loader: a missing ledger table means visible (sibling PR not landed)', async () => {
+    ddbMock.on(GetCommand).rejects(
+      Object.assign(new Error('Requested resource not found'), {
+        name: 'ResourceNotFoundException',
+      }),
+    )
+    const isHidden = createDdbVisibilityLoader(ddb, 'ledger')
+    await expect(isHidden('t1')).resolves.toBe(false)
+  })
+
+  it('visibility loader: any other read failure throws — never silently all-visible', async () => {
+    // A transient throttle must fail the publish (fail CLOSED), not re-expose
+    // an owner-hidden trip on the fully-public atlas.
+    ddbMock.on(GetCommand).rejects(
+      Object.assign(new Error('Throughput exceeds the current capacity'), {
+        name: 'ProvisionedThroughputExceededException',
+      }),
+    )
+    const isHidden = createDdbVisibilityLoader(ddb, 'ledger')
+    await expect(isHidden('t1')).rejects.toThrow('Throughput exceeds')
   })
 
   it('web writer stamps content type + cache control on JSON puts', async () => {
@@ -66,6 +105,72 @@ describe('AWS adapters', () => {
     await expect(writer.getJson('trips/index.json')).resolves.toBeNull()
     await expect(writer.getJson('trips/index.json')).resolves.toBeNull()
     await expect(writer.getJson('trips/index.json')).rejects.toThrow('denied')
+  })
+
+  it('web writer getJsonWithEtag pairs the body with the S3 ETag', async () => {
+    const writer = createS3WebWriter(s3, 'web')
+    s3Mock
+      .on(GetObjectCommand)
+      .resolvesOnce({
+        ETag: '"v1"',
+        Body: { transformToString: async () => '{"trips":[]}' } as never,
+      })
+      // absent object → null (nothing to condition a write on yet)
+      .rejectsOnce(
+        Object.assign(new Error('The specified key does not exist.'), { name: 'NoSuchKey' }),
+      )
+      // corrupt body → body null but the ETag survives, so a conditional
+      // rebuild can still atomically replace the broken object
+      .resolvesOnce({ ETag: '"v2"', Body: { transformToString: async () => '{oops' } as never })
+
+    await expect(writer.getJsonWithEtag('atlas/data.json')).resolves.toEqual({
+      body: { trips: [] },
+      etag: '"v1"',
+    })
+    await expect(writer.getJsonWithEtag('atlas/data.json')).resolves.toBeNull()
+    await expect(writer.getJsonWithEtag('atlas/data.json')).resolves.toEqual({
+      body: null,
+      etag: '"v2"',
+    })
+  })
+
+  it('web writer putJsonIf maps etag → If-Match and null → If-None-Match:*', async () => {
+    s3Mock.on(PutObjectCommand).resolves({})
+    const writer = createS3WebWriter(s3, 'web')
+    await expect(
+      writer.putJsonIf('atlas/data.json', { a: 1 }, 'public, max-age=30', '"v1"'),
+    ).resolves.toBe(true)
+    await expect(
+      writer.putJsonIf('atlas/data.json', { a: 1 }, 'public, max-age=30', null),
+    ).resolves.toBe(true)
+
+    const calls = s3Mock.commandCalls(PutObjectCommand)
+    expect(calls[0]!.args[0].input).toMatchObject({
+      Bucket: 'web',
+      Key: 'atlas/data.json',
+      ContentType: 'application/json',
+      CacheControl: 'public, max-age=30',
+      IfMatch: '"v1"',
+    })
+    expect(calls[0]!.args[0].input.IfNoneMatch).toBeUndefined()
+    expect(calls[1]!.args[0].input).toMatchObject({ IfNoneMatch: '*' })
+    expect(calls[1]!.args[0].input.IfMatch).toBeUndefined()
+  })
+
+  it('web writer putJsonIf: losing the race returns false; real faults surface', async () => {
+    s3Mock
+      .on(PutObjectCommand)
+      .rejectsOnce(Object.assign(new Error('At least one precondition failed'), {
+        name: 'PreconditionFailed',
+      }))
+      .rejectsOnce(Object.assign(new Error('A conflicting conditional request is in progress'), {
+        name: 'ConditionalRequestConflict',
+      }))
+      .rejectsOnce(Object.assign(new Error('denied'), { name: 'AccessDenied' }))
+    const writer = createS3WebWriter(s3, 'web')
+    await expect(writer.putJsonIf('k', {}, 'no-cache', '"v1"')).resolves.toBe(false)
+    await expect(writer.putJsonIf('k', {}, 'no-cache', null)).resolves.toBe(false)
+    await expect(writer.putJsonIf('k', {}, 'no-cache', '"v1"')).rejects.toThrow('denied')
   })
 
   it('archive reader paginates and yields only event.json keys', async () => {

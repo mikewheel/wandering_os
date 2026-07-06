@@ -1,0 +1,353 @@
+import type { Logger, PrivacyZone } from '@wos/shared'
+import {
+  ATLAS_ROUTE_POINTS,
+  ATLAS_STRAY_TEXT_MAX,
+  atlasStraySchema,
+  atlasTripSchema,
+  type Atlas,
+  type AtlasStray,
+  type AtlasTrip,
+  type DataJson,
+  type LonLat,
+} from './schema.js'
+import { decimate, round6 } from './route.js'
+import { scrubEventCoords } from './scrub.js'
+import { TRIPS_INDEX_KEY, parseTripsIndex } from './tripsIndex.js'
+import { buildPublishedTrip, type WebWriter } from './core.js'
+import type { AssetStore } from './assets.js'
+import type { StraySource, TripLister, TripSource } from './source.js'
+
+/**
+ * atlas/data.json — the homepage's single data file (PRD §9.7), maintained
+ * with the tripsIndex.ts read-modify-write pattern plus one hardening: the
+ * write is CONDITIONAL (S3 If-Match on the read's ETag, via updateAtlas
+ * below), because unlike trips/index.json this file has two independent
+ * writers — publishTrip upserts the trips half while the live-publisher
+ * rewrites the strays half — and a plain overwrite could silently revert the
+ * other half with no guaranteed self-heal. The `changed` gate still makes
+ * duplicate Kafka delivery a true no-op. The key deliberately ends in
+ * `/data.json` so it rides the existing CloudFront `*` + `/data.json` 30 s
+ * behavior (infra/lib/web-stack.ts) — zero infra change.
+ */
+export const ATLAS_KEY = 'atlas/data.json'
+export const ATLAS_CACHE = 'public, max-age=30'
+
+/** Bounded optimistic-concurrency budget for the atlas conditional write. */
+export const ATLAS_WRITE_ATTEMPTS = 3
+
+/** Stray photos publish under `atlas/assets/<eventId>.jpg` (+ `.thumb.jpg`). */
+export const ATLAS_ASSET_DIR = 'atlas'
+
+const EMPTY_GENERATED_AT = '1970-01-01T00:00:00.000Z'
+
+/**
+ * Read whatever sits at atlas/data.json into a valid atlas, salvaging what
+ * can be salvaged — a corrupt or foreign object must degrade the atlas,
+ * never block a publish. Dropped entries self-heal: every trip publish
+ * re-upserts its own entry and every stray regeneration rewrites the strays.
+ */
+export function parseAtlas(raw: unknown): Atlas {
+  const obj = raw as { generatedAt?: unknown; trips?: unknown; strays?: unknown } | null
+  const trips = Array.isArray(obj?.trips) ? obj.trips : []
+  const strays = Array.isArray(obj?.strays) ? obj.strays : []
+  return {
+    schema: 'atlas.v1',
+    generatedAt:
+      typeof obj?.generatedAt === 'string' ? obj.generatedAt : EMPTY_GENERATED_AT,
+    trips: trips.flatMap((candidate) => {
+      const entry = atlasTripSchema.safeParse(candidate)
+      return entry.success ? [entry.data] : []
+    }),
+    strays: strays.flatMap((candidate) => {
+      const entry = atlasStraySchema.safeParse(candidate)
+      return entry.success ? [entry.data] : []
+    }),
+  }
+}
+
+/** Newest trip first; id tie-break keeps the order deterministic. */
+const byStartedAtDesc = (a: AtlasTrip, b: AtlasTrip): number =>
+  b.startedAt.localeCompare(a.startedAt) || a.id.localeCompare(b.id)
+
+/** Temporal stray order; eventId tie-break. */
+const byTimeAsc = (a: AtlasStray, b: AtlasStray): number =>
+  a.t.localeCompare(b.t) || a.eventId.localeCompare(b.eventId)
+
+/**
+ * `changed` compares against the raw stored object (like upsertTripsIndex) so
+ * identical re-publishes skip the write entirely; `generatedAt` bumps ONLY on
+ * real change, or the timestamp itself would defeat the idempotency gate.
+ */
+function stamp(
+  existing: unknown,
+  next: Omit<Atlas, 'schema' | 'generatedAt'>,
+  generatedAt: string,
+): { atlas: Atlas; changed: boolean } {
+  const previous = parseAtlas(existing)
+  const candidate: Atlas = { schema: 'atlas.v1', generatedAt: previous.generatedAt, ...next }
+  const changed = JSON.stringify(existing) !== JSON.stringify(candidate)
+  return { atlas: changed ? { ...candidate, generatedAt } : candidate, changed }
+}
+
+/**
+ * Upsert one trip's atlas entry (or remove it — `entry === null` is how
+ * hidden trips leave the map). The strays half passes through untouched.
+ */
+export function upsertAtlasTrip(
+  existing: unknown,
+  tripId: string,
+  entry: AtlasTrip | null,
+  generatedAt: string,
+): { atlas: Atlas; changed: boolean } {
+  const current = parseAtlas(existing)
+  const kept = current.trips.filter((t) => t.id !== tripId)
+  const trips = (entry ? [...kept, entry] : kept).sort(byStartedAtDesc)
+  return stamp(existing, { trips, strays: current.strays }, generatedAt)
+}
+
+/**
+ * trips/index.json entries → placeholder atlas trip entries, used ONLY when
+ * the strays writer must create atlas/data.json from nothing (a live stray
+ * arrived before the one-time `just publish --atlas` backfill ran). Without
+ * this, the fresh object's empty trips half would shadow every already-
+ * published trip on the homepage. Geometry and counts are unknown here
+ * (bbox/route null, counts 0) — each trip's next publish self-heals its own
+ * entry, and the backfill remains the full repair.
+ */
+export function seedTripsFromIndex(rawIndex: unknown): AtlasTrip[] {
+  return parseTripsIndex(rawIndex)
+    .trips.map(
+      (entry): AtlasTrip => ({
+        id: entry.id,
+        name: entry.name,
+        status: entry.status,
+        startedAt: entry.startedAt,
+        endedAt: entry.endedAt,
+        bbox: null,
+        route: null,
+        counts: { events: 0, photos: 0 },
+      }),
+    )
+    .sort(byStartedAtDesc)
+}
+
+/** Rewrite the strays half wholesale; the trips half passes through untouched. */
+export function replaceAtlasStrays(
+  existing: unknown,
+  strays: AtlasStray[],
+  generatedAt: string,
+): { atlas: Atlas; changed: boolean } {
+  const current = parseAtlas(existing)
+  return stamp(
+    existing,
+    { trips: current.trips, strays: [...strays].sort(byTimeAsc) },
+    generatedAt,
+  )
+}
+
+/**
+ * The one write path for atlas/data.json — every writer (publishTrip's trip
+ * upsert, publishAtlasStrays' strays rewrite, the CLI rebuild) merges through
+ * here. Read the current object with its ETag, apply `mutate`, put with
+ * If-Match (If-None-Match:* on create): a rival write between our read and
+ * write makes the put lose, and we re-read and re-apply so the rival's half
+ * is never reverted. Bounded at ATLAS_WRITE_ATTEMPTS; past that the error
+ * surfaces and the ESM/CLI retries the whole publish.
+ *
+ * `mutate` receives `(existing, exists)`: `existing` is the parsed body
+ * (null when absent or unreadable) and `exists` distinguishes "no object
+ * yet" from "an object we could not parse" — create-time seeding needs that
+ * difference.
+ */
+export async function updateAtlas(
+  writer: WebWriter,
+  mutate: (
+    existing: unknown,
+    exists: boolean,
+  ) => { atlas: Atlas; changed: boolean } | Promise<{ atlas: Atlas; changed: boolean }>,
+  log?: Logger,
+): Promise<{ atlas: Atlas; changed: boolean }> {
+  for (let attempt = 1; attempt <= ATLAS_WRITE_ATTEMPTS; attempt += 1) {
+    const read = await writer.getJsonWithEtag(ATLAS_KEY)
+    const result = await mutate(read?.body ?? null, read !== null)
+    if (!result.changed) return result
+    if (await writer.putJsonIf(ATLAS_KEY, result.atlas, ATLAS_CACHE, read?.etag ?? null)) {
+      return result
+    }
+    log?.warn('atlas conditional write lost a race — re-reading', { attempt })
+  }
+  throw new Error(
+    `atlas/data.json conditional write failed after ${ATLAS_WRITE_ATTEMPTS} attempts`,
+  )
+}
+
+/**
+ * A trip's atlas entry, derived from the ALREADY-scrubbed, already-decimated
+ * published page content — never from pre-scrub snapshots. Whatever survived
+ * onto data.json is by definition safe to summarize here (§9.7).
+ */
+export function atlasTripEntryFrom(data: DataJson): AtlasTrip {
+  const routeCoords = data.route.coordinates
+  const allCoords: LonLat[] = [
+    ...routeCoords,
+    ...data.events.flatMap((event) => (event.coords ? [event.coords] : [])),
+  ]
+  let bbox: AtlasTrip['bbox'] = null
+  if (allCoords.length > 0) {
+    let [west, south] = allCoords[0]!
+    let [east, north] = allCoords[0]!
+    for (const [lon, lat] of allCoords) {
+      if (lon < west) west = lon
+      if (lon > east) east = lon
+      if (lat < south) south = lat
+      if (lat > north) north = lat
+    }
+    bbox = [west, south, east, north]
+  }
+  return {
+    id: data.trip.id,
+    name: data.trip.name,
+    status: data.trip.status,
+    startedAt: data.trip.startedAt,
+    endedAt: data.trip.endedAt,
+    bbox,
+    route: routeCoords.length > 0 ? decimate(routeCoords, ATLAS_ROUTE_POINTS) : null,
+    counts: {
+      events: data.events.length,
+      photos: data.events.filter((event) => event.type === 'photo').length,
+    },
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Stray publishing — the untripped half of the atlas.
+// ---------------------------------------------------------------------------
+
+export interface AtlasStrayPorts {
+  strays: StraySource
+  /** always the server-side zone copy (DDB) — scrubbing is retroactive (§4.6) */
+  loadZones: () => Promise<PrivacyZone[]>
+  assets: AssetStore
+  writer: WebWriter
+  log?: Logger
+}
+
+/**
+ * Regenerate the strays half of atlas/data.json from the untripped events
+ * (already whitelisted by the StraySource): zone-scrub every coordinate,
+ * publish photo variants under atlas/assets/, keep location-less strays
+ * (coords null — they surface temporally). An EMPTY strays set is a valid
+ * result — unlike publishTrip, zero events is not an error here. When no
+ * atlas object exists yet the create seeds the trips half from
+ * trips/index.json (seedTripsFromIndex) so a first stray never publishes an
+ * empty-trips homepage over already-published trips.
+ */
+export async function publishAtlasStrays(
+  ports: AtlasStrayPorts,
+): Promise<{ strays: number; changed: boolean }> {
+  const [rows, zones] = await Promise.all([ports.strays.loadStrays(), ports.loadZones()])
+  const strays: AtlasStray[] = []
+  for (const row of rows) {
+    const coords = scrubEventCoords(row.lat, row.lon, zones)
+    let asset: string | null = null
+    let thumb: string | null = null
+    if (row.type === 'photo' && row.s3Key !== null) {
+      const published = await ports.assets.publishPhoto(ATLAS_ASSET_DIR, row.id, row.s3Key)
+      if (published !== null) {
+        asset = published.src
+        thumb = published.thumb
+      }
+    }
+    strays.push({
+      eventId: row.id,
+      type: row.type,
+      t: row.t,
+      coords: coords ? [round6(coords.lon), round6(coords.lat)] : null,
+      text: row.text === null ? null : row.text.slice(0, ATLAS_STRAY_TEXT_MAX),
+      asset,
+      thumb,
+    })
+  }
+
+  const { changed } = await updateAtlas(
+    ports.writer,
+    async (existing, exists) => {
+      const generatedAt = new Date().toISOString()
+      if (!exists) {
+        // Creating the atlas from nothing: a live stray beat the backfill, so
+        // seed the trips half from trips/index.json (see seedTripsFromIndex)
+        // instead of shadowing every published trip behind an empty list.
+        return {
+          atlas: {
+            schema: 'atlas.v1',
+            generatedAt,
+            trips: seedTripsFromIndex(await ports.writer.getJson(TRIPS_INDEX_KEY)),
+            strays: [...strays].sort(byTimeAsc),
+          },
+          changed: true,
+        }
+      }
+      return replaceAtlasStrays(existing, strays, generatedAt)
+    },
+    ports.log,
+  )
+  ports.log?.info('atlas strays regenerated', { strays: strays.length, changed })
+  return { strays: strays.length, changed }
+}
+
+// ---------------------------------------------------------------------------
+// Full rebuild — `just publish --atlas` (one-time backfill / repair).
+// ---------------------------------------------------------------------------
+
+export interface AtlasRebuildPorts extends AtlasStrayPorts {
+  trips: TripLister
+  source: TripSource
+  /**
+   * ledger TRIP#<id>/STATE visibility overlay — absent port/field = visible;
+   * a failing read throws and fails the rebuild (fail closed, see aws.ts)
+   */
+  isTripHidden?: (tripId: string) => Promise<boolean>
+}
+
+/**
+ * Force-rebuild the FULL atlas: every visible trip (graph primary / archive
+ * fallback, same derivation the per-publish upsert uses — snapshot → scrub →
+ * build → summarize) plus every stray. Replaces both halves wholesale (via
+ * the same conditional-write path as the incremental writers); this is the
+ * backfill for data published before the atlas existed.
+ */
+export async function rebuildAtlas(
+  ports: AtlasRebuildPorts,
+): Promise<{ trips: number; strays: number }> {
+  const zones = await ports.loadZones()
+  const entries: AtlasTrip[] = []
+  for (const tripId of [...new Set(await ports.trips.listTripIds())]) {
+    const hidden = ports.isTripHidden ? await ports.isTripHidden(tripId) : false
+    if (hidden) continue
+    try {
+      const snapshot = await ports.source.load(tripId)
+      // Assets are not re-encoded for the atlas — trip entries carry no asset
+      // references; the per-trip pages own their photos.
+      const { data } = await buildPublishedTrip(snapshot, zones, async () => null)
+      entries.push(atlasTripEntryFrom(data))
+    } catch (err) {
+      // no publishable events / unknown trip — not publishable, not on the atlas
+      ports.log?.warn('atlas rebuild skipped a trip', { tripId, err })
+    }
+  }
+
+  await updateAtlas(
+    ports.writer,
+    (before) =>
+      stamp(
+        before,
+        { trips: entries.sort(byStartedAtDesc), strays: parseAtlas(before).strays },
+        new Date().toISOString(),
+      ),
+    ports.log,
+  )
+
+  const result = await publishAtlasStrays(ports)
+  ports.log?.info('atlas rebuilt', { trips: entries.length, strays: result.strays })
+  return { trips: entries.length, strays: result.strays }
+}

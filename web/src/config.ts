@@ -2,7 +2,9 @@
  * Viewer configuration. Everything is overridable from the URL so the same
  * build serves fixtures, dev, and production:
  *
- *   ?trip=fixtures/sf-live       — trip base path (default: archived fixture)
+ *   ?trip=fixtures/sf-live       — trip base path; with no ?trip= and no
+ *                                  /trips/<id>/ path the shell renders the
+ *                                  atlas homepage instead (PRD §9.7)
  *   ?style=<url> | ?style=osm    — map style override (default: OpenFreeMap liberty);
  *                                  also accepts an OpenFreeMap style name (?style=dark)
  *   ?api=<base>                  — produce API base for owner mode
@@ -38,6 +40,14 @@ export const DEFAULT_TRIP = 'fixtures/sf-archived'
 export const DEFAULT_API_BASE = 'https://api.travel.michaelwheeler.ai'
 
 export interface ViewerConfig {
+  /**
+   * What the shell renders (PRD §9.7): 'atlas' — the homepage world map —
+   * whenever nothing selects a trip (no ?trip=, no /trips/<id>/ path);
+   * 'trip' — the single-trip viewer — otherwise. DEFAULT_TRIP is no longer
+   * what '/' renders; it survives as the ?trip= sanitize fallback and the
+   * error-page links.
+   */
+  mode: 'atlas' | 'trip'
   /** Style URL, or the literal 'osm' for the raster fallback. */
   styleUrl: string
   apiBase: string
@@ -95,10 +105,12 @@ export function readConfig(
 ): ViewerConfig {
   const q = new URLSearchParams(search)
   const styleParam = q.get('style') ?? env.VITE_MAP_STYLE ?? storedStyle ?? ''
+  const tripSelector = q.get('trip') ?? tripFromPathname(pathname)
   return {
+    mode: tripSelector === null ? 'atlas' : 'trip',
     styleUrl: resolveStyle(styleParam),
     apiBase: q.get('api') ?? env.VITE_API_BASE ?? (env.PROD ? DEFAULT_API_BASE : ''),
     mcpUrl: q.get('mcp') ?? env.VITE_MCP_URL ?? '',
-    tripPath: sanitizeTripPath(q.get('trip') ?? tripFromPathname(pathname)),
+    tripPath: sanitizeTripPath(tripSelector),
   }
 }

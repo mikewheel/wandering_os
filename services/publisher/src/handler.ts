@@ -14,7 +14,12 @@ import {
   type TripSource,
 } from './source.js'
 import { createS3AssetStore } from './assets.js'
-import { createDdbZoneLoader, createS3ArchiveReader, createS3WebWriter } from './aws.js'
+import {
+  createDdbVisibilityLoader,
+  createDdbZoneLoader,
+  createS3ArchiveReader,
+  createS3WebWriter,
+} from './aws.js'
 import { publishTrip, type PublishPorts, type PublishResult } from './core.js'
 
 const log = createLogger('publisher')
@@ -56,6 +61,12 @@ export function portsFromEnv(env: Record<string, string | undefined> = process.e
     loadZones: createDdbZoneLoader(ddb, zonesTable),
     assets: createS3AssetStore({ s3, assetsBucket, webBucket, log }),
     writer: createS3WebWriter(s3, webBucket),
+    // hidden trips stay off the homepage atlas (§9.7); the read is defensive —
+    // the publisher λ has no ledger env today, so this only engages when the
+    // unpublish work (sibling PR) wires WOS_LEDGER_TABLE in
+    ...(env.WOS_LEDGER_TABLE
+      ? { isTripHidden: createDdbVisibilityLoader(ddb, env.WOS_LEDGER_TABLE) }
+      : {}),
     log,
   }
 }

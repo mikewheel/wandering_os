@@ -100,18 +100,26 @@ describe('live-publisher page regeneration (PRD §9.3)', () => {
     expect(data.trip.endedAt).toBe(at(200))
   })
 
-  it('malformed live_stats records are ignored, untripped envelopes skipped', async () => {
-    const world = fakeWorld({ store: seed() })
+  it('malformed live_stats records are ignored; untripped envelopes go to the atlas, never a trip page', async () => {
+    const stray = makeEnvelope({ eventId: eid(20), type: 'note', text: 'untripped', createdAt: at(10) })
+    const world = fakeWorld({ store: [...seed(), stray] })
     const handler = createLivePublisherHandler(world.deps)
     await handler(
       esmEvent([
         { value: { schema: 'live_stats.v1', bogus: true }, topic: TOPICS.derived },
-        { value: makeEnvelope({ eventId: eid(20), type: 'note', text: 'untripped', createdAt: at(10) }) },
+        { value: stray },
         { value: seed()[3]! },
       ]),
     )
     expect(world.dataWrites(TRIP)).toHaveLength(1)
+    // the untripped note has no trip page — it lands in atlas/data.json (§9.7)
     expect(world.writer.puts.filter((p) => p.key.includes('null'))).toHaveLength(0)
+    const atlas = world.writer.files.get('atlas/data.json') as {
+      trips: { id: string }[]
+      strays: { eventId: string }[]
+    }
+    expect(atlas.strays.map((s) => s.eventId)).toEqual([eid(20)])
+    expect(atlas.trips.map((t) => t.id)).toEqual([TRIP])
   })
 
   it('maintains trips/index.json through the live path (shared publisher core)', async () => {

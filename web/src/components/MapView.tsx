@@ -1,85 +1,22 @@
-import maplibregl, { type LngLatBoundsLike, type Map as MLMap, type StyleSpecification } from 'maplibre-gl'
+import maplibregl, { type Map as MLMap } from 'maplibre-gl'
 import 'maplibre-gl/dist/maplibre-gl.css'
 import { useEffect, useRef, useState, type RefObject } from 'react'
-import { MAP_STYLE_KEY, OPENFREEMAP_STYLES } from '../config'
+import { MAP_STYLE_KEY } from '../config'
+import {
+  OSM_RASTER_STYLE,
+  basemapNameOf,
+  boundsOf,
+  flattenBuildings,
+  styleOf,
+} from '../lib/basemap'
 import { ROUTE_COLOR, STAY_COLOR, typeColor, typeLabel } from '../lib/colors'
 import type { MapPort } from '../lib/mapPort'
 import type { Ev, LineString, Stay } from '../types'
+import { BasemapSwitcher } from './BasemapSwitcher'
 
-/** Keyless raster fallback for when the vector style can't load (PRD §9.1). */
-export const OSM_RASTER_STYLE: StyleSpecification = {
-  version: 8,
-  name: 'osm-raster-fallback',
-  sources: {
-    osm: {
-      type: 'raster',
-      tiles: ['https://tile.openstreetmap.org/{z}/{x}/{y}.png'],
-      tileSize: 256,
-      attribution: '© OpenStreetMap contributors',
-    },
-  },
-  layers: [
-    { id: 'osm-bg', type: 'background', paint: { 'background-color': '#131110' } },
-    {
-      id: 'osm',
-      type: 'raster',
-      source: 'osm',
-      paint: { 'raster-brightness-max': 0.75, 'raster-saturation': -0.35 },
-    },
-  ],
-}
-
-/** Basemap switcher choices: the OpenFreeMap vector styles + raster fallback. */
-const BASEMAPS: { name: string; label: string }[] = [
-  { name: 'liberty', label: 'Liberty' },
-  { name: 'bright', label: 'Bright' },
-  { name: 'positron', label: 'Positron' },
-  { name: 'dark', label: 'Dark' },
-  { name: 'fiord', label: 'Fiord' },
-  { name: 'osm', label: 'OSM raster' },
-]
-
-/** Reverse-map a style value to a switcher name; '' = custom URL override. */
-function basemapNameOf(styleUrl: string): string {
-  if (styleUrl === 'osm') return 'osm'
-  for (const [name, url] of Object.entries(OPENFREEMAP_STYLES)) {
-    if (url === styleUrl) return name
-  }
-  return ''
-}
-
-function styleOf(name: string): string | StyleSpecification {
-  if (name === 'osm') return OSM_RASTER_STYLE
-  return OPENFREEMAP_STYLES[name as keyof typeof OPENFREEMAP_STYLES] ?? OSM_RASTER_STYLE
-}
-
-/**
- * The default liberty style ships a `building-3d` fill-extrusion layer
- * (minzoom 14) that reads as shadowed boxes on the dark page — flatten it.
- * Runs on every style.load so it re-applies after any setStyle.
- */
-function flattenBuildings(map: MLMap): void {
-  try {
-    if (map.getLayer('building-3d')) map.removeLayer('building-3d')
-  } catch {
-    // style mid-swap or layer already gone — nothing to flatten
-  }
-}
-
-function boundsOf(coords: [number, number][]): LngLatBoundsLike {
-  let [minLon, minLat] = coords[0] ?? [-122.4, 37.78]
-  let [maxLon, maxLat] = coords[0] ?? [-122.4, 37.78]
-  for (const [lon, lat] of coords) {
-    if (lon < minLon) minLon = lon
-    if (lon > maxLon) maxLon = lon
-    if (lat < minLat) minLat = lat
-    if (lat > maxLat) maxLat = lat
-  }
-  return [
-    [minLon, minLat],
-    [maxLon, maxLat],
-  ]
-}
+// Basemap plumbing (raster fallback, switcher list, flattenBuildings, bounds)
+// lives in lib/basemap — shared with the atlas homepage.
+export { OSM_RASTER_STYLE } from '../lib/basemap'
 
 function addTripLayers(map: MLMap, route: LineString, stays: Stay[]): void {
   if (map.getSource('wos-route')) return
@@ -271,27 +208,7 @@ export function MapView({ route, stays, events, activeIndex, styleUrl, onMarkerC
   return (
     <div className="map-pane">
       <div ref={containerRef} className="map-canvas" aria-label="Trip map" role="region" />
-      {!failed && (
-        <label className="map-style-switcher">
-          <span className="map-style-label">basemap</span>
-          <select
-            aria-label="Basemap style"
-            value={basemap}
-            onChange={(e) => onBasemapChange(e.target.value)}
-          >
-            {basemap === '' && (
-              <option value="" disabled>
-                Custom
-              </option>
-            )}
-            {BASEMAPS.map((b) => (
-              <option key={b.name} value={b.name}>
-                {b.label}
-              </option>
-            ))}
-          </select>
-        </label>
-      )}
+      {!failed && <BasemapSwitcher value={basemap} onChange={onBasemapChange} />}
       {failed && (
         <div className="map-fallback">
           Map unavailable in this browser — the story continues in the cards and timeline.

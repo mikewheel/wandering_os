@@ -19,11 +19,13 @@ describe('DDB publish marker (TRIP#<id>/PUBLISH in the §5.7 ledger table)', () 
         sk: 'PUBLISH',
         lastPublishedAt: '2026-07-02T16:00:00.000Z',
         headEventId: 'e9',
+        pendingSince: '2026-07-02T16:00:30.000Z',
       },
     })
     await expect(store.get('t1')).resolves.toEqual({
       lastPublishedAt: '2026-07-02T16:00:00.000Z',
       headEventId: 'e9',
+      pendingSince: '2026-07-02T16:00:30.000Z',
     })
 
     ddbMock.on(GetCommand).resolves({})
@@ -33,6 +35,34 @@ describe('DDB publish marker (TRIP#<id>/PUBLISH in the §5.7 ledger table)', () 
     expect(ddbMock.commandCalls(PutCommand)[0]!.args[0].input).toMatchObject({
       TableName: 'ledger',
       Item: { pk: 'TRIP#t1', sk: 'PUBLISH', lastPublishedAt: '2026-07-02T16:01:00.000Z' },
+    })
+  })
+
+  it('the atlas marker lives on its own pk (ATLAS/PUBLISH) — outside TRIP#<id>', async () => {
+    // A trip literally named '__atlas__' therefore cannot collide with the
+    // homepage-atlas debounce sentinel (PRD §9.7).
+    const store = createDdbMarkerStore(ddb, 'ledger')
+    ddbMock.on(GetCommand).resolves({
+      Item: {
+        pk: 'ATLAS',
+        sk: 'PUBLISH',
+        lastPublishedAt: '2026-07-02T16:00:00.000Z',
+        pendingSince: '2026-07-02T16:00:30.000Z',
+      },
+    })
+    await expect(store.getAtlas()).resolves.toEqual({
+      lastPublishedAt: '2026-07-02T16:00:00.000Z',
+      pendingSince: '2026-07-02T16:00:30.000Z',
+    })
+    expect(ddbMock.commandCalls(GetCommand)[0]!.args[0].input).toMatchObject({
+      TableName: 'ledger',
+      Key: { pk: 'ATLAS', sk: 'PUBLISH' },
+    })
+
+    await store.putAtlas({ lastPublishedAt: '2026-07-02T16:01:00.000Z' })
+    expect(ddbMock.commandCalls(PutCommand)[0]!.args[0].input).toMatchObject({
+      TableName: 'ledger',
+      Item: { pk: 'ATLAS', sk: 'PUBLISH', lastPublishedAt: '2026-07-02T16:01:00.000Z' },
     })
   })
 })

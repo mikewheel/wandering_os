@@ -70,7 +70,7 @@ live-down:
 replay *ARGS:
     npx tsx tools/src/replay.ts {{ARGS}}
 
-# Final-pass publish of a trip to the web bucket
+# Final-pass publish of a trip to the web bucket (--atlas: rebuild the homepage atlas)
 publish *ARGS:
     npx tsx tools/src/publish.ts {{ARGS}}
 

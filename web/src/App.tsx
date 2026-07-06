@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { AtlasView } from './components/AtlasView'
 import { EventCard } from './components/EventCard'
 import { FooterPrompts } from './components/FooterPrompts'
 import { HeaderIntro } from './components/HeaderIntro'
@@ -157,8 +158,10 @@ export default function App() {
   }, [])
   const [loaded, setLoaded] = useState<{ data: TripData; live: LiveInfo | null } | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const isAtlas = config.mode === 'atlas'
 
   useEffect(() => {
+    if (isAtlas) return // the atlas view does its own loading
     let cancelled = false
     const base = `${import.meta.env.BASE_URL}${config.tripPath}`
     ;(async () => {
@@ -184,7 +187,10 @@ export default function App() {
     return () => {
       cancelled = true
     }
-  }, [config])
+  }, [config, isAtlas])
+
+  // '/' with nothing selecting a trip = the public homepage atlas (PRD §9.7).
+  if (isAtlas) return <AtlasView config={config} />
 
   if (error) {
     return (

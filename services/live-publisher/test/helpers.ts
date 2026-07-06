@@ -1,6 +1,7 @@
 import { TOPICS, newSeq, type Envelope, type PrivacyZone } from '@wos/shared'
 import {
   buildSnapshotFromEnvelopes,
+  strayEventsFromEnvelopes,
   type PublishPorts,
   type PublishedAsset,
 } from '@wos/publisher'
@@ -82,16 +83,31 @@ export function fakeWorld(options: {
   }
   const puts: FakeWorld['writer']['puts'] = []
   const files = new Map<string, unknown>()
+  const versions = new Map<string, number>()
+  const record = (key: string, body: unknown, cacheControl: string) => {
+    puts.push({ key, body: structuredClone(body), cacheControl })
+    files.set(key, structuredClone(body))
+    versions.set(key, (versions.get(key) ?? 0) + 1)
+  }
   const writer = {
     puts,
     files,
     async putJson(key: string, body: unknown, cacheControl: string) {
-      puts.push({ key, body: structuredClone(body), cacheControl })
-      files.set(key, structuredClone(body))
+      record(key, body, cacheControl)
     },
     async getJson(key: string) {
       const body = files.get(key)
       return body === undefined ? null : structuredClone(body)
+    },
+    async getJsonWithEtag(key: string) {
+      if (!files.has(key)) return null
+      return { body: structuredClone(files.get(key)), etag: String(versions.get(key)) }
+    },
+    async putJsonIf(key: string, body: unknown, cacheControl: string, etag: string | null) {
+      const current = files.has(key) ? String(versions.get(key)) : null
+      if (current !== etag) return false
+      record(key, body, cacheControl)
+      return true
     },
   }
   const publish: PublishPorts = {
@@ -107,6 +123,7 @@ export function fakeWorld(options: {
   const markers = createMemoryMarkerStore()
   const deps: LivePublisherDeps = {
     publish,
+    strays: { loadStrays: async () => strayEventsFromEnvelopes(store) },
     markers,
     debounceSec: options.debounceSec ?? 45,
     now: () => new Date(clock.now),

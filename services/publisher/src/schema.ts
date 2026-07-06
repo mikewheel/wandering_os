@@ -125,3 +125,63 @@ export const tripsIndexSchema = z.strictObject({
   trips: z.array(tripsIndexEntrySchema),
 })
 export type TripsIndex = z.infer<typeof tripsIndexSchema>
+
+/**
+ * atlas/data.json — the public homepage's world map (PRD §9.7): every visible
+ * trip plus the untripped strays. This is the widest friend-facing file of
+ * all (it spans EVERY trip and every stray capture), so it is the most
+ * strictness-critical surface: entries derive exclusively from
+ * already-scrubbed published content, types are the same PUBLISHED_EVENT_TYPES
+ * whitelist (llm_exchange stays excluded), and unknown keys are rejected so
+ * device metadata is structurally unable to leak.
+ */
+
+/** A trip's atlas route budget — a silhouette, not the full ≤2,000-pt line. */
+export const ATLAS_ROUTE_POINTS = 100
+
+/** Stray text is an excerpt, never the full note. */
+export const ATLAS_STRAY_TEXT_MAX = 200
+
+/** [west, south, east, north] over the already-scrubbed coordinates. */
+export const bboxSchema = z.tuple([
+  z.number().min(-180).max(180),
+  z.number().min(-90).max(90),
+  z.number().min(-180).max(180),
+  z.number().min(-90).max(90),
+])
+
+export const atlasTripSchema = z.strictObject({
+  id: z.string().min(1),
+  name: z.string().min(1),
+  status: z.enum(['live', 'archived']),
+  startedAt: isoDateTime,
+  endedAt: isoDateTime.nullable(),
+  bbox: bboxSchema.nullable(),
+  route: z.array(lonLatSchema).max(ATLAS_ROUTE_POINTS).nullable(),
+  counts: z.strictObject({
+    events: z.number().int().nonnegative(),
+    photos: z.number().int().nonnegative(),
+  }),
+})
+export type AtlasTrip = z.infer<typeof atlasTripSchema>
+
+/** Location-less strays keep coords null — they surface temporally only. */
+export const atlasStraySchema = z.strictObject({
+  eventId: z.string().min(1),
+  type: z.enum(PUBLISHED_EVENT_TYPES),
+  t: isoDateTime,
+  coords: lonLatSchema.nullable(),
+  text: z.string().max(ATLAS_STRAY_TEXT_MAX).nullable(),
+  /** `assets/<eventId>.jpg` relative to `atlas/` — mirrors the trip pages. */
+  asset: z.string().min(1).nullable(),
+  thumb: z.string().min(1).nullable(),
+})
+export type AtlasStray = z.infer<typeof atlasStraySchema>
+
+export const atlasSchema = z.strictObject({
+  schema: z.literal('atlas.v1'),
+  generatedAt: isoDateTime,
+  trips: z.array(atlasTripSchema),
+  strays: z.array(atlasStraySchema),
+})
+export type Atlas = z.infer<typeof atlasSchema>
