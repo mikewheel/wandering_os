@@ -18,6 +18,20 @@ const archivedTrip = atlas.trips.find((t) => t.status === 'archived')!
 const locatedStray = atlas.strays.find((s) => s.coords !== null && s.type === 'note')!
 const locationlessStray = atlas.strays.find((s) => s.coords === null)!
 
+test.beforeEach(async ({ page }) => {
+  // `vite preview` SPA-falls-back unknown paths to index.html (200 text/html),
+  // but production CloudFront deliberately does NOT (see web-stack.ts): a
+  // missing atlas/data.json is a definitive miss there. Emulate the honest
+  // 404 so these specs exercise the real first-load path — definitive 404 →
+  // committed fixture atlas (loadAtlasData never treats a transient failure
+  // or an SPA-fallback 200 as license to present fixtures in production).
+  await page.route('**/atlas/data.json', (route) =>
+    route.request().url().includes('/fixtures/')
+      ? route.continue()
+      : route.fulfill({ status: 404, contentType: 'text/plain', body: 'Not Found' }),
+  )
+})
+
 test("'/' renders the atlas: map, every trip, every stray (even location-less)", async ({ page }) => {
   await page.goto('/')
 
