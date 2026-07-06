@@ -54,4 +54,30 @@ final class LocationServiceTests: XCTestCase {
         // continuation outlives the test.
         _ = await second.result
     }
+
+    /// A one-shot that starts under `.notDetermined` arms the auth-change
+    /// hook (`pendingOneShot`) and parks on the permission dialog. If the
+    /// one-shot then resolves without the dialog being answered (its ~5 s
+    /// capture timeout fires, or a newer one-shot supersedes it), the hook
+    /// must disarm with it — otherwise a grant seconds or days later fires
+    /// an orphan `manager.requestLocation()` radio wake that nobody awaits,
+    /// exactly the unrequested wake the §4.9 battery budget forbids.
+    func testResolvedOneShotDisarmsThePendingAuthorizationHook() async throws {
+        let service = LocationService()
+        try XCTSkipIf(service.authorizationStatus != .notDetermined,
+                      "the authorization hook is only armed while auth is undetermined")
+
+        do {
+            _ = try await service.currentLocation(timeout: 0.1)
+            XCTFail("one-shot cannot succeed while authorization is undetermined")
+        } catch {
+            // Expected: .timedOut (nobody answers the permission dialog).
+            // Any failure path must disarm the hook, so don't over-assert.
+        }
+
+        XCTAssertFalse(service.hasPendingAuthorizationRequest,
+                       "resolved one-shot left the authorization hook armed — "
+                       + "a later grant would fire an orphan requestLocation() "
+                       + "radio wake with no consumer")
+    }
 }

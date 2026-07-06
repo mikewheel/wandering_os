@@ -35,6 +35,12 @@ final class LocationService: NSObject, @preconcurrency CLLocationManagerDelegate
     /// sequence overlapping requests deterministically).
     var hasPendingOneShot: Bool { oneShotContinuation != nil }
 
+    /// Whether the auth-change hook is armed to `requestLocation()` once the
+    /// user answers the permission dialog (tests use this to prove resolved
+    /// one-shots disarm it — an armed hook with no live continuation would
+    /// fire an orphan radio wake on a later grant).
+    var hasPendingAuthorizationRequest: Bool { pendingOneShot }
+
     override init() {
         authorizationStatus = manager.authorizationStatus
         super.init()
@@ -111,6 +117,11 @@ final class LocationService: NSObject, @preconcurrency CLLocationManagerDelegate
     private func resumeOneShot(_ result: Result<CLLocation, Error>) {
         guard let continuation = oneShotContinuation else { return }
         oneShotContinuation = nil
+        // Disarm the auth-change hook with its consumer: a one-shot resolved
+        // here (timeout, supersede, denial, fix, or failure) no longer wants
+        // the `requestLocation()` that a later permission grant would fire —
+        // leaving it armed would spend an orphan radio wake (§4.9).
+        pendingOneShot = false
         continuation.resume(with: result)
     }
 
