@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import {
   ATLAS_ROUTE_POINTS,
@@ -87,6 +90,25 @@ const dataFor = (over: Partial<DataJson> = {}): DataJson => ({
 // Contract — the atlas is the widest friend-facing file (every trip + every
 // stray), so its schema must be as strict as trips/index.json.
 // ---------------------------------------------------------------------------
+
+describe('the committed viewer fixture validates against the contract', () => {
+  it('web/public/fixtures/atlas/data.json parses', () => {
+    const fixture = JSON.parse(
+      readFileSync(
+        join(
+          dirname(fileURLToPath(import.meta.url)),
+          '..', '..', '..', 'web', 'public', 'fixtures', 'atlas', 'data.json',
+        ),
+        'utf8',
+      ),
+    ) as unknown
+    const atlas = atlasSchema.parse(fixture)
+    expect(atlas.trips.length).toBeGreaterThan(1)
+    expect(atlas.strays.length).toBeGreaterThan(1)
+    // the fixture exercises the location-less stray path
+    expect(atlas.strays.some((s) => s.coords === null)).toBe(true)
+  })
+})
 
 describe('atlas contract (atlas.v1, friend-facing, CLAUDE.md privacy invariant)', () => {
   it('accepts the documented shape', () => {

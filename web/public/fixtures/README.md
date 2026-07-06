@@ -12,6 +12,13 @@ byte-identical (seeded PRNG, fixed base dates). Do not edit by hand.
   the staleness banner ("Last heard from Mike …") always renders — useful for
   tests, honest about being a fixture.
 - `index.json` — the trip list the viewer's switcher reads.
+- `atlas/data.json` — a fixture homepage atlas (PRD §9.7, `atlas.v1`): both
+  trips summarized (route decimated to ≤100 pts, bbox, counts — ids are the
+  fixture slugs so trip links resolve to `?trip=fixtures/<id>`) plus three
+  stray captures, one deliberately location-less. The homepage falls back to
+  it when the real `atlas/data.json` 404s (local dev, fresh deploys). Hand
+  -maintained; validated against `atlasSchema` by
+  `services/publisher/test/atlas.test.ts`.
 
 Each trip: `data.json` (trip meta + route LineString + stays + content events,
 PRD §9.2) and `live.json` (`{status, lastEventAt, headEventId, stats}`,

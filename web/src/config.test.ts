@@ -27,10 +27,12 @@ describe('sanitizeTripPath', () => {
 })
 
 describe('readConfig', () => {
-  it('defaults: liberty style, no api base, archived fixture', () => {
+  it("defaults: liberty style, no api base, atlas mode at '/'", () => {
     const c = readConfig('')
     expect(c.styleUrl).toBe(LIBERTY_STYLE_URL)
     expect(c.apiBase).toBe('')
+    expect(c.mode).toBe('atlas')
+    // DEFAULT_TRIP survives as the error-page fallback even in atlas mode
     expect(c.tripPath).toBe(DEFAULT_TRIP)
   })
 
@@ -38,6 +40,7 @@ describe('readConfig', () => {
     const c = readConfig('?style=osm&api=https://api.example.com&trip=fixtures/sf-live')
     expect(c.styleUrl).toBe('osm')
     expect(c.apiBase).toBe('https://api.example.com')
+    expect(c.mode).toBe('trip')
     expect(c.tripPath).toBe('fixtures/sf-live')
   })
 
@@ -104,6 +107,7 @@ describe('readConfig api base (owner mode)', () => {
 describe('readConfig path-style deep links (/trips/<id>/)', () => {
   it('selects the trip from the pathname when ?trip= is absent', () => {
     expect(readConfig('', {}, '/trips/iceland/').tripPath).toBe('trips/iceland')
+    expect(readConfig('', {}, '/trips/iceland/').mode).toBe('trip')
     expect(readConfig('', {}, '/trips/iceland').tripPath).toBe('trips/iceland')
   })
 
@@ -113,17 +117,34 @@ describe('readConfig path-style deep links (/trips/<id>/)', () => {
     )
   })
 
-  it('non-trip-page pathnames fall back to the default trip', () => {
-    expect(readConfig('', {}, '/').tripPath).toBe(DEFAULT_TRIP)
-    expect(readConfig('', {}, '/index.html').tripPath).toBe(DEFAULT_TRIP)
-    // deeper paths are trip *files*, not pages — never a trip selector
-    expect(readConfig('', {}, '/trips/iceland/assets/e1.jpg').tripPath).toBe(DEFAULT_TRIP)
-    expect(readConfig('', {}, '/trips/iceland/photos/').tripPath).toBe(DEFAULT_TRIP)
+  it('non-trip-page pathnames render the atlas (tripPath keeps the fallback)', () => {
+    // deliberately updated for the homepage atlas (PRD §9.7): '/' with no
+    // ?trip= is the atlas now, not the fixture trip
+    for (const pathname of [
+      '/',
+      '/index.html',
+      // deeper paths are trip *files*, not pages — never a trip selector
+      '/trips/iceland/assets/e1.jpg',
+      '/trips/iceland/photos/',
+    ]) {
+      const c = readConfig('', {}, pathname)
+      expect(c.mode).toBe('atlas')
+      expect(c.tripPath).toBe(DEFAULT_TRIP)
+    }
   })
 
-  it('hostile pathnames sanitize to the default trip', () => {
-    expect(readConfig('', {}, '/trips/../').tripPath).toBe(DEFAULT_TRIP)
-    expect(readConfig('', {}, '/trips/a:b/').tripPath).toBe(DEFAULT_TRIP)
+  it('hostile pathnames sanitize to the default trip, never a hostile path', () => {
+    for (const pathname of ['/trips/../', '/trips/a:b/']) {
+      const c = readConfig('', {}, pathname)
+      expect(c.mode).toBe('trip') // they *look* like trip pages…
+      expect(c.tripPath).toBe(DEFAULT_TRIP) // …but sanitize to the fallback
+    }
+  })
+
+  it('a hostile ?trip= stays a trip page on the sanitize fallback', () => {
+    const c = readConfig('?trip=../../etc', {}, '/')
+    expect(c.mode).toBe('trip')
+    expect(c.tripPath).toBe(DEFAULT_TRIP)
   })
 })
 
