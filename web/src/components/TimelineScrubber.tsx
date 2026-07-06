@@ -10,6 +10,7 @@ import {
   nearestIndex,
   nearestTimeIndex,
   railLayout,
+  shouldRecenter,
   timeX,
   visibleRange,
 } from '../lib/timeline'
@@ -75,10 +76,16 @@ export function TimelineScrubber({ events, stays, routeCount, t0, t1, activeInde
   widthRef.current = width
   const dragging = useRef(false)
 
-  // Auto-center the active dot — suspended mid-drag, where the rail sliding
-  // under a held pointer would fight the scrub. Recentered on pointer up.
+  // Auto-center the active dot on genuine nav ONLY (shouldRecenter): the
+  // effect also fires when rail identity changes — a live poll appending an
+  // event, a resize relayout — and those must not move a user's wheel-panned
+  // rail. Suspended mid-drag, where the rail sliding under a held pointer
+  // would fight the scrub; recentered on pointer up.
+  const prevActive = useRef<number | null>(null)
   useEffect(() => {
-    if (dragging.current) return
+    const prev = prevActive.current
+    prevActive.current = activeIndex
+    if (dragging.current || !shouldRecenter(prev, activeIndex)) return
     setPanSmooth(true)
     setPan(centerOffset(rail.xs[activeIndex] ?? 0, width, rail.width))
   }, [activeIndex, rail, width])

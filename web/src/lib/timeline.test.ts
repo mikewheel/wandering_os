@@ -10,6 +10,7 @@ import {
   nearestTimeIndex,
   RAIL_PAD,
   railLayout,
+  shouldRecenter,
   timeAtX,
   timeX,
   visibleRange,
@@ -106,6 +107,24 @@ describe('visibleRange (which dots sit in the panned viewport)', () => {
   it('is [-1, -1] when no dot is visible', () => {
     expect(visibleRange(xs, 200, 40)).toEqual([-1, -1])
     expect(visibleRange([], 0, 100)).toEqual([-1, -1])
+  })
+})
+
+describe('shouldRecenter (auto-center only on genuine nav)', () => {
+  it('centers on first render (no previous index)', () => {
+    expect(shouldRecenter(null, 0)).toBe(true)
+    expect(shouldRecenter(null, 30)).toBe(true)
+  })
+
+  it('centers when activeIndex actually changed (nav in either direction)', () => {
+    expect(shouldRecenter(4, 5)).toBe(true)
+    expect(shouldRecenter(5, 4)).toBe(true)
+    expect(shouldRecenter(0, 59)).toBe(true)
+  })
+
+  it('holds the pan when only the rail identity changed (live poll append)', () => {
+    expect(shouldRecenter(10, 10)).toBe(false)
+    expect(shouldRecenter(0, 0)).toBe(false)
   })
 })
 

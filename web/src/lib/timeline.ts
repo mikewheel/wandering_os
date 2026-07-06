@@ -90,6 +90,16 @@ export function visibleRange(
 }
 
 /**
+ * Auto-center policy: re-center the rail only on genuine navigation — the
+ * first render (no previous index) or an actual activeIndex change. A rail
+ * identity change alone (a live poll appending events, so events.length
+ * grows) must never move a user's wheel-panned rail.
+ */
+export function shouldRecenter(prevActiveIndex: number | null, activeIndex: number): boolean {
+  return prevActiveIndex === null || prevActiveIndex !== activeIndex
+}
+
+/**
  * Which hit band a pointer y (relative to the scrubber top) falls in. The
  * scrubber is one hit target with two coordinate systems stacked: the dot
  * rail (index space, pannable) on top, the true-time context strip below.

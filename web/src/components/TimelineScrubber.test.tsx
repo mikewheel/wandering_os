@@ -144,6 +144,36 @@ describe('TimelineScrubber — interaction', () => {
     fireEvent.wheel(slider, { deltaX: 50, deltaY: 0 })
     expect(rail.style.transform).toBe('translateX(-50px)')
   })
+
+  it('a live-poll append never yanks a wheel-panned rail; nav still recenters', () => {
+    const many = Array.from({ length: 60 }, (_, i) => mkEv(i, 'note'))
+    const onSelect = vi.fn()
+    const props = (evs: readonly Ev[], activeIndex: number) => ({
+      events: evs,
+      stays,
+      routeCount: 50,
+      t0: T0,
+      t1: Date.parse(evs[evs.length - 1]!.t),
+      activeIndex,
+      onSelect,
+    })
+    const { container, rerender } = render(<TimelineScrubber {...props(many, 30)} />)
+    const rail = container.querySelector<SVGSVGElement>('svg.dot-rail')!
+    // First render centers the active dot: xs[30]=616 in a 1212px rail
+    // inside 960px → pan 136.
+    expect(rail.style.transform).toBe('translateX(-136px)')
+    // The user wheel-pans away to inspect other dots.
+    const slider = screen.getByRole('slider', { name: 'Timeline scrubber' })
+    fireEvent.wheel(slider, { deltaX: 50, deltaY: 0 })
+    expect(rail.style.transform).toBe('translateX(-186px)')
+    // 30s poll appends event 61 — rail identity changes, activeIndex doesn't.
+    // The pan must hold.
+    rerender(<TimelineScrubber {...props([...many, mkEv(60, 'note')], 30)} />)
+    expect(rail.style.transform).toBe('translateX(-186px)')
+    // Genuine nav still recenters: xs[31]=636 in the grown 1232px rail → 156.
+    rerender(<TimelineScrubber {...props([...many, mkEv(60, 'note')], 31)} />)
+    expect(rail.style.transform).toBe('translateX(-156px)')
+  })
 })
 
 describe('TimelineScrubber — LCD readouts', () => {
