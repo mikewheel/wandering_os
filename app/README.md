@@ -87,8 +87,9 @@ ipconfig getifaddr en0                        # your Mac's LAN IP for the app Se
   the canonical envelope `{schema:1, eventId, type, createdAt, tzOffsetMin,
   tripId, streamSessionId, text, meta}` — plus an optional binary `attachment`
   part. Location-stream fixes batch as an `events` part (JSON array, no
-  attachments). `Authorization: Bearer <token>`. `202 {"eventId","duplicate"}`
-  on success; `duplicate: true` is treated as success.
+  attachments). `Authorization: Bearer <token>`. `202
+  {"eventId","duplicate","seq"}` on success; `duplicate: true` is treated as
+  success and the app ignores `seq` (a server-side receipt ULID).
 - **Consume (pull):** `GET <consume>?cursor=<ulid>&limit=50` →
   `{items: [envelope…], nextCursor}`. The cursor persists across launches;
   polls fire on foreground, after each successful send, and every 2 min while

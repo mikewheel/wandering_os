@@ -119,7 +119,7 @@ wandering-os/
 
 ### 3.1 Transport
 
-`POST /v1/produce` as `multipart/form-data` — parts: `event` (JSON envelope) **or** `events` (JSON array, batch, no attachments), plus optional `attachment` (binary, content-type + filename). Auth: `Authorization: Bearer <owner-token>`. Responses: `202 {"eventId","duplicate"}` or `4xx {"error":"short actionable reason"}` (rendered verbatim in the app's "Last error"). **Attachment hard cap 4 MB** (API GW→Lambda ~6 MB sync payload minus base64 inflation); the app compresses photos to ≤ ~2 MB by default (D-1, §4.4).
+`POST /v1/produce` as `multipart/form-data` — parts: `event` (JSON envelope) **or** `events` (JSON array, batch, no attachments), plus optional `attachment` (binary, content-type + filename). Auth: `Authorization: Bearer <owner-token>`. Responses: `202 {"eventId","duplicate","seq"}` (`seq` = the receipt ULID, the ORIGINAL one on duplicates, so idempotent consumers can key follow-up writes on it) or `4xx {"error":"short actionable reason"}` (rendered verbatim in the app's "Last error"). **Attachment hard cap 4 MB** (API GW→Lambda ~6 MB sync payload minus base64 inflation); the app compresses photos to ≤ ~2 MB by default (D-1, §4.4).
 
 ### 3.2 Envelope
 
