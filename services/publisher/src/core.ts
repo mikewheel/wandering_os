@@ -9,7 +9,8 @@ import type {
 import { decimate, round6 } from './route.js'
 import { scrubEventCoords, scrubTrackPoints } from './scrub.js'
 import { TRIPS_INDEX_CACHE, TRIPS_INDEX_KEY, upsertTripsIndex } from './tripsIndex.js'
-import type { AssetStore } from './assets.js'
+import { ATLAS_CACHE, ATLAS_KEY, atlasTripEntryFrom, upsertAtlasTrip } from './atlas.js'
+import { tripAssetDir, type AssetStore } from './assets.js'
 import type { SnapshotEvent, TripSnapshot, TripSource } from './source.js'
 
 /** Where a trip publishes inside the web bucket. */
@@ -152,6 +153,13 @@ export interface PublishPorts {
   loadZones: () => Promise<PrivacyZone[]>
   assets: AssetStore
   writer: WebWriter
+  /**
+   * UNPUBLISH overlay (docs/UNPUBLISH_PLAN.md): ledger `TRIP#<id>/STATE`
+   * `visibility` field. Absent port, absent field, or a failing read all mean
+   * visible — the flag's writer lands in a sibling PR; this read is
+   * deliberately defensive so the atlas exclusion works the moment it exists.
+   */
+  isTripHidden?: (tripId: string) => Promise<boolean>
   log?: Logger
 }
 
@@ -186,7 +194,7 @@ export async function publishTrip(
     snapshot,
     zones,
     async (event) => {
-      const asset = await ports.assets.publishPhoto(tripId, event.id, event.s3Key!)
+      const asset = await ports.assets.publishPhoto(tripAssetDir(tripId), event.id, event.s3Key!)
       if (asset !== null) assetsPublished += 1
       return asset
     },
@@ -214,6 +222,27 @@ export async function publishTrip(
   )
   if (indexUpdated) await ports.writer.putJson(TRIPS_INDEX_KEY, index, TRIPS_INDEX_CACHE)
 
+  // The homepage atlas (§9.7) is maintained the same way, derived from the
+  // ALREADY-scrubbed `data` this publish just produced — never from pre-scrub
+  // snapshots. Hidden trips (ledger visibility overlay) leave the atlas on
+  // their next publish; a failing read errs visible (absent = visible).
+  const hidden = ports.isTripHidden
+    ? await ports.isTripHidden(tripId).catch((err) => {
+        ports.log?.warn('visibility read failed — treating the trip as visible', {
+          tripId,
+          err,
+        })
+        return false
+      })
+    : false
+  const { atlas, changed: atlasUpdated } = upsertAtlasTrip(
+    await ports.writer.getJson(ATLAS_KEY),
+    tripId,
+    hidden ? null : atlasTripEntryFrom(data),
+    new Date().toISOString(),
+  )
+  if (atlasUpdated) await ports.writer.putJson(ATLAS_KEY, atlas, ATLAS_CACHE)
+
   ports.log?.info('published', {
     tripId,
     status: live.status,
@@ -221,6 +250,7 @@ export async function publishTrip(
     events: data.events.length,
     assetsPublished,
     indexUpdated,
+    atlasUpdated,
   })
 
   return {

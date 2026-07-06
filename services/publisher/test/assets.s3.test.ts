@@ -28,7 +28,7 @@ describe('S3 asset store (assets bucket → web bucket)', () => {
     s3Mock.on(PutObjectCommand).resolves({})
 
     const store = createS3AssetStore({ s3, assetsBucket: 'assets', webBucket: 'web' })
-    const asset = await store.publishPhoto('trip-1', 'ev-1', 'assets/ev-1/attachment.jpg')
+    const asset = await store.publishPhoto('trips/trip-1', 'ev-1', 'assets/ev-1/attachment.jpg')
 
     expect(asset).toEqual({ src: 'assets/ev-1.jpg', thumb: 'assets/ev-1.thumb.jpg', w: 1600, h: 1067 })
     const puts = s3Mock.commandCalls(PutObjectCommand).map((c) => c.args[0].input)
@@ -54,7 +54,7 @@ describe('S3 asset store (assets bucket → web bucket)', () => {
       webBucket: 'web',
       skipExisting: true,
     })
-    const asset = await store.publishPhoto('trip-1', 'ev-2', 'assets/ev-2/attachment.jpg')
+    const asset = await store.publishPhoto('trips/trip-1', 'ev-2', 'assets/ev-2/attachment.jpg')
     expect(asset).toEqual({ src: 'assets/ev-2.jpg', thumb: 'assets/ev-2.thumb.jpg', w: 1600, h: 1200 })
     expect(s3Mock.commandCalls(GetObjectCommand)).toHaveLength(0)
     expect(s3Mock.commandCalls(PutObjectCommand)).toHaveLength(0)
@@ -63,10 +63,10 @@ describe('S3 asset store (assets bucket → web bucket)', () => {
   it('a missing or corrupt original degrades to a null asset, never a failed publish', async () => {
     s3Mock.on(GetObjectCommand).rejects(new Error('NoSuchKey'))
     const store = createS3AssetStore({ s3, assetsBucket: 'assets', webBucket: 'web' })
-    await expect(store.publishPhoto('trip-1', 'ev-3', 'assets/gone.jpg')).resolves.toBeNull()
+    await expect(store.publishPhoto('trips/trip-1', 'ev-3', 'assets/gone.jpg')).resolves.toBeNull()
 
     s3Mock.reset()
     s3Mock.on(GetObjectCommand).resolves({ Body: body(Buffer.from('not a jpeg')) })
-    await expect(store.publishPhoto('trip-1', 'ev-4', 'assets/bad.jpg')).resolves.toBeNull()
+    await expect(store.publishPhoto('trips/trip-1', 'ev-4', 'assets/bad.jpg')).resolves.toBeNull()
   })
 })

@@ -1,0 +1,272 @@
+import { describe, expect, it } from 'vitest'
+import type { Envelope, GraphClient } from '@wos/shared'
+import { atlasSchema, type PublishedAsset } from '../src/schema.js'
+import {
+  createArchiveStraySource,
+  createArchiveTripLister,
+  createFallbackStraySource,
+  createGraphStraySource,
+  createGraphTripLister,
+  strayEventsFromEnvelopes,
+  type ArchiveReader,
+} from '../src/source.js'
+import {
+  ATLAS_ASSET_DIR,
+  ATLAS_CACHE,
+  ATLAS_KEY,
+  publishAtlasStrays,
+  rebuildAtlas,
+  type AtlasStrayPorts,
+} from '../src/atlas.js'
+import { at, eid, makeEnvelope, memoryWebWriter } from './helpers.js'
+
+const strayNote = (n: number, over: Partial<Envelope> = {}): Envelope =>
+  makeEnvelope({
+    eventId: eid(n),
+    type: 'note',
+    tripId: null,
+    text: `stray ${n}`,
+    createdAt: at(n * 60),
+    ...over,
+  })
+
+const memoryReader = (envelopes: Envelope[]): ArchiveReader => ({
+  async *listEventKeys() {
+    for (const env of envelopes) yield `events/2026/07/02/${env.eventId}/event.json`
+  },
+  async get(key) {
+    const id = key.split('/')[4]
+    return JSON.stringify(envelopes.find((env) => env.eventId === id)!)
+  },
+})
+
+describe('stray sources (untripped events, PUBLISHED_EVENT_TYPES only)', () => {
+  it('strayEventsFromEnvelopes keeps only untripped whitelisted events, in time order', () => {
+    const rows = strayEventsFromEnvelopes([
+      strayNote(2),
+      strayNote(1, { meta: { lat: 37.7833, lon: -122.4021 } }),
+      makeEnvelope({ eventId: eid(3), type: 'note', tripId: 'test-trip-1', createdAt: at(10) }),
+      makeEnvelope({ eventId: eid(4), type: 'llm_exchange', tripId: null, text: 'private', createdAt: at(20) }),
+      makeEnvelope({ eventId: eid(5), type: 'location_stream', tripId: null, createdAt: at(30), meta: { lat: 1, lon: 2 } }),
+      makeEnvelope({ eventId: eid(6), type: 'photo', tripId: null, createdAt: at(40), meta: { s3Key: 'assets/x.jpg' } }),
+    ])
+    expect(rows.map((r) => r.id)).toEqual([eid(6), eid(1), eid(2)])
+    expect(rows[1]).toMatchObject({ lat: 37.7833, lon: -122.4021, text: 'stray 1' })
+    expect(rows[2]).toMatchObject({ lat: null, lon: null })
+    expect(rows[0]).toMatchObject({ type: 'photo', s3Key: 'assets/x.jpg' })
+  })
+
+  it('the archive source scans events/**/event.json for tripId===null', async () => {
+    const source = createArchiveStraySource(
+      memoryReader([strayNote(1), makeEnvelope({ eventId: eid(2), type: 'note', tripId: 'test-t' })]),
+    )
+    const rows = await source.loadStrays()
+    expect(rows.map((r) => r.id)).toEqual([eid(1)])
+  })
+
+  it('the graph source reads standalone Event nodes (no incoming INCLUDES)', async () => {
+    const queries: { cypher: string; params: unknown }[] = []
+    const graph: GraphClient = {
+      read: async (cypher, params) => {
+        queries.push({ cypher, params })
+        return [
+          {
+            id: eid(1),
+            type: 'note',
+            createdAt: at(60),
+            text: 'stray 1',
+            lat: 37.7833,
+            lon: -122.4021,
+            s3Key: null,
+          },
+        ]
+      },
+      transaction: async () => {
+        throw new Error('read-only')
+      },
+      close: async () => {},
+    }
+    const rows = await createGraphStraySource(graph).loadStrays()
+    expect(rows).toEqual([
+      { id: eid(1), type: 'note', t: at(60), text: 'stray 1', lat: 37.7833, lon: -122.4021, s3Key: null },
+    ])
+    expect(queries[0]!.cypher).toContain('INCLUDES')
+    expect(queries[0]!.params).toMatchObject({ types: expect.arrayContaining(['note', 'photo']) })
+    expect((queries[0]!.params as { types: string[] }).types).not.toContain('llm_exchange')
+  })
+
+  it('falls back to the archive when the graph fails', async () => {
+    const broken = { loadStrays: async (): Promise<never> => { throw new Error('graph down') } }
+    const rows = await createFallbackStraySource(
+      broken,
+      createArchiveStraySource(memoryReader([strayNote(1)])),
+    ).loadStrays()
+    expect(rows.map((r) => r.id)).toEqual([eid(1)])
+  })
+
+  it('trip listers: graph returns tripIds; archive derives distinct non-null ids', async () => {
+    const graph: GraphClient = {
+      read: async () => [{ tripId: 'test-a' }, { tripId: 'test-b' }],
+      transaction: async () => {
+        throw new Error('read-only')
+      },
+      close: async () => {},
+    }
+    expect(await createGraphTripLister(graph).listTripIds()).toEqual(['test-a', 'test-b'])
+    const archive = createArchiveTripLister(
+      memoryReader([
+        strayNote(1),
+        makeEnvelope({ eventId: eid(2), type: 'note', tripId: 'test-a' }),
+        makeEnvelope({ eventId: eid(3), type: 'note', tripId: 'test-a' }),
+      ]),
+    )
+    expect(await archive.listTripIds()).toEqual(['test-a'])
+  })
+})
+
+// ---------------------------------------------------------------------------
+// publishAtlasStrays — the untripped half of atlas/data.json.
+// ---------------------------------------------------------------------------
+
+const zone = {
+  id: 'f2b7c1e2-0000-4000-8000-000000000001',
+  name: 'home',
+  center: { lat: 37.785, lon: -122.4 },
+  radiusM: 150,
+  kind: 'home' as const,
+}
+
+function strayPorts(
+  envelopes: Envelope[],
+  over: Partial<AtlasStrayPorts> = {},
+): AtlasStrayPorts & { writer: ReturnType<typeof memoryWebWriter>; assetCalls: string[][] } {
+  const writer = memoryWebWriter()
+  const assetCalls: string[][] = []
+  return {
+    strays: createArchiveStraySource(memoryReader(envelopes)),
+    loadZones: async () => [],
+    assets: {
+      async publishPhoto(dir, eventId, s3Key): Promise<PublishedAsset> {
+        assetCalls.push([dir, eventId, s3Key])
+        return { src: `assets/${eventId}.jpg`, thumb: `assets/${eventId}.thumb.jpg`, w: 1600, h: 1067 }
+      },
+    },
+    writer,
+    assetCalls,
+    ...over,
+  }
+}
+
+describe('publishAtlasStrays (PRD §9.7)', () => {
+  it('writes scrubbed strays to atlas/data.json with the 30 s cache class', async () => {
+    const ports = strayPorts([
+      strayNote(1, { meta: { lat: 37.7833, lon: -122.4021 } }),
+      strayNote(2), // location-less — still included
+    ])
+    const result = await publishAtlasStrays(ports)
+    expect(result).toMatchObject({ strays: 2, changed: true })
+
+    const put = ports.writer.puts.find((p) => p.key === ATLAS_KEY)
+    expect(put!.cacheControl).toBe(ATLAS_CACHE)
+    const atlas = atlasSchema.parse(ports.writer.files.get(ATLAS_KEY))
+    expect(atlas.strays.map((s) => s.eventId)).toEqual([eid(1), eid(2)])
+    expect(atlas.strays[0]!.coords).toEqual([-122.4021, 37.7833])
+    expect(atlas.strays[1]!.coords).toBeNull()
+  })
+
+  it('zone-scrubs every stray coordinate (drop → null, content survives)', async () => {
+    const ports = strayPorts([strayNote(1, { meta: { lat: 37.785, lon: -122.4 } })], {
+      loadZones: async () => [zone],
+    })
+    await publishAtlasStrays(ports)
+    const atlas = atlasSchema.parse(ports.writer.files.get(ATLAS_KEY))
+    expect(atlas.strays[0]!.coords).toBeNull()
+    expect(atlas.strays[0]!.text).toBe('stray 1')
+    expect(JSON.stringify(atlas)).not.toContain('37.785')
+  })
+
+  it('publishes stray photos under atlas/assets/ and records the paths', async () => {
+    const ports = strayPorts([
+      makeEnvelope({
+        eventId: eid(7),
+        type: 'photo',
+        tripId: null,
+        createdAt: at(60),
+        meta: { s3Key: 'assets/orig.jpg' },
+      }),
+    ])
+    await publishAtlasStrays(ports)
+    expect(ports.assetCalls).toEqual([[ATLAS_ASSET_DIR, eid(7), 'assets/orig.jpg']])
+    const atlas = atlasSchema.parse(ports.writer.files.get(ATLAS_KEY))
+    expect(atlas.strays[0]!.asset).toBe(`assets/${eid(7)}.jpg`)
+    expect(atlas.strays[0]!.thumb).toBe(`assets/${eid(7)}.thumb.jpg`)
+  })
+
+  it('truncates stray text to the excerpt budget', async () => {
+    const ports = strayPorts([strayNote(1, { text: 'y'.repeat(500) })])
+    await publishAtlasStrays(ports)
+    const atlas = atlasSchema.parse(ports.writer.files.get(ATLAS_KEY))
+    expect(atlas.strays[0]!.text).toHaveLength(200)
+  })
+
+  it('an empty strays set publishes a valid empty array — no throw', async () => {
+    const ports = strayPorts([])
+    const result = await publishAtlasStrays(ports)
+    expect(result.strays).toBe(0)
+    const atlas = atlasSchema.parse(ports.writer.files.get(ATLAS_KEY))
+    expect(atlas.strays).toEqual([])
+  })
+
+  it('is idempotent: an unchanged regeneration writes nothing', async () => {
+    const ports = strayPorts([strayNote(1)])
+    await publishAtlasStrays(ports)
+    const second = await publishAtlasStrays(ports)
+    expect(second.changed).toBe(false)
+    expect(ports.writer.puts.filter((p) => p.key === ATLAS_KEY)).toHaveLength(1)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// rebuildAtlas — `just publish --atlas` backfill.
+// ---------------------------------------------------------------------------
+
+describe('rebuildAtlas (CLI backfill)', () => {
+  const world = () => {
+    const envelopes = [
+      makeEnvelope({ eventId: eid(10), type: 'trip_start', tripId: 'test-a', text: 'A · Jul 2026', createdAt: at(0) }),
+      makeEnvelope({ eventId: eid(11), type: 'location_stream', tripId: 'test-a', createdAt: at(30), meta: { lat: 37.7833, lon: -122.4021 } }),
+      makeEnvelope({ eventId: eid(12), type: 'note', tripId: 'test-a', text: 'inside', createdAt: at(40) }),
+      makeEnvelope({ eventId: eid(13), type: 'trip_start', tripId: 'test-hidden', text: 'H · Jul 2026', createdAt: at(100) }),
+      makeEnvelope({ eventId: eid(14), type: 'location_stream', tripId: 'test-empty', createdAt: at(50), meta: { lat: 1, lon: 2 } }),
+      strayNote(1),
+    ]
+    const reader = memoryReader(envelopes)
+    const writer = memoryWebWriter()
+    return {
+      writer,
+      ports: {
+        trips: createArchiveTripLister(reader),
+        source: {
+          load: async (tripId: string) => {
+            const { buildSnapshotFromEnvelopes } = await import('../src/source.js')
+            return buildSnapshotFromEnvelopes(tripId, envelopes)
+          },
+        },
+        strays: createArchiveStraySource(reader),
+        loadZones: async () => [],
+        assets: { publishPhoto: async () => null },
+        writer,
+        isTripHidden: async (tripId: string) => tripId === 'test-hidden',
+      },
+    }
+  }
+
+  it('rebuilds every visible trip + all strays; hidden and empty trips are skipped', async () => {
+    const { ports, writer } = world()
+    const result = await rebuildAtlas(ports)
+    expect(result).toEqual({ trips: 1, strays: 1 })
+    const atlas = atlasSchema.parse(writer.files.get(ATLAS_KEY))
+    expect(atlas.trips.map((t) => t.id)).toEqual(['test-a'])
+    expect(atlas.strays.map((s) => s.eventId)).toEqual([eid(1)])
+  })
+})

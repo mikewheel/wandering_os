@@ -26,6 +26,29 @@ export function createDdbZoneLoader(
   }
 }
 
+/**
+ * UNPUBLISH visibility overlay (docs/UNPUBLISH_PLAN.md): ledger
+ * `TRIP#<id>/STATE` `visibility` field. Absent item, absent field, or ANY
+ * read failure (missing table, IAM, throttle) all mean visible — the writer
+ * of the flag lands in a sibling PR, so this read must tolerate a world
+ * where it does not exist yet.
+ */
+export function createDdbVisibilityLoader(
+  ddb: DynamoDBDocumentClient,
+  table: string,
+): (tripId: string) => Promise<boolean> {
+  return async (tripId) => {
+    try {
+      const result = await ddb.send(
+        new GetCommand({ TableName: table, Key: { pk: `TRIP#${tripId}`, sk: 'STATE' } }),
+      )
+      return result.Item?.visibility === 'hidden'
+    } catch {
+      return false // defensively visible — absent (or unreadable) = visible
+    }
+  }
+}
+
 /** data.json/live.json into the web bucket; Cache-Control rides the object. */
 export function createS3WebWriter(s3: S3Client, bucket: string): WebWriter {
   return {
