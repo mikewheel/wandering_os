@@ -79,6 +79,50 @@ export class WebStack extends Stack {
       viewerProtocolPolicy: cloudfront.ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
       cachePolicy,
     })
+
+    // Path-style deep links: /trips/<id>/ is a viewer *page*, not an S3 key —
+    // rewrite it to the root shell at the edge. Deliberately NOT the usual
+    // SPA errorResponses fallback: custom error responses are
+    // distribution-wide, so 403/404→index.html would also swallow /mcp errors
+    // (WAF rate-limit blocks included) and turn missing trips/* data.json /
+    // live.json into 200 text/html for the viewer's poller. Per-request
+    // billing, no idle cost; free tier covers 2M invocations/mo (§16).
+    const tripDeepLinkFn = new cloudfront.Function(this, 'TripDeepLinkFn', {
+      runtime: cloudfront.FunctionRuntime.JS_2_0,
+      comment: 'trip deep links: /trips/<id>/ -> shell; /trips/<id> -> 301 trailing slash',
+      code: cloudfront.FunctionCode.fromInline(`function handler(event) {
+  var request = event.request;
+  var uri = request.uri;
+  // one path segment, trailing slash = a trip page -> serve the shell
+  if (/^\\/trips\\/[^\\/]+\\/$/.test(uri)) {
+    request.uri = '/index.html';
+    return request;
+  }
+  // slashless variant -> 301 to the canonical form, query string intact
+  if (/^\\/trips\\/[^\\/.]+$/.test(uri)) {
+    var qs = [];
+    for (var key in request.querystring) {
+      var entry = request.querystring[key];
+      var values = entry.multiValue ? entry.multiValue : [entry];
+      for (var i = 0; i < values.length; i++) qs.push(key + '=' + values[i].value);
+    }
+    return {
+      statusCode: 301,
+      statusDescription: 'Moved Permanently',
+      headers: { location: { value: uri + '/' + (qs.length ? '?' + qs.join('&') : '') } },
+    };
+  }
+  return request; // real trip files keep real status codes
+}`),
+    })
+    const tripDeepLinkAssociation = {
+      functionAssociations: [
+        {
+          function: tripDeepLinkFn,
+          eventType: cloudfront.FunctionEventType.VIEWER_REQUEST,
+        },
+      ],
+    }
     // Behaviors match in order; nothing here precludes later adding
     // trustedKeyGroups for CloudFront-signed asset URLs (§16.5 FinOps action).
     // ---- public MCP path (owner's decision: full anonymous toolset) ----
@@ -154,7 +198,18 @@ export class WebStack extends Stack {
         },
         '*/live.json': behavior(cloudfront.CachePolicy.CACHING_DISABLED), // no-cache
         '*/data.json': behavior(dataJsonCache),
-        'trips/*': behavior(immutableAssetsCache), // remaining trip files = assets
+        // trip *pages* (must outrank trips/*): the rewrite serves the shell,
+        // which changes every viewer deploy — shell caching, never immutable
+        'trips/*/': {
+          ...behavior(cloudfront.CachePolicy.CACHING_OPTIMIZED),
+          ...tripDeepLinkAssociation,
+        },
+        'trips/*': {
+          // remaining trip files = assets; the function only 301s the
+          // slashless /trips/<id> here and passes real files through
+          ...behavior(immutableAssetsCache),
+          ...tripDeepLinkAssociation,
+        },
       },
     })
 
