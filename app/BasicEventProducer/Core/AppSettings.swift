@@ -8,6 +8,9 @@ final class AppSettings {
     var consumeURLString: String { didSet { defaults.set(consumeURLString, forKey: Key.consumeURL) } }
     /// Published-blog base URL; trip pages live at `<base>/trips/<tripId>/` (§4.7).
     var blogBaseURLString: String { didSet { defaults.set(blogBaseURLString, forKey: Key.blogBaseURL) } }
+    /// Optional override for the live-mode control endpoint (`/v1/live`). Left
+    /// blank it derives from the produce host, so most users never set it.
+    var liveURLString: String { didSet { defaults.set(liveURLString, forKey: Key.liveURL) } }
     var authToken: String { didSet { defaults.set(authToken, forKey: Key.authToken) } }
     var autoSend: Bool { didSet { defaults.set(autoSend, forKey: Key.autoSend) } }
     var attachDeviceContext: Bool { didSet { defaults.set(attachDeviceContext, forKey: Key.attachContext) } }
@@ -25,6 +28,7 @@ final class AppSettings {
         produceURLString = defaults.string(forKey: Key.produceURL) ?? ""
         consumeURLString = defaults.string(forKey: Key.consumeURL) ?? ""
         blogBaseURLString = defaults.string(forKey: Key.blogBaseURL) ?? ""
+        liveURLString = defaults.string(forKey: Key.liveURL) ?? ""
         authToken = defaults.string(forKey: Key.authToken) ?? ""
         autoSend = defaults.object(forKey: Key.autoSend) as? Bool ?? true
         attachDeviceContext = defaults.object(forKey: Key.attachContext) as? Bool ?? true
@@ -42,6 +46,22 @@ final class AppSettings {
     var consumeURL: URL? { Self.validURL(consumeURLString) }
     var blogBaseURL: URL? { Self.validURL(blogBaseURLString) }
 
+    /// The `/v1/live` control endpoint. Prefers the explicit override; otherwise
+    /// derives from the produce URL by swapping its last path component (so
+    /// `…/v1/produce` becomes `…/v1/live`) — the two always share a host. Any
+    /// query or fragment on the produce URL is dropped so it can't ride along.
+    var liveURL: URL? {
+        if let explicit = Self.validURL(liveURLString) { return explicit }
+        guard let produce = produceURL else { return nil }
+        let swapped = produce.deletingLastPathComponent().appendingPathComponent("live")
+        guard var components = URLComponents(url: swapped, resolvingAgainstBaseURL: false) else {
+            return swapped
+        }
+        components.query = nil
+        components.fragment = nil
+        return components.url ?? swapped
+    }
+
     private static func validURL(_ raw: String) -> URL? {
         let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !s.isEmpty, let url = URL(string: s), url.scheme != nil, url.host != nil else { return nil }
@@ -52,6 +72,7 @@ final class AppSettings {
         static let produceURL = "settings.produceURL"
         static let consumeURL = "settings.consumeURL"
         static let blogBaseURL = "settings.blogBaseURL"
+        static let liveURL = "settings.liveURL"
         static let authToken = "settings.authToken"
         static let autoSend = "settings.autoSend"
         static let attachContext = "settings.attachDeviceContext"

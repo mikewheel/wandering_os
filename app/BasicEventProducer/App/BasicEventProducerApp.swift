@@ -12,6 +12,7 @@ struct BasicEventProducerApp: App {
     @State private var streamEngine: LocationStreamEngine
     @State private var zones: PrivacyZoneStore
     @State private var inbox: InboxService
+    @State private var liveMode: LiveModeService
 
     init() {
         let settings = AppSettings()
@@ -45,6 +46,7 @@ struct BasicEventProducerApp: App {
         _streamEngine = State(initialValue: streamEngine)
         _zones = State(initialValue: zones)
         _inbox = State(initialValue: inbox)
+        _liveMode = State(initialValue: LiveModeService(settings: settings))
     }
 
     var body: some Scene {
@@ -58,6 +60,7 @@ struct BasicEventProducerApp: App {
                 .environment(streamEngine)
                 .environment(zones)
                 .environment(inbox)
+                .environment(liveMode)
         }
         .modelContainer(container)
     }

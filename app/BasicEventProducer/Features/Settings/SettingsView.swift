@@ -3,6 +3,7 @@ import SwiftUI
 struct SettingsView: View {
     @Environment(AppSettings.self) private var settings
     @Environment(LocationStreamEngine.self) private var engine
+    @Environment(LiveModeService.self) private var live
 
     var body: some View {
         @Bindable var settings = settings
@@ -52,6 +53,42 @@ struct SettingsView: View {
                 Section("Behaviour") {
                     Toggle("Auto-send on capture", isOn: $settings.autoSend)
                     Toggle("Attach device context", isOn: $settings.attachDeviceContext)
+                }
+
+                Section {
+                    Toggle("Live stream (Flink)", isOn: Binding(
+                        get: { live.desiredOn },
+                        set: { on in Task { await live.setLive(on: on) } }
+                    ))
+                    .disabled(!live.hasEndpoint || live.isBusy)
+
+                    LabeledContent("Status") {
+                        HStack(spacing: 6) {
+                            if live.isBusy { ProgressView() }
+                            Text(live.displayStatus).foregroundStyle(.secondary)
+                        }
+                    }
+
+                    Button {
+                        Task { await live.refresh() }
+                    } label: {
+                        Label("Refresh status", systemImage: "arrow.clockwise")
+                    }
+                    .disabled(!live.hasEndpoint || live.isBusy)
+
+                    if let error = live.lastError {
+                        Label(error, systemImage: "exclamationmark.triangle")
+                            .font(.caption).foregroundStyle(.orange)
+                    }
+
+                    TextField("Live endpoint override (optional)", text: $settings.liveURLString)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .keyboardType(.URL)
+                } header: {
+                    Text("Live mode")
+                } footer: {
+                    Text("Turns the paid Flink stream job on or off from here — the step that otherwise needs `just live-up` at a laptop. It powers live stats and stay markers on the published trip page. Running costs ~$5.30/day and stays on until you turn it off (there is no auto-off). Starting or stopping takes a few minutes. Defaults to the produce host's /v1/live; override above only if it lives elsewhere.")
                 }
 
                 Section {
@@ -108,6 +145,9 @@ struct SettingsView: View {
                 }
             }
             .navigationTitle("Settings")
+            .task {
+                if live.hasEndpoint { await live.refresh() }
+            }
         }
     }
 

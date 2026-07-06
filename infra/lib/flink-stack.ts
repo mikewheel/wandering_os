@@ -15,6 +15,13 @@ export interface FlinkStackProps extends StackProps {
 }
 
 /**
+ * The MSF application name. Single source of truth: the api stack scopes its
+ * live-control IAM to this name's ARN, and tools/bin/live-{up,down}.sh default
+ * WOS_MSF_APP to the same string.
+ */
+export const MSF_APP_NAME = 'wos-stream-intelligence'
+
+/**
  * WosFlinkStack (PRD §5.1/§11.2): the MSF application definition. The app is
  * **started only while a trip is live** — `just live-up` starts it (restoring
  * from the latest snapshot), `just live-down` stops it with a savepoint
@@ -45,7 +52,7 @@ export class FlinkStack extends Stack {
     )
 
     this.application = new kda.CfnApplication(this, 'App', {
-      applicationName: 'wos-stream-intelligence',
+      applicationName: MSF_APP_NAME,
       runtimeEnvironment: 'FLINK-1_20',
       serviceExecutionRole: executionRole.roleArn,
       applicationConfiguration: {
@@ -111,7 +118,7 @@ export class FlinkStack extends Stack {
       },
     })
 
-    new CfnOutput(this, 'ApplicationName', { value: 'wos-stream-intelligence' })
+    new CfnOutput(this, 'ApplicationName', { value: MSF_APP_NAME })
 
     applyStandardTags(this)
   }
