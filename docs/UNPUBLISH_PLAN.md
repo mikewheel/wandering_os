@@ -1,0 +1,183 @@
+# Unpublish: trip takedown
+
+**Status: proposed, not scheduled (2026-07-06).** A plan to give the owner a
+**takedown** — pull a published trip off the web and out of MCP from the phone.
+Today there is no such lever: once a trip's files are in the blog bucket they are
+public forever, and the only privacy control is zone scrubbing (which hides
+coordinates, never the trip). This is the harder half of the pair; it reuses the
+owner-only trips surface from [the publish plan](./PUBLISH_TRIGGER_PLAN.md) and
+adds a durable visibility overlay plus the enforcement to honor it everywhere.
+
+## The trap: you cannot "delete" a trip
+
+The obvious design — delete the S3 objects, delete the graph node, delete the
+ledger rows — collides head-on with two invariants (see `CLAUDE.md`):
+
+> S3 is the permanent archive; the graph must always rebuild via `just replay`.
+
+And MCP surfaces trips **straight from the graph** — `list_trips` is a bare
+`MATCH (t:Trip)` ([`mcp/src/server.ts`](../services/mcp/src/server.ts)). So:
+
+- Delete the `:Trip` **graph node** → the next `just replay` re-produces the
+  archived `trip_start` and the graph-writer **recreates it**. The trip
+  resurrects. A takedown that a routine rebuild undoes is not a takedown.
+- Delete the trip's events from the **S3 archive** to stop that → violates "S3 is
+  the permanent archive" and breaks golden-replay determinism. Off the table.
+
+The conclusion is the whole design: **hide, don't delete.** Visibility is not an
+event and must not live only on a replayable surface. It belongs in a durable
+overlay *outside the event stream* — precisely where privacy zones already live
+(a server-side DynamoDB copy that survives replay and applies retroactively,
+PRD §4.6). Unpublish is "privacy zones, but for the whole trip."
+
+## The model
+
+```
+ ledger  TRIP#<id>/STATE { status, visibility: 'visible' | 'hidden' }   ◀── source of truth
+             ▲                    │ survives `just replay` (not an event)
+   DELETE /v1/trips/<id>          │
+   (owner-only, sets 'hidden')    ├────────────▶ every friend surface reads it:
+                                  │
+   web:  publisher/live-publisher REFUSE to (re)publish hidden  → delete
+         trips/<id>/* from blog bucket + CloudFront invalidation → 404
+   MCP:  list_trips + trip tools exclude hidden (scrub layer)
+   app:  Blog-tab "Unpublish" button (same page, zero Swift)
+
+   re-publish (un-hide): POST /v1/trips/<id>/publish clears the flag,
+   invokes the final pass, page returns.
+```
+
+The events stay in the archive, the graph still rebuilds from them, but the
+hidden flag — read from the ledger, never from the event log — keeps the trip off
+every friend-facing surface across rebuilds.
+
+## Step 1 — Visibility flag + route (~0.5 day)
+
+Extend the owner-only `TripsFn` from the publish plan:
+
+- `DELETE /v1/trips/{tripId}` → set `visibility: 'hidden'` on ledger
+  `TRIP#<id>/STATE` (the same item `ledger.ts` already writes `status` to —
+  [`services/api/src/ledger.ts`](../services/api/src/ledger.ts)). Owner-only,
+  same `verifyToken` guard.
+- Un-hide is not a new verb — it's the publish endpoint: `POST
+  /v1/trips/{tripId}/publish` clears the flag and triggers the final pass, so the
+  page comes back. Publish and unpublish are two verbs on one trips surface.
+- Default is `visible` (absent flag = visible), so nothing existing changes.
+
+## Step 2 — Web enforcement: pull the files + invalidate (~1 day)
+
+On hide, the trip's public bytes must actually leave the edge:
+
+- Delete `trips/<id>/data.json`, `trips/<id>/live.json`, and the trip's asset
+  objects from the blog bucket ([`web-stack.ts`](../infra/lib/web-stack.ts)
+  `blogBucket`). Grant `TripsFn` (or a delegated call into the publisher λ)
+  `s3:DeleteObject` scoped to `trips/<id>/*`.
+- **CloudFront invalidation** on `/trips/<id>/*` — currently invalidation is only
+  a CI step (viewer deploys); takedown needs it at request time, so grant
+  `cloudfront:CreateInvalidation` on the distribution. Invalidate with the single
+  wildcard path `/trips/<id>/*` (one path = free tier; per-object paths bill
+  $0.005 each — see FinOps below).
+- After invalidation the URL is a hard `404`. (Open decision: 404 vs. a tombstone
+  `data.json` that renders "this trip was unpublished".)
+
+## Step 3 — Publisher guard: don't resurrect it (~0.5 day, the critical bit)
+
+Both publishers regenerate pages from graph/archive data that still exists, so
+without a guard they will **re-publish a hidden trip** on the next tick or CLI
+run. Add a visibility check to the shared core
+([`services/publisher/src/core.ts`](../services/publisher/src/core.ts)):
+
+- `publishTrip(tripId)` reads `TRIP#<id>/STATE.visibility` first; if `hidden`, it
+  deletes any residual `trips/<id>/*` and returns without writing. This makes the
+  live-publisher (already holds `WOS_LEDGER_TABLE`) and the final-pass publisher
+  both honor takedown — and makes hide **self-healing**: even a stray `just
+  publish` re-hides instead of re-exposing.
+- Duplicate-delivery / idempotency test ships first (Kafka-consumer discipline,
+  `CLAUDE.md`): a hidden trip replayed through the live-publisher must produce
+  zero web writes.
+
+## Step 4 — MCP enforcement: filter hidden trips (~0.5–1 day)
+
+`list_trips` and every trip-scoped tool read the graph, so filtering must key off
+the ledger, not a graph property (a node property wouldn't survive replay):
+
+- The MCP λ reads the hidden-trip set from the ledger (small, cached like the
+  token/zone loaders) and drops those tripIds in the scrub layer
+  ([`services/mcp/src/scrub.ts`](../services/mcp/src/scrub.ts)) — the same choke
+  point that already strips zone coordinates. `list_trips` filters the set;
+  `where_at`/timeline tools return `no trip with tripId …` for a hidden id.
+- **Recommended:** ledger is authoritative, MCP filters against it — keeps
+  `just replay` pure (no visibility bookkeeping in the rebuild).
+- Alternative: a replay post-step re-stamps `t.visibility` onto `:Trip` nodes so
+  MCP can filter in Cypher (`WHERE coalesce(t.visibility,'visible') <> 'hidden'`).
+  Fewer live ledger reads, but couples replay to visibility — reject unless MCP
+  read latency demands it.
+
+## Step 5 — The button (web only, zero Swift) (~0.5 day)
+
+Add **"Unpublish"** next to "Re-publish" in owner mode
+([`OwnerMode.tsx`](../web/src/components/OwnerMode.tsx)) — `DELETE
+${apiBase}/v1/trips/${tripId}` with the owner bearer, behind a confirm ("Hide
+this trip from the web and MCP? You can re-publish it later."). It surfaces in the
+in-app Blog tab automatically (§4.7), like every other owner control.
+
+## Replay-safety (the property that makes this correct)
+
+Because visibility lives in the ledger overlay and not the event log, `just
+replay` rebuilds the graph from the archive and the hidden trips **stay hidden** —
+identical reasoning to privacy zones surviving replay. Nothing about the takedown
+depends on mutating the archive or the graph, so both invariants hold.
+
+## Hard delete is a separate, deliberate thing (out of scope)
+
+If the owner ever needs to truly *erase* a trip (a real right-to-be-forgotten
+ask, not "hide it"), that is a break-glass CLI — e.g. `just purge-trip <id>` —
+that scrubs the S3 archive, assets, graph, and ledger together and **knowingly
+breaks replay determinism for that trip**. It stays laptop-only, guarded, and off
+the normal product path. Do not fold destructive erase into the phone button;
+conflating "hide" and "destroy" is how accidents happen.
+
+## Tests (TDD — failing test first, per PRD §15)
+
+- `401`/`403` auth on `DELETE`; owner `DELETE` sets `visibility: 'hidden'`.
+- Hide deletes `trips/<id>/*` and issues one wildcard invalidation.
+- **Publisher refuses hidden** — replay a hidden trip → zero web writes
+  (idempotency/duplicate-delivery test).
+- MCP `list_trips` excludes hidden; a hidden tripId 404s in trip tools.
+- Un-hide (`POST …/publish`) clears the flag and republishes.
+- Replay preserves hidden (integration test against the Neo4j testcontainer +
+  ledger overlay).
+
+## Effort & sequencing
+
+| Piece                       | Scope                                                             | Est.        |
+| --------------------------- | ---------------------------------------------------------------- | ----------- |
+| Visibility flag + `DELETE`  | ledger write, owner guard, un-hide via publish endpoint          | ~0.5 day    |
+| Web enforcement             | S3 delete + CloudFront invalidation + IAM                        | ~1 day      |
+| Publisher guard             | `publishTrip` visibility check; both λs honor it; dup-delivery test | ~0.5 day |
+| MCP filter                  | ledger hidden-set read + scrub-layer exclusion                   | ~0.5–1 day  |
+| Owner-mode button           | web only; Blog tab for free                                      | ~0.5 day    |
+| **Total**                   | hide-not-delete overlay + enforcement on all three friend surfaces | **~3–3.5 days** |
+
+## Open decisions (needed before code)
+
+1. **404 vs. tombstone** — does a hidden trip's URL hard-404, or render "this
+   trip was unpublished"? (Lean: 404; a tombstone leaks that the trip existed.)
+2. **Hiding a *live* trip** — does `DELETE` on an active trip also stop the live
+   stream / emit `trip_end`, or just hide the page while capture continues?
+3. **Granularity** — whole-trip only for v1, or per-event hide (a friend asks to
+   be cut from one photo)? (Lean: whole-trip; per-event is a bigger overlay.)
+4. **Retention** — hidden trips stay in the archive forever (default,
+   re-publishable) vs. offering the `purge-trip` erase above.
+
+## What does not change
+
+- S3 stays the **permanent archive** and the graph still rebuilds via `just
+  replay` — takedown never mutates either; it's an overlay, like zones.
+- `/v1/produce` and the v0.1.0 wire contract are untouched; this adds owner-only
+  trip-admin routes only.
+- Friend-facing surfaces still never expose device metadata or privacy-zone
+  coordinates — hiding a whole trip is the same withholding principle, one level
+  up.
+
+<!-- PRD refs: §4.6 privacy zones (overlay model) · §5.1 stacks · §7.3 MCP scrub · §9.2/§9.3 publish · §15 coverage gates · §16.1 cost table -->
