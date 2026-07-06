@@ -69,6 +69,32 @@ describe('readConfig api base (owner mode)', () => {
   })
 })
 
+describe('readConfig path-style deep links (/trips/<id>/)', () => {
+  it('selects the trip from the pathname when ?trip= is absent', () => {
+    expect(readConfig('', {}, '/trips/iceland/').tripPath).toBe('trips/iceland')
+    expect(readConfig('', {}, '/trips/iceland').tripPath).toBe('trips/iceland')
+  })
+
+  it('?trip= wins over the pathname', () => {
+    expect(readConfig('?trip=fixtures/sf-live', {}, '/trips/iceland/').tripPath).toBe(
+      'fixtures/sf-live',
+    )
+  })
+
+  it('non-trip-page pathnames fall back to the default trip', () => {
+    expect(readConfig('', {}, '/').tripPath).toBe(DEFAULT_TRIP)
+    expect(readConfig('', {}, '/index.html').tripPath).toBe(DEFAULT_TRIP)
+    // deeper paths are trip *files*, not pages — never a trip selector
+    expect(readConfig('', {}, '/trips/iceland/assets/e1.jpg').tripPath).toBe(DEFAULT_TRIP)
+    expect(readConfig('', {}, '/trips/iceland/photos/').tripPath).toBe(DEFAULT_TRIP)
+  })
+
+  it('hostile pathnames sanitize to the default trip', () => {
+    expect(readConfig('', {}, '/trips/../').tripPath).toBe(DEFAULT_TRIP)
+    expect(readConfig('', {}, '/trips/a:b/').tripPath).toBe(DEFAULT_TRIP)
+  })
+})
+
 describe('readConfig mcp url (footer)', () => {
   it("defaults to '' — the footer derives <origin>/mcp at render time", () => {
     expect(readConfig('').mcpUrl).toBe('')

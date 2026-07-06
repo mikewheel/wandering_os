@@ -7,7 +7,9 @@
  *   ?api=<base>                  — produce API base for owner mode
  *   ?mcp=<url>                   — MCP endpoint shown in the footer
  *
- * plus VITE_MAP_STYLE / VITE_API_BASE / VITE_MCP_URL at build time.
+ * plus VITE_MAP_STYLE / VITE_API_BASE / VITE_MCP_URL at build time. A
+ * path-style URL (/trips/<id>/ — CloudFront rewrites it to the shell) selects
+ * that trip too; ?trip= wins when both are present.
  */
 
 export const LIBERTY_STYLE_URL = 'https://tiles.openfreemap.org/styles/liberty'
@@ -46,13 +48,26 @@ export function sanitizeTripPath(raw: string | null | undefined): string {
   return trimmed === '' ? DEFAULT_TRIP : trimmed
 }
 
-export function readConfig(search: string, env: ConfigEnv = import.meta.env): ViewerConfig {
+/**
+ * Trip *pages* only — /trips/<id> with exactly one segment, optional trailing
+ * slash. Deeper paths are trip files (data.json, assets), never a selector.
+ * sanitizeTripPath still vets whatever this matches.
+ */
+function tripFromPathname(pathname: string): string | null {
+  return /^\/trips\/[^/]+\/?$/.test(pathname) ? pathname : null
+}
+
+export function readConfig(
+  search: string,
+  env: ConfigEnv = import.meta.env,
+  pathname = '',
+): ViewerConfig {
   const q = new URLSearchParams(search)
   const styleParam = q.get('style') ?? env.VITE_MAP_STYLE ?? ''
   return {
     styleUrl: styleParam === '' ? LIBERTY_STYLE_URL : styleParam,
     apiBase: q.get('api') ?? env.VITE_API_BASE ?? (env.PROD ? DEFAULT_API_BASE : ''),
     mcpUrl: q.get('mcp') ?? env.VITE_MCP_URL ?? '',
-    tripPath: sanitizeTripPath(q.get('trip')),
+    tripPath: sanitizeTripPath(q.get('trip') ?? tripFromPathname(pathname)),
   }
 }
