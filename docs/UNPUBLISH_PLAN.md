@@ -1,12 +1,15 @@
 # Unpublish: trip takedown
 
-**Status: proposed, not scheduled (2026-07-06).** A plan to give the owner a
-**takedown** — pull a published trip off the web and out of MCP from the phone.
-Today there is no such lever: once a trip's files are in the blog bucket they are
-public forever, and the only privacy control is zone scrubbing (which hides
-coordinates, never the trip). This is the harder half of the pair; it reuses the
-owner-only trips surface from [the publish plan](./PUBLISH_TRIGGER_PLAN.md) and
-adds a durable visibility overlay plus the enforcement to honor it everywhere.
+**Status: implemented (2026-07-06).** Shipped as designed, on the owner-only
+trips surface from [the publish plan](./PUBLISH_TRIGGER_PLAN.md), with the
+open decisions resolved: **hard 404** (no tombstone — a tombstone leaks that
+the trip existed); **DELETE on a live trip hides the page only** — capture
+continues and no `trip_end` is emitted (takedown is a *web-visibility* verb,
+not a trip-lifecycle verb); **whole-trip granularity** (per-event hide stays
+backlog); **hidden trips stay archived and re-publishable** (no purge — hard
+erase remains the separate break-glass CLI sketched below, still unbuilt).
+MCP filters against the ledger overlay (the recommended option), never a
+graph property.
 
 ## The trap: you cannot "delete" a trip
 
@@ -159,7 +162,7 @@ conflating "hide" and "destroy" is how accidents happen.
 | Owner-mode button           | web only; Blog tab for free                                      | ~0.5 day    |
 | **Total**                   | hide-not-delete overlay + enforcement on all three friend surfaces | **~3–3.5 days** |
 
-## Open decisions (needed before code)
+## Open decisions (resolved 2026-07-06 — see the Status header)
 
 1. **404 vs. tombstone** — does a hidden trip's URL hard-404, or render "this
    trip was unpublished"? (Lean: 404; a tombstone leaks that the trip existed.)
