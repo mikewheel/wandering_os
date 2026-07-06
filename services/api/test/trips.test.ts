@@ -145,6 +145,25 @@ describe('POST /v1/trips/{tripId}/publish (PUBLISH_TRIGGER_PLAN)', () => {
     expect((await handler(publishEvent(OWNER))).statusCode).toBe(202)
     expect(lambdaMock.commandCalls(InvokeCommand)).toHaveLength(1)
   })
+
+  it('a HIDDEN trip bypasses the cooldown: re-publish always un-hides and invokes', async () => {
+    // publish → unpublish → re-publish inside 30 s: the debounce would return
+    // "publishing" while leaving the trip hidden forever (the in-flight
+    // publish it defers to sees hidden and performs a takedown instead).
+    const recent = new Date(NOW.getTime() - 10 * 1000).toISOString()
+    ddbMock
+      .on(GetCommand)
+      .resolves({ Item: stateItem({ visibility: 'hidden', publishTriggeredAt: recent }) })
+    const handler = createTripsHandler(makeDeps())
+    const result = await handler(publishEvent(OWNER))
+    expect(result.statusCode).toBe(202)
+    expect(parseBody(result)).toMatchObject({ tripId: TRIP, status: 'publishing' })
+    expect((parseBody(result) as Record<string, unknown>).debounced).toBeUndefined()
+
+    const update = ddbMock.commandCalls(UpdateCommand)[0]!.args[0].input
+    expect(update.ExpressionAttributeValues).toMatchObject({ ':visible': 'visible' })
+    expect(lambdaMock.commandCalls(InvokeCommand)).toHaveLength(1)
+  })
 })
 
 describe('DELETE /v1/trips/{tripId} (UNPUBLISH_PLAN — hide, don’t delete)', () => {

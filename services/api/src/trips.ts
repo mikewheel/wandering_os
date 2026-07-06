@@ -70,7 +70,16 @@ export function createTripsHandler(deps: TripsDeps) {
   const publish = async (tripId: string, state: Record<string, unknown>): Promise<ApiResult> => {
     const triggeredAt =
       typeof state.publishTriggeredAt === 'string' ? Date.parse(state.publishTriggeredAt) : NaN
-    if (Number.isFinite(triggeredAt) && now().getTime() - triggeredAt < PUBLISH_COOLDOWN_SEC * 1000) {
+    // The cooldown debounces redundant RENDERS only — never a hidden trip.
+    // Publish is the un-hide verb: after publish → unpublish → re-publish
+    // inside 30 s, the deferred-to in-flight publish sees `hidden` and
+    // performs a takedown, so debouncing here would strand the trip hidden
+    // while telling the owner it is publishing.
+    if (
+      state.visibility !== 'hidden' &&
+      Number.isFinite(triggeredAt) &&
+      now().getTime() - triggeredAt < PUBLISH_COOLDOWN_SEC * 1000
+    ) {
       // Debounced: the publish already in flight will render the same bytes.
       log.info('publish debounced', { tripId })
       return json(202, { tripId, status: 'publishing', debounced: true })
