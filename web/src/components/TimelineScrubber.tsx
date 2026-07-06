@@ -6,8 +6,11 @@ import {
   clampPan,
   formatClock,
   formatElapsed,
+  hitBand,
   nearestIndex,
+  nearestTimeIndex,
   railLayout,
+  shouldRecenter,
   timeX,
   visibleRange,
 } from '../lib/timeline'
@@ -73,10 +76,16 @@ export function TimelineScrubber({ events, stays, routeCount, t0, t1, activeInde
   widthRef.current = width
   const dragging = useRef(false)
 
-  // Auto-center the active dot — suspended mid-drag, where the rail sliding
-  // under a held pointer would fight the scrub. Recentered on pointer up.
+  // Auto-center the active dot on genuine nav ONLY (shouldRecenter): the
+  // effect also fires when rail identity changes — a live poll appending an
+  // event, a resize relayout — and those must not move a user's wheel-panned
+  // rail. Suspended mid-drag, where the rail sliding under a held pointer
+  // would fight the scrub; recentered on pointer up.
+  const prevActive = useRef<number | null>(null)
   useEffect(() => {
-    if (dragging.current) return
+    const prev = prevActive.current
+    prevActive.current = activeIndex
+    if (dragging.current || !shouldRecenter(prev, activeIndex)) return
     setPanSmooth(true)
     setPan(centerOffset(rail.xs[activeIndex] ?? 0, width, rail.width))
   }, [activeIndex, rail, width])
@@ -98,13 +107,22 @@ export function TimelineScrubber({ events, stays, routeCount, t0, t1, activeInde
     return () => el.removeEventListener('wheel', onWheel)
   }, [])
 
-  // Pointer scrub: snap-select the nearest dot (the wrapper is the hit
-  // target, so effective targets stay generous) — same semantics as before,
-  // over the new equal-spaced positions, in panned rail coordinates.
-  const selectAt = (clientX: number) => {
+  // Pointer scrub: snap-select the nearest event (the wrapper is the hit
+  // target, so effective targets stay generous). Two bands, two coordinate
+  // systems — resolved by pointer y: the dot rail snaps by index-space x in
+  // panned rail coordinates (same semantics as before); the context strip is
+  // true-time, so its clicks snap to the nearest event by TIME on the
+  // [t0, t1] scale (container coordinates — pan never applies there).
+  const times = useMemo(() => events.map((e) => Date.parse(e.t)), [events])
+  const selectAt = (clientX: number, clientY: number) => {
     const rect = wrapRef.current?.getBoundingClientRect()
     if (!rect || rail.xs.length === 0) return
-    onSelect(nearestIndex(rail.xs, clientX - rect.left + panRef.current))
+    const x = clientX - rect.left
+    onSelect(
+      hitBand(clientY - rect.top, RAIL_H) === 'strip'
+        ? nearestTimeIndex(times, x, t0, t1, width)
+        : nearestIndex(rail.xs, x + panRef.current),
+    )
   }
   const onPointerDown = (e: PointerEvent<HTMLDivElement>) => {
     dragging.current = true
@@ -113,10 +131,10 @@ export function TimelineScrubber({ events, stays, routeCount, t0, t1, activeInde
     } catch {
       // jsdom / older browsers without pointer capture — drag still works
     }
-    selectAt(e.clientX)
+    selectAt(e.clientX, e.clientY)
   }
   const onPointerMove = (e: PointerEvent<HTMLDivElement>) => {
-    if (dragging.current) selectAt(e.clientX)
+    if (dragging.current) selectAt(e.clientX, e.clientY)
   }
   const onPointerUp = () => {
     dragging.current = false

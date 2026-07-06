@@ -83,10 +83,17 @@ function tripFromPathname(pathname: string): string | null {
   return /^\/trips\/[^/]+\/?$/.test(pathname) ? pathname : null
 }
 
-/** A style name ('dark'), the literal 'osm', or a raw URL → style value. */
+/**
+ * A style name ('dark'), the literal 'osm', or a raw URL → style value.
+ * Own-key check only: prototype keys (?style=constructor) are not style
+ * names and pass through like any other unknown value.
+ */
 function resolveStyle(nameOrUrl: string): string {
   if (nameOrUrl === '') return LIBERTY_STYLE_URL
-  return OPENFREEMAP_STYLES[nameOrUrl as keyof typeof OPENFREEMAP_STYLES] ?? nameOrUrl
+  if (Object.hasOwn(OPENFREEMAP_STYLES, nameOrUrl)) {
+    return OPENFREEMAP_STYLES[nameOrUrl as keyof typeof OPENFREEMAP_STYLES]
+  }
+  return nameOrUrl
 }
 
 export function readConfig(

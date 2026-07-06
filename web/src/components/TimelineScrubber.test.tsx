@@ -113,6 +113,26 @@ describe('TimelineScrubber — interaction', () => {
     expect(onSelect).toHaveBeenLastCalledWith(2)
   })
 
+  it('context-strip clicks select by true time; rail clicks stay index-space', () => {
+    // Uneven trip: three events in two minutes, then one 40 minutes in. The
+    // rail spreads them equally (x = 16, 325.3, 634.7, 944) but the strip is
+    // true-time, so the same x means different events in the two bands.
+    const uneven: Ev[] = [
+      mkEv(0, 'trip_start'), // T0
+      { ...mkEv(1, 'photo'), t: new Date(T0 + 60_000).toISOString() }, // +1m
+      { ...mkEv(2, 'note'), t: new Date(T0 + 120_000).toISOString() }, // +2m
+      { ...mkEv(3, 'trip_end'), t: new Date(T0 + 2_400_000).toISOString() }, // +40m
+    ]
+    const { onSelect } = renderScrubber(0, uneven)
+    const slider = screen.getByRole('slider', { name: 'Timeline scrubber' })
+    // Rail band (y < 36): index-space snap — x=700 is nearest dot 2 (634.7).
+    fireEvent.pointerDown(slider, { clientX: 700, clientY: 10, pointerId: 1 })
+    expect(onSelect).toHaveBeenLastCalledWith(2)
+    // Strip band (y ≥ 36): time snap — x=700 ≈ T0+29.5min → the +40m event.
+    fireEvent.pointerDown(slider, { clientX: 700, clientY: 45, pointerId: 1 })
+    expect(onSelect).toHaveBeenLastCalledWith(3)
+  })
+
   it('wheel pans an overflowing rail (min-gap spacing beats the container)', () => {
     const many = Array.from({ length: 60 }, (_, i) => mkEv(i, 'note'))
     const { container } = renderScrubber(0, many)
@@ -123,6 +143,36 @@ describe('TimelineScrubber — interaction', () => {
     const slider = screen.getByRole('slider', { name: 'Timeline scrubber' })
     fireEvent.wheel(slider, { deltaX: 50, deltaY: 0 })
     expect(rail.style.transform).toBe('translateX(-50px)')
+  })
+
+  it('a live-poll append never yanks a wheel-panned rail; nav still recenters', () => {
+    const many = Array.from({ length: 60 }, (_, i) => mkEv(i, 'note'))
+    const onSelect = vi.fn()
+    const props = (evs: readonly Ev[], activeIndex: number) => ({
+      events: evs,
+      stays,
+      routeCount: 50,
+      t0: T0,
+      t1: Date.parse(evs[evs.length - 1]!.t),
+      activeIndex,
+      onSelect,
+    })
+    const { container, rerender } = render(<TimelineScrubber {...props(many, 30)} />)
+    const rail = container.querySelector<SVGSVGElement>('svg.dot-rail')!
+    // First render centers the active dot: xs[30]=616 in a 1212px rail
+    // inside 960px → pan 136.
+    expect(rail.style.transform).toBe('translateX(-136px)')
+    // The user wheel-pans away to inspect other dots.
+    const slider = screen.getByRole('slider', { name: 'Timeline scrubber' })
+    fireEvent.wheel(slider, { deltaX: 50, deltaY: 0 })
+    expect(rail.style.transform).toBe('translateX(-186px)')
+    // 30s poll appends event 61 — rail identity changes, activeIndex doesn't.
+    // The pan must hold.
+    rerender(<TimelineScrubber {...props([...many, mkEv(60, 'note')], 30)} />)
+    expect(rail.style.transform).toBe('translateX(-186px)')
+    // Genuine nav still recenters: xs[31]=636 in the grown 1232px rail → 156.
+    rerender(<TimelineScrubber {...props([...many, mkEv(60, 'note')], 31)} />)
+    expect(rail.style.transform).toBe('translateX(-156px)')
   })
 })
 

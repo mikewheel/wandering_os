@@ -80,6 +80,19 @@ describe('readConfig basemap choice (switcher)', () => {
     expect(readConfig('', {}, '', null).styleUrl).toBe(LIBERTY_STYLE_URL)
     expect(readConfig('', {}, '', '').styleUrl).toBe(LIBERTY_STYLE_URL)
   })
+
+  it('Object.prototype keys are not style names — they pass through as strings', () => {
+    // A crafted ?style=constructor must not resolve to the Object constructor
+    // (a Function) via prototype lookup; unknown names stay pass-through URLs.
+    for (const name of ['constructor', 'toString', 'valueOf', 'hasOwnProperty', '__proto__']) {
+      const viaQuery = readConfig(`?style=${name}`).styleUrl
+      expect(typeof viaQuery, `?style=${name}`).toBe('string')
+      expect(viaQuery).toBe(name)
+      const viaStored = readConfig('', {}, '', name).styleUrl
+      expect(typeof viaStored, `stored ${name}`).toBe('string')
+      expect(viaStored).toBe(name)
+    }
+  })
 })
 
 describe('readConfig api base (owner mode)', () => {
