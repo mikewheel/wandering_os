@@ -195,6 +195,40 @@ button:disabled {
   background: var(--bg);
 }
 
+.map-style-switcher {
+  position: absolute;
+  top: 0.6rem;
+  left: 0.6rem;
+  z-index: 4;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45em;
+  padding: 0.25rem 0.55rem;
+  border-radius: 8px;
+  background: rgba(19, 17, 16, 0.82);
+  border: 1px solid var(--hairline);
+  backdrop-filter: blur(6px);
+}
+.map-style-label {
+  font-family: var(--mono);
+  font-size: 0.62rem;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: var(--ink-faint);
+}
+.map-style-switcher select {
+  font-family: var(--mono);
+  font-size: 0.74rem;
+  color: var(--ink);
+  background: transparent;
+  border: none;
+  cursor: pointer;
+}
+.map-style-switcher select option {
+  background: var(--bg-card);
+  color: var(--ink);
+}
+
 .wos-marker {
   width: 15px;
   height: 15px;
@@ -704,4 +738,20 @@ button:disabled {
 .maplibregl-ctrl-attrib a {
   color: var(--ink-dim);
   border-bottom: none;
+}
+.maplibregl-ctrl-group {
+  background: rgba(19, 17, 16, 0.82) !important;
+  border: 1px solid var(--hairline);
+  box-shadow: none !important;
+}
+.maplibregl-ctrl-group button {
+  border-radius: 0;
+  border: none;
+}
+.maplibregl-ctrl-group button + button {
+  border-top: 1px solid var(--hairline) !important;
+}
+.maplibregl-ctrl button .maplibregl-ctrl-icon {
+  /* the stock control icons are near-black; lift them for the dark page */
+  filter: invert(0.85);
 }

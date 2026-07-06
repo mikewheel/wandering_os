@@ -111,6 +111,35 @@ test('owner mode: token unlocks insert-here; the dev-mode POST failure is visibl
   await expect(dialog).toHaveCount(0)
 })
 
+test('map: zoom buttons, flattened buildings, basemap switcher persists', async ({ page }) => {
+  await page.goto('/?trip=fixtures/sf-archived')
+
+  // Visible zoom affordances (NavigationControl, top-right).
+  await expect(page.locator('.maplibregl-ctrl-zoom-in')).toBeVisible()
+  await expect(page.locator('.maplibregl-ctrl-zoom-out')).toBeVisible()
+
+  // The liberty style's building-3d fill-extrusion layer is removed on every
+  // style.load (and is absent from the raster fallback), so it never renders.
+  await page.waitForFunction(
+    () =>
+      (
+        window as never as { __wos?: { map?: { isStyleLoaded(): boolean } } }
+      ).__wos?.map?.isStyleLoaded() === true,
+  )
+  const has3d = await page.evaluate(() =>
+    Boolean(
+      (
+        window as never as { __wos: { map: { getLayer(id: string): unknown } } }
+      ).__wos.map.getLayer('building-3d'),
+    ),
+  )
+  expect(has3d).toBe(false)
+
+  // Basemap switcher: picking a style persists under wos.mapStyle.
+  await page.getByLabel('Basemap style').selectOption('dark')
+  expect(await page.evaluate(() => localStorage.getItem('wos.mapStyle'))).toBe('dark')
+})
+
 test('archived trip renders header, prompts and timeline', async ({ page }) => {
   await page.goto('/?trip=fixtures/sf-archived')
   await expect(page.getByRole('heading', { level: 1 })).toHaveText(archived.trip.name)

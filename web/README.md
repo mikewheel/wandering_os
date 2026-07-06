@@ -39,7 +39,7 @@ What it produces:
   `Authorization: Bearer <owner token>` header — a backdated note sent to the
   same ingest API the iOS app uses ([src/lib/owner.ts](src/lib/owner.ts)).
 - Browser storage: the owner token, under the localStorage key
-  `wos.ownerToken`.
+  `wos.ownerToken`, and the basemap switcher's choice under `wos.mapStyle`.
 - The URL: the hash becomes `#e=<eventId>` as you navigate, so every event is
   linkable.
 
@@ -192,7 +192,7 @@ All URL parameters, each optional:
 | Parameter | Meaning | Default |
 | --- | --- | --- |
 | `?trip=` | Trip folder to load | `fixtures/sf-archived` |
-| `?style=` | Map style URL, or the literal `osm` for plain raster tiles | OpenFreeMap "liberty" |
+| `?style=` | Map style URL, an OpenFreeMap style name (`liberty`, `bright`, `positron`, `dark`, `fiord`), or the literal `osm` for plain raster tiles | the basemap saved under `wos.mapStyle`, else OpenFreeMap "liberty" |
 | `?api=` | Ingest API base for owner inserts | production API in production builds; empty in dev, so a stray insert fails visibly instead of writing to production |
 | `?mcp=` | MCP endpoint shown in the footer | `<page origin>/mcp` |
 | `?token=` | One-time owner-token handoff; stored, then removed from the URL | — |
@@ -212,6 +212,16 @@ clickable marker per event that has coordinates — with two fallbacks: if the
 default vector style fails to load it swaps once to plain OpenStreetMap image
 tiles, and if the browser has no WebGL at all the map pane shows a notice
 while the cards and timeline keep working.
+
+The pane has visible zoom buttons (a MapLibre `NavigationControl`, top
+right), and a small basemap switcher (top left) offering the free
+OpenFreeMap-hosted styles — Liberty (default), Bright, Positron, Dark, Fiord
+— plus the plain OSM raster tiles. The choice is remembered in the browser
+(localStorage `wos.mapStyle`); a `?style=` in the URL always wins over it.
+Switching styles keeps the route, stays, and markers: sources and layers are
+re-added on every style load. The default Liberty style draws extruded 3D
+buildings when zoomed in; the viewer removes that layer on every style load
+so buildings render flat.
 
 ## How to run and test it
 

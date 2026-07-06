@@ -6,7 +6,7 @@ import { LivePill, StalenessBanner } from './components/LiveStatus'
 import { MapView } from './components/MapView'
 import { loadOwnerToken, OwnerGear, storeOwnerToken } from './components/OwnerMode'
 import { TimelineScrubber } from './components/TimelineScrubber'
-import { readConfig, type ViewerConfig } from './config'
+import { MAP_STYLE_KEY, readConfig, type ViewerConfig } from './config'
 import { useBrushLink } from './hooks/useBrushLink'
 import { mappedActiveIndex } from './lib/liveFeed'
 import type { MapPort } from './lib/mapPort'
@@ -136,10 +136,24 @@ function Viewer({ initial, initialLive, config }: { initial: TripData; initialLi
   )
 }
 
+/** The basemap switcher's persisted choice, if storage is available. */
+function loadStoredStyle(): string | null {
+  try {
+    return localStorage.getItem(MAP_STYLE_KEY)
+  } catch {
+    return null
+  }
+}
+
 export default function App() {
   const config = useMemo(() => {
     adoptQueryToken()
-    return readConfig(window.location.search, import.meta.env, window.location.pathname)
+    return readConfig(
+      window.location.search,
+      import.meta.env,
+      window.location.pathname,
+      loadStoredStyle(),
+    )
   }, [])
   const [loaded, setLoaded] = useState<{ data: TripData; live: LiveInfo | null } | null>(null)
   const [error, setError] = useState<string | null>(null)
