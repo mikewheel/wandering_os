@@ -2,7 +2,13 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import { mockClient } from 'aws-sdk-client-mock'
 import { DynamoDBDocumentClient, GetCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb'
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb'
-import { DeleteObjectsCommand, ListObjectsV2Command, S3Client } from '@aws-sdk/client-s3'
+import {
+  DeleteObjectsCommand,
+  GetObjectCommand,
+  ListObjectsV2Command,
+  PutObjectCommand,
+  S3Client,
+} from '@aws-sdk/client-s3'
 import { InvokeCommand, LambdaClient } from '@aws-sdk/client-lambda'
 import { CloudFrontClient, CreateInvalidationCommand } from '@aws-sdk/client-cloudfront'
 import { hashToken, type TokenEntry } from '@wos/shared'
@@ -66,6 +72,25 @@ const stateItem = (over: Record<string, unknown> = {}) => ({
   ...over,
 })
 
+/** Mock a trips/index.json GET body the way the SDK streams it. */
+const indexBody = (index: unknown) =>
+  ({ transformToString: async () => JSON.stringify(index, null, 2) + '\n' }) as never
+
+const INDEX_ENTRY = {
+  id: TRIP,
+  name: 'SF · Jul 2026',
+  startedAt: '2026-07-02T15:05:00.000Z',
+  endedAt: null,
+  status: 'archived',
+}
+const OTHER_ENTRY = {
+  id: 'other-trip',
+  name: 'Other · Jun 2026',
+  startedAt: '2026-06-01T09:00:00.000Z',
+  endedAt: '2026-06-04T18:00:00.000Z',
+  status: 'archived',
+}
+
 beforeEach(() => {
   ddbMock.reset()
   s3Mock.reset()
@@ -75,6 +100,9 @@ beforeEach(() => {
   ddbMock.on(UpdateCommand).resolves({})
   s3Mock.on(ListObjectsV2Command).resolves({ Contents: [{ Key: `trips/${TRIP}/data.json` }] })
   s3Mock.on(DeleteObjectsCommand).resolves({})
+  // No trips/index.json yet — the takedown must treat that as "not listed".
+  s3Mock.on(GetObjectCommand).rejects(Object.assign(new Error('NoSuchKey'), { name: 'NoSuchKey' }))
+  s3Mock.on(PutObjectCommand).resolves({})
   lambdaMock.on(InvokeCommand).resolves({ StatusCode: 202 })
   cloudFrontMock.on(CreateInvalidationCommand).resolves({})
 })
@@ -219,15 +247,107 @@ describe('DELETE /v1/trips/{tripId} (UNPUBLISH_PLAN — hide, don’t delete)', 
     })
   })
 
-  it('is idempotent: an already-hidden trip is 202 with no second sweep or invalidation', async () => {
+  it('removes the trip from trips/index.json — the listing lives outside the swept prefix', async () => {
+    s3Mock
+      .on(GetObjectCommand)
+      .resolves({ Body: indexBody({ trips: [OTHER_ENTRY, INDEX_ENTRY] }) })
+    const handler = createTripsHandler(makeDeps())
+    expect((await handler(deleteEvent(OWNER))).statusCode).toBe(202)
+
+    const puts = s3Mock.commandCalls(PutObjectCommand)
+    expect(puts).toHaveLength(1)
+    const put = puts[0]!.args[0].input
+    expect(put).toMatchObject({
+      Bucket: 'wos-blog',
+      Key: 'trips/index.json',
+      ContentType: 'application/json',
+      CacheControl: 'public, max-age=30',
+    })
+    // same pretty-printed + trailing-newline shape the publisher writes
+    expect(put.Body).toBe(JSON.stringify({ trips: [OTHER_ENTRY] }, null, 2) + '\n')
+  })
+
+  it('leaves trips/index.json alone when the trip is not listed (and when absent)', async () => {
+    const handler = createTripsHandler(makeDeps())
+    expect((await handler(deleteEvent(OWNER))).statusCode).toBe(202) // NoSuchKey default
+    s3Mock.on(GetObjectCommand).resolves({ Body: indexBody({ trips: [OTHER_ENTRY] }) })
+    expect((await handler(deleteEvent(OWNER))).statusCode).toBe(202)
+    expect(s3Mock.commandCalls(PutObjectCommand)).toHaveLength(0)
+  })
+
+  it('a corrupt trips/index.json never blocks the takedown', async () => {
+    s3Mock
+      .on(GetObjectCommand)
+      .resolves({ Body: { transformToString: async () => 'not json{' } as never })
+    const handler = createTripsHandler(makeDeps())
+    expect((await handler(deleteEvent(OWNER))).statusCode).toBe(202)
+    expect(s3Mock.commandCalls(PutObjectCommand)).toHaveLength(0)
+    expect(cloudFrontMock.commandCalls(CreateInvalidationCommand)).toHaveLength(1)
+  })
+
+  it('retries a DELETE that failed mid-way: hidden flag already set → sweep + invalidation still run', async () => {
+    // First DELETE wrote visibility=hidden, then the sweep 500'd — no
+    // takedownCompletedAt stamp. The retry must NOT short-circuit: the page
+    // files and CloudFront cache are still live.
     ddbMock.on(GetCommand).resolves({ Item: stateItem({ visibility: 'hidden' }) })
     const handler = createTripsHandler(makeDeps())
     const result = await handler(deleteEvent(OWNER))
     expect(result.statusCode).toBe(202)
-    expect(parseBody(result)).toMatchObject({ tripId: TRIP, status: 'hidden' })
+    expect(parseBody(result)).toMatchObject({ tripId: TRIP, status: 'hidden', alreadyHidden: true })
+
+    expect(s3Mock.commandCalls(DeleteObjectsCommand)).toHaveLength(1)
+    expect(cloudFrontMock.commandCalls(CreateInvalidationCommand)).toHaveLength(1)
+    // the only ledger write is the completion stamp — hiddenAt is not re-stamped
+    const updates = ddbMock.commandCalls(UpdateCommand)
+    expect(updates).toHaveLength(1)
+    expect(updates[0]!.args[0].input.UpdateExpression).toContain('takedownCompletedAt')
+    expect(updates[0]!.args[0].input.UpdateExpression).not.toContain('hiddenAt')
+  })
+
+  it('re-sweeps residuals resurrected by an in-flight publish, even after a completed takedown', async () => {
+    ddbMock.on(GetCommand).resolves({
+      Item: stateItem({ visibility: 'hidden', takedownCompletedAt: '2026-07-06T17:00:00.000Z' }),
+    })
+    s3Mock.on(ListObjectsV2Command).resolves({ Contents: [{ Key: `trips/${TRIP}/data.json` }] })
+    const handler = createTripsHandler(makeDeps())
+    expect((await handler(deleteEvent(OWNER))).statusCode).toBe(202)
+    expect(s3Mock.commandCalls(DeleteObjectsCommand)).toHaveLength(1)
+    expect(cloudFrontMock.commandCalls(CreateInvalidationCommand)).toHaveLength(1)
+  })
+
+  it('is idempotent: a completed takedown with nothing left repeats quietly — no invalidation storm', async () => {
+    ddbMock.on(GetCommand).resolves({
+      Item: stateItem({ visibility: 'hidden', takedownCompletedAt: '2026-07-06T17:00:00.000Z' }),
+    })
+    s3Mock.on(ListObjectsV2Command).resolves({ Contents: [] })
+    const handler = createTripsHandler(makeDeps())
+    const result = await handler(deleteEvent(OWNER))
+    expect(result.statusCode).toBe(202)
+    expect(parseBody(result)).toMatchObject({ tripId: TRIP, status: 'hidden', alreadyHidden: true })
     expect(ddbMock.commandCalls(UpdateCommand)).toHaveLength(0)
     expect(s3Mock.commandCalls(DeleteObjectsCommand)).toHaveLength(0)
+    expect(s3Mock.commandCalls(PutObjectCommand)).toHaveLength(0)
     expect(cloudFrontMock.commandCalls(CreateInvalidationCommand)).toHaveLength(0)
+  })
+
+  it('stamps takedownCompletedAt only after the sweep and invalidation succeed', async () => {
+    const handler = createTripsHandler(makeDeps())
+    expect((await handler(deleteEvent(OWNER))).statusCode).toBe(202)
+    const updates = ddbMock.commandCalls(UpdateCommand)
+    expect(updates).toHaveLength(2) // hidden flag first, completion stamp last
+    expect(updates[0]!.args[0].input.ExpressionAttributeValues).toMatchObject({
+      ':hidden': 'hidden',
+    })
+    expect(updates[1]!.args[0].input.UpdateExpression).toContain('takedownCompletedAt')
+  })
+
+  it('does not stamp completion when the invalidation throws — the retry redoes the work', async () => {
+    cloudFrontMock.on(CreateInvalidationCommand).rejects(new Error('throttled'))
+    const handler = createTripsHandler(makeDeps())
+    expect((await handler(deleteEvent(OWNER))).statusCode).toBe(500)
+    const updates = ddbMock.commandCalls(UpdateCommand)
+    expect(updates).toHaveLength(1) // only the hidden flag — no completion stamp
+    expect(JSON.stringify(updates[0]!.args[0].input)).not.toContain('takedownCompletedAt')
   })
 
   it('hiding a LIVE trip hides the page only — no trip_end, capture continues', async () => {

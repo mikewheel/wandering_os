@@ -1,7 +1,13 @@
 import type { APIGatewayProxyEventV2 } from 'aws-lambda'
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb'
 import { DynamoDBDocumentClient, GetCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb'
-import { DeleteObjectsCommand, ListObjectsV2Command, S3Client } from '@aws-sdk/client-s3'
+import {
+  DeleteObjectsCommand,
+  GetObjectCommand,
+  ListObjectsV2Command,
+  PutObjectCommand,
+  S3Client,
+} from '@aws-sdk/client-s3'
 import { InvokeCommand, LambdaClient } from '@aws-sdk/client-lambda'
 import { CloudFrontClient, CreateInvalidationCommand } from '@aws-sdk/client-cloudfront'
 import { bearerFrom, createLogger, verifyToken, type TokenEntry } from '@wos/shared'
@@ -17,6 +23,16 @@ const log = createLogger('trips')
  * owner adopted the simple cooldown over a ledger lock).
  */
 export const PUBLISH_COOLDOWN_SEC = 30
+
+/**
+ * The friend-facing trip listing (same key + cache class the publisher's
+ * tripsIndex module writes). It lives OUTSIDE the swept trips/<id>/ prefix,
+ * so the takedown must edit it explicitly: the only other remover is
+ * publishTrip's hidden guard, which needs a publish invoke a hidden archived
+ * trip never gets.
+ */
+const TRIPS_INDEX_KEY = 'trips/index.json'
+const TRIPS_INDEX_CACHE = 'public, max-age=30'
 
 export interface TripsDeps {
   ddb: DynamoDBDocumentClient
@@ -44,8 +60,10 @@ export interface TripsDeps {
  * - `DELETE /v1/trips/{tripId}` — takedown: set `visibility: 'hidden'` on the
  *   ledger TRIP#<id>/STATE overlay (durable outside the event stream, so it
  *   survives `just replay` like privacy zones), empty `trips/<id>/*` from the
- *   blog bucket, and issue ONE CloudFront invalidation with the single
- *   wildcard path (free tier; per-object paths bill $0.005 each, §16.5).
+ *   blog bucket, drop the trip from the friend-facing trips/index.json, and
+ *   issue ONE CloudFront invalidation with the single wildcard path (free
+ *   tier; per-object paths bill $0.005 each, §16.5). Retries redo the whole
+ *   sweep until `takedownCompletedAt` proves it finished once.
  *
  * DELETE is a **web-visibility verb, not a trip-lifecycle verb** (owner
  * decision, 2026-07-06): hiding a live trip pulls the page but never emits
@@ -108,27 +126,74 @@ export function createTripsHandler(deps: TripsDeps) {
     return json(202, { tripId, status: 'publishing' })
   }
 
-  const unpublish = async (tripId: string, state: Record<string, unknown>): Promise<ApiResult> => {
-    if (state.visibility === 'hidden') {
-      // Idempotent: repeat DELETEs must not storm CloudFront with
-      // invalidations or re-sweep an already-empty prefix.
-      log.info('already hidden', { tripId })
-      return json(202, { tripId, status: 'hidden', alreadyHidden: true })
+  /**
+   * Drop the trip's entry from trips/index.json. Pass-through parse (same
+   * salvage stance as the publisher's parseTripsIndex): unknown shapes and
+   * other trips' entries are preserved byte-for-byte semantics-wise — we only
+   * filter this trip out. A corrupt or absent listing means there is nothing
+   * to remove; the next publish of any visible trip rebuilds it.
+   */
+  const removeFromTripsIndex = async (tripId: string): Promise<boolean> => {
+    let raw: unknown = null
+    try {
+      const result = await deps.s3.send(
+        new GetObjectCommand({ Bucket: deps.env.webBucket, Key: TRIPS_INDEX_KEY }),
+      )
+      try {
+        raw = JSON.parse((await result.Body?.transformToString()) ?? '')
+      } catch {
+        raw = null // corrupt listing: nothing trustworthy to remove
+      }
+    } catch (err) {
+      if ((err as Error).name !== 'NoSuchKey') throw err // absent = not listed
     }
-
-    // Overlay first: even if the sweep below fails mid-way, both publishers
-    // now refuse to regenerate the page (self-healing via the core guard).
-    await deps.ddb.send(
-      new UpdateCommand({
-        TableName: deps.env.ledgerTable,
-        Key: { pk: `TRIP#${tripId}`, sk: 'STATE' },
-        UpdateExpression: 'SET visibility = :hidden, hiddenAt = :now',
-        ExpressionAttributeValues: { ':hidden': 'hidden', ':now': now().toISOString() },
+    const trips = (raw as { trips?: unknown } | null)?.trips
+    if (!Array.isArray(trips)) return false
+    const kept = trips.filter(
+      (entry) =>
+        !(typeof entry === 'object' && entry !== null && (entry as { id?: unknown }).id === tripId),
+    )
+    if (kept.length === trips.length) return false
+    await deps.s3.send(
+      new PutObjectCommand({
+        Bucket: deps.env.webBucket,
+        Key: TRIPS_INDEX_KEY,
+        // the exact pretty-printed + trailing-newline shape the publisher writes
+        Body: JSON.stringify({ trips: kept }, null, 2) + '\n',
+        ContentType: 'application/json',
+        CacheControl: TRIPS_INDEX_CACHE,
       }),
     )
+    return true
+  }
+
+  const unpublish = async (tripId: string, state: Record<string, unknown>): Promise<ApiResult> => {
+    // Two separate markers: `visibility` flips FIRST (even a half-failed
+    // DELETE makes both publishers refuse to regenerate the page), while
+    // `takedownCompletedAt` is stamped LAST, only after the sweep +
+    // invalidation + index edit all succeeded. A DELETE that 500s mid-way
+    // leaves the stamp absent, so the retry redoes the work instead of
+    // short-circuiting on the flag — the flag alone proves nothing about the
+    // bucket or the CDN cache.
+    const alreadyHidden = state.visibility === 'hidden'
+    const takedownComplete = alreadyHidden && typeof state.takedownCompletedAt === 'string'
+
+    if (!alreadyHidden) {
+      await deps.ddb.send(
+        new UpdateCommand({
+          TableName: deps.env.ledgerTable,
+          Key: { pk: `TRIP#${tripId}`, sk: 'STATE' },
+          UpdateExpression: 'SET visibility = :hidden, hiddenAt = :now',
+          ExpressionAttributeValues: { ':hidden': 'hidden', ':now': now().toISOString() },
+        }),
+      )
+    }
 
     // Empty trips/<id>/ from the blog bucket — paginated list + batch delete
-    // (DeleteObjects caps at 1,000 keys, one batch per listed page).
+    // (DeleteObjects caps at 1,000 keys, one batch per listed page). Runs on
+    // EVERY DELETE: after a completed takedown the list finds nothing (one
+    // cheap request), but it is also what re-sweeps residuals an in-flight
+    // publish may have written back after the first takedown finished.
     const prefix = `trips/${tripId}/`
     let deleted = 0
     let token: string | undefined
@@ -155,18 +220,40 @@ export function createTripsHandler(deps: TripsDeps) {
       token = page.NextContinuationToken
     } while (token)
 
+    // The friend-facing listing is NOT under the swept prefix — edit it here
+    // or the hidden trip's name/dates stay publicly listed forever.
+    const indexUpdated = await removeFromTripsIndex(tripId)
+
     // ONE invalidation, ONE wildcard path — the free-tier shape (§16.5).
-    await deps.cloudFront.send(
-      new CreateInvalidationCommand({
-        DistributionId: deps.env.distributionId,
-        InvalidationBatch: {
-          CallerReference: `unpublish-${tripId}-${now().getTime()}`,
-          Paths: { Quantity: 1, Items: [`/${prefix}*`] },
-        },
-      }),
-    )
-    log.info('hidden', { tripId, deleted })
-    return json(202, { tripId, status: 'hidden' })
+    // Skipped only when a previous DELETE provably completed AND this sweep
+    // found nothing new: that keeps repeat DELETEs from storming CloudFront
+    // without ever leaving a half-failed takedown cached.
+    if (deleted > 0 || !takedownComplete) {
+      await deps.cloudFront.send(
+        new CreateInvalidationCommand({
+          DistributionId: deps.env.distributionId,
+          InvalidationBatch: {
+            CallerReference: `unpublish-${tripId}-${now().getTime()}`,
+            Paths: { Quantity: 1, Items: [`/${prefix}*`] },
+          },
+        }),
+      )
+      await deps.ddb.send(
+        new UpdateCommand({
+          TableName: deps.env.ledgerTable,
+          Key: { pk: `TRIP#${tripId}`, sk: 'STATE' },
+          UpdateExpression: 'SET takedownCompletedAt = :now',
+          ExpressionAttributeValues: { ':now': now().toISOString() },
+        }),
+      )
+    }
+
+    log.info('hidden', { tripId, deleted, indexUpdated, alreadyHidden })
+    return json(202, {
+      tripId,
+      status: 'hidden',
+      ...(alreadyHidden ? { alreadyHidden: true } : {}),
+    })
   }
 
   return async (event: APIGatewayProxyEventV2): Promise<ApiResult> => {
@@ -187,7 +274,9 @@ export function createTripsHandler(deps: TripsDeps) {
       const state = await getState(tripId)
       if (!state) return error(404, `no trip ${tripId}`)
 
-      return method === 'POST' ? publish(tripId, state) : unpublish(tripId, state)
+      // `return await`, not `return`: a bare returned promise rejects OUTSIDE
+      // this try — the 500 path below would never run for sweep failures.
+      return await (method === 'POST' ? publish(tripId, state) : unpublish(tripId, state))
     } catch (err) {
       log.error('trips failed', { err })
       return error(500, 'internal error')

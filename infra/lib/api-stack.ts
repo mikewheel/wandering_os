@@ -137,6 +137,15 @@ export class ApiStack extends Stack {
         conditions: { StringLike: { 's3:prefix': 'trips/*' } },
       }),
     )
+    // The takedown also edits the friend-facing listing — trips/index.json
+    // sits OUTSIDE the swept trips/<id>/ prefix, and the only other remover
+    // (publishTrip's hidden guard) needs a publish a hidden trip never gets.
+    tripsFn.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ['s3:GetObject', 's3:PutObject'],
+        resources: [props.web.blogBucket.arnForObjects('trips/index.json')],
+      }),
+    )
     tripsFn.addToRolePolicy(
       new iam.PolicyStatement({
         actions: ['cloudfront:CreateInvalidation'],

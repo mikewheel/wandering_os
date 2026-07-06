@@ -202,6 +202,11 @@ describe('WosApiStack (PRD §5.4/§5.6)', () => {
     expect(list).toHaveLength(1)
     expect(JSON.stringify(list[0]!.Condition)).toContain('trips/*')
 
+    // the takedown edits the friend-facing listing: get+put on that ONE key
+    const index = statements.filter((s) => JSON.stringify(s.Resource).includes('trips/index.json'))
+    expect(index).toHaveLength(1)
+    expect([...(index[0]!.Action as string[])].sort()).toEqual(['s3:GetObject', 's3:PutObject'])
+
     const invalidate = withAction('cloudfront:CreateInvalidation')
     expect(invalidate).toHaveLength(1)
     expect(JSON.stringify(invalidate[0]!.Resource)).toContain('distribution')
