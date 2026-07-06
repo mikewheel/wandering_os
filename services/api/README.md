@@ -1,10 +1,10 @@
 # Ingest API (`services/api`)
 
-This is the HTTP front door of Wandering OS. It is four small AWS Lambda functions (serverless functions that run per request) behind one Amazon API Gateway HTTP API named `wos-api`. The iOS capture app talks only to this API: it posts captured events here, polls here for bot replies, and syncs its privacy-zone list here. Every accepted event is recorded once in a DynamoDB ledger and published once to the Kafka topic `wos.events.v1`; everything downstream — the S3 archive, the graph, the bot, the published trip pages — is fed from that topic, never from this API directly.
+This is the HTTP front door of Wandering OS. It is five small AWS Lambda functions (serverless functions that run per request) behind one Amazon API Gateway HTTP API named `wos-api`. The iOS capture app talks only to this API: it posts captured events here, polls here for bot replies, syncs its privacy-zone list here, and turns the live stream job on and off here. Every accepted event is recorded once in a DynamoDB ledger and published once to the Kafka topic `wos.events.v1`; everything downstream — the S3 archive, the graph, the bot, the published trip pages — is fed from that topic, never from this API directly.
 
 ## How it fits
 
-![The wos-api stack: four Lambda functions behind API Gateway, writing to S3, DynamoDB, and Kafka](../../docs/diagrams/stack-api.svg)
+![The wos-api stack: five Lambda functions behind API Gateway, writing to S3, DynamoDB, and Kafka](../../docs/diagrams/stack-api.svg)
 
 Diagram index, sources, and editable Lucid versions: [docs/diagrams](../../docs/diagrams/README.md)
 
@@ -27,11 +27,13 @@ Commands:
 | GET | `/v1/consume` | owner token (header or `?token=`) | Pages through the bot-reply inbox, oldest first, by cursor. |
 | GET | `/v1/privacy-zones` | owner token (header) | Returns the current privacy-zone list and its version number. |
 | PUT | `/v1/privacy-zones` | owner token (header) | Replaces the whole zone list; an `If-Match` version guard rejects stale writes with `409`. |
+| GET | `/v1/live` | owner token (header) | Reports the MSF Flink job's status: `{status, running, billing}`. |
+| POST | `/v1/live` | owner token (header) | Starts or stops the Flink job — body `{"desired":"on"｜"off"}`. Async: returns `202` with the transitional status; poll GET until it settles. |
 | GET | `/v1/health` | none | Build-info ping: `{ok, service, sha, time}`. |
 
 ### Authentication
 
-Tokens are random 32-byte secrets. The server never stores them — only SHA-256 hashes, kept as JSON entries in the SSM Parameter Store parameter `/wos/tokens` (a plain String parameter; hashes are not secrets, and a free parameter beats a paid Secrets Manager entry). Each entry carries a `role` (`owner` or `friend`), an optional label, and an optional expiry. Verification is a constant-time hash compare that skips expired entries ([services/shared/src/tokens.ts](../shared/src/tokens.ts)); the Lambda caches the parameter for five minutes per container ([src/auth.ts](src/auth.ts)). All three data routes require the `owner` role and answer `403` otherwise. Mint a token with `just mint-token`.
+Tokens are random 32-byte secrets. The server never stores them — only SHA-256 hashes, kept as JSON entries in the SSM Parameter Store parameter `/wos/tokens` (a plain String parameter; hashes are not secrets, and a free parameter beats a paid Secrets Manager entry). Each entry carries a `role` (`owner` or `friend`), an optional label, and an optional expiry. Verification is a constant-time hash compare that skips expired entries ([services/shared/src/tokens.ts](../shared/src/tokens.ts)); the Lambda caches the parameter for five minutes per container ([src/auth.ts](src/auth.ts)). Every route except `/v1/health` requires the `owner` role and answers `403` otherwise. Mint a token with `just mint-token`.
 
 Clients send `Authorization: Bearer <token>`. Only `/v1/consume` also accepts `?token=` in the query string, as a fallback for clients that cannot set headers on a polling request.
 
@@ -135,6 +137,34 @@ curl -sS -X PUT https://api.travel.michaelwheeler.ai/v1/privacy-zones \
 }
 ```
 
+## GET and POST /v1/live — live-mode control
+
+The remote on/off switch for the paid Flink stream job (the AWS Managed Service for Flink application `wos-stream-intelligence`, PRD §11.2). It exists so the owner can start or stop live mode from the phone, instead of running `just live-up` / `just live-down` at a laptop with the AWS CLI. This is the one route that is **control plane, not data plane** — it never touches Kafka, S3, or the graph. It only flips the KDA application between `READY` (stopped, $0/day) and `RUNNING` (~$5.30/day), and reports where it is. The handler is [src/live.ts](src/live.ts).
+
+`GET /v1/live` returns `{ status, running, billing }`, where `status` is the raw MSF `ApplicationStatus` (`READY`, `STARTING`, `RUNNING`, `STOPPING`, …), `running` is `status === "RUNNING"`, and `billing` is `"idle"` while stopped or `"live"` otherwise.
+
+`POST /v1/live` with `{"desired":"on"}` or `{"desired":"off"}` changes it:
+
+- **Async by necessity.** MSF takes minutes to start (it spins up a small cluster) or stop (it takes a savepoint on the way down), well past the API Gateway sync limit. So a change is fire-and-report: the handler issues the start/stop and returns `202` with the transitional status (`STARTING` / `STOPPING`). The client polls `GET /v1/live` until it settles. The iOS app does this automatically after a toggle.
+- **`on` from stopped** lists snapshots and starts with `RESTORE_FROM_LATEST_SNAPSHOT` when one exists (no topic reprocessing) or `SKIP_RESTORE_FROM_SNAPSHOT` otherwise — the same choice `tools/bin/live-up.sh` makes. **`off` from running** issues a graceful stop (`Force: false`), so MSF snapshots state first, matching `--no-force` in `live-down.sh`.
+- **Idempotent.** `on` while already `RUNNING`/`STARTING` (or `off` while already `READY`/`STOPPING`) returns `200` and issues no second start/stop — a double-tap can't double-provision.
+- **`409` on a transitional state.** Asking to start while `STOPPING` (or vice versa) is refused with a "wait for it to settle, then retry" message rather than fighting an in-flight transition.
+- **WYSIWYG — no auto-off.** Turning it on and leaving it leaves it on. There is deliberately no idle timer and no trip-end hook; stopping is always an explicit `off`.
+
+```bash
+# check
+curl -sS https://api.travel.michaelwheeler.ai/v1/live \
+  -H "Authorization: Bearer $WOS_TOKEN"
+# {"status":"READY","running":false,"billing":"idle"}
+
+# turn on
+curl -sS -X POST https://api.travel.michaelwheeler.ai/v1/live \
+  -H "Authorization: Bearer $WOS_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"desired":"on"}'
+# 202 {"status":"STARTING","running":false,"billing":"live","restoredFromSnapshot":true}
+```
+
 ## GET /v1/health
 
 Unauthenticated liveness and build check ([src/health.ts](src/health.ts)). `sha` is the git commit the running code was built from (set from `GITHUB_SHA` at deploy; `dev` locally).
@@ -157,7 +187,8 @@ Each Lambda gets only the environment variables it needs (wired in [infra/lib/ap
 | `WOS_LEDGER_TABLE` | produce | DynamoDB ledger table. |
 | `WOS_INBOX_TABLE` | consume | DynamoDB inbox table. |
 | `WOS_ZONES_TABLE` | zones | DynamoDB zones table. |
-| `WOS_TOKENS_PARAM` | produce, consume, zones | SSM parameter holding token hashes (default `/wos/tokens`). `WOS_TOKENS` overrides with inline JSON for local tests. |
+| `WOS_TOKENS_PARAM` | produce, consume, zones, live | SSM parameter holding token hashes (default `/wos/tokens`). `WOS_TOKENS` overrides with inline JSON for local tests. |
+| `WOS_MSF_APP` | live | Name of the MSF Flink application to start/stop (default `wos-stream-intelligence`). The `live` λ's IAM is scoped to exactly this application's ARN. |
 | `WOS_KAFKA_BROKERS` | produce | Comma-separated Confluent Cloud bootstrap servers. |
 | `WOS_KAFKA_SECRET_ARN` | produce | Secrets Manager ARN of the Kafka API key. Deliberately an ARN, not a value: the Lambda resolves it at cold start via [services/shared/src/secrets.ts](../shared/src/secrets.ts), because deploy-time secret references go stale across rotations. Setting `WOS_KAFKA_API_KEY`/`WOS_KAFKA_API_SECRET` directly wins over the ARN, which is how tests and local runs skip AWS. |
 | `WOS_BUILD_SHA` | health | Build commit, set from `GITHUB_SHA` at synth. |
