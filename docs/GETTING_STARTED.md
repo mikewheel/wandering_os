@@ -293,7 +293,10 @@ them. That's the whole step: λ env vars carry only the secret ARNs, each
 service resolves the values at cold start (`services/shared/src/secrets.ts`),
 so no redeploy is needed — the same is true for any later rotation:
 
-- **Confluent** key/secret → `WosBusStack` (`{"username","password"}`)
+- **Confluent** key/secret → `WosBusStack` (`{"username","password"}`) — the
+  λ consumers *and* the Flink job read this one secret; the MSF property map
+  carries only its ARN (`secret.arn`), and the job resolves the values at
+  startup, so there is no separate "set the MSF runtime properties" step
 - **AuraDB** URI/user/password → `WosGraphStack` (`{"uri","username","password"}`)
 - **Anthropic** key → `WosBotStack` (raw string, not JSON)
 
@@ -610,6 +613,13 @@ just live-down    # stop WITH savepoint → $0
 `live-up` restores from the latest savepoint when one exists (no topic
 reprocessing); `live-down` stops with a savepoint so the next `live-up` resumes
 exactly where it left off.
+
+Before starting, `live-up` preflights the Confluent credentials and refuses to
+run while placeholders remain — either placeholder SASL properties on an app
+deployed before the secret-ARN change (fix: merge/deploy latest `main`), or a
+bus secret still holding its deploy-time placeholder (fix: `just
+bootstrap-secrets`, §4.6). Without the guard the job reaches RUNNING — and
+starts billing — while unable to authenticate to Kafka.
 
 ---
 
