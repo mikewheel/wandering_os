@@ -1,5 +1,4 @@
-import { execFile } from 'node:child_process'
-import { existsSync } from 'node:fs'
+import { execFile, execFileSync } from 'node:child_process'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
@@ -8,15 +7,22 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import sharp from 'sharp'
 import { planImport, scanFolder, type ParsedPhoto } from '../src/import-photos.js'
 
-const EXIFTOOL = '/opt/homebrew/bin/exiftool'
+const EXIFTOOL = (() => {
+  try {
+    return execFileSync('which', ['exiftool']).toString().trim() || undefined
+  } catch {
+    return undefined
+  }
+})()
 const run = promisify(execFile)
 
 /**
  * Real-EXIF fixtures generated in-test: sharp draws the JPEG, exiftool stamps
  * DateTimeOriginal/offset/GPS/caption — the same tags Photos.app exports carry.
- * Skipped when exiftool is not installed (brew install exiftool).
+ * Skipped when exiftool is not on PATH (brew install exiftool / apt-get
+ * install libimage-exiftool-perl).
  */
-describe.skipIf(!existsSync(EXIFTOOL))('scanFolder + planImport against real EXIF', () => {
+describe.skipIf(!EXIFTOOL)('scanFolder + planImport against real EXIF', () => {
   let dir: string
   let scanned: ParsedPhoto[]
 
@@ -24,7 +30,7 @@ describe.skipIf(!existsSync(EXIFTOOL))('scanFolder + planImport against real EXI
     sharp({ create: { width, height, channels: 3, background } }).jpeg().toBuffer()
 
   const stamp = (file: string, tags: string[]) =>
-    run(EXIFTOOL, ['-overwrite_original', ...tags, file])
+    run(EXIFTOOL!, ['-overwrite_original', ...tags, file])
 
   beforeAll(async () => {
     dir = await mkdtemp(join(tmpdir(), 'wos-import-'))
