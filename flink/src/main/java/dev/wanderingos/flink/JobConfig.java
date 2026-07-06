@@ -1,11 +1,17 @@
 package dev.wanderingos.flink;
 
 import com.amazonaws.services.kinesisanalytics.runtime.KinesisAnalyticsRuntime;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.secretsmanager.SecretsManagerClient;
 
 import java.io.Serializable;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Properties;
+import java.util.function.Function;
 
 /**
  * Job configuration — parameterized, no secrets in code.
@@ -15,6 +21,13 @@ import java.util.Properties;
  * args ({@code --bootstrap.servers …}). With SASL credentials present the
  * clients speak SASL_SSL/PLAIN (Confluent Cloud BASIC auth); without them,
  * PLAINTEXT (local redpanda in flink/dev).
+ *
+ * <p>On MSF the credentials are not in the property map at all: the group
+ * carries {@code secret.arn} (the WosBusStack Confluent secret) and the job
+ * fetches {@code {username,password}} from Secrets Manager at startup under
+ * its execution role — the same runtime-resolution pattern the λ services use
+ * ({@code services/shared/src/secrets.ts}), so rotation is just a secret
+ * write. Explicit {@code sasl.*} values (env/args) win and skip the fetch.
  */
 public final class JobConfig implements Serializable {
 
@@ -28,6 +41,11 @@ public final class JobConfig implements Serializable {
 
     /** MSF console/CDK property group read at startup. */
     public static final String MSF_PROPERTY_GROUP = "wos.flink";
+
+    /** What bus-stack.ts seeds the Confluent secret with until `just bootstrap-secrets` runs. */
+    static final String SECRET_PLACEHOLDER_USERNAME = "pending-confluent-api-key";
+
+    private static final ObjectMapper MAPPER = new ObjectMapper();
 
     public final String bootstrapServers;
     public final String sourceTopic;
@@ -46,6 +64,12 @@ public final class JobConfig implements Serializable {
     }
 
     public static JobConfig resolve(String[] args, Map<String, String> env) {
+        return resolve(args, env, JobConfig::fetchSecretString);
+    }
+
+    /** Seam for tests: {@code secretFetcher} maps a secret ARN to its SecretString. */
+    static JobConfig resolve(String[] args, Map<String, String> env,
+                             Function<String, String> secretFetcher) {
         Map<String, String> cfg = new HashMap<>();
         cfg.put("bootstrap.servers", DEFAULT_BOOTSTRAP_SERVERS);
         cfg.put("source.topic", DEFAULT_SOURCE_TOPIC);
@@ -71,13 +95,57 @@ public final class JobConfig implements Serializable {
         putIfSet(cfg, "group.id", env.get("WOS_GROUP_ID"));
         putIfSet(cfg, "sasl.username", env.get("WOS_SASL_USERNAME"));
         putIfSet(cfg, "sasl.password", env.get("WOS_SASL_PASSWORD"));
+        putIfSet(cfg, "secret.arn", env.get("WOS_KAFKA_SECRET_ARN"));
 
         for (int i = 0; i + 1 < args.length; i += 2) {
             if (args[i].startsWith("--")) {
                 cfg.put(args[i].substring(2), args[i + 1]);
             }
         }
+
+        String secretArn = cfg.get("secret.arn");
+        boolean noExplicitCreds = cfg.get("sasl.username") == null || cfg.get("sasl.username").isEmpty();
+        if (noExplicitCreds && secretArn != null && !secretArn.isEmpty()) {
+            applyConfluentSecret(cfg, secretArn, secretFetcher.apply(secretArn));
+        }
         return new JobConfig(cfg);
+    }
+
+    private static void applyConfluentSecret(Map<String, String> cfg, String arn, String secretString) {
+        JsonNode secret;
+        try {
+            secret = MAPPER.readTree(secretString);
+        } catch (Exception e) {
+            throw new IllegalStateException(
+                    "Confluent secret " + arn + " is not JSON — expected {\"username\",\"password\"}", e);
+        }
+        String username = secret.path("username").asText("");
+        String password = secret.path("password").asText("");
+        if (username.isEmpty() || password.isEmpty()) {
+            throw new IllegalStateException(
+                    "Confluent secret " + arn + " must contain non-empty username and password keys");
+        }
+        if (SECRET_PLACEHOLDER_USERNAME.equals(username)) {
+            throw new IllegalStateException(
+                    "Confluent secret " + arn + " still holds the deploy-time placeholder — "
+                            + "run `just bootstrap-secrets` with the real API key/secret before starting the job");
+        }
+        cfg.put("sasl.username", username);
+        cfg.put("sasl.password", password);
+    }
+
+    /** Live fetch, used outside tests. Region comes from the ARN itself. */
+    private static String fetchSecretString(String arn) {
+        String[] parts = arn.split(":");
+        if (parts.length < 5 || !"arn".equals(parts[0])) {
+            throw new IllegalStateException("secret.arn is not a Secrets Manager ARN: " + arn);
+        }
+        try (SecretsManagerClient sm = SecretsManagerClient.builder()
+                .region(Region.of(parts[3]))
+                .httpClientBuilder(UrlConnectionHttpClient.builder())
+                .build()) {
+            return sm.getSecretValue(r -> r.secretId(arn)).secretString();
+        }
     }
 
     /** Shared client security config: SASL_SSL/PLAIN when credentials are set, else PLAINTEXT. */

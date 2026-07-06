@@ -1,5 +1,5 @@
 import { describe, expect, it, beforeAll } from 'vitest'
-import { Template } from 'aws-cdk-lib/assertions'
+import { Match, Template } from 'aws-cdk-lib/assertions'
 import { makeApp, type WosApp } from '../lib/app.js'
 
 let wos: WosApp
@@ -242,6 +242,25 @@ describe('WosMcpStack / WosBotStack / WosWebStack / WosFlinkStack (PRD §5.1)', 
       ApplicationConfiguration: {
         ApplicationSnapshotConfiguration: { SnapshotsEnabled: true },
       },
+    })
+  })
+
+  it('MSF property map carries the bus secret ARN, never SASL values (runtime resolution)', () => {
+    templates.flink!.hasResourceProperties('AWS::KinesisAnalyticsV2::Application', {
+      ApplicationConfiguration: Match.objectLike({
+        EnvironmentProperties: {
+          PropertyGroups: [
+            Match.objectLike({
+              PropertyGroupId: 'wos.flink',
+              PropertyMap: Match.objectLike({
+                'secret.arn': Match.anyValue(),
+                'sasl.username': Match.absent(),
+                'sasl.password': Match.absent(),
+              }),
+            }),
+          ],
+        },
+      }),
     })
   })
 })

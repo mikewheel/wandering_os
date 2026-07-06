@@ -7,6 +7,8 @@
 // - flink-connector-kafka 3.4.0-1.20: latest connector built for Flink 1.20
 //   (the 4.x/5.x connector lines target Flink 2.x only).
 // - aws-kinesisanalytics-runtime 1.2.0: per the MSF 1.20 components table.
+// - AWS SDK v2 2.46.7: latest on Maven Central (verified 2026-07-06); only the
+//   secretsmanager client is bundled, over the tiny UrlConnection HTTP client.
 plugins {
     id 'java'
     id 'com.gradleup.shadow' version '9.4.3'
@@ -34,6 +36,7 @@ tasks.named('compileJava') {
 def flinkVersion = '1.20.5'
 def kafkaConnectorVersion = '3.4.0-1.20'
 def jacksonVersion = '2.18.8'
+def awsSdkVersion = '2.46.7'
 def junitBomVersion = '5.14.4'
 
 repositories {
@@ -61,6 +64,15 @@ dependencies {
     implementation "com.fasterxml.jackson.core:jackson-databind:${jacksonVersion}"
     // MSF runtime properties reader; harmless no-op outside MSF.
     implementation 'com.amazonaws:aws-kinesisanalytics-runtime:1.2.0'
+    // Startup fetch of the Confluent SASL creds from the WosBusStack secret
+    // (JobConfig). UrlConnection client instead of the netty/apache defaults —
+    // one call at boot doesn't justify their weight in the shadow jar.
+    implementation platform("software.amazon.awssdk:bom:${awsSdkVersion}")
+    implementation('software.amazon.awssdk:secretsmanager') {
+        exclude group: 'software.amazon.awssdk', module: 'netty-nio-client'
+        exclude group: 'software.amazon.awssdk', module: 'apache-client'
+    }
+    implementation 'software.amazon.awssdk:url-connection-client'
 
     // MiniCluster harness (PRD §15) — headless, no Docker.
     testImplementation "org.apache.flink:flink-streaming-java:${flinkVersion}"
