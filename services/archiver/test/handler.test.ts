@@ -105,3 +105,33 @@ describe('archiver consumer', () => {
     expect(keys).toEqual([archiveKeyFor(envelope), archiveKeyFor(second)])
   })
 })
+
+describe('late stamps of deleted ledger rows (zombie-row guard)', () => {
+  const conditionalCheckFailed = () =>
+    Object.assign(new Error('The conditional request failed'), {
+      name: 'ConditionalCheckFailedException',
+    })
+
+  it('conditions the stamp on the row still existing, so it never re-creates a deleted item', async () => {
+    const handler = createArchiverHandler(makeDeps())
+    await handler(kafkaEvent([envelope]))
+    const update = ddbMock.commandCalls(UpdateCommand)[0]!.args[0].input
+    expect(update.ConditionExpression).toBe('attribute_exists(pk)')
+  })
+
+  it('drops the stamp when the row was already deleted and keeps processing the batch', async () => {
+    const second = { ...envelope, eventId: '0197d2a6-aaaa-4bbb-8ccc-000000000002' }
+    ddbMock.on(UpdateCommand).rejectsOnce(conditionalCheckFailed()).resolves({})
+    const handler = createArchiverHandler(makeDeps())
+    await expect(handler(kafkaEvent([envelope, second]))).resolves.toBeUndefined()
+    // both envelopes still reach S3 — the archive write is unaffected by the ledger race
+    expect(s3Mock.commandCalls(PutObjectCommand)).toHaveLength(2)
+    expect(ddbMock.commandCalls(UpdateCommand)).toHaveLength(2)
+  })
+
+  it('still throws on other ledger errors so the ESM retries the batch', async () => {
+    ddbMock.on(UpdateCommand).rejects(new Error('provisioned throughput exceeded'))
+    const handler = createArchiverHandler(makeDeps())
+    await expect(handler(kafkaEvent([envelope]))).rejects.toThrow('provisioned throughput exceeded')
+  })
+})

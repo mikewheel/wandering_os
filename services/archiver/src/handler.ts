@@ -45,15 +45,28 @@ export function createArchiverHandler(deps: ArchiverDeps) {
       )
       // Own field only: `status` belongs to the produce pipeline and
       // `graphedAt` to the graph-writer — independent consumers must never
-      // clobber each other's idempotency markers.
-      await deps.ddb.send(
-        new UpdateCommand({
-          TableName: deps.env.ledgerTable,
-          Key: { pk: `EV#${envelope.eventId}`, sk: 'META' },
-          UpdateExpression: 'SET archivedAt = :at, s3EventKey = :key',
-          ExpressionAttributeValues: { ':at': new Date().toISOString(), ':key': key },
-        }),
-      )
+      // clobber each other's idempotency markers. Conditioned on the row
+      // still existing: an unconditioned update would re-create a deleted
+      // row as a partial "zombie" (e.g. the smoke test deletes its fixture
+      // row while the archiver is still in flight), so late stamps of
+      // deleted rows are dropped.
+      try {
+        await deps.ddb.send(
+          new UpdateCommand({
+            TableName: deps.env.ledgerTable,
+            Key: { pk: `EV#${envelope.eventId}`, sk: 'META' },
+            UpdateExpression: 'SET archivedAt = :at, s3EventKey = :key',
+            ConditionExpression: 'attribute_exists(pk)',
+            ExpressionAttributeValues: { ':at': new Date().toISOString(), ':key': key },
+          }),
+        )
+      } catch (err) {
+        if (!(err instanceof Error && err.name === 'ConditionalCheckFailedException')) throw err
+        log.info('ledger row already deleted; dropped archive stamp', {
+          eventId: envelope.eventId,
+          key,
+        })
+      }
       log.info('archived', { eventId: envelope.eventId, key })
     }
   }
