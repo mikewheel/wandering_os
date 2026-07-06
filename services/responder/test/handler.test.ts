@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from 'vitest'
-import type { Envelope } from '@wos/shared'
+import { DynamoDBDocumentClient, PutCommand } from '@aws-sdk/lib-dynamodb'
+import { DynamoDBClient } from '@aws-sdk/client-dynamodb'
+import { mockClient } from 'aws-sdk-client-mock'
+import { newSeq, type Envelope } from '@wos/shared'
+import { createReplyEmitter } from '../src/emit.js'
 import { createResponderHandler } from '../src/handler.js'
 import type { ResponderPorts } from '../src/respond.js'
 
@@ -68,6 +72,45 @@ describe('responder handler (ESM consumer on wos.bot.jobs.v1)', () => {
     await handler(kafkaEvent([JSON.stringify(job)]))
     expect(emitted).toHaveLength(2)
     expect(emitted[1]!.eventId).toBe(emitted[0]!.eventId)
+  })
+
+  it('duplicate delivery leaves exactly ONE inbox row (the redelivered put overwrites, not appends)', async () => {
+    const ddbMock = mockClient(DynamoDBDocumentClient)
+    const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}))
+    const inbox = new Map<string, Record<string, unknown>>()
+    ddbMock.on(PutCommand).callsFake((input) => {
+      inbox.set(`${input.Item.pk}|${input.Item.sk}`, input.Item)
+      return {}
+    })
+    // A faithful /v1/produce fake: the ledger mints one seq per eventId and
+    // echoes the ORIGINAL on duplicate POSTs — the contract produce.test.ts
+    // pins on the api side.
+    const seqByEventId = new Map<string, string>()
+    const fetchFn = vi.fn(async (_url: string, init: RequestInit) => {
+      const envelope = JSON.parse((init.body as FormData).get('event') as string) as Envelope
+      const duplicate = seqByEventId.has(envelope.eventId)
+      if (!duplicate) seqByEventId.set(envelope.eventId, newSeq())
+      return new Response(
+        JSON.stringify({ eventId: envelope.eventId, duplicate, seq: seqByEventId.get(envelope.eventId) }),
+        { status: 202 },
+      )
+    })
+    const { ports } = makePorts()
+    ports.emitReply = createReplyEmitter(
+      ddb,
+      { produceUrl: 'https://api.example/v1/produce', ownerToken: 't', inboxTable: 'wos-inbox' },
+      fetchFn as unknown as typeof fetch,
+    )
+    const handler = createResponderHandler(ports)
+    await handler(kafkaEvent([JSON.stringify(job)]))
+    await handler(kafkaEvent([JSON.stringify(job)]))
+
+    expect(fetchFn).toHaveBeenCalledTimes(2)
+    expect(inbox.size).toBe(1)
+    const row = [...inbox.values()][0]!
+    expect((row.envelope as Envelope).type).toBe('bot_reply')
+    expect((row.envelope as Envelope).meta.replyTo).toBe(job.eventId)
+    ddbMock.restore()
   })
 
   it('a bot_reply job on the topic is skipped without touching any port (loop guard end-to-end)', async () => {
