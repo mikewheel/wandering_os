@@ -5,11 +5,15 @@ import SwiftUI
 struct LLMChatView: View {
     @Environment(EventStore.self) private var store
     @Environment(EventProducer.self) private var producer
+    @Environment(LocationService.self) private var location
+    @Environment(LocationStreamEngine.self) private var engine
+    @Environment(PrivacyZoneStore.self) private var zoneStore
     @Environment(\.dismiss) private var dismiss
 
     @State private var service = LLMService()
     @State private var prompt = ""
     @State private var instructions = ""
+    @State private var includeLocation = true
     @State private var response = ""
     @State private var isAvailable = false
     @State private var unavailableReason: String?
@@ -52,6 +56,8 @@ struct LLMChatView: View {
                     Text(response).textSelection(.enabled)
                 }
             }
+
+            IncludeLocationSection(isOn: $includeLocation)
 
             if let error = errorText {
                 Section {
@@ -99,6 +105,10 @@ struct LLMChatView: View {
         let systemInstructions = instructions.trimmed
         if !systemInstructions.isEmpty { metadata["instructions"] = .string(systemInstructions) }
         if let reason = unavailableReason { metadata["unavailableReason"] = .string(reason) }
+        if includeLocation,
+           let geotag = await CaptureGeotagger.metadata(location: location, engine: engine, zones: zoneStore) {
+            metadata = CaptureLocationPolicy.merged(formMetadata: metadata, locationMetadata: geotag)
+        }
 
         let event = store.create(type: .llm, text: prompt.trimmed, metadata: metadata)
         await producer.trySend(event)
