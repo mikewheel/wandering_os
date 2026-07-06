@@ -8,7 +8,12 @@ import type {
 } from './schema.js'
 import { decimate, round6 } from './route.js'
 import { scrubEventCoords, scrubTrackPoints } from './scrub.js'
-import { TRIPS_INDEX_CACHE, TRIPS_INDEX_KEY, upsertTripsIndex } from './tripsIndex.js'
+import {
+  TRIPS_INDEX_CACHE,
+  TRIPS_INDEX_KEY,
+  removeFromTripsIndex,
+  upsertTripsIndex,
+} from './tripsIndex.js'
 import type { AssetStore } from './assets.js'
 import type { SnapshotEvent, TripSnapshot, TripSource } from './source.js'
 
@@ -144,7 +149,12 @@ export interface WebWriter {
   putJson(key: string, body: unknown, cacheControl: string): Promise<void>
   /** parsed JSON at `key`, or null when absent/unreadable (see aws.ts) */
   getJson(key: string): Promise<unknown>
+  /** delete every object under `prefix`; returns how many were removed */
+  deletePrefix(prefix: string): Promise<number>
 }
+
+/** Ledger visibility overlay (UNPUBLISH plan): absent flag reads as visible. */
+export type TripVisibility = 'visible' | 'hidden'
 
 export interface PublishPorts {
   source: TripSource
@@ -152,6 +162,12 @@ export interface PublishPorts {
   loadZones: () => Promise<PrivacyZone[]>
   assets: AssetStore
   writer: WebWriter
+  /**
+   * TRIP#<id>/STATE.visibility from the ledger — the takedown overlay. When
+   * absent (older CLI environments without WOS_LEDGER_TABLE) every trip is
+   * treated as visible; both λs and `just publish` wire it.
+   */
+  loadVisibility?: (tripId: string) => Promise<TripVisibility>
   log?: Logger
 }
 
@@ -168,16 +184,50 @@ export interface PublishResult {
   assetsPublished: number
 }
 
+/** The takedown outcome: nothing was written; residual objects were removed. */
+export interface HiddenTripResult {
+  tripId: string
+  status: 'hidden'
+  deletedObjects: number
+  indexUpdated: boolean
+}
+
+export type PublishOutcome = PublishResult | HiddenTripResult
+
 /**
  * Publish one trip (PRD §9.2): pull → scrub → simplify → re-encode assets →
  * overwrite `trips/<tripId>/{data,live}.json`. Idempotent by key overwrite —
  * re-publishing a trip replaces it.
+ *
+ * Visibility guard (UNPUBLISH plan step 3, the critical bit): the ledger
+ * overlay is read FIRST. A hidden trip produces ZERO web writes — instead any
+ * residual `trips/<id>/*` objects are deleted and the trip leaves
+ * trips/index.json, so a stray publish (CLI, replayed Kafka batch, manual λ
+ * invoke) re-hides rather than re-exposes. Duplicate delivery stays a no-op:
+ * the residual delete finds nothing and the index `changed` gate skips the
+ * write.
  */
 export async function publishTrip(
   tripId: string,
   ports: PublishPorts,
   opts: BuildOptions = {},
-): Promise<PublishResult> {
+): Promise<PublishOutcome> {
+  const visibility = (await ports.loadVisibility?.(tripId)) ?? 'visible'
+  if (visibility === 'hidden') {
+    const deletedObjects = await ports.writer.deletePrefix(tripPathFor(tripId))
+    const { index, changed } = removeFromTripsIndex(
+      await ports.writer.getJson(TRIPS_INDEX_KEY),
+      tripId,
+    )
+    if (changed) await ports.writer.putJson(TRIPS_INDEX_KEY, index, TRIPS_INDEX_CACHE)
+    ports.log?.info('hidden — takedown enforced instead of publish', {
+      tripId,
+      deletedObjects,
+      indexUpdated: changed,
+    })
+    return { tripId, status: 'hidden', deletedObjects, indexUpdated: changed }
+  }
+
   const snapshot = await ports.source.load(tripId)
   const zones = await ports.loadZones()
 

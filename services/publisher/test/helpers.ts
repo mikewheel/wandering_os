@@ -38,17 +38,22 @@ export const north = (lat: number, m: number): number => lat + m * LAT_DEG_PER_M
 export interface MemoryWebWriter {
   putJson(key: string, body: unknown, cacheControl: string): Promise<void>
   getJson(key: string): Promise<unknown>
+  deletePrefix(prefix: string): Promise<number>
   /** every write in order — duplicates visible */
   puts: { key: string; body: unknown; cacheControl: string }[]
+  /** every deletePrefix call in order */
+  deletes: string[]
   /** last write per key */
   files: Map<string, unknown>
 }
 
 export function memoryWebWriter(): MemoryWebWriter {
   const puts: MemoryWebWriter['puts'] = []
+  const deletes: string[] = []
   const files = new Map<string, unknown>()
   return {
     puts,
+    deletes,
     files,
     async putJson(key, body, cacheControl) {
       puts.push({ key, body: structuredClone(body), cacheControl })
@@ -57,6 +62,17 @@ export function memoryWebWriter(): MemoryWebWriter {
     async getJson(key) {
       const body = files.get(key)
       return body === undefined ? null : structuredClone(body)
+    },
+    async deletePrefix(prefix) {
+      deletes.push(prefix)
+      let removed = 0
+      for (const key of [...files.keys()]) {
+        if (key.startsWith(prefix)) {
+          files.delete(key)
+          removed += 1
+        }
+      }
+      return removed
     },
   }
 }

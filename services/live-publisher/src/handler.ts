@@ -9,6 +9,7 @@ import {
 } from '@wos/shared'
 import {
   createArchiveTripSource,
+  createDdbVisibilityLoader,
   createDdbZoneLoader,
   createFallbackTripSource,
   createGraphTripSource,
@@ -66,6 +67,9 @@ export function depsFromEnv(
       loadZones: createDdbZoneLoader(ddb, zonesTable),
       assets: createS3AssetStore({ s3, assetsBucket, webBucket, skipExisting: true, log }),
       writer: createS3WebWriter(s3, webBucket),
+      // Takedown overlay (UNPUBLISH plan): hidden trips must never regenerate,
+      // even from replayed/duplicate Kafka batches.
+      loadVisibility: createDdbVisibilityLoader(ddb, ledgerTable),
       log,
     },
     markers: createDdbMarkerStore(ddb, ledgerTable),

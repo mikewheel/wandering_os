@@ -1,4 +1,5 @@
 import {
+  DeleteObjectsCommand,
   GetObjectCommand,
   ListObjectsV2Command,
   PutObjectCommand,
@@ -7,7 +8,7 @@ import {
 import { GetCommand, type DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb'
 import { zoneListSchema, type PrivacyZone } from '@wos/shared'
 import type { ArchiveReader } from './source.js'
-import type { WebWriter } from './core.js'
+import type { TripVisibility, WebWriter } from './core.js'
 
 /**
  * Server-side zone copy (PRD §4.6/§5.6): the same DDB item the zones λ
@@ -23,6 +24,23 @@ export function createDdbZoneLoader(
       new GetCommand({ TableName: table, Key: { pk: 'OWNER', sk: 'ZONES' } }),
     )
     return zoneListSchema.parse({ zones: result.Item?.zones ?? [] }).zones
+  }
+}
+
+/**
+ * TRIP#<id>/STATE.visibility from the ledger — the durable takedown overlay
+ * the trips API writes (UNPUBLISH plan). Absent item or absent flag = visible,
+ * so nothing existing changes.
+ */
+export function createDdbVisibilityLoader(
+  ddb: DynamoDBDocumentClient,
+  table: string,
+): (tripId: string) => Promise<TripVisibility> {
+  return async (tripId) => {
+    const result = await ddb.send(
+      new GetCommand({ TableName: table, Key: { pk: `TRIP#${tripId}`, sk: 'STATE' } }),
+    )
+    return result.Item?.visibility === 'hidden' ? 'hidden' : 'visible'
   }
 }
 
@@ -55,6 +73,29 @@ export function createS3WebWriter(s3: S3Client, bucket: string): WebWriter {
       } catch {
         return null // a corrupt object must never block a publish — rebuild instead
       }
+    },
+    async deletePrefix(prefix) {
+      // Takedown enforcement (UNPUBLISH plan step 2/3): list + batch-delete
+      // everything under trips/<id>/. Paginated so a photo-heavy trip clears
+      // in ListObjectsV2-page batches (≤ 1,000 keys — the DeleteObjects cap).
+      let deleted = 0
+      let token: string | undefined
+      do {
+        const page = await s3.send(
+          new ListObjectsV2Command({ Bucket: bucket, Prefix: prefix, ContinuationToken: token }),
+        )
+        const keys = (page.Contents ?? []).flatMap((object) =>
+          object.Key !== undefined ? [{ Key: object.Key }] : [],
+        )
+        if (keys.length > 0) {
+          await s3.send(
+            new DeleteObjectsCommand({ Bucket: bucket, Delete: { Objects: keys, Quiet: true } }),
+          )
+          deleted += keys.length
+        }
+        token = page.NextContinuationToken
+      } while (token)
+      return deleted
     },
   }
 }

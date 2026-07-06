@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import { mockClient } from 'aws-sdk-client-mock'
 import {
+  DeleteObjectsCommand,
   GetObjectCommand,
   ListObjectsV2Command,
   PutObjectCommand,
@@ -8,7 +9,12 @@ import {
 } from '@aws-sdk/client-s3'
 import { DynamoDBDocumentClient, GetCommand } from '@aws-sdk/lib-dynamodb'
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb'
-import { createDdbZoneLoader, createS3ArchiveReader, createS3WebWriter } from '../src/aws.js'
+import {
+  createDdbVisibilityLoader,
+  createDdbZoneLoader,
+  createS3ArchiveReader,
+  createS3WebWriter,
+} from '../src/aws.js'
 import { portsFromEnv, handler } from '../src/handler.js'
 
 const s3Mock = mockClient(S3Client)
@@ -68,6 +74,53 @@ describe('AWS adapters', () => {
     await expect(writer.getJson('trips/index.json')).rejects.toThrow('denied')
   })
 
+  it('web writer deletePrefix lists in pages and batch-deletes every object', async () => {
+    s3Mock
+      .on(ListObjectsV2Command)
+      .resolvesOnce({
+        Contents: [{ Key: 'trips/t/data.json' }, { Key: 'trips/t/live.json' }],
+        NextContinuationToken: 'more',
+      })
+      .resolvesOnce({ Contents: [{ Key: 'trips/t/assets/e1.jpg' }] })
+    s3Mock.on(DeleteObjectsCommand).resolves({})
+
+    const writer = createS3WebWriter(s3, 'web')
+    await expect(writer.deletePrefix('trips/t/')).resolves.toBe(3)
+
+    const lists = s3Mock.commandCalls(ListObjectsV2Command)
+    expect(lists[0]!.args[0].input).toMatchObject({ Bucket: 'web', Prefix: 'trips/t/' })
+    const deletes = s3Mock.commandCalls(DeleteObjectsCommand)
+    expect(deletes).toHaveLength(2) // one batch per listed page
+    expect(deletes[0]!.args[0].input.Delete?.Objects).toEqual([
+      { Key: 'trips/t/data.json' },
+      { Key: 'trips/t/live.json' },
+    ])
+    expect(deletes[1]!.args[0].input.Delete?.Objects).toEqual([{ Key: 'trips/t/assets/e1.jpg' }])
+  })
+
+  it('web writer deletePrefix is a no-op when nothing matches', async () => {
+    s3Mock.on(ListObjectsV2Command).resolves({ Contents: [] })
+    const writer = createS3WebWriter(s3, 'web')
+    await expect(writer.deletePrefix('trips/none/')).resolves.toBe(0)
+    expect(s3Mock.commandCalls(DeleteObjectsCommand)).toHaveLength(0)
+  })
+
+  it('visibility loader reads TRIP#<id>/STATE — hidden flag, else visible', async () => {
+    const load = createDdbVisibilityLoader(ddb, 'ledger-table')
+    ddbMock.on(GetCommand).resolves({ Item: { pk: 'TRIP#t1', sk: 'STATE', visibility: 'hidden' } })
+    await expect(load('t1')).resolves.toBe('hidden')
+    const key = ddbMock.commandCalls(GetCommand)[0]!.args[0].input
+    expect(key).toMatchObject({ TableName: 'ledger-table', Key: { pk: 'TRIP#t1', sk: 'STATE' } })
+
+    // absent flag = visible (UNPUBLISH plan: default is visible)
+    ddbMock.on(GetCommand).resolves({ Item: { pk: 'TRIP#t1', sk: 'STATE', status: 'live' } })
+    await expect(load('t1')).resolves.toBe('visible')
+
+    // unknown trip = visible: existence is the API's 404 concern, not the guard's
+    ddbMock.on(GetCommand).resolves({})
+    await expect(load('t1')).resolves.toBe('visible')
+  })
+
   it('archive reader paginates and yields only event.json keys', async () => {
     s3Mock
       .on(ListObjectsV2Command)
@@ -120,5 +173,11 @@ describe('publisher λ wiring (manual invoke, PRD §9.2)', () => {
 
   it('the handler demands a tripId', async () => {
     await expect(handler({})).rejects.toThrow('tripId')
+  })
+
+  it('wires the visibility guard whenever the ledger table is configured', () => {
+    const env = { ...base, WOS_ARCHIVE_BUCKET: 'archive' }
+    expect(portsFromEnv(env).loadVisibility).toBeUndefined()
+    expect(portsFromEnv({ ...env, WOS_LEDGER_TABLE: 'ledger' }).loadVisibility).toBeDefined()
   })
 })

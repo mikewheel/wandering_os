@@ -138,6 +138,7 @@ describe('S3-archive TripSource (PRD §9.2: publishing never requires the graph)
       src: `assets/${eid(5)}.jpg`,
       w: 1600,
     })
+    if (result.status === 'hidden') throw new Error('trip unexpectedly hidden')
     expect(result.assetsPublished).toBe(1)
     // cache semantics ride the objects too, not just CloudFront behaviors
     expect(writer.puts.find((p) => p.key.endsWith('live.json'))?.cacheControl).toContain('no-cache')

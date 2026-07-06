@@ -53,19 +53,24 @@ export {
   publishTrip,
   tripPathFor,
   type BuildOptions,
+  type HiddenTripResult,
   type LiveStatsInput,
+  type PublishOutcome,
   type PublishPorts,
   type PublishResult,
   type PublishedTripFiles,
+  type TripVisibility,
   type WebWriter,
 } from './core.js'
 export {
   TRIPS_INDEX_CACHE,
   TRIPS_INDEX_KEY,
   parseTripsIndex,
+  removeFromTripsIndex,
   upsertTripsIndex,
 } from './tripsIndex.js'
 export {
+  createDdbVisibilityLoader,
   createDdbZoneLoader,
   createS3ArchiveReader,
   createS3WebWriter,
