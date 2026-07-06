@@ -10,6 +10,7 @@ import { sharpLinuxBundling } from './bundling.js'
 import * as iam from 'aws-cdk-lib/aws-iam'
 import * as cloudwatch from 'aws-cdk-lib/aws-cloudwatch'
 import { applyStandardTags } from './tags.js'
+import { lambdaLogGroup } from './logging.js'
 import { servicesDir } from './bus-stack.js'
 import type { WosConfig } from './config.js'
 import type { CoreStack } from './core-stack.js'
@@ -197,6 +198,7 @@ export class WebStack extends Stack {
       timeout: Duration.minutes(5), // a photo-heavy trip re-encodes everything
       memorySize: 1536, // sharp is CPU-bound; memory buys vCPU
       bundling,
+      logGroup: lambdaLogGroup(this, 'PublisherLogs'),
       environment,
     })
     this.blogBucket.grantWrite(this.publisherFn)
@@ -213,6 +215,7 @@ export class WebStack extends Stack {
       timeout: Duration.minutes(2),
       memorySize: 1536,
       bundling,
+      logGroup: lambdaLogGroup(this, 'LivePublisherLogs'),
       environment: {
         ...environment,
         WOS_LEDGER_TABLE: props.core.ledgerTable.tableName, // TRIP#<id>/PUBLISH marker

@@ -7,6 +7,7 @@ import * as lambda from 'aws-cdk-lib/aws-lambda'
 import * as secretsmanager from 'aws-cdk-lib/aws-secretsmanager'
 import { NodejsFunction, OutputFormat, type NodejsFunctionProps } from 'aws-cdk-lib/aws-lambda-nodejs'
 import { applyStandardTags } from './tags.js'
+import { lambdaLogGroup } from './logging.js'
 import { servicesDir } from './bus-stack.js'
 import type { WosConfig } from './config.js'
 import type { CoreStack } from './core-stack.js'
@@ -94,6 +95,7 @@ export class McpStack extends Stack {
       timeout: Duration.seconds(29), // tools cap graph queries at 10 s (§7.1)
       memorySize: 512,
       bundling,
+      logGroup: lambdaLogGroup(this, 'McpLogs'),
       environment,
       // a public endpoint must not be able to soak the account's concurrency
       // (or the fixed-capacity graph) — WAF rate rules are the front line,
