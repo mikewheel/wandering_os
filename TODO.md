@@ -67,10 +67,11 @@ correctness/privacy follow-ups · **P2** enhancements & nice-to-haves.
   `ZoneFilter`, maskTo-zones-upload-instead-of-drop, per-zone-tolerant
   decoding, and a version guard so a stale PUT can't clobber server zones.
   _Source: report S1/S2._
-- [ ] **T-12 · P2 · Wire the coverage gates into CI.** The thresholds are
+- [x] **T-12 · P2 · Wire the coverage gates into CI.** The thresholds are
   declared CI-blocking but `backend.yml` runs `npm test` without
   `--coverage`; `services/shared` is already under its own 80% gate on main.
   Add `--coverage` and backfill a `graph.ts` test. _Source: report S11._
+  (coverage gates run in CI — backend.yml --coverage; verified 2026-07-06)
 
 ## Product decisions for deferred enhancements
 

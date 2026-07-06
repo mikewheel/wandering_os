@@ -35,7 +35,8 @@ bootstrap-flink-jar:
 bootstrap-deploy-backend *ARGS:
     bootstrap/deploy-backend.sh {{ARGS}}
 
-# Fill the Confluent / AuraDB / Anthropic secrets, then redeploy their stacks
+# Fill the Confluent / AuraDB / Anthropic secrets (no redeploy — Lambdas
+# resolve secret values from their ARNs at cold start, so a write is enough)
 bootstrap-secrets:
     bootstrap/put-secrets.sh
 

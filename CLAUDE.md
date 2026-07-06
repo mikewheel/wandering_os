@@ -14,7 +14,9 @@ task.
   `{id, type, createdAt, text?, metadata?, blob?}` with the binary multipart
   part named `blob` and legacy type names (`locationStream`, `sensorSnapshot`,
   `llm`, `video`). The PRD's §3.2 sketch is normative for the canonical
-  envelope; the fixtures are normative for what the shipped app actually sends.
+  envelope; the fixtures are normative for what the *v0.1.0* app sent (today's
+  app sends the canonical envelope with the binary part named `attachment`,
+  but the legacy shape stays accepted forever).
 - Device `createdAt` is authoritative for ordering; the graph-writer splice
   path must keep both spines (NEXT, TRACK) correct for out-of-order arrivals.
 - Friend-facing surfaces (MCP, published pages, live.json) never expose device
