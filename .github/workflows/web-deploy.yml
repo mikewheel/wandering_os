@@ -1,46 +1,16 @@
-name: web
+name: web · DEPLOY (S3 sync + CloudFront)
 on:
-  workflow_dispatch: {} # first publish / republishes without a code push
-  pull_request:
-    paths: ["web/**", ".github/workflows/web.yml"]
-  push:
-    branches: [main]
-    paths: ["web/**", ".github/workflows/web.yml"]
+  workflow_dispatch: {} # manual publish/republish — no longer auto-runs on merge
 permissions:
   id-token: write
   contents: read
 concurrency:
-  group: web
+  group: web-deploy
   cancel-in-progress: false
 jobs:
-  test:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-      - run: npm ci
-      - run: npm test --workspace web --if-present
-      - run: npm run build --workspace web --if-present
-  e2e:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-      - run: npm ci
-      - run: npx playwright install --with-deps chromium
-        working-directory: web
-      # Playwright's webServer builds + serves vite preview against the
-      # committed fixtures (PRD §13/§15 web row).
-      - run: npm run test:e2e --workspace web
   deploy:
+    # Dispatch defaults to --ref main, satisfying the guard and the OIDC trust.
     if: github.ref == 'refs/heads/main' && vars.WOS_DEPLOY_ROLE != ''
-    needs: [test, e2e]
     environment: prod
     runs-on: ubuntu-latest
     steps:
