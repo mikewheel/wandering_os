@@ -3,13 +3,14 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Wandering OS ingest API: /v1/produce, /v1/consume, /v1/privacy-zones, /v1/health",
+  "description": "Wandering OS ingest API: /v1/produce, /v1/consume, /v1/privacy-zones, /v1/live, /v1/health",
   "scripts": {
     "test": "vitest run",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
     "@aws-sdk/client-dynamodb": "^3.700.0",
+    "@aws-sdk/client-kinesis-analytics-v2": "^3.700.0",
     "@aws-sdk/client-s3": "^3.700.0",
     "@aws-sdk/client-ssm": "^3.700.0",
     "@aws-sdk/lib-dynamodb": "^3.700.0",
