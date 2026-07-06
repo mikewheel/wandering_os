@@ -1,0 +1,85 @@
+%% Twin of Lucid "WOS Identity and Access" page 1
+%% Human and machine identities: operator laptop + GitHub OIDC on the left,
+%% the 5 Secrets Manager secrets + 2 SSM params in the middle, and every
+%% Lambda that reads them (ARN-in-env cold-start resolution, PR #37).
+%% Flowchart (not architecture-beta) because the Lucid page labels all 20 edges
+%% and architecture-beta has no edge labels. AWS nodes use logos:aws-* icons.
+%% Render: npx -y @mermaid-js/mermaid-cli -i iam-identities.mmd -o iam-identities.svg --iconPacks @iconify-json/logos
+%%{init: {"layout": "elk", "elk": {"nodePlacementStrategy": "NETWORK_SIMPLEX"}}}%%
+flowchart LR
+
+  op["Mike - operator laptop<br/>AWS profile wandering_os<br/>account 458443189947 (us-east-1)"]
+  gha["GitHub Actions<br/>(workflows on main)"]
+
+  prnote["Secret-resolution pattern (PR #37):<br/>Lambda env vars carry ARNs / parameter names<br/>(WOS_*_SECRET_ARN, WOS_TOKENS_PARAM), never values.<br/>services/shared resolves them at cold start, 5-minute cache.<br/>Rotation = write the new secret value; no redeploy."]
+
+  subgraph aws["AWS cloud (account 458443189947)"]
+    direction LR
+
+    subgraph apiGrp["wos-api Lambdas (WosApiStack)"]
+      produce@{ icon: "logos:aws-lambda", form: "square", label: "ProduceFn", pos: "b", h: 48 }
+      consume@{ icon: "logos:aws-lambda", form: "square", label: "ConsumeFn", pos: "b", h: 48 }
+      zones@{ icon: "logos:aws-lambda", form: "square", label: "ZonesFn", pos: "b", h: 48 }
+    end
+    health@{ icon: "logos:aws-lambda", form: "square", label: "HealthFn - no auth, reads no secrets", pos: "b", h: 48 }
+    mcp@{ icon: "logos:aws-lambda", form: "square", label: "McpFn (WosMcpStack)", pos: "b", h: 48 }
+    pub@{ icon: "logos:aws-lambda", form: "square", label: "PublisherFn (on-demand)", pos: "b", h: 48 }
+    resp@{ icon: "logos:aws-lambda", form: "square", label: "ResponderFn (bot)", pos: "b", h: 48 }
+    subgraph kafkaGrp["Kafka ESM consumers"]
+      archiver@{ icon: "logos:aws-lambda", form: "square", label: "ArchiverFn", pos: "b", h: 48 }
+      gw@{ icon: "logos:aws-lambda", form: "square", label: "GraphWriterFn", pos: "b", h: 48 }
+      lp@{ icon: "logos:aws-lambda", form: "square", label: "LivePublisherFn", pos: "b", h: 48 }
+    end
+
+    tokens@{ icon: "logos:aws-systems-manager", form: "square", label: "/wos/tokens - token-hash allowlist (SSM String param, WOS_TOKENS_PARAM)", pos: "b", h: 48 }
+    ov@{ icon: "logos:aws-secrets-manager", form: "square", label: "OriginVerify secret (WosMcpStack) - also baked into CloudFront config at deploy", pos: "b", h: 48 }
+    conf@{ icon: "logos:aws-secrets-manager", form: "square", label: "ConfluentSecret (WosBusStack) - Kafka API key - WOS_KAFKA_SECRET_ARN", pos: "b", h: 48 }
+    anth@{ icon: "logos:aws-secrets-manager", form: "square", label: "AnthropicApiKey (WosBotStack) - WOS_ANTHROPIC_SECRET_ARN", pos: "b", h: 48 }
+    aura@{ icon: "logos:aws-secrets-manager", form: "square", label: "AuraSecret (WosGraphStack) - neo4j uri/user/password - WOS_GRAPH_SECRET_ARN", pos: "b", h: 48 }
+    ot@{ icon: "logos:aws-secrets-manager", form: "square", label: "OwnerToken (WosBotStack) - bot's raw bearer token - WOS_OWNER_TOKEN_SECRET_ARN", pos: "b", h: 48 }
+
+    role@{ icon: "logos:aws-iam", form: "square", label: "wos-github-deploy (IAM role) - trust: repo main / env prod", pos: "b", h: 48 }
+    cdk@{ icon: "logos:aws-iam", form: "square", label: "cdk-* bootstrap roles", pos: "b", h: 48 }
+    kbparam@{ icon: "logos:aws-systems-manager", form: "square", label: "/wos/kafka/bootstrap (SSM String)", pos: "b", h: 48 }
+  end
+
+  legend["Legend: AWS icons = AWS resources (label names the exact resource).<br/>Blue box = operator (person). Dark box = GitHub. Yellow = note.<br/>Arrows point from reader/assumer to the credential or role.<br/>Generated 2026-07-06 from repo state."]
+
+  %% Operator laptop
+  op -- "mint / list / revoke (PutParameter)" --> tokens
+  op -- "bootstrap-secrets: put-secret-value" --> conf
+  op -- "bootstrap-secrets: put-secret-value" --> anth
+  op -- "bootstrap-secrets: put-secret-value" --> aura
+  op -- "bootstrap-responder-token: mint + store raw" --> ot
+
+  %% GitHub Actions OIDC
+  gha -- "OIDC AssumeRoleWithWebIdentity" --> role
+  role -- "sts:AssumeRole - cdk deploy --all" --> cdk
+  role -- "ssm:GetParameter (CI vars)" --> kbparam
+
+  %% Lambdas reading credentials (ARN in env, resolve at cold start)
+  apiGrp -- "load hash allowlist (5-min cache)" --> tokens
+  produce -- "resolve at boot (SASL)" --> conf
+  mcp -- "load allowlist (5-min cache)" --> tokens
+  mcp -- "resolve at boot - x-origin-verify" --> ov
+  mcp -- "resolve at boot - graph reads" --> aura
+  kafkaGrp -- "ESM BASIC_AUTH" --> conf
+  kafkaGrp -- "GraphWriter + LivePublisher: resolve at boot" --> aura
+  pub -- "resolve at boot - graph reads" --> aura
+  resp -- "ESM BASIC_AUTH (bot jobs)" --> conf
+  resp -- "resolve at boot" --> anth
+  resp -- "resolve at boot - graph reads" --> aura
+  resp -- "resolve at boot - bot bearer token" --> ot
+
+  %% Invisible anchors for floating nodes
+  health ~~~ ov
+  prnote ~~~ tokens
+  kbparam ~~~ legend
+
+  style op fill:#1168BD,stroke:#0E4E8B,stroke-width:2px,color:#FFFFFF
+  style gha fill:#24292E,stroke:#000000,stroke-width:2px,color:#FFFFFF
+  style prnote fill:#FFFBE6,stroke:#C9B458,stroke-width:1px
+  style legend fill:#FFFBE6,stroke:#C9B458,stroke-width:1px
+  style aws fill:#FAFAFA,stroke:#888888,stroke-width:2px
+  style apiGrp fill:#FFFFFF,stroke:#888888,stroke-width:1.5px,stroke-dasharray:4
+  style kafkaGrp fill:#FFFFFF,stroke:#888888,stroke-width:1.5px,stroke-dasharray:4

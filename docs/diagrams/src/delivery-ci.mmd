@@ -1,0 +1,40 @@
+%% Twin of Lucid "WOS Delivery Paths" page 1
+%% Every-merge CI path. Flowchart (not architecture-beta) because the Lucid page
+%% labels every edge and architecture-beta has no edge labels. AWS nodes use logos:aws-* icons.
+flowchart TB
+  laptop["Developer laptop (operator)"]
+  repo@{ icon: "logos:github-icon", form: "square", label: "GitHub repository", pos: "b", h: 50 }
+
+  subgraph ci["GitHub Actions (CI)"]
+    wfBackend["backend.yml<br/>npm test + cdk synth on PR<br/>on main: cdk deploy --all + smoke test"]
+    wfWeb["web.yml<br/>vitest + Playwright + vite build<br/>on main: S3 sync + CloudFront invalidation"]
+    wfFlink["flink.yml<br/>Gradle tests<br/>on main: build shadow JAR, upload to artifacts bucket"]
+    wfApp["app.yml (macOS runner)<br/>simulator build + unit tests<br/>never deploys"]
+  end
+
+  subgraph aws["AWS cloud"]
+    role@{ icon: "logos:aws-iam", form: "square", label: "wos-github-deploy", pos: "b", h: 50 }
+    ssm@{ icon: "logos:aws-systems-manager", form: "square", label: "/wos/kafka/bootstrap", pos: "b", h: 50 }
+    cfn@{ icon: "logos:aws-cloudformation", form: "square", label: "all Wos* stacks", pos: "b", h: 50 }
+    api@{ icon: "logos:aws-api-gateway", form: "square", label: "/v1/produce", pos: "b", h: 50 }
+    ledger@{ icon: "logos:aws-dynamodb", form: "square", label: "ledger table", pos: "b", h: 50 }
+    webbucket@{ icon: "logos:aws-s3", form: "square", label: "web bucket", pos: "b", h: 50 }
+    cfdist@{ icon: "logos:aws-cloudfront", form: "square", label: "web distribution", pos: "b", h: 50 }
+    artifacts@{ icon: "logos:aws-s3", form: "square", label: "artifacts bucket", pos: "b", h: 50 }
+  end
+
+  laptop -- "push / merge PR" --> repo
+  repo -- "on main: services/, infra/, tools/" --> wfBackend
+  repo -- "on main: web/" --> wfWeb
+  repo -- "on main: flink/" --> wfFlink
+  repo -- "PR + push: app/" --> wfApp
+  wfBackend -- "assume via OIDC" --> role
+  wfBackend -- "read broker, re-pass as -c context" --> ssm
+  wfBackend -- "cdk deploy --all" --> cfn
+  wfBackend -- "smoke: POST fixture event" --> api
+  wfBackend -- "smoke: poll graphed + delete" --> ledger
+  wfWeb -- "assume via OIDC" --> role
+  wfWeb -- "s3 sync web/dist (exclude trips/*)" --> webbucket
+  wfWeb -- "create invalidation /*" --> cfdist
+  wfFlink -- "assume via OIDC" --> role
+  wfFlink -- "upload wos-stream-intelligence-all.jar" --> artifacts

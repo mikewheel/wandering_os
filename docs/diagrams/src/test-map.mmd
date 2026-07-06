@@ -1,0 +1,116 @@
+%% Twin of Lucid "WOS Test Map" page 1.
+%% Render: npx -y @mermaid-js/mermaid-cli -i test-map.mmd -o test-map.svg --iconPacks @iconify-json/logos
+flowchart TB
+
+    ciBackend["GitHub Actions: backend.yml test job<br/>ubuntu runner (Docker available)<br/>typecheck + vitest, all workspaces"]
+    cdkSynth["CDK synth check<br/>cdk synth --quiet (infra)"]
+    ciFlink["GitHub Actions: flink.yml test job<br/>ubuntu runner, Java 17 Temurin"]
+    ciWeb["GitHub Actions: web.yml<br/>unit test job + e2e job<br/>(both gate the web deploy)"]
+    ciApp["GitHub Actions: app.yml build job<br/>macOS runner, newest installed Xcode"]
+
+    subgraph vitestC["vitest suites - npm workspaces (TypeScript, TDD)"]
+        direction TB
+        sShared["services/shared - 11 files<br/>envelope golden, schema, kafka,<br/>zones, tokens, secrets<br/>needs: Docker"]
+        sApi["services/api - 3 files<br/>produce golden fixtures, duplicate<br/>POST returns 202, zones API"]
+        sInfra["infra - 2 files<br/>synth: FinOps + tags on all 10<br/>stacks, sharp linux bundling"]
+        sGw["services/graph-writer - 4 files<br/>duplicate no-op, labels,<br/>splice property (int)<br/>needs: Docker"]
+        sMcp["services/mcp - 11 files<br/>scrub (100% branch), cypher<br/>guard, auth, rate limit, july4 int<br/>needs: Docker"]
+        sPub["services/publisher - 8 files<br/>data.json contract, scrub,<br/>EXIF strip, golden.int<br/>needs: Docker + exiftool"]
+        sArch["services/archiver - 1 file<br/>duplicate = clean overwrite,<br/>poison record to DLT"]
+        sLp["services/live-publisher - 5 files<br/>duplicate regenerates once,<br/>debounce, live_stats parsing"]
+        sResp["services/responder - 10 files<br/>duplicate reply byte-identical,<br/>mocked Anthropic, reply cap"]
+        sTools["tools - 8 files<br/>replay, mint/list/revoke-token,<br/>import-photos EXIF plan<br/>needs: exiftool"]
+        sWeb["web - 8 unit files<br/>brush-link zero drift, config,<br/>colors, owner mode"]
+    end
+
+    goldenFix["Golden legacy fixtures<br/>services/shared/fixtures<br/>real v0.1.0 payloads, parse forever"]
+    redpanda["Redpanda testcontainer<br/>Docker: redpanda v24.2.4"]
+    neo4j["Neo4j 5 testcontainer<br/>Docker (or external via<br/>WOS_GRAPH_URI)"]
+    exiftool["exiftool binary<br/>local machines only -<br/>tests self-skip when missing"]
+    depsT["Local test dependencies (suites self-skip when absent)"]
+
+    gradle["Gradle JUnit 5 + Flink MiniCluster<br/>7 test classes: stays, late batches,<br/>live stats, serde - no Docker"]
+    playwright["Playwright + Chromium<br/>web/e2e/viewer.spec.ts<br/>(WebGL via swiftshader)"]
+    appTest["xcodebuild + iOS Simulator<br/>XCTest, 6 files: golden envelope<br/>JSON, zones, batching, trips"]
+    vite["vite preview server<br/>port 4173, no backend needed"]
+    webFixtures["Committed viewer fixtures<br/>web/public/fixtures<br/>sf-archived / sf-live"]
+
+    covPanel["Coverage gates (PRD 15, CI-blocking):<br/>backend.yml passes --coverage, so<br/>vitest thresholds fail the build.<br/>services: 80% lines on src files<br/>100% branch: shared envelope.ts,<br/>mcp + publisher scrub.ts, labels.ts<br/>infra / tools / web: no thresholds<br/>iOS app: no coverage measured"]
+    gapPanel["GAP: exiftool is never installed in CI,<br/>so the EXIF-strip proof self-skips in<br/>every CI run. PRD 15 promises vitest<br/>+ exiftool in CI. Fix: apt-get install<br/>libimage-exiftool-perl in backend.yml"]
+
+    ciDeploy["GitHub Actions: backend.yml deploy job<br/>main only, after tests green<br/>cdk deploy --all via OIDC"]
+    smoke["Post-deploy smoke<br/>tools/src/smoke.ts<br/>the only test touching real AWS"]
+
+    subgraph awsC["AWS live account - touched by the smoke test only"]
+        direction TB
+        apigw@{ icon: "logos:aws-api-gateway", form: "square", label: "Ingest API<br/>API Gateway + Lambda", pos: "b", h: 60 }
+        ddb@{ icon: "logos:aws-dynamodb", form: "square", label: "Event ledger<br/>DynamoDB", pos: "b", h: 60 }
+        mcpFn@{ icon: "logos:aws-lambda", form: "square", label: "MCP endpoint<br/>Lambda behind CloudFront", pos: "b", h: 60 }
+    end
+
+    legend["Legend - dark: GitHub Actions CI jobs | blue: vitest suites |<br/>purple border: duplicate-delivery test (Kafka at-least-once) |<br/>needs Docker / needs exiftool noted on suites | green: test runtimes |<br/>yellow: golden fixtures / coverage gates | red: known gap |<br/>AWS icons: live account (post-deploy smoke only).<br/>Generated 2026-07-06 from repo state"]
+
+    %% edges (order fixed: gap edge is linkStyle 16)
+    ciBackend -- "npm test --workspaces -- --coverage" --> vitestC
+    ciBackend -- "then" --> cdkSynth
+    ciWeb -- "npm run test:e2e" --> playwright
+    playwright -- "browser tests on :4173" --> vite
+    vite -- "serves fixture trips" --> webFixtures
+    ciFlink -- "./gradlew test" --> gradle
+    ciApp -- "xcodebuild test, no signing" --> appTest
+    vitestC -- "golden parse (shared + api)" --> goldenFix
+    gradle -- "same fixtures parsed in Java" --> goldenFix
+    vitestC -- "kafka.int round trip" --> redpanda
+    vitestC -- "graph int tests (3 pkgs)" --> neo4j
+    vitestC -- "EXIF-strip + import tests" --> exiftool
+    ciDeploy -- "npm run smoke -w tools" --> smoke
+    smoke -- "POST /v1/produce fixture event" --> apigw
+    smoke -- "polls ledger for graphedAt" --> ddb
+    smoke -- "get_event assertion (optional)" --> mcpFn
+    gapPanel -. "flags" .-> exiftool
+
+    %% invisible edges for layout only
+    sShared ~~~ sGw
+    sGw ~~~ sArch
+    sArch ~~~ sTools
+    sApi ~~~ sMcp
+    sMcp ~~~ sLp
+    sLp ~~~ sWeb
+    sInfra ~~~ sPub
+    sPub ~~~ sResp
+    appTest ~~~ covPanel
+    covPanel ~~~ gapPanel
+    redpanda ~~~ depsT
+    depsT ~~~ ciDeploy
+    mcpFn ~~~ legend
+
+    linkStyle 16 stroke:#B85450,stroke-width:2px
+
+    classDef ci fill:#24292E,stroke:#24292E,color:#FFFFFF
+    classDef synth fill:#E8E8E8,stroke:#666666
+    classDef runtime fill:#D5E8D4,stroke:#82B366
+    classDef suite fill:#DAE8FC,stroke:#6C8EBF
+    classDef dup fill:#E1D5E7,stroke:#9673A6,stroke-width:3px
+    classDef fixture fill:#FFF2CC,stroke:#D6B656
+    classDef kafka fill:#231F20,stroke:#231F20,color:#FFFFFF
+    classDef neo fill:#018BFF,stroke:#0166BB,color:#FFFFFF
+    classDef exif fill:#FCE4EC,stroke:#E75480
+    classDef gap fill:#F8CECC,stroke:#B85450,stroke-width:3px
+    classDef plain fill:#F5F5F5,stroke:#666666
+    classDef note fill:#FFFFFF,stroke:#999999,stroke-dasharray:4 3
+
+    class ciBackend,ciFlink,ciWeb,ciApp,ciDeploy ci
+    class cdkSynth synth
+    class gradle,playwright,appTest,vite,smoke runtime
+    class sShared,sInfra,sMcp,sPub,sTools,sWeb suite
+    class sApi,sGw,sArch,sLp,sResp dup
+    class goldenFix,covPanel fixture
+    class redpanda kafka
+    class neo4j neo
+    class exiftool exif
+    class gapPanel gap
+    class webFixtures plain
+    class legend,depsT note
+
+    style vitestC fill:#F0F4FA,stroke:#6C8EBF,stroke-width:2px
+    style awsC fill:#FFFFFF,stroke:#232F3E,stroke-width:2px

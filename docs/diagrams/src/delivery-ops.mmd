@@ -1,0 +1,81 @@
+%% Twin of Lucid "WOS Delivery Paths" page 2
+%% First-deploy bootstrap sequence (8 scripts, 9 steps - ci-vars runs twice),
+%% day-2 laptop ops, and three disconnected local dev islands with the GAP note.
+%% Render: npx -y @mermaid-js/mermaid-cli -i delivery-ops.mmd -o out.svg --iconPacks @iconify-json/logos
+flowchart TD
+    subgraph bootc["First deploy / break-glass — just bootstrap-* (8 scripts, 9 steps)"]
+        s1["1. bootstrap-preflight<br/>check node 22+, npm, just, AWS creds (account guard), gh auth"]
+        s2["2. bootstrap-deploy-core<br/>cdk bootstrap; deploy WosCoreStack + WosCiStack (OIDC deploy role)"]
+        s3["3. bootstrap-ci-vars<br/>copy stack outputs to GitHub repo variables"]
+        s4["4. bootstrap-flink-jar<br/>dispatch flink.yml so the JAR lands in the artifacts bucket first"]
+        s5["5. bootstrap-deploy-backend<br/>cdk deploy --all -c confluentBootstrap (stored in SSM /wos/kafka/bootstrap)"]
+        s6["6. bootstrap-ci-vars (again)<br/>pick up outputs from the new stacks"]
+        s7["7. bootstrap-secrets<br/>write Confluent, AuraDB, Anthropic secret values"]
+        s8["8. bootstrap-responder-token<br/>mint bot owner token, redeploy WosBotStack"]
+        s9["9. bootstrap-smoke<br/>POST fixture event, poll ledger until graphed, clean up"]
+    end
+
+    gh2@{ icon: "logos:github-icon", form: "square", label: "GitHub repo + Actions (variables, workflow dispatch)", pos: "b", h: 60 }
+
+    subgraph awsc2["AWS Cloud"]
+        cfn2@{ icon: "logos:aws-cloudformation", form: "square", label: "CloudFormation — all Wos* stacks", pos: "b", h: 60 }
+        sec2@{ icon: "logos:aws-secrets-manager", form: "square", label: "Secrets Manager — Kafka, graph, Anthropic, bot-token secrets", pos: "b", h: 60 }
+        api2@{ icon: "logos:aws-api-gateway", form: "square", label: "API Gateway — /v1/produce", pos: "b", h: 60 }
+        led2@{ icon: "logos:aws-dynamodb", form: "square", label: "DynamoDB — ledger table", pos: "b", h: 60 }
+        msf2@{ icon: "logos:aws-kinesis", form: "square", label: "Managed Flink — wos-stream-intelligence", pos: "b", h: 60 }
+        ce2@{ icon: "logos:aws", form: "square", label: "Cost Explorer", pos: "b", h: 60 }
+    end
+
+    subgraph day2c["Day-2 ops (operator laptop)"]
+        live["just live-up / just live-down<br/>start / stop the Managed Flink app (graceful stop takes a savepoint)"]
+        cost["just cost-report<br/>last 30 days grouped by stack tag"]
+        flash["just flash<br/>xcodebuild + devicectl install on USB iPhone"]
+    end
+
+    iphone@{ icon: "logos:apple", form: "square", label: "iPhone (physical device)", pos: "b", h: 60 }
+
+    subgraph islandsc["Local dev islands — no full local stack"]
+        webIsland["web viewer dev<br/>npm run dev, fixture trips only"]
+        composeIsland["flink/dev/docker-compose.yml<br/>Redpanda :19092 + Flink 1.20 (Java 11); topics wos.events.v1, wos.derived.v1"]
+        mockIsland["tools/mock_server.py<br/>Python, :8080, saves blobs to ./received_blobs/"]
+        gapnote["GAP: no produce -> Kafka -> consumers -> graph path runs locally end-to-end.<br/>The three islands do not connect; testcontainer integration tests (Neo4j + Redpanda) are the substitute.<br/>Dev compose does not create wos.bot.jobs.v1."]
+    end
+
+    legend2["Legend: yellow numbered boxes = just bootstrap-* recipes in run order (8 scripts, 9 steps — ci-vars runs twice).<br/>GitHub mark = GitHub. AWS icons = deployed resources. Orange = day-2 laptop ops.<br/>Green/purple/blue = local dev islands. Red = gap. All bootstrap scripts enforce account 458443189947.<br/>Generated 2026-07-06 from repo state."]
+
+    s1 --> s2 --> s3 --> s4 --> s5 --> s6 --> s7 --> s8 --> s9
+
+    s2 -- "deploy WosCoreStack + WosCiStack" --> cfn2
+    s3 -- "set repo variables" --> gh2
+    s4 -- "dispatch flink.yml" --> gh2
+    s5 -- "cdk deploy --all -c confluentBootstrap" --> cfn2
+    s6 -- "set repo variables (again)" --> gh2
+    s7 -- "put-secret-value x3" --> sec2
+    s8 -- "fill bot token secret" --> sec2
+    s9 -- "smoke: POST fixture event" --> api2
+    s9 -- "smoke: poll graphed, delete row" --> led2
+    live -- "start / stop application" --> msf2
+    cost -- "query costs by stack tag" --> ce2
+    flash -- "build + install (devicectl)" --> iphone
+    iphone -- "POST /produce, GET /consume (LAN)" --> mockIsland
+
+    style bootc fill:#ffffff,stroke:#888888
+    style awsc2 fill:#ffffff,stroke:#888888
+    style day2c fill:#ffffff,stroke:#888888
+    style islandsc fill:#ffffff,stroke:#888888
+
+    classDef step fill:#fff9c4,stroke:#b7a300,color:#333
+    classDef day2 fill:#ffe0b2,stroke:#e65100,color:#333
+    classDef gap fill:#ffcdd2,stroke:#c62828,color:#7f1d1d,stroke-width:2px
+    classDef islandWeb fill:#c8e6c9,stroke:#2e7d32,color:#333
+    classDef islandCompose fill:#e1bee7,stroke:#6a1b9a,color:#333
+    classDef islandMock fill:#bbdefb,stroke:#1565c0,color:#333
+    classDef legend fill:#ffffff,stroke:#999999,color:#555
+
+    class s1,s2,s3,s4,s5,s6,s7,s8,s9 step
+    class live,cost,flash day2
+    class gapnote gap
+    class webIsland islandWeb
+    class composeIsland islandCompose
+    class mockIsland islandMock
+    class legend2 legend

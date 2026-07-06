@@ -1,0 +1,51 @@
+%% Twin of Lucid "WOS C4-3 Stacks - MCP Bot Web DNS" page 2
+%% Flowchart with logos icons (not architecture-beta) so the 11 labeled edges
+%% of the Lucid page survive. Render with:
+%%   npx -y @mermaid-js/mermaid-cli -i stack-bot.mmd -o stack-bot.svg --iconPacks @iconify-json/logos
+%%{init: {"layout": "elk", "elk": {"nodePlacementStrategy": "NETWORK_SIMPLEX"}}}%%
+flowchart LR
+
+  kafka@{ icon: "logos:kafka-icon", form: "square", label: "Confluent Cloud Kafka topic wos.bot.jobs.v1", h: 48 }
+
+  subgraph busstack["WosBusStack"]
+    direction TB
+    dlq@{ icon: "logos:aws-sqs", form: "square", label: "wos-events-dlt DLQ", h: 48 }
+  end
+
+  subgraph botstack["WosBotStack (infra/lib/bot-stack.ts)"]
+    direction TB
+    alarm@{ icon: "logos:aws-cloudwatch", form: "square", label: "OffsetLag > 1000 alarm", h: 48 }
+    anthsecret@{ icon: "logos:aws-secrets-manager", form: "square", label: "AnthropicApiKey secret", h: 48 }
+    responder@{ icon: "logos:aws-lambda", form: "square", label: "ResponderFn (Node 22, 1 GB, 2 min)", h: 48 }
+    ownersecret@{ icon: "logos:aws-secrets-manager", form: "square", label: "OwnerToken secret", h: 48 }
+  end
+
+  subgraph otherstacks["Other WOS stacks"]
+    direction TB
+    apigw@{ icon: "logos:aws-api-gateway", form: "square", label: "wos-api /v1/produce (WosApiStack)", h: 48 }
+    inbox@{ icon: "logos:aws-dynamodb", form: "square", label: "Inbox table (WosCoreStack)", h: 48 }
+    zones@{ icon: "logos:aws-dynamodb", form: "square", label: "Zones table (WosCoreStack)", h: 48 }
+    assets@{ icon: "logos:aws-s3", form: "square", label: "Assets bucket (WosCoreStack)", h: 48 }
+  end
+
+  anthropic@{ icon: "logos:anthropic-icon", form: "square", label: "Anthropic API (Messages, vision)", h: 48 }
+  auradb@{ icon: "logos:neo4j", form: "square", label: "Neo4j AuraDB (external SaaS)", h: 48 }
+
+  note["ESM auth: BASIC_AUTH via Confluent secret, TRIM_HORIZON.<br>Replies flow through POST /v1/produce with the OwnerToken<br>bearer - events are the only write path.<br>Outputs: AnthropicSecretArn, OwnerTokenSecretArn."]
+
+  kafka -- "ESM: group wos-responder, batch 10" --> responder
+  responder -- "on-failure batches" --> dlq
+  anthsecret -. "API key at cold start" .-> responder
+  responder -- "Messages API call (vision)" --> anthropic
+  ownersecret -. "owner bearer at cold start" .-> responder
+  responder -- "POST /v1/produce bot_reply" --> apigw
+  responder -- "write replies + daily cap (RW)" --> inbox
+  responder -- "read zones" --> zones
+  responder -- "read + downscale photos" --> assets
+  responder -- "read trip context (Cypher)" --> auradb
+  responder -- "emits OffsetLag metric" --> alarm
+
+  style botstack fill:#FFFFFF,stroke:#232F3E,stroke-width:2px
+  style busstack fill:#FAFAFA,stroke:#888888,stroke-width:2px,stroke-dasharray:4
+  style otherstacks fill:#FAFAFA,stroke:#888888,stroke-width:2px,stroke-dasharray:4
+  style note fill:#FFFBE6,stroke:#C9B458,stroke-width:1px

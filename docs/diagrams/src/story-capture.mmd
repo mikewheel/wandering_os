@@ -1,0 +1,63 @@
+%% Twin of Lucid "WOS Data Story - One Day on a Trip" page 1
+%% "Capture to bus": Mike -> iPhone app (capture features, ZoneFilter privacy gate,
+%% SwiftData Outbox, EventProducer uploader) -> multipart POST /v1/produce ->
+%% API Gateway + ProduceFn -> /wos/tokens + assets bucket + ledger table ->
+%% Confluent Kafka wos.events.v1 (key = tripId). Includes the real archived
+%% canonical-envelope JSON and the multipart/v0.1.0 back-compat panel.
+%% Flowchart with logos icons (not architecture-beta) so the 11 labeled edges
+%% and the two yellow data panels of the Lucid page survive. Render:
+%%   npx -y @mermaid-js/mermaid-cli -i story-capture.mmd -o story-capture.svg --iconPacks @iconify-json/logos
+flowchart LR
+
+  mike["Mike (owner),<br>walking a trip"]
+
+  subgraph phone["iPhone app"]
+    direction TB
+    capture["Capture features: photo, note,<br>GPS stream, audio, trip markers"]
+    zonefilter["ZoneFilter: fixes inside a privacy<br>zone never leave the phone"]
+    outbox["Outbox: EventStore + SwiftData rows;<br>binaries on disk (BlobStore)"]
+    uploader["EventProducer: uploader<br>with retry + backoff"]
+  end
+
+  subgraph aws["AWS account (us-east-1)"]
+    direction TB
+    apigw@{ icon: "logos:aws-api-gateway", form: "square", label: "wos-api: api.travel.michaelwheeler.ai", h: 48 }
+    producefn@{ icon: "logos:aws-lambda", form: "square", label: "ProduceFn", h: 48 }
+    tokens@{ icon: "logos:aws-systems-manager", form: "square", label: "/wos/tokens (SSM) - sha256 token hashes", h: 48 }
+    assets@{ icon: "logos:aws-s3", form: "square", label: "Assets bucket", h: 48 }
+    ledger@{ icon: "logos:aws-dynamodb", form: "square", label: "Ledger table", h: 48 }
+  end
+
+  kafka@{ icon: "logos:kafka-icon", form: "square", label: "Confluent Cloud Kafka - topic wos.events.v1 (partition key = tripId)", h: 48 }
+
+  mpnote["POST /v1/produce is multipart/form-data with<br>Authorization: Bearer {token}.<br>Part #quot;event#quot; = canonical envelope JSON (schema 1);<br>part #quot;attachment#quot; = the binary (JPEG, max 4 MB).<br>GPS fixes batch as one #quot;events#quot; array part (up to 20 fixes).<br>The frozen v0.1.0 shape {id, type, createdAt, text?, metadata?, blob?}<br>with a part named #quot;blob#quot; is accepted forever -<br>golden fixtures prove it."]
+
+  envnote["The event on the bus - a real archived record (2026-07-05):<br>{ #quot;schema#quot;: 1,<br>#quot;eventId#quot;: #quot;27fd71fb-b726-4a9e-a8fd-0ac4bb925ea2#quot;,<br>#quot;type#quot;: #quot;note#quot;,<br>#quot;createdAt#quot;: #quot;2026-07-05T19:13:16.942Z#quot;,<br>#quot;tzOffsetMin#quot;: null, #quot;tripId#quot;: null, #quot;streamSessionId#quot;: null,<br>#quot;text#quot;: #quot;wos smoke test - safe to delete#quot;,<br>#quot;meta#quot;: { #quot;smoke#quot;: true },<br>#quot;seq#quot;: #quot;01KWSV61C39H5F1W0VN674VP6D#quot;,<br>#quot;receivedAt#quot;: #quot;2026-07-05T19:13:18.211Z#quot; }<br>seq + receivedAt are stamped by ProduceFn; device<br>createdAt stays authoritative for ordering."]
+
+  mike -- "captures photo, note, GPS" --> capture
+  capture -- "GPS fix in a zone? dropped" --> zonefilter
+  zonefilter -- "kept fixes" --> outbox
+  capture -- "saves photos + notes first" --> outbox
+  outbox -- "pending rows" --> uploader
+  uploader -- "POST /v1/produce (multipart)" --> apigw
+  apigw -- "invokes" --> producefn
+  producefn -- "verifies token hash" --> tokens
+  producefn -- "stores attachment" --> assets
+  producefn -- "idempotent put EV#35;{eventId}" --> ledger
+  producefn -- "produces envelope (key = tripId)" --> kafka
+
+  %% Anchor the data panels like the Lucid page (no visible lines to notes)
+  uploader ~~~ mpnote
+  kafka ~~~ envnote
+
+  %% Legend (matches Lucid page): blue = Mike (person). Grey container = iPhone
+  %% app. AWS 2024 icons = deployed AWS resources. Black-border box = Confluent
+  %% Cloud Kafka (external SaaS). Yellow notes = real data shapes. Arrows follow
+  %% one capture, left to right. Generated 2026-07-06 from repo state.
+
+  style mike fill:#1168BD,stroke:#0B4884,color:#FFFFFF
+  style phone fill:#F2F2F2,stroke:#5B6470,stroke-width:2px
+  style aws fill:#F7F9FB,stroke:#232F3E,stroke-width:2px
+  style kafka fill:#FFFFFF,stroke:#231F20,stroke-width:2px
+  style mpnote fill:#FFF8DC,stroke:#C9A227,text-align:left
+  style envnote fill:#FFF8DC,stroke:#C9A227,text-align:left

@@ -1,0 +1,61 @@
+%% Twin of Lucid "WOS Data Story - One Day on a Trip" page 3
+%% "Graph and published shapes" — graph-model page, so flowchart (labeled
+%% relationship edges); no AWS services appear on this page.
+flowchart LR
+
+  subgraph GM["Graph model in Neo4j AuraDB - a small example"]
+    direction LR
+    trip(("Trip<br/>sf-june-2026"))
+    loc1(("Location fix<br/>16:31"))
+    note1(("Note<br/>16:34"))
+    photo(("Photo<br/>16:40"))
+    loc2(("Location fix<br/>16:48"))
+    day(("Day<br/>2026-06-26"))
+    stay(("Stay 15 min<br/>(INCLUDES + ON only)"))
+
+    trip -- "FIRST" --> loc1
+    trip -- "INCLUDES (one per event)" --> photo
+    loc1 -- "NEXT {dtSec}" --> note1
+    note1 -- "NEXT" --> photo
+    photo -- "NEXT" --> loc2
+    loc1 -- "TRACK {dtSec, meters} - geo spine" --> loc2
+    note1 -- "AT (nearest fix)" --> loc1
+    trip -- "COVERS" --> day
+    loc1 -- "ON (every event)" --> day
+    stay -- "ON" --> day
+  end
+
+  data["trips/{tripId}/data.json (cached 30 s) - the whole story<br/>trip: {id, name, startedAt, endedAt, summary, status: live or archived, stats: {km, days, events}}<br/>route: GeoJSON LineString (max 2000 points, 6-decimal rounding)<br/>stays: [{coords, start, end, durationMin}]<br/>events: [{id, type, t, text, coords, asset: {src, thumb, w, h}, replyTo}]<br/>Only whitelisted types publish: note, photo, audio, workout, bot_reply, trip markers.<br/>The zone scrub runs before every publish."]
+
+  live["trips/{tripId}/live.json (no-cache) - the heartbeat<br/>status: live<br/>lastEventAt: 2026-07-02T16:43:41.886Z<br/>headEventId: 59ff3c68-...<br/>stats: {km: 3, days: 1, events: 212, paceMinPerKm: 11.42}<br/>paceMinPerKm appears only while the Flink job is running."]
+
+  never["Friends can NEVER see:<br/>device metadata (model, idfv, battery) - never enters the graph<br/>coordinates inside privacy zones - dropped, or masked to a decoy point<br/>photo EXIF (GPS, camera serial) - stripped by re-encode<br/>unpublished types: raw location ticks, sensor, bluetooth, video, llm_exchange<br/>raw bearer tokens - only sha256 hashes are stored"]
+
+  legend["LEGEND: circles = graph nodes (blue Trip, green Location, yellow Note,<br/>purple Photo, orange Stay, grey Day); labeled arrows = graph relationships;<br/>yellow panels = published JSON shapes; red panel = privacy guarantees.<br/>Generated 2026-07-06 from repo state."]
+
+  loc2 ~~~ data
+  loc2 ~~~ live
+  loc2 ~~~ never
+  day ~~~ legend
+
+  classDef tripN fill:#1168BD,stroke:#0B4884,stroke-width:2px,color:#FFFFFF
+  classDef locN fill:#2E7D32,stroke:#1B5E20,stroke-width:2px,color:#FFFFFF
+  classDef noteN fill:#F9A825,stroke:#B37D0E,stroke-width:2px,color:#000000
+  classDef photoN fill:#6A1B9A,stroke:#4A148C,stroke-width:2px,color:#FFFFFF
+  classDef dayN fill:#757575,stroke:#424242,stroke-width:2px,color:#FFFFFF
+  classDef stayN fill:#EF6C00,stroke:#B25000,stroke-width:2px,color:#FFFFFF
+  classDef panelY fill:#FFF9C4,stroke:#B8A94A,stroke-width:2px,color:#000000,text-align:left
+  classDef panelR fill:#FDECEA,stroke:#C62828,stroke-width:2px,color:#7F1D1D,text-align:left
+  classDef legendN fill:none,stroke:none,color:#333333
+
+  class trip tripN
+  class loc1,loc2 locN
+  class note1 noteN
+  class photo photoN
+  class day dayN
+  class stay stayN
+  class data,live panelY
+  class never panelR
+  class legend legendN
+
+  style GM fill:#FFFFFF,stroke:#018BFF,stroke-width:3px

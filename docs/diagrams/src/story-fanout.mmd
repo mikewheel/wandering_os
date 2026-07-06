@@ -1,0 +1,60 @@
+%% Twin of Lucid "WOS Data Story - One Day on a Trip" page 2
+%% Bus to projections: one event on wos.events.v1 fans out independently.
+%% Flowchart with logos icons (not architecture-beta) so the labeled edges and
+%% red dashed failure paths of the Lucid page survive. Render with:
+%%   npx -y @mermaid-js/mermaid-cli -i story-fanout.mmd -o story-fanout.svg --iconPacks @iconify-json/logos
+%%{init: {"layout": "elk", "elk": {"nodePlacementStrategy": "NETWORK_SIMPLEX"}}}%%
+flowchart LR
+
+  subgraph kafka["Confluent Cloud Kafka (external SaaS)"]
+    direction TB
+    ev@{ icon: "logos:kafka-icon", form: "square", label: "wos.events.v1 (every event)", pos: "b", h: 48 }
+    derived@{ icon: "logos:kafka-icon", form: "square", label: "wos.derived.v1 (stays + live_stats.v1)", pos: "b", h: 48 }
+    botjobs@{ icon: "logos:kafka-icon", form: "square", label: "wos.bot.jobs.v1 (@bot questions)", pos: "b", h: 48 }
+  end
+
+  subgraph aws["AWS account (us-east-1)"]
+    arch@{ icon: "logos:aws-lambda", form: "square", label: "ArchiverFn", pos: "b", h: 48 }
+    gw@{ icon: "logos:aws-lambda", form: "square", label: "GraphWriterFn", pos: "b", h: 48 }
+    lp@{ icon: "logos:aws-lambda", form: "square", label: "LivePublisherFn (45 s debounce)", pos: "b", h: 48 }
+    flink@{ icon: "logos:apache-flink-icon", form: "square", label: "wos-stream-intelligence (runs while live)", pos: "b", h: 48 }
+    resp@{ icon: "logos:aws-lambda", form: "square", label: "ResponderFn (bot replies)", pos: "b", h: 48 }
+    archive@{ icon: "logos:aws-s3", form: "square", label: "Archive bucket (permanent record)", pos: "b", h: 48 }
+    ledger@{ icon: "logos:aws-dynamodb", form: "square", label: "Ledger table", pos: "b", h: 48 }
+    blog@{ icon: "logos:aws-s3", form: "square", label: "Blog bucket trips/{tripId}/", pos: "b", h: 48 }
+    dlt@{ icon: "logos:aws-sqs", form: "square", label: "wos-events-dlt (dead letters)", pos: "b", h: 48 }
+    cf@{ icon: "logos:aws-cloudfront", form: "square", label: "travel.michaelwheeler.ai", pos: "b", h: 48 }
+  end
+
+  aura@{ icon: "logos:neo4j", form: "square", label: "Neo4j AuraDB graph (external SaaS)", pos: "b", h: 48 }
+  friend["Friend's browser: live trip page"]
+
+  keys["S3 key layout<br/>Archive bucket: events/2026/07/05/{eventId}/event.json<br/>(UTC date of device createdAt; just replay reads back)<br/>Assets bucket: assets/{eventId}/attachment.jpg (originals)<br/>Blog bucket: trips/{tripId}/data.json (30 s cache),<br/>trips/{tripId}/live.json (no-cache),<br/>trips/{tripId}/assets/{eventId}.jpg + .thumb.jpg<br/>(immutable, EXIF stripped)"]
+
+  ev -- "ESM, group wos-archiver" --> arch
+  arch -- "stamps archivedAt" --> ledger
+  arch -- "writes event.json" --> archive
+  ev -- "ESM, group wos-graph-writer" --> gw
+  gw -- "appends or splices NEXT + TRACK spines" --> aura
+  gw -- "stamps graphedAt + trip pointers" --> ledger
+  gw -- "produces @bot job" --> botjobs
+  botjobs -- "ESM, group wos-responder" --> resp
+  ev -- "source topic (while live)" --> flink
+  flink -- "emits stays + stats" --> derived
+  derived -- "graphs stay events" --> gw
+  derived -- "merges live stats" --> lp
+  ev -- "ESM, group wos-live-publisher" --> lp
+  lp -- "rewrites data.json + live.json" --> blog
+  blog -- "origin (OAC)" --> cf
+  cf -- "serves trip page" --> friend
+  arch -. "failed batches" .-> dlt
+  gw -. "failed batches" .-> dlt
+  lp -. "failed batches" .-> dlt
+  archive ~~~ keys
+
+  linkStyle 16,17,18 stroke:#B71C1C,color:#B71C1C,stroke-dasharray:6
+
+  style kafka fill:#FFFFFF,stroke:#231F20,stroke-width:2px
+  style aws fill:#F7F9FB,stroke:#232F3E,stroke-width:2px
+  style friend fill:#D5E8D4,stroke:#82B366,stroke-width:2px
+  style keys fill:#FFF9C4,stroke:#B8A94A,stroke-width:2px,text-align:left

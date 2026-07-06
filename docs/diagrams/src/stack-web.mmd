@@ -1,0 +1,65 @@
+%% Twin of Lucid "WOS C4-3 Stacks - MCP Bot Web DNS" page 3
+%% Flowchart with logos icons (not architecture-beta) so the 16 labeled edges
+%% of the Lucid page survive. Render with:
+%%   npx -y @mermaid-js/mermaid-cli -i stack-web.mmd -o stack-web.svg --iconPacks @iconify-json/logos
+%%{init: {"layout": "elk", "elk": {"nodePlacementStrategy": "NETWORK_SIMPLEX"}}}%%
+flowchart LR
+
+  visitor["Blog visitor browser"]
+  mcpclient["Friend's MCP client"]
+  kafka@{ icon: "logos:kafka-icon", form: "square", label: "Confluent Kafka topics wos.events.v1 + wos.derived.v1", h: 48 }
+
+  subgraph webstack["WosWebStack (infra/lib/web-stack.ts)"]
+    direction TB
+    cf@{ icon: "logos:aws-cloudfront", form: "square", label: "CloudFront distribution", h: 48 }
+    waf@{ icon: "logos:aws-waf", form: "square", label: "WAF: mcp-rate-per-ip", h: 48 }
+    behaviors["Behaviors: mcp* -> McpFn URL (no cache)<br>*/live.json -> no cache | */data.json -> 30 s TTL<br>trips/* -> immutable 1 y | default -> caching optimized"]
+    blog@{ icon: "logos:aws-s3", form: "square", label: "BlogBucket (private, OAC only)", h: 48 }
+    publisher@{ icon: "logos:aws-lambda", form: "square", label: "PublisherFn (manual: just publish)", h: 48 }
+    livepub@{ icon: "logos:aws-lambda", form: "square", label: "LivePublisherFn", h: 48 }
+    alarm@{ icon: "logos:aws-cloudwatch", form: "square", label: "OffsetLag alarm", h: 48 }
+    iamnote["IAM: PublisherFn writes blog; reads assets,<br>archive, zones, graph secret. LivePublisherFn<br>adds ledger RW, Kafka secret, DLT send."]
+  end
+
+  subgraph edgestacks["Other WOS stacks (edge)"]
+    direction TB
+    zone@{ icon: "logos:aws-route53", form: "square", label: "Hosted zone (WosDnsStack)", h: 48 }
+    mcpfn@{ icon: "logos:aws-lambda", form: "square", label: "McpFn URL (WosMcpStack)", h: 48 }
+  end
+
+  subgraph datastacks["Other WOS stacks (data)"]
+    direction TB
+    assets@{ icon: "logos:aws-s3", form: "square", label: "Assets bucket (Core)", h: 48 }
+    archive@{ icon: "logos:aws-s3", form: "square", label: "Archive bucket (Core)", h: 48 }
+    zonestable@{ icon: "logos:aws-dynamodb", form: "square", label: "Zones table (Core)", h: 48 }
+    ledger@{ icon: "logos:aws-dynamodb", form: "square", label: "Ledger table (Core)", h: 48 }
+    dlt@{ icon: "logos:aws-sqs", form: "square", label: "wos-events-dlt (Bus)", h: 48 }
+  end
+
+  auradb["Neo4j AuraDB<br>(external SaaS)"]
+
+  visitor -- "GET site + JSON" --> cf
+  mcpclient -- "POST /mcp" --> cf
+  waf -- "blocks >300 req/5min/IP" --> cf
+  zone -- "A alias travel.michaelwheeler.ai (domainReady)" --> cf
+  cf -- "OAC reads" --> blog
+  cf -- "mcp* origin, injects x-origin-verify" --> mcpfn
+  kafka -- "2 ESMs: wos-live-publisher / -derived, batch 100" --> livepub
+  livepub -- "writes live.json + data.json" --> blog
+  livepub -- "debounce marker (RW)" --> ledger
+  livepub -- "on-failure batches" --> dlt
+  livepub -- "OffsetLag metric" --> alarm
+  livepub -- "read sources + archive fallback" --> datastacks
+  publisher -- "writes trips/{tripId}/" --> blog
+  publisher -- "read sources" --> datastacks
+  publisher -- "Cypher reads (Aura)" --> auradb
+  livepub -- "Cypher reads (Aura)" --> auradb
+
+  style webstack fill:#FEF4E8,stroke:#E8862D,stroke-width:2px
+  style edgestacks fill:#FAFAFA,stroke:#888888,stroke-width:2px,stroke-dasharray:4
+  style datastacks fill:#FAFAFA,stroke:#888888,stroke-width:2px,stroke-dasharray:4
+  style visitor fill:#1168BD,stroke:#0E4E8B,stroke-width:2px,color:#FFFFFF
+  style mcpclient fill:#1168BD,stroke:#0E4E8B,stroke-width:2px,color:#FFFFFF
+  style auradb fill:#018BFF,stroke:#016DC7,stroke-width:2px,color:#FFFFFF
+  style behaviors fill:#FFFBE6,stroke:#C9B458,stroke-width:1px
+  style iamnote fill:#FFFBE6,stroke:#C9B458,stroke-width:1px

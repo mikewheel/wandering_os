@@ -1,0 +1,64 @@
+---
+config:
+  layout: elk
+---
+%% Twin of Lucid "WOS C4-3 Stacks - Core and CI" page 2
+%% Flowchart with logos icons (not architecture-beta) so the labeled,
+%% color-coded IAM-grant edges of the Lucid page survive. Render with:
+%%   npx -y @mermaid-js/mermaid-cli -i stack-ci.mmd -o stack-ci.svg --iconPacks @iconify-json/logos
+%% Edge colors match the Lucid page: dark=GitHub flows, slate=federation and
+%% cdk deploy, gold dashed=trust restriction, purple=IAM grants.
+flowchart LR
+
+  subgraph gh["GitHub"]
+    direction TB
+    ghvar["Repo variable WOS_DEPLOY_ROLE<br>= output DeployRoleArn"]
+    gha["GitHub Actions<br>backend.yml / web.yml / flink.yml<br>mikewheel/basic_event_producer_ios"]
+  end
+
+  trust["Trust conditions (1h max session):<br>sub = repo:mikewheel/basic_event_producer_ios<br>:ref:refs/heads/main OR :environment:prod<br>aud = sts.amazonaws.com"]
+
+  subgraph ci["WosCiStack (infra/lib/ci-stack.ts)"]
+    direction TB
+    oidc@{ icon: "logos:aws-iam", form: "square", label: "GithubOidc provider - token.actions.githubusercontent.com", h: 48 }
+    role@{ icon: "logos:aws-iam", form: "square", label: "wos-github-deploy (IAM role)", h: 48 }
+  end
+
+  %% Grant targets in other stacks (right)
+  cdkroles@{ icon: "logos:aws-iam", form: "square", label: "cdk-* bootstrap roles", h: 48 }
+  kafkaparam@{ icon: "logos:aws-systems-manager", form: "square", label: "/wos/kafka/bootstrap", h: 48 }
+  ledger@{ icon: "logos:aws-dynamodb", form: "square", label: "LedgerTable (WosCoreStack)", h: 48 }
+  s3b@{ icon: "logos:aws-s3", form: "square", label: "blog + artifacts buckets (resource *)", h: 48 }
+  cfront@{ icon: "logos:aws-cloudfront", form: "square", label: "distribution E2LH1445RSOGGT", h: 48 }
+  cfn@{ icon: "logos:aws-cloudformation", form: "square", label: "CloudFormation - deploys ten Wos*Stacks", h: 48 }
+
+  %% GitHub flows (dark)
+  ghvar -- "role-to-assume" --> gha
+  gha -- "AssumeRoleWithWebIdentity" --> role
+  %% Federation (slate)
+  oidc -- "federates GitHub identity" --> role
+  %% Trust restriction (gold, dashed)
+  trust -. "limits who can assume" .-> role
+  %% IAM grants (purple)
+  role -- "sts:AssumeRole" --> cdkroles
+  role -- "ssm:GetParameter (broker ctx)" --> kafkaparam
+  role -- "dynamodb:GetItem / DeleteItem (smoke test)" --> ledger
+  role -- "s3 read/write/list (web + jar sync)" --> s3b
+  role -- "cloudfront:CreateInvalidation" --> cfront
+  %% cdk deploy (slate)
+  cdkroles -- "cdk deploy --all" --> cfn
+  %% Output wiring (dark)
+  role -- "exports DeployRoleArn" --> ghvar
+  %% Invisible layout hint: keep the GitHub column left of WosCiStack
+  ghvar ~~~ oidc
+
+  linkStyle 0,1,10 stroke:#24292E,color:#24292E
+  linkStyle 2,9 stroke:#5B6470,color:#5B6470
+  linkStyle 3 stroke:#C9A227,color:#C9A227
+  linkStyle 4,5,6,7,8 stroke:#6B46C1,color:#6B46C1
+
+  style ci fill:#F7F9FB,stroke:#232F3E,stroke-width:2px
+  style gh fill:transparent,stroke:#5B6470,stroke-width:1px,stroke-dasharray:4
+  style trust fill:#FFF8DC,stroke:#C9A227,stroke-width:2px
+  style gha fill:#24292E,stroke:#24292E,color:#FFFFFF
+  style ghvar fill:#EAEEF2,stroke:#5B6470,stroke-width:2px

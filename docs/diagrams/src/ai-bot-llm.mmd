@@ -1,0 +1,36 @@
+%% Twin of Lucid "WOS AI Surfaces" page 2
+%% @bot reply flow - numbered sequence (LLM path + interview branch)
+%% Render: npx -y @mermaid-js/mermaid-cli -i src/ai-bot-llm.mmd -o ai-bot-llm.svg --iconPacks @iconify-json/logos
+sequenceDiagram
+    participant Phone as iOS app<br/>BasicEventProducer<br/>(Mike's phone)
+    participant Produce as Ingest API<br/>POST /v1/produce
+    participant S3 as Assets bucket<br/>(photo attachments)
+    participant EV as Kafka topic<br/>wos.events.v1<br/>(Confluent Cloud)
+    participant GW as GraphWriterFn<br/>(republishes @bot asks)
+    participant Jobs as Kafka topic<br/>wos.bot.jobs.v1<br/>(Confluent Cloud)
+    participant Resp as ResponderFn<br/>(group wos-responder)
+    participant Aura as Neo4j AuraDB<br/>(trip graph)
+    participant Zones as Zones table<br/>(privacy zones)
+    participant Inbox as Inbox table<br/>(+ BOTCAP daily counter)
+    participant Anthropic as Anthropic Messages API<br/>claude-sonnet-5, vision,<br/>max_tokens 600
+    participant Consume as Inbox API<br/>GET /v1/consume
+
+    Phone->>Produce: 1. @bot ask
+    Produce->>S3: 2. put attachment
+    Produce->>EV: 3. publish envelope
+    EV->>GW: 4. ESM delivers
+    GW->>Jobs: 5. republish @bot job
+    Jobs->>Resp: 6. ESM wos-responder
+    Resp->>Aura: 7. read trip header + recent events
+    Resp->>Zones: 8. load zones (scrub coords)
+    Resp->>S3: 9. get photo, downscale 1568 px
+    Resp->>Inbox: 10. reserve BOTCAP (30/day)
+    Resp->>Anthropic: 11. messages.create
+    Note over Anthropic: System prompt (gist): traveling companion in<br/>Mike's field-logging app. 2-5 sentences.<br/>Grounded ONLY in provided events + image.<br/>Never invent facts. No headers or bullets.<br/>Never repeat raw GPS coordinates.<br/>Images downscaled to 1568 px.
+    Resp-->>Resp: "@bot interview" - skip model
+    Note over Resp: Interview branch: "@bot interview" skips the model.<br/>Ranks gaps (silence > 90 min, jump > 2 km),<br/>asks one templated question, emitted like<br/>any reply (steps 12-13). Zero model spend.
+    Resp->>Produce: 12. POST bot_reply (owner token, deterministic eventId)
+    Resp->>Inbox: 13. put reply (TTL 30 d)
+    Phone->>Consume: 14. poll GET /v1/consume
+    Consume->>Inbox: 15. query pk=INBOX
+    Note over Phone,Consume: Numbered arrows = sequence. Dashed = interview branch (no model call). Reply eventId = uuidFromSha256('bot-reply:' + asking id), so redeliveries converge. Daily cap 30 replies/UTC day.

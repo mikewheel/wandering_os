@@ -1,0 +1,94 @@
+%% Twin of Lucid "WOS C4-3 Stacks - Core and CI" page 1
+%% Flowchart with logos icons (not architecture-beta) so the 25 labeled,
+%% color-coded edges of the Lucid page survive. Render with:
+%%   npx -y @mermaid-js/mermaid-cli -i stack-core.mmd -o stack-core.svg --iconPacks @iconify-json/logos
+%% Edge colors match the Lucid source consumer: blue=Api, green=Archiver,
+%% purple=Responder, cyan=Mcp, amber=Publisher, pink=Flink, slate=Ops CLI,
+%% orange=cost notifications, dark=stack outputs.
+%%{init: {"layout": "elk", "elk": {"nodePlacementStrategy": "NETWORK_SIMPLEX"}}}%%
+flowchart LR
+
+  subgraph consumers["Consumers in other Wos stacks"]
+    direction TB
+    api@{ icon: "logos:aws-lambda", form: "square", label: "WosApiStack: ProduceFn / ConsumeFn / ZonesFn", h: 48 }
+    archiver@{ icon: "logos:aws-lambda", form: "square", label: "WosBusStack: ArchiverFn", h: 48 }
+    responder@{ icon: "logos:aws-lambda", form: "square", label: "WosBotStack: ResponderFn", h: 48 }
+    mcpfn@{ icon: "logos:aws-lambda", form: "square", label: "WosMcpStack: McpFn", h: 48 }
+    pub@{ icon: "logos:aws-lambda", form: "square", label: "WosWebStack: PublisherFn / LivePublisherFn", h: 48 }
+    flinkapp@{ icon: "logos:apache-flink-icon", form: "square", label: "WosFlinkStack: wos-stream-intelligence", h: 48 }
+    cli["Ops CLI (laptop)<br>just mint-token"]
+  end
+
+  subgraph core["WosCoreStack (infra/lib/core-stack.ts)"]
+    direction TB
+    assets@{ icon: "logos:aws-s3", form: "square", label: "AssetsBucket - binary blobs", h: 48 }
+    inbox@{ icon: "logos:aws-dynamodb", form: "square", label: "InboxTable - TTL attr ttl", h: 48 }
+    zones@{ icon: "logos:aws-dynamodb", form: "square", label: "ZonesTable - privacy zones", h: 48 }
+    tokens@{ icon: "logos:aws-systems-manager", form: "square", label: "/wos/tokens - token hashes", h: 48 }
+    archive@{ icon: "logos:aws-s3", form: "square", label: "ArchiveBucket - events/YYYY/MM/DD/", h: 48 }
+    ledger@{ icon: "logos:aws-dynamodb", form: "square", label: "LedgerTable - GSI gsi1", h: 48 }
+    artifacts@{ icon: "logos:aws-s3", form: "square", label: "ArtifactsBucket - Flink jar", h: 48 }
+
+    subgraph cost["Cost controls"]
+      budget@{ icon: "logos:aws", form: "square", label: "Budget wandering-os-monthly (60 USD)", h: 48 }
+      billing@{ icon: "logos:aws-cloudwatch", form: "square", label: "BillingAlarm - 150 USD estimated", h: 48 }
+      anomaly@{ icon: "logos:aws", form: "square", label: "Anomaly monitor wandering-os-account", h: 48 }
+      sns@{ icon: "logos:aws-sns", form: "square", label: "CostAlerts topic", h: 48 }
+    end
+  end
+
+  %% External endpoints (right)
+  email["Alert email<br>mbw@mbw.dev"]
+  ghvars["GitHub repo variables<br>WOS_LEDGER_TABLE<br>WOS_ARTIFACTS_BUCKET"]
+
+  %% WosApiStack consumers (blue)
+  api -- "ProduceFn: stores blobs" --> assets
+  api -- "ConsumeFn: reads replies" --> inbox
+  api -- "ZonesFn: reads/writes zones" --> zones
+  api -- "verify bearer tokens" --> tokens
+  api -- "ProduceFn: records event" --> ledger
+  %% WosBusStack (green)
+  archiver -- "writes event.json" --> archive
+  archiver -- "stamps archivedAt" --> ledger
+  %% WosBotStack (purple)
+  responder -- "reads media" --> assets
+  responder -- "writes replies" --> inbox
+  responder -- "reads privacy zones" --> zones
+  %% WosMcpStack (cyan)
+  mcpfn -- "reads media" --> assets
+  mcpfn -- "reads privacy zones" --> zones
+  mcpfn -- "verifies bearer tokens" --> tokens
+  %% WosWebStack (amber)
+  pub -- "reads media" --> assets
+  pub -- "reads privacy zones" --> zones
+  pub -- "reads archived events" --> archive
+  %% WosFlinkStack (pink)
+  flinkapp -- "loads job jar" --> artifacts
+  %% Ops CLI (slate)
+  cli -- "writes token hashes" --> tokens
+  %% Cost notifications (orange)
+  budget -- "notifies at 50/80/100 pct" --> sns
+  billing -- "alarm action at 150 USD" --> sns
+  budget -- "emails budget alerts" --> email
+  sns -- "email sub (lapsed)" --> email
+  anomaly -- "daily anomaly email at 10+ USD" --> email
+  %% Stack outputs (dark)
+  ledger -- "output LedgerTableName" --> ghvars
+  artifacts -- "output ArtifactsBucketName" --> ghvars
+
+  linkStyle 0,1,2,3,4 stroke:#2563EB,color:#2563EB
+  linkStyle 5,6 stroke:#059669,color:#059669
+  linkStyle 7,8,9 stroke:#7C3AED,color:#7C3AED
+  linkStyle 10,11,12 stroke:#0891B2,color:#0891B2
+  linkStyle 13,14,15 stroke:#B45309,color:#B45309
+  linkStyle 16 stroke:#DB2777,color:#DB2777
+  linkStyle 17 stroke:#64748B,color:#64748B
+  linkStyle 18,19,20,21,22 stroke:#C05621,color:#C05621
+  linkStyle 23,24 stroke:#24292E,color:#24292E
+
+  style core fill:#F7F9FB,stroke:#232F3E,stroke-width:2px
+  style consumers fill:transparent,stroke:#5B6470,stroke-width:1px,stroke-dasharray:4
+  style cost fill:#FDF4EC,stroke:#C05621,stroke-width:1.5px
+  style cli fill:#E6E6FA,stroke:#5B6470,stroke-width:2px
+  style email fill:#FFF8DC,stroke:#C9A227,stroke-width:2px
+  style ghvars fill:#24292E,stroke:#24292E,color:#FFFFFF

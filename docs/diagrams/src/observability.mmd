@@ -1,0 +1,108 @@
+%% Twin of Lucid "WOS Observability" page 1.
+%% Flowchart (not architecture-beta) because the Lucid page labels every edge and
+%% needs red gap styling + a red dashed edge; architecture-beta supports neither.
+%% AWS nodes use logos:aws-* icons.
+%% Render: npx -y @mermaid-js/mermaid-cli -i observability.mmd -o observability.svg --iconPacks @iconify-json/logos
+%%{init: {"layout": "elk", "flowchart": {"wrappingWidth": 600, "nodeSpacing": 40, "rankSpacing": 60}}}%%
+flowchart TB
+
+    gh["GitHub Actions CI backend.yml:<br/>runs smoke.ts after cdk deploy --all"]
+    costrep["Operator CLI: just cost-report<br/>(tools/bin/cost-report.sh)"]
+
+    subgraph aws["AWS cloud"]
+        direction TB
+        apigw@{ icon: "logos:aws-api-gateway", form: "square", label: "wos-api (HTTP API)<br/>api.travel.michaelwheeler.ai", pos: "b", h: 60 }
+        api5xx@{ icon: "logos:aws-cloudwatch", form: "square", label: "Api5xxAlarm: 5xx > 5<br/>per 5 min x3 - NO ACTION", pos: "b", h: 60 }
+
+        subgraph consumers["Kafka consumer Lambdas + OffsetLag alarms"]
+            direction TB
+            c1@{ icon: "logos:aws-lambda", form: "square", label: "ArchiverFn", pos: "b", h: 60 }
+            c2@{ icon: "logos:aws-lambda", form: "square", label: "GraphWriterFn", pos: "b", h: 60 }
+            c3@{ icon: "logos:aws-lambda", form: "square", label: "ResponderFn", pos: "b", h: 60 }
+            c4@{ icon: "logos:aws-lambda", form: "square", label: "LivePublisherFn", pos: "b", h: 60 }
+            a1@{ icon: "logos:aws-cloudwatch", form: "square", label: "OffsetLagAlarm<br/>lag > 1000 for 30 min<br/>NO ACTION", pos: "b", h: 60 }
+            a2@{ icon: "logos:aws-cloudwatch", form: "square", label: "OffsetLagAlarm<br/>lag > 1000 for 30 min<br/>NO ACTION", pos: "b", h: 60 }
+            a3@{ icon: "logos:aws-cloudwatch", form: "square", label: "OffsetLagAlarm<br/>lag > 1000 for 30 min<br/>NO ACTION", pos: "b", h: 60 }
+            a4@{ icon: "logos:aws-cloudwatch", form: "square", label: "OffsetLagAlarm<br/>lag > 1000 for 30 min<br/>NO ACTION", pos: "b", h: 60 }
+        end
+
+        cf@{ icon: "logos:aws-cloudfront", form: "square", label: "CloudFront<br/>travel.michaelwheeler.ai", pos: "b", h: 60 }
+        mcp@{ icon: "logos:aws-lambda", form: "square", label: "McpFn (MCP server):<br/>logs only, no alarm", pos: "b", h: 60 }
+        sqs@{ icon: "logos:aws-sqs", form: "square", label: "wos-events-dlt (SQS)<br/>14-day retention", pos: "b", h: 60 }
+        dltalarm@{ icon: "logos:aws-cloudwatch", form: "square", label: "DltDepthAlarm >= 1<br/>NO ACTION", pos: "b", h: 60 }
+        ledger@{ icon: "logos:aws-dynamodb", form: "square", label: "Ledger table<br/>(DynamoDB)", pos: "b", h: 60 }
+        flink@{ icon: "logos:apache-flink-icon", form: "square", label: "wos-stream-intelligence<br/>(Managed Flink)", pos: "b", h: 60 }
+
+        subgraph logsC["CloudWatch Logs"]
+            direction TB
+            logs9@{ icon: "logos:aws-cloudwatch", form: "square", label: "9 Lambda log groups", pos: "b", h: 60 }
+            logs9flag["retention: Never expire"]
+            logsflink@{ icon: "logos:aws-cloudwatch", form: "square", label: "MsfLogs (Flink):<br/>14-day retention", pos: "b", h: 60 }
+            lognote["All 9 service Lambdas write<br/>one-line JSON via createLogger"]
+        end
+
+        subgraph costC["Cost guardrails (WosCoreStack)"]
+            direction TB
+            ce@{ icon: "logos:aws", form: "square", label: "Cost Explorer API", pos: "b", h: 60 }
+            budget@{ icon: "logos:aws", form: "square", label: "Budget wandering-os-monthly:<br/>$60/mo", pos: "b", h: 60 }
+            anomaly@{ icon: "logos:aws", form: "square", label: "Cost Anomaly Monitor:<br/>>= $10 impact", pos: "b", h: 60 }
+            billing@{ icon: "logos:aws-cloudwatch", form: "square", label: "BillingAlarm:<br/>EstimatedCharges > $150", pos: "b", h: 60 }
+            sns@{ icon: "logos:aws-sns", form: "square", label: "CostAlerts (SNS)", pos: "b", h: 60 }
+            snsflag["0 confirmed subscribers"]
+        end
+    end
+
+    email["Owner email<br/>mbw@mbw.dev"]
+
+    gaps["GAPS - verified 2026-07-06<br/>1. Only money pages a human: BillingAlarm is the only alarm with an<br/>action, and its CostAlerts SNS topic has 0 confirmed subscribers today -<br/>so even the $150 tripwire notifies nobody until re-subscribed<br/>2. No alarm actions on the other 6 alarms (4x OffsetLag, DltDepthAlarm,<br/>Api5xxAlarm): they only change state in the CloudWatch console<br/>3. Flink SASL creds are MSF app properties (sasl.username / sasl.password)<br/>and may still be set-after-confluent-signup placeholders; first live-up<br/>could start a job that cannot reach Kafka<br/>4. Log retention: all 9 Lambda log groups are Never expire; only Flink<br/>MsfLogs is trimmed (14 days) - slow cost leak vs FinOps posture"]
+
+    legend["Legend - AWS icons: deployed AWS resources | grey boxes: logical groupings |<br/>dark box: GitHub Actions (external) | blue box: person/email | red box: gap |<br/>red dashed line: missing SNS email subscription.<br/>Alarms marked NO ACTION notify nobody. Generated 2026-07-06 from repo state"]
+
+    %% edges (order fixed: red dashed sns->email edge is linkStyle 19)
+    gh -- "POST /v1/produce fixture" --> apigw
+    gh -- "get_event via /mcp" --> cf
+    gh -- "poll graphedAt, then delete" --> ledger
+    apigw -- "trips on 5xx" --> api5xx
+    c1 -- "emits OffsetLag" --> a1
+    c2 -- "emits OffsetLag" --> a2
+    c3 -- "emits OffsetLag" --> a3
+    c4 -- "emits OffsetLag" --> a4
+    consumers -- "on-failure: failed batches" --> sqs
+    sqs -- "depth >= 1" --> dltalarm
+    consumers -- "write JSON logs" --> logs9
+    flink -- "INFO logs" --> logsflink
+    cf -- "routes /mcp" --> mcp
+    costrep -- "queries spend by stack tag" --> ce
+    billing -- "alarm action" --> sns
+    budget -- "emails 50/80/100% + forecast" --> email
+    anomaly -- "daily anomaly email >= $10" --> email
+    logs9 ~~~ logs9flag
+    sns ~~~ snsflag
+    sns -. "subscription gone: notifies NOBODY" .-> email
+
+    %% invisible edges for layout only
+    logsflink ~~~ lognote
+    dltalarm ~~~ gaps
+    email ~~~ legend
+    costrep ~~~ costC
+
+    linkStyle 19 stroke:#D32F2F,stroke-width:2px
+
+    classDef ci fill:#24292E,stroke:#24292E,color:#FFFFFF
+    classDef person fill:#1168BD,stroke:#0B4884,color:#FFFFFF
+    classDef plain fill:#ECEFF1,stroke:#666666
+    classDef redflag fill:#FDECEC,stroke:#C62828,color:#7F1D1D
+    classDef gap fill:#FDECEC,stroke:#C62828,stroke-width:3px,color:#7F1D1D
+    classDef note fill:#FFFFFF,stroke:#999999,stroke-dasharray:4 3
+
+    class gh ci
+    class email person
+    class costrep plain
+    class logs9flag,snsflag redflag
+    class gaps gap
+    class lognote,legend note
+
+    style aws fill:#FFFFFF,stroke:#232F3E,stroke-width:2px
+    style consumers fill:#F5F5F5,stroke:#999999
+    style logsC fill:#F5F5F5,stroke:#999999
+    style costC fill:#F5F5F5,stroke:#999999

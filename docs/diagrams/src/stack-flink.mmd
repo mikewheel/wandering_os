@@ -1,0 +1,48 @@
+%% Twin of Lucid "WOS C4-3 Stacks - Bus API Graph Flink" page 4
+%% Flowchart with logos icons (not architecture-beta) so the labeled edges of
+%% the Lucid page survive. Render with:
+%%   npx -y @mermaid-js/mermaid-cli -i stack-flink.mmd -o stack-flink.svg --iconPacks @iconify-json/logos
+%%{init: {"layout": "elk", "elk": {"nodePlacementStrategy": "NETWORK_SIMPLEX"}}}%%
+flowchart LR
+
+  events@{ icon: "logos:kafka-icon", form: "square", label: "Confluent Kafka topic wos.events.v1 (source)", h: 48 }
+  derived@{ icon: "logos:kafka-icon", form: "square", label: "Confluent Kafka topic wos.derived.v1 (sink)", h: 48 }
+
+  subgraph flinkstack["WosFlinkStack"]
+    direction TB
+    app@{ icon: "logos:aws-kinesis", form: "square", label: "Managed Flink app wos-stream-intelligence: FLINK-1_20, 2 KPU, READY (stopped)", h: 48 }
+    role@{ icon: "logos:aws-iam", form: "square", label: "MsfExecutionRole", h: 48 }
+    logs@{ icon: "logos:aws-cloudwatch", form: "square", label: "MSF log group: 14-day retention", h: 48 }
+    props["Property group wos.flink<br>bootstrap.servers = Confluent<br>source.topic = wos.events.v1<br>sink.topic = wos.derived.v1<br>group.id = wos-flink<br>sasl.username / sasl.password =<br>'set-after-confluent-signup' placeholders<br>(finding: set via console only;<br>live-up never updates them)"]
+  end
+
+  subgraph coreinputs["From WosCoreStack"]
+    direction TB
+    artifacts@{ icon: "logos:aws-s3", form: "square", label: "Artifacts bucket: flink/wos-stream-intelligence-all.jar", h: 48 }
+  end
+
+  subgraph businputs["From WosBusStack"]
+    direction TB
+    kafkasecret@{ icon: "logos:aws-secrets-manager", form: "square", label: "ConfluentSecret: read grant unused by job", h: 48 }
+  end
+
+  operator["Operator (Mike)<br>just live-up / just live-down"]
+
+  events -- "consumed (group wos-flink, SASL_SSL)" --> app
+  app -- "produces stays" --> derived
+  app -- "runs as execution role" --> role
+  app -- "writes application logs" --> logs
+  artifacts -- "supplies job JAR" --> app
+  props -. "configures job at start" .-> app
+  role -. "read grant (unused by job)" .-> kafkasecret
+  operator -- "starts/stops via kinesisanalyticsv2" --> app
+
+  linkStyle 5 stroke:#B58900,color:#B58900
+  linkStyle 6 stroke:#888888,color:#888888
+  linkStyle 7 stroke:#1168BD,color:#1168BD
+
+  style flinkstack fill:#FFFFFF,stroke:#232F3E,stroke-width:2px
+  style coreinputs fill:#FAFAFA,stroke:#888888,stroke-width:2px,stroke-dasharray:4
+  style businputs fill:#FAFAFA,stroke:#888888,stroke-width:2px,stroke-dasharray:4
+  style props fill:#FFF8DC,stroke:#B58900,stroke-width:2px,stroke-dasharray:6
+  style operator fill:#1168BD,stroke:#0B4884,stroke-width:2px,color:#FFFFFF

@@ -1,0 +1,80 @@
+%% Twin of Lucid "WOS C4-1+2 Context and Containers" page 2
+%% Containers (C4 level 2). Red edges = Kafka event flow (consumer group on label).
+%% Dashed = on demand / only while live. Render with:
+%%   npx -y @mermaid-js/mermaid-cli -i c4-containers.mmd -o c4-containers.svg --iconPacks @iconify-json/logos
+%%{init: {"layout": "elk", "elk": {"nodePlacementStrategy": "NETWORK_SIMPLEX"}}}%%
+flowchart LR
+    iosapp@{ icon: "logos:swift", form: "square", label: "iOS capture app (Swift, app/)", pos: "b" }
+    aiclient@{ icon: "logos:claude-icon", form: "square", label: "Friend's AI client (MCP over HTTPS)", pos: "b" }
+    browser["Friend's browser - travel.michaelwheeler.ai"]
+    opscli["Ops CLI (tools/): just publish / replay / live-up / mint-token"]
+
+    subgraph kafka["Confluent Cloud Kafka (external SaaS on GCP)"]
+        t_events@{ icon: "logos:kafka-icon", form: "square", label: "wos.events.v1 - canonical events", pos: "b" }
+        t_derived@{ icon: "logos:kafka-icon", form: "square", label: "wos.derived.v1 - stays + live stats", pos: "b" }
+        t_botjobs@{ icon: "logos:kafka-icon", form: "square", label: "wos.bot.jobs.v1 - bot jobs", pos: "b" }
+    end
+
+    subgraph awscloud["AWS"]
+        apigw@{ icon: "logos:aws-api-gateway", form: "square", label: "wos-api (API Gateway)", pos: "b" }
+        assets@{ icon: "logos:aws-s3", form: "square", label: "Assets bucket", pos: "b" }
+        producefn@{ icon: "logos:aws-lambda", form: "square", label: "ProduceFn", pos: "b" }
+        otherfns@{ icon: "logos:aws-lambda", form: "square", label: "ConsumeFn / ZonesFn / HealthFn", pos: "b" }
+        ledger@{ icon: "logos:aws-dynamodb", form: "square", label: "Ledger table", pos: "b" }
+        zones@{ icon: "logos:aws-dynamodb", form: "square", label: "Zones table", pos: "b" }
+        inbox@{ icon: "logos:aws-dynamodb", form: "square", label: "Inbox table", pos: "b" }
+        archiver@{ icon: "logos:aws-lambda", form: "square", label: "ArchiverFn", pos: "b" }
+        graphwriter@{ icon: "logos:aws-lambda", form: "square", label: "GraphWriterFn", pos: "b" }
+        flink@{ icon: "logos:apache-flink-icon", form: "square", label: "wos-stream-intelligence (Managed Flink)", pos: "b" }
+        livepub@{ icon: "logos:aws-lambda", form: "square", label: "LivePublisherFn", pos: "b" }
+        archive@{ icon: "logos:aws-s3", form: "square", label: "Archive bucket", pos: "b" }
+        responder@{ icon: "logos:aws-lambda", form: "square", label: "ResponderFn", pos: "b" }
+        waf@{ icon: "logos:aws-waf", form: "square", label: "WAF WebACL", pos: "b" }
+        cloudfront@{ icon: "logos:aws-cloudfront", form: "square", label: "CloudFront", pos: "b" }
+        mcpfn@{ icon: "logos:aws-lambda", form: "square", label: "McpFn (MCP server)", pos: "b" }
+        blog@{ icon: "logos:aws-s3", form: "square", label: "Blog bucket (web viewer SPA)", pos: "b" }
+        publisher@{ icon: "logos:aws-lambda", form: "square", label: "PublisherFn (final pass)", pos: "b" }
+    end
+
+    auradb@{ icon: "logos:neo4j", form: "square", label: "Neo4j AuraDB - trip graph (SaaS)", pos: "b" }
+    anthropic@{ icon: "logos:anthropic-icon", form: "square", label: "Anthropic API - claude-sonnet-5", pos: "b" }
+
+    legend["Legend: red = Kafka event flow (consumer group on label).
+    Dashed = on demand / only while live. Arrows read source to destination."]
+
+    iosapp -->|"HTTPS /v1/* (bearer)"| apigw
+    apigw -->|"routes /v1/produce"| producefn
+    apigw -->|"routes consume / zones"| otherfns
+    producefn -->|"stores blobs"| assets
+    producefn -->|"records event"| ledger
+    producefn -->|"produces envelope"| t_events
+    t_events -->|"wos-archiver"| archiver
+    t_events -->|"wos-graph-writer"| graphwriter
+    t_events -.->|"source (live)"| flink
+    t_events -->|"wos-live-publisher"| livepub
+    t_derived -->|"wos-graph-writer-derived"| graphwriter
+    t_derived -->|"wos-live-publisher-derived"| livepub
+    flink -.->|"stays + stats"| t_derived
+    graphwriter -->|"@bot jobs"| t_botjobs
+    t_botjobs -->|"wos-responder"| responder
+    archiver -->|"writes event.json"| archive
+    archiver -->|"stamps archivedAt"| ledger
+    graphwriter -->|"writes trip graph (Cypher)"| auradb
+    responder -->|"Messages API (vision)"| anthropic
+    responder -->|"POST /v1/produce (bot_reply)"| apigw
+    responder -->|"writes reply cards"| inbox
+    otherfns -->|"reads replies"| inbox
+    otherfns -->|"stores privacy zones"| zones
+    livepub -->|"writes live.json + data.json"| blog
+    publisher -.->|"publishes trips/{tripId}/"| blog
+    publisher -.->|"reads graph (final pass)"| auradb
+    mcpfn -->|"read-only Cypher"| auradb
+    cloudfront -->|"serves site (OAC)"| blog
+    waf -->|"rate-limits /mcp"| cloudfront
+    cloudfront -->|"mcp* + x-origin-verify"| mcpfn
+    browser -->|"browses trip pages"| cloudfront
+    aiclient -->|"calls /mcp"| cloudfront
+    opscli -.->|"invokes (just publish)"| publisher
+
+    linkStyle 5,6,7,8,9,10,11,12,13,14 stroke:#b02418,stroke-width:2px
+    style legend fill:#fffbe6,stroke:#999999,stroke-width:1px

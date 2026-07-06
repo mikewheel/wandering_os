@@ -1,0 +1,47 @@
+%% Twin of Lucid "WOS C4-3 Stacks - Bus API Graph Flink" page 3
+%% Flowchart with logos icons (not architecture-beta) so the labeled edges of
+%% the Lucid page survive. Render with:
+%%   npx -y @mermaid-js/mermaid-cli -i stack-graph.mmd -o stack-graph.svg --iconPacks @iconify-json/logos
+%%{init: {"layout": "elk", "elk": {"nodePlacementStrategy": "NETWORK_SIMPLEX"}}}%%
+flowchart LR
+
+  events@{ icon: "logos:kafka-icon", form: "square", label: "Confluent Kafka topic wos.events.v1", h: 48 }
+  derived@{ icon: "logos:kafka-icon", form: "square", label: "Confluent Kafka topic wos.derived.v1", h: 48 }
+  botjobs@{ icon: "logos:kafka-icon", form: "square", label: "Confluent Kafka topic wos.bot.jobs.v1", h: 48 }
+
+  subgraph graphstack["WosGraphStack (graphMode=aura)"]
+    direction TB
+    aurasecret@{ icon: "logos:aws-secrets-manager", form: "square", label: "AuraSecret: uri + username + password", h: 48 }
+    offsetalarm@{ icon: "logos:aws-cloudwatch", form: "square", label: "OffsetLag alarms: max > 1000", h: 48 }
+    writer@{ icon: "logos:aws-lambda", form: "square", label: "GraphWriterFn: 1024 MB", h: 48 }
+  end
+
+  subgraph coreinputs["From WosCoreStack"]
+    direction TB
+    ledger@{ icon: "logos:aws-dynamodb", form: "square", label: "Ledger table: graphedAt", h: 48 }
+  end
+
+  subgraph businputs["From WosBusStack"]
+    direction TB
+    kafkasecret@{ icon: "logos:aws-secrets-manager", form: "square", label: "ConfluentSecret: SASL creds", h: 48 }
+    dlt@{ icon: "logos:aws-sqs", form: "square", label: "wos-events-dlt (SQS)", h: 48 }
+  end
+
+  auradb@{ icon: "logos:neo4j", form: "square", label: "Neo4j AuraDB graph database (SaaS)", h: 48 }
+
+  neptune["Alternative: graphMode=neptune<br>VPC (2 AZs, isolated subnets, no NAT)<br>Neptune Serverless 1-4 NCU, IAM auth<br>SG allows :8182 inside VPC only<br>GraphWriterFn runs inside the VPC<br>WOS_NEPTUNE_ENDPOINT replaces secret<br>Not deployed - default is aura"]
+
+  events -- "ESM group wos-graph-writer" --> writer
+  derived -- "ESM group wos-graph-writer-derived" --> writer
+  writer -- "produces bot-job envelopes" --> botjobs
+  writer -- "reads creds at cold start" --> aurasecret
+  writer -- "writes nodes + edges (Cypher)" --> auradb
+  writer -- "stamps graphedAt" --> ledger
+  writer -- "reads SASL creds" --> kafkasecret
+  writer -- "dead-letters failed batches" --> dlt
+  writer -- "emits OffsetLag metric" --> offsetalarm
+
+  style graphstack fill:#FFFFFF,stroke:#232F3E,stroke-width:2px
+  style coreinputs fill:#FAFAFA,stroke:#888888,stroke-width:2px,stroke-dasharray:4
+  style businputs fill:#FAFAFA,stroke:#888888,stroke-width:2px,stroke-dasharray:4
+  style neptune fill:#FFF8DC,stroke:#B58900,stroke-width:2px,stroke-dasharray:6
