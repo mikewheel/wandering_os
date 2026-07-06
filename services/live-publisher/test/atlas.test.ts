@@ -16,6 +16,16 @@ const strayNote = (n: number, over: Record<string, unknown> = {}) =>
     ...over,
   })
 
+/** An envelope that touches nothing: untripped AND not a publishable type. */
+const unrelated = (n: number) =>
+  makeEnvelope({
+    eventId: eid(180 + n),
+    type: 'location_stream',
+    tripId: null,
+    createdAt: at(600 + n),
+    meta: { lat: 37.7, lon: -122.4 },
+  })
+
 /**
  * Every consumer ships a duplicate-delivery test BEFORE its handler logic
  * (CLAUDE.md / PRD §5.5). The stray path inherits the trip path's two-layer
@@ -83,8 +93,50 @@ describe('live-publisher atlas stray regeneration (PRD §9.7)', () => {
     await handler(esmEvent([{ value: strayNote(2) }]))
     expect(world.writer.puts.filter((p) => p.key === ATLAS_KEY)).toHaveLength(1)
 
+    // Kafka committed those offsets — stray 2 is never redelivered. The flush
+    // must ride the next invocation of ANY kind once the window has elapsed.
     world.clock.advanceSec(301)
-    await handler(esmEvent([{ value: strayNote(2) }]))
+    await handler(esmEvent([{ value: unrelated(1) }]))
+    const atlas = atlasSchema.parse(world.writer.files.get(ATLAS_KEY))
+    expect(atlas.strays).toHaveLength(2)
+  })
+
+  it('a stray inside the debounce window is deferred, not dropped (trailing edge)', async () => {
+    const world = fakeWorld({ store: [strayNote(1)] })
+    const handler = createLivePublisherHandler(world.deps)
+    await handler(esmEvent([{ value: strayNote(1) }])) // leading edge publishes
+
+    world.clock.advanceSec(30)
+    world.store.push(strayNote(2))
+    await handler(esmEvent([{ value: strayNote(2) }])) // inside the 45 s window
+    expect(world.writer.puts.filter((p) => p.key === ATLAS_KEY)).toHaveLength(1)
+    expect((await world.markers.get(ATLAS_TOUCH_ID))?.pendingSince).toBeDefined()
+
+    // Offsets are committed — stray 2 will never be redelivered. The deferred
+    // touch must flush on the next invocation past the window, even one that
+    // carries no publishable stray at all.
+    world.clock.advanceSec(20) // 50 s since the publish — window elapsed
+    await handler(esmEvent([{ value: unrelated(1) }]))
+    const atlas = atlasSchema.parse(world.writer.files.get(ATLAS_KEY))
+    expect(atlas.strays.map((s) => s.eventId)).toEqual([eid(101), eid(102)])
+    expect((await world.markers.get(ATLAS_TOUCH_ID))?.pendingSince).toBeUndefined()
+  })
+
+  it('a pending flush stays deferred while the window is still open', async () => {
+    const world = fakeWorld({ store: [strayNote(1)] })
+    const handler = createLivePublisherHandler(world.deps)
+    await handler(esmEvent([{ value: strayNote(1) }]))
+
+    world.clock.advanceSec(10)
+    world.store.push(strayNote(2))
+    await handler(esmEvent([{ value: strayNote(2) }])) // deferred at 10 s
+    world.clock.advanceSec(10) // 20 s — still inside the window
+    await handler(esmEvent([{ value: unrelated(1) }]))
+    expect(world.writer.puts.filter((p) => p.key === ATLAS_KEY)).toHaveLength(1)
+    expect((await world.markers.get(ATLAS_TOUCH_ID))?.pendingSince).toBeDefined()
+
+    world.clock.advanceSec(30) // 50 s — window elapsed → flush
+    await handler(esmEvent([{ value: unrelated(2) }]))
     const atlas = atlasSchema.parse(world.writer.files.get(ATLAS_KEY))
     expect(atlas.strays).toHaveLength(2)
   })

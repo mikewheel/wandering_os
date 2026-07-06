@@ -19,11 +19,13 @@ describe('DDB publish marker (TRIP#<id>/PUBLISH in the §5.7 ledger table)', () 
         sk: 'PUBLISH',
         lastPublishedAt: '2026-07-02T16:00:00.000Z',
         headEventId: 'e9',
+        pendingSince: '2026-07-02T16:00:30.000Z',
       },
     })
     await expect(store.get('t1')).resolves.toEqual({
       lastPublishedAt: '2026-07-02T16:00:00.000Z',
       headEventId: 'e9',
+      pendingSince: '2026-07-02T16:00:30.000Z',
     })
 
     ddbMock.on(GetCommand).resolves({})

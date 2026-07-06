@@ -69,7 +69,10 @@ interface TouchedTrip {
  * trip_start/trip_end bypass the debounce, and trip_end regenerates with
  * status `archived` even before the graph-writer has caught up. Untripped
  * envelopes of whitelisted types schedule the same debounced regeneration for
- * the atlas strays (§9.7) under the ATLAS_TOUCH_ID sentinel.
+ * the atlas strays (§9.7) under the ATLAS_TOUCH_ID sentinel — with one
+ * difference: strays have no trip_end-style finalizer, so their debounce
+ * defers instead of skipping (a `pendingSince` flag on the sentinel marker,
+ * flushed by the next invocation past the window).
  *
  * Idempotency (§5.5): regeneration is a pure overwrite of the same keys from
  * the source of truth, so duplicate delivery is a no-op — a redelivered batch
@@ -126,6 +129,16 @@ export function createLivePublisherHandler(deps: LivePublisherDeps) {
       }
     }
 
+    // Trailing edge for the atlas (§9.7): trips get a trip_end bypass plus a
+    // final-pass publish, but strays have no terminal event — once Kafka
+    // commits the offsets a debounce-skipped touch would be gone for good.
+    // The debounced branch below persists `pendingSince` instead; ANY later
+    // invocation picks it up here and flushes once the window has elapsed.
+    if (!touched.has(ATLAS_TOUCH_ID)) {
+      const marker = await deps.markers.get(ATLAS_TOUCH_ID)
+      if (marker?.pendingSince !== undefined) touch(ATLAS_TOUCH_ID)
+    }
+
     for (const [tripId, entry] of touched) {
       const marker = (await deps.markers.get(tripId)) ?? {}
       const mergedStats = newestStats(marker.stats, entry.stats)
@@ -139,6 +152,14 @@ export function createLivePublisherHandler(deps: LivePublisherDeps) {
         // race-safe against the concurrent events-topic invocation.
         if (entry.stats && mergedStats) {
           await deps.markers.mergeStats(tripId, mergedStats)
+        }
+        if (tripId === ATLAS_TOUCH_ID && marker.pendingSince === undefined) {
+          // Defer, never drop: strays have no finalizer, so mark the touch
+          // and let a later invocation regenerate on the trailing edge.
+          await deps.markers.put(tripId, {
+            ...marker,
+            pendingSince: new Date(nowMs).toISOString(),
+          })
         }
         log.info('debounced', {
           tripId,
@@ -159,6 +180,8 @@ export function createLivePublisherHandler(deps: LivePublisherDeps) {
           writer: deps.publish.writer,
           log,
         })
+        // The full-item put deliberately drops pendingSince — the flush
+        // happened, so the trailing-edge flag is spent.
         await deps.markers.put(tripId, {
           lastPublishedAt: new Date(nowMs).toISOString(),
         })

@@ -13,6 +13,13 @@ export interface PublishMarker {
   lastPublishedAt?: string
   headEventId?: string
   stats?: LiveStatsRecord
+  /**
+   * Trailing-edge flag for the atlas sentinel (`TRIP#__atlas__`, PRD §9.7):
+   * strays have no trip_end-style finalizer, so a touch absorbed by the
+   * debounce window is deferred here — never dropped — and flushed by the
+   * next invocation once the window has elapsed. Cleared by the publish put.
+   */
+  pendingSince?: string
 }
 
 export interface MarkerStore {
