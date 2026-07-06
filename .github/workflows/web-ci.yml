@@ -8,8 +8,13 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: web-ci
-  cancel-in-progress: false
+  # Ref-scoped so each branch/PR serializes against itself, not repo-wide: a
+  # static group shared one CI lane and could drop a pending run under a burst
+  # of parallel pushes (PR #56 got no run, 2026-07-06). Cancel superseded PR
+  # runs to save minutes; never cancel on main so each landed commit keeps a
+  # complete CI record.
+  group: web-ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   test:
     runs-on: ubuntu-latest
