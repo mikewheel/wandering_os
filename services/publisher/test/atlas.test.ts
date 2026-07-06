@@ -357,18 +357,21 @@ describe('publishTrip maintains atlas/data.json (PRD §9.7)', () => {
     expect(atlas.trips).toEqual([])
   })
 
-  it('a failing visibility read is tolerated — the trip stays visible', async () => {
+  it('a failing visibility read fails the publish — never silently visible', async () => {
+    // Fail CLOSED: a throttled/denied ledger read must fail the attempt (the
+    // ESM/CLI retries), not re-add an owner-hidden trip to the public atlas.
     const writer = memoryWebWriter()
-    await publishTrip(
-      'test-trip-1',
-      portsFor(writer, snapshot(), {
-        isTripHidden: async () => {
-          throw new Error('ledger table missing')
-        },
-      }),
-    )
-    const atlas = atlasSchema.parse(writer.files.get(ATLAS_KEY))
-    expect(atlas.trips.map((t) => t.id)).toEqual(['test-trip-1'])
+    await expect(
+      publishTrip(
+        'test-trip-1',
+        portsFor(writer, snapshot(), {
+          isTripHidden: async () => {
+            throw new Error('ledger read throttled')
+          },
+        }),
+      ),
+    ).rejects.toThrow('ledger read throttled')
+    expect(writer.files.get(ATLAS_KEY)).toBeUndefined()
   })
 
   it('never exposes device metadata or zone-interior coordinates', async () => {

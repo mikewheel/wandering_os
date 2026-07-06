@@ -8,7 +8,12 @@ import {
 } from '@aws-sdk/client-s3'
 import { DynamoDBDocumentClient, GetCommand } from '@aws-sdk/lib-dynamodb'
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb'
-import { createDdbZoneLoader, createS3ArchiveReader, createS3WebWriter } from '../src/aws.js'
+import {
+  createDdbVisibilityLoader,
+  createDdbZoneLoader,
+  createS3ArchiveReader,
+  createS3WebWriter,
+} from '../src/aws.js'
 import { portsFromEnv, handler } from '../src/handler.js'
 
 const s3Mock = mockClient(S3Client)
@@ -32,6 +37,40 @@ describe('AWS adapters', () => {
 
     ddbMock.on(GetCommand).resolves({}) // no zones configured yet
     await expect(load()).resolves.toEqual([])
+  })
+
+  it('visibility loader: hidden flag → true; absent item or field → visible', async () => {
+    const isHidden = createDdbVisibilityLoader(ddb, 'ledger')
+    ddbMock
+      .on(GetCommand)
+      .resolvesOnce({ Item: { pk: 'TRIP#t1', sk: 'STATE', visibility: 'hidden' } })
+      .resolvesOnce({ Item: { pk: 'TRIP#t2', sk: 'STATE' } })
+      .resolvesOnce({}) // no STATE row at all
+    await expect(isHidden('t1')).resolves.toBe(true)
+    await expect(isHidden('t2')).resolves.toBe(false)
+    await expect(isHidden('t3')).resolves.toBe(false)
+  })
+
+  it('visibility loader: a missing ledger table means visible (sibling PR not landed)', async () => {
+    ddbMock.on(GetCommand).rejects(
+      Object.assign(new Error('Requested resource not found'), {
+        name: 'ResourceNotFoundException',
+      }),
+    )
+    const isHidden = createDdbVisibilityLoader(ddb, 'ledger')
+    await expect(isHidden('t1')).resolves.toBe(false)
+  })
+
+  it('visibility loader: any other read failure throws — never silently all-visible', async () => {
+    // A transient throttle must fail the publish (fail CLOSED), not re-expose
+    // an owner-hidden trip on the fully-public atlas.
+    ddbMock.on(GetCommand).rejects(
+      Object.assign(new Error('Throughput exceeds the current capacity'), {
+        name: 'ProvisionedThroughputExceededException',
+      }),
+    )
+    const isHidden = createDdbVisibilityLoader(ddb, 'ledger')
+    await expect(isHidden('t1')).rejects.toThrow('Throughput exceeds')
   })
 
   it('web writer stamps content type + cache control on JSON puts', async () => {

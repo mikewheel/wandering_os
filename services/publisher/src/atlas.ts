@@ -212,7 +212,10 @@ export async function publishAtlasStrays(
 export interface AtlasRebuildPorts extends AtlasStrayPorts {
   trips: TripLister
   source: TripSource
-  /** ledger TRIP#<id>/STATE visibility overlay — absent/failing = visible */
+  /**
+   * ledger TRIP#<id>/STATE visibility overlay — absent port/field = visible;
+   * a failing read throws and fails the rebuild (fail closed, see aws.ts)
+   */
   isTripHidden?: (tripId: string) => Promise<boolean>
 }
 
@@ -228,9 +231,7 @@ export async function rebuildAtlas(
   const zones = await ports.loadZones()
   const entries: AtlasTrip[] = []
   for (const tripId of [...new Set(await ports.trips.listTripIds())]) {
-    const hidden = ports.isTripHidden
-      ? await ports.isTripHidden(tripId).catch(() => false)
-      : false
+    const hidden = ports.isTripHidden ? await ports.isTripHidden(tripId) : false
     if (hidden) continue
     try {
       const snapshot = await ports.source.load(tripId)

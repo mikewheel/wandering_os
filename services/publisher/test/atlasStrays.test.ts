@@ -269,4 +269,12 @@ describe('rebuildAtlas (CLI backfill)', () => {
     expect(atlas.trips.map((t) => t.id)).toEqual(['test-a'])
     expect(atlas.strays.map((s) => s.eventId)).toEqual([eid(1)])
   })
+
+  it('a failing visibility read fails the rebuild — never silently all-visible', async () => {
+    const { ports } = world()
+    ports.isTripHidden = async () => {
+      throw new Error('ledger read throttled')
+    }
+    await expect(rebuildAtlas(ports)).rejects.toThrow('ledger read throttled')
+  })
 })

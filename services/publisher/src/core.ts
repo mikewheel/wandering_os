@@ -155,9 +155,10 @@ export interface PublishPorts {
   writer: WebWriter
   /**
    * UNPUBLISH overlay (docs/UNPUBLISH_PLAN.md): ledger `TRIP#<id>/STATE`
-   * `visibility` field. Absent port, absent field, or a failing read all mean
-   * visible — the flag's writer lands in a sibling PR; this read is
-   * deliberately defensive so the atlas exclusion works the moment it exists.
+   * `visibility` field. Absent port, absent field, or a missing table mean
+   * visible — the flag's writer lands in a sibling PR — but a FAILING read
+   * throws and fails the publish (fail closed): a transient throttle must
+   * never silently re-expose an owner-hidden trip on the public atlas.
    */
   isTripHidden?: (tripId: string) => Promise<boolean>
   log?: Logger
@@ -225,16 +226,10 @@ export async function publishTrip(
   // The homepage atlas (§9.7) is maintained the same way, derived from the
   // ALREADY-scrubbed `data` this publish just produced — never from pre-scrub
   // snapshots. Hidden trips (ledger visibility overlay) leave the atlas on
-  // their next publish; a failing read errs visible (absent = visible).
-  const hidden = ports.isTripHidden
-    ? await ports.isTripHidden(tripId).catch((err) => {
-        ports.log?.warn('visibility read failed — treating the trip as visible', {
-          tripId,
-          err,
-        })
-        return false
-      })
-    : false
+  // their next publish. A failing visibility read fails the whole publish
+  // (fail CLOSED — the ESM/CLI retries); it must never silently proceed as
+  // visible, or a transient throttle could re-expose an owner-hidden trip.
+  const hidden = ports.isTripHidden ? await ports.isTripHidden(tripId) : false
   const { atlas, changed: atlasUpdated } = upsertAtlasTrip(
     await ports.writer.getJson(ATLAS_KEY),
     tripId,

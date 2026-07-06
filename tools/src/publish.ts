@@ -137,8 +137,9 @@ export async function publish(argv: string[]): Promise<void> {
 
   const loadZones = createDdbZoneLoader(ddb, zonesTable)
   const writer = createS3WebWriter(s3, webBucket)
-  // hidden trips (ledger visibility overlay) stay off the atlas; the read is
-  // defensive — no ledger table configured just means everything is visible
+  // hidden trips (ledger visibility overlay) stay off the atlas; no ledger
+  // table configured (or not created yet) means everything is visible, but a
+  // FAILING read aborts the publish (fail closed — rerun the command)
   const isTripHidden = env.WOS_LEDGER_TABLE
     ? createDdbVisibilityLoader(ddb, env.WOS_LEDGER_TABLE)
     : undefined

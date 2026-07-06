@@ -28,10 +28,12 @@ export function createDdbZoneLoader(
 
 /**
  * UNPUBLISH visibility overlay (docs/UNPUBLISH_PLAN.md): ledger
- * `TRIP#<id>/STATE` `visibility` field. Absent item, absent field, or ANY
- * read failure (missing table, IAM, throttle) all mean visible — the writer
- * of the flag lands in a sibling PR, so this read must tolerate a world
- * where it does not exist yet.
+ * `TRIP#<id>/STATE` `visibility` field. Absent item, absent field, or a
+ * missing table (the flag's writer lands in a sibling PR — this read
+ * tolerates a world where the table does not exist yet) all mean visible.
+ * Any OTHER read failure (IAM, throttle, network) throws — fail CLOSED: the
+ * publish attempt fails and retries later via the ESM/CLI rather than
+ * silently re-exposing an owner-hidden trip on the fully-public atlas.
  */
 export function createDdbVisibilityLoader(
   ddb: DynamoDBDocumentClient,
@@ -43,8 +45,10 @@ export function createDdbVisibilityLoader(
         new GetCommand({ TableName: table, Key: { pk: `TRIP#${tripId}`, sk: 'STATE' } }),
       )
       return result.Item?.visibility === 'hidden'
-    } catch {
-      return false // defensively visible — absent (or unreadable) = visible
+    } catch (error) {
+      // table not wired yet = visible; everything else surfaces
+      if ((error as Error).name === 'ResourceNotFoundException') return false
+      throw error
     }
   }
 }
