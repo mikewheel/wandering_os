@@ -139,7 +139,7 @@ function Viewer({ initial, initialLive, config }: { initial: TripData; initialLi
 export default function App() {
   const config = useMemo(() => {
     adoptQueryToken()
-    return readConfig(window.location.search)
+    return readConfig(window.location.search, import.meta.env, window.location.pathname)
   }, [])
   const [loaded, setLoaded] = useState<{ data: TripData; live: LiveInfo | null } | null>(null)
   const [error, setError] = useState<string | null>(null)

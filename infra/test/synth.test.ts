@@ -346,6 +346,46 @@ describe('public MCP + custom domain (owner decisions, 2026-07-03)', () => {
   })
 })
 
+describe('path-style trip deep links (/trips/<id>/ serves the viewer shell)', () => {
+  it('rewrites trip pages via a viewer-request function scoped to trips behaviors', () => {
+    const dist = Object.values(templates.web!.findResources('AWS::CloudFront::Distribution'))[0]!
+    const config = dist.Properties.DistributionConfig
+
+    // NOT distribution-wide error responses: those would also turn /mcp
+    // errors (WAF rate-limit 403s included) and real trips/* JSON 404s into
+    // 200 text/html for every behavior on the distribution.
+    expect(config.CustomErrorResponses).toBeUndefined()
+
+    // trips/*/ (the page URL) must outrank trips/* (the asset catch-all)
+    const patterns = config.CacheBehaviors.map((b: { PathPattern: string }) => b.PathPattern)
+    expect(patterns).toContain('trips/*/')
+    expect(patterns.indexOf('trips/*/')).toBeLessThan(patterns.indexOf('trips/*'))
+
+    const byPattern = (p: string) =>
+      config.CacheBehaviors.find((b: { PathPattern: string }) => b.PathPattern === p)
+    const page = byPattern('trips/*/')
+    const assets = byPattern('trips/*')
+
+    // the rewrite runs on the page behavior; the asset behavior carries the
+    // same function so /trips/<id> (no slash) can 301 to the canonical form
+    expect(page.FunctionAssociations?.[0]?.EventType).toBe('viewer-request')
+    expect(assets.FunctionAssociations?.[0]?.EventType).toBe('viewer-request')
+
+    // the shell changes every viewer deploy — it must not ride the
+    // immutable-assets cache policy the trips/* behavior uses
+    expect(page.CachePolicyId).not.toEqual(assets.CachePolicyId)
+
+    // /mcp is untouched
+    expect(byPattern('mcp*').FunctionAssociations ?? []).toHaveLength(0)
+
+    // and the function itself rewrites trip pages to the root shell
+    const fns = Object.values(templates.web!.findResources('AWS::CloudFront::Function'))
+    expect(fns).toHaveLength(1)
+    expect(fns[0]!.Properties.FunctionCode).toContain('/index.html')
+    expect(fns[0]!.Properties.FunctionConfig.Runtime).toBe('cloudfront-js-2.0')
+  })
+})
+
 describe('mode flags (PRD §5.2, D-2)', () => {
   it('selfhost kafka mode fails loudly until implemented', () => {
     expect(() => makeApp({ kafkaMode: 'selfhost' })).toThrow(/selfhost/)
