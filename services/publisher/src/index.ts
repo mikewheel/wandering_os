@@ -8,6 +8,8 @@ export {
   publishedEventSchema,
   publishedStatsSchema,
   publishedStaySchema,
+  tripsIndexEntrySchema,
+  tripsIndexSchema,
   type DataJson,
   type LiveJson,
   type LonLat,
@@ -16,6 +18,8 @@ export {
   type PublishedEventType,
   type PublishedStats,
   type PublishedStay,
+  type TripsIndex,
+  type TripsIndexEntry,
 } from './schema.js'
 export { scrubEventCoords, scrubTrackPoints, type LatLonPoint } from './scrub.js'
 export { MAX_ROUTE_POINTS, decimate, round6 } from './route.js'
@@ -55,6 +59,12 @@ export {
   type PublishedTripFiles,
   type WebWriter,
 } from './core.js'
+export {
+  TRIPS_INDEX_CACHE,
+  TRIPS_INDEX_KEY,
+  parseTripsIndex,
+  upsertTripsIndex,
+} from './tripsIndex.js'
 export {
   createDdbZoneLoader,
   createS3ArchiveReader,

@@ -108,3 +108,23 @@ export const liveJsonSchema = z.strictObject({
   stats: liveStatsSchema,
 })
 export type LiveJson = z.infer<typeof liveJsonSchema>
+
+/**
+ * trips/index.json — the friend-facing trip listing the viewer's footer
+ * switcher reads. Deliberately the thinnest possible surface: id, name, date
+ * range, status. Strictness matters doubly here: this is the one file that
+ * spans ALL trips, so an accidental extra field would leak on every page.
+ */
+export const tripsIndexEntrySchema = z.strictObject({
+  id: z.string().min(1),
+  name: z.string().min(1),
+  startedAt: isoDateTime,
+  endedAt: isoDateTime.nullable(),
+  status: z.enum(['live', 'archived']),
+})
+export type TripsIndexEntry = z.infer<typeof tripsIndexEntrySchema>
+
+export const tripsIndexSchema = z.strictObject({
+  trips: z.array(tripsIndexEntrySchema),
+})
+export type TripsIndex = z.infer<typeof tripsIndexSchema>

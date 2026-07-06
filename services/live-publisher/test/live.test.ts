@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { TOPICS, type PrivacyZone } from '@wos/shared'
-import { dataJsonSchema, liveJsonSchema } from '@wos/publisher'
+import { dataJsonSchema, liveJsonSchema, tripsIndexSchema } from '@wos/publisher'
 import { createLivePublisherHandler } from '../src/live.js'
 import { at, eid, esmEvent, fakeWorld, makeEnvelope } from './helpers.js'
 
@@ -112,6 +112,18 @@ describe('live-publisher page regeneration (PRD §9.3)', () => {
     )
     expect(world.dataWrites(TRIP)).toHaveLength(1)
     expect(world.writer.puts.filter((p) => p.key.includes('null'))).toHaveLength(0)
+  })
+
+  it('maintains trips/index.json through the live path (shared publisher core)', async () => {
+    const world = fakeWorld({ store: seed() })
+    const handler = createLivePublisherHandler(world.deps)
+    await handler(esmEvent([{ value: seed()[3]! }]))
+
+    const index = tripsIndexSchema.parse(world.writer.files.get('trips/index.json'))
+    expect(index.trips.map((t) => t.id)).toEqual([TRIP])
+    expect(index.trips[0]!.status).toBe('live')
+    // friend-facing surface: names and dates only, never coordinates
+    expect(JSON.stringify(index)).not.toContain('37.78')
   })
 
   it('a poison record throws so the ESM retries → DLT (PRD §5.5)', async () => {
