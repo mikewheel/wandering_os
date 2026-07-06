@@ -137,15 +137,17 @@ describe('WosBusStack (PRD §5.2/§5.5)', () => {
 })
 
 describe('WosApiStack (PRD §5.4/§5.6)', () => {
-  it('exposes exactly the five v1 routes', () => {
+  it('exposes exactly the seven v1 routes', () => {
     const routes = templates.api!.findResources('AWS::ApiGatewayV2::Route')
     const keys = Object.values(routes).map((r) => r.Properties.RouteKey)
     expect(keys.sort()).toEqual(
       [
+        'DELETE /v1/trips/{tripId}',
         'GET /v1/consume',
         'GET /v1/health',
         'GET /v1/privacy-zones',
         'POST /v1/produce',
+        'POST /v1/trips/{tripId}/publish',
         'PUT /v1/privacy-zones',
       ].sort(),
     )
@@ -161,6 +163,48 @@ describe('WosApiStack (PRD §5.4/§5.6)', () => {
     expect(vars.WOS_LEDGER_TABLE).toBeDefined()
     expect(vars.WOS_TOKENS_PARAM).toBeDefined()
     expect(vars.WOS_KAFKA_BROKERS).toBeDefined()
+  })
+
+  it('trips λ crosses into WosWebStack: publisher name, blog bucket, distribution', () => {
+    const fns = templates.api!.findResources('AWS::Lambda::Function')
+    const trips = Object.values(fns).find(
+      (fn) => fn.Properties.Environment?.Variables?.WOS_PUBLISHER_FN !== undefined,
+    )
+    expect(trips).toBeDefined()
+    const vars = trips!.Properties.Environment.Variables
+    expect(vars.WOS_LEDGER_TABLE).toBeDefined()
+    expect(vars.WOS_TOKENS_PARAM).toBeDefined()
+    expect(vars.WOS_WEB_BUCKET).toBeDefined()
+    expect(vars.WOS_DISTRIBUTION_ID).toBeDefined()
+  })
+
+  it('trips λ grants are least-privilege: exact publisher ARN, trips/* only, one distribution', () => {
+    const statements = Object.values(templates.api!.findResources('AWS::IAM::Policy')).flatMap(
+      (p) =>
+        p.Properties.PolicyDocument.Statement as {
+          Action: string | string[]
+          Resource: unknown
+          Condition?: unknown
+        }[],
+    )
+    const withAction = (action: string) =>
+      statements.filter((s) => (Array.isArray(s.Action) ? s.Action : [s.Action]).includes(action))
+
+    const invoke = withAction('lambda:InvokeFunction')
+    expect(invoke.length).toBeGreaterThan(0)
+    expect(JSON.stringify(invoke)).not.toContain('"*"') // exactly the publisher ARN
+
+    const del = withAction('s3:DeleteObject')
+    expect(del).toHaveLength(1)
+    expect(JSON.stringify(del[0]!.Resource)).toContain('trips/*')
+
+    const list = withAction('s3:ListBucket')
+    expect(list).toHaveLength(1)
+    expect(JSON.stringify(list[0]!.Condition)).toContain('trips/*')
+
+    const invalidate = withAction('cloudfront:CreateInvalidation')
+    expect(invalidate).toHaveLength(1)
+    expect(JSON.stringify(invalidate[0]!.Resource)).toContain('distribution')
   })
 })
 

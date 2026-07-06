@@ -3,6 +3,7 @@ import type { Construct } from 'constructs'
 import { join } from 'node:path'
 import * as apigwv2 from 'aws-cdk-lib/aws-apigatewayv2'
 import { HttpLambdaIntegration } from 'aws-cdk-lib/aws-apigatewayv2-integrations'
+import * as iam from 'aws-cdk-lib/aws-iam'
 import * as lambda from 'aws-cdk-lib/aws-lambda'
 import { NodejsFunction, OutputFormat, type NodejsFunctionProps } from 'aws-cdk-lib/aws-lambda-nodejs'
 import * as cloudwatch from 'aws-cdk-lib/aws-cloudwatch'
@@ -13,6 +14,7 @@ import type { WosConfig } from './config.js'
 import type { CoreStack } from './core-stack.js'
 import type { BusStack } from './bus-stack.js'
 import type { DnsStack } from './dns-stack.js'
+import type { WebStack } from './web-stack.js'
 import * as route53 from 'aws-cdk-lib/aws-route53'
 import * as targets from 'aws-cdk-lib/aws-route53-targets'
 
@@ -21,6 +23,13 @@ export interface ApiStackProps extends StackProps {
   core: CoreStack
   bus: BusStack
   dns: DnsStack
+  /**
+   * Api → Web cross-stack dependency (PUBLISH_TRIGGER_PLAN step 2): TripsFn
+   * invokes WebStack.publisherFn, empties the blog bucket's trips/<id>/*, and
+   * invalidates the distribution. Acyclic: Web depends on
+   * core/bus/graph/mcp/dns, never on Api — bin/ constructs Web before Api.
+   */
+  web: WebStack
 }
 
 /** WosApiStack (PRD §5.1): HTTP API + produce/consume/zones/health λs. */
@@ -92,6 +101,49 @@ export class ApiStack extends Stack {
     props.core.zonesTable.grantReadWriteData(zonesFn)
     props.core.tokensParam.grantRead(zonesFn)
 
+    // Owner-only trips surface (PUBLISH_TRIGGER_PLAN + UNPUBLISH_PLAN):
+    // publish trigger (async invoke of the final-pass publisher) + takedown
+    // (hidden overlay, trips/<id>/* sweep, one wildcard invalidation).
+    const tripsFn = new NodejsFunction(this, 'TripsFn', {
+      entry: join(servicesDir, 'api', 'src', 'trips.ts'),
+      handler: 'handler',
+      runtime: lambda.Runtime.NODEJS_22_X,
+      timeout: Duration.seconds(29), // API GW sync limit; the sweep lists+deletes pages
+      bundling,
+      logGroup: lambdaLogGroup(this, 'TripsLogs'),
+      environment: {
+        WOS_LEDGER_TABLE: props.core.ledgerTable.tableName,
+        WOS_TOKENS_PARAM: props.core.tokensParam.parameterName,
+        WOS_WEB_BUCKET: props.web.blogBucket.bucketName,
+        WOS_DISTRIBUTION_ID: props.web.distribution.distributionId,
+        WOS_PUBLISHER_FN: props.web.publisherFn.functionName,
+      },
+    })
+    props.core.ledgerTable.grantReadWriteData(tripsFn) // STATE read + visibility/cooldown writes
+    props.core.tokensParam.grantRead(tripsFn)
+    // Least privilege on exactly the publisher ARN — no wildcard.
+    props.web.publisherFn.grantInvoke(tripsFn)
+    // Takedown sweep: list + delete scoped to published trip objects only.
+    tripsFn.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ['s3:DeleteObject'],
+        resources: [props.web.blogBucket.arnForObjects('trips/*')],
+      }),
+    )
+    tripsFn.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ['s3:ListBucket'],
+        resources: [props.web.blogBucket.bucketArn],
+        conditions: { StringLike: { 's3:prefix': 'trips/*' } },
+      }),
+    )
+    tripsFn.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ['cloudfront:CreateInvalidation'],
+        resources: [props.web.distribution.distributionArn],
+      }),
+    )
+
     const healthFn = new NodejsFunction(this, 'HealthFn', {
       entry: join(servicesDir, 'api', 'src', 'health.ts'),
       handler: 'handler',
@@ -117,6 +169,17 @@ export class ApiStack extends Stack {
       path: '/v1/privacy-zones',
       methods: [apigwv2.HttpMethod.PUT, apigwv2.HttpMethod.GET],
       integration: new HttpLambdaIntegration('ZonesIntegration', zonesFn),
+    })
+    const tripsIntegration = new HttpLambdaIntegration('TripsIntegration', tripsFn)
+    this.httpApi.addRoutes({
+      path: '/v1/trips/{tripId}/publish',
+      methods: [apigwv2.HttpMethod.POST],
+      integration: tripsIntegration,
+    })
+    this.httpApi.addRoutes({
+      path: '/v1/trips/{tripId}',
+      methods: [apigwv2.HttpMethod.DELETE],
+      integration: tripsIntegration,
     })
     this.httpApi.addRoutes({
       path: '/v1/health',

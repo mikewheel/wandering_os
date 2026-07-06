@@ -40,7 +40,6 @@ export function makeApp(context: Record<string, unknown> = {}, env?: Environment
   const dns = new DnsStack(app, 'WosDnsStack', { config, env })
   const core = new CoreStack(app, 'WosCoreStack', { config, env })
   const bus = new BusStack(app, 'WosBusStack', { config, core, env })
-  const api = new ApiStack(app, 'WosApiStack', { config, core, bus, dns, env })
   const graph = new GraphStack(app, 'WosGraphStack', { config, core, bus, env })
   const mcp = new McpStack(app, 'WosMcpStack', {
     config,
@@ -50,8 +49,12 @@ export function makeApp(context: Record<string, unknown> = {}, env?: Environment
     neptuneEndpoint: graph.neptuneEndpoint,
     env,
   })
-  const bot = new BotStack(app, 'WosBotStack', { config, core, bus, graph, api, env })
+  // Web before Api: TripsFn invokes WebStack.publisherFn + sweeps the blog
+  // bucket (Api → Web dependency, PUBLISH_TRIGGER_PLAN step 2). Acyclic —
+  // Web depends on core/bus/graph/mcp/dns, never on Api.
   const web = new WebStack(app, 'WosWebStack', { config, core, bus, graph, mcp, dns, env })
+  const api = new ApiStack(app, 'WosApiStack', { config, core, bus, dns, web, env })
+  const bot = new BotStack(app, 'WosBotStack', { config, core, bus, graph, api, env })
   const flink = new FlinkStack(app, 'WosFlinkStack', { config, core, bus, env })
   const ci = new CiStack(app, 'WosCiStack', { config, env, core })
   return { app, dns, core, bus, api, graph, mcp, bot, web, flink, ci }
