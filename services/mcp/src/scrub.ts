@@ -193,6 +193,92 @@ export function dropHiddenTripRows<T>(rows: T[], hidden: ReadonlySet<string>): T
 }
 
 /**
+ * Value fingerprint of the hidden trips' subgraph (takedown hardening).
+ *
+ * `containsHiddenTripRef` above only bites when the hidden tripId STRING
+ * physically appears in a row — but query_graph callers control the
+ * projection: `MATCH (t:Trip) RETURN t.name` returns a hidden trip's name
+ * with no tripId anywhere in the row. The fingerprint closes that hole by
+ * matching on the hidden subgraph's identifying VALUES instead of its id.
+ */
+export interface HiddenTripValues {
+  strings: ReadonlySet<string>
+  numbers: ReadonlySet<number>
+}
+
+/**
+ * Keys whose string values are too low-entropy to fingerprint: `archived` or
+ * `note` in the set would drop every archived trip / every note row — the
+ * scrub errs private, but not THAT private.
+ */
+const LOW_ENTROPY_KEY_RE = /^(status|type|tz|tzOffsetMin|mime)$/
+
+/**
+ * Numbers are fingerprinted only under the coordinate/instant keys — epoch
+ * millis and 6-decimal degrees carry enough entropy to identify a hidden fix,
+ * while counts/durations (`durationMin: 30`) would collide with every
+ * aggregate a visible-trip query returns.
+ */
+const NUMERIC_IDENTIFYING_KEY_RE = /^(t|lat|lon)$/
+
+/**
+ * Harvest the identifying values out of the hidden-subgraph rows the server
+ * loads (trip properties, INCLUDES'd node properties, covered day dates).
+ * Strings are included unless their key is low-entropy (a keyless string —
+ * e.g. an array element — is included: errs private); numbers only under
+ * t/lat/lon, with arrays inheriting the key of the property that holds them
+ * (so `collect(g.t)` fingerprints every element).
+ */
+export function collectHiddenTripValues(rows: unknown[]): HiddenTripValues {
+  const strings = new Set<string>()
+  const numbers = new Set<number>()
+  const harvest = (value: unknown, key?: string): void => {
+    if (typeof value === 'string') {
+      if (key === undefined || !LOW_ENTROPY_KEY_RE.test(key)) strings.add(value)
+      return
+    }
+    if (typeof value === 'number') {
+      if (key !== undefined && NUMERIC_IDENTIFYING_KEY_RE.test(key)) numbers.add(value)
+      return
+    }
+    if (Array.isArray(value)) {
+      for (const item of value) harvest(item, key)
+      return
+    }
+    if (isRecord(value)) {
+      for (const [k, item] of Object.entries(value)) harvest(item, k)
+    }
+  }
+  harvest(rows)
+  return { strings, numbers }
+}
+
+/**
+ * Does this row carry any value harvested from a hidden trip's subgraph, at
+ * any depth? False positives (a visible row that happens to share a hidden
+ * value) are acceptable — the scrub errs private. Like the zone aliasing
+ * defense above, this protects against accidental leakage by friendly
+ * agents; arithmetic/string-cast exfiltration is out of scope (§7.3).
+ */
+export function containsHiddenTripValue(value: unknown, values: HiddenTripValues): boolean {
+  if (typeof value === 'string') return values.strings.has(value)
+  if (typeof value === 'number') return values.numbers.has(value)
+  if (Array.isArray(value)) {
+    return value.some((item) => containsHiddenTripValue(item, values))
+  }
+  if (isRecord(value)) {
+    return Object.values(value).some((item) => containsHiddenTripValue(item, values))
+  }
+  return false
+}
+
+/** Drop rows carrying hidden-subgraph values — the whole row, never a husk. */
+export function dropRowsWithHiddenValues<T>(rows: T[], values: HiddenTripValues): T[] {
+  if (values.strings.size === 0 && values.numbers.size === 0) return rows
+  return rows.filter((row) => !containsHiddenTripValue(row, values))
+}
+
+/**
  * §7.3(c)/(d): drop-zone positions vanish from a GeoJSON coordinate list
  * ([lon, lat] order) — the gap is deliberate; mask-zone positions substitute
  * the mask target, with a masked run collapsing to a single decoy position.

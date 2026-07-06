@@ -3,7 +3,13 @@ import type { CallToolResult, GetPromptResult } from '@modelcontextprotocol/sdk/
 import { z } from 'zod'
 import { createLogger, type GraphClient, type Logger, type PrivacyZone } from '@wos/shared'
 import { guardCypher, withTimeout } from './cypher-guard.js'
-import { dropHiddenTripRows, scrubLineStringCoords, scrubRows } from './scrub.js'
+import {
+  collectHiddenTripValues,
+  dropHiddenTripRows,
+  dropRowsWithHiddenValues,
+  scrubLineStringCoords,
+  scrubRows,
+} from './scrub.js'
 import { GRAPH_SCHEMA_MD } from './schema-resource.js'
 import { PROMPTS } from './prompts.js'
 import type { Presigner } from './presign.js'
@@ -436,7 +442,29 @@ export function createWosMcpServer(deps: WosMcpDeps): McpServer {
           const detail = err instanceof Error ? err.message : String(err)
           return fail(`query failed: ${detail}`)
         }
-        return ok({ rowCount: rows.length, rows: await scrubbed(rows) })
+        let out = await scrubbed(rows)
+        // Takedown post-filter #2: `dropHiddenTripRows` (inside `scrubbed`)
+        // only drops rows that carry the hidden tripId STRING — but this
+        // tool's caller controls the projection, and `MATCH (t:Trip) RETURN
+        // t.name` never returns the tripId. When any trip is hidden, harvest
+        // the identifying values of the hidden subgraph (trip props, event/
+        // geo/stay props, covered days) and drop rows carrying one. A harvest
+        // failure fails the call — closed, like the hidden-set loader (§7.3).
+        const hidden = await deps.hiddenTrips.load()
+        if (hidden.size > 0) {
+          const subgraph = await read(
+            `MATCH (t:Trip) WHERE t.tripId IN $hidden
+             OPTIONAL MATCH (t)-[:INCLUDES]->(n)
+             WITH t, collect(properties(n)) AS nodes
+             OPTIONAL MATCH (t)-[:COVERS]->(d:Day)
+             RETURN properties(t) AS trip, nodes, collect(d.date) AS dates`,
+            { hidden: [...hidden] },
+          )
+          out = dropRowsWithHiddenValues(out, collectHiddenTripValues(subgraph))
+        }
+        // rowCount reflects what leaves, not what matched — a count gap would
+        // itself leak that something was taken down.
+        return ok({ rowCount: out.length, rows: out })
       },
     ),
   )

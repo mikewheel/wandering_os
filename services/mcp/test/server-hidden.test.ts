@@ -190,17 +190,126 @@ describe('events of a hidden trip', () => {
 })
 
 describe('query_graph row filter (the §7.3 choke point)', () => {
+  /** The harvest query the fingerprint runs when trips are hidden. */
+  const isHarvest = (cypher: string): boolean => cypher.includes('properties(t) AS trip')
+
+  const HIDDEN_SUBGRAPH = [
+    {
+      trip: {
+        tripId: HIDDEN_TRIP,
+        name: 'Secret honeymoon · Jul 2026',
+        startedAt: '2026-07-10T09:00:00.000Z',
+        endedAt: null,
+        status: 'archived',
+      },
+      nodes: [
+        {
+          eventId: 'e-h1',
+          type: 'note',
+          text: 'hidden trip note',
+          createdAt: '2026-07-10T12:00:00.000Z',
+          t: 1783080000000,
+          lat: 40.7,
+          lon: -74,
+        },
+      ],
+      dates: ['2026-07-10'],
+    },
+  ]
+
   it('rows referencing a hidden tripId drop from generic query results', async () => {
-    const graph = fakeGraph(() => [
-      { tripId: HIDDEN_TRIP, name: 'gone' },
-      { tripId: VISIBLE_TRIP, name: 'kept' },
-      { aliased: HIDDEN_TRIP }, // column-alias escape attempt
-    ])
+    const graph = fakeGraph((cypher) =>
+      isHarvest(cypher)
+        ? HIDDEN_SUBGRAPH
+        : [
+            { tripId: HIDDEN_TRIP, name: 'gone' },
+            { tripId: VISIBLE_TRIP, name: 'kept' },
+            { aliased: HIDDEN_TRIP }, // column-alias escape attempt
+          ],
+    )
     await withClient({ graph, hiddenTrips }, async (call) => {
       const payload = JSON.parse(
         textOf(await call('query_graph', { cypher: 'MATCH (t:Trip) RETURN t.tripId AS tripId, t.name AS name' })),
       ) as { rows: Record<string, unknown>[] }
       expect(payload.rows).toEqual([{ tripId: VISIBLE_TRIP, name: 'kept' }])
+    })
+  })
+
+  it('a projection that never returns the tripId still cannot enumerate a hidden trip', async () => {
+    // The reviewer repro: `MATCH (t:Trip) RETURN t.name AS name, t.startedAt
+    // AS startedAt` — rows carry no tripId for the ref filter to key on.
+    const graph = fakeGraph((cypher) =>
+      isHarvest(cypher)
+        ? HIDDEN_SUBGRAPH
+        : [
+            { name: 'Secret honeymoon · Jul 2026', startedAt: '2026-07-10T09:00:00.000Z' },
+            { name: 'kept trip', startedAt: '2026-06-01T00:00:00.000Z' },
+          ],
+    )
+    await withClient({ graph, hiddenTrips }, async (call) => {
+      const payload = JSON.parse(
+        textOf(
+          await call('query_graph', {
+            cypher: 'MATCH (t:Trip) RETURN t.name AS name, t.startedAt AS startedAt',
+          }),
+        ),
+      ) as { rowCount: number; rows: Record<string, unknown>[] }
+      expect(payload.rows).toEqual([{ name: 'kept trip', startedAt: '2026-06-01T00:00:00.000Z' }])
+      // rowCount must not leak that a row was dropped
+      expect(payload.rowCount).toBe(1)
+    })
+  })
+
+  it("a hidden trip's event text and coordinates never leave query_graph", async () => {
+    // The second repro: project the hidden trip's content without its id.
+    const graph = fakeGraph((cypher) =>
+      isHarvest(cypher) ? HIDDEN_SUBGRAPH : [{ text: 'hidden trip note', lat: 40.7, lon: -74 }],
+    )
+    await withClient({ graph, hiddenTrips }, async (call) => {
+      const payload = JSON.parse(
+        textOf(
+          await call('query_graph', {
+            cypher: `MATCH (t:Trip {tripId:'${HIDDEN_TRIP}'})-[:INCLUDES]->(e:Event) RETURN e.text, e.lat, e.lon`,
+          }),
+        ),
+      ) as { rowCount: number; rows: unknown[] }
+      expect(payload.rows).toEqual([])
+      expect(payload.rowCount).toBe(0)
+    })
+  })
+
+  it('bare aliased coordinates of a hidden fix drop too', async () => {
+    const graph = fakeGraph((cypher) =>
+      isHarvest(cypher) ? HIDDEN_SUBGRAPH : [{ x: 40.7, y: -74 }, { x: 51.5, y: -0.1 }],
+    )
+    await withClient({ graph, hiddenTrips }, async (call) => {
+      const payload = JSON.parse(
+        textOf(await call('query_graph', { cypher: 'MATCH (g:Geo) RETURN g.lat AS x, g.lon AS y' })),
+      ) as { rows: Record<string, unknown>[] }
+      expect(payload.rows).toEqual([{ x: 51.5, y: -0.1 }])
+    })
+  })
+
+  it('no harvest query runs when nothing is hidden', async () => {
+    const graph = fakeGraph(() => [{ name: 'kept' }])
+    await withClient({ graph, hiddenTrips: { load: async () => new Set<string>() } }, async (call) => {
+      const payload = JSON.parse(
+        textOf(await call('query_graph', { cypher: 'MATCH (t:Trip) RETURN t.name AS name' })),
+      ) as { rows: unknown[] }
+      expect(payload.rows).toEqual([{ name: 'kept' }])
+      expect(graph.reads).toHaveLength(1) // the user query only
+    })
+  })
+
+  it('fails closed: a harvest error fails the tool call instead of leaking', async () => {
+    const graph = fakeGraph((cypher) => {
+      if (isHarvest(cypher)) throw new Error('graph unavailable')
+      return [{ name: 'Secret honeymoon · Jul 2026' }]
+    })
+    await withClient({ graph, hiddenTrips }, async (call) => {
+      const result = await call('query_graph', { cypher: 'MATCH (t:Trip) RETURN t.name AS name' })
+      expect(result.isError).toBe(true)
+      expect(textOf(result)).not.toContain('Secret honeymoon')
     })
   })
 })
