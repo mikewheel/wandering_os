@@ -9,6 +9,9 @@ struct InboxItem: Codable, Identifiable, Equatable {
     let text: String?
     let meta: [String: JSONValue]?
     let receivedAt: Date
+    /// When the item was marked read (PRD §4.5); nil = still in "New".
+    /// Optional so pre-readAt `inbox.json` archives keep decoding.
+    var readAt: Date? = nil
 
     var id: String { eventId }
     var isBotReply: Bool { type == "bot_reply" }
@@ -39,7 +42,6 @@ final class InboxService {
 
     /// Consumed items in arrival order (oldest first); views usually reverse.
     private(set) var items: [InboxItem] = []
-    private(set) var unreadCount = 0
     var isFetching = false
     var lastError: String?
     var lastFetched: Date?
@@ -59,12 +61,15 @@ final class InboxService {
         self.trips = trips
         self.defaults = defaults
         cursor = defaults.string(forKey: Key.cursor)
-        unreadCount = defaults.integer(forKey: Key.unread)
         items = Self.loadItems()
+        migrateLegacyUnreadCounter()
         startPeriodicPolling()
     }
 
     var hasEndpoint: Bool { settings.consumeURL != nil }
+
+    /// Tab-badge count — items not yet marked read (PRD §4.5).
+    var unreadCount: Int { InboxReadState.unreadCount(items) }
 
     // MARK: Polling
 
@@ -116,9 +121,38 @@ final class InboxService {
         }
     }
 
-    func markAllRead() {
-        unreadCount = 0
-        defaults.set(0, forKey: Key.unread)
+    // MARK: Read state (PRD §4.5)
+
+    /// Called when the Inbox tab stops being visible: everything the user had
+    /// in front of them is stamped read and renders in "Earlier" next visit.
+    func markVisibleRead(now: Date = Date()) {
+        let stamped = InboxReadState.markingAllRead(items, at: now)
+        guard stamped != items else { return }
+        items = stamped
+        Self.saveItems(items)
+    }
+
+    /// Swipe "Archive": stamp read immediately — the item drops to "Earlier".
+    func archive(_ item: InboxItem, now: Date = Date()) {
+        items = InboxReadState.markingRead(items, id: item.id, at: now)
+        Self.saveItems(items)
+    }
+
+    /// Swipe "Delete": local-only removal — bot replies stay archived
+    /// server-side (Kafka → S3), so nothing is lost.
+    func remove(_ item: InboxItem) {
+        items = InboxReadState.removing(items, id: item.id)
+        Self.saveItems(items)
+    }
+
+    /// One-time upgrade from the pre-readAt single counter: keep the newest
+    /// `unreadCount` items unread, stamp the rest, drop the legacy key.
+    private func migrateLegacyUnreadCounter() {
+        guard defaults.object(forKey: Key.legacyUnread) != nil else { return }
+        let legacy = defaults.integer(forKey: Key.legacyUnread)
+        items = InboxReadState.migratingLegacyUnread(items, legacyUnreadCount: legacy, at: Date())
+        defaults.removeObject(forKey: Key.legacyUnread)
+        Self.saveItems(items)
     }
 
     private func startPeriodicPolling() {
@@ -147,8 +181,6 @@ final class InboxService {
             if items.count > Self.maxStoredItems {
                 items.removeFirst(items.count - Self.maxStoredItems)
             }
-            unreadCount += fresh.count
-            defaults.set(unreadCount, forKey: Key.unread)
             Self.saveItems(items)
         }
         if let next = response.nextCursor, !next.isEmpty {
@@ -208,6 +240,7 @@ final class InboxService {
 
     private enum Key {
         static let cursor = "inbox.cursor"
-        static let unread = "inbox.unreadCount"
+        /// Pre-readAt single counter — read once for migration, then removed.
+        static let legacyUnread = "inbox.unreadCount"
     }
 }
