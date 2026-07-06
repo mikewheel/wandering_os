@@ -1,6 +1,12 @@
-import { useState, type FormEvent } from 'react'
+import { useEffect, useState, type FormEvent } from 'react'
 import { formatTime } from '../lib/format'
-import { buildInsertEnvelope, midpointIso, postInsert } from '../lib/owner'
+import {
+  buildInsertEnvelope,
+  midpointIso,
+  postInsert,
+  requestPublish,
+  requestUnpublish,
+} from '../lib/owner'
 import type { Ev, TripMeta } from '../types'
 
 export const OWNER_TOKEN_KEY = 'wos.ownerToken'
@@ -22,8 +28,83 @@ export function storeOwnerToken(token: string | null): void {
   }
 }
 
+const UNPUBLISH_CONFIRM = 'Hide this trip from the web and MCP? You can re-publish it later.'
+
+export interface TripAdminActionsProps {
+  tripId: string
+  apiBase: string
+  token: string
+}
+
+/**
+ * Owner trip admin (PUBLISH_TRIGGER_PLAN step 3 + UNPUBLISH_PLAN step 5):
+ * Re-publish fires the final pass from the page (and un-hides a taken-down
+ * trip); Unpublish hides the trip from the web + MCP behind a confirm.
+ * Surfaces in the in-app Blog tab automatically (§4.7) — zero Swift.
+ */
+export function TripAdminActions({ tripId, apiBase, token }: TripAdminActionsProps) {
+  const [busy, setBusy] = useState<'publish' | 'unpublish' | null>(null)
+  const [note, setNote] = useState<string | null>(null)
+
+  // Transient status: linger long enough to read, then get out of the way.
+  useEffect(() => {
+    if (!note) return
+    const id = setTimeout(() => setNote(null), 8000)
+    return () => clearTimeout(id)
+  }, [note])
+
+  const run = async (kind: 'publish' | 'unpublish') => {
+    if (busy) return
+    if (kind === 'unpublish' && !window.confirm(UNPUBLISH_CONFIRM)) return
+    setBusy(kind)
+    setNote(null)
+    try {
+      if (kind === 'publish') {
+        await requestPublish({ apiBase, token, tripId })
+        setNote('Publishing… the page refreshes shortly.')
+      } else {
+        await requestUnpublish({ apiBase, token, tripId })
+        setNote('Unpublished — hidden from the web and MCP. Re-publish brings it back.')
+      }
+    } catch (err) {
+      setNote(err instanceof Error ? err.message : String(err))
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  return (
+    <div className="owner-trip-admin">
+      <div className="owner-panel-row">
+        <button type="button" disabled={busy !== null} onClick={() => run('publish')}>
+          {busy === 'publish' ? 'Publishing…' : 'Re-publish'}
+        </button>
+        <button type="button" disabled={busy !== null} onClick={() => run('unpublish')}>
+          {busy === 'unpublish' ? 'Hiding…' : 'Unpublish'}
+        </button>
+      </div>
+      {note && (
+        <p className="owner-hint" role="status">
+          {note}
+        </p>
+      )}
+    </div>
+  )
+}
+
 /** Gear icon → paste the owner token (kept in browser storage, PRD §9.4). */
-export function OwnerGear({ token, onToken }: { token: string | null; onToken: (t: string | null) => void }) {
+export function OwnerGear({
+  token,
+  onToken,
+  tripId,
+  apiBase,
+}: {
+  token: string | null
+  onToken: (t: string | null) => void
+  /** current trip — enables the Re-publish/Unpublish admin row when set */
+  tripId?: string
+  apiBase?: string
+}) {
   const [open, setOpen] = useState(false)
   const [draft, setDraft] = useState('')
 
@@ -74,6 +155,9 @@ export function OwnerGear({ token, onToken }: { token: string | null; onToken: (
             )}
           </div>
           <p className="owner-hint">Unlocks “+ insert here” gap-fill between cards.</p>
+          {token && tripId && apiBase !== undefined && (
+            <TripAdminActions tripId={tripId} apiBase={apiBase} token={token} />
+          )}
         </form>
       )}
     </div>
