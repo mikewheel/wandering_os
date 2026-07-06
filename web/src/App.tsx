@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { AtlasView } from './components/AtlasView'
 import { EventCard } from './components/EventCard'
 import { FooterPrompts } from './components/FooterPrompts'
 import { HeaderIntro } from './components/HeaderIntro'
@@ -6,7 +7,7 @@ import { LivePill, StalenessBanner } from './components/LiveStatus'
 import { MapView } from './components/MapView'
 import { loadOwnerToken, OwnerGear, storeOwnerToken } from './components/OwnerMode'
 import { TimelineScrubber } from './components/TimelineScrubber'
-import { readConfig, type ViewerConfig } from './config'
+import { MAP_STYLE_KEY, readConfig, type ViewerConfig } from './config'
 import { useBrushLink } from './hooks/useBrushLink'
 import { mappedActiveIndex } from './lib/liveFeed'
 import type { MapPort } from './lib/mapPort'
@@ -143,15 +144,31 @@ function Viewer({ initial, initialLive, config }: { initial: TripData; initialLi
   )
 }
 
+/** The basemap switcher's persisted choice, if storage is available. */
+function loadStoredStyle(): string | null {
+  try {
+    return localStorage.getItem(MAP_STYLE_KEY)
+  } catch {
+    return null
+  }
+}
+
 export default function App() {
   const config = useMemo(() => {
     adoptQueryToken()
-    return readConfig(window.location.search, import.meta.env, window.location.pathname)
+    return readConfig(
+      window.location.search,
+      import.meta.env,
+      window.location.pathname,
+      loadStoredStyle(),
+    )
   }, [])
   const [loaded, setLoaded] = useState<{ data: TripData; live: LiveInfo | null } | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const isAtlas = config.mode === 'atlas'
 
   useEffect(() => {
+    if (isAtlas) return // the atlas view does its own loading
     let cancelled = false
     const base = `${import.meta.env.BASE_URL}${config.tripPath}`
     ;(async () => {
@@ -177,7 +194,10 @@ export default function App() {
     return () => {
       cancelled = true
     }
-  }, [config])
+  }, [config, isAtlas])
+
+  // '/' with nothing selecting a trip = the public homepage atlas (PRD §9.7).
+  if (isAtlas) return <AtlasView config={config} />
 
   if (error) {
     return (

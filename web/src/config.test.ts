@@ -3,6 +3,7 @@ import {
   DEFAULT_API_BASE,
   DEFAULT_TRIP,
   LIBERTY_STYLE_URL,
+  OPENFREEMAP_STYLES,
   readConfig,
   sanitizeTripPath,
 } from './config'
@@ -26,10 +27,12 @@ describe('sanitizeTripPath', () => {
 })
 
 describe('readConfig', () => {
-  it('defaults: liberty style, no api base, archived fixture', () => {
+  it("defaults: liberty style, no api base, atlas mode at '/'", () => {
     const c = readConfig('')
     expect(c.styleUrl).toBe(LIBERTY_STYLE_URL)
     expect(c.apiBase).toBe('')
+    expect(c.mode).toBe('atlas')
+    // DEFAULT_TRIP survives as the error-page fallback even in atlas mode
     expect(c.tripPath).toBe(DEFAULT_TRIP)
   })
 
@@ -37,6 +40,7 @@ describe('readConfig', () => {
     const c = readConfig('?style=osm&api=https://api.example.com&trip=fixtures/sf-live')
     expect(c.styleUrl).toBe('osm')
     expect(c.apiBase).toBe('https://api.example.com')
+    expect(c.mode).toBe('trip')
     expect(c.tripPath).toBe('fixtures/sf-live')
   })
 
@@ -44,6 +48,50 @@ describe('readConfig', () => {
     expect(readConfig('?style=https://tiles.example/style.json').styleUrl).toBe(
       'https://tiles.example/style.json',
     )
+  })
+})
+
+describe('readConfig basemap choice (switcher)', () => {
+  it('resolves OpenFreeMap style names from ?style=', () => {
+    expect(readConfig('?style=dark').styleUrl).toBe(OPENFREEMAP_STYLES.dark)
+    expect(readConfig('?style=positron').styleUrl).toBe(OPENFREEMAP_STYLES.positron)
+  })
+
+  it('falls back to the stored basemap choice when the URL says nothing', () => {
+    expect(readConfig('', {}, '', 'fiord').styleUrl).toBe(OPENFREEMAP_STYLES.fiord)
+    expect(readConfig('', {}, '', 'osm').styleUrl).toBe('osm')
+  })
+
+  it('?style= wins over the stored choice', () => {
+    expect(readConfig('?style=bright', {}, '', 'dark').styleUrl).toBe(OPENFREEMAP_STYLES.bright)
+    expect(readConfig('?style=osm', {}, '', 'dark').styleUrl).toBe('osm')
+  })
+
+  it('VITE_MAP_STYLE (explicit build config) wins over the stored choice', () => {
+    expect(
+      readConfig('', { VITE_MAP_STYLE: 'https://tiles.example/s.json' }, '', 'dark').styleUrl,
+    ).toBe('https://tiles.example/s.json')
+  })
+
+  it('an unknown stored value passes through; empty/null stored means liberty', () => {
+    expect(readConfig('', {}, '', 'https://tiles.example/s.json').styleUrl).toBe(
+      'https://tiles.example/s.json',
+    )
+    expect(readConfig('', {}, '', null).styleUrl).toBe(LIBERTY_STYLE_URL)
+    expect(readConfig('', {}, '', '').styleUrl).toBe(LIBERTY_STYLE_URL)
+  })
+
+  it('Object.prototype keys are not style names — they pass through as strings', () => {
+    // A crafted ?style=constructor must not resolve to the Object constructor
+    // (a Function) via prototype lookup; unknown names stay pass-through URLs.
+    for (const name of ['constructor', 'toString', 'valueOf', 'hasOwnProperty', '__proto__']) {
+      const viaQuery = readConfig(`?style=${name}`).styleUrl
+      expect(typeof viaQuery, `?style=${name}`).toBe('string')
+      expect(viaQuery).toBe(name)
+      const viaStored = readConfig('', {}, '', name).styleUrl
+      expect(typeof viaStored, `stored ${name}`).toBe('string')
+      expect(viaStored).toBe(name)
+    }
   })
 })
 
@@ -72,6 +120,7 @@ describe('readConfig api base (owner mode)', () => {
 describe('readConfig path-style deep links (/trips/<id>/)', () => {
   it('selects the trip from the pathname when ?trip= is absent', () => {
     expect(readConfig('', {}, '/trips/iceland/').tripPath).toBe('trips/iceland')
+    expect(readConfig('', {}, '/trips/iceland/').mode).toBe('trip')
     expect(readConfig('', {}, '/trips/iceland').tripPath).toBe('trips/iceland')
   })
 
@@ -81,17 +130,34 @@ describe('readConfig path-style deep links (/trips/<id>/)', () => {
     )
   })
 
-  it('non-trip-page pathnames fall back to the default trip', () => {
-    expect(readConfig('', {}, '/').tripPath).toBe(DEFAULT_TRIP)
-    expect(readConfig('', {}, '/index.html').tripPath).toBe(DEFAULT_TRIP)
-    // deeper paths are trip *files*, not pages — never a trip selector
-    expect(readConfig('', {}, '/trips/iceland/assets/e1.jpg').tripPath).toBe(DEFAULT_TRIP)
-    expect(readConfig('', {}, '/trips/iceland/photos/').tripPath).toBe(DEFAULT_TRIP)
+  it('non-trip-page pathnames render the atlas (tripPath keeps the fallback)', () => {
+    // deliberately updated for the homepage atlas (PRD §9.7): '/' with no
+    // ?trip= is the atlas now, not the fixture trip
+    for (const pathname of [
+      '/',
+      '/index.html',
+      // deeper paths are trip *files*, not pages — never a trip selector
+      '/trips/iceland/assets/e1.jpg',
+      '/trips/iceland/photos/',
+    ]) {
+      const c = readConfig('', {}, pathname)
+      expect(c.mode).toBe('atlas')
+      expect(c.tripPath).toBe(DEFAULT_TRIP)
+    }
   })
 
-  it('hostile pathnames sanitize to the default trip', () => {
-    expect(readConfig('', {}, '/trips/../').tripPath).toBe(DEFAULT_TRIP)
-    expect(readConfig('', {}, '/trips/a:b/').tripPath).toBe(DEFAULT_TRIP)
+  it('hostile pathnames sanitize to the default trip, never a hostile path', () => {
+    for (const pathname of ['/trips/../', '/trips/a:b/']) {
+      const c = readConfig('', {}, pathname)
+      expect(c.mode).toBe('trip') // they *look* like trip pages…
+      expect(c.tripPath).toBe(DEFAULT_TRIP) // …but sanitize to the fallback
+    }
+  })
+
+  it('a hostile ?trip= stays a trip page on the sanitize fallback', () => {
+    const c = readConfig('?trip=../../etc', {}, '/')
+    expect(c.mode).toBe('trip')
+    expect(c.tripPath).toBe(DEFAULT_TRIP)
   })
 })
 

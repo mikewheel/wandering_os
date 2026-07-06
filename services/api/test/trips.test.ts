@@ -72,9 +72,22 @@ const stateItem = (over: Record<string, unknown> = {}) => ({
   ...over,
 })
 
-/** Mock a trips/index.json GET body the way the SDK streams it. */
+/** Mock a trips/index.json (or atlas/data.json) GET body the way the SDK streams it. */
 const indexBody = (index: unknown) =>
   ({ transformToString: async () => JSON.stringify(index, null, 2) + '\n' }) as never
+
+const ATLAS_KEY = 'atlas/data.json'
+/** A minimal valid atlas/data.json with the trip under takedown plus one other. */
+const atlasBody = (over: { trips?: unknown[]; strays?: unknown[] } = {}) =>
+  indexBody({
+    schema: 'atlas.v1',
+    generatedAt: '2026-07-06T17:00:00.000Z',
+    trips: over.trips ?? [
+      { id: 'other-trip', name: 'Other · Jun 2026', status: 'archived', startedAt: '2026-06-01T09:00:00.000Z', endedAt: '2026-06-04T18:00:00.000Z', bbox: null, route: null, counts: { events: 3, photos: 0 } },
+      { id: TRIP, name: 'SF · Jul 2026', status: 'archived', startedAt: '2026-07-02T15:05:00.000Z', endedAt: null, bbox: null, route: null, counts: { events: 5, photos: 1 } },
+    ],
+    strays: over.strays ?? [{ eventId: 'e-stray-1', type: 'note', t: '2026-07-02T15:06:00.000Z', coords: null, text: 'kept', asset: null, thumb: null }],
+  })
 
 const INDEX_ENTRY = {
   id: TRIP,
@@ -248,8 +261,10 @@ describe('DELETE /v1/trips/{tripId} (UNPUBLISH_PLAN — hide, don’t delete)', 
   })
 
   it('removes the trip from trips/index.json — the listing lives outside the swept prefix', async () => {
+    // key the index GET so it does not also answer the atlas GET (that stays
+    // NoSuchKey from beforeEach → no atlas write here)
     s3Mock
-      .on(GetObjectCommand)
+      .on(GetObjectCommand, { Bucket: 'wos-blog', Key: 'trips/index.json' })
       .resolves({ Body: indexBody({ trips: [OTHER_ENTRY, INDEX_ENTRY] }) })
     const handler = createTripsHandler(makeDeps())
     expect((await handler(deleteEvent(OWNER))).statusCode).toBe(202)
@@ -265,6 +280,61 @@ describe('DELETE /v1/trips/{tripId} (UNPUBLISH_PLAN — hide, don’t delete)', 
     })
     // same pretty-printed + trailing-newline shape the publisher writes
     expect(put.Body).toBe(JSON.stringify({ trips: [OTHER_ENTRY] }, null, 2) + '\n')
+  })
+
+  it('removes the trip from the homepage atlas too — else the public homepage keeps showing it', async () => {
+    // Cross-feature (publish/unpublish × atlas homepage): the atlas lives
+    // outside the swept trips/<id>/ prefix, so a taken-down trip would keep its
+    // name/route/bbox on the fully-public homepage. Removal is a CONDITIONAL
+    // write (If-Match on the read ETag) so it can never revert the
+    // live-publisher's concurrent strays rewrite.
+    s3Mock
+      .on(GetObjectCommand, { Bucket: 'wos-blog', Key: ATLAS_KEY })
+      .resolves({ ETag: '"atlas-v1"', Body: atlasBody() })
+    const handler = createTripsHandler(makeDeps())
+    expect((await handler(deleteEvent(OWNER))).statusCode).toBe(202)
+
+    const atlasPut = s3Mock
+      .commandCalls(PutObjectCommand)
+      .find((c) => c.args[0].input.Key === ATLAS_KEY)
+    expect(atlasPut).toBeDefined()
+    const input = atlasPut!.args[0].input
+    // conditional on the read ETag (optimistic concurrency, not a blind overwrite)
+    expect(input.IfMatch).toBe('"atlas-v1"')
+    expect(input).toMatchObject({ ContentType: 'application/json', CacheControl: 'public, max-age=30' })
+    const written = JSON.parse(input.Body as string) as {
+      trips: { id: string }[]
+      strays: { eventId: string }[]
+    }
+    // the taken-down trip is gone; the other trip AND the strays half survive
+    expect(written.trips.map((t) => t.id)).toEqual(['other-trip'])
+    expect(written.strays.map((s) => s.eventId)).toEqual(['e-stray-1'])
+  })
+
+  it('leaves the atlas alone when the trip is not on it (absent, corrupt, or already gone)', async () => {
+    // absent atlas → NoSuchKey default → no write
+    const handler = createTripsHandler(makeDeps())
+    expect((await handler(deleteEvent(OWNER))).statusCode).toBe(202)
+    expect(
+      s3Mock.commandCalls(PutObjectCommand).filter((c) => c.args[0].input.Key === ATLAS_KEY),
+    ).toHaveLength(0)
+
+    // atlas present but this trip already removed → no write
+    s3Mock.reset()
+    ddbMock.on(GetCommand).resolves({ Item: stateItem() })
+    ddbMock.on(UpdateCommand).resolves({})
+    s3Mock.on(ListObjectsV2Command).resolves({ Contents: [] })
+    s3Mock.on(DeleteObjectsCommand).resolves({})
+    s3Mock.on(GetObjectCommand).rejects(Object.assign(new Error('NoSuchKey'), { name: 'NoSuchKey' }))
+    s3Mock
+      .on(GetObjectCommand, { Bucket: 'wos-blog', Key: ATLAS_KEY })
+      .resolves({ ETag: '"a"', Body: atlasBody({ trips: [] }) })
+    s3Mock.on(PutObjectCommand).resolves({})
+    cloudFrontMock.on(CreateInvalidationCommand).resolves({})
+    expect((await handler(deleteEvent(OWNER))).statusCode).toBe(202)
+    expect(
+      s3Mock.commandCalls(PutObjectCommand).filter((c) => c.args[0].input.Key === ATLAS_KEY),
+    ).toHaveLength(0)
   })
 
   it('leaves trips/index.json alone when the trip is not listed (and when absent)', async () => {

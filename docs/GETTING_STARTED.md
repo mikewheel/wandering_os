@@ -602,6 +602,10 @@ If you want them:
    ```
 
 6. The page is live at `https://travel.michaelwheeler.ai/trips/<tripId>/`.
+   The homepage (`https://travel.michaelwheeler.ai/`) shows everything
+   automatically — every published trip plus untripped stray captures on one
+   world map (PRD §9.7); no extra publish step. One-time backfill for data
+   published before the atlas existed: `just publish --atlas`.
 
 ---
 

@@ -4,7 +4,14 @@ import {
   envelopeSchema,
   type Logger,
 } from '@wos/shared'
-import { publishTrip, type BuildOptions, type PublishPorts } from '@wos/publisher'
+import {
+  PUBLISHED_EVENT_TYPES,
+  publishAtlasStrays,
+  publishTrip,
+  type BuildOptions,
+  type PublishPorts,
+  type StraySource,
+} from '@wos/publisher'
 import { isLiveStatsRecord, liveStatsRecordSchema, newestStats, type LiveStatsRecord } from './stats.js'
 import type { MarkerStore } from './markers.js'
 
@@ -12,6 +19,9 @@ const defaultLog = createLogger('live-publisher')
 
 /** The §16.7 #2 kill-switch lever: raise 45 s → 300 s to cut regeneration cost. */
 export const DEFAULT_DEBOUNCE_SEC = 45
+
+/** Only whitelisted types can change the atlas — others never schedule work. */
+const PUBLISHED_TYPE_SET = new Set<string>(PUBLISHED_EVENT_TYPES)
 
 export function debounceSecFromEnv(
   env: Record<string, string | undefined> = process.env,
@@ -25,6 +35,8 @@ export function debounceSecFromEnv(
 export interface LivePublisherDeps {
   /** the same ports the final-pass publisher uses — one core, two cadences */
   publish: PublishPorts
+  /** untripped events for the atlas strays (graph primary, archive fallback) */
+  strays: StraySource
   markers: MarkerStore
   debounceSec: number
   now?: () => Date
@@ -46,7 +58,14 @@ interface TouchedTrip {
  * regenerate `data.json` + `live.json` through the publisher core (zone scrub
  * included), debounced via a persisted `lastPublishedAt` marker —
  * trip_start/trip_end bypass the debounce, and trip_end regenerates with
- * status `archived` even before the graph-writer has caught up.
+ * status `archived` even before the graph-writer has caught up. Untripped
+ * envelopes of whitelisted types schedule the same debounced regeneration for
+ * the atlas strays (§9.7), tracked apart from the trips (its marker rides its
+ * own ledger row, `pk=ATLAS, sk=PUBLISH` — see markers.ts — so no tripId can
+ * ever collide with it) and with one difference: strays have no
+ * trip_end-style finalizer, so their debounce defers instead of skipping (a
+ * `pendingSince` flag on the atlas marker, flushed by the next invocation
+ * past the window).
  *
  * Idempotency (§5.5): regeneration is a pure overwrite of the same keys from
  * the source of truth, so duplicate delivery is a no-op — a redelivered batch
@@ -60,6 +79,7 @@ export function createLivePublisherHandler(deps: LivePublisherDeps) {
   return async (event: unknown): Promise<void> => {
     const records = decodeKafkaEvent(event as Parameters<typeof decodeKafkaEvent>[0])
     const touched = new Map<string, TouchedTrip>()
+    let atlasTouched = false
     const touch = (tripId: string): TouchedTrip => {
       let entry = touched.get(tripId)
       if (!entry) {
@@ -88,7 +108,13 @@ export function createLivePublisherHandler(deps: LivePublisherDeps) {
       }
       // anything else must be an envelope; poison throws → ESM retry → DLT
       const envelope = envelopeSchema.parse(parsed)
-      if (envelope.tripId === null) continue // nothing to publish for untripped events
+      if (envelope.tripId === null) {
+        // Untripped strays publish onto the homepage atlas (§9.7): schedule a
+        // debounced regeneration of the strays half. Non-whitelisted types
+        // can never change the atlas, so they schedule nothing.
+        if (PUBLISHED_TYPE_SET.has(envelope.type)) atlasTouched = true
+        continue
+      }
       const entry = touch(envelope.tripId)
       if (envelope.type === 'trip_start') entry.hasStart = true
       if (envelope.type === 'trip_end') {
@@ -164,6 +190,52 @@ export function createLivePublisherHandler(deps: LivePublisherDeps) {
         events: result.events,
         routePoints: result.routePoints,
       })
+    }
+
+    // The strays half of atlas/data.json (§9.7) — handled apart from the trip
+    // loop on its own ledger marker (pk=ATLAS/PUBLISH): the atlas is not a
+    // trip, so no tripId can be misrouted here or shadow its debounce state.
+    // Trailing edge: trips get a trip_end bypass plus a final-pass publish,
+    // but strays have no terminal event — once Kafka commits the offsets a
+    // debounce-skipped touch would be gone for good. The debounced branch
+    // persists `pendingSince` instead (defer, never drop), and EVERY
+    // invocation — any topic, any records — flushes it once the window has
+    // elapsed.
+    const atlasMarker = (await deps.markers.getAtlas()) ?? {}
+    const pending = atlasMarker.pendingSince !== undefined
+    if (atlasTouched || pending) {
+      const nowMs = now().getTime()
+      const lastMs =
+        atlasMarker.lastPublishedAt !== undefined
+          ? Date.parse(atlasMarker.lastPublishedAt)
+          : undefined
+      if (lastMs !== undefined && nowMs - lastMs < deps.debounceSec * 1000) {
+        if (!pending) {
+          await deps.markers.putAtlas({
+            ...atlasMarker,
+            pendingSince: new Date(nowMs).toISOString(),
+          })
+        }
+        log.info('atlas debounced', {
+          ageSec: (nowMs - lastMs) / 1000,
+          debounceSec: deps.debounceSec,
+        })
+      } else {
+        // Same idempotency layering as a trip page: the debounce absorbs
+        // redelivery bursts, the atlas changed gate makes an identical
+        // regeneration a byte-level no-op.
+        const result = await publishAtlasStrays({
+          strays: deps.strays,
+          loadZones: deps.publish.loadZones,
+          assets: deps.publish.assets,
+          writer: deps.publish.writer,
+          log,
+        })
+        // The full-item put deliberately drops pendingSince — the flush
+        // happened, so the trailing-edge flag is spent.
+        await deps.markers.putAtlas({ lastPublishedAt: new Date(nowMs).toISOString() })
+        log.info('atlas strays regenerated', result)
+      }
     }
   }
 }

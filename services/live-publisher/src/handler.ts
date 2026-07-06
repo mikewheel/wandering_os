@@ -8,14 +8,18 @@ import {
   resolveSecretEnv,
 } from '@wos/shared'
 import {
+  createArchiveStraySource,
   createArchiveTripSource,
   createDdbVisibilityLoader,
   createDdbZoneLoader,
+  createFallbackStraySource,
   createFallbackTripSource,
+  createGraphStraySource,
   createGraphTripSource,
   createS3ArchiveReader,
   createS3AssetStore,
   createS3WebWriter,
+  type StraySource,
   type TripSource,
 } from '@wos/publisher'
 import { createDdbMarkerStore } from './markers.js'
@@ -50,14 +54,20 @@ export function depsFromEnv(
   const graphConfigured =
     env.WOS_GRAPH_URI !== undefined || env.WOS_NEPTUNE_ENDPOINT !== undefined
   let source: TripSource | undefined
+  let strays: StraySource | undefined
   if (graphConfigured) {
-    source = createGraphTripSource(createGraphClient(graphConfigFromEnv(env)))
+    const graph = createGraphClient(graphConfigFromEnv(env))
+    source = createGraphTripSource(graph)
+    strays = createGraphStraySource(graph)
   }
   if (env.WOS_ARCHIVE_BUCKET) {
-    const archive = createArchiveTripSource(createS3ArchiveReader(s3, env.WOS_ARCHIVE_BUCKET))
+    const reader = createS3ArchiveReader(s3, env.WOS_ARCHIVE_BUCKET)
+    const archive = createArchiveTripSource(reader)
+    const archiveStrays = createArchiveStraySource(reader)
     source = source ? createFallbackTripSource(source, archive, log) : archive
+    strays = strays ? createFallbackStraySource(strays, archiveStrays, log) : archiveStrays
   }
-  if (!source) {
+  if (!source || !strays) {
     throw new Error('set WOS_GRAPH_URI (graph) and/or WOS_ARCHIVE_BUCKET (S3 fallback)')
   }
 
@@ -67,11 +77,13 @@ export function depsFromEnv(
       loadZones: createDdbZoneLoader(ddb, zonesTable),
       assets: createS3AssetStore({ s3, assetsBucket, webBucket, skipExisting: true, log }),
       writer: createS3WebWriter(s3, webBucket),
-      // Takedown overlay (UNPUBLISH plan): hidden trips must never regenerate,
-      // even from replayed/duplicate Kafka batches.
-      loadVisibility: createDdbVisibilityLoader(ddb, ledgerTable),
+      // Takedown overlay (UNPUBLISH plan): hidden trips must never regenerate
+      // (even from replayed/duplicate Kafka batches) and leave the atlas —
+      // absent field/table = visible; a failing read throws (fail closed).
+      isTripHidden: createDdbVisibilityLoader(ddb, ledgerTable),
       log,
     },
+    strays,
     markers: createDdbMarkerStore(ddb, ledgerTable),
     debounceSec: debounceSecFromEnv(env),
     log,

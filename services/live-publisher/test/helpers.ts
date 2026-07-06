@@ -1,6 +1,7 @@
 import { TOPICS, newSeq, type Envelope, type PrivacyZone } from '@wos/shared'
 import {
   buildSnapshotFromEnvelopes,
+  strayEventsFromEnvelopes,
   type PublishPorts,
   type PublishedAsset,
 } from '@wos/publisher'
@@ -61,13 +62,10 @@ export interface FakeWorld {
   zones: PrivacyZone[]
   /** ledger visibility overlay — tripIds in here read as 'hidden' */
   hidden: Set<string>
-  writer: {
+  writer: PublishPorts['writer'] & {
     puts: { key: string; body: unknown; cacheControl: string }[]
     deletes: string[]
     files: Map<string, unknown>
-    putJson(key: string, body: unknown, cacheControl: string): Promise<void>
-    getJson(key: string): Promise<unknown>
-    deletePrefix(prefix: string): Promise<number>
   }
   markers: ReturnType<typeof createMemoryMarkerStore>
   clock: { now: number; advanceSec(sec: number): void }
@@ -94,13 +92,18 @@ export function fakeWorld(options: {
   const puts: FakeWorld['writer']['puts'] = []
   const deletes: string[] = []
   const files = new Map<string, unknown>()
+  const versions = new Map<string, number>()
+  const record = (key: string, body: unknown, cacheControl: string) => {
+    puts.push({ key, body: structuredClone(body), cacheControl })
+    files.set(key, structuredClone(body))
+    versions.set(key, (versions.get(key) ?? 0) + 1)
+  }
   const writer = {
     puts,
     deletes,
     files,
     async putJson(key: string, body: unknown, cacheControl: string) {
-      puts.push({ key, body: structuredClone(body), cacheControl })
-      files.set(key, structuredClone(body))
+      record(key, body, cacheControl)
     },
     async getJson(key: string) {
       const body = files.get(key)
@@ -117,6 +120,16 @@ export function fakeWorld(options: {
       }
       return removed
     },
+    async getJsonWithEtag(key: string) {
+      if (!files.has(key)) return null
+      return { body: structuredClone(files.get(key)), etag: String(versions.get(key)) }
+    },
+    async putJsonIf(key: string, body: unknown, cacheControl: string, etag: string | null) {
+      const current = files.has(key) ? String(versions.get(key)) : null
+      if (current !== etag) return false
+      record(key, body, cacheControl)
+      return true
+    },
   }
   const publish: PublishPorts = {
     source: { load: async (tripId) => buildSnapshotFromEnvelopes(tripId, store) },
@@ -127,11 +140,12 @@ export function fakeWorld(options: {
       },
     },
     writer,
-    loadVisibility: async (tripId) => (hidden.has(tripId) ? 'hidden' : 'visible'),
+    isTripHidden: async (tripId) => hidden.has(tripId),
   }
   const markers = createMemoryMarkerStore()
   const deps: LivePublisherDeps = {
     publish,
+    strays: { loadStrays: async () => strayEventsFromEnvelopes(store) },
     markers,
     debounceSec: options.debounceSec ?? 45,
     now: () => new Date(clock.now),

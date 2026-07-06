@@ -8,7 +8,7 @@ import {
 import { GetCommand, type DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb'
 import { zoneListSchema, type PrivacyZone } from '@wos/shared'
 import type { ArchiveReader } from './source.js'
-import type { TripVisibility, WebWriter } from './core.js'
+import type { WebWriter } from './core.js'
 
 /**
  * Server-side zone copy (PRD §4.6/§5.6): the same DDB item the zones λ
@@ -28,50 +28,88 @@ export function createDdbZoneLoader(
 }
 
 /**
- * TRIP#<id>/STATE.visibility from the ledger — the durable takedown overlay
- * the trips API writes (UNPUBLISH plan). Absent item or absent flag = visible,
- * so nothing existing changes.
+ * The one visibility reader shared by the takedown guard (UNPUBLISH plan) and
+ * the atlas exclusion (§9.7): `TRIP#<id>/STATE.visibility` from the ledger —
+ * the durable takedown overlay the trips API writes. Returns `true` when the
+ * trip is hidden. Absent item, absent field, or a missing table (some CLI/λ
+ * environments have no ledger wired) all mean visible → `false`, so nothing
+ * existing changes. Any OTHER read failure (IAM, throttle, network) throws —
+ * fail CLOSED: the publish attempt fails and retries later via the ESM/CLI
+ * rather than silently re-publishing (or re-exposing on the fully-public
+ * atlas) an owner-hidden trip.
  */
 export function createDdbVisibilityLoader(
   ddb: DynamoDBDocumentClient,
   table: string,
-): (tripId: string) => Promise<TripVisibility> {
+): (tripId: string) => Promise<boolean> {
   return async (tripId) => {
-    const result = await ddb.send(
-      new GetCommand({ TableName: table, Key: { pk: `TRIP#${tripId}`, sk: 'STATE' } }),
-    )
-    return result.Item?.visibility === 'hidden' ? 'hidden' : 'visible'
+    try {
+      const result = await ddb.send(
+        new GetCommand({ TableName: table, Key: { pk: `TRIP#${tripId}`, sk: 'STATE' } }),
+      )
+      return result.Item?.visibility === 'hidden'
+    } catch (error) {
+      // table not wired yet = visible; everything else surfaces
+      if ((error as Error).name === 'ResourceNotFoundException') return false
+      throw error
+    }
   }
 }
 
 /** data.json/live.json into the web bucket; Cache-Control rides the object. */
 export function createS3WebWriter(s3: S3Client, bucket: string): WebWriter {
+  const read = async (key: string): Promise<{ body: unknown; etag: string } | null> => {
+    let raw: string
+    let etag: string
+    try {
+      const result = await s3.send(new GetObjectCommand({ Bucket: bucket, Key: key }))
+      raw = await result.Body!.transformToString()
+      etag = result.ETag ?? ''
+    } catch (error) {
+      // absent is a normal state (first publish ever) — real faults surface
+      if ((error as Error).name === 'NoSuchKey') return null
+      throw error
+    }
+    try {
+      return { body: JSON.parse(raw) as unknown, etag }
+    } catch {
+      // a corrupt object must never block a publish — rebuild instead; the
+      // etag survives so a conditional write can atomically replace it
+      return { body: null, etag }
+    }
+  }
+  const putParams = (key: string, body: unknown, cacheControl: string) => ({
+    Bucket: bucket,
+    Key: key,
+    Body: JSON.stringify(body, null, 2) + '\n',
+    ContentType: 'application/json',
+    CacheControl: cacheControl,
+  })
   return {
     async putJson(key, body, cacheControl) {
-      await s3.send(
-        new PutObjectCommand({
-          Bucket: bucket,
-          Key: key,
-          Body: JSON.stringify(body, null, 2) + '\n',
-          ContentType: 'application/json',
-          CacheControl: cacheControl,
-        }),
-      )
+      await s3.send(new PutObjectCommand(putParams(key, body, cacheControl)))
     },
     async getJson(key) {
-      let raw: string
+      return (await read(key))?.body ?? null
+    },
+    getJsonWithEtag: read,
+    async putJsonIf(key, body, cacheControl, etag) {
       try {
-        const result = await s3.send(new GetObjectCommand({ Bucket: bucket, Key: key }))
-        raw = await result.Body!.transformToString()
+        await s3.send(
+          new PutObjectCommand({
+            ...putParams(key, body, cacheControl),
+            ...(etag === null ? { IfNoneMatch: '*' } : { IfMatch: etag }),
+          }),
+        )
+        return true
       } catch (error) {
-        // absent is a normal state (first publish ever) — real faults surface
-        if ((error as Error).name === 'NoSuchKey') return null
+        const name = (error as Error).name
+        // 412 (precondition lost) and 409 (a rival conditional write was in
+        // flight) both mean "someone else wrote — re-read and retry".
+        if (name === 'PreconditionFailed' || name === 'ConditionalRequestConflict') {
+          return false
+        }
         throw error
-      }
-      try {
-        return JSON.parse(raw) as unknown
-      } catch {
-        return null // a corrupt object must never block a publish — rebuild instead
       }
     },
     async deletePrefix(prefix) {

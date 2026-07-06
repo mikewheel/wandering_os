@@ -26,13 +26,13 @@ const snapshot = (over: Partial<TripSnapshot> = {}): TripSnapshot => ({
 
 const portsFor = (
   writer: PublishPorts['writer'],
-  visibility?: 'visible' | 'hidden',
+  hidden?: boolean,
 ): PublishPorts => ({
   source: { load: async () => snapshot() },
   loadZones: async () => [],
   assets: { publishPhoto: async () => null },
   writer,
-  ...(visibility !== undefined ? { loadVisibility: async () => visibility } : {}),
+  ...(hidden !== undefined ? { isTripHidden: async () => hidden } : {}),
 })
 
 /**
@@ -43,7 +43,7 @@ const portsFor = (
 describe('publishTrip visibility guard (hide, don’t delete)', () => {
   it('refuses to publish a hidden trip: zero web writes', async () => {
     const writer = memoryWebWriter()
-    const result = await publishTrip(TRIP, portsFor(writer, 'hidden'))
+    const result = await publishTrip(TRIP, portsFor(writer, true))
     expect(result.status).toBe('hidden')
     expect(writer.puts.filter((p) => p.key.startsWith(`trips/${TRIP}/`))).toHaveLength(0)
   })
@@ -54,7 +54,7 @@ describe('publishTrip visibility guard (hide, don’t delete)', () => {
     await writer.putJson(`trips/${TRIP}/data.json`, { stale: true }, 'public, max-age=30')
     await writer.putJson(`trips/${TRIP}/live.json`, { stale: true }, 'no-cache')
 
-    const result = await publishTrip(TRIP, portsFor(writer, 'hidden'))
+    const result = await publishTrip(TRIP, portsFor(writer, true))
     expect(writer.deletes).toEqual([`trips/${TRIP}/`])
     expect(writer.files.has(`trips/${TRIP}/data.json`)).toBe(false)
     expect(writer.files.has(`trips/${TRIP}/live.json`)).toBe(false)
@@ -63,16 +63,16 @@ describe('publishTrip visibility guard (hide, don’t delete)', () => {
 
   it('removes the hidden trip from trips/index.json', async () => {
     const writer = memoryWebWriter()
-    await publishTrip(TRIP, portsFor(writer, 'visible')) // seeds the index entry
-    await publishTrip(TRIP, portsFor(writer, 'hidden'))
+    await publishTrip(TRIP, portsFor(writer, false)) // seeds the index entry
+    await publishTrip(TRIP, portsFor(writer, true))
     const index = writer.files.get(TRIPS_INDEX_KEY) as { trips: { id: string }[] }
     expect(index.trips.find((t) => t.id === TRIP)).toBeUndefined()
   })
 
   it('does not rewrite the index when the trip was never listed (idempotent)', async () => {
     const writer = memoryWebWriter()
-    await publishTrip(TRIP, portsFor(writer, 'hidden'))
-    await publishTrip(TRIP, portsFor(writer, 'hidden'))
+    await publishTrip(TRIP, portsFor(writer, true))
+    await publishTrip(TRIP, portsFor(writer, true))
     expect(writer.puts.filter((p) => p.key === TRIPS_INDEX_KEY)).toHaveLength(0)
   })
 
@@ -81,14 +81,16 @@ describe('publishTrip visibility guard (hide, don’t delete)', () => {
     // runs minutes). The initial check saw `visible`; writing anyway would
     // resurrect the page seconds after the takedown swept it.
     const writer = memoryWebWriter()
-    await publishTrip(TRIP, portsFor(writer, 'visible')) // page + index entry exist
+    await publishTrip(TRIP, portsFor(writer, false)) // page + index entry exist
     writer.puts.length = 0
     writer.deletes.length = 0
 
     let checks = 0
     const ports: PublishPorts = {
       ...portsFor(writer),
-      loadVisibility: async () => (checks++ === 0 ? 'visible' : 'hidden'),
+      // first read (pre-build) sees visible; the re-read (post-build) sees the
+      // unpublish that landed mid-flight
+      isTripHidden: async () => checks++ !== 0,
     }
     const result = await publishTrip(TRIP, ports)
 
@@ -104,7 +106,7 @@ describe('publishTrip visibility guard (hide, don’t delete)', () => {
 
   it('a visible trip publishes exactly as before', async () => {
     const writer = memoryWebWriter()
-    const result = await publishTrip(TRIP, portsFor(writer, 'visible'))
+    const result = await publishTrip(TRIP, portsFor(writer, false))
     expect(result.status).toBe('live')
     expect(writer.files.has(`trips/${TRIP}/data.json`)).toBe(true)
     expect(writer.deletes).toHaveLength(0)

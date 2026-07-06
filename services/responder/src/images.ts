@@ -3,8 +3,16 @@ import sharp from 'sharp'
 
 /**
  * Photo asks must SEE the image (PRD §8.1 step 2): fetch the attachment from
- * S3 and downscale the longest edge to ≤ 1568 px — the point past which the
- * API downsamples anyway — then attach as a base64 image block.
+ * S3, downscale the longest edge to ≤ 1568 px, and attach as a base64 image
+ * block. 1568 px is the standard-tier vision cap (where the API downsamples
+ * anyway, ≤ 1568 visual tokens); Sonnet 5 is high-resolution tier and would
+ * accept up to 2576 px on the long edge — but at up to ~3× the visual tokens
+ * (≤ 4784). A trail snapshot doesn't need dense-document fidelity, so we keep
+ * 1568 as a deliberate cost cap — the vision docs recommend exactly this
+ * ("downsample images before sending to control token costs") — and it stays
+ * the hard API cap for the standard-tier WOS_MODEL haiku fallback. Verified
+ * 2026-07-06 against
+ * https://platform.claude.com/docs/en/build-with-claude/vision.md
  */
 export const MAX_IMAGE_EDGE_PX = 1_568
 

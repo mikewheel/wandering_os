@@ -4,7 +4,7 @@ import type { ReplyImage } from './images.js'
 /**
  * Current Sonnet model id, verified 2026-07-02 against
  * https://platform.claude.com/docs/en/about-claude/models/overview.md
- * (the PRD §8.1 sketch predates Sonnet 5; `claude-sonnet-4-6` is now
+ * (matches the PRD §8.1 step-3 spec; `claude-sonnet-4-6` is now
  * previous-gen). Override per-deploy via WOS_MODEL — e.g. `claude-haiku-4-5`
  * if cost ever matters (PRD §8.2).
  */
@@ -39,6 +39,15 @@ export function createAnthropicProvider(
       const response = await client.messages.create({
         model,
         max_tokens: 600,
+        // Sonnet 5 runs ADAPTIVE thinking when `thinking` is omitted, and
+        // thinking tokens count toward max_tokens — so a thinking-heavy turn
+        // can spend the whole 600-token budget before any visible text,
+        // making us throw below and burn a daily-cap retry per attempt.
+        // This is a short 2–5 sentence reply; disable thinking explicitly
+        // ("pass {type: "disabled"} to turn it off … lowest latency"), per
+        // https://platform.claude.com/docs/en/build-with-claude/adaptive-thinking.md
+        // (verified 2026-07-06). Also valid on the WOS_MODEL haiku fallback.
+        thinking: { type: 'disabled' },
         system,
         messages: [{ role: 'user', content }],
       })

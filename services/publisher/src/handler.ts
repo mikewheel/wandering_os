@@ -61,11 +61,12 @@ export function portsFromEnv(env: Record<string, string | undefined> = process.e
     loadZones: createDdbZoneLoader(ddb, zonesTable),
     assets: createS3AssetStore({ s3, assetsBucket, webBucket, log }),
     writer: createS3WebWriter(s3, webBucket),
-    // Takedown overlay (UNPUBLISH plan): a hidden trip must never re-publish.
-    // The stack always sets WOS_LEDGER_TABLE; the guard is optional only so
-    // ledger-less CLI environments keep working.
+    // Takedown overlay (UNPUBLISH plan): a hidden trip must never re-publish,
+    // and stays off the homepage atlas (§9.7). The stack always sets
+    // WOS_LEDGER_TABLE; the guard is optional only so ledger-less CLI
+    // environments keep working.
     ...(env.WOS_LEDGER_TABLE
-      ? { loadVisibility: createDdbVisibilityLoader(ddb, env.WOS_LEDGER_TABLE) }
+      ? { isTripHidden: createDdbVisibilityLoader(ddb, env.WOS_LEDGER_TABLE) }
       : {}),
     log,
   }

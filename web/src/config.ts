@@ -2,17 +2,35 @@
  * Viewer configuration. Everything is overridable from the URL so the same
  * build serves fixtures, dev, and production:
  *
- *   ?trip=fixtures/sf-live       — trip base path (default: archived fixture)
- *   ?style=<url> | ?style=osm    — map style override (default: OpenFreeMap liberty)
+ *   ?trip=fixtures/sf-live       — trip base path; with no ?trip= and no
+ *                                  /trips/<id>/ path the shell renders the
+ *                                  atlas homepage instead (PRD §9.7)
+ *   ?style=<url> | ?style=osm    — map style override (default: OpenFreeMap liberty);
+ *                                  also accepts an OpenFreeMap style name (?style=dark)
  *   ?api=<base>                  — produce API base for owner mode
  *   ?mcp=<url>                   — MCP endpoint shown in the footer
  *
  * plus VITE_MAP_STYLE / VITE_API_BASE / VITE_MCP_URL at build time. A
  * path-style URL (/trips/<id>/ — CloudFront rewrites it to the shell) selects
- * that trip too; ?trip= wins when both are present.
+ * that trip too; ?trip= wins when both are present. The map pane's basemap
+ * switcher persists its choice under localStorage `wos.mapStyle`; explicit
+ * URL/build config wins over that, which wins over the liberty default.
  */
 
-export const LIBERTY_STYLE_URL = 'https://tiles.openfreemap.org/styles/liberty'
+/** Keyless OpenFreeMap-hosted vector styles (all verified live 2026-07). */
+export const OPENFREEMAP_STYLES = {
+  liberty: 'https://tiles.openfreemap.org/styles/liberty',
+  bright: 'https://tiles.openfreemap.org/styles/bright',
+  positron: 'https://tiles.openfreemap.org/styles/positron',
+  dark: 'https://tiles.openfreemap.org/styles/dark',
+  fiord: 'https://tiles.openfreemap.org/styles/fiord',
+} as const
+
+export const LIBERTY_STYLE_URL = OPENFREEMAP_STYLES.liberty
+
+/** localStorage key for the basemap switcher's persisted choice. */
+export const MAP_STYLE_KEY = 'wos.mapStyle'
+
 export const DEFAULT_TRIP = 'fixtures/sf-archived'
 
 /**
@@ -22,6 +40,14 @@ export const DEFAULT_TRIP = 'fixtures/sf-archived'
 export const DEFAULT_API_BASE = 'https://api.travel.michaelwheeler.ai'
 
 export interface ViewerConfig {
+  /**
+   * What the shell renders (PRD §9.7): 'atlas' — the homepage world map —
+   * whenever nothing selects a trip (no ?trip=, no /trips/<id>/ path);
+   * 'trip' — the single-trip viewer — otherwise. DEFAULT_TRIP is no longer
+   * what '/' renders; it survives as the ?trip= sanitize fallback and the
+   * error-page links.
+   */
+  mode: 'atlas' | 'trip'
   /** Style URL, or the literal 'osm' for the raster fallback. */
   styleUrl: string
   apiBase: string
@@ -57,17 +83,34 @@ function tripFromPathname(pathname: string): string | null {
   return /^\/trips\/[^/]+\/?$/.test(pathname) ? pathname : null
 }
 
+/**
+ * A style name ('dark'), the literal 'osm', or a raw URL → style value.
+ * Own-key check only: prototype keys (?style=constructor) are not style
+ * names and pass through like any other unknown value.
+ */
+function resolveStyle(nameOrUrl: string): string {
+  if (nameOrUrl === '') return LIBERTY_STYLE_URL
+  if (Object.hasOwn(OPENFREEMAP_STYLES, nameOrUrl)) {
+    return OPENFREEMAP_STYLES[nameOrUrl as keyof typeof OPENFREEMAP_STYLES]
+  }
+  return nameOrUrl
+}
+
 export function readConfig(
   search: string,
   env: ConfigEnv = import.meta.env,
   pathname = '',
+  /** The persisted basemap choice (localStorage `wos.mapStyle`), if any. */
+  storedStyle: string | null = null,
 ): ViewerConfig {
   const q = new URLSearchParams(search)
-  const styleParam = q.get('style') ?? env.VITE_MAP_STYLE ?? ''
+  const styleParam = q.get('style') ?? env.VITE_MAP_STYLE ?? storedStyle ?? ''
+  const tripSelector = q.get('trip') ?? tripFromPathname(pathname)
   return {
-    styleUrl: styleParam === '' ? LIBERTY_STYLE_URL : styleParam,
+    mode: tripSelector === null ? 'atlas' : 'trip',
+    styleUrl: resolveStyle(styleParam),
     apiBase: q.get('api') ?? env.VITE_API_BASE ?? (env.PROD ? DEFAULT_API_BASE : ''),
     mcpUrl: q.get('mcp') ?? env.VITE_MCP_URL ?? '',
-    tripPath: sanitizeTripPath(q.get('trip') ?? tripFromPathname(pathname)),
+    tripPath: sanitizeTripPath(tripSelector),
   }
 }

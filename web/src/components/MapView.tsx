@@ -1,47 +1,22 @@
-import maplibregl, { type LngLatBoundsLike, type Map as MLMap, type StyleSpecification } from 'maplibre-gl'
+import maplibregl, { type Map as MLMap } from 'maplibre-gl'
 import 'maplibre-gl/dist/maplibre-gl.css'
 import { useEffect, useRef, useState, type RefObject } from 'react'
+import { MAP_STYLE_KEY } from '../config'
+import {
+  OSM_RASTER_STYLE,
+  basemapNameOf,
+  boundsOf,
+  flattenBuildings,
+  styleOf,
+} from '../lib/basemap'
 import { ROUTE_COLOR, STAY_COLOR, typeColor, typeLabel } from '../lib/colors'
 import type { MapPort } from '../lib/mapPort'
 import type { Ev, LineString, Stay } from '../types'
+import { BasemapSwitcher } from './BasemapSwitcher'
 
-/** Keyless raster fallback for when the vector style can't load (PRD §9.1). */
-export const OSM_RASTER_STYLE: StyleSpecification = {
-  version: 8,
-  name: 'osm-raster-fallback',
-  sources: {
-    osm: {
-      type: 'raster',
-      tiles: ['https://tile.openstreetmap.org/{z}/{x}/{y}.png'],
-      tileSize: 256,
-      attribution: '© OpenStreetMap contributors',
-    },
-  },
-  layers: [
-    { id: 'osm-bg', type: 'background', paint: { 'background-color': '#131110' } },
-    {
-      id: 'osm',
-      type: 'raster',
-      source: 'osm',
-      paint: { 'raster-brightness-max': 0.75, 'raster-saturation': -0.35 },
-    },
-  ],
-}
-
-function boundsOf(coords: [number, number][]): LngLatBoundsLike {
-  let [minLon, minLat] = coords[0] ?? [-122.4, 37.78]
-  let [maxLon, maxLat] = coords[0] ?? [-122.4, 37.78]
-  for (const [lon, lat] of coords) {
-    if (lon < minLon) minLon = lon
-    if (lon > maxLon) maxLon = lon
-    if (lat < minLat) minLat = lat
-    if (lat > maxLat) maxLat = lat
-  }
-  return [
-    [minLon, minLat],
-    [maxLon, maxLat],
-  ]
-}
+// Basemap plumbing (raster fallback, switcher list, flattenBuildings, bounds)
+// lives in lib/basemap — shared with the atlas homepage.
+export { OSM_RASTER_STYLE } from '../lib/basemap'
 
 function addTripLayers(map: MLMap, route: LineString, stays: Stay[]): void {
   if (map.getSource('wos-route')) return
@@ -102,8 +77,21 @@ export function MapView({ route, stays, events, activeIndex, styleUrl, onMarkerC
   const mapRef = useRef<MLMap | null>(null)
   const markersRef = useRef(new Map<string, maplibregl.Marker>())
   const [failed, setFailed] = useState(false)
+  const [basemap, setBasemap] = useState(() => basemapNameOf(styleUrl))
   const clickRef = useRef(onMarkerClick)
   clickRef.current = onMarkerClick
+
+  /** User picked a basemap: persist, swap the style; the style.load listener
+   *  re-adds the trip sources/layers (DOM markers survive on their own). */
+  const onBasemapChange = (name: string) => {
+    setBasemap(name)
+    try {
+      localStorage.setItem(MAP_STYLE_KEY, name)
+    } catch {
+      // storage blocked (private mode) — the choice just won't persist
+    }
+    mapRef.current?.setStyle(styleOf(name))
+  }
 
   useEffect(() => {
     const container = containerRef.current
@@ -125,18 +113,27 @@ export function MapView({ route, stays, events, activeIndex, styleUrl, onMarkerC
     // e2e / debug hook: lets tests assert camera state without WebGL peeking.
     ;(window as unknown as { __wos?: unknown }).__wos = { map }
 
+    map.addControl(
+      new maplibregl.NavigationControl({ showCompass: true, visualizePitch: false }),
+      'top-right',
+    )
+
     map.fitBounds(boundsOf(route.coordinates), { padding: 56, duration: 0 })
 
+    // Runs on every style.load — initial load AND every switcher setStyle —
+    // so the trip layers and the flattened-buildings fix survive style swaps.
     let styleLoaded = false
     let fellBack = styleUrl === 'osm'
     map.on('style.load', () => {
       styleLoaded = true
+      flattenBuildings(map)
       addTripLayers(map, route, stays)
     })
     // Vector style unreachable (offline / blocked) → swap to raster once.
     map.on('error', () => {
       if (!styleLoaded && !fellBack) {
         fellBack = true
+        setBasemap('osm') // reflect the fallback in the switcher; not persisted
         map.setStyle(OSM_RASTER_STYLE)
       }
     })
@@ -211,6 +208,7 @@ export function MapView({ route, stays, events, activeIndex, styleUrl, onMarkerC
   return (
     <div className="map-pane">
       <div ref={containerRef} className="map-canvas" aria-label="Trip map" role="region" />
+      {!failed && <BasemapSwitcher value={basemap} onChange={onBasemapChange} />}
       {failed && (
         <div className="map-fallback">
           Map unavailable in this browser — the story continues in the cards and timeline.

@@ -1,4 +1,5 @@
 import { newSeq, type Envelope } from '@wos/shared'
+import type { WebWriter } from '../src/core.js'
 
 let seqCounter = 0
 
@@ -35,29 +36,34 @@ export const LAT_DEG_PER_M = 180 / (Math.PI * 6_371_008.8)
 /** Offset a point due north by `m` meters — haversine-exact for latitude moves. */
 export const north = (lat: number, m: number): number => lat + m * LAT_DEG_PER_M
 
-export interface MemoryWebWriter {
-  putJson(key: string, body: unknown, cacheControl: string): Promise<void>
-  getJson(key: string): Promise<unknown>
-  deletePrefix(prefix: string): Promise<number>
+export interface MemoryWebWriter extends WebWriter {
   /** every write in order — duplicates visible */
   puts: { key: string; body: unknown; cacheControl: string }[]
   /** every deletePrefix call in order */
   deletes: string[]
   /** last write per key */
   files: Map<string, unknown>
+  /** monotonic per-key version — the in-memory stand-in for the S3 ETag */
+  versions: Map<string, number>
 }
 
 export function memoryWebWriter(): MemoryWebWriter {
   const puts: MemoryWebWriter['puts'] = []
   const deletes: string[] = []
   const files = new Map<string, unknown>()
+  const versions = new Map<string, number>()
+  const record = (key: string, body: unknown, cacheControl: string) => {
+    puts.push({ key, body: structuredClone(body), cacheControl })
+    files.set(key, structuredClone(body))
+    versions.set(key, (versions.get(key) ?? 0) + 1)
+  }
   return {
     puts,
     deletes,
     files,
+    versions,
     async putJson(key, body, cacheControl) {
-      puts.push({ key, body: structuredClone(body), cacheControl })
-      files.set(key, structuredClone(body))
+      record(key, body, cacheControl)
     },
     async getJson(key) {
       const body = files.get(key)
@@ -73,6 +79,16 @@ export function memoryWebWriter(): MemoryWebWriter {
         }
       }
       return removed
+    },
+    async getJsonWithEtag(key) {
+      if (!files.has(key)) return null
+      return { body: structuredClone(files.get(key)), etag: String(versions.get(key)) }
+    },
+    async putJsonIf(key, body, cacheControl, etag) {
+      const current = files.has(key) ? String(versions.get(key)) : null
+      if (current !== etag) return false // lost the conditional-write race
+      record(key, body, cacheControl)
+      return true
     },
   }
 }

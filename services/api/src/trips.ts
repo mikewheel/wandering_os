@@ -34,6 +34,21 @@ export const PUBLISH_COOLDOWN_SEC = 30
 const TRIPS_INDEX_KEY = 'trips/index.json'
 const TRIPS_INDEX_CACHE = 'public, max-age=30'
 
+/**
+ * The homepage atlas (PRD §9.7) — every visible trip plus every stray — also
+ * lives OUTSIDE the swept trips/<id>/ prefix, so the takedown must edit it
+ * explicitly, exactly like trips/index.json: without it the fully-public
+ * homepage keeps showing a taken-down trip's name, route and bbox. Unlike the
+ * index, the atlas has TWO independent writers (the publisher upserts the trip
+ * half while the live-publisher rewrites the strays half), so the removal is a
+ * CONDITIONAL write (S3 If-Match on the read's ETag, bounded retries) — the
+ * same optimistic-concurrency contract publisher/src/atlas.ts#updateAtlas uses
+ * — so it can never silently revert the strays writer's freshest half.
+ */
+const ATLAS_KEY = 'atlas/data.json'
+const ATLAS_CACHE = 'public, max-age=30'
+const ATLAS_WRITE_ATTEMPTS = 3
+
 export interface TripsDeps {
   ddb: DynamoDBDocumentClient
   s3: S3Client
@@ -167,6 +182,80 @@ export function createTripsHandler(deps: TripsDeps) {
     return true
   }
 
+  /**
+   * Drop the trip's entry from atlas/data.json (§9.7) — the cross-feature bit
+   * that keeps a taken-down trip off the fully-public homepage, not just off
+   * the footer switcher. CONDITIONAL write (If-Match, bounded retries): read
+   * the object with its ETag, filter this trip out of the `trips` half, put it
+   * back only if the ETag still matches — a losing race re-reads and retries,
+   * so the live-publisher's concurrent strays rewrite is never reverted. Only
+   * the `trips` half changes; `strays` passes through untouched. Absent/corrupt
+   * atlas = nothing to remove (the next publish or `just publish --atlas`
+   * rebuilds it). Mirrors publisher/src/atlas.ts#updateAtlas +
+   * upsertAtlasTrip(entry=null).
+   */
+  const removeFromAtlas = async (tripId: string): Promise<boolean> => {
+    for (let attempt = 1; attempt <= ATLAS_WRITE_ATTEMPTS; attempt += 1) {
+      let raw: unknown = null
+      let etag: string | null = null
+      try {
+        const result = await deps.s3.send(
+          new GetObjectCommand({ Bucket: deps.env.webBucket, Key: ATLAS_KEY }),
+        )
+        etag = result.ETag ?? null
+        try {
+          raw = JSON.parse((await result.Body?.transformToString()) ?? '')
+        } catch {
+          raw = null // corrupt atlas: nothing trustworthy to remove
+        }
+      } catch (err) {
+        if ((err as Error).name === 'NoSuchKey') return false // absent = not listed
+        throw err
+      }
+      const obj = raw as { trips?: unknown; strays?: unknown; generatedAt?: unknown } | null
+      const trips = obj?.trips
+      if (!Array.isArray(trips)) return false
+      const kept = trips.filter(
+        (entry) =>
+          !(
+            typeof entry === 'object' &&
+            entry !== null &&
+            (entry as { id?: unknown }).id === tripId
+          ),
+      )
+      if (kept.length === trips.length) return false
+      // Canonical atlas shape the publisher writes (schema/generatedAt/trips/
+      // strays), so the file stays byte-consistent with updateAtlas' output.
+      const strays = Array.isArray(obj?.strays) ? obj.strays : []
+      const body = {
+        schema: 'atlas.v1',
+        generatedAt: now().toISOString(),
+        trips: kept,
+        strays,
+      }
+      try {
+        await deps.s3.send(
+          new PutObjectCommand({
+            Bucket: deps.env.webBucket,
+            Key: ATLAS_KEY,
+            Body: JSON.stringify(body, null, 2) + '\n',
+            ContentType: 'application/json',
+            CacheControl: ATLAS_CACHE,
+            ...(etag === null ? { IfNoneMatch: '*' } : { IfMatch: etag }),
+          }),
+        )
+        return true
+      } catch (err) {
+        const name = (err as Error).name
+        // 412 (precondition lost) / 409 (rival conditional write in flight):
+        // someone else wrote the atlas — re-read and retry.
+        if (name === 'PreconditionFailed' || name === 'ConditionalRequestConflict') continue
+        throw err
+      }
+    }
+    throw new Error(`atlas/data.json conditional write failed after ${ATLAS_WRITE_ATTEMPTS} attempts`)
+  }
+
   const unpublish = async (tripId: string, state: Record<string, unknown>): Promise<ApiResult> => {
     // Two separate markers: `visibility` flips FIRST (even a half-failed
     // DELETE makes both publishers refuse to regenerate the page), while
@@ -234,6 +323,10 @@ export function createTripsHandler(deps: TripsDeps) {
     // The friend-facing listing is NOT under the swept prefix — edit it here
     // or the hidden trip's name/dates stay publicly listed forever.
     const indexUpdated = await removeFromTripsIndex(tripId)
+    // Same story for the homepage atlas (§9.7): outside the swept prefix, so a
+    // taken-down trip would keep showing on the public homepage. Both ride the
+    // 30 s cache class, so like the index this needs no CloudFront invalidation.
+    const atlasUpdated = await removeFromAtlas(tripId)
 
     // ONE invalidation, ONE wildcard path — the free-tier shape (§16.5).
     // Skipped only when a previous DELETE provably completed AND this sweep
@@ -259,7 +352,7 @@ export function createTripsHandler(deps: TripsDeps) {
       )
     }
 
-    log.info('hidden', { tripId, deleted, indexUpdated, alreadyHidden })
+    log.info('hidden', { tripId, deleted, indexUpdated, atlasUpdated, alreadyHidden })
     return json(202, {
       tripId,
       status: 'hidden',

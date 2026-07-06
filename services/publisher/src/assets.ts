@@ -52,7 +52,12 @@ export async function renderAssetVariants(original: Buffer | Uint8Array): Promis
 
 /** Publishes one photo's web+thumb variants; `null` means "no asset" (degrade, don't fail). */
 export interface AssetStore {
-  publishPhoto(tripId: string, eventId: string, s3Key: string): Promise<PublishedAsset | null>
+  /**
+   * `pageDir` is the page's directory in the web bucket — `trips/<tripId>`
+   * for trip pages, `atlas` for stray captures (§9.7). The returned
+   * src/thumb stay relative to that directory.
+   */
+  publishPhoto(pageDir: string, eventId: string, s3Key: string): Promise<PublishedAsset | null>
 }
 
 export interface S3AssetStoreConfig {
@@ -68,11 +73,14 @@ export interface S3AssetStoreConfig {
   log?: Logger
 }
 
-/** `src`/`thumb` are relative to `trips/<tripId>/` — the page's own directory. */
+/** `src`/`thumb` are relative to the page's own directory. */
 const srcFor = (eventId: string): string => `assets/${eventId}.jpg`
 const thumbFor = (eventId: string): string => `assets/${eventId}.thumb.jpg`
-export const assetKeyFor = (tripId: string, relative: string): string =>
-  `trips/${tripId}/${relative}`
+export const assetKeyFor = (pageDir: string, relative: string): string =>
+  `${pageDir}/${relative}`
+
+/** A trip page's directory in the web bucket. */
+export const tripAssetDir = (tripId: string): string => `trips/${tripId}`
 
 /** Assets are content-addressed by eventId → safe to cache forever (§9.3). */
 const IMMUTABLE = 'public, max-age=31536000, immutable'
@@ -80,10 +88,10 @@ const IMMUTABLE = 'public, max-age=31536000, immutable'
 export function createS3AssetStore(config: S3AssetStoreConfig): AssetStore {
   const log = config.log ?? createLogger('publisher')
   return {
-    async publishPhoto(tripId, eventId, s3Key) {
+    async publishPhoto(pageDir, eventId, s3Key) {
       const src = srcFor(eventId)
       const thumb = thumbFor(eventId)
-      const webKey = assetKeyFor(tripId, src)
+      const webKey = assetKeyFor(pageDir, src)
 
       if (config.skipExisting) {
         try {
@@ -119,7 +127,7 @@ export function createS3AssetStore(config: S3AssetStoreConfig): AssetStore {
         await config.s3.send(
           new PutObjectCommand({
             Bucket: config.webBucket,
-            Key: assetKeyFor(tripId, thumb),
+            Key: assetKeyFor(pageDir, thumb),
             Body: variants.thumb,
             ContentType: 'image/jpeg',
             CacheControl: IMMUTABLE,
@@ -130,7 +138,7 @@ export function createS3AssetStore(config: S3AssetStoreConfig): AssetStore {
       } catch (err) {
         // One corrupt/missing photo must not sink the page — publish without it.
         log.warn('asset publish failed — event publishes without its asset', {
-          tripId,
+          pageDir,
           eventId,
           s3Key,
           err,

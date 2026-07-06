@@ -309,6 +309,166 @@ export function createArchiveTripSource(reader: ArchiveReader): TripSource {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Stray sources — untripped events for the atlas (PRD §9.7)
+// ---------------------------------------------------------------------------
+
+/** An untripped event, already filtered to PUBLISHED_EVENT_TYPES. */
+export interface StrayEvent {
+  id: string
+  type: PublishedEventType
+  /** ISO createdAt */
+  t: string
+  text: string | null
+  lat: number | null
+  lon: number | null
+  s3Key: string | null
+}
+
+export interface StraySource {
+  loadStrays(): Promise<StrayEvent[]>
+}
+
+/**
+ * Envelopes → stray rows: tripId===null AND whitelisted type only. Strays
+ * have no AT anchors (they live outside every trip's spines, graph-writer
+ * writer.ts), so coordinates come from the event itself or nowhere.
+ */
+export function strayEventsFromEnvelopes(all: Envelope[]): StrayEvent[] {
+  return all
+    .filter((env) => env.tripId === null && PUBLISHED_TYPE_SET.has(env.type))
+    .sort((a, b) => {
+      const dt = Date.parse(a.createdAt) - Date.parse(b.createdAt)
+      return dt !== 0 ? dt : seqOf(a) < seqOf(b) ? -1 : seqOf(a) > seqOf(b) ? 1 : 0
+    })
+    .map((env) => {
+      const geo = geoOf(env)
+      return {
+        id: env.eventId,
+        type: env.type as PublishedEventType,
+        t: env.createdAt,
+        text: env.text,
+        lat: geo?.lat ?? null,
+        lon: geo?.lon ?? null,
+        s3Key: typeof env.meta.s3Key === 'string' ? env.meta.s3Key : null,
+      }
+    })
+}
+
+/**
+ * Graph primary: untripped events are standalone Event nodes with no incoming
+ * INCLUDES edge (graph-writer writer.ts). The OPTIONAL MATCH + null filter
+ * stays inside the openCypher common subset (aura + neptune).
+ */
+export function createGraphStraySource(graph: GraphClient): StraySource {
+  return {
+    async loadStrays() {
+      const rows = await graph.read(
+        `MATCH (e:Event)
+         WHERE e.type IN $types
+         OPTIONAL MATCH (t:Trip)-[:INCLUDES]->(e)
+         WITH e, t WHERE t IS NULL
+         WITH e ORDER BY e.t, e.seq
+         RETURN e.eventId AS id, e.type AS type, e.createdAt AS createdAt,
+                e.text AS text, e.lat AS lat, e.lon AS lon, e.s3Key AS s3Key`,
+        { types: [...PUBLISHED_EVENT_TYPES] },
+      )
+      return rows.map((row) => ({
+        id: row.id as string,
+        type: row.type as PublishedEventType,
+        t: row.createdAt as string,
+        text: str(row.text),
+        lat: num(row.lat),
+        lon: num(row.lon),
+        s3Key: str(row.s3Key),
+      }))
+    },
+  }
+}
+
+/** Archive fallback: envelopes with tripId===null (same scan replay walks). */
+export function createArchiveStraySource(reader: ArchiveReader): StraySource {
+  return {
+    async loadStrays() {
+      const envelopes: Envelope[] = []
+      for await (const key of reader.listEventKeys()) {
+        envelopes.push(envelopeSchema.parse(JSON.parse(await reader.get(key))))
+      }
+      return strayEventsFromEnvelopes(envelopes)
+    },
+  }
+}
+
+/** Graph first; any graph failure falls back to the archive (PRD §16.7 #5). */
+export function createFallbackStraySource(
+  primary: StraySource,
+  fallback: StraySource,
+  log?: Logger,
+): StraySource {
+  return {
+    async loadStrays() {
+      try {
+        return await primary.loadStrays()
+      } catch (err) {
+        log?.warn('primary stray source failed — falling back to the S3 archive', { err })
+        return fallback.loadStrays()
+      }
+    },
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Trip listers — every tripId, for the `--atlas` full rebuild
+// ---------------------------------------------------------------------------
+
+export interface TripLister {
+  listTripIds(): Promise<string[]>
+}
+
+export function createGraphTripLister(graph: GraphClient): TripLister {
+  return {
+    async listTripIds() {
+      const rows = await graph.read(
+        'MATCH (t:Trip) RETURN t.tripId AS tripId ORDER BY t.tripId',
+        {},
+      )
+      return rows.flatMap((row) => (typeof row.tripId === 'string' ? [row.tripId] : []))
+    },
+  }
+}
+
+/** O(archive) like the archive trip source — fine at backfill cadence. */
+export function createArchiveTripLister(reader: ArchiveReader): TripLister {
+  return {
+    async listTripIds() {
+      const ids = new Set<string>()
+      for await (const key of reader.listEventKeys()) {
+        const envelope = envelopeSchema.parse(JSON.parse(await reader.get(key)))
+        if (envelope.tripId !== null) ids.add(envelope.tripId)
+      }
+      return [...ids].sort()
+    },
+  }
+}
+
+/** Graph first; any graph failure falls back to the archive (PRD §16.7 #5). */
+export function createFallbackTripLister(
+  primary: TripLister,
+  fallback: TripLister,
+  log?: Logger,
+): TripLister {
+  return {
+    async listTripIds() {
+      try {
+        return await primary.listTripIds()
+      } catch (err) {
+        log?.warn('primary trip lister failed — falling back to the S3 archive', { err })
+        return fallback.listTripIds()
+      }
+    },
+  }
+}
+
 /** Graph first; any graph failure falls back to the archive (PRD §16.7 #5). */
 export function createFallbackTripSource(
   primary: TripSource,

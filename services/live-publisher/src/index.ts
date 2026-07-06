@@ -5,6 +5,7 @@ export {
   type LiveStatsRecord,
 } from './stats.js'
 export {
+  ATLAS_MARKER_PK,
   createDdbMarkerStore,
   createMemoryMarkerStore,
   type MarkerStore,
