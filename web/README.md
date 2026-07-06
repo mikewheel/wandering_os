@@ -85,9 +85,16 @@ five children:
   — one event at a time with previous/next buttons and swipe support; in
   owner mode it also offers "+ insert here" buttons.
 - `TimelineScrubber` ([src/components/TimelineScrubber.tsx](src/components/TimelineScrubber.tsx))
-  — an SVG timeline: one colored tick per event, translucent bands for stops,
-  a draggable cursor, fully keyboard-operable. The "LIVE" pill sits beside it
-  on live trips.
+  — the timeline, drawn as a dot rail: one colored dot per event, evenly
+  spaced so dots never bunch into untappable clusters (it pans sideways when
+  a trip has more dots than the row fits, keeping the selected one centered).
+  A slim strip below keeps the true clock: translucent bands for stops, faint
+  ticks for the walking track, and a small outline showing which part of the
+  trip the visible dots cover. Two small LCD-style readouts under the rail
+  show the selected event's capture time and how long after the trip start it
+  happened. Dragging snaps to the nearest dot; fully keyboard-operable. The
+  layout math lives in [src/lib/timeline.ts](src/lib/timeline.ts). The "LIVE"
+  pill sits beside it on live trips.
 - `FooterPrompts` ([src/components/FooterPrompts.tsx](src/components/FooterPrompts.tsx))
   — copy-paste AI prompts, a one-line command for connecting an AI assistant
   over MCP (Model Context Protocol, a standard for wiring assistants to data
@@ -243,8 +250,9 @@ load from public internet servers; everything else works offline.
 
 Unit tests cover the selection state machine (including a randomized
 100+-action drift test), the hook's inputs with a fake map, live-poll
-remapping, staleness wording, config parsing, and the owner envelope and its
-error paths. The end-to-end tests
+remapping, staleness wording, config parsing, the timeline's dot-rail layout
+and readout formatting (plus a component test for its rendering and
+interaction), and the owner envelope and its error paths. The end-to-end tests
 ([e2e/viewer.spec.ts](e2e/viewer.spec.ts)) cover live follow/detach/reattach,
 `#e=` deep links, the staleness banner, an owner insert failing visibly, and
 the basic archived render with a marker click.
