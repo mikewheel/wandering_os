@@ -95,7 +95,7 @@ flowchart LR
 wandering-os/
 ├── CLAUDE.md                # §16.2
 ├── docs/PRD.md              # this file
-├── .github/workflows/       # backend.yml · web.yml · flink.yml · app.yml (§13)
+├── .github/workflows/       # {backend,web,flink}-{ci,deploy}.yml · app-ci.yml (§13)
 ├── app/                     # SwiftUI app (WB-1)
 ├── infra/                   # CDK, TypeScript — stacks in §5.1
 ├── services/
@@ -610,23 +610,28 @@ The bridge for not-so-AI-forward friends is **zero blank-page**: the top eight s
 
 ## 13. CI/CD — GitHub Actions (per-component, path-filtered)
 
-Bootstrap once: deploy `WosCiStack` (GitHub OIDC provider + a deploy role trust-scoped to `repo:mike/wandering-os:ref:refs/heads/main`) — **no long-lived AWS keys in GitHub.** All workflows: `concurrency: {group: <name>, cancel-in-progress: false}`; deploys gated to `main` with `environment: prod`.
+Bootstrap once: deploy `WosCiStack` (GitHub OIDC provider + a deploy role trust-scoped to `repo:mike/wandering-os:ref:refs/heads/main` and `repo:mike/wandering-os:environment:prod`) — **no long-lived AWS keys in GitHub.** Each component splits into a **CI** workflow (`*-ci.yml`, auto on `pull_request` + push to `main`) and, where it deploys, a **manual** deploy workflow (`*-deploy.yml`, `workflow_dispatch` only, dispatched against `main`). All workflows: `concurrency: {group: <name>, cancel-in-progress: false}`; deploy workflows keep `environment: prod` and a `github.ref == 'refs/heads/main'` guard, so a stray dispatch on a feature branch is skipped, not shipped. **Routine changes no longer auto-deploy on merge** — an operator dispatches the deploy workflow when ready (there is one shared environment).
 
-| Workflow | `paths:` | PR jobs | `main` jobs |
-|---|---|---|---|
-| `backend.yml` | `services/**`, `infra/**` | workspace tests + coverage gates, `cdk synth` | OIDC assume → `cdk deploy --all --require-approval never` → post-deploy smoke (§15) |
-| `web.yml` | `web/**` | vitest + Playwright vs fixtures, build | build → `aws s3 sync` → CloudFront invalidation |
-| `flink.yml` | `flink/**` | `gradle test` (MiniCluster) | `gradle shadowJar` → upload to artifacts bucket (MSF picks up on next `live-up`) |
-| `app.yml` | `app/**` | `xcodebuild test` on `macos-latest` (iPhone simulator destination) — CI only, no signing | – (device deploys are local via `tools/flash.sh`) |
+| Workflow file | Trigger | Jobs |
+|---|---|---|
+| `backend-ci.yml` | PR + push `main` (`services/**`, `infra/**`, `tools/**`, `package.json`) | workspace tests + coverage gates, `cdk synth` |
+| `backend-deploy.yml` | `workflow_dispatch` (manual, dispatched against `main`) | OIDC assume → preserve stored Confluent bootstrap → `cdk deploy --all --require-approval never` → post-deploy smoke (§15) |
+| `web-ci.yml` | PR + push `main` (`web/**`) | vitest + Playwright vs fixtures, build |
+| `web-deploy.yml` | `workflow_dispatch` (manual) | build → `aws s3 sync` → CloudFront invalidation |
+| `flink-ci.yml` | PR + push `main` (`flink/**`) | `gradle test` (MiniCluster) |
+| `flink-deploy.yml` | `workflow_dispatch` (manual) | `gradle shadowJar` → upload to artifacts bucket (MSF picks up on next `live-up`) |
+| `app-ci.yml` | PR + push `main` (`app/**`) | `xcodebuild build + test` on `macos-latest` — CI only, no signing; device deploys are local via `tools/flash.sh` |
 
-Illustrative header (pattern for all four):
+Illustrative pattern — a CI file (auto) and its deploy file (manual):
 
 ```yaml
-name: backend
+# backend-ci.yml — runs on every PR and push to main
+name: backend · CI (test + cdk synth)
 on:
-  pull_request: { paths: ["services/**", "infra/**"] }
-  push: { branches: [main], paths: ["services/**", "infra/**"] }
-permissions: { id-token: write, contents: read }
+  pull_request: { paths: ["services/**", "infra/**", ".github/workflows/backend-ci.yml"] }
+  push: { branches: [main], paths: ["services/**", "infra/**", ".github/workflows/backend-ci.yml"] }
+permissions: { contents: read }
+concurrency: { group: backend-ci, cancel-in-progress: false }
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -637,9 +642,17 @@ jobs:
       - run: npm ci && npm test --workspaces -- --coverage
       - run: npx cdk synth --quiet
         working-directory: infra
+```
+
+```yaml
+# backend-deploy.yml — manual only; dispatched against main (gh workflow run backend-deploy.yml --ref main)
+name: backend · DEPLOY (cdk deploy → prod)
+on: { workflow_dispatch: {} }
+permissions: { id-token: write, contents: read }
+concurrency: { group: backend-deploy, cancel-in-progress: false }
+jobs:
   deploy:
-    if: github.ref == 'refs/heads/main'
-    needs: test
+    if: github.ref == 'refs/heads/main' && vars.WOS_DEPLOY_ROLE != ''
     environment: prod
     runs-on: ubuntu-latest
     steps:
@@ -766,7 +779,7 @@ Rule of thumb: at KB envelopes and ≤ 2 MB compressed photos, transfer is noise
 
 ### 16.8 Security
 
-32-byte random tokens stored as SHA-256 hashes in SSM; owner vs friend roles; friends reach only the MCP λ; graph creds (Aura) or IAM auth (Neptune) per D-3; buckets private behind CloudFront OAC; Anthropic + Confluent + Aura credentials in Secrets Manager; no secrets in repo or CDK context; GitHub deploys via OIDC only (routine deploys ship via CI on merge to main; first deploy / break-glass is the `just bootstrap-*` recipes). Ops commands: `just live-up | live-down | replay | publish --trip | mint-token | cost-report | flash`. One structured JSON logger in `services/shared`.
+32-byte random tokens stored as SHA-256 hashes in SSM; owner vs friend roles; friends reach only the MCP λ; graph creds (Aura) or IAM auth (Neptune) per D-3; buckets private behind CloudFront OAC; Anthropic + Confluent + Aura credentials in Secrets Manager; no secrets in repo or CDK context; GitHub deploys via OIDC only (routine deploys are a manual `workflow_dispatch` of the `*-deploy.yml` workflow against main — CI on merge only runs tests, not deploys; first deploy / break-glass is the `just bootstrap-*` recipes). Ops commands: `just live-up | live-down | replay | publish --trip | mint-token | cost-report | flash`. One structured JSON logger in `services/shared`.
 
 ---
 
@@ -841,7 +854,7 @@ read the relevant work-block section plus §2–§3 before any task.
 - Swift: match existing app style; SwiftUI + SwiftData; no new deps unasked.
 
 ## Commands
-Deploy: just bootstrap-* for the first deploy / break-glass (GETTING_STARTED); every change after go-live ships via CI on merge to main.
+Deploy: just bootstrap-* for the first deploy / break-glass (GETTING_STARTED). After go-live, CI (*-ci.yml) runs tests on every PR/push, but deploys are manual — dispatch the *-deploy.yml workflow (e.g. gh workflow run backend-deploy.yml --ref main). No auto-deploy on merge.
 just live-up | live-down | replay | publish --trip <id> | flash
 npm test --workspaces · cd web && npm run dev · ./gradlew -p flink test
 

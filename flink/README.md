@@ -8,7 +8,7 @@ One Flink job, two keyed operators over `wos.events.v1`, both writing to
 | Runtime target | Amazon Managed Service for Apache Flink, **Flink 1.20** (the 1.x LTS line) |
 | Pinned deps | Flink `1.20.5`, `flink-connector-kafka 3.4.0-1.20`, `aws-kinesisanalytics-runtime 1.2.0` |
 | Bytecode | `--release 11` — the MSF 1.20 runtime executes on **Corretto 11**; a Java-17 class file dies there with `UnsupportedClassVersionError`. Build JDK is still the 17 toolchain (auto-provisioned). |
-| Artifact | `./gradlew shadowJar` → `build/libs/wos-stream-intelligence-all.jar` (uploaded by `.github/workflows/flink.yml`) |
+| Artifact | `./gradlew shadowJar` → `build/libs/wos-stream-intelligence-all.jar` (uploaded by `.github/workflows/flink-deploy.yml`) |
 | Tests | `./gradlew test` — JUnit 5 + Flink MiniCluster harness, headless, no Docker |
 
 ## Output contract on `wos.derived.v1`
@@ -138,8 +138,9 @@ Deterministic stay ids make this replay idempotent.
 
 ## MSF lifecycle & cost (PRD §11.2, §16.3)
 
-CI (`.github/workflows/flink.yml`) uploads the shadow jar to
-`s3://$WOS_ARTIFACTS_BUCKET/flink/wos-stream-intelligence-all.jar`; the MSF
+The manual `.github/workflows/flink-deploy.yml` workflow (`gh workflow run
+flink-deploy.yml --ref main`, or `just bootstrap-flink-jar`) uploads the shadow
+jar to `s3://$WOS_ARTIFACTS_BUCKET/flink/wos-stream-intelligence-all.jar`; the MSF
 application (default name `wos-stream-intelligence`, override with
 `WOS_MSF_APP`) picks it up on the next start.
 
