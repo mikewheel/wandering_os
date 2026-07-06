@@ -137,18 +137,62 @@ describe('WosBusStack (PRD §5.2/§5.5)', () => {
 })
 
 describe('WosApiStack (PRD §5.4/§5.6)', () => {
-  it('exposes exactly the five v1 routes', () => {
+  it('exposes exactly the seven v1 routes', () => {
     const routes = templates.api!.findResources('AWS::ApiGatewayV2::Route')
     const keys = Object.values(routes).map((r) => r.Properties.RouteKey)
     expect(keys.sort()).toEqual(
       [
         'GET /v1/consume',
         'GET /v1/health',
+        'GET /v1/live',
         'GET /v1/privacy-zones',
+        'POST /v1/live',
         'POST /v1/produce',
         'PUT /v1/privacy-zones',
       ].sort(),
     )
+  })
+
+  it('live λ can start/stop only the one MSF app, nothing wider (least privilege)', () => {
+    const fns = templates.api!.findResources('AWS::Lambda::Function')
+    const live = Object.values(fns).find(
+      (fn) => fn.Properties.Environment?.Variables?.WOS_MSF_APP !== undefined,
+    )
+    expect(live, 'no λ carries WOS_MSF_APP').toBeDefined()
+
+    const statements = Object.values(templates.api!.findResources('AWS::IAM::Policy')).flatMap(
+      (p) => p.Properties.PolicyDocument.Statement as { Action: unknown; Resource: unknown }[],
+    )
+    const allActions = statements.flatMap((s) =>
+      (Array.isArray(s.Action) ? s.Action : [s.Action]) as unknown[],
+    )
+    // The IAM action prefix is `kinesisanalytics:`. `kinesisanalyticsv2:` is the
+    // SDK/CLI name, NOT an IAM namespace — such an action grants nothing at
+    // runtime (IAM accepts unknown actions at deploy, denies at invoke). Guard
+    // against ever re-introducing that phantom prefix.
+    expect(
+      allActions.some((a) => typeof a === 'string' && a.startsWith('kinesisanalyticsv2:')),
+      'phantom kinesisanalyticsv2: action prefix grants nothing at runtime',
+    ).toBe(false)
+
+    const kda = statements.filter((s) =>
+      (Array.isArray(s.Action) ? s.Action : [s.Action]).some(
+        (a) => typeof a === 'string' && a.startsWith('kinesisanalytics:'),
+      ),
+    )
+    expect(kda).toHaveLength(1)
+    const actions = (Array.isArray(kda[0]!.Action) ? kda[0]!.Action : [kda[0]!.Action]) as string[]
+    expect(actions.sort()).toEqual([
+      'kinesisanalytics:DescribeApplication',
+      'kinesisanalytics:ListApplicationSnapshots',
+      'kinesisanalytics:StartApplication',
+      'kinesisanalytics:StopApplication',
+    ])
+    // Scoped to the one application ARN — never a wildcard, and no
+    // create/delete/update-application reach.
+    const resource = JSON.stringify(kda[0]!.Resource)
+    expect(resource).not.toContain('"*"')
+    expect(resource).toContain('application/wos-stream-intelligence')
   })
 
   it('produce λ is wired to the assets bucket, ledger, tokens, and kafka', () => {
