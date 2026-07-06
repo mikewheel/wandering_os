@@ -30,6 +30,7 @@ struct RootView: View {
         // Leaving the Inbox tab stamps what was visible as read, so it tucks
         // into "Earlier" on the next visit (PRD §4.5). Tab selection — not
         // onDisappear — so drilling into a reply doesn't count as leaving.
+        // (Scene-phase leaves are handled below, gated on .background.)
         .onChange(of: selection) { previous, _ in
             if previous == .inbox { inbox.markVisibleRead() }
         }
@@ -38,8 +39,10 @@ struct RootView: View {
             if phase == .active, inbox.hasEndpoint {
                 Task { await inbox.poll() }
             }
-            // Backgrounding while the Inbox is front-most also counts as leaving it.
-            if phase != .active, selection == .inbox {
+            // Fully backgrounding while the Inbox is front-most also counts
+            // as leaving it. Transient `.inactive` blips do NOT — see
+            // `scenePhaseLeavesInbox`.
+            if Self.scenePhaseLeavesInbox(phase), selection == .inbox {
                 inbox.markVisibleRead()
             }
         }
@@ -57,5 +60,15 @@ struct RootView: View {
     private var overnightPromptBinding: Binding<Bool> {
         Binding(get: { zoneStore.pendingPrompt != nil },
                 set: { if !$0 { zoneStore.clearPrompt() } })
+    }
+
+    /// Whether a scene-phase change counts as leaving the Inbox tab
+    /// (PRD §4.5). Only a full `.background` transition qualifies —
+    /// transient `.inactive` blips (Control Center, Notification Center,
+    /// an incoming-call banner, the app-switcher peek) keep the list on
+    /// screen, and stamping then would tuck New items into the collapsed
+    /// "Earlier" section mid-read.
+    static func scenePhaseLeavesInbox(_ phase: ScenePhase) -> Bool {
+        phase == .background
     }
 }

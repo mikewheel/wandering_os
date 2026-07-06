@@ -1,9 +1,11 @@
+import SwiftUI
 import XCTest
 @testable import BasicEventProducer
 
 /// PRD §4.5: per-item read state — New/Earlier partitioning, read stamping,
-/// archive/delete transitions, the legacy-counter migration, and (dossier
-/// gotcha) decoding of pre-readAt inbox.json archives.
+/// archive/delete transitions, the legacy-counter migration, (dossier
+/// gotcha) decoding of pre-readAt inbox.json archives, and the scene-phase
+/// leave policy (nothing vanishes mid-read).
 final class InboxReadStateTests: XCTestCase {
 
     private let now = Date(timeIntervalSince1970: 1_000_000)
@@ -117,5 +119,22 @@ final class InboxReadStateTests: XCTestCase {
         XCTAssertEqual(decoded, original)
         XCTAssertEqual(decoded[0].readAt, now)
         XCTAssertNil(decoded[1].readAt)
+    }
+
+    // MARK: Scene-phase leave policy (nothing vanishes mid-read)
+
+    /// Control Center / Notification Center pull-downs, incoming-call
+    /// banners, and app-switcher peeks all surface as `.inactive` — none of
+    /// them mean the user left the Inbox, so none may stamp items read.
+    func testTransientInactiveDoesNotCountAsLeavingInbox() {
+        XCTAssertFalse(RootView.scenePhaseLeavesInbox(.inactive))
+    }
+
+    func testBecomingActiveDoesNotCountAsLeavingInbox() {
+        XCTAssertFalse(RootView.scenePhaseLeavesInbox(.active))
+    }
+
+    func testFullBackgroundingCountsAsLeavingInbox() {
+        XCTAssertTrue(RootView.scenePhaseLeavesInbox(.background))
     }
 }
