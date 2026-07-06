@@ -107,6 +107,72 @@ describe('AWS adapters', () => {
     await expect(writer.getJson('trips/index.json')).rejects.toThrow('denied')
   })
 
+  it('web writer getJsonWithEtag pairs the body with the S3 ETag', async () => {
+    const writer = createS3WebWriter(s3, 'web')
+    s3Mock
+      .on(GetObjectCommand)
+      .resolvesOnce({
+        ETag: '"v1"',
+        Body: { transformToString: async () => '{"trips":[]}' } as never,
+      })
+      // absent object → null (nothing to condition a write on yet)
+      .rejectsOnce(
+        Object.assign(new Error('The specified key does not exist.'), { name: 'NoSuchKey' }),
+      )
+      // corrupt body → body null but the ETag survives, so a conditional
+      // rebuild can still atomically replace the broken object
+      .resolvesOnce({ ETag: '"v2"', Body: { transformToString: async () => '{oops' } as never })
+
+    await expect(writer.getJsonWithEtag('atlas/data.json')).resolves.toEqual({
+      body: { trips: [] },
+      etag: '"v1"',
+    })
+    await expect(writer.getJsonWithEtag('atlas/data.json')).resolves.toBeNull()
+    await expect(writer.getJsonWithEtag('atlas/data.json')).resolves.toEqual({
+      body: null,
+      etag: '"v2"',
+    })
+  })
+
+  it('web writer putJsonIf maps etag → If-Match and null → If-None-Match:*', async () => {
+    s3Mock.on(PutObjectCommand).resolves({})
+    const writer = createS3WebWriter(s3, 'web')
+    await expect(
+      writer.putJsonIf('atlas/data.json', { a: 1 }, 'public, max-age=30', '"v1"'),
+    ).resolves.toBe(true)
+    await expect(
+      writer.putJsonIf('atlas/data.json', { a: 1 }, 'public, max-age=30', null),
+    ).resolves.toBe(true)
+
+    const calls = s3Mock.commandCalls(PutObjectCommand)
+    expect(calls[0]!.args[0].input).toMatchObject({
+      Bucket: 'web',
+      Key: 'atlas/data.json',
+      ContentType: 'application/json',
+      CacheControl: 'public, max-age=30',
+      IfMatch: '"v1"',
+    })
+    expect(calls[0]!.args[0].input.IfNoneMatch).toBeUndefined()
+    expect(calls[1]!.args[0].input).toMatchObject({ IfNoneMatch: '*' })
+    expect(calls[1]!.args[0].input.IfMatch).toBeUndefined()
+  })
+
+  it('web writer putJsonIf: losing the race returns false; real faults surface', async () => {
+    s3Mock
+      .on(PutObjectCommand)
+      .rejectsOnce(Object.assign(new Error('At least one precondition failed'), {
+        name: 'PreconditionFailed',
+      }))
+      .rejectsOnce(Object.assign(new Error('A conflicting conditional request is in progress'), {
+        name: 'ConditionalRequestConflict',
+      }))
+      .rejectsOnce(Object.assign(new Error('denied'), { name: 'AccessDenied' }))
+    const writer = createS3WebWriter(s3, 'web')
+    await expect(writer.putJsonIf('k', {}, 'no-cache', '"v1"')).resolves.toBe(false)
+    await expect(writer.putJsonIf('k', {}, 'no-cache', null)).resolves.toBe(false)
+    await expect(writer.putJsonIf('k', {}, 'no-cache', '"v1"')).rejects.toThrow('denied')
+  })
+
   it('archive reader paginates and yields only event.json keys', async () => {
     s3Mock
       .on(ListObjectsV2Command)

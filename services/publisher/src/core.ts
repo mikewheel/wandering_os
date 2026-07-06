@@ -9,7 +9,7 @@ import type {
 import { decimate, round6 } from './route.js'
 import { scrubEventCoords, scrubTrackPoints } from './scrub.js'
 import { TRIPS_INDEX_CACHE, TRIPS_INDEX_KEY, upsertTripsIndex } from './tripsIndex.js'
-import { ATLAS_CACHE, ATLAS_KEY, atlasTripEntryFrom, upsertAtlasTrip } from './atlas.js'
+import { atlasTripEntryFrom, updateAtlas, upsertAtlasTrip } from './atlas.js'
 import { tripAssetDir, type AssetStore } from './assets.js'
 import type { SnapshotEvent, TripSnapshot, TripSource } from './source.js'
 
@@ -145,6 +145,24 @@ export interface WebWriter {
   putJson(key: string, body: unknown, cacheControl: string): Promise<void>
   /** parsed JSON at `key`, or null when absent/unreadable (see aws.ts) */
   getJson(key: string): Promise<unknown>
+  /**
+   * `getJson` plus the version tag a conditional write needs. `null` when the
+   * object is absent; `body: null` with a real etag when the object exists
+   * but is unreadable, so a conditional write can still atomically replace it.
+   */
+  getJsonWithEtag(key: string): Promise<{ body: unknown; etag: string } | null>
+  /**
+   * Conditional write (optimistic concurrency): `etag === null` requires the
+   * key to not exist yet (If-None-Match: *), a string requires the stored
+   * version to still match (If-Match). Returns false when the precondition
+   * lost a race — the caller re-reads and retries. Real faults throw.
+   */
+  putJsonIf(
+    key: string,
+    body: unknown,
+    cacheControl: string,
+    etag: string | null,
+  ): Promise<boolean>
 }
 
 export interface PublishPorts {
@@ -223,20 +241,27 @@ export async function publishTrip(
   )
   if (indexUpdated) await ports.writer.putJson(TRIPS_INDEX_KEY, index, TRIPS_INDEX_CACHE)
 
-  // The homepage atlas (§9.7) is maintained the same way, derived from the
-  // ALREADY-scrubbed `data` this publish just produced — never from pre-scrub
-  // snapshots. Hidden trips (ledger visibility overlay) leave the atlas on
+  // The homepage atlas (§9.7) is maintained beside the index, derived from
+  // the ALREADY-scrubbed `data` this publish just produced — never from
+  // pre-scrub snapshots — but through updateAtlas' CONDITIONAL write: the
+  // strays half has an independent writer (the live-publisher), and a plain
+  // overwrite could silently revert its freshest regeneration.
+  // Hidden trips (ledger visibility overlay) leave the atlas on
   // their next publish. A failing visibility read fails the whole publish
   // (fail CLOSED — the ESM/CLI retries); it must never silently proceed as
   // visible, or a transient throttle could re-expose an owner-hidden trip.
   const hidden = ports.isTripHidden ? await ports.isTripHidden(tripId) : false
-  const { atlas, changed: atlasUpdated } = upsertAtlasTrip(
-    await ports.writer.getJson(ATLAS_KEY),
-    tripId,
-    hidden ? null : atlasTripEntryFrom(data),
-    new Date().toISOString(),
+  const { changed: atlasUpdated } = await updateAtlas(
+    ports.writer,
+    (existing) =>
+      upsertAtlasTrip(
+        existing,
+        tripId,
+        hidden ? null : atlasTripEntryFrom(data),
+        new Date().toISOString(),
+      ),
+    ports.log,
   )
-  if (atlasUpdated) await ports.writer.putJson(ATLAS_KEY, atlas, ATLAS_CACHE)
 
   ports.log?.info('published', {
     tripId,

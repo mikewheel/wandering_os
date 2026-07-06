@@ -18,13 +18,21 @@ import type { StraySource, TripLister, TripSource } from './source.js'
 
 /**
  * atlas/data.json — the homepage's single data file (PRD §9.7), maintained
- * with the exact tripsIndex.ts pattern: defensive read-modify-write on S3
- * with a `changed` gate so duplicate Kafka delivery is a true no-op. The key
- * deliberately ends in `/data.json` so it rides the existing CloudFront
- * `*` + `/data.json` 30 s behavior (infra/lib/web-stack.ts) — zero infra change.
+ * with the tripsIndex.ts read-modify-write pattern plus one hardening: the
+ * write is CONDITIONAL (S3 If-Match on the read's ETag, via updateAtlas
+ * below), because unlike trips/index.json this file has two independent
+ * writers — publishTrip upserts the trips half while the live-publisher
+ * rewrites the strays half — and a plain overwrite could silently revert the
+ * other half with no guaranteed self-heal. The `changed` gate still makes
+ * duplicate Kafka delivery a true no-op. The key deliberately ends in
+ * `/data.json` so it rides the existing CloudFront `*` + `/data.json` 30 s
+ * behavior (infra/lib/web-stack.ts) — zero infra change.
  */
 export const ATLAS_KEY = 'atlas/data.json'
 export const ATLAS_CACHE = 'public, max-age=30'
+
+/** Bounded optimistic-concurrency budget for the atlas conditional write. */
+export const ATLAS_WRITE_ATTEMPTS = 3
 
 /** Stray photos publish under `atlas/assets/<eventId>.jpg` (+ `.thumb.jpg`). */
 export const ATLAS_ASSET_DIR = 'atlas'
@@ -107,6 +115,42 @@ export function replaceAtlasStrays(
     existing,
     { trips: current.trips, strays: [...strays].sort(byTimeAsc) },
     generatedAt,
+  )
+}
+
+/**
+ * The one write path for atlas/data.json — every writer (publishTrip's trip
+ * upsert, publishAtlasStrays' strays rewrite, the CLI rebuild) merges through
+ * here. Read the current object with its ETag, apply `mutate`, put with
+ * If-Match (If-None-Match:* on create): a rival write between our read and
+ * write makes the put lose, and we re-read and re-apply so the rival's half
+ * is never reverted. Bounded at ATLAS_WRITE_ATTEMPTS; past that the error
+ * surfaces and the ESM/CLI retries the whole publish.
+ *
+ * `mutate` receives `(existing, exists)`: `existing` is the parsed body
+ * (null when absent or unreadable) and `exists` distinguishes "no object
+ * yet" from "an object we could not parse" — create-time seeding needs that
+ * difference.
+ */
+export async function updateAtlas(
+  writer: WebWriter,
+  mutate: (
+    existing: unknown,
+    exists: boolean,
+  ) => { atlas: Atlas; changed: boolean } | Promise<{ atlas: Atlas; changed: boolean }>,
+  log?: Logger,
+): Promise<{ atlas: Atlas; changed: boolean }> {
+  for (let attempt = 1; attempt <= ATLAS_WRITE_ATTEMPTS; attempt += 1) {
+    const read = await writer.getJsonWithEtag(ATLAS_KEY)
+    const result = await mutate(read?.body ?? null, read !== null)
+    if (!result.changed) return result
+    if (await writer.putJsonIf(ATLAS_KEY, result.atlas, ATLAS_CACHE, read?.etag ?? null)) {
+      return result
+    }
+    log?.warn('atlas conditional write lost a race — re-reading', { attempt })
+  }
+  throw new Error(
+    `atlas/data.json conditional write failed after ${ATLAS_WRITE_ATTEMPTS} attempts`,
   )
 }
 
@@ -195,12 +239,11 @@ export async function publishAtlasStrays(
     })
   }
 
-  const { atlas, changed } = replaceAtlasStrays(
-    await ports.writer.getJson(ATLAS_KEY),
-    strays,
-    new Date().toISOString(),
+  const { changed } = await updateAtlas(
+    ports.writer,
+    (existing) => replaceAtlasStrays(existing, strays, new Date().toISOString()),
+    ports.log,
   )
-  if (changed) await ports.writer.putJson(ATLAS_KEY, atlas, ATLAS_CACHE)
   ports.log?.info('atlas strays regenerated', { strays: strays.length, changed })
   return { strays: strays.length, changed }
 }
@@ -222,8 +265,9 @@ export interface AtlasRebuildPorts extends AtlasStrayPorts {
 /**
  * Force-rebuild the FULL atlas: every visible trip (graph primary / archive
  * fallback, same derivation the per-publish upsert uses — snapshot → scrub →
- * build → summarize) plus every stray. Overwrites unconditionally; this is
- * the backfill for data published before the atlas existed.
+ * build → summarize) plus every stray. Replaces both halves wholesale (via
+ * the same conditional-write path as the incremental writers); this is the
+ * backfill for data published before the atlas existed.
  */
 export async function rebuildAtlas(
   ports: AtlasRebuildPorts,
@@ -245,13 +289,16 @@ export async function rebuildAtlas(
     }
   }
 
-  const before = await ports.writer.getJson(ATLAS_KEY)
-  const withTrips = stamp(
-    before,
-    { trips: entries.sort(byStartedAtDesc), strays: parseAtlas(before).strays },
-    new Date().toISOString(),
+  await updateAtlas(
+    ports.writer,
+    (before) =>
+      stamp(
+        before,
+        { trips: entries.sort(byStartedAtDesc), strays: parseAtlas(before).strays },
+        new Date().toISOString(),
+      ),
+    ports.log,
   )
-  await ports.writer.putJson(ATLAS_KEY, withTrips.atlas, ATLAS_CACHE)
 
   const result = await publishAtlasStrays(ports)
   ports.log?.info('atlas rebuilt', { trips: entries.length, strays: result.strays })
