@@ -45,6 +45,12 @@ struct InboxView: View {
             }
             .task { if inbox.hasEndpoint { await inbox.poll() } }
         }
+        // TabView keeps tab content (and its @State) alive across switches,
+        // so re-collapse explicitly: this onAppear sits on the tab's root
+        // NavigationStack — it fires on every tab re-selection but NOT on
+        // pushes within the stack, so drilling into a reply keeps the
+        // expansion and only a fresh visit starts collapsed (PRD §4.5).
+        .onAppear { earlierExpanded = false }
     }
 
     private var newItems: [InboxItem] { InboxReadState.newItems(inbox.items) }

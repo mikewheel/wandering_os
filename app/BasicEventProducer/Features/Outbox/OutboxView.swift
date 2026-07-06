@@ -106,6 +106,12 @@ struct OutboxView: View {
                 Text("This only clears them from the phone — sent events are safely archived server-side.")
             }
         }
+        // TabView keeps tab content (and its @State) alive across switches,
+        // so re-collapse explicitly: this onAppear sits on the tab's root
+        // NavigationStack — it fires on every tab re-selection but NOT on
+        // pushes within the stack, so opening a session detail keeps the
+        // expansion and only a fresh visit starts collapsed (PRD §4.1).
+        .onAppear { expandedSent = [] }
     }
 
     private var pendingCount: Int {
