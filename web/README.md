@@ -39,7 +39,7 @@ What it produces:
   `Authorization: Bearer <owner token>` header — a backdated note sent to the
   same ingest API the iOS app uses ([src/lib/owner.ts](src/lib/owner.ts)).
 - Browser storage: the owner token, under the localStorage key
-  `wos.ownerToken`.
+  `wos.ownerToken`, and the basemap switcher's choice under `wos.mapStyle`.
 - The URL: the hash becomes `#e=<eventId>` as you navigate, so every event is
   linkable.
 
@@ -85,9 +85,16 @@ five children:
   — one event at a time with previous/next buttons and swipe support; in
   owner mode it also offers "+ insert here" buttons.
 - `TimelineScrubber` ([src/components/TimelineScrubber.tsx](src/components/TimelineScrubber.tsx))
-  — an SVG timeline: one colored tick per event, translucent bands for stops,
-  a draggable cursor, fully keyboard-operable. The "LIVE" pill sits beside it
-  on live trips.
+  — the timeline, drawn as a dot rail: one colored dot per event, evenly
+  spaced so dots never bunch into untappable clusters (it pans sideways when
+  a trip has more dots than the row fits, keeping the selected one centered).
+  A slim strip below keeps the true clock: translucent bands for stops, faint
+  ticks for the walking track, and a small outline showing which part of the
+  trip the visible dots cover. Two small LCD-style readouts under the rail
+  show the selected event's capture time and how long after the trip start it
+  happened. Dragging snaps to the nearest dot; fully keyboard-operable. The
+  layout math lives in [src/lib/timeline.ts](src/lib/timeline.ts). The "LIVE"
+  pill sits beside it on live trips.
 - `FooterPrompts` ([src/components/FooterPrompts.tsx](src/components/FooterPrompts.tsx))
   — copy-paste AI prompts, a one-line command for connecting an AI assistant
   over MCP (Model Context Protocol, a standard for wiring assistants to data
@@ -192,7 +199,7 @@ All URL parameters, each optional:
 | Parameter | Meaning | Default |
 | --- | --- | --- |
 | `?trip=` | Trip folder to load | `fixtures/sf-archived` |
-| `?style=` | Map style URL, or the literal `osm` for plain raster tiles | OpenFreeMap "liberty" |
+| `?style=` | Map style URL, an OpenFreeMap style name (`liberty`, `bright`, `positron`, `dark`, `fiord`), or the literal `osm` for plain raster tiles | the basemap saved under `wos.mapStyle`, else OpenFreeMap "liberty" |
 | `?api=` | Ingest API base for owner inserts | production API in production builds; empty in dev, so a stray insert fails visibly instead of writing to production |
 | `?mcp=` | MCP endpoint shown in the footer | `<page origin>/mcp` |
 | `?token=` | One-time owner-token handoff; stored, then removed from the URL | — |
@@ -212,6 +219,16 @@ clickable marker per event that has coordinates — with two fallbacks: if the
 default vector style fails to load it swaps once to plain OpenStreetMap image
 tiles, and if the browser has no WebGL at all the map pane shows a notice
 while the cards and timeline keep working.
+
+The pane has visible zoom buttons (a MapLibre `NavigationControl`, top
+right), and a small basemap switcher (top left) offering the free
+OpenFreeMap-hosted styles — Liberty (default), Bright, Positron, Dark, Fiord
+— plus the plain OSM raster tiles. The choice is remembered in the browser
+(localStorage `wos.mapStyle`); a `?style=` in the URL always wins over it.
+Switching styles keeps the route, stays, and markers: sources and layers are
+re-added on every style load. The default Liberty style draws extruded 3D
+buildings when zoomed in; the viewer removes that layer on every style load
+so buildings render flat.
 
 ## How to run and test it
 
@@ -233,8 +250,9 @@ load from public internet servers; everything else works offline.
 
 Unit tests cover the selection state machine (including a randomized
 100+-action drift test), the hook's inputs with a fake map, live-poll
-remapping, staleness wording, config parsing, and the owner envelope and its
-error paths. The end-to-end tests
+remapping, staleness wording, config parsing, the timeline's dot-rail layout
+and readout formatting (plus a component test for its rendering and
+interaction), and the owner envelope and its error paths. The end-to-end tests
 ([e2e/viewer.spec.ts](e2e/viewer.spec.ts)) cover live follow/detach/reattach,
 `#e=` deep links, the staleness banner, an owner insert failing visibly, and
 the basic archived render with a marker click.

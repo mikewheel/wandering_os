@@ -1,10 +1,29 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react'
 import { STAY_COLOR, typeColor, typeLabel } from '../lib/colors'
 import { formatTime } from '../lib/format'
+import {
+  centerOffset,
+  clampPan,
+  formatClock,
+  formatElapsed,
+  hitBand,
+  nearestIndex,
+  nearestTimeIndex,
+  railLayout,
+  shouldRecenter,
+  timeX,
+  visibleRange,
+} from '../lib/timeline'
 import type { Ev, Stay } from '../types'
 
-const H = 64
-const PAD = 16
+const RAIL_H = 36
+const DOT_R = 6
+const DOT_R_ACTIVE = 8
+const RING_R = 11.5
+const STRIP_H = 30
+/** The context strip's band area (the "slim true-time strip") is 16px tall. */
+const BAND_TOP = 2
+const BAND_H = 16
 
 export interface TimelineScrubberProps {
   events: readonly Ev[]
@@ -18,9 +37,15 @@ export interface TimelineScrubberProps {
 }
 
 /**
- * The SVG timeline scrubber (PRD §9.5): x = time, one colored tick per content
- * event, faint micro-ticks for the route track, translucent stay bands, a
- * draggable cursor. Keyboard-complete via role="slider".
+ * The timeline scrubber (PRD §9.5), redesigned as a dot rail: one circular
+ * dot per content event at EQUAL INDEX spacing with an enforced minimum gap
+ * — users flip events like slides, so before-vs-after beats time-proportional
+ * bunching. When the rail outgrows the row it pans (active dot auto-centered;
+ * wheel scrolls; drag keeps snap-to-nearest scrub semantics). True time is
+ * preserved by the slim context strip below (stay bands + density micro-ticks
+ * + a viewport-window indicator) and by the two LCD readouts (absolute
+ * capture time, elapsed since trip start). Keyboard-complete via
+ * role="slider" — still one of the five activeIndex writers.
  */
 export function TimelineScrubber({ events, stays, routeCount, t0, t1, activeIndex, onSelect }: TimelineScrubberProps) {
   const wrapRef = useRef<HTMLDivElement>(null)
@@ -37,43 +62,84 @@ export function TimelineScrubber({ events, stays, routeCount, t0, t1, activeInde
     return () => ro.disconnect()
   }, [])
 
-  const span = Math.max(1, t1 - t0)
-  const xOf = useMemo(() => {
-    const inner = width - 2 * PAD
-    return (ms: number) => PAD + ((ms - t0) / span) * inner
-  }, [width, t0, span])
+  // Dot rail: equal index spacing, min-gap floor (lib/timeline).
+  const rail = useMemo(() => railLayout(events.length, width), [events.length, width])
 
-  const xs = useMemo(() => events.map((e) => xOf(Date.parse(e.t))), [events, xOf])
-
-  const nearestIndex = (px: number): number => {
-    let best = 0
-    let bestD = Infinity
-    for (let i = 0; i < xs.length; i++) {
-      const d = Math.abs(xs[i]! - px)
-      if (d < bestD) {
-        bestD = d
-        best = i
-      }
-    }
-    return best
-  }
-
+  // Rail panning. 'smooth' pans (auto-center) animate; wheel pans don't.
+  const [pan, setPan] = useState(0)
+  const [panSmooth, setPanSmooth] = useState(true)
+  const panRef = useRef(pan)
+  panRef.current = pan
+  const railRef = useRef(rail)
+  railRef.current = rail
+  const widthRef = useRef(width)
+  widthRef.current = width
   const dragging = useRef(false)
-  const selectAt = (clientX: number) => {
+
+  // Auto-center the active dot on genuine nav ONLY (shouldRecenter): the
+  // effect also fires when rail identity changes — a live poll appending an
+  // event, a resize relayout — and those must not move a user's wheel-panned
+  // rail. Suspended mid-drag, where the rail sliding under a held pointer
+  // would fight the scrub; recentered on pointer up.
+  const prevActive = useRef<number | null>(null)
+  useEffect(() => {
+    const prev = prevActive.current
+    prevActive.current = activeIndex
+    if (dragging.current || !shouldRecenter(prev, activeIndex)) return
+    setPanSmooth(true)
+    setPan(centerOffset(rail.xs[activeIndex] ?? 0, width, rail.width))
+  }, [activeIndex, rail, width])
+
+  // Wheel/trackpad horizontal scroll pans the rail. Native listener because
+  // React registers wheel as passive, which blocks preventDefault.
+  useEffect(() => {
+    const el = wrapRef.current
+    if (!el) return
+    const onWheel = (e: WheelEvent) => {
+      const railW = railRef.current.width
+      if (railW <= widthRef.current) return
+      e.preventDefault()
+      const d = Math.abs(e.deltaX) >= Math.abs(e.deltaY) ? e.deltaX : e.deltaY
+      setPanSmooth(false)
+      setPan((p) => clampPan(p + d, widthRef.current, railW))
+    }
+    el.addEventListener('wheel', onWheel, { passive: false })
+    return () => el.removeEventListener('wheel', onWheel)
+  }, [])
+
+  // Pointer scrub: snap-select the nearest event (the wrapper is the hit
+  // target, so effective targets stay generous). Two bands, two coordinate
+  // systems — resolved by pointer y: the dot rail snaps by index-space x in
+  // panned rail coordinates (same semantics as before); the context strip is
+  // true-time, so its clicks snap to the nearest event by TIME on the
+  // [t0, t1] scale (container coordinates — pan never applies there).
+  const times = useMemo(() => events.map((e) => Date.parse(e.t)), [events])
+  const selectAt = (clientX: number, clientY: number) => {
     const rect = wrapRef.current?.getBoundingClientRect()
-    if (!rect) return
-    onSelect(nearestIndex(clientX - rect.left))
+    if (!rect || rail.xs.length === 0) return
+    const x = clientX - rect.left
+    onSelect(
+      hitBand(clientY - rect.top, RAIL_H) === 'strip'
+        ? nearestTimeIndex(times, x, t0, t1, width)
+        : nearestIndex(rail.xs, x + panRef.current),
+    )
   }
   const onPointerDown = (e: PointerEvent<HTMLDivElement>) => {
     dragging.current = true
-    e.currentTarget.setPointerCapture(e.pointerId)
-    selectAt(e.clientX)
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId)
+    } catch {
+      // jsdom / older browsers without pointer capture — drag still works
+    }
+    selectAt(e.clientX, e.clientY)
   }
   const onPointerMove = (e: PointerEvent<HTMLDivElement>) => {
-    if (dragging.current) selectAt(e.clientX)
+    if (dragging.current) selectAt(e.clientX, e.clientY)
   }
   const onPointerUp = () => {
     dragging.current = false
+    setPanSmooth(true)
+    setPan(centerOffset(rail.xs[activeIndex] ?? 0, width, rail.width))
   }
 
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
@@ -95,81 +161,152 @@ export function TimelineScrubber({ events, stays, routeCount, t0, t1, activeInde
 
   const active = events[activeIndex]
   const microCount = Math.min(routeCount, 220)
-  const cursorX = xs[activeIndex] ?? PAD
+
+  // Context strip: true time. The window indicator marks where the visible
+  // dots sit in [t0, t1] — what equal spacing gives up, the strip keeps.
+  const stripX = (ms: number) => timeX(ms, t0, t1, width)
+  const [visFirst, visLast] = visibleRange(rail.xs, pan, width)
+  const winX1 = visFirst >= 0 ? stripX(Date.parse(events[visFirst]!.t)) : null
+  const winX2 = visLast >= 0 ? stripX(Date.parse(events[visLast]!.t)) : null
 
   return (
-    <div
-      ref={wrapRef}
-      className="scrubber"
-      role="slider"
-      tabIndex={0}
-      aria-label="Timeline scrubber"
-      aria-valuemin={0}
-      aria-valuemax={Math.max(0, events.length - 1)}
-      aria-valuenow={activeIndex}
-      aria-valuetext={active ? `${typeLabel(active.type)} at ${formatTime(active.t)}` : undefined}
-      onPointerDown={onPointerDown}
-      onPointerMove={onPointerMove}
-      onPointerUp={onPointerUp}
-      onKeyDown={onKeyDown}
-    >
-      <svg width={width} height={H} className="scrubber-svg" aria-hidden="true">
-        {/* stay bands */}
-        {stays.map((s, i) => {
-          const x1 = xOf(Date.parse(s.start))
-          const x2 = xOf(Date.parse(s.end))
-          return (
-            <rect
-              key={i}
-              x={x1}
-              y={10}
-              width={Math.max(2, x2 - x1)}
-              height={H - 20}
-              rx={3}
-              fill={STAY_COLOR}
-              opacity={0.14}
-            />
-          )
-        })}
-        {/* route density micro-ticks (route points carry no timestamps in
-            data.json, so they spread uniformly across the trip span) */}
-        {Array.from({ length: microCount }, (_, i) => {
-          const x = PAD + (i / Math.max(1, microCount - 1)) * (width - 2 * PAD)
-          return <line key={i} x1={x} x2={x} y1={H / 2 - 4} y2={H / 2 + 4} stroke="currentColor" strokeOpacity={0.1} />
-        })}
-        {/* baseline */}
-        <line x1={PAD} x2={width - PAD} y1={H / 2} y2={H / 2} stroke="currentColor" strokeOpacity={0.22} />
-        {/* event ticks */}
-        {events.map((e, i) => (
-          <line
-            key={e.id}
-            x1={xs[i]}
-            x2={xs[i]}
-            y1={i === activeIndex ? 14 : 20}
-            y2={i === activeIndex ? H - 14 : H - 20}
-            stroke={typeColor(e.type)}
-            strokeWidth={i === activeIndex ? 3 : 2}
-            strokeLinecap="round"
-            opacity={i === activeIndex ? 1 : 0.85}
+    <div className="timeline-unit">
+      <div
+        ref={wrapRef}
+        className="scrubber"
+        role="slider"
+        tabIndex={0}
+        aria-label="Timeline scrubber"
+        aria-valuemin={0}
+        aria-valuemax={Math.max(0, events.length - 1)}
+        aria-valuenow={activeIndex}
+        aria-valuetext={active ? `${typeLabel(active.type)} at ${formatTime(active.t)}` : undefined}
+        onPointerDown={onPointerDown}
+        onPointerMove={onPointerMove}
+        onPointerUp={onPointerUp}
+        onPointerCancel={onPointerUp}
+        onKeyDown={onKeyDown}
+      >
+        <div className="rail-viewport">
+          <svg
+            width={rail.width}
+            height={RAIL_H}
+            className={panSmooth ? 'dot-rail pan-smooth' : 'dot-rail'}
+            style={{ transform: `translateX(${-pan}px)` }}
+            aria-hidden="true"
           >
-            <title>{`${typeLabel(e.type)} · ${formatTime(e.t)}`}</title>
-          </line>
-        ))}
-        {/* cursor */}
-        <line x1={cursorX} x2={cursorX} y1={6} y2={H - 6} stroke="#ECE7DE" strokeOpacity={0.55} strokeWidth={1} />
-        <path
-          d={`M ${cursorX - 4} 2 L ${cursorX + 4} 2 L ${cursorX} 9 Z`}
-          fill="#ECE7DE"
-          opacity={0.9}
-        />
-        {/* edge time labels */}
-        <text x={PAD} y={H - 2} className="scrubber-label" textAnchor="start">
-          {formatTime(new Date(t0).toISOString())}
-        </text>
-        <text x={width - PAD} y={H - 2} className="scrubber-label" textAnchor="end">
-          {formatTime(new Date(t1).toISOString())}
-        </text>
-      </svg>
+            {events.map((e, i) => {
+              const isActive = i === activeIndex
+              return (
+                <g key={e.id}>
+                  {isActive && (
+                    <circle
+                      className="rail-ring"
+                      cx={rail.xs[i]}
+                      cy={RAIL_H / 2}
+                      r={RING_R}
+                      fill="none"
+                      stroke={typeColor(e.type)}
+                      strokeOpacity={0.55}
+                      strokeWidth={1.5}
+                    />
+                  )}
+                  <circle
+                    className={isActive ? 'rail-dot is-active' : 'rail-dot'}
+                    cx={rail.xs[i]}
+                    cy={RAIL_H / 2}
+                    r={isActive ? DOT_R_ACTIVE : DOT_R}
+                    fill={typeColor(e.type)}
+                    opacity={isActive ? 1 : 0.85}
+                  >
+                    <title>{`${typeLabel(e.type)} · ${formatTime(e.t)}`}</title>
+                  </circle>
+                </g>
+              )
+            })}
+          </svg>
+        </div>
+        <svg width={width} height={STRIP_H} className="context-strip" aria-hidden="true">
+          {/* translucent stay bands (true time, as before) */}
+          {stays.map((s, i) => {
+            const x1 = stripX(Date.parse(s.start))
+            const x2 = stripX(Date.parse(s.end))
+            return (
+              <rect
+                key={i}
+                x={x1}
+                y={BAND_TOP}
+                width={Math.max(2, x2 - x1)}
+                height={BAND_H}
+                rx={2}
+                fill={STAY_COLOR}
+                opacity={0.14}
+              />
+            )
+          })}
+          {/* route density micro-ticks (route points carry no timestamps in
+              data.json, so they spread uniformly across the trip span) */}
+          {Array.from({ length: microCount }, (_, i) => {
+            const x = stripX(t0) + (i / Math.max(1, microCount - 1)) * (stripX(t1) - stripX(t0))
+            return (
+              <line
+                key={i}
+                x1={x}
+                x2={x}
+                y1={BAND_TOP + BAND_H / 2 - 3}
+                y2={BAND_TOP + BAND_H / 2 + 3}
+                stroke="currentColor"
+                strokeOpacity={0.1}
+              />
+            )
+          })}
+          {/* where the visible dots sit in true time */}
+          {winX1 !== null && winX2 !== null && (
+            <rect
+              className="strip-window"
+              x={Math.min(winX1, winX2) - 2}
+              y={BAND_TOP - 1}
+              width={Math.max(4, Math.abs(winX2 - winX1) + 4)}
+              height={BAND_H + 2}
+              rx={3}
+              fill="none"
+              stroke="currentColor"
+              strokeOpacity={0.35}
+            />
+          )}
+          {/* the active event's true-time position */}
+          {active && (
+            <line
+              className="strip-cursor"
+              x1={stripX(Date.parse(active.t))}
+              x2={stripX(Date.parse(active.t))}
+              y1={0}
+              y2={BAND_TOP + BAND_H + 2}
+              stroke="#ECE7DE"
+              strokeOpacity={0.7}
+            />
+          )}
+          {/* edge time labels */}
+          <text x={stripX(t0)} y={STRIP_H - 2} className="scrubber-label" textAnchor="start">
+            {formatTime(new Date(t0).toISOString())}
+          </text>
+          <text x={stripX(t1)} y={STRIP_H - 2} className="scrubber-label" textAnchor="end">
+            {formatTime(new Date(t1).toISOString())}
+          </text>
+        </svg>
+      </div>
+      <div className="lcd-row">
+        <div className="lcd" data-testid="lcd-absolute">
+          <span className="lcd-label">captured</span>
+          <span className="lcd-digits">{active ? formatClock(active.t) : '--:--:--'}</span>
+        </div>
+        <div className="lcd lcd-elapsed" data-testid="lcd-elapsed">
+          <span className="lcd-label">elapsed</span>
+          <span className="lcd-digits">
+            {active ? formatElapsed(Date.parse(active.t) - t0) : 'T+--:--:--'}
+          </span>
+        </div>
+      </div>
     </div>
   )
 }

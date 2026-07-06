@@ -195,6 +195,40 @@ button:disabled {
   background: var(--bg);
 }
 
+.map-style-switcher {
+  position: absolute;
+  top: 0.6rem;
+  left: 0.6rem;
+  z-index: 4;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45em;
+  padding: 0.25rem 0.55rem;
+  border-radius: 8px;
+  background: rgba(19, 17, 16, 0.82);
+  border: 1px solid var(--hairline);
+  backdrop-filter: blur(6px);
+}
+.map-style-label {
+  font-family: var(--mono);
+  font-size: 0.62rem;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: var(--ink-faint);
+}
+.map-style-switcher select {
+  font-family: var(--mono);
+  font-size: 0.74rem;
+  color: var(--ink);
+  background: transparent;
+  border: none;
+  cursor: pointer;
+}
+.map-style-switcher select option {
+  background: var(--bg-card);
+  color: var(--ink);
+}
+
 .wos-marker {
   width: 15px;
   height: 15px;
@@ -422,15 +456,28 @@ button:disabled {
   padding: 0.6rem clamp(1rem, 4vw, 3rem);
   border-bottom: 1px solid var(--hairline);
 }
-.scrubber {
+.timeline-unit {
   flex: 1;
+  min-width: 0;
+}
+.scrubber {
   min-width: 0;
   color: var(--ink);
   cursor: crosshair;
   touch-action: none;
   border-radius: 8px;
 }
-.scrubber-svg {
+.rail-viewport {
+  overflow: hidden;
+  width: 100%;
+}
+.dot-rail {
+  display: block;
+}
+.dot-rail.pan-smooth {
+  transition: transform 300ms ease;
+}
+.context-strip {
   display: block;
   width: 100%;
 }
@@ -438,6 +485,50 @@ button:disabled {
   font-family: var(--mono);
   font-size: 10px;
   fill: var(--ink-faint);
+}
+
+/* seven-segment-flavored readouts — no new fonts, just the mono stack */
+.lcd-row {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-top: 0.45rem;
+}
+.lcd {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.6em;
+  padding: 0.2rem 0.7rem;
+  border-radius: 6px;
+  background: #0b0a09;
+  border: 1px solid var(--hairline);
+  box-shadow: inset 0 2px 8px rgba(0, 0, 0, 0.55);
+}
+.lcd-label {
+  font-family: var(--mono);
+  font-size: 0.58rem;
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+  color: var(--ink-faint);
+}
+.lcd-digits {
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 0.95rem;
+  letter-spacing: 0.14em;
+  color: var(--note);
+  text-shadow: 0 0 7px rgba(232, 163, 61, 0.45);
+}
+.lcd-elapsed .lcd-digits {
+  color: var(--start);
+  text-shadow: 0 0 7px rgba(62, 184, 165, 0.45);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dot-rail.pan-smooth {
+    transition: none;
+  }
 }
 
 .live-pill,
@@ -704,4 +795,20 @@ button:disabled {
 .maplibregl-ctrl-attrib a {
   color: var(--ink-dim);
   border-bottom: none;
+}
+.maplibregl-ctrl-group {
+  background: rgba(19, 17, 16, 0.82) !important;
+  border: 1px solid var(--hairline);
+  box-shadow: none !important;
+}
+.maplibregl-ctrl-group button {
+  border-radius: 0;
+  border: none;
+}
+.maplibregl-ctrl-group button + button {
+  border-top: 1px solid var(--hairline) !important;
+}
+.maplibregl-ctrl button .maplibregl-ctrl-icon {
+  /* the stock control icons are near-black; lift them for the dark page */
+  filter: invert(0.85);
 }

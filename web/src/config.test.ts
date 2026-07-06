@@ -3,6 +3,7 @@ import {
   DEFAULT_API_BASE,
   DEFAULT_TRIP,
   LIBERTY_STYLE_URL,
+  OPENFREEMAP_STYLES,
   readConfig,
   sanitizeTripPath,
 } from './config'
@@ -44,6 +45,50 @@ describe('readConfig', () => {
     expect(readConfig('?style=https://tiles.example/style.json').styleUrl).toBe(
       'https://tiles.example/style.json',
     )
+  })
+})
+
+describe('readConfig basemap choice (switcher)', () => {
+  it('resolves OpenFreeMap style names from ?style=', () => {
+    expect(readConfig('?style=dark').styleUrl).toBe(OPENFREEMAP_STYLES.dark)
+    expect(readConfig('?style=positron').styleUrl).toBe(OPENFREEMAP_STYLES.positron)
+  })
+
+  it('falls back to the stored basemap choice when the URL says nothing', () => {
+    expect(readConfig('', {}, '', 'fiord').styleUrl).toBe(OPENFREEMAP_STYLES.fiord)
+    expect(readConfig('', {}, '', 'osm').styleUrl).toBe('osm')
+  })
+
+  it('?style= wins over the stored choice', () => {
+    expect(readConfig('?style=bright', {}, '', 'dark').styleUrl).toBe(OPENFREEMAP_STYLES.bright)
+    expect(readConfig('?style=osm', {}, '', 'dark').styleUrl).toBe('osm')
+  })
+
+  it('VITE_MAP_STYLE (explicit build config) wins over the stored choice', () => {
+    expect(
+      readConfig('', { VITE_MAP_STYLE: 'https://tiles.example/s.json' }, '', 'dark').styleUrl,
+    ).toBe('https://tiles.example/s.json')
+  })
+
+  it('an unknown stored value passes through; empty/null stored means liberty', () => {
+    expect(readConfig('', {}, '', 'https://tiles.example/s.json').styleUrl).toBe(
+      'https://tiles.example/s.json',
+    )
+    expect(readConfig('', {}, '', null).styleUrl).toBe(LIBERTY_STYLE_URL)
+    expect(readConfig('', {}, '', '').styleUrl).toBe(LIBERTY_STYLE_URL)
+  })
+
+  it('Object.prototype keys are not style names — they pass through as strings', () => {
+    // A crafted ?style=constructor must not resolve to the Object constructor
+    // (a Function) via prototype lookup; unknown names stay pass-through URLs.
+    for (const name of ['constructor', 'toString', 'valueOf', 'hasOwnProperty', '__proto__']) {
+      const viaQuery = readConfig(`?style=${name}`).styleUrl
+      expect(typeof viaQuery, `?style=${name}`).toBe('string')
+      expect(viaQuery).toBe(name)
+      const viaStored = readConfig('', {}, '', name).styleUrl
+      expect(typeof viaStored, `stored ${name}`).toBe('string')
+      expect(viaStored).toBe(name)
+    }
   })
 })
 
