@@ -89,6 +89,10 @@ export function fakeWorld(options: {
       puts.push({ key, body: structuredClone(body), cacheControl })
       files.set(key, structuredClone(body))
     },
+    async getJson(key: string) {
+      const body = files.get(key)
+      return body === undefined ? null : structuredClone(body)
+    },
   }
   const publish: PublishPorts = {
     source: { load: async (tripId) => buildSnapshotFromEnvelopes(tripId, store) },

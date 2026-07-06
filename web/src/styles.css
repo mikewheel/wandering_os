@@ -684,6 +684,10 @@ button:disabled {
   font-family: var(--mono);
   font-size: 0.72rem;
 }
+.switcher-dates {
+  color: var(--ink-faint);
+  font-size: 0.78rem;
+}
 .colophon {
   color: var(--ink-faint);
   font-size: 0.78rem;

@@ -194,6 +194,10 @@ export class WebStack extends Stack {
         },
         '*/live.json': behavior(cloudfront.CachePolicy.CACHING_DISABLED), // no-cache
         '*/data.json': behavior(dataJsonCache),
+        // publisher-maintained trip listing — mutable, so it must be carved
+        // out of trips/* (behaviors match in listed order) or it would cache
+        // as an immutable asset and the footer switcher would go stale
+        'trips/index.json': behavior(dataJsonCache),
         // trip *pages* (must outrank trips/*): the rewrite serves the shell,
         // which changes every viewer deploy — shell caching, never immutable
         'trips/*/': {

@@ -40,6 +40,22 @@ export function createS3WebWriter(s3: S3Client, bucket: string): WebWriter {
         }),
       )
     },
+    async getJson(key) {
+      let raw: string
+      try {
+        const result = await s3.send(new GetObjectCommand({ Bucket: bucket, Key: key }))
+        raw = await result.Body!.transformToString()
+      } catch (error) {
+        // absent is a normal state (first publish ever) — real faults surface
+        if ((error as Error).name === 'NoSuchKey') return null
+        throw error
+      }
+      try {
+        return JSON.parse(raw) as unknown
+      } catch {
+        return null // a corrupt object must never block a publish — rebuild instead
+      }
+    },
   }
 }
 

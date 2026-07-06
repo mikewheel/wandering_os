@@ -48,6 +48,26 @@ describe('AWS adapters', () => {
     expect(input.Body).toContain('"a": 1')
   })
 
+  it('web writer getJson round-trips JSON and self-heals on absence/corruption', async () => {
+    const writer = createS3WebWriter(s3, 'web')
+    s3Mock
+      .on(GetObjectCommand)
+      .resolvesOnce({ Body: { transformToString: async () => '{"trips":[]}' } as never })
+      // missing key → null (first publish ever), so the caller starts fresh
+      .rejectsOnce(
+        Object.assign(new Error('The specified key does not exist.'), { name: 'NoSuchKey' }),
+      )
+      // unparseable body → null: a corrupt index must never block a publish
+      .resolvesOnce({ Body: { transformToString: async () => '{oops' } as never })
+      // anything else (auth, throttle, network) still surfaces
+      .rejectsOnce(Object.assign(new Error('denied'), { name: 'AccessDenied' }))
+
+    await expect(writer.getJson('trips/index.json')).resolves.toEqual({ trips: [] })
+    await expect(writer.getJson('trips/index.json')).resolves.toBeNull()
+    await expect(writer.getJson('trips/index.json')).resolves.toBeNull()
+    await expect(writer.getJson('trips/index.json')).rejects.toThrow('denied')
+  })
+
   it('archive reader paginates and yields only event.json keys', async () => {
     s3Mock
       .on(ListObjectsV2Command)

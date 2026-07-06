@@ -236,6 +236,24 @@ describe('WosMcpStack / WosBotStack / WosWebStack / WosFlinkStack (PRD §5.1)', 
     expect(topics.sort()).toEqual(['wos.derived.v1', 'wos.events.v1'])
   })
 
+  it('trips/index.json rides the mutable 30 s class, ordered before immutable trips/*', () => {
+    const dist = Object.values(templates.web!.findResources('AWS::CloudFront::Distribution'))[0]!
+    const behaviors = dist.Properties.DistributionConfig.CacheBehaviors as {
+      PathPattern: string
+      CachePolicyId: unknown
+    }[]
+    const index = behaviors.findIndex((b) => b.PathPattern === 'trips/index.json')
+    const wildcard = behaviors.findIndex((b) => b.PathPattern === 'trips/*')
+    expect(index).toBeGreaterThanOrEqual(0)
+    expect(wildcard).toBeGreaterThanOrEqual(0)
+    // CloudFront matches behaviors in listed order — the carve-out must precede
+    // the wildcard or the publisher-maintained index caches for a year
+    expect(index).toBeLessThan(wildcard)
+    const dataJson = behaviors.find((b) => b.PathPattern === '*/data.json')!
+    expect(behaviors[index]!.CachePolicyId).toEqual(dataJson.CachePolicyId)
+    expect(behaviors[index]!.CachePolicyId).not.toEqual(behaviors[wildcard]!.CachePolicyId)
+  })
+
   it('MSF app is defined (FLINK-1_20, snapshots on) but never auto-started', () => {
     templates.flink!.hasResourceProperties('AWS::KinesisAnalyticsV2::Application', {
       RuntimeEnvironment: 'FLINK-1_20',
