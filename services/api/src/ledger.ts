@@ -16,8 +16,12 @@ import type { Envelope } from '@wos/shared'
  */
 export type PutOutcome =
   | { kind: 'created' }
-  /** the event was ledgered AND produced before — a true duplicate POST */
-  | { kind: 'duplicate-produced' }
+  /**
+   * the event was ledgered AND produced before — a true duplicate POST. The
+   * ORIGINAL seq/receivedAt come back so the 202 echoes stable receipt
+   * identifiers (the responder keys its inbox rows on seq)
+   */
+  | { kind: 'duplicate-produced'; seq?: string; receivedAt?: string }
   /**
    * the event was ledgered but never confirmed on the bus (a crash between the
    * conditional put and the Kafka send) — the retry must re-produce it, with
@@ -64,12 +68,12 @@ export function createLedger(ddb: DynamoDBDocumentClient, table: string): Ledger
           const existing = await ddb.send(
             new GetCommand({ TableName: table, Key: { pk: `EV#${env.eventId}`, sk: 'META' } }),
           )
-          if (existing.Item?.status === 'produced') return { kind: 'duplicate-produced' }
-          return {
-            kind: 'duplicate-unproduced',
+          const receipt = {
             seq: existing.Item?.seq as string | undefined,
             receivedAt: existing.Item?.receivedAt as string | undefined,
           }
+          if (existing.Item?.status === 'produced') return { kind: 'duplicate-produced', ...receipt }
+          return { kind: 'duplicate-unproduced', ...receipt }
         }
         throw err
       }

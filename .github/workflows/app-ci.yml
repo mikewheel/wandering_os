@@ -1,14 +1,14 @@
-name: app
+name: app · CI (build + test)
 on:
   pull_request:
-    paths: ["app/**", ".github/workflows/app.yml"]
+    paths: ["app/**", ".github/workflows/app-ci.yml"]
   push:
     branches: [main]
-    paths: ["app/**", ".github/workflows/app.yml"]
+    paths: ["app/**", ".github/workflows/app-ci.yml"]
 permissions:
   contents: read
 concurrency:
-  group: app
+  group: app-ci
   cancel-in-progress: false
 jobs:
   build:
@@ -28,7 +28,9 @@ jobs:
       - name: run unit tests if a test target exists
         run: |
           if xcodebuild -list -project app/BasicEventProducer.xcodeproj | grep -q "Tests"; then
-            DEST=$(xcrun simctl list devices available | awk -F '[()]' '/iPhone/ {print $2; exit}')
+            # Grab the device UUID by shape, not by paren position — device
+            # names like "iPhone SE (3rd generation)" have parens of their own.
+            DEST=$(xcrun simctl list devices available | awk '/iPhone/ && match($0, /[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}/) { print substr($0, RSTART, RLENGTH); exit }')
             xcodebuild -project app/BasicEventProducer.xcodeproj \
               -scheme BasicEventProducer \
               -destination "platform=iOS Simulator,id=$DEST" \

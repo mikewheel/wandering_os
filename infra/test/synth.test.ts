@@ -1,5 +1,5 @@
 import { describe, expect, it, beforeAll } from 'vitest'
-import { Template } from 'aws-cdk-lib/assertions'
+import { Match, Template } from 'aws-cdk-lib/assertions'
 import { makeApp, type WosApp } from '../lib/app.js'
 
 let wos: WosApp
@@ -44,6 +44,27 @@ describe('FinOps invariants (PRD §16.6, CLAUDE.md)', () => {
   it('cost anomaly monitor with a $10 threshold subscription', () => {
     templates.core!.resourceCountIs('AWS::CE::AnomalyMonitor', 1)
     templates.core!.resourceCountIs('AWS::CE::AnomalySubscription', 1)
+  })
+
+  it('every λ has an explicit log group and every log group bounds retention', () => {
+    // A λ without LoggingConfig auto-creates /aws/lambda/<name> on first
+    // invoke — never-expire and invisible to CFN. Found live 2026-07-06 on
+    // all nine service groups; this pins the fix the same way the tag rule
+    // pins tagging.
+    for (const [name, template] of Object.entries(templates)) {
+      for (const [id, fn] of Object.entries(template.findResources('AWS::Lambda::Function'))) {
+        expect(
+          fn.Properties.LoggingConfig?.LogGroup,
+          `${name}/${id} λ has no explicit log group (would auto-create never-expire)`,
+        ).toBeDefined()
+      }
+      for (const [id, group] of Object.entries(template.findResources('AWS::Logs::LogGroup'))) {
+        expect(
+          group.Properties.RetentionInDays,
+          `${name}/${id} log group never expires`,
+        ).toBeDefined()
+      }
+    }
   })
 
   it('every stack carries the project/stack/env tags', () => {
@@ -215,12 +236,49 @@ describe('WosMcpStack / WosBotStack / WosWebStack / WosFlinkStack (PRD §5.1)', 
     expect(topics.sort()).toEqual(['wos.derived.v1', 'wos.events.v1'])
   })
 
+  it('trips/index.json rides the mutable 30 s class, ordered before immutable trips/*', () => {
+    const dist = Object.values(templates.web!.findResources('AWS::CloudFront::Distribution'))[0]!
+    const behaviors = dist.Properties.DistributionConfig.CacheBehaviors as {
+      PathPattern: string
+      CachePolicyId: unknown
+    }[]
+    const index = behaviors.findIndex((b) => b.PathPattern === 'trips/index.json')
+    const wildcard = behaviors.findIndex((b) => b.PathPattern === 'trips/*')
+    expect(index).toBeGreaterThanOrEqual(0)
+    expect(wildcard).toBeGreaterThanOrEqual(0)
+    // CloudFront matches behaviors in listed order — the carve-out must precede
+    // the wildcard or the publisher-maintained index caches for a year
+    expect(index).toBeLessThan(wildcard)
+    const dataJson = behaviors.find((b) => b.PathPattern === '*/data.json')!
+    expect(behaviors[index]!.CachePolicyId).toEqual(dataJson.CachePolicyId)
+    expect(behaviors[index]!.CachePolicyId).not.toEqual(behaviors[wildcard]!.CachePolicyId)
+  })
+
   it('MSF app is defined (FLINK-1_20, snapshots on) but never auto-started', () => {
     templates.flink!.hasResourceProperties('AWS::KinesisAnalyticsV2::Application', {
       RuntimeEnvironment: 'FLINK-1_20',
       ApplicationConfiguration: {
         ApplicationSnapshotConfiguration: { SnapshotsEnabled: true },
       },
+    })
+  })
+
+  it('MSF property map carries the bus secret ARN, never SASL values (runtime resolution)', () => {
+    templates.flink!.hasResourceProperties('AWS::KinesisAnalyticsV2::Application', {
+      ApplicationConfiguration: Match.objectLike({
+        EnvironmentProperties: {
+          PropertyGroups: [
+            Match.objectLike({
+              PropertyGroupId: 'wos.flink',
+              PropertyMap: Match.objectLike({
+                'secret.arn': Match.anyValue(),
+                'sasl.username': Match.absent(),
+                'sasl.password': Match.absent(),
+              }),
+            }),
+          ],
+        },
+      }),
     })
   })
 })
@@ -306,6 +364,46 @@ describe('public MCP + custom domain (owner decisions, 2026-07-03)', () => {
   })
 })
 
+describe('path-style trip deep links (/trips/<id>/ serves the viewer shell)', () => {
+  it('rewrites trip pages via a viewer-request function scoped to trips behaviors', () => {
+    const dist = Object.values(templates.web!.findResources('AWS::CloudFront::Distribution'))[0]!
+    const config = dist.Properties.DistributionConfig
+
+    // NOT distribution-wide error responses: those would also turn /mcp
+    // errors (WAF rate-limit 403s included) and real trips/* JSON 404s into
+    // 200 text/html for every behavior on the distribution.
+    expect(config.CustomErrorResponses).toBeUndefined()
+
+    // trips/*/ (the page URL) must outrank trips/* (the asset catch-all)
+    const patterns = config.CacheBehaviors.map((b: { PathPattern: string }) => b.PathPattern)
+    expect(patterns).toContain('trips/*/')
+    expect(patterns.indexOf('trips/*/')).toBeLessThan(patterns.indexOf('trips/*'))
+
+    const byPattern = (p: string) =>
+      config.CacheBehaviors.find((b: { PathPattern: string }) => b.PathPattern === p)
+    const page = byPattern('trips/*/')
+    const assets = byPattern('trips/*')
+
+    // the rewrite runs on the page behavior; the asset behavior carries the
+    // same function so /trips/<id> (no slash) can 301 to the canonical form
+    expect(page.FunctionAssociations?.[0]?.EventType).toBe('viewer-request')
+    expect(assets.FunctionAssociations?.[0]?.EventType).toBe('viewer-request')
+
+    // the shell changes every viewer deploy — it must not ride the
+    // immutable-assets cache policy the trips/* behavior uses
+    expect(page.CachePolicyId).not.toEqual(assets.CachePolicyId)
+
+    // /mcp is untouched
+    expect(byPattern('mcp*').FunctionAssociations ?? []).toHaveLength(0)
+
+    // and the function itself rewrites trip pages to the root shell
+    const fns = Object.values(templates.web!.findResources('AWS::CloudFront::Function'))
+    expect(fns).toHaveLength(1)
+    expect(fns[0]!.Properties.FunctionCode).toContain('/index.html')
+    expect(fns[0]!.Properties.FunctionConfig.Runtime).toBe('cloudfront-js-2.0')
+  })
+})
+
 describe('mode flags (PRD §5.2, D-2)', () => {
   it('selfhost kafka mode fails loudly until implemented', () => {
     expect(() => makeApp({ kafkaMode: 'selfhost' })).toThrow(/selfhost/)
@@ -347,15 +445,8 @@ describe('public MCP endpoint output (CI smoke target)', () => {
 })
 
 describe('runtime secret resolution (no deploy-time secret embedding)', () => {
-  // CFN dynamic references ({{resolve:secretsmanager:…}}) re-resolve ONLY
-  // when the containing property changes — filling a secret and redeploying
-  // an unchanged template is a no-op, which left MCP + both publishers
-  // running on the AuraSecret placeholder through several deploys
-  // (2026-07-05). λ env vars therefore carry secret ARNs that the services
-  // resolve at cold start (services/shared/src/secrets.ts); the secretsEpoch
-  // stopgap that forced re-resolution is gone. The one embed left by design
-  // is the CloudFront origin custom header (web-stack) — CloudFront cannot
-  // resolve at runtime, and that secret is CFN-generated, never re-filled.
+  // λ env vars carry secret ARNs resolved at cold start — deploy-time
+  // {{resolve:secretsmanager:…}} refs go stale. History: docs/SECURITY_IAM.md.
   it('no lambda environment embeds a secretsmanager dynamic reference', () => {
     for (const [name, template] of Object.entries(templates)) {
       for (const fn of Object.values(template.findResources('AWS::Lambda::Function'))) {

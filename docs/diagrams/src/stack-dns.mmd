@@ -1,0 +1,43 @@
+%% Twin of Lucid "WOS C4-3 Stacks - MCP Bot Web DNS (v2)" page 4 (stack-dns)
+%% Flowchart with logos icons; three numbered panels mirror the Lucid page:
+%% (1) delegation, (2) records + certificate, (3) two-phase domainReady deploy table.
+%% Render with:
+%%   npx -y @mermaid-js/mermaid-cli -i stack-dns.mmd -o ../stack-dns.svg --iconPacks @iconify-json/logos
+%% Dashed arrow = ACM validation records (Lucid legend).
+%%{init: {"flowchart": {"defaultRenderer": "elk", "curve": "stepAfter"}} }%%
+flowchart TB
+
+  subgraph panel1["1. Delegation - parent zone hands off travel. to the platform account"]
+    direction LR
+    parent@{ icon: "logos:aws-route53", form: "square", label: "michaelwheeler.ai (mgmt account)", h: 48 }
+    zone@{ icon: "logos:aws-route53", form: "square", label: "travel.michaelwheeler.ai", h: 48 }
+    parent -- "NS delegation - the one manual DNS step" --> zone
+  end
+
+  subgraph panel2["2. Records + certificate - consumed by WosWebStack and WosApiStack"]
+    direction LR
+    zone2@{ icon: "logos:aws-route53", form: "square", label: "travel zone", h: 48 }
+    acm@{ icon: "logos:aws-certificate-manager", form: "square", label: "ACM cert: travel + api.travel", h: 48 }
+    cf@{ icon: "logos:aws-cloudfront", form: "square", label: "CloudFront (Web)", h: 48 }
+    apigw@{ icon: "logos:aws-api-gateway", form: "square", label: "wos-api (Api)", h: 48 }
+    zone2 -- "A alias travel.michaelwheeler.ai" --> cf
+    zone2 -- "A alias api.travel.michaelwheeler.ai" --> apigw
+    acm -- "TLS cert (us-east-1)" --> cf
+    acm -- "TLS via api. SAN" --> apigw
+    acm -. "validation CNAMEs" .-> zone2
+  end
+
+  subgraph panel3["3. Two-phase deploy - domainReady gates the certificate"]
+    phase["<table style='border-collapse:collapse;font-size:13px;text-align:left'><tr><th style='background:rgb(245,203,167);border:1px solid rgb(153,153,153);padding:3px 8px;white-space:nowrap'>Phase</th><th style='background:rgb(245,203,167);border:1px solid rgb(153,153,153);padding:3px 8px;white-space:nowrap'>domainReady</th><th style='background:rgb(245,203,167);border:1px solid rgb(153,153,153);padding:3px 8px;white-space:nowrap'>What deploys</th></tr><tr><td style='border:1px solid rgb(153,153,153);padding:3px 8px;white-space:nowrap'>1 - fresh account</td><td style='border:1px solid rgb(153,153,153);padding:3px 8px;white-space:nowrap'>false</td><td style='border:1px solid rgb(153,153,153);padding:3px 8px;white-space:nowrap'>hosted zone only; paste NameServers NS record into parent zone</td></tr><tr><td style='border:1px solid rgb(153,153,153);padding:3px 8px;white-space:nowrap'>2 - after delegation</td><td style='border:1px solid rgb(153,153,153);padding:3px 8px;white-space:nowrap'>true (live)</td><td style='border:1px solid rgb(153,153,153);padding:3px 8px;white-space:nowrap'>ACM cert validates in minutes; unlocks CF alias + api. custom domain</td></tr></table>"]
+  end
+
+  legend["<table style='border-collapse:collapse;font-size:13px;text-align:left'><tr><th style='background:rgb(245,203,167);border:1px solid rgb(153,153,153);padding:3px 8px;white-space:nowrap'>Symbol</th><th style='background:rgb(245,203,167);border:1px solid rgb(153,153,153);padding:3px 8px;white-space:nowrap'>Meaning</th></tr><tr><td style='border:1px solid rgb(153,153,153);padding:3px 8px;white-space:nowrap'>AWS 2024 icon</td><td style='border:1px solid rgb(153,153,153);padding:3px 8px;white-space:nowrap'>AWS resource (caption: name + owning stack)</td></tr><tr><td style='border:1px solid rgb(153,153,153);padding:3px 8px;white-space:nowrap'>Solid arrow</td><td style='border:1px solid rgb(153,153,153);padding:3px 8px;white-space:nowrap'>Record / cert attachment</td></tr><tr><td style='border:1px solid rgb(153,153,153);padding:3px 8px;white-space:nowrap'>Dashed arrow</td><td style='border:1px solid rgb(153,153,153);padding:3px 8px;white-space:nowrap'>ACM validation records</td></tr><tr><td style='border:1px solid rgb(153,153,153);padding:3px 8px;white-space:nowrap'>Source</td><td style='border:1px solid rgb(153,153,153);padding:3px 8px;white-space:nowrap'>repo state 2026-07-06 (post-merge)</td></tr></table>"]
+
+  %% invisible ordering edges: panels stack top to bottom, legend last, as in Lucid
+  panel1 ~~~ panel2 ~~~ panel3 ~~~ legend
+
+  style panel1 fill:#FBFBFB,stroke:#8C8C8C,stroke-width:2px
+  style panel2 fill:#FBFBFB,stroke:#8C8C8C,stroke-width:2px
+  style panel3 fill:#FBFBFB,stroke:#8C8C8C,stroke-width:2px
+  style phase fill:#FFFFFF,stroke:#FFFFFF
+  style legend fill:#FFFFFF,stroke:#8C8C8C,stroke-width:1px

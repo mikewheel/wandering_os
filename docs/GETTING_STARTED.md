@@ -35,7 +35,7 @@ iPhone — are called out inline as **manual**.
 |---|---|---|
 | Blog / trip viewer | `https://travel.michaelwheeler.ai` | `https://d2na1bvnmer5k1.cloudfront.net/` |
 | API | `https://api.travel.michaelwheeler.ai` | `https://0gvffzr8i6.execute-api.us-east-1.amazonaws.com` |
-| MCP (public) | `https://travel.michaelwheeler.ai/mcp` | `https://uvg7ydmgfr6d2eznuxnhpa2sjy0qdihx.lambda-url.us-east-1.on.aws/` |
+| MCP (public) | `https://travel.michaelwheeler.ai/mcp` | `https://d2na1bvnmer5k1.cloudfront.net/mcp` (the raw Lambda Function URL is origin-locked and answers 403) |
 
 > Until the custom domain's one manual DNS step (§4.7) is done, use the
 > **fallback** column everywhere a URL appears below.
@@ -236,11 +236,13 @@ aren't deployed yet are **skipped loudly**. Right now it sets
 `WOS_DEPLOY_ROLE` (← `WosCiStack.DeployRoleArn`), and `WOS_LEDGER_TABLE`;
 `WOS_API_URL` / `WOS_MCP_URL` / the web vars come in §4.5.
 
-> **⚙️ Automatic from here:** setting `WOS_DEPLOY_ROLE` arms CI. The
-> `backend`, `web`, and `flink` workflows skip their deploy jobs until this
-> variable exists; from now on, **a push to `main` auto-deploys** the affected
-> stacks (and after §5.1, auto-runs the smoke). The local deploys below are
-> just the first, bootstrapping pass.
+> **⚙️ Deploy is armed but manual from here:** setting `WOS_DEPLOY_ROLE` lets
+> the `*-deploy.yml` workflows assume the deploy role — they skip with a guard
+> until this variable exists. A push to `main` runs **CI only**
+> (`*-ci.yml`); deploys do **not** auto-run on merge. To ship, dispatch the
+> deploy workflow against main (e.g. `gh workflow run backend-deploy.yml --ref
+> main`), which then runs the smoke (§5.1). The local deploys below are just
+> the first, bootstrapping pass.
 
 ### 4.3 Flink JAR (first upload)
 
@@ -248,17 +250,18 @@ aren't deployed yet are **skipped loudly**. Right now it sets
 just bootstrap-flink-jar
 ```
 
-Dispatches the `flink` GitHub workflow (`workflow_dispatch`), which builds the
-shadowJar and uploads it to the artifacts bucket. This must happen **before**
+Dispatches the `flink-deploy` GitHub workflow (`workflow_dispatch`), which builds
+the shadowJar and uploads it to the artifacts bucket. This must happen **before**
 the full deploy: Managed Service for Flink validates the JAR the instant
 WosFlinkStack creates the application (a missing JAR fails with "unable to get
 the specified fileKey"). The recipe checks that the two repo variables from
 §4.2 exist, then watches the run to completion.
 
-> **⚙️ Automatic later:** you only run this by hand once. After the first
-> upload, any push to `main` touching `flink/**` re-builds and re-uploads the
-> JAR automatically (`.github/workflows/flink.yml`). MSF picks up the new JAR
-> on the next `just live-up`.
+> **⚙️ Re-uploads stay manual:** `flink-ci.yml` tests `flink/**` on every push
+> to `main`, but the JAR is only re-built and re-uploaded when you dispatch
+> `flink-deploy.yml` again — the same `just bootstrap-flink-jar` (or `gh
+> workflow run flink-deploy.yml --ref main`). MSF picks up the new JAR on the
+> next `just live-up`.
 
 ### 4.4 Full backend
 
@@ -293,7 +296,10 @@ them. That's the whole step: λ env vars carry only the secret ARNs, each
 service resolves the values at cold start (`services/shared/src/secrets.ts`),
 so no redeploy is needed — the same is true for any later rotation:
 
-- **Confluent** key/secret → `WosBusStack` (`{"username","password"}`)
+- **Confluent** key/secret → `WosBusStack` (`{"username","password"}`) — the
+  λ consumers *and* the Flink job read this one secret; the MSF property map
+  carries only its ARN (`secret.arn`), and the job resolves the values at
+  startup, so there is no separate "set the MSF runtime properties" step
 - **AuraDB** URI/user/password → `WosGraphStack` (`{"uri","username","password"}`)
 - **Anthropic** key → `WosBotStack` (raw string, not JSON)
 
@@ -326,10 +332,8 @@ The result: blog at `https://travel.michaelwheeler.ai`, API at
 `https://travel.michaelwheeler.ai/mcp`. Until then the fallback URLs from the
 table at the top work.
 
-> **Cost delta (PRD §16 invariant — new always-on resources):** Route 53 hosted
-> zone $0.50/mo, WAF web ACL + the `/mcp` rate rule ~$6/mo, ACM certs free —
-> add ~$6.50/mo to the §16.1 steady-state table (lowkey floor ~$72–85 →
-> ~$79–92).
+> **Cost note:** the Route 53 hosted zone (~$0.50/mo) and WAF web ACL (~$6/mo)
+> are in the PRD §16.1 always-on cost table; ACM certs are free.
 
 ---
 
@@ -544,13 +548,14 @@ live, else the raw execute-api endpoint.)
 
 You've done the bootstrapping by hand; steady state is mostly hands-off:
 
-- **Push to `main`** → the `backend` / `web` / `flink` workflows test and (now
-  that `WOS_DEPLOY_ROLE` is set) deploy the stacks their paths touch. No more
-  local `cdk deploy` for ordinary changes.
+- **Push to `main`** → the `*-ci.yml` workflows run tests for the paths they
+  touch. Deploys do **not** run automatically — when you're ready to ship,
+  dispatch the matching `*-deploy.yml` workflow against main (e.g. `gh workflow
+  run backend-deploy.yml --ref main`). No hand-run local `cdk deploy`.
 - **Backend deploys** run the §9 smoke automatically (once `WOS_OWNER_TOKEN`
   exists).
-- **Flink** changes on `main` re-build + re-upload the JAR; MSF picks it up on
-  the next `live-up`.
+- **Flink** JAR re-uploads are a manual `flink-deploy.yml` dispatch (CI on
+  `main` only tests); MSF picks it up on the next `live-up`.
 - **The consumers** (archiver, graph-writer, responder, live-publisher) run on
   their own off the bus — the phone draining its outbox is the only trigger.
 
@@ -610,6 +615,14 @@ just live-down    # stop WITH savepoint → $0
 `live-up` restores from the latest savepoint when one exists (no topic
 reprocessing); `live-down` stops with a savepoint so the next `live-up` resumes
 exactly where it left off.
+
+Before starting, `live-up` preflights the Confluent credentials and refuses to
+run while placeholders remain — either placeholder SASL properties on an app
+deployed before the secret-ARN change (fix: dispatch the `backend-deploy` and
+`flink-deploy` workflows so the stack update and new JAR both ship), or a
+bus secret still holding its deploy-time placeholder (fix: `just
+bootstrap-secrets`, §4.6). Without the guard the job reaches RUNNING — and
+starts billing — while unable to authenticate to Kafka.
 
 ---
 

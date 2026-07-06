@@ -270,10 +270,8 @@ describe('mask-to-point zones (West End → North Station)', () => {
 })
 
 describe('drop-zone rows keep their content, lose their coordinates (S5)', () => {
-  // DECISION (JULY4 report S5): the publisher shows a drop-zone note's text
-  // with coords:null on the PUBLIC blog; MCP dropping the whole row meant a
-  // friend's agent saw LESS than the public page. Align: keep the row, null
-  // the coordinates. Zone-interior coordinates still never survive.
+  // JULY4 S5 decision (keep the row, null the coordinates): see src/scrub.ts
+  // and docs/JULY4-E2E-REPORT.md. Zone-interior coordinates still never survive.
   it('keeps text, nulls key-named coords', () => {
     const rows = [{ eventId: 'a', text: 'porch debrief', ...INTERIOR }]
     expect(scrubRows(rows, ZONES)).toEqual([

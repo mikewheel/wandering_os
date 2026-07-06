@@ -3,7 +3,7 @@ import {
   QueryCommand,
   type DynamoDBDocumentClient,
 } from '@aws-sdk/lib-dynamodb'
-import { newSeq, type Envelope, type JsonValue } from '@wos/shared'
+import { isSeq, type Envelope, type JsonValue } from '@wos/shared'
 import type { AskedGap } from './gaps.js'
 
 /** Inbox items expire after 30 days (PRD §5.6). */
@@ -21,6 +21,11 @@ export interface EmitConfig {
  * inbox item is written for the phone's GET /v1/consume. The reply eventId is
  * deterministic (see respond.ts), so a crash between the two steps converges
  * on retry: produce answers duplicate:true and the inbox put runs again.
+ *
+ * The inbox sort key is the reply's ledger receipt seq echoed by produce —
+ * stable across ESM redeliveries, so the retried put OVERWRITES the same row
+ * instead of duplicating the reply in the phone's Inbox, while staying a ULID
+ * so consume's `sk > cursor` paging keeps working.
  */
 export function createReplyEmitter(
   ddb: DynamoDBDocumentClient,
@@ -39,6 +44,12 @@ export function createReplyEmitter(
     if (!response.ok) {
       throw new Error(`produce rejected bot_reply: ${response.status} ${await response.text()}`)
     }
+    const receipt = (await response.json().catch(() => ({}))) as { seq?: unknown }
+    if (typeof receipt.seq !== 'string' || !isSeq(receipt.seq)) {
+      // Never fall back to a fresh ULID: an unkeyed row would resurrect the
+      // double-inbox bug. Throw → ESM retry (produce converges on duplicate).
+      throw new Error('produce response carries no receipt seq — cannot key the inbox row')
+    }
 
     const at = now()
     await ddb.send(
@@ -46,7 +57,7 @@ export function createReplyEmitter(
         TableName: config.inboxTable,
         Item: {
           pk: 'INBOX',
-          sk: newSeq(at.getTime()),
+          sk: receipt.seq,
           envelope: reply,
           ttl: Math.floor(at.getTime() / 1000) + INBOX_TTL_DAYS * 86_400,
         },
@@ -66,7 +77,8 @@ interface InboxItem {
 /**
  * Gaps already asked about, recovered from this responder's own inbox writes
  * (meta.gapStart/gapEnd ride on every interview reply). Complements the
- * Reply-node graph query in trip.ts — see the note there.
+ * Reply-node graph query in trip.ts (covers replies not yet graphed);
+ * respond.ts unions the two.
  */
 export function createInboxAskedGaps(
   ddb: DynamoDBDocumentClient,

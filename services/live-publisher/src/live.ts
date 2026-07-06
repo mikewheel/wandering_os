@@ -39,8 +39,10 @@ interface TouchedTrip {
 }
 
 /**
- * The live path (PRD §9.3): one ESM consumer (group `wos-live-publisher`) on
- * BOTH `wos.events.v1` and `wos.derived.v1`. Per batch: for each trip touched,
+ * The live path (PRD §9.3): one consumer function (group `wos-live-publisher`)
+ * fed by one ESM per topic — `wos.events.v1` and `wos.derived.v1` (the infra
+ * creates a mapping per topic; see infra/lib/kafka-consumer.ts). Per batch:
+ * for each trip touched,
  * regenerate `data.json` + `live.json` through the publisher core (zone scrub
  * included), debounced via a persisted `lastPublishedAt` marker —
  * trip_start/trip_end bypass the debounce, and trip_end regenerates with

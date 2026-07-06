@@ -1,0 +1,34 @@
+name: backend · CI (test + cdk synth)
+on:
+  pull_request:
+    paths: ["services/**", "infra/**", "tools/**", "package.json", ".github/workflows/backend-ci.yml"]
+  push:
+    branches: [main]
+    paths: ["services/**", "infra/**", "tools/**", "package.json", ".github/workflows/backend-ci.yml"]
+permissions:
+  contents: read
+concurrency:
+  group: backend-ci
+  cancel-in-progress: false
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      # exiftool backs the EXIF-strip proofs (PRD §15) — without it the
+      # publisher/tools EXIF suites self-skip and the scrub row goes unproven.
+      - name: install exiftool
+        run: sudo apt-get update && sudo apt-get install -y libimage-exiftool-perl
+      - run: npm run typecheck --workspaces --if-present
+      # --coverage makes each workspace's vitest thresholds (PRD §15) actually
+      # CI-blocking — without it they were declared but never checked (S11).
+      - run: npm test --workspaces --if-present -- --coverage
+      - name: cdk synth
+        if: ${{ hashFiles('infra/cdk.json') != '' }}
+        run: npx cdk synth --quiet
+        working-directory: infra

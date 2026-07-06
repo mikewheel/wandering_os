@@ -97,8 +97,9 @@ clients stay safe (over-drop). Swift changes are deliberately not in this PR
 ### S3 — Your "notes to the LLM" get no reply on your own phone
 The in-app LLM is Apple FoundationModels, hardware-gated to A17 Pro+; on the
 iPhone 12 Pro every `llm_exchange` records a prompt with
-`unavailableReason: deviceNotEligible` and no response (WHATS_MISSING.md was
-honest about this). The only Claude on the route is the `@bot` responder.
+`unavailableReason: deviceNotEligible` and no response (the hardware appendix
+in `app/README.md` is honest about this). The only Claude on the route is
+the `@bot` responder.
 If "notes to the LLM along the way" should ever answer back, route them
 through the responder (it's an event-triggered Lambda already) rather than
 waiting for a phone upgrade.
@@ -144,8 +145,9 @@ Photos" has no landing zone today. Design below.
 
 ### S9 — No `workout` type (Apple Watch swim)
 Skipped-not-failed per your instruction: `it.todo` in the journey test.
-HealthKit is a heavy consent surface (WHATS_MISSING.md), but the *event
-type* is a five-line server-side addition when wanted.
+HealthKit is a heavy consent surface (see the hardware appendix in
+`app/README.md`), but the *event type* is a five-line server-side addition
+when wanted.
 
 ### S10 — Batch uploads can't carry attachments
 The late-photo case had to post one-by-one (`events` batch mode rejects

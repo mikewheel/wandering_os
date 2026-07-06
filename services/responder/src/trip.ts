@@ -85,9 +85,10 @@ export async function fetchTripEvents(read: RunFn, tripId: string): Promise<GapE
 
 /**
  * Interview gaps already asked about, per the trip's Reply nodes (PRD §8.1).
- * Note: the graph-writer's §6.1 prop whitelist does not persist
- * meta.gapStart/gapEnd onto Reply nodes yet, so emit.ts also recovers asked
- * gaps from the responder's own inbox writes; respond.ts unions the two.
+ * The graph-writer whitelists meta.gapStart/gapEnd onto Reply nodes
+ * (graph-writer labels.ts); emit.ts still recovers asked gaps from the
+ * responder's own inbox writes (covers replies not yet graphed), and
+ * respond.ts unions the two.
  */
 export async function fetchGraphAskedGaps(read: RunFn, tripId: string): Promise<AskedGap[]> {
   const rows = await read(

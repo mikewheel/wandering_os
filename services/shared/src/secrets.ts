@@ -6,12 +6,10 @@ let defaultClient: SecretsManagerClient | undefined
 const cache = new Map<string, { value: string; at: number }>()
 
 /**
- * λ env vars carry secret ARNs, never secret values: CFN dynamic references
- * ({{resolve:secretsmanager:…}}) only re-resolve when the Environment
- * property changes, which stranded MCP + the publishers on the AuraSecret
- * placeholder through several deploys (2026-07-05). Services resolve the ARN
- * here at cold start instead; cached five minutes per container, same as
- * loadTokensFromSsm.
+ * λ env vars carry secret ARNs, never secret values — services resolve them
+ * here at cold start (cached five minutes per container); resolveSecretEnv
+ * below fills the plain value vars from the ARN vars, inline values winning.
+ * Why (2026-07-05 stale-secret incident): docs/SECURITY_IAM.md.
  */
 export async function resolveSecretString(
   arn: string,

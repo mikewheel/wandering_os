@@ -1,17 +1,12 @@
 import Foundation
 
-/// A permanent scrub filter around a sensitive place (PRD §4.6):
-/// `{id, name, center{lat,lon}, radiusM (default 400), kind: home|lodging,
-///   polygon?, maskTo?}`.
-/// The Codable shape matches the `/v1/privacy-zones` wire format exactly.
-///
-/// `id` is a String (JULY4 report S1): the server mints/accepts arbitrary
-/// string ids, and decoding them as UUID made ONE unfamiliar zone nil the
-/// whole list on sync. Client-created zones still default to a fresh UUID
-/// string. `polygon` ([lon, lat] GeoJSON vertex order) replaces the circle
-/// test when present; the circle stays required on the wire so old clients
-/// degrade to over-dropping. `maskTo` marks a mask-to-point zone: the server
-/// relocates its coordinates to the decoy at every exit layer.
+/// A permanent scrub filter around a sensitive place (PRD §4.6); the Codable
+/// shape matches the `/v1/privacy-zones` wire format exactly (docs/DATA_MODEL.md).
+/// `id` stays a String (JULY4 report S1): decoding it as UUID made ONE
+/// unfamiliar zone nil the whole list on sync. `polygon` ([lon, lat] GeoJSON
+/// order) replaces the circle test when present; the circle stays required so
+/// old clients degrade to over-dropping. `maskTo` zones relocate coordinates
+/// to the decoy server-side.
 struct PrivacyZone: Codable, Equatable, Identifiable {
     enum Kind: String, Codable, CaseIterable, Sendable {
         case home
@@ -74,14 +69,12 @@ struct PrivacyZone: Codable, Equatable, Identifiable {
     }
 }
 
-/// Client capture-drop enforcement (PRD §4.6, layer a): fixes inside a
-/// DROP zone are never queued — what never leaves the phone can't leak.
-///
-/// S2 rule: zones WITH `maskTo` do NOT capture-drop. Their fixes upload so
-/// the server can relocate them to the decoy at every exit layer — dropping
-/// them on-device would leave nothing to mask and the decoy story would
-/// never appear. A zone's own mask target is always capturable (it is
-/// publicly claimed by design), mirroring the server's `zoneVerdict`.
+/// Client capture-drop enforcement (PRD §4.6, layer a): fixes inside a DROP
+/// zone are never queued — what never leaves the phone can't leak.
+/// S2 rule (JULY4, docs/DATA_MODEL.md): `maskTo` zones do NOT capture-drop —
+/// their fixes upload so the server can relocate them to the decoy; dropping
+/// on-device would leave nothing to mask. A zone's own mask target is always
+/// capturable, mirroring the server's `zoneVerdict`.
 struct ZoneFilter: Equatable {
     let zones: [PrivacyZone]
 

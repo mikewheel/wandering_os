@@ -1,0 +1,87 @@
+%%{init: {"flowchart": {"defaultRenderer": "elk", "curve": "stepAfter"}} }%%
+%% Twin of Lucid "WOS Delivery Paths" page 1 (delivery-ci) — v2, redrawn for the #48 CI/deploy split.
+%% Panel 1: automatic CI on every PR/push (tests only). Amber strip = MERGE IS NOT DEPLOY boundary.
+%% Panel 2: manual workflow_dispatch deploys via OIDC role wos-github-deploy to per-workflow AWS targets.
+%% Render: npx -y @mermaid-js/mermaid-cli -i delivery-ci.mmd -o ../delivery-ci.svg --iconPacks @iconify-json/logos
+flowchart TB
+
+  subgraph auto["1 - AUTOMATIC on every PR / push to main: CI tests only, never deploys"]
+    repo@{ icon: "logos:github-icon", form: "square", label: "GitHub repo - PR / push to main", pos: "b", h: 50 }
+    wfApp["app-ci: iOS simulator build + unit tests<br/>(macOS runner, newest Xcode)"]
+    wfBackend["backend-ci: typecheck + workspace tests (coverage)<br/>+ cdk synth; installs exiftool"]
+    wfFlink["flink-ci: Gradle unit tests on in-process MiniCluster<br/>(Java 17, no Docker)"]
+    wfWeb["web-ci: unit tests + Playwright e2e against fixtures<br/>+ Vite build"]
+    mergeGate["Merge gate: matching CI green<br/>(CI never deploys)"]
+    mainBox["main - merged but NOT deployed"]
+  end
+
+  boundary["MERGE IS NOT DEPLOY - nothing ships until a human dispatches a deploy workflow below"]
+
+  subgraph manual["2 - MANUAL workflow_dispatch: the only deploy path after go-live"]
+    operator["Operator: gh workflow run &lt;wf&gt; --ref main<br/>(or Run workflow button)"]
+    gha@{ icon: "logos:github-actions", form: "square", label: "GitHub Actions", pos: "b", h: 50 }
+    dBackend["backend-deploy: cdk deploy --all + smoke"]
+    dWeb["web-deploy: S3 sync + CloudFront invalidation"]
+    dFlink["flink-deploy: build + upload shadow JAR"]
+    role@{ icon: "logos:aws-iam", form: "square", label: "wos-github-deploy", pos: "b", h: 50 }
+    ssm@{ icon: "logos:aws-systems-manager", form: "square", label: "/wos/kafka/bootstrap", pos: "b", h: 50 }
+    cfn@{ icon: "logos:aws-cloudformation", form: "square", label: "all Wos* stacks", pos: "b", h: 50 }
+    api@{ icon: "logos:aws-api-gateway", form: "square", label: "/v1/produce", pos: "b", h: 50 }
+    ddb@{ icon: "logos:aws-dynamodb", form: "square", label: "ledger table", pos: "b", h: 50 }
+    s3web@{ icon: "logos:aws-s3", form: "square", label: "web bucket (trips/* kept)", pos: "b", h: 50 }
+    cfront@{ icon: "logos:aws-cloudfront", form: "square", label: "web distribution", pos: "b", h: 50 }
+    s3art@{ icon: "logos:aws-s3", form: "square", label: "artifacts bucket", pos: "b", h: 50 }
+    jarNote["JAR loads at next just live-up"]
+  end
+
+  subgraph legend["Legend - delivery-ci"]
+    legOIDC["OIDC: no AWS keys in GitHub -<br/>role trusts refs/heads/main + environment: prod tokens"]
+    legGuard["Deploy guard: deploy jobs run only on main with<br/>vars.WOS_DEPLOY_ROLE set; they never re-run tests"]
+    legSmoke["Smoke: needs WOS_API_URL + WOS_LEDGER_TABLE +<br/>WOS_OWNER_TOKEN, else prints SMOKE SKIPPED"]
+    legGen["Generated 2026-07-06 from repo state"]
+    legOIDC ~~~ legGuard ~~~ legSmoke ~~~ legGen
+  end
+
+  repo -- "app/**" --> wfApp
+  repo -- "services/ infra/ tools/" --> wfBackend
+  repo -- "flink/**" --> wfFlink
+  repo -- "web/**" --> wfWeb
+  wfApp --> mergeGate
+  wfBackend --> mergeGate
+  wfFlink --> mergeGate
+  wfWeb --> mergeGate
+  mergeGate -- "merge" --> mainBox
+
+  mainBox ~~~ boundary
+  boundary ~~~ operator
+
+  operator -- "dispatch" --> gha
+  gha --> dBackend
+  gha --> dWeb
+  gha --> dFlink
+  dBackend -- "assume via OIDC" --> role
+  dWeb --> role
+  dFlink --> role
+  role -- "read broker" --> ssm
+  ssm -- "deploy" --> cfn
+  cfn -- "smoke" --> api
+  api -- "poll" --> ddb
+  role -- "sync web/dist" --> s3web
+  s3web -- "invalidate /*" --> cfront
+  role -- "upload JAR" --> s3art
+  s3art -.- jarNote
+
+  ddb ~~~ legOIDC
+
+  classDef wf fill:#DDEBFF,stroke:#2088FF,stroke-width:2px
+  classDef gate fill:#E8F5E9,stroke:#2E7D32,stroke-width:2px
+  classDef mainY fill:#FFF4CC,stroke:#B8860B,stroke-width:2px
+  classDef amber fill:#FFE9C7,stroke:#8A6D3B,stroke-width:3px
+  classDef amberOp fill:#FFE9C7,stroke:#8A6D3B,stroke-width:2px
+  classDef grayNote fill:#F5F5F5,stroke:#777777,stroke-width:1px,stroke-dasharray:4 3
+  class wfApp,wfBackend,wfFlink,wfWeb,dBackend,dWeb,dFlink wf
+  class mergeGate gate
+  class mainBox mainY
+  class boundary amber
+  class operator amberOp
+  class jarNote,legOIDC,legGuard,legSmoke,legGen grayNote

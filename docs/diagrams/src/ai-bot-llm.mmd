@@ -1,0 +1,48 @@
+%% Twin of Lucid "WOS AI Surfaces (v2)" page 2: ai-bot-llm
+%% @bot reply flow - 15 numbered steps (dashed = interview branch)
+%% Six Lucid swimlanes -> participant boxes below; the Kafka lane holds both topic
+%% participants (dark topic boxes in Lucid). Lane-header logo tiles (Apple, Confluent,
+%% Anthropic, Lambda, DynamoDB) have no sequenceDiagram equivalent - named in labels.
+%% Render: npx -y @mermaid-js/mermaid-cli -i src/ai-bot-llm.mmd -o ai-bot-llm.svg --iconPacks @iconify-json/logos
+sequenceDiagram
+    box rgb(214,228,247) iOS app - phone
+        participant Phone as iOS app<br/>BasicEventProducer<br/>(Apple)
+    end
+    box rgb(253,233,217) graph-writer
+        participant GW as GraphWriterFn<br/>(AWS Lambda)
+    end
+    box rgb(229,229,229) Kafka - Confluent Cloud
+        participant EV as topic<br/>wos.events.v1
+        participant Jobs as topic<br/>wos.bot.jobs.v1
+    end
+    box rgb(255,244,232) responder
+        participant Resp as ResponderFn<br/>(AWS Lambda,<br/>group wos-responder)
+    end
+    box rgb(251,243,236) Anthropic API
+        participant Anthropic as Claude API<br/>messages.create
+    end
+    box rgb(220,230,255) inbox - DynamoDB
+        participant Inbox as Inbox table<br/>(+ BOTCAP daily counter)
+    end
+
+    Phone->>EV: 1. @bot note (+ photo) POST /v1/produce
+    Note over EV: 2. topic wos.events.v1<br/>(S3-archived, graphed)
+    EV->>GW: 3. ESM delivers batch to graph-writer
+    GW->>GW: 4. isBotEvent - text starts "@bot",<br/>not a bot_reply
+    GW->>Jobs: 5. republish envelope to wos.bot.jobs.v1
+    Jobs->>Resp: 6. ESM group wos-responder delivers job
+    Resp->>Resp: 7. parse mode - reply or interview
+    alt LLM path (steps 8-12)
+        Resp->>Resp: 8. graph read - trip header + last 20 events
+        Resp->>Resp: 9. scrub coords against privacy zones
+        Resp->>Resp: 10. photo - S3 get + downscale to 1568 px
+        Resp->>Inbox: 11. reserve BOTCAP slot (n < 30 per UTC day)
+        Resp->>Anthropic: 12. messages.create claude-sonnet-5,<br/>max_tokens 600
+    else @bot interview (dashed orange branch)
+        Resp-->>Resp: no model call - rank gaps (silence > 90 min,<br/>jump > 2 km), ask one templated question -<br/>still uses a cap slot
+        Note over Resp: rejoins at step 13 -<br/>templated question as reply
+    end
+    Resp->>Resp: 13. POST bot_reply via /v1/produce (owner token)
+    Resp->>Inbox: 14. put reply pk=INBOX, sk=receipt seq, TTL 30 d
+    Phone->>Inbox: 15. poll GET /v1/consume - show reply card
+    Note over Phone,Inbox: Legend - Dark box (Lucid) = Kafka topic (Confluent Cloud), shown here as topic participants. Dashed = @bot interview branch, zero model spend.<br/>Reply id = uuidFromSha256('bot-reply:' + asking eventId) and inbox sk = receipt seq, so redelivered jobs collapse to one card.<br/>Caps - 30 replies per UTC day (BOTCAP), inbox rows TTL 30 days.

@@ -1,32 +1,16 @@
-name: flink
+name: flink · DEPLOY (build + upload JAR)
 on:
-  workflow_dispatch: {} # first-deploy JAR upload (see docs/GETTING_STARTED.md §4.3)
-  pull_request:
-    paths: ["flink/**", ".github/workflows/flink.yml"]
-  push:
-    branches: [main]
-    paths: ["flink/**", ".github/workflows/flink.yml"]
+  workflow_dispatch: {} # manual JAR build+upload — first deploy & re-uploads (docs/GETTING_STARTED.md §4.3)
 permissions:
   id-token: write
   contents: read
 concurrency:
-  group: flink
+  group: flink-deploy
   cancel-in-progress: false
 jobs:
-  test:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: 17
-      - uses: gradle/actions/setup-gradle@v4
-      - run: ./gradlew test
-        working-directory: flink
   upload-jar:
+    # Dispatch defaults to --ref main, satisfying the guard and the OIDC trust.
     if: github.ref == 'refs/heads/main' && vars.WOS_DEPLOY_ROLE != ''
-    needs: test
     environment: prod
     runs-on: ubuntu-latest
     steps:

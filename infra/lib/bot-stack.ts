@@ -24,16 +24,10 @@ export interface BotStackProps extends StackProps {
  * WosBotStack (PRD §5.1) — permanent, ~zero idle: one ESM consumer on
  * wos.bot.jobs.v1 (group wos-responder, §5.3) that assembles trip context
  * from the graph, calls Anthropic, and emits the bot_reply back through
- * POST /v1/produce (tenet 2) plus an inbox item.
- *
- * Secrets created here (fill after deploy, like the Confluent/Aura ones):
- * - AnthropicApiKey → env ANTHROPIC_API_KEY (§8.1 step 3)
- * - OwnerToken     → env WOS_OWNER_TOKEN, the internal owner bearer the
- *   responder uses against /v1/produce (mint with `just mint-token`)
- *
- * sharp (native binaries, §8.1 image downscale) is installed via the
- * KafkaConsumer `nodeModules` pass-through rather than bundled — deploying
- * from a non-Linux host uses docker bundling (PRD §9.2).
+ * POST /v1/produce (tenet 2) plus an inbox item. The AnthropicApiKey and
+ * OwnerToken secrets created here are filled after deploy; sharp is staged
+ * for linux-x64 by sharpLinuxBundling on any deploy host — no Docker.
+ * Details: infra/docs/wos-bot-stack.md.
  */
 export class BotStack extends Stack {
   readonly anthropicSecret: secretsmanager.Secret

@@ -1,0 +1,43 @@
+%% Twin of Lucid "WOS C4-3 Stacks - MCP Bot Web DNS (v2)" page 2 (stack-bot)
+%% Flowchart with logos icons; three numbered panels mirror the Lucid page.
+%% Render with:
+%%   npx -y @mermaid-js/mermaid-cli -i stack-bot.mmd -o stack-bot.svg --iconPacks @iconify-json/logos
+%%{init: {"flowchart": {"defaultRenderer": "elk", "curve": "stepAfter"}} }%%
+flowchart TB
+
+  subgraph panel1["1. Job path - @bot note from Kafka to Claude"]
+    direction LR
+    topic["wos.bot.jobs.v1"]
+    responder1@{ icon: "logos:aws-lambda", form: "square", label: "ResponderFn", h: 48 }
+    anthropic@{ icon: "logos:anthropic-icon", form: "square", label: "Anthropic API (Claude)", h: 48 }
+    topic -- "ESM wos-responder, batch 10" --> responder1
+    responder1 -- "Messages API (vision)" --> anthropic
+  end
+
+  subgraph panel2["2. Reply path - a normal event, plus an inbox card"]
+    direction LR
+    responder2@{ icon: "logos:aws-lambda", form: "square", label: "ResponderFn", h: 48 }
+    apigw@{ icon: "logos:aws-api-gateway", form: "square", label: "/v1/produce (Api)", h: 48 }
+    inbox@{ icon: "logos:aws-dynamodb", form: "square", label: "Inbox table (Core)", h: 48 }
+    responder2 -- "POST bot_reply (OwnerToken bearer)" --> apigw
+    responder2 -- "reply card, sk = receipt seq (idempotent)" --> inbox
+  end
+
+  subgraph panel3["3. Secrets - ARNs in env, values resolved at cold start"]
+    direction LR
+    sec1@{ icon: "logos:aws-secrets-manager", form: "square", label: "AnthropicApiKey", h: 48 }
+    sec2@{ icon: "logos:aws-secrets-manager", form: "square", label: "OwnerToken", h: 48 }
+    sec3@{ icon: "logos:aws-secrets-manager", form: "square", label: "Confluent Kafka (Bus)", h: 48 }
+    sec4@{ icon: "logos:aws-secrets-manager", form: "square", label: "Aura graph (Graph)", h: 48 }
+    sec1 ~~~ sec2 ~~~ sec3 ~~~ sec4
+  end
+
+  legend["<b>Legend</b><br>AWS 2024 icon = AWS resource (caption: name + owning stack)<br>Logo image = External product / SaaS<br>Dark-border box = Kafka topic (Confluent Cloud)<br>Solid arrow = Request / data flow<br>Source: repo state 2026-07-06 (post-merge)"]
+
+  panel1 ~~~ panel2 ~~~ panel3 ~~~ legend
+
+  style topic fill:#F5F5F5,stroke:#231F20,stroke-width:2px,color:#231F20
+  style panel1 fill:#FBFBFB,stroke:#8C8C8C,stroke-width:2px
+  style panel2 fill:#FBFBFB,stroke:#8C8C8C,stroke-width:2px
+  style panel3 fill:#FBFBFB,stroke:#8C8C8C,stroke-width:2px
+  style legend fill:#FFFFFF,stroke:#8C8C8C,stroke-width:1px,text-align:left

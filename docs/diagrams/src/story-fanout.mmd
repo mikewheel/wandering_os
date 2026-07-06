@@ -1,0 +1,104 @@
+%%{init: {"flowchart": {"defaultRenderer": "elk", "curve": "stepAfter"}} }%%
+flowchart TB
+%% Twin of Lucid "WOS Data Story" v2, page 2 (story-fanout).
+%% Small multiples: five stacked panels, one horizontal lane per consumer of the
+%% bus. Each lane reads the same dark topic box on the left - one bus, many
+%% independent readers. The SQS dead-letter path is noted in the legend, not drawn.
+%% Render with:
+%%   npx -y @mermaid-js/mermaid-cli -i story-fanout.mmd -o ../story-fanout.svg --iconPacks @iconify-json/logos
+
+  subgraph pA["A. Archiver - the permanent record"]
+    direction LR
+    a_topic["wos.events.v1"]
+    a_fn@{ icon: "logos:aws-lambda", form: "square", label: "ArchiverFn", h: 48 }
+    a_s3@{ icon: "logos:aws-s3", form: "square", label: "archive bucket (replay source)", h: 48 }
+    a_ddb@{ icon: "logos:aws-dynamodb", form: "square", label: "ledger table", h: 48 }
+  end
+
+  subgraph pB["B. Graph-writer - the knowledge graph"]
+    direction LR
+    b_topic1["wos.events.v1"]
+    b_topic2["wos.derived.v1 (stays)"]
+    b_fn@{ icon: "logos:aws-lambda", form: "square", label: "GraphWriterFn", h: 48 }
+    b_neo@{ icon: "logos:neo4j", form: "square", label: "Neo4j AuraDB", h: 48 }
+    b_bot["wos.bot.jobs.v1"]
+    b_ddb@{ icon: "logos:aws-dynamodb", form: "square", label: "ledger table", h: 48 }
+  end
+
+  subgraph pC["C. Flink - stream intelligence (runs only while live)"]
+    direction LR
+    c_topic["wos.events.v1"]
+    c_flink@{ icon: "logos:apache-flink-icon", form: "square", label: "wos-stream-intelligence", h: 48 }
+    c_sec@{ icon: "logos:aws-secrets-manager", form: "square", label: "Kafka secret at startup", h: 48 }
+    c_topic2["wos.derived.v1 - stays + live_stats.v1"]
+  end
+
+  subgraph pD["D. Live-publisher - the live trip page"]
+    direction LR
+    d_topic1["wos.events.v1"]
+    d_topic2["wos.derived.v1"]
+    d_fn@{ icon: "logos:aws-lambda", form: "square", label: "LivePublisherFn - 45 s debounce", h: 48 }
+    d_s3@{ icon: "logos:aws-s3", form: "square", label: "blog bucket", h: 48 }
+    d_cf@{ icon: "logos:aws-cloudfront", form: "square", label: "travel.michaelwheeler.ai", h: 48 }
+    d_friend["Friend's browser - polls live.json"]
+  end
+
+  subgraph pE["E. The @bot branch - a machine answers (integration-tested; not yet run in production)"]
+    direction LR
+    e_topic["wos.bot.jobs.v1"]
+    e_fn@{ icon: "logos:aws-lambda", form: "square", label: "ResponderFn - daily reply cap", h: 48 }
+    e_anth@{ icon: "logos:anthropic-icon", form: "square", label: "Anthropic API (claude-sonnet-5)", h: 48 }
+    e_apigw@{ icon: "logos:aws-api-gateway", form: "square", label: "POST /v1/produce - front door", h: 48 }
+    e_ddb@{ icon: "logos:aws-dynamodb", form: "square", label: "phone inbox (sk = receipt seq)", h: 48 }
+  end
+
+  legend["Legend<br>Dark box = Kafka topic (Confluent Cloud, external SaaS)<br>Lambda icon = consumer Lambda - own consumer group, idempotent<br>Product logos = external products: Confluent, Neo4j Aura, Anthropic<br>Not drawn = failed batches go to wos-events-dlt (SQS dead-letter queue)<br>The same topic repeats in every panel on purpose - one bus, independent readers.<br>Generated 2026-07-06 from post-merge repo state."]
+
+  a_topic -- "ESM: wos-archiver" --> a_fn
+  a_fn -- "event.json, byte for byte" --> a_s3
+  a_fn -- "stamps archivedAt" --> a_ddb
+
+  b_topic1 -- "ESM: wos-graph-writer" --> b_fn
+  b_topic2 -- "stays" --> b_fn
+  b_fn -- "append or splice NEXT + TRACK" --> b_neo
+  b_fn -- "@bot note -> job" --> b_bot
+  b_fn -- "graphedAt + chain pointers" --> b_ddb
+
+  c_topic -- "GPS fixes (source)" --> c_flink
+  c_flink -- "stays + stats, deterministic IDs" --> c_topic2
+  c_flink -- "reads SASL secret" --> c_sec
+
+  d_topic1 -- "ESM: wos-live-publisher" --> d_fn
+  d_topic2 -- "merge live stats" --> d_fn
+  d_fn -- "data.json + live.json + trips/index.json" --> d_s3
+  d_s3 -- "origin (OAC)" --> d_cf
+  d_cf -- "serves page" --> d_friend
+
+  e_topic -- "ESM: wos-responder" --> e_fn
+  e_fn -- "scrubbed trip context" --> e_anth
+  e_fn -- "bot_reply - deterministic eventId" --> e_apigw
+  e_apigw -- "receipt seq keys the inbox row" --> e_ddb
+
+  %% invisible links: stack the panels vertically, legend at the bottom
+  pA ~~~ pB
+  pB ~~~ pC
+  pC ~~~ pD
+  pD ~~~ pE
+  pE ~~~ legend
+
+  style pA fill:#FCFCFC,stroke:#666666,stroke-width:2px
+  style pB fill:#FCFCFC,stroke:#666666,stroke-width:2px
+  style pC fill:#FCFCFC,stroke:#666666,stroke-width:2px
+  style pD fill:#FCFCFC,stroke:#666666,stroke-width:2px
+  style pE fill:#FCFCFC,stroke:#666666,stroke-width:2px
+  style a_topic fill:#231F20,stroke:#231F20,stroke-width:2px,color:#FFFFFF
+  style b_topic1 fill:#231F20,stroke:#231F20,stroke-width:2px,color:#FFFFFF
+  style b_topic2 fill:#231F20,stroke:#231F20,stroke-width:2px,color:#FFFFFF
+  style b_bot fill:#231F20,stroke:#231F20,stroke-width:2px,color:#FFFFFF
+  style c_topic fill:#231F20,stroke:#231F20,stroke-width:2px,color:#FFFFFF
+  style c_topic2 fill:#231F20,stroke:#231F20,stroke-width:2px,color:#FFFFFF
+  style d_topic1 fill:#231F20,stroke:#231F20,stroke-width:2px,color:#FFFFFF
+  style d_topic2 fill:#231F20,stroke:#231F20,stroke-width:2px,color:#FFFFFF
+  style e_topic fill:#231F20,stroke:#231F20,stroke-width:2px,color:#FFFFFF
+  style d_friend fill:#D5E8D4,stroke:#82B366,stroke-width:2px
+  style legend fill:#FFFFFF,stroke:#666666,stroke-width:1px

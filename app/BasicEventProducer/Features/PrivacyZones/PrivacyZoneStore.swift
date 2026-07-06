@@ -109,10 +109,9 @@ final class PrivacyZoneStore {
         return produce.deletingLastPathComponent().appendingPathComponent("privacy-zones")
     }
 
-    /// GET the server copy; on success it replaces the local list.
-    /// Decode failures SURFACE as lastSyncError instead of silently keeping a
-    /// stale copy that looks synced (JULY4 report S1 — the silent-stale copy
-    /// was what the next push() clobbered the server with).
+    /// GET the server copy; on success it replaces the local list. Decode
+    /// failures SURFACE as lastSyncError instead of silently keeping a stale
+    /// copy that looks synced (JULY4 report S1).
     func pull() async {
         guard let url = zonesURL else { return }
         isSyncing = true
@@ -200,9 +199,7 @@ final class PrivacyZoneStore {
     }
 
     /// Decodes each zone independently so one unfamiliar zone (new fields,
-    /// new kind, odd id) can't nil the WHOLE list — the all-or-nothing decode
-    /// was how a stale local copy silently survived a pull and then clobbered
-    /// the server on the next push (JULY4 report S1).
+    /// new kind, odd id) can't nil the WHOLE list (JULY4 report S1).
     private struct FailableZone: Decodable {
         let zone: PrivacyZone?
         init(from decoder: Decoder) {

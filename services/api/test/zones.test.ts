@@ -151,11 +151,9 @@ describe('GET /v1/privacy-zones', () => {
 })
 
 describe('zone-list version guard (JULY4 report S1 — lost-update protection)', () => {
-  // PUT is full-list replace; without a version check a stale client silently
-  // clobbers polygon zones minted elsewhere. Clients cache `version` from
-  // GET/PUT responses and send it back as If-Match (plain integer, no quotes
-  // — though quoted ETag-style values are tolerated). Old clients that never
-  // send If-Match still write unconditionally: no protection, but no break.
+  // PUT is full-list replace; the version/If-Match guard stops a stale client
+  // clobbering zones minted elsewhere — contract in src/zones.ts and
+  // services/api/README.md. Quoted ETag-style If-Match values are tolerated.
   const putEvent = (ifMatch?: string) =>
     apiEvent({
       method: 'PUT',

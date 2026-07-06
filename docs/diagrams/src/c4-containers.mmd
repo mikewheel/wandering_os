@@ -1,0 +1,100 @@
+%% Twin of Lucid "WOS C4 v2" page 2 (c4-containers)
+%% Containers (C4 level 2) as four numbered left-to-right flow panels.
+%% Red edges = Kafka produce/consume (label = consumer group). Dashed = live trips only.
+%% Kafka topics repeat across panels (same topic, drawn per panel like the Lucid page).
+%% Render with:
+%%   npx -y @mermaid-js/mermaid-cli -i c4-containers.mmd -o c4-containers.svg --iconPacks @iconify-json/logos
+%%{init: {"flowchart": {"defaultRenderer": "elk", "curve": "stepAfter"}} }%%
+flowchart LR
+
+    subgraph p4["4. Bot loop: mention -> responder -> Claude -> reply"]
+        b_gw@{ icon: "logos:aws-lambda", form: "square", label: "GraphWriterFn", pos: "b" }
+        b_topic@{ icon: "logos:kafka-icon", form: "square", label: "wos.bot.jobs.v1", pos: "b" }
+        b_resp@{ icon: "logos:aws-lambda", form: "square", label: "ResponderFn", pos: "b" }
+        b_anth@{ icon: "logos:anthropic-icon", form: "square", label: "Anthropic API (claude-sonnet-5)", pos: "b" }
+        b_api@{ icon: "logos:aws-api-gateway", form: "square", label: "wos-api", pos: "b" }
+        b_inbox@{ icon: "logos:aws-dynamodb", form: "square", label: "inbox table (reply cards, dedup)", pos: "b" }
+        b_phone@{ icon: "logos:swift", form: "square", label: "phone Inbox tab", pos: "b" }
+    end
+
+    subgraph p3["3. Reader flow: friends -> CloudFront -> pages + MCP"]
+        w_friends["Friends"]
+        w_browser["browser"]
+        w_mcp["AI client (MCP)"]
+        w_waf@{ icon: "logos:aws-waf", form: "square", label: "WAF: rate-limits /mcp", pos: "b" }
+        w_cf@{ icon: "logos:aws-cloudfront", form: "square", label: "CloudFront", pos: "b" }
+        w_blog@{ icon: "logos:aws-s3", form: "square", label: "blog bucket: /trips/{id}/ + trips/index.json", pos: "b" }
+        w_mcpfn@{ icon: "logos:aws-lambda", form: "square", label: "McpFn", pos: "b" }
+        w_aura@{ icon: "logos:neo4j", form: "square", label: "Neo4j AuraDB (read-only)", pos: "b" }
+    end
+
+    subgraph p2["2. Consumer fan-out: topics -> consumers -> stores"]
+        f_tevents@{ icon: "logos:kafka-icon", form: "square", label: "wos.events.v1", pos: "b" }
+        f_tderived@{ icon: "logos:kafka-icon", form: "square", label: "wos.derived.v1", pos: "b" }
+        f_arch@{ icon: "logos:aws-lambda", form: "square", label: "ArchiverFn (wos-archiver)", pos: "b" }
+        f_gw@{ icon: "logos:aws-lambda", form: "square", label: "GraphWriterFn (wos-graph-writer, -derived)", pos: "b" }
+        f_flink@{ icon: "logos:apache-flink-icon", form: "square", label: "wos-stream-intelligence (Flink, live trips only)", pos: "b" }
+        f_live@{ icon: "logos:aws-lambda", form: "square", label: "LivePublisherFn (wos-live-publisher, -derived)", pos: "b" }
+        f_archive@{ icon: "logos:aws-s3", form: "square", label: "archive bucket (system of record)", pos: "b" }
+        f_aura@{ icon: "logos:neo4j", form: "square", label: "Neo4j AuraDB", pos: "b" }
+        f_tderived_out@{ icon: "logos:kafka-icon", form: "square", label: "wos.derived.v1", pos: "b" }
+        f_blog@{ icon: "logos:aws-s3", form: "square", label: "blog bucket (live.json + data.json)", pos: "b" }
+    end
+
+    subgraph p1["1. Capture flow: phone -> API -> topic"]
+        c_ios@{ icon: "logos:swift", form: "square", label: "iOS capture app", pos: "b" }
+        c_apigw@{ icon: "logos:aws-api-gateway", form: "square", label: "wos-api", pos: "b" }
+        c_produce@{ icon: "logos:aws-lambda", form: "square", label: "ProduceFn", pos: "b" }
+        c_tevents@{ icon: "logos:kafka-icon", form: "square", label: "wos.events.v1", pos: "b" }
+        c_assets@{ icon: "logos:aws-s3", form: "square", label: "assets bucket (blobs)", pos: "b" }
+        c_ledger@{ icon: "logos:aws-dynamodb", form: "square", label: "ledger table", pos: "b" }
+    end
+
+    legend["Legend
+    AWS icon = AWS resource (name in caption)
+    Kafka logo = Kafka topic (Confluent Cloud), repeated across panels
+    Red line = Kafka produce/consume (label = consumer group)
+    Dashed line = runs only during a live trip (just live-up)
+    Product icon = external SaaS / client"]
+
+    %% 1. Capture flow
+    c_ios -->|"POST /v1/produce"| c_apigw
+    c_apigw --> c_produce
+    c_produce -->|"envelope (key = tripId)"| c_tevents
+    c_produce -->|"blob -> meta.s3Key"| c_assets
+    c_produce -->|"seq + status"| c_ledger
+
+    %% 2. Consumer fan-out
+    f_tevents -->|"wos-archiver"| f_arch
+    f_tevents --> f_gw
+    f_tevents -.-> f_flink
+    f_tevents --> f_live
+    f_tderived --> f_gw
+    f_tderived --> f_live
+    f_arch -->|"event.json"| f_archive
+    f_gw -->|"Cypher: NEXT + TRACK spines"| f_aura
+    f_flink -.->|"stays + live stats"| f_tderived_out
+    f_live -->|"live.json + data.json"| f_blog
+
+    %% 3. Reader flow
+    w_friends --> w_browser
+    w_friends --> w_mcp
+    w_browser -->|"GET /trips/{id}/"| w_cf
+    w_mcp -->|"POST /mcp"| w_cf
+    w_cf -->|"OAC + per-path cache"| w_blog
+    w_cf -->|"x-origin-verify"| w_mcpfn
+    w_mcpfn -->|"read-only Cypher (privacy-scrubbed)"| w_aura
+
+    %% 4. Bot loop
+    b_gw -->|"@bot mention"| b_topic
+    b_topic -->|"wos-responder"| b_resp
+    b_resp -->|"Messages API"| b_anth
+    b_resp -->|"POST /v1/produce (bot_reply)"| b_api
+    b_resp --> b_inbox
+    b_inbox -->|"GET /v1/consume"| b_phone
+
+    %% WAF badge sits next to CloudFront (no data edge in the Lucid page)
+    w_waf ~~~ w_cf
+
+    linkStyle 2,5,6,7,8,9,10,13,22,23 stroke:#b02418,stroke-width:2px
+    style legend fill:#fffbe6,stroke:#999999,stroke-width:1px

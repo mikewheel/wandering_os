@@ -37,6 +37,7 @@ export const north = (lat: number, m: number): number => lat + m * LAT_DEG_PER_M
 
 export interface MemoryWebWriter {
   putJson(key: string, body: unknown, cacheControl: string): Promise<void>
+  getJson(key: string): Promise<unknown>
   /** every write in order — duplicates visible */
   puts: { key: string; body: unknown; cacheControl: string }[]
   /** last write per key */
@@ -52,6 +53,10 @@ export function memoryWebWriter(): MemoryWebWriter {
     async putJson(key, body, cacheControl) {
       puts.push({ key, body: structuredClone(body), cacheControl })
       files.set(key, structuredClone(body))
+    },
+    async getJson(key) {
+      const body = files.get(key)
+      return body === undefined ? null : structuredClone(body)
     },
   }
 }

@@ -1,0 +1,61 @@
+%%{init: {"flowchart": {"defaultRenderer": "elk", "curve": "stepAfter"}} }%%
+%% Twin of Lucid "WOS C4-3 Stacks - MCP Bot Web DNS (v2)" page 3 (stack-web)
+%% Flowchart with logos icons; four numbered panels mirror the Lucid page:
+%% (1) CloudFront behavior table, (2) origins, (3) publishers, (4) WAF. Table legend.
+%% BlogBucket and CloudFront appear once per panel, as on the Lucid page.
+%% Render with:
+%%   npx -y @mermaid-js/mermaid-cli -i stack-web.mmd -o ../stack-web.svg --iconPacks @iconify-json/logos
+flowchart TB
+
+  subgraph panel1["1. CloudFront behaviors - first match wins; mutable trips/ paths outrank trips/*"]
+    behaviors["<table style='border-collapse:collapse;font-size:13px;text-align:left'><tr><th style='background:rgb(245,203,167);border:1px solid rgb(153,153,153);padding:3px 8px'>Path pattern</th><th style='background:rgb(245,203,167);border:1px solid rgb(153,153,153);padding:3px 8px'>Origin</th><th style='background:rgb(245,203,167);border:1px solid rgb(153,153,153);padding:3px 8px'>Caching</th></tr><tr><td style='border:1px solid rgb(153,153,153);padding:3px 8px'>mcp*</td><td style='border:1px solid rgb(153,153,153);padding:3px 8px'>McpFn Function URL</td><td style='border:1px solid rgb(153,153,153);padding:3px 8px'>disabled; all methods; adds x-origin-verify</td></tr><tr><td style='border:1px solid rgb(153,153,153);padding:3px 8px'>*/live.json</td><td style='border:1px solid rgb(153,153,153);padding:3px 8px'>blog bucket</td><td style='border:1px solid rgb(153,153,153);padding:3px 8px'>disabled (live heartbeat)</td></tr><tr><td style='border:1px solid rgb(153,153,153);padding:3px 8px'>*/data.json</td><td style='border:1px solid rgb(153,153,153);padding:3px 8px'>blog bucket</td><td style='border:1px solid rgb(153,153,153);padding:3px 8px'>30 s TTL</td></tr><tr><td style='border:1px solid rgb(153,153,153);padding:3px 8px'>trips/index.json</td><td style='border:1px solid rgb(153,153,153);padding:3px 8px'>blog bucket</td><td style='border:1px solid rgb(153,153,153);padding:3px 8px'>30 s TTL (trip listing)</td></tr><tr><td style='border:1px solid rgb(153,153,153);padding:3px 8px'>trips/*/</td><td style='border:1px solid rgb(153,153,153);padding:3px 8px'>blog bucket</td><td style='border:1px solid rgb(153,153,153);padding:3px 8px'>shell caching; deep-link rewrite to index.html</td></tr><tr><td style='border:1px solid rgb(153,153,153);padding:3px 8px'>trips/*</td><td style='border:1px solid rgb(153,153,153);padding:3px 8px'>blog bucket</td><td style='border:1px solid rgb(153,153,153);padding:3px 8px'>immutable, up to 365 days</td></tr><tr><td style='border:1px solid rgb(153,153,153);padding:3px 8px'>default</td><td style='border:1px solid rgb(153,153,153);padding:3px 8px'>blog bucket</td><td style='border:1px solid rgb(153,153,153);padding:3px 8px'>caching optimized (viewer build)</td></tr></table>"]
+  end
+
+  subgraph panel2["2. Origins - private bucket via OAC, MCP Lambda via Function URL"]
+    direction LR
+    cf@{ icon: "logos:aws-cloudfront", form: "square", label: "CloudFront", h: 48 }
+    blog@{ icon: "logos:aws-s3", form: "square", label: "BlogBucket (private)", h: 48 }
+    mcpfn@{ icon: "logos:aws-lambda", form: "square", label: "McpFn URL (Mcp)", h: 48 }
+    cf -- "OAC read" --> blog
+    cf -- "mcp*: adds x-origin-verify" --> mcpfn
+  end
+
+  subgraph panel3["3. Publishers - live (Kafka ESMs) + full pass (manual)"]
+    direction LR
+    t1["wos.events.v1"]
+    t2["wos.derived.v1"]
+    livepub@{ icon: "logos:aws-lambda", form: "square", label: "LivePublisherFn", h: 48 }
+    manual["just publish --trip {id}"]
+    pub@{ icon: "logos:aws-lambda", form: "square", label: "PublisherFn", h: 48 }
+    blog2@{ icon: "logos:aws-s3", form: "square", label: "BlogBucket", h: 48 }
+    t1 -- "2 ESMs: wos-live-publisher + -derived, batch 100" --> livepub
+    t2 --> livepub
+    livepub -- "live.json + data.json" --> blog2
+    manual -- "manual invoke" --> pub
+    pub -- "trips/{tripId}/ + trips/index.json" --> blog2
+  end
+
+  subgraph panel4["4. WAF - one rate rule guards /mcp"]
+    direction LR
+    waf@{ icon: "logos:aws-waf", form: "square", label: "wos-web ACL", h: 48 }
+    cf2@{ icon: "logos:aws-cloudfront", form: "square", label: "CloudFront", h: 48 }
+    ruletable["<table style='border-collapse:collapse;font-size:13px;text-align:left'><tr><th style='background:rgb(245,203,167);border:1px solid rgb(153,153,153);padding:3px 8px'>Rule</th><td style='border:1px solid rgb(153,153,153);padding:3px 8px'>mcp-rate-per-ip</td></tr><tr><th style='background:rgb(245,203,167);border:1px solid rgb(153,153,153);padding:3px 8px'>Match</th><td style='border:1px solid rgb(153,153,153);padding:3px 8px'>paths starting /mcp (case-insensitive)</td></tr><tr><th style='background:rgb(245,203,167);border:1px solid rgb(153,153,153);padding:3px 8px'>Action</th><td style='border:1px solid rgb(153,153,153);padding:3px 8px'>block IP over 300 req / 5 min</td></tr></table>"]
+    waf -- "attached; default allow" --> cf2
+    cf2 ~~~ ruletable
+  end
+
+  legend["<table style='border-collapse:collapse;font-size:13px;text-align:left'><tr><th style='background:rgb(245,203,167);border:1px solid rgb(153,153,153);padding:3px 8px'>Symbol</th><th style='background:rgb(245,203,167);border:1px solid rgb(153,153,153);padding:3px 8px'>Meaning</th></tr><tr><td style='border:1px solid rgb(153,153,153);padding:3px 8px'>AWS 2024 icon</td><td style='border:1px solid rgb(153,153,153);padding:3px 8px'>AWS resource (caption: name + owning stack)</td></tr><tr><td style='border:1px solid rgb(153,153,153);padding:3px 8px'>Dark-border box</td><td style='border:1px solid rgb(153,153,153);padding:3px 8px'>Kafka topic (Confluent Cloud)</td></tr><tr><td style='border:1px solid rgb(153,153,153);padding:3px 8px'>Plain box</td><td style='border:1px solid rgb(153,153,153);padding:3px 8px'>Manual CLI trigger</td></tr><tr><td style='border:1px solid rgb(153,153,153);padding:3px 8px'>Solid arrow</td><td style='border:1px solid rgb(153,153,153);padding:3px 8px'>Request / data flow</td></tr><tr><td style='border:1px solid rgb(153,153,153);padding:3px 8px'>Source</td><td style='border:1px solid rgb(153,153,153);padding:3px 8px'>repo state 2026-07-06 (post-merge)</td></tr></table>"]
+
+  %% invisible ordering edges: panels stack top to bottom, legend last, as in Lucid
+  panel1 ~~~ panel2 ~~~ panel3 ~~~ panel4 ~~~ legend
+
+  style panel1 fill:#FBFBFB,stroke:#8C8C8C,stroke-width:2px
+  style panel2 fill:#FBFBFB,stroke:#8C8C8C,stroke-width:2px
+  style panel3 fill:#FBFBFB,stroke:#8C8C8C,stroke-width:2px
+  style panel4 fill:#FBFBFB,stroke:#8C8C8C,stroke-width:2px
+  style behaviors fill:#FFFFFF,stroke:#FFFFFF
+  style ruletable fill:#FFFFFF,stroke:#FFFFFF
+  style legend fill:#FFFFFF,stroke:#8C8C8C,stroke-width:1px
+  style t1 fill:#F5F5F5,stroke:#231F20,stroke-width:2px,color:#231F20
+  style t2 fill:#F5F5F5,stroke:#231F20,stroke-width:2px,color:#231F20
+  style manual fill:#FFFFFF,stroke:#4A4A4A,stroke-width:1px

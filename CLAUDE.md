@@ -14,7 +14,9 @@ task.
   `{id, type, createdAt, text?, metadata?, blob?}` with the binary multipart
   part named `blob` and legacy type names (`locationStream`, `sensorSnapshot`,
   `llm`, `video`). The PRD's §3.2 sketch is normative for the canonical
-  envelope; the fixtures are normative for what the shipped app actually sends.
+  envelope; the fixtures are normative for what the *v0.1.0* app sent (today's
+  app sends the canonical envelope with the binary part named `attachment`,
+  but the legacy shape stays accepted forever).
 - Device `createdAt` is authoritative for ordering; the graph-writer splice
   path must keep both spines (NEXT, TRACK) correct for out-of-order arrivals.
 - Friend-facing surfaces (MCP, published pages, live.json) never expose device
@@ -45,8 +47,11 @@ task.
 ## Commands
 
 - Deploy: `just bootstrap-*` for the first deploy / break-glass (see
-  docs/GETTING_STARTED.md); every change after go-live ships via CI on merge to
-  main. No hand-run `cdk deploy` recipe — it would skip the account guard.
+  docs/GETTING_STARTED.md). After go-live, CI (`*-ci.yml`) runs tests on every
+  PR and push to main, but deploys do NOT auto-run on merge — dispatch the
+  manual `*-deploy.yml` workflow to ship (e.g. `gh workflow run
+  backend-deploy.yml --ref main`). No hand-run `cdk deploy` recipe — it would
+  skip the account guard.
 - `just live-up | live-down | replay | publish --trip <id> | flash`
 - `npm test --workspaces` · `cd web && npm run dev` · `./gradlew -p flink test`
 

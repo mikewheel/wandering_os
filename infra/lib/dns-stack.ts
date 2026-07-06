@@ -12,16 +12,10 @@ export interface DnsStackProps extends StackProps {
 
 /**
  * WosDnsStack: the delegated subdomain zone (travel.michaelwheeler.ai) lives
- * in THIS account; the parent zone (michaelwheeler.ai) lives in the
- * management account, which adds one NS record pointing here — the single
- * manual step, printed by the NameServers output.
- *
- * The zone always deploys. The certificate only deploys once
- * `domainReady=true` (cdk.json context), because ACM DNS validation cannot
- * complete until the delegation is live and a waiting cert would stall the
- * whole `cdk deploy --all` for hours.
- *
- * Cost (§16 invariant): hosted zone $0.50/mo; ACM certs free.
+ * in THIS account; the parent zone adds one NS record pointing here — the
+ * single manual step (docs/GETTING_STARTED.md). The zone always deploys; the
+ * certificate only once `domainReady=true`, because ACM DNS validation stalls
+ * until the delegation is live. Cost (§16): hosted zone $0.50/mo; certs free.
  */
 export class DnsStack extends Stack {
   readonly zone: route53.PublicHostedZone

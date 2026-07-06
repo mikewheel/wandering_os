@@ -8,6 +8,7 @@ import type {
 } from './schema.js'
 import { decimate, round6 } from './route.js'
 import { scrubEventCoords, scrubTrackPoints } from './scrub.js'
+import { TRIPS_INDEX_CACHE, TRIPS_INDEX_KEY, upsertTripsIndex } from './tripsIndex.js'
 import type { AssetStore } from './assets.js'
 import type { SnapshotEvent, TripSnapshot, TripSource } from './source.js'
 
@@ -141,6 +142,8 @@ export async function buildPublishedTrip(
 
 export interface WebWriter {
   putJson(key: string, body: unknown, cacheControl: string): Promise<void>
+  /** parsed JSON at `key`, or null when absent/unreadable (see aws.ts) */
+  getJson(key: string): Promise<unknown>
 }
 
 export interface PublishPorts {
@@ -194,12 +197,30 @@ export async function publishTrip(
   const liveKey = liveKeyFor(tripId)
   await ports.writer.putJson(dataKey, data, DATA_JSON_CACHE)
   await ports.writer.putJson(liveKey, live, LIVE_JSON_CACHE)
+
+  // Keep the friend-facing trip listing current on EVERY publish (both
+  // cadences run through here). Read-modify-write on S3 is not atomic, but a
+  // concurrently-dropped entry self-heals on that trip's next publish; the
+  // `changed` gate keeps duplicate Kafka delivery a true no-op.
+  const { index, changed: indexUpdated } = upsertTripsIndex(
+    await ports.writer.getJson(TRIPS_INDEX_KEY),
+    {
+      id: tripId,
+      name: data.trip.name,
+      startedAt: data.trip.startedAt,
+      endedAt: data.trip.endedAt,
+      status: data.trip.status,
+    },
+  )
+  if (indexUpdated) await ports.writer.putJson(TRIPS_INDEX_KEY, index, TRIPS_INDEX_CACHE)
+
   ports.log?.info('published', {
     tripId,
     status: live.status,
     routePoints: data.route.coordinates.length,
     events: data.events.length,
     assetsPublished,
+    indexUpdated,
   })
 
   return {

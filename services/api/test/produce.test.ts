@@ -69,10 +69,13 @@ describe('POST /v1/produce — golden v0.1.0 payloads (PRD §5.4, acceptance §5
     const result = await handler(post(body))
 
     expect(result.statusCode).toBe(202)
-    expect(parseBody(result)).toEqual({
+    const responseBody = parseBody(result) as { eventId: string; duplicate: boolean; seq: string }
+    expect(responseBody).toMatchObject({
       eventId: 'e3b7a0f2-8c4d-4e5a-9b1c-2d3e4f5a6b7c',
       duplicate: false,
     })
+    // the receipt seq is echoed so consumers (responder inbox rows) can key on it
+    expect(isSeq(responseBody.seq)).toBe(true)
 
     const puts = ddbMock.commandCalls(PutCommand)
     const eventPut = puts.find((c) => (c.args[0].input.Item?.pk as string)?.startsWith('EV#'))
@@ -88,6 +91,7 @@ describe('POST /v1/produce — golden v0.1.0 payloads (PRD §5.4, acceptance §5
     const envelope = sent[0]![0]!
     expect(envelope.type).toBe('note')
     expect(isSeq(envelope.seq!)).toBe(true)
+    expect(envelope.seq).toBe(responseBody.seq)
     expect(envelope.receivedAt).toBe('2026-07-02T09:00:00.000Z')
   })
 
@@ -139,7 +143,7 @@ describe('idempotency (PRD §5.4 step 4) + produce-repair', () => {
       name: 'ConditionalCheckFailedException',
     })
 
-  it('true duplicate POST (already produced) → 202 {duplicate:true}, zero kafka records', async () => {
+  it('true duplicate POST (already produced) → 202 {duplicate:true} with the ORIGINAL seq, zero kafka records', async () => {
     ddbMock.on(PutCommand).callsFake((input) => {
       if ((input.Item?.pk as string)?.startsWith('EV#')) throw conditionalFailure()
       return {}
@@ -149,13 +153,14 @@ describe('idempotency (PRD §5.4 step 4) + produce-repair', () => {
         TableName: 'wos-ledger',
         Key: { pk: 'EV#e3b7a0f2-8c4d-4e5a-9b1c-2d3e4f5a6b7c', sk: 'META' },
       })
-      .resolves({ Item: { status: 'produced' } })
+      .resolves({ Item: { status: 'produced', seq: '01ARZ3NDEKTSV4RRFFQ69G5FAV' } })
     const { deps, sent } = makeDeps()
     const handler = createProduceHandler(deps)
     const body = multipartBody(boundary, [{ name: 'event', data: readFixture('legacy-note.json') }])
     const result = await handler(post(body))
     expect(result.statusCode).toBe(202)
-    expect(parseBody(result)).toMatchObject({ duplicate: true })
+    // the ledger's seq, not a fresh one: retriers key idempotent writes on it
+    expect(parseBody(result)).toMatchObject({ duplicate: true, seq: '01ARZ3NDEKTSV4RRFFQ69G5FAV' })
     expect(sent).toHaveLength(0)
   })
 
@@ -182,7 +187,7 @@ describe('idempotency (PRD §5.4 step 4) + produce-repair', () => {
     const body = multipartBody(boundary, [{ name: 'event', data: readFixture('legacy-note.json') }])
     const result = await handler(post(body))
     expect(result.statusCode).toBe(202)
-    expect(parseBody(result)).toMatchObject({ duplicate: true })
+    expect(parseBody(result)).toMatchObject({ duplicate: true, seq: '01ARZ3NDEKTSV4RRFFQ69G5FAV' })
     // the event is NOT lost: it reaches the bus with its original identifiers
     expect(sent).toHaveLength(1)
     expect(sent[0]![0]!.seq).toBe('01ARZ3NDEKTSV4RRFFQ69G5FAV')

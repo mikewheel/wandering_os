@@ -10,6 +10,7 @@ import { sharpLinuxBundling } from './bundling.js'
 import * as iam from 'aws-cdk-lib/aws-iam'
 import * as cloudwatch from 'aws-cdk-lib/aws-cloudwatch'
 import { applyStandardTags } from './tags.js'
+import { lambdaLogGroup } from './logging.js'
 import { servicesDir } from './bus-stack.js'
 import type { WosConfig } from './config.js'
 import type { CoreStack } from './core-stack.js'
@@ -79,18 +80,57 @@ export class WebStack extends Stack {
       viewerProtocolPolicy: cloudfront.ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
       cachePolicy,
     })
+
+    // Path-style deep links: /trips/<id>/ is a viewer *page*, not an S3 key —
+    // rewrite it to the root shell at the edge. Deliberately NOT the usual
+    // SPA errorResponses fallback: custom error responses are
+    // distribution-wide, so 403/404→index.html would also swallow /mcp errors
+    // (WAF rate-limit blocks included) and turn missing trips/* data.json /
+    // live.json into 200 text/html for the viewer's poller. Per-request
+    // billing, no idle cost; free tier covers 2M invocations/mo (§16).
+    const tripDeepLinkFn = new cloudfront.Function(this, 'TripDeepLinkFn', {
+      runtime: cloudfront.FunctionRuntime.JS_2_0,
+      comment: 'trip deep links: /trips/<id>/ -> shell; /trips/<id> -> 301 trailing slash',
+      code: cloudfront.FunctionCode.fromInline(`function handler(event) {
+  var request = event.request;
+  var uri = request.uri;
+  // one path segment, trailing slash = a trip page -> serve the shell
+  if (/^\\/trips\\/[^\\/]+\\/$/.test(uri)) {
+    request.uri = '/index.html';
+    return request;
+  }
+  // slashless variant -> 301 to the canonical form, query string intact
+  if (/^\\/trips\\/[^\\/.]+$/.test(uri)) {
+    var qs = [];
+    for (var key in request.querystring) {
+      var entry = request.querystring[key];
+      var values = entry.multiValue ? entry.multiValue : [entry];
+      for (var i = 0; i < values.length; i++) qs.push(key + '=' + values[i].value);
+    }
+    return {
+      statusCode: 301,
+      statusDescription: 'Moved Permanently',
+      headers: { location: { value: uri + '/' + (qs.length ? '?' + qs.join('&') : '') } },
+    };
+  }
+  return request; // real trip files keep real status codes
+}`),
+    })
+    const tripDeepLinkAssociation = {
+      functionAssociations: [
+        {
+          function: tripDeepLinkFn,
+          eventType: cloudfront.FunctionEventType.VIEWER_REQUEST,
+        },
+      ],
+    }
     // Behaviors match in order; nothing here precludes later adding
     // trustedKeyGroups for CloudFront-signed asset URLs (§16.5 FinOps action).
     // ---- public MCP path (owner's decision: full anonymous toolset) ----
-    // Served under the SAME domain at /mcp: CloudFront fronts the Function
-    // URL, injects the origin-verify header (the λ 403s without it, so the
-    // URL can't be reached around the WAF), and the WAF rate rule below is
-    // the primary abuse control now that reads are public.
-    // The one deploy-time secret embed left by design: CloudFront cannot
-    // resolve a secret at request time, so the header value is baked into the
-    // distribution config. Safe from the 2026-07-05 staleness class — the
-    // secret is CFN-generated with its final value, never re-filled; rotating
-    // it would need a web-stack redeploy that touches this origin anyway.
+    // CloudFront fronts the Function URL at /mcp and injects the origin-verify
+    // header (the λ 403s without it, so the WAF rate rule can't be bypassed).
+    // The header value is the one deploy-time secret embed left by design —
+    // CloudFront cannot resolve secrets at request time. See docs/SECURITY_IAM.md.
     const mcpOrigin = new origins.FunctionUrlOrigin(props.mcp.functionUrl, {
       customHeaders: {
         'x-origin-verify': props.mcp.originVerifySecret.secretValue.unsafeUnwrap(),
@@ -154,7 +194,22 @@ export class WebStack extends Stack {
         },
         '*/live.json': behavior(cloudfront.CachePolicy.CACHING_DISABLED), // no-cache
         '*/data.json': behavior(dataJsonCache),
-        'trips/*': behavior(immutableAssetsCache), // remaining trip files = assets
+        // publisher-maintained trip listing — mutable, so it must be carved
+        // out of trips/* (behaviors match in listed order) or it would cache
+        // as an immutable asset and the footer switcher would go stale
+        'trips/index.json': behavior(dataJsonCache),
+        // trip *pages* (must outrank trips/*): the rewrite serves the shell,
+        // which changes every viewer deploy — shell caching, never immutable
+        'trips/*/': {
+          ...behavior(cloudfront.CachePolicy.CACHING_OPTIMIZED),
+          ...tripDeepLinkAssociation,
+        },
+        'trips/*': {
+          // remaining trip files = assets; the function only 301s the
+          // slashless /trips/<id> here and passes real files through
+          ...behavior(immutableAssetsCache),
+          ...tripDeepLinkAssociation,
+        },
       },
     })
 
@@ -192,9 +247,7 @@ export class WebStack extends Stack {
       // deploy-time {{resolve:secretsmanager:…}} refs go stale (2026-07-05)
       environment.WOS_GRAPH_SECRET_ARN = props.graph.graphSecret.secretArn
     }
-    // graphMode=neptune: the cluster endpoint isn't exported by WosGraphStack
-    // yet, so the publishers run archive-only there — by design they publish
-    // without a graph (§16.7 #5); export the endpoint when neptune goes live.
+    // graphMode=neptune: WosGraphStack exports neptuneEndpoint, but it isn't wired into the publisher env here yet — the publishers run archive-only (§16.7 #5).
 
     // ---- final-pass publisher (PRD §9.2) — manual invoke / CLI twin ----
     this.publisherFn = new NodejsFunction(this, 'PublisherFn', {
@@ -204,6 +257,7 @@ export class WebStack extends Stack {
       timeout: Duration.minutes(5), // a photo-heavy trip re-encodes everything
       memorySize: 1536, // sharp is CPU-bound; memory buys vCPU
       bundling,
+      logGroup: lambdaLogGroup(this, 'PublisherLogs'),
       environment,
     })
     this.blogBucket.grantWrite(this.publisherFn)
@@ -220,6 +274,7 @@ export class WebStack extends Stack {
       timeout: Duration.minutes(2),
       memorySize: 1536,
       bundling,
+      logGroup: lambdaLogGroup(this, 'LivePublisherLogs'),
       environment: {
         ...environment,
         WOS_LEDGER_TABLE: props.core.ledgerTable.tableName, // TRIP#<id>/PUBLISH marker
@@ -292,8 +347,7 @@ export class WebStack extends Stack {
     })
     // The MCP endpoint the outside world can actually reach: the CloudFront
     // /mcp behavior. WosMcpStack's McpUrl is the raw Function URL, which is
-    // origin-locked (x-origin-verify) and 403s direct callers by design —
-    // the CI smoke pointed there once and read the lock as an outage.
+    // origin-locked and 403s direct callers by design (services/mcp/README.md).
     new CfnOutput(this, 'McpPublicUrl', {
       value: domainReady
         ? `https://${props.config.domainName}/mcp`

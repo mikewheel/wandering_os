@@ -1,0 +1,66 @@
+%%{init: {"flowchart": {"defaultRenderer": "elk", "curve": "stepAfter"}} }%%
+flowchart TB
+%% Twin of Lucid "WOS stacks-pipeline" v2, page 2 (stack-api).
+%% Three panels, one per route family, matching the Lucid containers. Render with:
+%%   npx -y @mermaid-js/mermaid-cli -i stack-api.mmd -o ../stack-api.svg --iconPacks @iconify-json/logos
+
+  subgraph p1["1. Produce: app -> API GW -> ProduceFn -> assets + ledger + Kafka"]
+    direction LR
+    ios1@{ icon: "logos:apple", form: "square", label: "iOS capture app", h: 48 }
+    apigw1@{ icon: "logos:aws-api-gateway", form: "square", label: "wos-api (HTTP API)", h: 48 }
+    produce@{ icon: "logos:aws-lambda", form: "square", label: "ProduceFn (29 s / 1 GB)", h: 48 }
+    tokens@{ icon: "logos:aws-systems-manager", form: "square", label: "/wos/tokens (sha256)", h: 48 }
+    assets@{ icon: "logos:aws-s3", form: "square", label: "assets bucket", h: 48 }
+    ledger@{ icon: "logos:aws-dynamodb", form: "square", label: "ledger table", h: 48 }
+    topic1["wos.events.v1"]
+  end
+
+  subgraph p2["2. Consume + zones: bot replies and privacy zones"]
+    direction LR
+    ios2@{ icon: "logos:apple", form: "square", label: "iOS capture app", h: 48 }
+    apigw2@{ icon: "logos:aws-api-gateway", form: "square", label: "wos-api", h: 48 }
+    consume@{ icon: "logos:aws-lambda", form: "square", label: "ConsumeFn", h: 48 }
+    zonesfn@{ icon: "logos:aws-lambda", form: "square", label: "ZonesFn", h: 48 }
+    inbox@{ icon: "logos:aws-dynamodb", form: "square", label: "inbox table (bot replies)", h: 48 }
+    zonestbl@{ icon: "logos:aws-dynamodb", form: "square", label: "zones table (privacy zones)", h: 48 }
+  end
+
+  subgraph p3["3. Health + custom domain"]
+    direction LR
+    r53@{ icon: "logos:aws-route53", form: "square", label: "api.travel.michaelwheeler.ai", h: 48 }
+    acm@{ icon: "logos:aws-certificate-manager", form: "square", label: "ACM cert (WosDnsStack)", h: 48 }
+    apigw3@{ icon: "logos:aws-api-gateway", form: "square", label: "wos-api", h: 48 }
+    health@{ icon: "logos:aws-lambda", form: "square", label: "HealthFn (no auth)", h: 48 }
+    alarm@{ icon: "logos:aws-cloudwatch", form: "square", label: "Api5xxAlarm", h: 48 }
+  end
+
+  legend["Legend<br>AWS icon = resource in this stack or WosCoreStack<br>Dark box = Kafka topic on Confluent Cloud<br>Logo image = external product (Apple = iOS app)<br>Dashed arrow = auth or certificate wiring<br>Source: repo state 2026-07-06"]
+
+  ios1 -- "POST /v1/produce (bearer)" --> apigw1
+  apigw1 -- "invokes" --> produce
+  produce -- "blob" --> assets
+  produce -- "receipt" --> ledger
+  produce -- "envelope (SASL at cold start)" --> topic1
+  produce -. "verifies token" .-> tokens
+
+  ios2 -- "bearer token" --> apigw2
+  apigw2 -- "GET /v1/consume" --> consume
+  apigw2 -- "GET + PUT /v1/privacy-zones" --> zonesfn
+  consume -- "reads replies" --> inbox
+  zonesfn -- "reads + writes" --> zonestbl
+
+  r53 -- "A-alias (domainReady=true)" --> apigw3
+  acm -. "TLS cert" .-> apigw3
+  apigw3 -- "GET /v1/health" --> health
+  apigw3 -- "5xx metric" --> alarm
+
+  %% invisible links: stack the panels vertically, panel 1 on top, like the Lucid page
+  p1 ~~~ p2
+  p2 ~~~ p3
+  p3 ~~~ legend
+
+  style p1 fill:#FFFFFF,stroke:#232F3E,stroke-width:2px
+  style p2 fill:#FFFFFF,stroke:#232F3E,stroke-width:2px
+  style p3 fill:#FFFFFF,stroke:#232F3E,stroke-width:2px
+  style topic1 fill:#231F20,stroke:#111111,stroke-width:2px,color:#FFFFFF
+  style legend fill:#FFFFFF,stroke:#232F3E,stroke-width:1px

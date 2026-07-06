@@ -100,9 +100,10 @@ export function createProduceHandler(deps: ProduceDeps) {
     }
 
     const outcome = await ledger.putEventIfAbsent(envelope, { s3Key })
-    if (outcome.kind === 'duplicate-unproduced') {
-      // A prior attempt died between the ledger put and the Kafka send —
-      // repair with the ORIGINAL receipt identifiers so replays stay stable.
+    if (outcome.kind !== 'created') {
+      // Duplicate POST — restore the ORIGINAL receipt identifiers so replays
+      // stay byte-consistent and every 202 for one eventId echoes one seq
+      // (the responder keys its inbox rows on it).
       envelope.seq = outcome.seq ?? envelope.seq
       envelope.receivedAt = outcome.receivedAt ?? envelope.receivedAt
     }
@@ -178,7 +179,7 @@ export function createProduceHandler(deps: ProduceDeps) {
         await ledger.markProduced(envelope.eventId)
       }
       log.info('accepted', { eventId: envelope.eventId, type: envelope.type, duplicate })
-      return json(202, { eventId: envelope.eventId, duplicate })
+      return json(202, { eventId: envelope.eventId, duplicate, seq: envelope.seq })
     } catch (err) {
       if (err instanceof EnvelopeError) return error(400, err.message)
       log.error('produce failed', { err })

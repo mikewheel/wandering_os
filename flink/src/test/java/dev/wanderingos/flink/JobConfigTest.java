@@ -7,6 +7,7 @@ import java.util.Properties;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class JobConfigTest {
@@ -49,5 +50,58 @@ class JobConfigTest {
         Properties producer = cfg.kafkaProducerProps();
         assertEquals("all", producer.getProperty("acks"), "PRD §5.3 teaching note #2");
         assertEquals("true", producer.getProperty("enable.idempotence"));
+    }
+
+    @Test
+    void secretArnResolvesConfluentCredsFromSecretsManager() {
+        JobConfig cfg = JobConfig.resolve(
+                new String[]{"--secret.arn", "arn:aws:secretsmanager:us-east-1:458443189947:secret:wos-abc"},
+                Map.of(),
+                arn -> {
+                    assertEquals("arn:aws:secretsmanager:us-east-1:458443189947:secret:wos-abc", arn);
+                    return "{\"username\":\"api-key\",\"password\":\"api-secret\"}";
+                });
+        assertEquals("api-key", cfg.saslUsername);
+        assertEquals("api-secret", cfg.saslPassword);
+        assertEquals("SASL_SSL", cfg.kafkaClientProps().getProperty("security.protocol"),
+                "secret-resolved creds must flip the clients to Confluent auth");
+    }
+
+    @Test
+    void explicitSaslCredentialsSkipTheSecretFetch() {
+        JobConfig cfg = JobConfig.resolve(
+                new String[0],
+                Map.of(
+                        "WOS_KAFKA_SECRET_ARN", "arn:aws:secretsmanager:us-east-1:458443189947:secret:wos-abc",
+                        "WOS_SASL_USERNAME", "explicit-key",
+                        "WOS_SASL_PASSWORD", "explicit-secret"),
+                arn -> {
+                    throw new AssertionError("explicit credentials must win without a Secrets Manager call");
+                });
+        assertEquals("explicit-key", cfg.saslUsername);
+    }
+
+    @Test
+    void placeholderSecretFailsFastInsteadOfDyingInKafkaAuth() {
+        // bus-stack.ts seeds the secret with this username until `just
+        // bootstrap-secrets` runs — starting the job then must be a clear
+        // config error, not a cryptic SASL failure 10 minutes in.
+        IllegalStateException e = assertThrows(IllegalStateException.class, () -> JobConfig.resolve(
+                new String[]{"--secret.arn", "arn:aws:secretsmanager:us-east-1:458443189947:secret:wos-abc"},
+                Map.of(),
+                arn -> "{\"username\":\"pending-confluent-api-key\",\"password\":\"x\"}"));
+        assertTrue(e.getMessage().contains("bootstrap-secrets"), "error must point at the fix");
+    }
+
+    @Test
+    void malformedOrIncompleteSecretFailsFast() {
+        assertThrows(IllegalStateException.class, () -> JobConfig.resolve(
+                new String[]{"--secret.arn", "arn:aws:secretsmanager:us-east-1:458443189947:secret:wos-abc"},
+                Map.of(),
+                arn -> "not-json"));
+        assertThrows(IllegalStateException.class, () -> JobConfig.resolve(
+                new String[]{"--secret.arn", "arn:aws:secretsmanager:us-east-1:458443189947:secret:wos-abc"},
+                Map.of(),
+                arn -> "{\"username\":\"key-only\"}"));
     }
 }

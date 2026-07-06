@@ -1,0 +1,100 @@
+%%{init: {"flowchart": {"defaultRenderer": "elk", "curve": "stepAfter"}} }%%
+%%{init: {"flowchart": {"wrappingWidth": 950}} }%%
+flowchart TB
+%% Twin of Lucid "WOS Data Story - One Day on a Trip" v2, page 3 (story-graph-shapes).
+%% Three numbered panels, matching the Lucid containers:
+%% (1) the graph after one day (circles + relationship edges + node-color legend),
+%% (2) published files behind CloudFront (+ file table + trips/index.json entry),
+%% (3) what friends never see, with the enforcement point for each row.
+%% Render with:
+%%   npx -y @mermaid-js/mermaid-cli -i story-graph-shapes.mmd -o ../story-graph-shapes.svg --iconPacks @iconify-json/logos
+
+  subgraph p1["1. The graph after one day (Neo4j AuraDB)"]
+    direction LR
+    trip(("Trip<br>Boston - Jul 2026"))
+    loc1(("Location<br>9:22"))
+    photo(("Photo<br>10:12"))
+    note(("Note 10:14<br>@bot"))
+    loc2(("Location<br>10:16"))
+    day(("Day<br>2026-07-11"))
+    stay(("Stay<br>45 min"))
+    neo@{ icon: "logos:neo4j", form: "square", label: "Neo4j AuraDB", h: 48 }
+    subgraph leg["Graph nodes"]
+      direction TB
+      lgTrip["Trip"]
+      lgLoc["Location (:Geo)"]
+      lgNote["Note"]
+      lgPhoto["Photo"]
+      lgDay["Day"]
+      lgStay["Stay - INCLUDES + ON only"]
+    end
+  end
+
+  subgraph p2["2. Published files - blog bucket behind CloudFront"]
+    direction LR
+    s3b@{ icon: "logos:aws-s3", form: "square", label: "blog bucket", h: 48 }
+    cf@{ icon: "logos:aws-cloudfront", form: "square", label: "travel.michaelwheeler.ai", h: 48 }
+    friend["Friend's browser"]
+    files["<b>File | Cache | Content</b><br>data.json | 30 s | full page: header, route, stays, whitelisted events<br>live.json | no-cache | heartbeat: status, head event, rolling stats<br>assets/{eventId}.jpg + .thumb.jpg | immutable 1 yr | re-encoded 1600 / 320 px, EXIF-free<br>trips/index.json (NEW) | 30 s | bucket-wide trip listing, upserted on every publish"]
+    idx["<b>trips/index.json entry - 5 fields only</b><br>#quot;id#quot;: #quot;9c2f4a71-...#quot;<br>#quot;name#quot;: #quot;Boston - Jul 2026#quot;<br>#quot;startedAt#quot;: #quot;2026-07-11T13:14:02.318Z#quot;, #quot;endedAt#quot;: null<br>#quot;status#quot;: #quot;live#quot;"]
+  end
+
+  subgraph p3["3. What friends never see"]
+    priv["<b>Never exposed | Enforced where</b><br>device metadata - meta.device (model, idfv, battery) | graph property allowlist; strict page schemas reject unknown keys<br>true coordinates inside a mask zone | scrubbed at every exit - publish, MCP results, bot context; decoy point shown instead<br>anything inside a drop zone | never saved on the phone, never uploaded - the route gap is the feature<br>photo EXIF (GPS, camera serial) | publisher re-encode strips all metadata; CI proves it with exiftool<br>raw location ticks, sensor, bluetooth, video, llm_exchange | not on the publish whitelist (strict schema)<br>raw bearer tokens | only sha256 hashes stored (/wos/tokens); raw token exists nowhere server-side<br><i>Generated 2026-07-06 from post-merge repo state (docs/DATA_MODEL.md).</i>"]
+  end
+
+  %% panel 1: graph relationships (elbow arrows, labels match the Lucid edges)
+  trip -- "FIRST" --> loc1
+  trip -- "INCLUDES - one per event" --> photo
+  loc1 -- "NEXT {dtSec}" --> photo
+  photo -- "NEXT" --> note
+  note -- "NEXT" --> loc2
+  loc1 -- "TRACK {dtSec, meters}" --> loc2
+  photo -- "AT - nearest fix" --> loc1
+  trip -- "COVERS" --> day
+  loc1 -- "ON - every event" --> day
+  stay -- "ON" --> day
+
+  %% panel 2: publish path
+  s3b -- "origin (OAC)" --> cf
+  cf -- "serves" --> friend
+
+  %% TRACK edge is green (the geo spine), matching the Lucid page
+  linkStyle 5 stroke:#2E7D32,stroke-width:2px
+
+  %% invisible links: position legend + logo right of the graph, tables right of the
+  %% browser, stack the legend swatches vertically, stack the panels top to bottom
+  loc2 ~~~ leg
+  loc2 ~~~ neo
+  lgTrip ~~~ lgLoc
+  lgLoc ~~~ lgNote
+  lgNote ~~~ lgPhoto
+  lgPhoto ~~~ lgDay
+  lgDay ~~~ lgStay
+  friend ~~~ files
+  files ~~~ idx
+  p1 ~~~ p2
+  p2 ~~~ p3
+
+  classDef tripN fill:#1168BD,stroke:#0B4884,stroke-width:2px,color:#FFFFFF
+  classDef locN fill:#2E7D32,stroke:#1B5E20,stroke-width:2px,color:#FFFFFF
+  classDef noteN fill:#F9A825,stroke:#B37D0E,stroke-width:2px,color:#000000
+  classDef photoN fill:#6A1B9A,stroke:#4A148C,stroke-width:2px,color:#FFFFFF
+  classDef dayN fill:#757575,stroke:#424242,stroke-width:2px,color:#FFFFFF
+  classDef stayN fill:#EF6C00,stroke:#B25000,stroke-width:2px,color:#FFFFFF
+
+  class trip,lgTrip tripN
+  class loc1,loc2,lgLoc locN
+  class note,lgNote noteN
+  class photo,lgPhoto photoN
+  class day,lgDay dayN
+  class stay,lgStay stayN
+
+  style p1 fill:#FCFCFC,stroke:#666666,stroke-width:2px
+  style p2 fill:#FCFCFC,stroke:#666666,stroke-width:2px
+  style p3 fill:#FCFCFC,stroke:#666666,stroke-width:2px
+  style leg fill:#FFFFFF,stroke:#6C8EBF,stroke-width:1px
+  style friend fill:#D5E8D4,stroke:#82B366,stroke-width:2px
+  style files fill:#DAE8FC,stroke:#6C8EBF,stroke-width:2px,text-align:left
+  style idx fill:#FFF9C4,stroke:#C9A227,stroke-width:2px,text-align:left
+  style priv fill:#F8CECC,stroke:#B85450,stroke-width:2px,text-align:left

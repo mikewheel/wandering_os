@@ -81,7 +81,7 @@ flowchart LR
   BOT --> INB[("DynamoDB inbox")]
   IB -->|"GET /v1/consume"| CAPI["consume λ"] --> INB
 
-  NEP --> MCP["MCP server λ (always-on)"] --> FR["Friends' AI clients"]
+  NEP --> MCP["MCP server λ (always-on)"] -->|"via CloudFront /mcp"| FR["Friends' AI clients"]
   NEP --> PUB["publisher (final pass)"] --> WEB
   WEB --> BLOG
   WEB --> FRW["Friends' browsers"]
@@ -95,11 +95,11 @@ flowchart LR
 wandering-os/
 ├── CLAUDE.md                # §16.2
 ├── docs/PRD.md              # this file
-├── .github/workflows/       # backend.yml · web.yml · flink.yml · app.yml (§13)
+├── .github/workflows/       # {backend,web,flink}-{ci,deploy}.yml · app-ci.yml (§13)
 ├── app/                     # SwiftUI app (WB-1)
 ├── infra/                   # CDK, TypeScript — stacks in §5.1
 ├── services/
-│   ├── shared/              # zod event schema, kafka client, neptune client, auth, zones
+│   ├── shared/              # zod event schema, kafka client, dual-dialect graph client (aura default | neptune), auth, zones
 │   ├── api/                 # produce, consume, privacy-zones handlers
 │   ├── graph-writer/        # ESM consumer + splice logic
 │   ├── archiver/            # ESM consumer → S3
@@ -119,7 +119,7 @@ wandering-os/
 
 ### 3.1 Transport
 
-`POST /v1/produce` as `multipart/form-data` — parts: `event` (JSON envelope) **or** `events` (JSON array, batch, no attachments), plus optional `attachment` (binary, content-type + filename). Auth: `Authorization: Bearer <owner-token>`. Responses: `202 {"eventId","duplicate"}` or `4xx {"error":"short actionable reason"}` (rendered verbatim in the app's "Last error"). **Attachment hard cap 4 MB** (API GW→Lambda ~6 MB sync payload minus base64 inflation); the app compresses photos to ≤ ~2 MB by default (D-1, §4.4).
+`POST /v1/produce` as `multipart/form-data` — parts: `event` (JSON envelope) **or** `events` (JSON array, batch, no attachments), plus optional `attachment` (binary, content-type + filename). Auth: `Authorization: Bearer <owner-token>`. Responses: `202 {"eventId","duplicate","seq"}` (`seq` = the receipt ULID, the ORIGINAL one on duplicates, so idempotent consumers can key follow-up writes on it) or `4xx {"error":"short actionable reason"}` (rendered verbatim in the app's "Last error"). **Attachment hard cap 4 MB** (API GW→Lambda ~6 MB sync payload minus base64 inflation); the app compresses photos to ≤ ~2 MB by default (D-1, §4.4).
 
 ### 3.2 Envelope
 
@@ -127,9 +127,9 @@ wandering-os/
 {
   "schema": 1,
   "eventId": "uuid (client) — idempotency key",
-  "type": "note | location | location_stream | photo | audio | sensor_snapshot |
-           bluetooth | llm_exchange | trip_start | trip_end | trip_summary |
-           bot_reply | stay",
+  "type": "note | location | location_stream | photo | video | audio |
+           sensor_snapshot | bluetooth | llm_exchange | trip_start | trip_end |
+           trip_summary | trip_pause | trip_resume | workout | bot_reply | stay",
   "createdAt": "ISO8601 UTC — capture time, authoritative",
   "tzOffsetMin": -420,
   "tripId": "uuid | null",
@@ -146,6 +146,8 @@ wandering-os/
   }
 }
 ```
+
+`trip_pause`, `trip_resume`, and `workout` are **reserved — no producer emits them yet** (they live in `CANONICAL_TYPES`, `services/shared/src/schema.ts`, so consumers and the publisher whitelist already handle them).
 
 **Back-compat (hard requirement):** the shipped v0.1.0 app sends only `text` + `meta`. The produce λ synthesizes: `eventId = uuidFrom(sha256(rawBody))`, `createdAt` from `meta.timestamp` or receipt time, `tripId` from the ledger's active-trip window, `tzOffsetMin = null`. Keep a captured real payload as a golden test fixture forever.
 
@@ -230,25 +232,7 @@ New tab: WKWebView loading the trip's published URL — **byte-identical to what
 
 One-time prerequisites: (1) Xcode signed into the Apple ID, team selected under Signing & Capabilities, unique bundle id; (2) iPhone: Settings → Privacy & Security → **Developer Mode** on (reboots); (3) plug in via USB, "Trust This Computer". **Strong recommendation: the paid Apple Developer Program ($99/yr).** A free personal team's provisioning profile **expires after 7 days** — the app stops launching mid-trip until re-flashed — and caps you at 3 sideloaded apps. Paid = 1-year profiles.
 
-```bash
-#!/usr/bin/env bash
-# tools/flash.sh [Debug|Release] — build, install, launch on the connected iPhone
-set -euo pipefail
-SCHEME=WanderingOS; PROJ=app/WanderingOS.xcodeproj; CONFIG=${1:-Release}
-DEVICE=${WOS_DEVICE:-$(xcrun devicectl list devices 2>/dev/null \
-  | awk '/iPhone/ && /connected/ {print $(NF-2); exit}')}
-[ -n "${DEVICE:-}" ] || { echo "No iPhone found. Plug in via USB, trust this Mac, or export WOS_DEVICE=<udid>."; exit 1; }
-xcodebuild -project "$PROJ" -scheme "$SCHEME" -configuration "$CONFIG" \
-  -destination "generic/platform=iOS" -allowProvisioningUpdates \
-  -derivedDataPath build build
-APP="build/Build/Products/${CONFIG}-iphoneos/${SCHEME}.app"
-xcrun devicectl device install app --device "$DEVICE" "$APP"
-BUNDLE_ID=$(defaults read "$(pwd)/$APP/Info" CFBundleIdentifier)
-xcrun devicectl device process launch --device "$DEVICE" "$BUNDLE_ID"
-echo "✈  ${SCHEME} (${CONFIG}) running on ${DEVICE}"
-```
-
-`devicectl` output columns shift between Xcode versions — if the awk misfires, run `xcrun devicectl list devices`, copy the UDID, and `export WOS_DEVICE=<udid>`. Claude Code: also document the manual Xcode fallback (select device in the run destination bar, ⌘R) in `app/README.md`.
+The script itself — [`tools/flash.sh`](../tools/flash.sh) — is the source of truth (an embedded copy here would drift; one already did). In short: `just flash [Debug]` (default Release) auto-detects the connected iPhone via `devicectl` (`export WOS_DEVICE=<udid>` to override), then builds, installs, and launches the app. Troubleshooting and the manual-Xcode fallback (select the device in the run destination bar, ⌘R) live in the script header and [`app/README.md`](../app/README.md).
 
 ### 4.9 Acceptance
 - [ ] Start/End Trip round-trips; all events carry tripId + eventId + tzOffsetMin
@@ -268,11 +252,12 @@ echo "✈  ${SCHEME} (${CONFIG}) running on ${DEVICE}"
 
 | Stack | Contents | Notes |
 |---|---|---|
+| `WosDnsStack` | Route 53 hosted zone (delegated subdomain) + ACM certificate (once `domainReady`) | permanent |
 | `WosCoreStack` | S3 archive+assets buckets, DynamoDB ledger/inbox/zones, SSM params, secrets | permanent |
 | `WosBusStack` | Kafka wiring (per D-2 mode): secrets, ESM configs, DLT | permanent |
 | `WosApiStack` | HTTP API + produce/consume/zones λ | permanent |
 | `WosGraphStack` | graph-writer λ + graph connection secret. `graphMode=aura` (default): **no VPC at all**. `graphMode=neptune`: VPC (2 AZ), Neptune Serverless 1–4 NCU IAM-auth, S3+DDB gateway endpoints | **permanent — always-on (tenet 3)** |
-| `WosMcpStack` | MCP λ (VPC) + Function URL | permanent |
+| `WosMcpStack` | MCP λ + Function URL — no VPC in the default `aura` mode; joins the graph VPC only when `graphMode=neptune` | permanent |
 | `WosBotStack` | responder λ | permanent, ~zero idle |
 | `WosWebStack` | blog bucket + CloudFront, live-publisher + publisher λ | permanent |
 | `WosFlinkStack` | MSF application (JAR from artifacts bucket) | app **started only while a trip is live** (§11) |
@@ -289,7 +274,7 @@ echo "✈  ${SCHEME} (${CONFIG}) running on ${DEVICE}"
 | MSK Serverless | $0.75/cluster-hour ≈ **$547/mo base** before data | Documented trap for personal scale. No. |
 | MSK Provisioned | minimum 3 brokers ≈ $460/mo | No. |
 
-CDK context flag `kafkaMode: confluent | selfhost` selects wiring; both use Lambda **event source mappings** (self-managed-Kafka type; Confluent auth = BASIC_AUTH secret with the API key/secret). Implement `confluent` first.
+CDK context flag `kafkaMode: confluent | selfhost` selects wiring; both use Lambda **event source mappings** (self-managed-Kafka type; Confluent auth = BASIC_AUTH secret with the API key/secret). Implement `confluent` first. **Status:** only `confluent` is implemented — `kafkaMode=selfhost` remains specced-but-unbuilt and throws "not implemented yet" at synth (`infra/lib/config.ts`).
 
 ### 5.3 Topics
 
@@ -402,7 +387,7 @@ RETURN s.lat, s.lon, s.durationMin ORDER BY s.durationMin DESC;
 ## 7. WB-4 — MCP server (always-on)
 
 ### 7.1 Deployment & auth
-`@modelcontextprotocol/sdk` (TS), streamable HTTP, stateless, one λ behind a Function URL — verify current SDK server patterns at https://docs.claude.com/en/docs_site_map.md before building. Auth: `Authorization: Bearer <friend-token>` (minted by `tools/mint-token.ts`); accept `?token=` for header-less clients. Friend connect instructions in README: `claude mcp add --transport http wandering-os <url> --header "Authorization: Bearer …"`. **Read-only enforced twice.** `graphMode=aura` (default): every MCP query runs inside `session.executeRead` — a read transaction the server itself rejects write clauses in — plus an app-layer denylist (`CREATE|MERGE|DELETE|SET|REMOVE|CALL|LOAD`) for friendly errors. (Full RBAC users are a Business Critical tier feature, so the read transaction is the enforcement primitive on Pro.) `graphMode=neptune`: λ IAM role has only `neptune-db:connect` + `neptune-db:ReadDataViaQuery` (writes die at the engine), plus the same denylist. Inject `LIMIT 200` when absent; 10 s timeout.
+`@modelcontextprotocol/sdk` (TS), streamable HTTP, stateless, one λ behind a Function URL — verify current SDK server patterns at https://docs.claude.com/en/docs_site_map.md before building. Auth: **the MCP is public by default** (`mcpPublic=true`, an explicit owner decision, July 2026 — trip data is published on purpose, and reads are already scrubbed per §7.3); tokenless requests are served at the `public` tier. Friend tokens (`Authorization: Bearer <friend-token>`, minted by `tools/mint-token.ts`; `?token=` accepted for header-less clients) mark a **trusted tier** for future features, not a requirement. Friend connect instructions in README: `claude mcp add --transport http wandering-os <url> --header "Authorization: Bearer …"`. **Read-only enforced twice.** `graphMode=aura` (default): every MCP query runs inside `session.executeRead` — a read transaction the server itself rejects write clauses in — plus an app-layer denylist (`CREATE|MERGE|DELETE|SET|REMOVE|CALL|LOAD`) for friendly errors. (Full RBAC users are a Business Critical tier feature, so the read transaction is the enforcement primitive on Pro.) `graphMode=neptune`: λ IAM role has only `neptune-db:connect` + `neptune-db:ReadDataViaQuery` (writes die at the engine), plus the same denylist. Inject `LIMIT 200` when absent; 10 s timeout.
 
 ### 7.2 Tools & resources
 
@@ -459,7 +444,7 @@ Trigger only via graph-writer; never on `bot_reply`; 30 replies/day (SSM); conte
 Vite + React + TS in `web/`; **MapLibre GL JS** with the OpenFreeMap `liberty` style (`https://tiles.openfreemap.org/styles/liberty` — no key; style URL config-swappable, OSM raster fallback). Hosted from `WosWebStack` at `/trips/<slug>/`. Claude Code: apply the frontend-design skill — dark, editorial, map-forward; not a component-library default.
 
 ### 9.2 Publisher (final pass) — `just publish --trip <id>`
-Pull from Neptune (S3+ledger fallback so publishing never *requires* the graph); route = TRACK Geos → GeoJSON simplified ≤ 2,000 pts, **zones scrubbed**; assets re-encoded with sharp (docker bundling; jimp fallback flag) — **EXIF fully stripped by re-encode** (iPhone JPEGs embed GPS + serials), 1600 px web + 320 px thumb; emit `data.json`:
+Pull from the graph (AuraDB by default, D-3; S3+ledger fallback so publishing never *requires* it); route = TRACK Geos → GeoJSON simplified ≤ 2,000 pts, **zones scrubbed**; assets re-encoded with sharp (docker bundling; jimp fallback flag) — **EXIF fully stripped by re-encode** (iPhone JPEGs embed GPS + serials), 1600 px web + 320 px thumb; emit `data.json`:
 
 ```json
 { "trip":   {"id","name","startedAt","endedAt","summary","status",
@@ -610,23 +595,28 @@ The bridge for not-so-AI-forward friends is **zero blank-page**: the top eight s
 
 ## 13. CI/CD — GitHub Actions (per-component, path-filtered)
 
-Bootstrap once: deploy `WosCiStack` (GitHub OIDC provider + a deploy role trust-scoped to `repo:mike/wandering-os:ref:refs/heads/main`) — **no long-lived AWS keys in GitHub.** All workflows: `concurrency: {group: <name>, cancel-in-progress: false}`; deploys gated to `main` with `environment: prod`.
+Bootstrap once: deploy `WosCiStack` (GitHub OIDC provider + a deploy role trust-scoped to `repo:mike/wandering-os:ref:refs/heads/main` and `repo:mike/wandering-os:environment:prod`) — **no long-lived AWS keys in GitHub.** Each component splits into a **CI** workflow (`*-ci.yml`, auto on `pull_request` + push to `main`) and, where it deploys, a **manual** deploy workflow (`*-deploy.yml`, `workflow_dispatch` only, dispatched against `main`). All workflows: `concurrency: {group: <name>, cancel-in-progress: false}`; deploy workflows keep `environment: prod` and a `github.ref == 'refs/heads/main'` guard, so a stray dispatch on a feature branch is skipped, not shipped. **Routine changes no longer auto-deploy on merge** — an operator dispatches the deploy workflow when ready (there is one shared environment).
 
-| Workflow | `paths:` | PR jobs | `main` jobs |
-|---|---|---|---|
-| `backend.yml` | `services/**`, `infra/**` | workspace tests + coverage gates, `cdk synth` | OIDC assume → `cdk deploy --all --require-approval never` → post-deploy smoke (§15) |
-| `web.yml` | `web/**` | vitest + Playwright vs fixtures, build | build → `aws s3 sync` → CloudFront invalidation |
-| `flink.yml` | `flink/**` | `gradle test` (MiniCluster) | `gradle shadowJar` → upload to artifacts bucket (MSF picks up on next `live-up`) |
-| `app.yml` | `app/**` | `xcodebuild test` on `macos-latest` (iPhone simulator destination) — CI only, no signing | – (device deploys are local via `tools/flash.sh`) |
+| Workflow file | Trigger | Jobs |
+|---|---|---|
+| `backend-ci.yml` | PR + push `main` (`services/**`, `infra/**`, `tools/**`, `package.json`) | workspace tests + coverage gates, `cdk synth` |
+| `backend-deploy.yml` | `workflow_dispatch` (manual, dispatched against `main`) | OIDC assume → preserve stored Confluent bootstrap → `cdk deploy --all --require-approval never` → post-deploy smoke (§15) |
+| `web-ci.yml` | PR + push `main` (`web/**`) | vitest + Playwright vs fixtures, build |
+| `web-deploy.yml` | `workflow_dispatch` (manual) | build → `aws s3 sync` → CloudFront invalidation |
+| `flink-ci.yml` | PR + push `main` (`flink/**`) | `gradle test` (MiniCluster) |
+| `flink-deploy.yml` | `workflow_dispatch` (manual) | `gradle shadowJar` → upload to artifacts bucket (MSF picks up on next `live-up`) |
+| `app-ci.yml` | PR + push `main` (`app/**`) | `xcodebuild build + test` on `macos-latest` — CI only, no signing; device deploys are local via `tools/flash.sh` |
 
-Illustrative header (pattern for all four):
+Illustrative pattern — a CI file (auto) and its deploy file (manual):
 
 ```yaml
-name: backend
+# backend-ci.yml — runs on every PR and push to main
+name: backend · CI (test + cdk synth)
 on:
-  pull_request: { paths: ["services/**", "infra/**"] }
-  push: { branches: [main], paths: ["services/**", "infra/**"] }
-permissions: { id-token: write, contents: read }
+  pull_request: { paths: ["services/**", "infra/**", ".github/workflows/backend-ci.yml"] }
+  push: { branches: [main], paths: ["services/**", "infra/**", ".github/workflows/backend-ci.yml"] }
+permissions: { contents: read }
+concurrency: { group: backend-ci, cancel-in-progress: false }
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -637,9 +627,17 @@ jobs:
       - run: npm ci && npm test --workspaces -- --coverage
       - run: npx cdk synth --quiet
         working-directory: infra
+```
+
+```yaml
+# backend-deploy.yml — manual only; dispatched against main (gh workflow run backend-deploy.yml --ref main)
+name: backend · DEPLOY (cdk deploy → prod)
+on: { workflow_dispatch: {} }
+permissions: { id-token: write, contents: read }
+concurrency: { group: backend-deploy, cancel-in-progress: false }
+jobs:
   deploy:
-    if: github.ref == 'refs/heads/main'
-    needs: test
+    if: github.ref == 'refs/heads/main' && vars.WOS_DEPLOY_ROLE != ''
     environment: prod
     runs-on: ubuntu-latest
     steps:
@@ -674,7 +672,7 @@ jobs:
 | Event contract | vitest + zod | **Golden fixtures**: real captured v0.1.0 payloads (location, stream, photo, note) parse forever; synthesized eventId is stable |
 | Produce/consume λ | vitest + `aws-sdk-client-mock` | multipart golden files; 4 MB boundary → 413 wording; duplicate → single Kafka record; token roles |
 | Kafka path | **testcontainers (Redpanda)** | produce→consume round-trip; **duplicate-delivery test for every consumer** (at-least-once is a promise the tests must cash); DLT routing on poison message |
-| graph-writer | integration vs the real always-on cluster (`test-` tripId prefix + teardown) | fast path; **property-based splice test**: N events, random insertion order → NEXT and TRACK chains ≡ sorted order, FIRST correct, AT re-anchored; Day bucketing across tz boundaries; Neptune openCypher dialect assertions |
+| graph-writer | integration vs an ephemeral Neo4j testcontainer (`WOS_GRAPH_URI` optionally points a run at an external graph — `test-` tripId prefix + teardown) | fast path; **property-based splice test**: N events, random insertion order → NEXT and TRACK chains ≡ sorted order, FIRST correct, AT re-anchored; Day bucketing across tz boundaries; Neptune openCypher dialect assertions |
 | Scrubbing | vitest + `exiftool` in CI | zone interior/boundary/exterior points; retroactive zone applies to pre-zone fixes; published asset has zero GPS EXIF (shell out to exiftool and assert) |
 | Bot | vitest, mocked Anthropic | trigger parsing; loop guard; image downscale path; interview gap-finder on a fixture trip |
 | MCP | integration | read-only denylist + IAM rejection; LIMIT injection; privacy filter inside `query_graph` rows |
@@ -700,8 +698,10 @@ Steady-month scenarios, default lean config (**Aura Pro 1 GB + Confluent Basic +
 | Flink (MSF): $0.11/KPU-hr × 2-KPU min, per-second billing | ~$5.30/live-day | same |
 | API GW + λ + DynamoDB + S3 | < $4 | ~$5–10 (MCP invocations, ledger reads) |
 | CloudFront + AWS egress | ~$0 (inside free tiers) | ~$1–5 (presigned S3 image pulls by agents — see 16.5) |
+| Route 53 hosted zone (WosDnsStack; ACM certs free) | ~$0.50 | ~$0.50 |
+| WAF web ACL + `/mcp` rate rule (WosWebStack) | ~$6 | ~$6 (+$0.60/M req) |
 | Anthropic API (owner-triggered only) | ~$1–3 | ~$1–3 |
-| **Total** | **~$72–85** + live-days | **~$78–100** + live-days |
+| **Total** | **~$79–92** + live-days | **~$85–107** + live-days |
 
 For comparison, the v1.1 spec with Neptune Serverless runs ~$20–35/mo higher at the floor, and Neptune's usage-priced NCUs can *scale up* under a viral agent swarm (more cost), where Aura's fixed capacity degrades gracefully (more latency). For a personal blog, "slow for an afternoon" is the better failure mode than "surprise bill."
 
@@ -766,7 +766,7 @@ Rule of thumb: at KB envelopes and ≤ 2 MB compressed photos, transfer is noise
 
 ### 16.8 Security
 
-32-byte random tokens stored as SHA-256 hashes in SSM; owner vs friend roles; friends reach only the MCP λ; graph creds (Aura) or IAM auth (Neptune) per D-3; buckets private behind CloudFront OAC; Anthropic + Confluent + Aura credentials in Secrets Manager; no secrets in repo or CDK context; GitHub deploys via OIDC only (routine deploys ship via CI on merge to main; first deploy / break-glass is the `just bootstrap-*` recipes). Ops commands: `just live-up | live-down | replay | publish --trip | mint-token | cost-report | flash`. One structured JSON logger in `services/shared`.
+32-byte random tokens stored as SHA-256 hashes in SSM; owner vs friend roles; friends reach only the MCP λ; graph creds (Aura) or IAM auth (Neptune) per D-3; buckets private behind CloudFront OAC; Anthropic + Confluent + Aura credentials in Secrets Manager; no secrets in repo or CDK context; GitHub deploys via OIDC only (routine deploys are a manual `workflow_dispatch` of the `*-deploy.yml` workflow against main — CI on merge only runs tests, not deploys; first deploy / break-glass is the `just bootstrap-*` recipes). Ops commands: `just live-up | live-down | replay | publish --trip | mint-token | cost-report | flash`. One structured JSON logger in `services/shared`.
 
 ---
 
@@ -785,6 +785,8 @@ Acceptance: airplane-mode day → captions/chapters queue and drain intact on re
 ---
 
 ## 18. Claude Code run plan
+
+*Historical record: this is the build plan the repo was constructed from — the sessions have run and the artifacts below (including the CLAUDE.md starter) have since diverged from the live files. Kept for provenance; not maintained.*
 
 ### 18.1 Session order
 
@@ -841,7 +843,7 @@ read the relevant work-block section plus §2–§3 before any task.
 - Swift: match existing app style; SwiftUI + SwiftData; no new deps unasked.
 
 ## Commands
-Deploy: just bootstrap-* for the first deploy / break-glass (GETTING_STARTED); every change after go-live ships via CI on merge to main.
+Deploy: just bootstrap-* for the first deploy / break-glass (GETTING_STARTED). After go-live, CI (*-ci.yml) runs tests on every PR/push, but deploys are manual — dispatch the *-deploy.yml workflow (e.g. gh workflow run backend-deploy.yml --ref main). No auto-deploy on merge.
 just live-up | live-down | replay | publish --trip <id> | flash
 npm test --workspaces · cd web && npm run dev · ./gradlew -p flink test
 
