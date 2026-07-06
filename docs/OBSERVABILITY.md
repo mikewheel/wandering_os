@@ -16,7 +16,7 @@ Diagram index, sources, and editable Lucid versions: [docs/diagrams](diagrams/RE
 
 ### Logs
 
-Every service Lambda writes single-line JSON to its default CloudWatch log group through one
+Every service Lambda writes single-line JSON to its CloudWatch log group through one
 shared logger, [`createLogger(component)`](../services/shared/src/logger.ts). Each line has
 fixed keys `level`, `component`, `msg`, `time`, plus free-form fields such as `eventId` and
 `tripId` — so CloudWatch Logs Insights queries can filter any log group by component or
@@ -26,32 +26,46 @@ follow a single event across services:
 {"level":"info","component":"graph-writer","msg":"processed","time":"2026-07-05T18:22:11.482Z","eventId":"7f7fdb2e-…","type":"note","tripId":"sf-jun-2026","outcome":"created","topic":"wos.events.v1","offset":1234}
 ```
 
-Log groups follow the Lambda default `/aws/lambda/<function name>`; CloudFormation appends a
-random suffix to each function name, so search the CloudWatch console by the prefix below.
+Since July 2026 every Lambda declares an explicit, CDK-owned log group with 30-day
+retention ([`infra/lib/logging.ts`](../infra/lib/logging.ts)); a synth-time test in
+[`infra/test/synth.test.ts`](../infra/test/synth.test.ts) fails CI if any function lacks
+one or any group is unbounded. These groups are CDK-named — they do **not** follow the
+Lambda default `/aws/lambda/<function name>` — so search the CloudWatch console by the
+stack-plus-construct prefixes below (CloudFormation appends a random suffix to each).
 
-| Component | Log group prefix | Retention |
+One transition caveat. Merging to `main` no longer deploys anything (since July 2026
+deploys are manual workflow dispatches — see [docs/DELIVERY.md](DELIVERY.md)), so until
+the next `backend-deploy` dispatch the live account keeps the old naming: each function
+writes to an auto-created `/aws/lambda/<function name>` group. Those groups kept logs
+forever until July 6, 2026, when their retention was capped at 30 days by hand
+(`aws logs put-retention-policy`). After the dispatch, the functions switch to the
+CDK-owned groups; the old groups stop receiving logs, drain empty within 30 days, and can
+then be deleted.
+
+| Component | Log group prefix (after the next `backend-deploy` dispatch) | Live group until then |
 |---|---|---|
-| Produce API (`produce`) | `/aws/lambda/WosApiStack-ProduceFn` | Never expires |
-| Inbox read API (`consume`) | `/aws/lambda/WosApiStack-ConsumeFn` | Never expires |
-| Privacy zones API (`zones`) | `/aws/lambda/WosApiStack-ZonesFn` | Never expires |
-| Health endpoint | `/aws/lambda/WosApiStack-HealthFn` | Never expires |
-| Archiver (`archiver`) | `/aws/lambda/WosBusStack-ArchiverFn` | Never expires |
-| Graph-writer (`graph-writer`) | `/aws/lambda/WosGraphStack-GraphWriterFn` | Never expires |
-| Live-publisher (`live-publisher`) | `/aws/lambda/WosWebStack-LivePublisherFn` | Never expires |
-| Publisher (`publisher`) | `/aws/lambda/WosWebStack-PublisherFn` | Does not exist yet¹ |
-| Bot responder (`responder`) | `/aws/lambda/WosBotStack-ResponderFn` | Does not exist yet¹ |
-| MCP server (`mcp`) | `/aws/lambda/WosMcpStack-McpFn` | Never expires |
-| Flink job | `WosFlinkStack-MsfLogs…` | 14 days |
+| Produce API (`produce`) | `WosApiStack-ProduceLogs` | `/aws/lambda/WosApiStack-ProduceFn` |
+| Inbox read API (`consume`) | `WosApiStack-ConsumeLogs` | `/aws/lambda/WosApiStack-ConsumeFn` |
+| Privacy zones API (`zones`) | `WosApiStack-ZonesLogs` | `/aws/lambda/WosApiStack-ZonesFn` |
+| Health endpoint | `WosApiStack-HealthLogs` | `/aws/lambda/WosApiStack-HealthFn` |
+| Archiver (`archiver`) | `WosBusStack-ArchiverLogs` | `/aws/lambda/WosBusStack-ArchiverFn` |
+| Graph-writer (`graph-writer`) | `WosGraphStack-GraphWriterLogs` | `/aws/lambda/WosGraphStack-GraphWriterFn` |
+| Live-publisher (`live-publisher`) | `WosWebStack-LivePublisherLogs` | `/aws/lambda/WosWebStack-LivePublisherFn` |
+| Publisher (`publisher`) | `WosWebStack-PublisherLogs` | Does not exist yet¹ |
+| Bot responder (`responder`) | `WosBotStack-ResponderLogs` | Does not exist yet¹ |
+| MCP server (`mcp`) | `WosMcpStack-McpLogs` | `/aws/lambda/WosMcpStack-McpFn` |
+| Flink job | `WosFlinkStack-MsfLogs` (unchanged) | Same |
 
-¹ Lambda creates a log group on first invocation. The publisher and responder have never run
-in production (no trip has been published and no bot job has been produced yet); both paths
-are integration-tested.
+¹ Lambda auto-creates a `/aws/lambda/` group only on first invocation, and neither the
+publisher nor the responder has ever run in production (no trip has been published and no
+bot job has been produced yet); both paths are integration-tested. The CDK-owned groups
+exist from deploy time instead, so after the dispatch "never invoked" looks like an empty
+group (no log streams), not a missing one.
 
-Two things to know about retention. The Flink log group is the only one with an explicit
-retention policy ([`infra/lib/flink-stack.ts`](../infra/lib/flink-stack.ts), two weeks, INFO
-level); every service Lambda keeps logs forever, which is the CloudWatch default, not a
-decision — see the gaps list. And the Flink job's own Java code contains no logger calls, so
-`MsfLogs` shows framework logs (job lifecycle, checkpoints, connector errors) only.
+Retention is 30 days for every group in the table except the Flink group's 14
+([`infra/lib/flink-stack.ts`](../infra/lib/flink-stack.ts), INFO level). And the Flink
+job's own Java code contains no logger calls, so `MsfLogs` shows framework logs (job
+lifecycle, checkpoints, connector errors) only.
 
 ### The seven alarms
 
@@ -126,17 +140,21 @@ endpoint automatically — it is for humans with curl, typically to confirm a de
 
 ### The post-deploy smoke test — the de-facto canary
 
-After every CI deploy, [`tools/src/smoke.ts`](../tools/src/smoke.ts) POSTs a fixture event to
+At the end of every backend deploy — since July 2026 a manual dispatch of the
+`backend-deploy` workflow, not a merge to `main` —
+[`tools/src/smoke.ts`](../tools/src/smoke.ts) POSTs a fixture event to
 `POST /v1/produce`, polls the DynamoDB ledger until the graph-writer stamps `graphedAt` (90-second
 deadline), optionally asserts the event is queryable through the MCP endpoint, then deletes its
-test data ([`.github/workflows/backend.yml`](../.github/workflows/backend.yml)). The ledger row it
+test data ([`.github/workflows/backend-deploy.yml`](../.github/workflows/backend-deploy.yml)). The ledger row it
 polls records each stage's progress independently — `status: "produced"`, then `archivedAt`,
 then `graphedAt` — so a stall tells you exactly which consumer stopped.
 
 This is the closest thing the system has to a canary (a scheduled probe that exercises the
 real path). Two caveats:
 
-- It runs **only on deploy**, not on a schedule. Between merges, nothing probes the pipeline.
+- It runs **only on deploy**, not on a schedule. Between deploys, nothing probes the
+  pipeline — and since deploys became manual dispatches in July 2026, a merge to `main`
+  no longer triggers even this probe.
 - If its GitHub Actions variables go missing, it prints `SMOKE SKIPPED` and the job stays
   green — a deliberate pre-go-live choice that is now a trap worth knowing about.
 
@@ -161,7 +179,9 @@ calls) — bills outside AWS, so those numbers are manual paste-ins from each ve
 
 1. `curl https://api.travel.michaelwheeler.ai/v1/health` — is the API up at all, and on the
    expected `sha`?
-2. Logs: `/aws/lambda/WosApiStack-ProduceFn…`, look for `"msg":"produce failed"` lines (the
+2. Logs: the produce function's log group — `WosApiStack-ProduceLogs…`, or
+   `/aws/lambda/WosApiStack-ProduceFn…` until the next `backend-deploy` dispatch (see
+   [the log-group table](#logs)) — look for `"msg":"produce failed"` lines (the
    `err` field says why — Kafka auth or connectivity, S3, DynamoDB). Payload-validation
    failures return 400 to the app without logging a `produce failed` line.
 3. Alarms: `Api5xxAlarm` state and the underlying 5xx metric on `wos-api`.
@@ -182,7 +202,8 @@ calls) — bills outside AWS, so those numbers are manual paste-ins from each ve
 
 1. Ledger: fetch the row `pk=EV#<eventId>, sk=META` for a recent event. `archivedAt` present
    with `graphedAt` missing isolates the problem to the graph-writer.
-2. Logs: `/aws/lambda/WosGraphStack-GraphWriterFn…` — each `processed` line carries an
+2. Logs: the graph-writer's log group (`WosGraphStack-GraphWriterLogs…`) — each
+   `processed` line carries an
    `outcome` field per event; errors here usually mean AuraDB credentials or connectivity.
 3. Alarm: the graph-writer's `OffsetLagAlarm` (WosGraphStack) confirms whether it is falling
    behind or failing outright.
@@ -192,8 +213,11 @@ calls) — bills outside AWS, so those numbers are manual paste-ins from each ve
 The responder path is integration-tested but has never run in production, so start from
 "did anything reach it at all":
 
-1. Does `/aws/lambda/WosBotStack-ResponderFn…` exist? No log group means the responder has
-   never been invoked — check that an `@bot` event actually reached the pipeline and that the
+1. Has the responder ever been invoked? Until the next `backend-deploy` dispatch, a
+   missing `/aws/lambda/WosBotStack-ResponderFn…` group means it has never run; after
+   the dispatch its `WosBotStack-ResponderLogs…` group exists from deploy time, so look
+   for an empty group (no log streams) instead. If it has never run,
+   check that an `@bot` event actually reached the pipeline and that the
    graph-writer produced a job onto the `wos.bot.jobs.v1` topic (the graph-writer, not Flink,
    republishes `@bot` events there; look for its `processed` lines on the asking event).
 2. Logs: `job processed` lines with their `outcome` field.
@@ -205,7 +229,8 @@ The responder path is integration-tested but has never run in production, so sta
 
 ### Published pages stale
 
-1. Logs: `/aws/lambda/WosWebStack-LivePublisherFn…` — `debounced` versus `regenerated` lines
+1. Logs: the live-publisher's log group (`WosWebStack-LivePublisherLogs…`) — `debounced`
+   versus `regenerated` lines
    say exactly why nothing changed (regeneration is debounced by `WOS_DEBOUNCE_SEC`, default
    45 seconds).
 2. Ledger: the `TRIP#<id>` publish marker's `lastPublishedAt` shows the last successful write.
@@ -224,23 +249,29 @@ The responder path is integration-tested but has never run in production, so sta
    address directly. A re-subscription for `mbw@mbw.dev` is pending email confirmation;
    verify with `aws sns list-subscriptions-by-topic` — it should show a subscription ARN,
    not `PendingConfirmation`.
-2. **The Flink job cannot reach Kafka (fix in flight).** Verified July 6, 2026: the deployed
-   Flink application's `sasl.username`/`sasl.password` runtime properties were still the
-   `set-after-confluent-signup` placeholders. In that state `just live-up` starts a job that
-   cannot authenticate to Kafka, and with no Flink alarms it fails silently — no derived
-   events, no bot jobs, nothing alerting.
-   [PR #44](https://github.com/mikewheel/basic_event_producer_ios/pull/44) moves the
-   credentials to a startup fetch from Secrets Manager and adds a `live-up` preflight;
-   until it merges and `WosFlinkStack` redeploys, treat live mode as blocked.
+2. **The deployed Flink job cannot reach Kafka (fixed in code July 2026, pending
+   deploy).** [PR #44](https://github.com/mikewheel/basic_event_producer_ios/pull/44)
+   makes the job fetch its Confluent credentials from Secrets Manager at startup, and
+   `just live-up` now preflights the deployed application and refuses to start while
+   placeholder credentials remain — the old silent failure is now a loud one. The live
+   account, however, still runs the pre-merge state: the deployed application's
+   `sasl.username`/`sasl.password` runtime properties were verified to be
+   `set-after-confluent-signup` placeholders on July 6, 2026, and stay that way until
+   both a `backend-deploy` dispatch (rewrites the application's property map to carry
+   the secret ARN) and a `flink-deploy` dispatch (uploads the rebuilt jar) run. Treat
+   live mode as blocked until then.
 3. **Six of the seven alarms are state-only.** The four offset-lag alarms, `DltDepthAlarm`,
    and `Api5xxAlarm` change color in the CloudWatch console and do nothing else. Once the SNS
    topic has a confirmed subscriber, wiring these up is a one-line `addAlarmAction` each.
 4. **No dashboard.** There is no CloudWatch dashboard; assembling the pipeline picture means
    visiting each metric and log group individually. The symptom checklists above are the
    substitute.
-5. **Log retention is undecided.** Service Lambda log groups never expire while the Flink
-   group is trimmed at 14 days. Unbounded log storage is a slow cost leak that contradicts
-   the project's FinOps posture; it needs a retention decision and a CDK change.
+5. **Log retention — fixed July 2026.** Service Lambda log groups used to keep logs
+   forever (the CloudWatch default), a slow cost leak that contradicted the project's
+   FinOps posture. [PR #45](https://github.com/mikewheel/basic_event_producer_ios/pull/45)
+   gives every Lambda an explicit CDK-owned 30-day log group, enforced by a CI-blocking
+   synth test, and the live account's existing groups were capped at 30 days by hand on
+   July 6, 2026 — so nothing unbounded remains even before the next deploy dispatch.
 6. **No tracing.** There is no X-Ray or equivalent; the de-facto correlation mechanism is the
    `eventId` field the shared logger puts on every line, which works but requires manual
    Logs Insights queries across log groups.

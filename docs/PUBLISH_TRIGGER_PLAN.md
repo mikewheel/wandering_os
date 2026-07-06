@@ -48,7 +48,7 @@ publisher λ we already deploy:
 
 ## Step 1 — TripsFn handler (~0.5 day)
 
-New owner-only handler [`services/api/src/trips.ts`](../services/api/src/trips.ts),
+New owner-only handler `services/api/src/trips.ts` (proposed, does not exist yet),
 modelled on [`zones.ts`](../services/api/src/zones.ts) (the reference owner-only
 route):
 

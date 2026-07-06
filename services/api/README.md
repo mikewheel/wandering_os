@@ -17,7 +17,7 @@ The interface, at a glance:
 Commands:
 
 - Test: `cd services/api && npm test` (vitest against in-memory fakes — no AWS account or Docker needed). Type check: `npm run typecheck`.
-- There is nothing to run locally: the handlers deploy as Lambdas through `WosApiStack`, and every change after go-live ships via CI on merge to main.
+- There is nothing to run locally: the handlers deploy as Lambdas through `WosApiStack`. Merging to main runs CI only; shipping is a manual run of the `backend-deploy` GitHub Actions workflow (since July 2026 merges no longer deploy on their own).
 
 ## Routes
 
@@ -46,7 +46,7 @@ The body must be `multipart/form-data` (the standard HTTP encoding for mixed tex
 5. **Ledger row** — a conditional put of `EV#<eventId>` / `META` into the ledger DynamoDB table ([src/ledger.ts](src/ledger.ts)) makes the event idempotent: a repeat POST of the same event is detected here rather than duplicated downstream. If a prior attempt crashed between this put and the Kafka send, the retry finds the row still in status `received` and repairs it — re-producing with the *original* `seq` and `receivedAt` so replays stay byte-identical. `trip_start` / `trip_end` / `trip_summary` events also update the trip state row; `trip_start` and `trip_end` additionally set and clear the active-trip pointer. Each put also writes `gsi1pk`/`gsi1sk` (`TRIP#<tripId>` and the receipt ULID) into the table's global secondary index `gsi1` — note that nothing queries that index yet; it is reserved capacity for listing a trip's events in receipt order.
 6. **Kafka** — the envelope is produced to `wos.events.v1` with an idempotent producer that waits for acknowledgment from all in-sync broker replicas. The message key is the trip id when present, else the device identifier, else the event id, so each trip lands on one partition and is consumed in order. Only then is the ledger row marked `produced`.
 
-The net guarantee is at-least-once delivery with duplicate detection by `eventId`: a duplicate single POST returns `202 {"duplicate": true}` and sends nothing new to Kafka.
+The net guarantee is at-least-once delivery with duplicate detection by `eventId`: a duplicate single POST returns `202` with `duplicate: true` and the *original* `seq`, and sends nothing new to Kafka.
 
 Example — a legacy v0.1.0 photo event with an attachment, exactly as the app sends it:
 
@@ -60,14 +60,16 @@ curl -sS https://api.travel.michaelwheeler.ai/v1/produce \
 Response (`202 Accepted`):
 
 ```json
-{ "eventId": "7c1d2e3f-4a5b-4c6d-8e9f-0a1b2c3d4e5f", "duplicate": false }
+{ "eventId": "7c1d2e3f-4a5b-4c6d-8e9f-0a1b2c3d4e5f", "duplicate": false, "seq": "01JZFG3H4J5K6M7N8P9Q0R1S2T" }
 ```
 
-A batch (`events` part, JSON array) answers `202 {"accepted": 12, "duplicates": 3}` instead.
+`seq` is the receipt ULID stamped in step 3, echoed so a caller can key follow-up writes on a stable receipt id: every `202` for one event id carries the same `seq` — the original one on duplicates. The responder service keys its phone-inbox rows on it; the iOS app ignores it. The field was added in July 2026, so the deployed API starts returning it when the next backend deploy is dispatched.
+
+A batch (`events` part, JSON array) answers `202 {"accepted": 12, "duplicates": 3}` instead — no per-event `seq`.
 
 ## GET /v1/consume — the inbox flow
 
-The phone polls this route for bot replies. The responder service writes each reply into the inbox DynamoDB table under partition key `INBOX` with a ULID sort key, and a 30-day expiry. This handler ([src/consume.ts](src/consume.ts)) queries that partition in ascending order, so pagination is a plain cursor: pass the `nextCursor` from the previous response to get everything newer. `limit` is clamped to 1–50 (default 50). When there is nothing new, `items` is empty and `nextCursor` echoes your cursor, so a poller can keep re-sending the same value.
+The phone polls this route for bot replies. The responder service writes each reply into the inbox DynamoDB table under partition key `INBOX` with a ULID sort key (the reply's receipt `seq`, so a redelivered job overwrites its row instead of duplicating it), and a 30-day expiry. This handler ([src/consume.ts](src/consume.ts)) queries that partition in ascending order, so pagination is a plain cursor: pass the `nextCursor` from the previous response to get everything newer. `limit` is clamped to 1–50 (default 50). When there is nothing new, `items` is empty and `nextCursor` echoes your cursor, so a poller can keep re-sending the same value.
 
 The reply-writing side (the responder Lambda) is integration-tested but has not yet been exercised in production, so as of July 2026 this route has only ever returned empty pages in the live account.
 

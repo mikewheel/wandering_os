@@ -36,8 +36,10 @@ npm test           # vitest; integration tests need Docker (they self-skip witho
 npm run typecheck
 ```
 
-Deployment is CI-only, on merge to main; the Lambda and its event source
-mappings are defined in [infra/lib/graph-stack.ts](../../infra/lib/graph-stack.ts).
+Deployment is never by hand: merging to main runs CI only, and shipping is a
+manual run of the `backend-deploy` GitHub Actions workflow. The Lambda and
+its event source mappings are defined in
+[infra/lib/graph-stack.ts](../../infra/lib/graph-stack.ts).
 
 ## What the graph looks like
 
@@ -125,6 +127,18 @@ after a successful write it stamps `graphedAt`
 the produce pipeline owns `status`, the archiver owns `archivedAt`, this
 writer owns `graphedAt` — so independent consumers never clobber each other.
 
+The stamp is conditioned on the ledger row still existing
+(`attribute_exists(pk)`, added July 2026). An unconditioned update would
+re-create a deleted row as a partial "zombie" holding only the key and
+`graphedAt` — the CI smoke test deletes its fixture row the moment
+`graphedAt` appears, so a duplicate delivery landing after that delete used
+to resurrect it. A late stamp of a deleted row is now dropped and logged;
+any other ledger error still fails the batch so it retries. Replay is
+unaffected: `--reset` re-creates missing rows before the writer stamps them,
+and re-graphing a row-less event is a MERGE no-op
+([test/ledger.test.ts](test/ledger.test.ts)). The deployed function still
+runs the unconditioned stamp until the next backend deploy is dispatched.
+
 Two crash windows around that marker are handled explicitly:
 
 - A crash after the graph transaction but before `markGraphed` redelivers the
@@ -167,9 +181,11 @@ Two things to understand about it:
   breadcrumb for log forensics only. So a replay also re-runs the archiver
   (an idempotent overwrite of identical files) and the live-publisher
   (regenerates identical pages), and with `--reset` any `@bot` event
-  re-produces its bot job. The responder deduplicates the reply *event*, but
-  its write to the phone-facing inbox is not deduplicated the same way, so a
-  replayed bot job can surface the same reply twice in the app.
+  re-produces its bot job. The responder deduplicates both the reply *event*
+  (deterministic reply id) and the phone-facing inbox row (keyed on the
+  reply's receipt `seq` since July 2026), so a replayed bot job converges on
+  the same reply and the same inbox row instead of showing the reply twice
+  in the app.
 
 ## Tests
 

@@ -11,7 +11,7 @@ A published trip page has no server behind it. Publishing means writing JSON and
 The interface, at a glance:
 
 - **Consumes**: the trip graph (Neo4j, read with Cypher queries) as the primary source of a trip's route, stays, and events; the S3 event archive (`WOS_ARCHIVE_BUCKET`) as a fallback that rebuilds the same snapshot from raw event envelopes; the privacy-zones DynamoDB table (`WOS_ZONES_TABLE`); and photo originals from the assets bucket (`WOS_ASSETS_BUCKET`).
-- **Produces**, all under `trips/<tripId>/` in the blog bucket (`WOS_WEB_BUCKET`):
+- **Produces**, per trip under `trips/<tripId>/` in the blog bucket (`WOS_WEB_BUCKET`):
 
 | Key | Content | Cache-Control |
 |---|---|---|
@@ -19,6 +19,11 @@ The interface, at a glance:
 | `live.json` | Status, head event, stats — the file the viewer polls | `no-cache` |
 | `assets/<eventId>.jpg` | 1600 px web JPEG, EXIF stripped | `public, max-age=31536000, immutable` |
 | `assets/<eventId>.thumb.jpg` | 320 px thumbnail, EXIF stripped | `public, max-age=31536000, immutable` |
+
+  It also maintains one bucket-wide file, `trips/index.json` (Cache-Control
+  `public, max-age=30`): the trip listing the viewer's footer switcher reads.
+  Every publish upserts this trip's `{id, name, startedAt, endedAt, status}`
+  entry, newest trip first ([src/tripsIndex.ts](src/tripsIndex.ts)).
 
 - **Triggered by**: a manual Lambda invoke or the CLI — there is no schedule and no Kafka trigger here (that is the live-publisher's job).
 
@@ -39,19 +44,20 @@ The CLI ([tools/src/publish.ts](../../tools/src/publish.ts)) and the Lambda entr
 
 ## What a publish does
 
-`publishTrip` in [src/core.ts](src/core.ts) runs five steps:
+`publishTrip` in [src/core.ts](src/core.ts) runs six steps:
 
 1. **Load the trip snapshot.** [src/source.ts](src/source.ts) defines a provider-agnostic `TripSnapshot` and two ways to build one: from the graph, or from the S3 archive by listing `events/`, reading every archived envelope, and keeping the trip's. A fallback wrapper tries the graph first and falls back to the archive on any failure, so publishing works even with the graph paused (a deliberate cost lever, PRD §16.7).
 2. **Load privacy zones — fresh, every time.** Zones come from the server-side DynamoDB copy, never a cache, so a zone added today retroactively scrubs points captured last month. Both entry points refuse to start without `WOS_ZONES_TABLE`; the scrub is mandatory.
 3. **Scrub, then simplify.** Zone scrubbing ([src/scrub.ts](src/scrub.ts)) runs before route simplification ([src/route.ts](src/route.ts)), so a point inside a zone can never influence which points survive. The route is decimated to at most 2,000 points and all coordinates are rounded to 6 decimals (about 0.1 m).
 4. **Re-encode photos.** Every photo event's original is pulled from the assets bucket and re-encoded with sharp (a Node.js image-processing library): a 1600 px long-edge web JPEG plus a 320 px thumbnail ([src/assets.ts](src/assets.ts)). One corrupt or missing photo logs a warning and publishes the event with `asset: null` — it never sinks the page.
 5. **Write the files.** `data.json` and `live.json` are overwritten with the Cache-Control values above. The whole operation is idempotent: re-running it replaces the same keys with the same content.
+6. **Upsert the trip listing.** The trip's `{id, name, startedAt, endedAt, status}` entry is added to (or refreshed in) the bucket-wide `trips/index.json` ([src/tripsIndex.ts](src/tripsIndex.ts)). The write is skipped when the stored entry is already identical, which keeps a redelivered Kafka batch on the live path a true no-op. A corrupt or foreign index never blocks a publish: valid entries are salvaged one by one, and a dropped entry reappears on that trip's next publish.
 
 A trip with zero publishable events refuses to publish (the core throws) rather than writing an empty page.
 
 ### The output contract
 
-[src/schema.ts](src/schema.ts) defines `data.json` and `live.json` as zod schemas (zod is a TypeScript library that validates data at runtime). They are strict: unknown keys are rejected, which is how device metadata is structurally kept off friend-facing pages. A trimmed real example:
+[src/schema.ts](src/schema.ts) defines `data.json`, `live.json`, and the `trips/index.json` entry as zod schemas (zod is a TypeScript library that validates data at runtime). They are strict: unknown keys are rejected, which is how device metadata is structurally kept off friend-facing pages — and `trips/index.json` is the one file that spans every trip, so a leak there would show on every page. A trimmed real example:
 
 ```json
 {
@@ -114,8 +120,15 @@ Only the event types in `PUBLISHED_EVENT_TYPES` publish: `note`, `photo`, `audio
 
 ## Known issues
 
-- **No per-trip `index.html` is written.** The publisher writes only `data.json`, `live.json`, and `assets/*` under `trips/<tripId>/`. The iOS app's Blog tab builds `<blog URL>/trips/<tripId>/` for the active trip ([BlogView.swift](../../app/BasicEventProducer/Features/Blog/BlogView.swift)), but nothing serves at that path: CloudFront's `defaultRootObject` applies only at the site root and there is no 403/404 fallback to the viewer, so the URL returns an S3 error XML document. The viewer actually selects trips with the `?trip=trips/<id>` query parameter. Not yet observed in production only because no trip has been published; the fix needs a decision between changing the app's URL, adding a CloudFront error response, and publishing a per-trip index file.
-- **The EXIF-strip proof silently skips in CI.** No CI workflow installs exiftool, so [test/assets.exif.test.ts](test/assets.exif.test.ts) self-skips there (the comment in the test claiming CI installs `libimage-exiftool-perl` is stale). The strip is proven on any developer machine with exiftool installed; adding the package to the backend workflow's test job would restore the CI guarantee PRD §15 calls for.
+- **Resolved (July 2026): `trips/<tripId>/` URLs returned an S3 error document.** The publisher writes no per-trip `index.html`, so nothing used to serve at the path the iOS app's Blog tab linked to. Two fixes closed it: the app now builds `?trip=trips/<tripId>` links ([BlogURL.swift](../../app/BasicEventProducer/Features/Blog/BlogURL.swift)), and a CloudFront function rewrites path-style `/trips/<tripId>/` requests to the viewer, which reads the trip id from the path ([infra/lib/web-stack.ts](../../infra/lib/web-stack.ts)). There is still no per-trip `index.html`, and none is needed.
+- **Resolved (July 2026): the EXIF-strip proof used to skip silently in CI.** No workflow installed exiftool, so [test/assets.exif.test.ts](test/assets.exif.test.ts) self-skipped there. The backend CI workflow now installs `libimage-exiftool-perl` before running tests ([.github/workflows/backend-ci.yml](../../.github/workflows/backend-ci.yml)), so the strip is proven on every backend CI run, as PRD §15 calls for.
+
+## Future work
+
+Two owner-control features around this publisher are written up as plans — proposals only, no code behind either:
+
+- [docs/PUBLISH_TRIGGER_PLAN.md](../../docs/PUBLISH_TRIGGER_PLAN.md) — an owner-only `POST /v1/trips/{tripId}/publish` API route that invokes this Lambda asynchronously, so the final pass can be fired from the phone instead of a laptop.
+- [docs/UNPUBLISH_PLAN.md](../../docs/UNPUBLISH_PLAN.md) — trip takedown: a ledger-backed `visibility` flag this publisher would honor by refusing to republish hidden trips and deleting their files from the blog bucket.
 
 ## Where to look next
 

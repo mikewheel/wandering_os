@@ -38,10 +38,11 @@ npm test            # vitest — no AWS, no Docker, no real API key needed
 npm run typecheck
 ```
 
-There is no local end-to-end runner for this service; it deploys via CI on
-merge to main (first deploy via the `just bootstrap-*` scripts). Running it
-for real needs AWS, Confluent Kafka, the graph database, and a funded
-Anthropic API key.
+There is no local end-to-end runner for this service. Merging to main runs
+CI only; shipping is a manual run of the `backend-deploy` GitHub Actions
+workflow (first deploy via the `just bootstrap-*` scripts). Running it for
+real needs AWS, Confluent Kafka, the graph database, and a funded Anthropic
+API key.
 
 ## The full loop
 
@@ -177,8 +178,15 @@ The reply is packaged as a normal event envelope — `type: "bot_reply"`, with
    system, so the bot's reply gets archived to S3, graphed, and published
    exactly like a phone-authored event.
 2. **An inbox row for the phone.** An item
-   `{pk: 'INBOX', sk: <ULID>, envelope, ttl}` with a 30-day expiry is written
-   to the DynamoDB inbox table. The iOS app polls
+   `{pk: 'INBOX', sk: <receipt seq>, envelope, ttl}` with a 30-day expiry is
+   written to the DynamoDB inbox table. The sort key is the ULID `seq` the
+   produce API assigned the reply at receipt and echoed in its `202`
+   response — stable across redeliveries (a duplicate produce echoes the
+   original `seq`), so a retried job overwrites the same row instead of
+   adding a second reply card (fixed July 2026, see
+   [Known issues](#known-issues)). A produce response without a valid `seq`
+   throws, so the batch retries — the emitter never falls back to a fresh
+   key. The iOS app polls
    `GET /v1/consume?cursor=<ulid>` ([`services/api/src/consume.ts`](../api/src/consume.ts))
    on foreground, shortly after each send, and every 2 minutes during an
    active trip.
@@ -202,10 +210,11 @@ the loop:
   delivered again (or the Lambda crashes between the produce call and the
   inbox write), the retry produces the same reply event — identical apart
   from a fresh `createdAt` — so the produce API's ledger, which dedupes on
-  `eventId`, answers `duplicate: true` and nothing is double-counted
-  downstream. See the duplicate-delivery test in
-  [`test/handler.test.ts`](test/handler.test.ts) — and the inbox-side
-  exception under [Known issues](#known-issues).
+  `eventId`, answers `duplicate: true` with the original receipt `seq`, and
+  nothing is double-counted downstream: the inbox put keys on that `seq`, so
+  the retry overwrites the same row. The duplicate-delivery test in
+  [`test/handler.test.ts`](test/handler.test.ts) asserts the same job
+  processed twice leaves exactly one inbox row.
 
 ### Interview mode (no model call)
 
@@ -268,16 +277,17 @@ integration-tested this way; it has not yet been exercised in production.
 
 ## Known issues
 
-- **A redelivered job can show the same reply twice on the phone.** The reply
-  *event* is idempotent (deterministic `eventId`; produce answers
-  `duplicate: true`), but the inbox write in [`src/emit.ts`](src/emit.ts)
-  uses a fresh ULID sort key on every emit — so a redelivered job re-writes
-  the same reply as a new inbox row, and the phone renders two cards. The
-  duplicate-delivery test asserts that the retry produces the same reply
-  `eventId`, not inbox idempotency. Candidate fix: derive the sort key from
-  the reply's `eventId`
-  (or its receipt ULID) so the put becomes a same-key overwrite. This is an
-  open decision, not yet implemented.
+- **Fixed (July 2026): a redelivered job could show the same reply twice on
+  the phone.** The reply *event* was always idempotent (deterministic
+  `eventId`; produce answers `duplicate: true`), but the inbox write in
+  [`src/emit.ts`](src/emit.ts) used a fresh ULID sort key on every emit, so
+  a redelivered Kafka job re-wrote the same reply as a new inbox row and the
+  phone rendered two cards. The sort key is now the reply's ledger receipt
+  `seq`, echoed by `POST /v1/produce` — stable across redeliveries yet still
+  a ULID, so `GET /v1/consume`'s cursor paging keeps working — and the
+  retried put overwrites the same row. A produce response without a valid
+  `seq` throws (the batch retries) rather than falling back to a fresh key.
+  Never observed in production, because the responder has not run there yet.
 
 ## Configuration
 

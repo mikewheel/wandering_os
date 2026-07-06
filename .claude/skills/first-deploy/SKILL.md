@@ -6,7 +6,9 @@ description: Bootstrap Wandering OS into a clean AWS account (first deploy, go-l
 
 Takes a clean AWS account to a fully deployed system: 8 shell scripts in
 `bootstrap/`, run as 9 ordered steps (`bootstrap-ci-vars` runs twice). After
-go-live these are break-glass tools only — routine changes ship via CI on merge.
+go-live these are break-glass tools only — routine changes merge to `main`
+(CI) and ship via a dispatched `*-deploy.yml` workflow (see the
+deploy-a-change skill).
 
 ## Read first
 - docs/GETTING_STARTED.md — the full runbook, including the manual steps: vendor signups (§3: Confluent, AuraDB, Anthropic), the DNS NS record (§4.7), the owner token (§5.1).
@@ -17,7 +19,7 @@ go-live these are break-glass tools only — routine changes ship via CI on merg
 just bootstrap-preflight                                            # read-only toolchain + account check
 just bootstrap-deploy-core                                          # cdk bootstrap; WosCoreStack + WosCiStack
 just bootstrap-ci-vars                                              # stack outputs → GitHub repo variables
-just bootstrap-flink-jar                                            # dispatch flink.yml so the JAR exists first
+just bootstrap-flink-jar                                            # dispatch flink-deploy.yml so the JAR exists first
 just bootstrap-deploy-backend --confluent-bootstrap <server:9092>   # cdk deploy --all
 just bootstrap-ci-vars                                              # again — picks up new outputs
 just bootstrap-secrets                                              # fill Confluent / AuraDB / Anthropic secrets

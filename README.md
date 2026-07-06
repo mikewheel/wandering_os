@@ -60,7 +60,7 @@ Diagram index, sources, and editable Lucid versions: [docs/diagrams](docs/diagra
 | [web/](web/README.md) | Trip viewer (React + MapLibre): linked map, cards, and timeline; live and owner modes |
 | [flink/](flink/README.md) | Stream job (Java): detects stays (places you lingered) and computes live stats while a trip runs |
 | [infra/](infra/README.md) | AWS CDK stacks defining every cloud resource, with cost guardrails |
-| [bootstrap/](bootstrap/README.md) | First-deploy and break-glass scripts (`just bootstrap-*`); every change after go-live ships via CI |
+| [bootstrap/](bootstrap/README.md) | First-deploy and break-glass scripts (`just bootstrap-*`); after go-live, changes ship by dispatching the deploy workflows |
 | [tools/](tools/README.md) | Operator CLIs: replay, retroactive photo import, token admin, device flashing, cost report |
 | [docs/diagrams/](docs/diagrams/README.md) | Rendered architecture diagrams (Mermaid SVGs) and links to the editable Lucid originals |
 
@@ -101,9 +101,12 @@ More prompts and ground rules: [services/mcp/README.md](services/mcp/README.md).
 about (table above). The full product spec is [docs/PRD.md](docs/PRD.md);
 day-to-day operations live in [docs/GETTING_STARTED.md](docs/GETTING_STARTED.md).
 
-**How do I deploy a change?** Merge to `main`; GitHub Actions deploys every
-stack through an OIDC role — there is deliberately no hand-run deploy command.
-First deploy and break-glass use the `just bootstrap-*` scripts in
+**How do I deploy a change?** Merge to `main` (CI runs the tests
+automatically), then dispatch the matching deploy workflow — for example
+`gh workflow run backend-deploy.yml --ref main`. Merging alone deploys
+nothing; there is deliberately no hand-run deploy command either. Details in
+[docs/DELIVERY.md](docs/DELIVERY.md); first deploy and break-glass use the
+`just bootstrap-*` scripts in
 [docs/GETTING_STARTED.md](docs/GETTING_STARTED.md).
 
 **Where are the diagrams?** Rendered SVGs and their editable Lucid sources are
@@ -129,4 +132,8 @@ since July 3, 2026). No real trip has been published yet: the final-pass
 publisher and the `@bot` responder are integration-tested but have not run in
 production. WB-9 (on-device intelligence) is deliberately unbuilt — it needs
 Apple Intelligence hardware (iPhone 15 Pro or newer); the envelope fields it
-would use (`meta.draftCaption`, `meta.tags`) are already reserved.
+would use (`meta.draftCaption`, `meta.tags`) are already reserved. Two owner
+controls — triggering the final-pass publish from the phone, and taking a
+published trip down — are proposals only, no code yet:
+[docs/PUBLISH_TRIGGER_PLAN.md](docs/PUBLISH_TRIGGER_PLAN.md) and
+[docs/UNPUBLISH_PLAN.md](docs/UNPUBLISH_PLAN.md).

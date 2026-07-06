@@ -3,50 +3,94 @@
 This document explains how code gets from a laptop into the running Wandering
 OS system. There are exactly two deploy paths, on purpose: a one-time
 **bootstrap** sequence of shell scripts an operator runs locally for the very
-first deploy (and for break-glass repairs), and four **GitHub Actions
-workflows** that test every pull request; three of them also deploy
-automatically on every merge to `main` (the iOS app never ships through CI). Everything else — local development, starting the paid stream
-job, installing the app on a phone — happens on a laptop and never touches the
-deploy pipeline.
+first deploy (and for break-glass repairs), and three manually dispatched
+**GitHub Actions deploy workflows** for everything after go-live (the iOS app
+never ships through CI). Merging a pull request runs tests only; shipping the
+merged code is a separate, deliberate step. Everything else — local
+development, starting the paid stream job, installing the app on a phone —
+happens on a laptop and never touches the deploy pipeline.
 
-If you remember one rule: **after go-live, merging to `main` is the only way to
-deploy.** There is deliberately no hand-run deploy command (see the
-[FAQ](#faq)).
+If you remember one rule: **after go-live, dispatching a deploy workflow is
+the only way to deploy.** Merging to `main` deploys nothing (it did until
+July 2026 — see [section 2](#2-deploying-is-a-decision)), and there is
+deliberately no hand-run deploy command (see the [FAQ](#faq)).
 
-## 1. The every-merge path
+## 1. The CI path: tests on every pull request and merge
 
-When a pull request merges to `main`, GitHub Actions picks the workflow whose
-path filter matches the changed files and runs it. Each workflow runs its test
-jobs on every pull request; all but the app workflow add a deploy job that runs
-only on `main`.
+Each of the four pipelines (app, backend, web, flink) has a CI workflow that
+runs automatically when a pull request or a push to `main` touches its paths.
+CI gates the merge; it never deploys anything.
 
-![CI delivery pipeline: the four GitHub Actions workflows and what each deploys](diagrams/delivery-ci.svg)
+![CI delivery pipeline: the GitHub Actions workflows and what each stage checks or ships](diagrams/delivery-ci.svg)
 
 Diagram index, sources, and editable Lucid versions: [docs/diagrams](diagrams/README.md)
+(The diagram predates the July 2026 split of each pipeline into a CI workflow
+and a deploy workflow; the stages it shows are otherwise current.)
 
-| Workflow | Triggers on changes to | Test jobs | Deploy job (main only) |
-|---|---|---|---|
-| [backend.yml](../.github/workflows/backend.yml) | `services/**`, `infra/**`, `tools/**`, `package.json` | typecheck, all workspace tests with coverage, `cdk synth` | `cdk deploy --all`, then the post-deploy smoke test |
-| [web.yml](../.github/workflows/web.yml) | `web/**` | unit tests, Playwright end-to-end run, Vite build | sync `web/dist` to the blog S3 bucket, invalidate CloudFront |
-| [flink.yml](../.github/workflows/flink.yml) | `flink/**` | Gradle tests (Java 17) | build the shadow JAR, upload it to the artifacts S3 bucket |
-| [app.yml](../.github/workflows/app.yml) | `app/**` | iOS simulator build + unit tests (macOS runner) | none — CI never deploys the app |
+| Workflow | Triggers on changes to | Blocking checks |
+|---|---|---|
+| [app-ci.yml](../.github/workflows/app-ci.yml) | `app/**` | iOS simulator build + unit tests (macOS runner) |
+| [backend-ci.yml](../.github/workflows/backend-ci.yml) | `services/**`, `infra/**`, `tools/**`, `package.json` | typecheck, all workspace tests with coverage, `cdk synth` |
+| [flink-ci.yml](../.github/workflows/flink-ci.yml) | `flink/**` | Gradle tests (Java 17) |
+| [web-ci.yml](../.github/workflows/web-ci.yml) | `web/**` | unit tests, Playwright end-to-end run, Vite build |
 
-Each workflow also triggers on changes to its own file, and `backend`, `web`,
-and `flink` accept manual `workflow_dispatch` runs (used during first deploy,
-and for redeploys without a code push). All four use concurrency groups with
-`cancel-in-progress: false`, so deploys queue instead of interrupting each
-other.
+Each CI workflow also triggers on changes to its own file. All seven workflows
+(these four plus the three deploy workflows below) use concurrency groups with
+`cancel-in-progress: false`, so runs queue instead of interrupting each other.
 
-### backend.yml — the main deploy
+The largest CI workflow is `backend-ci.yml`: it installs `exiftool` (so the
+EXIF-strip proofs run instead of self-skipping — added July 2026), runs
+`npm run typecheck` and `npm test` across every workspace (with `--coverage`,
+which makes each workspace's declared coverage thresholds actually fail the
+build), then synthesizes the CDK app. CDK is the AWS Cloud Development Kit:
+the infrastructure is TypeScript in [infra/](../infra/) that compiles
+("synthesizes") to CloudFormation templates, so a synth failure blocks the
+merge before anything touches AWS.
 
-The test job runs `npm run typecheck` and `npm test` across every workspace
-(with `--coverage`, which makes each workspace's declared coverage thresholds
-actually fail the build), then synthesizes the CDK app. CDK is the AWS Cloud
-Development Kit: the infrastructure is TypeScript in [infra/](../infra/) that
-compiles ("synthesizes") to CloudFormation templates, so a synth failure blocks
-the merge before anything touches AWS.
+The app pipeline is CI-only by design. The iOS app builds on a macOS runner
+(selecting the newest installed Xcode, because the app's FoundationModels
+framework needs the iOS 26 SDK) and runs its unit tests against a simulator.
+CI never signs or distributes the app. Installing on a real iPhone is a local
+step: `just flash`, which wraps [tools/flash.sh](../tools/flash.sh)
+(`xcodebuild` plus `xcrun devicectl` over USB).
 
-The deploy job then:
+## 2. Deploying is a decision
+
+Until July 2026, the backend, web, and flink pipelines also deployed on every
+push to `main`, so any merge — including pull requests an agent landed —
+shipped straight to the one shared AWS environment. That auto-deploy is gone. Each pipeline that
+ships to AWS now has a separate deploy workflow that runs only when someone
+dispatches it (GitHub's `workflow_dispatch` trigger). Merge freely; deploy
+deliberately.
+
+| Workflow | A dispatched run does |
+|---|---|
+| [backend-deploy.yml](../.github/workflows/backend-deploy.yml) | assume the OIDC deploy role, re-read the Kafka broker address, `cdk deploy --all`, then the post-deploy smoke test |
+| [web-deploy.yml](../.github/workflows/web-deploy.yml) | build the viewer, sync `web/dist` to the blog S3 bucket, invalidate CloudFront |
+| [flink-deploy.yml](../.github/workflows/flink-deploy.yml) | build the shadow JAR, upload it to the artifacts S3 bucket |
+
+To dispatch one, either run
+
+```bash
+gh workflow run backend-deploy.yml --ref main   # or web-deploy.yml / flink-deploy.yml
+```
+
+or use the "Run workflow" button on the workflow's page under the repository's
+Actions tab. Three things to know before you press it:
+
+- **The deploy workflows do not re-run the tests.** Check that the CI runs on
+  `main` are green before dispatching.
+- **A dispatch on any ref other than `main` is skipped, not shipped.** Every
+  deploy job is gated with `if: github.ref == 'refs/heads/main'` (plus the
+  `WOS_DEPLOY_ROLE` guard described in the OIDC section), and a run on `main`
+  is also what the OIDC trust expects.
+- **Merged is not deployed.** Until the matching deploy workflow is
+  dispatched, the AWS account keeps running the code from the last dispatched
+  deploy; merged-but-undeployed changes on `main` are a normal state here.
+
+### backend-deploy.yml — the main deploy
+
+A dispatched run:
 
 1. Assumes the AWS deploy role via OIDC (next section).
 2. Reads the Kafka broker address (Kafka is the event bus at the center of
@@ -61,19 +105,20 @@ The deploy job then:
    CloudFormation stack that changed.
 4. Runs the post-deploy smoke test (below).
 
-### web.yml — the static site
+### web-deploy.yml — the static site
 
 The web viewer is a static Vite + React bundle. Deploying it is a file sync,
 not a CloudFormation change: `aws s3 sync web/dist` to the blog bucket with
 `--delete --exclude "trips/*"`, then a CloudFront cache invalidation.
 CloudFront is the CDN in front of the bucket. The `trips/*` exclusion matters:
 trip pages are written to that prefix by the live-publisher Lambda and by
-`just publish`, not by CI, and the `--delete` sync would wipe them otherwise.
+`just publish`, not by this workflow, and the `--delete` sync would wipe them
+otherwise.
 
-### flink.yml — the stream job artifact
+### flink-deploy.yml — the stream job artifact
 
-On `main`, this builds the shadow JAR (one JAR containing the job plus all its
-dependencies) and uploads it to
+A dispatched run builds the shadow JAR (one JAR containing the job plus all
+its dependencies) and uploads it to
 `s3://$WOS_ARTIFACTS_BUCKET/flink/wos-stream-intelligence-all.jar`. Note what
 this does **not** do: it does not restart anything. The stream job runs on
 Managed Service for Apache Flink (Flink is a stream-processing engine; AWS
@@ -81,15 +126,6 @@ runs it as a managed service). The application loads the JAR from S3 when it
 starts, so a new JAR
 takes effect at the next `just live-up` (or a stop/start cycle if the job is
 already running).
-
-### app.yml — build and test only
-
-The iOS app builds on a macOS runner (selecting the newest installed Xcode,
-because the app's FoundationModels framework needs the iOS 26 SDK) and runs
-its unit tests against a simulator. CI never signs or distributes the app.
-Installing on a real iPhone is a local step: `just flash`, which wraps
-[tools/flash.sh](../tools/flash.sh) (`xcodebuild` plus `xcrun devicectl` over
-USB).
 
 ### The OIDC role: why there are no AWS keys in GitHub
 
@@ -102,7 +138,8 @@ and exchange it for temporary credentials via
 `wos-github-deploy` that accepts exactly two GitHub subjects — jobs on
 `refs/heads/main` and jobs bound to the `prod` GitHub environment (deploy jobs
 use `environment: prod`, which changes the token's subject claim, so both must
-be trusted).
+be trusted). A dispatched deploy run on `main` satisfies that trust; nothing
+about it changed when the deploys became manual in July 2026.
 
 The role is narrow. It can assume the CDK bootstrap roles (CloudFormation does
 the actual resource work), read the one SSM parameter
@@ -131,11 +168,11 @@ yet — as on a fresh repository — the smoke prints `SMOKE SKIPPED` loudly
 rather than failing, so a missing gate is visible without blocking the first
 deploys.
 
-## 2. The first-deploy path
+## 3. The first-deploy path
 
-CI cannot deploy into an empty AWS account: the OIDC role, the artifact
-buckets, and the repo variables CI reads all have to exist first. The
-bootstrap sequence solves that ordering problem. It is 8 shell scripts in
+The deploy workflows cannot deploy into an empty AWS account: the OIDC role,
+the artifact buckets, and the repo variables they read all have to exist
+first. The bootstrap sequence solves that ordering problem. It is 8 shell scripts in
 [bootstrap/](../bootstrap/), run as 9 steps (`bootstrap-ci-vars` runs twice —
 once after the core stacks exist, again after the backend stacks add more
 outputs), each wrapped as a `just bootstrap-*` recipe that prints the next
@@ -145,7 +182,7 @@ step:
 just bootstrap-preflight                                            # read-only toolchain + account check
 just bootstrap-deploy-core                                          # cdk bootstrap; WosCoreStack + WosCiStack (creates the OIDC role)
 just bootstrap-ci-vars                                              # copy stack outputs into GitHub repo variables
-just bootstrap-flink-jar                                            # dispatch flink.yml so the JAR exists before WosFlinkStack
+just bootstrap-flink-jar                                            # dispatch flink-deploy.yml so the JAR exists before WosFlinkStack
 just bootstrap-deploy-backend --confluent-bootstrap <server:9092>   # cdk deploy --all with the broker address
 just bootstrap-ci-vars                                              # pick up the new stack outputs
 just bootstrap-secrets                                              # fill the Confluent / AuraDB / Anthropic secrets
@@ -163,21 +200,22 @@ if you never run it:
   [bootstrap/_common.sh](../bootstrap/_common.sh) refuses to run against any
   AWS account other than the project account (458443189947). A fork must
   export `WOS_ACCOUNT_ID` to point the guard at its own account.
-- **The first Flink JAR ships through CI, not a local build.** Managed Flink
-  validates the JAR's S3 key the moment the application is created, so the
-  JAR must be in the artifacts bucket before `WosFlinkStack` deploys.
-  `bootstrap-flink-jar` dispatches the normal `flink.yml` workflow and waits,
-  which also means the very first JAR is built exactly the way every later one
-  will be.
+- **The first Flink JAR ships through GitHub Actions, not a local build.**
+  Managed Flink validates the JAR's S3 key the moment the application is
+  created, so the JAR must be in the artifacts bucket before `WosFlinkStack`
+  deploys. `bootstrap-flink-jar` dispatches the normal `flink-deploy.yml`
+  workflow and waits, which also means the very first JAR is built exactly the
+  way every later one will be.
 
 After the sequence completes once, the bootstrap scripts are break-glass
-tools; routine changes ship through CI.
+tools; routine changes merge through CI and ship when a deploy workflow is
+dispatched.
 
 ![Operator paths: bootstrap sequence and day-to-day laptop operations](diagrams/delivery-ops.svg)
 
 Diagram index, sources, and editable Lucid versions: [docs/diagrams](diagrams/README.md)
 
-## 3. The laptop paths
+## 4. The laptop paths
 
 ### Day-to-day operations
 
@@ -232,7 +270,7 @@ services tests spin up real Neo4j and Redpanda instances as testcontainers
 through the real handlers. `just test` runs everything; the
 container-dependent tests skip themselves when Docker is not running.
 
-## 4. Where Docker appears
+## 5. Where Docker appears
 
 Docker shows up in exactly two developer-facing places, and nowhere in
 production:
@@ -253,11 +291,12 @@ repo-pinned `esbuild` directly on the machine that deploys.
 ## FAQ
 
 **How do I deploy just the web viewer?**
-Merge a change that only touches `web/**`. The path filters mean only
-[web.yml](../.github/workflows/web.yml) runs: tests, the Playwright run, the
-Vite build, then the S3 sync and CloudFront invalidation. No CloudFormation is
-involved. To redeploy without a code change, run
-`gh workflow run web.yml --ref main`.
+Merge the change (if it only touches `web/**`, the path filters mean only
+[web-ci.yml](../.github/workflows/web-ci.yml) runs: tests, the Playwright run,
+the Vite build), then dispatch
+`gh workflow run web-deploy.yml --ref main` for the S3 sync and CloudFront
+invalidation. No CloudFormation is involved. Redeploying without a code change
+is the same dispatch.
 
 **Why did my deploy reset the Kafka broker address?**
 It cannot anymore, and the history is why the pipeline looks the way it does.
@@ -269,29 +308,32 @@ the `pending-signup` placeholder default. That happened in production on
 July 4, 2026, when the deploy role could not read the parameter and the error
 was swallowed into an empty value. The fix has two parts: the SSM parameter
 `/wos/kafka/bootstrap` is the single source of truth, and every deploy path
-(the CI deploy job and
-[bootstrap/deploy-backend.sh](../bootstrap/deploy-backend.sh)) reads it back
-and re-passes it as context on every deploy. The CI job refuses to deploy on
-any read error other than a genuine first-deploy parameter-not-found; the
-bootstrap script refuses to deploy whenever it cannot obtain a broker value
-from the flag, the environment, or the parameter.
+(the [backend-deploy.yml](../.github/workflows/backend-deploy.yml) workflow
+and [bootstrap/deploy-backend.sh](../bootstrap/deploy-backend.sh)) reads it
+back and re-passes it as context on every deploy. The workflow refuses to
+deploy on any read error other than a genuine first-deploy
+parameter-not-found; the bootstrap script refuses to deploy whenever it cannot
+obtain a broker value from the flag, the environment, or the parameter.
 
 **How do I roll back a bad deploy?**
 There is no automated rollback. The honest procedure: revert the offending
-commit (a `git revert` merged through a pull request), and CI deploys the
-previous code the same way it deployed the bad one. CloudFormation does
+commit (a `git revert` merged through a pull request), then dispatch the
+matching deploy workflow — the same steps that shipped the bug ship the fix,
+and the revert is not live until you dispatch. CloudFormation does
 automatically roll back a stack update that *fails* mid-deploy; the revert
-path is for deploys that succeed but ship a bug. For the web viewer, re-running
-the workflow at the reverted commit fully restores the site, because the sync
-mirrors `web/dist`. For the Flink JAR, the reverted artifact takes effect at
-the next `just live-down` / `just live-up` cycle.
+path is for deploys that succeed but ship a bug. For the web viewer,
+dispatching `web-deploy.yml` after the revert fully restores the site, because
+the sync mirrors `web/dist`. For the Flink JAR, dispatch `flink-deploy.yml`;
+the reverted artifact takes effect at the next `just live-down` /
+`just live-up` cycle.
 
 **Can I run `cdk deploy` from my laptop?**
 No, deliberately. One deploy path per phase: first deploy and break-glass go
 through the guarded, ordered `bootstrap-*` scripts; everything after go-live
-goes through CI and the OIDC role. A hand-run `cdk deploy` would skip the
-account guard and could drift from what CI ships, so the
-[justfile](../justfile) intentionally has no recipe for it.
+goes through the dispatched deploy workflows and the OIDC role. A hand-run
+`cdk deploy` would skip the account guard and could drift from what the
+workflows ship, so the [justfile](../justfile) intentionally has no recipe for
+it.
 
 ## Where to look next
 
@@ -299,8 +341,8 @@ account guard and could drift from what CI ships, so the
   runbook, including the manual vendor and DNS steps.
 - [bootstrap/README.md](../bootstrap/README.md) — per-script detail for the
   bootstrap sequence.
-- [.github/workflows/](../.github/workflows/) — the four workflows themselves;
-  they are short.
+- [.github/workflows/](../.github/workflows/) — the seven workflows themselves
+  (four CI, three deploy); they are short.
 - [infra/lib/ci-stack.ts](../infra/lib/ci-stack.ts) — the OIDC provider and
   the exact permissions of the deploy role.
 - [justfile](../justfile) — the complete command index for operations.

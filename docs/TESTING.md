@@ -33,8 +33,8 @@ The Flink job (`./gradlew -p flink test`) and the iOS app (Xcode) have their
 own runners and are covered at their tour stops. Suites that need Docker or
 the `exiftool` binary detect the dependency and skip themselves when it is
 missing, so the command above always completes on a bare laptop; the skipped
-suites still run in CI (with one exception — see
-[Known issues](#known-issues)).
+suites still run in CI, whose runners have Docker preinstalled and whose
+backend workflow installs `exiftool` (added July 2026).
 
 Two test patterns recur everywhere and are worth naming before the tour:
 
@@ -177,8 +177,9 @@ in production, because no real trip has been published.
 
 - Run: `npm test --workspace services/publisher`
 - Needs: `exiftool` on PATH for the EXIF file (`brew install exiftool`;
-  skips itself otherwise) and Docker for `golden.int.test.ts` (same graph
-  harness and skip rules as stop 4)
+  skips itself otherwise — CI installs it, so the proof always runs there)
+  and Docker for `golden.int.test.ts` (same graph harness and skip rules as
+  stop 4)
 
 ### Stop 7 — MCP scrub tests: the friend-facing privacy boundary
 
@@ -345,52 +346,51 @@ the PRD also lists two Swift files, but no Swift coverage is measured
 anywhere. `infra`, `tools`, and `web` declare no thresholds.
 
 CI enforcement is one flag:
-[.github/workflows/backend.yml](../.github/workflows/backend.yml) runs
+[.github/workflows/backend-ci.yml](../.github/workflows/backend-ci.yml) runs
 `npm test --workspaces --if-present -- --coverage`, and the `--coverage` flag
 is what makes each workspace's declared thresholds fail the build. Declaring
 thresholds without that flag checks nothing — this project learned that the
-hard way, and the comment above the line in `backend.yml` records it.
+hard way, and the comment above the line in `backend-ci.yml` records it.
 
 What blocks a merge, per workflow:
 
 | Workflow | Trigger paths | Blocking checks |
 |---|---|---|
-| [backend.yml](../.github/workflows/backend.yml) | `services/**`, `infra/**`, `tools/**`, `package.json` | typecheck, all workspace tests with coverage thresholds, `cdk synth --quiet` |
-| [web.yml](../.github/workflows/web.yml) | `web/**` | unit tests (`test` job) and Playwright (`e2e` job); deploy needs both green |
-| [flink.yml](../.github/workflows/flink.yml) | `flink/**` | `./gradlew test` (JUnit 5, Java 17) before the JAR is built |
-| [app.yml](../.github/workflows/app.yml) | `app/**` | simulator build, then `xcodebuild test`; no coverage measured |
+| [backend-ci.yml](../.github/workflows/backend-ci.yml) | `services/**`, `infra/**`, `tools/**`, `package.json` | typecheck, all workspace tests with coverage thresholds, `cdk synth --quiet` |
+| [web-ci.yml](../.github/workflows/web-ci.yml) | `web/**` | unit tests (`test` job) and Playwright (`e2e` job) |
+| [flink-ci.yml](../.github/workflows/flink-ci.yml) | `flink/**` | `./gradlew test` (JUnit 5, Java 17) |
+| [app-ci.yml](../.github/workflows/app-ci.yml) | `app/**` | simulator build, then `xcodebuild test`; no coverage measured |
 
-After a merge to main deploys, one final check runs against real AWS: the
-smoke script ([tools/src/smoke.ts](../tools/src/smoke.ts)) POSTs a fixture
-event to the live ingest API, polls the DynamoDB ledger until the
-graph-writer stamps `graphedAt`, optionally asserts the event is visible
-through MCP, and cleans up. It is the only test in the repo that touches a
-deployed environment.
+Deploys are separate, manually dispatched workflows (July 2026 — see
+[docs/DELIVERY.md](DELIVERY.md)) and run no tests of their own, so a green
+`main` is the only test gate a deploy has. At the end of every dispatched
+backend deploy, one final check runs against real AWS: the smoke script
+([tools/src/smoke.ts](../tools/src/smoke.ts)) POSTs a fixture event to the
+live ingest API, polls the DynamoDB ledger until the graph-writer stamps
+`graphedAt`, optionally asserts the event is visible through MCP, and cleans
+up. It is the only test in the repo that touches a deployed environment.
 
 ## Known issues
 
-- **The EXIF-strip gate silently skips in CI.** No workflow installs
-  `exiftool`, so
-  [services/publisher/test/assets.exif.test.ts](../services/publisher/test/assets.exif.test.ts)
-  self-skips on CI runners even though PRD section 15 promises the check runs
-  there, and the comment in the test file claims CI installs the package. The
-  proof currently runs only on developer machines that have `exiftool`
-  installed. The fix is one line in the backend workflow:
-  `sudo apt-get install -y libimage-exiftool-perl`.
-- **The tools EXIF test hardcodes a Homebrew path.**
-  [tools/test/import-photos.exif.test.ts](../tools/test/import-photos.exif.test.ts)
-  looks for exiftool only at `/opt/homebrew/bin/exiftool`, so it can never
-  run on Linux CI or on Macs with a different Homebrew prefix. The publisher's
-  sibling test resolves the binary via `which`; this one should do the same.
-- **A redelivered bot job duplicates the phone's inbox card.** The responder's
-  duplicate-delivery test proves the reply *event* is deduplicated (same event
-  id; produce answers `duplicate: true`), but
-  [services/responder/src/emit.ts](../services/responder/src/emit.ts) writes
-  the companion inbox row under a freshly generated sort key each time, so a
-  second delivery of the same job shows the same reply twice in the app's
-  Inbox. The "duplicates are harmless" guarantee holds for the event pipeline,
-  not for the inbox. Deriving the sort key from the reply's event id would
-  make the write idempotent.
+Two earlier entries here are resolved (fixed July 2026): the EXIF-strip gate
+used to skip silently in CI because no workflow installed `exiftool` — the
+backend CI workflow now installs it (`libimage-exiftool-perl`) before
+`npm test`, so
+[services/publisher/test/assets.exif.test.ts](../services/publisher/test/assets.exif.test.ts)
+runs on every backend CI run as PRD section 15 promises. And
+[tools/test/import-photos.exif.test.ts](../tools/test/import-photos.exif.test.ts)
+used to look for `exiftool` only at the hardcoded macOS path
+`/opt/homebrew/bin/exiftool`; it now resolves the binary from PATH like the
+publisher's sibling test, so it runs anywhere the binary is installed.
+
+A third entry is also resolved (fixed July 2026): a redelivered bot job used
+to duplicate the phone's inbox card, because
+[services/responder/src/emit.ts](../services/responder/src/emit.ts) wrote the
+inbox row under a freshly generated sort key each time. The row is now keyed
+by the reply's ledger receipt `seq`, which `/v1/produce` echoes back — the
+same reply always lands on the same key, so a duplicate delivery overwrites
+instead of duplicating, and the responder's duplicate-delivery tests assert
+exactly that.
 
 ## Where to look next
 

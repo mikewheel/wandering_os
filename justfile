@@ -52,10 +52,11 @@ bootstrap-smoke:
 # Deploying the stacks — one path per phase, on purpose:
 #   • First deploy / break-glass → the `bootstrap-*` recipes above (guarded,
 #     ordered, account-checked). See docs/GETTING_STARTED.md.
-#   • Every change after go-live → merge to main; CI (.github/workflows) runs
-#     `cdk deploy --all` through the OIDC role.
+#   • Every change after go-live → merge to main (CI tests it), then dispatch
+#     the backend-deploy / web-deploy / flink-deploy workflow to ship it
+#     through the OIDC role. Merging alone deploys nothing (docs/DELIVERY.md).
 # No hand-run `cdk deploy` recipe lives here: it would skip the account guard
-# and drift from what CI ships. Use the bootstrap recipes or let CI deploy.
+# and drift from what the deploy workflows ship.
 
 # Start the Flink app for a live trip (billed while running)
 live-up:

@@ -49,6 +49,18 @@ if its audience claim is `sts.amazonaws.com` and its subject claim is one of:
 `environment:prod` as its subject instead of the branch ref.) No fork, no
 other branch, and no other repository can assume it.
 
+Since July 2026 the role is exercised only on demand. Merging to `main` runs
+the test workflows (`app-ci.yml`, `backend-ci.yml`, `web-ci.yml`,
+`flink-ci.yml`) and deploys nothing; a deploy happens when the operator
+dispatches `backend-deploy.yml`, `web-deploy.yml`, or `flink-deploy.yml`
+against `main` (GitHub's `workflow_dispatch` trigger — the "Run workflow"
+button, or `gh workflow run backend-deploy.yml --ref main`). The trust policy
+needed no change: a dispatched run on `main` still presents the
+`refs/heads/main` subject and the `prod` environment. For an assessor this
+means two things: a merge never touches the AWS account by itself, and the
+deployed account can lag `main` — merged code is not running code until the
+next deploy is dispatched.
+
 The role's own permissions are deliberately thin — CloudFormation does the
 real resource work through the standard `cdk-*` bootstrap roles:
 
@@ -77,6 +89,17 @@ granted only what its handler touches:
 | ResponderFn | read `ConfluentSecret` (event source auth); read `AuraSecret`, `AnthropicApiKey`, `OwnerToken` secrets; read/write inbox table; read zones table; read assets bucket; dead-letter to SQS `wos-events-dlt` (calls `POST /v1/produce` over HTTPS as a bearer-token client, not via IAM) |
 | McpFn | read `/wos/tokens`; read `AuraSecret` + `OriginVerify` secrets; read zones table; sign 15-minute S3 GET URLs for the assets bucket |
 
+One machine identity here is not a Lambda: the Flink application
+`wos-stream-intelligence` (Amazon Managed Service for Apache Flink — the paid
+stream job that runs only during live trips) has its own execution role,
+defined in [`infra/lib/flink-stack.ts`](../infra/lib/flink-stack.ts). It can
+read the artifacts bucket (where its JAR lives), read `ConfluentSecret`, and
+write its own log group — nothing else. Since July 2026 the job fetches the
+Kafka credentials from `ConfluentSecret` at startup under this role; its
+application properties carry only the secret's ARN, never the values. (The
+live application still runs the older, value-carrying shape until the next
+deploys are dispatched — see the footnote under Machine credentials.)
+
 ### Machine credentials
 
 All machine secrets live in AWS Secrets Manager (the paid AWS secret store).
@@ -95,7 +118,7 @@ they naturally recycle. The two exceptions are noted in the table.
 
 | Credential | Lives in | Read by | Rotation |
 |---|---|---|---|
-| Confluent Cloud API key (`{username, password}`) | `ConfluentSecret` ([`WosBusStack`](../infra/lib/bus-stack.ts)) | ProduceFn at cold start; every Kafka event source mapping as `BASIC_AUTH` | Secret write. Caveat: the Flink application holds its own copy in its `wos.flink` application properties, which must be updated separately |
+| Confluent Cloud API key (`{username, password}`) | `ConfluentSecret` ([`WosBusStack`](../infra/lib/bus-stack.ts)) | ProduceFn at cold start; every Kafka event source mapping as `BASIC_AUTH`; the Flink job at startup | Secret write. The Flink job reads the secret only at startup, so rotating during a live trip also takes a `just live-down` / `just live-up` restart. (Until July 2026 the Flink application held its own copy of the values in its properties, which rotation had to update separately) |
 | Neo4j AuraDB credentials (`{uri, username, password}`) | `AuraSecret` ([`WosGraphStack`](../infra/lib/graph-stack.ts)) | McpFn, GraphWriterFn, both publishers, ResponderFn — all at cold start | Secret write, no redeploy |
 | Anthropic API key (raw string) | `AnthropicApiKey` ([`WosBotStack`](../infra/lib/bot-stack.ts)) | ResponderFn only | Secret write, no redeploy |
 | Responder's owner token (raw bearer token; its SHA-256 hash also sits in `/wos/tokens`) | `OwnerToken` ([`WosBotStack`](../infra/lib/bot-stack.ts)) | ResponderFn only | `just bootstrap-responder-token`: mints a fresh token, writes the secret, then **redeploys `WosBotStack` to force cold starts**. The previous hash entry stays valid in `/wos/tokens` until revoked |
@@ -117,6 +140,12 @@ Two footnotes for a threat modeler:
   public internet with SASL basic auth using the Confluent key. There is no
   VPC and no private link; the API key is the entire trust boundary for the
   event bus.
+- The Flink secret fetch is merged but not yet live: as of the July 6, 2026
+  survey the deployed Flink application still carries pre-signup placeholder
+  SASL values in its properties, until the next backend and Flink deploys are
+  dispatched. This is safe-by-refusal rather than broken: `just live-up`
+  detects the placeholder shape and refuses to start the job, so the gap
+  cannot produce a running (billing) job that fails to authenticate.
 
 ## 2. The bearer-token system, end to end
 
@@ -282,14 +311,16 @@ friend tokens can leak through URL logs and chat history; and there is no
 per-token rate limit in effect (see Known gaps), so a leaked token can query
 as fast as the per-IP WAF rule allows.
 
-**Confluent API key leak.** Mitigation: the key exists only in Secrets Manager
-(IAM-scoped to the producing and consuming functions) and in the Flink
-application's properties; rotation is one secret write. Residual risk: this is
-the sharpest key in the system. A holder bypasses bearer-token auth entirely —
-they can produce arbitrary events straight onto `wos.events.v1`, which every
-consumer treats as trusted (there is no per-event signing), and can read the
-topic's retained history. Rotation also has a manual step: the Flink
-application's copied SASL properties do not follow the secret.
+**Confluent API key leak.** Mitigation: the key exists only in Secrets
+Manager, IAM-scoped to the producing and consuming functions and the Flink
+execution role (until July 2026 the Flink application's properties held a
+second copy; they now hold only the secret's ARN). Rotation is one secret
+write, plus a restart of the Flink job if it happens to be running, because
+the job reads the secret only at startup. Residual risk: this is the sharpest
+key in the system. A holder bypasses bearer-token auth entirely — they can
+produce arbitrary events straight onto `wos.events.v1`, which every consumer
+treats as trusted (there is no per-event signing), and can read the topic's
+retained history.
 
 **Malicious MCP client.** Mitigation: the toolset is read-only; the
 `query_graph` escape hatch rejects write clauses twice (a guard regex, then
@@ -299,7 +330,7 @@ rule applies; an invalid token never downgrades to anonymous. Residual risk:
 everything the public tier can read is enumerable by design — that is the
 accepted posture; a determined client can still burn Lambda and AuraDB
 capacity inside the rate limits; and the only record of what was queried is
-the Lambda's CloudWatch logs.
+the Lambda's CloudWatch logs, retained for 30 days.
 
 **Replay of a captured produce request.** Mitigation: every hop is TLS, so
 capturing a request requires compromising an endpoint, not the network; and
@@ -325,7 +356,11 @@ trade-offs or pending fixes:
 - **No audit log of MCP queries beyond Lambda logs.** Each request logs the
   caller's role and label to CloudWatch, and rejected `query_graph` attempts
   are logged, but there is no structured, queryable audit trail of who read
-  what.
+  what. The window is also finite: since July 2026 every Lambda log group is
+  capped at 30-day retention (previously the auto-created groups kept logs
+  forever; retention was set directly on the live log groups, and the
+  CloudFormation-owned groups with a CI-blocking synth test land with the
+  next dispatched backend deploy), so this record expires after a month.
 - **The cost-alert SNS topic has no confirmed subscribers** (July 2026
   survey): the $150 billing CloudWatch alarm — the only alarm with an action —
   currently notifies nobody. AWS Budgets emails still reach the operator

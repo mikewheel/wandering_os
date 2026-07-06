@@ -618,7 +618,8 @@ exactly where it left off.
 
 Before starting, `live-up` preflights the Confluent credentials and refuses to
 run while placeholders remain — either placeholder SASL properties on an app
-deployed before the secret-ARN change (fix: merge/deploy latest `main`), or a
+deployed before the secret-ARN change (fix: dispatch the `backend-deploy` and
+`flink-deploy` workflows so the stack update and new JAR both ship), or a
 bus secret still holding its deploy-time placeholder (fix: `just
 bootstrap-secrets`, §4.6). Without the guard the job reaches RUNNING — and
 starts billing — while unable to authenticate to Kafka.

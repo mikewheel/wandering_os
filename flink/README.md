@@ -94,7 +94,7 @@ docker compose -f dev/docker-compose.yml exec redpanda rpk topic consume wos.der
 
 ## How it deploys and runs in production
 
-**Shipping the JAR.** `./gradlew shadowJar` builds a single self-contained ("fat") JAR at `build/libs/wos-stream-intelligence-all.jar`. The [flink workflow](../.github/workflows/flink.yml) runs the tests on every pull request that touches `flink/`; on merge to main it builds the JAR and uploads it to `s3://$WOS_ARTIFACTS_BUCKET/flink/wos-stream-intelligence-all.jar`. The Managed Flink application points at that exact S3 key and loads it fresh on every start, so a new JAR takes effect on the next `just live-up`. The first-ever deploy uses `just bootstrap-flink-jar`, because Managed Flink validates the S3 key the moment CloudFormation creates the application.
+**Shipping the JAR.** `./gradlew shadowJar` builds a single self-contained ("fat") JAR at `build/libs/wos-stream-intelligence-all.jar`. The [flink-ci workflow](../.github/workflows/flink-ci.yml) runs the tests on every pull request and push to main that touches `flink/`. Shipping is separate (since July 2026 merging deploys nothing): a manual dispatch of the [flink-deploy workflow](../.github/workflows/flink-deploy.yml) builds the JAR and uploads it to `s3://$WOS_ARTIFACTS_BUCKET/flink/wos-stream-intelligence-all.jar`. The Managed Flink application points at that exact S3 key and loads it fresh on every start, so a new JAR takes effect on the next `just live-up`. The first-ever deploy uses `just bootstrap-flink-jar`, because Managed Flink validates the S3 key the moment CloudFormation creates the application.
 
 **Starting and stopping.** Managed Flink has two steady states: `READY` (defined but stopped, $0/day) and `RUNNING` (billing). Two scripts bracket each trip:
 
@@ -119,8 +119,9 @@ Precedence, lowest to highest ([JobConfig.java](src/main/java/dev/wanderingos/fl
 | `--group.id` | `WOS_GROUP_ID` | `wos-flink` |
 | `--sasl.username` | `WOS_SASL_USERNAME` | unset |
 | `--sasl.password` | `WOS_SASL_PASSWORD` | unset |
+| `--secret.arn` | `WOS_KAFKA_SECRET_ARN` | unset |
 
-With SASL credentials set, all Kafka clients use SASL_SSL/PLAIN (Confluent Cloud API key auth); without them, plaintext — which is what the local Redpanda expects. The producer is always idempotent with `acks=all`. In production the values come from the `wos.flink` property group defined in [infra/lib/flink-stack.ts](../infra/lib/flink-stack.ts); as of July 6, 2026 the job reads plain runtime properties, not Secrets Manager (PR #44, in flight, replaces the SASL pair with a Secrets Manager fetch — see Known issues).
+With SASL credentials set, all Kafka clients use SASL_SSL/PLAIN (Confluent Cloud API key auth); without them, plaintext — which is what the local Redpanda expects. The producer is always idempotent with `acks=all`. In production the property group carries no SASL values at all: [infra/lib/flink-stack.ts](../infra/lib/flink-stack.ts) sets `secret.arn` to the WosBusStack Confluent secret, and the job fetches `{"username","password"}` from AWS Secrets Manager at startup under its execution role (added July 2026, PR #44). Explicit `sasl.*` values — the local-dev path — win over the secret and skip the fetch. A secret that is not JSON, is missing a key, or still holds the deploy-time placeholder username fails the job at startup with an actionable message instead of a cryptic Kafka authentication error.
 
 ## Design notes
 
@@ -134,16 +135,25 @@ With SASL credentials set, all Kafka clients use SASL_SSL/PLAIN (Confluent Cloud
 
 ## Known issues
 
-- **Kafka credentials for the deployed application.** As surveyed on July 6,
-  2026, the live Managed Flink application's `wos.flink` property group still held the
-  deploy-time placeholders `set-after-confluent-signup` for `sasl.username`
-  and `sasl.password` — in that state `just live-up` starts, and bills for, a
-  job that cannot authenticate to Confluent Cloud. A fix is in flight
-  ([PR #44](https://github.com/mikewheel/basic_event_producer_ios/pull/44)):
-  the job fetches the credentials from the Confluent secret in Secrets
-  Manager at startup (a `secret.arn` property replaces the username/password
-  pair), and `tools/bin/live-up.sh` gains a preflight that refuses to start
-  while placeholders remain. To check which state the deployed app is in:
+- **Kafka credentials for the deployed application — resolved in code July
+  2026 ([PR #44](https://github.com/mikewheel/basic_event_producer_ios/pull/44)).**
+  The `wos.flink` property group used to hold deploy-time placeholder SASL
+  values (`set-after-confluent-signup`) that nothing ever replaced, so `just
+  live-up` started — and billed for — a job that could not authenticate to
+  Confluent Cloud. Now the property group carries `secret.arn` instead, the
+  job fetches the credentials from the Confluent secret in Secrets Manager at
+  startup (see Configuration above), and
+  [tools/bin/live-up.sh](../tools/bin/live-up.sh) preflights both placeholder
+  generations before starting anything: placeholder SASL properties on the
+  deployed application, and a bus secret still holding
+  `pending-confluent-api-key` (fix: `just bootstrap-secrets`).
+
+  The fix is merged but reaches the live account only when the manual deploy
+  workflows are dispatched: `backend-deploy` replaces the property map with
+  `secret.arn`, and `flink-deploy` uploads the JAR that reads it (merging to
+  main runs CI only). As surveyed on July 6, 2026 the deployed application
+  still held the placeholder SASL properties, and it keeps them until those
+  deploys are dispatched. To check which state the deployed application is in:
 
   ```sh
   aws kinesisanalyticsv2 describe-application \
@@ -151,9 +161,8 @@ With SASL credentials set, all Kafka clients use SASL_SSL/PLAIN (Confluent Cloud
     --query 'ApplicationDetail.ApplicationConfigurationDescription.EnvironmentPropertyDescriptions'
   ```
 
-  If the output still shows the placeholder values, merge PR #44 (or set the
-  properties by hand with `aws kinesisanalyticsv2 update-application` —
-  supply all keys, because the update replaces the property group wholesale).
+  `secret.arn` in the output means the fix is deployed; `set-after-confluent-signup`
+  means it is not, and `live-up` will refuse to start until it is.
 
 ## Where to look next
 

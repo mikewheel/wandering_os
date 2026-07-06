@@ -697,15 +697,34 @@ The other row species in the same table:
 
 ### The published files
 
-Both publishers write the same three kinds of object into the blog bucket
-under `trips/<tripId>/`, and CloudFront serves them with per-path cache
-rules:
+Both publishers write the same three kinds of per-trip object into the blog
+bucket under `trips/<tripId>/`, plus one bucket-wide listing, and CloudFront
+serves them with per-path cache rules:
 
 | File | Content | Cache |
 |---|---|---|
 | `data.json` | The full page: trip header, route `LineString`, stays, whitelisted events with asset references (shape shown at the 6:02 p.m. beat; schema in [services/publisher/src/schema.ts](../services/publisher/src/schema.ts)) | 30 seconds |
 | `live.json` | The heartbeat: status, head event, rolling stats | no-cache |
 | `assets/<eventId>.jpg` + `.thumb.jpg` | Re-encoded photos (1600 px / 320 px), EXIF-free | immutable, 1 year |
+| `trips/index.json` (bucket-wide, one file for all trips) | The trip listing the viewer's footer switcher reads — one entry per published trip, upserted on every publish | 30 seconds |
+
+The `trips/index.json` entry the Boston narrative above would produce, as of
+the 9:15 a.m. publish — deliberately the thinnest possible surface, five
+fields and nothing else:
+
+```json
+{
+  "trips": [
+    {
+      "id": "9c2f4a71-…",
+      "name": "Boston · Jul 2026",
+      "startedAt": "2026-07-11T13:14:02.318Z",
+      "endedAt": null,
+      "status": "live"
+    }
+  ]
+}
+```
 
 A real `live.json` — this exact object sits in the production blog bucket
 (checked July 2026) as part of the demo dataset
@@ -723,9 +742,10 @@ that the viewer offers before any real trip is published:
 
 `paceMinPerKm` appears only while the Flink job is emitting stats. All
 coordinates in published files are GeoJSON order (`[lon, lat]`), rounded to
-six decimals. Both schemas are *strict*: unknown keys are rejected outright,
-which structurally guarantees that a new envelope field can never leak onto a
-friend-facing page by accident.
+six decimals. All of these schemas are *strict*: unknown keys are rejected
+outright, which structurally guarantees that a new envelope field can never
+leak onto a friend-facing page by accident — and doubly matters for
+`trips/index.json`, the one published file that spans every trip.
 
 ### The privacy model
 
@@ -743,7 +763,7 @@ inside.
 |---|---|
 | Drop-zone coordinates | On the phone, at capture — never saved, never uploaded. The route gap is deliberate. |
 | Mask-zone coordinates | At every exit: the publisher scrub (before route decimation, so hidden points cannot influence simplification), every MCP tool result, and the bot's prompt context. True values exist only in Kafka, S3, and the graph. |
-| Photo EXIF (GPS, device serial) | The publisher's re-encode discards all metadata; [a test](../services/publisher/test/assets.exif.test.ts) stamps real GPS tags onto a fixture first, then proves the outputs carry none. (The test needs `exiftool` and skips itself when the tool is missing; as of July 2026 CI does not install it, so this proof runs only on machines that have it.) |
+| Photo EXIF (GPS, device serial) | The publisher's re-encode discards all metadata; [a test](../services/publisher/test/assets.exif.test.ts) stamps real GPS tags onto a fixture first, then proves the outputs carry none. (The test needs `exiftool` and skips itself when the tool is missing; since July 2026 the backend CI workflow installs it, so the proof runs on every push.) |
 | Raw video/audio attachments | Never re-encoded, so their embedded metadata survives — MCP therefore presigns them for the owner tier only. |
 | Device metadata (`meta.device`) | Excluded from graph nodes by the property allowlist, and rejected by the strict published-page schemas. It exists only in the S3 archive and on the Kafka bus — owner-only stores. |
 | `llm_exchange` content | Excluded from the publish whitelist as a deliberate decision — adding a type there retroactively exposes it on every republish. |

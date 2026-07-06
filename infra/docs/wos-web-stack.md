@@ -52,6 +52,11 @@ distribution); first-time and break-glass deploys use `just bootstrap-*` (see
 - **CloudFront distribution** with per-path cache behaviors (next section),
   price class 100 (the cheapest edge-location set, free-tier friendly), and
   default root object `index.html`.
+- **CloudFront function `TripDeepLinkFn`** — a few lines of JavaScript that
+  run at the edge on every request matching the two `trips/*` behaviors,
+  making path-style trip links like `/trips/<tripId>/` serve the viewer
+  (details below). Billed per request with a 2-million-per-month free tier
+  and no idle cost, so it needs no PRD §16.1 cost-table entry.
 - **WAF web ACL** with one rate rule (below), attached to the distribution.
 - **Route 53 alias record** pointing `travel.michaelwheeler.ai` at the
   distribution — created only when `domainReady=true` and the
@@ -89,13 +94,38 @@ never change.
 | `mcp*` | MCP Lambda Function URL | disabled; all HTTP methods; HTTPS only | API traffic. CloudFront injects the `x-origin-verify` header and forwards everything from the viewer except the `Host` header |
 | `*/live.json` | blog bucket | disabled | the live-trip heartbeat; every poll must see the newest write |
 | `*/data.json` | blog bucket | 30-second TTL | near-live map data without an origin hit per poll |
+| `trips/index.json` | blog bucket | 30-second TTL | the publisher-maintained trip listing the viewer's footer switcher reads — mutable, so it needs its own carve-out |
+| `trips/*/` | blog bucket | `CACHING_OPTIMIZED` managed policy | trip *pages*: the deep-link function rewrites these to the viewer's `index.html`, which changes on every viewer deploy — so shell caching, never immutable |
 | `trips/*` | blog bucket | up to 365 days | published assets are addressed by event id and never rewritten, so they cache forever |
 | default | blog bucket | `CACHING_OPTIMIZED` managed policy | the web viewer build (HTML, JS, CSS) |
 
-The two JSON patterns are listed before `trips/*` on purpose: a trip's
-`data.json` and `live.json` live under `trips/<tripId>/`, and they must get
-the short TTLs while everything else under that prefix is treated as
-immutable.
+The order is load-bearing: everything mutable under the `trips/` prefix —
+the per-trip JSON files, the bucket-wide `trips/index.json`, and the
+`trips/*/` page URLs — is listed before the immutable `trips/*` catch-all,
+or it would cache for up to a year. The synth test asserts the ordering and
+the policy split ([infra/test/synth.test.ts](../test/synth.test.ts)).
+
+### Path-style trip links
+
+`https://travel.michaelwheeler.ai/trips/<tripId>/` is a viewer *page*, not
+an S3 key — the publishers write no per-trip `index.html`. The
+`TripDeepLinkFn` CloudFront function (added July 2026; the live distribution
+serves it once the next backend deploy is dispatched) is attached as a
+viewer-request function to the `trips/*/` and `trips/*` behaviors: a
+single-segment `/trips/<tripId>/` request is rewritten at the edge to
+`/index.html`, and the viewer reads the trip id back out of the path
+([web/src/config.ts](../../web/src/config.ts)); the slashless
+`/trips/<tripId>` variant gets a 301 redirect to the trailing-slash form,
+query string intact. Real trip files pass through untouched.
+
+This is deliberately not the usual single-page-app fallback that maps
+CloudFront 403/404 errors to `/index.html`: custom error responses are
+distribution-wide, so they would also rewrite `/mcp` errors — WAF rate-limit
+blocks included — into HTML, and turn a missing trip `data.json` into a
+`200` HTML response for the viewer's poller. The synth test pins the
+decision: no custom error responses, no function association on `mcp*`, and
+`trips/*/` listed before `trips/*`
+([infra/test/synth.test.ts](../test/synth.test.ts)).
 
 One deploy-time detail is intentional: the `x-origin-verify` header value is
 baked into the distribution's origin config, because CloudFront cannot read a

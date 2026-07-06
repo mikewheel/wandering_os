@@ -85,11 +85,15 @@ The app is five tabs ([RootView.swift](BasicEventProducer/App/RootView.swift)):
 - **Inbox** — replies from the trip bot, pulled from the consume endpoint and
   rendered as chat cards, with an unread badge on the tab icon.
 - **Blog** — an embedded browser view mirroring the published trip page, with
-  pull-to-refresh and a LIVE badge while a trip is active. The owner token is
-  appended to the URL so the page renders in owner mode
-  ([BlogView.swift](BasicEventProducer/Features/Blog/BlogView.swift)). The
+  pull-to-refresh and a LIVE badge while a trip is active. During a trip the
+  tab loads `<blog base URL>/?trip=trips/<tripId>` — the query parameter the
+  web viewer reads to select a trip — with the owner token appended as a
+  `token=` query parameter so the page renders in owner mode. The URL is
+  built by [BlogURL.swift](BasicEventProducer/Features/Blog/BlogURL.swift)
+  and rendered by
+  [BlogView.swift](BasicEventProducer/Features/Blog/BlogView.swift). The
   publishing pipeline behind this tab is integration-tested but no real trip
-  has been published yet — see [Known issues](#known-issues).
+  has been published yet.
 - **Settings** — the produce/consume/blog URLs, the bearer token, behavior
   toggles (auto-send, attach device context, photo quality, Wi-Fi-only for
   large attachments), the location tracking profile (Stroll / Transit /
@@ -117,9 +121,11 @@ Every capture takes the same path, online or not:
    ride a background `URLSession` so a large upload survives the app being
    suspended.
 3. A 2xx response marks the event `sent`. The production endpoint replies
-   with `{"eventId", "duplicate"}`; `duplicate: true` also counts as success,
-   because the client-minted event UUID is the server's idempotency key — a
-   retried upload of the same event is harmless.
+   with `{"eventId", "duplicate", "seq"}`; `duplicate: true` also counts as
+   success, because the client-minted event UUID is the server's idempotency
+   key — a retried upload of the same event is harmless. The app ignores
+   `seq`, a server-side receipt id used by backend consumers
+   ([services/api](../services/api/README.md)).
 
 Drain rules:
 
@@ -307,6 +313,9 @@ xcodebuild test -project app/BasicEventProducer.xcodeproj \
 UI tests):
 
 - `BatchPolicyTests` — flush at 60 s, at 20 fixes, and on any other capture.
+- `BlogURLTests` — the Blog tab's URL shape: trip selection via the `?trip=`
+  query parameter, token ordering, trailing-slash normalization, and a guard
+  that the path never contains a trip segment.
 - `EnvelopeBuilderTests` — golden JSON snapshot, canonical type names,
   lowercased ids, timezone offsets, batch arrays.
 - `ZoneFilterTests` — circle interior/boundary/exterior, wire round-trip,
@@ -342,19 +351,17 @@ shipping anything real.
 
 ## Known issues
 
-- **The Blog tab's trip URL points at a page that is never published.** During
-  an active trip the tab loads `<blog base URL>/trips/<tripId>/`
-  ([BlogView.swift](BasicEventProducer/Features/Blog/BlogView.swift)), but the
-  publishers only write `data.json`, `live.json`, and `assets/*` under that
-  prefix — no `index.html` — and the CDN has no 403/404 fallback to the site
-  index; the web viewer actually selects trips with a `?trip=trips/<id>` query
-  parameter. Symptom: once a real trip is published, the Blog tab will render
-  a raw S3 AccessDenied/NoSuchKey XML error instead of the trip page. This has
-  never been observed only because no trip has been published yet (the flow is
-  integration-tested, not yet exercised in production). Three candidate fixes,
-  pending a decision: the app builds `<base>/?trip=trips/<id>` instead; the
-  CDN maps 403/404 to `/index.html`; or the publisher writes a per-trip
-  `index.html` redirect.
+- **Fixed (July 2026): the Blog tab's trip URL pointed at a page that is
+  never published.** The tab used to load `<blog base URL>/trips/<tripId>/`,
+  a prefix under which the publishers write only `data.json`, `live.json`,
+  and `assets/*` — no `index.html` — so the first published trip would have
+  rendered a raw S3 error XML instead of the trip page (never observed only
+  because no trip has been published yet). The tab now builds
+  `<base>/?trip=trips/<tripId>`, the query parameter the web viewer reads
+  ([BlogURL.swift](BasicEventProducer/Features/Blog/BlogURL.swift)); the URL
+  shape is pinned by
+  [BlogURLTests](BasicEventProducerTests/BlogURLTests.swift), including a
+  regression guard that the path never contains a trip segment.
 - **Videos over about 4 MB cannot be uploaded.** Photos are downscaled to a
   2048 px JPEG (roughly 1–2 MB) unless you choose Original, but video has no
   equivalent compression or transcoding path. The server rejects attachments

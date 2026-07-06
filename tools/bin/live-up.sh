@@ -55,8 +55,8 @@ if aws kinesisanalyticsv2 describe-application \
   --application-name "$APP_NAME" --region "$REGION" \
   --query "$PROPS_QUERY" --output text 2>/dev/null | grep -q 'set-after-confluent-signup'; then
   echo "live-up: '$APP_NAME' still has placeholder SASL runtime properties (set-after-confluent-signup)." >&2
-  echo "         The job can't authenticate to Confluent. Deploy latest main (the job now reads the" >&2
-  echo "         WosBusStack secret via secret.arn) — merge to main and let CI ship it." >&2
+  echo "         The job can't authenticate to Confluent. The fix is on main (the job reads the" >&2
+  echo "         WosBusStack secret via secret.arn) — dispatch backend-deploy, then flink-deploy." >&2
   exit 1
 fi
 

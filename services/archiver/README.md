@@ -31,7 +31,7 @@ The function never opens a Kafka connection itself. An AWS Lambda **event source
 **Commands**
 
 - Test: `cd services/archiver && npm test` (vitest; the S3 and DynamoDB clients are mocked, so no AWS account or Docker is needed). From the repo root, `npm test --workspaces` runs it with everything else.
-- Deploy: never by hand. Changes ship via CI on merge to `main`; the first-ever deploy of an account uses the `just bootstrap-*` recipes described in [docs/GETTING_STARTED.md](../../docs/GETTING_STARTED.md). The archiver's infrastructure — the function, its event source mapping, and the dead-letter queue — is defined in [infra/lib/bus-stack.ts](../../infra/lib/bus-stack.ts).
+- Deploy: never by hand. Merging to `main` runs CI only; shipping is a manual run of the `backend-deploy` GitHub Actions workflow (since July 2026 merges no longer deploy on their own). The first-ever deploy of an account uses the `just bootstrap-*` recipes described in [docs/GETTING_STARTED.md](../../docs/GETTING_STARTED.md). The archiver's infrastructure — the function, its event source mapping, and the dead-letter queue — is defined in [infra/lib/bus-stack.ts](../../infra/lib/bus-stack.ts).
 
 The entire service is one file, [src/handler.ts](src/handler.ts), plus one test file, [test/handler.test.ts](test/handler.test.ts). That is deliberate: the archiver's value is that it is too simple to fail in interesting ways.
 
@@ -89,7 +89,7 @@ The DynamoDB ledger table holds one row per event (`pk = EV#<eventId>`, `sk = ME
 { "archivedAt": "2026-06-03T20:26:35.120Z", "s3EventKey": "events/2026/06/03/1f2e3d4c-5b6a-4978-8695-a4b3c2d1e0f9/event.json" }
 ```
 
-Field ownership is strict and deliberate: the produce pipeline owns `status`, the graph-writer owns `graphedAt`, and the archiver owns only `archivedAt` and `s3EventKey`. Each writer's update expression touches only its own fields, so all three can stamp the same row concurrently without clobbering each other's progress markers ([src/handler.ts](src/handler.ts)). The stamp is how an operator answers "did event X make it to S3, and where?" with one DynamoDB read instead of an S3 search.
+Field ownership is strict and deliberate: the produce pipeline owns `status`, the graph-writer owns `graphedAt`, and the archiver owns only `archivedAt` and `s3EventKey`. Each writer's update expression touches only its own fields, so all three can stamp the same row concurrently without clobbering each other's progress markers ([src/handler.ts](src/handler.ts)). The stamp is also conditioned on the row still existing (`ConditionExpression: attribute_exists(pk)`, added July 2026): a late stamp aimed at a row that has since been deleted is dropped and logged rather than re-creating the row, while any other DynamoDB error still fails the batch so it retries — see [Known issues](#known-issues) for the history. The stamp is how an operator answers "did event X make it to S3, and where?" with one DynamoDB read instead of an S3 search.
 
 ## Dead letters: the `wos-events-dlt` queue
 
@@ -104,7 +104,7 @@ A naming footnote: [services/shared/src/kafka.ts](../shared/src/kafka.ts) declar
 
 ## Known issues
 
-- **Late stamps can re-create deleted ledger rows.** The `archivedAt`/`s3EventKey` stamp is an unconditioned DynamoDB `UpdateCommand`, and in DynamoDB an unconditioned update creates the item if it does not exist. The CI smoke test deletes its ledger row as soon as `graphedAt` appears, but the archiver is an independent consumer and can stamp after that delete — re-creating a partial "zombie" row holding only `pk`, `sk`, `archivedAt`, and `s3EventKey`. This is harmless (no data is corrupted; the S3 object itself is correct), but such rows do turn up when browsing the table. The candidate fix — add `ConditionExpression: attribute_exists(pk)` to the update in [src/handler.ts](src/handler.ts) and swallow the conditional-check failure, so a stamp aimed at a deleted row is dropped — is an open decision, not yet applied.
+- **Fixed (July 2026): late stamps could re-create deleted ledger rows.** The `archivedAt`/`s3EventKey` stamp used to be an unconditioned DynamoDB `UpdateCommand`, and in DynamoDB an unconditioned update creates the item if it does not exist. The CI smoke test deletes its ledger row as soon as `graphedAt` appears, but the archiver is an independent consumer and could stamp after that delete — re-creating a partial "zombie" row holding only `pk`, `sk`, `archivedAt`, and `s3EventKey`. This was harmless (no data was corrupted; the S3 object itself was correct), but such rows did turn up when browsing the table: exactly one existed in the live table and was deleted by hand on July 6, 2026. The stamp in [src/handler.ts](src/handler.ts) is now conditioned on `attribute_exists(pk)` and a conditional-check failure is swallowed, so late stamps of deleted rows are dropped. The deployed function still runs the unconditioned update until the next backend deploy is dispatched.
 
 ## Where to look next
 
