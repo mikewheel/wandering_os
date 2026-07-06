@@ -4,7 +4,14 @@ import {
   envelopeSchema,
   type Logger,
 } from '@wos/shared'
-import { publishTrip, type BuildOptions, type PublishPorts } from '@wos/publisher'
+import {
+  PUBLISHED_EVENT_TYPES,
+  publishAtlasStrays,
+  publishTrip,
+  type BuildOptions,
+  type PublishPorts,
+  type StraySource,
+} from '@wos/publisher'
 import { isLiveStatsRecord, liveStatsRecordSchema, newestStats, type LiveStatsRecord } from './stats.js'
 import type { MarkerStore } from './markers.js'
 
@@ -12,6 +19,18 @@ const defaultLog = createLogger('live-publisher')
 
 /** The §16.7 #2 kill-switch lever: raise 45 s → 300 s to cut regeneration cost. */
 export const DEFAULT_DEBOUNCE_SEC = 45
+
+/**
+ * Sentinel touched-key for the atlas stray half (PRD §9.7): untripped events
+ * have no trip page to regenerate, but they DO have a destination now —
+ * atlas/data.json. The debounce marker reuses the ledger row pattern
+ * (`pk=TRIP#__atlas__, sk=PUBLISH`), so the §16.7 WOS_DEBOUNCE_SEC lever
+ * throttles stray regeneration exactly like trip pages.
+ */
+export const ATLAS_TOUCH_ID = '__atlas__'
+
+/** Only whitelisted types can change the atlas — others never schedule work. */
+const PUBLISHED_TYPE_SET = new Set<string>(PUBLISHED_EVENT_TYPES)
 
 export function debounceSecFromEnv(
   env: Record<string, string | undefined> = process.env,
@@ -25,6 +44,8 @@ export function debounceSecFromEnv(
 export interface LivePublisherDeps {
   /** the same ports the final-pass publisher uses — one core, two cadences */
   publish: PublishPorts
+  /** untripped events for the atlas strays (graph primary, archive fallback) */
+  strays: StraySource
   markers: MarkerStore
   debounceSec: number
   now?: () => Date
@@ -46,7 +67,9 @@ interface TouchedTrip {
  * regenerate `data.json` + `live.json` through the publisher core (zone scrub
  * included), debounced via a persisted `lastPublishedAt` marker —
  * trip_start/trip_end bypass the debounce, and trip_end regenerates with
- * status `archived` even before the graph-writer has caught up.
+ * status `archived` even before the graph-writer has caught up. Untripped
+ * envelopes of whitelisted types schedule the same debounced regeneration for
+ * the atlas strays (§9.7) under the ATLAS_TOUCH_ID sentinel.
  *
  * Idempotency (§5.5): regeneration is a pure overwrite of the same keys from
  * the source of truth, so duplicate delivery is a no-op — a redelivered batch
@@ -88,7 +111,13 @@ export function createLivePublisherHandler(deps: LivePublisherDeps) {
       }
       // anything else must be an envelope; poison throws → ESM retry → DLT
       const envelope = envelopeSchema.parse(parsed)
-      if (envelope.tripId === null) continue // nothing to publish for untripped events
+      if (envelope.tripId === null) {
+        // Untripped strays publish onto the homepage atlas (§9.7): schedule a
+        // debounced regeneration of the strays half. Non-whitelisted types
+        // can never change the atlas, so they schedule nothing.
+        if (PUBLISHED_TYPE_SET.has(envelope.type)) touch(ATLAS_TOUCH_ID)
+        continue
+      }
       const entry = touch(envelope.tripId)
       if (envelope.type === 'trip_start') entry.hasStart = true
       if (envelope.type === 'trip_end') {
@@ -116,6 +145,24 @@ export function createLivePublisherHandler(deps: LivePublisherDeps) {
           ageSec: (nowMs - lastMs) / 1000,
           debounceSec: deps.debounceSec,
         })
+        continue
+      }
+
+      if (tripId === ATLAS_TOUCH_ID) {
+        // The strays half of atlas/data.json — same idempotency layering as a
+        // trip page: the debounce above absorbs redelivery bursts, the atlas
+        // changed gate makes an identical regeneration a byte-level no-op.
+        const result = await publishAtlasStrays({
+          strays: deps.strays,
+          loadZones: deps.publish.loadZones,
+          assets: deps.publish.assets,
+          writer: deps.publish.writer,
+          log,
+        })
+        await deps.markers.put(tripId, {
+          lastPublishedAt: new Date(nowMs).toISOString(),
+        })
+        log.info('atlas strays regenerated', result)
         continue
       }
 

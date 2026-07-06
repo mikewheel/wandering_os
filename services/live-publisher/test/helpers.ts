@@ -1,6 +1,7 @@
 import { TOPICS, newSeq, type Envelope, type PrivacyZone } from '@wos/shared'
 import {
   buildSnapshotFromEnvelopes,
+  strayEventsFromEnvelopes,
   type PublishPorts,
   type PublishedAsset,
 } from '@wos/publisher'
@@ -107,6 +108,7 @@ export function fakeWorld(options: {
   const markers = createMemoryMarkerStore()
   const deps: LivePublisherDeps = {
     publish,
+    strays: { loadStrays: async () => strayEventsFromEnvelopes(store) },
     markers,
     debounceSec: options.debounceSec ?? 45,
     now: () => new Date(clock.now),
