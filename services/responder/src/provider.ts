@@ -4,7 +4,7 @@ import type { ReplyImage } from './images.js'
 /**
  * Current Sonnet model id, verified 2026-07-02 against
  * https://platform.claude.com/docs/en/about-claude/models/overview.md
- * (the PRD §8.1 sketch predates Sonnet 5; `claude-sonnet-4-6` is now
+ * (matches the PRD §8.1 step-3 spec; `claude-sonnet-4-6` is now
  * previous-gen). Override per-deploy via WOS_MODEL — e.g. `claude-haiku-4-5`
  * if cost ever matters (PRD §8.2).
  */
