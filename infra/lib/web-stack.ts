@@ -86,6 +86,11 @@ export class WebStack extends Stack {
     // URL, injects the origin-verify header (the λ 403s without it, so the
     // URL can't be reached around the WAF), and the WAF rate rule below is
     // the primary abuse control now that reads are public.
+    // The one deploy-time secret embed left by design: CloudFront cannot
+    // resolve a secret at request time, so the header value is baked into the
+    // distribution config. Safe from the 2026-07-05 staleness class — the
+    // secret is CFN-generated with its final value, never re-filled; rotating
+    // it would need a web-stack redeploy that touches this origin anyway.
     const mcpOrigin = new origins.FunctionUrlOrigin(props.mcp.functionUrl, {
       customHeaders: {
         'x-origin-verify': props.mcp.originVerifySecret.secretValue.unsafeUnwrap(),
@@ -181,19 +186,11 @@ export class WebStack extends Stack {
       WOS_ARCHIVE_BUCKET: props.core.archiveBucket.bucketName, // publish never requires the graph (§9.2)
       WOS_ZONES_TABLE: props.core.zonesTable.tableName, // server-side zone copy — scrub layer (§4.6)
       WOS_GRAPH_MODE: props.config.graphMode,
-      // forces CFN to re-resolve the graph-secret refs below when bumped (config.ts)
-      WOS_SECRETS_EPOCH: props.config.secretsEpoch,
     }
     if (props.graph.graphSecret) {
-      environment.WOS_GRAPH_URI = props.graph.graphSecret
-        .secretValueFromJson('uri')
-        .unsafeUnwrap()
-      environment.WOS_GRAPH_USER = props.graph.graphSecret
-        .secretValueFromJson('username')
-        .unsafeUnwrap()
-      environment.WOS_GRAPH_PASSWORD = props.graph.graphSecret
-        .secretValueFromJson('password')
-        .unsafeUnwrap()
+      // ARN, not value: resolved at cold start (services/shared secrets.ts) —
+      // deploy-time {{resolve:secretsmanager:…}} refs go stale (2026-07-05)
+      environment.WOS_GRAPH_SECRET_ARN = props.graph.graphSecret.secretArn
     }
     // graphMode=neptune: the cluster endpoint isn't exported by WosGraphStack
     // yet, so the publishers run archive-only there — by design they publish

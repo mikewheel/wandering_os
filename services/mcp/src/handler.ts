@@ -11,6 +11,7 @@ import {
   createLogger,
   graphConfigFromEnv,
   hashToken,
+  resolveSecretEnv,
   verifyToken,
   type Logger,
   type TokenEntry,
@@ -197,31 +198,36 @@ export function createMcpHandler(deps: McpHandlerDeps) {
 
 let cached: McpHandlerDeps | undefined
 
-const defaultDeps = (): McpHandlerDeps => {
+// Cold-start seam: WOS_GRAPH_SECRET_ARN / WOS_ORIGIN_VERIFY_SECRET_ARN resolve
+// here, not at deploy time (resolveSecretEnv). A failed resolve leaves
+// `cached` unset so the next invocation retries instead of caching a broken
+// container.
+const defaultDeps = async (): Promise<McpHandlerDeps> => {
   if (!cached) {
+    const env = await resolveSecretEnv()
     const log = createLogger('mcp')
-    const graph = createGraphClient(graphConfigFromEnv())
+    const graph = createGraphClient(graphConfigFromEnv(env))
     const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}))
     const zones = cachedZoneSource(
-      createDdbZoneSource(ddb, process.env.WOS_ZONES_TABLE ?? ''),
+      createDdbZoneSource(ddb, env.WOS_ZONES_TABLE ?? ''),
     )
-    const presign = createS3Presigner(new S3Client({}), process.env.WOS_ASSETS_BUCKET ?? '')
-    const limit = Number(process.env.WOS_RATE_LIMIT_PER_HOUR)
+    const presign = createS3Presigner(new S3Client({}), env.WOS_ASSETS_BUCKET ?? '')
+    const limit = Number(env.WOS_RATE_LIMIT_PER_HOUR)
     cached = {
       loadTokens: () => loadTokensFromSsm(),
       createServer: (role) => createWosMcpServer({ graph, zones, presign, log, role }),
       // §16.7 kill switch #4: unset (the default) = no limiting.
       rateLimiter: Number.isFinite(limit) && limit > 0 ? createRateLimiter(limit) : undefined,
       // Public tier: tokenless requests are served as 'public' when set.
-      publicAccess: process.env.WOS_MCP_PUBLIC === 'true',
+      publicAccess: env.WOS_MCP_PUBLIC === 'true',
       // Origin lock: set in prod by the stack that fronts the λ with CloudFront.
-      originVerifySecret: process.env.WOS_ORIGIN_VERIFY || undefined,
+      originVerifySecret: env.WOS_ORIGIN_VERIFY || undefined,
       log,
     }
   }
   return cached
 }
 
-export const handler = (
+export const handler = async (
   event: APIGatewayProxyEventV2,
-): Promise<APIGatewayProxyStructuredResultV2> => createMcpHandler(defaultDeps())(event)
+): Promise<APIGatewayProxyStructuredResultV2> => createMcpHandler(await defaultDeps())(event)

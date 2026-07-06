@@ -60,31 +60,23 @@ export class BotStack extends Stack {
     const environment: Record<string, string> = {
       // graph context reads (§8.1 step 1) — same wiring as WosGraphStack
       WOS_GRAPH_MODE: props.config.graphMode,
-      // reply emission (§8.1 step 5)
+      // reply emission (§8.1 step 5) — ARNs, not values: resolved at cold
+      // start (services/shared secrets.ts); deploy-time
+      // {{resolve:secretsmanager:…}} refs go stale (2026-07-05)
       WOS_PRODUCE_URL: `${props.api.httpApi.apiEndpoint}/v1/produce`,
-      WOS_OWNER_TOKEN: this.ownerTokenSecret.secretValue.unsafeUnwrap(),
+      WOS_OWNER_TOKEN_SECRET_ARN: this.ownerTokenSecret.secretArn,
       WOS_INBOX_TABLE: props.core.inboxTable.tableName,
       // photo asks must SEE the image (§8.1 step 2)
       WOS_ASSETS_BUCKET: props.core.assetsBucket.bucketName,
       // model call (§8.1 step 3) — WOS_MODEL overrides the code default
-      ANTHROPIC_API_KEY: this.anthropicSecret.secretValue.unsafeUnwrap(),
+      WOS_ANTHROPIC_SECRET_ARN: this.anthropicSecret.secretArn,
       // guards (§8.2): 30 replies/day
       WOS_BOT_DAILY_CAP: '30',
       // §7.3 applies to the prompt too: in-zone coords never reach the model
       WOS_ZONES_TABLE: props.core.zonesTable.tableName,
-      // forces CFN to re-resolve the secret refs in this env when bumped (config.ts)
-      WOS_SECRETS_EPOCH: props.config.secretsEpoch,
     }
     if (props.config.graphMode === 'aura' && props.graph.graphSecret) {
-      environment.WOS_GRAPH_URI = props.graph.graphSecret
-        .secretValueFromJson('uri')
-        .unsafeUnwrap()
-      environment.WOS_GRAPH_USER = props.graph.graphSecret
-        .secretValueFromJson('username')
-        .unsafeUnwrap()
-      environment.WOS_GRAPH_PASSWORD = props.graph.graphSecret
-        .secretValueFromJson('password')
-        .unsafeUnwrap()
+      environment.WOS_GRAPH_SECRET_ARN = props.graph.graphSecret.secretArn
     }
     if (props.config.graphMode === 'neptune' && props.graph.neptuneEndpoint) {
       environment.WOS_NEPTUNE_ENDPOINT = props.graph.neptuneEndpoint

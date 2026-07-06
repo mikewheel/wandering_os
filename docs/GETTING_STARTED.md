@@ -288,9 +288,10 @@ just bootstrap-secrets
 
 The stacks created three Secrets Manager secrets with placeholders. This recipe
 reads each secret's ARN straight from its stack output, prompts you (hidden
-input — nothing lands in your shell history) for the values from §3, writes
-them, then redeploys `WosApiStack WosGraphStack WosBotStack` (their λ env vars
-resolve secret values at deploy time):
+input — nothing lands in your shell history) for the values from §3, and writes
+them. That's the whole step: λ env vars carry only the secret ARNs, each
+service resolves the values at cold start (`services/shared/src/secrets.ts`),
+so no redeploy is needed — the same is true for any later rotation:
 
 - **Confluent** key/secret → `WosBusStack` (`{"username","password"}`)
 - **AuraDB** URI/user/password → `WosGraphStack` (`{"uri","username","password"}`)

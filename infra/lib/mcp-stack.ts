@@ -69,9 +69,9 @@ export class McpStack extends Stack {
       // anonymous full-toolset reads (owner's public-by-intent decision);
       // scrubbing + owner-only presign rules unchanged
       WOS_MCP_PUBLIC: props.config.mcpPublic ? 'true' : 'false',
-      WOS_ORIGIN_VERIFY: this.originVerifySecret.secretValue.unsafeUnwrap(),
-      // forces CFN to re-resolve the secret refs in this env when bumped (config.ts)
-      WOS_SECRETS_EPOCH: props.config.secretsEpoch,
+      // ARNs, not values: resolved at cold start (services/shared secrets.ts) —
+      // deploy-time {{resolve:secretsmanager:…}} refs go stale (2026-07-05)
+      WOS_ORIGIN_VERIFY_SECRET_ARN: this.originVerifySecret.secretArn,
     }
     if (props.rateLimitPerHour !== undefined) {
       environment.WOS_RATE_LIMIT_PER_HOUR = String(props.rateLimitPerHour)
@@ -79,9 +79,7 @@ export class McpStack extends Stack {
     if (props.config.graphMode === 'aura') {
       const secret = props.graph.graphSecret
       if (!secret) throw new Error('graphMode=aura requires GraphStack.graphSecret')
-      environment.WOS_GRAPH_URI = secret.secretValueFromJson('uri').unsafeUnwrap()
-      environment.WOS_GRAPH_USER = secret.secretValueFromJson('username').unsafeUnwrap()
-      environment.WOS_GRAPH_PASSWORD = secret.secretValueFromJson('password').unsafeUnwrap()
+      environment.WOS_GRAPH_SECRET_ARN = secret.secretArn
     } else {
       if (!props.neptuneEndpoint) {
         throw new Error('graphMode=neptune requires the neptuneEndpoint prop')
@@ -110,6 +108,7 @@ export class McpStack extends Stack {
     props.core.zonesTable.grantReadData(this.fn)
     props.core.assetsBucket.grantRead(this.fn) // presigned GETs are signed with this role (§7.3)
     props.core.tokensParam.grantRead(this.fn)
+    this.originVerifySecret.grantRead(this.fn)
     props.graph.graphSecret?.grantRead(this.fn)
     if (props.config.graphMode === 'neptune') {
       // Read-only enforcement #2 for neptune: no WriteDataViaQuery (§7.1).

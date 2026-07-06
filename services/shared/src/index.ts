@@ -37,7 +37,7 @@ export {
   type KafkaConfig,
   type KafkaRecord,
 } from './kafka.js'
-export { mintToken, hashToken, verifyToken, bearerFrom, type TokenEntry } from './tokens.js'
+export { mintToken, hashToken, verifyToken, isExpired, bearerFrom, type TokenEntry } from './tokens.js'
 export {
   zoneSchema,
   zoneListSchema,
@@ -55,5 +55,6 @@ export {
   type GraphMode,
   type RunFn,
 } from './graph.js'
+export { resolveSecretString, resolveSecretEnv, resetSecretCache } from './secrets.js'
 export { haversineMeters } from './geo.js'
 export { createLogger, type Logger } from './logger.js'

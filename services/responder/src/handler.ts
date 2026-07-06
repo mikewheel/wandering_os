@@ -7,6 +7,7 @@ import {
   decodeKafkaEvent,
   graphConfigFromEnv,
   parseEnvelopeRecord,
+  resolveSecretEnv,
 } from '@wos/shared'
 import { DEFAULT_DAILY_CAP, createDdbDailyCap } from './cap.js'
 import { createInboxAskedGaps, createReplyEmitter } from './emit.js'
@@ -42,27 +43,31 @@ export function createResponderHandler(ports: ResponderPorts) {
 
 let cached: ResponderPorts | undefined
 
-const defaultPorts = (): ResponderPorts => {
+// Cold-start seam: the graph/Anthropic/owner-token secret ARNs resolve here,
+// not at deploy time (resolveSecretEnv). A failed resolve leaves `cached`
+// unset so the next invocation retries instead of caching a broken container.
+const defaultPorts = async (): Promise<ResponderPorts> => {
   if (!cached) {
-    const graph = createGraphClient(graphConfigFromEnv())
+    const env = await resolveSecretEnv()
+    const graph = createGraphClient(graphConfigFromEnv(env))
     const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}), {
       marshallOptions: { removeUndefinedValues: true },
     })
-    const inboxTable = process.env.WOS_INBOX_TABLE ?? ''
-    const cap = Number(process.env.WOS_BOT_DAILY_CAP ?? DEFAULT_DAILY_CAP)
+    const inboxTable = env.WOS_INBOX_TABLE ?? ''
+    const cap = Number(env.WOS_BOT_DAILY_CAP ?? DEFAULT_DAILY_CAP)
     cached = {
       graphRead: graph.read,
-      provider: createAnthropicProvider(),
-      fetchImage: createS3ImageFetcher(new S3Client({}), process.env.WOS_ASSETS_BUCKET ?? ''),
+      provider: createAnthropicProvider(env),
+      fetchImage: createS3ImageFetcher(new S3Client({}), env.WOS_ASSETS_BUCKET ?? ''),
       reserveDailySlot: createDdbDailyCap(ddb, inboxTable, cap),
       listInboxAskedGaps: createInboxAskedGaps(ddb, inboxTable),
       emitReply: createReplyEmitter(ddb, {
-        produceUrl: process.env.WOS_PRODUCE_URL ?? '',
-        ownerToken: process.env.WOS_OWNER_TOKEN ?? '',
+        produceUrl: env.WOS_PRODUCE_URL ?? '',
+        ownerToken: env.WOS_OWNER_TOKEN ?? '',
         inboxTable,
       }),
       loadZones: async () => {
-        const table = process.env.WOS_ZONES_TABLE ?? ''
+        const table = env.WOS_ZONES_TABLE ?? ''
         const result = await ddb.send(
           new GetCommand({ TableName: table, Key: { pk: 'OWNER', sk: 'ZONES' } }),
         )
@@ -73,5 +78,5 @@ const defaultPorts = (): ResponderPorts => {
   return cached
 }
 
-export const handler = (event: unknown): Promise<void> =>
-  createResponderHandler(defaultPorts())(event)
+export const handler = async (event: unknown): Promise<void> =>
+  createResponderHandler(await defaultPorts())(event)

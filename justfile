@@ -72,9 +72,17 @@ replay *ARGS:
 publish *ARGS:
     npx tsx tools/src/publish.ts {{ARGS}}
 
-# Mint an owner or friend bearer token
+# Mint an owner or friend bearer token (optional --ttl 30d | --expires <iso>)
 mint-token *ARGS:
     npx tsx tools/src/mint-token.ts {{ARGS}}
+
+# List every issued token: label, role, hash prefix, expiry, active/expired (hashes only)
+list-tokens *ARGS:
+    npx tsx tools/src/list-tokens.ts {{ARGS}}
+
+# Revoke tokens by --label or --hash prefix (deletes the hash from the allowlist)
+revoke-token *ARGS:
+    npx tsx tools/src/revoke-token.ts {{ARGS}}
 
 # Import a folder of old geotagged photos as a trip
 import-photos *ARGS:

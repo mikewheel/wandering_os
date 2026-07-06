@@ -8,8 +8,10 @@ import {
   bearerFrom,
   createLogger,
   getProducer,
+  kafkaConfigFromEnv,
   newSeq,
   normalizeEnvelope,
+  resolveSecretEnv,
   produceEnvelopes,
   verifyToken,
   type Envelope,
@@ -187,24 +189,30 @@ export function createProduceHandler(deps: ProduceDeps) {
 
 let defaults: ProduceDeps | undefined
 
-const defaultDeps = (): ProduceDeps => {
-  defaults ??= {
-    s3: new S3Client({}),
-    ddb: DynamoDBDocumentClient.from(new DynamoDBClient({}), {
-      marshallOptions: { removeUndefinedValues: true },
-    }),
-    sendEnvelopes: async (envelopes, headers) => {
-      const producer = await getProducer()
-      await produceEnvelopes(producer, TOPICS.events, envelopes, headers)
-    },
-    loadTokens: loadTokensFromSsm,
-    env: {
-      assetsBucket: process.env.WOS_ASSETS_BUCKET ?? '',
-      ledgerTable: process.env.WOS_LEDGER_TABLE ?? '',
-    },
+// Cold-start seam: WOS_KAFKA_SECRET_ARN resolves here, not at deploy time
+// (resolveSecretEnv). A failed resolve leaves `defaults` unset so the next
+// invocation retries instead of caching a broken container.
+const defaultDeps = async (): Promise<ProduceDeps> => {
+  if (!defaults) {
+    const env = await resolveSecretEnv()
+    defaults = {
+      s3: new S3Client({}),
+      ddb: DynamoDBDocumentClient.from(new DynamoDBClient({}), {
+        marshallOptions: { removeUndefinedValues: true },
+      }),
+      sendEnvelopes: async (envelopes, headers) => {
+        const producer = await getProducer(kafkaConfigFromEnv(env))
+        await produceEnvelopes(producer, TOPICS.events, envelopes, headers)
+      },
+      loadTokens: loadTokensFromSsm,
+      env: {
+        assetsBucket: env.WOS_ASSETS_BUCKET ?? '',
+        ledgerTable: env.WOS_LEDGER_TABLE ?? '',
+      },
+    }
   }
   return defaults
 }
 
-export const handler = (event: APIGatewayProxyEventV2): Promise<ApiResult> =>
-  createProduceHandler(defaultDeps())(event)
+export const handler = async (event: APIGatewayProxyEventV2): Promise<ApiResult> =>
+  createProduceHandler(await defaultDeps())(event)
