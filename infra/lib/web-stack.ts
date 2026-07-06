@@ -240,6 +240,7 @@ export class WebStack extends Stack {
       WOS_ASSETS_BUCKET: props.core.assetsBucket.bucketName,
       WOS_ARCHIVE_BUCKET: props.core.archiveBucket.bucketName, // publish never requires the graph (§9.2)
       WOS_ZONES_TABLE: props.core.zonesTable.tableName, // server-side zone copy — scrub layer (§4.6)
+      WOS_LEDGER_TABLE: props.core.ledgerTable.tableName, // visibility overlay + PUBLISH marker
       WOS_GRAPH_MODE: props.config.graphMode,
     }
     if (props.graph.graphSecret) {
@@ -260,10 +261,14 @@ export class WebStack extends Stack {
       logGroup: lambdaLogGroup(this, 'PublisherLogs'),
       environment,
     })
-    this.blogBucket.grantWrite(this.publisherFn)
+    // read: trips/index.json upsert; delete: the visibility guard's residual
+    // sweep of trips/<id>/* when a hidden trip is (mistakenly) re-published
+    this.blogBucket.grantReadWrite(this.publisherFn)
+    this.blogBucket.grantDelete(this.publisherFn)
     props.core.assetsBucket.grantRead(this.publisherFn)
     props.core.archiveBucket.grantRead(this.publisherFn)
     props.core.zonesTable.grantReadData(this.publisherFn)
+    props.core.ledgerTable.grantReadData(this.publisherFn) // TRIP#<id>/STATE.visibility
     props.graph.graphSecret?.grantRead(this.publisherFn)
 
     // ---- live-publisher (PRD §9.3) — group wos-live-publisher, both topics ----
@@ -276,12 +281,12 @@ export class WebStack extends Stack {
       bundling,
       logGroup: lambdaLogGroup(this, 'LivePublisherLogs'),
       environment: {
-        ...environment,
-        WOS_LEDGER_TABLE: props.core.ledgerTable.tableName, // TRIP#<id>/PUBLISH marker
+        ...environment, // includes WOS_LEDGER_TABLE — TRIP#<id>/PUBLISH marker + visibility
         WOS_DEBOUNCE_SEC: '45', // §16.7 #2 kill-switch lever: raise to 300 under load
       },
     })
     this.blogBucket.grantReadWrite(this.livePublisherFn) // read = skipExisting asset HEADs
+    this.blogBucket.grantDelete(this.livePublisherFn) // visibility guard residual sweep
     props.core.assetsBucket.grantRead(this.livePublisherFn)
     props.core.archiveBucket.grantRead(this.livePublisherFn)
     props.core.zonesTable.grantReadData(this.livePublisherFn)

@@ -51,3 +51,18 @@ export function upsertTripsIndex(
   }
   return { index, changed: JSON.stringify(existing) !== JSON.stringify(index) }
 }
+
+/**
+ * Drop one trip from the listing (UNPUBLISH plan: a hidden trip must leave
+ * every friend-facing surface, the footer switcher included). Same salvage +
+ * `changed` gate semantics as `upsertTripsIndex`, so a hidden trip re-run
+ * through either publisher stays a no-op under duplicate delivery.
+ */
+export function removeFromTripsIndex(
+  existing: unknown,
+  tripId: string,
+): { index: TripsIndex; changed: boolean } {
+  const current = parseTripsIndex(existing)
+  const index: TripsIndex = { trips: current.trips.filter((t) => t.id !== tripId) }
+  return { index, changed: index.trips.length !== current.trips.length }
+}

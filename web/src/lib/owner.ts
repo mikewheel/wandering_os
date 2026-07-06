@@ -64,6 +64,74 @@ export interface PostInsertOptions {
   fetchImpl?: typeof fetch
 }
 
+// ---------------------------------------------------------------------------
+// Trip admin (owner-only trips surface, PUBLISH_TRIGGER_PLAN + UNPUBLISH_PLAN)
+// ---------------------------------------------------------------------------
+
+export interface TripAdminOptions {
+  apiBase: string
+  token: string
+  tripId: string
+  fetchImpl?: typeof fetch
+}
+
+/** The 202 body: `{tripId, status: 'publishing' | 'hidden', …}`. */
+export type TripAdminResult = Record<string, unknown>
+
+async function tripAdmin(
+  opts: TripAdminOptions,
+  method: 'POST' | 'DELETE',
+  path: string,
+  verb: string,
+): Promise<TripAdminResult> {
+  const fetchImpl = opts.fetchImpl ?? fetch
+  if (!opts.apiBase) {
+    throw new Error('No API endpoint configured — set VITE_API_BASE (or ?api=) to enable this.')
+  }
+  let res: Response
+  try {
+    res = await fetchImpl(`${opts.apiBase.replace(/\/+$/, '')}${path}`, {
+      method,
+      headers: { Authorization: `Bearer ${opts.token}` },
+    })
+  } catch {
+    throw new Error(`Couldn't reach the API at ${opts.apiBase} — nothing changed.`)
+  }
+  if (!res.ok) {
+    let reason = `HTTP ${res.status}`
+    try {
+      const body = (await res.json()) as { error?: string }
+      if (body && typeof body.error === 'string') reason = body.error
+    } catch {
+      // non-JSON error body — keep the status line
+    }
+    throw new Error(`${verb} failed: ${reason}`)
+  }
+  try {
+    return (await res.json()) as TripAdminResult
+  } catch {
+    return {} // a 202 with no/odd body still succeeded
+  }
+}
+
+/**
+ * Fire the final-pass publish from the page (202-only feedback by design —
+ * the publisher λ runs minutes of sharp; the page refreshes on the next
+ * poll). Also the un-hide verb: publishing a hidden trip brings it back.
+ */
+export async function requestPublish(opts: TripAdminOptions): Promise<TripAdminResult> {
+  return tripAdmin(opts, 'POST', `/v1/trips/${encodeURIComponent(opts.tripId)}/publish`, 'Publish')
+}
+
+/**
+ * Takedown: hide the trip from the web + MCP (visibility overlay; the page
+ * 404s after the CloudFront invalidation). Hide, don't delete — the archive
+ * keeps everything and Re-publish undoes it. Capture continues if live.
+ */
+export async function requestUnpublish(opts: TripAdminOptions): Promise<TripAdminResult> {
+  return tripAdmin(opts, 'DELETE', `/v1/trips/${encodeURIComponent(opts.tripId)}`, 'Unpublish')
+}
+
 /**
  * POST the envelope. Throws an Error with a human-readable message on any
  * failure — in fixtures/dev mode there is no API behind `apiBase`, and the

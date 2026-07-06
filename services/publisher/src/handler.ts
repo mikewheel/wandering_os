@@ -20,7 +20,7 @@ import {
   createS3ArchiveReader,
   createS3WebWriter,
 } from './aws.js'
-import { publishTrip, type PublishPorts, type PublishResult } from './core.js'
+import { publishTrip, type PublishOutcome, type PublishPorts } from './core.js'
 
 const log = createLogger('publisher')
 
@@ -61,9 +61,10 @@ export function portsFromEnv(env: Record<string, string | undefined> = process.e
     loadZones: createDdbZoneLoader(ddb, zonesTable),
     assets: createS3AssetStore({ s3, assetsBucket, webBucket, log }),
     writer: createS3WebWriter(s3, webBucket),
-    // hidden trips stay off the homepage atlas (§9.7); the read is defensive —
-    // the publisher λ has no ledger env today, so this only engages when the
-    // unpublish work (sibling PR) wires WOS_LEDGER_TABLE in
+    // Takedown overlay (UNPUBLISH plan): a hidden trip must never re-publish,
+    // and stays off the homepage atlas (§9.7). The stack always sets
+    // WOS_LEDGER_TABLE; the guard is optional only so ledger-less CLI
+    // environments keep working.
     ...(env.WOS_LEDGER_TABLE
       ? { isTripHidden: createDdbVisibilityLoader(ddb, env.WOS_LEDGER_TABLE) }
       : {}),
@@ -73,7 +74,7 @@ export function portsFromEnv(env: Record<string, string | undefined> = process.e
 
 let cached: PublishPorts | undefined
 
-export const handler = async (event: { tripId?: string }): Promise<PublishResult> => {
+export const handler = async (event: { tripId?: string }): Promise<PublishOutcome> => {
   const tripId = event.tripId
   if (!tripId) throw new Error('invoke with {"tripId": "<id>"}')
   // WOS_GRAPH_SECRET_ARN materializes into WOS_GRAPH_URI/USER/PASSWORD at cold

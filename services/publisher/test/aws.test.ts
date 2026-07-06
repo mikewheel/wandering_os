@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import { mockClient } from 'aws-sdk-client-mock'
 import {
+  DeleteObjectsCommand,
   GetObjectCommand,
   ListObjectsV2Command,
   PutObjectCommand,
@@ -105,6 +106,54 @@ describe('AWS adapters', () => {
     await expect(writer.getJson('trips/index.json')).resolves.toBeNull()
     await expect(writer.getJson('trips/index.json')).resolves.toBeNull()
     await expect(writer.getJson('trips/index.json')).rejects.toThrow('denied')
+  })
+
+  it('web writer deletePrefix lists in pages and batch-deletes every object', async () => {
+    s3Mock
+      .on(ListObjectsV2Command)
+      .resolvesOnce({
+        Contents: [{ Key: 'trips/t/data.json' }, { Key: 'trips/t/live.json' }],
+        NextContinuationToken: 'more',
+      })
+      .resolvesOnce({ Contents: [{ Key: 'trips/t/assets/e1.jpg' }] })
+    s3Mock.on(DeleteObjectsCommand).resolves({})
+
+    const writer = createS3WebWriter(s3, 'web')
+    await expect(writer.deletePrefix('trips/t/')).resolves.toBe(3)
+
+    const lists = s3Mock.commandCalls(ListObjectsV2Command)
+    expect(lists[0]!.args[0].input).toMatchObject({ Bucket: 'web', Prefix: 'trips/t/' })
+    const deletes = s3Mock.commandCalls(DeleteObjectsCommand)
+    expect(deletes).toHaveLength(2) // one batch per listed page
+    expect(deletes[0]!.args[0].input.Delete?.Objects).toEqual([
+      { Key: 'trips/t/data.json' },
+      { Key: 'trips/t/live.json' },
+    ])
+    expect(deletes[1]!.args[0].input.Delete?.Objects).toEqual([{ Key: 'trips/t/assets/e1.jpg' }])
+  })
+
+  it('web writer deletePrefix throws when DeleteObjects reports per-key Errors', async () => {
+    // Quiet-mode DeleteObjects resolves even when keys fail — failures arrive
+    // ONLY in the Errors array. Swallowing them would let the takedown branch
+    // report residuals deleted while the objects stay publicly fetchable; the
+    // throw fails the λ so the async-invoke retry re-sweeps.
+    s3Mock.on(ListObjectsV2Command).resolves({
+      Contents: [{ Key: 'trips/t/data.json' }, { Key: 'trips/t/assets/e1.jpg' }],
+    })
+    s3Mock.on(DeleteObjectsCommand).resolves({
+      Errors: [
+        { Key: 'trips/t/assets/e1.jpg', Code: 'InternalError', Message: 'Please try again.' },
+      ],
+    })
+    const writer = createS3WebWriter(s3, 'web')
+    await expect(writer.deletePrefix('trips/t/')).rejects.toThrow('trips/t/assets/e1.jpg')
+  })
+
+  it('web writer deletePrefix is a no-op when nothing matches', async () => {
+    s3Mock.on(ListObjectsV2Command).resolves({ Contents: [] })
+    const writer = createS3WebWriter(s3, 'web')
+    await expect(writer.deletePrefix('trips/none/')).resolves.toBe(0)
+    expect(s3Mock.commandCalls(DeleteObjectsCommand)).toHaveLength(0)
   })
 
   it('web writer getJsonWithEtag pairs the body with the S3 ETag', async () => {
@@ -225,5 +274,11 @@ describe('publisher λ wiring (manual invoke, PRD §9.2)', () => {
 
   it('the handler demands a tripId', async () => {
     await expect(handler({})).rejects.toThrow('tripId')
+  })
+
+  it('wires the visibility guard whenever the ledger table is configured', () => {
+    const env = { ...base, WOS_ARCHIVE_BUCKET: 'archive' }
+    expect(portsFromEnv(env).isTripHidden).toBeUndefined()
+    expect(portsFromEnv({ ...env, WOS_LEDGER_TABLE: 'ledger' }).isTripHidden).toBeDefined()
   })
 })

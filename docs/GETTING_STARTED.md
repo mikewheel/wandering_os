@@ -661,6 +661,8 @@ claude "Where's Mike right now?"
 | `POST /v1/produce` | 401 | 403 | ✓ (the only write path) |
 | `GET /v1/consume` (inbox) | 401 | 403 | ✓ |
 | `PUT /v1/privacy-zones` | 401 | 403 | ✓ |
+| `POST /v1/trips/{tripId}/publish` | 401 | 403 | ✓ (final-pass publish / un-hide, from the Blog tab) |
+| `DELETE /v1/trips/{tripId}` | 401 | 403 | ✓ (hide from web + MCP — re-publishable, nothing erased) |
 
 Everything public is privacy-scrubbed: no device metadata, no privacy-zone
 coordinates, attachment links expire after 15 minutes, and the WAF rate-limits

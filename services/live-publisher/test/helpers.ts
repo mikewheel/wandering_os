@@ -60,7 +60,13 @@ export interface FakeWorld {
   /** what the graph "contains" — the fake source snapshots this on every load */
   store: Envelope[]
   zones: PrivacyZone[]
-  writer: { puts: { key: string; body: unknown; cacheControl: string }[]; files: Map<string, unknown> }
+  /** ledger visibility overlay — tripIds in here read as 'hidden' */
+  hidden: Set<string>
+  writer: PublishPorts['writer'] & {
+    puts: { key: string; body: unknown; cacheControl: string }[]
+    deletes: string[]
+    files: Map<string, unknown>
+  }
   markers: ReturnType<typeof createMemoryMarkerStore>
   clock: { now: number; advanceSec(sec: number): void }
   dataWrites(tripId: string): unknown[]
@@ -70,11 +76,13 @@ export interface FakeWorld {
 export function fakeWorld(options: {
   store?: Envelope[]
   zones?: PrivacyZone[]
+  hidden?: string[]
   debounceSec?: number
   startMs?: number
 } = {}): FakeWorld {
   const store = options.store ?? []
   const zones = options.zones ?? []
+  const hidden = new Set(options.hidden ?? [])
   const clock = {
     now: options.startMs ?? Date.parse('2026-07-02T16:00:00.000Z'),
     advanceSec(sec: number) {
@@ -82,6 +90,7 @@ export function fakeWorld(options: {
     },
   }
   const puts: FakeWorld['writer']['puts'] = []
+  const deletes: string[] = []
   const files = new Map<string, unknown>()
   const versions = new Map<string, number>()
   const record = (key: string, body: unknown, cacheControl: string) => {
@@ -91,6 +100,7 @@ export function fakeWorld(options: {
   }
   const writer = {
     puts,
+    deletes,
     files,
     async putJson(key: string, body: unknown, cacheControl: string) {
       record(key, body, cacheControl)
@@ -98,6 +108,17 @@ export function fakeWorld(options: {
     async getJson(key: string) {
       const body = files.get(key)
       return body === undefined ? null : structuredClone(body)
+    },
+    async deletePrefix(prefix: string) {
+      deletes.push(prefix)
+      let removed = 0
+      for (const key of [...files.keys()]) {
+        if (key.startsWith(prefix)) {
+          files.delete(key)
+          removed += 1
+        }
+      }
+      return removed
     },
     async getJsonWithEtag(key: string) {
       if (!files.has(key)) return null
@@ -119,6 +140,7 @@ export function fakeWorld(options: {
       },
     },
     writer,
+    isTripHidden: async (tripId) => hidden.has(tripId),
   }
   const markers = createMemoryMarkerStore()
   const deps: LivePublisherDeps = {
@@ -132,6 +154,7 @@ export function fakeWorld(options: {
     deps,
     store,
     zones,
+    hidden,
     writer,
     markers,
     clock,

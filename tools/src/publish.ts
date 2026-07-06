@@ -169,9 +169,21 @@ export async function publish(argv: string[]): Promise<void> {
       // final pass re-encodes everything — re-publishing overwrites (§9.2)
       assets: createS3AssetStore({ s3, assetsBucket, webBucket, log }),
       writer,
+      // Takedown overlay (UNPUBLISH plan): a stray CLI publish of a hidden trip
+      // re-hides (and removes it from the atlas) instead of re-exposing.
+      // Optional so ledger-less local setups keep working — the deployed λs
+      // always wire it.
       ...(isTripHidden ? { isTripHidden } : {}),
       log,
     })
+    if (result.status === 'hidden') {
+      console.log(
+        `NOT published: ${result.tripId} is hidden (unpublished). ` +
+          `Removed ${result.deletedObjects} residual object(s). ` +
+          `Re-publish from the phone (POST /v1/trips/${result.tripId}/publish) to un-hide.`,
+      )
+      return
+    }
     console.log(
       `published ${result.tripId} (${result.status}): ` +
         `${result.stats.km} km · ${result.stats.days} day(s) · ${result.stats.events} events · ` +

@@ -162,6 +162,22 @@ export function createLivePublisherHandler(deps: LivePublisherDeps) {
           : {}),
       }
       const result = await publishTrip(tripId, deps.publish, opts)
+      if (result.status === 'hidden') {
+        // Takedown overlay (UNPUBLISH plan): the core already deleted any
+        // residual trips/<id>/* objects and wrote nothing. Capture continues
+        // while hidden — DELETE is a web-visibility verb, not a trip-lifecycle
+        // verb — so keep the debounce marker fresh to avoid re-running the
+        // sweep on every live event burst.
+        await deps.markers.put(tripId, {
+          lastPublishedAt: new Date(nowMs).toISOString(),
+          ...(mergedStats ? { stats: mergedStats } : {}),
+        })
+        log.info('hidden — takedown enforced, no page regenerated', {
+          tripId,
+          deletedObjects: result.deletedObjects,
+        })
+        continue
+      }
       await deps.markers.put(tripId, {
         lastPublishedAt: new Date(nowMs).toISOString(),
         headEventId: result.headEventId,

@@ -65,6 +65,8 @@ export class McpStack extends Stack {
     const environment: Record<string, string> = {
       WOS_GRAPH_MODE: props.config.graphMode,
       WOS_ZONES_TABLE: props.core.zonesTable.tableName,
+      // hidden-trip overlay (UNPUBLISH plan): filtered out of every tool
+      WOS_LEDGER_TABLE: props.core.ledgerTable.tableName,
       WOS_ASSETS_BUCKET: props.core.assetsBucket.bucketName,
       WOS_TOKENS_PARAM: props.core.tokensParam.parameterName,
       // anonymous full-toolset reads (owner's public-by-intent decision);
@@ -108,6 +110,7 @@ export class McpStack extends Stack {
     })
 
     props.core.zonesTable.grantReadData(this.fn)
+    props.core.ledgerTable.grantReadData(this.fn) // hidden-trip set (visibility overlay)
     props.core.assetsBucket.grantRead(this.fn) // presigned GETs are signed with this role (§7.3)
     props.core.tokensParam.grantRead(this.fn)
     this.originVerifySecret.grantRead(this.fn)

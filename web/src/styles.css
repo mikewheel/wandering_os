@@ -635,6 +635,12 @@ button:disabled {
   color: var(--ink-faint);
   margin: 0;
 }
+.owner-trip-admin {
+  border-top: 1px solid var(--hairline);
+  padding-top: 0.55rem;
+  display: grid;
+  gap: 0.55rem;
+}
 
 .composer-backdrop {
   position: fixed;

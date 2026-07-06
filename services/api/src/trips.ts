@@ -1,0 +1,411 @@
+import type { APIGatewayProxyEventV2 } from 'aws-lambda'
+import { DynamoDBClient } from '@aws-sdk/client-dynamodb'
+import { DynamoDBDocumentClient, GetCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb'
+import {
+  DeleteObjectsCommand,
+  GetObjectCommand,
+  ListObjectsV2Command,
+  PutObjectCommand,
+  S3Client,
+} from '@aws-sdk/client-s3'
+import { InvokeCommand, LambdaClient } from '@aws-sdk/client-lambda'
+import { CloudFrontClient, CreateInvalidationCommand } from '@aws-sdk/client-cloudfront'
+import { bearerFrom, createLogger, verifyToken, type TokenEntry } from '@wos/shared'
+import { loadTokensFromSsm } from './auth.js'
+import { error, json, type ApiResult } from './http.js'
+
+const log = createLogger('trips')
+
+/**
+ * Per-trip publish cooldown: a jittery double-tap must not fan out redundant
+ * multi-minute sharp runs. The final pass is an idempotent overwrite, so this
+ * is cost control, not correctness (PUBLISH_TRIGGER_PLAN open decision #2 —
+ * owner adopted the simple cooldown over a ledger lock).
+ */
+export const PUBLISH_COOLDOWN_SEC = 30
+
+/**
+ * The friend-facing trip listing (same key + cache class the publisher's
+ * tripsIndex module writes). It lives OUTSIDE the swept trips/<id>/ prefix,
+ * so the takedown must edit it explicitly: the only other remover is
+ * publishTrip's hidden guard, which needs a publish invoke a hidden archived
+ * trip never gets.
+ */
+const TRIPS_INDEX_KEY = 'trips/index.json'
+const TRIPS_INDEX_CACHE = 'public, max-age=30'
+
+/**
+ * The homepage atlas (PRD §9.7) — every visible trip plus every stray — also
+ * lives OUTSIDE the swept trips/<id>/ prefix, so the takedown must edit it
+ * explicitly, exactly like trips/index.json: without it the fully-public
+ * homepage keeps showing a taken-down trip's name, route and bbox. Unlike the
+ * index, the atlas has TWO independent writers (the publisher upserts the trip
+ * half while the live-publisher rewrites the strays half), so the removal is a
+ * CONDITIONAL write (S3 If-Match on the read's ETag, bounded retries) — the
+ * same optimistic-concurrency contract publisher/src/atlas.ts#updateAtlas uses
+ * — so it can never silently revert the strays writer's freshest half.
+ */
+const ATLAS_KEY = 'atlas/data.json'
+const ATLAS_CACHE = 'public, max-age=30'
+const ATLAS_WRITE_ATTEMPTS = 3
+
+export interface TripsDeps {
+  ddb: DynamoDBDocumentClient
+  s3: S3Client
+  lambda: LambdaClient
+  cloudFront: CloudFrontClient
+  loadTokens: () => Promise<TokenEntry[]>
+  now?: () => Date
+  env: {
+    ledgerTable: string
+    webBucket: string
+    distributionId: string
+    publisherFn: string
+  }
+}
+
+/**
+ * Owner-only trips surface (PUBLISH_TRIGGER_PLAN + UNPUBLISH_PLAN, both
+ * implemented 2026-07-06), modeled on zones.ts:
+ *
+ * - `POST /v1/trips/{tripId}/publish` — clear the hidden flag (un-hide) and
+ *   fire the final-pass publisher λ asynchronously (InvocationType Event; the
+ *   sharp re-encode runs minutes and must not sit inside the 29 s API window).
+ *   202-only feedback by design; the page refreshes on the next poll.
+ * - `DELETE /v1/trips/{tripId}` — takedown: set `visibility: 'hidden'` on the
+ *   ledger TRIP#<id>/STATE overlay (durable outside the event stream, so it
+ *   survives `just replay` like privacy zones), empty `trips/<id>/*` from the
+ *   blog bucket, drop the trip from the friend-facing trips/index.json, and
+ *   issue ONE CloudFront invalidation with the single wildcard path (free
+ *   tier; per-object paths bill $0.005 each, §16.5). Retries redo the whole
+ *   sweep until `takedownCompletedAt` proves it finished once.
+ *
+ * DELETE is a **web-visibility verb, not a trip-lifecycle verb** (owner
+ * decision, 2026-07-06): hiding a live trip pulls the page but never emits
+ * `trip_end` — capture continues to the archive and graph, and the hidden
+ * URL hard-404s (no tombstone — a tombstone leaks that the trip existed).
+ * Hidden trips stay archived and re-publishable forever; hard erase is a
+ * separate break-glass CLI, deliberately not this endpoint.
+ */
+export function createTripsHandler(deps: TripsDeps) {
+  const now = deps.now ?? (() => new Date())
+
+  const getState = async (tripId: string): Promise<Record<string, unknown> | undefined> =>
+    (
+      await deps.ddb.send(
+        new GetCommand({
+          TableName: deps.env.ledgerTable,
+          Key: { pk: `TRIP#${tripId}`, sk: 'STATE' },
+        }),
+      )
+    ).Item
+
+  const publish = async (tripId: string, state: Record<string, unknown>): Promise<ApiResult> => {
+    const triggeredAt =
+      typeof state.publishTriggeredAt === 'string' ? Date.parse(state.publishTriggeredAt) : NaN
+    // The cooldown debounces redundant RENDERS only — never a hidden trip.
+    // Publish is the un-hide verb: after publish → unpublish → re-publish
+    // inside 30 s, the deferred-to in-flight publish sees `hidden` and
+    // performs a takedown, so debouncing here would strand the trip hidden
+    // while telling the owner it is publishing.
+    if (
+      state.visibility !== 'hidden' &&
+      Number.isFinite(triggeredAt) &&
+      now().getTime() - triggeredAt < PUBLISH_COOLDOWN_SEC * 1000
+    ) {
+      // Debounced: the publish already in flight will render the same bytes.
+      log.info('publish debounced', { tripId })
+      return json(202, { tripId, status: 'publishing', debounced: true })
+    }
+
+    // Un-hide + stamp the cooldown in one write. Publish is also the un-hide
+    // verb (UNPUBLISH plan step 1): clearing the flag here is what brings a
+    // taken-down page back.
+    await deps.ddb.send(
+      new UpdateCommand({
+        TableName: deps.env.ledgerTable,
+        Key: { pk: `TRIP#${tripId}`, sk: 'STATE' },
+        UpdateExpression: 'SET visibility = :visible, publishTriggeredAt = :now',
+        ExpressionAttributeValues: { ':visible': 'visible', ':now': now().toISOString() },
+      }),
+    )
+
+    await deps.lambda.send(
+      new InvokeCommand({
+        FunctionName: deps.env.publisherFn,
+        InvocationType: 'Event', // async: the API answers in ms, sharp runs minutes
+        Payload: Buffer.from(JSON.stringify({ tripId })),
+      }),
+    )
+    log.info('publish triggered', { tripId })
+    return json(202, { tripId, status: 'publishing' })
+  }
+
+  /**
+   * Drop the trip's entry from trips/index.json. Pass-through parse (same
+   * salvage stance as the publisher's parseTripsIndex): unknown shapes and
+   * other trips' entries are preserved byte-for-byte semantics-wise — we only
+   * filter this trip out. A corrupt or absent listing means there is nothing
+   * to remove; the next publish of any visible trip rebuilds it.
+   */
+  const removeFromTripsIndex = async (tripId: string): Promise<boolean> => {
+    let raw: unknown = null
+    try {
+      const result = await deps.s3.send(
+        new GetObjectCommand({ Bucket: deps.env.webBucket, Key: TRIPS_INDEX_KEY }),
+      )
+      try {
+        raw = JSON.parse((await result.Body?.transformToString()) ?? '')
+      } catch {
+        raw = null // corrupt listing: nothing trustworthy to remove
+      }
+    } catch (err) {
+      if ((err as Error).name !== 'NoSuchKey') throw err // absent = not listed
+    }
+    const trips = (raw as { trips?: unknown } | null)?.trips
+    if (!Array.isArray(trips)) return false
+    const kept = trips.filter(
+      (entry) =>
+        !(typeof entry === 'object' && entry !== null && (entry as { id?: unknown }).id === tripId),
+    )
+    if (kept.length === trips.length) return false
+    await deps.s3.send(
+      new PutObjectCommand({
+        Bucket: deps.env.webBucket,
+        Key: TRIPS_INDEX_KEY,
+        // the exact pretty-printed + trailing-newline shape the publisher writes
+        Body: JSON.stringify({ trips: kept }, null, 2) + '\n',
+        ContentType: 'application/json',
+        CacheControl: TRIPS_INDEX_CACHE,
+      }),
+    )
+    return true
+  }
+
+  /**
+   * Drop the trip's entry from atlas/data.json (§9.7) — the cross-feature bit
+   * that keeps a taken-down trip off the fully-public homepage, not just off
+   * the footer switcher. CONDITIONAL write (If-Match, bounded retries): read
+   * the object with its ETag, filter this trip out of the `trips` half, put it
+   * back only if the ETag still matches — a losing race re-reads and retries,
+   * so the live-publisher's concurrent strays rewrite is never reverted. Only
+   * the `trips` half changes; `strays` passes through untouched. Absent/corrupt
+   * atlas = nothing to remove (the next publish or `just publish --atlas`
+   * rebuilds it). Mirrors publisher/src/atlas.ts#updateAtlas +
+   * upsertAtlasTrip(entry=null).
+   */
+  const removeFromAtlas = async (tripId: string): Promise<boolean> => {
+    for (let attempt = 1; attempt <= ATLAS_WRITE_ATTEMPTS; attempt += 1) {
+      let raw: unknown = null
+      let etag: string | null = null
+      try {
+        const result = await deps.s3.send(
+          new GetObjectCommand({ Bucket: deps.env.webBucket, Key: ATLAS_KEY }),
+        )
+        etag = result.ETag ?? null
+        try {
+          raw = JSON.parse((await result.Body?.transformToString()) ?? '')
+        } catch {
+          raw = null // corrupt atlas: nothing trustworthy to remove
+        }
+      } catch (err) {
+        if ((err as Error).name === 'NoSuchKey') return false // absent = not listed
+        throw err
+      }
+      const obj = raw as { trips?: unknown; strays?: unknown; generatedAt?: unknown } | null
+      const trips = obj?.trips
+      if (!Array.isArray(trips)) return false
+      const kept = trips.filter(
+        (entry) =>
+          !(
+            typeof entry === 'object' &&
+            entry !== null &&
+            (entry as { id?: unknown }).id === tripId
+          ),
+      )
+      if (kept.length === trips.length) return false
+      // Canonical atlas shape the publisher writes (schema/generatedAt/trips/
+      // strays), so the file stays byte-consistent with updateAtlas' output.
+      const strays = Array.isArray(obj?.strays) ? obj.strays : []
+      const body = {
+        schema: 'atlas.v1',
+        generatedAt: now().toISOString(),
+        trips: kept,
+        strays,
+      }
+      try {
+        await deps.s3.send(
+          new PutObjectCommand({
+            Bucket: deps.env.webBucket,
+            Key: ATLAS_KEY,
+            Body: JSON.stringify(body, null, 2) + '\n',
+            ContentType: 'application/json',
+            CacheControl: ATLAS_CACHE,
+            ...(etag === null ? { IfNoneMatch: '*' } : { IfMatch: etag }),
+          }),
+        )
+        return true
+      } catch (err) {
+        const name = (err as Error).name
+        // 412 (precondition lost) / 409 (rival conditional write in flight):
+        // someone else wrote the atlas — re-read and retry.
+        if (name === 'PreconditionFailed' || name === 'ConditionalRequestConflict') continue
+        throw err
+      }
+    }
+    throw new Error(`atlas/data.json conditional write failed after ${ATLAS_WRITE_ATTEMPTS} attempts`)
+  }
+
+  const unpublish = async (tripId: string, state: Record<string, unknown>): Promise<ApiResult> => {
+    // Two separate markers: `visibility` flips FIRST (even a half-failed
+    // DELETE makes both publishers refuse to regenerate the page), while
+    // `takedownCompletedAt` is stamped LAST, only after the sweep +
+    // invalidation + index edit all succeeded. A DELETE that 500s mid-way
+    // leaves the stamp absent, so the retry redoes the work instead of
+    // short-circuiting on the flag — the flag alone proves nothing about the
+    // bucket or the CDN cache.
+    const alreadyHidden = state.visibility === 'hidden'
+    const takedownComplete = alreadyHidden && typeof state.takedownCompletedAt === 'string'
+
+    if (!alreadyHidden) {
+      await deps.ddb.send(
+        new UpdateCommand({
+          TableName: deps.env.ledgerTable,
+          Key: { pk: `TRIP#${tripId}`, sk: 'STATE' },
+          UpdateExpression: 'SET visibility = :hidden, hiddenAt = :now',
+          ExpressionAttributeValues: { ':hidden': 'hidden', ':now': now().toISOString() },
+        }),
+      )
+    }
+
+    // Empty trips/<id>/ from the blog bucket — paginated list + batch delete
+    // (DeleteObjects caps at 1,000 keys, one batch per listed page). Runs on
+    // EVERY DELETE: after a completed takedown the list finds nothing (one
+    // cheap request), but it is also what re-sweeps residuals an in-flight
+    // publish may have written back after the first takedown finished.
+    const prefix = `trips/${tripId}/`
+    let deleted = 0
+    let token: string | undefined
+    do {
+      const page = await deps.s3.send(
+        new ListObjectsV2Command({
+          Bucket: deps.env.webBucket,
+          Prefix: prefix,
+          ContinuationToken: token,
+        }),
+      )
+      const keys = (page.Contents ?? []).flatMap((object) =>
+        object.Key !== undefined ? [{ Key: object.Key }] : [],
+      )
+      if (keys.length > 0) {
+        const result = await deps.s3.send(
+          new DeleteObjectsCommand({
+            Bucket: deps.env.webBucket,
+            Delete: { Objects: keys, Quiet: true },
+          }),
+        )
+        // Quiet mode resolves even when keys fail — per-key failures arrive
+        // ONLY in Errors. Throw so the DELETE 500s BEFORE the completion
+        // stamp: counting them as deleted would mark the takedown complete
+        // with objects still public, and no retry would ever re-attempt them.
+        const failed = result.Errors ?? []
+        if (failed.length > 0) {
+          throw new Error(
+            `DeleteObjects left ${failed.length} object(s) under ${prefix}: ` +
+              failed.map((failure) => `${failure.Key} (${failure.Code})`).join(', '),
+          )
+        }
+        deleted += keys.length
+      }
+      token = page.NextContinuationToken
+    } while (token)
+
+    // The friend-facing listing is NOT under the swept prefix — edit it here
+    // or the hidden trip's name/dates stay publicly listed forever.
+    const indexUpdated = await removeFromTripsIndex(tripId)
+    // Same story for the homepage atlas (§9.7): outside the swept prefix, so a
+    // taken-down trip would keep showing on the public homepage. Both ride the
+    // 30 s cache class, so like the index this needs no CloudFront invalidation.
+    const atlasUpdated = await removeFromAtlas(tripId)
+
+    // ONE invalidation, ONE wildcard path — the free-tier shape (§16.5).
+    // Skipped only when a previous DELETE provably completed AND this sweep
+    // found nothing new: that keeps repeat DELETEs from storming CloudFront
+    // without ever leaving a half-failed takedown cached.
+    if (deleted > 0 || !takedownComplete) {
+      await deps.cloudFront.send(
+        new CreateInvalidationCommand({
+          DistributionId: deps.env.distributionId,
+          InvalidationBatch: {
+            CallerReference: `unpublish-${tripId}-${now().getTime()}`,
+            Paths: { Quantity: 1, Items: [`/${prefix}*`] },
+          },
+        }),
+      )
+      await deps.ddb.send(
+        new UpdateCommand({
+          TableName: deps.env.ledgerTable,
+          Key: { pk: `TRIP#${tripId}`, sk: 'STATE' },
+          UpdateExpression: 'SET takedownCompletedAt = :now',
+          ExpressionAttributeValues: { ':now': now().toISOString() },
+        }),
+      )
+    }
+
+    log.info('hidden', { tripId, deleted, indexUpdated, atlasUpdated, alreadyHidden })
+    return json(202, {
+      tripId,
+      status: 'hidden',
+      ...(alreadyHidden ? { alreadyHidden: true } : {}),
+    })
+  }
+
+  return async (event: APIGatewayProxyEventV2): Promise<ApiResult> => {
+    try {
+      const token = verifyToken(bearerFrom(event.headers ?? {}), await deps.loadTokens())
+      if (!token) return error(401, 'missing or invalid bearer token')
+      if (token.role !== 'owner') return error(403, 'trip publishing is owner-only')
+
+      const tripId = event.pathParameters?.tripId
+      if (!tripId) return error(404, 'no tripId in path')
+
+      const method = event.requestContext.http.method
+      if (method !== 'POST' && method !== 'DELETE') {
+        return error(405, 'POST …/publish to (re)publish, DELETE to unpublish')
+      }
+
+      // A typo must be a 404, not a silent no-op invoke (PUBLISH plan step 1).
+      const state = await getState(tripId)
+      if (!state) return error(404, `no trip ${tripId}`)
+
+      // `return await`, not `return`: a bare returned promise rejects OUTSIDE
+      // this try — the 500 path below would never run for sweep failures.
+      return await (method === 'POST' ? publish(tripId, state) : unpublish(tripId, state))
+    } catch (err) {
+      log.error('trips failed', { err })
+      return error(500, 'internal error')
+    }
+  }
+}
+
+let defaults: TripsDeps | undefined
+
+const defaultDeps = (): TripsDeps => {
+  defaults ??= {
+    ddb: DynamoDBDocumentClient.from(new DynamoDBClient({})),
+    s3: new S3Client({}),
+    lambda: new LambdaClient({}),
+    cloudFront: new CloudFrontClient({}),
+    loadTokens: loadTokensFromSsm,
+    env: {
+      ledgerTable: process.env.WOS_LEDGER_TABLE ?? '',
+      webBucket: process.env.WOS_WEB_BUCKET ?? '',
+      distributionId: process.env.WOS_DISTRIBUTION_ID ?? '',
+      publisherFn: process.env.WOS_PUBLISHER_FN ?? '',
+    },
+  }
+  return defaults
+}
+
+export const handler = (event: APIGatewayProxyEventV2): Promise<ApiResult> =>
+  createTripsHandler(defaultDeps())(event)

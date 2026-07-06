@@ -72,7 +72,9 @@ export {
   publishTrip,
   tripPathFor,
   type BuildOptions,
+  type HiddenTripResult,
   type LiveStatsInput,
+  type PublishOutcome,
   type PublishPorts,
   type PublishResult,
   type PublishedTripFiles,
@@ -82,6 +84,7 @@ export {
   TRIPS_INDEX_CACHE,
   TRIPS_INDEX_KEY,
   parseTripsIndex,
+  removeFromTripsIndex,
   upsertTripsIndex,
 } from './tripsIndex.js'
 export {

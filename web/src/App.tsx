@@ -94,7 +94,14 @@ function Viewer({ initial, initialLive, config }: { initial: TripData; initialLi
       <HeaderIntro
         trip={initial.trip}
         live={isLive}
-        ownerSlot={<OwnerGear token={ownerToken} onToken={onToken} />}
+        ownerSlot={
+          <OwnerGear
+            token={ownerToken}
+            onToken={onToken}
+            tripId={initial.trip.id}
+            apiBase={config.apiBase}
+          />
+        }
       />
       <main className="stage">
         <section className="map-cell">

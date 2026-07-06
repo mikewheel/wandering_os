@@ -1,6 +1,6 @@
 # Ingest API (`services/api`)
 
-This is the HTTP front door of Wandering OS. It is five small AWS Lambda functions (serverless functions that run per request) behind one Amazon API Gateway HTTP API named `wos-api`. The iOS capture app talks only to this API: it posts captured events here, polls here for bot replies, syncs its privacy-zone list here, and turns the live stream job on and off here. Every accepted event is recorded once in a DynamoDB ledger and published once to the Kafka topic `wos.events.v1`; everything downstream — the S3 archive, the graph, the bot, the published trip pages — is fed from that topic, never from this API directly.
+This is the HTTP front door of Wandering OS. It is six small AWS Lambda functions (serverless functions that run per request) behind one Amazon API Gateway HTTP API named `wos-api`. The iOS capture app talks only to this API: it posts captured events here, polls here for bot replies, syncs its privacy-zone list here, turns the live stream job on and off here, and publishes or takes down trip pages from here. Every accepted event is recorded once in a DynamoDB ledger and published once to the Kafka topic `wos.events.v1`; everything downstream — the S3 archive, the graph, the bot, the published trip pages — is fed from that topic, never from this API directly.
 
 ## How it fits
 
@@ -29,11 +29,13 @@ Commands:
 | PUT | `/v1/privacy-zones` | owner token (header) | Replaces the whole zone list; an `If-Match` version guard rejects stale writes with `409`. |
 | GET | `/v1/live` | owner token (header) | Reports the MSF Flink job's status: `{status, running, billing}`. |
 | POST | `/v1/live` | owner token (header) | Starts or stops the Flink job — body `{"desired":"on"｜"off"}`. Async: returns `202` with the transitional status; poll GET until it settles. |
+| POST | `/v1/trips/{tripId}/publish` | owner token (header) | Fires the final-pass publisher asynchronously (and clears a hidden flag — publish doubles as un-hide). 30 s per-trip cooldown; returns `202 {tripId, status:"publishing"}`. Handler: [src/trips.ts](src/trips.ts). |
+| DELETE | `/v1/trips/{tripId}` | owner token (header) | Takedown: marks the trip hidden in the ledger, empties `trips/<id>/*` from the blog bucket, and invalidates `/trips/<id>/*` at CloudFront. Hide-not-delete — nothing leaves the archive, and re-publish undoes it. No `trip_end` is emitted; capture continues if the trip is live. |
 | GET | `/v1/health` | none | Build-info ping: `{ok, service, sha, time}`. |
 
 ### Authentication
 
-Tokens are random 32-byte secrets. The server never stores them — only SHA-256 hashes, kept as JSON entries in the SSM Parameter Store parameter `/wos/tokens` (a plain String parameter; hashes are not secrets, and a free parameter beats a paid Secrets Manager entry). Each entry carries a `role` (`owner` or `friend`), an optional label, and an optional expiry. Verification is a constant-time hash compare that skips expired entries ([services/shared/src/tokens.ts](../shared/src/tokens.ts)); the Lambda caches the parameter for five minutes per container ([src/auth.ts](src/auth.ts)). Every route except `/v1/health` requires the `owner` role and answers `403` otherwise. Mint a token with `just mint-token`.
+Tokens are random 32-byte secrets. The server never stores them — only SHA-256 hashes, kept as JSON entries in the SSM Parameter Store parameter `/wos/tokens` (a plain String parameter; hashes are not secrets, and a free parameter beats a paid Secrets Manager entry). Each entry carries a `role` (`owner` or `friend`), an optional label, and an optional expiry. Verification is a constant-time hash compare that skips expired entries ([services/shared/src/tokens.ts](../shared/src/tokens.ts)); the Lambda caches the parameter for five minutes per container ([src/auth.ts](src/auth.ts)). Every route except `/v1/health` (produce, consume, zones, live, trips) requires the `owner` role and answers `403` otherwise. Mint a token with `just mint-token`.
 
 Clients send `Authorization: Bearer <token>`. Only `/v1/consume` also accepts `?token=` in the query string, as a fallback for clients that cannot set headers on a polling request.
 
@@ -184,11 +186,14 @@ Each Lambda gets only the environment variables it needs (wired in [infra/lib/ap
 | Variable | Used by | Meaning |
 | --- | --- | --- |
 | `WOS_ASSETS_BUCKET` | produce | S3 bucket for attachments. |
-| `WOS_LEDGER_TABLE` | produce | DynamoDB ledger table. |
+| `WOS_LEDGER_TABLE` | produce, trips | DynamoDB ledger table. |
 | `WOS_INBOX_TABLE` | consume | DynamoDB inbox table. |
 | `WOS_ZONES_TABLE` | zones | DynamoDB zones table. |
-| `WOS_TOKENS_PARAM` | produce, consume, zones, live | SSM parameter holding token hashes (default `/wos/tokens`). `WOS_TOKENS` overrides with inline JSON for local tests. |
+| `WOS_TOKENS_PARAM` | produce, consume, zones, live, trips | SSM parameter holding token hashes (default `/wos/tokens`). `WOS_TOKENS` overrides with inline JSON for local tests. |
 | `WOS_MSF_APP` | live | Name of the MSF Flink application to start/stop (default `wos-stream-intelligence`). The `live` λ's IAM is scoped to exactly this application's ARN. |
+| `WOS_WEB_BUCKET` | trips | Blog bucket whose `trips/<id>/*` objects a takedown sweeps. |
+| `WOS_DISTRIBUTION_ID` | trips | CloudFront distribution a takedown invalidates (`/trips/<id>/*`). |
+| `WOS_PUBLISHER_FN` | trips | Name of the final-pass publisher Lambda that `POST …/publish` async-invokes. |
 | `WOS_KAFKA_BROKERS` | produce | Comma-separated Confluent Cloud bootstrap servers. |
 | `WOS_KAFKA_SECRET_ARN` | produce | Secrets Manager ARN of the Kafka API key. Deliberately an ARN, not a value: the Lambda resolves it at cold start via [services/shared/src/secrets.ts](../shared/src/secrets.ts), because deploy-time secret references go stale across rotations. Setting `WOS_KAFKA_API_KEY`/`WOS_KAFKA_API_SECRET` directly wins over the ARN, which is how tests and local runs skip AWS. |
 | `WOS_BUILD_SHA` | health | Build commit, set from `GITHUB_SHA` at synth. |

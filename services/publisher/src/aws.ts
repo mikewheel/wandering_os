@@ -1,4 +1,5 @@
 import {
+  DeleteObjectsCommand,
   GetObjectCommand,
   ListObjectsV2Command,
   PutObjectCommand,
@@ -27,13 +28,15 @@ export function createDdbZoneLoader(
 }
 
 /**
- * UNPUBLISH visibility overlay (docs/UNPUBLISH_PLAN.md): ledger
- * `TRIP#<id>/STATE` `visibility` field. Absent item, absent field, or a
- * missing table (the flag's writer lands in a sibling PR — this read
- * tolerates a world where the table does not exist yet) all mean visible.
- * Any OTHER read failure (IAM, throttle, network) throws — fail CLOSED: the
- * publish attempt fails and retries later via the ESM/CLI rather than
- * silently re-exposing an owner-hidden trip on the fully-public atlas.
+ * The one visibility reader shared by the takedown guard (UNPUBLISH plan) and
+ * the atlas exclusion (§9.7): `TRIP#<id>/STATE.visibility` from the ledger —
+ * the durable takedown overlay the trips API writes. Returns `true` when the
+ * trip is hidden. Absent item, absent field, or a missing table (some CLI/λ
+ * environments have no ledger wired) all mean visible → `false`, so nothing
+ * existing changes. Any OTHER read failure (IAM, throttle, network) throws —
+ * fail CLOSED: the publish attempt fails and retries later via the ESM/CLI
+ * rather than silently re-publishing (or re-exposing on the fully-public
+ * atlas) an owner-hidden trip.
  */
 export function createDdbVisibilityLoader(
   ddb: DynamoDBDocumentClient,
@@ -108,6 +111,40 @@ export function createS3WebWriter(s3: S3Client, bucket: string): WebWriter {
         }
         throw error
       }
+    },
+    async deletePrefix(prefix) {
+      // Takedown enforcement (UNPUBLISH plan step 2/3): list + batch-delete
+      // everything under trips/<id>/. Paginated so a photo-heavy trip clears
+      // in ListObjectsV2-page batches (≤ 1,000 keys — the DeleteObjects cap).
+      let deleted = 0
+      let token: string | undefined
+      do {
+        const page = await s3.send(
+          new ListObjectsV2Command({ Bucket: bucket, Prefix: prefix, ContinuationToken: token }),
+        )
+        const keys = (page.Contents ?? []).flatMap((object) =>
+          object.Key !== undefined ? [{ Key: object.Key }] : [],
+        )
+        if (keys.length > 0) {
+          const result = await s3.send(
+            new DeleteObjectsCommand({ Bucket: bucket, Delete: { Objects: keys, Quiet: true } }),
+          )
+          // Quiet mode resolves even when keys fail — per-key failures arrive
+          // ONLY in Errors. Throw so the takedown λ fails and the async-invoke
+          // retry re-sweeps; counting them as deleted would report residuals
+          // gone while the objects stay publicly fetchable.
+          const failed = result.Errors ?? []
+          if (failed.length > 0) {
+            throw new Error(
+              `DeleteObjects left ${failed.length} object(s) under ${prefix}: ` +
+                failed.map((failure) => `${failure.Key} (${failure.Code})`).join(', '),
+            )
+          }
+          deleted += keys.length
+        }
+        token = page.NextContinuationToken
+      } while (token)
+      return deleted
     },
   }
 }

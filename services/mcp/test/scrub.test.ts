@@ -1,8 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import { haversineMeters, type PrivacyZone } from '@wos/shared'
 import {
+  collectHiddenTripValues,
+  containsHiddenTripRef,
+  containsHiddenTripValue,
   containsZoneCoord,
   coordOf,
+  dropHiddenTripRows,
+  dropRowsWithHiddenValues,
   isDeviceKey,
   scrubLineStringCoords,
   scrubRows,
@@ -309,5 +314,163 @@ describe('drop-zone rows keep their content, lose their coordinates (S5)', () =>
   it('boundary counts as inside — coords null (errs private)', () => {
     const rows = [{ eventId: 'e', ...BOUNDARY }]
     expect(scrubRows(rows, [BOUNDARY_ZONE])).toEqual([{ eventId: 'e', lat: null, lon: null }])
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Hidden-trip filter (UNPUBLISH plan step 4): the ledger visibility overlay
+// reaches MCP through the same choke point as zones — rows referencing a
+// hidden trip drop entirely, so a taken-down trip is indistinguishable from
+// one that never existed. 100% branch coverage is CI-enforced here.
+// ---------------------------------------------------------------------------
+
+describe('containsHiddenTripRef / dropHiddenTripRows (takedown overlay)', () => {
+  const HIDDEN = new Set(['test-hidden-1'])
+
+  it('drops a row whose tripId is hidden; keeps visible trips', () => {
+    const rows = [
+      { tripId: 'test-hidden-1', name: 'gone' },
+      { tripId: 'test-visible', name: 'kept' },
+    ]
+    expect(dropHiddenTripRows(rows, HIDDEN)).toEqual([{ tripId: 'test-visible', name: 'kept' }])
+  })
+
+  it('catches hidden trip refs at any depth — nested objects and arrays', () => {
+    expect(containsHiddenTripRef({ deep: { deeper: { tripId: 'test-hidden-1' } } }, HIDDEN)).toBe(true)
+    expect(containsHiddenTripRef([['test-hidden-1']], HIDDEN)).toBe(true)
+    expect(containsHiddenTripRef({ list: [{ id: 'x' }, 'test-hidden-1'] }, HIDDEN)).toBe(true)
+  })
+
+  it('errs private: ANY string equal to a hidden tripId marks the row (aliasing defense)', () => {
+    // query_graph callers control column names — `RETURN t.tripId AS x`
+    // must not slip past a key-name check.
+    const rows = [{ x: 'test-hidden-1' }, { x: 'other' }]
+    expect(dropHiddenTripRows(rows, HIDDEN)).toEqual([{ x: 'other' }])
+  })
+
+  it('leaves non-string primitives and clear rows alone', () => {
+    expect(containsHiddenTripRef(42, HIDDEN)).toBe(false)
+    expect(containsHiddenTripRef(null, HIDDEN)).toBe(false)
+    expect(containsHiddenTripRef('test-visible', HIDDEN)).toBe(false)
+    expect(containsHiddenTripRef({ a: [1, 2], b: { c: 'ok' } }, HIDDEN)).toBe(false)
+  })
+
+  it('an empty hidden set is a fast no-op that returns the rows untouched', () => {
+    const rows = [{ tripId: 'test-hidden-1' }]
+    expect(dropHiddenTripRows(rows, new Set())).toBe(rows)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Hidden-trip VALUE fingerprint: dropHiddenTripRows only bites when the hidden
+// tripId string physically appears in a row — but query_graph callers control
+// the projection (`MATCH (t:Trip) RETURN t.name` never returns the tripId).
+// The fingerprint harvests the identifying values of the hidden subgraph and
+// drops any row carrying one, so a taken-down trip stays indistinguishable
+// from one that never existed even under tripId-less projections.
+// 100% branch coverage is CI-enforced here.
+// ---------------------------------------------------------------------------
+
+describe('collectHiddenTripValues (harvest of the hidden subgraph)', () => {
+  const HARVEST_ROWS = [
+    {
+      trip: {
+        tripId: 'test-hidden-1',
+        name: 'Secret honeymoon · Jul 2026',
+        summary: null,
+        startedAt: '2026-07-10T09:00:00.000Z',
+        endedAt: null,
+        status: 'archived', // low-entropy: must NOT enter the fingerprint
+        tz: 'America/New_York', // low-entropy: must NOT enter
+      },
+      nodes: [
+        {
+          eventId: 'e-h1',
+          type: 'note', // low-entropy: must NOT enter
+          mime: 'image/jpeg', // low-entropy: must NOT enter
+          text: 'hidden trip note',
+          createdAt: '2026-07-10T12:00:00.000Z',
+          t: 1783080000000,
+          lat: 40.7,
+          lon: -74,
+          durationMin: 30, // number under a non-coordinate key: must NOT enter
+          tzOffsetMin: -240, // low-entropy key: must NOT enter
+        },
+      ],
+      dates: ['2026-07-10'], // array inherits its key — strings included
+    },
+  ]
+
+  it('harvests identifying strings and t/lat/lon numbers, skipping low-entropy keys', () => {
+    const values = collectHiddenTripValues(HARVEST_ROWS)
+    expect(values.strings.has('Secret honeymoon · Jul 2026')).toBe(true)
+    expect(values.strings.has('hidden trip note')).toBe(true)
+    expect(values.strings.has('e-h1')).toBe(true)
+    expect(values.strings.has('2026-07-10T09:00:00.000Z')).toBe(true)
+    expect(values.strings.has('2026-07-10')).toBe(true)
+    expect(values.strings.has('archived')).toBe(false) // or every archived trip drops
+    expect(values.strings.has('note')).toBe(false)
+    expect(values.strings.has('image/jpeg')).toBe(false)
+    expect(values.strings.has('America/New_York')).toBe(false)
+    expect(values.numbers.has(1783080000000)).toBe(true)
+    expect(values.numbers.has(40.7)).toBe(true)
+    expect(values.numbers.has(-74)).toBe(true)
+    expect(values.numbers.has(30)).toBe(false) // durationMin collides with counts
+    expect(values.numbers.has(-240)).toBe(false)
+  })
+
+  it('a top-level string without a key context is included (errs private)', () => {
+    const values = collectHiddenTripValues(['bare-string'])
+    expect(values.strings.has('bare-string')).toBe(true)
+  })
+
+  it('a number without an identifying key context is skipped (usability)', () => {
+    const values = collectHiddenTripValues([7, { count: 7 }])
+    expect(values.numbers.size).toBe(0)
+  })
+
+  it('ignores null, booleans, and empty shapes', () => {
+    const values = collectHiddenTripValues([null, true, {}, []])
+    expect(values.strings.size).toBe(0)
+    expect(values.numbers.size).toBe(0)
+  })
+})
+
+describe('containsHiddenTripValue / dropRowsWithHiddenValues', () => {
+  const VALUES = {
+    strings: new Set(['Secret honeymoon · Jul 2026', 'hidden trip note']),
+    numbers: new Set([40.7, 1783080000000]),
+  }
+
+  it('drops rows carrying a hidden string, keeps clean rows', () => {
+    const rows = [
+      { name: 'Secret honeymoon · Jul 2026', startedAt: 'x' },
+      { name: 'kept trip', startedAt: 'y' },
+    ]
+    expect(dropRowsWithHiddenValues(rows, VALUES)).toEqual([{ name: 'kept trip', startedAt: 'y' }])
+  })
+
+  it('drops rows carrying a hidden number even under aliased keys', () => {
+    // `RETURN e.lat AS x` — no key names, no tripId, still the hidden fix
+    const rows = [{ x: 40.7 }, { x: 41.2 }]
+    expect(dropRowsWithHiddenValues(rows, VALUES)).toEqual([{ x: 41.2 }])
+  })
+
+  it('catches hidden values at any depth — nested records and arrays', () => {
+    expect(containsHiddenTripValue({ deep: [{ text: 'hidden trip note' }] }, VALUES)).toBe(true)
+    expect(containsHiddenTripValue([[1783080000000]], VALUES)).toBe(true)
+  })
+
+  it('non-matching primitives and shapes pass', () => {
+    expect(containsHiddenTripValue('other', VALUES)).toBe(false)
+    expect(containsHiddenTripValue(1.5, VALUES)).toBe(false)
+    expect(containsHiddenTripValue(null, VALUES)).toBe(false)
+    expect(containsHiddenTripValue(true, VALUES)).toBe(false)
+    expect(containsHiddenTripValue({ a: [2], b: { c: 'ok' } }, VALUES)).toBe(false)
+  })
+
+  it('an empty fingerprint is a fast no-op that returns the rows untouched', () => {
+    const rows = [{ name: 'Secret honeymoon · Jul 2026' }]
+    expect(dropRowsWithHiddenValues(rows, { strings: new Set(), numbers: new Set() })).toBe(rows)
   })
 })

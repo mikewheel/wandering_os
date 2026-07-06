@@ -1,6 +1,6 @@
 import { envelopeSchema } from '@wos/shared'
 import { describe, expect, it, vi } from 'vitest'
-import { buildInsertEnvelope, midpointIso, postInsert, type InsertEnvelope } from './owner'
+import { buildInsertEnvelope, midpointIso, postInsert, requestPublish, requestUnpublish, type InsertEnvelope } from './owner'
 
 const NOW = new Date('2026-07-02T20:00:00.000Z')
 
@@ -105,5 +105,72 @@ describe('postInsert', () => {
     await expect(
       postInsert({ apiBase: 'https://api.example.com', token: 't', envelope, fetchImpl }),
     ).rejects.toThrow(/Couldn't reach the API/)
+  })
+})
+
+describe('trip admin: requestPublish / requestUnpublish (owner-only trips surface)', () => {
+  const opts = { apiBase: 'https://api.example.com/', token: 'tok-1', tripId: 'sf-jul-2026' }
+
+  it('requestPublish POSTs to /v1/trips/<id>/publish with the bearer and returns the 202 body', async () => {
+    const fetchImpl = vi.fn(
+      async () => new Response('{"tripId":"sf-jul-2026","status":"publishing"}', { status: 202 }),
+    )
+    const result = await requestPublish({ ...opts, fetchImpl })
+    expect(result).toEqual({ tripId: 'sf-jul-2026', status: 'publishing' })
+
+    expect(fetchImpl).toHaveBeenCalledTimes(1)
+    const [url, init] = fetchImpl.mock.calls[0] as unknown as [string, RequestInit]
+    expect(url).toBe('https://api.example.com/v1/trips/sf-jul-2026/publish')
+    expect(init.method).toBe('POST')
+    expect((init.headers as Record<string, string>).Authorization).toBe('Bearer tok-1')
+  })
+
+  it('requestUnpublish DELETEs /v1/trips/<id> and returns the 202 body', async () => {
+    const fetchImpl = vi.fn(
+      async () => new Response('{"tripId":"sf-jul-2026","status":"hidden"}', { status: 202 }),
+    )
+    const result = await requestUnpublish({ ...opts, fetchImpl })
+    expect(result).toEqual({ tripId: 'sf-jul-2026', status: 'hidden' })
+
+    const [url, init] = fetchImpl.mock.calls[0] as unknown as [string, RequestInit]
+    expect(url).toBe('https://api.example.com/v1/trips/sf-jul-2026')
+    expect(init.method).toBe('DELETE')
+    expect((init.headers as Record<string, string>).Authorization).toBe('Bearer tok-1')
+  })
+
+  it('URL-encodes the tripId path segment', async () => {
+    const fetchImpl = vi.fn(async () => new Response('{"status":"publishing"}', { status: 202 }))
+    await requestPublish({ ...opts, tripId: 'trip with spaces', fetchImpl })
+    const [url] = fetchImpl.mock.calls[0] as unknown as [string]
+    expect(url).toBe('https://api.example.com/v1/trips/trip%20with%20spaces/publish')
+  })
+
+  it('fails loudly when no apiBase is configured (fixtures/dev mode)', async () => {
+    await expect(requestPublish({ ...opts, apiBase: '' })).rejects.toThrow(/No API endpoint/)
+    await expect(requestUnpublish({ ...opts, apiBase: '' })).rejects.toThrow(/No API endpoint/)
+  })
+
+  it('surfaces the server error verbatim on 4xx', async () => {
+    const fetchImpl = vi.fn(
+      async () => new Response('{"error":"trip publishing is owner-only"}', { status: 403 }),
+    )
+    await expect(requestPublish({ ...opts, fetchImpl })).rejects.toThrow(
+      'Publish failed: trip publishing is owner-only',
+    )
+    await expect(requestUnpublish({ ...opts, fetchImpl })).rejects.toThrow(
+      'Unpublish failed: trip publishing is owner-only',
+    )
+  })
+
+  it('falls back to the HTTP status for non-JSON errors', async () => {
+    const fetchImpl = vi.fn(async () => new Response('<html>bad</html>', { status: 502 }))
+    await expect(requestPublish({ ...opts, fetchImpl })).rejects.toThrow('Publish failed: HTTP 502')
+  })
+
+  it('turns network failure into a visible, human message', async () => {
+    const fetchImpl = vi.fn(async () => {
+      throw new TypeError('fetch failed')
+    })
+    await expect(requestUnpublish({ ...opts, fetchImpl })).rejects.toThrow(/Couldn't reach the API/)
   })
 })

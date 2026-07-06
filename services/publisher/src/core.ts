@@ -8,8 +8,13 @@ import type {
 } from './schema.js'
 import { decimate, round6 } from './route.js'
 import { scrubEventCoords, scrubTrackPoints } from './scrub.js'
-import { TRIPS_INDEX_CACHE, TRIPS_INDEX_KEY, upsertTripsIndex } from './tripsIndex.js'
-import { atlasTripEntryFrom, updateAtlas, upsertAtlasTrip } from './atlas.js'
+import {
+  TRIPS_INDEX_CACHE,
+  TRIPS_INDEX_KEY,
+  removeFromTripsIndex,
+  upsertTripsIndex,
+} from './tripsIndex.js'
+import { atlasTripEntryFrom, parseAtlas, updateAtlas, upsertAtlasTrip } from './atlas.js'
 import { tripAssetDir, type AssetStore } from './assets.js'
 import type { SnapshotEvent, TripSnapshot, TripSource } from './source.js'
 
@@ -145,6 +150,8 @@ export interface WebWriter {
   putJson(key: string, body: unknown, cacheControl: string): Promise<void>
   /** parsed JSON at `key`, or null when absent/unreadable (see aws.ts) */
   getJson(key: string): Promise<unknown>
+  /** delete every object under `prefix`; returns how many were removed */
+  deletePrefix(prefix: string): Promise<number>
   /**
    * `getJson` plus the version tag a conditional write needs. `null` when the
    * object is absent; `body: null` with a real etag when the object exists
@@ -172,11 +179,13 @@ export interface PublishPorts {
   assets: AssetStore
   writer: WebWriter
   /**
-   * UNPUBLISH overlay (docs/UNPUBLISH_PLAN.md): ledger `TRIP#<id>/STATE`
-   * `visibility` field. Absent port, absent field, or a missing table mean
-   * visible — the flag's writer lands in a sibling PR — but a FAILING read
-   * throws and fails the publish (fail closed): a transient throttle must
-   * never silently re-expose an owner-hidden trip on the public atlas.
+   * The ledger `TRIP#<id>/STATE.visibility` takedown overlay (UNPUBLISH plan):
+   * `true` when the trip is hidden. Drives BOTH the publish takedown guard and
+   * the atlas exclusion (§9.7). Absent port, absent field, or a missing table
+   * (older CLI environments without WOS_LEDGER_TABLE) all mean visible — both
+   * λs and `just publish` wire it — but a FAILING read throws and fails the
+   * publish (fail closed): a transient throttle must never silently re-publish
+   * or re-expose an owner-hidden trip on the public atlas.
    */
   isTripHidden?: (tripId: string) => Promise<boolean>
   log?: Logger
@@ -195,16 +204,79 @@ export interface PublishResult {
   assetsPublished: number
 }
 
+/** The takedown outcome: nothing was written; residual objects were removed. */
+export interface HiddenTripResult {
+  tripId: string
+  status: 'hidden'
+  deletedObjects: number
+  indexUpdated: boolean
+}
+
+export type PublishOutcome = PublishResult | HiddenTripResult
+
 /**
  * Publish one trip (PRD §9.2): pull → scrub → simplify → re-encode assets →
  * overwrite `trips/<tripId>/{data,live}.json`. Idempotent by key overwrite —
  * re-publishing a trip replaces it.
+ *
+ * Visibility guard (UNPUBLISH plan step 3, the critical bit): the ledger
+ * overlay is read FIRST — and re-read AFTER the slow build, right before the
+ * first web write. A hidden trip produces ZERO web writes — instead any
+ * residual `trips/<id>/*` objects are deleted, the trip leaves
+ * trips/index.json, AND the trip leaves the homepage atlas (§9.7), so a stray
+ * publish (CLI, replayed Kafka batch, manual λ invoke) re-hides rather than
+ * re-exposes. Removing it from the atlas is the cross-feature bit neither the
+ * publish/unpublish nor the atlas work owned alone: without it, the
+ * fully-public homepage would keep showing a taken-down trip's name, route
+ * and bbox. The re-check closes the takedown race: source load + sharp run
+ * minutes, and an unpublish landing inside that window must not be overwritten
+ * by the publish that started before it (the re-check runs after the asset
+ * writes, so the takedown branch also sweeps photos published during the
+ * build). Duplicate delivery stays a no-op: the residual delete finds nothing
+ * and the index/atlas `changed` gates skip the write. A FAILING visibility
+ * read throws and fails the whole publish (fail CLOSED — the ESM/CLI retries);
+ * it must never silently proceed as visible, or a transient throttle could
+ * re-expose an owner-hidden trip.
  */
 export async function publishTrip(
   tripId: string,
   ports: PublishPorts,
   opts: BuildOptions = {},
-): Promise<PublishResult> {
+): Promise<PublishOutcome> {
+  const takedown = async (): Promise<HiddenTripResult> => {
+    const deletedObjects = await ports.writer.deletePrefix(tripPathFor(tripId))
+    const { index, changed } = removeFromTripsIndex(
+      await ports.writer.getJson(TRIPS_INDEX_KEY),
+      tripId,
+    )
+    if (changed) await ports.writer.putJson(TRIPS_INDEX_KEY, index, TRIPS_INDEX_CACHE)
+    // A hidden trip must ALSO leave the homepage atlas (§9.7) — the atlas
+    // lives outside the swept trips/<id>/ prefix, so the takedown edits it
+    // explicitly, through the same conditional-write path publishTrip's upsert
+    // uses (entry=null removes; the strays half passes through untouched). When
+    // no atlas object exists yet we must NOT materialize an empty one — there
+    // is nothing to take down — so the mutate reports no change and skips the
+    // write, keeping a hidden trip's replay a true zero-write no-op. The
+    // `changed` gate likewise no-ops when the trip was never listed.
+    const { changed: atlasUpdated } = await updateAtlas(
+      ports.writer,
+      (existing, exists) =>
+        exists
+          ? upsertAtlasTrip(existing, tripId, null, new Date().toISOString())
+          : { atlas: parseAtlas(existing), changed: false },
+      ports.log,
+    )
+    ports.log?.info('hidden — takedown enforced instead of publish', {
+      tripId,
+      deletedObjects,
+      indexUpdated: changed,
+      atlasUpdated,
+    })
+    return { tripId, status: 'hidden', deletedObjects, indexUpdated: changed }
+  }
+
+  if (ports.isTripHidden ? await ports.isTripHidden(tripId) : false) return takedown()
+
   const snapshot = await ports.source.load(tripId)
   const zones = await ports.loadZones()
 
@@ -219,6 +291,12 @@ export async function publishTrip(
     },
     opts,
   )
+
+  // Re-check before writing: an unpublish issued during the minutes-long
+  // build above must win — otherwise this publish would silently resurrect
+  // the taken-down page (and a retried DELETE used to short-circuit, leaving
+  // no API path to remove it again).
+  if (ports.isTripHidden ? await ports.isTripHidden(tripId) : false) return takedown()
 
   const dataKey = dataKeyFor(tripId)
   const liveKey = liveKeyFor(tripId)
@@ -245,21 +323,13 @@ export async function publishTrip(
   // the ALREADY-scrubbed `data` this publish just produced — never from
   // pre-scrub snapshots — but through updateAtlas' CONDITIONAL write: the
   // strays half has an independent writer (the live-publisher), and a plain
-  // overwrite could silently revert its freshest regeneration.
-  // Hidden trips (ledger visibility overlay) leave the atlas on
-  // their next publish. A failing visibility read fails the whole publish
-  // (fail CLOSED — the ESM/CLI retries); it must never silently proceed as
-  // visible, or a transient throttle could re-expose an owner-hidden trip.
-  const hidden = ports.isTripHidden ? await ports.isTripHidden(tripId) : false
+  // overwrite could silently revert its freshest regeneration. A hidden trip
+  // never reaches here — the guards above route it through `takedown()`, which
+  // removes it from the atlas — so this arm always upserts the visible entry.
   const { changed: atlasUpdated } = await updateAtlas(
     ports.writer,
     (existing) =>
-      upsertAtlasTrip(
-        existing,
-        tripId,
-        hidden ? null : atlasTripEntryFrom(data),
-        new Date().toISOString(),
-      ),
+      upsertAtlasTrip(existing, tripId, atlasTripEntryFrom(data), new Date().toISOString()),
     ports.log,
   )
 

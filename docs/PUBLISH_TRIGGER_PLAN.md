@@ -1,10 +1,15 @@
 # Publish: phone-triggered final-pass publish
 
-**Status: proposed, not scheduled (2026-07-06).** A plan to let the owner fire a
-**final-pass publish** from the phone, closing the one publish path that still
-needs a laptop. Not a commitment — it's a small, well-scoped slice that reuses
-the publisher we already run. Its sibling, [unpublish/takedown](./UNPUBLISH_PLAN.md),
-builds on the same owner-only trips surface introduced here.
+**Status: implemented (2026-07-06).** Shipped as designed, with the lean
+options adopted on the open decisions: **202-only status feedback** (no
+`GET /v1/trips/{tripId}` status endpoint — `live.json` already carries
+`lastEventAt`), a **simple per-trip cooldown** (30 s, stamped as
+`publishTriggeredAt` on the ledger `TRIP#<id>/STATE` item — no single-flight
+lock; bypassed when the trip is hidden, since publish doubles as the un-hide
+verb and must always clear the flag and invoke), and the §9.3 "Publish while live" toggle kept **separate** (still
+spec'd-unbuilt). The publish POST doubles as the un-hide verb for
+[unpublish/takedown](./UNPUBLISH_PLAN.md), which shipped in the same PR on
+the same owner-only trips surface (`services/api/src/trips.ts`).
 
 ## What already works (and why this is small)
 
@@ -48,7 +53,7 @@ publisher λ we already deploy:
 
 ## Step 1 — TripsFn handler (~0.5 day)
 
-New owner-only handler `services/api/src/trips.ts` (proposed, does not exist yet),
+New owner-only handler `services/api/src/trips.ts` (shipped 2026-07-06),
 modelled on [`zones.ts`](../services/api/src/zones.ts) (the reference owner-only
 route):
 
@@ -124,7 +129,7 @@ appears on the phone for free — exactly how gap-fill already works:
 | Owner-mode button             | web only; surfaces in the Blog tab automatically              | ~0.5 day  |
 | **Total**                     | one thin owner-only endpoint over the publisher we already run | **~1.5 days** |
 
-## Open decisions
+## Open decisions (resolved 2026-07-06 — see the Status header)
 
 1. **Status feedback** — is 202 + "watch the page refresh" enough, or do we want
    a `GET /v1/trips/{tripId}` that reports last-published time? (Lean: 202 only
