@@ -35,7 +35,7 @@ iPhone — are called out inline as **manual**.
 |---|---|---|
 | Blog / trip viewer | `https://travel.michaelwheeler.ai` | `https://d2na1bvnmer5k1.cloudfront.net/` |
 | API | `https://api.travel.michaelwheeler.ai` | `https://0gvffzr8i6.execute-api.us-east-1.amazonaws.com` |
-| MCP (public) | `https://travel.michaelwheeler.ai/mcp` | `https://uvg7ydmgfr6d2eznuxnhpa2sjy0qdihx.lambda-url.us-east-1.on.aws/` |
+| MCP (public) | `https://travel.michaelwheeler.ai/mcp` | `https://d2na1bvnmer5k1.cloudfront.net/mcp` (the raw Lambda Function URL is origin-locked and answers 403) |
 
 > Until the custom domain's one manual DNS step (§4.7) is done, use the
 > **fallback** column everywhere a URL appears below.
@@ -326,10 +326,8 @@ The result: blog at `https://travel.michaelwheeler.ai`, API at
 `https://travel.michaelwheeler.ai/mcp`. Until then the fallback URLs from the
 table at the top work.
 
-> **Cost delta (PRD §16 invariant — new always-on resources):** Route 53 hosted
-> zone $0.50/mo, WAF web ACL + the `/mcp` rate rule ~$6/mo, ACM certs free —
-> add ~$6.50/mo to the §16.1 steady-state table (lowkey floor ~$72–85 →
-> ~$79–92).
+> **Cost note:** the Route 53 hosted zone (~$0.50/mo) and WAF web ACL (~$6/mo)
+> are in the PRD §16.1 always-on cost table; ACM certs are free.
 
 ---
 
