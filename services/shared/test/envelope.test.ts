@@ -184,6 +184,36 @@ describe('canonical envelopes pass through untouched', () => {
     const { envelope } = normalizeEnvelope(withGeo, { rawEventJson: '', receivedAt })
     expect(geoOf(envelope)).toEqual({ lat: 37.7, lon: -122.4, alt: undefined, hAcc: 5 })
   })
+
+  it('reads a self-located note through geoOf — canonical meta keys', () => {
+    // Content events may carry their own fix ("Include Location", PRD §3.3):
+    // geoOf is type-agnostic, so a note with coords is a :Geo like a workout.
+    const note = {
+      ...canonical,
+      type: 'note' as const,
+      text: 'geotagged note',
+      meta: { characterCount: 14, lat: 37.7, lon: -122.4, hAcc: 5 },
+    }
+    const { envelope } = normalizeEnvelope(note, { rawEventJson: '', receivedAt })
+    expect(geoOf(envelope)).toEqual({ lat: 37.7, lon: -122.4, alt: undefined, hAcc: 5 })
+  })
+
+  it('reads a self-located note through geoOf — legacy CoreLocation meta keys (what the app writes)', () => {
+    const note = {
+      ...canonical,
+      type: 'note' as const,
+      text: 'geotagged note',
+      meta: {
+        characterCount: 14,
+        latitude: 37.7,
+        longitude: -122.4,
+        horizontalAccuracy: 5,
+        altitude: 16.2,
+      },
+    }
+    const { envelope } = normalizeEnvelope(note, { rawEventJson: '', receivedAt })
+    expect(geoOf(envelope)).toEqual({ lat: 37.7, lon: -122.4, alt: 16.2, hAcc: 5 })
+  })
 })
 
 describe('bot trigger (PRD §3.4)', () => {
