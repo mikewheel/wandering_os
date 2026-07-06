@@ -1,63 +1,66 @@
-%% Twin of Lucid "WOS C4-3 Stacks - Bus API Graph Flink" page 2
-%% Flowchart with logos icons (not architecture-beta) so the 17 labeled edges
-%% of the Lucid page (incl. the 4 routes) survive. Render with:
-%%   npx -y @mermaid-js/mermaid-cli -i stack-api.mmd -o stack-api.svg --iconPacks @iconify-json/logos
-%%{init: {"layout": "elk", "elk": {"nodePlacementStrategy": "NETWORK_SIMPLEX"}}}%%
-flowchart LR
+%%{init: {"flowchart": {"defaultRenderer": "elk", "curve": "stepAfter"}} }%%
+flowchart TB
+%% Twin of Lucid "WOS stacks-pipeline" v2, page 2 (stack-api).
+%% Three panels, one per route family, matching the Lucid containers. Render with:
+%%   npx -y @mermaid-js/mermaid-cli -i stack-api.mmd -o ../stack-api.svg --iconPacks @iconify-json/logos
 
-  ios["iOS capture app<br>BasicEventProducer<br>(bearer token)"]
-  kafka@{ icon: "logos:kafka-icon", form: "square", label: "Confluent Cloud Kafka - topic wos.events.v1", h: 48 }
-
-  subgraph busin["From WosBusStack"]
-    direction TB
-    kafkasecret@{ icon: "logos:aws-secrets-manager", form: "square", label: "ConfluentSecret: SASL creds", h: 48 }
+  subgraph p1["1. Produce: app -> API GW -> ProduceFn -> assets + ledger + Kafka"]
+    direction LR
+    ios1@{ icon: "logos:apple", form: "square", label: "iOS capture app", h: 48 }
+    apigw1@{ icon: "logos:aws-api-gateway", form: "square", label: "wos-api (HTTP API)", h: 48 }
+    produce@{ icon: "logos:aws-lambda", form: "square", label: "ProduceFn (29 s / 1 GB)", h: 48 }
+    tokens@{ icon: "logos:aws-systems-manager", form: "square", label: "/wos/tokens (sha256)", h: 48 }
+    assets@{ icon: "logos:aws-s3", form: "square", label: "assets bucket", h: 48 }
+    ledger@{ icon: "logos:aws-dynamodb", form: "square", label: "ledger table", h: 48 }
+    topic1["wos.events.v1"]
   end
 
-  subgraph dnsin["From WosDnsStack"]
-    direction TB
-    acm@{ icon: "logos:aws-certificate-manager", form: "square", label: "ACM cert: travel.michaelwheeler.ai", h: 48 }
+  subgraph p2["2. Consume + zones: bot replies and privacy zones"]
+    direction LR
+    ios2@{ icon: "logos:apple", form: "square", label: "iOS capture app", h: 48 }
+    apigw2@{ icon: "logos:aws-api-gateway", form: "square", label: "wos-api", h: 48 }
+    consume@{ icon: "logos:aws-lambda", form: "square", label: "ConsumeFn", h: 48 }
+    zonesfn@{ icon: "logos:aws-lambda", form: "square", label: "ZonesFn", h: 48 }
+    inbox@{ icon: "logos:aws-dynamodb", form: "square", label: "inbox table (bot replies)", h: 48 }
+    zonestbl@{ icon: "logos:aws-dynamodb", form: "square", label: "zones table (privacy zones)", h: 48 }
   end
 
-  subgraph apistack["WosApiStack - HTTP API wos-api"]
-    direction TB
-    alias@{ icon: "logos:aws-route53", form: "square", label: "api.travel.michaelwheeler.ai A-alias (domainReady=true)", h: 48 }
-    apigw@{ icon: "logos:aws-api-gateway", form: "square", label: "HTTP API wos-api", h: 48 }
-    alarm@{ icon: "logos:aws-cloudwatch", form: "square", label: "Api5xxAlarm: 5xx > 5 per 5 min x3", h: 48 }
-    produce@{ icon: "logos:aws-lambda", form: "square", label: "ProduceFn: 1024 MB / 29 s", h: 48 }
-    consume@{ icon: "logos:aws-lambda", form: "square", label: "ConsumeFn: 10 s", h: 48 }
-    zonesfn@{ icon: "logos:aws-lambda", form: "square", label: "ZonesFn: 10 s", h: 48 }
-    health@{ icon: "logos:aws-lambda", form: "square", label: "HealthFn: 5 s, WOS_BUILD_SHA", h: 48 }
+  subgraph p3["3. Health + custom domain"]
+    direction LR
+    r53@{ icon: "logos:aws-route53", form: "square", label: "api.travel.michaelwheeler.ai", h: 48 }
+    acm@{ icon: "logos:aws-certificate-manager", form: "square", label: "ACM cert (WosDnsStack)", h: 48 }
+    apigw3@{ icon: "logos:aws-api-gateway", form: "square", label: "wos-api", h: 48 }
+    health@{ icon: "logos:aws-lambda", form: "square", label: "HealthFn (no auth)", h: 48 }
+    alarm@{ icon: "logos:aws-cloudwatch", form: "square", label: "Api5xxAlarm", h: 48 }
   end
 
-  subgraph corein["From WosCoreStack"]
-    direction TB
-    assets@{ icon: "logos:aws-s3", form: "square", label: "Assets bucket: binary blobs", h: 48 }
-    ledger@{ icon: "logos:aws-dynamodb", form: "square", label: "Ledger table: receipt records", h: 48 }
-    inbox@{ icon: "logos:aws-dynamodb", form: "square", label: "Inbox table: bot replies", h: 48 }
-    zonestbl@{ icon: "logos:aws-dynamodb", form: "square", label: "Zones table: privacy zones", h: 48 }
-    tokens@{ icon: "logos:aws-systems-manager", form: "square", label: "/wos/tokens: sha256 token hashes", h: 48 }
-  end
+  legend["Legend<br>AWS icon = resource in this stack or WosCoreStack<br>Dark box = Kafka topic on Confluent Cloud<br>Logo image = external product (Apple = iOS app)<br>Dashed arrow = auth or certificate wiring<br>Source: repo state 2026-07-06"]
 
-  ios -- "calls with bearer token" --> apigw
-  alias -- "custom domain alias" --> apigw
-  acm -. "supplies TLS cert" .-> alias
-  apigw -- "POST /v1/produce" --> produce
-  apigw -- "GET /v1/consume" --> consume
-  apigw -- "GET+PUT /v1/privacy-zones" --> zonesfn
-  apigw -- "GET /v1/health" --> health
-  apigw -- "feeds 5xx metric" --> alarm
-  produce -- "produces envelope (kafkajs SASL)" --> kafka
-  produce -- "reads creds at cold start" --> kafkasecret
-  produce -- "stores blobs" --> assets
-  produce -- "records receipt" --> ledger
-  produce -- "verifies token" --> tokens
+  ios1 -- "POST /v1/produce (bearer)" --> apigw1
+  apigw1 -- "invokes" --> produce
+  produce -- "blob" --> assets
+  produce -- "receipt" --> ledger
+  produce -- "envelope (SASL at cold start)" --> topic1
+  produce -. "verifies token" .-> tokens
+
+  ios2 -- "bearer token" --> apigw2
+  apigw2 -- "GET /v1/consume" --> consume
+  apigw2 -- "GET + PUT /v1/privacy-zones" --> zonesfn
   consume -- "reads replies" --> inbox
-  consume -- "verifies token" --> tokens
-  zonesfn -- "reads + writes zones" --> zonestbl
-  zonesfn -- "verifies token" --> tokens
+  zonesfn -- "reads + writes" --> zonestbl
 
-  style apistack fill:#FFFFFF,stroke:#232F3E,stroke-width:2px
-  style busin fill:#FAFAFA,stroke:#888888,stroke-width:2px,stroke-dasharray:4
-  style dnsin fill:#FAFAFA,stroke:#888888,stroke-width:2px,stroke-dasharray:4
-  style corein fill:#FAFAFA,stroke:#888888,stroke-width:2px,stroke-dasharray:4
-  style ios fill:#DBE9FF,stroke:#1168BD,stroke-width:2px
+  r53 -- "A-alias (domainReady=true)" --> apigw3
+  acm -. "TLS cert" .-> apigw3
+  apigw3 -- "GET /v1/health" --> health
+  apigw3 -- "5xx metric" --> alarm
+
+  %% invisible links: stack the panels vertically, panel 1 on top, like the Lucid page
+  p1 ~~~ p2
+  p2 ~~~ p3
+  p3 ~~~ legend
+
+  style p1 fill:#FFFFFF,stroke:#232F3E,stroke-width:2px
+  style p2 fill:#FFFFFF,stroke:#232F3E,stroke-width:2px
+  style p3 fill:#FFFFFF,stroke:#232F3E,stroke-width:2px
+  style topic1 fill:#231F20,stroke:#111111,stroke-width:2px,color:#FFFFFF
+  style legend fill:#FFFFFF,stroke:#232F3E,stroke-width:1px

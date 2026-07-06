@@ -1,41 +1,56 @@
-%% Twin of Lucid "WOS C4-3 Stacks - Bus API Graph Flink" page 1
-%% Flowchart with logos icons (not architecture-beta) so the labeled edges of
-%% the Lucid page survive. Render with:
+%% Twin of Lucid v2 "WOS Stacks - Pipeline" page 1 (stack-bus)
+%% Flowchart with logos icons; ELK renderer + stepAfter curve for orthogonal
+%% edges to match the Lucid elbow lines. Render with:
 %%   npx -y @mermaid-js/mermaid-cli -i stack-bus.mmd -o stack-bus.svg --iconPacks @iconify-json/logos
-%%{init: {"layout": "elk", "elk": {"nodePlacementStrategy": "NETWORK_SIMPLEX"}}}%%
-flowchart LR
+%%{init: {"flowchart": {"defaultRenderer": "elk", "curve": "stepAfter"}} }%%
+flowchart TB
 
-  kafka@{ icon: "logos:kafka-icon", form: "square", label: "Confluent Cloud Kafka - topic wos.events.v1 - pkc-619z3.us-east1.gcp.confluent.cloud:9092", h: 48 }
+  subgraph p1["1. Credentials + bootstrap: owned here, reused platform-wide"]
+    direction LR
+    secret@{ icon: "logos:aws-secrets-manager", form: "square", label: "ConfluentSecret (API key)", h: 48 }
+    ssm@{ icon: "logos:aws-systems-manager", form: "square", label: "/wos/kafka/bootstrap", h: 48 }
+    consumers["Api / Graph / Flink / Bot / Web stacks"]
+    confluent@{ icon: "logos:kafka-icon", form: "square", label: "Confluent Cloud (Kafka)", h: 48 }
+    secret -- "secret ARN" --> consumers
+    ssm -- "broker address" --> consumers
+    consumers -- "SASL/PLAIN over TLS" --> confluent
+  end
 
-  subgraph bus["WosBusStack"]
-    direction TB
-    offsetalarm@{ icon: "logos:aws-cloudwatch", form: "square", label: "OffsetLag alarm: max > 1000", h: 48 }
-    secret@{ icon: "logos:aws-secrets-manager", form: "square", label: "ConfluentSecret: API key + secret", h: 48 }
-    ssm@{ icon: "logos:aws-systems-manager", form: "square", label: "/wos/kafka/bootstrap: broker address", h: 48 }
-    archiver@{ icon: "logos:aws-lambda", form: "square", label: "ArchiverFn - group wos-archiver", h: 48 }
-    dlt@{ icon: "logos:aws-sqs", form: "square", label: "wos-events-dlt: DLQ, 14 days", h: 48 }
+  subgraph p2["2. Archive path: topic -> ESM -> ArchiverFn -> S3 + ledger"]
+    direction LR
+    topic["wos.events.v1"]
+    esm@{ icon: "logos:aws-lambda", form: "square", label: "ESM poller (BASIC_AUTH)", h: 48 }
+    fn@{ icon: "logos:aws-lambda", form: "square", label: "ArchiverFn", h: 48 }
+    s3@{ icon: "logos:aws-s3", form: "square", label: "archive bucket", h: 48 }
+    ledger@{ icon: "logos:aws-dynamodb", form: "square", label: "ledger table", h: 48 }
+    topic -- "polls batches" --> esm
+    esm -- "invokes" --> fn
+    fn -- "event.json" --> s3
+    fn -- "stamps archivedAt" --> ledger
+  end
+
+  subgraph p3["3. Failure path: poison batch -> DLT -> alarm"]
+    direction LR
+    fn2@{ icon: "logos:aws-lambda", form: "square", label: "ArchiverFn (retries out)", h: 48 }
+    dlt@{ icon: "logos:aws-sqs", form: "square", label: "wos-events-dlt (14 d)", h: 48 }
     dltalarm@{ icon: "logos:aws-cloudwatch", form: "square", label: "DltDepthAlarm: depth >= 1", h: 48 }
+    lag@{ icon: "logos:aws-cloudwatch", form: "square", label: "OffsetLag alarm > 1000", h: 48 }
+    fn2 -- "dead-letters batch metadata" --> dlt
+    dlt -- "depth >= 1" --> dltalarm
+    fn2 -. "OffsetLag metric" .-> lag
   end
 
-  subgraph coreinputs["From WosCoreStack (inputs)"]
-    direction TB
-    archivebucket@{ icon: "logos:aws-s3", form: "square", label: "Archive bucket: events/YYYY/MM/DD/id/event.json", h: 48 }
-    ledger@{ icon: "logos:aws-dynamodb", form: "square", label: "Ledger table: archivedAt + s3EventKey", h: 48 }
-  end
+  legend["<b>Legend</b><br>AWS icon: resource in this stack or WosCoreStack<br>Dark box: Kafka topic on Confluent Cloud<br>Logo image: external SaaS product<br>Blue box: other WOS stacks<br>Source: repo state 2026-07-06"]
 
-  outputs["Cross-stack outputs:<br>kafkaSecret, dlq, bootstrapServers<br>used by Api, Graph, Flink, Bot, Web stacks"]
+  p1 ~~~ p2
+  p2 ~~~ p3
+  p3 ~~~ legend
 
-  kafka -- "ESM polls wos.events.v1 (BASIC_AUTH)" --> archiver
-  archiver -- "reads SASL creds" --> secret
-  archiver -- "dead-letters failed batches" --> dlt
-  dlt -- "alarms on depth >= 1" --> dltalarm
-  archiver -- "emits OffsetLag metric" --> offsetalarm
-  archiver -- "writes event.json" --> archivebucket
-  archiver -- "stamps archivedAt + s3EventKey" --> ledger
-  bus -. "exports props + CfnOutputs" .-> outputs
+  linkStyle 9 stroke:#888888,color:#888888
 
-  linkStyle 7 stroke:#4472C4,color:#4472C4
-
-  style bus fill:#FFFFFF,stroke:#232F3E,stroke-width:2px
-  style coreinputs fill:#FAFAFA,stroke:#888888,stroke-width:2px,stroke-dasharray:4
-  style outputs fill:#EEF4FF,stroke:#4472C4,stroke-width:2px
+  style topic fill:#231F20,stroke:#111111,stroke-width:2px,color:#FFFFFF
+  style consumers fill:#EEF4FF,stroke:#4472C4,stroke-width:2px
+  style p1 fill:#FFFFFF,stroke:#232F3E,stroke-width:2px
+  style p2 fill:#FFFFFF,stroke:#232F3E,stroke-width:2px
+  style p3 fill:#FFFFFF,stroke:#232F3E,stroke-width:2px
+  style legend fill:#FAFAFA,stroke:#888888,stroke-width:1px,text-align:left

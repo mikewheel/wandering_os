@@ -1,77 +1,109 @@
-%% Twin of Lucid "WOS Identity and Access" page 2
-%% Bearer-token system: mint -> SHA-256 hash -> /wos/tokens allowlist; verifyToken
-%% on API + MCP; owner/friend/public tiers; expiry/revocation; presigned assets.
-%% Flowchart with logos icons (not architecture-beta) so the 17 labeled edges
-%% of the Lucid page survive. Render with:
-%%   npx -y @mermaid-js/mermaid-cli -i iam-tokens.mmd -o iam-tokens.svg --iconPacks @iconify-json/logos
-%% Dashed = out-of-band handoff, as in the Lucid legend.
-%%{init: {"layout": "elk", "elk": {"nodePlacementStrategy": "NETWORK_SIMPLEX"}}}%%
-flowchart LR
+%%{init: {"flowchart": {"defaultRenderer": "elk", "curve": "stepAfter"}} }%%
+%% Twin of Lucid "WOS Identity and Access" v2 page 2: "iam-tokens"
+%% Four stacked panels: (1) mint flow, (2) verify flow + role tiers, (3) revoke and
+%% expiry, (4) public-surface exposure table. Tables render as stacked row nodes;
+%% red rows = privacy guarantees / hard denials; dashed = out-of-band raw-token handoff.
+%% MCP has no logos:* icon - labeled dark box instead.
+%% Render: npx -y @mermaid-js/mermaid-cli -i iam-tokens.mmd -o ../iam-tokens.svg --iconPacks @iconify-json/logos
+flowchart TD
 
-    cIos@{ icon: "logos:swift", form: "square", label: "iOS app - owner token in UserDefaults (Settings SecureField)", pos: "b" }
-    cWeb["Web viewer owner mode -<br>token in localStorage (gear panel)"]
-    cCi@{ icon: "logos:github-actions", form: "square", label: "GitHub Actions CI smoke - secret WOS_OWNER_TOKEN", pos: "b" }
-    cResp@{ icon: "logos:aws-lambda", form: "square", label: "ResponderFn (bot) - owner token from Secrets Manager", pos: "b" }
-    cFriend@{ icon: "logos:claude-icon", form: "square", label: "Friend's MCP client - friend token: Bearer or ?token=", pos: "b" }
-    cAnon["Anonymous MCP client -<br>no token"]
-
-    subgraph awscloud["AWS cloud"]
-        apigw@{ icon: "logos:aws-api-gateway", form: "square", label: "wos-api (HTTP API) - api.travel.michaelwheeler.ai", pos: "b" }
-        waf@{ icon: "logos:aws-waf", form: "square", label: "WAF WebACL wos-web - blocks IPs over 300 req / 5 min on /mcp", pos: "b" }
-        cf@{ icon: "logos:aws-cloudfront", form: "square", label: "CloudFront - travel.michaelwheeler.ai", pos: "b" }
-        subgraph routes["verifyToken - role owner required"]
-            prod@{ icon: "logos:aws-lambda", form: "square", label: "ProduceFn - POST /v1/produce", pos: "b" }
-            cons@{ icon: "logos:aws-lambda", form: "square", label: "ConsumeFn - GET /v1/consume", pos: "b" }
-            zone@{ icon: "logos:aws-lambda", form: "square", label: "ZonesFn - /v1/privacy-zones", pos: "b" }
-        end
-        health@{ icon: "logos:aws-lambda", form: "square", label: "HealthFn - GET /v1/health, no auth", pos: "b" }
-        mcp@{ icon: "logos:aws-lambda", form: "square", label: "McpFn - tiers: owner / friend / public", pos: "b" }
-        s3@{ icon: "logos:aws-s3", form: "square", label: "Assets bucket (private) - presigned links; video/audio owner-only", pos: "b" }
-        tokens@{ icon: "logos:aws-systems-manager", form: "square", label: "/wos/tokens - String param, SHA-256 hashes only", pos: "b" }
-        rolesNote["Roles: owner = produce/consume/zones + all MCP;<br>friend = MCP tools only; public = anonymous MCP tier<br>(mcpPublic=true). Invalid token always 401s -<br>never downgraded to public."]
+    subgraph mint["1. Mint - just mint-token --role owner|friend --label &lt;name&gt; [--ttl]"]
+        direction LR
+        op["Mike<br/>operator"]
+        cli["tools CLI<br/>just mint-token"]
+        hash["SHA-256 hash -<br/>raw token never stored"]
+        ssmMint@{ icon: "logos:aws-systems-manager", form: "square", label: "/wos/tokens (SSM String) - hash, role, label, createdAt, expiresAt", pos: "b", h: 60 }
     end
 
-    op["Mike (operator) -<br>AWS profile wandering_os"]
-    cli["tools CLI - just mint-token /<br>list-tokens / revoke-token"]
+    subgraph verify["2. Verify - every authenticated request"]
+        direction LR
+        apple@{ icon: "logos:apple", form: "square", label: "iOS app + web owner mode", pos: "b", h: 60 }
+        mcpClients["MCP clients<br/>owner / friend / anonymous"]
+        apigw@{ icon: "logos:aws-api-gateway", form: "square", label: "API Gateway - api.travel.michaelwheeler.ai", pos: "b", h: 60 }
+        cf@{ icon: "logos:aws-cloudfront", form: "square", label: "CloudFront + WAF - travel.michaelwheeler.ai/mcp", pos: "b", h: 60 }
+        verifyBox["verifyToken: sha256 + timingSafeEqual on<br/>every entry; expiry fails closed"]
+        ssmVer@{ icon: "logos:aws-systems-manager", form: "square", label: "/wos/tokens - 5-min cache", pos: "b", h: 60 }
+        subgraph tiers["Role tiers"]
+            direction TB
+            th["Role - Unlocks"]
+            tOwner["owner - /v1 writes + reads; all MCP tools; non-image attachment links"]
+            tFriend["friend - MCP read tools, privacy-scrubbed; revocable, labeled in logs"]
+            tPublic["public - same reads as friend, anonymous (mcpPublic: true)"]
+            tInvalid["Invalid token = 401 - never downgraded to public"]
+        end
+    end
 
-    entryNote["TokenEntry in /wos/tokens:<br>{ &quot;hash&quot;: &quot;9f86d0... (sha256 hex)&quot;,<br>&quot;role&quot;: &quot;owner | friend&quot;,<br>&quot;label&quot;: &quot;ada&quot;,<br>&quot;createdAt&quot;: &quot;2026-07-05T18:00Z&quot;,<br>&quot;expiresAt&quot;: &quot;2026-08-04T18:00Z&quot; }"]
-    expiryNote["Expiry and revocation: verifyToken enforces expiresAt<br>(malformed = expired, fail closed). revoke-token removes<br>an entry and refuses to drop the last owner without --force.<br>Readers cache 5 min, so revocation can lag up to 5 minutes."]
-    handoffNote["Raw-token handoffs (by hand, once): iPhone Settings;<br>web gear panel; gh secret set WOS_OWNER_TOKEN;<br>bootstrap-responder-token pipes the bot token into the<br>OwnerToken secret. Raw value printed exactly once at mint."]
-    privacyNote["Never exposed to friend/public surfaces: device metadata;<br>privacy-zone coordinates; raw video/audio attachments<br>(embedded GPS) - presigned links owner-only. Server never<br>stores raw tokens - SHA-256 hashes only."]
-    legend["Legend: AWS icons = AWS resources; colored boxes = apps, clients,<br>people; yellow = notes; red = privacy guarantees; dashed = out-of-band<br>handoff. Arrows labeled with the credential presented.<br>Generated 2026-07-06 from repo state."]
+    subgraph revoke["3. Revoke and expiry"]
+        direction LR
+        cliRev["just revoke-token --label X<br/>just list-tokens (read-only)"]
+        ssmRev@{ icon: "logos:aws-systems-manager", form: "square", label: "/wos/tokens", pos: "b", h: 60 }
+        cache["readers cache 5 min -<br/>revoked token works up to 5 more min"]
+        guardNote["Refuses to remove the last owner entry<br/>without&nbsp;‑‑force. expiresAt enforced<br/>fail-closed: malformed = expired."]
+    end
 
-    op -->|"mint / revoke"| cli
-    cli -.->|"raw token, printed once"| op
-    cli -->|"PutParameter: append / remove entry (sha256 hash)"| tokens
-    cIos -->|"Bearer owner token"| apigw
-    cWeb -->|"Bearer owner token"| apigw
-    cCi -->|"smoke: Bearer WOS_OWNER_TOKEN"| apigw
-    cCi -->|"smoke: MCP get_event (owner)"| cf
-    cResp -->|"bot reply: Bearer owner token"| apigw
-    cFriend -->|"Bearer or ?token= (friend)"| cf
-    cAnon -->|"no token - role public"| cf
-    waf -->|"rate-limits /mcp"| cf
-    cf -->|"adds x-origin-verify header"| mcp
-    apigw -->|"routes /v1/*"| routes
-    apigw -->|"GET /v1/health - no auth"| health
-    routes -->|"verifyToken: load allowlist (5-min cache)"| tokens
-    mcp -->|"verifyToken: load allowlist (5-min cache)"| tokens
-    mcp -->|"presign GET 15 min"| s3
+    subgraph exposure["4. Public surface exposure"]
+        eh["Surface - Anonymous gets - Guardrail"]
+        e1["travel.michaelwheeler.ai (website) - trip pages, live.json, data.json - private buckets behind CloudFront OAC"]
+        e2["/mcp public tier - 8 read tools, privacy-scrubbed; image links only - WAF: 300 req / 5 min per IP; x-origin-verify header lock"]
+        e3["GET /v1/health - liveness check - reads no secrets"]
+        e4["everything else - nothing, owner token required - verifyToken 401 / 403"]
+        eNever["Never exposed to friend / public: device metadata - privacy-zone coordinates - raw video/audio (presigned links owner-only)"]
+    end
 
-    tokens ~~~ entryNote
-    tokens ~~~ expiryNote
-    cli ~~~ handoffNote
-    s3 ~~~ privacyNote
+    legend["Legend: AWS icons = AWS resources (caption names the exact resource). Blue box = person (operator).<br/>Apple logo / dark box = external product or client (Apple, MCP). Dashed line = out-of-band raw-token handoff.<br/>Red cells = privacy guarantee / hard denial. Generated 2026-07-06 from repo state."]
 
-    style awscloud fill:#FFFFFF,stroke:#232F3E,stroke-width:2px
-    style routes fill:#FFF7F0,stroke:#E8862D,stroke-width:1.5px
-    style op fill:#1168BD,stroke:#0B4884,stroke-width:2px,color:#FFFFFF
-    style cli fill:#E8F0FE,stroke:#4285F4,stroke-width:1.5px
-    style cWeb fill:#1168BD,stroke:#0B4884,stroke-width:2px,color:#FFFFFF
-    style cAnon fill:#1168BD,stroke:#0B4884,stroke-width:2px,color:#FFFFFF
-    style rolesNote fill:#FFFBE6,stroke:#C9B458,stroke-width:1px
-    style entryNote fill:#FFFBE6,stroke:#C9B458,stroke-width:1px
-    style expiryNote fill:#FFFBE6,stroke:#C9B458,stroke-width:1px
-    style handoffNote fill:#FFFBE6,stroke:#C9B458,stroke-width:1px
-    style privacyNote fill:#F4CCCC,stroke:#B02418,stroke-width:2px
-    style legend fill:#FFFBE6,stroke:#999999,stroke-width:1px
+    %% Panel 1 - mint (invisible op ~~~ cli biases ELK cycle breaking so the
+    %% dashed return line, not the mint edge, is the back edge)
+    op ~~~ cli
+    op -- "mint" --> cli
+    cli -- "base64url" --> hash
+    hash -- "append entry" --> ssmMint
+    cli -. "raw token printed exactly once" .-> op
+
+    %% Panel 2 - verify
+    apple -- "Bearer owner token" --> apigw
+    mcpClients -- "Bearer / ?token= / none" --> cf
+    apigw -- "/v1/*" --> verifyBox
+    cf -- "adds x-origin-verify" --> verifyBox
+    verifyBox -- "load allowlist" --> ssmVer
+    verifyBox -- "role" --> tiers
+
+    %% Panel 3 - revoke
+    cliRev -- "remove entry" --> ssmRev
+    ssmRev -- "cache refresh" --> cache
+    cache ~~~ guardNote
+
+    %% Table row stacking
+    th ~~~ tOwner ~~~ tFriend ~~~ tPublic ~~~ tInvalid
+    eh ~~~ e1 ~~~ e2 ~~~ e3 ~~~ e4 ~~~ eNever
+
+    %% Panel stacking
+    mint ~~~ verify ~~~ revoke ~~~ exposure ~~~ legend
+
+    style mint fill:#FFFFFF,stroke:#888888
+    style verify fill:#FFFFFF,stroke:#888888
+    style revoke fill:#FFFFFF,stroke:#888888
+    style exposure fill:#FFFFFF,stroke:#888888
+    style tiers fill:#FAFAFA,stroke:#999999
+
+    classDef person fill:#1168BD,stroke:#0E4E8B,stroke-width:2px,color:#FFFFFF
+    classDef cliBox fill:#FFF2CC,stroke:#B7A64B,color:#333333
+    classDef greyBox fill:#ECECEC,stroke:#777777,color:#333333
+    classDef verifyCls fill:#D5F0D5,stroke:#2E7D32,color:#333333
+    classDef mcpCls fill:#24292E,stroke:#000000,stroke-width:2px,color:#FFFFFF
+    classDef header fill:#2D3E50,stroke:#1B2735,color:#FFFFFF
+    classDef row fill:#FFFFFF,stroke:#8A8A8A,color:#333333
+    classDef red fill:#FDECEA,stroke:#B02418,stroke-width:2px,color:#333333
+    classDef note fill:#FFFBE6,stroke:#B7A64B,color:#333333
+    classDef legendCls fill:#FFFFFF,stroke:#999999,color:#555555
+
+    class op person
+    class cli,cliRev cliBox
+    class hash,cache greyBox
+    class verifyBox verifyCls
+    class mcpClients mcpCls
+    class th,eh header
+    class tOwner,tFriend,tPublic,e1,e2,e3,e4 row
+    class tInvalid,eNever red
+    class guardNote note
+    class legend legendCls

@@ -1,64 +1,75 @@
----
-config:
-  layout: elk
----
-%% Twin of Lucid "WOS C4-3 Stacks - Core and CI" page 2
-%% Flowchart with logos icons (not architecture-beta) so the labeled,
-%% color-coded IAM-grant edges of the Lucid page survive. Render with:
-%%   npx -y @mermaid-js/mermaid-cli -i stack-ci.mmd -o stack-ci.svg --iconPacks @iconify-json/logos
-%% Edge colors match the Lucid page: dark=GitHub flows, slate=federation and
-%% cdk deploy, gold dashed=trust restriction, purple=IAM grants.
+%%{init: {"flowchart": {"defaultRenderer": "elk", "curve": "stepAfter", "wrappingWidth": 620}} }%%
+%% Twin of Lucid "WOS C4-3 Stacks - Core and CI (v2)" page 2 (stack-ci)
+%% Panels mirror the Lucid rectangleContainers; Lucid tables become
+%% multi-line nodes. Edge colors match the Lucid legend:
+%%   purple = IAM permission (policy statement), dark = control flow,
+%%   gold dashed = trust policy restriction on who may assume.
+%% Layout notes (ELK quirks, found empirically - edit with care):
+%%   - disconnected components stack last-declared on top, so the panels
+%%     are declared bottom-up (legend, grants, trust);
+%%   - gSts/gRest are invisible sub-clusters that pin the sts:AssumeRole
+%%     row above the other grant rows; inside gRest the notes node hoists
+%%     its host row (ssm) to the top, then shorter rows sort first, which
+%%     yields the Lucid row order sts, ssm, dynamodb, s3.
+%% Render with:
+%%   npx -y @mermaid-js/mermaid-cli -i stack-ci.mmd -o ../stack-ci.svg --iconPacks @iconify-json/logos
 flowchart LR
 
-  subgraph gh["GitHub"]
-    direction TB
-    ghvar["Repo variable WOS_DEPLOY_ROLE<br>= output DeployRoleArn"]
-    gha["GitHub Actions<br>backend.yml / web.yml / flink.yml<br>mikewheel/basic_event_producer_ios"]
+  legend["<b>Legend - WosCiStack (infra/lib/ci-stack.ts) - generated 2026-07-06</b><br>purple arrow | IAM permission (policy statement)<br>dark arrow | control flow<br>GitHub logo | github.com - external system<br>repeated role icon | same wos-github-deploy role in each grant row"]
+
+  subgraph grantsP["2. Grants - what the role may do (one row per policy statement)"]
+    subgraph gRest[" "]
+      g2a@{ icon: "logos:aws-iam", form: "square", label: "deploy role", h: 48 }
+      g2b@{ icon: "logos:aws-systems-manager", form: "square", label: "/wos/kafka/bootstrap", h: 48 }
+      notes["<b>Notes (post-merge, July 2026)</b><br>deploys | manual workflow_dispatch only<br>OIDC provider | CDK custom resource + helper Lambda<br>Lambda log groups | CDK-owned, 30-day retention (infra/lib/logging.ts)<br>tighten next | S3 + CloudFront statement is resource:*"]
+      g3a@{ icon: "logos:aws-iam", form: "square", label: "deploy role", h: 48 }
+      g3b@{ icon: "logos:aws-dynamodb", form: "square", label: "LedgerTable (smoke test)", h: 48 }
+      g4a@{ icon: "logos:aws-iam", form: "square", label: "deploy role", h: 48 }
+      g4b@{ icon: "logos:aws-s3", form: "square", label: "blog + artifacts buckets", h: 48 }
+      g4c@{ icon: "logos:aws-cloudfront", form: "square", label: "invalidate distribution", h: 48 }
+    end
+    subgraph gSts[" "]
+      g1a@{ icon: "logos:aws-iam", form: "square", label: "wos-github-deploy", h: 48 }
+      g1b@{ icon: "logos:aws-iam", form: "square", label: "cdk-* bootstrap roles", h: 48 }
+      g1c@{ icon: "logos:aws-cloudformation", form: "square", label: "Wos* stacks", h: 48 }
+      pad1["&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;"]
+    end
   end
 
-  trust["Trust conditions (1h max session):<br>sub = repo:mikewheel/basic_event_producer_ios<br>:ref:refs/heads/main OR :environment:prod<br>aud = sts.amazonaws.com"]
-
-  subgraph ci["WosCiStack (infra/lib/ci-stack.ts)"]
-    direction TB
-    oidc@{ icon: "logos:aws-iam", form: "square", label: "GithubOidc provider - token.actions.githubusercontent.com", h: 48 }
-    role@{ icon: "logos:aws-iam", form: "square", label: "wos-github-deploy (IAM role)", h: 48 }
+  subgraph trustP["1. Trust - who can become the deploy role"]
+    gh@{ icon: "logos:github-icon", form: "square", label: "GitHub Actions<br>manual workflow_dispatch", h: 48 }
+    oidc@{ icon: "logos:aws-iam", form: "square", label: "GithubOidc provider", h: 48 }
+    role@{ icon: "logos:aws-iam", form: "square", label: "wos-github-deploy", h: 48 }
+    trustTbl["<b>Trust policy - who may assume</b><br>issuer | token.actions.githubusercontent.com<br>sub | repo:mikewheel/basic_event_producer_ios :ref:refs/heads/main<br>sub | repo:mikewheel/basic_event_producer_ios :environment:prod<br>aud | sts.amazonaws.com<br>max session | 1 hour"]
+    wfTbl["<b>GitHub workflows (.github/workflows) - CI is automatic, DEPLOY is manual</b><br>workflow | trigger | what runs as the role<br>app-ci / backend-ci / flink-ci / web-ci | PR + push to main | nothing - CI never touches AWS<br>backend-deploy | workflow_dispatch | cdk deploy --all + smoke test<br>web-deploy | workflow_dispatch | S3 sync + CloudFront invalidation<br>flink-deploy | workflow_dispatch | Flink jar upload to artifacts bucket<br>all *-deploy jobs | role-to-assume | vars.WOS_DEPLOY_ROLE = DeployRoleArn output"]
   end
 
-  %% Grant targets in other stacks (right)
-  cdkroles@{ icon: "logos:aws-iam", form: "square", label: "cdk-* bootstrap roles", h: 48 }
-  kafkaparam@{ icon: "logos:aws-systems-manager", form: "square", label: "/wos/kafka/bootstrap", h: 48 }
-  ledger@{ icon: "logos:aws-dynamodb", form: "square", label: "LedgerTable (WosCoreStack)", h: 48 }
-  s3b@{ icon: "logos:aws-s3", form: "square", label: "blog + artifacts buckets (resource *)", h: 48 }
-  cfront@{ icon: "logos:aws-cloudfront", form: "square", label: "distribution E2LH1445RSOGGT", h: 48 }
-  cfn@{ icon: "logos:aws-cloudformation", form: "square", label: "CloudFormation - deploys ten Wos*Stacks", h: 48 }
+  %% Trust panel (dark control flow, gold dashed trust restriction)
+  gh -- "OIDC token per run" --> oidc
+  oidc -- "verifies repo + ref" --> role
+  role -.-> trustTbl
+  role ~~~ wfTbl
 
-  %% GitHub flows (dark)
-  ghvar -- "role-to-assume" --> gha
-  gha -- "AssumeRoleWithWebIdentity" --> role
-  %% Federation (slate)
-  oidc -- "federates GitHub identity" --> role
-  %% Trust restriction (gold, dashed)
-  trust -. "limits who can assume" .-> role
-  %% IAM grants (purple)
-  role -- "sts:AssumeRole" --> cdkroles
-  role -- "ssm:GetParameter (broker ctx)" --> kafkaparam
-  role -- "dynamodb:GetItem / DeleteItem (smoke test)" --> ledger
-  role -- "s3 read/write/list (web + jar sync)" --> s3b
-  role -- "cloudfront:CreateInvalidation" --> cfront
-  %% cdk deploy (slate)
-  cdkroles -- "cdk deploy --all" --> cfn
-  %% Output wiring (dark)
-  role -- "exports DeployRoleArn" --> ghvar
-  %% Invisible layout hint: keep the GitHub column left of WosCiStack
-  ghvar ~~~ oidc
+  %% Grants panel - one LTR row per policy statement
+  g1a -- "sts:AssumeRole" --> g1b
+  g1b -- "cdk deploy --all" --> g1c
+  g1c ~~~ pad1
+  g2a -- "ssm:GetParameter" --> g2b
+  g2b ~~~ notes
+  g3a -- "dynamodb:GetItem / DeleteItem" --> g3b
+  g4a -- "s3 read / write / list" --> g4b
+  g4b -- "cloudfront:CreateInvalidation" --> g4c
 
-  linkStyle 0,1,10 stroke:#24292E,color:#24292E
-  linkStyle 2,9 stroke:#5B6470,color:#5B6470
-  linkStyle 3 stroke:#C9A227,color:#C9A227
-  linkStyle 4,5,6,7,8 stroke:#6B46C1,color:#6B46C1
+  linkStyle 0,1,5 stroke:#24292E,color:#24292E
+  linkStyle 2 stroke:#C9A227,color:#C9A227
+  linkStyle 4,7,9,10,11 stroke:#6B46C1,color:#6B46C1
 
-  style ci fill:#F7F9FB,stroke:#232F3E,stroke-width:2px
-  style gh fill:transparent,stroke:#5B6470,stroke-width:1px,stroke-dasharray:4
-  style trust fill:#FFF8DC,stroke:#C9A227,stroke-width:2px
-  style gha fill:#24292E,stroke:#24292E,color:#FFFFFF
-  style ghvar fill:#EAEEF2,stroke:#5B6470,stroke-width:2px
+  style pad1 fill:transparent,stroke:transparent,color:transparent
+  style trustP fill:#F7F9FB,stroke:#232F3E,stroke-width:2px
+  style grantsP fill:#F7F9FB,stroke:#232F3E,stroke-width:2px
+  style gSts fill:transparent,stroke:none
+  style gRest fill:transparent,stroke:none
+  style trustTbl fill:#FFFFFF,stroke:#5B6470,stroke-width:1.5px,text-align:left
+  style wfTbl fill:#FFFFFF,stroke:#5B6470,stroke-width:1.5px,text-align:left
+  style notes fill:#FFF8DC,stroke:#C9A227,stroke-width:2px,text-align:left
+  style legend fill:#FFFFFF,stroke:#8C8C8C,stroke-width:1px,text-align:left

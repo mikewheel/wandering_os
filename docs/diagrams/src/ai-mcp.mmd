@@ -1,66 +1,106 @@
-%% Twin of Lucid "WOS AI Surfaces" page 1
-%% Flowchart with logos icons (not architecture-beta) so the 12 labeled edges
-%% and the tool/prompt panels of the Lucid page survive. Render with:
-%%   npx -y @mermaid-js/mermaid-cli -i ai-mcp.mmd -o ai-mcp.svg --iconPacks @iconify-json/logos
-%% Orange = in-Lambda privacy scrub path; dashed grey = served prompt surface.
-%%{init: {"layout": "elk", "elk": {"nodePlacementStrategy": "NETWORK_SIMPLEX"}}}%%
-flowchart LR
+%%{init: {"flowchart": {"defaultRenderer": "elk", "curve": "stepAfter"}} }%%
+%% Twin of Lucid "WOS AI Surfaces (v2)" page 1: "ai-mcp"
+%% Three stacked panels: (1) connect path, (2) the 8 tools + prompt book + access
+%% tiers, (3) privacy-scrub rules + rate limits + legend. Tables render as stacked
+%% row nodes. MCP has no logos:* icon - labeled dark box instead.
+%% Orange = privacy-scrub guardrail.
+%% Render: npx -y @mermaid-js/mermaid-cli -i ai-mcp.mmd -o ../ai-mcp.svg --iconPacks @iconify-json/logos
+flowchart TB
 
-  client["Friend's AI client<br>(Claude Code, Claude Desktop,<br>any MCP client)"]
+    subgraph panel1["1. Connect path - any MCP client to the trip graph (travel.michaelwheeler.ai/mcp)"]
+        direction LR
+        mcp["MCP client<br/>(Claude Code / Claude Desktop)"]
+        cf@{ icon: "logos:aws-cloudfront", form: "square", label: "CloudFront /mcp", pos: "b", h: 60 }
+        fn@{ icon: "logos:aws-lambda", form: "square", label: "McpFn (Node.js 22)", pos: "b", h: 60 }
+        aura@{ icon: "logos:neo4j", form: "square", label: "Neo4j AuraDB (read-only graph)", pos: "b", h: 60 }
+    end
 
-  subgraph awscloud["AWS cloud - travel.michaelwheeler.ai/mcp"]
-    direction TB
-    cf@{ icon: "logos:aws-cloudfront", form: "square", label: "CloudFront (mcp* behavior)", h: 48 }
-    waf@{ icon: "logos:aws-waf", form: "square", label: "WAF - 300 req/5 min/IP on /mcp", h: 48 }
-    mcpfn@{ icon: "logos:aws-lambda", form: "square", label: "McpFn - MCP server (Node.js 22)", h: 48 }
-    scrub["Privacy scrub (scrub.ts):<br>null/mask in-zone coords,<br>strip device metadata"]
-    ovsecret@{ icon: "logos:aws-secrets-manager", form: "square", label: "Origin-verify secret", h: 48 }
-    graphsecret@{ icon: "logos:aws-secrets-manager", form: "square", label: "Graph credentials secret", h: 48 }
-    tokens@{ icon: "logos:aws-systems-manager", form: "square", label: "/wos/tokens allowlist", h: 48 }
-    zones@{ icon: "logos:aws-dynamodb", form: "square", label: "Zones table (privacy zones)", h: 48 }
-    assets@{ icon: "logos:aws-s3", form: "square", label: "Assets bucket", h: 48 }
-  end
+    subgraph panel2["2. The eight tools - one Lambda, every result privacy-scrubbed JSON"]
+        direction LR
+        subgraph toolsTbl[" "]
+            direction TB
+            th["Tool - What it answers"]
+            t1["list_trips - Every trip: name, dates, distance, live now?"]
+            t2["get_trip - One trip: stats, distance, day-by-day totals"]
+            t3["get_route - GeoJSON track, privacy-zone segments elided"]
+            t4["get_timeline - Events in capture order, paginated"]
+            t5["get_stays - Detected dwells, longest first"]
+            t6["get_event - Full event + 15-min attachment link"]
+            t7["where_at - Nearest visible GPS fix to a moment"]
+            t8["query_graph - Read-only Cypher (LIMIT 200, 10-s cap)"]
+        end
+        prompts["Also served: 8 slash-command prompts<br/>(where-is-mike-now, latest-capture,<br/>sixty-second-recap, best-photo-of-day,<br/>nature-documentary, noir-detective,<br/>longest-dwell, quiz-me)<br/>+ resources graph://schema, graph://stats"]
+        subgraph tiersTbl[" "]
+            direction TB
+            rh["Tier - Unlocks"]
+            r1["public - Full toolset, anonymous (default on)"]
+            r2["friend - Same data - marks the trusted tier"]
+            r3["owner - + video/audio links in get_event"]
+        end
+    end
 
-  auradb["Neo4j AuraDB - trip graph<br>(read-only)"]
+    subgraph panel3["3. Guardrails - privacy scrub and rate limits"]
+        direction LR
+        subgraph scrubTbl[" "]
+            direction TB
+            sh["Scrub rule (scrub.ts) - Effect (no tier exempt, owner included)"]
+            s1["Drop zone - Coords nulled, text kept"]
+            s2["Mask zone - Coords moved to the zone decoy point"]
+            s3["Routes - Drop gaps left open; masked runs collapse to decoy"]
+            s4["Device metadata - idfv, battery*, thermal*, model - stripped recursively"]
+            s5["Final gate - Any surviving in-zone coordinate drops the row"]
+            s6["Zone source - DynamoDB zones table, 60-second cache"]
+        end
+        rateBox["Rate limits:<br/>1) WAF rule mcp-rate-per-ip -<br/>300 req / 5 min / IP, always on.<br/>2) In-Lambda per-caller hourly cap<br/>(WOS_RATE_LIMIT_PER_HOUR) - unset today;<br/>reserve kill switch."]
+        subgraph legendTbl[" "]
+            direction TB
+            lh["Legend - Meaning"]
+            l1["AWS icon - AWS-managed resource (WosMcpStack / WosWebStack)"]
+            l2["Logo tile - External product (MCP client, Neo4j AuraDB)"]
+            l3["Orange - Privacy-scrub guardrail"]
+        end
+    end
 
-  subgraph tools["MCP tool surface - 8 tools served by McpFn (every result privacy-scrubbed)"]
-    direction TB
-    t1["list_trips - which trips exist? live or done"]
-    t2["get_trip - one trip: stats, km, day list"]
-    t3["get_route - GeoJSON path (zone segments elided)"]
-    t4["get_timeline - paged events by capture time"]
-    t5["get_stays - detected dwells, longest first"]
-    t6["get_event - full event + presigned attachment<br>(video/audio owner-only)"]
-    t7["where_at - where was Mike at time T?"]
-    t8["query_graph - read-only Cypher (LIMIT 200, 10 s cap)"]
-  end
+    %% Panel 1 (invisible mcp ~~~ cf biases ELK cycle breaking so the orange
+    %% scrubbed-JSON return line, not the request edge, is the back edge)
+    mcp ~~~ cf
+    mcp -- "POST /mcp (token optional)" --> cf
+    cf -- "forwards + x-origin-verify" --> fn
+    fn -- "read-only Cypher" --> aura
+    fn -- "scrubbed JSON results (see panel 3)" --> mcp
+    linkStyle 4 stroke:#B45F06,stroke-width:2px
 
-  prompts["Prompt book - 8 slash-commands served to the client:<br>where-is-mike-now, latest-capture, sixty-second-recap,<br>best-photo-of-day (day), nature-documentary (day),<br>noir-detective (day), longest-dwell, quiz-me (rounds).<br>Resources: graph://schema, graph://stats"]
+    %% Table row stacking
+    th ~~~ t1 ~~~ t2 ~~~ t3 ~~~ t4 ~~~ t5 ~~~ t6 ~~~ t7 ~~~ t8
+    rh ~~~ r1 ~~~ r2 ~~~ r3
+    sh ~~~ s1 ~~~ s2 ~~~ s3 ~~~ s4 ~~~ s5 ~~~ s6
+    lh ~~~ l1 ~~~ l2 ~~~ l3
 
-  legend["Legend: AWS icons = AWS resources; C4 blue = friend's MCP client;<br>bright blue = Neo4j AuraDB (SaaS); orange = in-Lambda privacy scrub;<br>dashed = served prompt surface.<br>Anonymous tier ON by default (WOS_MCP_PUBLIC=true);<br>in-Lambda rate limiter OFF by default - the WAF rule is the active limit."]
+    %% Column order inside panels 2 and 3, then panel stacking
+    toolsTbl ~~~ prompts ~~~ tiersTbl
+    scrubTbl ~~~ rateBox ~~~ legendTbl
+    panel1 ~~~ panel2 ~~~ panel3
 
-  client -- "POST /mcp (token or anonymous)" --> cf
-  cf -- "applies rate rule" --> waf
-  cf -- "forwards + x-origin-verify" --> mcpfn
-  mcpfn -- "cold-start resolve" --> ovsecret
-  mcpfn -- "cold-start resolve" --> graphsecret
-  mcpfn -- "loads token hashes (5-min cache)" --> tokens
-  mcpfn -- "loads zones (60-s cache)" --> zones
-  mcpfn -- "presigns 900-s GETs" --> assets
-  mcpfn -- "read-only Cypher<br>(executeRead, 10-s timeout)" --> auradb
-  mcpfn -- "every output" --> scrub
-  scrub -- "scrubbed JSON results" --> client
-  prompts -. "appear as slash-commands" .-> client
+    style panel1 fill:#FBFBFB,stroke:#8C8C8C,stroke-width:2px
+    style panel2 fill:#FBFBFB,stroke:#8C8C8C,stroke-width:2px
+    style panel3 fill:#FBFBFB,stroke:#8C8C8C,stroke-width:2px
+    style toolsTbl fill:#FFFFFF,stroke:#8A8A8A
+    style tiersTbl fill:#FFFFFF,stroke:#8A8A8A
+    style scrubTbl fill:#FFFFFF,stroke:#8A8A8A
+    style legendTbl fill:#FFFFFF,stroke:#8A8A8A
 
-  linkStyle 9,10 stroke:#B45F06,stroke-width:2px
-  linkStyle 11 stroke:#666666,stroke-width:2px
+    classDef mcpCls fill:#24292E,stroke:#000000,stroke-width:2px,color:#FFFFFF
+    classDef headerBlue fill:#1168BD,stroke:#0E4E8B,color:#FFFFFF
+    classDef headerOrange fill:#B45F06,stroke:#7A4004,color:#FFFFFF
+    classDef headerGrey fill:#666666,stroke:#4A4A4A,color:#FFFFFF
+    classDef row fill:#FFFFFF,stroke:#8A8A8A,color:#333333
+    classDef noteCls fill:#EFEFEF,stroke:#666666,color:#333333
+    classDef rateCls fill:#FFFFFF,stroke:#B45F06,stroke-width:2px,color:#333333
 
-  style client fill:#1168BD,stroke:#0B4884,stroke-width:2px,color:#FFFFFF
-  style auradb fill:#018BFF,stroke:#01508F,stroke-width:2px,color:#FFFFFF
-  style scrub fill:#FCE5CD,stroke:#B45F06,stroke-width:2px
-  style prompts fill:#EFEFEF,stroke:#666666,stroke-width:1px
-  style legend fill:#FFFBE6,stroke:#C9B458,stroke-width:1px
-  style awscloud fill:#FFFFFF,stroke:#232F3E,stroke-width:2px
-  style tools fill:#FDFDFD,stroke:#4285F4,stroke-width:1px
-  classDef tool fill:#E8F0FE,stroke:#4285F4,stroke-width:1px
-  class t1,t2,t3,t4,t5,t6,t7,t8 tool
+    class mcp mcpCls
+    class th,rh headerBlue
+    class sh headerOrange
+    class lh headerGrey
+    class t1,t2,t3,t4,t5,t6,t7,t8,r1,r2,r3,s1,s2,s3,s4,s5,s6,l1,l2,l3 row
+    class prompts noteCls
+    class rateBox rateCls

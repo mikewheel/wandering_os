@@ -1,51 +1,48 @@
-%% Twin of Lucid "WOS C4-3 Stacks - MCP Bot Web DNS" page 1
-%% Flowchart with logos icons (not architecture-beta) so the 10 labeled edges
-%% of the Lucid page survive. Render with:
-%%   npx -y @mermaid-js/mermaid-cli -i stack-mcp.mmd -o stack-mcp.svg --iconPacks @iconify-json/logos
-%% Dashed arrows = deploy-time / cold-start config, as in the Lucid legend.
-%%{init: {"layout": "elk", "elk": {"nodePlacementStrategy": "NETWORK_SIMPLEX"}}}%%
-flowchart LR
+%% Twin of Lucid "WOS C4-3 Stacks - MCP Bot Web DNS (v2)" page 1 (stack-mcp)
+%% Panels mirror the Lucid rectangleContainers; McpFn appears once per panel,
+%% as on the Lucid page. MCP has no logos:* icon, so the client is a labeled node.
+%% Render with:
+%%   npx -y @mermaid-js/mermaid-cli -i stack-mcp.mmd -o ../stack-mcp.svg --iconPacks @iconify-json/logos
+%% Dashed arrow = secret or config read at Lambda cold start (Lucid legend).
+%%{init: {"flowchart": {"defaultRenderer": "elk", "curve": "stepAfter"}} }%%
+flowchart TB
 
-  client["Friend's AI client<br>(MCP over HTTPS)"]
-
-  subgraph webstack["WosWebStack (edge)"]
-    direction TB
-    cf@{ icon: "logos:aws-cloudfront", form: "square", label: "CloudFront distribution", h: 48 }
+  subgraph panel1["1. Request path - friend's AI client to McpFn (read-only)"]
+    direction LR
+    client["Friend's AI client<br>(MCP)"]
+    cf@{ icon: "logos:aws-cloudfront", form: "square", label: "CloudFront", h: 48 }
+    furl["Function URL<br>(authType NONE)"]
+    mcpfn1@{ icon: "logos:aws-lambda", form: "square", label: "McpFn", h: 48 }
   end
 
-  subgraph mcpstack["WosMcpStack (infra/lib/mcp-stack.ts)"]
-    direction TB
-    note["All IAM grants read-only.<br>Output McpUrl = raw Function URL (origin-locked).<br>Clients use WosWebStack McpPublicUrl:<br>https://travel.michaelwheeler.ai/mcp"]
-    furl["Function URL authType NONE<br>403 without x-origin-verify"]
-    mcpfn@{ icon: "logos:aws-lambda", form: "square", label: "McpFn - MCP server (Node 22, 512 MB)", h: 48 }
-    ovsecret@{ icon: "logos:aws-secrets-manager", form: "square", label: "OriginVerify secret", h: 48 }
+  subgraph panel2["2. What McpFn reads (all IAM grants read-only)"]
+    direction LR
+    mcpfn2@{ icon: "logos:aws-lambda", form: "square", label: "McpFn", h: 48 }
+    tokens@{ icon: "logos:aws-systems-manager", form: "square", label: "/wos/tokens (Core)", h: 48 }
+    zones@{ icon: "logos:aws-dynamodb", form: "square", label: "Zones table (Core)", h: 48 }
+    assets@{ icon: "logos:aws-s3", form: "square", label: "Assets bucket (Core)", h: 48 }
+    aurasec@{ icon: "logos:aws-secrets-manager", form: "square", label: "Aura secret (Graph)", h: 48 }
+    auradb@{ icon: "logos:neo4j", form: "square", label: "Neo4j AuraDB (SaaS)", h: 48 }
   end
 
-  subgraph otherstacks["Other WOS stacks (read grants)"]
-    direction TB
-    tokens@{ icon: "logos:aws-systems-manager", form: "square", label: "/wos/tokens param (WosCoreStack)", h: 48 }
-    zones@{ icon: "logos:aws-dynamodb", form: "square", label: "Zones table (WosCoreStack)", h: 48 }
-    assets@{ icon: "logos:aws-s3", form: "square", label: "Assets bucket (WosCoreStack)", h: 48 }
-    aurasecret@{ icon: "logos:aws-secrets-manager", form: "square", label: "Aura secret (WosGraphStack)", h: 48 }
-  end
-
-  auradb["Neo4j AuraDB<br>(external SaaS)"]
+  legend["<b>Legend</b><br>AWS 2024 icon - AWS resource (caption: name + owning stack)<br>Logo image - External product / SaaS<br>Solid arrow - Request / data flow<br>Dashed arrow - Secret or config read at Lambda cold start<br>Source - repo state 2026-07-06 (post-merge)"]
 
   client -- "POST /mcp" --> cf
-  cf -- "mcp* + x-origin-verify" --> furl
-  furl -- "invokes" --> mcpfn
-  ovsecret -. "header value baked at deploy" .-> cf
-  ovsecret -. "ARN in env, read at cold start" .-> mcpfn
-  mcpfn -- "read token hashes" --> tokens
-  mcpfn -- "read privacy zones" --> zones
-  mcpfn -- "presigned GET (read)" --> assets
-  mcpfn -. "read graph creds" .-> aurasecret
-  mcpfn -- "read-only Cypher" --> auradb
+  cf -- "adds x-origin-verify" --> furl
+  furl -- "invoke" --> mcpfn1
 
-  style mcpstack fill:#FEF4E8,stroke:#E8862D,stroke-width:2px
-  style webstack fill:#FAFAFA,stroke:#888888,stroke-width:2px,stroke-dasharray:4
-  style otherstacks fill:#FAFAFA,stroke:#888888,stroke-width:2px,stroke-dasharray:4
-  style client fill:#1168BD,stroke:#0E4E8B,stroke-width:2px,color:#FFFFFF
-  style auradb fill:#018BFF,stroke:#016DC7,stroke-width:2px,color:#FFFFFF
+  mcpfn2 -- "token hashes" --> tokens
+  mcpfn2 -- "privacy zones" --> zones
+  mcpfn2 -- "presigned GET" --> assets
+  mcpfn2 -. "creds at cold start" .-> aurasec
+  mcpfn2 -- "read-only Cypher" --> auradb
+
+  %% invisible ordering edges: panel 1 above panel 2 above legend, as in Lucid
+  mcpfn1 ~~~ mcpfn2
+  auradb ~~~ legend
+
+  style panel1 fill:#FBFBFB,stroke:#8C8C8C,stroke-width:2px
+  style panel2 fill:#FBFBFB,stroke:#8C8C8C,stroke-width:2px
+  style client fill:#FFFFFF,stroke:#4A4A4A,stroke-width:2px
   style furl fill:#FFF1E0,stroke:#E8862D,stroke-width:1.5px
-  style note fill:#FFFBE6,stroke:#C9B458,stroke-width:1px
+  style legend fill:#FFFFFF,stroke:#8C8C8C,stroke-width:1px,text-align:left

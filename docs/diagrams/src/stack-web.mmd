@@ -1,65 +1,61 @@
-%% Twin of Lucid "WOS C4-3 Stacks - MCP Bot Web DNS" page 3
-%% Flowchart with logos icons (not architecture-beta) so the 16 labeled edges
-%% of the Lucid page survive. Render with:
-%%   npx -y @mermaid-js/mermaid-cli -i stack-web.mmd -o stack-web.svg --iconPacks @iconify-json/logos
-%%{init: {"layout": "elk", "elk": {"nodePlacementStrategy": "NETWORK_SIMPLEX"}}}%%
-flowchart LR
+%%{init: {"flowchart": {"defaultRenderer": "elk", "curve": "stepAfter"}} }%%
+%% Twin of Lucid "WOS C4-3 Stacks - MCP Bot Web DNS (v2)" page 3 (stack-web)
+%% Flowchart with logos icons; four numbered panels mirror the Lucid page:
+%% (1) CloudFront behavior table, (2) origins, (3) publishers, (4) WAF. Table legend.
+%% BlogBucket and CloudFront appear once per panel, as on the Lucid page.
+%% Render with:
+%%   npx -y @mermaid-js/mermaid-cli -i stack-web.mmd -o ../stack-web.svg --iconPacks @iconify-json/logos
+flowchart TB
 
-  visitor["Blog visitor browser"]
-  mcpclient["Friend's MCP client"]
-  kafka@{ icon: "logos:kafka-icon", form: "square", label: "Confluent Kafka topics wos.events.v1 + wos.derived.v1", h: 48 }
+  subgraph panel1["1. CloudFront behaviors - first match wins; mutable trips/ paths outrank trips/*"]
+    behaviors["<table style='border-collapse:collapse;font-size:13px;text-align:left'><tr><th style='background:rgb(245,203,167);border:1px solid rgb(153,153,153);padding:3px 8px'>Path pattern</th><th style='background:rgb(245,203,167);border:1px solid rgb(153,153,153);padding:3px 8px'>Origin</th><th style='background:rgb(245,203,167);border:1px solid rgb(153,153,153);padding:3px 8px'>Caching</th></tr><tr><td style='border:1px solid rgb(153,153,153);padding:3px 8px'>mcp*</td><td style='border:1px solid rgb(153,153,153);padding:3px 8px'>McpFn Function URL</td><td style='border:1px solid rgb(153,153,153);padding:3px 8px'>disabled; all methods; adds x-origin-verify</td></tr><tr><td style='border:1px solid rgb(153,153,153);padding:3px 8px'>*/live.json</td><td style='border:1px solid rgb(153,153,153);padding:3px 8px'>blog bucket</td><td style='border:1px solid rgb(153,153,153);padding:3px 8px'>disabled (live heartbeat)</td></tr><tr><td style='border:1px solid rgb(153,153,153);padding:3px 8px'>*/data.json</td><td style='border:1px solid rgb(153,153,153);padding:3px 8px'>blog bucket</td><td style='border:1px solid rgb(153,153,153);padding:3px 8px'>30 s TTL</td></tr><tr><td style='border:1px solid rgb(153,153,153);padding:3px 8px'>trips/index.json</td><td style='border:1px solid rgb(153,153,153);padding:3px 8px'>blog bucket</td><td style='border:1px solid rgb(153,153,153);padding:3px 8px'>30 s TTL (trip listing)</td></tr><tr><td style='border:1px solid rgb(153,153,153);padding:3px 8px'>trips/*/</td><td style='border:1px solid rgb(153,153,153);padding:3px 8px'>blog bucket</td><td style='border:1px solid rgb(153,153,153);padding:3px 8px'>shell caching; deep-link rewrite to index.html</td></tr><tr><td style='border:1px solid rgb(153,153,153);padding:3px 8px'>trips/*</td><td style='border:1px solid rgb(153,153,153);padding:3px 8px'>blog bucket</td><td style='border:1px solid rgb(153,153,153);padding:3px 8px'>immutable, up to 365 days</td></tr><tr><td style='border:1px solid rgb(153,153,153);padding:3px 8px'>default</td><td style='border:1px solid rgb(153,153,153);padding:3px 8px'>blog bucket</td><td style='border:1px solid rgb(153,153,153);padding:3px 8px'>caching optimized (viewer build)</td></tr></table>"]
+  end
 
-  subgraph webstack["WosWebStack (infra/lib/web-stack.ts)"]
-    direction TB
-    cf@{ icon: "logos:aws-cloudfront", form: "square", label: "CloudFront distribution", h: 48 }
-    waf@{ icon: "logos:aws-waf", form: "square", label: "WAF: mcp-rate-per-ip", h: 48 }
-    behaviors["Behaviors: mcp* -> McpFn URL (no cache)<br>*/live.json -> no cache | */data.json -> 30 s TTL<br>trips/* -> immutable 1 y | default -> caching optimized"]
-    blog@{ icon: "logos:aws-s3", form: "square", label: "BlogBucket (private, OAC only)", h: 48 }
-    publisher@{ icon: "logos:aws-lambda", form: "square", label: "PublisherFn (manual: just publish)", h: 48 }
+  subgraph panel2["2. Origins - private bucket via OAC, MCP Lambda via Function URL"]
+    direction LR
+    cf@{ icon: "logos:aws-cloudfront", form: "square", label: "CloudFront", h: 48 }
+    blog@{ icon: "logos:aws-s3", form: "square", label: "BlogBucket (private)", h: 48 }
+    mcpfn@{ icon: "logos:aws-lambda", form: "square", label: "McpFn URL (Mcp)", h: 48 }
+    cf -- "OAC read" --> blog
+    cf -- "mcp*: adds x-origin-verify" --> mcpfn
+  end
+
+  subgraph panel3["3. Publishers - live (Kafka ESMs) + full pass (manual)"]
+    direction LR
+    t1["wos.events.v1"]
+    t2["wos.derived.v1"]
     livepub@{ icon: "logos:aws-lambda", form: "square", label: "LivePublisherFn", h: 48 }
-    alarm@{ icon: "logos:aws-cloudwatch", form: "square", label: "OffsetLag alarm", h: 48 }
-    iamnote["IAM: PublisherFn writes blog; reads assets,<br>archive, zones, graph secret. LivePublisherFn<br>adds ledger RW, Kafka secret, DLT send."]
+    manual["just publish --trip {id}"]
+    pub@{ icon: "logos:aws-lambda", form: "square", label: "PublisherFn", h: 48 }
+    blog2@{ icon: "logos:aws-s3", form: "square", label: "BlogBucket", h: 48 }
+    t1 -- "2 ESMs: wos-live-publisher + -derived, batch 100" --> livepub
+    t2 --> livepub
+    livepub -- "live.json + data.json" --> blog2
+    manual -- "manual invoke" --> pub
+    pub -- "trips/{tripId}/ + trips/index.json" --> blog2
   end
 
-  subgraph edgestacks["Other WOS stacks (edge)"]
-    direction TB
-    zone@{ icon: "logos:aws-route53", form: "square", label: "Hosted zone (WosDnsStack)", h: 48 }
-    mcpfn@{ icon: "logos:aws-lambda", form: "square", label: "McpFn URL (WosMcpStack)", h: 48 }
+  subgraph panel4["4. WAF - one rate rule guards /mcp"]
+    direction LR
+    waf@{ icon: "logos:aws-waf", form: "square", label: "wos-web ACL", h: 48 }
+    cf2@{ icon: "logos:aws-cloudfront", form: "square", label: "CloudFront", h: 48 }
+    ruletable["<table style='border-collapse:collapse;font-size:13px;text-align:left'><tr><th style='background:rgb(245,203,167);border:1px solid rgb(153,153,153);padding:3px 8px'>Rule</th><td style='border:1px solid rgb(153,153,153);padding:3px 8px'>mcp-rate-per-ip</td></tr><tr><th style='background:rgb(245,203,167);border:1px solid rgb(153,153,153);padding:3px 8px'>Match</th><td style='border:1px solid rgb(153,153,153);padding:3px 8px'>paths starting /mcp (case-insensitive)</td></tr><tr><th style='background:rgb(245,203,167);border:1px solid rgb(153,153,153);padding:3px 8px'>Action</th><td style='border:1px solid rgb(153,153,153);padding:3px 8px'>block IP over 300 req / 5 min</td></tr></table>"]
+    waf -- "attached; default allow" --> cf2
+    cf2 ~~~ ruletable
   end
 
-  subgraph datastacks["Other WOS stacks (data)"]
-    direction TB
-    assets@{ icon: "logos:aws-s3", form: "square", label: "Assets bucket (Core)", h: 48 }
-    archive@{ icon: "logos:aws-s3", form: "square", label: "Archive bucket (Core)", h: 48 }
-    zonestable@{ icon: "logos:aws-dynamodb", form: "square", label: "Zones table (Core)", h: 48 }
-    ledger@{ icon: "logos:aws-dynamodb", form: "square", label: "Ledger table (Core)", h: 48 }
-    dlt@{ icon: "logos:aws-sqs", form: "square", label: "wos-events-dlt (Bus)", h: 48 }
-  end
+  legend["<table style='border-collapse:collapse;font-size:13px;text-align:left'><tr><th style='background:rgb(245,203,167);border:1px solid rgb(153,153,153);padding:3px 8px'>Symbol</th><th style='background:rgb(245,203,167);border:1px solid rgb(153,153,153);padding:3px 8px'>Meaning</th></tr><tr><td style='border:1px solid rgb(153,153,153);padding:3px 8px'>AWS 2024 icon</td><td style='border:1px solid rgb(153,153,153);padding:3px 8px'>AWS resource (caption: name + owning stack)</td></tr><tr><td style='border:1px solid rgb(153,153,153);padding:3px 8px'>Dark-border box</td><td style='border:1px solid rgb(153,153,153);padding:3px 8px'>Kafka topic (Confluent Cloud)</td></tr><tr><td style='border:1px solid rgb(153,153,153);padding:3px 8px'>Plain box</td><td style='border:1px solid rgb(153,153,153);padding:3px 8px'>Manual CLI trigger</td></tr><tr><td style='border:1px solid rgb(153,153,153);padding:3px 8px'>Solid arrow</td><td style='border:1px solid rgb(153,153,153);padding:3px 8px'>Request / data flow</td></tr><tr><td style='border:1px solid rgb(153,153,153);padding:3px 8px'>Source</td><td style='border:1px solid rgb(153,153,153);padding:3px 8px'>repo state 2026-07-06 (post-merge)</td></tr></table>"]
 
-  auradb["Neo4j AuraDB<br>(external SaaS)"]
+  %% invisible ordering edges: panels stack top to bottom, legend last, as in Lucid
+  panel1 ~~~ panel2 ~~~ panel3 ~~~ panel4 ~~~ legend
 
-  visitor -- "GET site + JSON" --> cf
-  mcpclient -- "POST /mcp" --> cf
-  waf -- "blocks >300 req/5min/IP" --> cf
-  zone -- "A alias travel.michaelwheeler.ai (domainReady)" --> cf
-  cf -- "OAC reads" --> blog
-  cf -- "mcp* origin, injects x-origin-verify" --> mcpfn
-  kafka -- "2 ESMs: wos-live-publisher / -derived, batch 100" --> livepub
-  livepub -- "writes live.json + data.json" --> blog
-  livepub -- "debounce marker (RW)" --> ledger
-  livepub -- "on-failure batches" --> dlt
-  livepub -- "OffsetLag metric" --> alarm
-  livepub -- "read sources + archive fallback" --> datastacks
-  publisher -- "writes trips/{tripId}/" --> blog
-  publisher -- "read sources" --> datastacks
-  publisher -- "Cypher reads (Aura)" --> auradb
-  livepub -- "Cypher reads (Aura)" --> auradb
-
-  style webstack fill:#FEF4E8,stroke:#E8862D,stroke-width:2px
-  style edgestacks fill:#FAFAFA,stroke:#888888,stroke-width:2px,stroke-dasharray:4
-  style datastacks fill:#FAFAFA,stroke:#888888,stroke-width:2px,stroke-dasharray:4
-  style visitor fill:#1168BD,stroke:#0E4E8B,stroke-width:2px,color:#FFFFFF
-  style mcpclient fill:#1168BD,stroke:#0E4E8B,stroke-width:2px,color:#FFFFFF
-  style auradb fill:#018BFF,stroke:#016DC7,stroke-width:2px,color:#FFFFFF
-  style behaviors fill:#FFFBE6,stroke:#C9B458,stroke-width:1px
-  style iamnote fill:#FFFBE6,stroke:#C9B458,stroke-width:1px
+  style panel1 fill:#FBFBFB,stroke:#8C8C8C,stroke-width:2px
+  style panel2 fill:#FBFBFB,stroke:#8C8C8C,stroke-width:2px
+  style panel3 fill:#FBFBFB,stroke:#8C8C8C,stroke-width:2px
+  style panel4 fill:#FBFBFB,stroke:#8C8C8C,stroke-width:2px
+  style behaviors fill:#FFFFFF,stroke:#FFFFFF
+  style ruletable fill:#FFFFFF,stroke:#FFFFFF
+  style legend fill:#FFFFFF,stroke:#8C8C8C,stroke-width:1px
+  style t1 fill:#F5F5F5,stroke:#231F20,stroke-width:2px,color:#231F20
+  style t2 fill:#F5F5F5,stroke:#231F20,stroke-width:2px,color:#231F20
+  style manual fill:#FFFFFF,stroke:#4A4A4A,stroke-width:1px

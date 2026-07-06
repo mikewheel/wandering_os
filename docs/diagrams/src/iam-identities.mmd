@@ -1,85 +1,78 @@
-%% Twin of Lucid "WOS Identity and Access" page 1
-%% Human and machine identities: operator laptop + GitHub OIDC on the left,
-%% the 5 Secrets Manager secrets + 2 SSM params in the middle, and every
-%% Lambda that reads them (ARN-in-env cold-start resolution, PR #37).
-%% Flowchart (not architecture-beta) because the Lucid page labels all 20 edges
-%% and architecture-beta has no edge labels. AWS nodes use logos:aws-* icons.
-%% Render: npx -y @mermaid-js/mermaid-cli -i iam-identities.mmd -o iam-identities.svg --iconPacks @iconify-json/logos
-%%{init: {"layout": "elk", "elk": {"nodePlacementStrategy": "NETWORK_SIMPLEX"}}}%%
-flowchart LR
+%%{init: {"flowchart": {"defaultRenderer": "elk", "curve": "stepAfter"}} }%%
+%% Twin of Lucid "WOS Identity and Access (v2)" page 1 (doc d5562099-193a-4b65-981f-3bf5a4aea644).
+%% Three stacked left-to-right panels -> subgraphs:
+%%   1. human identity (Mike -> profile -> OrganizationAccountAccessRole -> account),
+%%   2. CI identity (GitHub OIDC -> STS -> wos-github-deploy -> cdk-* roles; deploys are manual),
+%%   3. secrets/params stores + the 7-row who-reads-what table (Lucid table -> HTML-table node label).
+%% PR #37 ARN-not-value note in panel 3. AWS nodes use logos:* icons. Legend table at bottom.
+%% Table labels end in a sacrificial ";" — mermaid's encodeEntities chops the last
+%% semicolon on any line whose style has ":#" (regex style.*:\S*#.*;), so without it
+%% the last real semicolon in the label text or style gets eaten.
+%% Render: npx -y @mermaid-js/mermaid-cli -i iam-identities.mmd -o ../iam-identities.svg --iconPacks @iconify-json/logos
+flowchart TB
 
-  op["Mike - operator laptop<br/>AWS profile wandering_os<br/>account 458443189947 (us-east-1)"]
-  gha["GitHub Actions<br/>(workflows on main)"]
-
-  prnote["Secret-resolution pattern (PR #37):<br/>Lambda env vars carry ARNs / parameter names<br/>(WOS_*_SECRET_ARN, WOS_TOKENS_PARAM), never values.<br/>services/shared resolves them at cold start, 5-minute cache.<br/>Rotation = write the new secret value; no redeploy."]
-
-  subgraph aws["AWS cloud (account 458443189947)"]
+  subgraph p1["1. Human identity - operator to account admin"]
     direction LR
-
-    subgraph apiGrp["wos-api Lambdas (WosApiStack)"]
-      produce@{ icon: "logos:aws-lambda", form: "square", label: "ProduceFn", pos: "b", h: 48 }
-      consume@{ icon: "logos:aws-lambda", form: "square", label: "ConsumeFn", pos: "b", h: 48 }
-      zones@{ icon: "logos:aws-lambda", form: "square", label: "ZonesFn", pos: "b", h: 48 }
-    end
-    health@{ icon: "logos:aws-lambda", form: "square", label: "HealthFn - no auth, reads no secrets", pos: "b", h: 48 }
-    mcp@{ icon: "logos:aws-lambda", form: "square", label: "McpFn (WosMcpStack)", pos: "b", h: 48 }
-    pub@{ icon: "logos:aws-lambda", form: "square", label: "PublisherFn (on-demand)", pos: "b", h: 48 }
-    resp@{ icon: "logos:aws-lambda", form: "square", label: "ResponderFn (bot)", pos: "b", h: 48 }
-    subgraph kafkaGrp["Kafka ESM consumers"]
-      archiver@{ icon: "logos:aws-lambda", form: "square", label: "ArchiverFn", pos: "b", h: 48 }
-      gw@{ icon: "logos:aws-lambda", form: "square", label: "GraphWriterFn", pos: "b", h: 48 }
-      lp@{ icon: "logos:aws-lambda", form: "square", label: "LivePublisherFn", pos: "b", h: 48 }
-    end
-
-    tokens@{ icon: "logos:aws-systems-manager", form: "square", label: "/wos/tokens - token-hash allowlist (SSM String param, WOS_TOKENS_PARAM)", pos: "b", h: 48 }
-    ov@{ icon: "logos:aws-secrets-manager", form: "square", label: "OriginVerify secret (WosMcpStack) - also baked into CloudFront config at deploy", pos: "b", h: 48 }
-    conf@{ icon: "logos:aws-secrets-manager", form: "square", label: "ConfluentSecret (WosBusStack) - Kafka API key - WOS_KAFKA_SECRET_ARN", pos: "b", h: 48 }
-    anth@{ icon: "logos:aws-secrets-manager", form: "square", label: "AnthropicApiKey (WosBotStack) - WOS_ANTHROPIC_SECRET_ARN", pos: "b", h: 48 }
-    aura@{ icon: "logos:aws-secrets-manager", form: "square", label: "AuraSecret (WosGraphStack) - neo4j uri/user/password - WOS_GRAPH_SECRET_ARN", pos: "b", h: 48 }
-    ot@{ icon: "logos:aws-secrets-manager", form: "square", label: "OwnerToken (WosBotStack) - bot's raw bearer token - WOS_OWNER_TOKEN_SECRET_ARN", pos: "b", h: 48 }
-
-    role@{ icon: "logos:aws-iam", form: "square", label: "wos-github-deploy (IAM role) - trust: repo main / env prod", pos: "b", h: 48 }
-    cdk@{ icon: "logos:aws-iam", form: "square", label: "cdk-* bootstrap roles", pos: "b", h: 48 }
-    kbparam@{ icon: "logos:aws-systems-manager", form: "square", label: "/wos/kafka/bootstrap (SSM String)", pos: "b", h: 48 }
+    mike["Mike<br/>operator"]
+    prof["AWS CLI profile<br/>wandering_os"]
+    orgRole@{ icon: "logos:aws-iam", form: "square", label: "OrganizationAccountAccessRole", pos: "b", h: 60 }
+    acct["AWS account 458443189947<br/>us-east-1 - full admin"]
   end
 
-  legend["Legend: AWS icons = AWS resources (label names the exact resource).<br/>Blue box = operator (person). Dark box = GitHub. Yellow = note.<br/>Arrows point from reader/assumer to the credential or role.<br/>Generated 2026-07-06 from repo state."]
+  subgraph p2["2. CI identity - GitHub OIDC (deploys are manual)"]
+    direction LR
+    gh@{ icon: "logos:github-icon", form: "square", label: "GitHub Actions", pos: "b", h: 60 }
+    sts@{ icon: "logos:aws-iam", form: "square", label: "STS<br/>OIDC token exchange", pos: "b", h: 60 }
+    depRole@{ icon: "logos:aws-iam", form: "square", label: "wos-github-deploy<br/>trust: repo main / env prod - 1h", pos: "b", h: 60 }
+    cdkRole@{ icon: "logos:aws-iam", form: "square", label: "cdk-* deploy roles", pos: "b", h: 60 }
+    ciNote["CI (app / backend / web / flink) runs on every<br/>merge - tests only. Deploys are workflow_dispatch:<br/>backend-deploy, web-deploy, flink-deploy."]
+  end
 
-  %% Operator laptop
-  op -- "mint / list / revoke (PutParameter)" --> tokens
-  op -- "bootstrap-secrets: put-secret-value" --> conf
-  op -- "bootstrap-secrets: put-secret-value" --> anth
-  op -- "bootstrap-secrets: put-secret-value" --> aura
-  op -- "bootstrap-responder-token: mint + store raw" --> ot
+  subgraph p3["3. Secrets and parameters - who reads what"]
+    direction TB
+    sm@{ icon: "logos:aws-secrets-manager", form: "square", label: "Secrets Manager - 5 secrets", pos: "b", h: 60 }
+    ssm@{ icon: "logos:aws-systems-manager", form: "square", label: "SSM Parameter Store - 2 String params", pos: "b", h: 60 }
+    pr37Note["Pattern (PR #37): Lambda env vars carry ARNs, never values.<br/>Resolved at cold start, cached 5 min - rotation is one<br/>secret write, no redeploy."]
+    secTable["<table style='border-collapse:collapse;font-size:13px;text-align:left'><tr><th style='background:#35;2D3E50;color:#35;FFFFFF;border:1px solid #35;2D3E50;padding:3px 8px'>Credential</th><th style='background:#35;2D3E50;color:#35;FFFFFF;border:1px solid #35;2D3E50;padding:3px 8px'>Store</th><th style='background:#35;2D3E50;color:#35;FFFFFF;border:1px solid #35;2D3E50;padding:3px 8px'>Read by</th></tr><tr><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>ConfluentSecret - Kafka API key</td><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>Secrets Manager (WosBusStack)</td><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>ProduceFn (cold start); Kafka ESMs (BASIC_AUTH); Flink job at startup</td></tr><tr><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>AuraSecret - Neo4j uri / user / password</td><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>Secrets Manager (WosGraphStack)</td><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>McpFn, GraphWriterFn, PublisherFn, LivePublisherFn, ResponderFn</td></tr><tr><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>AnthropicApiKey</td><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>Secrets Manager (WosBotStack)</td><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>ResponderFn only</td></tr><tr><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>OwnerToken - raw bearer token</td><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>Secrets Manager (WosBotStack)</td><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>ResponderFn only (bot calls POST /v1/produce)</td></tr><tr><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>OriginVerify - 48-char header value</td><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>Secrets Manager (WosMcpStack)</td><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>McpFn; baked into CloudFront config at deploy</td></tr><tr><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>/wos/tokens - SHA-256 hash allowlist</td><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>SSM String parameter</td><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>ProduceFn, ConsumeFn, ZonesFn, McpFn (5-min cache); CLI writes</td></tr><tr><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>/wos/kafka/bootstrap - broker address</td><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>SSM String parameter</td><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>Deploy role (re-passed as CDK context); not secret</td></tr></table>;"]
+  end
 
-  %% GitHub Actions OIDC
-  gha -- "OIDC AssumeRoleWithWebIdentity" --> role
-  role -- "sts:AssumeRole - cdk deploy --all" --> cdk
-  role -- "ssm:GetParameter (CI vars)" --> kbparam
+  legendTable["<table style='border-collapse:collapse;font-size:13px;text-align:left'><tr><th style='background:#35;2D3E50;color:#35;FFFFFF;border:1px solid #35;2D3E50;padding:3px 8px'>Symbol</th><th style='background:#35;2D3E50;color:#35;FFFFFF;border:1px solid #35;2D3E50;padding:3px 8px'>Meaning</th></tr><tr><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>AWS icon</td><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>AWS resource - caption names the exact resource</td></tr><tr><td style='background:#35;1168BD;color:#35;FFFFFF;border:1px solid #35;CBD5E1;padding:3px 8px'>Blue box</td><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>Person - the operator</td></tr><tr><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>Logo image</td><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>External product (GitHub)</td></tr><tr><td style='background:#35;FFFBE6;border:1px solid #35;CBD5E1;padding:3px 8px'>Yellow box</td><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>Note / design decision</td></tr><tr><td colspan='2' style='background:#35;F1F5F9;border:1px solid #35;CBD5E1;padding:3px 8px'>Generated 2026-07-06 from repo state</td></tr></table>;"]
 
-  %% Lambdas reading credentials (ARN in env, resolve at cold start)
-  apiGrp -- "load hash allowlist (5-min cache)" --> tokens
-  produce -- "resolve at boot (SASL)" --> conf
-  mcp -- "load allowlist (5-min cache)" --> tokens
-  mcp -- "resolve at boot - x-origin-verify" --> ov
-  mcp -- "resolve at boot - graph reads" --> aura
-  kafkaGrp -- "ESM BASIC_AUTH" --> conf
-  kafkaGrp -- "GraphWriter + LivePublisher: resolve at boot" --> aura
-  pub -- "resolve at boot - graph reads" --> aura
-  resp -- "ESM BASIC_AUTH (bot jobs)" --> conf
-  resp -- "resolve at boot" --> anth
-  resp -- "resolve at boot - graph reads" --> aura
-  resp -- "resolve at boot - bot bearer token" --> ot
+  %% panel 1 edges
+  mike --> prof
+  prof -- "sts:AssumeRole" --> orgRole
+  orgRole -- "mint tokens, fill secrets" --> acct
 
-  %% Invisible anchors for floating nodes
-  health ~~~ ov
-  prnote ~~~ tokens
-  kbparam ~~~ legend
+  %% panel 2 edges
+  gh -- "OIDC federation" --> sts
+  sts -- "1h credentials" --> depRole
+  depRole -- "cdk deploy" --> cdkRole
+  cdkRole ~~~ ciNote
 
-  style op fill:#1168BD,stroke:#0E4E8B,stroke-width:2px,color:#FFFFFF
-  style gha fill:#24292E,stroke:#000000,stroke-width:2px,color:#FFFFFF
-  style prnote fill:#FFFBE6,stroke:#C9B458,stroke-width:1px
-  style legend fill:#FFFBE6,stroke:#C9B458,stroke-width:1px
-  style aws fill:#FAFAFA,stroke:#888888,stroke-width:2px
-  style apiGrp fill:#FFFFFF,stroke:#888888,stroke-width:1.5px,stroke-dasharray:4
-  style kafkaGrp fill:#FFFFFF,stroke:#888888,stroke-width:1.5px,stroke-dasharray:4
+  %% panel 3: stores + note on the top row, table below (as in Lucid).
+  %% ELK lays the row out in reverse declaration order, so declare right-to-left
+  %% to get Secrets Manager | SSM | PR #37 note left-to-right.
+  pr37Note ~~~ secTable
+  ssm ~~~ secTable
+  sm ~~~ secTable
+
+  %% stack the three panels top-to-bottom, legend last
+  p1 ~~~ p2
+  p2 ~~~ p3
+  p3 ~~~ legendTable
+
+  classDef person fill:#1168BD,stroke:#0B4884,color:#FFFFFF
+  classDef profile fill:#FFF2CC,stroke:#B7A64B,color:#333333
+  classDef account fill:#E8F0FE,stroke:#4A78B8,color:#1A2B45
+  classDef note fill:#FFFBE6,stroke:#B7A64B,color:#5C4A00
+  classDef tbl fill:#FFFFFF,stroke:#94A3B8
+
+  class mike person
+  class prof profile
+  class acct account
+  class ciNote,pr37Note note
+  class secTable,legendTable tbl
+
+  style p1 fill:#FFFFFF,stroke:#475569,stroke-width:2px
+  style p2 fill:#FFFFFF,stroke:#475569,stroke-width:2px
+  style p3 fill:#FFFFFF,stroke:#475569,stroke-width:2px

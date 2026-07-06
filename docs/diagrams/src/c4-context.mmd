@@ -1,31 +1,54 @@
-%% Twin of Lucid "WOS C4-1+2 Context and Containers" page 1
-%% Flowchart with logos icons (not architecture-beta) so the 8 labeled edges
-%% of the Lucid page survive. Render with:
-%%   npx -y @mermaid-js/mermaid-cli -i c4-context.mmd -o c4-context.svg --iconPacks @iconify-json/logos
-%%{init: {"layout": "elk", "elk": {"nodePlacementStrategy": "NETWORK_SIMPLEX"}}}%%
+%%{init: {"flowchart": {"defaultRenderer": "elk", "curve": "stepAfter"}} }%%
+%% Twin of Lucid "WOS C4-1+2 Context and Containers (v2)" page 1 (c4-context)
+%% Panel 1: people and the system (Mike + iOS app -> Wandering OS <- browser / AI client <- Friends).
+%% Panel 2: external dependencies strip (Confluent, Neo4j, Anthropic, GitHub, Apple).
+%% MCP has no logos:* icon, so the AI client is a labeled node (as on the Lucid page).
+%% Render with:
+%%   npx -y @mermaid-js/mermaid-cli -i c4-context.mmd -o ../c4-context.svg --iconPacks @iconify-json/logos
 flowchart TB
 
-  mike["Mike - owner / traveler<br>(iPhone in hand)"]
-  friends["Friends + their AI clients<br>(browsers, Claude, MCP)"]
+  subgraph panel1["1. People and the system"]
+    direction LR
+    mike["Mike<br>owner / traveler"]
+    ios@{ icon: "logos:apple", form: "square", label: "iOS capture app", pos: "b", h: 50 }
+    wos["Wandering OS<br>capture -> archive -> graph -> publish"]
+    browser["web browser"]
+    mcp["AI client (MCP)"]
+    friends["Friends"]
+  end
 
-  wos["Wandering OS #91;software system#93;<br>ingest API (/v1/produce), Kafka fan-out to projections,<br>S3 archive + trip graph, live-published trip pages,<br>friend-facing MCP endpoint, @bot replies on captures"]
+  subgraph panel2["2. External dependencies (SaaS + vendor tooling)"]
+    direction LR
+    confluent@{ icon: "logos:kafka-icon", form: "square", label: "Confluent Cloud - Kafka bus (wos.*.v1)", pos: "b", h: 50 }
+    neo4j@{ icon: "logos:neo4j", form: "square", label: "Neo4j AuraDB - trip graph", pos: "b", h: 50 }
+    anthropic@{ icon: "logos:anthropic-icon", form: "square", label: "Anthropic API - Claude for @bot", pos: "b", h: 50 }
+    github@{ icon: "logos:github-actions", form: "square", label: "GitHub Actions - CI + manual deploys", pos: "b", h: 50 }
+    apple@{ icon: "logos:apple", form: "square", label: "Apple - Xcode + just flash", pos: "b", h: 50 }
+  end
 
-  apple@{ icon: "logos:apple", form: "square", label: "Apple developer tooling - Xcode + flash.sh (just flash)", h: 48 }
-  github@{ icon: "logos:github-actions", form: "square", label: "GitHub + GitHub Actions - repo, CI/CD on merge to main", h: 48 }
-  kafka@{ icon: "logos:kafka-icon", form: "square", label: "Confluent Cloud Kafka - SaaS event bus (GCP), topics wos.*.v1", h: 48 }
-  auradb@{ icon: "logos:neo4j", form: "square", label: "Neo4j AuraDB - SaaS graph database", h: 48 }
-  anthropic@{ icon: "logos:anthropic-icon", form: "square", label: "Anthropic API - claude-sonnet-5 for @bot", h: 48 }
+  legend["<b>Legend (Symbol - Meaning)</b><br>Blue box / figure - People and the Wandering OS system (C4 L1)<br>Product icon - External dependency (SaaS / vendor)<br>Arrow - Reads source -> destination"]
 
-  mike -- "captures events / reads @bot inbox" --> wos
-  friends -- "browses trips / asks via MCP" --> wos
-  mike -- "pushes code, merges PRs" --> github
-  github -- "deploys via CDK (OIDC)" --> wos
-  mike -- "builds + flashes iOS app" --> apple
-  wos -- "produces + consumes events" --> kafka
-  wos -- "reads/writes trip graph" --> auradb
-  wos -- "requests @bot replies" --> anthropic
+  mike -- "captures" --> ios
+  ios -- "HTTPS /v1/* (bearer)" --> wos
+  friends --> browser
+  browser -- "trip pages" --> wos
+  friends --> mcp
+  mcp -- "asks via /mcp" --> wos
 
-  classDef person fill:#1168bd,stroke:#0b4884,color:#ffffff
-  classDef system fill:#1168bd,stroke:#0b4884,color:#ffffff,stroke-width:3px
+  %% invisible ordering edges: same-source links keep the dependencies strip on one
+  %% horizontal rank below panel 1, with the legend below the strip, as in Lucid
+  wos ~~~ confluent
+  wos ~~~ neo4j
+  wos ~~~ anthropic
+  wos ~~~ github
+  wos ~~~ apple
+  anthropic ~~~ legend
+
+  classDef person fill:#1168bd,stroke:#0b4884,color:#ffffff,stroke-width:2px
   class mike,friends person
-  class wos system
+  style wos fill:#1168bd,stroke:#0b4884,color:#ffffff,stroke-width:3px
+  style browser fill:#2d6a4f,stroke:#1b4332,color:#ffffff,stroke-width:2px
+  style mcp fill:#FFFFFF,stroke:#4A4A4A,stroke-width:2px
+  style panel1 fill:#f7f8fa,stroke:#b9bec7,stroke-width:2px
+  style panel2 fill:#f7f8fa,stroke:#b9bec7,stroke-width:2px
+  style legend fill:#FFFFFF,stroke:#8C8C8C,stroke-width:1px,text-align:left

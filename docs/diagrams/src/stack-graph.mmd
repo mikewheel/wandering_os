@@ -1,47 +1,49 @@
-%% Twin of Lucid "WOS C4-3 Stacks - Bus API Graph Flink" page 3
-%% Flowchart with logos icons (not architecture-beta) so the labeled edges of
-%% the Lucid page survive. Render with:
-%%   npx -y @mermaid-js/mermaid-cli -i stack-graph.mmd -o stack-graph.svg --iconPacks @iconify-json/logos
-%%{init: {"layout": "elk", "elk": {"nodePlacementStrategy": "NETWORK_SIMPLEX"}}}%%
-flowchart LR
+%% Twin of Lucid v2 "WOS Stacks - Pipeline" page 3 (stack-graph)
+%% Flowchart with logos icons; ELK renderer + stepAfter curve for orthogonal
+%% edges to match the Lucid elbow lines. Two numbered panels -> subgraphs;
+%% the graphMode=neptune alternative and the legend are Lucid tables ->
+%% HTML-table nodes. Dashed grey = cold-start secret read. Render with:
+%%   npx -y @mermaid-js/mermaid-cli -i stack-graph.mmd -o ../stack-graph.svg --iconPacks @iconify-json/logos
+%%{init: {"flowchart": {"defaultRenderer": "elk", "curve": "stepAfter"}} }%%
+flowchart TB
 
-  events@{ icon: "logos:kafka-icon", form: "square", label: "Confluent Kafka topic wos.events.v1", h: 48 }
-  derived@{ icon: "logos:kafka-icon", form: "square", label: "Confluent Kafka topic wos.derived.v1", h: 48 }
-  botjobs@{ icon: "logos:kafka-icon", form: "square", label: "Confluent Kafka topic wos.bot.jobs.v1", h: 48 }
-
-  subgraph graphstack["WosGraphStack (graphMode=aura)"]
-    direction TB
-    aurasecret@{ icon: "logos:aws-secrets-manager", form: "square", label: "AuraSecret: uri + username + password", h: 48 }
-    offsetalarm@{ icon: "logos:aws-cloudwatch", form: "square", label: "OffsetLag alarms: max > 1000", h: 48 }
-    writer@{ icon: "logos:aws-lambda", form: "square", label: "GraphWriterFn: 1024 MB", h: 48 }
+  subgraph panel1["1. Write path: two topics -> GraphWriterFn -> AuraDB"]
+    direction LR
+    secret@{ icon: "logos:aws-secrets-manager", form: "square", label: "AuraSecret", h: 48 }
+    events["wos.events.v1"]
+    derived["wos.derived.v1"]
+    writer@{ icon: "logos:aws-lambda", form: "square", label: "GraphWriterFn (1 GB)", h: 48 }
+    neo4j@{ icon: "logos:neo4j", form: "square", label: "Neo4j AuraDB (SaaS)", h: 48 }
+    events -- "ESM group wos-graph-writer" --> writer
+    derived -- "ESM group wos-graph-writer-derived" --> writer
+    secret -. "uri + creds at cold start" .-> writer
+    writer -- "Cypher: nodes + NEXT/TRACK spines" --> neo4j
   end
 
-  subgraph coreinputs["From WosCoreStack"]
-    direction TB
-    ledger@{ icon: "logos:aws-dynamodb", form: "square", label: "Ledger table: graphedAt", h: 48 }
+  subgraph panel2["2. Side effects: ledger stamp + bot jobs"]
+    direction LR
+    writer2@{ icon: "logos:aws-lambda", form: "square", label: "GraphWriterFn", h: 48 }
+    ledger@{ icon: "logos:aws-dynamodb", form: "square", label: "ledger table", h: 48 }
+    botjobs["wos.bot.jobs.v1"]
+    writer2 -- "graphedAt - only if row exists" --> ledger
+    writer2 -- "text starts @bot -> job envelope" --> botjobs
   end
 
-  subgraph businputs["From WosBusStack"]
-    direction TB
-    kafkasecret@{ icon: "logos:aws-secrets-manager", form: "square", label: "ConfluentSecret: SASL creds", h: 48 }
-    dlt@{ icon: "logos:aws-sqs", form: "square", label: "wos-events-dlt (SQS)", h: 48 }
-  end
+  neptable["<table style='border-collapse:collapse;font-size:13px;text-align:left'><tr><th colspan='2' style='background:rgb(181,137,0);color:rgb(255,255,255);border:1px solid rgb(153,153,153);padding:3px 8px;white-space:nowrap'>Alternative: graphMode=neptune (not deployed - default is aura)</th></tr><tr><td style='border:1px solid rgb(153,153,153);padding:3px 8px;white-space:nowrap'>Network</td><td style='border:1px solid rgb(153,153,153);padding:3px 8px;white-space:nowrap'>VPC: 2 AZs, isolated subnets, no NAT</td></tr><tr><td style='border:1px solid rgb(153,153,153);padding:3px 8px;white-space:nowrap'>Database</td><td style='border:1px solid rgb(153,153,153);padding:3px 8px;white-space:nowrap'>Neptune Serverless 1-4 NCU, IAM auth</td></tr><tr><td style='border:1px solid rgb(153,153,153);padding:3px 8px;white-space:nowrap'>Writer</td><td style='border:1px solid rgb(153,153,153);padding:3px 8px;white-space:nowrap'>GraphWriterFn moves inside the VPC</td></tr><tr><td style='border:1px solid rgb(153,153,153);padding:3px 8px;white-space:nowrap'>Config</td><td style='border:1px solid rgb(153,153,153);padding:3px 8px;white-space:nowrap'>endpoint env var replaces AuraSecret</td></tr><tr><td style='border:1px solid rgb(153,153,153);padding:3px 8px;white-space:nowrap'>Caveat</td><td style='border:1px solid rgb(153,153,153);padding:3px 8px;white-space:nowrap'>no internet path to Confluent#59; synth warns</td></tr></table>"]
 
-  auradb@{ icon: "logos:neo4j", form: "square", label: "Neo4j AuraDB graph database (SaaS)", h: 48 }
+  legend["<table style='border-collapse:collapse;font-size:13px;text-align:left'><tr><th colspan='2' style='background:rgb(35,47,62);color:rgb(255,255,255);border:1px solid rgb(153,153,153);padding:3px 8px;white-space:nowrap'>Legend</th></tr><tr><td style='border:1px solid rgb(153,153,153);padding:3px 8px;white-space:nowrap'>AWS icon</td><td style='border:1px solid rgb(153,153,153);padding:3px 8px;white-space:nowrap'>resource in this stack or WosCoreStack</td></tr><tr><td style='border:1px solid rgb(153,153,153);padding:3px 8px;white-space:nowrap'>Dark box</td><td style='border:1px solid rgb(153,153,153);padding:3px 8px;white-space:nowrap'>Kafka topic on Confluent Cloud</td></tr><tr><td style='border:1px solid rgb(153,153,153);padding:3px 8px;white-space:nowrap'>Logo image</td><td style='border:1px solid rgb(153,153,153);padding:3px 8px;white-space:nowrap'>external SaaS product</td></tr><tr><td style='border:1px solid rgb(153,153,153);padding:3px 8px;white-space:nowrap'>Source</td><td style='border:1px solid rgb(153,153,153);padding:3px 8px;white-space:nowrap'>repo state 2026-07-06</td></tr></table>"]
 
-  neptune["Alternative: graphMode=neptune<br>VPC (2 AZs, isolated subnets, no NAT)<br>Neptune Serverless 1-4 NCU, IAM auth<br>SG allows :8182 inside VPC only<br>GraphWriterFn runs inside the VPC<br>WOS_NEPTUNE_ENDPOINT replaces secret<br>Not deployed - default is aura"]
+  %% invisible ordering edges: panels stack top to bottom, tables side by side last
+  panel1 ~~~ panel2
+  panel2 ~~~ neptable
+  panel2 ~~~ legend
 
-  events -- "ESM group wos-graph-writer" --> writer
-  derived -- "ESM group wos-graph-writer-derived" --> writer
-  writer -- "produces bot-job envelopes" --> botjobs
-  writer -- "reads creds at cold start" --> aurasecret
-  writer -- "writes nodes + edges (Cypher)" --> auradb
-  writer -- "stamps graphedAt" --> ledger
-  writer -- "reads SASL creds" --> kafkasecret
-  writer -- "dead-letters failed batches" --> dlt
-  writer -- "emits OffsetLag metric" --> offsetalarm
+  linkStyle 2 stroke:#888888,color:#888888
 
-  style graphstack fill:#FFFFFF,stroke:#232F3E,stroke-width:2px
-  style coreinputs fill:#FAFAFA,stroke:#888888,stroke-width:2px,stroke-dasharray:4
-  style businputs fill:#FAFAFA,stroke:#888888,stroke-width:2px,stroke-dasharray:4
-  style neptune fill:#FFF8DC,stroke:#B58900,stroke-width:2px,stroke-dasharray:6
+  style events fill:#231F20,stroke:#111111,stroke-width:2px,color:#FFFFFF
+  style derived fill:#231F20,stroke:#111111,stroke-width:2px,color:#FFFFFF
+  style botjobs fill:#231F20,stroke:#111111,stroke-width:2px,color:#FFFFFF
+  style panel1 fill:#FFFFFF,stroke:#232F3E,stroke-width:2px
+  style panel2 fill:#FFFFFF,stroke:#232F3E,stroke-width:2px
+  style neptable fill:#FFFFFF,stroke:#B58900,stroke-width:2px
+  style legend fill:#FFFFFF,stroke:#8C8C8C,stroke-width:1px

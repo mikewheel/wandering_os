@@ -1,51 +1,43 @@
-%% Twin of Lucid "WOS C4-3 Stacks - MCP Bot Web DNS" page 2
-%% Flowchart with logos icons (not architecture-beta) so the 11 labeled edges
-%% of the Lucid page survive. Render with:
+%% Twin of Lucid "WOS C4-3 Stacks - MCP Bot Web DNS (v2)" page 2 (stack-bot)
+%% Flowchart with logos icons; three numbered panels mirror the Lucid page.
+%% Render with:
 %%   npx -y @mermaid-js/mermaid-cli -i stack-bot.mmd -o stack-bot.svg --iconPacks @iconify-json/logos
-%%{init: {"layout": "elk", "elk": {"nodePlacementStrategy": "NETWORK_SIMPLEX"}}}%%
-flowchart LR
+%%{init: {"flowchart": {"defaultRenderer": "elk", "curve": "stepAfter"}} }%%
+flowchart TB
 
-  kafka@{ icon: "logos:kafka-icon", form: "square", label: "Confluent Cloud Kafka topic wos.bot.jobs.v1", h: 48 }
-
-  subgraph busstack["WosBusStack"]
-    direction TB
-    dlq@{ icon: "logos:aws-sqs", form: "square", label: "wos-events-dlt DLQ", h: 48 }
+  subgraph panel1["1. Job path - @bot note from Kafka to Claude"]
+    direction LR
+    topic["wos.bot.jobs.v1"]
+    responder1@{ icon: "logos:aws-lambda", form: "square", label: "ResponderFn", h: 48 }
+    anthropic@{ icon: "logos:anthropic-icon", form: "square", label: "Anthropic API (Claude)", h: 48 }
+    topic -- "ESM wos-responder, batch 10" --> responder1
+    responder1 -- "Messages API (vision)" --> anthropic
   end
 
-  subgraph botstack["WosBotStack (infra/lib/bot-stack.ts)"]
-    direction TB
-    alarm@{ icon: "logos:aws-cloudwatch", form: "square", label: "OffsetLag > 1000 alarm", h: 48 }
-    anthsecret@{ icon: "logos:aws-secrets-manager", form: "square", label: "AnthropicApiKey secret", h: 48 }
-    responder@{ icon: "logos:aws-lambda", form: "square", label: "ResponderFn (Node 22, 1 GB, 2 min)", h: 48 }
-    ownersecret@{ icon: "logos:aws-secrets-manager", form: "square", label: "OwnerToken secret", h: 48 }
+  subgraph panel2["2. Reply path - a normal event, plus an inbox card"]
+    direction LR
+    responder2@{ icon: "logos:aws-lambda", form: "square", label: "ResponderFn", h: 48 }
+    apigw@{ icon: "logos:aws-api-gateway", form: "square", label: "/v1/produce (Api)", h: 48 }
+    inbox@{ icon: "logos:aws-dynamodb", form: "square", label: "Inbox table (Core)", h: 48 }
+    responder2 -- "POST bot_reply (OwnerToken bearer)" --> apigw
+    responder2 -- "reply card, sk = receipt seq (idempotent)" --> inbox
   end
 
-  subgraph otherstacks["Other WOS stacks"]
-    direction TB
-    apigw@{ icon: "logos:aws-api-gateway", form: "square", label: "wos-api /v1/produce (WosApiStack)", h: 48 }
-    inbox@{ icon: "logos:aws-dynamodb", form: "square", label: "Inbox table (WosCoreStack)", h: 48 }
-    zones@{ icon: "logos:aws-dynamodb", form: "square", label: "Zones table (WosCoreStack)", h: 48 }
-    assets@{ icon: "logos:aws-s3", form: "square", label: "Assets bucket (WosCoreStack)", h: 48 }
+  subgraph panel3["3. Secrets - ARNs in env, values resolved at cold start"]
+    direction LR
+    sec1@{ icon: "logos:aws-secrets-manager", form: "square", label: "AnthropicApiKey", h: 48 }
+    sec2@{ icon: "logos:aws-secrets-manager", form: "square", label: "OwnerToken", h: 48 }
+    sec3@{ icon: "logos:aws-secrets-manager", form: "square", label: "Confluent Kafka (Bus)", h: 48 }
+    sec4@{ icon: "logos:aws-secrets-manager", form: "square", label: "Aura graph (Graph)", h: 48 }
+    sec1 ~~~ sec2 ~~~ sec3 ~~~ sec4
   end
 
-  anthropic@{ icon: "logos:anthropic-icon", form: "square", label: "Anthropic API (Messages, vision)", h: 48 }
-  auradb@{ icon: "logos:neo4j", form: "square", label: "Neo4j AuraDB (external SaaS)", h: 48 }
+  legend["<b>Legend</b><br>AWS 2024 icon = AWS resource (caption: name + owning stack)<br>Logo image = External product / SaaS<br>Dark-border box = Kafka topic (Confluent Cloud)<br>Solid arrow = Request / data flow<br>Source: repo state 2026-07-06 (post-merge)"]
 
-  note["ESM auth: BASIC_AUTH via Confluent secret, TRIM_HORIZON.<br>Replies flow through POST /v1/produce with the OwnerToken<br>bearer - events are the only write path.<br>Outputs: AnthropicSecretArn, OwnerTokenSecretArn."]
+  panel1 ~~~ panel2 ~~~ panel3 ~~~ legend
 
-  kafka -- "ESM: group wos-responder, batch 10" --> responder
-  responder -- "on-failure batches" --> dlq
-  anthsecret -. "API key at cold start" .-> responder
-  responder -- "Messages API call (vision)" --> anthropic
-  ownersecret -. "owner bearer at cold start" .-> responder
-  responder -- "POST /v1/produce bot_reply" --> apigw
-  responder -- "write replies + daily cap (RW)" --> inbox
-  responder -- "read zones" --> zones
-  responder -- "read + downscale photos" --> assets
-  responder -- "read trip context (Cypher)" --> auradb
-  responder -- "emits OffsetLag metric" --> alarm
-
-  style botstack fill:#FFFFFF,stroke:#232F3E,stroke-width:2px
-  style busstack fill:#FAFAFA,stroke:#888888,stroke-width:2px,stroke-dasharray:4
-  style otherstacks fill:#FAFAFA,stroke:#888888,stroke-width:2px,stroke-dasharray:4
-  style note fill:#FFFBE6,stroke:#C9B458,stroke-width:1px
+  style topic fill:#F5F5F5,stroke:#231F20,stroke-width:2px,color:#231F20
+  style panel1 fill:#FBFBFB,stroke:#8C8C8C,stroke-width:2px
+  style panel2 fill:#FBFBFB,stroke:#8C8C8C,stroke-width:2px
+  style panel3 fill:#FBFBFB,stroke:#8C8C8C,stroke-width:2px
+  style legend fill:#FFFFFF,stroke:#8C8C8C,stroke-width:1px,text-align:left
