@@ -5,10 +5,12 @@ import Observation
 enum LocationError: LocalizedError {
     case denied
     case timedOut
+    case superseded
     var errorDescription: String? {
         switch self {
         case .denied: return "Location access denied. Enable it in Settings."
         case .timedOut: return "Couldn't get a location fix in time."
+        case .superseded: return "Replaced by a newer location request."
         }
     }
 }
@@ -29,6 +31,10 @@ final class LocationService: NSObject, @preconcurrency CLLocationManagerDelegate
     /// Guards timeout tasks against resuming a *later* one-shot's continuation.
     @ObservationIgnored private var oneShotGeneration = 0
 
+    /// Whether a one-shot is currently awaiting resolution (tests use this to
+    /// sequence overlapping requests deterministically).
+    var hasPendingOneShot: Bool { oneShotContinuation != nil }
+
     override init() {
         authorizationStatus = manager.authorizationStatus
         super.init()
@@ -41,8 +47,17 @@ final class LocationService: NSObject, @preconcurrency CLLocationManagerDelegate
     /// One timestamped fix. Pass a `timeout` to bound the wait (e.g. content
     /// geotags race `CaptureLocationPolicy.oneShotTimeout` so location can
     /// never block a capture); without one, CoreLocation's own pacing applies.
+    /// Single-slot: a newer call supersedes a pending one, which throws
+    /// `LocationError.superseded` (callers must never be stranded mid-await).
     func currentLocation(timeout: TimeInterval? = nil) async throws -> CLLocation {
         try await withCheckedThrowingContinuation { continuation in
+            // A newer one-shot supersedes any pending one: resume the earlier
+            // caller instead of stranding it. (Overwriting the slot would leak
+            // the continuation, and the generation bump below would defeat its
+            // timeout — a capture awaiting a geotag would then never save,
+            // silently losing its content. §4.10: location never blocks or
+            // fails a capture.)
+            resumeOneShot(.failure(LocationError.superseded))
             oneShotGeneration += 1
             oneShotContinuation = continuation
             if let timeout {
