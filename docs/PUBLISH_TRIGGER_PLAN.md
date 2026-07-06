@@ -5,7 +5,8 @@ options adopted on the open decisions: **202-only status feedback** (no
 `GET /v1/trips/{tripId}` status endpoint — `live.json` already carries
 `lastEventAt`), a **simple per-trip cooldown** (30 s, stamped as
 `publishTriggeredAt` on the ledger `TRIP#<id>/STATE` item — no single-flight
-lock), and the §9.3 "Publish while live" toggle kept **separate** (still
+lock; bypassed when the trip is hidden, since publish doubles as the un-hide
+verb and must always clear the flag and invoke), and the §9.3 "Publish while live" toggle kept **separate** (still
 spec'd-unbuilt). The publish POST doubles as the un-hide verb for
 [unpublish/takedown](./UNPUBLISH_PLAN.md), which shipped in the same PR on
 the same owner-only trips surface (`services/api/src/trips.ts`).

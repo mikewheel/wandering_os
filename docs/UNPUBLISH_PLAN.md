@@ -11,6 +11,16 @@ erase remains the separate break-glass CLI sketched below, still unbuilt).
 MCP filters against the ledger overlay (the recommended option), never a
 graph property.
 
+Post-ship hardening (same day, review findings): DELETE also edits
+`trips/index.json` (outside the swept prefix) and keys idempotency off a
+`takedownCompletedAt` stamp written only after the full sweep succeeds, so a
+mid-way failure retries instead of short-circuiting on the `visibility` flag;
+`publishTrip` re-reads the overlay after the slow build, right before the
+first web write, so an unpublish issued mid-publish wins; and MCP's
+`query_graph` additionally drops rows carrying the hidden subgraph's
+identifying values, closing projections that never return the tripId. The
+normative behavior lives in PRD §5.6/§7.3/§9.2–9.3.
+
 ## The trap: you cannot "delete" a trip
 
 The obvious design — delete the S3 objects, delete the graph node, delete the
