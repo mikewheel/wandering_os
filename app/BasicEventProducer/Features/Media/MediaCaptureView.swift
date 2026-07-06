@@ -8,11 +8,15 @@ struct MediaCaptureView: View {
     @Environment(EventStore.self) private var store
     @Environment(EventProducer.self) private var producer
     @Environment(AppSettings.self) private var settings
+    @Environment(LocationService.self) private var location
+    @Environment(LocationStreamEngine.self) private var engine
+    @Environment(PrivacyZoneStore.self) private var zoneStore
     @Environment(\.dismiss) private var dismiss
 
     @State private var pendingImage: UIImage?
     @State private var pendingVideoURL: URL?
     @State private var caption = ""
+    @State private var includeLocation = true
 
     @State private var photoItem: PhotosPickerItem?
     @State private var showCamera = false
@@ -43,6 +47,8 @@ struct MediaCaptureView: View {
                 TextField("Optional caption", text: $caption, axis: .vertical)
                     .lineLimit(1...4)
             }
+
+            IncludeLocationSection(isOn: $includeLocation)
 
             if settings.photoUploadOriginal, pendingImage != nil {
                 Section {
@@ -107,15 +113,22 @@ struct MediaCaptureView: View {
         defer { isSending = false }
         let text = caption.trimmingCharacters(in: .whitespacesAndNewlines)
         let captionOrNil = text.isEmpty ? nil : text
+        let geotag = includeLocation
+            ? await CaptureGeotagger.metadata(location: location, engine: engine, zones: zoneStore)
+            : nil
 
         if let image = pendingImage, let jpeg = encodedJPEG(from: image) {
+            var metadata: [String: JSONValue] = [
+                "width": .int(jpeg.pixelWidth),
+                "height": .int(jpeg.pixelHeight),
+            ]
+            if let geotag {
+                metadata = CaptureLocationPolicy.merged(formMetadata: metadata, locationMetadata: geotag)
+            }
             let event = store.create(
                 type: .photo,
                 text: captionOrNil,
-                metadata: [
-                    "width": .int(jpeg.pixelWidth),
-                    "height": .int(jpeg.pixelHeight),
-                ],
+                metadata: metadata,
                 blob: (jpeg.data, "image/jpeg", "jpg")
             )
             await producer.trySend(event)
@@ -124,6 +137,9 @@ struct MediaCaptureView: View {
             var metadata: [String: JSONValue] = [:]
             if let seconds = try? await AVURLAsset(url: url).load(.duration) {
                 metadata["durationSeconds"] = .double(CMTimeGetSeconds(seconds))
+            }
+            if let geotag {
+                metadata = CaptureLocationPolicy.merged(formMetadata: metadata, locationMetadata: geotag)
             }
             let event = store.create(
                 type: .video,

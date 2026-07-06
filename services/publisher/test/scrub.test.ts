@@ -145,3 +145,57 @@ describe('zone scrub through the publisher core (route + stays + events)', () =>
     expect(start?.coords?.[1]).toBeCloseTo(outsideA.lat, 6)
   })
 })
+
+describe('geotagged content events through the scrub ("Include Location" captures)', () => {
+  const trip = 'test-scrub-geotag-1'
+  const inside = pointAtMeters(50)
+  const outside = pointAtMeters(700)
+  const MASK = { lat: 37.7549, lon: -122.421 }
+  const maskZone: PrivacyZone = { ...zone, id: 'z-mask-geotag', maskTo: MASK }
+  // The app merges LocationService.metadata keys (CoreLocation spellings) into
+  // the form's own meta; geoOf reads both spellings, so the whole scrub path
+  // must too.
+  const appGeotag = (p: { lat: number; lon: number }) => ({
+    latitude: p.lat,
+    longitude: p.lon,
+    horizontalAccuracy: 5,
+  })
+
+  const envelopes = [
+    makeEnvelope({ eventId: eid(21), type: 'trip_start', tripId: trip, text: 'Geotag · Jul 2026', createdAt: at(0) }),
+    makeEnvelope({
+      eventId: eid(22), type: 'note', tripId: trip, text: 'in the flat', createdAt: at(60),
+      meta: { characterCount: 11, ...appGeotag(inside) },
+    }),
+    makeEnvelope({
+      eventId: eid(23), type: 'photo', tripId: trip, createdAt: at(120),
+      meta: { width: 100, height: 100, ...appGeotag(outside) },
+    }),
+    makeEnvelope({ eventId: eid(24), type: 'trip_end', tripId: trip, createdAt: at(180) }),
+  ]
+
+  it('drop zone: the in-zone note publishes, its coords do not; the outside photo keeps its own', async () => {
+    const snapshot = buildSnapshotFromEnvelopes(trip, envelopes)
+    const { data, live } = await buildPublishedTrip(snapshot, [zone], async () => null)
+
+    const byId = new Map(data.events.map((e) => [e.id, e]))
+    expect(byId.get(eid(22))?.text).toBe('in the flat')
+    expect(byId.get(eid(22))?.coords).toBeNull()
+    expect(byId.get(eid(23))?.coords?.[1]).toBeCloseTo(outside.lat, 6)
+
+    // the in-zone geotag never reaches the route either
+    const routeLats = data.route.coordinates.map(([, lat]) => lat)
+    expect(routeLats).not.toContain(inside.lat)
+    expect(JSON.stringify({ data, live })).not.toContain(String(inside.lat).slice(0, 12))
+  })
+
+  it('mask zone: the in-zone note publishes with coords relocated to the decoy', async () => {
+    const snapshot = buildSnapshotFromEnvelopes(trip, envelopes)
+    const { data } = await buildPublishedTrip(snapshot, [maskZone], async () => null)
+
+    const note = data.events.find((e) => e.id === eid(22))
+    expect(note?.text).toBe('in the flat')
+    expect(note?.coords).toEqual([MASK.lon, MASK.lat])
+    expect(JSON.stringify(data)).not.toContain(String(inside.lat).slice(0, 12))
+  })
+})

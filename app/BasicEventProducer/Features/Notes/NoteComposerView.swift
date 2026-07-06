@@ -4,9 +4,13 @@ import SwiftUI
 struct NoteComposerView: View {
     @Environment(EventStore.self) private var store
     @Environment(EventProducer.self) private var producer
+    @Environment(LocationService.self) private var location
+    @Environment(LocationStreamEngine.self) private var engine
+    @Environment(PrivacyZoneStore.self) private var zoneStore
     @Environment(\.dismiss) private var dismiss
 
     @State private var text = ""
+    @State private var includeLocation = true
     @State private var isBusy = false
 
     var body: some View {
@@ -20,6 +24,8 @@ struct NoteComposerView: View {
             } footer: {
                 Text("\(trimmed.count) characters • \(paragraphCount) paragraph\(paragraphCount == 1 ? "" : "s")")
             }
+
+            IncludeLocationSection(isOn: $includeLocation)
         }
         .navigationTitle("New Note")
         .navigationBarTitleDisplayMode(.inline)
@@ -44,14 +50,15 @@ struct NoteComposerView: View {
 
     private func save() async {
         isBusy = true
-        let event = store.create(
-            type: .note,
-            text: trimmed,
-            metadata: [
-                "characterCount": .int(trimmed.count),
-                "paragraphCount": .int(paragraphCount),
-            ]
-        )
+        var metadata: [String: JSONValue] = [
+            "characterCount": .int(trimmed.count),
+            "paragraphCount": .int(paragraphCount),
+        ]
+        if includeLocation,
+           let geotag = await CaptureGeotagger.metadata(location: location, engine: engine, zones: zoneStore) {
+            metadata = CaptureLocationPolicy.merged(formMetadata: metadata, locationMetadata: geotag)
+        }
+        let event = store.create(type: .note, text: trimmed, metadata: metadata)
         await producer.trySend(event)
         isBusy = false
         dismiss()

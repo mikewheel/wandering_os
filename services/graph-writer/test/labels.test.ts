@@ -37,6 +37,22 @@ describe('label taxonomy (PRD §3.3)', () => {
     expect(labelsFor(tick)).toEqual(['Event', 'Location', 'Geo'])
   })
 
+  it('a self-located note ("Include Location" capture) is :Event:Note:Geo with coord props', () => {
+    // The app writes CoreLocation key names into meta; geoOf reads both spellings.
+    const note = {
+      ...base,
+      meta: {
+        characterCount: 12,
+        latitude: 37.7,
+        longitude: -122.4,
+        horizontalAccuracy: 5.4,
+        altitude: 16.2,
+      },
+    }
+    expect(labelsFor(note)).toEqual(['Event', 'Note', 'Geo'])
+    expect(nodePropsFor(note)).toMatchObject({ lat: 37.7, lon: -122.4, hAcc: 5.4, alt: 16.2 })
+  })
+
   it('a geotagged 2019 photo is :Event:Photo:Geo:Imported', () => {
     const imported = {
       ...base,

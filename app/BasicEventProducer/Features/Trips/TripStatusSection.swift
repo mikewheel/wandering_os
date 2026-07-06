@@ -45,7 +45,7 @@ struct TripStatusSection: View {
                     Label {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Start Trip")
-                            Text("Stamp every capture with a tripId").font(.caption).foregroundStyle(.secondary)
+                            Text("Group events together under a single journey").font(.caption).foregroundStyle(.secondary)
                         }
                     } icon: {
                         Image(systemName: "flag").foregroundStyle(.tint)

@@ -26,6 +26,11 @@ final class LocationStreamEngine: NSObject, @preconcurrency CLLocationManagerDel
     private(set) var currentSessionId: UUID?
     /// Fixes suppressed inside privacy zones this session (PRD §4.6).
     private(set) var sessionDroppedCount = 0
+    /// Freshest fix the stream has seen — "Include Location" captures reuse it
+    /// via `CaptureLocationPolicy` instead of waking the radio (PRD §4.9).
+    /// Held pre-zone-check (like `LocationService.latest`); nothing queues or
+    /// attaches it without its own `ZoneFilter` check.
+    private(set) var latestFix: CLLocation?
     var lastError: String?
 
     var isStreaming: Bool { phase != .idle }
@@ -132,6 +137,7 @@ final class LocationStreamEngine: NSObject, @preconcurrency CLLocationManagerDel
     }
 
     private func handle(_ fix: CLLocation) {
+        latestFix = fix
         updateCampDwell(with: fix)
 
         // Client capture-drop (PRD §4.6): fixes inside any privacy zone are

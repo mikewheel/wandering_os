@@ -5,10 +5,14 @@ import SwiftUI
 struct AudioCaptureView: View {
     @Environment(EventStore.self) private var store
     @Environment(EventProducer.self) private var producer
+    @Environment(LocationService.self) private var location
+    @Environment(LocationStreamEngine.self) private var engine
+    @Environment(PrivacyZoneStore.self) private var zoneStore
     @Environment(\.dismiss) private var dismiss
 
     @State private var recorder = AudioRecorder()
     @State private var caption = ""
+    @State private var includeLocation = true
     @State private var transcript = ""
     @State private var isTranscribing = false
     @State private var isSending = false
@@ -59,6 +63,8 @@ struct AudioCaptureView: View {
                 TextField("Optional caption", text: $caption, axis: .vertical).lineLimit(1...4)
             }
 
+            IncludeLocationSection(isOn: $includeLocation)
+
             if let error = recorder.lastError {
                 Section {
                     Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
@@ -105,6 +111,10 @@ struct AudioCaptureView: View {
         let text = caption.trimmingCharacters(in: .whitespacesAndNewlines)
         var metadata: [String: JSONValue] = ["durationSeconds": .double(recorder.recordedDuration)]
         if !transcript.isEmpty { metadata["transcript"] = .string(transcript) }
+        if includeLocation,
+           let geotag = await CaptureGeotagger.metadata(location: location, engine: engine, zones: zoneStore) {
+            metadata = CaptureLocationPolicy.merged(formMetadata: metadata, locationMetadata: geotag)
+        }
 
         let event = store.create(
             type: .audio,

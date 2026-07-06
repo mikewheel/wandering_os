@@ -142,7 +142,7 @@ wandering-os/
     "replyTo": "eventId — bot_reply only",
     "draftCaption": "string — WB-9 on-device draft, optional",
     "tags": ["string — WB-9, optional"],
-    "…type-specific (lat/lon/alt/hAcc for location types, width/height for photo, …)"
+    "…type-specific (lat/lon/alt/hAcc for location types and any 'Include Location' content capture (§4.10), width/height for photo, …)"
   }
 }
 ```
@@ -162,7 +162,7 @@ Every node gets `:Event` **plus a modality label**, plus cross-cutting labels wh
 | | `:Imported` — retro-imported or backdated provenance |
 | | `:Derived` — system-generated (Flink stays, WB-9 chapters) |
 
-The `type` property is retained verbatim for exactness; labels exist for query ergonomics (`MATCH (p:Photo:Geo)`). Examples: a live stream tick = `:Event:Location:Geo`; a geotagged 2019 photo = `:Event:Photo:Geo:Imported`; a Flink dwell = `:Event:Stay:Geo:Derived`.
+The `type` property is retained verbatim for exactness; labels exist for query ergonomics (`MATCH (p:Photo:Geo)`). Examples: a live stream tick = `:Event:Location:Geo`; a geotagged 2019 photo = `:Event:Photo:Geo:Imported`; a Flink dwell = `:Event:Stay:Geo:Derived`; a note captured with **Include Location** (§4.10) = `:Event:Note:Geo`. Any content event may carry its own fix in `meta` and become `:Geo` — coordinates in meta make it a track member like any location tick (`workout` set the precedent, §3.2 reserved types).
 
 **Terminology note:** the GNSS term of art for a position sample is, ironically, a *fix*; GPX vocabulary calls recorded samples *trackpoints* and deliberate marks *waypoints*. We adopt `:Geo` as the explicit membership label and name the spatial chain **`TRACK`** — which also makes GPX export a trivial future MCP tool.
 
@@ -223,7 +223,7 @@ Creation paths:
 2. **"I'm staying here"** quick action (Capture header while a trip is active): creates a lodging zone at the current fix — the SF-hotel case, two taps.
 3. **Auto-prompt:** after an overnight Camp dwell (> 6 h spanning 00:00–05:00 local), next foreground: *"Looks like you stayed near ⟨reverse-geocode⟩ — create a privacy zone here?"*
 
-Enforcement is layered: (a) **client capture-drop** — fixes inside any zone are never queued (what never leaves the phone can't leak); (b) publisher scrub; (c) MCP scrub; (d) live.json scrub. Sync: `PUT /v1/privacy-zones` (owner token) → DynamoDB `zones` table → client pulls on launch; server layers always use the server copy, so scrubbing is retroactive to fixes captured before a zone existed. Dropped fixes leave a route gap by design — the gap is the feature.
+Enforcement is layered: (a) **client capture-drop** — fixes inside any zone are never queued (what never leaves the phone can't leak); content geotags (§4.10) ride the same filter at attach time, with one twist: the event still sends, only its coordinates are omitted — the content survives, the position doesn't; (b) publisher scrub; (c) MCP scrub; (d) live.json scrub. Sync: `PUT /v1/privacy-zones` (owner token) → DynamoDB `zones` table → client pulls on launch; server layers always use the server copy, so scrubbing is retroactive to fixes captured before a zone existed. Dropped fixes leave a route gap by design — the gap is the feature.
 
 ### 4.7 Blog tab (in-app mirror)
 New tab: WKWebView loading the trip's published URL — **byte-identical to what friends see, by construction.** Pull-to-refresh; LIVE badge when the active trip is live; owner token injected (query param on first load → viewer stores it) so owner mode (§9.4) works in-app. Requires connectivity; capture tabs remain the offline workhorse.
@@ -241,6 +241,15 @@ The script itself — [`tools/flash.sh`](../tools/flash.sh) — is the source of
 - [ ] Duplicate send → `duplicate: true`, treated as success
 - [ ] Inbox shows a bot reply end-to-end; Blog tab renders the live trip
 - [ ] "I'm staying here" creates a synced zone; a walk through any zone yields zero queued fixes
+- [ ] Note captured with **Include Location** inside a privacy zone sends without coordinates; outside a zone it carries them and lands on the map
+
+### 4.10 "Include Location" content geotags
+
+Every content-capture form (note, photo/video, audio, LLM) gets an **Include Location** toggle, **default ON at each appearance**, with the footer *"Attaches your current position so this capture can appear on the map."* Semantics (all decisions in `CaptureLocationPolicy`, a pure XCTested type; composition in `CaptureGeotagger`):
+
+1. **Fix acquisition — battery first (§4.9 budget):** reuse the freshest fix already in hand (stream engine's last fix or the one-shot service's `latest`) when ≤ 60 s old — no radio wake. Only otherwise request a one-shot, raced against a 5 s timeout. On denial/timeout/error the capture proceeds **without** coordinates — location never blocks or fails a capture. One-shots are single-slot: a newer request supersedes a pending one, which resumes with an error instead of stranding its caller (a stranded await would silently lose the capture behind it).
+2. **Privacy (§4.6 layer a):** the fix is checked against the zone filter at attach time. Inside a drop zone the coordinates are omitted but the event still sends (unlike location events, where the whole fix is dropped). Mask zones don't drop client-side — their coords upload for server-side relocation, mirroring `zoneVerdict`.
+3. **Wire shape:** `LocationService.metadata` keys (`latitude`/`longitude`/`horizontalAccuracy`/…) merge into the event's `meta` without clobbering the form's own keys (characterCount, durationSeconds, width/height, model, …). Downstream the event becomes `:Geo` and joins `TRACK` (§3.3, §6.1) — no schema change; `geoOf()` already reads both meta spellings for any type.
 
 ---
 
@@ -338,7 +347,7 @@ graph LR
 
 - `:Trip {tripId, name, startedAt, endedAt, summary, tz, status}` · `:Day {date, tz}` bucketed in **trip-local time** (`createdAt + tzOffsetMin`; fallback trip tz, else UTC).
 - Event nodes per the §3.3 taxonomy, properties `{eventId, seq, type, createdAt, text, s3Key, mime, lat, lon, alt, hAcc, streamSessionId}`.
-- Edges: `INCLUDES`, `ON`, `COVERS`, `FIRST`; temporal `NEXT` between consecutive Events `{dtSec}`; spatial `TRACK` between consecutive `:Geo` nodes `{dtSec, meters}` (haversine, writer-computed); `AT` from each non-Geo event to the nearest-in-time Geo within 15 min; `REPLIES_TO`.
+- Edges: `INCLUDES`, `ON`, `COVERS`, `FIRST`; temporal `NEXT` between consecutive Events `{dtSec}`; spatial `TRACK` between consecutive `:Geo` nodes `{dtSec, meters}` (haversine, writer-computed); `AT` from each non-Geo event to the nearest-in-time Geo within 15 min; `REPLIES_TO`. `AT` vs `TRACK` is decided by the `:Geo` label alone: a self-located content event (an **Include Location** capture, §4.10, or a geotagged workout/import) carries its own fix, so it joins `TRACK` instead of anchoring via `AT` — designed behavior, per the workout precedent (§3.3).
 - Device metadata never enters the graph (S3 only) — it can't leak through MCP or the blog.
 
 ### 6.2 Writer algorithm — append fast path + **splice**
@@ -346,7 +355,7 @@ graph LR
 Per message: load envelope → read `TRIP#` state → one openCypher transaction → update state → mark `graphed` → if `@bot`, produce to `wos.bot.jobs.v1`.
 
 - **Fast path** (`createdAt ≥ trip.lastEventAt`, the live-capture common case): chain from the ledger's `lastEventId` / `lastGeoEventId` pointers. No graph reads.
-- **Splice path** (retro import into an existing trip, backdated gap-fill notes, stragglers from batched uploads): find temporal neighbors —
+- **Splice path** (retro import into an existing trip, backdated gap-fill notes, stragglers from batched uploads — including self-located content events (§4.10), which are `TRACK` members like any `:Geo`): find temporal neighbors —
   `pred = MATCH (t)-[:INCLUDES]->(a:Event) WHERE a.createdAt <= $t RETURN a ORDER BY a.createdAt DESC, a.seq DESC LIMIT 1` (succ symmetric). If `(pred)-[:NEXT]->(succ)` exists, delete it; wire `pred→new→succ` with recomputed `dtSec`. Repeat among `:Geo` nodes for `TRACK` with recomputed `meters` on both new edges. New-earliest event takes over `FIRST`. Same transaction handles `AT` re-anchoring for non-Geo inserts.
 - Type specials: `trip_start` → Trip + FIRST; `trip_end` → endedAt + status archived; `trip_summary` → summary; `bot_reply` → `REPLIES_TO`; `stay` (from `wos.derived.v1`) → `:Event:Stay:Geo:Derived`, INCLUDES/ON only (not spliced into TRACK — a stay spans it).
 
@@ -697,7 +706,7 @@ jobs:
 | MCP | integration | read-only denylist + IAM rejection; LIMIT injection; privacy filter inside `query_graph` rows |
 | Flink | JUnit + MiniCluster harness | late-batch stay correctness within watermark bound; window boundaries; savepoint→restore idempotency |
 | Web | vitest + testing-library; Playwright vs fixtures | **brush-link invariant**: all five `activeIndex` writers converge, no drift after 100 random interactions; live follow→detach→rejoin; deep-link restore |
-| Swift | XCTest (logic extracted into pure types) | batch flush policy (60 s / 20 fixes / on-capture); zone filter; envelope builder; TripManager lifecycle |
+| Swift | XCTest (logic extracted into pure types) | batch flush policy (60 s / 20 fixes / on-capture); zone filter; envelope builder; TripManager lifecycle; capture-location policy (reuse ≤ 60 s fix / 5 s one-shot bound / zone-omit / no-clobber merge, §4.10) |
 | E2E smoke | `npm run smoke` post-deploy in Actions | POST fixture event → poll ledger to `graphed` → assert node via MCP `get_event` → cleanup |
 
 ---
