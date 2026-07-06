@@ -1,8 +1,10 @@
 %%{init: {"flowchart": {"defaultRenderer": "elk", "curve": "stepAfter"}} }%%
 flowchart TB
 %% Twin of Lucid "WOS stacks-pipeline" v2, page 2 (stack-api).
-%% Three panels, one per route family, matching the Lucid containers. Render with:
+%% Four panels, one per route family, matching the Lucid containers. Render with:
 %%   npx -y @mermaid-js/mermaid-cli -i stack-api.mmd -o ../stack-api.svg --iconPacks @iconify-json/logos
+%% NOTE: panel 4 (Live control / LiveFn, PR #51) is ahead of the Lucid original —
+%% add the matching container to Lucid page 2 so the two twins don't drift.
 
   subgraph p1["1. Produce: app -> API GW -> ProduceFn -> assets + ledger + Kafka"]
     direction LR
@@ -34,6 +36,15 @@ flowchart TB
     alarm@{ icon: "logos:aws-cloudwatch", form: "square", label: "Api5xxAlarm", h: 48 }
   end
 
+  subgraph p4["4. Live control: the phone's remote on/off for the Flink job (control plane, not data plane)"]
+    direction LR
+    ios4@{ icon: "logos:apple", form: "square", label: "iOS capture app", h: 48 }
+    apigw4@{ icon: "logos:aws-api-gateway", form: "square", label: "wos-api", h: 48 }
+    livefn@{ icon: "logos:aws-lambda", form: "square", label: "LiveFn (owner-only)", h: 48 }
+    tokens4@{ icon: "logos:aws-systems-manager", form: "square", label: "/wos/tokens (sha256)", h: 48 }
+    msf@{ icon: "logos:aws-kinesis", form: "square", label: "wos-stream-intelligence (MSF app, WosFlinkStack)", h: 48 }
+  end
+
   legend["Legend<br>AWS icon = resource in this stack or WosCoreStack<br>Dark box = Kafka topic on Confluent Cloud<br>Logo image = external product (Apple = iOS app)<br>Dashed arrow = auth or certificate wiring<br>Source: repo state 2026-07-06"]
 
   ios1 -- "POST /v1/produce (bearer)" --> apigw1
@@ -54,13 +65,20 @@ flowchart TB
   apigw3 -- "GET /v1/health" --> health
   apigw3 -- "5xx metric" --> alarm
 
+  ios4 -- "GET + POST /v1/live (owner bearer)" --> apigw4
+  apigw4 -- "invokes" --> livefn
+  livefn -- "start / stop / describe (kinesisanalytics)<br>flips READY (idle) ⇄ RUNNING (live)" --> msf
+  livefn -. "verifies owner token" .-> tokens4
+
   %% invisible links: stack the panels vertically, panel 1 on top, like the Lucid page
   p1 ~~~ p2
   p2 ~~~ p3
-  p3 ~~~ legend
+  p3 ~~~ p4
+  p4 ~~~ legend
 
   style p1 fill:#FFFFFF,stroke:#232F3E,stroke-width:2px
   style p2 fill:#FFFFFF,stroke:#232F3E,stroke-width:2px
   style p3 fill:#FFFFFF,stroke:#232F3E,stroke-width:2px
+  style p4 fill:#FFFFFF,stroke:#232F3E,stroke-width:2px
   style topic1 fill:#231F20,stroke:#111111,stroke-width:2px,color:#FFFFFF
   style legend fill:#FFFFFF,stroke:#232F3E,stroke-width:1px

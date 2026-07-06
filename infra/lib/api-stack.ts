@@ -6,9 +6,11 @@ import { HttpLambdaIntegration } from 'aws-cdk-lib/aws-apigatewayv2-integrations
 import * as lambda from 'aws-cdk-lib/aws-lambda'
 import { NodejsFunction, OutputFormat, type NodejsFunctionProps } from 'aws-cdk-lib/aws-lambda-nodejs'
 import * as cloudwatch from 'aws-cdk-lib/aws-cloudwatch'
+import * as iam from 'aws-cdk-lib/aws-iam'
 import { applyStandardTags } from './tags.js'
 import { lambdaLogGroup } from './logging.js'
 import { servicesDir } from './bus-stack.js'
+import { MSF_APP_NAME } from './flink-stack.js'
 import type { WosConfig } from './config.js'
 import type { CoreStack } from './core-stack.js'
 import type { BusStack } from './bus-stack.js'
@@ -102,6 +104,48 @@ export class ApiStack extends Stack {
       environment: { WOS_BUILD_SHA: process.env.GITHUB_SHA ?? 'dev' },
     })
 
+    // Live-mode control plane: the phone's remote on/off switch for the MSF
+    // Flink job (PRD §11.2), replacing the laptop-only `just live-up/down`.
+    // Owner-token gated in the handler; IAM here is scoped to exactly that one
+    // application and only the four start/stop/inspect actions it needs — no
+    // wildcards, no ability to create/delete/update the app or reach any other
+    // KDA resource.
+    const liveFn = new NodejsFunction(this, 'LiveFn', {
+      entry: join(servicesDir, 'api', 'src', 'live.ts'),
+      handler: 'handler',
+      runtime: lambda.Runtime.NODEJS_22_X,
+      timeout: Duration.seconds(10),
+      bundling,
+      logGroup: lambdaLogGroup(this, 'LiveLogs'),
+      environment: {
+        WOS_TOKENS_PARAM: props.core.tokensParam.parameterName,
+        WOS_MSF_APP: MSF_APP_NAME,
+      },
+    })
+    props.core.tokensParam.grantRead(liveFn)
+    liveFn.addToRolePolicy(
+      new iam.PolicyStatement({
+        // The IAM action prefix is `kinesisanalytics:` — NOT
+        // `kinesisanalyticsv2:`. The "v2" is only the SDK/CLI/API name; the IAM
+        // namespace and the ARN service are both `kinesisanalytics`. A
+        // `kinesisanalyticsv2:` action is syntactically accepted at deploy but
+        // matches no real action, so it silently grants nothing at runtime.
+        actions: [
+          'kinesisanalytics:DescribeApplication',
+          'kinesisanalytics:StartApplication',
+          'kinesisanalytics:StopApplication',
+          'kinesisanalytics:ListApplicationSnapshots',
+        ],
+        resources: [
+          this.formatArn({
+            service: 'kinesisanalytics',
+            resource: 'application',
+            resourceName: MSF_APP_NAME,
+          }),
+        ],
+      }),
+    )
+
     this.httpApi = new apigwv2.HttpApi(this, 'HttpApi', { apiName: 'wos-api' })
     this.httpApi.addRoutes({
       path: '/v1/produce',
@@ -122,6 +166,11 @@ export class ApiStack extends Stack {
       path: '/v1/health',
       methods: [apigwv2.HttpMethod.GET],
       integration: new HttpLambdaIntegration('HealthIntegration', healthFn),
+    })
+    this.httpApi.addRoutes({
+      path: '/v1/live',
+      methods: [apigwv2.HttpMethod.GET, apigwv2.HttpMethod.POST],
+      integration: new HttpLambdaIntegration('LiveIntegration', liveFn),
     })
 
     new cloudwatch.Alarm(this, 'Api5xxAlarm', {

@@ -304,6 +304,9 @@ All consumers: idempotency check first (ledger status / content hash) — write 
 ### 5.6 `GET /v1/consume` and `PUT /v1/privacy-zones`
 Consume: `?cursor=<ulid>&limit=50` → inbox table query → `{items, nextCursor}`; TTL 30 d; owner only. Zones: owner PUTs full zone list → DDB `zones`; GET returns it for client sync.
 
+### 5.6a `GET`/`POST /v1/live` — live-mode control plane
+The phone's remote on/off switch for the MSF Flink job (§11.2), so live mode no longer needs a laptop + AWS CLI. Owner only, and the one route that is control plane, not data plane: it never touches Kafka/S3/graph. `GET` → `{status, running, billing}` (raw MSF `ApplicationStatus`). `POST {desired:"on"|"off"}` starts/stops the KDA app the same way `just live-up`/`live-down` do (restore-from-latest-snapshot on start, graceful savepoint on stop) and returns `202` with the transitional status — the client polls `GET` until it settles (MSF start/stop take minutes, past the API GW sync limit). Idempotent (a double-tap won't double-provision), `409` on a transitional state, owner-token gated, and the `live` λ's IAM is scoped to exactly the one application ARN with only start/stop/describe/list-snapshots. **WYSIWYG: no auto-off** — on stays on until an explicit `off`.
+
 ### 5.7 Ledger (DynamoDB single table, on-demand)
 `EV#<eventId>/META`: status (`received→archived/graphed→failed`), s3Key, type, tripId, createdAt, receivedAt, seq. `TRIP#<tripId>/STATE`: name, startedAt, endedAt, lastEventId/At, lastGeoEventId/At, counts, status live|archived. GSI1 tripId/seq.
 
@@ -544,7 +547,7 @@ One MSF application, two keyed operators over `wos.events.v1` (keyBy tripId, **e
 2. **Live stats** — 60 s tumbling windows per live trip: km-so-far (haversine over Geo deltas), rolling pace, event counts → `wos.derived.v1` → merged into `live.json`.
 
 ### 11.2 Lifecycle & cost
-MSF bills $0.11/KPU-hr with a 2-KPU minimum while a streaming app runs (1 processing + 1 orchestration) → ~**$5.30/day while live, $0 otherwise**. So: `just live-up` starts the app at trip start (stop with a **savepoint** at trip end — teaching note #5: savepoint → restore is the Flink state-management muscle) and `just live-down` stops it. Retro trips get stays by replaying the trip through the topic with the app up for an hour, or via local `flink run` on the Docker compose in `flink/dev/`.
+MSF bills $0.11/KPU-hr with a 2-KPU minimum while a streaming app runs (1 processing + 1 orchestration) → ~**$5.30/day while live, $0 otherwise**. So: `just live-up` starts the app at trip start (stop with a **savepoint** at trip end — teaching note #5: savepoint → restore is the Flink state-management muscle) and `just live-down` stops it. The same start/stop is also reachable from the phone via `POST /v1/live` (§5.6a) so a live trip doesn't strand the owner needing a laptop — same restore-on-start / savepoint-on-stop, deliberately WYSIWYG (no auto-off). Retro trips get stays by replaying the trip through the topic with the app up for an hour, or via local `flink run` on the Docker compose in `flink/dev/`.
 
 ### 11.3 Acceptance
 - [ ] MiniCluster harness test: synthetic trip with deliberately late batches → correct stays, none duplicated, none split by lateness within the watermark bound
