@@ -46,6 +46,7 @@ export function apiEvent(options: {
   body?: Buffer | string
   isBase64Encoded?: boolean
   query?: Record<string, string>
+  pathParameters?: Record<string, string>
 }): APIGatewayProxyEventV2 {
   const bodyBuffer =
     options.body === undefined
@@ -60,6 +61,7 @@ export function apiEvent(options: {
     rawQueryString: '',
     headers: options.headers ?? {},
     queryStringParameters: options.query,
+    pathParameters: options.pathParameters,
     requestContext: {
       accountId: 'test',
       apiId: 'test',
