@@ -14,13 +14,20 @@ export interface PublishMarker {
   headEventId?: string
   stats?: LiveStatsRecord
   /**
-   * Trailing-edge flag for the atlas sentinel (`TRIP#__atlas__`, PRD §9.7):
+   * Trailing-edge flag for the atlas marker (`ATLAS/PUBLISH`, PRD §9.7):
    * strays have no trip_end-style finalizer, so a touch absorbed by the
    * debounce window is deferred here — never dropped — and flushed by the
    * next invocation once the window has elapsed. Cleared by the publish put.
    */
   pendingSince?: string
 }
+
+/**
+ * The homepage-atlas debounce marker's own partition key (PRD §9.7). It sits
+ * deliberately OUTSIDE the `TRIP#<id>` namespace so no tripId — not even a
+ * trip literally named `__atlas__` — can collide with or shadow it.
+ */
+export const ATLAS_MARKER_PK = 'ATLAS'
 
 export interface MarkerStore {
   get(tripId: string): Promise<PublishMarker | undefined>
@@ -31,29 +38,33 @@ export interface MarkerStore {
    * newer stats window written by the other. Newest windowEnd wins.
    */
   mergeStats(tripId: string, stats: LiveStatsRecord): Promise<void>
+  /** the atlas stray-regeneration marker — its own row, never a trip's */
+  getAtlas(): Promise<PublishMarker | undefined>
+  putAtlas(marker: PublishMarker): Promise<void>
 }
 
 export function createDdbMarkerStore(
   ddb: DynamoDBDocumentClient,
   table: string,
 ): MarkerStore {
+  const getRow = async (pk: string): Promise<PublishMarker | undefined> => {
+    const result = await ddb.send(
+      new GetCommand({ TableName: table, Key: { pk, sk: 'PUBLISH' } }),
+    )
+    if (!result.Item) return undefined
+    const { pk: _pk, sk: _sk, ...marker } = result.Item
+    return marker as PublishMarker
+  }
+  const putRow = async (pk: string, marker: PublishMarker): Promise<void> => {
+    await ddb.send(
+      new PutCommand({ TableName: table, Item: { pk, sk: 'PUBLISH', ...marker } }),
+    )
+  }
   return {
-    async get(tripId) {
-      const result = await ddb.send(
-        new GetCommand({ TableName: table, Key: { pk: `TRIP#${tripId}`, sk: 'PUBLISH' } }),
-      )
-      if (!result.Item) return undefined
-      const { pk: _pk, sk: _sk, ...marker } = result.Item
-      return marker as PublishMarker
-    },
-    async put(tripId, marker) {
-      await ddb.send(
-        new PutCommand({
-          TableName: table,
-          Item: { pk: `TRIP#${tripId}`, sk: 'PUBLISH', ...marker },
-        }),
-      )
-    },
+    get: (tripId) => getRow(`TRIP#${tripId}`),
+    put: (tripId, marker) => putRow(`TRIP#${tripId}`, marker),
+    getAtlas: () => getRow(ATLAS_MARKER_PK),
+    putAtlas: (marker) => putRow(ATLAS_MARKER_PK, marker),
     async mergeStats(tripId, stats) {
       try {
         await ddb.send(
@@ -80,6 +91,9 @@ export function createMemoryMarkerStore(): MarkerStore & {
   markers: Map<string, PublishMarker>
 } {
   const markers = new Map<string, PublishMarker>()
+  // Separate slot, mirroring the separate DDB pk: a trip named '__atlas__'
+  // lands in `markers`, never here.
+  let atlas: PublishMarker | undefined
   return {
     markers,
     async get(tripId) {
@@ -94,6 +108,12 @@ export function createMemoryMarkerStore(): MarkerStore & {
       if (existing.stats === undefined || existing.stats.windowEnd < stats.windowEnd) {
         markers.set(tripId, structuredClone({ ...existing, stats }))
       }
+    },
+    async getAtlas() {
+      return atlas ? structuredClone(atlas) : undefined
+    },
+    async putAtlas(marker) {
+      atlas = structuredClone(marker)
     },
   }
 }
