@@ -3,9 +3,16 @@ import SwiftUI
 /// The Inbox (PRD §4.5): consumed envelopes, with `bot_reply` rendered as
 /// chat-style cards (question excerpt above the reply). Tapping a reply opens
 /// the source event when it exists in the local store.
+///
+/// Two-stage read UX: unread items sit in "New" and stay there while you look
+/// at them; leaving the tab stamps them read (`RootView` calls
+/// `markVisibleRead`), and on the next visit they render in the collapsed
+/// "Earlier" section. Swipe: Archive (read now) / Delete (local-only).
 struct InboxView: View {
     @Environment(InboxService.self) private var inbox
     @Environment(EventStore.self) private var store
+    /// "Earlier" starts collapsed on every visit — deliberately not persisted.
+    @State private var earlierExpanded = false
 
     var body: some View {
         NavigationStack {
@@ -23,22 +30,7 @@ struct InboxView: View {
                         description: Text(inbox.lastError.map { "Last fetch: \($0)" } ?? "Bot replies and other incoming events appear here.")
                     )
                 } else {
-                    List {
-                        Section {
-                            ForEach(inbox.items.reversed()) { item in
-                                if item.isBotReply {
-                                    botReplyCard(for: item)
-                                } else {
-                                    genericRow(for: item)
-                                }
-                            }
-                        } footer: {
-                            if let fetched = inbox.lastFetched {
-                                Text("Fetched \(fetched.formatted(date: .omitted, time: .standard))")
-                            }
-                        }
-                    }
-                    .refreshable { await inbox.poll() }
+                    inboxList
                 }
             }
             .navigationTitle("Inbox")
@@ -51,8 +43,91 @@ struct InboxView: View {
                     .disabled(inbox.isFetching || !inbox.hasEndpoint)
                 }
             }
-            .onAppear { inbox.markAllRead() }
             .task { if inbox.hasEndpoint { await inbox.poll() } }
+        }
+        // TabView keeps tab content (and its @State) alive across switches,
+        // so re-collapse explicitly: this onAppear sits on the tab's root
+        // NavigationStack — it fires on every tab re-selection but NOT on
+        // pushes within the stack, so drilling into a reply keeps the
+        // expansion and only a fresh visit starts collapsed (PRD §4.5).
+        .onAppear { earlierExpanded = false }
+    }
+
+    private var newItems: [InboxItem] { InboxReadState.newItems(inbox.items) }
+    private var earlierItems: [InboxItem] { InboxReadState.earlierItems(inbox.items) }
+
+    private var inboxList: some View {
+        List {
+            if !newItems.isEmpty {
+                Section {
+                    ForEach(newItems) { item in
+                        itemRow(for: item)
+                            .swipeActions(edge: .leading) {
+                                Button("Archive", systemImage: "archivebox") {
+                                    withAnimation { inbox.archive(item) }
+                                }
+                                .tint(.indigo)
+                            }
+                            .swipeActions(edge: .trailing) {
+                                Button("Delete", systemImage: "trash", role: .destructive) {
+                                    withAnimation { inbox.remove(item) }
+                                }
+                            }
+                    }
+                } header: {
+                    Text("New")
+                } footer: {
+                    if earlierItems.isEmpty { listFooter }
+                }
+            }
+
+            if !earlierItems.isEmpty {
+                Section {
+                    if earlierExpanded {
+                        ForEach(earlierItems) { item in
+                            itemRow(for: item)
+                                .swipeActions(edge: .trailing) {
+                                    Button("Delete", systemImage: "trash", role: .destructive) {
+                                        withAnimation { inbox.remove(item) }
+                                    }
+                                }
+                        }
+                    }
+                } header: {
+                    Button {
+                        withAnimation { earlierExpanded.toggle() }
+                    } label: {
+                        HStack(spacing: 6) {
+                            Text("Earlier · \(earlierItems.count)")
+                            Image(systemName: "chevron.right")
+                                .font(.caption2.weight(.semibold))
+                                .rotationEffect(.degrees(earlierExpanded ? 90 : 0))
+                        }
+                    }
+                    .buttonStyle(.plain)
+                } footer: {
+                    listFooter
+                }
+            }
+        }
+        .refreshable { await inbox.poll() }
+    }
+
+    /// Bottom-of-list footer: delete-is-local-only note + last fetch time.
+    private var listFooter: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("Deleting only removes items from this phone — bot replies are archived server-side.")
+            if let fetched = inbox.lastFetched {
+                Text("Fetched \(fetched.formatted(date: .omitted, time: .standard))")
+            }
+        }
+    }
+
+    @ViewBuilder private func itemRow(for item: InboxItem) -> some View {
+        if item.isBotReply {
+            botReplyCard(for: item)
+        } else {
+            genericRow(for: item)
         }
     }
 

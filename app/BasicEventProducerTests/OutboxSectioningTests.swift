@@ -1,0 +1,104 @@
+import XCTest
+@testable import BasicEventProducer
+
+/// PRD §4.1: unsent work stays prominent, sent history tucks away — the
+/// status partitioning and delete-offset mapping behind the Outbox sections.
+final class OutboxSectioningTests: XCTestCase {
+
+    private func event(_ status: EventStatus, type: EventType = .note) -> Event {
+        let event = Event(type: type)
+        event.status = status
+        return event
+    }
+
+    private func session(_ statuses: [EventStatus], id: String = "session") -> StreamSessionGroup {
+        StreamSessionGroup(id: id, events: statuses.map { event($0, type: .locationStream) })
+    }
+
+    // MARK: Row-level status
+
+    func testSingleRowStatusIsTheEventStatus() {
+        XCTAssertEqual(OutboxSectioning.status(of: .single(event(.failed))), .failed)
+        XCTAssertEqual(OutboxSectioning.status(of: .single(event(.sent))), .sent)
+    }
+
+    func testSessionRowStatusIsTheWorstOfAggregate() {
+        XCTAssertEqual(OutboxSectioning.status(of: .session(session([.sent, .pending]))), .pending)
+        XCTAssertEqual(OutboxSectioning.status(of: .session(session([.sent, .sent]))), .sent)
+    }
+
+    // MARK: Partitioning (active work vs sent history)
+
+    func testPartitionSplitsSentFromUnsentPreservingOrder() {
+        let pending = event(.pending)
+        let sentA = event(.sent)
+        let failed = event(.failed)
+        let sentB = event(.sent)
+        let sending = event(.sending)
+        let rows: [OutboxRow] = [.single(pending), .single(sentA), .single(failed),
+                                 .single(sentB), .single(sending)]
+
+        let partition = OutboxSectioning.partition(rows)
+
+        XCTAssertEqual(partition.active.map(\.id),
+                       [pending.id.uuidString, failed.id.uuidString, sending.id.uuidString])
+        XCTAssertEqual(partition.sent.map(\.id),
+                       [sentA.id.uuidString, sentB.id.uuidString])
+    }
+
+    func testPartiallySentSessionStaysActive() {
+        let rows: [OutboxRow] = [.session(session([.sent, .pending]))]
+        let partition = OutboxSectioning.partition(rows)
+        XCTAssertEqual(partition.active.count, 1)
+        XCTAssertTrue(partition.sent.isEmpty)
+    }
+
+    func testFullySentSessionIsTucked() {
+        let rows: [OutboxRow] = [.session(session([.sent, .sent, .sent]))]
+        let partition = OutboxSectioning.partition(rows)
+        XCTAssertTrue(partition.active.isEmpty)
+        XCTAssertEqual(partition.sent.count, 1)
+    }
+
+    func testPartitionOfNoRowsIsEmpty() {
+        let partition = OutboxSectioning.partition([])
+        XCTAssertTrue(partition.active.isEmpty)
+        XCTAssertTrue(partition.sent.isEmpty)
+    }
+
+    // MARK: Delete-offset mapping (offsets index the SAME array a section renders)
+
+    func testEventsAtOffsetsResolveSinglesAndExpandSessions() {
+        let a = event(.pending)
+        let fixes = session([.sent, .sent], id: "s1")
+        let b = event(.failed)
+        let rows: [OutboxRow] = [.single(a), .session(fixes), .single(b)]
+
+        let hit = OutboxSectioning.events(at: IndexSet([1, 2]), in: rows)
+
+        XCTAssertEqual(hit.map(\.id), fixes.events.map(\.id) + [b.id])
+    }
+
+    func testEventsAtSingleOffsetResolvesOneEvent() {
+        let a = event(.pending)
+        let b = event(.failed)
+        let rows: [OutboxRow] = [.single(a), .single(b)]
+        XCTAssertEqual(OutboxSectioning.events(at: IndexSet(integer: 0), in: rows).map(\.id), [a.id])
+    }
+
+    func testEventsAtOutOfRangeOffsetsAreIgnored() {
+        let rows: [OutboxRow] = [.single(event(.pending))]
+        XCTAssertTrue(OutboxSectioning.events(at: IndexSet(integer: 5), in: rows).isEmpty)
+    }
+
+    // MARK: Event counting ("Sent · N" counts events, not rows)
+
+    func testEventCountExpandsSessionRows() {
+        let rows: [OutboxRow] = [.single(event(.sent)), .session(session([.sent, .sent, .sent]))]
+        XCTAssertEqual(OutboxSectioning.eventCount(of: rows), 4)
+    }
+
+    func testEventCountOfNoRowsIsZero() {
+        XCTAssertEqual(OutboxSectioning.eventCount(of: []), 0)
+    }
+}
