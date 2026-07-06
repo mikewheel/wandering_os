@@ -13,7 +13,10 @@ require_aws
 api_url="$(cfnout WosApiStack ApiCustomDomain)"
 [[ -n "$api_url" ]] || api_url="$(cfnout WosApiStack ApiUrl)"
 ledger="$(cfnout WosCoreStack LedgerTableName)"
-mcp_url="$(cfnout WosMcpStack McpUrl)"
+# The PUBLIC CloudFront /mcp endpoint — WosMcpStack's McpUrl is the raw
+# Function URL, origin-locked to 403 anyone who isn't CloudFront (matches
+# bootstrap/set-ci-vars.sh).
+mcp_url="$(cfnout WosWebStack McpPublicUrl)"
 
 [[ -n "$api_url" ]] || wos_die "WosApiStack ApiUrl not found — deploy the backend first."
 [[ -n "$ledger"  ]] || wos_die "WosCoreStack LedgerTableName not found — deploy the core stack first."
