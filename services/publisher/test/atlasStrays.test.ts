@@ -138,7 +138,7 @@ const zone = {
 
 function strayPorts(
   envelopes: Envelope[],
-  over: Partial<AtlasStrayPorts> = {},
+  over: Partial<Omit<AtlasStrayPorts, 'writer'>> = {},
 ): AtlasStrayPorts & { writer: ReturnType<typeof memoryWebWriter>; assetCalls: string[][] } {
   const writer = memoryWebWriter()
   const assetCalls: string[][] = []

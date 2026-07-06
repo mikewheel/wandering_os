@@ -1,15 +1,22 @@
 #!/usr/bin/env npx tsx
 /**
  * just publish --trip <id> [--from-archive]
+ * just publish --atlas [--from-archive]
  *
  * Final-pass publisher CLI (PRD §9.2): thin wrapper over the same
  * `publishTrip` core the publisher λ and the live-publisher use. Graph
  * primary with S3-archive fallback — `--from-archive` skips the graph
  * entirely (publishing never requires it, §16.7 #5).
  *
+ * `--atlas` (PRD §9.7) force-rebuilds the FULL homepage atlas — every
+ * visible trip plus every untripped stray — for the one-time backfill of
+ * data published before the atlas existed (per-trip publishes and the
+ * live-publisher keep it current afterwards).
+ *
  * Env: WOS_WEB_BUCKET, WOS_ASSETS_BUCKET, WOS_ZONES_TABLE (required);
  * WOS_GRAPH_URI/USER/PASSWORD or WOS_NEPTUNE_ENDPOINT (graph source);
- * WOS_ARCHIVE_BUCKET (fallback source); WOS_WEB_URL (pretty URL printing).
+ * WOS_ARCHIVE_BUCKET (fallback source); WOS_LEDGER_TABLE (hidden-trip
+ * visibility overlay, optional); WOS_WEB_URL (pretty URL printing).
  */
 import { S3Client } from '@aws-sdk/client-s3'
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb'
@@ -21,15 +28,25 @@ import {
   type GraphClient,
 } from '@wos/shared'
 import {
+  createArchiveStraySource,
+  createArchiveTripLister,
   createArchiveTripSource,
+  createDdbVisibilityLoader,
   createDdbZoneLoader,
+  createFallbackStraySource,
+  createFallbackTripLister,
   createFallbackTripSource,
+  createGraphStraySource,
+  createGraphTripLister,
   createGraphTripSource,
   createS3ArchiveReader,
   createS3AssetStore,
   createS3WebWriter,
   publishTrip,
+  rebuildAtlas,
   tripPathFor,
+  type StraySource,
+  type TripLister,
   type TripSource,
 } from '@wos/publisher'
 
@@ -38,15 +55,18 @@ const log = createLogger('publish-cli')
 export interface PublishArgs {
   trip?: string
   fromArchive: boolean
+  /** force-rebuild the full homepage atlas instead of publishing one trip */
+  atlas: boolean
 }
 
 /** Pure argv parsing — unit-tested. */
 export function parseArgs(argv: string[]): PublishArgs {
-  const result: PublishArgs = { fromArchive: false }
+  const result: PublishArgs = { fromArchive: false, atlas: false }
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i]
     if (arg === '--trip') result.trip = argv[++i]
     else if (arg === '--from-archive') result.fromArchive = true
+    else if (arg === '--atlas') result.atlas = true
     else throw new Error(`unknown argument: ${arg}`)
   }
   return result
@@ -60,9 +80,19 @@ export function tripUrl(tripId: string, env: Record<string, string | undefined>)
     : `s3://${env.WOS_WEB_BUCKET}/${tripPathFor(tripId)} (set WOS_WEB_URL for the public URL)`
 }
 
+/** The atlas homepage URL — the site root renders it (PRD §9.7). */
+export function atlasUrl(env: Record<string, string | undefined>): string {
+  const base = env.WOS_WEB_URL?.replace(/\/+$/, '')
+  return base
+    ? `${base}/`
+    : `s3://${env.WOS_WEB_BUCKET}/atlas/data.json (set WOS_WEB_URL for the public URL)`
+}
+
 export async function publish(argv: string[]): Promise<void> {
   const args = parseArgs(argv)
-  if (!args.trip) throw new Error('usage: just publish --trip <id> [--from-archive]')
+  if (!args.trip && !args.atlas) {
+    throw new Error('usage: just publish --trip <id> [--from-archive] | just publish --atlas')
+  }
   const env = process.env
   const webBucket = env.WOS_WEB_BUCKET
   const assetsBucket = env.WOS_ASSETS_BUCKET
@@ -80,15 +110,24 @@ export async function publish(argv: string[]): Promise<void> {
     (env.WOS_GRAPH_URI !== undefined || env.WOS_NEPTUNE_ENDPOINT !== undefined)
   let graph: GraphClient | undefined
   let source: TripSource | undefined
+  let strays: StraySource | undefined
+  let trips: TripLister | undefined
   if (graphConfigured) {
     graph = createGraphClient(graphConfigFromEnv(env))
     source = createGraphTripSource(graph)
+    strays = createGraphStraySource(graph)
+    trips = createGraphTripLister(graph)
   }
   if (env.WOS_ARCHIVE_BUCKET) {
-    const archive = createArchiveTripSource(createS3ArchiveReader(s3, env.WOS_ARCHIVE_BUCKET))
+    const reader = createS3ArchiveReader(s3, env.WOS_ARCHIVE_BUCKET)
+    const archive = createArchiveTripSource(reader)
+    const archiveStrays = createArchiveStraySource(reader)
+    const archiveTrips = createArchiveTripLister(reader)
     source = source ? createFallbackTripSource(source, archive, log) : archive
+    strays = strays ? createFallbackStraySource(strays, archiveStrays, log) : archiveStrays
+    trips = trips ? createFallbackTripLister(trips, archiveTrips, log) : archiveTrips
   }
-  if (!source) {
+  if (!source || !strays || !trips) {
     throw new Error(
       args.fromArchive
         ? 'WOS_ARCHIVE_BUCKET is not set (required with --from-archive)'
@@ -96,13 +135,40 @@ export async function publish(argv: string[]): Promise<void> {
     )
   }
 
+  const loadZones = createDdbZoneLoader(ddb, zonesTable)
+  const writer = createS3WebWriter(s3, webBucket)
+  // hidden trips (ledger visibility overlay) stay off the atlas; the read is
+  // defensive — no ledger table configured just means everything is visible
+  const isTripHidden = env.WOS_LEDGER_TABLE
+    ? createDdbVisibilityLoader(ddb, env.WOS_LEDGER_TABLE)
+    : undefined
+
   try {
-    const result = await publishTrip(args.trip, {
+    if (args.atlas) {
+      const result = await rebuildAtlas({
+        trips,
+        source,
+        strays,
+        loadZones,
+        // backfill re-encodes only strays that are missing — trip pages own
+        // their photos and the atlas trip entries carry no asset references
+        assets: createS3AssetStore({ s3, assetsBucket, webBucket, skipExisting: true, log }),
+        writer,
+        ...(isTripHidden ? { isTripHidden } : {}),
+        log,
+      })
+      console.log(`atlas rebuilt: ${result.trips} trip(s) · ${result.strays} stray(s)`)
+      console.log(`→ ${atlasUrl(env)}`)
+      return
+    }
+
+    const result = await publishTrip(args.trip!, {
       source,
-      loadZones: createDdbZoneLoader(ddb, zonesTable),
+      loadZones,
       // final pass re-encodes everything — re-publishing overwrites (§9.2)
       assets: createS3AssetStore({ s3, assetsBucket, webBucket, log }),
-      writer: createS3WebWriter(s3, webBucket),
+      writer,
+      ...(isTripHidden ? { isTripHidden } : {}),
       log,
     })
     console.log(

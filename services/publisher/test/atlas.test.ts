@@ -38,16 +38,17 @@ const tripEntry = (over: Partial<AtlasTrip> = {}): AtlasTrip => ({
   ...over,
 })
 
-const stray = (over: Record<string, unknown> = {}) => ({
-  eventId: 'e-stray-1',
-  type: 'note',
-  t: at(10),
-  coords: [-122.4021, 37.7833] as [number, number],
-  text: 'a stray thought',
-  asset: null,
-  thumb: null,
-  ...over,
-})
+const stray = (over: Record<string, unknown> = {}) =>
+  ({
+    eventId: 'e-stray-1',
+    type: 'note',
+    t: at(10),
+    coords: [-122.4021, 37.7833] as [number, number],
+    text: 'a stray thought',
+    asset: null,
+    thumb: null,
+    ...over,
+  }) as import('../src/schema.js').AtlasStray
 
 const dataFor = (over: Partial<DataJson> = {}): DataJson => ({
   trip: {
