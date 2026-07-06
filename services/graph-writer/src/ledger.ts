@@ -1,5 +1,8 @@
 import { GetCommand, UpdateCommand, type DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb'
+import { createLogger } from '@wos/shared'
 import type { TripState, WriterLedger } from './writer.js'
+
+const log = createLogger('graph-writer')
 
 /**
  * DynamoDB implementation of the writer's ledger port (PRD §5.7).
@@ -22,14 +25,26 @@ export function createDdbWriterLedger(ddb: DynamoDBDocumentClient, table: string
     },
 
     async markGraphed(eventId) {
-      await ddb.send(
-        new UpdateCommand({
-          TableName: table,
-          Key: { pk: `EV#${eventId}`, sk: 'META' },
-          UpdateExpression: 'SET graphedAt = :at',
-          ExpressionAttributeValues: { ':at': new Date().toISOString() },
-        }),
-      )
+      // Conditioned on the row still existing: an unconditioned update would
+      // re-create a deleted row as a partial "zombie" (e.g. the smoke test
+      // deletes its fixture row the moment graphedAt appears, and a duplicate
+      // delivery re-graphs it), so late stamps of deleted rows are dropped.
+      // Replay-safe: --reset's REMOVE re-creates missing rows, and re-graphing
+      // a row-less event is a MERGE no-op (see test/ledger.test.ts).
+      try {
+        await ddb.send(
+          new UpdateCommand({
+            TableName: table,
+            Key: { pk: `EV#${eventId}`, sk: 'META' },
+            UpdateExpression: 'SET graphedAt = :at',
+            ConditionExpression: 'attribute_exists(pk)',
+            ExpressionAttributeValues: { ':at': new Date().toISOString() },
+          }),
+        )
+      } catch (err) {
+        if (!(err instanceof Error && err.name === 'ConditionalCheckFailedException')) throw err
+        log.info('ledger row already deleted; dropped graphed stamp', { eventId })
+      }
     },
 
     async getTripState(tripId) {
