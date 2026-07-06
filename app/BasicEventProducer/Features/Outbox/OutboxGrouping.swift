@@ -41,6 +41,56 @@ enum OutboxRow: Identifiable {
     }
 }
 
+/// Splits one trip's (already session-collapsed) rows into unsent work and
+/// sent history, and maps `onDelete` offsets back to deletable events
+/// (PRD §4.1: unsent stays prominent, sent tucks into collapsed sections).
+enum OutboxSectioning {
+    /// Row-level delivery status: a single event's own status, or a session's
+    /// worst-of aggregate.
+    static func status(of row: OutboxRow) -> EventStatus {
+        switch row {
+        case .single(let event): return event.status
+        case .session(let session): return session.aggregateStatus
+        }
+    }
+
+    /// Order-preserving split: rows still in flight (pending/sending/failed —
+    /// including partially-sent sessions) vs fully sent history.
+    static func partition(_ rows: [OutboxRow]) -> (active: [OutboxRow], sent: [OutboxRow]) {
+        var active: [OutboxRow] = []
+        var sent: [OutboxRow] = []
+        for row in rows {
+            if status(of: row) == .sent { sent.append(row) } else { active.append(row) }
+        }
+        return (active, sent)
+    }
+
+    /// The events behind one row — a session expands to every fix.
+    static func events(of row: OutboxRow) -> [Event] {
+        switch row {
+        case .single(let event): return [event]
+        case .session(let session): return session.events
+        }
+    }
+
+    /// The events behind the rows at `offsets` — session rows expand to every
+    /// fix. `offsets` must index the SAME array the section's `ForEach`
+    /// renders, so the mapping stays aligned per section.
+    static func events(at offsets: IndexSet, in rows: [OutboxRow]) -> [Event] {
+        offsets.filter(rows.indices.contains).flatMap { events(of: rows[$0]) }
+    }
+
+    /// Events (not rows) behind a section — "Sent · N" counts every fix.
+    static func eventCount(of rows: [OutboxRow]) -> Int {
+        rows.reduce(0) { count, row in
+            switch row {
+            case .single: return count + 1
+            case .session(let session): return count + session.events.count
+            }
+        }
+    }
+}
+
 enum OutboxGrouping {
     /// Collapse contiguous `locationStream` fixes into session rows.
     ///
