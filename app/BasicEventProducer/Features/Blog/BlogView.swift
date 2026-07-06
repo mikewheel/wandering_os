@@ -32,22 +32,15 @@ struct BlogView: View {
         }
     }
 
-    /// `<base>/trips/<tripId>/` for the active trip, the site index otherwise;
-    /// the owner token rides along as a query parameter on first load.
+    /// `<base>/?trip=trips/<tripId>` for the active trip, the site index
+    /// otherwise; the owner token rides along as a query parameter on first
+    /// load. See BlogURL for why the trip is a query param, not a path.
     private var targetURL: URL? {
-        guard let base = settings.blogBaseURL else { return nil }
-        var absolute = base.absoluteString
-        while absolute.hasSuffix("/") { absolute.removeLast() }
-        if let trip = trips.activeTrip {
-            absolute += "/trips/\(trip.id.uuidString.lowercased())/"
-        }
-        guard var components = URLComponents(string: absolute) else { return nil }
-        if !settings.authToken.isEmpty {
-            var query = components.queryItems ?? []
-            query.append(URLQueryItem(name: "token", value: settings.authToken))
-            components.queryItems = query
-        }
-        return components.url
+        BlogURL.target(
+            base: settings.blogBaseURL,
+            activeTripId: trips.activeTrip?.id,
+            token: settings.authToken
+        )
     }
 }
 
