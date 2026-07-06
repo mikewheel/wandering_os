@@ -1,10 +1,15 @@
 %%{init: {"flowchart": {"defaultRenderer": "elk", "curve": "stepAfter"}} }%%
 flowchart TB
 %% Twin of Lucid "WOS stacks-pipeline" v2, page 2 (stack-api).
-%% Four panels, one per route family, matching the Lucid containers. Render with:
+%% Five panels, one per route family, matching the Lucid containers. Render with:
 %%   npx -y @mermaid-js/mermaid-cli -i stack-api.mmd -o ../stack-api.svg --iconPacks @iconify-json/logos
-%% NOTE: panel 4 (Live control / LiveFn, PR #51) is ahead of the Lucid original —
-%% add the matching container to Lucid page 2 so the two twins don't drift.
+%% NOTE: panels 4 (Live control / LiveFn, PR #51) and 5 (Trips / TripsFn, PR #56)
+%% are ahead of the Lucid original — add the matching containers to Lucid page 2
+%% so the two twins don't drift.
+%% NOTE: panel 5 (Trips / TripsFn) is ALSO ahead of main — PR #56 is not yet merged,
+%% so TripsFn / the /v1/trips routes are not in deployed code. Drawn amber-dashed and
+%% regenerated ahead of merge by explicit request; when #56 lands, drop the dashed
+%% p5 style + these two NOTEs and bump services/api/README.md + infra/docs to six λs.
 
   subgraph p1["1. Produce: app -> API GW -> ProduceFn -> assets + ledger + Kafka"]
     direction LR
@@ -45,7 +50,19 @@ flowchart TB
     msf@{ icon: "logos:aws-kinesis", form: "square", label: "wos-stream-intelligence (MSF app, WosFlinkStack)", h: 48 }
   end
 
-  legend["Legend<br>AWS icon = resource in this stack or WosCoreStack<br>Dark box = Kafka topic on Confluent Cloud<br>Logo image = external product (Apple = iOS app)<br>Dashed arrow = auth or certificate wiring<br>Source: repo state 2026-07-06"]
+  subgraph p5["5. Trips: the phone's publish + unpublish (hide-not-delete) for one trip (owner-only)"]
+    direction LR
+    ios5@{ icon: "logos:apple", form: "square", label: "iOS capture app", h: 48 }
+    apigw5@{ icon: "logos:aws-api-gateway", form: "square", label: "wos-api", h: 48 }
+    tripsfn@{ icon: "logos:aws-lambda", form: "square", label: "TripsFn (owner-only)", h: 48 }
+    tokens5@{ icon: "logos:aws-systems-manager", form: "square", label: "/wos/tokens (sha256)", h: 48 }
+    ledger5@{ icon: "logos:aws-dynamodb", form: "square", label: "ledger table (visibility overlay)", h: 48 }
+    publisher@{ icon: "logos:aws-lambda", form: "square", label: "PublisherFn (final pass, WosWebStack)", h: 48 }
+    blog@{ icon: "logos:aws-s3", form: "square", label: "blog bucket (WosWebStack)", h: 48 }
+    cfront@{ icon: "logos:aws-cloudfront", form: "square", label: "CloudFront distribution (WosWebStack)", h: 48 }
+  end
+
+  legend["Legend<br>AWS icon = AWS resource (label names the stack if not WosApiStack/WosCoreStack)<br>Dark box = Kafka topic on Confluent Cloud<br>Logo image = external product (Apple = iOS app)<br>Dashed arrow = auth or certificate wiring<br>Amber dashed panel = ahead of main (pending PR #56)<br>Source: repo state 2026-07-06; panel 5 = PR #56 (pending merge)"]
 
   ios1 -- "POST /v1/produce (bearer)" --> apigw1
   apigw1 -- "invokes" --> produce
@@ -70,15 +87,25 @@ flowchart TB
   livefn -- "start / stop / describe (kinesisanalytics)<br>flips READY (idle) ⇄ RUNNING (live)" --> msf
   livefn -. "verifies owner token" .-> tokens4
 
+  ios5 -- "POST /v1/trips/{id}/publish<br>DELETE /v1/trips/{id} (owner bearer)" --> apigw5
+  apigw5 -- "invokes" --> tripsfn
+  tripsfn -. "verifies owner token" .-> tokens5
+  tripsfn -- "STATE read · visibility + cooldown writes" --> ledger5
+  tripsfn -- "publish: async invoke (Event) {tripId}" --> publisher
+  tripsfn -- "unpublish: delete trips/{id}/*" --> blog
+  tripsfn -- "unpublish: one invalidation /trips/{id}/*" --> cfront
+
   %% invisible links: stack the panels vertically, panel 1 on top, like the Lucid page
   p1 ~~~ p2
   p2 ~~~ p3
   p3 ~~~ p4
-  p4 ~~~ legend
+  p4 ~~~ p5
+  p5 ~~~ legend
 
   style p1 fill:#FFFFFF,stroke:#232F3E,stroke-width:2px
   style p2 fill:#FFFFFF,stroke:#232F3E,stroke-width:2px
   style p3 fill:#FFFFFF,stroke:#232F3E,stroke-width:2px
   style p4 fill:#FFFFFF,stroke:#232F3E,stroke-width:2px
+  style p5 fill:#FFFFFF,stroke:#D97706,stroke-width:2px,stroke-dasharray: 6 4
   style topic1 fill:#231F20,stroke:#111111,stroke-width:2px,color:#FFFFFF
   style legend fill:#FFFFFF,stroke:#232F3E,stroke-width:1px
