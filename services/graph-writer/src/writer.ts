@@ -7,7 +7,7 @@ import {
   type RunFn,
 } from '@wos/shared'
 import { geoOf } from '@wos/shared'
-import { labelsFor, nodePropsFor } from './labels.js'
+import { labelsFor, nodePropsFor, type NodeProps } from './labels.js'
 
 /** Chain pointers + trip window kept in the ledger (PRD §5.7) so the live-capture fast path needs no graph reads. */
 export interface TripState {
@@ -244,7 +244,7 @@ async function finish(env: Envelope, ports: WriterPorts): Promise<void> {
 async function mergeEventNode(
   run: RunFn,
   labels: string[],
-  props: Record<string, string | number>,
+  props: NodeProps,
 ): Promise<void> {
   // Labels can't be parameterized — they come from the §3.3 whitelist only.
   await run(`MERGE (e:Event {eventId:$eventId}) SET e:${labels.join(':')} SET e += $props`, {
