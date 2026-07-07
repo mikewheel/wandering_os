@@ -69,6 +69,22 @@ struct PrivacyZone: Codable, Equatable, Identifiable {
     }
 }
 
+extension PrivacyZone {
+    /// What happens to a location capture inside this zone, mirroring the
+    /// server `zoneVerdict` (services/shared/src/zones.ts): a `maskTo` zone
+    /// relocates in-zone captures to its public decoy point; otherwise the
+    /// capture is dropped. Drives what the editor shows under the boundary.
+    enum InZoneBehavior: Equatable {
+        case dropped
+        case resolvesTo(MaskPoint)
+    }
+
+    var inZoneBehavior: InZoneBehavior {
+        if let maskTo { return .resolvesTo(maskTo) }
+        return .dropped
+    }
+}
+
 /// Client capture-drop enforcement (PRD §4.6, layer a): fixes inside a DROP
 /// zone are never queued — what never leaves the phone can't leak.
 /// S2 rule (JULY4, docs/DATA_MODEL.md): `maskTo` zones do NOT capture-drop —

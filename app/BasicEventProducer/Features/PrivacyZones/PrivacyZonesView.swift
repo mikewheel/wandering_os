@@ -33,7 +33,9 @@ struct PrivacyZonesView: View {
                                     .frame(width: 26)
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(zone.name).foregroundStyle(.primary)
-                                    Text("\(zone.kind.label) · \(Int(zone.radiusM)) m radius")
+                                    Text(zone.polygonCoordinates == nil
+                                         ? "\(zone.kind.label) · \(Int(zone.radiusM)) m radius"
+                                         : "\(zone.kind.label) · custom boundary")
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
                                 }
@@ -69,9 +71,18 @@ struct PrivacyZonesView: View {
                 ForEach(zoneStore.zones) { zone in
                     let coordinate = CLLocationCoordinate2D(latitude: zone.center.lat,
                                                             longitude: zone.center.lon)
-                    MapCircle(center: coordinate, radius: zone.radiusM)
-                        .foregroundStyle(.red.opacity(0.18))
-                        .stroke(.red.opacity(0.6), lineWidth: 1.5)
+                    // Draw the enforced boundary: the polygon ring when present
+                    // (it replaces the circle in ZoneFilter.pointInZone), else
+                    // the radius circle — so the map matches what gets scrubbed.
+                    if let boundary = zone.polygonCoordinates {
+                        MapPolygon(coordinates: boundary)
+                            .foregroundStyle(.red.opacity(0.18))
+                            .stroke(.red.opacity(0.6), lineWidth: 1.5)
+                    } else {
+                        MapCircle(center: coordinate, radius: zone.radiusM)
+                            .foregroundStyle(.red.opacity(0.18))
+                            .stroke(.red.opacity(0.6), lineWidth: 1.5)
+                    }
                     Marker(zone.name, systemImage: zone.kind.systemImage, coordinate: coordinate)
                         .tint(.red)
                 }
