@@ -1,7 +1,10 @@
 import SwiftUI
 import CoreLocation
 
-/// Create or edit a privacy zone: name, kind (home/lodging), radius.
+/// Create or edit a privacy zone: name, kind (home/lodging), and — for a
+/// radius zone — its radius. Polygon zones show their boundary read-only
+/// (radius is meaningless for them), and every zone shows where its in-zone
+/// captures resolve to (the `maskTo` decoy) or that they drop.
 struct ZoneEditorSheet: View {
     @Environment(\.dismiss) private var dismiss
 
@@ -47,14 +50,8 @@ struct ZoneEditorSheet: View {
                         }
                     }
                 }
-                Section {
-                    Slider(value: $radiusM, in: 100...2000, step: 50) {
-                        Text("Radius")
-                    }
-                    LabeledContent("Radius", value: "\(Int(radiusM)) m")
-                } footer: {
-                    Text(String(format: "Center %.5f, %.5f", center.lat, center.lon))
-                }
+                boundarySection
+                inZoneSection
             }
             .navigationTitle(existing == nil ? "New zone" : "Edit zone")
             .navigationBarTitleDisplayMode(.inline)
@@ -66,6 +63,55 @@ struct ZoneEditorSheet: View {
                     Button("Save") { save() }
                         .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
+            }
+        }
+    }
+
+    /// A polygon zone has no meaningful radius — show its boundary read-only.
+    private var isPolygonBoundary: Bool { existing?.polygonCoordinates != nil }
+
+    /// What in-zone captures do; a new zone (no `maskTo`) drops.
+    private var behavior: PrivacyZone.InZoneBehavior {
+        existing?.inZoneBehavior ?? .dropped
+    }
+
+    @ViewBuilder private var boundarySection: some View {
+        Section {
+            if isPolygonBoundary {
+                LabeledContent("Boundary", value: "Custom area")
+            } else {
+                Slider(value: $radiusM, in: 100...2000, step: 50) {
+                    Text("Radius")
+                }
+                LabeledContent("Radius", value: "\(Int(radiusM)) m")
+            }
+        } footer: {
+            Text(String(format: "Center %.5f, %.5f", center.lat, center.lon))
+        }
+    }
+
+    @ViewBuilder private var inZoneSection: some View {
+        switch behavior {
+        case .resolvesTo(let mask):
+            Section {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(mask.name ?? "Decoy point")
+                    Text(String(format: "%.5f, %.5f", mask.lat, mask.lon))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            } header: {
+                Text("Resolves to")
+            } footer: {
+                Text("Captures inside this zone are relocated to this public decoy point instead of being dropped.")
+            }
+        case .dropped:
+            Section {
+                Text("Captures are never recorded")
+            } header: {
+                Text("Inside this zone")
+            } footer: {
+                Text("Location captures inside this zone are dropped on-device — the route gap is the feature.")
             }
         }
     }
