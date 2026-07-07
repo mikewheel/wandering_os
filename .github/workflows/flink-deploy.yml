@@ -1,6 +1,6 @@
-name: flink · DEPLOY (build + upload JAR)
+name: flink · DEPLOY (build + adopt JAR)
 on:
-  workflow_dispatch: {} # manual JAR build+upload — first deploy & re-uploads (docs/GETTING_STARTED.md §4.3)
+  workflow_dispatch: {} # manual JAR build + adopt — first deploy & re-uploads (docs/GETTING_STARTED.md §4.3)
 permissions:
   id-token: write
   contents: read
@@ -26,7 +26,61 @@ jobs:
         with:
           role-to-assume: ${{ vars.WOS_DEPLOY_ROLE }}
           aws-region: us-east-1
-      - name: upload to artifacts bucket (MSF picks up on next live-up)
+      - name: upload the JAR to the artifacts bucket
         run: aws s3 cp flink/build/libs/wos-stream-intelligence-all.jar "s3://$WOS_ARTIFACTS_BUCKET/flink/wos-stream-intelligence-all.jar"
         env:
           WOS_ARTIFACTS_BUCKET: ${{ vars.WOS_ARTIFACTS_BUCKET }}
+      - name: adopt the JAR into the MSF app (a same-key upload is NOT auto-adopted)
+        env:
+          WOS_ARTIFACTS_BUCKET: ${{ vars.WOS_ARTIFACTS_BUCKET }}
+        run: |
+          set -euo pipefail
+          APP=wos-stream-intelligence
+          REGION=us-east-1
+          KEY=flink/wos-stream-intelligence-all.jar
+
+          # Managed Flink pins application code by version/MD5, so a same-key S3
+          # upload is INERT until update-application re-fetches it. Skipping this
+          # is exactly how a stale PLAINTEXT jar crash-looped for hours
+          # (2026-07-07): live-up just re-ran the last adopted version. Adopt now.
+          read -r STATUS VER OLD_MD5 < <(aws kinesisanalyticsv2 describe-application \
+            --application-name "$APP" --region "$REGION" --output text \
+            --query 'ApplicationDetail.[ApplicationStatus,ApplicationVersionId,ApplicationConfigurationDescription.ApplicationCodeConfigurationDescription.CodeContentDescription.CodeMD5]' \
+            2>/dev/null || echo MISSING)
+
+          if [ "$STATUS" = "MISSING" ]; then
+            echo "::warning::$APP not found — backend-deploy creates it and adopts the uploaded jar. Skipping."
+            exit 0
+          fi
+
+          # Only adopt while stopped: update-application on a RUNNING app restarts
+          # the job — interrupting a live trip (and crash-looping it if the new jar
+          # is broken). Make the deployer stop it first, the same "only touch a
+          # READY app" rule the live-smoke follows.
+          if [ "$STATUS" != "READY" ]; then
+            echo "::error::$APP is $STATUS, not READY. Run 'just live-down' first, then re-dispatch —"
+            echo "::error::the new jar is already uploaded. (Adopting now would restart a running job.)"
+            exit 1
+          fi
+
+          echo "adopting jar into $APP (current v$VER, CodeMD5 $OLD_MD5)…"
+          set +e
+          OUT=$(aws kinesisanalyticsv2 update-application --application-name "$APP" --region "$REGION" \
+            --current-application-version-id "$VER" \
+            --application-configuration-update "{\"ApplicationCodeConfigurationUpdate\":{\"CodeContentUpdate\":{\"S3ContentLocationUpdate\":{\"BucketARNUpdate\":\"arn:aws:s3:::$WOS_ARTIFACTS_BUCKET\",\"FileKeyUpdate\":\"$KEY\"}}}}" \
+            --query 'ApplicationDetail.[ApplicationVersionId,ApplicationConfigurationDescription.ApplicationCodeConfigurationDescription.CodeContentDescription.CodeMD5]' \
+            --output text 2>&1)
+          RC=$?
+          set -e
+          if [ "$RC" -ne 0 ]; then
+            # A re-dispatch with no code change leaves the jar byte-identical to the
+            # adopted version; MSF rejects that as a no-op. Treat it as success.
+            if printf '%s' "$OUT" | grep -qiE 'identical|no update|not.*chang|already'; then
+              echo "jar identical to the deployed version (CodeMD5 $OLD_MD5) — nothing to adopt."
+              exit 0
+            fi
+            echo "::error::update-application failed: $OUT"
+            exit 1
+          fi
+          echo "adopted new code (version, CodeMD5): $OUT"
+          echo "The next 'just live-up' / app toggle will run this jar."

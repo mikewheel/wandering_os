@@ -5,6 +5,7 @@ import { applyStandardTags } from './tags.js'
 import { lambdaLogGroup } from './logging.js'
 import type { WosConfig } from './config.js'
 import type { CoreStack } from './core-stack.js'
+import { MSF_APP_NAME } from './flink-stack.js'
 
 export interface CiStackProps extends StackProps {
   config: WosConfig
@@ -107,6 +108,40 @@ export class CiStack extends Stack {
           'cloudfront:CreateInvalidation',
         ],
         resources: ['*'], // scoped by bucket policy; blog + artifacts buckets only exist in this account
+      }),
+    )
+    deployRole.addToPolicy(
+      new iam.PolicyStatement({
+        // App-scoped control of the single MSF app, run AS this role (the OIDC
+        // identity shared by flink-deploy and flink-live-smoke):
+        //   • flink-deploy adopts a freshly-uploaded jar with UpdateApplication —
+        //     a same-key S3 upload is inert, since MSF pins code by version.
+        //   • flink-live-smoke exercises the on-demand flow: Describe, list
+        //     snapshots, Start, and graceful Stop.
+        // The role can already replace the whole app via cdk, so app-scoped
+        // control adds no real blast radius. NB: the IAM action prefix is
+        // `kinesisanalytics:` for both the v1 and v2 (Managed Flink) APIs.
+        sid: 'FlinkAppControl',
+        actions: [
+          'kinesisanalytics:DescribeApplication',
+          'kinesisanalytics:UpdateApplication',
+          'kinesisanalytics:ListApplicationSnapshots',
+          'kinesisanalytics:StartApplication',
+          'kinesisanalytics:StopApplication',
+        ],
+        resources: [
+          `arn:aws:kinesisanalytics:${this.region}:${this.account}:application/${MSF_APP_NAME}`,
+        ],
+      }),
+    )
+    deployRole.addToPolicy(
+      new iam.PolicyStatement({
+        // The smoke's crash-loop health check reads the app's fullRestarts.
+        // cloudwatch:GetMetricStatistics has no resource-level scoping, so it is
+        // account read-only on CloudWatch metrics — no writes, no other services.
+        sid: 'FlinkLiveSmokeMetrics',
+        actions: ['cloudwatch:GetMetricStatistics'],
+        resources: ['*'],
       }),
     )
 
