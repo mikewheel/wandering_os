@@ -725,7 +725,7 @@ jobs:
 | Flink | JUnit + MiniCluster harness | late-batch stay correctness within watermark bound; window boundaries; savepoint→restore idempotency |
 | Web | vitest + testing-library; Playwright vs fixtures | **brush-link invariant**: all five `activeIndex` writers converge, no drift after 100 random interactions; live follow→detach→rejoin; deep-link restore |
 | Swift | XCTest (logic extracted into pure types) | batch flush policy (60 s / 20 fixes / on-capture); zone filter; envelope builder; TripManager lifecycle; capture-location policy (reuse ≤ 60 s fix / 5 s one-shot bound / zone-omit / no-clobber merge, §4.10) |
-| E2E smoke | `npm run smoke` post-deploy in Actions | POST fixture event → poll ledger to `graphed` → assert node via MCP `get_event` → cleanup |
+| E2E smoke | `npm run smoke` post-deploy in Actions | POST fixture event → poll ledger until BOTH `archived` AND `graphed` (asserts the archive path end-to-end) → assert node via MCP `get_event` → clean up **all** of its writes: ledger row + graph node + S3 archive object |
 
 ---
 

@@ -22,6 +22,8 @@ mappings=(
   "WOS_DEPLOY_ROLE|WosCiStack|DeployRoleArn"
   "WOS_ARTIFACTS_BUCKET|WosCoreStack|ArtifactsBucketName"
   "WOS_LEDGER_TABLE|WosCoreStack|LedgerTableName"
+  # the post-deploy smoke deletes its own archive object on cleanup (PRD §15)
+  "WOS_ARCHIVE_BUCKET|WosCoreStack|ArchiveBucketName"
   "WOS_WEB_BUCKET|WosWebStack|BlogBucketName"
   "WOS_WEB_DISTRIBUTION|WosWebStack|DistributionId"
   "WOS_API_URL|WosApiStack|ApiUrl"
@@ -30,7 +32,7 @@ mappings=(
   "WOS_MCP_URL|WosWebStack|McpPublicUrl"
 )
 
-known=" WOS_DEPLOY_ROLE WOS_ARTIFACTS_BUCKET WOS_LEDGER_TABLE WOS_WEB_BUCKET WOS_WEB_DISTRIBUTION WOS_API_URL WOS_MCP_URL "
+known=" WOS_DEPLOY_ROLE WOS_ARTIFACTS_BUCKET WOS_LEDGER_TABLE WOS_ARCHIVE_BUCKET WOS_WEB_BUCKET WOS_WEB_DISTRIBUTION WOS_API_URL WOS_MCP_URL "
 wanted=("$@")
 for v in "$@"; do
   [[ "$known" == *" $v "* ]] || wos_die "unknown variable '$v'. Known:${known%% }"

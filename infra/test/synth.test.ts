@@ -524,6 +524,25 @@ describe('CI smoke permissions (PRD §15 post-deploy smoke)', () => {
     // scoped to the ledger table import, never a wildcard
     expect(JSON.stringify(ddb[0]!.Resource)).not.toContain('"*"')
   })
+
+  it('the smoke can delete its own archive object, scoped to events/* only', () => {
+    const policies = templates.ci!.findResources('AWS::IAM::Policy')
+    const statements = Object.values(policies).flatMap(
+      (p) => p.Properties.PolicyDocument.Statement as { Action: unknown; Resource: unknown }[],
+    )
+    // The archive-cleanup statement is the DeleteObject one NOT part of the
+    // web/artifact sync (that one also carries PutObject/ListBucket/etc.).
+    const cleanup = statements.filter((s) => {
+      const actions = Array.isArray(s.Action) ? s.Action : [s.Action]
+      return actions.length === 1 && actions[0] === 's3:DeleteObject'
+    })
+    expect(cleanup).toHaveLength(1)
+    // least privilege: DeleteObject only, scoped to the archive bucket's
+    // events/ prefix — never a wildcard bucket or the whole bucket.
+    const resource = JSON.stringify(cleanup[0]!.Resource)
+    expect(resource).toContain('events/*')
+    expect(resource).not.toContain('"*"')
+  })
 })
 
 describe('public MCP endpoint output (CI smoke target)', () => {

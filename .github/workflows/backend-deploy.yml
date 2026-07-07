@@ -58,5 +58,6 @@ jobs:
         env:
           WOS_API_URL: ${{ vars.WOS_API_URL }}
           WOS_LEDGER_TABLE: ${{ vars.WOS_LEDGER_TABLE }}
+          WOS_ARCHIVE_BUCKET: ${{ vars.WOS_ARCHIVE_BUCKET }}
           WOS_MCP_URL: ${{ vars.WOS_MCP_URL }}
           WOS_OWNER_TOKEN: ${{ secrets.WOS_OWNER_TOKEN }}
