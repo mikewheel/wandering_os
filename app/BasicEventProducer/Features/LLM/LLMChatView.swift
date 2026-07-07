@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// "Start an LLM chat" — prompt a chosen model (Apple on-device, Apple cloud, or
-/// Claude), then push both the prompt and the response up as an event.
+/// "Start an LLM chat" — prompt a chosen model (Apple on-device or Apple cloud),
+/// then push both the prompt and the response up as an event.
 struct LLMChatView: View {
     @Environment(EventStore.self) private var store
     @Environment(EventProducer.self) private var producer
@@ -101,10 +101,9 @@ struct LLMChatView: View {
         }
     }
 
-    /// Re-check the selected model's availability (also picks up a freshly typed
-    /// API key). Cheap and synchronous — safe to call on every model change.
+    /// Re-check the selected model's availability. Cheap and synchronous — safe
+    /// to call on every model change.
     private func refreshAvailability() {
-        service.anthropicAPIKey = settings.anthropicAPIKey
         switch service.availability(for: model) {
         case .available:
             isAvailable = true
@@ -120,7 +119,6 @@ struct LLMChatView: View {
         errorText = nil
         defer { isRunning = false }
         do {
-            service.anthropicAPIKey = settings.anthropicAPIKey
             response = try await service.respond(to: prompt.trimmed, instructions: instructions, using: model)
         } catch {
             errorText = error.localizedDescription

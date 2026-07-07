@@ -1,8 +1,8 @@
 import XCTest
 @testable import BasicEventProducer
 
-/// Persistence of the LLM model choice + Anthropic key. Uses an isolated
-/// UserDefaults suite so it never touches real app defaults.
+/// Persistence of the LLM model choice. Uses an isolated UserDefaults suite so
+/// it never touches real app defaults.
 final class AppSettingsLLMTests: XCTestCase {
     private func makeDefaults() -> UserDefaults {
         let suite = "AppSettingsLLMTests-\(UUID().uuidString)"
@@ -11,21 +11,13 @@ final class AppSettingsLLMTests: XCTestCase {
         return defaults
     }
 
-    func testDefaultsToOnDeviceWithNoKey() {
-        let settings = AppSettings(defaults: makeDefaults())
-        XCTAssertEqual(settings.llmModel, .onDevice)
-        XCTAssertEqual(settings.anthropicAPIKey, "")
+    func testDefaultsToOnDevice() {
+        XCTAssertEqual(AppSettings(defaults: makeDefaults()).llmModel, .onDevice)
     }
 
     func testLLMModelPersistsAcrossReload() {
         let defaults = makeDefaults()
-        AppSettings(defaults: defaults).llmModel = .claude
-        XCTAssertEqual(AppSettings(defaults: defaults).llmModel, .claude)
-    }
-
-    func testAnthropicKeyPersistsAcrossReload() {
-        let defaults = makeDefaults()
-        AppSettings(defaults: defaults).anthropicAPIKey = "sk-ant-example"
-        XCTAssertEqual(AppSettings(defaults: defaults).anthropicAPIKey, "sk-ant-example")
+        AppSettings(defaults: defaults).llmModel = .appleCloud
+        XCTAssertEqual(AppSettings(defaults: defaults).llmModel, .appleCloud)
     }
 }

@@ -145,13 +145,10 @@ struct SettingsView: View {
                             Text(choice.label).tag(choice)
                         }
                     }
-                    SecureField("Anthropic API key (optional)", text: $settings.anthropicAPIKey)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
                 } header: {
                     Text("AI model")
                 } footer: {
-                    Text("On-device runs privately on your iPhone. Apple cloud and Claude need iOS 27, built with the Xcode 27 beta. The Claude key is billed to your Anthropic account and — bundled in the app — is dev-only; use a proxy before shipping.")
+                    Text("On-device runs privately on your iPhone. Apple cloud (Private Cloud Compute) needs iOS 27 built with Xcode 27; on older builds or devices it stays unavailable.")
                 }
 
                 Section("About") {

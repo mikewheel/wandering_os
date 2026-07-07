@@ -39,21 +39,20 @@ struct OnDeviceBackend: LLMBackend {
     }
 }
 
-#if canImport(ClaudeForFoundationModels)
-import ClaudeForFoundationModels
-
-// The Apple cloud + Claude backends compile only when the
-// ClaudeForFoundationModels package is resolved, which requires the Xcode 27
-// beta (iOS 27 SDK). This keeps the app buildable on stable Xcode with just the
-// on-device backend — the enhanced providers report `.unavailable` there.
+// Private Cloud Compute needs the iOS 27 SDK (`PrivateCloudComputeLanguageModel`,
+// absent from the iOS 26 SDK). `#if compiler(>=6.4)` is the automatic gate for
+// "built with Xcode 27+": the stable Xcode 26 toolchain (Swift 6.3, used by CI)
+// skips this block and the app builds on-device-only; Xcode 27 (Swift 6.4)
+// compiles it in. Nothing to toggle by hand — it lights up once your toolchain
+// (and eventually CI's) is on Xcode 27.
+#if compiler(>=6.4)
 
 extension LLMService {
-    static func makeEnhancedBackend(for choice: ModelChoice, anthropicAPIKey: String) -> LLMBackend? {
+    static func makeEnhancedBackend(for choice: ModelChoice) -> LLMBackend? {
         guard #available(iOS 27, *) else { return nil }
         switch choice {
         case .appleCloud: return AppleCloudBackend()
-        case .claude:     return ClaudeBackend(apiKey: anthropicAPIKey)
-        case .onDevice, .gemini: return nil
+        case .onDevice:   return nil
         }
     }
 }
@@ -80,53 +79,21 @@ struct AppleCloudBackend: LLMBackend {
     }
 
     func respond(to prompt: String, instructions: String) async throws -> String {
-        try await runPrompt(prompt, instructions: instructions, model: PrivateCloudComputeLanguageModel())
+        let trimmed = instructions.trimmingCharacters(in: .whitespacesAndNewlines)
+        let model = PrivateCloudComputeLanguageModel()
+        let session = trimmed.isEmpty
+            ? LanguageModelSession(model: model)
+            : LanguageModelSession(model: model, instructions: trimmed)
+        return try await session.respond(to: prompt).content
     }
-}
-
-/// Claude via Anthropic's ClaudeForFoundationModels package. iOS 27+, API key.
-///
-/// Requests go straight from the device to the Claude API and are billed to the
-/// key's Anthropic account. A key bundled into the app is extractable from the
-/// binary — development use only; switch to `.proxied` (a back end that adds the
-/// credential server-side) before any real release.
-@available(iOS 27, *)
-@MainActor
-struct ClaudeBackend: LLMBackend {
-    let apiKey: String
-
-    func availability() -> LLMAvailability {
-        apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? .unavailable("Add your Anthropic API key in Settings to use Claude.")
-            : .available
-    }
-
-    func respond(to prompt: String, instructions: String) async throws -> String {
-        let key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !key.isEmpty else { throw LLMError.unavailable("Missing Anthropic API key.") }
-        let model = ClaudeLanguageModel(name: .opus4_8, auth: .apiKey(key))
-        return try await runPrompt(prompt, instructions: instructions, model: model)
-    }
-}
-
-/// Shared session run: builds a `LanguageModelSession` for any `LanguageModel`
-/// (Apple cloud or Claude) and returns the response text.
-@available(iOS 27, *)
-@MainActor
-private func runPrompt(_ prompt: String, instructions: String, model: some LanguageModel) async throws -> String {
-    let trimmed = instructions.trimmingCharacters(in: .whitespacesAndNewlines)
-    let session = trimmed.isEmpty
-        ? LanguageModelSession(model: model)
-        : LanguageModelSession(model: model, instructions: trimmed)
-    return try await session.respond(to: prompt).content
 }
 
 #else
 
 extension LLMService {
-    /// Built without the ClaudeForFoundationModels package (stable Xcode): only
-    /// the on-device backend exists; enhanced providers report `.unavailable`.
-    static func makeEnhancedBackend(for choice: ModelChoice, anthropicAPIKey: String) -> LLMBackend? {
+    /// Built with a pre-Xcode-27 toolchain (no iOS 27 SDK): only the on-device
+    /// backend exists; Apple cloud reports `.unavailable`.
+    static func makeEnhancedBackend(for choice: ModelChoice) -> LLMBackend? {
         nil
     }
 }
