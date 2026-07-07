@@ -17,12 +17,19 @@ struct OnDeviceBackend: LLMBackend {
         }
     }
 
-    func respond(to prompt: String, instructions: String) async throws -> String {
+    func respond(to prompt: String, instructions: String, reasoning: ReasoningEffort) async throws -> LLMResponse {
         let trimmed = instructions.trimmingCharacters(in: .whitespacesAndNewlines)
+        #if compiler(>=6.4)
+        if #available(iOS 27, *) {
+            return try await reasonedResponse(prompt: prompt, instructions: trimmed,
+                                              reasoning: reasoning, model: SystemLanguageModel.default)
+        }
+        #endif
+        // iOS 26 path: no reasoning-level control on the older respond overload.
         let session = LanguageModelSession(
             instructions: trimmed.isEmpty ? "You are a helpful assistant." : trimmed
         )
-        return try await session.respond(to: prompt).content
+        return LLMResponse(content: try await session.respond(to: prompt).content)
     }
 
     static func describe(_ reason: SystemLanguageModel.Availability.UnavailableReason) -> String {
@@ -39,12 +46,12 @@ struct OnDeviceBackend: LLMBackend {
     }
 }
 
-// Private Cloud Compute needs the iOS 27 SDK (`PrivateCloudComputeLanguageModel`,
-// absent from the iOS 26 SDK). `#if compiler(>=6.4)` is the automatic gate for
-// "built with Xcode 27+": the stable Xcode 26 toolchain (Swift 6.3, used by CI)
-// skips this block and the app builds on-device-only; Xcode 27 (Swift 6.4)
-// compiles it in. Nothing to toggle by hand — it lights up once your toolchain
-// (and eventually CI's) is on Xcode 27.
+// Private Cloud Compute + the reasoning-level API (`PrivateCloudComputeLanguageModel`,
+// `ContextOptions`, `Transcript.Entry.reasoning`) all need the iOS 27 SDK, absent
+// from the iOS 26 SDK. `#if compiler(>=6.4)` is the automatic gate for "built with
+// Xcode 27+": the stable Xcode 26 toolchain (Swift 6.3, used by CI) skips this block
+// and the app builds on-device-only, sans reasoning; Xcode 27 (Swift 6.4) compiles
+// it in. Nothing to toggle by hand.
 #if compiler(>=6.4)
 
 extension LLMService {
@@ -78,13 +85,46 @@ struct AppleCloudBackend: LLMBackend {
         }
     }
 
-    func respond(to prompt: String, instructions: String) async throws -> String {
+    func respond(to prompt: String, instructions: String, reasoning: ReasoningEffort) async throws -> LLMResponse {
         let trimmed = instructions.trimmingCharacters(in: .whitespacesAndNewlines)
-        let model = PrivateCloudComputeLanguageModel()
-        let session = trimmed.isEmpty
-            ? LanguageModelSession(model: model)
-            : LanguageModelSession(model: model, instructions: trimmed)
-        return try await session.respond(to: prompt).content
+        return try await reasonedResponse(prompt: prompt, instructions: trimmed,
+                                          reasoning: reasoning, model: PrivateCloudComputeLanguageModel())
+    }
+}
+
+/// Runs a prompt at the requested reasoning level and extracts best-effort
+/// telemetry from the response transcript (whether the model ran a reasoning
+/// pass, and how many reasoning segments it emitted). iOS 27+.
+@available(iOS 27, *)
+@MainActor
+private func reasonedResponse(prompt: String, instructions: String,
+                              reasoning: ReasoningEffort, model: some LanguageModel) async throws -> LLMResponse {
+    let session = instructions.isEmpty
+        ? LanguageModelSession(model: model)
+        : LanguageModelSession(model: model, instructions: instructions)
+    let response = try await session.respond(
+        to: prompt,
+        contextOptions: ContextOptions(reasoningLevel: reasoning.sdkLevel)
+    )
+    var reasoned = false
+    var segments = 0
+    for entry in response.transcriptEntries {
+        if case .reasoning(let r) = entry {
+            reasoned = true
+            segments += r.segments.count
+        }
+    }
+    return LLMResponse(content: response.content, didReason: reasoned, reasoningSegments: segments)
+}
+
+@available(iOS 27, *)
+private extension ReasoningEffort {
+    var sdkLevel: ContextOptions.ReasoningLevel {
+        switch self {
+        case .light:    return .light
+        case .moderate: return .moderate
+        case .deep:     return .deep
+        }
     }
 }
 
