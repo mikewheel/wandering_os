@@ -44,6 +44,32 @@ const stubSnapshots = (count: number) =>
     })),
   })
 
+/**
+ * Stub DescribeApplication with a status AND the wos.flink property map the
+ * start-side preflight inspects. `stubStatus` (no property map) exercises the
+ * preflight's fail-open path.
+ */
+const stubApp = (status: string, propertyMap: Record<string, string>) =>
+  kdaMock.on(DescribeApplicationCommand).resolves({
+    ApplicationDetail: {
+      ApplicationStatus: status,
+      ApplicationConfigurationDescription: {
+        EnvironmentPropertyDescriptions: {
+          PropertyGroupDescriptions: [{ PropertyGroupId: 'wos.flink', PropertyMap: propertyMap }],
+        },
+      },
+    },
+  } as unknown as DescribeApplicationCommandOutput)
+
+/** A healthy post-PR#44 property map: credentials are resolved via secret.arn. */
+const HEALTHY_FLINK_PROPS = {
+  'bootstrap.servers': 'pkc-619z3.us-east1.gcp.confluent.cloud:9092',
+  'source.topic': 'wos.events.v1',
+  'sink.topic': 'wos.derived.v1',
+  'group.id': 'wos-flink',
+  'secret.arn': 'arn:aws:secretsmanager:us-east-1:1:secret:ConfluentSecret-abc',
+}
+
 const getEvent = () =>
   apiEvent({ method: 'GET', path: '/v1/live', headers: { authorization: `Bearer ${OWNER}` } })
 
@@ -254,5 +280,84 @@ describe('AWS error mapping (actionable, not opaque 500)', () => {
     rejectDescribe('SomeUnexpectedError')
     const result = await createLiveHandler(makeDeps())(getEvent())
     expect(result.statusCode).toBe(500)
+  })
+})
+
+describe('POST /v1/live {desired:"off"} force fallback when the job is crash-looping', () => {
+  it('force-stops when a graceful stop is rejected because MSF cannot snapshot', async () => {
+    // MSF rejects a savepoint-first stop with InvalidApplicationConfigurationException
+    // while the job is crash-looping ("currently experiencing downtime"); the
+    // handler must retry with Force:true so the off-switch always works.
+    stubStatus('RUNNING')
+    const forceArgs: Array<boolean | undefined> = []
+    kdaMock.on(StopApplicationCommand).callsFake((input) => {
+      const force = (input as { Force?: boolean }).Force
+      forceArgs.push(force)
+      if (force === false) {
+        return Promise.reject(
+          Object.assign(new Error('cannot snapshot during downtime'), {
+            name: 'InvalidApplicationConfigurationException',
+          }),
+        )
+      }
+      return Promise.resolve({})
+    })
+    const result = await createLiveHandler(makeDeps())(postEvent('off'))
+    expect(result.statusCode).toBe(202)
+    expect(parseBody(result)).toMatchObject({ status: 'STOPPING', forced: true })
+    // Graceful (Force:false) attempted first, then the forced retry (Force:true).
+    expect(forceArgs).toEqual([false, true])
+  })
+
+  it('does not force-stop for an unrelated stop error — it surfaces it', async () => {
+    stubStatus('RUNNING')
+    kdaMock
+      .on(StopApplicationCommand)
+      .rejects(Object.assign(new Error('mid-transition'), { name: 'ResourceInUseException' }))
+    const result = await createLiveHandler(makeDeps())(postEvent('off'))
+    expect(result.statusCode).toBe(409)
+    const forced = kdaMock
+      .commandCalls(StopApplicationCommand)
+      .filter((c) => c.args[0].input.Force === true)
+    expect(forced).toHaveLength(0)
+  })
+})
+
+describe('POST /v1/live {desired:"on"} Confluent preflight', () => {
+  it('refuses to start when the property map still holds placeholder SASL values (409)', async () => {
+    stubApp('READY', {
+      'bootstrap.servers': 'pkc-619z3.us-east1.gcp.confluent.cloud:9092',
+      'sasl.username': 'set-after-confluent-signup',
+      'sasl.password': 'set-after-confluent-signup',
+    })
+    const result = await createLiveHandler(makeDeps())(postEvent('on'))
+    expect(result.statusCode).toBe(409)
+    expect(parseBody(result).error).toMatch(/placeholder/i)
+    expect(kdaMock.commandCalls(StartApplicationCommand)).toHaveLength(0)
+  })
+
+  it('refuses to start when no Confluent credentials are configured (409)', async () => {
+    stubApp('READY', { 'bootstrap.servers': 'pkc-619z3.us-east1.gcp.confluent.cloud:9092' })
+    const result = await createLiveHandler(makeDeps())(postEvent('on'))
+    expect(result.statusCode).toBe(409)
+    expect(kdaMock.commandCalls(StartApplicationCommand)).toHaveLength(0)
+  })
+
+  it('starts when the config is healthy (secret.arn present)', async () => {
+    stubApp('READY', HEALTHY_FLINK_PROPS)
+    stubSnapshots(0)
+    const result = await createLiveHandler(makeDeps())(postEvent('on'))
+    expect(result.statusCode).toBe(202)
+    expect(kdaMock.commandCalls(StartApplicationCommand)).toHaveLength(1)
+  })
+
+  it('starts (fails open) when the property map is unavailable', async () => {
+    // stubStatus sets no property map — an unreadable config must not block a
+    // legitimate start, so the preflight fails open.
+    stubStatus('READY')
+    stubSnapshots(0)
+    const result = await createLiveHandler(makeDeps())(postEvent('on'))
+    expect(result.statusCode).toBe(202)
+    expect(kdaMock.commandCalls(StartApplicationCommand)).toHaveLength(1)
   })
 })
