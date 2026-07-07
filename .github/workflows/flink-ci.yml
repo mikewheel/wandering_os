@@ -1,5 +1,6 @@
 name: flink · CI (gradle test)
 on:
+  workflow_dispatch: {} # manual run — kick off CI by hand when a push/PR didn't trigger it
   pull_request:
     paths: ["flink/**", ".github/workflows/flink-ci.yml"]
   push:
