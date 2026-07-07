@@ -45,7 +45,7 @@ import ClaudeForFoundationModels
 // The Apple cloud + Claude backends compile only when the
 // ClaudeForFoundationModels package is resolved, which requires the Xcode 27
 // beta (iOS 27 SDK). This keeps the app buildable on stable Xcode with just the
-// on-device backend — the enhanced providers simply report `.unavailable` there.
+// on-device backend — the enhanced providers report `.unavailable` there.
 
 extension LLMService {
     static func makeEnhancedBackend(for choice: ModelChoice, anthropicAPIKey: String) -> LLMBackend? {
@@ -58,31 +58,29 @@ extension LLMService {
     }
 }
 
-/// Apple's server model over Private Cloud Compute. iOS 27+.
-///
-/// NOTE: `PrivateCloudComputeLanguageModel` is the type name reported by the
-/// WWDC 26 write-ups; it could not be confirmed against Apple's published docs.
-/// Verify against the Xcode 27 SDK and rename if Apple shipped it differently —
-/// this is the one symbol in the refactor I'm not certain of.
+/// Apple's server model over Private Cloud Compute. iOS 27+. Symbols verified
+/// against the iOS 27.0 SDK's FoundationModels.swiftinterface.
 @available(iOS 27, *)
 @MainActor
 struct AppleCloudBackend: LLMBackend {
     func availability() -> LLMAvailability {
-        // Gate on the same Apple Intelligence eligibility as the on-device model.
-        OnDeviceBackend().availability()
+        switch PrivateCloudComputeLanguageModel().availability {
+        case .available:
+            return .available
+        case .unavailable(let reason):
+            switch reason {
+            case .deviceNotEligible:
+                return .unavailable("This device isn't eligible for Apple Intelligence cloud compute.")
+            case .systemNotReady:
+                return .unavailable("Apple Intelligence isn't ready yet — check it's enabled in Settings, then retry.")
+            @unknown default:
+                return .unavailable("Apple cloud model unavailable.")
+            }
+        }
     }
 
     func respond(to prompt: String, instructions: String) async throws -> String {
-        let model = PrivateCloudComputeLanguageModel()
-        return try await Self.run(prompt: prompt, instructions: instructions, model: model)
-    }
-
-    private static func run(prompt: String, instructions: String, model: some LanguageModel) async throws -> String {
-        let trimmed = instructions.trimmingCharacters(in: .whitespacesAndNewlines)
-        let session = trimmed.isEmpty
-            ? LanguageModelSession(model: model)
-            : LanguageModelSession(model: model, instructions: trimmed)
-        return try await session.respond(to: prompt).content
+        try await runPrompt(prompt, instructions: instructions, model: PrivateCloudComputeLanguageModel())
     }
 }
 
@@ -107,12 +105,20 @@ struct ClaudeBackend: LLMBackend {
         let key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !key.isEmpty else { throw LLMError.unavailable("Missing Anthropic API key.") }
         let model = ClaudeLanguageModel(name: .opus4_8, auth: .apiKey(key))
-        let trimmed = instructions.trimmingCharacters(in: .whitespacesAndNewlines)
-        let session = trimmed.isEmpty
-            ? LanguageModelSession(model: model)
-            : LanguageModelSession(model: model, instructions: trimmed)
-        return try await session.respond(to: prompt).content
+        return try await runPrompt(prompt, instructions: instructions, model: model)
     }
+}
+
+/// Shared session run: builds a `LanguageModelSession` for any `LanguageModel`
+/// (Apple cloud or Claude) and returns the response text.
+@available(iOS 27, *)
+@MainActor
+private func runPrompt(_ prompt: String, instructions: String, model: some LanguageModel) async throws -> String {
+    let trimmed = instructions.trimmingCharacters(in: .whitespacesAndNewlines)
+    let session = trimmed.isEmpty
+        ? LanguageModelSession(model: model)
+        : LanguageModelSession(model: model, instructions: trimmed)
+    return try await session.respond(to: prompt).content
 }
 
 #else
