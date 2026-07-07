@@ -4,7 +4,7 @@ This is the HTTP front door of Wandering OS. It is six small AWS Lambda function
 
 ## How it fits
 
-![The wos-api stack: five Lambda functions behind API Gateway, writing to S3, DynamoDB, and Kafka](../../docs/diagrams/stack-api.svg)
+![The wos-api stack: six Lambda functions behind API Gateway, writing to S3, DynamoDB, and Kafka](../../docs/diagrams/stack-api.svg)
 
 Diagram index, sources, and editable Lucid versions: [docs/diagrams](../../docs/diagrams/README.md)
 
