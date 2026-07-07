@@ -66,6 +66,10 @@ live-up:
 live-down:
     tools/bin/live-down.sh
 
+# Smoke-test the live flow: up → health-check → graceful down. Aborts if already up.
+live-smoke:
+    tools/bin/live-smoke.sh
+
 # Re-produce archived events from S3 back onto the bus
 replay *ARGS:
     npx tsx tools/src/replay.ts {{ARGS}}

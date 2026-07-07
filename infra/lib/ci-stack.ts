@@ -5,6 +5,7 @@ import { applyStandardTags } from './tags.js'
 import { lambdaLogGroup } from './logging.js'
 import type { WosConfig } from './config.js'
 import type { CoreStack } from './core-stack.js'
+import { MSF_APP_NAME } from './flink-stack.js'
 
 export interface CiStackProps extends StackProps {
   config: WosConfig
@@ -107,6 +108,37 @@ export class CiStack extends Stack {
           'cloudfront:CreateInvalidation',
         ],
         resources: ['*'], // scoped by bucket policy; blog + artifacts buckets only exist in this account
+      }),
+    )
+    deployRole.addToPolicy(
+      new iam.PolicyStatement({
+        // The flink live-smoke workflow (flink-live-smoke.yml) exercises the
+        // on-demand start/stop flow against the single MSF app — describe, list
+        // snapshots, start, and graceful stop — scoped to that app's ARN, run AS
+        // this role (same OIDC identity as flink-deploy). The role can already
+        // replace the whole app via cdk, so app-scoped start/stop adds no real
+        // blast radius. Note: the IAM action prefix is `kinesisanalytics:` for
+        // both the v1 and v2 (Managed Flink) APIs.
+        sid: 'FlinkLiveSmokeControl',
+        actions: [
+          'kinesisanalytics:DescribeApplication',
+          'kinesisanalytics:ListApplicationSnapshots',
+          'kinesisanalytics:StartApplication',
+          'kinesisanalytics:StopApplication',
+        ],
+        resources: [
+          `arn:aws:kinesisanalytics:${this.region}:${this.account}:application/${MSF_APP_NAME}`,
+        ],
+      }),
+    )
+    deployRole.addToPolicy(
+      new iam.PolicyStatement({
+        // The smoke's crash-loop health check reads the app's fullRestarts.
+        // cloudwatch:GetMetricStatistics has no resource-level scoping, so it is
+        // account read-only on CloudWatch metrics — no writes, no other services.
+        sid: 'FlinkLiveSmokeMetrics',
+        actions: ['cloudwatch:GetMetricStatistics'],
+        resources: ['*'],
       }),
     )
 

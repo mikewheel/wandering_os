@@ -1,0 +1,35 @@
+name: flink · LIVE SMOKE (up + down)
+# Manual end-to-end check that the on-demand live-mode flow still works:
+# live-up → confirm the job comes up healthy (not crash-looping) → graceful
+# live-down → back to READY. Logic lives in tools/bin/live-smoke.sh, which
+# aborts untouched if the app is already up.
+#
+# workflow_dispatch ONLY — this starts a PRODUCTION resource and provisions
+# billable KPUs, so it must never fire automatically on a PR or a merge (that
+# would cost money and briefly make prod "live" on every push). Once a dev/prod
+# split exists this can run against dev on PRs; until then it is hand-run.
+on:
+  workflow_dispatch: {}
+permissions:
+  id-token: write
+  contents: read
+concurrency:
+  # Never let two smoke runs overlap on the one shared MSF app; never cancel a
+  # run mid-cycle — that could leave KPUs billing. Let it finish and clean up.
+  group: flink-live-smoke
+  cancel-in-progress: false
+jobs:
+  live-smoke:
+    # Same guard as the deploy workflows: main + the OIDC role configured. The
+    # ref:refs/heads/main OIDC subject is already trusted by wos-github-deploy,
+    # so no `environment:` is needed (and none is wanted — keep it one-click).
+    if: github.ref == 'refs/heads/main' && vars.WOS_DEPLOY_ROLE != ''
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.WOS_DEPLOY_ROLE }}
+          aws-region: us-east-1
+      - name: live-mode smoke (aborts untouched if Flink is already up)
+        run: tools/bin/live-smoke.sh
