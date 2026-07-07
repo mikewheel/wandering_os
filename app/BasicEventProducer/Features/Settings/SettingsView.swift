@@ -139,6 +139,21 @@ struct SettingsView: View {
                     Text("Fixes inside a zone are dropped at capture and never queued.")
                 }
 
+                Section {
+                    Picker("Default model", selection: $settings.llmModel) {
+                        ForEach(ModelChoice.allCases) { choice in
+                            Text(choice.label).tag(choice)
+                        }
+                    }
+                    SecureField("Anthropic API key (optional)", text: $settings.anthropicAPIKey)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                } header: {
+                    Text("AI model")
+                } footer: {
+                    Text("On-device runs privately on your iPhone. Apple cloud and Claude need iOS 27, built with the Xcode 27 beta. The Claude key is billed to your Anthropic account and — bundled in the app — is dev-only; use a proxy before shipping.")
+                }
+
                 Section("About") {
                     LabeledContent("App version", value: DeviceContext.appVersion)
                     LabeledContent("Device", value: DeviceContext.modelIdentifier)
