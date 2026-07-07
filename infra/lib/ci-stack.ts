@@ -78,11 +78,22 @@ export class CiStack extends Stack {
     deployRole.addToPolicy(
       new iam.PolicyStatement({
         // The post-deploy smoke (PRD §15) posts a fixture event, polls the
-        // ledger row to graphedAt, and deletes it on success — runs AS this
-        // role, after cdk.
+        // ledger row to graphedAt + archivedAt, and deletes it on success —
+        // runs AS this role, after cdk.
         sid: 'SmokeLedgerPollAndCleanup',
         actions: ['dynamodb:GetItem', 'dynamodb:DeleteItem'],
         resources: [props.core.ledgerTable.tableArn],
+      }),
+    )
+    deployRole.addToPolicy(
+      new iam.PolicyStatement({
+        // The smoke also deletes its OWN archive object on cleanup (PRD §15),
+        // so the permanent archive never accumulates smoke strays. Least
+        // privilege: DeleteObject only, scoped to the events/ prefix — no
+        // Get/List, and never other buckets.
+        sid: 'SmokeArchiveCleanup',
+        actions: ['s3:DeleteObject'],
+        resources: [props.core.archiveBucket.arnForObjects('events/*')],
       }),
     )
     deployRole.addToPolicy(
