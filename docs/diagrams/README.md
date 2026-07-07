@@ -19,7 +19,7 @@ rendered copy in the repo that needs no Lucid account to view.
 | WosCoreStack | Buckets, tables, the token parameter, and the cost controls | [SVG](stack-core.svg) | [Core and CI](https://lucid.app/lucidchart/cb335955-49f0-48f7-9fc0-c55ce5c1f303/edit), page 1 |
 | WosCiStack | The GitHub OIDC deploy role and its exact grants | [SVG](stack-ci.svg) | [Core and CI](https://lucid.app/lucidchart/cb335955-49f0-48f7-9fc0-c55ce5c1f303/edit), page 2 |
 | WosBusStack | Kafka credentials, the dead-letter queue, the archiver consumer | [SVG](stack-bus.svg) | [Bus API Graph Flink](https://lucid.app/lucidchart/69e080f4-2a6e-4cf2-bd0f-838216f4ec28/edit), page 1 |
-| WosApiStack | The HTTP API, its four Lambdas, and what each touches | [SVG](stack-api.svg) | [Bus API Graph Flink](https://lucid.app/lucidchart/69e080f4-2a6e-4cf2-bd0f-838216f4ec28/edit), page 2 |
+| WosApiStack | The HTTP API, its six Lambdas, and what each touches | [SVG](stack-api.svg) | [Bus API Graph Flink](https://lucid.app/lucidchart/69e080f4-2a6e-4cf2-bd0f-838216f4ec28/edit), page 2 |
 | WosGraphStack | The graph-writer, its two Kafka sources, AuraDB | [SVG](stack-graph.svg) | [Bus API Graph Flink](https://lucid.app/lucidchart/69e080f4-2a6e-4cf2-bd0f-838216f4ec28/edit), page 3 |
 | WosFlinkStack | The Managed Flink app, its JAR path, its runtime properties | [SVG](stack-flink.svg) | [Bus API Graph Flink](https://lucid.app/lucidchart/69e080f4-2a6e-4cf2-bd0f-838216f4ec28/edit), page 4 |
 | WosMcpStack | The MCP Lambda and the origin-verify lock behind CloudFront | [SVG](stack-mcp.svg) | [MCP Bot Web DNS](https://lucid.app/lucidchart/3fda6a1c-035a-40d4-8ff1-23e0f6067513/edit), page 1 |
