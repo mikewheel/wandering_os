@@ -1,7 +1,8 @@
 import SwiftUI
 
-/// "Start an LLM chat" — prompt a chosen model (Apple on-device or Apple cloud),
-/// then push both the prompt and the response up as an event.
+/// "Start an LLM chat" — prompt a chosen model (Apple on-device or Apple cloud)
+/// at a chosen reasoning level, then push the prompt, response, and a little
+/// telemetry up as an event.
 struct LLMChatView: View {
     @Environment(EventStore.self) private var store
     @Environment(EventProducer.self) private var producer
@@ -13,10 +14,13 @@ struct LLMChatView: View {
 
     @State private var service = LLMService()
     @State private var model: ModelChoice = .default
+    @State private var reasoning: ReasoningEffort = .default
     @State private var prompt = ""
     @State private var instructions = ""
     @State private var includeLocation = true
     @State private var response = ""
+    @State private var didReason = false
+    @State private var reasoningSegments = 0
     @State private var isAvailable = false
     @State private var unavailableReason: String?
     @State private var isRunning = false
@@ -37,6 +41,17 @@ struct LLMChatView: View {
                 }
                 .pickerStyle(.inline)
                 .labelsHidden()
+            }
+
+            Section {
+                Picker("Reasoning", selection: $reasoning) {
+                    ForEach(ReasoningEffort.allCases) { Text($0.label).tag($0) }
+                }
+                .pickerStyle(.segmented)
+            } header: {
+                Text("Reasoning")
+            } footer: {
+                Text("How hard the model thinks (iOS 27). Recorded with the event, along with whether it actually ran a reasoning pass.")
             }
 
             if let reason = unavailableReason {
@@ -68,8 +83,14 @@ struct LLMChatView: View {
             }
 
             if !response.isEmpty {
-                Section("Response") {
+                Section {
                     Text(response).textSelection(.enabled)
+                } header: {
+                    Text("Response")
+                } footer: {
+                    if didReason {
+                        Text("Ran a reasoning pass · \(reasoningSegments) segment\(reasoningSegments == 1 ? "" : "s").")
+                    }
                 }
             }
 
@@ -117,9 +138,15 @@ struct LLMChatView: View {
     private func run() async {
         isRunning = true
         errorText = nil
+        didReason = false
+        reasoningSegments = 0
         defer { isRunning = false }
         do {
-            response = try await service.respond(to: prompt.trimmed, instructions: instructions, using: model)
+            let result = try await service.respond(to: prompt.trimmed, instructions: instructions,
+                                                   using: model, reasoning: reasoning)
+            response = result.content
+            didReason = result.didReason
+            reasoningSegments = result.reasoningSegments
         } catch {
             errorText = error.localizedDescription
         }
@@ -131,8 +158,13 @@ struct LLMChatView: View {
         var metadata: [String: JSONValue] = [
             "modelAvailable": .bool(isAvailable),
             "model": .string(model.metadataID),
+            "reasoning": .string(reasoning.rawValue),
         ]
-        if !response.isEmpty { metadata["response"] = .string(response) }
+        if !response.isEmpty {
+            metadata["response"] = .string(response)
+            metadata["didReason"] = .bool(didReason)
+            if reasoningSegments > 0 { metadata["reasoningSegments"] = .int(reasoningSegments) }
+        }
         let systemInstructions = instructions.trimmed
         if !systemInstructions.isEmpty { metadata["instructions"] = .string(systemInstructions) }
         if let reason = unavailableReason { metadata["unavailableReason"] = .string(reason) }
