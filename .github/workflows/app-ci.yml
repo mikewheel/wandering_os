@@ -1,11 +1,15 @@
 name: app · CI (build + test)
 on:
-  # PR-only: the iOS build runs on macOS (billed at the 10× rate), and re-running
-  # it on the post-merge push to main just retests the same tree a second time at
-  # 10× cost. PR CI is the gate — every app change lands through a PR (see the
-  # feature-branch + PR workflow), so the pre-merge run already covers main.
+  # Auto-runs on PRs only — the iOS build runs on macOS (billed at the 10× rate),
+  # and re-running it on the post-merge push to main just retests the same tree a
+  # second time at 10× cost. PR CI is the gate — every app change lands through a
+  # PR (see the feature-branch + PR workflow), so the pre-merge run already covers
+  # main.
   pull_request:
     paths: ["app/**", ".github/workflows/app-ci.yml"]
+  # Manual escape hatch: re-run the macOS build/tests by hand when a PR didn't
+  # trigger CI (workflow_dispatch ignores the paths filter, so it always runs).
+  workflow_dispatch: {}
 permissions:
   contents: read
 concurrency:
