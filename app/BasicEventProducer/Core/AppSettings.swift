@@ -20,6 +20,8 @@ final class AppSettings {
     var photoUploadOriginal: Bool { didSet { defaults.set(photoUploadOriginal, forKey: Key.photoOriginal) } }
     /// Hold attachments over 2 MB until the network path is not expensive (§4.4).
     var wifiOnlyLargeAttachments: Bool { didSet { defaults.set(wifiOnlyLargeAttachments, forKey: Key.wifiOnly) } }
+    /// Selected backend for the LLM feature (see `ModelChoice` / `LLMBackends`).
+    var llmModelRaw: String { didSet { defaults.set(llmModelRaw, forKey: Key.llmModel) } }
 
     @ObservationIgnored private let defaults: UserDefaults
 
@@ -35,11 +37,17 @@ final class AppSettings {
         locationProfileRaw = defaults.string(forKey: Key.locationProfile) ?? LocationProfile.stroll.rawValue
         photoUploadOriginal = defaults.object(forKey: Key.photoOriginal) as? Bool ?? false
         wifiOnlyLargeAttachments = defaults.object(forKey: Key.wifiOnly) as? Bool ?? false
+        llmModelRaw = defaults.string(forKey: Key.llmModel) ?? ModelChoice.default.rawValue
     }
 
     var locationProfile: LocationProfile {
         get { LocationProfile(rawValue: locationProfileRaw) ?? .stroll }
         set { locationProfileRaw = newValue.rawValue }
+    }
+
+    var llmModel: ModelChoice {
+        get { ModelChoice(rawValue: llmModelRaw) ?? .default }
+        set { llmModelRaw = newValue.rawValue }
     }
 
     var produceURL: URL? { Self.validURL(produceURLString) }
@@ -79,5 +87,6 @@ final class AppSettings {
         static let locationProfile = "settings.locationProfile"
         static let photoOriginal = "settings.photoUploadOriginal"
         static let wifiOnly = "settings.wifiOnlyLargeAttachments"
+        static let llmModel = "settings.llmModel"
     }
 }

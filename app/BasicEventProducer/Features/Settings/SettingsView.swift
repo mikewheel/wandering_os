@@ -139,6 +139,18 @@ struct SettingsView: View {
                     Text("Fixes inside a zone are dropped at capture and never queued.")
                 }
 
+                Section {
+                    Picker("Default model", selection: $settings.llmModel) {
+                        ForEach(ModelChoice.allCases) { choice in
+                            Text(choice.label).tag(choice)
+                        }
+                    }
+                } header: {
+                    Text("AI model")
+                } footer: {
+                    Text("On-device runs privately on your iPhone. Apple cloud (Private Cloud Compute) needs iOS 27 built with Xcode 27; on older builds or devices it stays unavailable.")
+                }
+
                 Section("About") {
                     LabeledContent("App version", value: DeviceContext.appVersion)
                     LabeledContent("Device", value: DeviceContext.modelIdentifier)
