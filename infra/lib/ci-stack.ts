@@ -112,16 +112,19 @@ export class CiStack extends Stack {
     )
     deployRole.addToPolicy(
       new iam.PolicyStatement({
-        // The flink live-smoke workflow (flink-live-smoke.yml) exercises the
-        // on-demand start/stop flow against the single MSF app — describe, list
-        // snapshots, start, and graceful stop — scoped to that app's ARN, run AS
-        // this role (same OIDC identity as flink-deploy). The role can already
-        // replace the whole app via cdk, so app-scoped start/stop adds no real
-        // blast radius. Note: the IAM action prefix is `kinesisanalytics:` for
-        // both the v1 and v2 (Managed Flink) APIs.
-        sid: 'FlinkLiveSmokeControl',
+        // App-scoped control of the single MSF app, run AS this role (the OIDC
+        // identity shared by flink-deploy and flink-live-smoke):
+        //   • flink-deploy adopts a freshly-uploaded jar with UpdateApplication —
+        //     a same-key S3 upload is inert, since MSF pins code by version.
+        //   • flink-live-smoke exercises the on-demand flow: Describe, list
+        //     snapshots, Start, and graceful Stop.
+        // The role can already replace the whole app via cdk, so app-scoped
+        // control adds no real blast radius. NB: the IAM action prefix is
+        // `kinesisanalytics:` for both the v1 and v2 (Managed Flink) APIs.
+        sid: 'FlinkAppControl',
         actions: [
           'kinesisanalytics:DescribeApplication',
+          'kinesisanalytics:UpdateApplication',
           'kinesisanalytics:ListApplicationSnapshots',
           'kinesisanalytics:StartApplication',
           'kinesisanalytics:StopApplication',
