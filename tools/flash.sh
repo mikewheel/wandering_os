@@ -18,7 +18,8 @@ PROJ=app/BasicEventProducer.xcodeproj
 CONFIG=${1:-Release}
 
 DEVICE=${WOS_DEVICE:-$(xcrun devicectl list devices 2>/dev/null \
-  | awk '/iPhone/ && /connected/ {print $(NF-2); exit}')}
+  | awk '/iPhone/ && /connected/ {print; exit}' \
+  | grep -oiE '[0-9a-f]{8}-([0-9a-f]{4}-){3}[0-9a-f]{12}')}
 [ -n "${DEVICE:-}" ] || { echo "No iPhone found. Plug in via USB, trust this Mac, or export WOS_DEVICE=<udid>."; exit 1; }
 
 xcodebuild -project "$PROJ" -scheme "$SCHEME" -configuration "$CONFIG" \
