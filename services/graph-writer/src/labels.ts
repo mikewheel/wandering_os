@@ -1,4 +1,4 @@
-import { geoOf, type CanonicalType, type Envelope } from '@wos/shared'
+import { geoOf, isTestEvent, type CanonicalType, type Envelope } from '@wos/shared'
 
 /** Modality labels (PRD §3.3). Video/Llm extend the table for the shipped app's extra types. */
 const MODALITY: Record<CanonicalType, string> = {
@@ -36,7 +36,7 @@ export function labelsFor(env: Envelope): string[] {
   return labels
 }
 
-export type NodeProps = Record<string, string | number>
+export type NodeProps = Record<string, string | number | boolean>
 
 /**
  * Node properties (§6.1): identity, ordering (`t` = epoch ms for dialect-safe
@@ -70,5 +70,10 @@ export function nodePropsFor(env: Envelope): NodeProps {
   // invocations can discover already-asked gaps from Reply nodes.
   if (typeof env.meta.gapStart === 'string') props.gapStart = env.meta.gapStart
   if (typeof env.meta.gapEnd === 'string') props.gapEnd = env.meta.gapEnd
+  // Internal CI/deploy smoke + integration-test artifacts (meta.smoke/meta.test)
+  // graph exactly like any other event, but carry `test: true` so every
+  // friend-facing read/publish layer can withhold them (§9.2/§7.3). Direct
+  // get_event by id still returns them — the post-deploy smoke asserts on it.
+  if (isTestEvent(env)) props.test = true
   return props
 }

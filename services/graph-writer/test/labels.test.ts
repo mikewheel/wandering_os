@@ -156,6 +156,19 @@ describe('node properties (PRD §6.1)', () => {
     }
     expect(nodePropsFor(stay).durationMin).toBe(42)
   })
+
+  it('flags smoke/test events with a `test: true` node prop; normal events omit it', () => {
+    // The event is graphed exactly like any other (so the post-deploy smoke
+    // still reaches `graphed` and get_event works); the `test` prop is what the
+    // friend-facing read/publish layers key off to withhold it (§9.2/§7.3).
+    const smoke = { ...base, meta: { smoke: true } }
+    expect(nodePropsFor(smoke).test).toBe(true)
+    const intTest = { ...base, meta: { test: true } }
+    expect(nodePropsFor(intTest).test).toBe(true)
+    // a normal event never carries the prop — coalesce(e.test, false) stays false
+    expect('test' in nodePropsFor(base)).toBe(false)
+    expect('test' in nodePropsFor({ ...base, meta: { characterCount: 3 } })).toBe(false)
+  })
 })
 
 describe('pause/resume markers + workout (JULY4 report S6/S9)', () => {

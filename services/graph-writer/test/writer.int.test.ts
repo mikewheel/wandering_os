@@ -304,4 +304,43 @@ describe.skipIf(!dockerUp && !external)('graph-writer vs a real Cypher engine (P
     )
     expect(row).toMatchObject({ text: 'no trip', rels: 0 })
   })
+
+  it('a smoke event is graphed normally and carries test=true; a normal event has no test prop', async () => {
+    // The CI/deploy smoke shape: an untripped `note` with meta.smoke=true. It
+    // must reach the graph like any other event (so the post-deploy smoke's
+    // ledger poll reaches `graphed` and MCP get_event by id still finds it) —
+    // the only difference is the `test` node prop the friend-facing layers use
+    // to withhold it. Duplicate delivery stays a no-op.
+    const ports = h.makePorts()
+    const smoke = makeEnvelope({
+      eventId: eid(70),
+      type: 'note',
+      text: 'wos smoke test — safe to delete',
+      createdAt: '2026-06-06T10:00:00.000Z',
+      meta: { smoke: true },
+    })
+    expect(await writeEnvelope(smoke, ports)).toBe('graphed')
+    expect(await writeEnvelope(smoke, ports)).toBe('duplicate') // duplicate-delivery safe
+
+    const [smokeRow] = await h.graph.read(
+      `MATCH (e:Event {eventId:$id}) RETURN e.test AS test, e.text AS text, count(e) AS n`,
+      { id: eid(70) },
+    )
+    // graphed exactly once, retrievable by id (the get_event path), test-flagged
+    expect(smokeRow).toMatchObject({ test: true, n: 1 })
+    expect(smokeRow!.text).toBe('wos smoke test — safe to delete')
+
+    const normal = makeEnvelope({
+      eventId: eid(71),
+      type: 'note',
+      text: 'real note',
+      createdAt: '2026-06-06T10:01:00.000Z',
+    })
+    await writeEnvelope(normal, ports)
+    const [normalRow] = await h.graph.read(
+      `MATCH (e:Event {eventId:$id}) RETURN e.test AS test`,
+      { id: eid(71) },
+    )
+    expect(normalRow!.test).toBeNull() // no prop stored (coalesce(e.test,false) → false)
+  })
 })
