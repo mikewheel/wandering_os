@@ -7,6 +7,7 @@ import {
   collectHiddenTripValues,
   dropHiddenTripRows,
   dropRowsWithHiddenValues,
+  dropTestRows,
   scrubLineStringCoords,
   scrubRows,
 } from './scrub.js'
@@ -105,13 +106,23 @@ export function createWosMcpServer(deps: WosMcpDeps): McpServer {
     withTimeout(deps.graph.read(cypher, params), QUERY_TIMEOUT_MS, 'graph query timed out after 10 s')
 
   /**
-   * The one exit door: rows leave tools only through the §7.3 scrub — zone +
-   * device-metadata filtering, then the hidden-trip drop (takedown overlay).
+   * The privacy floor every tool shares: §7.3 zone + device-metadata scrub,
+   * then the hidden-trip drop (takedown overlay). Deliberately does NOT drop
+   * test events — `get_event` builds on this so a smoke event is still
+   * returnable by id (the post-deploy smoke asserts on it, PRD §15).
    */
-  const scrubbed = async <T>(rows: T[]): Promise<T[]> => {
+  const scrubbedKeepingTest = async <T>(rows: T[]): Promise<T[]> => {
     const [zones, hidden] = await Promise.all([deps.zones.load(), deps.hiddenTrips.load()])
     return dropHiddenTripRows(scrubRows(rows, zones), hidden)
   }
+
+  /**
+   * The exit door for browsing/query tools: the shared privacy floor plus the
+   * test-event drop — CI/deploy smoke + integration-test artifacts never
+   * surface on a friend-facing LISTING/BROWSING/QUERY surface. `get_event`
+   * (direct by id) uses `scrubbedKeepingTest` instead, so it still returns them.
+   */
+  const scrubbed = async <T>(rows: T[]): Promise<T[]> => dropTestRows(await scrubbedKeepingTest(rows))
 
   const isHidden = async (tripId: string): Promise<boolean> =>
     (await deps.hiddenTrips.load()).has(tripId)
@@ -141,7 +152,7 @@ export function createWosMcpServer(deps: WosMcpDeps): McpServer {
     guardTool('list_trips', async () => {
       const rows = await read(
         `MATCH (t:Trip)
-         OPTIONAL MATCH (t)-[:INCLUDES]->(e:Event)
+         OPTIONAL MATCH (t)-[:INCLUDES]->(e:Event) WHERE NOT coalesce(e.test, false)
          WITH t, count(e) AS eventCount
          OPTIONAL MATCH (t)-[:INCLUDES]->(:Geo)-[tr:TRACK]->(:Geo)
          WITH t, eventCount, sum(tr.meters) AS meters
@@ -175,6 +186,7 @@ export function createWosMcpServer(deps: WosMcpDeps): McpServer {
       if (!trip) return notFound()
       const labels = await read(
         `MATCH (:Trip {tripId:$tripId})-[:INCLUDES]->(e:Event)
+         WHERE NOT coalesce(e.test, false)
          UNWIND labels(e) AS label
          WITH label, count(*) AS count WHERE label <> 'Event'
          RETURN label, count ORDER BY count DESC`,
@@ -182,13 +194,14 @@ export function createWosMcpServer(deps: WosMcpDeps): McpServer {
       )
       const days = await read(
         `MATCH (:Trip {tripId:$tripId})-[:COVERS]->(d:Day)
-         OPTIONAL MATCH (e:Event)-[:ON]->(d)
+         OPTIONAL MATCH (e:Event)-[:ON]->(d) WHERE NOT coalesce(e.test, false)
          WITH d, count(e) AS events
          RETURN d.date AS date, events ORDER BY date`,
         { tripId },
       )
       const [track] = await read(
-        `MATCH (:Trip {tripId:$tripId})-[:INCLUDES]->(:Geo)-[tr:TRACK]->(:Geo)
+        `MATCH (:Trip {tripId:$tripId})-[:INCLUDES]->(a:Geo)-[tr:TRACK]->(b:Geo)
+         WHERE NOT coalesce(a.test, false) AND NOT coalesce(b.test, false)
          RETURN sum(tr.meters) / 1000.0 AS km`,
         { tripId },
       )
@@ -217,7 +230,7 @@ export function createWosMcpServer(deps: WosMcpDeps): McpServer {
         ? []
         : await read(
             `MATCH (:Trip {tripId:$tripId})-[:INCLUDES]->(g:Geo)
-             WHERE NOT g:Stay
+             WHERE NOT g:Stay AND NOT coalesce(g.test, false)
              WITH g ORDER BY g.t, g.seq
              RETURN g.lat AS lat, g.lon AS lon`,
             { tripId },
@@ -259,6 +272,7 @@ export function createWosMcpServer(deps: WosMcpDeps): McpServer {
           : await read(
               `MATCH (:Trip {tripId:$tripId})-[:INCLUDES]->(e:Event)
                WHERE ($types IS NULL OR e.type IN $types)
+                 AND NOT coalesce(e.test, false)
                  AND (e.t > $afterT OR (e.t = $afterT AND coalesce(e.seq, '') > $afterSeq))
                WITH e ORDER BY e.t, e.seq LIMIT ${limit}
                OPTIONAL MATCH (e)-[:AT]->(g:Geo)
@@ -291,8 +305,10 @@ export function createWosMcpServer(deps: WosMcpDeps): McpServer {
         ? []
         : await read(
             `MATCH (t:Trip {tripId:$tripId})-[:INCLUDES]->(s:Stay)
+             WHERE NOT coalesce(s.test, false)
              OPTIONAL MATCH (t)-[:INCLUDES]->(e:Event)
-             WHERE NOT e:Stay AND e.t >= s.t AND e.t <= s.t + coalesce(s.durationMin, 0) * 60000
+             WHERE NOT e:Stay AND NOT coalesce(e.test, false)
+               AND e.t >= s.t AND e.t <= s.t + coalesce(s.durationMin, 0) * 60000
              WITH s, count(e) AS nearbyEvents
              RETURN s.eventId AS eventId, s.lat AS lat, s.lon AS lon,
                     s.createdAt AS startedAt, s.durationMin AS durationMin,
@@ -330,8 +346,11 @@ export function createWosMcpServer(deps: WosMcpDeps): McpServer {
       const hasAt = row.atLat !== null && row.atLat !== undefined
       // Reshape so the AT anchor is a scrub-recognizable lat/lon pair, then
       // scrub. In-zone events are indistinguishable from missing ones — the
-      // scrub errs private.
-      const [payload] = await scrubbed([
+      // scrub errs private. Uses `scrubbedKeepingTest`, NOT `scrubbed`: a
+      // direct get_event by id must still return a smoke/test event (the
+      // post-deploy smoke asserts on exactly this, PRD §15) — only the
+      // browsing/listing/query tools drop test events.
+      const [payload] = await scrubbedKeepingTest([
         {
           event: row.event as Row,
           labels: row.labels,
@@ -384,7 +403,7 @@ export function createWosMcpServer(deps: WosMcpDeps): McpServer {
       // *visible* fix wins. S5 keeps drop-zone rows as coordinate-less husks,
       // and a nearest FIX must still carry coordinates — skip nulled rows.
       const fixes = await read(
-        `MATCH (g:Geo) WHERE NOT g:Stay
+        `MATCH (g:Geo) WHERE NOT g:Stay AND NOT coalesce(g.test, false)
          OPTIONAL MATCH (tp:Trip)-[:INCLUDES]->(g)
          WITH g, tp WHERE tp IS NULL OR NOT tp.tripId IN $hidden
          WITH g, abs(g.t - $t) AS dtMs
@@ -397,7 +416,7 @@ export function createWosMcpServer(deps: WosMcpDeps): McpServer {
         (row) => typeof row.lat === 'number' && typeof row.lon === 'number',
       )
       const events = await read(
-        `MATCH (e:Event)
+        `MATCH (e:Event) WHERE NOT coalesce(e.test, false)
          OPTIONAL MATCH (tp:Trip)-[:INCLUDES]->(e)
          WITH e, tp WHERE tp IS NULL OR NOT tp.tripId IN $hidden
          WITH e, abs(e.t - $t) AS dtMs

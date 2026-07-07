@@ -8,7 +8,9 @@ import {
   coordOf,
   dropHiddenTripRows,
   dropRowsWithHiddenValues,
+  dropTestRows,
   isDeviceKey,
+  isTestRow,
   scrubLineStringCoords,
   scrubRows,
   stripDeviceKeys,
@@ -358,6 +360,47 @@ describe('containsHiddenTripRef / dropHiddenTripRows (takedown overlay)', () => 
   it('an empty hidden set is a fast no-op that returns the rows untouched', () => {
     const rows = [{ tripId: 'test-hidden-1' }]
     expect(dropHiddenTripRows(rows, new Set())).toBe(rows)
+  })
+})
+
+describe('isTestRow / dropTestRows (smoke/test-event overlay)', () => {
+  it('flags a row carrying test:true at the top level; keeps normal rows', () => {
+    expect(isTestRow({ eventId: 'x', test: true, text: 'wos smoke test' })).toBe(true)
+    expect(isTestRow({ eventId: 'x', text: 'real note' })).toBe(false)
+  })
+
+  it('catches test:true at any depth — nested objects (RETURN properties(e)) and arrays', () => {
+    expect(isTestRow({ event: { eventId: 'x', test: true } })).toBe(true)
+    expect(isTestRow({ deep: { deeper: { test: true } } })).toBe(true)
+    expect(isTestRow([{ ok: 1 }, { test: true }])).toBe(true)
+    expect(isTestRow([[{ test: true }]])).toBe(true)
+  })
+
+  it('only boolean true flags — a "test" key with a non-true value is clear', () => {
+    // graph-writer only ever stores test:true; a projected column named `test`
+    // that is false/absent/a string must not drop a legitimate row.
+    expect(isTestRow({ test: false })).toBe(false)
+    expect(isTestRow({ test: 'true' })).toBe(false)
+    expect(isTestRow({ test: 1 })).toBe(false)
+    expect(isTestRow({ event: { test: false }, other: [1, 2] })).toBe(false)
+  })
+
+  it('leaves primitives, null, and clear rows alone', () => {
+    expect(isTestRow(42)).toBe(false)
+    expect(isTestRow('test')).toBe(false)
+    expect(isTestRow(null)).toBe(false)
+    expect(isTestRow(true)).toBe(false)
+    expect(isTestRow([])).toBe(false)
+    expect(isTestRow({ a: [1, 2], b: { c: 'ok' } })).toBe(false)
+  })
+
+  it('dropTestRows removes only the test-flagged rows', () => {
+    const rows = [
+      { event: { eventId: 'a', test: true } },
+      { event: { eventId: 'b' } },
+      { event: { eventId: 'c', test: true } },
+    ]
+    expect(dropTestRows(rows)).toEqual([{ event: { eventId: 'b' } }])
   })
 })
 

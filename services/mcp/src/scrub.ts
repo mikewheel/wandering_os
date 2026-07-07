@@ -164,6 +164,38 @@ export function scrubRows<T>(rows: T[], zones: PrivacyZone[]): T[] {
 }
 
 /**
+ * Test-event overlay (joins the §7.3 scrub list): does this row carry the
+ * `test: true` marker anywhere? The graph-writer stamps `test: true` on
+ * CI/deploy smoke and integration-test event nodes (labels.ts), and any tool
+ * projection that surfaces the node property (`RETURN e`, `RETURN
+ * properties(e)`, `RETURN e.test`) carries it. Recurse to any depth — the
+ * scrub errs private. `get_event` deliberately bypasses this (it must still
+ * return a smoke event — the post-deploy smoke asserts on it), so the drop
+ * lives in the browsing/query choke point, not the shared row reshaper.
+ */
+export function isTestRow(value: unknown): boolean {
+  if (Array.isArray(value)) {
+    return value.some((item) => isTestRow(item))
+  }
+  if (isRecord(value)) {
+    if (value.test === true) return true
+    return Object.values(value).some((item) => isTestRow(item))
+  }
+  return false
+}
+
+/**
+ * Drop rows carrying the `test: true` marker — the whole row, so a smoke
+ * event never surfaces on a browsing/query surface. A projection that omits
+ * `test` is caught upstream by the Cypher-level `NOT coalesce(e.test, false)`
+ * filters on the event-emitting tools; this is the escape-hatch defense for
+ * query_graph's `RETURN e` / `RETURN properties(e)` shapes.
+ */
+export function dropTestRows<T>(rows: T[]): T[] {
+  return rows.filter((row) => !isTestRow(row))
+}
+
+/**
  * Takedown overlay (UNPUBLISH plan step 4, joins the §7.3 scrub list): does
  * this row reference a hidden trip anywhere? ANY string equal to a hidden
  * tripId marks the row — not just `tripId`-named keys — because query_graph
