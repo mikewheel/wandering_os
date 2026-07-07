@@ -3,13 +3,10 @@ flowchart TB
 %% Twin of Lucid "WOS stacks-pipeline" v2, page 2 (stack-api).
 %% Five panels, one per route family, matching the Lucid containers. Render with:
 %%   npx -y @mermaid-js/mermaid-cli -i stack-api.mmd -o ../stack-api.svg --iconPacks @iconify-json/logos
-%% NOTE: panels 4 (Live control / LiveFn, PR #51) and 5 (Trips / TripsFn, PR #56)
-%% are ahead of the Lucid original — add the matching containers to Lucid page 2
-%% so the two twins don't drift.
-%% NOTE: panel 5 (Trips / TripsFn) is ALSO ahead of main — PR #56 is not yet merged,
-%% so TripsFn / the /v1/trips routes are not in deployed code. Drawn amber-dashed and
-%% regenerated ahead of merge by explicit request; when #56 lands, drop the dashed
-%% p5 style + these two NOTEs and bump services/api/README.md + infra/docs to six λs.
+%% Both twins carry all five panels; panels 4 (LiveFn, PR #51) + 5 (TripsFn, PR #56)
+%% were mirrored into Lucid page 2 on 2026-07-06 (there the iOS app + MSF app are
+%% labelled boxes — the Lucid API can't set the Apple image fill or load the
+%% MSF/Kinesis icon; everything else uses the same AWS icons as in Mermaid).
 
   subgraph p1["1. Produce: app -> API GW -> ProduceFn -> assets + ledger + Kafka"]
     direction LR
@@ -62,7 +59,7 @@ flowchart TB
     cfront@{ icon: "logos:aws-cloudfront", form: "square", label: "CloudFront distribution (WosWebStack)", h: 48 }
   end
 
-  legend["Legend<br>AWS icon = AWS resource (label names the stack if not WosApiStack/WosCoreStack)<br>Dark box = Kafka topic on Confluent Cloud<br>Logo image = external product (Apple = iOS app)<br>Dashed arrow = auth or certificate wiring<br>Amber dashed panel = ahead of main (pending PR #56)<br>Source: repo state 2026-07-06; panel 5 = PR #56 (pending merge)"]
+  legend["Legend<br>AWS icon = resource in this stack or WosCoreStack (label names the stack otherwise)<br>Dark box = Kafka topic on Confluent Cloud<br>Logo image = external product (Apple = iOS app)<br>Dashed arrow = auth or certificate wiring<br>Source: repo state 2026-07-06"]
 
   ios1 -- "POST /v1/produce (bearer)" --> apigw1
   apigw1 -- "invokes" --> produce
@@ -106,6 +103,6 @@ flowchart TB
   style p2 fill:#FFFFFF,stroke:#232F3E,stroke-width:2px
   style p3 fill:#FFFFFF,stroke:#232F3E,stroke-width:2px
   style p4 fill:#FFFFFF,stroke:#232F3E,stroke-width:2px
-  style p5 fill:#FFFFFF,stroke:#D97706,stroke-width:2px,stroke-dasharray: 6 4
+  style p5 fill:#FFFFFF,stroke:#232F3E,stroke-width:2px
   style topic1 fill:#231F20,stroke:#111111,stroke-width:2px,color:#FFFFFF
   style legend fill:#FFFFFF,stroke:#232F3E,stroke-width:1px
