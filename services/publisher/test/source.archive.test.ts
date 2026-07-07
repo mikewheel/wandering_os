@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { haversineMeters, type Envelope } from '@wos/shared'
+import { haversineMeters, type Envelope, type GraphClient } from '@wos/shared'
 import {
   TripNotFoundError,
   buildSnapshotFromEnvelopes,
   createArchiveTripSource,
   createFallbackTripSource,
+  createGraphTripSource,
   type ArchiveReader,
   type TripSource,
 } from '../src/source.js'
@@ -142,6 +143,48 @@ describe('S3-archive TripSource (PRD §9.2: publishing never requires the graph)
     expect(result.assetsPublished).toBe(1)
     // cache semantics ride the objects too, not just CloudFront behaviors
     expect(writer.puts.find((p) => p.key.endsWith('live.json'))?.cacheControl).toContain('no-cache')
+  })
+
+  it('excludes meta.smoke/meta.test events from the published snapshot (archive path)', () => {
+    // A smoke note that landed inside a trip (or an integration-test event)
+    // must never reach data.json — the archive keeps it, the publish drops it.
+    const trip = 'test-smoke-1'
+    const withSmoke = [
+      makeEnvelope({ eventId: eid(30), type: 'trip_start', tripId: trip, text: 'Smoke · Jul 2026', createdAt: at(0) }),
+      makeEnvelope({ eventId: eid(31), type: 'note', tripId: trip, text: 'real note', createdAt: at(60) }),
+      makeEnvelope({ eventId: eid(32), type: 'note', tripId: trip, text: 'wos smoke test — safe to delete', createdAt: at(90), meta: { smoke: true } }),
+      makeEnvelope({ eventId: eid(33), type: 'bot_reply', tripId: trip, text: '@bot reply to smoke', createdAt: at(120), meta: { test: true, replyTo: eid(32) } }),
+      makeEnvelope({ eventId: eid(34), type: 'trip_end', tripId: trip, createdAt: at(600) }),
+    ]
+    const snapshot = buildSnapshotFromEnvelopes(trip, withSmoke)
+    const ids = snapshot.events.map((e) => e.id)
+    expect(ids).toContain(eid(31))
+    expect(ids).not.toContain(eid(32)) // meta.smoke withheld
+    expect(ids).not.toContain(eid(33)) // meta.test withheld
+    // totalEvents (stats.events) counts only the published events, not the test ones
+    expect(snapshot.totalEvents).toBe(3)
+  })
+
+  it('the graph trip source withholds test-flagged nodes on every subquery', async () => {
+    // The graph-path twin of the archive filter: graph-writer stamps e.test on
+    // smoke/test events, and every trip subquery (events, track, meters, stays,
+    // count) excludes them with `NOT coalesce(<node>.test, false)`.
+    const queries: string[] = []
+    const graph: GraphClient = {
+      read: async (cypher: string) => {
+        queries.push(cypher)
+        // first read is the trip header — return a row so load() proceeds
+        return queries.length === 1 ? [{ name: 'T', status: 'archived', endedAt: at(600) }] : []
+      },
+      transaction: async () => {
+        throw new Error('read-only')
+      },
+      close: async () => {},
+    }
+    await createGraphTripSource(graph).load('test-graph-1')
+    const filtered = queries.filter((q) => /coalesce\((\w+)\.test, false\)/.test(q))
+    // track, meters, stays, events, count — all five node-scanning subqueries
+    expect(filtered).toHaveLength(5)
   })
 
   it('buildSnapshotFromEnvelopes derives days across the trip-local calendar', () => {

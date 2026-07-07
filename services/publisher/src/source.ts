@@ -2,6 +2,7 @@ import {
   envelopeSchema,
   geoOf,
   haversineMeters,
+  isTestEvent,
   type Envelope,
   type GraphClient,
   type Logger,
@@ -99,20 +100,27 @@ export function createGraphTripSource(graph: GraphClient): TripSource {
       )
       if (!trip) throw new TripNotFoundError(tripId)
 
+      // `WHERE NOT coalesce(e.test, false)` excludes CI/deploy smoke and
+      // integration-test events (graph-writer stamps `test: true`) from every
+      // published surface — the graph-path twin of the archive-path
+      // isTestEvent filter (§9.2). Test events stay in the graph and archive
+      // (rebuildable, get_event-able); they just never publish.
       const trackRows = await graph.read(
         `MATCH (t:Trip {tripId:$tripId})-[:INCLUDES]->(g:Geo)
-         WHERE NOT g:Stay
+         WHERE NOT g:Stay AND NOT coalesce(g.test, false)
          WITH g ORDER BY g.t, g.seq
          RETURN g.lat AS lat, g.lon AS lon, g.t AS t`,
         { tripId },
       )
       const [meters] = await graph.read(
-        `MATCH (t:Trip {tripId:$tripId})-[:INCLUDES]->(:Geo)-[r:TRACK]->(:Geo)
+        `MATCH (t:Trip {tripId:$tripId})-[:INCLUDES]->(a:Geo)-[r:TRACK]->(b:Geo)
+         WHERE NOT coalesce(a.test, false) AND NOT coalesce(b.test, false)
          RETURN coalesce(sum(r.meters), 0.0) AS meters`,
         { tripId },
       )
       const stayRows = await graph.read(
         `MATCH (t:Trip {tripId:$tripId})-[:INCLUDES]->(s:Stay)
+         WHERE NOT coalesce(s.test, false)
          WITH s ORDER BY s.t
          RETURN s.lat AS lat, s.lon AS lon, s.createdAt AS createdAt,
                 s.durationMin AS durationMin`,
@@ -120,7 +128,7 @@ export function createGraphTripSource(graph: GraphClient): TripSource {
       )
       const eventRows = await graph.read(
         `MATCH (t:Trip {tripId:$tripId})-[:INCLUDES]->(e:Event)
-         WHERE e.type IN $types
+         WHERE e.type IN $types AND NOT coalesce(e.test, false)
          OPTIONAL MATCH (e)-[:AT]->(g:Geo)
          OPTIONAL MATCH (e)-[:REPLIES_TO]->(q:Event)
          WITH e, g, q ORDER BY e.t, e.seq
@@ -131,7 +139,9 @@ export function createGraphTripSource(graph: GraphClient): TripSource {
         { tripId, types: [...PUBLISHED_EVENT_TYPES] },
       )
       const [count] = await graph.read(
-        `MATCH (t:Trip {tripId:$tripId})-[:INCLUDES]->(e:Event) RETURN count(e) AS n`,
+        `MATCH (t:Trip {tripId:$tripId})-[:INCLUDES]->(e:Event)
+         WHERE NOT coalesce(e.test, false)
+         RETURN count(e) AS n`,
         { tripId },
       )
 
@@ -208,7 +218,12 @@ export function buildSnapshotFromEnvelopes(
   all: Envelope[],
 ): TripSnapshot {
   const envelopes = all
-    .filter((env) => env.tripId === tripId)
+    // Withhold CI/deploy smoke + integration-test artifacts from every
+    // published surface (§9.2) — the archive-path twin of the graph query's
+    // `WHERE NOT coalesce(e.test, false)`. They stay in the archive (this is a
+    // read-time filter, not a write-time drop), so `just replay` and get_event
+    // still see them; they just never publish.
+    .filter((env) => env.tripId === tripId && !isTestEvent(env))
     .sort((a, b) => {
       const dt = Date.parse(a.createdAt) - Date.parse(b.createdAt)
       return dt !== 0 ? dt : seqOf(a) < seqOf(b) ? -1 : seqOf(a) > seqOf(b) ? 1 : 0
@@ -336,7 +351,13 @@ export interface StraySource {
  */
 export function strayEventsFromEnvelopes(all: Envelope[]): StrayEvent[] {
   return all
-    .filter((env) => env.tripId === null && PUBLISHED_TYPE_SET.has(env.type))
+    // isTestEvent excludes the untripped smoke notes + their @bot replies that
+    // resurface on any archive-sourced atlas rebuild (they cleaned up the
+    // ledger/graph but never the permanent archive). The graph stray query
+    // does the same with `WHERE NOT coalesce(e.test, false)`.
+    .filter(
+      (env) => env.tripId === null && PUBLISHED_TYPE_SET.has(env.type) && !isTestEvent(env),
+    )
     .sort((a, b) => {
       const dt = Date.parse(a.createdAt) - Date.parse(b.createdAt)
       return dt !== 0 ? dt : seqOf(a) < seqOf(b) ? -1 : seqOf(a) > seqOf(b) ? 1 : 0
@@ -365,7 +386,7 @@ export function createGraphStraySource(graph: GraphClient): StraySource {
     async loadStrays() {
       const rows = await graph.read(
         `MATCH (e:Event)
-         WHERE e.type IN $types
+         WHERE e.type IN $types AND NOT coalesce(e.test, false)
          OPTIONAL MATCH (t:Trip)-[:INCLUDES]->(e)
          WITH e, t WHERE t IS NULL
          WITH e ORDER BY e.t, e.seq

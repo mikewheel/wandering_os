@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { Envelope, GraphClient } from '@wos/shared'
 import { atlasSchema, type PublishedAsset } from '../src/schema.js'
 import {
+  buildSnapshotFromEnvelopes,
   createArchiveStraySource,
   createArchiveTripLister,
   createFallbackStraySource,
@@ -65,6 +66,28 @@ describe('stray sources (untripped events, PUBLISHED_EVENT_TYPES only)', () => {
     expect(rows.map((r) => r.id)).toEqual([eid(1)])
   })
 
+  it('strayEventsFromEnvelopes drops meta.smoke/meta.test strays (the leaking smoke artifacts)', () => {
+    // The exact bug: `just publish --atlas --from-archive` resurfaced smoke
+    // notes ("wos smoke test — safe to delete") + their @bot replies from the
+    // permanent archive. They must never become atlas strays.
+    const rows = strayEventsFromEnvelopes([
+      strayNote(1),
+      strayNote(2, { text: 'wos smoke test — safe to delete', meta: { smoke: true } }),
+      makeEnvelope({ eventId: eid(9), type: 'bot_reply', tripId: null, text: 'reply to smoke', createdAt: at(180), meta: { test: true } }),
+    ])
+    expect(rows.map((r) => r.id)).toEqual([eid(1)])
+  })
+
+  it('the archive stray source withholds smoke artifacts end-to-end', async () => {
+    const source = createArchiveStraySource(
+      memoryReader([
+        strayNote(1),
+        strayNote(2, { meta: { smoke: true } }),
+      ]),
+    )
+    expect((await source.loadStrays()).map((r) => r.id)).toEqual([eid(1)])
+  })
+
   it('the graph source reads standalone Event nodes (no incoming INCLUDES)', async () => {
     const queries: { cypher: string; params: unknown }[] = []
     const graph: GraphClient = {
@@ -92,6 +115,8 @@ describe('stray sources (untripped events, PUBLISHED_EVENT_TYPES only)', () => {
       { id: eid(1), type: 'note', t: at(60), text: 'stray 1', lat: 37.7833, lon: -122.4021, s3Key: null },
     ])
     expect(queries[0]!.cypher).toContain('INCLUDES')
+    // graph path withholds test-flagged nodes (graph-writer stamps e.test)
+    expect(queries[0]!.cypher).toContain('NOT coalesce(e.test, false)')
     expect(queries[0]!.params).toMatchObject({ types: expect.arrayContaining(['note', 'photo']) })
     expect((queries[0]!.params as { types: string[] }).types).not.toContain('llm_exchange')
   })
@@ -340,5 +365,35 @@ describe('rebuildAtlas (CLI backfill)', () => {
       throw new Error('ledger read throttled')
     }
     await expect(rebuildAtlas(ports)).rejects.toThrow('ledger read throttled')
+  })
+
+  it('an atlas rebuilt from archive envelopes that include a meta.smoke note yields 0 strays for it', async () => {
+    // The reported bug, verbatim: `just publish --atlas --from-archive` built
+    // the homepage atlas from the permanent archive and picked up 12 untripped
+    // smoke artifacts (meta.smoke=true note + its @bot reply). Rebuilding must
+    // now drop them.
+    const envelopes = [
+      makeEnvelope({ eventId: eid(10), type: 'trip_start', tripId: 'test-a', text: 'A · Jul 2026', createdAt: at(0) }),
+      makeEnvelope({ eventId: eid(11), type: 'note', tripId: 'test-a', text: 'inside', createdAt: at(40) }),
+      strayNote(1), // a genuine untripped note — survives
+      strayNote(2, { text: 'wos smoke test — safe to delete', meta: { smoke: true } }),
+      makeEnvelope({ eventId: eid(9), type: 'bot_reply', tripId: null, text: 'reply to smoke', createdAt: at(200), meta: { test: true } }),
+    ]
+    const reader = memoryReader(envelopes)
+    const writer = memoryWebWriter()
+    const result = await rebuildAtlas({
+      trips: createArchiveTripLister(reader),
+      source: { load: async (tripId: string) => buildSnapshotFromEnvelopes(tripId, envelopes) },
+      strays: createArchiveStraySource(reader),
+      loadZones: async () => [],
+      assets: { publishPhoto: async () => null },
+      writer,
+      isTripHidden: async () => false,
+    })
+    expect(result).toEqual({ trips: 1, strays: 1 }) // only the genuine stray
+    const atlas = atlasSchema.parse(writer.files.get(ATLAS_KEY))
+    expect(atlas.strays.map((s) => s.eventId)).toEqual([eid(1)])
+    // and the smoke text never made it into the published file
+    expect(JSON.stringify(atlas)).not.toContain('safe to delete')
   })
 })
