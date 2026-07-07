@@ -48,22 +48,74 @@ const liveBody = (status: string) => ({
   billing: status === READY ? 'idle' : 'live',
 })
 
+/** The MSF property group JobConfig.java reads its Kafka config from. */
+const FLINK_PROPERTY_GROUP = 'wos.flink'
+/** The value both SASL props were seeded with before PR #44 wired secret.arn. */
+const PLACEHOLDER_SASL = 'set-after-confluent-signup'
+
+/** DescribeApplication distilled to what this route branches on. */
+interface AppInfo {
+  status: string
+  /** The wos.flink PropertyMap; empty when the config could not be read. */
+  flinkProps: Record<string, string>
+}
+
+/**
+ * Config-level Confluent preflight, mirroring tools/bin/live-up.sh: refuse to
+ * start (and bill for) a job whose credentials are visibly broken. Returns a
+ * short reason, or undefined when the config looks startable.
+ *
+ * Fails OPEN when the property map is empty — an unreadable config must not
+ * block a legitimate start (this route never had the check before). It catches
+ * the placeholder generations; it can NOT catch a stale JAR that ignores
+ * secret.arn and silently falls back to PLAINTEXT (that skew is invisible from
+ * the control plane) — the stop-side force fallback is the safety net for that.
+ */
+const confluentCredProblem = (props: Record<string, string>): string | undefined => {
+  if (Object.keys(props).length === 0) return undefined
+  if (Object.values(props).some((v) => v.includes(PLACEHOLDER_SASL))) {
+    return 'the Flink app still carries placeholder SASL properties — dispatch backend-deploy + flink-deploy first'
+  }
+  const configured = (props['secret.arn'] ?? '') !== '' || (props['sasl.username'] ?? '') !== ''
+  if (!configured) {
+    return 'the Flink app has no Confluent credentials configured (no secret.arn) — check the Flink stack deploy'
+  }
+  return undefined
+}
+
 export function createLiveHandler(deps: LiveDeps) {
-  const describeStatus = async (): Promise<string> => {
+  const describeApp = async (): Promise<AppInfo> => {
     const res = await deps.kda.send(
       new DescribeApplicationCommand({ ApplicationName: deps.env.appName }),
     )
-    return res.ApplicationDetail?.ApplicationStatus ?? 'UNKNOWN'
+    const detail = res.ApplicationDetail
+    const group =
+      detail?.ApplicationConfigurationDescription?.EnvironmentPropertyDescriptions?.PropertyGroupDescriptions?.find(
+        (g) => g.PropertyGroupId === FLINK_PROPERTY_GROUP,
+      )
+    return {
+      status: detail?.ApplicationStatus ?? 'UNKNOWN',
+      flinkProps: group?.PropertyMap ?? {},
+    }
   }
 
-  const startLive = async (status: string): Promise<ApiResult> => {
-    if (status === RUNNING || status === STARTING) {
+  const startLive = async (app: AppInfo): Promise<ApiResult> => {
+    if (app.status === RUNNING || app.status === STARTING) {
       // Already up (or on its way) — idempotent, and crucially no second
       // start-application so a double-tap can't double-provision.
-      return json(200, liveBody(status))
+      return json(200, liveBody(app.status))
     }
-    if (status !== READY) {
-      return error(409, `live mode is ${status.toLowerCase()} — wait for it to settle, then retry`)
+    if (app.status !== READY) {
+      return error(
+        409,
+        `live mode is ${app.status.toLowerCase()} — wait for it to settle, then retry`,
+      )
+    }
+    // Preflight the Confluent credentials before provisioning KPUs — refuse a
+    // start that could only crash-loop (and bill). Mirrors tools/bin/live-up.sh.
+    const credProblem = confluentCredProblem(app.flinkProps)
+    if (credProblem) {
+      return error(409, `live mode can't start — ${credProblem}`)
     }
     // Restore from the latest savepoint when one exists (no topic reprocessing);
     // otherwise start fresh from EARLIEST. Mirrors tools/bin/live-up.sh.
@@ -97,11 +149,31 @@ export function createLiveHandler(deps: LiveDeps) {
     // Force:false = graceful stop; MSF takes a savepoint first so the next
     // start restores state instead of reprocessing the whole topic. Mirrors
     // `--no-force` in tools/bin/live-down.sh.
-    await deps.kda.send(
-      new StopApplicationCommand({ ApplicationName: deps.env.appName, Force: false }),
-    )
-    log.info('live stop requested (graceful, savepoint)')
-    return json(202, liveBody(STOPPING))
+    try {
+      await deps.kda.send(
+        new StopApplicationCommand({ ApplicationName: deps.env.appName, Force: false }),
+      )
+      log.info('live stop requested (graceful, savepoint)')
+      return json(202, liveBody(STOPPING))
+    } catch (err) {
+      // A graceful stop snapshots first, and MSF rejects that with
+      // InvalidApplicationConfigurationException when the job is crash-looping
+      // ("currently experiencing downtime") — it can't snapshot a job that
+      // never stays healthily RUNNING. Without a fallback the off-switch is
+      // useless exactly when it is needed most, so force-stop instead. No
+      // savepoint is taken, but a crash-looping job has no clean state worth
+      // keeping — this is precisely the wall `just live-down` hit, which is why
+      // the incident needed a hand-run --force. Any other error is real: rethrow
+      // so the outer handler maps it (ResourceInUseException → 409, etc.).
+      if ((err instanceof Error ? err.name : '') !== 'InvalidApplicationConfigurationException') {
+        throw err
+      }
+      log.warn('graceful stop rejected (cannot snapshot); forcing stop', { err })
+      await deps.kda.send(
+        new StopApplicationCommand({ ApplicationName: deps.env.appName, Force: true }),
+      )
+      return json(202, { ...liveBody(STOPPING), forced: true })
+    }
   }
 
   return async (event: APIGatewayProxyEventV2): Promise<ApiResult> => {
@@ -111,7 +183,7 @@ export function createLiveHandler(deps: LiveDeps) {
       if (token.role !== 'owner') return error(403, 'live mode is owner-only')
 
       const method = event.requestContext.http.method
-      if (method === 'GET') return json(200, liveBody(await describeStatus()))
+      if (method === 'GET') return json(200, liveBody((await describeApp()).status))
       if (method !== 'POST') {
         return error(405, 'use GET to read live status or POST {"desired":"on"|"off"} to change it')
       }
@@ -127,8 +199,8 @@ export function createLiveHandler(deps: LiveDeps) {
         return error(400, 'body must be {"desired":"on"} or {"desired":"off"}')
       }
 
-      const status = await describeStatus()
-      return desired === 'on' ? await startLive(status) : await stopLive(status)
+      const app = await describeApp()
+      return desired === 'on' ? await startLive(app) : await stopLive(app.status)
     } catch (err) {
       // Map the KDA SDK's typed errors to something actionable — the laptop
       // scripts this route replaces printed "app not found — deploy it first",
