@@ -85,6 +85,17 @@ struct PrivacyZonesView: View {
                     }
                     Marker(zone.name, systemImage: zone.kind.systemImage, coordinate: coordinate)
                         .tint(.red)
+                    // Decoy dot: where masked captures resolve to (maskTo),
+                    // shown relative to the boundary. Drop zones have none.
+                    if let decoy = zone.maskCoordinate {
+                        Annotation(zone.maskTo?.name ?? "Decoy", coordinate: decoy) {
+                            Circle()
+                                .fill(.blue)
+                                .frame(width: 12, height: 12)
+                                .overlay(Circle().stroke(.white, lineWidth: 1.5))
+                        }
+                        .annotationTitles(.hidden)
+                    }
                 }
             }
             .gesture(
