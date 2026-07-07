@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest'
 import {
   normalizeEnvelope,
   geoOf,
+  isTestEvent,
   isBotTrigger,
   isBotEvent,
   localDayOf,
@@ -242,6 +243,40 @@ describe('bot trigger (PRD §3.4)', () => {
     }
     expect(isBotEvent(reply)).toBe(false)
     expect(isBotEvent({ ...reply, type: 'note' })).toBe(true)
+  })
+})
+
+describe('isTestEvent — internal smoke/test artifacts (never friend-facing)', () => {
+  const base: Envelope = {
+    schema: 1,
+    eventId: '0197d2a6-aaaa-4bbb-8ccc-ddddeeeeffff',
+    type: 'note',
+    createdAt: '2026-07-04T16:00:00.000Z',
+    tzOffsetMin: null,
+    tripId: null,
+    streamSessionId: null,
+    text: 'wos smoke test — safe to delete',
+    meta: {},
+  }
+
+  it('flags the CI/deploy smoke shape (meta.smoke === true)', () => {
+    expect(isTestEvent({ ...base, meta: { smoke: true } })).toBe(true)
+  })
+
+  it('flags integration-test events (meta.test === true) even without smoke', () => {
+    expect(isTestEvent({ ...base, meta: { test: true } })).toBe(true)
+  })
+
+  it('is false for a normal event with no test flags', () => {
+    expect(isTestEvent(base)).toBe(false)
+    expect(isTestEvent({ ...base, meta: { characterCount: 12 } })).toBe(false)
+  })
+
+  it('treats only the boolean `true` as flagged — never a truthy string/number', () => {
+    // meta values are arbitrary JSON; a stray "true" string or 1 must not flag.
+    expect(isTestEvent({ ...base, meta: { smoke: 'true' } })).toBe(false)
+    expect(isTestEvent({ ...base, meta: { test: 1 } })).toBe(false)
+    expect(isTestEvent({ ...base, meta: { smoke: false, test: false } })).toBe(false)
   })
 })
 

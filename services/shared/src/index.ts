@@ -17,6 +17,7 @@ export {
   EnvelopeError,
   normalizeEnvelope,
   geoOf,
+  isTestEvent,
   isBotTrigger,
   isBotEvent,
   localDayOf,

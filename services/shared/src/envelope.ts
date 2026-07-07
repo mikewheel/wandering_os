@@ -115,6 +115,22 @@ export function geoOf(env: Envelope): GeoPoint | null {
   }
 }
 
+/**
+ * The single source of truth for "this event is an internal test/smoke
+ * artifact" — CI/deploy smoke events (`meta.smoke: true`) and integration-test
+ * events (`meta.test: true`). Such events flow through the whole pipeline
+ * (Kafka → archiver → graph-writer) and stay in the permanent S3 archive like
+ * any other event — the archive is the permanent record — but they must never
+ * appear on any friend-facing surface (published trip pages, the atlas,
+ * live.json, MCP browsing/query tools). The exclusion is orthogonal to
+ * PUBLISHED_EVENT_TYPES: a test `note` is a normally-published type that is
+ * withheld only because it is a test. Direct `get_event` by id still returns
+ * these — the post-deploy smoke asserts on it (PRD §15).
+ */
+export function isTestEvent(env: Envelope): boolean {
+  return env.meta.smoke === true || env.meta.test === true
+}
+
 /** Text starts with `@bot`, case-insensitive (PRD §3.4). */
 export function isBotTrigger(text: string | null | undefined): boolean {
   return typeof text === 'string' && /^\s*@bot\b/i.test(text)
