@@ -20,7 +20,7 @@ jobs:
     # CI only, no signing — device deploys are local via tools/flash.sh (PRD §13).
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: select the newest installed Xcode (FoundationModels needs the iOS 26 SDK)
         run: sudo xcode-select -s "$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)"
 
