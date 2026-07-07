@@ -9,6 +9,11 @@
 # If the device auto-detection misfires (devicectl columns shift between Xcode
 # versions), run `xcrun devicectl list devices`, copy the UDID, and
 # `export WOS_DEVICE=<udid>`.
+#
+# To build with a non-default Xcode (e.g. the Xcode 27 beta for iOS 27 /
+# Foundation Models), set `export WOS_XCODE=/Applications/Xcode-beta.app`. It
+# scopes the toolchain to this build only, leaving your `xcode-select` default
+# untouched.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."   # repo root, so the script works from anywhere
@@ -16,6 +21,17 @@ cd "$(dirname "$0")/.."   # repo root, so the script works from anywhere
 SCHEME=BasicEventProducer
 PROJ=app/BasicEventProducer.xcodeproj
 CONFIG=${1:-Release}
+
+# Optional: point every xcrun/xcodebuild below at a specific Xcode. WOS_XCODE
+# accepts either the .app bundle or its Developer dir; a DEVELOPER_DIR you have
+# already exported is used as-is.
+if [ -n "${WOS_XCODE:-}" ]; then
+  case "${WOS_XCODE%/}" in
+    *.app) export DEVELOPER_DIR="${WOS_XCODE%/}/Contents/Developer" ;;
+    *)     export DEVELOPER_DIR="${WOS_XCODE%/}" ;;
+  esac
+fi
+[ -n "${DEVELOPER_DIR:-}" ] && echo "→ toolchain: $(xcrun xcodebuild -version 2>/dev/null | head -1) ($DEVELOPER_DIR)"
 
 DEVICE=${WOS_DEVICE:-$(xcrun devicectl list devices 2>/dev/null \
   | awk '/iPhone/ && /connected/ {print; exit}' \
