@@ -59,4 +59,20 @@ final class PrivacyZoneMapOverlayTests: XCTestCase {
             XCTAssertTrue(ZoneFilter.pointInZone(lat: coord.latitude, lon: coord.longitude, zone: z))
         }
     }
+
+    // MARK: decoy dot (maskTo → map coordinate)
+
+    func testMaskZoneExposesDecoyCoordinate() throws {
+        let mask = PrivacyZone.MaskPoint(lat: 42.36664, lon: -71.06196, name: "North Station")
+        let z = PrivacyZone(name: "West End", lat: 42.3651, lon: -71.0645,
+                            radiusM: 800, kind: .home, polygon: ring, maskTo: mask)
+        let decoy = try XCTUnwrap(z.maskCoordinate)
+        XCTAssertEqual(decoy.latitude, 42.36664, accuracy: 1e-12)
+        XCTAssertEqual(decoy.longitude, -71.06196, accuracy: 1e-12)
+    }
+
+    func testDropZoneHasNoDecoyCoordinate() {
+        // No maskTo → no dot to draw.
+        XCTAssertNil(zone(polygon: ring).maskCoordinate)
+    }
 }

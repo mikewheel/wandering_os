@@ -12,4 +12,10 @@ extension PrivacyZone {
               ring.allSatisfy({ $0.count >= 2 }) else { return nil }
         return ring.map { CLLocationCoordinate2D(latitude: $0[1], longitude: $0[0]) }
     }
+
+    /// The decoy point (`maskTo`) as a map coordinate, for the "resolves here"
+    /// dot on the zone map; `nil` for drop zones (nothing to relocate to).
+    var maskCoordinate: CLLocationCoordinate2D? {
+        maskTo.map { CLLocationCoordinate2D(latitude: $0.lat, longitude: $0.lon) }
+    }
 }
