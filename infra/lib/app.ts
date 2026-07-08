@@ -56,6 +56,6 @@ export function makeApp(context: Record<string, unknown> = {}, env?: Environment
   const api = new ApiStack(app, 'WosApiStack', { config, core, bus, dns, web, env })
   const bot = new BotStack(app, 'WosBotStack', { config, core, bus, graph, api, env })
   const flink = new FlinkStack(app, 'WosFlinkStack', { config, core, bus, env })
-  const ci = new CiStack(app, 'WosCiStack', { config, env, core })
+  const ci = new CiStack(app, 'WosCiStack', { config, env, core, graph })
   return { app, dns, core, bus, api, graph, mcp, bot, web, flink, ci }
 }

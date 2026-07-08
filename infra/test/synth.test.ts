@@ -543,6 +543,32 @@ describe('CI smoke permissions (PRD §15 post-deploy smoke)', () => {
     expect(resource).toContain('events/*')
     expect(resource).not.toContain('"*"')
   })
+
+  it('the smoke can read the AuraDB secret to DETACH DELETE its graph node, and nothing wider', () => {
+    // The resolve-graph-creds deploy step reads the AuraSecret AS this role to
+    // hand smoke.ts the bolt uri/user/password for its DETACH DELETE. Without
+    // this grant the step WARNed + skipped and leaked a :Synthetic smoke node
+    // into the prod graph (2026-07-08). Least privilege: GetSecretValue only,
+    // scoped to the one WosGraphStack secret — no DescribeSecret, no wildcard.
+    const policies = templates.ci!.findResources('AWS::IAM::Policy')
+    const statements = Object.values(policies).flatMap(
+      (p) => p.Properties.PolicyDocument.Statement as { Action: unknown; Resource: unknown }[],
+    )
+    const secretReads = statements.filter((s) =>
+      (Array.isArray(s.Action) ? s.Action : [s.Action]).some(
+        (a) => typeof a === 'string' && a.startsWith('secretsmanager:'),
+      ),
+    )
+    expect(secretReads).toHaveLength(1)
+    const actions = (
+      Array.isArray(secretReads[0]!.Action) ? secretReads[0]!.Action : [secretReads[0]!.Action]
+    ) as string[]
+    expect(actions.sort()).toEqual(['secretsmanager:GetSecretValue'])
+    // scoped to the cross-stack AuraSecret ARN, never a wildcard
+    const resource = JSON.stringify(secretReads[0]!.Resource)
+    expect(resource).not.toContain('"*"')
+    expect(resource).toContain('AuraSecret')
+  })
 })
 
 describe('public MCP endpoint output (CI smoke target)', () => {
