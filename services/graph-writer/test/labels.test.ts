@@ -79,6 +79,16 @@ describe('label taxonomy (PRD §3.3)', () => {
   it('WB-9 chapters are :Note:Derived', () => {
     expect(labelsFor({ ...base, meta: { chapter: true } })).toEqual(['Event', 'Note', 'Derived'])
   })
+
+  it('a synthetic (smoke) event gets the :Synthetic label; a normal note does not', () => {
+    // The post-deploy smoke's `meta.smoke:true` is the ONLY marker that a node
+    // is synthetic — labelling it here is what lets every friend-facing query
+    // exclude it with `AND NOT e:Synthetic` (openCypher common subset).
+    expect(labelsFor({ ...base, meta: { smoke: true } })).toEqual(['Event', 'Note', 'Synthetic'])
+    expect(labelsFor(base)).not.toContain('Synthetic')
+    // `smoke:false` / non-boolean truthies must NOT mark it synthetic.
+    expect(labelsFor({ ...base, meta: { smoke: false } })).not.toContain('Synthetic')
+  })
 })
 
 describe('node properties (PRD §6.1)', () => {

@@ -302,6 +302,34 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('MCP tools against a se
     }
   })
 
+  it('a synthetic (smoke) event never surfaces on a friend-facing tool', async () => {
+    // Seed an untripped `meta.smoke:true` note through the REAL writer (so it
+    // gets the :Synthetic label) — the exact shape the post-deploy smoke
+    // produces — then assert it is excluded from where_at's cross-trip event
+    // ranking even when it is the nearest-in-time event.
+    const smokeId = eid(9199)
+    const smoke = makeEnvelope({
+      eventId: smokeId,
+      type: 'note',
+      tripId: null,
+      createdAt: at(140), // right next to noteInZone — would otherwise rank near
+      text: 'wos smoke test — safe to delete',
+      meta: { smoke: true },
+    })
+    const ports = harness.makePorts()
+    expect(await writeEnvelope(smoke, ports)).toBe('graphed')
+    try {
+      const result = (await call('where_at', { iso_time: at(140) })) as {
+        nearbyEvents: Record<string, unknown>[]
+      }
+      expect(result.nearbyEvents.map((e) => e.eventId)).not.toContain(smokeId)
+    } finally {
+      await harness.graph.transaction(async (run) => {
+        await run(`MATCH (e:Event {eventId:$id}) DETACH DELETE e`, { id: smokeId })
+      })
+    }
+  })
+
   it('where_at rejects garbage time input with a friendly error', async () => {
     const result = await callRaw('where_at', { iso_time: 'last tuesday-ish' })
     expect(result.isError).toBe(true)

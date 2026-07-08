@@ -105,6 +105,16 @@ export async function cleanup(
       await run(`MATCH (e:Event {eventId:$id}) DETACH DELETE e`, { id: deps.eventId })
     })
     await graph.close()
+  } else if (process.env.WOS_MCP_URL) {
+    // The MCP assertion just confirmed the node EXISTS in the graph, but with
+    // no graph creds the DETACH DELETE above is skipped — the smoke node
+    // persists (2026-07-08 incident: leaked `note` strays reached the public
+    // atlas + MCP). A skipped delete must be loud, not silent.
+    log.warn(
+      '! graph node NOT deleted (WOS_GRAPH_URI unset) — smoke node persists in ' +
+        'the graph; wire graph creds into the smoke env (WOS_GRAPH_SECRET_ARN or ' +
+        'WOS_GRAPH_URI/USER/PASSWORD) so cleanup can DETACH DELETE it',
+    )
   }
 
   // Delete our own archive object (falling back to the archiver's key scheme

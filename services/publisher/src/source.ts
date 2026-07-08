@@ -336,7 +336,9 @@ export interface StraySource {
  */
 export function strayEventsFromEnvelopes(all: Envelope[]): StrayEvent[] {
   return all
-    .filter((env) => env.tripId === null && PUBLISHED_TYPE_SET.has(env.type))
+    // Synthetic (smoke) events are `meta.smoke:true` — never publish them,
+    // so `publish --from-archive` also excludes any leaked post-deploy smoke.
+    .filter((env) => env.tripId === null && env.meta.smoke !== true && PUBLISHED_TYPE_SET.has(env.type))
     .sort((a, b) => {
       const dt = Date.parse(a.createdAt) - Date.parse(b.createdAt)
       return dt !== 0 ? dt : seqOf(a) < seqOf(b) ? -1 : seqOf(a) > seqOf(b) ? 1 : 0
@@ -364,8 +366,10 @@ export function createGraphStraySource(graph: GraphClient): StraySource {
   return {
     async loadStrays() {
       const rows = await graph.read(
+        // `AND NOT e:Synthetic` drops post-deploy smoke nodes so they never
+        // reach the public atlas (openCypher common subset — aura + neptune).
         `MATCH (e:Event)
-         WHERE e.type IN $types
+         WHERE e.type IN $types AND NOT e:Synthetic
          OPTIONAL MATCH (t:Trip)-[:INCLUDES]->(e)
          WITH e, t WHERE t IS NULL
          WITH e ORDER BY e.t, e.seq

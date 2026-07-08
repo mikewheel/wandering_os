@@ -24,7 +24,10 @@ const MODALITY: Record<CanonicalType, string> = {
 /**
  * `:Event` + modality + cross-cutting labels (§3.3): `:Geo` when the node
  * carries its own coordinates, `:Imported` for retro/backdated provenance,
- * `:Derived` for system-generated events (Flink stays, WB-9 chapters).
+ * `:Derived` for system-generated events (Flink stays, WB-9 chapters),
+ * `:Synthetic` for non-real events (the post-deploy smoke's `meta.smoke:true`).
+ * A label (not a property) so every friend-facing query can exclude it with
+ * `AND NOT e:Synthetic` in the openCypher common subset (aura + neptune).
  */
 export function labelsFor(env: Envelope): string[] {
   const labels = ['Event', MODALITY[env.type]]
@@ -33,6 +36,7 @@ export function labelsFor(env: Envelope): string[] {
     labels.push('Imported')
   }
   if (env.type === 'stay' || env.meta.chapter === true) labels.push('Derived')
+  if (env.meta.smoke === true) labels.push('Synthetic')
   return labels
 }
 

@@ -25,6 +25,7 @@ beforeEach(() => {
 })
 afterEach(() => {
   delete process.env.WOS_GRAPH_URI
+  delete process.env.WOS_MCP_URL
 })
 
 describe('archiveKeyFor fallback (mirrors services/archiver/src/handler.ts)', () => {
@@ -107,5 +108,34 @@ describe('cleanup deletes ledger row + archive object (PRD §15)', () => {
         log,
       ),
     ).resolves.toBeUndefined()
+  })
+
+  it('WARNs loudly when the graph node was asserted via MCP but no graph creds delete it', async () => {
+    // The deploy job wires WOS_MCP_URL (so the smoke asserts the node exists)
+    // but NOT the graph creds — so the DETACH DELETE is skipped and the smoke
+    // node persists in the graph. That skip must be observable, not silent.
+    ddbMock.on(DeleteCommand).resolves({})
+    s3Mock.on(DeleteObjectCommand).resolves({})
+    delete process.env.WOS_GRAPH_URI
+    process.env.WOS_MCP_URL = 'https://mcp.example'
+    const warnings: string[] = []
+    await cleanup(
+      { ddb, s3, ledgerTable: table, archiveBucket: bucket, eventId, createdAt },
+      { info: () => {}, warn: (m) => warnings.push(m) },
+    )
+    expect(warnings.join('\n')).toMatch(/graph node NOT deleted.*WOS_GRAPH_URI/i)
+  })
+
+  it('does NOT warn about the graph when MCP was not used either', async () => {
+    ddbMock.on(DeleteCommand).resolves({})
+    s3Mock.on(DeleteObjectCommand).resolves({})
+    delete process.env.WOS_GRAPH_URI
+    delete process.env.WOS_MCP_URL
+    const warnings: string[] = []
+    await cleanup(
+      { ddb, s3, ledgerTable: table, archiveBucket: bucket, eventId, createdAt },
+      { info: () => {}, warn: (m) => warnings.push(m) },
+    )
+    expect(warnings.join('\n')).not.toMatch(/graph node NOT deleted/i)
   })
 })
