@@ -9,6 +9,10 @@ const archived = JSON.parse(readFileSync(join(fixturesDir, 'sf-archived', 'data.
 const live = JSON.parse(readFileSync(join(fixturesDir, 'sf-live', 'data.json'), 'utf8')) as TripData
 
 test('live mode: follow → scrub back → detach → "Jump to live" reattaches', async ({ page }) => {
+  // isEffectivelyLive (staleness.ts) retires a live trip after LIVE_MAX_AGE_MS.
+  // sf-live's lastEventAt is a fixed instant, so pin the clock just after it to
+  // keep the fixture inside the live window.
+  await page.clock.setFixedTime(new Date('2026-07-02T16:45:41.886Z'))
   await page.goto('/?trip=fixtures/sf-live')
 
   const head = live.events.length
@@ -76,7 +80,10 @@ test('deep link #e=<eventId> restores the event card and map position', async ({
 })
 
 test('staleness banner renders for a stale live fixture', async ({ page }) => {
-  // sf-live's lastEventAt is a fixed past instant, so it is always > 15 min stale.
+  // Pin ~30 min after sf-live's fixed lastEventAt: past the 15-min staleness
+  // caption threshold but within the live-retire ceiling (LIVE_MAX_AGE_MS) —
+  // the "stale but still live" window this test asserts.
+  await page.clock.setFixedTime(new Date('2026-07-02T17:13:41.886Z'))
   await page.goto('/?trip=fixtures/sf-live')
   const banner = page.getByTestId('staleness-banner')
   await expect(banner).toBeVisible()

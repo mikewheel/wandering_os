@@ -6,6 +6,21 @@
 
 export const STALE_THRESHOLD_MS = 15 * 60_000
 
+export const LIVE_MAX_AGE_MS = 6 * 60 * 60_000 // banner auto-retires after 6h of silence
+
+/** A trip counts as live only if its status is 'live' AND it was heard from within the ceiling. */
+export function isEffectivelyLive(
+  status: string,
+  lastActivityIso: string | null | undefined,
+  nowMs: number,
+): boolean {
+  if (status !== 'live') return false
+  if (!lastActivityIso) return true // no timestamp yet — never hide a genuinely-live trip
+  const last = Date.parse(lastActivityIso)
+  if (Number.isNaN(last)) return true // unparseable — same
+  return nowMs - last <= LIVE_MAX_AGE_MS
+}
+
 export function formatAgo(deltaMs: number): string {
   const totalMin = Math.floor(deltaMs / 60_000)
   const days = Math.floor(totalMin / 1440)
