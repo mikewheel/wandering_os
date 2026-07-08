@@ -47,6 +47,7 @@ coverage/
 
 # CDK
 infra/cdk.out/
+infra/cdk-outputs.json
 cdk.context.json
 
 # Gradle / Flink

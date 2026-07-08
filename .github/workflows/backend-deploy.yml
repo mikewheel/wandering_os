@@ -51,32 +51,34 @@ jobs:
           [ "$v" = "None" ] && v=""
           case "$v" in *pending-signup*) echo "::warning::stored broker is still the signup placeholder" ;; esac
           echo "ctx=${v:+-c confluentBootstrap=$v}" >> "$GITHUB_OUTPUT"
-      - run: npx cdk deploy --all --require-approval never ${{ steps.kafka.outputs.ctx }}
+      - run: npx cdk deploy --all --require-approval never --outputs-file cdk-outputs.json ${{ steps.kafka.outputs.ctx }}
         working-directory: infra
       - name: resolve graph creds for smoke cleanup
         id: graph
+        working-directory: infra
         run: |
           # The smoke asserts its node via MCP (WOS_MCP_URL) but cleanup can only
           # DETACH DELETE it when WOS_GRAPH_URI/USER/PASSWORD are set — without
           # them the smoke node leaked onto the public atlas + MCP (2026-07-08).
-          # Resolve the AuraSecret (WosGraphStack GraphSecretArn CfnOutput) the
-          # same way the Lambdas do, and export the three plain vars smoke.ts
-          # (graphConfigFromEnv) reads. Best-effort: a missing output (e.g.
-          # graphMode=neptune) leaves them unset and cleanup WARNs loudly.
+          # Read the AuraSecret ARN from cdk's own --outputs-file (no
+          # DescribeStacks grant needed on the deploy role), then get-secret-value
+          # AS this role (WosCiStack SmokeGraphSecretRead) and export the three
+          # plain vars smoke.ts (graphConfigFromEnv) reads. Best-effort: a missing
+          # output (e.g. graphMode=neptune) leaves them unset and cleanup WARNs.
           set -euo pipefail
-          arn="$(aws cloudformation describe-stacks --stack-name WosGraphStack \
-            --query "Stacks[0].Outputs[?OutputKey=='GraphSecretArn'].OutputValue | [0]" \
-            --output text 2>/dev/null || true)"
-          if [ -z "$arn" ] || [ "$arn" = "None" ]; then
+          arn="$(jq -r '.WosGraphStack.GraphSecretArn // empty' cdk-outputs.json)"
+          if [ -z "$arn" ]; then
             echo "::warning::no GraphSecretArn output (neptune mode?) — smoke cleanup will WARN and skip the graph delete"
             exit 0
           fi
           secret="$(aws secretsmanager get-secret-value --secret-id "$arn" \
             --query SecretString --output text)"
+          # Mask the password on stdout FIRST — an ::add-mask:: routed into
+          # $GITHUB_OUTPUT is inert and would leak the password in the log.
+          echo "::add-mask::$(echo "$secret" | jq -r .password)"
           {
             echo "uri=$(echo "$secret" | jq -r .uri)"
             echo "user=$(echo "$secret" | jq -r .username)"
-            echo "::add-mask::$(echo "$secret" | jq -r .password)"
             echo "password=$(echo "$secret" | jq -r .password)"
           } >> "$GITHUB_OUTPUT"
       - name: post-deploy smoke (PRD §15)

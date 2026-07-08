@@ -5,12 +5,15 @@ import { applyStandardTags } from './tags.js'
 import { lambdaLogGroup } from './logging.js'
 import type { WosConfig } from './config.js'
 import type { CoreStack } from './core-stack.js'
+import type { GraphStack } from './graph-stack.js'
 import { MSF_APP_NAME } from './flink-stack.js'
 
 export interface CiStackProps extends StackProps {
   config: WosConfig
   /** The post-deploy smoke polls (GetItem) and cleans (DeleteItem) the ledger. */
   core: CoreStack
+  /** The smoke reads this stack's AuraDB secret to DETACH DELETE its graph node. */
+  graph: GraphStack
 }
 
 /**
@@ -97,6 +100,22 @@ export class CiStack extends Stack {
         resources: [props.core.archiveBucket.arnForObjects('events/*')],
       }),
     )
+    // The smoke's cleanup DETACH DELETEs its own graph node over bolt using the
+    // AuraDB secret (uri/user/password). The resolve-graph-creds deploy step
+    // reads that secret AS this role (before any cdk-* role) and hands the three
+    // vars to smoke.ts — without the grant the step WARNed + skipped and leaked a
+    // :Synthetic smoke node into the prod graph (2026-07-08). Read-only, scoped
+    // to the one AuraSecret. graphMode=neptune has no bolt secret (the graph is
+    // reached via IAM openCypher), so the grant is conditional on aura mode.
+    if (props.graph.graphSecret) {
+      deployRole.addToPolicy(
+        new iam.PolicyStatement({
+          sid: 'SmokeGraphSecretRead',
+          actions: ['secretsmanager:GetSecretValue'],
+          resources: [props.graph.graphSecret.secretArn],
+        }),
+      )
+    }
     deployRole.addToPolicy(
       new iam.PolicyStatement({
         sid: 'WebAndArtifactSync',
