@@ -26,9 +26,15 @@ jobs:
       - run: npm ci && npm run build --workspace web
       - name: sync + invalidate
         run: |
-          # viewer at the bucket root (defaultRootObject: index.html);
-          # published trips live under trips/* and must survive --delete
-          aws s3 sync web/dist "s3://$WOS_WEB_BUCKET/" --delete --exclude "trips/*"
+          # viewer at the bucket root (defaultRootObject: index.html). The
+          # publisher owns two prefixes that are NOT in web/dist and must
+          # survive --delete: trips/* (per-trip pages + photos + index.json)
+          # and atlas/* (the homepage atlas/data.json + atlas/assets/ stray
+          # photos, §9.7). Omitting atlas/* here deleted the homepage atlas on
+          # every web deploy (2026-07-08): the live-publisher then re-seeded a
+          # geometry-less stub from trips/index.json, so the map lost its route
+          # and stopped centering. Keep BOTH excludes.
+          aws s3 sync web/dist "s3://$WOS_WEB_BUCKET/" --delete --exclude "trips/*" --exclude "atlas/*"
           aws cloudfront create-invalidation --distribution-id "$WOS_WEB_DISTRIBUTION" --paths "/*"
         env:
           WOS_WEB_BUCKET: ${{ vars.WOS_WEB_BUCKET }}
