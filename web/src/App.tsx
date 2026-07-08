@@ -11,7 +11,7 @@ import { MAP_STYLE_KEY, readConfig, type ViewerConfig } from './config'
 import { useBrushLink } from './hooks/useBrushLink'
 import { mappedActiveIndex } from './lib/liveFeed'
 import type { MapPort } from './lib/mapPort'
-import { stalenessMessage } from './lib/staleness'
+import { isEffectivelyLive, stalenessMessage } from './lib/staleness'
 import type { LiveInfo, TripData } from './types'
 
 const POLL_MS = 30_000
@@ -38,7 +38,14 @@ function Viewer({ initial, initialLive, config }: { initial: TripData; initialLi
   const [now, setNow] = useState(() => Date.now())
   const [ownerToken, setOwnerToken] = useState<string | null>(() => loadOwnerToken())
 
-  const isLive = (liveInfo?.status ?? initial.trip.status) === 'live'
+  // Best available "last heard from" signal. When live.json 404s, liveInfo is
+  // null and lastEventAt is undefined — fall back to trip.endedAt, then the last
+  // event's timestamp — so the staleness ceiling still applies (PRD §9.3).
+  const lastActivityIso =
+    liveInfo?.lastEventAt ??
+    initial.trip.endedAt ??
+    (events.length ? events[events.length - 1]!.t : null)
+  const isLive = isEffectivelyLive(liveInfo?.status ?? initial.trip.status, lastActivityIso, now)
   const portRef = useRef<MapPort | null>(null)
   const brush = useBrushLink(events, isLive, portRef)
 

@@ -52,14 +52,19 @@ struct EndTripSheet: View {
         defer { isEnding = false }
 
         // Markers are created while the trip is still active so they carry its tripId.
+        // Trip-lifecycle markers must be delivery-reliable: use `send` (the force
+        // path) so they attempt delivery even when auto-send is off, rather than
+        // silently sitting in the outbox. A stuck-pending trip_end is what keeps the
+        // published page showing "· live now" forever (the web-side ceiling is the
+        // backstop for when delivery still fails).
         let text = summary.trimmingCharacters(in: .whitespacesAndNewlines)
         if withSummary, !text.isEmpty {
             let summaryEvent = store.create(type: .tripSummary, text: text)
-            await producer.trySend(summaryEvent)
+            await producer.send(summaryEvent)
         }
         let endEvent = store.create(type: .tripEnd)
         trips.endTrip()
-        await producer.trySend(endEvent)
+        await producer.send(endEvent)
         dismiss()
     }
 }
