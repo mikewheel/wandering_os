@@ -913,10 +913,14 @@ button:disabled {
 .atlas-trip-row {
   border-bottom: none;
 }
-.atlas-trip-row:hover,
-.atlas-stray-row:hover:not(.atlas-stray-row-static) {
-  background: rgba(236, 231, 222, 0.05);
-  border-color: var(--hairline);
+/* Hover feedback only where hover exists — on touch a :hover rule "sticks"
+   after a tap and the first tap is spent toggling it (PRD §9.7 nav bug). */
+@media (hover: hover) {
+  .atlas-trip-row:hover,
+  .atlas-stray-row:hover:not(.atlas-stray-row-static) {
+    background: rgba(236, 231, 222, 0.05);
+    border-color: var(--hairline);
+  }
 }
 .atlas-stray-row-static {
   cursor: default;
@@ -981,8 +985,10 @@ button:disabled {
   backdrop-filter: blur(6px);
   color: var(--ink);
 }
-.atlas-trip-card:hover {
-  border-bottom-color: var(--hairline);
+@media (hover: hover) {
+  .atlas-trip-card:hover {
+    border-bottom-color: var(--hairline);
+  }
 }
 .atlas-trip-card-name {
   font-family: var(--serif);
