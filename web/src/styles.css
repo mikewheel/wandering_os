@@ -464,7 +464,9 @@ button:disabled {
   min-width: 0;
   color: var(--ink);
   cursor: crosshair;
-  touch-action: none;
+  /* pan-y lets a vertical swipe scroll the page while we own horizontal scrub
+     (was `none`, which trapped the page scroll on touch). */
+  touch-action: pan-y;
   border-radius: 8px;
 }
 .rail-viewport {
@@ -485,6 +487,37 @@ button:disabled {
   font-family: var(--mono);
   font-size: 10px;
   fill: var(--ink-faint);
+}
+
+/* prev/next stepper — the granular, always-reliable nav (primary on touch,
+   where a fingertip can't land on an exact dot). 44px min target. */
+.scrubber-steps {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.9rem;
+  margin-top: 0.5rem;
+}
+.step-btn {
+  font-family: var(--mono);
+  font-size: 0.74rem;
+  letter-spacing: 0.08em;
+  min-height: 44px;
+  padding: 0.4rem 1.1rem;
+  border-radius: 8px;
+}
+.step-btn span {
+  font-size: 1.15em;
+  line-height: 1;
+}
+.step-count {
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 0.8rem;
+  letter-spacing: 0.1em;
+  color: var(--ink-dim);
+  min-width: 5ch;
+  text-align: center;
 }
 
 /* seven-segment-flavored readouts — no new fonts, just the mono stack */

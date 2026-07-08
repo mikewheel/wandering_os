@@ -113,24 +113,71 @@ describe('TimelineScrubber — interaction', () => {
     expect(onSelect).toHaveBeenLastCalledWith(2)
   })
 
-  it('context-strip clicks select by true time; rail clicks stay index-space', () => {
-    // Uneven trip: three events in two minutes, then one 40 minutes in. The
-    // rail spreads them equally (x = 16, 325.3, 634.7, 944) but the strip is
-    // true-time, so the same x means different events in the two bands.
-    const uneven: Ev[] = [
-      mkEv(0, 'trip_start'), // T0
-      { ...mkEv(1, 'photo'), t: new Date(T0 + 60_000).toISOString() }, // +1m
-      { ...mkEv(2, 'note'), t: new Date(T0 + 120_000).toISOString() }, // +2m
-      { ...mkEv(3, 'trip_end'), t: new Date(T0 + 2_400_000).toISOString() }, // +40m
-    ]
+  // Uneven trip used by the band tests: three events in two minutes, then one
+  // 40 minutes in. The rail spreads them equally (x = 16, 325.3, 634.7, 944)
+  // but the strip is true-time, so the same x means different events per band.
+  const uneven: Ev[] = [
+    mkEv(0, 'trip_start'), // T0
+    { ...mkEv(1, 'photo'), t: new Date(T0 + 60_000).toISOString() }, // +1m
+    { ...mkEv(2, 'note'), t: new Date(T0 + 120_000).toISOString() }, // +2m
+    { ...mkEv(3, 'trip_end'), t: new Date(T0 + 2_400_000).toISOString() }, // +40m
+  ]
+
+  it('mouse: context-strip clicks select by true time; rail clicks stay index-space', () => {
     const { onSelect } = renderScrubber(0, uneven)
     const slider = screen.getByRole('slider', { name: 'Timeline scrubber' })
     // Rail band (y < 36): index-space snap — x=700 is nearest dot 2 (634.7).
-    fireEvent.pointerDown(slider, { clientX: 700, clientY: 10, pointerId: 1 })
+    fireEvent.pointerDown(slider, { clientX: 700, clientY: 10, pointerType: 'mouse', pointerId: 1 })
     expect(onSelect).toHaveBeenLastCalledWith(2)
     // Strip band (y ≥ 36): time snap — x=700 ≈ T0+29.5min → the +40m event.
-    fireEvent.pointerDown(slider, { clientX: 700, clientY: 45, pointerId: 1 })
+    fireEvent.pointerDown(slider, { clientX: 700, clientY: 45, pointerType: 'mouse', pointerId: 1 })
     expect(onSelect).toHaveBeenLastCalledWith(3)
+  })
+
+  it('touch: always scrubs the index-space rail (the true-time strip is mouse-only)', () => {
+    const { onSelect } = renderScrubber(0, uneven)
+    const slider = screen.getByRole('slider', { name: 'Timeline scrubber' })
+    // Same strip-band y as the mouse case, but a touch pointer resolves by
+    // INDEX (nearest dot 2 at x=700), never the true-time +40m event — no
+    // fingertip time-bunching, the mobile "random selection" fix.
+    fireEvent.pointerDown(slider, { clientX: 700, clientY: 45, pointerType: 'touch', pointerId: 1 })
+    expect(onSelect).toHaveBeenLastCalledWith(2)
+  })
+
+  it('latches the hit band at pointer-down — a drag across the boundary never flips', () => {
+    const { onSelect } = renderScrubber(0, uneven)
+    const slider = screen.getByRole('slider', { name: 'Timeline scrubber' })
+    // Mouse down on the rail band (y=10) → index-space, dot 2.
+    fireEvent.pointerDown(slider, { clientX: 700, clientY: 10, pointerType: 'mouse', pointerId: 1 })
+    expect(onSelect).toHaveBeenLastCalledWith(2)
+    // Drag down into the strip band (y=45): the OLD code re-derived the band
+    // per move and flipped to true-time (event 3); latched, it stays dot 2.
+    fireEvent.pointerMove(slider, { clientX: 700, clientY: 45, pointerType: 'mouse', pointerId: 1 })
+    expect(onSelect).toHaveBeenLastCalledWith(2)
+  })
+
+  it('prev/next stepper steps exactly one event', () => {
+    const { onSelect } = renderScrubber(2)
+    fireEvent.click(screen.getByRole('button', { name: 'Next event' }))
+    expect(onSelect).toHaveBeenLastCalledWith(3)
+    fireEvent.click(screen.getByRole('button', { name: 'Previous event' }))
+    expect(onSelect).toHaveBeenLastCalledWith(1)
+  })
+
+  it('disables Prev at the first event', () => {
+    renderScrubber(0)
+    expect((screen.getByRole('button', { name: 'Previous event' }) as HTMLButtonElement).disabled).toBe(true)
+    expect((screen.getByRole('button', { name: 'Next event' }) as HTMLButtonElement).disabled).toBe(false)
+  })
+
+  it('disables Next at the last event', () => {
+    renderScrubber(events.length - 1)
+    expect((screen.getByRole('button', { name: 'Next event' }) as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('shows the 1-based position readout', () => {
+    renderScrubber(1)
+    expect(screen.getByTestId('step-count').textContent).toBe(`2 / ${events.length}`)
   })
 
   it('wheel pans an overflowing rail (min-gap spacing beats the container)', () => {
