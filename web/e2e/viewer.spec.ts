@@ -149,3 +149,34 @@ test('archived trip renders header, prompts and timeline', async ({ page }) => {
   await page.locator('.wos-marker[data-type="bot_reply"]').first().click()
   await expect(page.getByTestId('event-card')).toHaveAttribute('data-type', 'bot_reply')
 })
+
+test('mobile: footer "Ask your AI" section stays within the viewport (no h-overflow)', async ({
+  page,
+}) => {
+  // Narrow phone viewport: the long `claude mcp add …` command and the bare
+  // MCP URL must squish/scroll, never force the footer wider than the screen.
+  await page.setViewportSize({ width: 375, height: 812 })
+  await page.goto('/?trip=fixtures/sf-archived')
+  await expect(page.getByText('Ask your AI about this trip')).toBeVisible()
+
+  // No page-level horizontal overflow at all.
+  const overflow = await page.evaluate(
+    () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+  )
+  expect(overflow).toBeLessThanOrEqual(0)
+
+  // The footer and the connect-command row both fit inside 375px.
+  const footerBox = await page.locator('.site-footer').boundingBox()
+  expect(footerBox).not.toBeNull()
+  expect(footerBox!.x + footerBox!.width).toBeLessThanOrEqual(376)
+
+  const cmdBox = await page.locator('.connect-cmd').boundingBox()
+  expect(cmdBox).not.toBeNull()
+  expect(cmdBox!.x + cmdBox!.width).toBeLessThanOrEqual(376)
+
+  // The bare inline MCP URL (.connect-note) must also stay in-bounds — it is an
+  // unbreakable token without overflow-wrap, the second overflow source.
+  const noteBox = await page.locator('.connect-note').boundingBox()
+  expect(noteBox).not.toBeNull()
+  expect(noteBox!.x + noteBox!.width).toBeLessThanOrEqual(376)
+})
