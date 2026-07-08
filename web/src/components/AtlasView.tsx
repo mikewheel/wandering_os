@@ -17,6 +17,7 @@ import {
 import { OSM_RASTER_STYLE, basemapNameOf, flattenBuildings, styleOf } from '../lib/basemap'
 import { typeColor, typeLabel } from '../lib/colors'
 import { formatDateRange, formatDayTime } from '../lib/format'
+import { isMousePointer, prefersDirectTap } from '../lib/pointer'
 import { BasemapSwitcher } from './BasemapSwitcher'
 
 const POLL_MS = 30_000
@@ -122,6 +123,10 @@ function AtlasMap({ atlas, source, styleUrl, activeTripId, onTripHover, onTripSe
   const [failed, setFailed] = useState(false)
   const [basemap, setBasemap] = useState(() => basemapNameOf(styleUrl))
   const assetBase = atlasAssetBase(source, import.meta.env.BASE_URL)
+  // Touch devices get no hover-preview, so a route tap opens the trip directly
+  // rather than only surfacing the (mouse-oriented) trip card. Computed once —
+  // the pointer capability is fixed for the session.
+  const directTap = prefersDirectTap()
 
   const onBasemapChange = (name: string) => {
     setBasemap(name)
@@ -187,7 +192,15 @@ function AtlasMap({ atlas, source, styleUrl, activeTripId, onTripHover, onTripSe
     })
     map.on('click', 'atlas-routes-hit', (e) => {
       const tripId = e.features?.[0]?.properties?.tripId
-      onTripSelect(typeof tripId === 'string' ? tripId : null)
+      if (typeof tripId !== 'string') {
+        onTripSelect(null)
+        return
+      }
+      // On touch there is no hover step to reveal the trip card, so open the
+      // trip straight away (mirrors the card/list anchors, which iOS Safari
+      // would otherwise swallow behind a first "hover" tap).
+      if (directTap) window.location.href = tripHref(tripId, source)
+      else onTripSelect(tripId)
     })
     map.on('click', (e) => {
       // a bare-map click clears the pinned trip card
@@ -408,8 +421,14 @@ export function AtlasView({ config }: { config: ViewerConfig }) {
                   <a
                     className="atlas-trip-row"
                     href={tripHref(trip.id, source)}
-                    onMouseEnter={() => setHoverTripId(trip.id)}
-                    onMouseLeave={() => setHoverTripId(null)}
+                    onPointerEnter={(e) => {
+                      // touch/pen taps must fall through to navigation, not
+                      // trigger the hover-preview (iOS Safari swallows the tap)
+                      if (isMousePointer(e.pointerType)) setHoverTripId(trip.id)
+                    }}
+                    onPointerLeave={(e) => {
+                      if (isMousePointer(e.pointerType)) setHoverTripId(null)
+                    }}
                     onFocus={() => setHoverTripId(trip.id)}
                     onBlur={() => setHoverTripId(null)}
                   >

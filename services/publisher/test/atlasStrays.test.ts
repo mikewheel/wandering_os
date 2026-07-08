@@ -57,6 +57,18 @@ describe('stray sources (untripped events, PUBLISHED_EVENT_TYPES only)', () => {
     expect(rows[0]).toMatchObject({ type: 'photo', s3Key: 'assets/x.jpg' })
   })
 
+  it('drops synthetic (smoke) strays but keeps normal untripped notes', () => {
+    // The post-deploy smoke produces `{tripId:null, type:'note', meta:{smoke:true}}`
+    // — a published type with no trip, so it would otherwise surface on the
+    // public atlas. The archive path filters it out by meta.smoke.
+    const rows = strayEventsFromEnvelopes([
+      strayNote(1),
+      strayNote(2, { meta: { smoke: true } }),
+      strayNote(3, { meta: { smoke: false } }),
+    ])
+    expect(rows.map((r) => r.id)).toEqual([eid(1), eid(3)])
+  })
+
   it('the archive source scans events/**/event.json for tripId===null', async () => {
     const source = createArchiveStraySource(
       memoryReader([strayNote(1), makeEnvelope({ eventId: eid(2), type: 'note', tripId: 'test-t' })]),
@@ -92,6 +104,9 @@ describe('stray sources (untripped events, PUBLISHED_EVENT_TYPES only)', () => {
       { id: eid(1), type: 'note', t: at(60), text: 'stray 1', lat: 37.7833, lon: -122.4021, s3Key: null },
     ])
     expect(queries[0]!.cypher).toContain('INCLUDES')
+    // Synthetic (smoke) nodes are excluded in the query itself so they never
+    // reach the public atlas via the graph primary path.
+    expect(queries[0]!.cypher).toContain('NOT e:Synthetic')
     expect(queries[0]!.params).toMatchObject({ types: expect.arrayContaining(['note', 'photo']) })
     expect((queries[0]!.params as { types: string[] }).types).not.toContain('llm_exchange')
   })
@@ -208,6 +223,17 @@ describe('publishAtlasStrays (PRD §9.7)', () => {
     await publishAtlasStrays(ports)
     const atlas = atlasSchema.parse(ports.writer.files.get(ATLAS_KEY))
     expect(atlas.strays[0]!.text).toHaveLength(200)
+  })
+
+  it('a smoke stray never reaches the public atlas', async () => {
+    const ports = strayPorts([
+      strayNote(1, { meta: { lat: 37.7833, lon: -122.4021 } }),
+      strayNote(2, { meta: { smoke: true } }), // post-deploy smoke leak — must not publish
+    ])
+    const result = await publishAtlasStrays(ports)
+    expect(result.strays).toBe(1)
+    const atlas = atlasSchema.parse(ports.writer.files.get(ATLAS_KEY))
+    expect(atlas.strays.map((s) => s.eventId)).toEqual([eid(1)])
   })
 
   it('an empty strays set publishes a valid empty array — no throw', async () => {

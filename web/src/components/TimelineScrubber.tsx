@@ -107,40 +107,54 @@ export function TimelineScrubber({ events, stays, routeCount, t0, t1, activeInde
     return () => el.removeEventListener('wheel', onWheel)
   }, [])
 
-  // Pointer scrub: snap-select the nearest event (the wrapper is the hit
-  // target, so effective targets stay generous). Two bands, two coordinate
-  // systems — resolved by pointer y: the dot rail snaps by index-space x in
-  // panned rail coordinates (same semantics as before); the context strip is
-  // true-time, so its clicks snap to the nearest event by TIME on the
-  // [t0, t1] scale (container coordinates — pan never applies there).
+  // Pointer scrub. The two coordinate systems (index-space dot rail on top,
+  // true-time context strip below) are chosen ONCE at pointer-down and LATCHED
+  // for the whole drag — the old code re-derived the band from pointer y on
+  // every move, so a finger drifting across the RAIL_H boundary flipped
+  // between index-space and true-time, jumping to a seemingly-random event
+  // (the mobile "glitches out" report). Touch/pen always scrub the index-space
+  // rail: the true-time strip bunches temporally-clustered events under a
+  // fingertip, so it stays a mouse-precision affordance (and a read-only
+  // overview on touch). The prev/next stepper below is the granular control.
   const times = useMemo(() => events.map((e) => Date.parse(e.t)), [events])
-  const selectAt = (clientX: number, clientY: number) => {
+  const band = useRef<'rail' | 'strip'>('rail')
+  const selectAt = (clientX: number) => {
     const rect = wrapRef.current?.getBoundingClientRect()
     if (!rect || rail.xs.length === 0) return
     const x = clientX - rect.left
     onSelect(
-      hitBand(clientY - rect.top, RAIL_H) === 'strip'
+      band.current === 'strip'
         ? nearestTimeIndex(times, x, t0, t1, width)
         : nearestIndex(rail.xs, x + panRef.current),
     )
   }
   const onPointerDown = (e: PointerEvent<HTMLDivElement>) => {
+    const rect = wrapRef.current?.getBoundingClientRect()
+    const y = rect ? e.clientY - rect.top : 0
+    // mouse keeps the true-time strip; touch/pen are always index-space
+    band.current = e.pointerType === 'mouse' ? hitBand(y, RAIL_H) : 'rail'
     dragging.current = true
     try {
       e.currentTarget.setPointerCapture(e.pointerId)
     } catch {
       // jsdom / older browsers without pointer capture — drag still works
     }
-    selectAt(e.clientX, e.clientY)
+    selectAt(e.clientX)
   }
   const onPointerMove = (e: PointerEvent<HTMLDivElement>) => {
-    if (dragging.current) selectAt(e.clientX, e.clientY)
+    if (dragging.current) selectAt(e.clientX)
   }
   const onPointerUp = () => {
     dragging.current = false
     setPanSmooth(true)
     setPan(centerOffset(rail.xs[activeIndex] ?? 0, width, rail.width))
   }
+
+  // Prev/next stepper — the reliable, granular control on touch, where a
+  // fingertip can't land on an exact dot. Clamped; the buttons disable at the
+  // ends. Same activeIndex writer as the rail and the arrow keys.
+  const step = (delta: number) =>
+    onSelect(Math.max(0, Math.min(events.length - 1, activeIndex + delta)))
 
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     const to =
@@ -294,6 +308,29 @@ export function TimelineScrubber({ events, stays, routeCount, t0, t1, activeInde
             {formatTime(new Date(t1).toISOString())}
           </text>
         </svg>
+      </div>
+      <div className="scrubber-steps">
+        <button
+          type="button"
+          className="step-btn"
+          aria-label="Previous event"
+          disabled={activeIndex <= 0}
+          onClick={() => step(-1)}
+        >
+          <span aria-hidden="true">‹</span> Prev
+        </button>
+        <span className="step-count" data-testid="step-count">
+          {events.length === 0 ? '0 / 0' : `${activeIndex + 1} / ${events.length}`}
+        </span>
+        <button
+          type="button"
+          className="step-btn"
+          aria-label="Next event"
+          disabled={activeIndex >= events.length - 1}
+          onClick={() => step(1)}
+        >
+          Next <span aria-hidden="true">›</span>
+        </button>
       </div>
       <div className="lcd-row">
         <div className="lcd" data-testid="lcd-absolute">

@@ -257,8 +257,11 @@ export function createWosMcpServer(deps: WosMcpDeps): McpServer {
         const rows = (await isHidden(tripId))
           ? []
           : await read(
+              // NOT e:Synthetic — post-deploy smoke nodes never surface on a
+              // friend-facing timeline (openCypher common subset).
               `MATCH (:Trip {tripId:$tripId})-[:INCLUDES]->(e:Event)
                WHERE ($types IS NULL OR e.type IN $types)
+                 AND NOT e:Synthetic
                  AND (e.t > $afterT OR (e.t = $afterT AND coalesce(e.seq, '') > $afterSeq))
                WITH e ORDER BY e.t, e.seq LIMIT ${limit}
                OPTIONAL MATCH (e)-[:AT]->(g:Geo)
@@ -397,7 +400,10 @@ export function createWosMcpServer(deps: WosMcpDeps): McpServer {
         (row) => typeof row.lat === 'number' && typeof row.lon === 'number',
       )
       const events = await read(
-        `MATCH (e:Event)
+        // NOT e:Synthetic — this tool ranks across ALL events (tripped and
+        // untripped alike), so a leaked post-deploy smoke would otherwise rank
+        // here. Exclude it in the query (openCypher common subset).
+        `MATCH (e:Event) WHERE NOT e:Synthetic
          OPTIONAL MATCH (tp:Trip)-[:INCLUDES]->(e)
          WITH e, tp WHERE tp IS NULL OR NOT tp.tripId IN $hidden
          WITH e, abs(e.t - $t) AS dtMs
