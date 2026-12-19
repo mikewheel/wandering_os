@@ -49,7 +49,7 @@ struct PrivacyZonesView: View {
             }
 
             Section {
-                Button("Sync now") { Task { await zoneStore.push() } }
+                Button("Sync now") { Task { await zoneStore.sync() } }
                     .disabled(zoneStore.zonesURL == nil || zoneStore.isSyncing)
             } footer: {
                 syncFooter
@@ -125,6 +125,9 @@ struct PrivacyZonesView: View {
     }
 
     @ViewBuilder private var syncFooter: some View {
+        if zoneStore.pendingChangeCount > 0 {
+            Text("\(zoneStore.pendingChangeCount) change\(zoneStore.pendingChangeCount == 1 ? "" : "s") waiting to sync. This phone already applies them.")
+        }
         if zoneStore.zonesURL == nil {
             Text("Set a produce endpoint to sync zones to the server (PUT /v1/privacy-zones).")
         } else if let error = zoneStore.lastSyncError {

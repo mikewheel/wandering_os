@@ -11,58 +11,76 @@ struct OvernightCampPrompt: Codable, Equatable {
 }
 
 /// Owns the privacy-zone list (PRD §4.6): local persistence (UserDefaults JSON,
-/// same style as `TripManager`), capture-drop filtering, and server sync —
-/// `PUT /v1/privacy-zones` with the full list on every change, GET on launch.
+/// same style as `TripManager`), capture-drop filtering, and server sync.
+///
+/// A sync fetches the server's list, merges the changes made here into it
+/// (`ZoneSync`) and uploads the result. It runs at launch, on foreground, when
+/// the network returns and after each edit. Until it succeeds the changes stay
+/// on the phone, where they already filter captures.
 ///
 /// The zones endpoint is derived from the produce URL by swapping its last path
 /// component for `privacy-zones` (`…/v1/produce` → `…/v1/privacy-zones`).
 @MainActor
 @Observable
 final class PrivacyZoneStore {
+    typealias Transport = (URLRequest) async throws -> (Data, URLResponse)
+
     private(set) var zones: [PrivacyZone]
     /// Set by the stream engine after an overnight camp; drives the foreground alert.
     var pendingPrompt: OvernightCampPrompt?
-    var isSyncing = false
-    var lastSyncError: String?
-    var lastSyncedAt: Date?
-    /// The server's zone-list version, echoed back as If-Match on push so a
-    /// stale copy can never clobber zones minted elsewhere (S1).
-    private(set) var serverVersion: Int?
+    private(set) var lastSyncError: String?
+    private(set) var lastSyncedAt: Date?
+    private var pending: ZoneSync
+    private var syncTask: Task<Void, Never>?
 
     @ObservationIgnored private let settings: AppSettings
     @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored private let transport: Transport
 
-    init(settings: AppSettings, defaults: UserDefaults = .standard) {
+    /// Fetch-and-upload rounds in one sync before it gives up on a list that keeps changing.
+    private static let maxRounds = 5
+
+    init(settings: AppSettings, defaults: UserDefaults = .standard,
+         transport: @escaping Transport = { try await URLSession.shared.data(for: $0) }) {
         self.settings = settings
         self.defaults = defaults
+        self.transport = transport
         zones = Self.decode([PrivacyZone].self, from: defaults, key: Key.zones) ?? []
         pendingPrompt = Self.decode(OvernightCampPrompt.self, from: defaults, key: Key.prompt)
-        serverVersion = Self.decode(Int.self, from: defaults, key: Key.version)
-        // Client pulls the server copy on launch (PRD §4.6).
-        Task { await pull() }
+        // Absent on a phone that last ran an older version, whose unsynced zones
+        // the first merge then keeps.
+        pending = Self.decode(ZoneSync.self, from: defaults, key: Key.pending) ?? ZoneSync()
+        Task { await sync() }
     }
+
+    var isSyncing: Bool { syncTask != nil }
+    /// Zones added, changed or deleted here that the server has not confirmed.
+    var pendingChangeCount: Int { pending.pendingCount }
 
     var filter: ZoneFilter { ZoneFilter(zones: zones) }
 
-    // MARK: Editing (every change pushes the full list)
+    // MARK: Editing
 
     func add(_ zone: PrivacyZone) {
+        pending.recordSave(of: zone, replacing: nil)
         zones.append(zone)
         persist()
-        Task { await push() }
+        Task { await sync() }
     }
 
     func update(_ zone: PrivacyZone) {
-        guard let index = zones.firstIndex(where: { $0.id == zone.id }) else { return }
+        guard let index = zones.firstIndex(where: { $0.id == zone.id }), zones[index] != zone else { return }
+        pending.recordSave(of: zone, replacing: zones[index])
         zones[index] = zone
         persist()
-        Task { await push() }
+        Task { await sync() }
     }
 
     func remove(_ zone: PrivacyZone) {
+        pending.recordDeletion(of: zone.id)
         zones.removeAll { $0.id == zone.id }
         persist()
-        Task { await push() }
+        Task { await sync() }
     }
 
     /// "I'm staying here" / overnight-prompt helper: a lodging zone at a fix.
@@ -109,74 +127,87 @@ final class PrivacyZoneStore {
         return produce.deletingLastPathComponent().appendingPathComponent("privacy-zones")
     }
 
-    /// GET the server copy; on success it replaces the local list. Decode
-    /// failures SURFACE as lastSyncError instead of silently keeping a stale
-    /// copy that looks synced (JULY4 report S1).
-    func pull() async {
+    /// Fetch, merge and upload. One sync runs at a time, and a caller that finds
+    /// one running waits for it: a fetch that overlapped an upload could bring
+    /// back the list from before that upload.
+    func sync() async {
+        if let syncTask { return await syncTask.value }
         guard let url = zonesURL else { return }
-        isSyncing = true
-        defer { isSyncing = false }
-        do {
-            let (data, response) = try await URLSession.shared.data(for: request(url: url, method: "GET"))
-            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-                lastSyncError = "zone sync failed: HTTP \((response as? HTTPURLResponse)?.statusCode ?? 0)"
-                return
+        let task = Task {
+            defer { syncTask = nil }
+            do {
+                try await runSync(at: url)
+            } catch {
+                lastSyncError = error.localizedDescription
             }
-            guard let parsed = Self.parseZoneList(data) else {
-                lastSyncError = "zone sync failed: unreadable server zone list — keeping the local copy"
-                return
-            }
-            zones = parsed.zones
-            serverVersion = parsed.version
+        }
+        syncTask = task
+        await task.value
+    }
+
+    private func runSync(at url: URL) async throws {
+        for _ in 0..<Self.maxRounds {
+            let server = try await fetch(from: url)
+            zones = pending.merge(server: server.zones, unreadable: server.unreadableIDs,
+                                  version: server.version, from: url.absoluteString, into: zones)
             persist()
+            if pending.pendingCount > 0 { try await push(to: url, keeping: server.unreadable) }
+            // Still pending after a conflict, or after an edit made during the upload.
+            guard pending.pendingCount == 0 else { continue }
+
             lastSyncedAt = Date()
-            lastSyncError = parsed.skipped == 0
+            lastSyncError = server.skipped == 0
                 ? nil
-                : "\(parsed.skipped) server zone(s) not understood by this app version were kept server-side only"
-        } catch {
-            lastSyncError = error.localizedDescription
+                : "\(server.skipped) server zone(s) not understood by this app version were kept server-side only"
+            return
+        }
+        throw SyncError.conflict
+    }
+
+    private func fetch(from url: URL) async throws -> ParsedZoneList {
+        let (data, response) = try await transport(request(url: url, method: "GET"))
+        try Self.check(response)
+        // An unreadable list surfaces as an error instead of leaving a stale copy
+        // that looks synced (JULY4 report S1).
+        guard let parsed = Self.parseZoneList(data) else { throw SyncError.unreadableList }
+        return parsed
+    }
+
+    /// PUT the full list, guarded by the version just fetched (If-Match). When
+    /// another device changed the list in between, everything stays pending.
+    private func push(to url: URL, keeping unreadable: [JSONValue]) async throws {
+        var putRequest = request(url: url, method: "PUT")
+        putRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        if let version = pending.version {
+            putRequest.setValue(String(version), forHTTPHeaderField: "If-Match")
+        }
+        let unreadableIDs = Set(unreadable.compactMap(ParsedZoneList.id(of:)))
+        let pushed = zones.filter { !unreadableIDs.contains($0.id) }
+        putRequest.httpBody = Self.pushBody(for: pushed, keeping: unreadable)
+        let (data, response) = try await transport(putRequest)
+        if (response as? HTTPURLResponse)?.statusCode == 409 { return }
+        try Self.check(response)
+        pending.acknowledge(pushed: pushed, version: Self.parseZoneList(data)?.version, local: zones)
+        persist()
+    }
+
+    private enum SyncError: LocalizedError {
+        case http(Int)
+        case unreadableList
+        case conflict
+
+        var errorDescription: String? {
+            switch self {
+            case .http(let status): return "HTTP \(status)"
+            case .unreadableList: return "unreadable server zone list — keeping the local copy"
+            case .conflict: return "the zone list kept changing on the server"
+            }
         }
     }
 
-    /// PUT the full list with the owner token, guarded by the server's list
-    /// version (If-Match) so a stale copy can never clobber zones minted
-    /// elsewhere — on 409 the store refreshes and asks the user to re-apply.
-    func push() async {
-        guard let url = zonesURL else { return }
-        isSyncing = true
-        defer { isSyncing = false }
-        do {
-            var putRequest = request(url: url, method: "PUT")
-            putRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            if let version = serverVersion {
-                putRequest.setValue(String(version), forHTTPHeaderField: "If-Match")
-            }
-            // The server contract is `{zones: [...]}` (zoneListSchema) — a
-            // bare array is a 400.
-            putRequest.httpBody = Self.pushBody(for: zones)
-            let (data, response) = try await URLSession.shared.data(for: putRequest)
-            guard let http = response as? HTTPURLResponse else {
-                lastSyncError = "zone sync failed: no HTTP response"
-                return
-            }
-            if http.statusCode == 409 {
-                lastSyncError = "zones changed on another device — refreshed; please re-apply your edit"
-                await pull()
-                return
-            }
-            guard (200..<300).contains(http.statusCode) else {
-                lastSyncError = "HTTP \(http.statusCode)"
-                return
-            }
-            if let parsed = Self.parseZoneList(data) {
-                serverVersion = parsed.version
-                persist()
-            }
-            lastSyncedAt = Date()
-            lastSyncError = nil
-        } catch {
-            lastSyncError = error.localizedDescription
-        }
+    private static func check(_ response: URLResponse) throws {
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard (200..<300).contains(status) else { throw SyncError.http(status) }
     }
 
     private func request(url: URL, method: String) -> URLRequest {
@@ -189,21 +220,35 @@ final class PrivacyZoneStore {
         return request
     }
 
-    /// A parsed server zone list: tolerated zones, the list version (nil from
-    /// pre-version servers), and how many zones this app version couldn't
-    /// decode (skipped, never fatal — S1).
+    /// A parsed server zone list: the zones this app version understands, the
+    /// rest as raw JSON so an upload can return them untouched, and the list
+    /// version (nil from pre-version servers).
     struct ParsedZoneList: Equatable {
         let zones: [PrivacyZone]
         let version: Int?
-        let skipped: Int
+        let unreadable: [JSONValue]
+
+        var skipped: Int { unreadable.count }
+        var unreadableIDs: Set<String> { Set(unreadable.compactMap(Self.id(of:))) }
+
+        static func id(of raw: JSONValue) -> String? {
+            guard case .object(let fields) = raw, case .string(let id)? = fields["id"] else { return nil }
+            return id
+        }
     }
 
     /// Decodes each zone independently so one unfamiliar zone (new fields,
     /// new kind, odd id) can't nil the WHOLE list (JULY4 report S1).
-    private struct FailableZone: Decodable {
-        let zone: PrivacyZone?
-        init(from decoder: Decoder) {
-            zone = try? PrivacyZone(from: decoder)
+    private enum FailableZone: Decodable {
+        case readable(PrivacyZone)
+        case unreadable(JSONValue)
+
+        init(from decoder: Decoder) throws {
+            if let zone = try? PrivacyZone(from: decoder) {
+                self = .readable(zone)
+            } else {
+                self = .unreadable(try JSONValue(from: decoder))
+            }
         }
     }
 
@@ -214,33 +259,48 @@ final class PrivacyZoneStore {
             let zones: [FailableZone]
             let version: Int?
         }
+        func list(_ entries: [FailableZone], version: Int?) -> ParsedZoneList {
+            ParsedZoneList(
+                zones: entries.compactMap { if case .readable(let zone) = $0 { zone } else { nil } },
+                version: version,
+                unreadable: entries.compactMap { if case .unreadable(let raw) = $0 { raw } else { nil } })
+        }
         let decoder = JSONDecoder()
         if let wrapped = try? decoder.decode(Wrapped.self, from: data) {
-            let zones = wrapped.zones.compactMap(\.zone)
-            return ParsedZoneList(zones: zones,
-                                  version: wrapped.version,
-                                  skipped: wrapped.zones.count - zones.count)
+            return list(wrapped.zones, version: wrapped.version)
         }
         if let bare = try? decoder.decode([FailableZone].self, from: data) {
-            let zones = bare.compactMap(\.zone)
-            return ParsedZoneList(zones: zones, version: nil, skipped: bare.count - zones.count)
+            return list(bare, version: nil)
         }
         return nil
     }
 
     /// The server contract is `{zones: [...]}` — zoneListSchema rejects a
     /// bare array with a 400.
-    nonisolated static func pushBody(for zones: [PrivacyZone]) -> Data? {
-        struct Body: Encodable { let zones: [PrivacyZone] }
-        return try? JSONEncoder().encode(Body(zones: zones))
+    nonisolated static func pushBody(for zones: [PrivacyZone], keeping unreadable: [JSONValue] = []) -> Data? {
+        enum Entry: Encodable {
+            case zone(PrivacyZone)
+            case raw(JSONValue)
+
+            func encode(to encoder: Encoder) throws {
+                switch self {
+                case .zone(let zone): try zone.encode(to: encoder)
+                case .raw(let value): try value.encode(to: encoder)
+                }
+            }
+        }
+        struct Body: Encodable { let zones: [Entry] }
+        return try? JSONEncoder().encode(Body(zones: zones.map(Entry.zone) + unreadable.map(Entry.raw)))
     }
 
     // MARK: Persistence
 
     private func persist() {
+        // Pending changes first: a zone whose change went unrecorded could be
+        // dropped by the next merge.
+        Self.encode(pending, to: defaults, key: Key.pending)
         Self.encode(zones, to: defaults, key: Key.zones)
         Self.encode(pendingPrompt, to: defaults, key: Key.prompt)
-        Self.encode(serverVersion, to: defaults, key: Key.version)
     }
 
     private static func decode<T: Decodable>(_ type: T.Type, from defaults: UserDefaults, key: String) -> T? {
@@ -259,6 +319,6 @@ final class PrivacyZoneStore {
     private enum Key {
         static let zones = "privacyZones.list"
         static let prompt = "privacyZones.pendingPrompt"
-        static let version = "privacyZones.serverVersion"
+        static let pending = "privacyZones.sync"
     }
 }
