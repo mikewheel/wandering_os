@@ -102,15 +102,20 @@ struct TripStatusSection: View {
     private func pause() {
         guard trips.pauseTrip(trackingWasOn: engine.isStreaming) else { return }
         engine.stop()
-        let event = store.create(type: .tripPause)
+        let event = marker(.tripPause)
         Task { await producer.trySend(event) }
     }
 
     private func resume() {
         guard case .resumed(let restartTracking) = trips.resumeTrip() else { return }
-        let event = store.create(type: .tripResume)
+        let event = marker(.tripResume)
         if restartTracking { engine.start() }
         Task { await producer.trySend(event) }
+    }
+
+    private func marker(_ type: EventType) -> Event {
+        store.createTripMarker(type, latestFix: CaptureGeotagger.latestFix(location: location, engine: engine),
+                               filter: zoneStore.filter)
     }
 
     /// Lodging zone at the current fix — the SF-hotel case, two taps.

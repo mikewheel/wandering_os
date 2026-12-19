@@ -6,6 +6,9 @@ struct EndTripSheet: View {
     @Environment(TripManager.self) private var trips
     @Environment(EventStore.self) private var store
     @Environment(EventProducer.self) private var producer
+    @Environment(LocationService.self) private var location
+    @Environment(LocationStreamEngine.self) private var engine
+    @Environment(PrivacyZoneStore.self) private var zoneStore
     @Environment(\.dismiss) private var dismiss
 
     @State private var summary = ""
@@ -62,7 +65,9 @@ struct EndTripSheet: View {
             let summaryEvent = store.create(type: .tripSummary, text: text)
             await producer.send(summaryEvent)
         }
-        let endEvent = store.create(type: .tripEnd)
+        let endEvent = store.createTripMarker(
+            .tripEnd, latestFix: CaptureGeotagger.latestFix(location: location, engine: engine),
+            filter: zoneStore.filter)
         trips.endTrip()
         await producer.send(endEvent)
         dismiss()
