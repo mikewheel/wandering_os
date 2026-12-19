@@ -3,7 +3,8 @@ import PhotosUI
 import AVFoundation
 
 /// "Send a picture / video" — take a snapshot or pick from the library, add an
-/// optional caption, and send it up.
+/// optional caption, and send it up. Camera captures use the current time, place
+/// and trip; library items use their own (`LibraryCapturePlan`).
 struct MediaCaptureView: View {
     @Environment(EventStore.self) private var store
     @Environment(EventProducer.self) private var producer
@@ -11,17 +12,22 @@ struct MediaCaptureView: View {
     @Environment(LocationService.self) private var location
     @Environment(LocationStreamEngine.self) private var engine
     @Environment(PrivacyZoneStore.self) private var zoneStore
+    @Environment(TripManager.self) private var trips
     @Environment(\.dismiss) private var dismiss
 
     @State private var pendingImage: UIImage?
     @State private var pendingVideoURL: URL?
+    /// Date and place of a library item; nil for a camera capture.
+    @State private var origin: MediaOrigin?
     @State private var caption = ""
     @State private var includeLocation = true
 
     @State private var photoItem: PhotosPickerItem?
     @State private var showCamera = false
     @State private var cameraAllowsMovies = false
+    @State private var isLoading = false
     @State private var isSending = false
+    @State private var errorText: String?
 
     var body: some View {
         Form {
@@ -35,7 +41,16 @@ struct MediaCaptureView: View {
                     }
                 }
                 PhotosPicker(selection: $photoItem, matching: .any(of: [.images, .videos])) {
-                    Label("Choose from library", systemImage: "photo.on.rectangle")
+                    HStack {
+                        Label("Choose from library", systemImage: "photo.on.rectangle")
+                        Spacer()
+                        if isLoading { ProgressView() }
+                    }
+                }
+                if let errorText {
+                    Label(errorText, systemImage: "exclamationmark.triangle")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
                 }
             }
 
@@ -43,12 +58,19 @@ struct MediaCaptureView: View {
                 Section("Preview") { preview }
             }
 
+            if hasSelection, let plan = libraryPlan() { LibraryCaptureSection(plan: plan) }
+
             Section("Caption / notes") {
                 TextField("Optional caption", text: $caption, axis: .vertical)
                     .lineLimit(1...4)
             }
 
-            IncludeLocationSection(isOn: $includeLocation)
+            if origin == nil {
+                IncludeLocationSection(isOn: $includeLocation)
+            } else if origin?.place != nil {
+                IncludeLocationSection(isOn: $includeLocation,
+                                       footer: "Attaches the place stored in this photo or video.")
+            }
 
             if settings.photoUploadOriginal, pendingImage != nil {
                 Section {
@@ -75,6 +97,9 @@ struct MediaCaptureView: View {
                 case .image(let image): pendingImage = image; pendingVideoURL = nil
                 case .movie(let url): pendingVideoURL = Self.stableCopy(of: url) ?? url; pendingImage = nil
                 }
+                origin = nil
+                photoItem = nil
+                errorText = nil
             }
             .ignoresSafeArea()
         }
@@ -96,15 +121,32 @@ struct MediaCaptureView: View {
         }
     }
 
+    private func libraryPlan() -> LibraryCapturePlan? {
+        origin.map {
+            LibraryCapturePlan(origin: $0, includeLocation: includeLocation,
+                               filter: zoneStore.filter, trips: trips)
+        }
+    }
+
     private func loadPicked(_ item: PhotosPickerItem?) async {
         guard let item else { return }
+        isLoading = true
+        defer { isLoading = false }
+        errorText = nil
         if let data = try? await item.loadTransferable(type: Data.self),
            let image = UIImage(data: data) {
+            guard photoItem == item else { return }   // another item was picked meanwhile
             pendingImage = image
             pendingVideoURL = nil
+            origin = MediaOrigin(imageData: data)
         } else if let movie = try? await item.loadTransferable(type: PickedMovie.self) {
+            let found = await MediaOrigin(videoAt: movie.url)
+            guard photoItem == item else { return }
             pendingVideoURL = movie.url
             pendingImage = nil
+            origin = found
+        } else if photoItem == item {
+            errorText = "This item couldn't be loaded from the library."
         }
     }
 
@@ -113,9 +155,16 @@ struct MediaCaptureView: View {
         defer { isSending = false }
         let text = caption.trimmingCharacters(in: .whitespacesAndNewlines)
         let captionOrNil = text.isEmpty ? nil : text
-        let geotag = includeLocation
-            ? await CaptureGeotagger.metadata(location: location, engine: engine, zones: zoneStore)
-            : nil
+        let plan = libraryPlan()
+        let geotag: [String: JSONValue]? = if let plan {
+            plan.locationMetadata
+        } else if includeLocation {
+            await CaptureGeotagger.metadata(location: location, engine: engine, zones: zoneStore)
+        } else {
+            nil
+        }
+        let createdAt = plan?.createdAt ?? Date()
+        let trip: EventStore.TripStamp = plan.map { .fixed($0.trip?.id) } ?? .active
 
         if let image = pendingImage, let jpeg = encodedJPEG(from: image) {
             var metadata: [String: JSONValue] = [
@@ -127,13 +176,16 @@ struct MediaCaptureView: View {
             }
             let event = store.create(
                 type: .photo,
+                createdAt: createdAt,
                 text: captionOrNil,
                 metadata: metadata,
+                tzOffsetMin: plan?.tzOffsetMin,
+                trip: trip,
                 blob: (jpeg.data, "image/jpeg", "jpg")
             )
             await producer.trySend(event)
             dismiss()
-        } else if let url = pendingVideoURL {
+        } else if var url = pendingVideoURL {
             var metadata: [String: JSONValue] = [:]
             if let seconds = try? await AVURLAsset(url: url).load(.duration) {
                 metadata["durationSeconds"] = .double(CMTimeGetSeconds(seconds))
@@ -141,12 +193,24 @@ struct MediaCaptureView: View {
             if let geotag {
                 metadata = CaptureLocationPolicy.merged(formMetadata: metadata, locationMetadata: geotag)
             }
+            // Photos lose their metadata when they are re-encoded; videos upload as files.
+            if plan?.mustRemovePlaceFromFile == true {
+                do {
+                    url = try await VideoMetadata.removingPlace(from: url)
+                } catch {
+                    errorText = "Not sent: the location stored in this video couldn't be removed."
+                    return
+                }
+            }
             let event = store.create(
                 type: .video,
                 fileURL: url,
                 mimeType: mimeType(for: url),
+                createdAt: createdAt,
                 text: captionOrNil,
-                metadata: metadata
+                metadata: metadata,
+                tzOffsetMin: plan?.tzOffsetMin,
+                trip: trip
             )
             await producer.trySend(event)
             dismiss()
