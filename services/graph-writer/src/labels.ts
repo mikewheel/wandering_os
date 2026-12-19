@@ -1,4 +1,4 @@
-import { geoOf, type CanonicalType, type Envelope } from '@wos/shared'
+import { geoOf, isImported, type CanonicalType, type Envelope } from '@wos/shared'
 
 /** Edits and deletes change another node and never become one. */
 type NodeType = Exclude<CanonicalType, 'event_edit' | 'event_delete'>
@@ -35,9 +35,7 @@ const MODALITY: Record<NodeType, string> = {
 export function labelsFor(env: Envelope): string[] {
   const labels = ['Event', MODALITY[env.type as NodeType]]
   if (geoOf(env) !== null) labels.push('Geo')
-  if (env.meta.importedAt !== undefined || env.meta.recalledAt !== undefined) {
-    labels.push('Imported')
-  }
+  if (isImported(env)) labels.push('Imported')
   if (env.type === 'stay' || env.meta.chapter === true) labels.push('Derived')
   if (env.meta.smoke === true) labels.push('Synthetic')
   return labels

@@ -354,8 +354,12 @@ describe('trip lifecycle side effects on the ledger', () => {
     const handler = createProduceHandler(deps)
     const body = multipartBody(boundary, [{ name: 'event', data: JSON.stringify(tripStart) }])
     await handler(post(body))
+    const update = ddbMock
+      .commandCalls(UpdateCommand)
+      .map((c) => c.args[0].input)
+      .find((input) => input.Key?.pk === 'TRIP#trip-9')
+    expect(update?.ExpressionAttributeValues).toMatchObject({ ':status': 'live' })
     const puts = ddbMock.commandCalls(PutCommand).map((c) => c.args[0].input)
-    expect(puts.some((p) => p.Item?.pk === 'TRIP#trip-9' && p.Item?.status === 'live')).toBe(true)
     expect(puts.some((p) => p.Item?.pk === 'ACTIVE' && p.Item?.tripId === 'trip-9')).toBe(true)
   })
 

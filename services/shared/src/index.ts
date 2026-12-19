@@ -19,6 +19,7 @@ export {
   geoOf,
   isBotTrigger,
   isBotEvent,
+  isImported,
   localDayOf,
   type NormalizeContext,
   type NormalizedEnvelope,

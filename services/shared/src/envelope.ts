@@ -126,6 +126,11 @@ export function isBotEvent(env: Envelope): boolean {
   return env.type !== 'bot_reply' && !isRevision(env) && isBotTrigger(env.text)
 }
 
+/** Added after the fact: a retro import or a backdated memory. */
+export function isImported(env: Envelope): boolean {
+  return env.meta.importedAt !== undefined || env.meta.recalledAt !== undefined
+}
+
 /**
  * The `:Day` bucket for an event, in trip-local time: `createdAt +
  * tzOffsetMin`, falling back to the trip's offset, else UTC (PRD §6.1).

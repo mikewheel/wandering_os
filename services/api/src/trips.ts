@@ -320,19 +320,14 @@ export function createTripsHandler(deps: TripsDeps) {
       token = page.NextContinuationToken
     } while (token)
 
-    // The friend-facing listing is NOT under the swept prefix — edit it here
-    // or the hidden trip's name/dates stay publicly listed forever.
-    const indexUpdated = await removeFromTripsIndex(tripId)
-    // Same story for the homepage atlas (§9.7): outside the swept prefix, so a
-    // taken-down trip would keep showing on the public homepage. Both ride the
-    // 30 s cache class, so like the index this needs no CloudFront invalidation.
-    const atlasUpdated = await removeFromAtlas(tripId)
-
     // ONE invalidation, ONE wildcard path — the free-tier shape (§16.5).
     // Skipped only when a previous DELETE provably completed AND this sweep
     // found nothing new: that keeps repeat DELETEs from storming CloudFront
     // without ever leaving a half-failed takedown cached.
-    if (deleted > 0 || !takedownComplete) {
+    // It runs before the listings: cached photos are the most sensitive part,
+    // and a failure below must not leave them public.
+    const unfinished = deleted > 0 || !takedownComplete
+    if (unfinished) {
       await deps.cloudFront.send(
         new CreateInvalidationCommand({
           DistributionId: deps.env.distributionId,
@@ -342,6 +337,17 @@ export function createTripsHandler(deps: TripsDeps) {
           },
         }),
       )
+    }
+
+    // The friend-facing listing is NOT under the swept prefix — edit it here
+    // or the hidden trip's name/dates stay publicly listed forever.
+    const indexUpdated = await removeFromTripsIndex(tripId)
+    // Same story for the homepage atlas (§9.7): outside the swept prefix, so a
+    // taken-down trip would keep showing on the public homepage. Both ride the
+    // 30 s cache class, so like the index this needs no CloudFront invalidation.
+    const atlasUpdated = await removeFromAtlas(tripId)
+
+    if (unfinished) {
       await deps.ddb.send(
         new UpdateCommand({
           TableName: deps.env.ledgerTable,
