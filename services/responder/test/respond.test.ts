@@ -47,6 +47,7 @@ const makePorts = (overrides: Partial<ResponderPorts> = {}) => {
     provider,
     fetchImage: vi.fn(async () => ({ mediaType: 'image/jpeg' as const, base64: 'aW1n' })),
     reserveDailySlot: vi.fn(async () => true),
+    claimCapNotice: vi.fn(async () => false),
     listInboxAskedGaps: vi.fn(async () => []),
     loadZones: vi.fn(async () => []),
     emitReply: vi.fn(async (reply: Envelope) => {
@@ -135,6 +136,20 @@ describe('guards (PRD §8.2)', () => {
     expect(ports.reserveDailySlot).toHaveBeenCalledWith('2026-07-02') // UTC day of now()
     expect(provider.reply).not.toHaveBeenCalled()
     expect(ports.emitReply).not.toHaveBeenCalled()
+  })
+
+  it('says so once when the cap is reached, without a model call', async () => {
+    const { ports, emitted, provider } = makePorts({
+      reserveDailySlot: vi.fn(async () => false),
+      claimCapNotice: vi.fn(async () => true),
+    })
+    const question = asking({})
+    expect(await respond(question, ports)).toBe('capped')
+    expect(ports.claimCapNotice).toHaveBeenCalledWith('2026-07-02', question.eventId)
+    expect(emitted).toHaveLength(1)
+    expect(emitted[0]).toMatchObject({ type: 'bot_reply', meta: { replyTo: question.eventId } })
+    expect(emitted[0]!.text).toMatch(/reply limit/)
+    expect(provider.reply).not.toHaveBeenCalled()
   })
 
   it('provider failure propagates (→ ESM retry → DLT) without emitting a partial reply', async () => {

@@ -55,6 +55,7 @@ The track of a trip, in order (index-friendly):
 
 \`\`\`cypher
 MATCH (t:Trip {tripId:$tripId})-[:INCLUDES]->(g:Geo)
+WHERE NOT g:Stay
 RETURN g.lat AS lat, g.lon AS lon, g.createdAt AS createdAt
 ORDER BY g.t, g.seq
 \`\`\`

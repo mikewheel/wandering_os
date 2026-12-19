@@ -1,6 +1,6 @@
 import { S3Client } from '@aws-sdk/client-s3'
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb'
-import { DynamoDBDocumentClient, GetCommand } from '@aws-sdk/lib-dynamodb'
+import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb'
 import {
   createGraphClient,
   createLogger,
@@ -9,11 +9,12 @@ import {
   parseEnvelopeRecord,
   resolveSecretEnv,
 } from '@wos/shared'
-import { DEFAULT_DAILY_CAP, createDdbDailyCap } from './cap.js'
+import { DEFAULT_DAILY_CAP, createDdbCapNotice, createDdbDailyCap } from './cap.js'
 import { createInboxAskedGaps, createReplyEmitter } from './emit.js'
 import { createS3ImageFetcher } from './images.js'
 import { createAnthropicProvider } from './provider.js'
 import { respond, type ResponderPorts } from './respond.js'
+import { createDdbZoneLoader } from './zones.js'
 
 const log = createLogger('responder')
 
@@ -60,19 +61,14 @@ const defaultPorts = async (): Promise<ResponderPorts> => {
       provider: createAnthropicProvider(env),
       fetchImage: createS3ImageFetcher(new S3Client({}), env.WOS_ASSETS_BUCKET ?? ''),
       reserveDailySlot: createDdbDailyCap(ddb, inboxTable, cap),
+      claimCapNotice: createDdbCapNotice(ddb, inboxTable),
       listInboxAskedGaps: createInboxAskedGaps(ddb, inboxTable),
       emitReply: createReplyEmitter(ddb, {
         produceUrl: env.WOS_PRODUCE_URL ?? '',
         ownerToken: env.WOS_OWNER_TOKEN ?? '',
         inboxTable,
       }),
-      loadZones: async () => {
-        const table = env.WOS_ZONES_TABLE ?? ''
-        const result = await ddb.send(
-          new GetCommand({ TableName: table, Key: { pk: 'OWNER', sk: 'ZONES' } }),
-        )
-        return (result.Item?.zones ?? []) as import('@wos/shared').PrivacyZone[]
-      },
+      loadZones: createDdbZoneLoader(ddb, env.WOS_ZONES_TABLE ?? ''),
     }
   }
   return cached
