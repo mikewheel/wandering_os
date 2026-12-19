@@ -43,6 +43,7 @@ export {
   createGraphStraySource,
   createGraphTripLister,
   createGraphTripSource,
+  stayOf,
   strayEventsFromEnvelopes,
   type ArchiveReader,
   type SnapshotEvent,

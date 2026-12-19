@@ -22,7 +22,7 @@ import {
   reviseSnapshot,
   type RevisionLoader,
 } from './revisions.js'
-import type { SnapshotEvent, TripSnapshot, TripSource } from './source.js'
+import type { SnapshotEvent, SnapshotStay, TripSnapshot, TripSource } from './source.js'
 
 /** Where a trip publishes inside the web bucket. */
 export const dataKeyFor = (tripId: string): string => `trips/${tripId}/data.json`
@@ -44,6 +44,8 @@ export interface BuildOptions {
   /** trip_end seen on the bus before the graph caught up → force the final state */
   statusOverride?: 'live' | 'archived'
   endedAtOverride?: string
+  /** stays seen on the bus, which the graph may not have yet */
+  newStays?: SnapshotStay[]
   liveStats?: LiveStatsInput
 }
 
@@ -73,7 +75,13 @@ export async function buildPublishedTrip(
     (fix) => [round6(fix.lon), round6(fix.lat)] as [number, number],
   )
 
-  const stays = scrubTrackPoints(snapshot.stays, zones, { marginM: STAY_ZONE_MARGIN_M }).map((stay) => ({
+  const stayByStart = new Map(
+    [...(opts.newStays ?? []), ...snapshot.stays].map((stay) => [stay.start, stay]),
+  )
+  const allStays = [...stayByStart.values()].sort(
+    (a, b) => Date.parse(a.start) - Date.parse(b.start),
+  )
+  const stays = scrubTrackPoints(allStays, zones, { marginM: STAY_ZONE_MARGIN_M }).map((stay) => ({
     coords: [round6(stay.lon), round6(stay.lat)] as [number, number],
     start: stay.start,
     end: stay.end,

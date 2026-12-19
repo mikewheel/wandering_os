@@ -13,6 +13,8 @@ export interface PublishMarker {
   lastPublishedAt?: string
   headEventId?: string
   stats?: LiveStatsRecord
+  /** Set once trip_end was seen, so that later pages stay archived while the graph lags. */
+  endedAt?: string
   /**
    * Trailing-edge flag for the atlas marker (`ATLAS/PUBLISH`, PRD §9.7):
    * strays have no trip_end-style finalizer, so a touch absorbed by the

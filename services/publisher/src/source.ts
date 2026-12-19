@@ -204,6 +204,20 @@ export interface ArchiveReader {
 
 const seqOf = (env: Envelope): string => env.seq ?? ''
 
+/** The stay in a stay event, or null when the event has no position. */
+export function stayOf(env: Envelope): SnapshotStay | null {
+  const geo = geoOf(env)
+  if (!geo) return null
+  const durationMin = typeof env.meta.durationMin === 'number' ? env.meta.durationMin : 0
+  return {
+    lat: geo.lat,
+    lon: geo.lon,
+    start: env.createdAt,
+    end: new Date(Date.parse(env.createdAt) + durationMin * 60_000).toISOString(),
+    durationMin,
+  }
+}
+
 /** The fix nearest in time within 15 min; on a tie the earlier one, as the graph-writer does. */
 export function nearestFix(track: TrackFix[], t: number): TrackFix | undefined {
   let best: TrackFix | undefined
@@ -236,19 +250,13 @@ export function buildSnapshotFromEnvelopes(
   const stays: SnapshotStay[] = []
   let trackMeters = 0
   for (const env of envelopes) {
-    const geo = geoOf(env)
-    if (!geo) continue
     if (env.type === 'stay') {
-      const durationMin = typeof env.meta.durationMin === 'number' ? env.meta.durationMin : 0
-      stays.push({
-        lat: geo.lat,
-        lon: geo.lon,
-        start: env.createdAt,
-        end: new Date(Date.parse(env.createdAt) + durationMin * 60_000).toISOString(),
-        durationMin,
-      })
+      const stay = stayOf(env)
+      if (stay) stays.push(stay)
       continue
     }
+    const geo = geoOf(env)
+    if (!geo) continue
     const previous = track.at(-1)
     if (previous) {
       trackMeters += haversineMeters(previous.lat, previous.lon, geo.lat, geo.lon)

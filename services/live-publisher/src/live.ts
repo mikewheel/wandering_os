@@ -10,9 +10,11 @@ import {
   PUBLISHED_EVENT_TYPES,
   publishAtlasStrays,
   publishTrip,
+  stayOf,
   tripAssetDir,
   type BuildOptions,
   type PublishPorts,
+  type SnapshotStay,
   type StraySource,
 } from '@wos/publisher'
 import { isLiveStatsRecord, liveStatsRecordSchema, newestStats, type LiveStatsRecord } from './stats.js'
@@ -56,6 +58,7 @@ interface TouchedTrip {
   hasEnd: boolean
   endedAt?: string
   stats?: LiveStatsRecord
+  stays: SnapshotStay[]
   revised: boolean
   /** targets of the event_delete records in this batch */
   deleted: string[]
@@ -80,7 +83,8 @@ interface TouchedTrip {
  *
  * event_edit and event_delete bypass the debounce for trips and atlas alike:
  * no later event may follow them, and removed content must leave the page at
- * once.
+ * once. A stay does too, and is added to the page directly: the last one of a
+ * trip arrives seconds after trip_end.
  *
  * Idempotency (§5.5): regeneration is a pure overwrite of the same keys from
  * the source of truth, so duplicate delivery is a no-op — a redelivered batch
@@ -103,7 +107,7 @@ export function createLivePublisherHandler(deps: LivePublisherDeps) {
     const touch = (tripId: string): TouchedTrip => {
       let entry = touched.get(tripId)
       if (!entry) {
-        entry = { hasStart: false, hasEnd: false, revised: false, deleted: [] }
+        entry = { hasStart: false, hasEnd: false, stays: [], revised: false, deleted: [] }
         touched.set(tripId, entry)
       }
       return entry
@@ -148,12 +152,17 @@ export function createLivePublisherHandler(deps: LivePublisherDeps) {
         entry.hasEnd = true
         entry.endedAt = envelope.createdAt
       }
+      if (envelope.type === 'stay') {
+        const stay = stayOf(envelope)
+        if (stay) entry.stays.push(stay)
+      }
     }
 
     for (const [tripId, entry] of touched) {
       const marker = (await deps.markers.get(tripId)) ?? {}
       const mergedStats = newestStats(marker.stats, entry.stats)
-      const bypass = entry.hasStart || entry.hasEnd || entry.revised
+      const endedAt = entry.endedAt ?? marker.endedAt
+      const bypass = entry.hasStart || entry.hasEnd || entry.revised || entry.stays.length > 0
       const nowMs = now().getTime()
       const lastMs =
         marker.lastPublishedAt !== undefined ? Date.parse(marker.lastPublishedAt) : undefined
@@ -173,9 +182,8 @@ export function createLivePublisherHandler(deps: LivePublisherDeps) {
       }
 
       const opts: BuildOptions = {
-        ...(entry.hasEnd
-          ? { statusOverride: 'archived' as const, endedAtOverride: entry.endedAt }
-          : {}),
+        ...(endedAt ? { statusOverride: 'archived' as const, endedAtOverride: endedAt } : {}),
+        newStays: entry.stays,
         ...(mergedStats
           ? {
               liveStats: {
@@ -198,6 +206,7 @@ export function createLivePublisherHandler(deps: LivePublisherDeps) {
         // sweep on every live event burst.
         await deps.markers.put(tripId, {
           lastPublishedAt: new Date(nowMs).toISOString(),
+          ...(endedAt ? { endedAt } : {}),
           ...(mergedStats ? { stats: mergedStats } : {}),
         })
         log.info('hidden — takedown enforced, no page regenerated', {
@@ -209,6 +218,7 @@ export function createLivePublisherHandler(deps: LivePublisherDeps) {
       await deps.markers.put(tripId, {
         lastPublishedAt: new Date(nowMs).toISOString(),
         headEventId: result.headEventId,
+        ...(endedAt ? { endedAt } : {}),
         ...(mergedStats ? { stats: mergedStats } : {}),
       })
       log.info('regenerated', {
