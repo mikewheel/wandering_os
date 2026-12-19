@@ -235,7 +235,7 @@ into the stack under the new logical ID.
 
 **Rollback:** if import fails or diffs, the provider is still orphaned-but-alive
 and the role still trusts it — CI is fine. Re-run after fixing the props, or fall
-back to the [§ Cheaper alternative](#cheaper-alternative) (leave it unmanaged).
+back to the [§ Cheaper alternative](#cheaper-alternative-if-the-goal-is-only-kill-the-lambda) (leave it unmanaged).
 
 > **Safe window:** between PR B and a successful PR C the provider is unmanaged. A
 > routine CI deploy of `WosCiStack` in that window is harmless — nothing in the
