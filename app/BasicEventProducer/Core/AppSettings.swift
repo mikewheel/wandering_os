@@ -6,7 +6,7 @@ import Observation
 final class AppSettings {
     var produceURLString: String { didSet { defaults.set(produceURLString, forKey: Key.produceURL) } }
     var consumeURLString: String { didSet { defaults.set(consumeURLString, forKey: Key.consumeURL) } }
-    /// Published-blog base URL; trip pages live at `<base>/trips/<tripId>/` (§4.7).
+    /// Published-blog base URL; `BlogURL` builds the trip page address from it (§4.7).
     var blogBaseURLString: String { didSet { defaults.set(blogBaseURLString, forKey: Key.blogBaseURL) } }
     /// Optional override for the live-mode control endpoint (`/v1/live`). Left
     /// blank it derives from the produce host, so most users never set it.
