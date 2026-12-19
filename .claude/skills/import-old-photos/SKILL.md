@@ -4,25 +4,25 @@ description: Turn a folder of old geotagged photos into a browsable retroactive 
 ---
 # Import old photos
 
-`just import-photos` reads each file's EXIF capture time and GPS position and
-posts compressed copies (2048 px long-edge JPEG — originals never leave your
-machine) to the live API as photo events, forming a retroactive trip.
+`just import-photos` reads the capture time and GPS position from each photo's EXIF data and posts a compressed copy (JPEG, 2048 px on the long
+edge) to the API as a photo event. The folder becomes one trip. The originals stay on your machine.
 
 ## Read first
-- tools/README.md — "import-photos — retroactive trips" section.
-- flink/README.md — "Retro trips" note, if the imported trip should get stays.
+- tools/README.md: the `import-photos` command.
 
 ## Commands
 ```bash
-just import-photos ~/Photos/iceland --name "Iceland · Sep 2023" \
+just import-photos ~/Photos/iceland --name "'Iceland · Sep 2023'" --dry-run   # print the plan
+just import-photos ~/Photos/iceland --name "'Iceland · Sep 2023'" \
   --endpoint https://api.travel.michaelwheeler.ai/v1/produce --token <owner-token>
+just publish --trip <tripId>   # the import prints the trip id
 ```
-- `--endpoint` / `--token` default to `WOS_PRODUCE_URL` / `WOS_OWNER_TOKEN`.
-- `--dry-run` prints the plan without uploading; `--concurrency 3` controls parallel uploads.
+- `--endpoint` and `--token` default to `WOS_PRODUCE_URL` and `WOS_OWNER_TOKEN`.
+- `--concurrency` sets the number of parallel uploads (default 3).
 
 ## Gotchas
-- Idempotent by construction: event ids derive from file content hashes and the trip id from the set of hashes — re-running the same import is a no-op, not a duplicate trip.
-- Photos without a usable EXIF timestamp are skipped with a warning; file modification time is never trusted as capture time.
-- This goes through the live `/v1/produce` API (owner token required), so imported events flow through Kafka to every consumer like any capture.
-- Imports arrive out of order relative to live capture — the graph-writer's splice path handles that; no manual ordering needed.
-- Stays (the dwell segments the Flink job derives) are not generated for imports unless you replay the trip while the job runs: `just live-up`, `just replay --trip <id>`, wait, `just live-down`.
+- `just` passes arguments through the shell a second time, so a name or path with spaces needs both pairs of quotes.
+- Put every photo for the trip in the folder before importing. Ids come from the photo contents, so re-running the same folder adds nothing, and adding a photo later creates a second trip.
+- It reads `.jpg`, `.jpeg`, `.heic` and `.png` files directly inside the folder. Photos with no EXIF capture time are skipped with a warning.
+- A photo whose EXIF has no timezone keeps its local time, labelled as UTC.
+- Imported trips have no stays (periods spent in one place) until you replay them through the Flink job: `just live-up`, `just replay --trip <tripId>`, wait for it to finish, `just live-down`.

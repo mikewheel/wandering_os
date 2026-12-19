@@ -2,7 +2,7 @@
 %% Twin of Lucid "WOS Delivery Paths" v2 page 2: "First deploy + laptop islands"
 %% Panel 1: first-deploy bootstrap ladder (8 scripts, 9 steps - ci-vars runs twice) with
 %% arrows from step rows to touched targets; panels 2a/2b/2c: disconnected laptop dev islands.
-%% Render: npx -y @mermaid-js/mermaid-cli -i delivery-ops.mmd -o ../delivery-ops.svg --iconPacks @iconify-json/logos
+%% Render: see docs/diagrams/README.md
 flowchart TD
     subgraph boot1["1 - First deploy / break-glass: just bootstrap-* (8 scripts, 9 steps, account-guarded)"]
         subgraph bootTable["just recipe (run in order) - what it does"]
@@ -45,7 +45,7 @@ flowchart TD
 
     gapNote["No full local stack - the three islands do not connect.<br/>Substitute: testcontainer integration tests (Neo4j + Redpanda) via just test; they self-skip without Docker."]
 
-    legend2["Legend - delivery-ops<br/>Table rows = bootstrap run order - 8 scripts, 9 steps (ci-vars runs twice).<br/>Dark box = Kafka topic on local Redpanda.<br/>Account guard: bootstrap/_common.sh refuses any AWS account but 458443189947.<br/>Generated 2026-07-06 from repo state (post workflow split)."]
+    legend2["Legend - delivery-ops<br/>Table rows = bootstrap run order - 8 scripts, 9 steps (ci-vars runs twice).<br/>Dark box = Kafka topic on local Redpanda.<br/>Account guard: bootstrap/_common.sh refuses any AWS account but 458443189947."]
 
     r1 ~~~ r2 ~~~ r3 ~~~ r4 ~~~ r5 ~~~ r6 ~~~ r7 ~~~ r8 ~~~ r9
 

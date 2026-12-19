@@ -1,7 +1,7 @@
 %% Twin of Lucid v2 "WOS Stacks - Pipeline" page 4 (stack-flink)
 %% Flowchart with logos icons; ELK renderer + stepAfter curve for orthogonal
 %% edges to match the Lucid elbow lines. Render with:
-%%   npx -y @mermaid-js/mermaid-cli -i stack-flink.mmd -o stack-flink.svg --iconPacks @iconify-json/logos
+%%   see docs/diagrams/README.md
 %%{init: {"flowchart": {"defaultRenderer": "elk", "curve": "stepAfter"}} }%%
 flowchart TB
 
@@ -10,12 +10,12 @@ flowchart TB
     gh@{ icon: "logos:github-icon", form: "square", label: "GitHub: flink-deploy (manual)", h: 48 }
     jar@{ icon: "logos:aws-s3", form: "square", label: "artifacts bucket (JAR)", h: 48 }
     msf1@{ icon: "logos:aws-kinesis", form: "square", label: "wos-stream-intelligence", h: 48 }
-    note["New JAR + properties take effect at next start<br>(manual backend-deploy / flink-deploy dispatch)"]
+    note["flink-deploy uploads the JAR and points the application at it.<br>New code and properties take effect at the next start."]
     gh -- "uploads all-in-one JAR" --> jar
     jar -- "loaded at application start" --> msf1
   end
 
-  subgraph p2["2. Runtime: events in, stays out, secret at startup"]
+  subgraph p2["2. Runtime: events in, stays and live stats out"]
     direction LR
     events["wos.events.v1"]
     msf2@{ icon: "logos:aws-kinesis", form: "square", label: "wos-stream-intelligence (FLINK-1_20, 2 KPU)", h: 48 }
@@ -23,8 +23,8 @@ flowchart TB
     props["wos.flink property group:<br>bootstrap.servers, source.topic,<br>sink.topic, group.id, secret.arn<br>(no credentials in properties)"]
     secret@{ icon: "logos:aws-secrets-manager", form: "square", label: "ConfluentSecret", h: 48 }
     events -- "consume group wos-flink (SASL_SSL)" --> msf2
-    msf2 -- "produces stays" --> derived
-    msf2 -- "resolves secret.arn at startup (PR #44)" --> secret
+    msf2 -- "produces stays + live stats" --> derived
+    msf2 -- "resolves secret.arn at startup" --> secret
     props -. "JobConfig reads at startup" .-> msf2
   end
 
@@ -40,7 +40,7 @@ flowchart TB
     livedown -- "stop with savepoint" --> msf3
   end
 
-  legend["<b>Legend</b><br>AWS icon: resource in this stack, Core, or Bus<br>Dark box: Kafka topic on Confluent Cloud<br>Logo image: external product<br>Yellow box: runtime configuration note<br>Blue boxes: human operator + just commands<br>Source: repo state 2026-07-06"]
+  legend["<b>Legend</b><br>AWS icon: resource in this stack, Core, or Bus<br>Dark box: Kafka topic on Confluent Cloud<br>Logo image: external product<br>Yellow box: runtime configuration note<br>Blue boxes: human operator + just commands"]
 
   msf1 ~~~ note
   p1 ~~~ p2

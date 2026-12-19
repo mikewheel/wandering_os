@@ -4,27 +4,25 @@ description: Build, install, and launch the iOS capture app on a physical iPhone
 ---
 # Flash the iPhone
 
-"Flashing" = build the app with `xcodebuild` and install/launch it on a
-USB-connected iPhone with `xcrun devicectl`. Target device: iPhone 12 Pro on
-iOS 26; bundle id `dev.mbw.BasicEventProducer`. Needs a Mac with Xcode — no
-AWS, no backend.
+`just flash` builds the app with `xcodebuild`, then installs and launches it on a USB-connected iPhone with `xcrun devicectl`. It needs a Mac with
+Xcode and an iPhone on iOS 26 or later. AWS and the backend are not involved.
 
 ## Read first
-- app/README.md — "Building and flashing" (prereqs, WOS_DEVICE, free-vs-paid signing limits).
-- docs/GETTING_STARTED.md §6 — the one-time setup walkthrough (signing team, Developer Mode, cert trust).
+- docs/GETTING_STARTED.md §6: the one-time setup of the signing team, Developer Mode and certificate trust.
+- app/README.md, "Building and flashing".
 
 ## Commands
 ```bash
-just flash                     # Release build → install → launch
-just flash Debug               # Debug build
-WOS_DEVICE=<udid> just flash   # pin a device if auto-detection misfires
+just flash                     # Release build, install, launch
+just flash Debug
 xcrun devicectl list devices   # find the UDID
+WOS_DEVICE=<udid> just flash   # choose the device when detection fails
+WOS_XCODE=/Applications/Xcode-beta.app just flash   # build with another Xcode
 ```
-One-time: Xcode signed into an Apple ID with a team set under Signing & Capabilities; phone in Developer Mode (Settings → Privacy & Security), USB-connected, "Trust This Computer" accepted. First launch: trust the developer cert under Settings → General → VPN & Device Management.
 
 ## Gotchas
-- The checked-in project pins the owner's Apple team id in `DEVELOPMENT_TEAM`; building under any other Apple ID means picking your own team once in Signing & Capabilities, or the build fails signing.
-- A free personal team's provisioning profile expires after 7 days (the app stops launching mid-trip until re-flashed) and caps at 3 sideloaded apps; the paid program ($99/yr) gives 1-year profiles. Flash close to the trip, not weeks ahead.
-- `devicectl` output columns shift between Xcode versions — that is what `WOS_DEVICE` works around.
-- Open `app/BasicEventProducer.xcodeproj`, not the repo root (wrong path → "missing its project.pbxproj file").
-- No backend needed to test: leave the produce URL blank (captures stay in Outbox) or run `python3 tools/mock_server.py` and point Settings at `http://<Mac-LAN-IP>:8080/produce`.
+- The project names the owner's Apple team in `DEVELOPMENT_TEAM`. With another Apple ID, pick your own team in Xcode under Signing & Capabilities, or signing fails.
+- With a free Apple ID the app stops launching after 7 days and a phone can hold 3 such apps. The paid program ($99/yr) extends this to a year. On a free account, flash shortly before a trip.
+- On the first launch, trust the developer certificate on the phone under Settings → General → VPN & Device Management.
+- Open `app/BasicEventProducer.xcodeproj` in Xcode. Opening the repo root fails with "missing its project.pbxproj file".
+- To try the app without a backend, leave the produce URL blank and captures stay in the Outbox.

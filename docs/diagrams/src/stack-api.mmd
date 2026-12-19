@@ -2,7 +2,7 @@
 flowchart TB
 %% Twin of Lucid "WOS stacks-pipeline" v2, page 2 (stack-api).
 %% Five panels, one per route family, matching the Lucid containers. Render with:
-%%   npx -y @mermaid-js/mermaid-cli -i stack-api.mmd -o ../stack-api.svg --iconPacks @iconify-json/logos
+%%   see docs/diagrams/README.md
 %% Both twins carry all five panels; panels 4 (LiveFn, PR #51) + 5 (TripsFn, PR #56)
 %% were mirrored into Lucid page 2 on 2026-07-06 (there the iOS app + MSF app are
 %% labelled boxes — the Lucid API can't set the Apple image fill or load the
@@ -59,7 +59,7 @@ flowchart TB
     cfront@{ icon: "logos:aws-cloudfront", form: "square", label: "CloudFront distribution (WosWebStack)", h: 48 }
   end
 
-  legend["Legend<br>AWS icon = resource in this stack or WosCoreStack (label names the stack otherwise)<br>Dark box = Kafka topic on Confluent Cloud<br>Logo image = external product (Apple = iOS app)<br>Dashed arrow = auth or certificate wiring<br>Source: repo state 2026-07-06"]
+  legend["Legend<br>AWS icon = resource in this stack or WosCoreStack (label names the stack otherwise)<br>Dark box = Kafka topic on Confluent Cloud<br>Logo image = external product (Apple = iOS app)<br>Dashed arrow = auth or certificate wiring"]
 
   ios1 -- "POST /v1/produce (bearer)" --> apigw1
   apigw1 -- "invokes" --> produce

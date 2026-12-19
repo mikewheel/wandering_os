@@ -3,8 +3,7 @@ flowchart TB
 %% Twin of Lucid "WOS Data Story" v2, page 1 (story-capture).
 %% Three numbered panels, each a left-to-right flow, matching the Lucid containers:
 %% (1) capture on the phone, (2) POST /v1/produce to the bus, (3) the real bytes.
-%% Render with:
-%%   npx -y @mermaid-js/mermaid-cli -i story-capture.mmd -o ../story-capture.svg --iconPacks @iconify-json/logos
+%% Render: see docs/diagrams/README.md
 
   subgraph p1["1. Capture on the phone (offline-first)"]
     direction LR
@@ -33,7 +32,7 @@ flowchart TB
     env["<b>canonical envelope - real production bytes</b><br>#quot;schema#quot;: 1, #quot;type#quot;: #quot;note#quot;<br>#quot;eventId#quot;: #quot;27fd71fb-b726-...#quot;<br>#quot;createdAt#quot;: #quot;2026-07-05T19:13:16.942Z#quot;<br>#quot;tripId#quot;: null, #quot;text#quot;: #quot;wos smoke test#quot;<br>#quot;meta#quot;: { #quot;smoke#quot;: true }<br>#quot;seq#quot;: #quot;01KWSV61C39H...#quot; (server stamp)<br>#quot;receivedAt#quot;: #quot;2026-07-05T19:13:18.211Z#quot; (server stamp)"]
   end
 
-  legend["Legend<br>Apple logo = iOS capture app (external product)<br>AWS 2024 icon = deployed AWS resource<br>Dark box = Kafka topic on Confluent Cloud (external SaaS)<br>Red box = privacy enforcement point<br>Yellow table = real bytes - production smoke test, 2026-07-05<br>All arrows elbow, read left to right. Generated 2026-07-06 from post-merge repo state."]
+  legend["Legend<br>Apple logo = iOS capture app (external product)<br>AWS 2024 icon = deployed AWS resource<br>Dark box = Kafka topic on Confluent Cloud (external SaaS)<br>Red box = privacy enforcement point<br>Yellow table = real bytes - production smoke test, 2026-07-05<br>All arrows elbow, read left to right."]
 
   app1 -- "captures" --> capture
   capture -- "fixes screened" --> zone

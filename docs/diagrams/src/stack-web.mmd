@@ -3,8 +3,7 @@
 %% Flowchart with logos icons; four numbered panels mirror the Lucid page:
 %% (1) CloudFront behavior table, (2) origins, (3) publishers, (4) WAF. Table legend.
 %% BlogBucket and CloudFront appear once per panel, as on the Lucid page.
-%% Render with:
-%%   npx -y @mermaid-js/mermaid-cli -i stack-web.mmd -o ../stack-web.svg --iconPacks @iconify-json/logos
+%% Render: see docs/diagrams/README.md
 flowchart TB
 
   subgraph panel1["1. CloudFront behaviors - first match wins; mutable trips/ paths outrank trips/*"]
@@ -44,7 +43,7 @@ flowchart TB
     cf2 ~~~ ruletable
   end
 
-  legend["<table style='border-collapse:collapse;font-size:13px;text-align:left'><tr><th style='background:rgb(245,203,167);border:1px solid rgb(153,153,153);padding:3px 8px'>Symbol</th><th style='background:rgb(245,203,167);border:1px solid rgb(153,153,153);padding:3px 8px'>Meaning</th></tr><tr><td style='border:1px solid rgb(153,153,153);padding:3px 8px'>AWS 2024 icon</td><td style='border:1px solid rgb(153,153,153);padding:3px 8px'>AWS resource (caption: name + owning stack)</td></tr><tr><td style='border:1px solid rgb(153,153,153);padding:3px 8px'>Dark-border box</td><td style='border:1px solid rgb(153,153,153);padding:3px 8px'>Kafka topic (Confluent Cloud)</td></tr><tr><td style='border:1px solid rgb(153,153,153);padding:3px 8px'>Plain box</td><td style='border:1px solid rgb(153,153,153);padding:3px 8px'>Manual CLI trigger</td></tr><tr><td style='border:1px solid rgb(153,153,153);padding:3px 8px'>Solid arrow</td><td style='border:1px solid rgb(153,153,153);padding:3px 8px'>Request / data flow</td></tr><tr><td style='border:1px solid rgb(153,153,153);padding:3px 8px'>Source</td><td style='border:1px solid rgb(153,153,153);padding:3px 8px'>repo state 2026-07-06 (post-merge)</td></tr></table>"]
+  legend["<table style='border-collapse:collapse;font-size:13px;text-align:left'><tr><th style='background:rgb(245,203,167);border:1px solid rgb(153,153,153);padding:3px 8px'>Symbol</th><th style='background:rgb(245,203,167);border:1px solid rgb(153,153,153);padding:3px 8px'>Meaning</th></tr><tr><td style='border:1px solid rgb(153,153,153);padding:3px 8px'>AWS 2024 icon</td><td style='border:1px solid rgb(153,153,153);padding:3px 8px'>AWS resource (caption: name + owning stack)</td></tr><tr><td style='border:1px solid rgb(153,153,153);padding:3px 8px'>Dark-border box</td><td style='border:1px solid rgb(153,153,153);padding:3px 8px'>Kafka topic (Confluent Cloud)</td></tr><tr><td style='border:1px solid rgb(153,153,153);padding:3px 8px'>Plain box</td><td style='border:1px solid rgb(153,153,153);padding:3px 8px'>Manual CLI trigger</td></tr><tr><td style='border:1px solid rgb(153,153,153);padding:3px 8px'>Solid arrow</td><td style='border:1px solid rgb(153,153,153);padding:3px 8px'>Request / data flow</td></tr></table>"]
 
   %% invisible ordering edges: panels stack top to bottom, legend last, as in Lucid
   panel1 ~~~ panel2 ~~~ panel3 ~~~ panel4 ~~~ legend

@@ -1,7 +1,6 @@
 %% Twin of Lucid "WOS C4-3 Stacks - MCP Bot Web DNS (v2)" page 2 (stack-bot)
 %% Flowchart with logos icons; three numbered panels mirror the Lucid page.
-%% Render with:
-%%   npx -y @mermaid-js/mermaid-cli -i stack-bot.mmd -o stack-bot.svg --iconPacks @iconify-json/logos
+%% Render: see docs/diagrams/README.md
 %%{init: {"flowchart": {"defaultRenderer": "elk", "curve": "stepAfter"}} }%%
 flowchart TB
 
@@ -32,7 +31,7 @@ flowchart TB
     sec1 ~~~ sec2 ~~~ sec3 ~~~ sec4
   end
 
-  legend["<b>Legend</b><br>AWS 2024 icon = AWS resource (caption: name + owning stack)<br>Logo image = External product / SaaS<br>Dark-border box = Kafka topic (Confluent Cloud)<br>Solid arrow = Request / data flow<br>Source: repo state 2026-07-06 (post-merge)"]
+  legend["<b>Legend</b><br>AWS 2024 icon = AWS resource (caption: name + owning stack)<br>Logo image = External product / SaaS<br>Dark-border box = Kafka topic (Confluent Cloud)<br>Solid arrow = Request / data flow"]
 
   panel1 ~~~ panel2 ~~~ panel3 ~~~ legend
 

@@ -4,26 +4,30 @@ description: Publish or republish a trip's public web page with just publish —
 ---
 # Publish a trip
 
-The final-pass publish rebuilds one trip's page from scratch: load the trip from
-the graph (S3 archive as fallback), apply privacy zones fresh from DynamoDB,
-strip photo EXIF via re-encode, and overwrite `trips/<tripId>/` in the blog
-bucket. Republishing (e.g. after adding a privacy zone) is the same command.
+`just publish` rebuilds one trip's page: it loads the trip from the graph, or from the S3 archive if the graph fails, applies the current privacy
+zones, re-encodes photos without EXIF, and overwrites `trips/<tripId>/` in the blog bucket. Run it again after adding a privacy zone.
 
 ## Read first
-- services/publisher/README.md — the five publish steps, the output contract, "What friends never see", and Known issues.
-- tools/README.md — "publish" section; env is also documented at the top of tools/src/publish.ts.
+- services/publisher/README.md: the steps, the output files and what is removed for privacy.
 
 ## Commands
 ```bash
-just publish --trip <tripId>                  # graph primary, archive fallback
-just publish --trip <tripId> --from-archive   # skip the graph entirely
+just publish --trip <tripId>
+just publish --trip <tripId> --from-archive   # skip the graph
+just publish --atlas                          # rebuild the home-page map of every trip
 ```
-Env: `WOS_WEB_BUCKET`, `WOS_ASSETS_BUCKET`, `WOS_ZONES_TABLE` (required); `WOS_GRAPH_URI`/`WOS_GRAPH_USER`/`WOS_GRAPH_PASSWORD` (graph source; `WOS_NEPTUNE_ENDPOINT` in Neptune mode) and/or `WOS_ARCHIVE_BUCKET` (fallback source); `WOS_WEB_URL` to print the public URL. AWS credentials required.
-Result: `https://travel.michaelwheeler.ai/?trip=trips/<tripId>` (the viewer selects trips by query parameter).
+It needs AWS credentials and these variables:
+
+| Variable | Value |
+|---|---|
+| `WOS_WEB_BUCKET`, `WOS_ASSETS_BUCKET`, `WOS_ZONES_TABLE` | Required |
+| `WOS_GRAPH_URI`, `WOS_GRAPH_USER`, `WOS_GRAPH_PASSWORD` | To read from the graph |
+| `WOS_ARCHIVE_BUCKET` | To read from the S3 archive. Set the graph, the archive or both |
+| `WOS_LEDGER_TABLE` | To respect hidden trips. Without it, hidden trips count as visible |
+| `WOS_WEB_URL` | To print the public URL |
+
+The bucket names are outputs of WosCoreStack and WosWebStack. The page appears at `https://travel.michaelwheeler.ai/trips/<tripId>/`.
 
 ## Gotchas
-- Known issue (Blog tab): no per-trip `index.html` is written, so `<blog>/trips/<id>/` — the URL the iOS app's Blog tab builds — returns raw S3 error XML. The viewer really lives at `/?trip=trips/<id>`. Fix is undecided (app URL vs CloudFront error response vs per-trip index).
-- Publishing refuses to start without `WOS_ZONES_TABLE` — the scrub is mandatory, and zones are re-read fresh every publish so new zones retroactively scrub old points.
-- A trip with zero publishable events throws rather than writing an empty page; only whitelisted types publish (`note`, `photo`, `audio`, `workout`, `bot_reply`, and trip markers — never location ticks, video, or `llm_exchange`).
-- `--from-archive` works with the graph paused — publishing never requires the graph to be up.
-- Integration-tested, but no real trip has been published in production yet.
+- Published types are `note`, `photo`, `audio`, `workout`, `bot_reply` and the trip markers. Location fixes appear only as the route. Video and AI prompts are never published.
+- A trip with no publishable events fails with an error and leaves the existing page in place.

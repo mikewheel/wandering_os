@@ -1,93 +1,60 @@
 ---
 name: manage-privacy-zones
-description: Create, edit, move, or seed privacy zones and their decoy (maskTo) points — the parts the app can't do: polygon geofences and mask-to-point decoys — via the /v1/privacy-zones API or the Zones DynamoDB item. Covers the schema, the geometry invariants, seeding a boundary from an authoritative source, and a starting point for building first-class in-app support.
+description: Create, edit, move, or seed privacy zones and their decoy (maskTo) points — the parts the app can't do (polygon geofences and mask-to-point decoys) — via the /v1/privacy-zones API or the Zones DynamoDB item. Covers the schema, the geometry invariants, seeding a boundary from an authoritative source, and a starting point for building first-class in-app support.
 ---
 # Manage privacy zones
 
-Privacy zones (PRD §4.6) are permanent scrub filters around sensitive places.
-A fix inside a zone is either dropped (never captured — the route gap is the
-feature) or, if the zone has a `maskTo`, relocated to a public decoy point. The
-same zone list is enforced at four layers: client capture-drop, publisher, MCP,
-and `live.json`. Enforcement is **retroactive** — every layer re-reads the
-server copy, so changing a zone re-scrubs already-archived data.
+A privacy zone hides coordinates around a sensitive place. Location fixes inside it are dropped, or moved to a public decoy point when the zone
+has a `maskTo`. The app, the publishers (pages and `live.json`) and the MCP server all enforce the same list. The server-side layers read it
+fresh, so a changed zone applies to old data the next time a trip is published or queried.
 
-**Why this skill exists — the app can only do half of it.** The iOS editor
-(`ZoneEditorSheet`) creates/edits **radius** zones and their name/kind/radius.
-It does **not** let you set a **polygon** geofence or a **`maskTo`** decoy — those
-exist on the wire contract and are enforced everywhere, but can currently only
-be written from the backend. This skill is how you do that half, and a spec
-starting point for making it first-class in the UI.
+The iOS editor creates circular zones and edits names, kinds and radii. Polygons and decoys are written through the API or DynamoDB, as below.
 
-## Read first (don't trust memory — verify against these)
-- `services/shared/src/zones.ts` — the **zod schema is the single contract**
-  (`zoneSchema`, `zoneListSchema`) plus the geometry (`pointInZone`,
-  `zoneVerdict`). Import it; never redefine the shape.
-- `services/api/src/zones.ts` — `GET`/`PUT /v1/privacy-zones` (owner-only,
-  full-list replace, `If-Match` version guard, 409 on mismatch).
-- `app/BasicEventProducer/Core/PrivacyZone.swift` — the client mirror (Codable
-  shape, `ZoneFilter` geometry, capture-drop). Kept vertex-for-vertex in sync
-  with the server geometry.
-- `app/BasicEventProducer/Features/PrivacyZones/` — the UI. `PrivacyZonesView`
-  (map: polygon overlay + radius circle + decoy dot), `ZoneEditorSheet` (detail
-  sheet), `PrivacyZone+Map.swift` (`polygonCoordinates`, `maskCoordinate`).
-- `services/shared/fixtures/zone-west-end.json` — the reference/golden zone (a
-  real polygon + `maskTo`). Keep it in sync with production (see below).
-- PRD §4.6 and `docs/DATA_MODEL.md` — the normative model, JULY4 S1/S2 rules.
+## Read first
+- `services/shared/src/zones.ts`: the zod schema (`zoneSchema`, `zoneListSchema`) and the geometry (`pointInZone`, `zoneVerdict`).
+- `services/api/src/zones.ts`: `GET` and `PUT /v1/privacy-zones`, owner token only.
+- `app/BasicEventProducer/Core/PrivacyZone.swift`: the Swift copy of the shape and geometry.
+- `services/shared/fixtures/zone-west-end.json`: a complete example with a polygon and a decoy.
 
-## The zone shape (and its invariants)
+## Zone shape
 ```jsonc
 {
-  "id": "0197f4a1-9999-4000-8000-000000000001", // MUST be a UUID string
+  "id": "0197f4a1-9999-4000-8000-000000000001", // any non-empty string; the app generates UUIDs
   "name": "West End (Boston)",
   "kind": "home",                                // home | lodging
   "center": { "lat": 42.3651, "lon": -71.0645 },
-  "radiusM": 800,                                // required; circle fallback
-  "polygon": [[-71.071, 42.3608], ...],          // optional [lon,lat] ring, ≥3
-  "maskTo": { "lat": 42.366389, "lon": -71.062389, "name": "North Station …" }
+  "radiusM": 800,                                // used when there is no polygon
+  "polygon": [[-71.071, 42.3608], ...],          // optional [lon, lat] ring, 3 or more points
+  "maskTo": { "lat": 42.366389, "lon": -71.062389, "name": "North Station …" } // optional decoy
 }
 ```
-- **`id` must be a UUID and never change.** The shipped app decodes zone ids as
-  `UUID`; one non-UUID id nils the **whole** list on sync (JULY4 S1). When
-  editing a zone, reuse its id; when adding, mint a fresh UUID once.
-- **`polygon` REPLACES the circle** in `pointInZone` when present (≥3 vertices).
-  The circle stays required so old clients that ignore polygons degrade to
-  over-dropping. Vertices are `[lon, lat]` (GeoJSON order). **Single ring only**
-  — no holes, no MultiPolygon; take the largest ring if a source has several.
-- **`maskTo` = mask; absent = drop.** With a decoy, in-zone captures relocate to
-  it at every exit layer; without, they drop on-device. The **decoy itself is
-  always capturable** (it's a public claim), so it should sit **inside** the
-  zone. On overlap between a drop and a mask zone, **drop wins** (errs private).
-  Boundary/edge points count as **inside** (errs private).
-- **Friend-facing surfaces never expose** zone coordinates or device metadata
-  (MCP, published pages, `live.json`). Only the owner tier sees them.
+- Keep a zone's `id` when you edit it. The app matches zones by id.
+- A `polygon` takes precedence over the circle. Keep `center` and `radiusM` in the zone as well.
+- The polygon is a single ring. Holes and MultiPolygons are unsupported, so take the largest ring from such a source.
+- Put the decoy inside the zone. The decoy point itself is always shown.
+- Points on the boundary count as inside. Where a drop zone overlaps a decoy zone, the point is dropped.
 
-## Where it lives & two ways to change it
-Storage: DynamoDB table `WosCoreStack-ZonesTableF161C99C-*` (account
-`458443189947`, `us-east-1`), a single item `pk=OWNER, sk=ZONES` of shape
-`{ zones: [...], version: N, updatedAt }`. **`PUT`/`PutItem` replaces the entire
-list** — always read, modify, write the whole thing.
-
-### Path A — the API (preferred; zod-validated)
-Needs an owner token (`just mint-token --role owner --label <name> --ttl 1h`)
-and the API URL (CFN output `ApiCustomDomain`/`ApiUrl`).
+## Change the list through the API
+`PUT` replaces the whole list, so fetch it, edit it and send all of it back. Use an owner token
+(`just mint-token --role owner --label <name> --ttl 1h`).
 ```bash
-API=$(AWS_PROFILE=wandering_os aws cloudformation describe-stacks \
-  --query "Stacks[].Outputs[?OutputKey=='ApiCustomDomain'||OutputKey=='ApiUrl'].OutputValue" --output text | head -n1)
+API=https://api.travel.michaelwheeler.ai
 TOKEN=<owner token>
-# GET → {zones, version}; echo version back as If-Match on PUT (409 on mismatch)
-curl -fsS -H "Authorization: Bearer $TOKEN" "$API/v1/privacy-zones"
+curl -fsS -H "Authorization: Bearer $TOKEN" "$API/v1/privacy-zones"   # {zones, version}
+# zones.json holds { "zones": [ <zone>, ... ] }; If-Match is the version you just read
 curl -fsS -X PUT "$API/v1/privacy-zones" -H "Authorization: Bearer $TOKEN" \
   -H 'If-Match: "5"' -H 'Content-Type: application/json' --data-binary @zones.json
-# zones.json is { "zones": [ <zone>, ... ] } — the FULL list.
 ```
+A 409 means the list changed after you read it. Fetch it again and repeat the edit.
 
-### Path B — direct DynamoDB (no token; bypasses zod, so keep the shape valid)
-Needs `AWS_PROFILE=wandering_os`. Read-modify-write with a version guard.
+## Change the list in DynamoDB
+Use this when the API is unavailable. It skips schema validation, so check the shape yourself. The list is one item with key `pk=OWNER, sk=ZONES`
+and attributes `zones`, `version` and `updatedAt`.
 ```bash
 export AWS_PROFILE=wandering_os
-T=WosCoreStack-ZonesTableF161C99C-GDBDXPHPBGHH
+T=$(aws dynamodb list-tables --query "TableNames[?contains(@, 'ZonesTable')] | [0]" --output text)
 NOW=$(date -u +%Y-%m-%dT%H:%M:%S.000Z)
-# Example: move the decoy of the first zone, bump version 5 -> 6.
+# Example: move the first zone's decoy and raise the version from 5 to 6.
 aws dynamodb get-item --table-name "$T" --key '{"pk":{"S":"OWNER"},"sk":{"S":"ZONES"}}' --output json \
 | jq --arg now "$NOW" '.Item
     | .zones.L[0].M.maskTo.M.lat.N = "42.366389"
@@ -98,8 +65,7 @@ aws dynamodb put-item --table-name "$T" --item file://item.json \
   --expression-attribute-names '{"#v":"version"}' \
   --expression-attribute-values '{":cur":{"N":"5"}}'
 ```
-To write a **plain JSON** zone list via Path B, marshal it to AttributeValues
-generically (top level is a bare attribute map, not wrapped in `{M:…}`):
+To build `item.json` from a plain JSON zone list:
 ```bash
 jq -n --slurpfile p zones.json --arg now "$NOW" '
   def m: if type=="object" then {M: map_values(m)}
@@ -111,19 +77,14 @@ jq -n --slurpfile p zones.json --arg now "$NOW" '
   { pk:"OWNER", sk:"ZONES", zones:$p[0].zones, version:6, updatedAt:$now } | map_values(m)'
 ```
 
-## Seeding a polygon zone from an authoritative boundary
-1. **Get the ring** as GeoJSON `[lon,lat]`. For a public boundary via ArcGIS,
-   the org's hosted `services.arcgis.com/.../query` layer is often **token-gated**
-   (HTTP 499) — resolve the item to its real FeatureServer instead. The West End
-   came from BPDA's public layer:
-   `https://gis.bostonplans.org/hosting/rest/services/Hosted/Boston_Neighborhood_Boundaries/FeatureServer/5/query?where=name='West End'&outSR=4326&f=geojson`
-   (find the layer id via `.../FeatureServer?f=json`; the item id is
-   `fefd5fb156d9419e80a3944a62bd64ab`). If the geometry is a **MultiPolygon**,
-   take the **largest ring** (`coordinates[i][0]`) — the schema is single-ring.
-2. **Mint the id once** (a UUID) and never regenerate it.
-3. **Verify the geometry** before writing — a too-tight ring silently leaks:
+## Seed a polygon from a public boundary
+1. Get the ring as GeoJSON `[lon, lat]`. The West End zone comes from Boston's public neighborhood layer:
+   `https://gis.bostonplans.org/hosting/rest/services/Hosted/Boston_Neighborhood_Boundaries/FeatureServer/5/query?where=name='West End'&outSR=4326&f=geojson`.
+   Hosted `services.arcgis.com` layers often need a token (HTTP 499). Look for the city's own FeatureServer instead.
+2. Give the zone a new UUID, and keep it from then on.
+3. Check the geometry before writing, because a ring that is too tight exposes real locations. Every line should print `True`:
 ```bash
-python3 - <<'PY'  # every check should print True
+python3 - <<'PY'
 import json
 z=json.load(open("zone.json"))["zone"]; ring=z["polygon"]
 def inside(lon,lat,r):
@@ -137,46 +98,16 @@ print("home center inside:", inside(z["center"]["lon"], z["center"]["lat"], ring
 if z.get("maskTo"): print("decoy inside:", inside(z["maskTo"]["lon"], z["maskTo"]["lat"], ring))
 PY
 ```
-   Also sanity-check that no point you expect to stay *captured* falls inside the
-   new ring (and vice-versa).
-4. **Write** the full list (Path A or B). Then relaunch/`just flash` the app — it
-   pulls the server copy on launch (`PrivacyZoneStore.init`). Server scrub is
-   already retroactive.
+4. Write the full list, then relaunch the app so it fetches the new zones.
+5. If you changed the West End zone, update `zone-west-end.json` to match. `services/mcp/test/journey-july4.int.test.ts` loads it and needs the decoy inside the ring.
 
-## Keep the fixture (and tests) in sync
-`services/shared/fixtures/zone-west-end.json` is the golden reference and the
-seed source. When you change the canonical zone in production, mirror it here.
-- The only test that **loads** the fixture is
-  `services/mcp/test/journey-july4.int.test.ts` — it derives `NORTH_STATION`
-  from `WEST_END.maskTo`, so moving the decoy stays internally consistent **as
-  long as the decoy is inside the ring**. It runs in backend CI (Docker).
-- iOS tests (`PolygonZoneTests`, `PrivacyZoneMapOverlayTests`,
-  `PrivacyZoneEditorTests`) use **inline** coordinates, not the fixture, so
-  they're unaffected by fixture edits.
-- Any fixture change touches `services/**` → **backend CI runs** on the PR.
+## Gotchas
+- Zone coordinates must stay off every friend-facing surface: MCP answers, published pages and `live.json`.
+- Republish a trip after adding a zone that covers it (`just publish --trip <tripId>`).
 
-## Gotchas (consolidated)
-- UUID `id`, never regenerate — a bad id nils the whole list on the phone.
-- Full-list replace + `If-Match`/conditional version — GET, merge, PUT; 409/`ConditionalCheckFailed` means someone else wrote, so re-read and retry.
-- Polygon replaces the circle; `radiusM` stays required as the old-client fallback.
-- Single ring only; MultiPolygon/holes not supported — take the largest ring.
-- Decoy should be inside the zone and is always capturable; drop beats mask; edges count as inside.
-- Path B bypasses zod — a malformed shape can nil the list or fail enforcement. Prefer Path A, or validate against `zoneSchema` before writing.
-- Never surface zone coords on friend-facing surfaces.
-
-## Making it first-class (spec starting point)
-The **wire contract already supports polygon + maskTo** (zod in
-`services/shared`, Swift `Codable` in `PrivacyZone.swift`) — so first-class
-support is **UI + validation only, no contract change**. To build it:
-- **`ZoneEditorSheet`**: add a **decoy picker** (map long-press to set/clear
-  `maskTo`; a toggle between drop and mask) and a **polygon editor** (draw
-  vertices, or an "import boundary" flow pasting GeoJSON / a neighborhood
-  lookup). Display helpers already exist: `polygonCoordinates`, `maskCoordinate`,
-  and `inZoneBehavior`.
-- **Validate client-side** with the existing geometry (`ZoneFilter.pointInZone`)
-  before `push()` — decoy inside the ring, ring ≥3, keep the id.
-- **Reuse the read-only foundation** already shipped: the map draws the polygon
-  overlay + the decoy dot, and the editor shows the resolve point. That's the
-  display half; this feature is the write half.
-- Keep the sync path (`PrivacyZoneStore.push()` → `PUT` full list with
-  `If-Match`) and the invariants above.
+## Building polygon and decoy editing into the app
+The event contract and the app's `PrivacyZone` type already carry both fields, and the map and editor already display them. The work is in
+`ZoneEditorSheet`:
+- A decoy picker: long-press the map to set or clear `maskTo`.
+- A polygon editor: draw points, or paste a GeoJSON boundary.
+- Validation before `PrivacyZoneStore.push()`: 3 or more points, the decoy inside the ring (`ZoneFilter.pointInZone`), and an unchanged id.
