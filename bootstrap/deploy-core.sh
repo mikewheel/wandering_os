@@ -15,7 +15,8 @@ echo "cdk bootstrap (once per account/region; no-op if already done)…"
 ( cd infra && npx cdk bootstrap "aws://${WOS_ACCOUNT_ID}/${AWS_REGION}" )
 
 echo "Deploying WosCoreStack + WosCiStack…"
-( cd infra && npx cdk deploy WosCoreStack WosCiStack --require-approval never )
+# shellcheck disable=SC2046 # kafka_bootstrap_ctx is a space-free two-token arg
+( cd infra && npx cdk deploy WosCoreStack WosCiStack --require-approval never $(kafka_bootstrap_ctx) )
 
 echo
 echo "Done. Next: just bootstrap-ci-vars"

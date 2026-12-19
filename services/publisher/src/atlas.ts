@@ -9,12 +9,20 @@ import {
   type AtlasTrip,
   type DataJson,
   type LonLat,
+  type PublishedAsset,
 } from './schema.js'
 import { decimate, round6 } from './route.js'
 import { scrubEventCoords } from './scrub.js'
 import { TRIPS_INDEX_KEY, parseTripsIndex } from './tripsIndex.js'
 import { buildPublishedTrip, type WebWriter } from './core.js'
 import type { AssetStore } from './assets.js'
+import {
+  buildWithRevisions,
+  deletedAssetKeys,
+  reviseSnapshot,
+  reviseStrays,
+  type RevisionLoader,
+} from './revisions.js'
 import type { StraySource, TripLister, TripSource } from './source.js'
 
 /**
@@ -123,6 +131,7 @@ export function seedTripsFromIndex(rawIndex: unknown): AtlasTrip[] {
         status: entry.status,
         startedAt: entry.startedAt,
         endedAt: entry.endedAt,
+        ...(entry.lastEventAt !== undefined ? { lastEventAt: entry.lastEventAt } : {}),
         bbox: null,
         route: null,
         counts: { events: 0, photos: 0 },
@@ -186,7 +195,7 @@ export async function updateAtlas(
  * published page content — never from pre-scrub snapshots. Whatever survived
  * onto data.json is by definition safe to summarize here (§9.7).
  */
-export function atlasTripEntryFrom(data: DataJson): AtlasTrip {
+export function atlasTripEntryFrom(data: DataJson, lastEventAt: string): AtlasTrip {
   const routeCoords = data.route.coordinates
   const allCoords: LonLat[] = [
     ...routeCoords,
@@ -210,6 +219,7 @@ export function atlasTripEntryFrom(data: DataJson): AtlasTrip {
     status: data.trip.status,
     startedAt: data.trip.startedAt,
     endedAt: data.trip.endedAt,
+    lastEventAt,
     bbox,
     route: routeCoords.length > 0 ? decimate(routeCoords, ATLAS_ROUTE_POINTS) : null,
     counts: {
@@ -229,6 +239,8 @@ export interface AtlasStrayPorts {
   loadZones: () => Promise<PrivacyZone[]>
   assets: AssetStore
   writer: WebWriter
+  /** edits and deletes from the ledger; see PublishPorts */
+  loadRevisions?: RevisionLoader
   log?: Logger
 }
 
@@ -246,28 +258,33 @@ export async function publishAtlasStrays(
   ports: AtlasStrayPorts,
 ): Promise<{ strays: number; changed: boolean }> {
   const [rows, zones] = await Promise.all([ports.strays.loadStrays(), ports.loadZones()])
-  const strays: AtlasStray[] = []
-  for (const row of rows) {
-    const coords = scrubEventCoords(row.lat, row.lon, zones)
-    let asset: string | null = null
-    let thumb: string | null = null
-    if (row.type === 'photo' && row.s3Key !== null) {
-      const published = await ports.assets.publishPhoto(ATLAS_ASSET_DIR, row.id, row.s3Key)
-      if (published !== null) {
-        asset = published.src
-        thumb = published.thumb
-      }
-    }
-    strays.push({
-      eventId: row.id,
-      type: row.type,
-      t: row.t,
-      coords: coords ? [round6(coords.lon), round6(coords.lat)] : null,
-      text: row.text === null ? null : row.text.slice(0, ATLAS_STRAY_TEXT_MAX),
-      asset,
-      thumb,
-    })
+  const encoded = new Map<string, Promise<PublishedAsset | null>>()
+  const publishAsset = (id: string, s3Key: string): Promise<PublishedAsset | null> => {
+    const asset = encoded.get(id) ?? ports.assets.publishPhoto(ATLAS_ASSET_DIR, id, s3Key)
+    encoded.set(id, asset)
+    return asset
   }
+  const { result: strays, revisions } = await buildWithRevisions(
+    async () => (ports.loadRevisions ? ports.loadRevisions(null) : new Map()),
+    async (current) => {
+      const built: AtlasStray[] = []
+      for (const row of reviseStrays(rows, current)) {
+        const coords = scrubEventCoords(row.lat, row.lon, zones)
+        const published =
+          row.type === 'photo' && row.s3Key !== null ? await publishAsset(row.id, row.s3Key) : null
+        built.push({
+          eventId: row.id,
+          type: row.type,
+          t: row.t,
+          coords: coords ? [round6(coords.lon), round6(coords.lat)] : null,
+          text: row.text === null ? null : row.text.slice(0, ATLAS_STRAY_TEXT_MAX),
+          asset: published?.src ?? null,
+          thumb: published?.thumb ?? null,
+        })
+      }
+      return built
+    },
+  )
 
   const { changed } = await updateAtlas(
     ports.writer,
@@ -291,6 +308,8 @@ export async function publishAtlasStrays(
     },
     ports.log,
   )
+  const purge = deletedAssetKeys(ATLAS_ASSET_DIR, revisions)
+  if (purge.length > 0) await ports.writer.deleteKeys(purge)
   ports.log?.info('atlas strays regenerated', { strays: strays.length, changed })
   return { strays: strays.length, changed }
 }
@@ -325,11 +344,14 @@ export async function rebuildAtlas(
     const hidden = ports.isTripHidden ? await ports.isTripHidden(tripId) : false
     if (hidden) continue
     try {
-      const snapshot = await ports.source.load(tripId)
+      const snapshot = reviseSnapshot(
+        await ports.source.load(tripId),
+        ports.loadRevisions ? await ports.loadRevisions(tripId) : new Map(),
+      )
       // Assets are not re-encoded for the atlas — trip entries carry no asset
       // references; the per-trip pages own their photos.
-      const { data } = await buildPublishedTrip(snapshot, zones, async () => null)
-      entries.push(atlasTripEntryFrom(data))
+      const { data, live } = await buildPublishedTrip(snapshot, zones, async () => null)
+      entries.push(atlasTripEntryFrom(data, live.lastEventAt))
     } catch (err) {
       // no publishable events / unknown trip — not publishable, not on the atlas
       ports.log?.warn('atlas rebuild skipped a trip', { tripId, err })

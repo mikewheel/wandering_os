@@ -88,7 +88,33 @@ describe('FinOps invariants (PRD §16.6, CLAUDE.md)', () => {
   })
 })
 
+describe('alarms reach a person', () => {
+  it('every alarm notifies the alert topic', () => {
+    let alarms = 0
+    for (const [name, template] of Object.entries(templates)) {
+      for (const [id, alarm] of Object.entries(template.findResources('AWS::CloudWatch::Alarm'))) {
+        alarms += 1
+        expect(JSON.stringify(alarm.Properties.AlarmActions ?? []), `${name}/${id}`).toContain(
+          'CostAlerts',
+        )
+      }
+    }
+    expect(alarms).toBeGreaterThan(5)
+  })
+})
+
 describe('WosCoreStack (PRD §5.1/§5.7)', () => {
+  it('outputs every table and bucket name the command-line tools need', () => {
+    for (const output of [
+      'ArchiveBucketName',
+      'AssetsBucketName',
+      'LedgerTableName',
+      'ZonesTableName',
+    ]) {
+      templates.core!.hasOutput(output, {})
+    }
+  })
+
   it('archive bucket is private, encrypted, versioned, retained', () => {
     templates.core!.hasResourceProperties('AWS::S3::Bucket', {
       VersioningConfiguration: { Status: 'Enabled' },
@@ -153,6 +179,34 @@ describe('WosApiStack (PRD §5.4/§5.6)', () => {
         'PUT /v1/privacy-zones',
       ].sort(),
     )
+  })
+
+  it('lets the site call the API from a browser (owner mode), and no other origin', () => {
+    templates.api!.hasResourceProperties('AWS::ApiGatewayV2::Api', {
+      CorsConfiguration: {
+        AllowOrigins: ['https://travel.michaelwheeler.ai'],
+        AllowHeaders: ['authorization', 'content-type'],
+        AllowMethods: ['GET', 'POST', 'PUT', 'DELETE'],
+      },
+    })
+  })
+
+  it('checks Kafka and the graph on a schedule and alarms when a check fails', () => {
+    templates.api!.hasResourceProperties('AWS::Events::Rule', {
+      ScheduleExpression: 'rate(30 minutes)',
+    })
+    const checker = Object.values(templates.api!.findResources('AWS::Lambda::Function')).find(
+      (fn) => {
+        const vars = fn.Properties.Environment?.Variables ?? {}
+        return vars.WOS_KAFKA_SECRET_ARN && vars.WOS_GRAPH_SECRET_ARN && vars.WOS_LEDGER_TABLE
+      },
+    )
+    expect(checker).toBeDefined()
+    templates.api!.hasResourceProperties('AWS::CloudWatch::Alarm', {
+      AlarmDescription: Match.stringLikeRegexp('dependency check'),
+      MetricName: 'Errors',
+      TreatMissingData: 'breaching',
+    })
   })
 
   it('live λ can start/stop only the one MSF app, nothing wider (least privilege)', () => {
@@ -250,6 +304,8 @@ describe('WosApiStack (PRD §5.4/§5.6)', () => {
     const index = statements.filter((s) => JSON.stringify(s.Resource).includes('trips/index.json'))
     expect(index).toHaveLength(1)
     expect([...(index[0]!.Action as string[])].sort()).toEqual(['s3:GetObject', 's3:PutObject'])
+    // …and the homepage atlas, which also sits outside the trips/ prefix
+    expect(JSON.stringify(index[0]!.Resource)).toContain('atlas/data.json')
 
     const invalidate = withAction('cloudfront:CreateInvalidation')
     expect(invalidate).toHaveLength(1)
@@ -267,8 +323,8 @@ describe('WosCiStack (PRD §13)', () => {
             Condition: {
               StringEquals: {
                 'token.actions.githubusercontent.com:sub': [
-                  'repo:mikewheel/basic_event_producer_ios:ref:refs/heads/main',
-                  'repo:mikewheel/basic_event_producer_ios:environment:prod',
+                  'repo:mikewheel@22365522/wandering_os@1286418195:ref:refs/heads/main',
+                  'repo:mikewheel@22365522/wandering_os@1286418195:environment:prod',
                 ],
               },
             },
@@ -276,6 +332,28 @@ describe('WosCiStack (PRD §13)', () => {
         ],
       },
     })
+  })
+
+  it('web and artifact sync reaches only the site and artifact buckets', () => {
+    const statements = Object.values(templates.ci!.findResources('AWS::IAM::Policy')).flatMap(
+      (p) =>
+        p.Properties.PolicyDocument.Statement as {
+          Sid?: string
+          Action: string | string[]
+          Resource: unknown
+        }[],
+    )
+    for (const statement of statements) {
+      const actions = [statement.Action].flat()
+      if (!actions.some((a) => a.startsWith('s3:') || a.startsWith('cloudfront:'))) continue
+      expect([statement.Resource].flat(), statement.Sid).not.toContain('*')
+    }
+    const sync = statements.find((s) => s.Sid === 'WebAndArtifactSync')
+    const resources = JSON.stringify(sync!.Resource)
+    expect(resources).toContain('woswebstack-blogbucket')
+    expect(resources).toContain('ArtifactsBucket')
+    expect(resources).not.toContain('ArchiveBucket')
+    expect(resources).not.toContain('AssetsBucket')
   })
 })
 
@@ -572,6 +650,19 @@ describe('CI smoke permissions (PRD §15 post-deploy smoke)', () => {
 })
 
 describe('public MCP endpoint output (CI smoke target)', () => {
+  it('the live publisher can drop deleted photos from this distribution only', () => {
+    const functions = templates.web!.findResources('AWS::Lambda::Function', {
+      Properties: { Environment: { Variables: { WOS_DEBOUNCE_SEC: Match.anyValue() } } },
+    })
+    const [fn] = Object.values(functions)
+    expect(Object.keys(fn!.Properties.Environment.Variables)).toContain('WOS_DISTRIBUTION_ID')
+    const statements = Object.values(templates.web!.findResources('AWS::IAM::Policy'))
+      .flatMap((policy) => policy.Properties.PolicyDocument.Statement as { Action: unknown; Resource: unknown }[])
+      .filter((statement) => JSON.stringify(statement.Action).includes('cloudfront:CreateInvalidation'))
+    expect(statements).toHaveLength(1)
+    expect(JSON.stringify(statements[0]!.Resource)).toContain('distribution/')
+  })
+
   it('WosWebStack exports the CloudFront /mcp URL, not the origin-locked Function URL', () => {
     const outputs = templates.web!.toJSON().Outputs as Record<string, { Value: unknown }>
     const mcp = outputs.McpPublicUrl

@@ -1,7 +1,9 @@
 import { S3Client } from '@aws-sdk/client-s3'
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb'
+import { CloudFrontClient, CreateInvalidationCommand } from '@aws-sdk/client-cloudfront'
 import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb'
 import {
+  createDdbRevisionStore,
   createGraphClient,
   createLogger,
   graphConfigFromEnv,
@@ -45,8 +47,11 @@ export function depsFromEnv(
   if (!assetsBucket) throw new Error('WOS_ASSETS_BUCKET is not set')
   if (!zonesTable) throw new Error('WOS_ZONES_TABLE is not set (zone scrub is mandatory, PRD §4.6)')
   if (!ledgerTable) throw new Error('WOS_LEDGER_TABLE is not set (debounce marker)')
+  const distributionId = env.WOS_DISTRIBUTION_ID
+  if (!distributionId) throw new Error('WOS_DISTRIBUTION_ID is not set (removing deleted photos from the CDN)')
 
   const s3 = new S3Client({})
+  const cloudFront = new CloudFrontClient({})
   const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}), {
     marshallOptions: { removeUndefinedValues: true },
   })
@@ -81,10 +86,22 @@ export function depsFromEnv(
       // (even from replayed/duplicate Kafka batches) and leave the atlas —
       // absent field/table = visible; a failing read throws (fail closed).
       isTripHidden: createDdbVisibilityLoader(ddb, ledgerTable),
+      loadRevisions: createDdbRevisionStore(ddb, ledgerTable).list,
       log,
     },
     strays,
     markers: createDdbMarkerStore(ddb, ledgerTable),
+    invalidate: async (path, reference) => {
+      await cloudFront.send(
+        new CreateInvalidationCommand({
+          DistributionId: distributionId,
+          InvalidationBatch: {
+            CallerReference: reference,
+            Paths: { Quantity: 1, Items: [path] },
+          },
+        }),
+      )
+    },
     debounceSec: debounceSecFromEnv(env),
     log,
   }

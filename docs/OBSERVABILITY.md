@@ -21,8 +21,9 @@ CloudFormation adds a random suffix to each log group name, so search by prefix.
 | `zones` | `WosApiStack-ZonesLogs` | `zones replaced`, `zones failed` |
 | `trips` | `WosApiStack-TripsLogs` | `publish triggered`, `publish debounced`, `hidden`, `trips failed` |
 | `live` | `WosApiStack-LiveLogs` | `live start requested`, `live stop requested`, `live failed` |
+| `dependencies` | `WosApiStack-DependencyCheckLogs` | `dependencies ok`, or an error naming what failed |
 | `archiver` | `WosBusStack-ArchiverLogs` | `archived` |
-| `graph-writer` | `WosGraphStack-GraphWriterLogs` | `processed`, with `outcome` `graphed` or `duplicate` |
+| `graph-writer` | `WosGraphStack-GraphWriterLogs` | `processed`, with `outcome` `graphed`, `duplicate`, or `ignored` for an event that was deleted |
 | `live-publisher` | `WosWebStack-LivePublisherLogs` | `regenerated`, `debounced`, `hidden` |
 | `publisher` | `WosWebStack-PublisherLogs` | `asset publish failed` |
 | `responder` | `WosBotStack-ResponderLogs` | `job processed`, with `outcome` `replied`, `interviewed`, `no_gaps`, `capped` or `skipped_…` |
@@ -64,17 +65,20 @@ aws dynamodb get-item --table-name "$WOS_LEDGER_TABLE" \
 
 ## Alarms
 
-| Alarm | Stack | Fires when | Meaning | Notifies |
-|---|---|---|---|---|
-| `BillingAlarm` | WosCoreStack | Estimated AWS charges exceed $150 | Spend is far above normal | SNS topic `CostAlerts`, by email |
-| `DltDepthAlarm` | WosBusStack | 1 or more messages in `wos-events-dlt` | A consumer gave up on a batch | console only |
-| `OffsetLagAlarm` (archiver) | WosBusStack | Lag over 1,000 messages for 30 minutes | Events are reaching S3 late | console only |
-| `OffsetLagAlarm` (graph-writer) | WosGraphStack | same | Events are reaching the graph late | console only |
-| `OffsetLagAlarm` (responder) | WosBotStack | same | Bot replies are late | console only |
-| `OffsetLagAlarm` (live-publisher) | WosWebStack | same | Trip pages are out of date | console only |
-| `Api5xxAlarm` | WosApiStack | More than 5 server errors in each of three 5-minute periods | Uploads are failing | console only |
+| Alarm | Stack | Fires when | Meaning |
+|---|---|---|---|
+| `DependencyAlarm` | WosApiStack | The dependency check failed twice in an hour, or did not run | Kafka or the graph is unreachable, or a Kafka trigger is disabled |
+| `DltDepthAlarm` | WosBusStack | 1 or more messages in `wos-events-dlt` | A consumer gave up on a batch |
+| `OffsetLagAlarm` (archiver) | WosBusStack | Lag over 1,000 messages for 30 minutes | Events are reaching S3 late |
+| `OffsetLagAlarm` (graph-writer) | WosGraphStack | same | Events are reaching the graph late |
+| `OffsetLagAlarm` (responder) | WosBotStack | same | Bot replies are late |
+| `OffsetLagAlarm` (live-publisher) | WosWebStack | same | Trip pages are out of date |
+| `Api5xxAlarm` | WosApiStack | More than 5 server errors in each of three 5-minute periods | Uploads are failing |
+| `BillingAlarm` | WosCoreStack | Estimated AWS charges exceed $150 | Spend is far above normal |
 
-Every alarm treats missing data as healthy, because the pipeline is idle between trips. A consumer that cannot connect to Kafka reports no lag, so its alarm stays green.
+Each alarm emails `alertEmail` through the SNS topic `CostAlerts`.
+
+The other alarms treat missing data as healthy, because the pipeline is idle between trips. A consumer that cannot connect to Kafka reports no lag, so `DependencyAlarm` is the one that shows an outage. It stays in the alarm state while Kafka or the graph is deliberately switched off, and emails once.
 
 ```bash
 aws cloudwatch describe-alarms --state-value ALARM --query 'MetricAlarms[].AlarmName'
@@ -113,10 +117,19 @@ When a consumer keeps failing on a batch, Lambda puts a record in the SQS queue 
 
 ## Health endpoint
 
-`GET /v1/health` needs no token and returns the deployed commit. Use it to confirm that a deploy landed.
+`GET /v1/health` needs no token. It returns the deployed commit, which confirms that a deploy landed, and the result of the last dependency check:
 
 ```json
-{"ok":true,"service":"wos-api","sha":"9436c6e","time":"2026-07-05T18:00:00.000Z"}
+{"ok":true,"service":"wos-api","sha":"9436c6e","time":"2026-07-05T18:00:00.000Z",
+ "dependencies":{"checkedAt":"2026-07-05T17:48:00.000Z","kafka":true,"graph":true,"triggers":true}}
+```
+
+The check runs every 30 minutes. `dependencies` is `null` when the last one is over two hours old. To run it now:
+
+```bash
+FN=$(aws lambda list-functions \
+  --query "Functions[?starts_with(FunctionName,'WosApiStack-DependencyCheckFn')].FunctionName" --output text)
+aws lambda invoke --function-name "$FN" /dev/stdout
 ```
 
 ## Troubleshooting
@@ -124,7 +137,7 @@ When a consumer keeps failing on a batch, Lambda puts a record in the SQS queue 
 ### Uploads from the phone fail
 
 1. Read **Last error** on the event in the app's Outbox. 401 or 403 means the token is wrong or revoked, and 413 means the attachment exceeds 4 MB.
-2. Call `/v1/health`.
+2. Call `/v1/health` and read `dependencies`.
 3. Look for `produce failed` in the `produce` log. Its `err` field names the failing dependency: Kafka, S3 or DynamoDB.
 
 ### Events are accepted but go no further
@@ -144,7 +157,7 @@ When a consumer keeps failing on a batch, Lambda puts a record in the SQS queue 
 
 ### The bot does not reply
 
-1. Look for `job processed` in the `responder` log. `capped` means it reached the limit of 30 replies a day.
+1. Look for `job processed` in the `responder` log. `capped` means it reached the limit of 30 replies a day. The bot says so once, in reply to the first message over the limit.
 2. With no such lines, check that the graph-writer logged `processed` for the event. The graph-writer queues bot jobs on `wos.bot.jobs.v1`.
 3. Check that the Anthropic secret holds a real key, and that `just list-tokens` shows a `responder` entry.
 

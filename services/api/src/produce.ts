@@ -6,6 +6,9 @@ import {
   EnvelopeError,
   TOPICS,
   bearerFrom,
+  canDelete,
+  canEditText,
+  createDdbRevisionStore,
   createLogger,
   getProducer,
   kafkaConfigFromEnv,
@@ -13,6 +16,8 @@ import {
   normalizeEnvelope,
   resolveSecretEnv,
   produceEnvelopes,
+  reviseEnvelope,
+  revisionOf,
   verifyToken,
   type Envelope,
   type LegacyBlobDescriptor,
@@ -58,7 +63,30 @@ const extensionFor = (file: ParsedFile, blob?: LegacyBlobDescriptor): string => 
 
 export function createProduceHandler(deps: ProduceDeps) {
   const ledger = createLedger(deps.ddb, deps.env.ledgerTable)
+  const revisions = createDdbRevisionStore(deps.ddb, deps.env.ledgerTable)
   const now = deps.now ?? (() => new Date())
+
+  /**
+   * Check an edit or delete against its target and file it under the target's
+   * trip, which puts both on the same Kafka partition. A target that has not
+   * arrived yet (phones upload out of order) is accepted on the client's word.
+   */
+  const resolveRevision = async (env: Envelope) => {
+    const revision = revisionOf(env)
+    if (!revision) return undefined
+    const target = await ledger.getReceived(revision.targetEventId)
+    if (!target) return undefined
+    const allowed = revision.kind === 'edit' ? canEditText(target.type) : canDelete(target.type)
+    if (!allowed) {
+      const verb = revision.kind === 'edit' ? 'edited' : 'deleted'
+      throw new EnvelopeError(`a ${target.type} event cannot be ${verb}`)
+    }
+    if (target.type === 'trip_start' && revision.kind === 'edit' && revision.text.trim() === '') {
+      throw new EnvelopeError('a trip needs a name')
+    }
+    env.tripId = target.tripId
+    return target
+  }
 
   const stampAndStore = async (
     input: unknown,
@@ -74,6 +102,7 @@ export function createProduceHandler(deps: ProduceDeps) {
       receivedAt,
       activeTripId,
     })
+    const target = await resolveRevision(base)
     const envelope: Envelope = {
       ...base,
       seq: newSeq(receivedAt.getTime()),
@@ -107,9 +136,22 @@ export function createProduceHandler(deps: ProduceDeps) {
       envelope.seq = outcome.seq ?? envelope.seq
       envelope.receivedAt = outcome.receivedAt ?? envelope.receivedAt
     }
-    // Lifecycle writes are idempotent — run them on every path so a crash
-    // between the conditional put and these writes is repaired by the retry.
-    await ledger.applyTripLifecycle(envelope)
+    // Everything below is idempotent — run it on every path so a crash between
+    // the conditional put and these writes is repaired by the retry.
+    await revisions.record(envelope)
+    const isTripText = (type?: string) => type === 'trip_start' || type === 'trip_summary'
+    const current = isTripText(envelope.type)
+      ? reviseEnvelope(envelope, await revisions.get(envelope.tripId, envelope.eventId))
+      : envelope
+    if (current) await ledger.applyTripLifecycle(current)
+    if (envelope.type === 'event_edit' && envelope.tripId && isTripText(target?.type)) {
+      const merged = await revisions.get(envelope.tripId, String(envelope.meta.targetEventId))
+      await ledger.setTripText(
+        envelope.tripId,
+        target!.type === 'trip_start' ? 'name' : 'summary',
+        merged?.text ?? envelope.text ?? '',
+      )
+    }
     return {
       envelope,
       duplicate: outcome.kind !== 'created',

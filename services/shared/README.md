@@ -14,6 +14,7 @@
 | [graph.ts](src/graph.ts) | `createGraphClient` for AuraDB, Neo4j and Neptune |
 | [tokens.ts](src/tokens.ts) | `mintToken`, `hashToken`, `verifyToken`, `bearerFrom` |
 | [zones.ts](src/zones.ts) | `zoneSchema`, `pointInZone`, `zoneVerdict` |
+| [revisions.ts](src/revisions.ts) | Edits and deletes: `revisionOf`, `reviseEnvelope`, `applyRevisions`, `createDdbRevisionStore` |
 | [secrets.ts](src/secrets.ts) | `resolveSecretEnv` |
 | [ids.ts](src/ids.ts), [geo.ts](src/geo.ts), [logger.ts](src/logger.ts) | `uuidFromSha256` and `newSeq`; `haversineMeters`; a JSON-lines logger |
 
@@ -41,7 +42,7 @@ Every event on the bus and in the archive has this shape, checked by `envelopeSc
 |---|---|---|
 | `schema` | Client | Always `1` |
 | `eventId` | Client | UUID, and the idempotency key everywhere |
-| `type` | Client | One of the 17 event types |
+| `type` | Client | One of the 19 event types |
 | `createdAt` | Client | ISO 8601 with offset. The device clock decides event order |
 | `tzOffsetMin` | Client | Minutes from UTC, −840 to 840, or null |
 | `tripId` | Client | Null for events outside a trip |
@@ -53,15 +54,32 @@ Every event on the bus and in the archive has this shape, checked by `envelopeSc
 
 `geoOf` reads coordinates from `meta` as `lat`, `lon`, `alt` and `hAcc`, or as `latitude`, `longitude`, `altitude` and `horizontalAccuracy`.
 
-### The 17 event types
+### The 19 event types
 
 | Group | Types |
 |---|---|
 | Captures | `note`, `location`, `location_stream`, `photo`, `video`, `audio`, `sensor_snapshot`, `bluetooth`, `llm_exchange`, `workout` |
 | Trip lifecycle | `trip_start`, `trip_end`, `trip_summary`, `trip_pause`, `trip_resume` |
+| Changes to an earlier event | `event_edit`, `event_delete` |
 | Created by the server | `stay` (a detected stop, from Flink), `bot_reply` (the answer to an `@bot` message) |
 
-`workout`, `trip_pause` and `trip_resume` are reserved. Every consumer handles them, and no client sends them. Emitting one needs a client change only, starting in [EventKind.swift](../../app/BasicEventProducer/Models/EventKind.swift).
+`workout` is reserved. Every consumer handles it, and no client sends it. Emitting it needs a client change only, starting in [EventKind.swift](../../app/BasicEventProducer/Models/EventKind.swift).
+
+### Edits and deletes
+
+`event_edit` replaces the text of an earlier event. `event_delete` removes one from the graph, the published pages and the MCP server. Both name it in `meta.targetEventId`. The archive keeps the original event and its file.
+
+| Type of the target | Text can be edited | Can be deleted |
+|---|---|---|
+| `note`, `location`, `photo`, `video`, `audio`, `workout`, `trip_summary` | Yes | Yes |
+| `trip_start` (its text is the trip's name, which cannot be empty) | Yes | No |
+| `trip_end`, `stay`, `event_edit`, `event_delete` | No | No |
+| All others | No | Yes |
+
+- The edit with the newest `createdAt` wins, then the highest `seq`. A delete is final.
+- Both may arrive before their target, and repeats are harmless.
+- The merged result is one ledger row per target, `REV#<tripId>` / `<eventId>` (`REV#UNTRIPPED` outside a trip). The API writes it before the event goes to Kafka. The publishers and the graph-writer read it, so a delete takes effect even where the graph lags behind.
+- Readers of the archive call `applyRevisions` on what they load.
 
 ## The v0.1.0 shape and golden fixtures
 
@@ -157,6 +175,7 @@ A zone is an area whose coordinates must never be published.
 - The boundary counts as inside, and `drop` wins when zones overlap.
 - When `polygon` is present the server uses it and ignores the circle. Clients that only know circles use `center` and `radiusM`, so make the circle cover the polygon.
 - Polygon vertices are `[lon, lat]`, as in GeoJSON.
+- For stays, pass `STAY_ZONE_MARGIN_M` (250 m) as the fourth argument, which widens every zone. The phone sends nothing from inside a zone, so time spent there can appear as a stay at the last fix outside it.
 
 Zones live in DynamoDB and are edited through [`/v1/privacy-zones`](../api/README.md).
 

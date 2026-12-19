@@ -56,8 +56,29 @@ export function createDdbVisibilityLoader(
   }
 }
 
+/** DeleteObjects takes at most this many keys. */
+const DELETE_BATCH = 1000
+
 /** data.json/live.json into the web bucket; Cache-Control rides the object. */
 export function createS3WebWriter(s3: S3Client, bucket: string): WebWriter {
+  const deleteBatch = async (keys: string[], describe: string): Promise<void> => {
+    const result = await s3.send(
+      new DeleteObjectsCommand({
+        Bucket: bucket,
+        Delete: { Objects: keys.map((Key) => ({ Key })), Quiet: true },
+      }),
+    )
+    // Quiet mode resolves even when keys fail; per-key failures arrive only in
+    // Errors. Throwing makes the caller retry, where counting them as deleted
+    // would leave objects publicly fetchable.
+    const failed = result.Errors ?? []
+    if (failed.length > 0) {
+      throw new Error(
+        `DeleteObjects left ${failed.length} object(s) under ${describe}: ` +
+          failed.map((failure) => `${failure.Key} (${failure.Code})`).join(', '),
+      )
+    }
+  }
   const read = async (key: string): Promise<{ body: unknown; etag: string } | null> => {
     let raw: string
     let etag: string
@@ -123,28 +144,20 @@ export function createS3WebWriter(s3: S3Client, bucket: string): WebWriter {
           new ListObjectsV2Command({ Bucket: bucket, Prefix: prefix, ContinuationToken: token }),
         )
         const keys = (page.Contents ?? []).flatMap((object) =>
-          object.Key !== undefined ? [{ Key: object.Key }] : [],
+          object.Key !== undefined ? [object.Key] : [],
         )
         if (keys.length > 0) {
-          const result = await s3.send(
-            new DeleteObjectsCommand({ Bucket: bucket, Delete: { Objects: keys, Quiet: true } }),
-          )
-          // Quiet mode resolves even when keys fail — per-key failures arrive
-          // ONLY in Errors. Throw so the takedown λ fails and the async-invoke
-          // retry re-sweeps; counting them as deleted would report residuals
-          // gone while the objects stay publicly fetchable.
-          const failed = result.Errors ?? []
-          if (failed.length > 0) {
-            throw new Error(
-              `DeleteObjects left ${failed.length} object(s) under ${prefix}: ` +
-                failed.map((failure) => `${failure.Key} (${failure.Code})`).join(', '),
-            )
-          }
+          await deleteBatch(keys, prefix)
           deleted += keys.length
         }
         token = page.NextContinuationToken
       } while (token)
       return deleted
+    },
+    async deleteKeys(keys) {
+      for (let i = 0; i < keys.length; i += DELETE_BATCH) {
+        await deleteBatch(keys.slice(i, i + DELETE_BATCH), 'the deleted events')
+      }
     },
   }
 }

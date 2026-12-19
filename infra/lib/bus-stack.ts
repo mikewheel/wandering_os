@@ -6,6 +6,7 @@ import * as secretsmanager from 'aws-cdk-lib/aws-secretsmanager'
 import * as sqs from 'aws-cdk-lib/aws-sqs'
 import * as ssm from 'aws-cdk-lib/aws-ssm'
 import * as cloudwatch from 'aws-cdk-lib/aws-cloudwatch'
+import * as cwactions from 'aws-cdk-lib/aws-cloudwatch-actions'
 import { applyStandardTags } from './tags.js'
 import { KafkaConsumer } from './kafka-consumer.js'
 import type { WosConfig } from './config.js'
@@ -62,7 +63,7 @@ export class BusStack extends Stack {
       evaluationPeriods: 1,
       comparisonOperator: cloudwatch.ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
       treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
-    })
+    }).addAlarmAction(new cwactions.SnsAction(props.core.alertTopic))
 
     new ssm.StringParameter(this, 'BootstrapParam', {
       parameterName: '/wos/kafka/bootstrap',
@@ -77,6 +78,7 @@ export class BusStack extends Stack {
       bootstrapServers: this.bootstrapServers,
       kafkaSecret: this.kafkaSecret,
       dlq: this.dlq,
+      alertTopic: props.core.alertTopic,
       environment: {
         WOS_ARCHIVE_BUCKET: props.core.archiveBucket.bucketName,
         WOS_LEDGER_TABLE: props.core.ledgerTable.tableName,

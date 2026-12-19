@@ -41,19 +41,11 @@ struct NoteComposerView: View {
 
     private var trimmed: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
 
-    private var paragraphCount: Int {
-        let paragraphs = trimmed
-            .components(separatedBy: .newlines)
-            .filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
-        return paragraphs.count
-    }
+    private var paragraphCount: Int { NoteMetrics.paragraphCount(of: trimmed) }
 
     private func save() async {
         isBusy = true
-        var metadata: [String: JSONValue] = [
-            "characterCount": .int(trimmed.count),
-            "paragraphCount": .int(paragraphCount),
-        ]
+        var metadata = NoteMetrics.metadata(for: trimmed)
         if includeLocation,
            let geotag = await CaptureGeotagger.metadata(location: location, engine: engine, zones: zoneStore) {
             metadata = CaptureLocationPolicy.merged(formMetadata: metadata, locationMetadata: geotag)

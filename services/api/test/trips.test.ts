@@ -439,6 +439,19 @@ describe('DELETE /v1/trips/{tripId} (UNPUBLISH_PLAN — hide, don’t delete)', 
     expect(JSON.stringify(updates[0]!.args[0].input)).not.toContain('takedownCompletedAt')
   })
 
+  it('clears CloudFront before it edits the listings, so a listing failure leaves no cached photos', async () => {
+    s3Mock
+      .on(GetObjectCommand, { Bucket: 'wos-blog', Key: ATLAS_KEY })
+      .rejects(Object.assign(new Error('denied'), { name: 'AccessDenied' }))
+    const handler = createTripsHandler(makeDeps())
+    expect((await handler(deleteEvent(OWNER))).statusCode).toBe(500)
+    expect(cloudFrontMock.commandCalls(CreateInvalidationCommand)).toHaveLength(1)
+    // not complete: the retry edits the listings
+    expect(JSON.stringify(ddbMock.commandCalls(UpdateCommand).map((c) => c.args[0].input))).not.toContain(
+      'takedownCompletedAt',
+    )
+  })
+
   it('hiding a LIVE trip hides the page only — no trip_end, capture continues', async () => {
     // Takedown is a web-visibility verb, not a trip-lifecycle verb (owner
     // decision, 2026-07-06): status stays 'live', nothing is produced to the

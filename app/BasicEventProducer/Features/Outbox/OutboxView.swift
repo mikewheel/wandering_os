@@ -12,15 +12,15 @@ struct OutboxView: View {
     /// Sent sections the user opened this visit — collapsed by default,
     /// deliberately not persisted.
     @State private var expandedSent: Set<String> = []
-    /// Unsent events awaiting the destructive-delete confirmation.
-    @State private var pendingDeletion: [Event]?
+    /// Events awaiting the delete confirmation.
+    @State private var pendingDeletion: PendingDeletion?
     /// A sent section's events awaiting the batch "Clear sent" confirmation.
     @State private var pendingClear: [Event]?
 
     var body: some View {
         NavigationStack {
             Group {
-                if events.isEmpty {
+                if captures.isEmpty, changes.isEmpty {
                     ContentUnavailableView(
                         "No events yet",
                         systemImage: "tray",
@@ -30,6 +30,8 @@ struct OutboxView: View {
                     List {
                         TripStatusSection()
 
+                        if !changes.isEmpty { changesSection }
+
                         // Unsent work first — what still needs attention.
                         ForEach(tripGroups) { group in
                             if !group.active.isEmpty {
@@ -38,7 +40,8 @@ struct OutboxView: View {
                                         rowLink(row)
                                     }
                                     .onDelete { offsets in
-                                        pendingDeletion = OutboxSectioning.events(at: offsets, in: group.active)
+                                        pendingDeletion = PendingDeletion(
+                                            OutboxSectioning.events(at: offsets, in: group.active))
                                     }
                                 }
                             }
@@ -73,24 +76,7 @@ struct OutboxView: View {
                     .disabled(producer.isFlushing || pendingCount == 0)
                 }
             }
-            // Deleting unsent work destroys the only copy — confirm first.
-            // A swiped row can be a partially-sent session, so the copy
-            // scopes the destructive warning to the actually-unsent count
-            // (OutboxDeleteConfirmation, PRD §4.1 item 6).
-            .confirmationDialog(
-                OutboxDeleteConfirmation(events: pendingDeletion ?? []).title,
-                isPresented: deleteConfirmShown,
-                titleVisibility: .visible,
-                presenting: pendingDeletion
-            ) { doomed in
-                Button(OutboxDeleteConfirmation(events: doomed).destructiveButtonLabel,
-                       role: .destructive) {
-                    for event in doomed { store.delete(event) }
-                }
-                Button("Cancel", role: .cancel) {}
-            } message: { doomed in
-                Text(OutboxDeleteConfirmation(events: doomed).message)
-            }
+            .deleteConfirmation($pendingDeletion)
             // Clearing sent history is local-only — one confirm for the batch.
             .confirmationDialog(
                 "Clear sent events?",
@@ -103,7 +89,7 @@ struct OutboxView: View {
                 }
                 Button("Cancel", role: .cancel) {}
             } message: { _ in
-                Text("This only clears them from the phone — sent events are safely archived server-side.")
+                Text("This clears them from this phone only. They stay on the published page and in the archive.")
             }
         }
         // TabView keeps tab content (and its @State) alive across switches,
@@ -114,12 +100,23 @@ struct OutboxView: View {
         .onAppear { expandedSent = [] }
     }
 
-    private var pendingCount: Int {
-        events.filter { $0.status == .pending || $0.status == .failed }.count
+    /// Everything except edits and deletions.
+    private var captures: [Event] { events.filter { !$0.type.isRevision } }
+
+    /// Edits and deletions the server does not have yet. Delivered ones are done and not listed.
+    private var changes: [Event] { events.filter { $0.type.isRevision && $0.status != .sent } }
+
+    private var changesSection: some View {
+        Section("Edits and deletions") {
+            ForEach(changes) { change in
+                NavigationLink { EventDetailView(event: change) } label: { EventRow(event: change) }
+            }
+            .onDelete { offsets in pendingDeletion = PendingDeletion(offsets.map { changes[$0] }) }
+        }
     }
 
-    private var deleteConfirmShown: Binding<Bool> {
-        Binding(get: { pendingDeletion != nil }, set: { if !$0 { pendingDeletion = nil } })
+    private var pendingCount: Int {
+        events.filter { $0.status == .pending || $0.status == .failed }.count
     }
 
     private var clearConfirmShown: Binding<Bool> {
@@ -140,7 +137,7 @@ struct OutboxView: View {
     }
 
     /// A trip's sent history: collapsed by default behind a "Sent · N" header
-    /// with a per-section "Clear sent" menu (PRD §4.1). Removal is local-only.
+    /// with a per-section "Clear sent" menu (PRD §4.1), which is local-only.
     @ViewBuilder private func sentSection(for group: TripGroup) -> some View {
         let isExpanded = expandedSent.contains(group.id)
         Section {
@@ -148,8 +145,15 @@ struct OutboxView: View {
                 ForEach(group.sent) { row in
                     rowLink(row)
                         .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                            Button("Remove from phone", role: .destructive) {
+                            Button("Remove from phone") {
                                 for event in OutboxSectioning.events(of: row) { store.delete(event) }
+                            }
+                            .tint(.gray)
+                            if OutboxSectioning.events(of: row).allSatisfy(\.type.canDelete) {
+                                Button("Delete everywhere") {
+                                    pendingDeletion = PendingDeletion(OutboxSectioning.events(of: row))
+                                }
+                                .tint(.red)
                             }
                         }
                 }
@@ -182,7 +186,7 @@ struct OutboxView: View {
             }
         } footer: {
             if isExpanded {
-                Text("Removing a sent event only clears it from this phone — it's safely archived server-side.")
+                Text("“Remove from phone” clears only the copy here. “Delete everywhere” also takes the event off the published page.")
             }
         }
     }
@@ -204,7 +208,7 @@ struct OutboxView: View {
     private var tripGroups: [TripGroup] {
         var order: [UUID?] = []
         var byTrip: [UUID?: [Event]] = [:]
-        for event in events {
+        for event in captures {
             if byTrip[event.tripId] == nil { order.append(event.tripId) }
             byTrip[event.tripId, default: []].append(event)
         }
@@ -241,6 +245,7 @@ struct EventRow: View {
     }
 
     private var subtitle: String {
+        if let target = event.revisionSummary { return target }
         if let text = event.text, !text.isEmpty { return text }
         if event.hasBlob { return "\(event.blobMIMEType ?? "binary") • \(Formatters.byteCount(event.blobByteCount))" }
         return event.createdAt.formatted(date: .abbreviated, time: .shortened)

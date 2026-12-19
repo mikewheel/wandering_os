@@ -32,7 +32,7 @@ The archiver writes each event to the archive bucket and stamps `archivedAt` and
 | --- | --- |
 | Lambda | Node.js 22, 60 s and 512 MB by default |
 | One event-source mapping per topic | Batch size 100 by default, 2 s batching window, starts at the earliest retained record |
-| `OffsetLagAlarm` | Lag above 1000 for 30 minutes |
+| `OffsetLagAlarm` | Lag above 1000 for 30 minutes. Emails through the `CostAlerts` topic |
 
 ### Authentication
 

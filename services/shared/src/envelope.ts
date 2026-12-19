@@ -7,6 +7,7 @@ import {
   type LegacyBlobDescriptor,
 } from './schema.js'
 import { uuidFromSha256 } from './ids.js'
+import { isRevision } from './revisions.js'
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
@@ -120,9 +121,14 @@ export function isBotTrigger(text: string | null | undefined): boolean {
   return typeof text === 'string' && /^\s*@bot\b/i.test(text)
 }
 
-/** The bus-level trigger: `@bot` text on any inbound event, never a bot_reply. */
+/** The bus-level trigger: `@bot` text on any inbound event, never a bot_reply or an edit. */
 export function isBotEvent(env: Envelope): boolean {
-  return env.type !== 'bot_reply' && isBotTrigger(env.text)
+  return env.type !== 'bot_reply' && !isRevision(env) && isBotTrigger(env.text)
+}
+
+/** Added after the fact: a retro import or a backdated memory. */
+export function isImported(env: Envelope): boolean {
+  return env.meta.importedAt !== undefined || env.meta.recalledAt !== undefined
 }
 
 /**

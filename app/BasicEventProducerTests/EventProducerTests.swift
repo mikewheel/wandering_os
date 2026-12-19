@@ -1,0 +1,239 @@
+import XCTest
+@testable import BasicEventProducer
+
+/// Automatic and manual sending against a scripted server.
+@MainActor
+final class EventProducerTests: XCTestCase {
+    private var fixture: StoreFixture!
+    private var clock = Date(timeIntervalSince1970: 1_000_000)
+    private var network = NetworkStatus(isOnline: true, isExpensive: false)
+    /// Status returned for a request, by its envelopes. Throwing means a network error.
+    private var reply: ([[String: Any]]) throws -> Int = { _ in 202 }
+    /// Envelopes of every request, in order.
+    private var requests: [[[String: Any]]] = []
+
+    private var store: EventStore { fixture.store }
+
+    override func setUp() async throws {
+        fixture = try StoreFixture()
+        fixture.settings.produceURLString = "https://example.test/v1/produce"
+    }
+
+    private func makeProducer() -> EventProducer {
+        EventProducer(settings: fixture.settings, store: store,
+                      network: { [unowned self] in network },
+                      transport: { [unowned self] _, body, _ in try respond(to: body) },
+                      now: { [unowned self] in clock })
+    }
+
+    private func respond(to body: Data) throws -> (Data, URLResponse) {
+        let envelopes = try Self.envelopes(in: body)
+        requests.append(envelopes)
+        return (Data("{}".utf8), HTTPURLResponse.stub(try reply(envelopes)))
+    }
+
+    /// The `event` or `events` part of a multipart body.
+    private static func envelopes(in body: Data) throws -> [[String: Any]] {
+        let parts = String(decoding: body, as: UTF8.self).components(separatedBy: "\r\n\r\n")
+        let json = try XCTUnwrap(parts.dropFirst().first?.components(separatedBy: "\r\n").first)
+        let object = try JSONSerialization.jsonObject(with: Data(json.utf8))
+        if let batch = object as? [[String: Any]] { return batch }
+        return [try XCTUnwrap(object as? [String: Any])]
+    }
+
+    private func sentTexts() -> [String] {
+        requests.flatMap { $0 }.compactMap { $0["text"] as? String }
+    }
+
+    // MARK: Automatic passes
+
+    func testAFailedEventGoesOutOnceItsBackoffEnds() async {
+        let producer = makeProducer()
+        let note = store.create(type: .note, text: "hello")
+        reply = { _ in 503 }
+        await producer.trySend(note)
+        XCTAssertEqual(note.status, .failed)
+        XCTAssertFalse(note.isRejected)
+
+        reply = { _ in 202 }
+        clock += RetryPolicy.maxDelay
+        await producer.resendDue()
+        XCTAssertEqual(note.status, .sent)
+        XCTAssertEqual(requests.count, 2)
+    }
+
+    func testARefusedEventIsOnlySentAgainByHand() async {
+        let producer = makeProducer()
+        let note = store.create(type: .note, text: "too large")
+        reply = { _ in 413 }
+        await producer.trySend(note)
+        XCTAssertTrue(note.isRejected)
+        XCTAssertEqual(note.lastError, "HTTP 413")
+
+        clock += RetryPolicy.maxDelay
+        await producer.resendDue()
+        XCTAssertEqual(requests.count, 1, "no automatic retry")
+        XCTAssertEqual(note.status, .failed)
+
+        reply = { _ in 202 }
+        await producer.flushPending()
+        XCTAssertEqual(note.status, .sent)
+        XCTAssertFalse(note.isRejected)
+    }
+
+    func testNetworkErrorsRetry() async {
+        let producer = makeProducer()
+        let note = store.create(type: .note, text: "offline")
+        reply = { _ in throw URLError(.notConnectedToInternet) }
+        await producer.trySend(note)
+        XCTAssertFalse(note.isRejected)
+
+        network.isOnline = false
+        clock += RetryPolicy.maxDelay
+        await producer.resendDue()
+        XCTAssertEqual(requests.count, 1, "nothing is tried while offline")
+
+        network.isOnline = true
+        reply = { _ in 202 }
+        await producer.resendDue()
+        XCTAssertEqual(note.status, .sent)
+    }
+
+    func testAutoSendOffLeavesEventsForSendAll() async {
+        fixture.settings.autoSend = false
+        let producer = makeProducer()
+        let note = store.create(type: .note, text: "private")
+        await producer.trySend(note)
+        await producer.resendDue()
+        XCTAssertEqual(note.status, .pending)
+        XCTAssertNil(note.lastAttemptAt)
+
+        await producer.flushPending()
+        XCTAssertEqual(note.status, .sent)
+    }
+
+    func testSendAllIgnoresBackoff() async {
+        let producer = makeProducer()
+        let note = store.create(type: .note, text: "now")
+        reply = { _ in 500 }
+        await producer.trySend(note)
+        reply = { _ in 202 }
+        await producer.flushPending()
+        XCTAssertEqual(note.status, .sent)
+    }
+
+    func testAnAutomaticPassStopsWhenTheServerIsDown() async {
+        let producer = makeProducer()
+        for index in 0..<5 { store.create(type: .note, text: "\(index)") }
+        reply = { _ in 500 }
+        await producer.resendDue()
+        XCTAssertEqual(requests.count, 1)
+        await producer.resendDue()
+        XCTAssertEqual(requests.count, 1, "the whole queue waits")
+
+        reply = { _ in 202 }
+        clock += RetryPolicy.maxDelay
+        await producer.resendDue()
+        XCTAssertEqual(store.events(matching: [.sent]).count, 5)
+    }
+
+    func testOneRefusedEventDoesNotStopAPass() async {
+        let producer = makeProducer()
+        let bad = store.create(type: .note, text: "bad")
+        let good = store.create(type: .note, text: "good")
+        reply = { $0.first?["text"] as? String == "bad" ? 400 : 202 }
+        await producer.resendDue()
+        XCTAssertTrue(bad.isRejected)
+        XCTAssertEqual(good.status, .sent)
+    }
+
+    // MARK: Batches
+
+    func testOneBadFixDoesNotHoldBackItsBatch() async {
+        let producer = makeProducer()
+        let fixes = (0..<3).map { index in
+            store.create(type: .locationStream, metadata: ["index": .int(index)])
+        }
+        func isBad(_ envelope: [String: Any]) -> Bool { (envelope["meta"] as? [String: Any])?["index"] as? Int == 1 }
+        reply = { $0.contains(where: isBad) ? 400 : 202 }
+
+        await producer.trySendBatch(fixes)
+
+        XCTAssertEqual(fixes.map(\.status), [.sent, .failed, .sent])
+        XCTAssertEqual(fixes.map(\.isRejected), [false, true, false])
+    }
+
+    func testAFailedBatchGoesOutTogetherAgain() async {
+        let producer = makeProducer()
+        let fixes = (0..<3).map { _ in store.create(type: .locationStream) }
+        reply = { _ in 503 }
+        await producer.trySendBatch(fixes)
+        reply = { _ in 202 }
+        clock += RetryPolicy.maxDelay
+        await producer.resendDue()
+        XCTAssertEqual(requests.map(\.count), [3, 3])
+    }
+
+    func testAutomaticPassesLeaveBufferedFixesAlone() async {
+        let producer = makeProducer()
+        let buffered = store.create(type: .locationStream)
+        producer.bufferedFixIDs = { [buffered.id] }
+        await producer.resendDue()
+        XCTAssertEqual(requests.count, 0)
+        XCTAssertEqual(buffered.status, .pending)
+    }
+
+    // MARK: Edits, deletions and events removed mid-flight
+
+    func testQueuedDeletionsGoOutAsBatches() async {
+        let producer = makeProducer()
+        let fixes = (0..<25).map { _ in fixture.attempted(.locationStream) }
+        store.deleteEverywhere(fixes)
+        await producer.resendDue()
+        XCTAssertEqual(requests.map(\.count), [20, 5])
+        XCTAssertEqual(Set(requests.flatMap { $0 }.compactMap { $0["type"] as? String }), ["event_delete"])
+    }
+
+    func testDeletingAnEventDuringItsUploadIsSafe() async {
+        let producer = makeProducer()
+        let note = store.create(type: .note, text: "going")
+        let noteId = note.id
+        reply = { [store] _ in
+            if let target = store.event(withId: noteId) { store.deleteEverywhere([target]) }
+            return 202
+        }
+        await producer.trySend(note)
+        XCTAssertNil(store.event(withId: noteId))
+        let queued = store.events(matching: [.pending])
+        XCTAssertEqual(queued.map(\.type), [.eventDelete])
+
+        reply = { _ in 202 }
+        await producer.resendDue()
+        XCTAssertEqual(queued.map(\.status), [.sent])
+    }
+
+    func testAnEventAlreadySentIsNotSentAgain() async {
+        let producer = makeProducer()
+        let note = store.create(type: .note, text: "once")
+        await producer.resendDue()
+        await producer.trySend(note)
+        XCTAssertEqual(sentTexts(), ["once"])
+    }
+
+    // MARK: Wi-Fi only
+
+    func testLargeAttachmentsWaitForWiFi() async {
+        fixture.settings.wifiOnlyLargeAttachments = true
+        network.isExpensive = true
+        let producer = makeProducer()
+        let video = store.create(type: .video)
+        video.blobByteCount = ResendPolicy.wifiOnlyThresholdBytes + 1
+        await producer.trySend(video)
+        XCTAssertEqual(video.status, .pending)
+        XCTAssertNil(video.lastAttemptAt)
+
+        network.isExpensive = false
+        await producer.resendDue()
+        XCTAssertEqual(video.status, .sent)
+    }
+}

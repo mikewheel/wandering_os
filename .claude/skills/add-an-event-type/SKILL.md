@@ -18,11 +18,12 @@ the web viewer, the iOS app and their tests, plus the publish whitelist if frien
 2. Add its graph label to `MODALITY` in services/graph-writer/src/labels.ts. To store a new property on the graph node, add it to `nodePropsFor` in the same file. Extend labels.test.ts, which must cover every branch.
 3. Decide whether to publish it. A type in `PUBLISHED_EVENT_TYPES` (services/publisher/src/schema.ts) becomes visible on every existing trip page at its next republish, so treat this as a privacy decision.
 4. If published, add it to web/src/types.ts and web/src/lib/colors.ts, and to the fixtures in web/public/fixtures.
-5. If the app emits it, follow the four steps in app/README.md.
-6. Update the type list in docs/PRD.md §3.2 and the table in docs/DATA_MODEL.md.
-7. Run `npm test --workspaces --if-present -- --coverage`, `npm run typecheck` and `flink/gradlew -p flink test`.
+5. Decide whether its text can be edited and whether it can be deleted (services/shared/src/revisions.ts).
+6. If the app emits it, follow the four steps in app/README.md.
+7. Update the type list in docs/PRD.md §3.2 and the table in docs/DATA_MODEL.md.
+8. Run `npm test --workspaces --if-present -- --coverage`, `npm run typecheck` and `flink/gradlew -p flink test`.
 
 ## Gotchas
 - Leave the legacy fixtures in services/shared/fixtures unchanged. They define the v0.1.0 wire shape, which the API accepts forever.
 - Every consumer must tolerate duplicate delivery. If the type needs special handling in one, write the duplicate-delivery test before the handler.
-- Deploy the server side before a client that emits the type, because the API rejects types it does not know. `workout`, `trip_pause` and `trip_resume` are examples of types the server handles and the iOS app does not emit.
+- Deploy the server side before a client that emits the type, because the API rejects types it does not know. `workout` is an example of a type the server handles and the iOS app does not emit.

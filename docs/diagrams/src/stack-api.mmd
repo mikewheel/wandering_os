@@ -1,9 +1,9 @@
 %%{init: {"flowchart": {"defaultRenderer": "elk", "curve": "stepAfter"}} }%%
 flowchart TB
 %% Twin of Lucid "WOS stacks-pipeline" v2, page 2 (stack-api).
-%% Five panels, one per route family, matching the Lucid containers. Render with:
-%%   see docs/diagrams/README.md
-%% Both twins carry all five panels; panels 4 (LiveFn, PR #51) + 5 (TripsFn, PR #56)
+%% Panels 1-5, one per route family, match the Lucid containers. Panel 6 is not in Lucid yet.
+%% Render with: see docs/diagrams/README.md
+%% Both twins carry the first five panels; panels 4 (LiveFn, PR #51) + 5 (TripsFn, PR #56)
 %% were mirrored into Lucid page 2 on 2026-07-06 (there the iOS app + MSF app are
 %% labelled boxes — the Lucid API can't set the Apple image fill or load the
 %% MSF/Kinesis icon; everything else uses the same AWS icons as in Mermaid).
@@ -59,6 +59,17 @@ flowchart TB
     cfront@{ icon: "logos:aws-cloudfront", form: "square", label: "CloudFront distribution (WosWebStack)", h: 48 }
   end
 
+  subgraph p6["6. Dependency check: is everything the pipeline needs still there?"]
+    direction LR
+    sched@{ icon: "logos:aws-eventbridge", form: "square", label: "every 30 minutes", h: 48 }
+    depcheck@{ icon: "logos:aws-lambda", form: "square", label: "DependencyCheckFn", h: 48 }
+    kafka6["Kafka (Confluent Cloud)"]
+    graph6@{ icon: "logos:neo4j", form: "square", label: "AuraDB", h: 48 }
+    esm6@{ icon: "logos:aws-lambda", form: "square", label: "Kafka triggers", h: 48 }
+    ledger6@{ icon: "logos:aws-dynamodb", form: "square", label: "ledger table (read by /v1/health)", h: 48 }
+    depalarm@{ icon: "logos:aws-cloudwatch", form: "square", label: "DependencyAlarm (email)", h: 48 }
+  end
+
   legend["Legend<br>AWS icon = resource in this stack or WosCoreStack (label names the stack otherwise)<br>Dark box = Kafka topic on Confluent Cloud<br>Logo image = external product (Apple = iOS app)<br>Dashed arrow = auth or certificate wiring"]
 
   ios1 -- "POST /v1/produce (bearer)" --> apigw1
@@ -89,20 +100,30 @@ flowchart TB
   tripsfn -. "verifies owner token" .-> tokens5
   tripsfn -- "STATE read · visibility + cooldown writes" --> ledger5
   tripsfn -- "publish: async invoke (Event) {tripId}" --> publisher
-  tripsfn -- "unpublish: delete trips/{id}/*" --> blog
+  tripsfn -- "unpublish: delete trips/{id}/*<br>edit trip list + homepage map" --> blog
   tripsfn -- "unpublish: one invalidation /trips/{id}/*" --> cfront
+
+  sched -- "invokes" --> depcheck
+  depcheck -- "lists topics" --> kafka6
+  depcheck -- "runs a query" --> graph6
+  depcheck -- "lists, checks they are enabled" --> esm6
+  depcheck -- "saves the result" --> ledger6
+  depcheck -- "Errors metric" --> depalarm
 
   %% invisible links: stack the panels vertically, panel 1 on top, like the Lucid page
   p1 ~~~ p2
   p2 ~~~ p3
   p3 ~~~ p4
   p4 ~~~ p5
-  p5 ~~~ legend
+  p5 ~~~ p6
+  p6 ~~~ legend
 
   style p1 fill:#FFFFFF,stroke:#232F3E,stroke-width:2px
   style p2 fill:#FFFFFF,stroke:#232F3E,stroke-width:2px
   style p3 fill:#FFFFFF,stroke:#232F3E,stroke-width:2px
   style p4 fill:#FFFFFF,stroke:#232F3E,stroke-width:2px
   style p5 fill:#FFFFFF,stroke:#232F3E,stroke-width:2px
+  style p6 fill:#FFFFFF,stroke:#232F3E,stroke-width:2px
+  style kafka6 fill:#231F20,stroke:#111111,stroke-width:2px,color:#FFFFFF
   style topic1 fill:#231F20,stroke:#111111,stroke-width:2px,color:#FFFFFF
   style legend fill:#FFFFFF,stroke:#232F3E,stroke-width:1px

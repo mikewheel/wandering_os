@@ -56,3 +56,30 @@ describe('markGraphed zombie-row guard', () => {
     ).rejects.toThrow('provisioned throughput exceeded')
   })
 })
+
+describe('trip state writes', () => {
+  it('replaces every recomputed field, removing the ones that no longer exist', async () => {
+    await makeLedger().replaceRecomputed('trip-1', {
+      lastEventId: 'e1',
+      lastEventT: 5,
+      lastEventSeq: '',
+      firstEventId: 'e1',
+      firstEventT: 5,
+      firstEventSeq: '',
+    })
+    const update = ddbMock.commandCalls(UpdateCommand)[0]!.args[0].input
+    expect(update.Key).toEqual({ pk: 'TRIP#trip-1', sk: 'STATE' })
+    expect(update.UpdateExpression).toBe(
+      'SET lastEventId = :lastEventId, lastEventT = :lastEventT, lastEventSeq = :lastEventSeq, ' +
+        'firstEventId = :firstEventId, firstEventT = :firstEventT, firstEventSeq = :firstEventSeq ' +
+        'REMOVE lastGeoEventId, lastGeoEventT, lastGeoEventSeq, lastGeoLat, lastGeoLon, summary',
+    )
+  })
+
+  it('only removes when the trip has no events left', async () => {
+    await makeLedger().replaceRecomputed('trip-1', {})
+    const update = ddbMock.commandCalls(UpdateCommand)[0]!.args[0].input
+    expect(update.UpdateExpression).toMatch(/^REMOVE lastEventId, /)
+    expect(update.ExpressionAttributeValues).toBeUndefined()
+  })
+})

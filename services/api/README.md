@@ -1,6 +1,6 @@
 # API
 
-The HTTP API the iPhone app talks to. Six Lambda functions behind one API Gateway accept captured events, serve bot replies, store privacy zones, start and stop the Flink job, and publish or take down trip pages.
+The HTTP API the iPhone app talks to. Six Lambda functions behind one API Gateway accept captured events, serve bot replies, store privacy zones, start and stop the Flink job, and publish or take down trip pages. A seventh checks Kafka and the graph on a schedule.
 
 ![The API stack: API Gateway, six Lambda functions, and the stores they use](../../docs/diagrams/stack-api.svg)
 
@@ -16,7 +16,8 @@ Each file in [src/](src/) exports `handler`, plus a `create…Handler(deps)` fac
 | `GET`, `POST /v1/live` | [live.ts](src/live.ts) | Reads, starts and stops the Flink application |
 | `POST /v1/trips/{tripId}/publish` | [trips.ts](src/trips.ts) | Writes the trip's ledger row, invokes the publisher Lambda |
 | `DELETE /v1/trips/{tripId}` | [trips.ts](src/trips.ts) | Writes the ledger row, deletes from the blog bucket, invalidates CloudFront |
-| `GET /v1/health` | [health.ts](src/health.ts) | Returns `{ok, service, sha, time}` |
+| `GET /v1/health` | [health.ts](src/health.ts) | Reads the last dependency check from the ledger table |
+| Every 30 minutes | [dependencies.ts](src/dependencies.ts) | Connects to Kafka and the graph, lists the Kafka triggers, writes the result to the ledger table |
 
 The base URL is `https://api.travel.michaelwheeler.ai`, or the `ApiUrl` output of `WosApiStack`.
 
@@ -27,6 +28,8 @@ Send `Authorization: Bearer <token>`. Every route except `/v1/health` needs a to
 Token hashes live in the SSM parameter `/wos/tokens`, cached for five minutes per container, so a revoked token can work for up to five minutes. Create one with `just mint-token`.
 
 The app shows `4xx` messages to the user word for word. Write them for that reader.
+
+Browsers may call the API from the site's own domain, which owner mode on a trip page needs. The allowed origin is `domainName` in [config.ts](../../infra/lib/config.ts).
 
 ## Producing events
 
@@ -51,7 +54,7 @@ For each event the handler:
 3. stamps `seq` (a ULID) and `receivedAt`
 4. stores the file at `assets/<eventId>/attachment.<ext>` and records `s3Key`, `mime` and `bytes` in `meta`
 5. inserts the ledger row `EV#<eventId>` with status `received`, only if it is absent
-6. updates the trip's ledger row for `trip_start`, `trip_end` and `trip_summary`
+6. updates the trip's ledger row for `trip_start`, `trip_end` and `trip_summary`. A repeated `trip_start` changes nothing that is already set
 7. produces to `wos.events.v1`, keyed by trip id, and marks the row `produced`
 
 ### Retries and duplicates
@@ -62,6 +65,24 @@ The app keeps an event in its outbox until it gets a `202`, so retries are norma
 |---|---|
 | `produced` | `202` with `duplicate: true` and the original `seq`. Nothing goes to Kafka |
 | `received` (the first attempt failed before Kafka) | The event is produced with its original `seq` and `receivedAt` |
+
+### Editing and deleting an event
+
+Both are events, so they are archived and replayed like any other:
+
+```json
+{ "type": "event_edit",   "text": "Corrected caption", "meta": { "targetEventId": "7c1d2e3f-…" }, "…": "…" }
+{ "type": "event_delete", "text": null,                "meta": { "targetEventId": "7c1d2e3f-…" }, "…": "…" }
+```
+
+The handler checks that the target's type allows the change, files the event under the target's trip, and stores the result in the ledger before it goes to Kafka. Readers apply that record at once, without waiting for the graph. [shared](../shared/README.md#edits-and-deletes) lists the rules.
+
+| Request | Response |
+|---|---|
+| The target's type does not allow it, or a trip's name is cleared | `400` with the reason |
+| The target has not arrived yet | `202`. The change applies when it does |
+
+### Attachments
 
 Attachments should have GPS and device metadata removed before upload. The MCP server hands out links to the stored image, and the API stores it unchanged.
 
@@ -115,11 +136,22 @@ Both routes return `404` when the ledger has no `TRIP#<id>` row.
 
 1. sets `visibility: hidden` on the trip's ledger row, which stops both publishers and the MCP server from showing it
 2. deletes `trips/<id>/*` from the blog bucket
-3. removes the trip from `trips/index.json` and `atlas/data.json`
-4. invalidates `/trips/<id>/*` in CloudFront
+3. invalidates `/trips/<id>/*` in CloudFront
+4. removes the trip from `trips/index.json` and `atlas/data.json`
 5. sets `takedownCompletedAt`
 
 Repeat the request after a failure; it runs the whole sweep again. The archive and the graph keep the trip, capture continues if it is live, and publishing it brings the page back.
+
+## Health
+
+`GET /v1/health` returns the deployed commit and the last scheduled check:
+
+```json
+{"ok":true,"service":"wos-api","sha":"9436c6e","time":"2026-07-05T18:00:00.000Z",
+ "dependencies":{"checkedAt":"2026-07-05T17:48:00.000Z","kafka":true,"graph":true,"triggers":true}}
+```
+
+`dependencies` is `null` when the last check is more than two hours old. A failed check raises `DependencyAlarm` ([OBSERVABILITY.md](../../docs/OBSERVABILITY.md#alarms)), and its log names the cause.
 
 ## Configuration
 
@@ -127,9 +159,10 @@ Repeat the request after a failure; it runs the whole sweep again. The archive a
 |---|---|---|
 | `WOS_TOKENS_PARAM` | All except health | SSM parameter with token hashes. Defaults to `/wos/tokens` |
 | `WOS_ASSETS_BUCKET` | produce | Attachments bucket |
-| `WOS_LEDGER_TABLE` | produce, trips | Ledger table |
-| `WOS_KAFKA_BROKERS` | produce | Comma-separated bootstrap servers |
-| `WOS_KAFKA_SECRET_ARN` | produce | Secret with the Confluent API key |
+| `WOS_LEDGER_TABLE` | produce, trips, health, dependencies | Ledger table |
+| `WOS_KAFKA_BROKERS` | produce, dependencies | Comma-separated bootstrap servers |
+| `WOS_KAFKA_SECRET_ARN` | produce, dependencies | Secret with the Confluent API key |
+| `WOS_GRAPH_MODE`, `WOS_GRAPH_SECRET_ARN` | dependencies | Graph connection. In `neptune` mode the graph is not checked |
 | `WOS_INBOX_TABLE` | consume | Inbox table |
 | `WOS_ZONES_TABLE` | zones | Zones table |
 | `WOS_MSF_APP` | live | Flink application name. Defaults to `wos-stream-intelligence` |
@@ -146,4 +179,4 @@ Locally, `WOS_TOKENS` (a JSON list) replaces the SSM parameter, and `WOS_KAFKA_A
 npm test --workspace services/api
 ```
 
-The tests use in-memory fakes and the v0.1.0 fixtures from [shared/fixtures](../shared/fixtures/). They need no AWS account or Docker.
+Most tests use in-memory fakes and the v0.1.0 fixtures from [shared/fixtures](../shared/fixtures/). [test/ledger.int.test.ts](test/ledger.int.test.ts) runs the ledger against DynamoDB Local and skips without Docker.

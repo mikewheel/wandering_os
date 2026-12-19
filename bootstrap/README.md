@@ -39,10 +39,10 @@ With `domainReady` true in [infra/cdk.json](../infra/cdk.json), step 5 waits for
 | Script | On a second run |
 | --- | --- |
 | `preflight.sh`, `set-ci-vars.sh` | Safe at any time. `just bootstrap-ci-vars WOS_API_URL` updates only that variable. |
-| `deploy-core.sh` | Deploys `WosBusStack` without a broker address, which resets it to the placeholder. Run step 5 with the flag afterwards. |
+| `deploy-core.sh` | Safe at any time. It passes on the broker address stored in SSM |
 | `dispatch-flink-jar.sh` | Uploads the JAR again and updates the Flink application. The application must be stopped. |
 | `deploy-backend.sh` | Reads the broker address from SSM, so the flag is only needed to change it |
-| `put-secrets.sh` | Asks for all three secrets again, and an empty answer overwrites the stored value. To change one, use `aws secretsmanager put-secret-value`. |
+| `put-secrets.sh` | Asks for all three secrets again. Press Return to keep a stored value |
 | `set-responder-token.sh` | Adds another `responder` entry to `/wos/tokens`. Remove the old one with `just revoke-token --hash <prefix>`. |
 | `smoke.sh` | Safe at any time |
 

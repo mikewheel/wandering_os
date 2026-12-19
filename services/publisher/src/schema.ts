@@ -109,7 +109,7 @@ export type LiveJson = z.infer<typeof liveJsonSchema>
 /**
  * trips/index.json — the friend-facing trip listing the viewer's footer
  * switcher reads. Deliberately the thinnest possible surface: id, name, date
- * range, status. Strictness matters doubly here: this is the one file that
+ * range, status, time of the last event. Strictness matters doubly here: this is the one file that
  * spans ALL trips, so an accidental extra field would leak on every page.
  */
 export const tripsIndexEntrySchema = z.strictObject({
@@ -118,6 +118,8 @@ export const tripsIndexEntrySchema = z.strictObject({
   startedAt: isoDateTime,
   endedAt: isoDateTime.nullable(),
   status: z.enum(['live', 'archived']),
+  /** absent in entries published before the viewer needed it */
+  lastEventAt: isoDateTime.optional(),
 })
 export type TripsIndexEntry = z.infer<typeof tripsIndexEntrySchema>
 
@@ -156,6 +158,8 @@ export const atlasTripSchema = z.strictObject({
   status: z.enum(['live', 'archived']),
   startedAt: isoDateTime,
   endedAt: isoDateTime.nullable(),
+  /** lets the homepage stop showing a silent trip as live; absent in older entries */
+  lastEventAt: isoDateTime.optional(),
   bbox: bboxSchema.nullable(),
   route: z.array(lonLatSchema).max(ATLAS_ROUTE_POINTS).nullable(),
   counts: z.strictObject({

@@ -73,6 +73,7 @@ describe('live-publisher λ wiring (PRD §9.3)', () => {
     WOS_ASSETS_BUCKET: 'assets',
     WOS_ZONES_TABLE: 'zones',
     WOS_LEDGER_TABLE: 'ledger',
+    WOS_DISTRIBUTION_ID: 'E123',
   }
 
   it('refuses to build without the privacy/debounce-critical env', () => {
@@ -84,6 +85,9 @@ describe('live-publisher λ wiring (PRD §9.3)', () => {
     expect(() =>
       depsFromEnv({ WOS_WEB_BUCKET: 'w', WOS_ASSETS_BUCKET: 'a', WOS_ZONES_TABLE: 'z' }),
     ).toThrow('WOS_LEDGER_TABLE')
+    expect(() => depsFromEnv({ ...base, WOS_DISTRIBUTION_ID: undefined })).toThrow(
+      'WOS_DISTRIBUTION_ID',
+    )
     expect(() => depsFromEnv(base)).toThrow('WOS_ARCHIVE_BUCKET')
   })
 

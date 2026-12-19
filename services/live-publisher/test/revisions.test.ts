@@ -1,0 +1,90 @@
+import { describe, expect, it } from 'vitest'
+import type { Envelope } from '@wos/shared'
+import { createLivePublisherHandler } from '../src/live.js'
+import { at, eid, esmEvent, fakeWorld, makeEnvelope } from './helpers.js'
+
+const TRIP = 'test-live-revised'
+
+const seed = (): Envelope[] => [
+  makeEnvelope({ eventId: eid(1), type: 'trip_start', tripId: TRIP, text: 'Maine', createdAt: at(0) }),
+  makeEnvelope({ eventId: eid(2), type: 'note', tripId: TRIP, text: 'keep', createdAt: at(10) }),
+  makeEnvelope({ eventId: eid(3), type: 'photo', tripId: TRIP, text: 'gone', createdAt: at(20), meta: { s3Key: 'k' } }),
+  makeEnvelope({ eventId: eid(4), type: 'note', text: 'stray', createdAt: at(30) }),
+]
+const revision = (n: number, type: 'event_edit' | 'event_delete', target: string, tripId: string | null, text: string | null = null) =>
+  makeEnvelope({ eventId: eid(n), type, tripId, text, createdAt: at(60), meta: { targetEventId: target } })
+
+const textsOf = (page: unknown) =>
+  (page as { events: { text: string | null }[] }).events.map((event) => event.text)
+
+describe('edits and deletes on the live path', () => {
+  it('republishes at once, inside the debounce window', async () => {
+    const world = fakeWorld({ store: seed() })
+    const handler = createLivePublisherHandler(world.deps)
+    await handler(esmEvent([{ value: seed()[1] }]))
+    world.clock.advanceSec(1)
+
+    const change = revision(10, 'event_edit', eid(2), TRIP, 'kept')
+    await world.revisions.record(change)
+    await handler(esmEvent([{ value: change }]))
+
+    expect(world.dataWrites(TRIP)).toHaveLength(2)
+    expect(textsOf(world.dataWrites(TRIP)[1])).toEqual(['Maine', 'kept', 'gone'])
+    expect(world.invalidations).toEqual([])
+  })
+
+  it('a delete leaves the page and the CDN, and a duplicate reuses the same invalidation', async () => {
+    const world = fakeWorld({ store: seed() })
+    const handler = createLivePublisherHandler(world.deps)
+    const removal = revision(11, 'event_delete', eid(3), TRIP)
+    await world.revisions.record(removal)
+    const batch = esmEvent([{ value: removal }, { value: removal }])
+    await handler(batch)
+    await handler(batch)
+
+    expect(textsOf(world.dataWrites(TRIP).at(-1))).toEqual(['Maine', 'keep'])
+    expect(world.invalidations).toEqual(
+      Array(2).fill({ path: `/trips/${TRIP}/assets/${eid(3)}*`, reference: `delete-${eid(3)}` }),
+    )
+  })
+
+  it('keeps the CDN copy until the page stops naming it', async () => {
+    const world = fakeWorld({ store: seed() })
+    const removal = revision(12, 'event_delete', eid(3), TRIP)
+    await world.revisions.record(removal)
+    const order: string[] = []
+    const handler = createLivePublisherHandler({
+      ...world.deps,
+      publish: {
+        ...world.deps.publish,
+        writer: {
+          ...world.deps.publish.writer,
+          deleteKeys: async () => {
+            order.push('purge')
+          },
+        },
+      },
+      invalidate: async () => {
+        order.push('invalidate')
+      },
+    })
+    await handler(esmEvent([{ value: removal }]))
+    expect(order).toEqual(['purge', 'invalidate'])
+  })
+
+  it('does the same for untripped events on the atlas', async () => {
+    const world = fakeWorld({ store: seed() })
+    const handler = createLivePublisherHandler(world.deps)
+    await handler(esmEvent([{ value: seed()[3] }]))
+    world.clock.advanceSec(1)
+
+    const removal = revision(13, 'event_delete', eid(4), null)
+    await world.revisions.record(removal)
+    await handler(esmEvent([{ value: removal }]))
+
+    expect(world.writer.files.get('atlas/data.json')).toMatchObject({ strays: [] })
+    expect(world.invalidations).toEqual([
+      { path: `/atlas/assets/${eid(4)}*`, reference: `delete-${eid(4)}` },
+    ])
+  })
+})

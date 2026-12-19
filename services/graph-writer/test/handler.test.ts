@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import type { Envelope } from '@wos/shared'
+import { createMemoryRevisionStore, type Envelope } from '@wos/shared'
 import { createGraphWriterHandler } from '../src/handler.js'
 import type { WriterPorts } from '../src/writer.js'
 import { createMemoryWriterLedger } from '../src/ledger.js'
@@ -46,6 +46,7 @@ const makePorts = (): { ports: WriterPorts; runs: string[] } => {
         close: async () => {},
       },
       ledger: createMemoryWriterLedger(),
+      revisions: createMemoryRevisionStore(),
       produceBotJob: async () => {},
     },
   }

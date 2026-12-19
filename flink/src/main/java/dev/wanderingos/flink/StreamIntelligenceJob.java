@@ -1,6 +1,5 @@
 package dev.wanderingos.flink;
 
-import org.apache.flink.api.common.eventtime.SerializableTimestampAssigner;
 import org.apache.flink.api.common.eventtime.WatermarkStrategy;
 import org.apache.flink.api.common.serialization.SerializationSchema;
 import org.apache.flink.connector.base.DeliveryGuarantee;
@@ -12,29 +11,22 @@ import org.apache.flink.streaming.api.datastream.DataStream;
 import org.apache.flink.streaming.api.datastream.KeyedStream;
 import org.apache.flink.streaming.api.datastream.SingleOutputStreamOperator;
 import org.apache.flink.streaming.api.environment.StreamExecutionEnvironment;
-import org.apache.flink.streaming.api.windowing.assigners.TumblingEventTimeWindows;
 import org.apache.kafka.clients.consumer.OffsetResetStrategy;
 
 import java.nio.charset.StandardCharsets;
-import java.time.Duration;
 
 /**
- * wos-stream-intelligence (PRD §11): one job, two keyed operators over
- * {@code wos.events.v1}, both writing to {@code wos.derived.v1}.
+ * The stream job: two operators over {@code wos.events.v1}, both writing to {@code wos.derived.v1}.
  *
  * <ul>
- *   <li>{@link StayPointDetector} — canonical §3.2 {@code stay} envelopes</li>
- *   <li>{@link LiveStatsFunction} — {@code live_stats.v1} JSON records</li>
+ *   <li>{@link StayPointDetector} emits {@code stay} envelopes
+ *   <li>{@link LiveStatsFunction} emits {@code live_stats.v1} records
  * </ul>
  *
- * <p>Event time comes from {@code createdAt} with 5 min bounded
- * out-of-orderness (batched uploads make late data a daily reality). Every
- * stateful operator carries a stable {@code uid} so savepoint→restore keeps
- * working across job changes. Design notes: flink/README.md.
+ * <p>Each trip has its own clock in keyed state, see {@link TripTimeline}. Flink's watermark covers
+ * the whole job, where a recent trip would make an older one look late, so the source emits none.
  */
 public final class StreamIntelligenceJob {
-
-    public static final Duration OUT_OF_ORDERNESS = Duration.ofMinutes(5);
 
     private StreamIntelligenceJob() {}
 
@@ -49,12 +41,12 @@ public final class StreamIntelligenceJob {
                 .setTopics(cfg.sourceTopic)
                 .setGroupId(cfg.groupId)
                 .setStartingOffsets(OffsetsInitializer.committedOffsets(OffsetResetStrategy.EARLIEST))
-                .setValueOnlyDeserializer(new EnvelopeDeserializationSchema())
+                .setDeserializer(new EnvelopeDeserializationSchema())
                 .setProperties(cfg.kafkaClientProps())
                 .build();
 
         DataStream<EventRecord> events = env
-                .fromSource(source, watermarks(), "wos.events.v1")
+                .fromSource(source, WatermarkStrategy.noWatermarks(), "wos.events.v1")
                 .uid("wos-events-source");
 
         DataStream<DerivedRecord> derived = buildPipeline(events);
@@ -63,14 +55,13 @@ public final class StreamIntelligenceJob {
                 .setBootstrapServers(cfg.bootstrapServers)
                 .setRecordSerializer(KafkaRecordSerializationSchema.<DerivedRecord>builder()
                         .setTopic(cfg.sinkTopic)
-                        // wos.derived.v1 is keyed by tripId (PRD §5.3).
+                        // Keyed by trip, so each trip's records stay in order on one partition.
                         .setKeySerializationSchema(
                                 (SerializationSchema<DerivedRecord>) r -> r.key.getBytes(StandardCharsets.UTF_8))
                         .setValueSerializationSchema(
                                 (SerializationSchema<DerivedRecord>) r -> r.json.getBytes(StandardCharsets.UTF_8))
                         .build())
-                // At-least-once + deterministic stay ids + idempotent consumers ≫
-                // Kafka transactions at this volume.
+                // Stay ids are repeatable and consumers accept repeats, so transactions add nothing.
                 .setDeliveryGuarantee(DeliveryGuarantee.AT_LEAST_ONCE)
                 .setKafkaProducerConfig(cfg.kafkaProducerProps())
                 .build();
@@ -80,33 +71,27 @@ public final class StreamIntelligenceJob {
         env.execute("wos-stream-intelligence");
     }
 
-    /** Event time from createdAt; ~5 min bounded out-of-orderness; idle partitions released after 1 min. */
-    public static WatermarkStrategy<EventRecord> watermarks() {
-        return WatermarkStrategy
-                .<EventRecord>forBoundedOutOfOrderness(OUT_OF_ORDERNESS)
-                .withTimestampAssigner((SerializableTimestampAssigner<EventRecord>) (event, ts) -> event.ts)
-                .withIdleness(Duration.ofMinutes(1));
-    }
-
     /**
-     * The two keyed operators (keyBy = trip key). Package-visible seam for the
-     * MiniCluster tests, which feed bounded sources instead of Kafka. The stay
-     * detector leans on keyBy's per-<em>key</em> ordering — all events of one
-     * trip flow through one subtask in arrival order (flink/README.md).
+     * Both operators, without the Kafka source and sink, so that tests can supply the events.
+     *
+     * <p>The operators rely on Kafka's order within a trip. Keep the stream keyed straight from the
+     * source, because a step in between with another parallelism would shuffle the events.
+     *
+     * <p>A {@code uid} ties an operator to its state in a snapshot. Change the uid whenever the
+     * shape of that state changes.
      */
     public static DataStream<DerivedRecord> buildPipeline(DataStream<EventRecord> events) {
-        KeyedStream<EventRecord, String> byKey = events.keyBy(e -> e.key);
+        KeyedStream<EventRecord, String> byTrip = events.keyBy(EventRecord::stateKey);
 
-        SingleOutputStreamOperator<DerivedRecord> stays = byKey
+        SingleOutputStreamOperator<DerivedRecord> stays = byTrip
                 .process(new StayPointDetector())
                 .name("stay-point-detector")
-                .uid("stay-point-detector");
+                .uid("stay-point-detector-v2");
 
-        SingleOutputStreamOperator<DerivedRecord> stats = byKey
-                .window(TumblingEventTimeWindows.of(Duration.ofMillis(LiveStatsFunction.WINDOW_SIZE_MS)))
+        SingleOutputStreamOperator<DerivedRecord> stats = byTrip
                 .process(new LiveStatsFunction())
                 .name("live-stats")
-                .uid("live-stats");
+                .uid("live-stats-v2");
 
         return stays.union(stats);
     }

@@ -1,0 +1,241 @@
+import { execSync } from 'node:child_process'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { GenericContainer, Wait, type StartedTestContainer } from 'testcontainers'
+import { S3Client } from '@aws-sdk/client-s3'
+import { CreateTableCommand, DynamoDBClient } from '@aws-sdk/client-dynamodb'
+import { DynamoDBDocumentClient, GetCommand, PutCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb'
+import {
+  createDdbRevisionStore,
+  envelopeSchema,
+  hashToken,
+  type Envelope,
+} from '@wos/shared'
+import { createProduceHandler } from '../src/produce.js'
+import { apiEvent, multipartBody, parseBody } from './helpers.js'
+
+/**
+ * The produce handler against DynamoDB Local, because the ledger's rules live
+ * in update and condition expressions that a mocked client never evaluates.
+ */
+const dockerUp = (() => {
+  try {
+    execSync('docker info', { stdio: 'ignore' })
+    return true
+  } catch {
+    return false
+  }
+})()
+
+const TABLE = 'wos-ledger'
+const uuid = (n: number): string => `0197d2a6-0000-4000-8000-${String(n).padStart(12, '0')}`
+
+describe.skipIf(!dockerUp)('produce ledger (DynamoDB Local)', () => {
+  let container: StartedTestContainer
+  let ddb: DynamoDBDocumentClient
+  let sent: Envelope[]
+  let clock = Date.parse('2026-12-19T12:00:00.000Z')
+
+  beforeAll(async () => {
+    container = await new GenericContainer('amazon/dynamodb-local:2.5.3')
+      .withExposedPorts(8000)
+      .withWaitStrategy(Wait.forListeningPorts())
+      .start()
+    const raw = new DynamoDBClient({
+      endpoint: `http://${container.getHost()}:${container.getMappedPort(8000)}`,
+      region: 'us-east-1',
+      credentials: { accessKeyId: 'local', secretAccessKey: 'local' },
+    })
+    await raw.send(
+      new CreateTableCommand({
+        TableName: TABLE,
+        BillingMode: 'PAY_PER_REQUEST',
+        AttributeDefinitions: [
+          { AttributeName: 'pk', AttributeType: 'S' },
+          { AttributeName: 'sk', AttributeType: 'S' },
+        ],
+        KeySchema: [
+          { AttributeName: 'pk', KeyType: 'HASH' },
+          { AttributeName: 'sk', KeyType: 'RANGE' },
+        ],
+      }),
+    )
+    ddb = DynamoDBDocumentClient.from(raw, { marshallOptions: { removeUndefinedValues: true } })
+  }, 120_000)
+
+  afterAll(async () => {
+    await container?.stop()
+  })
+
+  const post = async (over: Partial<Envelope> & { eventId: string }) => {
+    sent = []
+    const handler = createProduceHandler({
+      s3: new S3Client({}),
+      ddb,
+      sendEnvelopes: async (envelopes) => void sent.push(...envelopes),
+      loadTokens: async () => [{ hash: hashToken('owner'), role: 'owner' }],
+      env: { assetsBucket: 'assets', ledgerTable: TABLE },
+      now: () => new Date((clock += 1000)),
+    })
+    const envelope = {
+      schema: 1,
+      type: 'note',
+      createdAt: '2026-07-04T16:00:00.000Z',
+      tzOffsetMin: -420,
+      tripId: null,
+      streamSessionId: null,
+      text: null,
+      meta: {},
+      ...over,
+    }
+    const body = multipartBody('B', [{ name: 'event', data: JSON.stringify(envelope) }])
+    return handler(
+      apiEvent({
+        headers: { 'content-type': 'multipart/form-data; boundary=B', authorization: 'Bearer owner' },
+        body,
+      }),
+    )
+  }
+  const row = async (pk: string, sk: string) =>
+    (await ddb.send(new GetCommand({ TableName: TABLE, Key: { pk, sk } }))).Item
+  const state = (tripId: string) => row(`TRIP#${tripId}`, 'STATE')
+  const active = async () => (await row('ACTIVE', 'TRIP'))?.tripId
+
+  const start = (tripId: string, n: number, over: Partial<Envelope> = {}) =>
+    post({ eventId: uuid(n), type: 'trip_start', tripId, text: 'Maine', ...over })
+  const end = (tripId: string, n: number, over: Partial<Envelope> = {}) =>
+    post({
+      eventId: uuid(n),
+      type: 'trip_end',
+      tripId,
+      createdAt: '2026-07-08T16:00:00.000Z',
+      ...over,
+    })
+
+  it('a first trip_start opens the trip and makes it the active one', async () => {
+    await start('t-first', 1)
+    expect(await state('t-first')).toMatchObject({
+      tripId: 't-first',
+      name: 'Maine',
+      startedAt: '2026-07-04T16:00:00.000Z',
+      tz: -420,
+      status: 'live',
+    })
+    expect(await active()).toBe('t-first')
+    await end('t-first', 2)
+    expect(await active()).toBeUndefined()
+  })
+
+  it('a repeated trip_start changes nothing: hidden, ended and graph positions survive', async () => {
+    await start('t-hidden', 10)
+    await end('t-hidden', 11)
+    await ddb.send(
+      new UpdateCommand({
+        TableName: TABLE,
+        Key: { pk: 'TRIP#t-hidden', sk: 'STATE' },
+        UpdateExpression: 'SET visibility = :h, lastEventId = :e, count_Note = :n',
+        ExpressionAttributeValues: { ':h': 'hidden', ':e': uuid(11), ':n': 4 },
+      }),
+    )
+    const before = await state('t-hidden')
+    await start('t-now', 12, { createdAt: '2026-08-01T00:00:00.000Z' })
+
+    const result = await start('t-hidden', 10)
+    expect(parseBody(result).duplicate).toBe(true)
+    expect(await state('t-hidden')).toEqual(before)
+    expect(await active()).toBe('t-now')
+    await end('t-now', 13, { createdAt: '2026-08-02T00:00:00.000Z' })
+  })
+
+  it('keeps a trip ended when trip_end arrived first', async () => {
+    await end('t-reordered', 20)
+    await start('t-reordered', 21)
+    expect(await state('t-reordered')).toMatchObject({
+      name: 'Maine',
+      status: 'archived',
+      endedAt: '2026-07-08T16:00:00.000Z',
+    })
+    expect(await active()).toBeUndefined()
+  })
+
+  it('an imported trip never goes live or takes over from the active trip', async () => {
+    await start('t-live', 30, { createdAt: '2026-09-01T00:00:00.000Z' })
+    const meta = { importedAt: '2026-12-19T00:00:00.000Z' }
+    await start('t-import', 31, { createdAt: '2019-09-01T00:00:00.000Z', meta })
+    expect((await state('t-import'))?.status).toBe('archived')
+    expect(await active()).toBe('t-live')
+    await end('t-import', 32, { createdAt: '2019-09-09T00:00:00.000Z', meta })
+    expect(await active()).toBe('t-live')
+    await end('t-live', 33, { createdAt: '2026-09-02T00:00:00.000Z' })
+  })
+
+  describe('event_edit and event_delete', () => {
+    const revise = (type: 'event_edit' | 'event_delete', n: number, target: string, over = {}) =>
+      post({
+        eventId: uuid(n),
+        type,
+        createdAt: '2026-12-01T00:00:00.000Z',
+        text: type === 'event_edit' ? 'fixed' : null,
+        meta: { targetEventId: target },
+        ...over,
+      })
+
+    it("files the change under the target's trip, whatever trip the client names", async () => {
+      await post({ eventId: uuid(40), tripId: 't-rev', text: 'tpyo' })
+      const result = await revise('event_edit', 41, uuid(40).toUpperCase(), { tripId: 'wrong' })
+      expect(result.statusCode).toBe(202)
+      expect(sent[0]).toMatchObject({ type: 'event_edit', tripId: 't-rev' })
+      expect(envelopeSchema.parse(sent[0])).toBeTruthy()
+      const store = createDdbRevisionStore(ddb, TABLE)
+      expect(await store.get('t-rev', uuid(40))).toEqual({ deleted: false, text: 'fixed' })
+    })
+
+    it('keeps the newest edit when an older one arrives late', async () => {
+      await post({ eventId: uuid(42), tripId: 't-rev', text: 'a' })
+      await revise('event_edit', 43, uuid(42), { text: 'new', createdAt: '2026-12-02T00:00:00.000Z' })
+      await revise('event_edit', 44, uuid(42), { text: 'old' })
+      const store = createDdbRevisionStore(ddb, TABLE)
+      expect((await store.get('t-rev', uuid(42)))?.text).toBe('new')
+    })
+
+    it('accepts a delete whose target has not arrived yet', async () => {
+      const result = await revise('event_delete', 45, uuid(46), { tripId: 't-rev' })
+      expect(result.statusCode).toBe(202)
+      const store = createDdbRevisionStore(ddb, TABLE)
+      expect(await store.get('t-rev', uuid(46))).toEqual({ deleted: true })
+    })
+
+    it('refuses to delete a trip marker, and records nothing', async () => {
+      await start('t-guard', 50, { meta: { importedAt: 'x' } })
+      const result = await revise('event_delete', 51, uuid(50))
+      expect(result.statusCode).toBe(400)
+      expect(parseBody(result).error).toMatch(/trip_start/)
+      expect(sent).toHaveLength(0)
+      expect(await row(`EV#${uuid(51)}`, 'META')).toBeUndefined()
+      expect(await createDdbRevisionStore(ddb, TABLE).get('t-guard', uuid(50))).toBeUndefined()
+    })
+
+    it('renames a trip through its trip_start, and a retried trip_start keeps the new name', async () => {
+      await start('t-name', 60, { meta: { importedAt: 'x' } })
+      await revise('event_edit', 61, uuid(60), { text: 'Acadia' })
+      expect((await state('t-name'))?.name).toBe('Acadia')
+      await start('t-name', 60, { meta: { importedAt: 'x' } })
+      expect((await state('t-name'))?.name).toBe('Acadia')
+      expect((await revise('event_edit', 62, uuid(60), { text: '  ' })).statusCode).toBe(400)
+    })
+
+    it('keeps an edited trip summary when the original is retried', async () => {
+      const summary = { eventId: uuid(70), type: 'trip_summary' as const, tripId: 't-name', text: 'v1' }
+      await post(summary)
+      await revise('event_edit', 71, uuid(70), { text: 'v2' })
+      expect((await state('t-name'))?.summary).toBe('v2')
+      await post(summary)
+      expect((await state('t-name'))?.summary).toBe('v2')
+    })
+  })
+
+  it('leaves other ledger rows alone', async () => {
+    await ddb.send(new PutCommand({ TableName: TABLE, Item: { pk: 'ATLAS', sk: 'PUBLISH', x: 1 } }))
+    await start('t-other', 80)
+    expect(await row('ATLAS', 'PUBLISH')).toMatchObject({ x: 1 })
+  })
+})

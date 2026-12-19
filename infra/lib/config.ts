@@ -9,6 +9,11 @@ export interface WosConfig {
   confluentBootstrap: string
   alertEmail: string
   budgetUsd: number
+  /**
+   * The repository as GitHub names it in OIDC tokens: `owner@id/name@id`. The
+   * ids survive a rename. `gh api repos/<owner>/<name>/actions/oidc/customization/sub`
+   * prints it.
+   */
   githubRepo: string
   /** anonymous full-toolset MCP access (owner's public-by-intent decision) */
   mcpPublic: boolean
@@ -49,7 +54,7 @@ export function configFrom(app: App): WosConfig {
     budgetUsd: Number(app.node.tryGetContext('budgetUsd') ?? 60),
     githubRepo:
       (app.node.tryGetContext('githubRepo') as string | undefined) ??
-      'mikewheel/basic_event_producer_ios',
+      'mikewheel@22365522/wandering_os@1286418195',
     mcpPublic: String(app.node.tryGetContext('mcpPublic') ?? 'true') === 'true',
     domainName: (app.node.tryGetContext('domainName') as string | undefined) ?? 'travel.michaelwheeler.ai',
     domainReady: String(app.node.tryGetContext('domainReady') ?? 'false') === 'true',

@@ -157,6 +157,10 @@ describe('POST /v1/live {desired:"on"} (start the Flink job)', () => {
       start[0]!.args[0].input.RunConfiguration?.ApplicationRestoreConfiguration
         ?.ApplicationRestoreType,
     ).toBe('RESTORE_FROM_LATEST_SNAPSHOT')
+    // a snapshot taken before an operator's state changed shape must still start
+    expect(
+      start[0]!.args[0].input.RunConfiguration?.FlinkRunConfiguration?.AllowNonRestoredState,
+    ).toBe(true)
   })
 
   it('is idempotent when already RUNNING — no second start, no extra billing', async () => {

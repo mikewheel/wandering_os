@@ -1,6 +1,6 @@
 import { execSync } from 'node:child_process'
 import { Neo4jContainer, type StartedNeo4jContainer } from '@testcontainers/neo4j'
-import { createGraphClient, newSeq, type Envelope, type GraphClient } from '@wos/shared'
+import { createGraphClient, createMemoryRevisionStore, newSeq, type Envelope, type GraphClient } from '@wos/shared'
 import { createMemoryWriterLedger } from '../src/ledger.js'
 import type { WriterPorts } from '../src/writer.js'
 
@@ -47,6 +47,7 @@ export async function startHarness(): Promise<Harness> {
       return {
         graph,
         ledger,
+        revisions: createMemoryRevisionStore(),
         botJobs,
         produceBotJob: async (envelope: Envelope) => {
           botJobs.push(envelope)

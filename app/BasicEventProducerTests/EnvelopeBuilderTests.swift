@@ -20,6 +20,46 @@ final class EnvelopeBuilderTests: XCTestCase {
         XCTAssertEqual(EnvelopeBuilder.canonicalType(for: .tripStart), "trip_start")
         XCTAssertEqual(EnvelopeBuilder.canonicalType(for: .tripEnd), "trip_end")
         XCTAssertEqual(EnvelopeBuilder.canonicalType(for: .tripSummary), "trip_summary")
+        XCTAssertEqual(EnvelopeBuilder.canonicalType(for: .tripPause), "trip_pause")
+        XCTAssertEqual(EnvelopeBuilder.canonicalType(for: .tripResume), "trip_resume")
+        XCTAssertEqual(EnvelopeBuilder.canonicalType(for: .eventEdit), "event_edit")
+        XCTAssertEqual(EnvelopeBuilder.canonicalType(for: .eventDelete), "event_delete")
+    }
+
+    // MARK: Golden snapshots: pause, resume, edit, delete
+
+    private func json(type: EventType, tripId: UUID?, text: String? = nil,
+                      meta: [String: JSONValue] = [:]) throws -> String {
+        let envelope = EnvelopeBuilder.envelope(eventId: eventId, type: type, createdAt: epoch,
+                                                tzOffsetMin: 540, tripId: tripId, text: text, meta: meta)
+        return String(decoding: try EnvelopeBuilder.encode(envelope), as: UTF8.self)
+    }
+
+    func testGoldenPauseAndResume() throws {
+        for (type, name) in [(EventType.tripPause, "trip_pause"), (.tripResume, "trip_resume")] {
+            XCTAssertEqual(try json(type: type, tripId: tripId), """
+            {"createdAt":"1970-01-01T00:00:00.000Z","eventId":"11111111-1111-1111-1111-111111111111",\
+            "schema":1,"tripId":"22222222-2222-2222-2222-222222222222","type":"\(name)","tzOffsetMin":540}
+            """)
+        }
+    }
+
+    func testGoldenEditKeepsEmptyText() throws {
+        let meta: [String: JSONValue] = ["targetEventId": .string("33333333-3333-3333-3333-333333333333")]
+        XCTAssertEqual(try json(type: .eventEdit, tripId: tripId, text: "", meta: meta), """
+        {"createdAt":"1970-01-01T00:00:00.000Z","eventId":"11111111-1111-1111-1111-111111111111",\
+        "meta":{"targetEventId":"33333333-3333-3333-3333-333333333333"},"schema":1,"text":"",\
+        "tripId":"22222222-2222-2222-2222-222222222222","type":"event_edit","tzOffsetMin":540}
+        """)
+    }
+
+    func testGoldenDeleteOfAnUntrippedEvent() throws {
+        let meta: [String: JSONValue] = ["targetEventId": .string("33333333-3333-3333-3333-333333333333")]
+        XCTAssertEqual(try json(type: .eventDelete, tripId: nil, meta: meta), """
+        {"createdAt":"1970-01-01T00:00:00.000Z","eventId":"11111111-1111-1111-1111-111111111111",\
+        "meta":{"targetEventId":"33333333-3333-3333-3333-333333333333"},"schema":1,\
+        "type":"event_delete","tzOffsetMin":540}
+        """)
     }
 
     // MARK: Golden snapshot — full envelope

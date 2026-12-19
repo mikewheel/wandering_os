@@ -11,9 +11,9 @@ A Lambda function that keeps a trip's public page current while the trip is happ
 | | |
 |---|---|
 | Trigger | `wos.events.v1`, group `wos-live-publisher` |
-| Trigger | `wos.derived.v1`, group `wos-live-publisher-derived`: live statistics from Flink |
+| Trigger | `wos.derived.v1`, group `wos-live-publisher-derived`: live statistics and stays from Flink |
 | Reads | What the publisher reads, plus debounce markers in the ledger table |
-| Writes | Blog bucket and debounce markers |
+| Writes | Blog bucket and debounce markers; CloudFront invalidations for deleted photos |
 | On failure | Batch metadata to the SQS queue `wos-events-dlt` |
 
 ## Design
@@ -26,12 +26,14 @@ The ledger row `TRIP#<id>` / `PUBLISH` holds `lastPublishedAt` ([markers.ts](src
 |---|---|
 | The trip was rebuilt within the last 45 seconds | Skip. The next batch or the final publish picks up the change |
 | The batch has a `trip_start` or `trip_end` | Rebuild now |
-| The batch has a `trip_end` | Publish with status `archived` and the end time from the event, so it need not wait for the graph-writer |
+| The batch has a `trip_end` | Publish with status `archived` and the end time from the event, so it need not wait for the graph-writer. The marker keeps the end time for later rebuilds |
+| The batch has an `event_edit` or `event_delete` | Rebuild now. After a delete, also clear the event's photos from CloudFront, which caches them for a year |
+| The batch has a `stay` | Rebuild now with that stay added. Flink closes the last one when it sees `trip_end`, so it arrives seconds after the final page |
 | The trip is hidden | `publishTrip` deletes leftover files and writes nothing; the marker is still updated |
 
 ### Events outside a trip
 
-A note or photo without a trip id belongs on the homepage map. Its debounce marker is `ATLAS` / `PUBLISH`. No `trip_end` will follow to trigger a final rebuild, so a skipped update sets `pendingSince` on the marker, and the next invocation after the window does the work.
+A note or photo without a trip id belongs on the homepage map. Its debounce marker is `ATLAS` / `PUBLISH`. No `trip_end` will follow to trigger a final rebuild, so a skipped update sets `pendingSince` on the marker, and the next invocation after the window does the work. Edits and deletes are not held back.
 
 ### Live statistics
 
@@ -58,7 +60,8 @@ Set in [infra/lib/web-stack.ts](../../infra/lib/web-stack.ts).
 | `WOS_WEB_BUCKET` | Yes | Blog bucket |
 | `WOS_ASSETS_BUCKET` | Yes | Original photos |
 | `WOS_ZONES_TABLE` | Yes | Privacy zones table |
-| `WOS_LEDGER_TABLE` | Yes | Debounce markers and trip visibility |
+| `WOS_LEDGER_TABLE` | Yes | Debounce markers, trip visibility, edits and deletes |
+| `WOS_DISTRIBUTION_ID` | Yes | CloudFront distribution to clear deleted photos from |
 | `WOS_ARCHIVE_BUCKET` | This or the graph | Event archive |
 | `WOS_GRAPH_SECRET_ARN` | This or the archive | Secret with the AuraDB address and credentials |
 | `WOS_GRAPH_MODE` | No | `aura` (default) or `neptune` |
@@ -70,4 +73,4 @@ Set in [infra/lib/web-stack.ts](../../infra/lib/web-stack.ts).
 npm test --workspace services/live-publisher
 ```
 
-All tests run in memory. [test/duplicate.test.ts](test/duplicate.test.ts) covers redelivery, [test/debounce.test.ts](test/debounce.test.ts) the timing rules, and [test/hidden.test.ts](test/hidden.test.ts) taken-down trips.
+All tests run in memory. [test/duplicate.test.ts](test/duplicate.test.ts) covers redelivery, [test/debounce.test.ts](test/debounce.test.ts) the timing rules, [test/hidden.test.ts](test/hidden.test.ts) taken-down trips, [test/revisions.test.ts](test/revisions.test.ts) edits and deletes, and [test/stays.test.ts](test/stays.test.ts) stays.

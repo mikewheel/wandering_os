@@ -152,7 +152,7 @@ just bootstrap-deploy-core
 
 The role trusts one GitHub repository, set by `githubRepo` in [infra/lib/config.ts](../infra/lib/config.ts). It must match the repository you deploy from; §18.7 shows how to check.
 
-Use this recipe on a new account only. It deploys without a broker address, so on a running system it resets the broker to the placeholder.
+Running it again is safe: once §4.4 has stored a broker address, it deploys with that one.
 
 ### 4.2 First CI variables
 
@@ -200,7 +200,7 @@ Prompts for the values from §3 with hidden input and writes three secrets:
 | Anthropic key | `WosBotStack.AnthropicSecretArn` | raw string |
 
 - Lambdas read secrets when a container starts, and the Flink job reads them when it starts. Neither needs a redeploy.
-- Each run asks for all three, and an empty answer overwrites the stored value. §18.2 shows how to change one.
+- Press Return at a prompt to keep the stored value, so the same command changes a single secret later.
 
 ### 4.7 Custom domain
 
@@ -473,9 +473,7 @@ export WOS_KAFKA_API_SECRET=$(secret WosBusStack KafkaSecretArn | jq -r .passwor
 # just publish
 export WOS_WEB_BUCKET=$(out WosWebStack BlogBucketName)
 export WOS_ASSETS_BUCKET=$(out WosCoreStack AssetsBucketName)
-export WOS_ZONES_TABLE=$(aws cloudformation list-stack-resources --stack-name WosCoreStack \
-  --query "StackResourceSummaries[?ResourceType=='AWS::DynamoDB::Table' && starts_with(LogicalResourceId,'ZonesTable')].PhysicalResourceId" \
-  --output text)
+export WOS_ZONES_TABLE=$(out WosCoreStack ZonesTableName)
 export WOS_GRAPH_URI=$(secret WosGraphStack GraphSecretArn | jq -r .uri)
 export WOS_GRAPH_USER=$(secret WosGraphStack GraphSecretArn | jq -r .username)
 export WOS_GRAPH_PASSWORD=$(secret WosGraphStack GraphSecretArn | jq -r .password)
@@ -500,7 +498,7 @@ For your own token, mint a new one (§5.1), update the phone, browser and GitHub
 ### 18.3 Replace the Kafka cluster
 
 1. Create the new cluster, topics and API key (§3.1), with Terraform or in the console. The type must be **Basic**, on AWS us-east-1.
-2. Write the new key: `just bootstrap-secrets`, or §18.2 to change the Kafka secret alone.
+2. Write the new key with `just bootstrap-secrets`. Press Return at the other prompts to keep their values.
 3. Store the new broker address:
 
    ```bash
@@ -531,7 +529,7 @@ For your own token, mint a new one (§5.1), update the phone, browser and GitHub
      --query 'EventSourceMappings[].[UUID,State,LastProcessingResult]' --output table
    ```
 
-The archive and graph already hold earlier events, so a new cluster can start empty.
+The archive and graph already hold earlier events, so a new cluster can start empty. Until the triggers connect, `DependencyAlarm` emails an alert.
 
 ### 18.4 Replace the AuraDB instance
 
@@ -544,27 +542,14 @@ The S3 archive holds every event, and `just replay` rebuilds the graph from it.
    just replay --dry-run
    ```
 
-3. Clear the position each trip has stored in DynamoDB. The graph-writer links new events to these positions, and they refer to nodes in the old graph.
-
-   ```bash
-   aws dynamodb scan --table-name "$WOS_LEDGER_TABLE" --filter-expression "sk = :s" \
-     --expression-attribute-values '{":s":{"S":"STATE"}}' --projection-expression pk \
-     --query 'Items[].pk.S' --output text | tr '\t' '\n' | grep '^TRIP#' |
-   while read -r pk; do
-     aws dynamodb update-item --table-name "$WOS_LEDGER_TABLE" \
-       --key "{\"pk\":{\"S\":\"$pk\"},\"sk\":{\"S\":\"STATE\"}}" \
-       --update-expression "REMOVE lastEventId, lastEventT, lastEventSeq, lastGeoEventId, lastGeoEventT, lastGeoEventSeq, lastGeoLat, lastGeoLon, firstEventId, firstEventT, firstEventSeq, count_Marker, count_Note, count_Location, count_Photo, count_Video, count_Audio, count_Sensor, count_Bluetooth, count_Llm, count_Workout, count_Reply, count_Stay"
-   done
-   ```
-
-4. Stays come from Flink and are not archived. To regenerate them, run `just live-up` now and `just live-down` after the replay. Flink ignores events much older than the newest it has seen, so old trips imported after newer ones may not get their stays back.
-5. Replay everything. `--reset` is required: without it, the graph-writer skips events it has already processed.
+3. Stays come from Flink and are not archived. To regenerate them, run `just live-up` now and `just live-down` after the replay.
+4. Replay everything. `--reset` is required: it clears what the ledger remembers about the old graph. Without it, the graph-writer skips events it has already processed.
 
    ```bash
    just replay --reset
    ```
 
-6. In the Aura console, run `MATCH (e:Event) WHERE NOT e:Stay RETURN count(e)` and compare it with the dry-run count. Then run `just bootstrap-smoke`.
+5. In the Aura console, run `MATCH (e:Event) WHERE NOT e:Stay RETURN count(e)`. Compare the result with the dry-run count, less the edits, deletes and deleted events. Then run `just bootstrap-smoke`.
 
 ### 18.5 Fill gaps in the graph
 

@@ -15,13 +15,14 @@
  *
  * Env: WOS_WEB_BUCKET, WOS_ASSETS_BUCKET, WOS_ZONES_TABLE (required);
  * WOS_GRAPH_URI/USER/PASSWORD or WOS_NEPTUNE_ENDPOINT (graph source);
- * WOS_ARCHIVE_BUCKET (fallback source); WOS_LEDGER_TABLE (hidden-trip
- * visibility overlay, optional); WOS_WEB_URL (pretty URL printing).
+ * WOS_ARCHIVE_BUCKET (fallback source); WOS_LEDGER_TABLE (hidden trips,
+ * edits and deletes; optional); WOS_WEB_URL (pretty URL printing).
  */
 import { S3Client } from '@aws-sdk/client-s3'
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb'
 import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb'
 import {
+  createDdbRevisionStore,
   createGraphClient,
   createLogger,
   graphConfigFromEnv,
@@ -143,6 +144,9 @@ export async function publish(argv: string[]): Promise<void> {
   const isTripHidden = env.WOS_LEDGER_TABLE
     ? createDdbVisibilityLoader(ddb, env.WOS_LEDGER_TABLE)
     : undefined
+  const loadRevisions = env.WOS_LEDGER_TABLE
+    ? createDdbRevisionStore(ddb, env.WOS_LEDGER_TABLE).list
+    : undefined
 
   try {
     if (args.atlas) {
@@ -156,6 +160,7 @@ export async function publish(argv: string[]): Promise<void> {
         assets: createS3AssetStore({ s3, assetsBucket, webBucket, skipExisting: true, log }),
         writer,
         ...(isTripHidden ? { isTripHidden } : {}),
+        ...(loadRevisions ? { loadRevisions } : {}),
         log,
       })
       console.log(`atlas rebuilt: ${result.trips} trip(s) · ${result.strays} stray(s)`)
@@ -174,6 +179,7 @@ export async function publish(argv: string[]): Promise<void> {
       // Optional so ledger-less local setups keep working — the deployed λs
       // always wire it.
       ...(isTripHidden ? { isTripHidden } : {}),
+      ...(loadRevisions ? { loadRevisions } : {}),
       log,
     })
     if (result.status === 'hidden') {

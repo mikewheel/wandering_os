@@ -26,6 +26,8 @@ const publishedIndex = {
   ],
 }
 
+const LIVE_NOW = Date.parse('2026-07-01T10:00:00.000Z')
+
 const fixturesIndex = {
   trips: [
     { path: 'fixtures/sf-archived', name: 'SF · Jun 2026 (fixture)', status: 'archived' },
@@ -34,8 +36,19 @@ const fixturesIndex = {
 }
 
 describe('publishedTripLinks', () => {
+  it('does not call a trip live after 6 hours of silence', () => {
+    const [jp] = publishedIndex.trips
+    const statusAt = (now: string, over: object = {}) =>
+      publishedTripLinks({ trips: [{ ...jp, ...over }] }, Date.parse(now))[0]!.status
+    expect(statusAt('2026-07-01T14:00:00.000Z')).toBe('live')
+    expect(statusAt('2026-07-03T14:00:00.000Z')).toBe('archived')
+    expect(
+      statusAt('2026-07-03T14:00:00.000Z', { lastEventAt: '2026-07-03T13:00:00.000Z' }),
+    ).toBe('live')
+  })
+
   it('maps the publisher index onto switcher links under trips/<id>', () => {
-    expect(publishedTripLinks(publishedIndex)).toEqual<TripLink[]>([
+    expect(publishedTripLinks(publishedIndex, LIVE_NOW)).toEqual<TripLink[]>([
       {
         path: 'trips/jp-2026',
         name: 'Japan · Jul 2026',
@@ -61,7 +74,7 @@ describe('publishedTripLinks', () => {
         { name: 'no id at all' },
         42,
       ],
-    })
+    }, LIVE_NOW)
     expect(links).toHaveLength(1)
     expect(links[0]).toEqual({
       path: 'trips/ok',

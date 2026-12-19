@@ -1,7 +1,13 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import type { CallToolResult, GetPromptResult } from '@modelcontextprotocol/sdk/types.js'
 import { z } from 'zod'
-import { createLogger, type GraphClient, type Logger, type PrivacyZone } from '@wos/shared'
+import {
+  createLogger,
+  STAY_ZONE_MARGIN_M,
+  type GraphClient,
+  type Logger,
+  type PrivacyZone,
+} from '@wos/shared'
 import { guardCypher, withTimeout } from './cypher-guard.js'
 import {
   collectHiddenTripValues,
@@ -108,9 +114,9 @@ export function createWosMcpServer(deps: WosMcpDeps): McpServer {
    * The one exit door: rows leave tools only through the §7.3 scrub — zone +
    * device-metadata filtering, then the hidden-trip drop (takedown overlay).
    */
-  const scrubbed = async <T>(rows: T[]): Promise<T[]> => {
+  const scrubbed = async <T>(rows: T[], marginM?: number): Promise<T[]> => {
     const [zones, hidden] = await Promise.all([deps.zones.load(), deps.hiddenTrips.load()])
-    return dropHiddenTripRows(scrubRows(rows, zones), hidden)
+    return dropHiddenTripRows(scrubRows(rows, zones, marginM), hidden)
   }
 
   const isHidden = async (tripId: string): Promise<boolean> =>
@@ -303,7 +309,7 @@ export function createWosMcpServer(deps: WosMcpDeps): McpServer {
              ORDER BY durationMin DESC`,
             { tripId },
           )
-      return ok({ stays: await scrubbed(rows) })
+      return ok({ stays: await scrubbed(rows, STAY_ZONE_MARGIN_M) })
     }),
   )
 
@@ -448,7 +454,8 @@ export function createWosMcpServer(deps: WosMcpDeps): McpServer {
           const detail = err instanceof Error ? err.message : String(err)
           return fail(`query failed: ${detail}`)
         }
-        let out = await scrubbed(rows)
+        // Any column here may come from a stay, so the stay margin applies to all.
+        let out = await scrubbed(rows, STAY_ZONE_MARGIN_M)
         // Takedown post-filter #2: `dropHiddenTripRows` (inside `scrubbed`)
         // only drops rows that carry the hidden tripId STRING — but this
         // tool's caller controls the projection, and `MATCH (t:Trip) RETURN

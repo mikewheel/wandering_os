@@ -132,6 +132,8 @@ export function createLiveHandler(deps: LiveDeps) {
               ? 'RESTORE_FROM_LATEST_SNAPSHOT'
               : 'SKIP_RESTORE_FROM_SNAPSHOT',
           },
+          // An operator whose state changed shape gets a new uid and starts empty.
+          FlinkRunConfiguration: { AllowNonRestoredState: true },
         },
       }),
     )

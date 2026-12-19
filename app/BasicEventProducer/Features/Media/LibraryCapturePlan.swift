@@ -1,0 +1,54 @@
+import Foundation
+
+/// What a photo or video from the library will be saved with. The capture
+/// screen shows it before sending.
+struct LibraryCapturePlan: Equatable {
+    enum Place: Equatable {
+        case recorded(MediaOrigin.Place)
+        /// The file has no location. The phone's own is never used instead.
+        case missing
+        /// "Include Location" is off.
+        case switchedOff
+        /// Inside a zone that drops coordinates.
+        case privacyZone
+    }
+
+    let createdAt: Date
+    let tzOffsetMin: Int
+    /// False when the file has no date and the current time stands in.
+    let hasOwnDate: Bool
+    let place: Place
+    let trip: TripRecord?
+
+    @MainActor
+    init(origin: MediaOrigin, includeLocation: Bool, filter: ZoneFilter, trips: TripManager,
+         now: Date = Date(), timeZone: TimeZone = .current) {
+        createdAt = origin.takenAt ?? now
+        tzOffsetMin = origin.tzOffsetMin ?? EnvelopeBuilder.tzOffsetMinutes(at: createdAt, in: timeZone)
+        hasOwnDate = origin.takenAt != nil
+        trip = trips.trip(on: createdAt)
+        place = if let found = origin.place {
+            if !includeLocation {
+                .switchedOff
+            } else if CaptureLocationPolicy.mayAttach(lat: found.latitude, lon: found.longitude, filter: filter) {
+                .recorded(found)
+            } else {
+                .privacyZone
+            }
+        } else {
+            .missing
+        }
+    }
+
+    /// The file holds coordinates that must not leave the phone.
+    var mustRemovePlaceFromFile: Bool { place == .switchedOff || place == .privacyZone }
+
+    var locationMetadata: [String: JSONValue] {
+        guard case .recorded(let place) = place else { return [:] }
+        var metadata: [String: JSONValue] = ["latitude": .double(place.latitude),
+                                             "longitude": .double(place.longitude)]
+        if let altitude = place.altitude { metadata["altitude"] = .double(altitude) }
+        if let accuracy = place.horizontalAccuracy { metadata["horizontalAccuracy"] = .double(accuracy) }
+        return metadata
+    }
+}

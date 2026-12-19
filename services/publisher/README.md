@@ -15,7 +15,7 @@ Turns one trip into the static files behind its public page: JSON for the map an
 
 | Reads | Writes |
 |---|---|
-| Graph database or archive bucket, zones table, ledger table (visibility), assets bucket (original photos) | Blog bucket |
+| Graph database or archive bucket, zones table, ledger table (visibility, edits, deletes), assets bucket (original photos) | Blog bucket |
 
 ```bash
 just publish --trip <id>                  # one trip
@@ -28,12 +28,13 @@ just publish --atlas                      # rebuild the homepage map from every 
 1. **Check visibility.** For a trip marked hidden in the ledger, delete `trips/<id>/*`, remove it from the trip list and the homepage atlas, and stop.
 2. **Load the trip** from the graph. Any failure falls back to the S3 archive ([source.ts](src/source.ts)).
 3. **Load privacy zones** from DynamoDB, uncached.
-4. **Scrub, then simplify.** [scrub.ts](src/scrub.ts) removes or masks coordinates inside zones. [route.ts](src/route.ts) then reduces the route to 2,000 points and rounds to six decimals. Scrubbing first keeps hidden points from shaping the line.
-5. **Re-encode photos** ([assets.ts](src/assets.ts)) to 1,600 px and 320 px JPEGs. If one photo fails, its event is published with `asset: null`.
-6. **Check visibility again**, in case the trip was taken down during the run.
-7. **Write** `data.json` and `live.json`, then update the trip list and the atlas.
+4. **Apply edits and deletes** from the ledger ([revisions.ts](src/revisions.ts)), because the graph may not have them yet.
+5. **Scrub, then simplify.** [scrub.ts](src/scrub.ts) removes or masks coordinates inside zones. [route.ts](src/route.ts) then reduces the route to 2,000 points and rounds to six decimals. Scrubbing first keeps hidden points from shaping the line.
+6. **Re-encode photos** ([assets.ts](src/assets.ts)) to 1,600 px and 320 px JPEGs. If one photo fails, its event is published with `asset: null`.
+7. **Check again** for edits, deletes and a takedown that arrived during the run. An edit or delete starts over from step 4.
+8. **Write** `data.json` and `live.json`, remove the photos of deleted events, then update the trip list and the atlas.
 
-A trip without publishable events throws. If visibility or zones cannot be read, the publish fails and nothing is written.
+A trip without publishable events throws. If visibility, zones, edits or deletes cannot be read, the publish fails and nothing is written.
 
 ## Output contract
 
@@ -44,7 +45,7 @@ A trip without publishable events throws. If visibility or zones cannot be read,
 | `trips/<id>/data.json` | Trip, route, stays, events | `public, max-age=30` |
 | `trips/<id>/live.json` | Status, latest event, statistics. The viewer polls it | `no-cache` |
 | `trips/<id>/assets/<eventId>.jpg`, `.thumb.jpg` | Photos | One year, immutable |
-| `trips/index.json` | Id, name, dates and status of each visible trip | `public, max-age=30` |
+| `trips/index.json` | Id, name, dates, status and latest event time of each visible trip | `public, max-age=30` |
 | `atlas/data.json` | Homepage map: a 100-point route per trip, plus events outside any trip ("strays") | `public, max-age=30` |
 | `atlas/assets/*` | Photos of strays | One year, immutable |
 
@@ -69,6 +70,7 @@ A trip without publishable events throws. If visibility or zones cannot be read,
 
 - Coordinates are `[longitude, latitude]`.
 - `asset` paths are relative to `trips/<id>/`.
+- The trip list and the atlas carry `lastEventAt`, which the viewer uses to stop showing a silent trip as live.
 - `stats.events` counts every event in the trip, including location points. The `events` array holds only published types.
 
 The page address is `/trips/<id>/`. A CloudFront function sends it to the viewer, which takes the trip id from the path.
@@ -82,6 +84,8 @@ The publisher writes the trips half of `atlas/data.json` and the live-publisher 
 | Hidden | How |
 |---|---|
 | Coordinates inside privacy zones | Dropped or masked by [scrub.ts](src/scrub.ts), using the rules in [shared](../shared/README.md#privacy-zones). The text of the event is kept |
+| Stays within 250 m of a zone | Treated as inside it |
+| Deleted events | Left out, and their photos removed from the bucket. The live-publisher also clears them from CloudFront |
 | Location points, sensor readings, Bluetooth, video, `llm_exchange` | Absent from `PUBLISHED_EVENT_TYPES` |
 | GPS and camera details in photos | Re-encoding discards all metadata, after applying the rotation |
 | Device details, S3 keys, MIME types | Rejected by the strict schema |
@@ -97,7 +101,7 @@ Set in [infra/lib/web-stack.ts](../../infra/lib/web-stack.ts). For the CLI, expo
 | `WOS_WEB_BUCKET` | Yes | Blog bucket |
 | `WOS_ASSETS_BUCKET` | Yes | Original photos |
 | `WOS_ZONES_TABLE` | Yes | Privacy zones table |
-| `WOS_LEDGER_TABLE` | Lambda | Visibility. Without it the CLI publishes hidden trips too |
+| `WOS_LEDGER_TABLE` | Lambda | Visibility, edits and deletes. Without it the CLI publishes hidden trips too, and sees only the edits and deletes the graph has |
 | `WOS_ARCHIVE_BUCKET` | This or a graph | Event archive |
 | `WOS_GRAPH_SECRET_ARN` | This, the next row, or the archive | Secret with the AuraDB address and credentials (Lambda) |
 | `WOS_GRAPH_URI`, `WOS_GRAPH_USER`, `WOS_GRAPH_PASSWORD` | | Direct graph connection (CLI) |

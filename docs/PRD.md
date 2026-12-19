@@ -129,7 +129,8 @@ wandering-os/
   "eventId": "uuid (client) — idempotency key",
   "type": "note | location | location_stream | photo | video | audio |
            sensor_snapshot | bluetooth | llm_exchange | trip_start | trip_end |
-           trip_summary | trip_pause | trip_resume | workout | bot_reply | stay",
+           trip_summary | trip_pause | trip_resume | workout | bot_reply | stay |
+           event_edit | event_delete",
   "createdAt": "ISO8601 UTC — capture time, authoritative",
   "tzOffsetMin": -420,
   "tripId": "uuid | null",
@@ -140,6 +141,7 @@ wandering-os/
     "importedAt": "ISO8601 — set by retro importer",
     "recalledAt": "ISO8601 — set on backdated gap-fill notes",
     "replyTo": "eventId — bot_reply only",
+    "targetEventId": "eventId — event_edit and event_delete only",
     "draftCaption": "string — WB-9 on-device draft, optional",
     "tags": ["string — WB-9, optional"],
     "…type-specific (lat/lon/alt/hAcc for location types and any 'Include Location' content capture (§4.10), width/height for photo, …)"
@@ -147,7 +149,9 @@ wandering-os/
 }
 ```
 
-`trip_pause`, `trip_resume`, and `workout` are **reserved — no producer emits them yet** (they live in `CANONICAL_TYPES`, `services/shared/src/schema.ts`, so consumers and the publisher whitelist already handle them).
+`workout` is **reserved — no producer emits it yet** (it lives in `CANONICAL_TYPES`, `services/shared/src/schema.ts`, so consumers and the publisher whitelist already handle it).
+
+**Edits and deletes.** `event_edit` replaces the text of the event named in `meta.targetEventId`; `event_delete` removes that event from the graph and every public surface. Both are ordinary events: archived, replayed, idempotent, and accepted before their target arrives. The newest edit wins by `createdAt`, then `seq`, and a delete is final. The archive keeps the original. A trip cannot lose its `trip_start` or `trip_end`, and time and place cannot be edited. `services/shared/README.md` has the table of types.
 
 **Back-compat (hard requirement):** the shipped v0.1.0 app sends only `text` + `meta`. The produce λ synthesizes: `eventId = uuidFrom(sha256(rawBody))`, `createdAt` from `meta.timestamp` or receipt time, `tripId` from the ledger's active-trip window, `tzOffsetMin = null`. Keep a captured real payload as a golden test fixture forever.
 
@@ -742,7 +746,7 @@ Steady-month scenarios, default lean config (**Aura Pro 1 GB + Confluent Basic +
 | AuraDB Professional, 1 GB (~$0.09/hr, storage/IO/backup/transfer bundled) | ~$66 | ~$66 — capacity-priced, so load makes it *slower*, never *pricier* |
 | Confluent Basic (no base price; throughput ~$0.014–0.05/GB + storage ~$0.08/GB-mo post-3× replication) | ~$1–5 | ~$2–8 (three consumer groups re-read everything) |
 | Flink (MSF): $0.11/KPU-hr × 2-KPU min, per-second billing | ~$5.30/live-day | same |
-| API GW + λ + DynamoDB + S3 | < $4 | ~$5–10 (MCP invocations, ledger reads) |
+| API GW + λ + DynamoDB + S3 (includes the 30-minute dependency check) | < $4 | ~$5–10 (MCP invocations, ledger reads) |
 | CloudFront + AWS egress | ~$0 (inside free tiers) | ~$1–5 (presigned S3 image pulls by agents — see 16.5) |
 | Route 53 hosted zone (WosDnsStack; ACM certs free) | ~$0.50 | ~$0.50 |
 | WAF web ACL + `/mcp` rate rule (WosWebStack) | ~$6 | ~$6 (+$0.60/M req) |

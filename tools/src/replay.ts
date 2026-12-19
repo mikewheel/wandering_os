@@ -6,18 +6,22 @@
  * wos.events.v1 with the `wos-replay: true` header (PRD §6.3). The graph is a
  * disposable projection: replay is the disaster-recovery and
  * reprocess-after-schema-change tool. `--reset` clears `graphed` status for
- * the scope first so the writer reprocesses.
+ * the scope first so the writer reprocesses, and the chain positions of its
+ * trips, which may name nodes of a lost graph.
  */
 import { GetObjectCommand, ListObjectsV2Command, S3Client } from '@aws-sdk/client-s3'
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb'
-import { DynamoDBDocumentClient, UpdateCommand } from '@aws-sdk/lib-dynamodb'
+import { DynamoDBDocumentClient, GetCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb'
 import {
   TOPICS,
+  createDdbRevisionStore,
   createKafka,
   envelopeSchema,
+  isRevision,
   kafkaConfigFromEnv,
   produceEnvelopes,
   type Envelope,
+  type RevisionStore,
 } from '@wos/shared'
 
 export interface ReplayScope {
@@ -37,8 +41,13 @@ export function sortForReplay(envelopes: Envelope[]): Envelope[] {
   return [...envelopes].sort((a, b) => (a.seq ?? '').localeCompare(b.seq ?? ''))
 }
 
-export function parseArgs(argv: string[]): ReplayScope & { reset: boolean; dryRun: boolean } {
-  const result: ReplayScope & { reset: boolean; dryRun: boolean } = { reset: false, dryRun: false }
+export interface ReplayArgs extends ReplayScope {
+  reset: boolean
+  dryRun: boolean
+}
+
+export function parseArgs(argv: string[]): ReplayArgs {
+  const result: ReplayArgs = { reset: false, dryRun: false }
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i]
     if (arg === '--trip') result.trip = argv[++i]
@@ -48,6 +57,70 @@ export function parseArgs(argv: string[]): ReplayScope & { reset: boolean; dryRu
     else throw new Error(`unknown argument: ${arg}`)
   }
   return result
+}
+
+/** Forget where the graph-writer left a trip's chains, and its counts, so that a replay builds them anew. */
+export async function clearTripPositions(
+  ddb: DynamoDBDocumentClient,
+  table: string,
+  tripId: string,
+): Promise<void> {
+  const Key = { pk: `TRIP#${tripId}`, sk: 'STATE' }
+  const { Item } = await ddb.send(new GetCommand({ TableName: table, Key, ConsistentRead: true }))
+  const names = Object.keys(Item ?? {}).filter((name) => /^((first|last)(Event|Geo)|count_)/.test(name))
+  if (names.length === 0) return
+  await ddb.send(
+    new UpdateCommand({
+      TableName: table,
+      Key,
+      UpdateExpression: `REMOVE ${names.map((name) => `#${name}`).join(', ')}`,
+      ExpressionAttributeNames: Object.fromEntries(names.map((name) => [`#${name}`, name])),
+    }),
+  )
+}
+
+/** Returns how many edits and deletes were recorded. */
+export async function recordRevisions(store: RevisionStore, envelopes: Envelope[]): Promise<number> {
+  const revisions = envelopes.filter(isRevision)
+  for (const env of revisions) await store.record(env)
+  return revisions.length
+}
+
+/**
+ * Bring the ledger up to date before anything is sent. Edits and deletes go in
+ * first: if the ledger was lost, a deleted event would otherwise be public
+ * again until the replay reaches its delete.
+ */
+export async function prepareLedger(
+  ddb: DynamoDBDocumentClient,
+  table: string | undefined,
+  envelopes: Envelope[],
+  args: ReplayArgs,
+): Promise<void> {
+  if (!args.reset && !envelopes.some(isRevision)) return
+  if (!table) {
+    throw new Error('WOS_LEDGER_TABLE is not set (needed for --reset, and to replay edits and deletes)')
+  }
+  const recorded = await recordRevisions(createDdbRevisionStore(ddb, table), envelopes)
+  if (recorded > 0) console.log(`recorded ${recorded} edits and deletes in the ledger`)
+  if (!args.reset) return
+
+  for (const env of envelopes) {
+    await ddb.send(
+      new UpdateCommand({
+        TableName: table,
+        Key: { pk: `EV#${env.eventId}`, sk: 'META' },
+        UpdateExpression: 'REMOVE graphedAt',
+      }),
+    )
+  }
+  console.log(`cleared graphedAt on ${envelopes.length} ledger rows (writer will reprocess)`)
+
+  // With --since the earlier part of a trip is not sent again, so its position still holds.
+  if (args.since !== undefined) return
+  const tripIds = new Set(envelopes.flatMap((env) => (env.tripId === null ? [] : [env.tripId])))
+  for (const tripId of tripIds) await clearTripPositions(ddb, table, tripId)
+  console.log(`cleared the chain positions of ${tripIds.size} trips`)
 }
 
 async function* listArchivedEnvelopes(s3: S3Client, bucket: string): AsyncGenerator<Envelope> {
@@ -86,21 +159,8 @@ export async function replay(argv: string[]): Promise<void> {
     return
   }
 
-  if (args.reset) {
-    const table = process.env.WOS_LEDGER_TABLE
-    if (!table) throw new Error('WOS_LEDGER_TABLE is not set (needed for --reset)')
-    const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}))
-    for (const env of ordered) {
-      await ddb.send(
-        new UpdateCommand({
-          TableName: table,
-          Key: { pk: `EV#${env.eventId}`, sk: 'META' },
-          UpdateExpression: 'REMOVE graphedAt',
-        }),
-      )
-    }
-    console.log(`cleared graphedAt on ${ordered.length} ledger rows (writer will reprocess)`)
-  }
+  const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}))
+  await prepareLedger(ddb, process.env.WOS_LEDGER_TABLE, ordered, args)
 
   const kafka = createKafka(kafkaConfigFromEnv())
   const producer = kafka.producer({ idempotent: true, maxInFlightRequests: 5 })

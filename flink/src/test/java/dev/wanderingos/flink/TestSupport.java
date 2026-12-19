@@ -1,5 +1,7 @@
 package dev.wanderingos.flink;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.flink.api.common.eventtime.SerializableTimestampAssigner;
 import org.apache.flink.api.common.eventtime.Watermark;
 import org.apache.flink.api.common.eventtime.WatermarkGenerator;
@@ -11,17 +13,18 @@ import org.apache.flink.streaming.api.environment.StreamExecutionEnvironment;
 import org.apache.flink.util.CloseableIterator;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 /** Shared helpers for the MiniCluster harness tests. */
 final class TestSupport {
 
-    /** Whole-minute UTC instant → aligned with 60 s tumbling window boundaries. */
+    /** A whole minute, so offsets line up with the minutes of live stats. */
     static final long T0 = Iso.parseMillis("2026-06-03T18:00:00.000Z");
 
-    /** Mirrors {@code StreamIntelligenceJob.OUT_OF_ORDERNESS} (5 min, PRD §11.1). */
-    static final long OUT_OF_ORDERNESS_MS = 5 * 60_000L;
+    private static final ObjectMapper MAPPER = new ObjectMapper();
 
     private TestSupport() {}
 
@@ -35,6 +38,10 @@ final class TestSupport {
         return new EventRecord(key, UUID.randomUUID().toString(), "note", tripId, T0 + offsetMs, null, null);
     }
 
+    static EventRecord tripEnd(String tripId, long offsetMs) {
+        return new EventRecord(tripId, UUID.randomUUID().toString(), "trip_end", tripId, T0 + offsetMs, null, null);
+    }
+
     /** ~N metres north of {@code lat}. */
     static double latPlusMeters(double lat, double meters) {
         return lat + meters / 111_320.0;
@@ -46,12 +53,10 @@ final class TestSupport {
     }
 
     /**
-     * Production semantics (bounded out-of-orderness = 5 min) but emitted on
-     * <em>every</em> event, so the watermark genuinely advances mid-stream and
-     * the late-batch scenarios exercise buffering/ordering instead of hiding
-     * behind the final Long.MAX_VALUE watermark of a bounded source.
+     * A watermark after every event, trailing the newest by five minutes. The operators ignore
+     * watermarks, and running the same events under different ones shows it.
      */
-    static WatermarkStrategy<EventRecord> perEventBoundedOutOfOrderness() {
+    static WatermarkStrategy<EventRecord> watermarkPerEvent() {
         return WatermarkStrategy
                 .<EventRecord>forGenerator(ctx -> new WatermarkGenerator<EventRecord>() {
                     private long maxTs = Long.MIN_VALUE;
@@ -59,7 +64,7 @@ final class TestSupport {
                     @Override
                     public void onEvent(EventRecord event, long eventTimestamp, WatermarkOutput output) {
                         maxTs = Math.max(maxTs, eventTimestamp);
-                        output.emitWatermark(new Watermark(maxTs - OUT_OF_ORDERNESS_MS - 1));
+                        output.emitWatermark(new Watermark(maxTs - TripTimeline.ALLOWANCE_MS - 1));
                     }
 
                     @Override
@@ -70,10 +75,45 @@ final class TestSupport {
                 .withTimestampAssigner((SerializableTimestampAssigner<EventRecord>) (event, ts) -> event.ts);
     }
 
-    /** Bounded source with production-shaped (but per-event) watermarks. */
+    /** Bounded source with a watermark after every event. */
     static DataStream<EventRecord> boundedEvents(StreamExecutionEnvironment env, List<EventRecord> arrivalOrder) {
         return env.fromData(arrivalOrder, TypeInformation.of(EventRecord.class))
-                .assignTimestampsAndWatermarks(perEventBoundedOutOfOrderness());
+                .assignTimestampsAndWatermarks(watermarkPerEvent())
+                .setParallelism(1); // keeps the arrival order
+    }
+
+    /** Bounded source whose only watermark comes after the last event. */
+    static DataStream<EventRecord> eventsAtOnce(StreamExecutionEnvironment env, List<EventRecord> arrivalOrder) {
+        return env.fromData(arrivalOrder, TypeInformation.of(EventRecord.class))
+                .assignTimestampsAndWatermarks(WatermarkStrategy.<EventRecord>noWatermarks()
+                        .withTimestampAssigner((SerializableTimestampAssigner<EventRecord>) (event, ts) -> event.ts))
+                .setParallelism(1);
+    }
+
+    /** The stays among the records, by start time. */
+    static List<JsonNode> stays(List<DerivedRecord> records) {
+        return records.stream()
+                .map(TestSupport::json)
+                .filter(n -> "stay".equals(n.path("type").asText()))
+                .sorted(Comparator.comparing(n -> n.get("meta").get("start").asText()))
+                .collect(Collectors.toList());
+    }
+
+    static List<DerivedRecord> ofTrip(String tripId, List<DerivedRecord> records) {
+        return records.stream().filter(r -> tripId.equals(r.key)).collect(Collectors.toList());
+    }
+
+    /** Payloads in a fixed order, for comparing two runs. */
+    static List<String> sortedJson(List<DerivedRecord> records) {
+        return records.stream().map(r -> r.json).sorted().collect(Collectors.toList());
+    }
+
+    static JsonNode json(DerivedRecord record) {
+        try {
+            return MAPPER.readTree(record.json);
+        } catch (Exception e) {
+            throw new IllegalStateException("not JSON: " + record.json, e);
+        }
     }
 
     static List<DerivedRecord> collect(DataStream<DerivedRecord> stream) throws Exception {

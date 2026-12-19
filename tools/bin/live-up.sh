@@ -92,9 +92,11 @@ else
   echo "live-up: no snapshots yet — starting '$APP_NAME' fresh."
 fi
 
+# AllowNonRestoredState: an operator whose state changed shape gets a new uid and
+# starts empty, where the job would otherwise refuse the snapshot.
 aws kinesisanalyticsv2 start-application \
   --application-name "$APP_NAME" --region "$REGION" \
-  --run-configuration "{\"ApplicationRestoreConfiguration\":{\"ApplicationRestoreType\":\"$RESTORE_TYPE\"}}" \
+  --run-configuration "{\"FlinkRunConfiguration\":{\"AllowNonRestoredState\":true},\"ApplicationRestoreConfiguration\":{\"ApplicationRestoreType\":\"$RESTORE_TYPE\"}}" \
   >/dev/null
 
 printf 'live-up: waiting for RUNNING'

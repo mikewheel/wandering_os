@@ -5,13 +5,14 @@ import {
   UpdateCommand,
   type DynamoDBDocumentClient,
 } from '@aws-sdk/lib-dynamodb'
-import type { Envelope } from '@wos/shared'
+import { isImported, type CanonicalType, type Envelope } from '@wos/shared'
 
 /**
  * DynamoDB single-table ledger (PRD §5.7):
  * - `EV#<eventId>` / `META` — idempotency + status (`received → archived/graphed → failed`)
  * - `TRIP#<tripId>` / `STATE` — trip window + writer chain pointers
  * - `ACTIVE` / `TRIP` — the active-trip pointer for legacy stamping
+ * - `REV#<tripId>` / `<eventId>` — edits and deletes (shared `createDdbRevisionStore`)
  * GSI1 (gsi1pk = TRIP#…, gsi1sk = seq) orders a trip's events by receipt.
  */
 export type PutOutcome =
@@ -35,7 +36,20 @@ export interface Ledger {
   /** Confirm the envelope reached the bus — the send/ledger pair is repaired on retry. */
   markProduced(eventId: string): Promise<void>
   getActiveTripId(): Promise<string | null>
+  /** What the ledger knows of a received event; undefined when it never arrived. */
+  getReceived(eventId: string): Promise<ReceivedEvent | undefined>
+  /**
+   * Trip rows for trip_start, trip_end and trip_summary. Runs again on every
+   * retry, so repeats must leave whatever happened since in place.
+   */
   applyTripLifecycle(env: Envelope): Promise<void>
+  /** A new trip name or summary, from an edit of the event that set it. */
+  setTripText(tripId: string, field: 'name' | 'summary', text: string): Promise<void>
+}
+
+export interface ReceivedEvent {
+  type: CanonicalType
+  tripId: string | null
 }
 
 export function createLedger(ddb: DynamoDBDocumentClient, table: string): Ledger {
@@ -99,29 +113,60 @@ export function createLedger(ddb: DynamoDBDocumentClient, table: string): Ledger
       return typeof tripId === 'string' ? tripId : null
     },
 
+    async getReceived(eventId) {
+      const { Item } = await ddb.send(
+        new GetCommand({
+          TableName: table,
+          Key: { pk: `EV#${eventId}`, sk: 'META' },
+          ConsistentRead: true,
+        }),
+      )
+      return Item ? { type: Item.type as CanonicalType, tripId: Item.tripId ?? null } : undefined
+    },
+
     async applyTripLifecycle(env) {
       if (!env.tripId) return
       if (env.type === 'trip_start') {
-        await ddb.send(
-          new PutCommand({
+        // if_not_exists on every field: a retry must not undo a rename, an
+        // early trip_end, or the hidden flag and graph positions stored here.
+        const { Attributes } = await ddb.send(
+          new UpdateCommand({
             TableName: table,
-            Item: {
-              pk: `TRIP#${env.tripId}`,
-              sk: 'STATE',
-              tripId: env.tripId,
-              name: env.text ?? env.tripId,
-              startedAt: env.createdAt,
-              tz: env.tzOffsetMin,
-              status: 'live',
+            Key: { pk: `TRIP#${env.tripId}`, sk: 'STATE' },
+            UpdateExpression:
+              'SET tripId = :tripId, #name = if_not_exists(#name, :name), ' +
+              'startedAt = if_not_exists(startedAt, :startedAt), tz = if_not_exists(tz, :tz), ' +
+              '#st = if_not_exists(#st, :status)',
+            ExpressionAttributeNames: { '#name': 'name', '#st': 'status' },
+            ExpressionAttributeValues: {
+              ':tripId': env.tripId,
+              ':name': env.text ?? env.tripId,
+              ':startedAt': env.createdAt,
+              ':tz': env.tzOffsetMin,
+              ':status': isImported(env) ? 'archived' : 'live',
             },
+            ReturnValues: 'ALL_NEW',
           }),
         )
-        await ddb.send(
-          new PutCommand({
-            TableName: table,
-            Item: { pk: 'ACTIVE', sk: 'TRIP', tripId: env.tripId, since: env.createdAt },
-          }),
-        )
+        if (isImported(env) || Attributes?.endedAt !== undefined) return
+        try {
+          await ddb.send(
+            new PutCommand({
+              TableName: table,
+              Item: {
+                pk: 'ACTIVE',
+                sk: 'TRIP',
+                tripId: env.tripId,
+                since: new Date(env.createdAt).toISOString(),
+              },
+              // an older trip_start that arrives late leaves the current trip active
+              ConditionExpression: 'attribute_not_exists(pk) OR since <= :since',
+              ExpressionAttributeValues: { ':since': new Date(env.createdAt).toISOString() },
+            }),
+          )
+        } catch (err) {
+          if (!(err instanceof Error && err.name === 'ConditionalCheckFailedException')) throw err
+        }
       } else if (env.type === 'trip_end') {
         await ddb.send(
           new UpdateCommand({
@@ -139,15 +184,20 @@ export function createLedger(ddb: DynamoDBDocumentClient, table: string): Ledger
           await ddb.send(new DeleteCommand({ TableName: table, Key: { pk: 'ACTIVE', sk: 'TRIP' } }))
         }
       } else if (env.type === 'trip_summary') {
-        await ddb.send(
-          new UpdateCommand({
-            TableName: table,
-            Key: { pk: `TRIP#${env.tripId}`, sk: 'STATE' },
-            UpdateExpression: 'SET summary = :summary',
-            ExpressionAttributeValues: { ':summary': env.text ?? '' },
-          }),
-        )
+        await this.setTripText(env.tripId, 'summary', env.text ?? '')
       }
+    },
+
+    async setTripText(tripId, field, text) {
+      await ddb.send(
+        new UpdateCommand({
+          TableName: table,
+          Key: { pk: `TRIP#${tripId}`, sk: 'STATE' },
+          UpdateExpression: 'SET #field = :text',
+          ExpressionAttributeNames: { '#field': field },
+          ExpressionAttributeValues: { ':text': text },
+        }),
+      )
     },
   }
 }

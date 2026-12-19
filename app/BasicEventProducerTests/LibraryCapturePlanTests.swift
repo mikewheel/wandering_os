@@ -1,0 +1,86 @@
+import XCTest
+@testable import BasicEventProducer
+
+/// What a library photo or video is saved with.
+@MainActor
+final class LibraryCapturePlanTests: XCTestCase {
+    private let now = Date(timeIntervalSince1970: 100_000)
+    private let tower = MediaOrigin.Place(latitude: 35.6586, longitude: 139.7454, altitude: 40)
+    private var trips: TripManager!
+
+    override func setUp() async throws {
+        trips = TripManager(defaults: UserDefaults(suiteName: "LibraryCapturePlanTests-\(UUID().uuidString)")!)
+    }
+
+    private func plan(_ origin: MediaOrigin, includeLocation: Bool = true,
+                      zones: [PrivacyZone] = []) -> LibraryCapturePlan {
+        LibraryCapturePlan(origin: origin, includeLocation: includeLocation,
+                           filter: ZoneFilter(zones: zones), trips: trips,
+                           now: now, timeZone: TimeZone(secondsFromGMT: -4 * 3600)!)
+    }
+
+    func testUsesTheItemsDateOffsetAndPlace() {
+        let taken = now.addingTimeInterval(-50_000)
+        let result = plan(MediaOrigin(takenAt: taken, tzOffsetMin: 540, place: tower))
+        XCTAssertEqual(result.createdAt, taken)
+        XCTAssertEqual(result.tzOffsetMin, 540)
+        XCTAssertTrue(result.hasOwnDate)
+        XCTAssertEqual(result.place, .recorded(tower))
+        XCTAssertEqual(result.locationMetadata, ["latitude": .double(35.6586), "longitude": .double(139.7454),
+                                                 "altitude": .double(40)])
+    }
+
+    func testAnItemWithoutMetadataGetsTheCurrentTimeAndNoPlace() {
+        let trip = trips.startTrip(named: "Kyoto", at: now.addingTimeInterval(-10))
+        let result = plan(MediaOrigin())
+        XCTAssertEqual(result.createdAt, now)
+        XCTAssertEqual(result.tzOffsetMin, -240)
+        XCTAssertFalse(result.hasOwnDate)
+        XCTAssertEqual(result.place, .missing)
+        XCTAssertEqual(result.locationMetadata, [:])
+        XCTAssertEqual(result.trip?.id, trip.id)
+    }
+
+    func testTheTripFollowsTheItemsDate() {
+        let past = trips.startTrip(named: "Past", at: Date(timeIntervalSince1970: 1_000))
+        trips.endTrip(at: Date(timeIntervalSince1970: 2_000))
+        let active = trips.startTrip(named: "Active", at: Date(timeIntervalSince1970: 50_000))
+        func trip(at seconds: TimeInterval) -> UUID? {
+            plan(MediaOrigin(takenAt: Date(timeIntervalSince1970: seconds), tzOffsetMin: 0)).trip?.id
+        }
+        XCTAssertEqual(trip(at: 60_000), active.id)
+        XCTAssertEqual(trip(at: 1_500), past.id)
+        XCTAssertNil(trip(at: 30_000))
+    }
+
+    func testPrivacyZonesAndTheSwitchWithholdThePlace() {
+        let origin = MediaOrigin(takenAt: now, tzOffsetMin: 540, place: tower)
+        let zone = PrivacyZone(name: "Hotel", lat: 35.6586, lon: 139.7454, kind: .lodging)
+
+        let inside = plan(origin, zones: [zone])
+        XCTAssertEqual(inside.place, .privacyZone)
+        XCTAssertEqual(inside.locationMetadata, [:])
+        XCTAssertTrue(inside.mustRemovePlaceFromFile)
+
+        let off = plan(origin, includeLocation: false)
+        XCTAssertEqual(off.place, .switchedOff)
+        XCTAssertTrue(off.mustRemovePlaceFromFile)
+
+        var masked = zone
+        masked.maskTo = .init(lat: 35, lon: 139)
+        let decoy = plan(origin, zones: [masked])
+        XCTAssertEqual(decoy.place, .recorded(tower), "the server moves it to the decoy")
+        XCTAssertFalse(decoy.mustRemovePlaceFromFile)
+
+        XCTAssertFalse(plan(MediaOrigin(), includeLocation: false).mustRemovePlaceFromFile)
+    }
+
+    func testTheStoreRecordsThePlannedTripAndOffset() throws {
+        let fixture = try StoreFixture()
+        fixture.trips.startTrip(named: "Active")
+        let event = fixture.store.create(type: .photo, createdAt: now, tzOffsetMin: 540, trip: .fixed(nil))
+        XCTAssertEqual(event.createdAt, now)
+        XCTAssertEqual(event.tzOffsetMin, 540)
+        XCTAssertNil(event.tripId)
+    }
+}

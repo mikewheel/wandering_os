@@ -6,6 +6,7 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import { randomUUID } from 'node:crypto'
 import type { Envelope, PrivacyZone } from '@wos/shared'
+import { GRAPH_SCHEMA_MD } from '../src/schema-resource.js'
 import { writeEnvelope } from '@wos/graph-writer/src/writer.js'
 import { dockerUp, eid, makeEnvelope, startHarness, type Harness } from '@wos/graph-writer/test/harness.js'
 import { createMcpHandler } from '../src/handler.js'
@@ -328,6 +329,13 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('MCP tools against a se
         await run(`MATCH (e:Event {eventId:$id}) DETACH DELETE e`, { id: smokeId })
       })
     }
+  })
+
+  it('the route query in the schema text leaves stays out', async () => {
+    const example = GRAPH_SCHEMA_MD.match(/The track of a trip[\s\S]*?```cypher\n([\s\S]*?)```/)![1]!
+    const rows = await harness.graph.read(example, { tripId: TRIP })
+    expect(rows.length).toBeGreaterThan(0)
+    expect(rows.map((row) => row.createdAt)).not.toContain(at(200)) // the seeded stay
   })
 
   it('where_at rejects garbage time input with a friendly error', async () => {

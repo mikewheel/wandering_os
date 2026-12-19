@@ -20,7 +20,9 @@ describe('canonical envelope schema (PRD §3.2)', () => {
 
   it('covers every PRD type plus the shipped-app extras', () => {
     for (const type of CANONICAL_TYPES) {
-      expect(envelopeSchema.parse({ ...base, type })).toBeTruthy()
+      // event_edit and event_delete need a target; revisions.test.ts covers the rest of their rules
+      const meta = { targetEventId: base.eventId }
+      expect(envelopeSchema.parse({ ...base, type, meta })).toBeTruthy()
     }
     // the v0.1.0 app ships video + llm captures — back-compat keeps them first-class
     expect(CANONICAL_TYPES).toContain('video')

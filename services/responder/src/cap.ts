@@ -40,3 +40,26 @@ export function createDdbDailyCap(
     }
   }
 }
+
+/**
+ * Whether this question should be told that the day's limit is reached. True
+ * for the first one past the cap, and again if that job is retried, so the
+ * owner gets one notice a day.
+ */
+export function createDdbCapNotice(
+  ddb: DynamoDBDocumentClient,
+  table: string,
+): (day: string, eventId: string) => Promise<boolean> {
+  return async (day, eventId) => {
+    const result = await ddb.send(
+      new UpdateCommand({
+        TableName: table,
+        Key: { pk: 'BOTCAP', sk: day },
+        UpdateExpression: 'SET noticeFor = if_not_exists(noticeFor, :eventId)',
+        ExpressionAttributeValues: { ':eventId': eventId },
+        ReturnValues: 'ALL_NEW',
+      }),
+    )
+    return result.Attributes?.noticeFor === eventId
+  }
+}

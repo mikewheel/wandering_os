@@ -1,8 +1,23 @@
 import { GetCommand, UpdateCommand, type DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb'
 import { createLogger } from '@wos/shared'
-import type { TripState, WriterLedger } from './writer.js'
+import type { RecomputedTrip, TripState, WriterLedger } from './writer.js'
 
 const log = createLogger('graph-writer')
+
+const RECOMPUTED: readonly (keyof RecomputedTrip)[] = [
+  'lastEventId',
+  'lastEventT',
+  'lastEventSeq',
+  'lastGeoEventId',
+  'lastGeoEventT',
+  'lastGeoEventSeq',
+  'lastGeoLat',
+  'lastGeoLon',
+  'firstEventId',
+  'firstEventT',
+  'firstEventSeq',
+  'summary',
+]
 
 /**
  * DynamoDB implementation of the writer's ledger port (PRD §5.7).
@@ -56,8 +71,8 @@ export function createDdbWriterLedger(ddb: DynamoDBDocumentClient, table: string
       return state as TripState
     },
 
-    async updateTripState(state) {
-      const { tripId, ...fields } = state
+    async updateTripState(changes) {
+      const { tripId, ...fields } = changes
       const names: Record<string, string> = {}
       const values: Record<string, unknown> = {}
       const sets: string[] = []
@@ -79,14 +94,37 @@ export function createDdbWriterLedger(ddb: DynamoDBDocumentClient, table: string
       )
     },
 
-    async incrementTripCount(tripId, label) {
+    async replaceRecomputed(tripId, recomputed) {
+      const present = RECOMPUTED.filter((key) => recomputed[key] !== undefined)
+      const absent = RECOMPUTED.filter((key) => recomputed[key] === undefined)
+      const expression = [
+        present.length > 0 ? `SET ${present.map((key) => `${key} = :${key}`).join(', ')}` : '',
+        absent.length > 0 ? `REMOVE ${absent.join(', ')}` : '',
+      ]
       await ddb.send(
         new UpdateCommand({
           TableName: table,
           Key: { pk: `TRIP#${tripId}`, sk: 'STATE' },
-          UpdateExpression: 'ADD #count :one',
+          UpdateExpression: expression.filter(Boolean).join(' '),
+          ...(present.length > 0
+            ? {
+                ExpressionAttributeValues: Object.fromEntries(
+                  present.map((key) => [`:${key}`, recomputed[key]]),
+                ),
+              }
+            : {}),
+        }),
+      )
+    },
+
+    async incrementTripCount(tripId, label, by = 1) {
+      await ddb.send(
+        new UpdateCommand({
+          TableName: table,
+          Key: { pk: `TRIP#${tripId}`, sk: 'STATE' },
+          UpdateExpression: 'ADD #count :by',
           ExpressionAttributeNames: { '#count': `count_${label}` },
-          ExpressionAttributeValues: { ':one': 1 },
+          ExpressionAttributeValues: { ':by': by },
         }),
       )
     },
@@ -116,16 +154,22 @@ export function createMemoryWriterLedger(): WriterLedger & {
       const state = trips.get(tripId)
       return state ? structuredClone(state) : undefined
     },
-    async updateTripState(state) {
-      const existing = trips.get(state.tripId) ?? { tripId: state.tripId }
-      for (const [key, value] of Object.entries(state)) {
+    async updateTripState(changes) {
+      const existing = trips.get(changes.tripId) ?? { tripId: changes.tripId }
+      for (const [key, value] of Object.entries(changes)) {
         if (value !== undefined) (existing as unknown as Record<string, unknown>)[key] = value
       }
-      trips.set(state.tripId, structuredClone(existing))
+      trips.set(changes.tripId, structuredClone(existing))
     },
-    async incrementTripCount(tripId, label) {
+    async replaceRecomputed(tripId, recomputed) {
+      const state = { ...(trips.get(tripId) ?? { tripId }) }
+      for (const key of RECOMPUTED) delete state[key]
+      const present = JSON.parse(JSON.stringify(recomputed)) as RecomputedTrip
+      trips.set(tripId, { ...state, ...present })
+    },
+    async incrementTripCount(tripId, label, by = 1) {
       const key = `${tripId}/${label}`
-      counts.set(key, (counts.get(key) ?? 0) + 1)
+      counts.set(key, (counts.get(key) ?? 0) + by)
     },
   }
 }

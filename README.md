@@ -77,6 +77,6 @@ To try the app without a backend, run `python3 tools/mock_server.py` and enter i
 | Ship a viewer change | `gh workflow run web-deploy.yml --ref main` |
 | Detect stays during a trip (about $5.30 a day) | `just live-up`, then `just live-down` |
 | Publish the final version of a trip | `just publish --trip <id>` |
-| Import a folder of old photos as a trip | `just import-photos <folder> --name "'Iceland · Sep 2019'"` |
+| Import a folder of old photos as a trip | `just import-photos <folder> --name "Iceland · Sep 2019"` |
 | Rebuild the graph from the archive | [GETTING_STARTED §18.4](docs/GETTING_STARTED.md) |
 | See spending | `just cost-report` |

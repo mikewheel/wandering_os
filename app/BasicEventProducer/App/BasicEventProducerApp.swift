@@ -13,6 +13,7 @@ struct BasicEventProducerApp: App {
     @State private var zones: PrivacyZoneStore
     @State private var inbox: InboxService
     @State private var liveMode: LiveModeService
+    private let connectivity: ConnectivityMonitor
 
     init() {
         let settings = AppSettings()
@@ -25,12 +26,20 @@ struct BasicEventProducerApp: App {
         }
         let store = EventStore(context: container.mainContext, settings: settings, trips: trips)
         store.resetInterruptedSends()
-        let producer = EventProducer(settings: settings, store: store)
+        store.removeDeliveredRevisions()
+        let connectivity = ConnectivityMonitor()
+        let producer = EventProducer(settings: settings, store: store,
+                                     network: { connectivity.status })
         let zones = PrivacyZoneStore(settings: settings)
         let streamEngine = LocationStreamEngine(settings: settings, store: store,
                                                 producer: producer, zones: zones)
         producer.flushBufferedFixes = { [weak streamEngine] in
             await streamEngine?.flushOnCapture()
+        }
+        producer.bufferedFixIDs = { [weak streamEngine] in streamEngine?.bufferedFixIDs ?? [] }
+        connectivity.onImprovement = { [weak producer, weak zones] in
+            Task { await producer?.resendDue() }
+            Task { await zones?.sync() }
         }
         let inbox = InboxService(settings: settings, trips: trips)
         producer.onDelivered = { [weak inbox] in
@@ -38,6 +47,7 @@ struct BasicEventProducerApp: App {
         }
 
         self.container = container
+        self.connectivity = connectivity
         _settings = State(initialValue: settings)
         _trips = State(initialValue: trips)
         _store = State(initialValue: store)

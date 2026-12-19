@@ -77,6 +77,7 @@ Context keys: `graphMode`, `domainName`, `domainReady` and `confluentBootstrap`.
 | --- | --- |
 | `WOS_WEB_BUCKET`, `WOS_ASSETS_BUCKET`, `WOS_ARCHIVE_BUCKET`, `WOS_ZONES_TABLE`, `WOS_LEDGER_TABLE`, `WOS_GRAPH_MODE`, `WOS_GRAPH_SECRET_ARN` | both |
 | `WOS_DEBOUNCE_SEC` (`45`) | live-publisher. Raise it to reduce load. |
+| `WOS_DISTRIBUTION_ID` | live-publisher |
 
 ## Outputs
 
@@ -89,4 +90,4 @@ Context keys: `graphMode`, `domainName`, `domainReady` and `confluentBootstrap`.
 
 ## Permissions
 
-Both publishers can read and write the blog bucket and delete from it, read the assets and archive buckets and the zones table, and read the graph secret. `PublisherFn` can read the ledger; `LivePublisherFn` can also write it, read the Confluent secret and send to `wos-events-dlt`.
+Both publishers can read and write the blog bucket and delete from it, read the assets and archive buckets and the zones table, and read the graph secret. `PublisherFn` can read the ledger; `LivePublisherFn` can also write it, invalidate the distribution, read the Confluent secret and send to `wos-events-dlt`.

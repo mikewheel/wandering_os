@@ -52,7 +52,8 @@ Use this when the API is unavailable. It skips schema validation, so check the s
 and attributes `zones`, `version` and `updatedAt`.
 ```bash
 export AWS_PROFILE=wandering_os
-T=$(aws dynamodb list-tables --query "TableNames[?contains(@, 'ZonesTable')] | [0]" --output text)
+T=$(aws cloudformation describe-stacks --stack-name WosCoreStack \
+  --query "Stacks[0].Outputs[?OutputKey=='ZonesTableName'].OutputValue" --output text)
 NOW=$(date -u +%Y-%m-%dT%H:%M:%S.000Z)
 # Example: move the first zone's decoy and raise the version from 5 to 6.
 aws dynamodb get-item --table-name "$T" --key '{"pk":{"S":"OWNER"},"sk":{"S":"ZONES"}}' --output json \

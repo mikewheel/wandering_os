@@ -30,7 +30,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Consume (pull) endpoint")
                 } footer: {
-                    Text("Reserved for the future Inbox / fetch-incoming-events flow.")
+                    Text("The Inbox tab fetches bot replies from here: when the app opens, after each send, and every 2 minutes during a trip.")
                 }
 
                 Section {
@@ -41,7 +41,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Blog base URL")
                 } footer: {
-                    Text("The Blog tab mirrors <base>/trips/<tripId>/ for the active trip.")
+                    Text("The Blog tab opens <base>/?trip=trips/<tripId> during a trip, and the home page otherwise.")
                 }
 
                 Section("Auth") {
@@ -136,7 +136,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Privacy")
                 } footer: {
-                    Text("Fixes inside a zone are dropped at capture and never queued.")
+                    Text("Fixes inside a zone are dropped at capture and never queued. A zone with a decoy point sends them, and the server shows the decoy instead.")
                 }
 
                 Section {

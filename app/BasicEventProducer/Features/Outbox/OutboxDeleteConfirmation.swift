@@ -1,69 +1,96 @@
 import Foundation
 
-/// The copy behind the Outbox's destructive-delete confirmation (PRD §4.1
-/// item 6: delete semantics are honest about what's at stake).
+/// The choices and wording of the delete confirmation (PRD §4.1 item 6).
 ///
-/// A swiped row can be a partially-sent stream session — worst-of status
-/// keeps it in the active section even when most of its fixes were already
-/// delivered — so a delete can mix unsent events (this phone holds the only
-/// copy; deleting destroys them) with sent ones (archived server-side;
-/// deleting only clears the local copy). The title, button, and message
-/// scope the destructive warning to the actually-unsent count.
+/// An event can be removed from this phone, or deleted everywhere: from the
+/// phone, the published page and the AI tools. An event that was never sent
+/// exists only here, so it has one choice. A stream session can mix sent and
+/// unsent fixes, so the wording names the split.
 struct OutboxDeleteConfirmation: Equatable {
-    let unsentCount: Int
+    enum Subject: Equatable {
+        case capture
+        /// A trip's start or end, which the server does not delete.
+        case tripMarker
+        /// A queued edit or deletion.
+        case change
+    }
+
+    let subject: Subject
+    /// No upload was tried: this phone holds the only copy.
+    let neverSentCount: Int
+    /// An upload was tried and not confirmed, so the server may have the event.
+    let unconfirmedCount: Int
     let sentCount: Int
 
-    init(unsentCount: Int, sentCount: Int) {
-        self.unsentCount = unsentCount
+    init(subject: Subject = .capture, neverSentCount: Int, unconfirmedCount: Int, sentCount: Int) {
+        self.subject = subject
+        self.neverSentCount = neverSentCount
+        self.unconfirmedCount = unconfirmedCount
         self.sentCount = sentCount
     }
 
-    /// Split `events` by delivery status — anything not `.sent`
-    /// (pending/sending/failed) still has its only copy on this phone.
     init(events: [Event]) {
-        let unsent = events.filter { $0.status != .sent }.count
-        self.init(unsentCount: unsent, sentCount: events.count - unsent)
+        let sent = events.filter { $0.status == .sent }.count
+        let neverSent = events.filter { !$0.mayHaveReachedServer }.count
+        let subject: Subject = if !events.isEmpty, events.allSatisfy(\.type.isRevision) {
+            .change
+        } else if events.allSatisfy(\.type.canDelete) {
+            .capture
+        } else {
+            .tripMarker
+        }
+        self.init(subject: subject, neverSentCount: neverSent,
+                  unconfirmedCount: events.count - sent - neverSent, sentCount: sent)
     }
 
-    var totalCount: Int { unsentCount + sentCount }
+    var totalCount: Int { neverSentCount + unconfirmedCount + sentCount }
+    private var atRiskCount: Int { neverSentCount + unconfirmedCount }
+
+    /// Whether to offer deleting everywhere beside removing from this phone.
+    var offersDeleteEverywhere: Bool { subject == .capture && unconfirmedCount + sentCount > 0 }
+
+    static let deleteEverywhereLabel = "Delete everywhere"
 
     var title: String {
-        if sentCount == 0 {
-            return unsentCount == 1 ? "Delete unsent event?" : "Delete unsent events?"
+        if subject == .change { return totalCount == 1 ? "Discard this change?" : "Discard \(totalCount) changes?" }
+        if neverSentCount == totalCount {
+            return totalCount == 1 ? "Delete unsent event?" : "Delete unsent events?"
         }
-        if unsentCount == 0 {
-            return sentCount == 1 ? "Remove sent event?" : "Remove sent events?"
-        }
-        return "Delete \(totalCount) events?"
+        return totalCount == 1 ? "Delete this event?" : "Delete \(totalCount) events?"
     }
 
-    var destructiveButtonLabel: String {
-        if sentCount == 0 {
-            return unsentCount == 1 ? "Delete permanently" : "Delete \(unsentCount) events permanently"
+    /// The button that only affects this phone.
+    var removeLabel: String {
+        if subject == .change { return totalCount == 1 ? "Discard change" : "Discard \(totalCount) changes" }
+        if neverSentCount == totalCount {
+            return totalCount == 1 ? "Delete permanently" : "Delete \(totalCount) events permanently"
         }
-        if unsentCount == 0 {
-            return sentCount == 1 ? "Remove from phone" : "Remove \(sentCount) from phone"
-        }
-        return "Delete \(totalCount) events"
+        return "Remove from this phone"
     }
 
     var message: String {
-        if sentCount == 0 {
-            return unsentCount == 1
+        if subject == .change {
+            return "If the server does not have it yet, the event stays as it was on the published page."
+        }
+        if neverSentCount == totalCount {
+            return totalCount == 1
                 ? "This event hasn't been sent — deleting it destroys it permanently."
                 : "These events haven't been sent — deleting them destroys them permanently."
         }
-        if unsentCount == 0 {
-            return sentCount == 1
-                ? "This event was already sent — removing it only clears it from this phone; it stays archived server-side."
-                : "These events were already sent — removing them only clears them from this phone; they stay archived server-side."
+
+        let them = totalCount == 1 ? "it" : "them"
+        var lines: [String] = []
+        if offersDeleteEverywhere {
+            lines.append("“\(Self.deleteEverywhereLabel)” takes \(them) off this phone, the published page and the AI tools. The private archive keeps a copy.")
         }
-        let destroyed = unsentCount == 1
-            ? "1 of \(totalCount) events hasn't been sent — deleting destroys it permanently"
-            : "\(unsentCount) of \(totalCount) events haven't been sent — deleting destroys those \(unsentCount) permanently"
-        let kept = sentCount == 1
-            ? "the other was already delivered and is only removed from this phone"
-            : "the other \(sentCount) were already delivered and are only removed from this phone"
-        return "\(destroyed); \(kept)."
+        lines.append("“\(removeLabel)” leaves \(them) on the published page"
+            + (sentCount == 0 ? " if the server received \(them)." : "."))
+        if subject == .tripMarker { lines.append("A trip's start and end can't be deleted from the page.") }
+        if atRiskCount > 0 {
+            lines.append(totalCount == 1
+                ? "The server has not confirmed this event, so this may be the only copy."
+                : "The server has not confirmed \(atRiskCount) of them, so this phone may hold the only copy.")
+        }
+        return lines.joined(separator: "\n\n")
     }
 }

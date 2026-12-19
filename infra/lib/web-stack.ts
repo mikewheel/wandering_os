@@ -9,6 +9,7 @@ import { NodejsFunction, OutputFormat, type NodejsFunctionProps } from 'aws-cdk-
 import { sharpLinuxBundling } from './bundling.js'
 import * as iam from 'aws-cdk-lib/aws-iam'
 import * as cloudwatch from 'aws-cdk-lib/aws-cloudwatch'
+import * as cwactions from 'aws-cdk-lib/aws-cloudwatch-actions'
 import { applyStandardTags } from './tags.js'
 import { lambdaLogGroup } from './logging.js'
 import { servicesDir } from './bus-stack.js'
@@ -283,8 +284,15 @@ export class WebStack extends Stack {
       environment: {
         ...environment, // includes WOS_LEDGER_TABLE — TRIP#<id>/PUBLISH marker + visibility
         WOS_DEBOUNCE_SEC: '45', // §16.7 #2 kill-switch lever: raise to 300 under load
+        WOS_DISTRIBUTION_ID: this.distribution.distributionId, // deleted photos leave the CDN
       },
     })
+    this.livePublisherFn.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ['cloudfront:CreateInvalidation'],
+        resources: [this.distribution.distributionArn],
+      }),
+    )
     this.blogBucket.grantReadWrite(this.livePublisherFn) // read = skipExisting asset HEADs
     this.blogBucket.grantDelete(this.livePublisherFn) // visibility guard residual sweep
     props.core.assetsBucket.grantRead(this.livePublisherFn)
@@ -342,7 +350,7 @@ export class WebStack extends Stack {
       evaluationPeriods: 6,
       comparisonOperator: cloudwatch.ComparisonOperator.GREATER_THAN_THRESHOLD,
       treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
-    })
+    }).addAlarmAction(new cwactions.SnsAction(props.core.alertTopic))
 
     // CI vars: the viewer build syncs to the bucket + invalidates the distribution.
     new CfnOutput(this, 'BlogBucketName', { value: this.blogBucket.bucketName })

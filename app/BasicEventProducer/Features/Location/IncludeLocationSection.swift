@@ -7,6 +7,7 @@ import SwiftUI
 /// `CaptureLocationPolicy`.
 struct IncludeLocationSection: View {
     @Binding var isOn: Bool
+    var footer = "Attaches your current position so this capture can appear on the map."
 
     var body: some View {
         Section {
@@ -14,7 +15,7 @@ struct IncludeLocationSection: View {
                 Label("Include Location", systemImage: "location")
             }
         } footer: {
-            Text("Attaches your current position so this capture can appear on the map.")
+            Text(footer)
         }
     }
 }

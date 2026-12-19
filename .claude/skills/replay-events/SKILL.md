@@ -20,9 +20,10 @@ just replay --trip <tripId>                 # fill gaps in one trip
 just replay --since 2026-07-01T00:00:00Z    # by capture time; combines with --trip
 ```
 It needs AWS credentials for account 458443189947 and these variables: `WOS_ARCHIVE_BUCKET`, `WOS_KAFKA_BROKERS`, `WOS_KAFKA_API_KEY`,
-`WOS_KAFKA_API_SECRET`, and `WOS_LEDGER_TABLE` with `--reset`.
+`WOS_KAFKA_API_SECRET` and `WOS_LEDGER_TABLE`. GETTING_STARTED §18.1 sets them all.
 
 ## Gotchas
-- Without `--reset`, the graph-writer skips every event it has already written.
+- Without `--reset`, the graph-writer skips every event it has already written. `--reset` works on an empty graph and on one that still holds the trips.
+- Edited and deleted events stay edited and deleted.
 - Every consumer sees a replay. With `--reset`, notes that mention `@bot` are answered again, and the new answers replace the old ones in the phone's Inbox.
-- Stays come from the Flink job and are not archived. To restore them, replay while the job runs: `just live-up`, `just replay`, wait for it to finish, `just live-down`.
+- Stays come from the Flink job and are not archived. To restore them, replay while the job runs: `just live-up`, `just replay`, wait for it to finish, `just live-down`. If the graph still holds stays from an older version of the job, delete those `:Stay` nodes first, or they appear twice.

@@ -34,8 +34,8 @@ Export `AWS_PROFILE=wandering_os` and `AWS_REGION=us-east-1` first. `import-phot
 | --- | --- | --- |
 | `WOS_ARCHIVE_BUCKET` | replay, publish | `WosCoreStack` output `ArchiveBucketName` |
 | `WOS_ASSETS_BUCKET` | publish | `WosCoreStack` output `AssetsBucketName` |
-| `WOS_LEDGER_TABLE` | replay `--reset`, publish | `WosCoreStack` output `LedgerTableName` |
-| `WOS_ZONES_TABLE` | publish | `aws dynamodb list-tables`; the name contains `ZonesTable` |
+| `WOS_LEDGER_TABLE` | replay, publish | `WosCoreStack` output `LedgerTableName` |
+| `WOS_ZONES_TABLE` | publish | `WosCoreStack` output `ZonesTableName` |
 | `WOS_WEB_BUCKET` | publish | `WosWebStack` output `BlogBucketName` |
 | `WOS_WEB_URL` | publish, optional | `https://travel.michaelwheeler.ai`; prints full page links |
 | `WOS_KAFKA_BROKERS` | replay | SSM parameter `/wos/kafka/bootstrap` |
@@ -66,11 +66,12 @@ just replay --reset                    # reprocess everything
 | --- | --- |
 | `--trip <id>` | Only events with this trip id |
 | `--since <iso>` | Only events created at or after this time |
-| `--reset` | Clears `graphedAt` in the ledger first. Without it, the graph-writer skips events it has already processed. |
+| `--reset` | Clears `graphedAt` in the ledger first, and the chain positions and counts of each trip. Without it, the graph-writer skips events it has already processed. With `--since`, the positions stay |
 | `--dry-run` | Prints and exits |
 
 - Every consumer receives the replayed events and handles repeats: the archiver overwrites the same objects, and the live-publisher rewrites the same pages.
 - With `--reset`, notes that start with `@bot` go to the bot again. The reply keeps its id and does not appear twice, but each one costs a model call and counts toward the daily limit of 30.
+- Edits and deletes in the archive are written to the ledger before anything is sent, so deleted events stay hidden during a replay.
 - An archived event that fails schema validation stops the run.
 
 ## publish
@@ -124,8 +125,8 @@ just revoke-token --label ada
 Turns a folder of geotagged photos into a trip. It reads the capture time and GPS position from each file's EXIF data, then uploads resized copies (2048 px JPEG) to the API between a `trip_start` and a `trip_end` event.
 
 ```sh
-just import-photos ~/Photos/iceland --name "'Iceland · Sep 2023'" --dry-run
-just import-photos ~/Photos/iceland --name "'Iceland · Sep 2023'"
+just import-photos ~/Photos/iceland --name "Iceland · Sep 2023" --dry-run
+just import-photos ~/Photos/iceland --name "Iceland · Sep 2023"
 just publish --trip <tripId>    # the import prints the id
 ```
 
@@ -136,12 +137,8 @@ just publish --trip <tripId>    # the import prints the id
 | `--endpoint <url>`, `--token <token>` | Override `WOS_PRODUCE_URL` and `WOS_OWNER_TOKEN` |
 | `--concurrency <n>` | Parallel uploads, default 3 |
 
-- **Use JPEG or PNG files.** The image library cannot decode iPhone HEIC files, and the upload stops at the first one. Convert them first; capture time and location are kept:
-
-  ```sh
-  mkdir jpeg && sips -s format jpeg *.HEIC --out jpeg
-  ```
-
+- It reads `.jpg`, `.jpeg`, `.png` and `.heic` files. HEIC needs macOS, whose `sips` command converts it.
+- Every photo is converted before the first upload. If one cannot be read, the import stops and nothing is sent.
 - Photos with no EXIF capture time are skipped with a warning. Photos with no GPS position are imported without a location.
 - Only the top level of the folder is read.
 - Ids come from the file contents. Importing the same folder again adds nothing. Adding or removing a photo changes the trip id and creates a second trip, so finish the folder before uploading.

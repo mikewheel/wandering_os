@@ -1,4 +1,11 @@
-import { TOPICS, newSeq, type Envelope, type PrivacyZone } from '@wos/shared'
+import {
+  TOPICS,
+  createMemoryRevisionStore,
+  newSeq,
+  type Envelope,
+  type PrivacyZone,
+  type RevisionStore,
+} from '@wos/shared'
 import {
   buildSnapshotFromEnvelopes,
   strayEventsFromEnvelopes,
@@ -69,6 +76,9 @@ export interface FakeWorld {
   }
   markers: ReturnType<typeof createMemoryMarkerStore>
   clock: { now: number; advanceSec(sec: number): void }
+  /** the ledger's edits and deletes, written before the event reaches Kafka */
+  revisions: RevisionStore
+  invalidations: { path: string; reference: string }[]
   dataWrites(tripId: string): unknown[]
 }
 
@@ -89,6 +99,7 @@ export function fakeWorld(options: {
       this.now += sec * 1000
     },
   }
+  const revisions = createMemoryRevisionStore()
   const puts: FakeWorld['writer']['puts'] = []
   const deletes: string[] = []
   const files = new Map<string, unknown>()
@@ -120,6 +131,9 @@ export function fakeWorld(options: {
       }
       return removed
     },
+    async deleteKeys(keys: string[]) {
+      for (const key of keys) files.delete(key)
+    },
     async getJsonWithEtag(key: string) {
       if (!files.has(key)) return null
       return { body: structuredClone(files.get(key)), etag: String(versions.get(key)) }
@@ -141,12 +155,17 @@ export function fakeWorld(options: {
     },
     writer,
     isTripHidden: async (tripId) => hidden.has(tripId),
+    loadRevisions: (tripId) => revisions.list(tripId),
   }
+  const invalidations: FakeWorld['invalidations'] = []
   const markers = createMemoryMarkerStore()
   const deps: LivePublisherDeps = {
     publish,
     strays: { loadStrays: async () => strayEventsFromEnvelopes(store) },
     markers,
+    invalidate: async (path, reference) => {
+      invalidations.push({ path, reference })
+    },
     debounceSec: options.debounceSec ?? 45,
     now: () => new Date(clock.now),
   }
@@ -158,6 +177,8 @@ export function fakeWorld(options: {
     writer,
     markers,
     clock,
+    revisions,
+    invalidations,
     dataWrites: (tripId) => puts.filter((p) => p.key === `trips/${tripId}/data.json`).map((p) => p.body),
   }
 }

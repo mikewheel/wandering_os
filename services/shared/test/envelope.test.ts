@@ -7,6 +7,7 @@ import {
   geoOf,
   isBotTrigger,
   isBotEvent,
+  isImported,
   localDayOf,
   type Envelope,
 } from '../src/index.js'
@@ -242,6 +243,21 @@ describe('bot trigger (PRD §3.4)', () => {
     }
     expect(isBotEvent(reply)).toBe(false)
     expect(isBotEvent({ ...reply, type: 'note' })).toBe(true)
+    expect(isBotEvent({ ...reply, type: 'event_edit' })).toBe(false)
+  })
+})
+
+describe('imported events', () => {
+  const { envelope } = normalizeEnvelope(fixture('legacy-note.json').json, {
+    rawEventJson: fixture('legacy-note.json').raw,
+    receivedAt,
+  })
+  it.each([
+    [{}, false],
+    [{ importedAt: '2026-07-02T09:00:00.000Z' }, true],
+    [{ recalledAt: '2026-07-02T09:00:00.000Z' }, true],
+  ])('%o → %s', (meta, expected) => {
+    expect(isImported({ ...envelope, meta })).toBe(expected)
   })
 })
 

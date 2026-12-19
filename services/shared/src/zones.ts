@@ -70,10 +70,40 @@ function pointInRing(lat: number, lon: number, ring: [number, number][]): boolea
   return inside
 }
 
-/** Boundary counts as inside — the scrub errs private. */
-export function pointInZone(lat: number, lon: number, zone: PrivacyZone): boolean {
-  if (zone.polygon) return pointInRing(lat, lon, zone.polygon)
-  return haversineMeters(lat, lon, zone.center.lat, zone.center.lon) <= zone.radiusM
+const METERS_PER_DEGREE = 111_195
+
+/** Distance from a point to the nearest edge, on a plane that touches the earth at the point. */
+function metersToRing(lat: number, lon: number, ring: [number, number][]): number {
+  const metersPerLon = METERS_PER_DEGREE * Math.cos((lat * Math.PI) / 180)
+  const points = ring.map(([x, y]) => [(x - lon) * metersPerLon, (y - lat) * METERS_PER_DEGREE] as const)
+  return Math.min(
+    ...points.map(([bx, by], i) => {
+      const [ax, ay] = points.at(i - 1)!
+      const [dx, dy] = [bx - ax, by - ay]
+      const lengthSquared = dx * dx + dy * dy
+      const along = lengthSquared === 0 ? 0 : Math.min(1, Math.max(0, -(ax * dx + ay * dy) / lengthSquared))
+      return Math.hypot(ax + along * dx, ay + along * dy)
+    }),
+  )
+}
+
+/**
+ * Margin around a zone for stays. The phone sends nothing from inside a zone,
+ * so time spent there is recorded as a stay at the last fix outside it. Covers
+ * the widest fix spacing in the app (100 m) and the drift of a stay's average
+ * position.
+ */
+export const STAY_ZONE_MARGIN_M = 250
+
+/** Boundary counts as inside — the scrub errs private. `marginM` widens the zone. */
+export function pointInZone(lat: number, lon: number, zone: PrivacyZone, marginM = 0): boolean {
+  if (zone.polygon) {
+    return (
+      pointInRing(lat, lon, zone.polygon) ||
+      (marginM > 0 && metersToRing(lat, lon, zone.polygon) <= marginM)
+    )
+  }
+  return haversineMeters(lat, lon, zone.center.lat, zone.center.lon) <= zone.radiusM + marginM
 }
 
 export function pointInAnyZone(lat: number, lon: number, zones: PrivacyZone[]): boolean {
@@ -95,9 +125,14 @@ export type ZoneVerdict =
  * otherwise the first matching mask zone relocates it. A zone's own mask
  * target is always publishable — the decoy must never be re-scrubbed.
  */
-export function zoneVerdict(lat: number, lon: number, zones: PrivacyZone[]): ZoneVerdict {
+export function zoneVerdict(
+  lat: number,
+  lon: number,
+  zones: PrivacyZone[],
+  marginM = 0,
+): ZoneVerdict {
   if (isMaskTarget(lat, lon, zones)) return { kind: 'clear' }
-  const matches = zones.filter((zone) => pointInZone(lat, lon, zone))
+  const matches = zones.filter((zone) => pointInZone(lat, lon, zone, marginM))
   if (matches.length === 0) return { kind: 'clear' }
   const dropper = matches.find((zone) => zone.maskTo === undefined)
   if (dropper) return { kind: 'drop', zone: dropper }

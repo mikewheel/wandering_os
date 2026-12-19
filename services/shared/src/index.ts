@@ -19,11 +19,26 @@ export {
   geoOf,
   isBotTrigger,
   isBotEvent,
+  isImported,
   localDayOf,
   type NormalizeContext,
   type NormalizedEnvelope,
   type GeoPoint,
 } from './envelope.js'
+export {
+  applyRevisions,
+  canDelete,
+  canEditText,
+  collectRevisions,
+  createDdbRevisionStore,
+  createMemoryRevisionStore,
+  isRevision,
+  reviseEnvelope,
+  revisionOf,
+  type EventRevision,
+  type Revision,
+  type RevisionStore,
+} from './revisions.js'
 export { uuidFromSha256, newSeq, isSeq } from './ids.js'
 export {
   TOPICS,
@@ -44,6 +59,7 @@ export {
   pointInZone,
   pointInAnyZone,
   zoneVerdict,
+  STAY_ZONE_MARGIN_M,
   type PrivacyZone,
   type ZoneVerdict,
 } from './zones.js'

@@ -16,14 +16,19 @@
  * tripId = uuidFromSha256 of the sorted per-file sha256 list, so the same
  * folder always yields the same trip (and the same trip_start/trip_end ids).
  */
+import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { readFile, readdir } from 'node:fs/promises'
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { basename, extname, join, resolve } from 'node:path'
+import { promisify } from 'node:util'
 import exifr from 'exifr'
 import sharp from 'sharp'
 import { envelopeSchema, uuidFromSha256, type Envelope, type JsonValue } from '@wos/shared'
 
-export const IMAGE_EXTENSIONS = new Set(['.jpg', '.jpeg', '.heic', '.png'])
+const run = promisify(execFile)
+
+export const IMAGE_EXTENSIONS = new Set(['.jpg', '.jpeg', '.heic', '.heif', '.png'])
 
 /** The app's Optimized mode: long edge 2048 px, JPEG quality 80 (PRD §10.1, D-1). */
 export const UPLOAD_LONG_EDGE_PX = 2048
@@ -286,6 +291,47 @@ export async function compressPhoto(
   return { data, width: info.width, height: info.height }
 }
 
+/**
+ * Decode a file sharp cannot read, such as iPhone HEIC, with the converter
+ * that ships with macOS. The JPEG keeps the orientation flag.
+ */
+async function convertWithSips(file: string): Promise<Buffer> {
+  const dir = await mkdtemp(join(tmpdir(), 'wos-import-sips-'))
+  try {
+    const out = join(dir, 'converted.jpg')
+    await run('sips', ['-s', 'format', 'jpeg', '-s', 'formatOptions', '95', file, '--out', out])
+    return await readFile(out)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+}
+
+async function compressFile(file: string): Promise<Buffer> {
+  try {
+    return (await compressPhoto(await readFile(file))).data
+  } catch {
+    return (await compressPhoto(await convertWithSips(file))).data
+  }
+}
+
+/**
+ * Write every upload variant to `dir` as `<eventId>.jpg` and return the files
+ * that could not be read. It runs before the first request, because a failure
+ * halfway through an import would leave an incomplete trip behind.
+ */
+export async function prepareUploads(photos: ParsedPhoto[], dir: string): Promise<string[]> {
+  const unreadable: string[] = []
+  for (const photo of photos) {
+    if (photo.createdAt === null) continue // the planner skips it
+    try {
+      await writeFile(join(dir, `${photo.eventId}.jpg`), await compressFile(photo.file))
+    } catch {
+      unreadable.push(photo.file)
+    }
+  }
+  return unreadable
+}
+
 export interface Attachment {
   data: Uint8Array
   filename: string
@@ -438,18 +484,32 @@ export async function importPhotos(argv: string[]): Promise<void> {
   if (!endpoint) throw new Error('--endpoint (or WOS_PRODUCE_URL) is required to upload')
   if (!token) throw new Error('--token (or WOS_OWNER_TOKEN) is required to upload')
 
-  const summary = await uploadPlan(plan, {
-    endpoint,
-    token,
-    concurrency: args.concurrency,
-    onProgress: (line) => console.log(line),
-    loadAttachment: async (photo) => {
-      const original = await readFile(photo.file)
-      const compressed = await compressPhoto(original)
-      const name = basename(photo.file, extname(photo.file))
-      return { data: compressed.data, filename: `${name}.jpg`, contentType: 'image/jpeg' }
-    },
-  })
+  const uploads = await mkdtemp(join(tmpdir(), 'wos-import-uploads-'))
+  let summary: UploadSummary
+  try {
+    console.log('converting photos …')
+    const unreadable = await prepareUploads(parsed, uploads)
+    if (unreadable.length > 0) {
+      throw new Error(
+        `cannot read:\n${unreadable.map((file) => `  ${basename(file)}`).join('\n')}\n` +
+          'Convert these to JPEG or move them out of the folder, then run the import again. ' +
+          'Nothing was sent.',
+      )
+    }
+    summary = await uploadPlan(plan, {
+      endpoint,
+      token,
+      concurrency: args.concurrency,
+      onProgress: (line) => console.log(line),
+      loadAttachment: async (photo) => ({
+        data: await readFile(join(uploads, `${photo.envelope.eventId}.jpg`)),
+        filename: `${basename(photo.file, extname(photo.file))}.jpg`,
+        contentType: 'image/jpeg',
+      }),
+    })
+  } finally {
+    await rm(uploads, { recursive: true, force: true })
+  }
 
   console.log(
     `done: ${summary.sent} accepted, ${summary.duplicates} duplicates (idempotent no-ops)`,

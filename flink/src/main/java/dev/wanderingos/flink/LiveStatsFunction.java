@@ -1,105 +1,126 @@
 package dev.wanderingos.flink;
 
+import org.apache.flink.api.common.state.MapState;
+import org.apache.flink.api.common.state.MapStateDescriptor;
 import org.apache.flink.api.common.state.ValueState;
 import org.apache.flink.api.common.state.ValueStateDescriptor;
 import org.apache.flink.api.common.typeinfo.Types;
-import org.apache.flink.streaming.api.functions.windowing.ProcessWindowFunction;
-import org.apache.flink.streaming.api.windowing.windows.TimeWindow;
+import org.apache.flink.configuration.Configuration;
+import org.apache.flink.streaming.api.functions.KeyedProcessFunction;
 import org.apache.flink.util.Collector;
 
-import java.io.Serializable;
-import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 
 /**
- * Live stats (PRD §11.1 #2): 60 s tumbling event-time windows per trip key.
+ * Live stats: one {@code live_stats.v1} record for each minute of a trip that has events.
  *
- * <p>Per window: event counts by type, km walked in the window (haversine over
- * consecutive :Geo deltas, sorted by event time, bridged from the last fix of
- * the previous window), and rolling pace (elapsed minutes across those same
- * deltas per km). {@code kmSoFar} is a running total kept in per-key
- * <em>global</em> state, so it is monotonically non-decreasing across windows
- * and survives window GC (and savepoints).
+ * <p>A record holds the minute's event counts by type, its pace, and the distance covered since the
+ * trip began. Distance is summed over consecutive fixes in capture order, across minute boundaries.
+ * {@link TripTimeline} supplies the order. A minute is emitted once the trip's clock is far enough
+ * past it, or at {@code trip_end}.
  */
-public class LiveStatsFunction extends ProcessWindowFunction<EventRecord, DerivedRecord, String, TimeWindow> {
+public class LiveStatsFunction extends KeyedProcessFunction<String, EventRecord, DerivedRecord> {
 
     private static final long serialVersionUID = 1L;
 
-    public static final long WINDOW_SIZE_MS = 60_000L;
+    public static final long MINUTE_MS = 60_000L;
 
-    /** Last :Geo fix carried across windows (Flink POJO state). */
-    public static class GeoSample implements Serializable {
-        private static final long serialVersionUID = 1L;
+    /** Running totals of a trip and of its current minute (Flink POJO state). */
+    public static class Totals {
+        public double kmSoFar;
+        /** The last fix. Null before the first. */
+        public Double lastLat;
+        public Double lastLon;
+        public long lastFixTs;
 
-        public double lat;
-        public double lon;
-        public long ts;
-
-        public GeoSample() {}
-
-        public GeoSample(double lat, double lon, long ts) {
-            this.lat = lat;
-            this.lon = lon;
-            this.ts = ts;
-        }
+        /** Null when no minute is open. */
+        public Long minuteStart;
+        public double minuteKm;
+        public long minuteMovingMs;
     }
 
-    private static final ValueStateDescriptor<Double> KM_SO_FAR =
-            new ValueStateDescriptor<>("km-so-far", Types.DOUBLE);
-    private static final ValueStateDescriptor<GeoSample> LAST_GEO =
-            new ValueStateDescriptor<>("last-geo", Types.POJO(GeoSample.class));
+    private transient TripTimeline timeline;
+    private transient ValueState<Totals> totalsState;
+    private transient MapState<String, Long> minuteCounts;
 
     @Override
-    public void process(String key, Context context, Iterable<EventRecord> elements, Collector<DerivedRecord> out)
-            throws Exception {
-        Map<String, Long> counts = new TreeMap<>();
-        List<EventRecord> geo = new ArrayList<>();
-        String tripId = null;
-        for (EventRecord e : elements) {
-            counts.merge(e.type != null ? e.type : "unknown", 1L, Long::sum);
-            if (e.isGeo()) {
-                geo.add(e);
-            }
-            if (tripId == null && e.tripId != null) {
-                tripId = e.tripId;
-            }
-        }
-        // Windows hand elements over in arrival order; distance needs event-time order.
-        geo.sort(Comparator.comparingLong(e -> e.ts));
+    public void open(Configuration parameters) {
+        timeline = new TripTimeline(getRuntimeContext());
+        totalsState = getRuntimeContext().getState(new ValueStateDescriptor<>(
+                "trip-totals", Types.POJO(Totals.class)));
+        minuteCounts = getRuntimeContext().getMapState(new MapStateDescriptor<>(
+                "minute-counts", Types.STRING, Types.LONG));
+    }
 
-        ValueState<Double> kmState = context.globalState().getState(KM_SO_FAR);
-        ValueState<GeoSample> lastState = context.globalState().getState(LAST_GEO);
+    @Override
+    public void processElement(EventRecord event, Context ctx, Collector<DerivedRecord> out) throws Exception {
+        if (!event.isActivity() || event.tripId == null) {
+            return; // stats belong to a trip's page
+        }
+        if (timeline.isNewReplay(event)) {
+            timeline.clear();
+            totalsState.clear();
+            minuteCounts.clear();
+        }
+        timeline.tick(event);
+        timeline.hold(event);
 
-        double kmSoFar = kmState.value() != null ? kmState.value() : 0.0;
-        GeoSample prev = lastState.value();
-        double windowKm = 0.0;
-        long movingMs = 0L;
-        for (EventRecord g : geo) {
-            if (prev != null) {
-                windowKm += Geo.haversineMeters(prev.lat, prev.lon, g.lat, g.lon) / 1000.0;
-                movingMs += Math.max(0L, g.ts - prev.ts);
+        Totals totals = totalsState.value() != null ? totalsState.value() : new Totals();
+        // Nothing follows trip_end to move the clocks, so it releases its whole minute.
+        List<EventRecord> ready = event.isTripEnd()
+                ? timeline.releaseThrough(minuteOf(event.ts) + MINUTE_MS - 1)
+                : timeline.release();
+        for (EventRecord next : ready) {
+            long minute = minuteOf(next.ts);
+            if (totals.minuteStart != null && totals.minuteStart != minute) {
+                emitMinute(totals, event, out);
             }
-            prev = new GeoSample(g.lat, g.lon, g.ts);
+            totals.minuteStart = minute;
+            count(next, totals);
         }
-        kmSoFar += windowKm;
-        if (!geo.isEmpty()) {
-            kmState.update(kmSoFar);
-            lastState.update(prev);
+        if (totals.minuteStart != null && timeline.settleBefore(totals.minuteStart + MINUTE_MS)) {
+            emitMinute(totals, event, out);
         }
+        totalsState.update(totals);
+    }
 
-        // Untripped windows (key = device-id fallback) are not publishable
-        // trips — emitting them would hand the live-publisher a garbage
-        // tripId. State still advanced above, so a later trip_start on this
-        // key continues the km tally correctly.
-        if (tripId == null) {
+    private void count(EventRecord event, Totals totals) throws Exception {
+        String type = event.type != null ? event.type : "unknown";
+        Long soFar = minuteCounts.get(type);
+        minuteCounts.put(type, soFar == null ? 1L : soFar + 1);
+        if (!event.isGeo()) {
             return;
         }
-        Double paceMinPerKm = (windowKm > 1e-6 && movingMs > 0) ? (movingMs / 60_000.0) / windowKm : null;
-        String json = Envelopes.buildLiveStatsJson(
-                tripId, context.window().getEnd(), kmSoFar, paceMinPerKm, counts);
-        out.collect(new DerivedRecord(key, json));
+        if (totals.lastLat != null) {
+            double km = Geo.haversineMeters(totals.lastLat, totals.lastLon, event.lat, event.lon) / 1000.0;
+            totals.kmSoFar += km;
+            totals.minuteKm += km;
+            totals.minuteMovingMs += event.ts - totals.lastFixTs;
+        }
+        totals.lastLat = event.lat;
+        totals.lastLon = event.lon;
+        totals.lastFixTs = event.ts;
+    }
+
+    private void emitMinute(Totals totals, EventRecord trigger, Collector<DerivedRecord> out) throws Exception {
+        Map<String, Long> counts = new TreeMap<>();
+        for (Map.Entry<String, Long> entry : minuteCounts.entries()) {
+            counts.put(entry.getKey(), entry.getValue());
+        }
+        Double paceMinPerKm = totals.minuteKm > 1e-6 && totals.minuteMovingMs > 0
+                ? (totals.minuteMovingMs / 60_000.0) / totals.minuteKm
+                : null;
+        out.collect(new DerivedRecord(trigger.key, Envelopes.buildLiveStatsJson(
+                trigger.tripId, totals.minuteStart + MINUTE_MS, totals.kmSoFar, paceMinPerKm, counts)));
+        minuteCounts.clear();
+        totals.minuteStart = null;
+        totals.minuteKm = 0;
+        totals.minuteMovingMs = 0;
+    }
+
+    private static long minuteOf(long ts) {
+        return Math.floorDiv(ts, MINUTE_MS) * MINUTE_MS;
     }
 }

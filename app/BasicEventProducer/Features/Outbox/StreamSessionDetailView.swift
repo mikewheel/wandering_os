@@ -4,7 +4,12 @@ import MapKit
 /// A whole location-stream session: polyline of every fix with the latest fix
 /// highlighted, plus footer stats (fixes, duration, km, avg hAcc) — PRD §4.2.
 struct StreamSessionDetailView: View {
-    let session: StreamSessionGroup
+    private let session: StreamSessionGroup
+
+    /// Leaves out fixes deleted from their own detail screen since the Outbox built the session.
+    init(session: StreamSessionGroup) {
+        self.session = StreamSessionGroup(id: session.id, events: session.events.filter(\.isStored))
+    }
 
     var body: some View {
         List {

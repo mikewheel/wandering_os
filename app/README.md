@@ -2,7 +2,7 @@
 
 A SwiftUI iPhone app that records timestamped events while you travel: notes, locations, photos, videos, voice memos, Bluetooth data, sensor
 readings, AI prompts and trip markers. Each capture is saved on the phone first, then uploaded to the [ingest API](../services/api/README.md).
-Captures made offline wait in the Outbox.
+Captures made offline wait in the Outbox and go out when the network returns.
 
 It needs iOS 26 and Xcode 26 or later, and has no third-party dependencies. The bundle id is `dev.mbw.BasicEventProducer`.
 
@@ -13,16 +13,18 @@ It needs iOS 26 and Xcode 26 or later, and has no third-party dependencies. The 
 Execution starts in [App/BasicEventProducerApp.swift](BasicEventProducer/App/BasicEventProducerApp.swift). Its `init()` creates one instance of
 each service, and every view reads them through SwiftUI's `@Environment`. During `init()`:
 
-- `EventStore` marks uploads that were cut off when the app last stopped as failed.
-- `PrivacyZoneStore` fetches the zone list from the server.
+- `EventStore` marks uploads that were cut off when the app last stopped as failed, and clears edits and deletions that were delivered.
+- `PrivacyZoneStore` syncs the zone list with the server.
+- `ConnectivityMonitor` starts watching the network.
 - `InboxService` starts its polling timer.
 
-[App/RootView.swift](BasicEventProducer/App/RootView.swift) then shows five tabs:
+[App/RootView.swift](BasicEventProducer/App/RootView.swift) then shows five tabs. Each time the app comes to the foreground, it
+resends what is due, syncs privacy zones and polls for replies.
 
 | Tab | View | Purpose |
 | --- | --- | --- |
-| Capture | `CaptureHomeView` | Start or end a trip, and open a capture screen. Captures made during a trip carry its id. |
-| Outbox | `OutboxView` | Every event with its delivery status, grouped by trip, with "Send all" |
+| Capture | `CaptureHomeView` | Start, pause, resume or end a trip, and open a capture screen. Captures made during a trip carry its id. |
+| Outbox | `OutboxView` | Every event with its delivery status, grouped by trip, with "Send all". Edit or delete an event from its detail screen. |
 | Inbox | `InboxView` | Replies from the trip bot |
 | Blog | `BlogView` | The published trip page in a web view |
 | Settings | `SettingsView` | Endpoints, token, upload and tracking options, live mode, privacy zones |
@@ -32,12 +34,12 @@ each service, and every view reads them through SwiftUI's `@Environment`. During
 | Folder in `BasicEventProducer/` | Contents |
 | --- | --- |
 | `App/` | App entry point, tab bar, capture menu |
-| `Models/` | `Event` (the one SwiftData model), `EventType` and `EventStatus`, `JSONValue` for free-form metadata |
-| `Core/` | Storage (`EventStore`, `BlobStore`), upload (`EventProducer`, `BackgroundUploader`, `EnvelopeBuilder`, `BatchPolicy`, `RetryPolicy`), settings, trips, live mode, privacy-zone geometry |
+| `Models/` | `Event` (the one SwiftData model), `EventType` and `EventStatus`, which types can be edited or deleted, `JSONValue` for free-form metadata |
+| `Core/` | Storage (`EventStore`, `BlobStore`), upload (`EventProducer`, `BackgroundUploader`, `EnvelopeBuilder`, `BatchPolicy`, `ResendPolicy`, `RetryPolicy`, `ConnectivityMonitor`), settings, trips, live mode, privacy-zone geometry |
 | `Features/Notes`, `Media`, `Audio`, `Bluetooth`, `Sensors`, `LLM` | One capture screen each, with the service that reads the hardware or model |
 | `Features/Location` | Single fixes, continuous tracking (`LocationStreamEngine`), tracking profiles, the "Include Location" option on other captures |
-| `Features/Trips` | Start, end and "I'm staying here" |
-| `Features/PrivacyZones` | Zone map, zone editor, server sync |
+| `Features/Trips` | Start, pause, resume, end and "I'm staying here" |
+| `Features/PrivacyZones` | Zone map, zone editor, server sync (`PrivacyZoneStore`, and the merge in `ZoneSync`) |
 | `Features/Outbox`, `Inbox`, `Blog`, `Settings` | The remaining tabs |
 
 [Info.plist](Info.plist) holds the permission prompts and the two background modes, `location` and `bluetooth-central`.
@@ -55,24 +57,80 @@ The event's UUID is the server's idempotency key, so sending the same event twic
 
 ### Sending and retrying
 
-- Retries are manual. "Send all" sends every `pending` and `failed` event, and the Send button on an event's detail screen sends that one.
-- After each failure, "Send all" skips the event for a random delay of up to 5 s, doubling per failure to a 5-minute ceiling
+- Unsent events are resent automatically when the app comes to the foreground, when the network returns or moves from cellular to Wi-Fi, and
+  when a retry delay ends while the app is running. [ResendPolicy.swift](BasicEventProducer/Core/ResendPolicy.swift) picks the events.
+- After each failure the event waits a random delay of up to 5 s, doubling per failure to a 5-minute ceiling
   ([RetryPolicy.swift](BasicEventProducer/Core/RetryPolicy.swift)). Relaunching the app clears the delay.
+- An automatic pass stops at the first network or server failure, and the whole queue waits before the next pass.
+- The server's answer decides what happens next:
+
+  | Answer | Automatic resend |
+  | --- | --- |
+  | 400, 413, 415, 422 | No. The event is at fault, and its detail screen says the server refused it. |
+  | Any other error, or no answer | Yes, after the delay |
+
+- "Send all" sends every `pending` and `failed` event at once, including those waiting out a delay and those the server refused. The Send button
+  on an event's detail screen sends that one.
 - Location tracking uploads fixes in batches: at 20 fixes, after 60 s, when another event is captured, and when tracking stops
-  ([BatchPolicy.swift](BasicEventProducer/Core/BatchPolicy.swift)). A batch succeeds or fails as a whole.
-- With "Wi-Fi only for large attachments" on, attachments over 2 MB stay `pending` on cellular until you send them again on Wi-Fi.
-- With auto-send off, captures stay `pending`, except trip-end and trip-summary events.
+  ([BatchPolicy.swift](BasicEventProducer/Core/BatchPolicy.swift)). A batch succeeds or fails as a whole; the events of a refused batch are then
+  sent one at a time.
+- With "Wi-Fi only for large attachments" on, attachments over 2 MB stay `pending` on cellular and go out on Wi-Fi.
+  "Send all" respects this too.
+- With auto-send off, captures stay `pending` until you send them, and nothing is resent automatically. Trip-end and trip-summary events are still
+  sent once. Turning auto-send on sends the backlog.
 - With no produce URL, everything stays `pending` and the app works as a local recorder.
 - Tracking pauses itself after 5 minutes below 0.5 m/s and resumes on movement.
+
+### Editing and deleting
+
+Changes to an event that may have reached the server travel as events of their own, through the same Outbox. The event's `meta.targetEventId` names
+the event being changed.
+
+| Event | Edit | Delete |
+| --- | --- | --- |
+| No upload tried yet | Changes the copy on the phone | Removes the only copy |
+| Sent, or tried and unconfirmed | Sends `event_edit` with the full new text | "Delete everywhere" sends `event_delete`; "Remove from this phone" leaves the published page alone |
+
+- Text can be edited on notes, locations, photos, videos, voice memos, trip names and trip summaries.
+- Every type can be deleted except a trip's start and end.
+- Edits and deletions change the published page and the AI tools. The S3 archive keeps the original.
+- Unsent ones are listed under "Edits and deletions" at the top of the Outbox. Discarding one there cancels it.
+- Deleting a tracking session sends one `event_delete` per fix, in batches of 20.
+
+[EventRevisions.swift](BasicEventProducer/Models/EventRevisions.swift) holds these rules and mirrors
+[revisions.ts](../services/shared/src/revisions.ts). Change both together.
+
+### Pausing a trip
+
+- Pausing sends `trip_pause` and stops location tracking. Resuming sends `trip_resume` and restarts tracking if it was on.
+- The pause survives a relaunch. Captures made meanwhile still belong to the trip, and tracking stays off until you resume.
+- The pause, resume and end markers carry the last known fix when it is at most 60 s old and outside the privacy zones that drop coordinates. They
+  go out without a place otherwise.
+
+### Photos and videos from the library
+
+A library item is saved with the date, timezone offset and GPS position stored in its file. The capture screen shows the date, place and trip before
+you send.
+
+| Missing or withheld | Result |
+| --- | --- |
+| Date | The current time |
+| Timezone offset | The phone's timezone on that date |
+| GPS position | No location |
+| Position inside a privacy zone without a decoy, or "Include Location" off | No location, and the position is removed from the uploaded file |
+
+The trip is the one that was under way on that date, or none. Captures made with the camera use the current time, place and trip.
+[MediaOrigin.swift](BasicEventProducer/Features/Media/MediaOrigin.swift) reads the file, and
+[LibraryCapturePlan.swift](BasicEventProducer/Features/Media/LibraryCapturePlan.swift) decides what the event gets.
 
 ### HTTP calls
 
 | Call | When | Purpose |
 | --- | --- | --- |
-| `POST <produce URL>`, multipart part `event` plus optional `attachment` | After each capture | Deliver one event |
-| `POST <produce URL>`, multipart part `events` (JSON array) | During tracking, and "Send all" | Deliver up to 20 location fixes |
+| `POST <produce URL>`, multipart part `event` plus optional `attachment` | After each capture, and on each resend | Deliver one event |
+| `POST <produce URL>`, multipart part `events` (JSON array) | During tracking, and when unsent events go out | Deliver up to 20 location fixes, edits or deletions |
 | `GET <consume URL>?cursor=<id>&limit=50` | On foreground, when the Inbox opens, 2 s after a successful send, every 120 s during a trip | Fetch bot replies |
-| `GET`, `PUT …/v1/privacy-zones` | At launch, and after each zone edit | Sync privacy zones |
+| `GET`, `PUT …/v1/privacy-zones` | At launch, on foreground, when the network returns, and after each zone edit | Sync privacy zones |
 | `GET`, `POST …/v1/live` | When Settings opens, and when the switch changes | Read, start or stop the [Flink job](../flink/README.md) |
 | `GET <blog URL>/?trip=trips/<tripId>` | Blog tab | Show the active trip, or the site home page when no trip is active |
 
@@ -104,9 +162,13 @@ Settings → Privacy zones, with "I'm staying here" during a trip, or by accepti
   together.
 - The app edits names, kinds and radii. Polygons and decoys are written through the API; see the
   [manage-privacy-zones skill](../.claude/skills/manage-privacy-zones/SKILL.md).
-- Each edit uploads the whole list with the version it was based on. If another device changed the list first, the server answers 409, and the app
-  reloads the list and asks you to repeat the edit.
-- The list fetched at launch replaces the one on the phone. Check that an edit synced before closing the app; "Sync now" uploads it again.
+- Zone edits take effect on the phone at once and are stored until the server confirms them. The Privacy zones screen shows how many are waiting,
+  and "Sync now" tries again.
+- A sync fetches the server's list, applies the waiting edits to it, and uploads the result with the version it was based on. If another device
+  changed the list in between, the server answers 409 and the sync starts over.
+- When two devices change the same zone, the fields changed on this phone win and the rest come from the server.
+- A zone leaves the phone when you delete it there, or when the server deletes a zone this phone had already synced. Zones the server has never had
+  are uploaded, which also covers a change of server or an emptied list.
 
 ## Settings and local data
 
@@ -154,9 +216,12 @@ When several simulators share a name, use `-destination 'platform=iOS Simulator,
 | Area | Files in `BasicEventProducerTests/` |
 | --- | --- |
 | Wire format and batching | `EnvelopeBuilderTests`, `BatchPolicyTests` |
-| Privacy zones | `ZoneFilterTests`, `PolygonZoneTests`, `PrivacyZoneStoreTests`, `PrivacyZoneEditorTests`, `PrivacyZoneMapOverlayTests` |
-| Location | `LocationServiceTests`, `CaptureLocationPolicyTests` |
-| Trips, tabs, live mode | `TripManagerTests`, `OutboxSectioningTests`, `OutboxDeleteConfirmationTests`, `InboxReadStateTests`, `BlogURLTests`, `LiveModeTests` |
+| Sending and resending | `EventProducerTests`, `ResendPolicyTests` |
+| Edits, deletions | `EventRevisionTests`, `OutboxDeleteConfirmationTests` |
+| Privacy zones | `ZoneFilterTests`, `ZoneSyncTests`, `PolygonZoneTests`, `PrivacyZoneStoreTests`, `PrivacyZoneEditorTests`, `PrivacyZoneMapOverlayTests` |
+| Location | `LocationServiceTests`, `CaptureLocationPolicyTests`, `TripMarkerLocationTests` |
+| Library photos and videos | `MediaOriginTests`, `LibraryCapturePlanTests` |
+| Trips, tabs, live mode | `TripManagerTests`, `TripPauseTests`, `OutboxSectioningTests`, `InboxReadStateTests`, `BlogURLTests`, `LiveModeTests` |
 | AI prompts | `ModelChoiceTests`, `ReasoningEffortTests`, `AppSettingsLLMTests` |
 
 ### Without AWS
@@ -168,8 +233,8 @@ python3 tools/mock_server.py   # listens on :8080, prints each event, saves atta
 ipconfig getifaddr en0         # the Mac's address
 ```
 
-Set the produce URL to `http://<address>:8080/produce`. The mock handles uploads only. If you relaunch the app while it points at the mock, the
-phone's privacy-zone list is emptied, and zones stay off until you restore the real URL and relaunch.
+Set the produce URL to `http://<address>:8080/produce`. The mock handles uploads only: privacy-zone syncs fail against it, and the
+phone keeps its zones.
 
 ## Adding a new capture type
 
@@ -188,7 +253,7 @@ both sides.
 | Limit | Effect |
 | --- | --- |
 | 4 MB per attachment | The server answers 413 and the event stays in the Outbox. Photos are reduced to 2048 px JPEGs of about 1–2 MB unless you choose Original. Videos upload as recorded, so most clips longer than a few seconds exceed it. |
-| Library photos and videos | They get the time and place you add them, whatever their own date and GPS data say. Use the [import-old-photos skill](../.claude/skills/import-old-photos/SKILL.md) for past trips. |
+| One library item at a time | Use the [import-old-photos skill](../.claude/skills/import-old-photos/SKILL.md) to add a folder of photos as a past trip. |
 | On-device AI needs Apple Intelligence | It runs on an iPhone 15 Pro or later. Other phones, including the iPhone 12 Pro, show the reason it is unavailable. The Apple cloud option needs iOS 27 and a build from Xcode 27. |
 | Free Apple ID signing | The app stops launching 7 days after it was installed. A paid developer account extends this to a year. |
 | Bluetooth Low Energy only | iOS gives apps no access to classic Bluetooth serial or wired UART. Bridge such a device to BLE. |

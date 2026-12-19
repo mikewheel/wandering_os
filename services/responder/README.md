@@ -19,7 +19,7 @@ A Lambda function that answers messages starting with `@bot`. It collects the re
 ## How a reply is made
 
 1. `parseTrigger` ([trigger.ts](src/trigger.ts)) picks the mode: `reply` or `interview`. `bot_reply` events are skipped, so the bot cannot answer itself.
-2. `reserveDailySlot` ([cap.ts](src/cap.ts)) adds one to the day's counter. When the cap is reached the job ends and the user gets no reply.
+2. `reserveDailySlot` ([cap.ts](src/cap.ts)) adds one to the day's counter. When the cap is reached the job ends. The first message of the day over the cap gets a fixed reply that says so; later ones get none.
 3. [trip.ts](src/trip.ts) reads the trip and its last 20 events from the graph.
 4. Coordinates inside privacy zones are removed or masked, because the reply is published.
 5. `renderContext` ([context.ts](src/context.ts)) writes one line per event and drops the oldest lines beyond 16,000 characters.
@@ -66,7 +66,7 @@ The reply goes to two places:
 | Retry loops | The daily slot is reserved before the model call, so every attempt counts against the cap |
 | Bot loops | `bot_reply` events are skipped here and in the graph-writer |
 
-The cap is 30 jobs per UTC day, counted in `BOTCAP` / `<date>` in the inbox table. Interview questions use a slot too.
+The cap is 30 jobs per UTC day, counted in `BOTCAP` / `<date>` in the inbox table. The same row remembers which message was told about the cap. Interview questions use a slot too.
 
 ## Interview mode
 

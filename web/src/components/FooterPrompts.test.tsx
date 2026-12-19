@@ -47,6 +47,7 @@ describe('FooterPrompts', () => {
           startedAt: '2026-07-01T09:00:00.000Z',
           endedAt: null,
           status: 'live',
+          lastEventAt: new Date().toISOString(),
         },
       ],
     }

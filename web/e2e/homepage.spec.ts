@@ -19,6 +19,8 @@ const locatedStray = atlas.strays.find((s) => s.coords !== null && s.type === 'n
 const locationlessStray = atlas.strays.find((s) => s.coords === null)!
 
 test.beforeEach(async ({ page }) => {
+  // The sample live trip has fixed dates; a trip silent for 6 h is not live.
+  await page.clock.setFixedTime(new Date('2026-07-02T16:45:41.886Z'))
   // `vite preview` SPA-falls-back unknown paths to index.html (200 text/html),
   // but production CloudFront deliberately does NOT (see web-stack.ts): a
   // missing atlas/data.json is a definitive miss there. Emulate the honest
@@ -61,6 +63,15 @@ test("'/' renders the atlas: map, every trip, every stray (even location-less)",
   await expect(page.locator('.atlas-stray-marker')).toHaveCount(
     atlas.strays.filter((s) => s.coords !== null).length,
   )
+})
+
+test('a trip that went silent without ending is not live', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-07-03T16:45:41.886Z'))
+  await page.goto('/')
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('The Atlas')
+  await expect(page.locator('section[aria-label="Trips"]').getByRole('link').first()).toBeVisible()
+  await expect(page.locator('.atlas-live-badge')).toHaveCount(0)
+  await expect(page.locator('.kicker-live')).toHaveCount(0)
 })
 
 test('a trip link on the atlas navigates to the trip page', async ({ page }) => {

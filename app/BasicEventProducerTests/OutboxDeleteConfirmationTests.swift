@@ -1,100 +1,96 @@
 import XCTest
 @testable import BasicEventProducer
 
-/// PRD §4.1 item 6: delete semantics are honest about what's at stake. A
-/// swiped Outbox row can be a partially-sent stream session (worst-of status
-/// keeps it in the active section), so the destructive-delete confirmation
-/// must scope its warning to the events that are actually unsent — the
-/// already-sent ones are archived server-side and only leave this phone.
+/// The delete confirmation: which choices it offers, and whether its wording
+/// matches what each choice does.
 final class OutboxDeleteConfirmationTests: XCTestCase {
 
-    private func event(_ status: EventStatus) -> Event {
-        let event = Event(type: .locationStream)
+    private func event(_ status: EventStatus, type: EventType = .locationStream,
+                       attempted: Bool = true) -> Event {
+        let event = Event(type: type)
         event.status = status
+        if attempted { event.lastAttemptAt = Date() }
         return event
     }
 
-    // MARK: Counting (anything not `.sent` still has its only copy here)
+    // MARK: Counting
 
-    func testCountsPendingSendingAndFailedAsUnsent() {
+    func testSplitsEventsByWhatTheServerMayHave() {
         let confirm = OutboxDeleteConfirmation(events: [
-            event(.pending), event(.sending), event(.failed), event(.sent), event(.sent),
+            event(.pending, attempted: false), event(.pending), event(.sending), event(.failed), event(.sent),
         ])
-        XCTAssertEqual(confirm.unsentCount, 3)
-        XCTAssertEqual(confirm.sentCount, 2)
+        XCTAssertEqual(confirm.neverSentCount, 1)
+        XCTAssertEqual(confirm.unconfirmedCount, 3)
+        XCTAssertEqual(confirm.sentCount, 1)
         XCTAssertEqual(confirm.totalCount, 5)
+        XCTAssertEqual(confirm.subject, .capture)
     }
 
-    func testCountsOfNoEventsAreZero() {
-        let confirm = OutboxDeleteConfirmation(events: [])
-        XCTAssertEqual(confirm.unsentCount, 0)
-        XCTAssertEqual(confirm.sentCount, 0)
-        XCTAssertEqual(confirm.totalCount, 0)
-    }
+    // MARK: Never sent: the only copy is here, so there is one choice
 
-    // MARK: All unsent — the original destructive copy, unchanged
-
-    func testAllUnsentSingularKeepsOriginalCopy() {
-        let confirm = OutboxDeleteConfirmation(unsentCount: 1, sentCount: 0)
+    func testNeverSentEventHasOneChoice() {
+        let confirm = OutboxDeleteConfirmation(events: [event(.pending, type: .note, attempted: false)])
+        XCTAssertFalse(confirm.offersDeleteEverywhere)
         XCTAssertEqual(confirm.title, "Delete unsent event?")
-        XCTAssertEqual(confirm.destructiveButtonLabel, "Delete permanently")
+        XCTAssertEqual(confirm.removeLabel, "Delete permanently")
         XCTAssertEqual(confirm.message,
                        "This event hasn't been sent — deleting it destroys it permanently.")
     }
 
-    func testAllUnsentPluralKeepsOriginalCopy() {
-        let confirm = OutboxDeleteConfirmation(unsentCount: 12, sentCount: 0)
+    func testNeverSentSessionUsesThePlural() {
+        let confirm = OutboxDeleteConfirmation(neverSentCount: 12, unconfirmedCount: 0, sentCount: 0)
         XCTAssertEqual(confirm.title, "Delete unsent events?")
-        XCTAssertEqual(confirm.destructiveButtonLabel, "Delete 12 events permanently")
+        XCTAssertEqual(confirm.removeLabel, "Delete 12 events permanently")
         XCTAssertEqual(confirm.message,
                        "These events haven't been sent — deleting them destroys them permanently.")
     }
 
-    // MARK: Mixed — the warning names the actual split, not "all unsent"
+    // MARK: Sent: everywhere, or only here
 
-    func testMixedSessionScopesDestructionToTheUnsentCount() {
-        let confirm = OutboxDeleteConfirmation(unsentCount: 12, sentCount: 35)
+    func testSentEventOffersBothChoices() {
+        let confirm = OutboxDeleteConfirmation(events: [event(.sent, type: .photo)])
+        XCTAssertTrue(confirm.offersDeleteEverywhere)
+        XCTAssertEqual(confirm.title, "Delete this event?")
+        XCTAssertEqual(confirm.removeLabel, "Remove from this phone")
+        XCTAssertEqual(confirm.message, """
+        “Delete everywhere” takes it off this phone, the published page and the AI tools. The private archive keeps a copy.
+
+        “Remove from this phone” leaves it on the published page.
+        """)
+    }
+
+    func testFailedEventOffersBothAndWarnsAboutTheOnlyCopy() {
+        let confirm = OutboxDeleteConfirmation(events: [event(.failed, type: .note)])
+        XCTAssertTrue(confirm.offersDeleteEverywhere)
+        XCTAssertTrue(confirm.message.contains("leaves it on the published page if the server received it."))
+        XCTAssertTrue(confirm.message.hasSuffix(
+            "The server has not confirmed this event, so this may be the only copy."))
+    }
+
+    func testMixedSessionNamesTheUnconfirmedCount() {
+        let confirm = OutboxDeleteConfirmation(neverSentCount: 2, unconfirmedCount: 10, sentCount: 35)
         XCTAssertEqual(confirm.title, "Delete 47 events?")
-        XCTAssertEqual(confirm.destructiveButtonLabel, "Delete 47 events")
-        XCTAssertEqual(confirm.message,
-                       "12 of 47 events haven't been sent — deleting destroys those 12 permanently; the other 35 were already delivered and are only removed from this phone.")
+        XCTAssertTrue(confirm.message.contains("leaves them on the published page."))
+        XCTAssertTrue(confirm.message.hasSuffix(
+            "The server has not confirmed 12 of them, so this phone may hold the only copy."))
     }
 
-    func testMixedWithOneUnsentUsesSingularDestructionClause() {
-        // The 49-sent/1-failed session: worst-of keeps it active, but only
-        // one fix is actually at stake.
-        let confirm = OutboxDeleteConfirmation(unsentCount: 1, sentCount: 49)
-        XCTAssertEqual(confirm.message,
-                       "1 of 50 events hasn't been sent — deleting destroys it permanently; the other 49 were already delivered and are only removed from this phone.")
+    // MARK: Trip markers and queued changes
+
+    func testTripMarkersCanOnlyBeRemovedFromThePhone() {
+        for type in [EventType.tripStart, .tripEnd] {
+            let confirm = OutboxDeleteConfirmation(events: [event(.sent, type: type)])
+            XCTAssertFalse(confirm.offersDeleteEverywhere)
+            XCTAssertEqual(confirm.removeLabel, "Remove from this phone")
+            XCTAssertTrue(confirm.message.contains("can't be deleted from the page"))
+        }
     }
 
-    func testMixedWithOneSentUsesSingularDeliveredClause() {
-        let confirm = OutboxDeleteConfirmation(unsentCount: 2, sentCount: 1)
-        XCTAssertEqual(confirm.message,
-                       "2 of 3 events haven't been sent — deleting destroys those 2 permanently; the other was already delivered and is only removed from this phone.")
-    }
-
-    func testMixedFromEventsMatchesManualCounts() {
-        let events = [event(.failed), event(.sent), event(.sent)]
-        XCTAssertEqual(OutboxDeleteConfirmation(events: events),
-                       OutboxDeleteConfirmation(unsentCount: 1, sentCount: 2))
-    }
-
-    // MARK: All sent — defensive; nothing is destroyed, removal is local-only
-
-    func testAllSentPluralIsLocalOnlyRemovalCopy() {
-        let confirm = OutboxDeleteConfirmation(unsentCount: 0, sentCount: 3)
-        XCTAssertEqual(confirm.title, "Remove sent events?")
-        XCTAssertEqual(confirm.destructiveButtonLabel, "Remove 3 from phone")
-        XCTAssertEqual(confirm.message,
-                       "These events were already sent — removing them only clears them from this phone; they stay archived server-side.")
-    }
-
-    func testAllSentSingularIsLocalOnlyRemovalCopy() {
-        let confirm = OutboxDeleteConfirmation(unsentCount: 0, sentCount: 1)
-        XCTAssertEqual(confirm.title, "Remove sent event?")
-        XCTAssertEqual(confirm.destructiveButtonLabel, "Remove from phone")
-        XCTAssertEqual(confirm.message,
-                       "This event was already sent — removing it only clears it from this phone; it stays archived server-side.")
+    func testAQueuedChangeIsDiscarded() {
+        let confirm = OutboxDeleteConfirmation(events: [event(.failed, type: .eventDelete)])
+        XCTAssertEqual(confirm.subject, .change)
+        XCTAssertFalse(confirm.offersDeleteEverywhere)
+        XCTAssertEqual(confirm.title, "Discard this change?")
+        XCTAssertEqual(confirm.removeLabel, "Discard change")
     }
 }

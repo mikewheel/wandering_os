@@ -324,6 +324,41 @@ describe('drop-zone rows keep their content, lose their coordinates (S5)', () =>
 // one that never existed. 100% branch coverage is CI-enforced here.
 // ---------------------------------------------------------------------------
 
+describe('stays at the edge of a zone', () => {
+  // The app sends nothing from inside a zone, so a night in one is recorded at
+  // the last fix outside it.
+  const AT_DOOR = { lat: 40.7 + 430 / 111_195, lon: -74.0 }
+
+  it('nulls the coordinates of a stay and keeps those of other events', () => {
+    const rows = [
+      { eventId: 's', type: 'stay', ...AT_DOOR },
+      { eventId: 'n', type: 'note', ...AT_DOOR },
+    ]
+    expect(scrubRows(rows, ZONES)).toEqual([{ ...rows[0], lat: null, lon: null }, rows[1]])
+  })
+
+  it('finds a stay nested in a row', () => {
+    const row = { event: { type: 'stay', ...AT_DOOR }, labels: ['Event', 'Stay'] }
+    expect(scrubRows([row], ZONES)).toEqual([
+      { event: { type: 'stay', lat: null, lon: null }, labels: ['Event', 'Stay'] },
+    ])
+    expect(containsZoneCoord(row, ZONES)).toBe(true)
+  })
+
+  it('moves a stay to the decoy of a mask zone', () => {
+    const decoy = { lat: 40.71, lon: -74.01 }
+    const [row] = scrubRows([{ type: 'stay', ...AT_DOOR }], [{ ...HOME, maskTo: decoy }])
+    expect(row).toEqual({ type: 'stay', ...decoy })
+  })
+
+  it('applies a margin given by the caller to every row', () => {
+    expect(scrubRows([AT_DOOR], ZONES)).toEqual([AT_DOOR])
+    expect(scrubRows([AT_DOOR], ZONES, 100)).toEqual([{ lat: null, lon: null }])
+    expect(scrubRows([{ x: AT_DOOR.lat, y: AT_DOOR.lon }], ZONES, 100)).toEqual([])
+    expect(scrubRows([{ pair: [AT_DOOR.lat, AT_DOOR.lon] }], ZONES, 100)).toEqual([])
+  })
+})
+
 describe('containsHiddenTripRef / dropHiddenTripRows (takedown overlay)', () => {
   const HIDDEN = new Set(['test-hidden-1'])
 

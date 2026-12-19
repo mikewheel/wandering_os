@@ -31,6 +31,8 @@ const NO_TRIP_TEXT =
   'I can only interview you about a trip, and this message is untripped — start a trip and ask again.'
 const NO_GAPS_TEXT =
   "I looked for holes in the trail and found no unasked gaps — the record looks continuous. Nothing to interview you about right now."
+const CAPPED_TEXT =
+  "I've reached my reply limit for today, so I won't answer again until midnight UTC. Your captures are still being saved."
 
 export type RespondOutcome =
   | 'replied'
@@ -47,6 +49,8 @@ export interface ResponderPorts {
   fetchImage(s3Key: string): Promise<ReplyImage>
   /** true = a slot was reserved; false = the §8.2 daily cap is exhausted */
   reserveDailySlot(day: string): Promise<boolean>
+  /** true = this question gets the day's one notice that the cap is reached */
+  claimCapNotice(day: string, eventId: string): Promise<boolean>
   /** asked gaps recovered from the responder's own inbox writes (see trip.ts note) */
   listInboxAskedGaps(tripId: string): Promise<AskedGap[]>
   /** privacy zones (server copy) — in-zone coordinates never reach the model */
@@ -106,7 +110,13 @@ export async function respond(asking: Envelope, ports: ResponderPorts): Promise<
   if (!trigger) return 'skipped_not_trigger'
 
   const now = (ports.now ?? (() => new Date()))()
-  if (!(await ports.reserveDailySlot(now.toISOString().slice(0, 10)))) return 'capped'
+  const day = now.toISOString().slice(0, 10)
+  if (!(await ports.reserveDailySlot(day))) {
+    if (await ports.claimCapNotice(day, asking.eventId)) {
+      await ports.emitReply(replyEnvelopeFor(asking, CAPPED_TEXT, now))
+    }
+    return 'capped'
+  }
 
   const tripId = asking.tripId
   const trip = tripId ? await fetchTripHeader(ports.graphRead, tripId) : null

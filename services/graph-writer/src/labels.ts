@@ -1,7 +1,10 @@
-import { geoOf, type CanonicalType, type Envelope } from '@wos/shared'
+import { geoOf, isImported, type CanonicalType, type Envelope } from '@wos/shared'
+
+/** Edits and deletes change another node and never become one. */
+type NodeType = Exclude<CanonicalType, 'event_edit' | 'event_delete'>
 
 /** Modality labels (PRD §3.3). Video/Llm extend the table for the shipped app's extra types. */
-const MODALITY: Record<CanonicalType, string> = {
+const MODALITY: Record<NodeType, string> = {
   note: 'Note',
   location: 'Location',
   location_stream: 'Location',
@@ -30,15 +33,15 @@ const MODALITY: Record<CanonicalType, string> = {
  * `AND NOT e:Synthetic` in the openCypher common subset (aura + neptune).
  */
 export function labelsFor(env: Envelope): string[] {
-  const labels = ['Event', MODALITY[env.type]]
+  const labels = ['Event', MODALITY[env.type as NodeType]]
   if (geoOf(env) !== null) labels.push('Geo')
-  if (env.meta.importedAt !== undefined || env.meta.recalledAt !== undefined) {
-    labels.push('Imported')
-  }
+  if (isImported(env)) labels.push('Imported')
   if (env.type === 'stay' || env.meta.chapter === true) labels.push('Derived')
   if (env.meta.smoke === true) labels.push('Synthetic')
   return labels
 }
+
+export const labelForType = (type: CanonicalType): string => MODALITY[type as NodeType]
 
 export type NodeProps = Record<string, string | number>
 
@@ -55,7 +58,7 @@ export function nodePropsFor(env: Envelope): NodeProps {
     t: Date.parse(env.createdAt),
   }
   if (env.seq !== undefined) props.seq = env.seq
-  if (env.text !== null) props.text = env.text
+  if (env.text !== null && env.text !== '') props.text = env.text
   if (env.streamSessionId !== null) props.streamSessionId = env.streamSessionId
   const geo = geoOf(env)
   if (geo) {

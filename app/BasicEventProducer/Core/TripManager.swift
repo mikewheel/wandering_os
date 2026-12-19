@@ -7,6 +7,11 @@ struct TripRecord: Codable, Equatable, Identifiable {
     var name: String
     let startedAt: Date
     var endedAt: Date?
+    /// Set while the trip is paused. Optional, as is `resumeTracking`, so trips
+    /// stored by older versions still decode.
+    var pausedAt: Date?
+    /// Location tracking was on when the trip was paused, so resuming restarts it.
+    var resumeTracking: Bool?
 }
 
 /// Owns the active trip plus a local registry of past trips (used to title
@@ -27,6 +32,7 @@ final class TripManager {
     }
 
     var hasActiveTrip: Bool { activeTrip != nil }
+    var isPaused: Bool { activeTrip?.pausedAt != nil }
 
     /// Start a new trip. Any still-active trip is ended first (defensive).
     @discardableResult
@@ -43,10 +49,64 @@ final class TripManager {
     func endTrip(at date: Date = Date()) -> TripRecord? {
         guard var trip = activeTrip else { return nil }
         trip.endedAt = date
+        trip.pausedAt = nil
+        trip.resumeTracking = nil
         pastTrips.append(trip)
         activeTrip = nil
         persist()
         return trip
+    }
+
+    // MARK: Pause and resume
+
+    /// Pause the active trip. False when there is none or it is already paused.
+    @discardableResult
+    func pauseTrip(trackingWasOn: Bool, at date: Date = Date()) -> Bool {
+        guard activeTrip != nil, !isPaused else { return false }
+        activeTrip?.pausedAt = date
+        activeTrip?.resumeTracking = trackingWasOn
+        persist()
+        return true
+    }
+
+    enum ResumeOutcome: Equatable {
+        case notPaused
+        case resumed(restartTracking: Bool)
+    }
+
+    @discardableResult
+    func resumeTrip() -> ResumeOutcome {
+        guard isPaused else { return .notPaused }
+        let restartTracking = activeTrip?.resumeTracking ?? false
+        activeTrip?.pausedAt = nil
+        activeTrip?.resumeTracking = nil
+        persist()
+        return .resumed(restartTracking: restartTracking)
+    }
+
+    // MARK: Lookup and renaming
+
+    /// Rename an active or past trip. Blank names are ignored.
+    func renameTrip(_ tripId: UUID, to name: String) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        if activeTrip?.id == tripId { activeTrip?.name = trimmed }
+        for index in pastTrips.indices where pastTrips[index].id == tripId {
+            pastTrips[index].name = trimmed
+        }
+        persist()
+    }
+
+    /// The trip a moment belongs to: the active trip from its start onwards,
+    /// else the latest past trip whose start and end enclose it.
+    func trip(on date: Date) -> TripRecord? {
+        if let activeTrip, date >= activeTrip.startedAt { return activeTrip }
+        return pastTrips
+            .filter { trip in
+                guard let endedAt = trip.endedAt else { return false }
+                return trip.startedAt <= date && date <= endedAt
+            }
+            .max { $0.startedAt < $1.startedAt }
     }
 
     /// Display name for a trip id — active trip, past trip, or nil if unknown.
