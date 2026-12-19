@@ -19,48 +19,81 @@ enum ProducerError: LocalizedError {
 /// Wire format (PRD §3.1/§3.2, envelope v1): `multipart/form-data` with a JSON
 /// `event` part (canonical envelope, built by `EnvelopeBuilder`) and an optional
 /// binary `attachment` part. A 2xx response marks the event `sent`; anything else
-/// keeps it in the outbox to retry later.
+/// keeps it in the outbox. `ResendPolicy` decides what is sent again and when.
 @MainActor
 @Observable
 final class EventProducer {
+    /// Carries one request. `hasAttachment` selects the background session.
+    typealias Transport = (_ request: URLRequest, _ body: Data, _ hasAttachment: Bool) async throws
+        -> (Data, URLResponse)
+
     private let settings: AppSettings
     private let store: EventStore
 
-    var isFlushing = false
+    private(set) var isFlushing = false
     var lastFlushSummary: String?
 
     /// Set by the app so buffered stream fixes flush as a batch before any other
     /// event goes out (PRD §4.3 — piggyback on the same radio wake).
     @ObservationIgnored var flushBufferedFixes: (() async -> Void)?
 
+    /// Fixes the tracking engine is holding for its next batch. Automatic passes
+    /// leave them alone.
+    @ObservationIgnored var bufferedFixIDs: (() -> Set<UUID>)?
+
     /// Fired after each successful delivery — the Inbox polls soon after
     /// (PRD §4.5), catching bot replies without waiting for the timer.
     @ObservationIgnored var onDelivered: (() -> Void)?
 
-    /// Attachments above this ride Wi-Fi only when the setting is on (§4.4).
-    static let wifiOnlyThresholdBytes = 2 * 1024 * 1024
+    /// Most events the app puts in one `events` request.
+    static let batchSize = 20
 
     /// Earliest next automatic retry per event (exponential backoff + jitter).
     /// In-memory on purpose: a relaunch retries immediately, which is fine.
     @ObservationIgnored private var nextAttemptAt: [UUID: Date] = [:]
-    @ObservationIgnored private let connectivity = ConnectivityMonitor()
+    /// Automatic passes stopped in a row by the network or the server.
+    @ObservationIgnored private var stoppedPasses = 0
+    @ObservationIgnored private var pausedUntil: Date?
+    @ObservationIgnored private var nextPass: Task<Void, Never>?
+    @ObservationIgnored private let network: () -> NetworkStatus
+    @ObservationIgnored private let transport: Transport
+    @ObservationIgnored private let now: () -> Date
 
-    init(settings: AppSettings, store: EventStore) {
+    init(settings: AppSettings,
+         store: EventStore,
+         network: @escaping () -> NetworkStatus,
+         transport: @escaping Transport = EventProducer.urlSessionTransport,
+         now: @escaping () -> Date = { Date() }) {
         self.settings = settings
         self.store = store
+        self.network = network
+        self.transport = transport
+        self.now = now
     }
+
+    /// Background session for attachments: an in-flight upload survives suspension.
+    nonisolated static func urlSessionTransport(_ request: URLRequest, body: Data,
+                                                hasAttachment: Bool) async throws -> (Data, URLResponse) {
+        hasAttachment
+            ? try await BackgroundUploader.shared.upload(request, body: body)
+            : try await URLSession.shared.upload(for: request, from: body)
+    }
+
+    // MARK: Sending one capture
 
     /// Try to deliver a freshly-captured event. Respects the auto-send setting.
     func trySend(_ event: Event) async {
         if event.type != .locationStream { await flushBufferedFixes?() }
         guard settings.autoSend else { return }        // intentionally left pending
         await deliver(event)
+        scheduleNextPass()
     }
 
     /// Force a delivery attempt regardless of the auto-send setting (manual "Send").
     func send(_ event: Event) async {
         if event.type != .locationStream { await flushBufferedFixes?() }
         await deliver(event)
+        scheduleNextPass()
     }
 
     /// Deliver stream fixes as one `events` batch. Respects the auto-send setting
@@ -68,104 +101,239 @@ final class EventProducer {
     func trySendBatch(_ events: [Event]) async {
         guard settings.autoSend else { return }
         await deliverBatch(events)
+        scheduleNextPass()
     }
 
-    /// Retry every pending/failed event in the outbox — attachment-less stream
-    /// fixes drain as `events` batches, everything else one at a time.
+    // MARK: Sending what is waiting
+
+    /// "Send all": every unsent event, whatever the auto-send setting, its
+    /// backoff or an earlier refusal. Only the Wi-Fi rule still applies.
     func flushPending() async {
+        await runPass(automatic: false)
+    }
+
+    /// Send the events that are due. Runs when the app becomes active, when the
+    /// network returns, when a backoff ends and when an edit is queued.
+    func resendDue() async {
+        await runPass(automatic: true)
+    }
+
+    private func runPass(automatic: Bool) async {
         guard !isFlushing else { return }
+        guard !waitingIDs(automatic: automatic).isEmpty else {
+            if !automatic { lastFlushSummary = "Nothing to send" }
+            scheduleNextPass()
+            return
+        }
         isFlushing = true
-        defer { isFlushing = false }
-
-        let now = Date()
-        let pending = store.events(matching: [.pending, .failed])
-            .filter { (nextAttemptAt[$0.id] ?? .distantPast) <= now }   // backoff gate
-        guard !pending.isEmpty else { lastFlushSummary = "Nothing to send"; return }
-
-        var streams: [Event] = []
-        var singles: [Event] = []
-        for event in pending {
-            if event.type == .locationStream, !event.hasBlob { streams.append(event) }
-            else { singles.append(event) }
+        defer {
+            isFlushing = false
+            scheduleNextPass()
         }
 
-        var sent = 0
-        var index = 0
-        while index < streams.count {
-            let chunk = Array(streams[index..<min(index + 20, streams.count)])
-            if await deliverBatch(chunk) { sent += chunk.count }
-            index += 20
+        await flushBufferedFixes?()
+        let waiting = waitingIDs(automatic: automatic)
+        for ids in requests(for: waiting) {
+            // Looked up again each time: an event can be deleted while the pass runs.
+            let events = ids.compactMap(store.event(withId:))
+            let outcome = events.count > 1 ? await deliverBatch(events) : await deliverFirst(of: events)
+            if automatic, outcome == .failed {
+                // The cause is most likely the network or the server, so the rest would fail too.
+                stoppedPasses += 1
+                pausedUntil = now().addingTimeInterval(RetryPolicy.delay(forAttempt: stoppedPasses))
+                break
+            }
         }
-        for event in singles where await deliver(event) { sent += 1 }
+        let sent = waiting.filter { store.event(withId: $0)?.status == .sent }.count
+        lastFlushSummary = "Sent \(sent) • \(waiting.count - sent) still pending"
+    }
 
-        let remaining = pending.count - sent
-        lastFlushSummary = "Sent \(sent) • \(remaining) still pending"
+    private func deliverFirst(of events: [Event]) async -> Outcome {
+        guard let event = events.first else { return .held }
+        return await deliver(event)
+    }
+
+    private func waitingIDs(automatic: Bool) -> [UUID] {
+        guard automatic else { return store.events(matching: [.pending, .failed]).map(\.id) }
+        return policy.due(resendItems(), now: now())
+    }
+
+    /// Splits a pass into requests: fixes, edits and deletions travel up to
+    /// `batchSize` at a time, everything else alone and last.
+    private func requests(for ids: [UUID]) -> [[UUID]] {
+        let events = ids.compactMap(store.event(withId:))
+        let batched = events.filter(Self.canBatch).map(\.id)
+        let single = events.filter { !Self.canBatch($0) }.map { [$0.id] }
+        return stride(from: 0, to: batched.count, by: Self.batchSize).map {
+            Array(batched[$0..<min($0 + Self.batchSize, batched.count)])
+        } + single
+    }
+
+    private static func canBatch(_ event: Event) -> Bool {
+        !event.hasBlob && (event.type == .locationStream || event.type.isRevision)
+    }
+
+    private var policy: ResendPolicy {
+        ResendPolicy(autoSend: settings.autoSend,
+                     hasEndpoint: settings.produceURL != nil,
+                     network: network(),
+                     wifiOnlyLargeAttachments: settings.wifiOnlyLargeAttachments,
+                     pausedUntil: pausedUntil)
+    }
+
+    private func resendItems() -> [ResendPolicy.Item] {
+        let buffered = bufferedFixIDs?() ?? []
+        return store.events(matching: [.pending, .failed])
+            .filter { !buffered.contains($0.id) }
+            .map {
+                ResendPolicy.Item(id: $0.id, createdAt: $0.createdAt, attemptCount: $0.attemptCount,
+                                  isRejected: $0.isRejected, attachmentBytes: $0.blobByteCount,
+                                  notBefore: nextAttemptAt[$0.id])
+            }
+    }
+
+    private func scheduleNextPass() {
+        guard !isFlushing else { return }   // the running pass schedules when it ends
+        nextPass?.cancel()
+        nextPass = nil
+        guard let date = policy.nextPass(resendItems(), now: now()) else { return }
+        let delay = date.timeIntervalSince(now())
+        nextPass = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(delay))
+            guard !Task.isCancelled, let self else { return }
+            // Let go of the task first, so rescheduling cannot cancel the uploads it runs.
+            self.nextPass = nil
+            await self.resendDue()
+        }
+    }
+
+    // MARK: Delivery
+
+    private enum Outcome {
+        case delivered
+        /// Refused for good.
+        case rejected
+        /// Worth another try later.
+        case failed
+        /// Not attempted.
+        case held
+    }
+
+    /// Whether an event is still unsent. A capture and an automatic pass can
+    /// reach the same event, and it can be deleted while either waits.
+    private static func isWaiting(_ event: Event) -> Bool {
+        event.isStored && (event.status == .pending || event.status == .failed)
     }
 
     @discardableResult
-    private func deliver(_ event: Event) async -> Bool {
+    private func deliver(_ event: Event) async -> Outcome {
+        guard Self.isWaiting(event) else { return .held }
         guard let endpoint = settings.produceURL else {
-            event.status = .pending
-            event.lastError = ProducerError.noEndpoint.localizedDescription
-            store.save()
-            return false
+            return hold([event], reason: ProducerError.noEndpoint.localizedDescription)
         }
-
         // Wi-Fi-only gate for large attachments (§4.4) — no backoff, just wait.
-        if settings.wifiOnlyLargeAttachments, connectivity.isExpensive,
-           let bytes = event.blobByteCount, bytes > Self.wifiOnlyThresholdBytes {
-            event.status = .pending
-            event.lastError = "Waiting for Wi-Fi (attachment over 2 MB)"
-            store.save()
-            return false
+        if policy.waitsForWiFi(attachmentBytes: event.blobByteCount) {
+            return hold([event], reason: "Waiting for Wi-Fi (attachment over 2 MB)")
         }
-
-        event.status = .sending
-        event.lastAttemptAt = Date()
-        store.save()
-
-        do {
+        return await exchange([event]) {
             let (request, body) = try makeRequest(for: event, endpoint: endpoint)
-            let (data, response): (Data, URLResponse)
-            if event.hasBlob {
-                // Background session: an in-flight attachment survives suspension.
-                (data, response) = try await BackgroundUploader.shared.upload(request, body: body)
-            } else {
-                (data, response) = try await URLSession.shared.upload(for: request, from: body)
-            }
-            guard let http = response as? HTTPURLResponse else { throw ProducerError.badResponse }
-
-            if (200..<300).contains(http.statusCode) {
-                markSent(event, remoteID: Self.parseRemoteID(from: data))
-                return true
-            } else {
-                registerFailure(event, message: Self.errorMessage(from: data, statusCode: http.statusCode))
-                return false
-            }
-        } catch {
-            registerFailure(event, message: error.localizedDescription)
-            return false
+            return try await transport(request, body, event.hasBlob)
         }
     }
 
-    private func markSent(_ event: Event, remoteID: String?) {
-        event.status = .sent
-        event.sentAt = Date()
-        event.lastError = nil
-        event.attemptCount = 0
-        if let remoteID { event.remoteID = remoteID }
-        nextAttemptAt.removeValue(forKey: event.id)
+    /// Deliver attachment-less events as one `events` multipart part (PRD §3.1).
+    @discardableResult
+    private func deliverBatch(_ batch: [Event]) async -> Outcome {
+        let events = batch.filter(Self.isWaiting)
+        guard !events.isEmpty else { return .held }
+        guard let endpoint = settings.produceURL else {
+            return hold(events, reason: ProducerError.noEndpoint.localizedDescription)
+        }
+        let outcome = await exchange(events) {
+            let (request, body) = try makeBatchRequest(for: events, endpoint: endpoint)
+            return try await transport(request, body, false)
+        }
+        guard outcome == .rejected, events.count > 1 else { return outcome }
+
+        // The server refuses a batch whole, so send its events one by one to find
+        // the one it objects to.
+        for event in events where event.isStored { event.isRejected = false }
+        for event in events where await deliver(event) == .failed { return .failed }
+        return .rejected
+    }
+
+    private func hold(_ events: [Event], reason: String) -> Outcome {
+        for event in events {
+            event.status = .pending
+            event.lastError = reason
+        }
         store.save()
+        return .held
+    }
+
+    /// Run one request for `events` and record the result on all of them.
+    private func exchange(_ events: [Event],
+                          _ send: () async throws -> (Data, URLResponse)) async -> Outcome {
+        for event in events {
+            event.status = .sending
+            event.lastAttemptAt = now()
+            event.isRejected = false
+        }
+        store.save()
+
+        var outcome = Outcome.failed
+        var message: String
+        var remoteID: String?
+        do {
+            let (data, response) = try await send()
+            guard let http = response as? HTTPURLResponse else { throw ProducerError.badResponse }
+            message = Self.errorMessage(from: data, statusCode: http.statusCode)
+            if (200..<300).contains(http.statusCode) {
+                outcome = .delivered
+                remoteID = events.count == 1 ? Self.parseRemoteID(from: data) : nil
+            } else if RetryPolicy.isPermanentRejection(statusCode: http.statusCode) {
+                outcome = .rejected
+            }
+        } catch {
+            message = error.localizedDescription
+        }
+
+        let remaining = events.filter(\.isStored)
+        if outcome == .delivered {
+            markSent(remaining, remoteID: remoteID)
+        } else {
+            registerFailure(remaining, message: message, isRejected: outcome == .rejected)
+        }
+        return outcome
+    }
+
+    private func markSent(_ events: [Event], remoteID: String?) {
+        for event in events {
+            event.status = .sent
+            event.sentAt = now()
+            event.lastError = nil
+            event.attemptCount = 0
+            if let remoteID { event.remoteID = remoteID }
+            nextAttemptAt.removeValue(forKey: event.id)
+        }
+        store.save()
+        stoppedPasses = 0
+        pausedUntil = nil
         onDelivered?()
     }
 
-    /// Failure bookkeeping: exponential backoff + jitter per event (§4.4).
-    private func registerFailure(_ event: Event, message: String) {
-        event.status = .failed
-        event.lastError = message
-        event.attemptCount += 1
-        nextAttemptAt[event.id] = Date().addingTimeInterval(
-            RetryPolicy.delay(forAttempt: event.attemptCount))
+    /// Failure bookkeeping: exponential backoff + jitter (§4.4). Events from one
+    /// request share a delay, so they go out as one batch again.
+    private func registerFailure(_ events: [Event], message: String, isRejected: Bool) {
+        for event in events {
+            event.status = .failed
+            event.lastError = message
+            event.attemptCount += 1
+            event.isRejected = isRejected
+        }
+        let retryAt = now().addingTimeInterval(
+            RetryPolicy.delay(forAttempt: events.map(\.attemptCount).max() ?? 0))
+        for event in events { nextAttemptAt[event.id] = retryAt }
         store.save()
     }
 
@@ -176,45 +344,6 @@ final class EventProducer {
             return error
         }
         return "HTTP \(statusCode)"
-    }
-
-    /// Deliver a batch of attachment-less events as one `events` multipart part
-    /// (PRD §3.1). All-or-nothing status bookkeeping.
-    @discardableResult
-    private func deliverBatch(_ events: [Event]) async -> Bool {
-        guard !events.isEmpty else { return true }
-        guard let endpoint = settings.produceURL else {
-            for event in events {
-                event.status = .pending
-                event.lastError = ProducerError.noEndpoint.localizedDescription
-            }
-            store.save()
-            return false
-        }
-
-        for event in events {
-            event.status = .sending
-            event.lastAttemptAt = Date()
-        }
-        store.save()
-
-        do {
-            let (request, body) = try makeBatchRequest(for: events, endpoint: endpoint)
-            let (data, response) = try await URLSession.shared.upload(for: request, from: body)
-            guard let http = response as? HTTPURLResponse else { throw ProducerError.badResponse }
-
-            if (200..<300).contains(http.statusCode) {
-                for event in events { markSent(event, remoteID: nil) }
-                return true
-            } else {
-                let message = Self.errorMessage(from: data, statusCode: http.statusCode)
-                for event in events { registerFailure(event, message: message) }
-                return false
-            }
-        } catch {
-            for event in events { registerFailure(event, message: error.localizedDescription) }
-            return false
-        }
     }
 
     private func makeBatchRequest(for events: [Event], endpoint: URL) throws -> (URLRequest, Data) {

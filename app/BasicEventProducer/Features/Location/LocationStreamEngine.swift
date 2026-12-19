@@ -118,6 +118,9 @@ final class LocationStreamEngine: NSObject, @preconcurrency CLLocationManagerDel
         await flush()
     }
 
+    /// Fixes saved to the Outbox but still held for the next batch.
+    var bufferedFixIDs: Set<UUID> { Set(buffer.filter(\.isStored).map(\.id)) }
+
     // MARK: Live updates
 
     private func startLiveUpdates() {

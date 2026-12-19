@@ -1,6 +1,8 @@
 import SwiftUI
 
 struct RootView: View {
+    @Environment(AppSettings.self) private var settings
+    @Environment(EventProducer.self) private var producer
     @Environment(InboxService.self) private var inbox
     @Environment(PrivacyZoneStore.self) private var zoneStore
     @Environment(\.scenePhase) private var scenePhase
@@ -35,9 +37,12 @@ struct RootView: View {
             if previous == .inbox { inbox.markVisibleRead() }
         }
         .onChange(of: scenePhase) { _, phase in
-            // Foreground poll (PRD §4.5).
-            if phase == .active, inbox.hasEndpoint {
-                Task { await inbox.poll() }
+            if phase == .active {
+                // Foreground poll (PRD §4.5).
+                if inbox.hasEndpoint { Task { await inbox.poll() } }
+                // Catch up on whatever failed or waited while the app was away.
+                Task { await producer.resendDue() }
+                Task { await zoneStore.sync() }
             }
             // Fully backgrounding while the Inbox is front-most also counts
             // as leaving it. Transient `.inactive` blips do NOT — see
@@ -46,6 +51,7 @@ struct RootView: View {
                 inbox.markVisibleRead()
             }
         }
+        .onChange(of: settings.autoSend) { Task { await producer.resendDue() } }
         // Overnight-camp auto-prompt on next foreground (PRD §4.6).
         .alert("Create a privacy zone?",
                isPresented: overnightPromptBinding,
