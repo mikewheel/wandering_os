@@ -74,7 +74,7 @@ When a target arrives after its edit or delete, `writeEnvelope` finds the stored
 
 ## One writer per trip
 
-The trip id is the Kafka message key, so one trip has one writer at a time. That makes the read-then-write in the splice safe. On AuraDB the whole write is one transaction; Neptune commits each statement separately.
+The trip id is the Kafka message key, so one trip has one writer at a time. That makes the read-then-write in the splice safe. The exception is a batch that times out: its last transaction can overlap the retry. On AuraDB the whole write is one transaction; Neptune commits each statement separately.
 
 ## Idempotency
 
@@ -85,6 +85,8 @@ The trip id is the Kafka message key, so one trip has one writer at a time. That
 | After the graph commit, before `graphedAt` | On redelivery the event is already the head of the chain, so the fast path skips the edge writes and avoids a self-loop |
 | Around the bot job | The job is produced before `graphedAt` is set, so a redelivery repeats the job. The responder deduplicates it |
 | During an edit or delete | Every step can be repeated, and the pointers are computed from the graph |
+
+On AuraDB, [src/schema.ts](src/schema.ts) creates a uniqueness rule for events, trips and days when the Lambda starts. Overlapping runs then can't store a node twice, and lookups by id use an index. If the log says `uniqueness rule not created`, the graph already holds duplicates: clear it and replay.
 
 Setting `graphedAt` requires the row to exist. If the row has been deleted, the stamp is dropped and logged.
 
@@ -124,6 +126,7 @@ npm test --workspace services/graph-writer
 ```
 
 - [test/writer.int.test.ts](test/writer.int.test.ts), [test/splice.property.int.test.ts](test/splice.property.int.test.ts) and [test/revisions.int.test.ts](test/revisions.int.test.ts) need Docker for a Neo4j 5 container, or `WOS_GRAPH_URI`.
+- [test/schema.int.test.ts](test/schema.int.test.ts) writes the same events from six overlapping runs. It needs Docker too.
 - The property test inserts the same trip in order, reversed and in three shuffles, and checks that the `NEXT`, `TRACK` and `AT` edges match each time. Run it after any change to the splice.
 - The revisions test compares a trip with edits and deletes to one that never needed them, in several orders of arrival, and checks that a replay gives the same trip.
 - [src/labels.ts](src/labels.ts) must keep 100% branch coverage.

@@ -127,7 +127,14 @@ To limit what the key can do, own it with a service account that has these ACLs:
 
 ### 3.2 Neo4j AuraDB
 
-At [console.neo4j.io](https://console.neo4j.io), create an AuraDB Professional instance: 1 GB, AWS us-east-1, about $66 a month. Save the connection URI, username and password.
+At [console.neo4j.io](https://console.neo4j.io), create an instance and save its connection URI, username and password.
+
+| Tier | Cost | Limits |
+|---|---|---|
+| Professional, 1 GB, AWS us-east-1 | About $66 a month | |
+| Free | $0 | Pauses after 72 hours without use, and is deleted after 30 days paused. Rebuild it with §18.4. |
+
+Choose a region in the eastern US. Every event takes several queries, so a database in Europe makes a full replay take the better part of an hour.
 
 ### 3.3 Anthropic
 
