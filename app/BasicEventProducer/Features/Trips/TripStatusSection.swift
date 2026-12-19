@@ -1,12 +1,15 @@
 import SwiftUI
 
-/// Active-trip banner + Start/End controls, shared by the Capture and Outbox
-/// tabs. While a trip is active it also hosts the "I'm staying here" quick
+/// Active-trip banner + Start/Pause/End controls, shared by the Capture and
+/// Outbox tabs. While a trip is active it also hosts the "I'm staying here" quick
 /// action (two taps → lodging privacy zone at the current fix, PRD §4.6).
 struct TripStatusSection: View {
     @Environment(TripManager.self) private var trips
     @Environment(PrivacyZoneStore.self) private var zoneStore
     @Environment(LocationService.self) private var location
+    @Environment(LocationStreamEngine.self) private var engine
+    @Environment(EventStore.self) private var store
+    @Environment(EventProducer.self) private var producer
 
     @State private var showStart = false
     @State private var showEnd = false
@@ -17,19 +20,35 @@ struct TripStatusSection: View {
         Section {
             if let trip = trips.activeTrip {
                 HStack(spacing: 12) {
-                    Image(systemName: "flag.fill")
-                        .foregroundStyle(.green)
+                    Image(systemName: trip.pausedAt == nil ? "flag.fill" : "pause.circle.fill")
+                        .foregroundStyle(trip.pausedAt == nil ? .green : .orange)
                         .frame(width: 26)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(trip.name).font(.subheadline).fontWeight(.medium)
-                        Text("Trip active since \(trip.startedAt.formatted(date: .abbreviated, time: .shortened))")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                        if let pausedAt = trip.pausedAt {
+                            Text("Paused since \(pausedAt.formatted(date: .abbreviated, time: .shortened))")
+                                .font(.caption)
+                                .foregroundStyle(.orange)
+                        } else {
+                            Text("Trip active since \(trip.startedAt.formatted(date: .abbreviated, time: .shortened))")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
                     }
                     Spacer(minLength: 8)
                     Button("End") { showEnd = true }
                         .buttonStyle(.bordered)
                         .controlSize(.small)
+                }
+
+                if trip.pausedAt == nil {
+                    Button { pause() } label: {
+                        Label("Pause trip", systemImage: "pause.fill")
+                    }
+                } else {
+                    Button { resume() } label: {
+                        Label("Resume trip", systemImage: "play.fill")
+                    }
                 }
 
                 Button(action: { Task { await stayHere() } }) {
@@ -52,6 +71,12 @@ struct TripStatusSection: View {
                     }
                 }
             }
+        } footer: {
+            if let trip = trips.activeTrip, trip.pausedAt != nil {
+                Text(trip.resumeTracking == true
+                     ? "Location tracking is off and restarts when you resume. You can still capture things yourself."
+                     : "You can still capture things yourself while the trip is paused.")
+            }
         }
         .sheet(isPresented: $showStart) { StartTripSheet() }
         .sheet(isPresented: $showEnd) { EndTripSheet() }
@@ -62,6 +87,21 @@ struct TripStatusSection: View {
         } message: {
             Text("“\(createdZoneName ?? "")” — fixes within 400 m stay on this phone. Adjust it under Settings → Privacy zones.")
         }
+    }
+
+    /// Tracking stops first, so its last fixes come before the pause.
+    private func pause() {
+        guard trips.pauseTrip(trackingWasOn: engine.isStreaming) else { return }
+        engine.stop()
+        let event = store.create(type: .tripPause)
+        Task { await producer.trySend(event) }
+    }
+
+    private func resume() {
+        guard case .resumed(let restartTracking) = trips.resumeTrip() else { return }
+        let event = store.create(type: .tripResume)
+        if restartTracking { engine.start() }
+        Task { await producer.trySend(event) }
     }
 
     /// Lodging zone at the current fix — the SF-hotel case, two taps.

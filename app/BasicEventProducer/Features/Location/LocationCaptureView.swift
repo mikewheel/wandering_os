@@ -9,6 +9,7 @@ struct LocationCaptureView: View {
     @Environment(LocationService.self) private var location
     @Environment(LocationStreamEngine.self) private var engine
     @Environment(PrivacyZoneStore.self) private var zoneStore
+    @Environment(TripManager.self) private var trips
 
     @State private var isCapturing = false
 
@@ -33,11 +34,16 @@ struct LocationCaptureView: View {
                 Toggle(isOn: streamingBinding) {
                     Label("Track location", systemImage: "location.north.line.fill")
                 }
+                .disabled(trips.isPaused)
                 profilePicker
             } header: {
                 Text("Continuous tracking")
             } footer: {
-                Text("Distance-based capture on the \(settings.locationProfile.label) profile; fixes upload as one batch per minute. Change the profile in Settings while idle.")
+                if trips.isPaused {
+                    Text("Tracking is off while the trip is paused. Resume the trip on the Capture tab to track again.")
+                } else {
+                    Text("Distance-based capture on the \(settings.locationProfile.label) profile; fixes upload as one batch per minute. Change the profile in Settings while idle.")
+                }
             }
 
             if engine.isStreaming {

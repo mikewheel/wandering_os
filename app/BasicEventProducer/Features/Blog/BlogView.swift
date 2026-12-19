@@ -16,7 +16,7 @@ struct BlogView: View {
                         .ignoresSafeArea(edges: .bottom)
                         .overlay(alignment: .topTrailing) {
                             if trips.hasActiveTrip {
-                                LiveBadge().padding(12)
+                                LiveBadge(isPaused: trips.isPaused).padding(12)
                             }
                         }
                 } else {
@@ -44,16 +44,18 @@ struct BlogView: View {
     }
 }
 
-/// "● LIVE" pill shown while the active trip is publishing.
+/// "● LIVE" pill shown while the active trip is publishing, "PAUSED" while it is paused.
 struct LiveBadge: View {
+    let isPaused: Bool
+
     var body: some View {
-        Text("● LIVE")
+        Text(isPaused ? "PAUSED" : "● LIVE")
             .font(.caption2.bold())
             .foregroundStyle(.white)
             .padding(.horizontal, 10)
             .padding(.vertical, 5)
-            .background(.red, in: Capsule())
-            .accessibilityLabel("Trip is live")
+            .background(isPaused ? .orange : .red, in: Capsule())
+            .accessibilityLabel(isPaused ? "Trip is paused" : "Trip is live")
     }
 }
 
