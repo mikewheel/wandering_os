@@ -372,6 +372,13 @@ describe('WosGraphStack (PRD §5.1, D-3)', () => {
     expect(groups).toEqual(['wos-graph-writer', 'wos-graph-writer-derived'])
   })
 
+  it('gives the graph-writer batches it can finish against a distant database', () => {
+    for (const esm of Object.values(templates.graph!.findResources('AWS::Lambda::EventSourceMapping'))) {
+      expect(esm.Properties.BatchSize).toBe(25)
+    }
+    templates.graph!.hasResourceProperties('AWS::Lambda::Function', { Timeout: 300 })
+  })
+
   it('neptune mode: serverless 1–4 NCU with IAM auth in a NAT-less VPC', () => {
     const neptuneApp = makeApp({ graphMode: 'neptune' })
     const template = Template.fromStack(neptuneApp.graph)

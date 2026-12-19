@@ -1,4 +1,4 @@
-import { Annotations, CfnOutput, Stack, type StackProps } from 'aws-cdk-lib'
+import { Annotations, CfnOutput, Duration, Stack, type StackProps } from 'aws-cdk-lib'
 import type { Construct } from 'constructs'
 import { join } from 'node:path'
 import * as ec2 from 'aws-cdk-lib/aws-ec2'
@@ -121,6 +121,10 @@ export class GraphStack extends Stack {
       alertTopic: props.core.alertTopic,
       environment,
       memorySize: 1024,
+      // Each event takes several round trips to the graph, up to a second when
+      // the database is on another continent. A batch that times out is retried whole.
+      batchSize: 25,
+      timeout: Duration.minutes(5),
       ...(vpc ? { vpc } : {}),
     })
     props.core.ledgerTable.grantReadWriteData(writer.fn)

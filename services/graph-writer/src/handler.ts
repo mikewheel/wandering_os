@@ -15,6 +15,7 @@ import {
   type Envelope,
   type GraphClient,
 } from '@wos/shared'
+import { ensureGraphRules } from './schema.js'
 import { writeEnvelope, type WriterPorts } from './writer.js'
 import { createDdbWriterLedger } from './ledger.js'
 
@@ -64,7 +65,11 @@ let cached: HandlerDeps | undefined
 const defaultDeps = async (): Promise<HandlerDeps> => {
   if (!cached) {
     const env = await resolveSecretEnv()
-    const graph: GraphClient = createGraphClient(graphConfigFromEnv(env))
+    const graphConfig = graphConfigFromEnv(env)
+    const graph: GraphClient = createGraphClient(graphConfig)
+    await ensureGraphRules(graph, graphConfig.mode, (label, err) =>
+      log.error('uniqueness rule not created', { label, err }),
+    )
     const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}), {
       marshallOptions: { removeUndefinedValues: true },
     })
