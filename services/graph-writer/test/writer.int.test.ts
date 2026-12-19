@@ -304,4 +304,47 @@ describe.skipIf(!dockerUp && !external)('graph-writer vs a real Cypher engine (P
     )
     expect(row).toMatchObject({ text: 'no trip', rels: 0 })
   })
+
+  it('never writes back trip fields another writer owns', async () => {
+    const ports = h.makePorts()
+    const trip = 'test-owned-fields'
+    const at = (min: number) => new Date(Date.UTC(2026, 5, 3, 18, min)).toISOString()
+    await writeEnvelope(
+      makeEnvelope({ eventId: eid(9100), type: 'trip_start', tripId: trip, text: 'Old', createdAt: at(0) }),
+      ports,
+    )
+    const changes: object[] = []
+    const ledger = {
+      ...ports.ledger,
+      getTripState: async (id: string) => {
+        const state = await ports.ledger.getTripState(id)
+        return { ...state!, visibility: 'hidden', name: 'Old' }
+      },
+      updateTripState: async (state: { tripId: string }) => {
+        changes.push(state)
+      },
+    }
+    await writeEnvelope(
+      makeEnvelope({ eventId: eid(9101), type: 'note', tripId: trip, createdAt: at(1) }),
+      { ...ports, ledger },
+    )
+    expect(changes).toHaveLength(1)
+    expect(Object.keys(changes[0]!).sort()).toEqual(
+      ['lastEventId', 'lastEventSeq', 'lastEventT', 'tripId'],
+    )
+  })
+
+  it('an imported trip is archived from the start', async () => {
+    const ports = h.makePorts()
+    const trip = 'test-imported-status'
+    await writeEnvelope(
+      makeEnvelope({
+        eventId: eid(9110), type: 'trip_start', tripId: trip, text: 'Old trip', meta: { importedAt: '2026-07-01T00:00:00.000Z' },
+      }),
+      ports,
+    )
+    const [row] = await h.graph.read(`MATCH (t:Trip {tripId:$trip}) RETURN t.status AS status`, { trip })
+    expect(row).toEqual({ status: 'archived' })
+    expect((await ports.ledger.getTripState(trip))?.status).toBe('archived')
+  })
 })

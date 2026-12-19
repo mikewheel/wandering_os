@@ -41,6 +41,8 @@ export function labelsFor(env: Envelope): string[] {
   return labels
 }
 
+export const labelForType = (type: CanonicalType): string => MODALITY[type as NodeType]
+
 export type NodeProps = Record<string, string | number>
 
 /**
@@ -56,7 +58,7 @@ export function nodePropsFor(env: Envelope): NodeProps {
     t: Date.parse(env.createdAt),
   }
   if (env.seq !== undefined) props.seq = env.seq
-  if (env.text !== null) props.text = env.text
+  if (env.text !== null && env.text !== '') props.text = env.text
   if (env.streamSessionId !== null) props.streamSessionId = env.streamSessionId
   const geo = geoOf(env)
   if (geo) {

@@ -2,6 +2,7 @@ import { DynamoDBClient } from '@aws-sdk/client-dynamodb'
 import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb'
 import {
   TOPICS,
+  createDdbRevisionStore,
   createGraphClient,
   createLogger,
   decodeKafkaEvent,
@@ -71,6 +72,7 @@ const defaultDeps = async (): Promise<HandlerDeps> => {
       ports: {
         graph,
         ledger: createDdbWriterLedger(ddb, env.WOS_LEDGER_TABLE ?? ''),
+        revisions: createDdbRevisionStore(ddb, env.WOS_LEDGER_TABLE ?? ''),
         produceBotJob: async (envelope) => {
           const producer = await getProducer(kafkaConfigFromEnv(env))
           await produceEnvelopes(producer, TOPICS.botJobs, [envelope])

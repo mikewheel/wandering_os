@@ -1,23 +1,23 @@
 import {
+  geoOf,
   haversineMeters,
   isBotEvent,
+  isImported,
+  isRevision,
   localDayOf,
+  reviseEnvelope,
+  revisionOf,
   type Envelope,
   type GraphClient,
+  type RevisionStore,
   type RunFn,
 } from '@wos/shared'
-import { geoOf } from '@wos/shared'
+import { anchorToNearestFix } from './anchors.js'
 import { labelsFor, nodePropsFor } from './labels.js'
+import { applyRevision } from './revise.js'
 
-/** Chain pointers + trip window kept in the ledger (PRD §5.7) so the live-capture fast path needs no graph reads. */
-export interface TripState {
-  tripId: string
-  name?: string
-  startedAt?: string
-  endedAt?: string
-  summary?: string
-  tz?: number | null
-  status?: 'live' | 'archived'
+/** Where the trip's chains start and end. */
+export interface TripPointers {
   lastEventId?: string
   lastEventT?: number
   lastEventSeq?: string
@@ -31,24 +31,43 @@ export interface TripState {
   firstEventSeq?: string
 }
 
+/** Chain pointers + trip window kept in the ledger (PRD §5.7) so the live-capture fast path needs no graph reads. */
+export interface TripState extends TripPointers {
+  tripId: string
+  name?: string
+  startedAt?: string
+  endedAt?: string
+  summary?: string
+  tz?: number | null
+  status?: 'live' | 'archived'
+}
+
 export interface WriterLedger {
   /** graphedAt marker — a field of our own so the archiver can't clobber it. */
   hasGraphed(eventId: string): Promise<boolean>
   markGraphed(eventId: string): Promise<void>
   getTripState(tripId: string): Promise<TripState | undefined>
-  /** SET of pointer/meta fields — never counts (those are atomic ADDs). */
-  updateTripState(state: TripState): Promise<void>
+  /**
+   * SET of the fields given. Pass only what changed: the API writes the same
+   * row (hide, rename, publish stamps) and must not be overwritten with a
+   * value read earlier. Counts are atomic ADDs.
+   */
+  updateTripState(changes: TripState): Promise<void>
+  /** Replace every pointer; an undefined one is removed. Used after a delete. */
+  setTripPointers(tripId: string, pointers: TripPointers): Promise<void>
   /**
    * Atomic per-label counter. Stays arrive on the derived topic concurrently
    * with the events topic; an atomic ADD keeps them from racing the
    * read-modify-write of the pointer fields.
    */
-  incrementTripCount(tripId: string, label: string): Promise<void>
+  incrementTripCount(tripId: string, label: string, by?: number): Promise<void>
 }
 
 export interface WriterPorts {
   graph: GraphClient
   ledger: WriterLedger
+  /** edits and deletes, including those that arrive before their target */
+  revisions: RevisionStore
   produceBotJob: (envelope: Envelope) => Promise<void>
 }
 
@@ -69,10 +88,32 @@ const seqOf = (env: Envelope): string => env.seq ?? ''
  * event is at (or past) the head of the trip's temporal spine, splice
  * otherwise. Everything runs in one transaction (aura) / one sequential unit
  * (neptune); per-trip ordering is guaranteed by the partition key.
+ *
+ * An event_edit or event_delete changes its target's node. An event that was
+ * already edited is written with its new text, and one already deleted is
+ * never written.
  */
-export async function writeEnvelope(env: Envelope, ports: WriterPorts): Promise<WriteOutcome> {
-  if (await ports.ledger.hasGraphed(env.eventId)) {
+export async function writeEnvelope(original: Envelope, ports: WriterPorts): Promise<WriteOutcome> {
+  if (await ports.ledger.hasGraphed(original.eventId)) {
     return 'duplicate'
+  }
+
+  if (isRevision(original)) {
+    const { targetEventId } = revisionOf(original)!
+    await ports.revisions.record(original)
+    const merged = await ports.revisions.get(original.tripId, targetEventId)
+    if (merged) await applyRevision(original, targetEventId, merged, ports)
+    await ports.ledger.markGraphed(original.eventId)
+    return 'graphed'
+  }
+
+  const env = reviseEnvelope(
+    original,
+    await ports.revisions.get(original.tripId, original.eventId),
+  )
+  if (env === null) {
+    await ports.ledger.markGraphed(original.eventId)
+    return 'ignored'
   }
 
   const labels = labelsFor(env)
@@ -85,7 +126,7 @@ export async function writeEnvelope(env: Envelope, ports: WriterPorts): Promise<
     await ports.graph.transaction(async (run) => {
       await mergeEventNode(run, labels, props)
     })
-    await finish(env, ports)
+    await finish(original, ports)
     return 'graphed'
   }
 
@@ -181,14 +222,7 @@ export async function writeEnvelope(env: Envelope, ports: WriterPorts): Promise<
     // within 15 min; a new Geo steals anchors it is strictly closer for
     // (deterministic tie-break keeps insertion order irrelevant).
     if (!geo) {
-      await run(
-        `MATCH (t:Trip {tripId:$tripId})-[:INCLUDES]->(g:Geo)
-         WHERE NOT g:Stay AND abs(g.t - $t) <= 900000
-         WITH g ORDER BY abs(g.t - $t) ASC, g.t ASC, g.eventId ASC LIMIT 1
-         MATCH (e:Event {eventId:$eventId})
-         MERGE (e)-[at:AT]->(g) SET at.dtSec = abs($t - g.t) / 1000.0`,
-        { tripId, eventId: env.eventId, t },
-      )
+      await anchorToNearestFix(run, tripId, env.eventId, t)
     } else {
       await run(
         `MATCH (gNew:Event {eventId:$geoId})
@@ -218,12 +252,14 @@ export async function writeEnvelope(env: Envelope, ports: WriterPorts): Promise<
     // Pointer/meta writes stay on the events-topic path only, which is
     // single-writer per trip (partition ordering); stays ride the derived
     // topic concurrently and must not read-modify-write this state.
-    updateStatePointers(state, env, t, geo)
-    applyTripSpecialsToState(state, env)
-    await ports.ledger.updateTripState(state)
+    await ports.ledger.updateTripState({
+      tripId,
+      ...movedPointers(state, env, t, geo),
+      ...tripFieldsFrom(env, state),
+    })
   }
   await ports.ledger.incrementTripCount(tripId, labels[1]!)
-  await finish(env, ports)
+  await finish(original, ports)
   return 'graphed'
 }
 
@@ -253,6 +289,10 @@ async function mergeEventNode(
   })
 }
 
+/** An imported trip is already over, and a late trip_start must not reopen an ended one. */
+const startStatus = (env: Envelope, state: TripState): 'live' | 'archived' =>
+  isImported(env) || state.endedAt !== undefined ? 'archived' : 'live'
+
 async function ensureTrip(run: RunFn, env: Envelope, state: TripState): Promise<void> {
   await run(`MERGE (t:Trip {tripId:$tripId})`, { tripId: env.tripId })
   if (env.type === 'trip_start') {
@@ -264,8 +304,7 @@ async function ensureTrip(run: RunFn, env: Envelope, state: TripState): Promise<
         name: env.text ?? env.tripId,
         startedAt: env.createdAt,
         tz: env.tzOffsetMin,
-        // an out-of-order trip_start must not resurrect an ended trip
-        status: state.endedAt === undefined ? 'live' : 'archived',
+        status: startStatus(env, state),
       },
     )
   } else if (env.type === 'trip_end') {
@@ -405,21 +444,22 @@ async function spliceChain(
   }
 }
 
-function updateStatePointers(
+function movedPointers(
   state: TripState,
   env: Envelope,
   t: number,
   geo: { lat: number; lon: number } | null,
-): void {
+): TripPointers {
   const seq = seqOf(env)
+  const moved: TripPointers = {}
   if (
     state.lastEventT === undefined ||
     t > state.lastEventT ||
     (t === state.lastEventT && seq >= (state.lastEventSeq ?? ''))
   ) {
-    state.lastEventId = env.eventId
-    state.lastEventT = t
-    state.lastEventSeq = seq
+    moved.lastEventId = env.eventId
+    moved.lastEventT = t
+    moved.lastEventSeq = seq
   }
   if (
     geo &&
@@ -427,29 +467,34 @@ function updateStatePointers(
       t > state.lastGeoEventT ||
       (t === state.lastGeoEventT && seq >= (state.lastGeoEventSeq ?? '')))
   ) {
-    state.lastGeoEventId = env.eventId
-    state.lastGeoEventT = t
-    state.lastGeoEventSeq = seq
-    state.lastGeoLat = geo.lat
-    state.lastGeoLon = geo.lon
+    moved.lastGeoEventId = env.eventId
+    moved.lastGeoEventT = t
+    moved.lastGeoEventSeq = seq
+    moved.lastGeoLat = geo.lat
+    moved.lastGeoLon = geo.lon
   }
   if (state.firstEventT === undefined || isBefore(t, seq, state.firstEventT, state.firstEventSeq ?? '')) {
-    state.firstEventId = env.eventId
-    state.firstEventT = t
-    state.firstEventSeq = seq
+    moved.firstEventId = env.eventId
+    moved.firstEventT = t
+    moved.firstEventSeq = seq
   }
+  return moved
 }
 
-function applyTripSpecialsToState(state: TripState, env: Envelope): void {
-  if (env.type === 'trip_start') {
-    state.name = env.text ?? state.tripId
-    state.startedAt = env.createdAt
-    state.tz = env.tzOffsetMin
-    if (state.endedAt === undefined) state.status = 'live'
-  } else if (env.type === 'trip_end') {
-    state.endedAt = env.createdAt
-    state.status = 'archived'
-  } else if (env.type === 'trip_summary') {
-    state.summary = env.text ?? ''
+function tripFieldsFrom(env: Envelope, state: TripState): Partial<TripState> {
+  switch (env.type) {
+    case 'trip_start':
+      return {
+        name: env.text ?? state.tripId,
+        startedAt: env.createdAt,
+        tz: env.tzOffsetMin,
+        status: startStatus(env, state),
+      }
+    case 'trip_end':
+      return { endedAt: env.createdAt, status: 'archived' }
+    case 'trip_summary':
+      return { summary: env.text ?? '' }
+    default:
+      return {}
   }
 }
