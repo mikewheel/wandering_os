@@ -18,36 +18,28 @@ struct TripStatusSection: View {
 
     var body: some View {
         Section {
-            if let trip = trips.activeTrip {
-                HStack(spacing: 12) {
-                    Image(systemName: trip.pausedAt == nil ? "flag.fill" : "pause.circle.fill")
-                        .foregroundStyle(trip.pausedAt == nil ? .green : .orange)
-                        .frame(width: 26)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(trip.name).font(.subheadline).fontWeight(.medium)
-                        if let pausedAt = trip.pausedAt {
-                            Text("Paused since \(pausedAt.formatted(date: .abbreviated, time: .shortened))")
-                                .font(.caption)
-                                .foregroundStyle(.orange)
-                        } else {
-                            Text("Trip active since \(trip.startedAt.formatted(date: .abbreviated, time: .shortened))")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    Spacer(minLength: 8)
-                    Button("End") { showEnd = true }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
+            // The sheets hang on this row, which stays when a trip starts or ends.
+            // On the section they would belong to every row, and a row that
+            // appears while a sheet is up presents it again.
+            VStack(alignment: .leading) { statusRow }
+                .sheet(isPresented: $showStart) { StartTripSheet() }
+                .sheet(isPresented: $showEnd) { EndTripSheet() }
+                .alert("Privacy zone created",
+                       isPresented: Binding(get: { createdZoneName != nil },
+                                            set: { if !$0 { createdZoneName = nil } })) {
+                    Button("OK") { createdZoneName = nil }
+                } message: {
+                    Text("“\(createdZoneName ?? "")” — fixes within 400 m stay on this phone. Adjust it under Settings → Privacy zones.")
                 }
 
-                if trip.pausedAt == nil {
-                    Button { pause() } label: {
-                        Label("Pause trip", systemImage: "pause.fill")
-                    }
-                } else {
+            if trips.hasActiveTrip {
+                if trips.isPaused {
                     Button { resume() } label: {
                         Label("Resume trip", systemImage: "play.fill")
+                    }
+                } else {
+                    Button { pause() } label: {
+                        Label("Pause trip", systemImage: "pause.fill")
                     }
                 }
 
@@ -59,33 +51,50 @@ struct TripStatusSection: View {
                     }
                 }
                 .disabled(isCreatingZone)
-            } else {
-                Button { showStart = true } label: {
-                    Label {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Start Trip")
-                            Text("Group events together under a single journey").font(.caption).foregroundStyle(.secondary)
-                        }
-                    } icon: {
-                        Image(systemName: "flag").foregroundStyle(.tint)
-                    }
-                }
             }
         } footer: {
-            if let trip = trips.activeTrip, trip.pausedAt != nil {
-                Text(trip.resumeTracking == true
+            if trips.isPaused {
+                Text(trips.activeTrip?.resumeTracking == true
                      ? "Location tracking is off and restarts when you resume. You can still capture things yourself."
                      : "You can still capture things yourself while the trip is paused.")
             }
         }
-        .sheet(isPresented: $showStart) { StartTripSheet() }
-        .sheet(isPresented: $showEnd) { EndTripSheet() }
-        .alert("Privacy zone created",
-               isPresented: Binding(get: { createdZoneName != nil },
-                                    set: { if !$0 { createdZoneName = nil } })) {
-            Button("OK") { createdZoneName = nil }
-        } message: {
-            Text("“\(createdZoneName ?? "")” — fixes within 400 m stay on this phone. Adjust it under Settings → Privacy zones.")
+    }
+
+    @ViewBuilder private var statusRow: some View {
+        if let trip = trips.activeTrip {
+            HStack(spacing: 12) {
+                Image(systemName: trip.pausedAt == nil ? "flag.fill" : "pause.circle.fill")
+                    .foregroundStyle(trip.pausedAt == nil ? .green : .orange)
+                    .frame(width: 26)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(trip.name).font(.subheadline).fontWeight(.medium)
+                    if let pausedAt = trip.pausedAt {
+                        Text("Paused since \(pausedAt.formatted(date: .abbreviated, time: .shortened))")
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                    } else {
+                        Text("Trip active since \(trip.startedAt.formatted(date: .abbreviated, time: .shortened))")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                Spacer(minLength: 8)
+                Button("End") { showEnd = true }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+            }
+        } else {
+            Button { showStart = true } label: {
+                Label {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Start Trip")
+                        Text("Group events together under a single journey").font(.caption).foregroundStyle(.secondary)
+                    }
+                } icon: {
+                    Image(systemName: "flag").foregroundStyle(.tint)
+                }
+            }
         }
     }
 
