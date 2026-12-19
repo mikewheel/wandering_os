@@ -25,12 +25,15 @@ docker compose exec jobmanager flink run -d \
 
 ## Send events
 
-This sends a 12-minute stop, then one later fix that closes it:
+This sends a 12-minute stop and the end of the trip:
 
 ```bash
-for m in 00 01 02 03 04 05 06 07 08 09 10 11 12 40; do
-  echo "t1 {\"schema\":1,\"eventId\":\"fix-$m\",\"type\":\"location\",\"createdAt\":\"2026-06-03T18:$m:00.000Z\",\"tripId\":\"t1\",\"meta\":{\"lat\":37.7839,\"lon\":-122.4010}}"
-done | docker compose exec -T redpanda rpk topic produce wos.events.v1 -f '%k %v\n'
+{
+  for m in 00 01 02 03 04 05 06 07 08 09 10 11 12; do
+    echo "t1 {\"schema\":1,\"eventId\":\"fix-$m\",\"type\":\"location\",\"createdAt\":\"2026-06-03T18:$m:00.000Z\",\"tripId\":\"t1\",\"meta\":{\"lat\":37.7839,\"lon\":-122.4010}}"
+  done
+  echo 't1 {"schema":1,"eventId":"end","type":"trip_end","createdAt":"2026-06-03T18:20:00.000Z","tripId":"t1","meta":{}}'
+} | docker compose exec -T redpanda rpk topic produce wos.events.v1 -f '%k %v\n'
 ```
 
 Read the results:
@@ -39,9 +42,9 @@ Read the results:
 docker compose exec redpanda rpk topic consume wos.derived.v1 -f '%k %v\n'
 ```
 
-After about a minute, one `stay` with `durationMin` 12 and 13 `live_stats.v1` records appear. The job waits that long for the partitions that have no events before it moves on.
+Within a few seconds, one `stay` with `durationMin` 12 and 14 `live_stats.v1` records appear.
 
-To send the same events again, or events with earlier dates, restart the job first. A running job drops events more than 5 minutes older than the newest one it has seen.
+To send the events again, replace `t1` with a new trip id. The job drops events it has already seen.
 
 ### Send a real trip
 
