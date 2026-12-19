@@ -20,6 +20,7 @@ import static dev.wanderingos.flink.TestSupport.geo;
 import static dev.wanderingos.flink.TestSupport.latPlusMeters;
 import static dev.wanderingos.flink.TestSupport.lonPlusMeters;
 import static dev.wanderingos.flink.TestSupport.note;
+import static dev.wanderingos.flink.TestSupport.tripEnd;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -57,6 +58,7 @@ class PipelineTest {
         events.add(note(tripId, 200_000));
         events.add(geo(tripId, 780_000, lat, lonPlusMeters(lat, lon, 400)));
         events.add(geo(tripId, 840_000, lat, lonPlusMeters(lat, lon, 800)));
+        events.add(tripEnd(tripId, 900_000));
         // Feed in event-time order — lateness handling has its own dedicated tests.
         events.sort(java.util.Comparator.comparingLong(e -> e.ts));
 

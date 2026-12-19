@@ -1,7 +1,5 @@
 package dev.wanderingos.flink;
 
-import org.apache.flink.api.common.state.MapState;
-import org.apache.flink.api.common.state.MapStateDescriptor;
 import org.apache.flink.api.common.state.ValueState;
 import org.apache.flink.api.common.state.ValueStateDescriptor;
 import org.apache.flink.api.common.typeinfo.Types;
@@ -9,162 +7,89 @@ import org.apache.flink.configuration.Configuration;
 import org.apache.flink.streaming.api.functions.KeyedProcessFunction;
 import org.apache.flink.util.Collector;
 
-import java.io.Serializable;
-import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
 
 /**
- * Stay-point detector (PRD §11.1 #1).
+ * Finds stays: at least 10 minutes within 150 m. Emits each one as a {@code stay} envelope when
+ * something in the trip closes it:
  *
- * <p>Clusters consecutive :Geo events within {@value #RADIUS_M} m of the
- * running centroid; when a cluster spanning &ge; {@value #MIN_DURATION_MIN}
- * min breaks (a point lands outside the radius) — or the watermark passes the
- * cluster end by {@value #GAP_MIN} min with nothing extending it — it emits a
- * canonical §3.2 {@code stay} envelope with a deterministic eventId.
+ * <ul>
+ *   <li>a fix outside the radius
+ *   <li>{@code trip_pause} or {@code trip_end}
+ *   <li>a gap during which the phone was not recording, see {@link StayCluster#isRecordingBreak}
+ * </ul>
  *
- * <p>Why a KeyedProcessFunction and not session windows: a stay boundary is a
- * <em>spatial</em> predicate (150 m from the centroid), not a temporal gap —
- * session windows would merge a slow walk and never split a GPS-dense dwell.
- * Late points buffer in {@link MapState} and fold in event-time order once
- * the watermark passes them; later than the 5-min bound is dropped here (the
- * graph replay path still sees it — a live stay must not flap). Design
- * rationale: flink/README.md.
+ * <p>Time alone closes nothing, because silence can mean that the traveler is still there. The
+ * operator has no timers, so the stays depend only on the trip's events and their order.
+ * {@link TripTimeline} supplies that order.
  */
 public class StayPointDetector extends KeyedProcessFunction<String, EventRecord, DerivedRecord> {
 
     private static final long serialVersionUID = 1L;
 
-    public static final double RADIUS_M = 150.0;
-    public static final int MIN_DURATION_MIN = 10;
-    public static final long MIN_DURATION_MS = MIN_DURATION_MIN * 60_000L;
-    /** Event-time silence after which a qualifying cluster is closed and emitted. */
-    public static final int GAP_MIN = 10;
-    public static final long GAP_MS = GAP_MIN * 60_000L;
-
-    /** Cluster accumulator (Flink POJO state). */
-    public static class Cluster implements Serializable {
-        private static final long serialVersionUID = 1L;
-
-        public double sumLat;
-        public double sumLon;
-        public int n;
-        public long startTs;
-        public long endTs;
-        public String tripId; // nullable — from the first clustered event
-
-        public Cluster() {}
-
-        public double centroidLat() {
-            return sumLat / n;
-        }
-
-        public double centroidLon() {
-            return sumLon / n;
-        }
-
-        public long spanMs() {
-            return endTs - startTs;
-        }
-    }
-
-    private transient MapState<Long, List<EventRecord>> buffer;
-    private transient ValueState<Cluster> cluster;
+    private transient TripTimeline timeline;
+    private transient ValueState<StayCluster> openCluster;
 
     @Override
     public void open(Configuration parameters) {
-        buffer = getRuntimeContext().getMapState(new MapStateDescriptor<>(
-                "stay-buffer", Types.LONG, Types.LIST(Types.POJO(EventRecord.class))));
-        cluster = getRuntimeContext().getState(new ValueStateDescriptor<>(
-                "stay-cluster", Types.POJO(Cluster.class)));
+        timeline = new TripTimeline(getRuntimeContext());
+        openCluster = getRuntimeContext().getState(new ValueStateDescriptor<>(
+                "open-cluster", Types.POJO(StayCluster.class)));
     }
 
     @Override
     public void processElement(EventRecord event, Context ctx, Collector<DerivedRecord> out) throws Exception {
-        if (!event.isGeo()) {
-            return; // non-geo events still advance the watermark; nothing to cluster
+        if (!event.isActivity()) {
+            return;
         }
-        long watermark = ctx.timerService().currentWatermark();
-        if (event.ts <= watermark) {
-            return; // beyond the 5-min out-of-orderness bound — dropped, see class doc
+        if (timeline.isNewReplay(event)) {
+            timeline.clear();
+            openCluster.clear();
         }
-        List<EventRecord> atTs = buffer.get(event.ts);
-        if (atTs == null) {
-            atTs = new ArrayList<>();
+        timeline.tick(event);
+        if (event.isGeo() || event.closesStay()) {
+            timeline.hold(event);
         }
-        atTs.add(event);
-        buffer.put(event.ts, atTs);
-        // Fires once the watermark passes this point; the point is then safe to order.
-        ctx.timerService().registerEventTimeTimer(event.ts);
-    }
-
-    @Override
-    public void onTimer(long timestamp, OnTimerContext ctx, Collector<DerivedRecord> out) throws Exception {
-        long watermark = ctx.timerService().currentWatermark();
-        String key = ctx.getCurrentKey();
-
-        // 1. Fold every buffered point the watermark has passed, in event-time order.
-        List<Long> ready = new ArrayList<>();
-        for (Long ts : buffer.keys()) {
-            if (ts <= watermark) {
-                ready.add(ts);
+        // Nothing follows trip_end to move the clocks, so it releases everything before it.
+        List<EventRecord> ready = event.isTripEnd() ? timeline.releaseThrough(event.ts) : timeline.release();
+        if (ready.isEmpty()) {
+            return;
+        }
+        StayCluster cluster = openCluster.value();
+        for (EventRecord next : ready) {
+            if (next.isGeo()) {
+                cluster = follow(cluster, next, out);
+            }
+            if (next.closesStay()) {
+                close(cluster, next, out);
+                cluster = null;
             }
         }
-        Collections.sort(ready);
-        Cluster current = cluster.value();
-        for (Long ts : ready) {
-            for (EventRecord event : buffer.get(ts)) {
-                current = ingest(current, event, key, ctx, out);
-            }
-            buffer.remove(ts);
-        }
-
-        // 2. Gap closure: the watermark moved past the cluster with nothing extending
-        //    or breaking it (trip ended, phone went quiet). Emit if it qualifies.
-        if (current != null && watermark >= safeAdd(current.endTs, GAP_MS)) {
-            if (current.spanMs() >= MIN_DURATION_MS) {
-                emit(current, key, out);
-            }
-            current = null;
-        }
-        cluster.update(current);
+        openCluster.update(cluster);
     }
 
-    private Cluster ingest(Cluster current, EventRecord event, String key, OnTimerContext ctx,
-                           Collector<DerivedRecord> out) {
-        if (current != null
-                && Geo.haversineMeters(current.centroidLat(), current.centroidLon(), event.lat, event.lon) <= RADIUS_M) {
-            current.sumLat += event.lat;
-            current.sumLon += event.lon;
-            current.n += 1;
-            current.endTs = Math.max(current.endTs, event.ts);
-            if (current.tripId == null) {
-                current.tripId = event.tripId;
+    /** Extends the cluster with a fix, or closes it and starts another there. */
+    private static StayCluster follow(StayCluster cluster, EventRecord fix, Collector<DerivedRecord> out) {
+        if (cluster == null) {
+            return StayCluster.startingAt(fix, fix.streamSessionId);
+        }
+        if (!cluster.isRecordingBreak(fix)) {
+            cluster.restUntilDepartureFor(fix);
+            if (cluster.contains(fix)) {
+                cluster.add(fix);
+                return cluster;
             }
-            ctx.timerService().registerEventTimeTimer(safeAdd(current.endTs, GAP_MS));
-            return current;
         }
-        if (current != null && current.spanMs() >= MIN_DURATION_MS) {
-            emit(current, key, out); // the cluster broke after a qualifying dwell
-        }
-        Cluster fresh = new Cluster();
-        fresh.sumLat = event.lat;
-        fresh.sumLon = event.lon;
-        fresh.n = 1;
-        fresh.startTs = event.ts;
-        fresh.endTs = event.ts;
-        fresh.tripId = event.tripId;
-        ctx.timerService().registerEventTimeTimer(safeAdd(fresh.endTs, GAP_MS));
-        return fresh;
+        close(cluster, fix, out);
+        return StayCluster.startingAt(fix, cluster.streamSessionId);
     }
 
-    private void emit(Cluster c, String key, Collector<DerivedRecord> out) {
-        String json = Envelopes.buildStayJson(c.tripId, key, c.centroidLat(), c.centroidLon(), c.startTs, c.endTs);
-        out.collect(new DerivedRecord(key, json));
-    }
-
-    private static long safeAdd(long a, long b) {
-        long r = a + b;
-        return r < a ? Long.MAX_VALUE : r; // final watermark is Long.MAX_VALUE
+    private static void close(StayCluster cluster, EventRecord closedBy, Collector<DerivedRecord> out) {
+        if (cluster == null || !cluster.isStay()) {
+            return;
+        }
+        out.collect(new DerivedRecord(closedBy.key, Envelopes.buildStayJson(
+                closedBy.tripId, closedBy.key,
+                cluster.centroidLat(), cluster.centroidLon(), cluster.startTs, cluster.endTs)));
     }
 }

@@ -78,6 +78,8 @@ dependencies {
     testImplementation "org.apache.flink:flink-streaming-java:${flinkVersion}"
     testImplementation "org.apache.flink:flink-clients:${flinkVersion}"
     testImplementation "org.apache.flink:flink-test-utils:${flinkVersion}"
+    // Managed Flink keeps state in RocksDB, which serializes it on every access.
+    testImplementation "org.apache.flink:flink-statebackend-rocksdb:${flinkVersion}"
     testImplementation platform("org.junit:junit-bom:${junitBomVersion}")
     testImplementation 'org.junit.jupiter:junit-jupiter'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'

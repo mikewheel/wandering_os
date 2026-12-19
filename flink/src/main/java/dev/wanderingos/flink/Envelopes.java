@@ -73,8 +73,19 @@ public final class Envelopes {
             lon = null;
         }
 
-        String key = tripId != null ? tripId : (deviceId != null ? deviceId : "untripped");
-        return new EventRecord(key, eventId, type, tripId, ts, lat, lon);
+        String key = tripId != null ? tripId : (deviceId != null ? deviceId : EventRecord.UNTRIPPED);
+        EventRecord event = new EventRecord(key, eventId, type, tripId, ts, lat, lon);
+        event.streamSessionId = text(root, "streamSessionId");
+        event.receivedAt = millisOrNull(text(root, "receivedAt"));
+        return event;
+    }
+
+    private static Long millisOrNull(String iso) {
+        try {
+            return iso == null ? null : Iso.parseMillis(iso);
+        } catch (RuntimeException e) {
+            return null;
+        }
     }
 
     /**
