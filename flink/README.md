@@ -110,15 +110,7 @@ Events reach Kafka out of order, because the app uploads fixes in batches and se
 
 State is kept per trip and never expires. It holds the events still waiting, the open stay and the running totals. A finished trip takes less than 1 KB.
 
-A snapshot is matched to operators by `uid`. Change an operator's `uid` in `buildPipeline` when the shape of its state changes. Snapshots with other uids, including `stay-point-detector` and `live-stats` without `-v2`, cannot be restored, and the job fails to start from them. `just live-up` always restores the latest snapshot, so start the job once without one:
-
-```bash
-aws kinesisanalyticsv2 start-application --region us-east-1 \
-  --application-name wos-stream-intelligence \
-  --run-configuration '{"ApplicationRestoreConfiguration":{"ApplicationRestoreType":"SKIP_RESTORE_FROM_SNAPSHOT"}}'
-```
-
-Do this between trips, because an open stay is lost. The job continues from its last committed Kafka offsets, and the next `just live-down` takes a snapshot that can be restored.
+A snapshot is matched to operators by `uid`. Change an operator's `uid` in `buildPipeline` when the shape of its state changes. The next start then restores everything else, including the Kafka read positions, and that operator begins empty. Deploy such a change between trips, because an open stay is lost.
 
 ## Build and test
 
