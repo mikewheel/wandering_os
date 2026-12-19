@@ -20,7 +20,7 @@ flowchart LR
     subgraph gRest[" "]
       g2a@{ icon: "logos:aws-iam", form: "square", label: "deploy role", h: 48 }
       g2b@{ icon: "logos:aws-systems-manager", form: "square", label: "/wos/kafka/bootstrap", h: 48 }
-      notes["<b>Notes</b><br>deploys | manual workflow_dispatch only<br>also granted | Flink app control, CloudWatch metrics, smoke-test cleanup<br>OIDC provider | CDK custom resource + helper Lambda<br>Lambda log groups | CDK-owned, 30-day retention (infra/lib/logging.ts)<br>S3 + CloudFront statement | covers every bucket and distribution"]
+      notes["<b>Notes</b><br>deploys | manual workflow_dispatch only<br>also granted | Flink app control, CloudWatch metrics, smoke-test cleanup<br>OIDC provider | CDK custom resource + helper Lambda<br>Lambda log groups | CDK-owned, 30-day retention (infra/lib/logging.ts)<br>S3 statement | site and artifacts buckets only"]
       g3a@{ icon: "logos:aws-iam", form: "square", label: "deploy role", h: 48 }
       g3b@{ icon: "logos:aws-dynamodb", form: "square", label: "LedgerTable (smoke test)", h: 48 }
       g4a@{ icon: "logos:aws-iam", form: "square", label: "deploy role", h: 48 }

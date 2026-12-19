@@ -11,7 +11,7 @@ Storage shared by every other stack (three S3 buckets, three DynamoDB tables, th
 | `ArchiveBucket` | S3, versioned | Every event as JSON at `events/YYYY/MM/DD/<eventId>/event.json`. `just replay` rebuilds the graph from it. | kept |
 | `AssetsBucket` | S3 | Photos, video and audio uploaded through `/v1/produce` | kept |
 | `ArtifactsBucket` | S3 | The Flink job JAR | deleted; empty it first |
-| `LedgerTable` | DynamoDB | One row per event with its produced, archived and graphed timestamps; per-trip visibility and publish state | kept |
+| `LedgerTable` | DynamoDB | One row per event with its produced, archived and graphed timestamps; per-trip visibility and publish state; edits and deletes; the last dependency check | kept |
 | `InboxTable` | DynamoDB | Bot replies waiting for the phone. Rows expire after 30 days through the `ttl` attribute. | deleted |
 | `ZonesTable` | DynamoDB | Privacy zones | kept |
 | `TokensParam` | SSM parameter `/wos/tokens` | JSON list of SHA-256 token hashes with role, label and expiry | deleted |
@@ -30,13 +30,13 @@ Storage shared by every other stack (three S3 buckets, three DynamoDB tables, th
 | `AnomalySubscription` | A service's spend is $10 or more above normal (checked daily) | Email |
 | `BillingAlarm` | Estimated monthly charges pass $150 | `CostAlerts` topic |
 
-`CostAlerts` is an SNS topic with one email subscription. AWS sends a confirmation link after the first deploy, and the billing alarm reaches nobody until it is clicked.
+`CostAlerts` is an SNS topic with one email subscription. Every CloudWatch alarm in the project sends to it. AWS emails a confirmation link after the first deploy, and no alarm reaches anybody until it is clicked.
 
 ## Configuration
 
 | Context key | Default | Effect |
 | --- | --- | --- |
-| `alertEmail` | `mbw@mbw.dev` | Recipient of every cost alert |
+| `alertEmail` | `mbw@mbw.dev` | Recipient of every alert |
 | `budgetUsd` | `60` | Monthly budget in USD |
 
 ## Outputs
@@ -49,6 +49,7 @@ CloudFormation generates the bucket and table names, so read them from the outpu
 | `ArtifactsBucketName` | `WOS_ARTIFACTS_BUCKET` |
 | `LedgerTableName` | `WOS_LEDGER_TABLE` |
 | `AssetsBucketName` | |
+| `ZonesTableName` | |
 
 ## Permissions
 

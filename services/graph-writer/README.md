@@ -13,7 +13,7 @@ A Lambda function that turns the event stream into a graph of trips, days and ev
 | Trigger | `wos.events.v1`, group `wos-graph-writer` |
 | Trigger | `wos.derived.v1`, group `wos-graph-writer-derived`: `stay` events from Flink. `live_stats.v1` records on this topic are skipped |
 | Reads and writes | Graph database, through [shared/src/graph.ts](../shared/src/graph.ts) |
-| Reads and writes | Ledger table: `graphedAt` per event, chain pointers and label counts per trip ([src/ledger.ts](src/ledger.ts)) |
+| Reads and writes | Ledger table: `graphedAt` per event, chain pointers and label counts per trip ([src/ledger.ts](src/ledger.ts)), edits and deletes per target |
 | Produces | `wos.bot.jobs.v1`, the original envelope of each `@bot` event |
 | On failure | Batch metadata to the SQS queue `wos-events-dlt` |
 
@@ -61,16 +61,30 @@ Events are ordered by `t`, the device's `createdAt` in epoch milliseconds. Ties 
 
 It does this for `NEXT`, then for `TRACK` among located events. `FIRST` moves when the new event is the earliest.
 
+## Edits and deletes
+
+`applyRevision` in [src/revise.ts](src/revise.ts) handles `event_edit` and `event_delete`. Neither becomes a node.
+
+| Event | Effect |
+|---|---|
+| Edit | Sets `text` on the target's node. For a `trip_start` or `trip_summary`, also the name or summary of the trip |
+| Delete | Removes the node, links its neighbours in `NEXT` and `TRACK`, moves `AT` anchors to the next nearest fix, removes a day left empty, and recomputes the trip's pointers and summary |
+
+When a target arrives after its edit or delete, `writeEnvelope` finds the stored change in the ledger: the event is written with its new text, or not at all. The result is the same in any order of arrival. [services/shared](../shared/README.md#edits-and-deletes) lists which types can change.
+
+## One writer per trip
+
 The trip id is the Kafka message key, so one trip has one writer at a time. That makes the read-then-write in the splice safe. On AuraDB the whole write is one transaction; Neptune commits each statement separately.
 
 ## Idempotency
 
-`writeEnvelope` returns `duplicate` when the event's ledger row already has `graphedAt`, and sets it after a successful write. Two crash cases have their own handling:
+`writeEnvelope` returns `duplicate` when the event's ledger row already has `graphedAt`, and sets it after a successful write. Three crash cases have their own handling:
 
 | Crash point | Handling |
 |---|---|
 | After the graph commit, before `graphedAt` | On redelivery the event is already the head of the chain, so the fast path skips the edge writes and avoids a self-loop |
 | Around the bot job | The job is produced before `graphedAt` is set, so a redelivery repeats the job. The responder deduplicates it |
+| During an edit or delete | Every step can be repeated, and the pointers are computed from the graph |
 
 Setting `graphedAt` requires the row to exist. If the row has been deleted, the stamp is dropped and logged.
 
@@ -83,9 +97,8 @@ just replay --trip <id> --reset
 
 [tools/src/replay.ts](../../tools/src/replay.ts) reads envelopes from the archive, sorts them by `seq` and produces them to `wos.events.v1` again.
 
-- `--reset` removes `graphedAt` from the events in scope. Without it the writer skips events it has already graphed.
-- Writes use `MERGE`, so replaying into an existing graph converges on the same nodes and edges.
-- To rebuild into an empty database, also remove the chain pointers (`last*` and `first*`) from each `TRIP#<id>` / `STATE` row. If they remain, the writer assumes the first and last events are already linked and leaves out their `FIRST`, `NEXT` and `TRACK` edges.
+- `--reset` removes `graphedAt` from the events in scope, and the chain pointers and counts of their trips. Without it the writer skips events it has already graphed.
+- The result is the same whether the database is empty or still holds the trip.
 - Every consumer sees the replayed events. The archiver and live-publisher rewrite identical files. With `--reset`, `@bot` events queue their jobs again and the responder converges on the same reply.
 - Stays come from Flink and are absent from the archive. Run the Flink job during the replay to regenerate them.
 
@@ -110,6 +123,7 @@ For local runs, set `WOS_GRAPH_URI`, `WOS_GRAPH_USER`, `WOS_GRAPH_PASSWORD`, `WO
 npm test --workspace services/graph-writer
 ```
 
-- [test/writer.int.test.ts](test/writer.int.test.ts) and [test/splice.property.int.test.ts](test/splice.property.int.test.ts) need Docker for a Neo4j 5 container, or `WOS_GRAPH_URI`.
+- [test/writer.int.test.ts](test/writer.int.test.ts), [test/splice.property.int.test.ts](test/splice.property.int.test.ts) and [test/revisions.int.test.ts](test/revisions.int.test.ts) need Docker for a Neo4j 5 container, or `WOS_GRAPH_URI`.
 - The property test inserts the same trip in order, reversed and in three shuffles, and checks that the `NEXT`, `TRACK` and `AT` edges match each time. Run it after any change to the splice.
+- The revisions test compares a trip with edits and deletes to one that never needed them, in several orders of arrival, and checks that a replay gives the same trip.
 - [src/labels.ts](src/labels.ts) must keep 100% branch coverage.

@@ -96,6 +96,7 @@ If zones or hidden trips cannot be loaded, the call fails and returns no data.
 |---|---|
 | Coordinates in a drop zone | Set to null; the rest of the event stays |
 | Coordinates in a mask zone | Moved to the zone's decoy point |
+| Stays and `query_graph` rows within 250 m of a zone | Treated as inside the zone |
 | Routes | Drop-zone points removed; a run of masked points becomes one |
 | Device metadata (`idfv`, `battery*`, `thermal*`, `lowPowerMode`, `systemVersion`, `model`) | Removed at any depth |
 | Any row that still contains a number pair inside a zone | Dropped. This catches renamed columns in `query_graph` |

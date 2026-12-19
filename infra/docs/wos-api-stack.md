@@ -16,9 +16,10 @@ Handlers are in [services/api/src](../../services/api/README.md).
 | `GET`, `POST /v1/live` | `LiveFn` | Reports, starts or stops the Flink application |
 | `POST /v1/trips/{tripId}/publish` | `TripsFn` | Unhides the trip and invokes the publisher asynchronously |
 | `DELETE /v1/trips/{tripId}` | `TripsFn` | Hides the trip and removes its public files. The archive keeps its events. |
-| `GET /v1/health` | `HealthFn` | Returns the deployed git commit |
+| `GET /v1/health` | `HealthFn` | Returns the deployed git commit and the last dependency check |
 
 - Every route except `/v1/health` needs a bearer token with the `owner` role. The handlers check it against the hashes in `/wos/tokens` and cache that list for five minutes.
+- Browsers may call the API from `https://<domainName>`, for owner mode on the site.
 - Attachments are limited to 4 MB.
 - `/v1/live` returns immediately. Flink takes minutes to start or stop, so poll `GET /v1/live` until the status settles.
 
@@ -31,14 +32,18 @@ Handlers are in [services/api/src](../../services/api/README.md).
 | `TripsFn` | Lambda | 128 MB, 29 s |
 | `ConsumeFn`, `ZonesFn`, `LiveFn` | Lambda | 128 MB, 10 s |
 | `HealthFn` | Lambda | 128 MB, 5 s |
+| `DependencyCheckFn`, `DependencyCheckSchedule` | Lambda and EventBridge | 128 MB, 60 s, every 30 minutes |
+| `DependencyAlarm` | CloudWatch | The check failed twice in an hour, or did not run |
 | `Api5xxAlarm` | CloudWatch | More than 5 server errors per 5 minutes, for 15 minutes |
 | `ApiDomain`, `ApiMapping`, `ApiAlias` | API Gateway and Route 53 | `api.<domainName>`, when `domainReady=true` |
+
+`DependencyCheckFn` connects to Kafka and the graph and looks for disabled or failing Kafka triggers. Both services are outside AWS, where no AWS metric shows an outage. It stores the result in the ledger for `/v1/health`, and about 1,500 short runs a month stay within the free tier.
 
 API Gateway ends a request after 30 s, which caps the useful Lambda timeout at 29 s.
 
 ## Configuration
 
-Context keys: `confluentBootstrap`, `domainName` and `domainReady`.
+Context keys: `confluentBootstrap`, `graphMode`, `domainName` and `domainReady`.
 
 | Function | Environment variables |
 | --- | --- |
@@ -47,7 +52,8 @@ Context keys: `confluentBootstrap`, `domainName` and `domainReady`.
 | `ZonesFn` | `WOS_ZONES_TABLE`, `WOS_TOKENS_PARAM` |
 | `LiveFn` | `WOS_TOKENS_PARAM`, `WOS_MSF_APP` |
 | `TripsFn` | `WOS_LEDGER_TABLE`, `WOS_TOKENS_PARAM`, `WOS_WEB_BUCKET`, `WOS_DISTRIBUTION_ID`, `WOS_PUBLISHER_FN` |
-| `HealthFn` | `WOS_BUILD_SHA`, taken from `GITHUB_SHA` at synth; `dev` elsewhere |
+| `HealthFn` | `WOS_LEDGER_TABLE`, and `WOS_BUILD_SHA`, taken from `GITHUB_SHA` at synth; `dev` elsewhere |
+| `DependencyCheckFn` | `WOS_LEDGER_TABLE`, `WOS_KAFKA_BROKERS`, `WOS_KAFKA_SECRET_ARN`, `WOS_GRAPH_MODE`, `WOS_GRAPH_SECRET_ARN` |
 
 ## Outputs
 
@@ -58,7 +64,7 @@ Context keys: `confluentBootstrap`, `domainName` and `domainReady`.
 
 ## Permissions
 
-Every function except `HealthFn` can read `/wos/tokens`. In addition:
+Every function except `HealthFn` and `DependencyCheckFn` can read `/wos/tokens`. In addition:
 
 | Function | Can |
 | --- | --- |
@@ -66,6 +72,8 @@ Every function except `HealthFn` can read `/wos/tokens`. In addition:
 | `ConsumeFn` | Read the inbox table |
 | `ZonesFn` | Read and write the zones table |
 | `LiveFn` | Describe, start and stop the one Flink application, and list its snapshots |
-| `TripsFn` | Read and write the ledger, invoke `PublisherFn`, list and delete `trips/*` in the blog bucket, read and write `trips/index.json`, invalidate the distribution |
+| `TripsFn` | Read and write the ledger, invoke `PublisherFn`, list and delete `trips/*` in the blog bucket, read and write `trips/index.json` and `atlas/data.json`, invalidate the distribution |
+| `HealthFn` | Read the ledger |
+| `DependencyCheckFn` | Write the ledger, read the Confluent and AuraDB secrets, list the account's event-source mappings |
 
 IAM actions for Managed Flink use the `kinesisanalytics:` prefix. A `kinesisanalyticsv2:` action deploys without error and grants nothing.

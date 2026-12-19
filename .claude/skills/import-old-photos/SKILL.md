@@ -12,8 +12,8 @@ edge) to the API as a photo event. The folder becomes one trip. The originals st
 
 ## Commands
 ```bash
-just import-photos ~/Photos/iceland --name "'Iceland · Sep 2023'" --dry-run   # print the plan
-just import-photos ~/Photos/iceland --name "'Iceland · Sep 2023'" \
+just import-photos ~/Photos/iceland --name "Iceland · Sep 2023" --dry-run   # print the plan
+just import-photos ~/Photos/iceland --name "Iceland · Sep 2023" \
   --endpoint https://api.travel.michaelwheeler.ai/v1/produce --token <owner-token>
 just publish --trip <tripId>   # the import prints the trip id
 ```
@@ -21,8 +21,8 @@ just publish --trip <tripId>   # the import prints the trip id
 - `--concurrency` sets the number of parallel uploads (default 3).
 
 ## Gotchas
-- `just` passes arguments through the shell a second time, so a name or path with spaces needs both pairs of quotes.
 - Put every photo for the trip in the folder before importing. Ids come from the photo contents, so re-running the same folder adds nothing, and adding a photo later creates a second trip.
-- It reads `.jpg`, `.jpeg`, `.heic` and `.png` files directly inside the folder. Photos with no EXIF capture time are skipped with a warning.
+- It reads `.jpg`, `.jpeg`, `.heic` and `.png` files directly inside the folder. HEIC needs macOS. Photos with no EXIF capture time are skipped with a warning.
+- All photos are converted before the first upload, so an unreadable one stops the import with nothing sent.
 - A photo whose EXIF has no timezone keeps its local time, labelled as UTC.
 - Imported trips have no stays (periods spent in one place) until you replay them through the Flink job: `just live-up`, `just replay --trip <tripId>`, wait for it to finish, `just live-down`.

@@ -40,7 +40,7 @@ GitHub stores no AWS keys. Deploy jobs exchange a GitHub identity token for one-
 - `repo:<githubRepo>:ref:refs/heads/main`
 - `repo:<githubRepo>:environment:prod`, for jobs bound to the `prod` environment
 
-`githubRepo` is set in [infra/lib/config.ts](../infra/lib/config.ts).
+`githubRepo` is set in [infra/lib/config.ts](../infra/lib/config.ts). It contains GitHub's numeric ids for the owner and repository, which survive a rename.
 
 | Permission | Scope | Used for |
 |---|---|---|
@@ -49,7 +49,8 @@ GitHub stores no AWS keys. Deploy jobs exchange a GitHub identity token for one-
 | `dynamodb:GetItem`, `DeleteItem` | Ledger table | Smoke test |
 | `s3:DeleteObject` | `events/*` in the archive bucket | Smoke test cleanup |
 | `secretsmanager:GetSecretValue` | `AuraSecret` | Smoke test cleanup in the graph |
-| S3 read, write, delete, list; `cloudfront:CreateInvalidation` | All resources | Viewer and Flink JAR uploads |
+| S3 read, write, delete, list | Site and artifact buckets | Viewer and Flink JAR uploads |
+| `cloudfront:CreateInvalidation` | Distributions in the account | Viewer uploads |
 | `kinesisanalytics` describe, update, start, stop, list snapshots | `wos-stream-intelligence` | Flink deploys and live smoke test |
 | `cloudwatch:GetMetricStatistics` | All resources | Live smoke test |
 
@@ -62,12 +63,13 @@ Through the `cdk-*` roles, anyone who can run a workflow on `main` can change an
 | ProduceFn | Token hashes, `ConfluentSecret`, ledger | Assets bucket, ledger |
 | ConsumeFn | Token hashes, inbox table | |
 | ZonesFn | Token hashes, zones table | Zones table |
-| TripsFn | Token hashes, ledger, `trips/index.json` | Ledger, `trips/*` in the blog bucket (delete), CloudFront invalidations. Invokes PublisherFn. |
+| TripsFn | Token hashes, ledger, `trips/index.json`, `atlas/data.json` | Ledger, those two files, `trips/*` in the blog bucket (delete), CloudFront invalidations. Invokes PublisherFn. |
 | LiveFn | Token hashes, Flink application status | Starts and stops the Flink application |
-| HealthFn | | |
+| HealthFn | Ledger | |
+| DependencyCheckFn | `ConfluentSecret`, `AuraSecret`, the account's Lambda triggers | Ledger |
 | ArchiverFn | `ConfluentSecret` | Archive bucket, ledger |
 | GraphWriterFn | `ConfluentSecret`, `AuraSecret`, ledger | Ledger, graph |
-| LivePublisherFn | `ConfluentSecret`, `AuraSecret`, ledger, zones table, archive and assets buckets | Blog bucket, ledger |
+| LivePublisherFn | `ConfluentSecret`, `AuraSecret`, ledger, zones table, archive and assets buckets | Blog bucket, ledger, CloudFront invalidations |
 | PublisherFn | `AuraSecret`, ledger, zones table, archive and assets buckets | Blog bucket |
 | ResponderFn | `ConfluentSecret`, `AuraSecret`, `AnthropicApiKey`, `OwnerToken`, inbox and zones tables, assets bucket | Inbox table. Posts replies through `/v1/produce`. |
 | McpFn | Token hashes, `AuraSecret`, `OriginVerify`, zones table, ledger, assets bucket (presigned links) | |

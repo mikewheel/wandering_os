@@ -15,7 +15,7 @@ The trust policy accepts GitHub tokens with audience `sts.amazonaws.com` and one
 | `repo:<githubRepo>:ref:refs/heads/main` | Jobs on `main` with no GitHub environment (`flink-live-smoke.yml`) |
 | `repo:<githubRepo>:environment:prod` | Jobs with `environment: prod` (the `*-deploy.yml` workflows) |
 
-The repository name comes from the `githubRepo` context key. It must match the name in GitHub's tokens, which includes numeric ids. If the repository is renamed, follow [GETTING_STARTED §18.7](../../docs/GETTING_STARTED.md#187-github-actions-cannot-deploy).
+The repository name comes from the `githubRepo` context key. It must match the name in GitHub's tokens, `owner@id/name@id`. If deploys cannot sign in, follow [GETTING_STARTED §18.7](../../docs/GETTING_STARTED.md#187-github-actions-cannot-deploy).
 
 ## Permissions
 
@@ -23,7 +23,8 @@ The repository name comes from the `githubRepo` context key. It must match the n
 | --- | --- | --- |
 | `AssumeCdkBootstrapRoles` | Assume `cdk-*` roles | `cdk deploy`. CloudFormation changes resources through these roles. |
 | `ReadKafkaBootstrapParam` | Read `/wos/kafka/bootstrap` | Passing the broker address to `cdk deploy` |
-| `WebAndArtifactSync` | Read, write, delete and list any S3 bucket; create CloudFront invalidations | Uploading the site and the Flink JAR |
+| `WebAndArtifactSync` | Read, write, delete and list objects in the site and artifact buckets | Uploading the site and the Flink JAR |
+| `WebInvalidate` | Create CloudFront invalidations | Clearing the old site from the cache |
 | `FlinkAppControl` | Describe, update, start and stop the Flink application | `flink-deploy.yml`, `flink-live-smoke.yml` |
 | `FlinkLiveSmokeMetrics` | Read CloudWatch metrics | Detecting a crash loop in `flink-live-smoke.yml` |
 | `SmokeLedgerPollAndCleanup` | Get and delete ledger items | Post-deploy smoke test |
