@@ -4,6 +4,7 @@ import {
   pointInZone,
   pointInAnyZone,
   zoneVerdict,
+  STAY_ZONE_MARGIN_M,
   type PrivacyZone,
 } from '../src/index.js'
 
@@ -138,5 +139,58 @@ describe('zoneVerdict — mask-to-point vs drop', () => {
     // point must never be re-scrubbed into oblivion
     expect(zoneVerdict(42.36664, -71.06196, [westEnd]).kind).toBe('clear')
     expect(pointInAnyZone(42.36664, -71.06196, [westEnd])).toBe(true)
+  })
+})
+
+describe('zone margin (stays recorded at the edge of a zone)', () => {
+  const north = (lat: number, meters: number): number => lat + meters / 111_195
+
+  it('widens a circle by the margin', () => {
+    const lat = north(zone.center.lat, 600)
+    expect(pointInZone(lat, zone.center.lon, zone)).toBe(false)
+    expect(pointInZone(lat, zone.center.lon, zone, 199)).toBe(false)
+    expect(pointInZone(lat, zone.center.lon, zone, 201)).toBe(true)
+  })
+
+  it('widens a polygon by the distance to its nearest edge', () => {
+    // a square of about 222 m, closed and unclosed
+    const ring: [number, number][] = [[10, 0], [10.002, 0], [10.002, 0.002], [10, 0.002]]
+    const square = (polygon: [number, number][]): PrivacyZone => ({
+      id: 'z-square', name: 'square', kind: 'lodging', center: { lat: 0.001, lon: 10.001 }, radiusM: 400, polygon,
+    })
+    for (const polygon of [ring, [...ring, ring[0]!]]) {
+      // 100 m north of the middle of the top edge
+      expect(pointInZone(north(0.002, 100), 10.001, square(polygon), 99)).toBe(false)
+      expect(pointInZone(north(0.002, 100), 10.001, square(polygon), 101)).toBe(true)
+      // 100 m north and 100 m east of a corner: the corner is 141 m away
+      expect(pointInZone(north(0.002, 100), 10.002 + 100 / 111_195, square(polygon), 140)).toBe(false)
+      expect(pointInZone(north(0.002, 100), 10.002 + 100 / 111_195, square(polygon), 143)).toBe(true)
+      expect(pointInZone(0.001, 10.001, square(polygon), 1)).toBe(true)
+    }
+  })
+
+  it('tolerates a repeated vertex', () => {
+    const polygon: [number, number][] = [[10, 0], [10, 0], [10.002, 0], [10.002, 0.002]]
+    const repeated: PrivacyZone = { ...zone, id: 'z-repeat', polygon }
+    expect(pointInZone(0, 9.9995, repeated, 60)).toBe(true)
+    expect(pointInZone(0, 9.9995, repeated, 50)).toBe(false)
+  })
+
+  it('measures an edge in meters at high latitude', () => {
+    const polygon: [number, number][] = [[10, 60], [10.01, 60], [10.01, 60.01], [10, 60.01]]
+    const nordic: PrivacyZone = { ...zone, id: 'z-60', polygon }
+    // 0.002 degrees of longitude is 111 m at 60 degrees north
+    expect(pointInZone(60.005, 9.998, nordic, 105)).toBe(false)
+    expect(pointInZone(60.005, 9.998, nordic, 117)).toBe(true)
+  })
+
+  it('zoneVerdict drops or masks a point within the margin, and leaves the decoy alone', () => {
+    const lat = north(zone.center.lat, 400 + STAY_ZONE_MARGIN_M - 5)
+    expect(zoneVerdict(lat, zone.center.lon, [zone])).toEqual({ kind: 'clear' })
+    expect(zoneVerdict(lat, zone.center.lon, [zone], STAY_ZONE_MARGIN_M).kind).toBe('drop')
+    const decoy = { lat: north(zone.center.lat, 500), lon: zone.center.lon }
+    const masked = { ...zone, maskTo: decoy }
+    expect(zoneVerdict(lat, zone.center.lon, [masked], STAY_ZONE_MARGIN_M)).toMatchObject({ kind: 'mask', ...decoy })
+    expect(zoneVerdict(decoy.lat, decoy.lon, [masked], STAY_ZONE_MARGIN_M)).toEqual({ kind: 'clear' })
   })
 })

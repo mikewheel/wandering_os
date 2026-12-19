@@ -199,3 +199,39 @@ describe('geotagged content events through the scrub ("Include Location" capture
     expect(JSON.stringify(data)).not.toContain(String(inside.lat).slice(0, 12))
   })
 })
+
+describe('stays at the edge of a zone', () => {
+  // The app sends nothing from inside a zone, so a night in one is recorded at
+  // the last fix outside it.
+  const trip = 'test-scrub-edge-stay'
+  const atHotelDoor = pointAtMeters(430)
+  const acrossTown = pointAtMeters(1500)
+  const stay = (n: number, p: { lat: number; lon: number }) =>
+    makeEnvelope({
+      eventId: eid(n), type: 'stay', tripId: trip, createdAt: at(60 * n),
+      meta: { ...p, start: at(60 * n), end: at(60 * n + 3600), durationMin: 60 },
+    })
+  const envelopes = [
+    makeEnvelope({ eventId: eid(31), type: 'trip_start', tripId: trip, text: 'Edge', createdAt: at(0) }),
+    makeEnvelope({ eventId: eid(32), type: 'note', tripId: trip, text: 'by the door', createdAt: at(30), meta: atHotelDoor }),
+    stay(33, atHotelDoor),
+    stay(34, acrossTown),
+  ]
+
+  it('drop zone: the stay is left out, and other events there keep their place', async () => {
+    const snapshot = buildSnapshotFromEnvelopes(trip, envelopes)
+    expect(snapshot.stays).toHaveLength(2)
+    const { data } = await buildPublishedTrip(snapshot, [zone], async () => null)
+    expect(data.stays).toHaveLength(1)
+    expect(data.stays[0]!.coords[1]).toBeCloseTo(acrossTown.lat, 6)
+    expect(data.events.find((e) => e.id === eid(32))?.coords?.[1]).toBeCloseTo(atHotelDoor.lat, 6)
+  })
+
+  it('mask zone: the stay moves to the decoy', async () => {
+    const MASK = { lat: 37.7549, lon: -122.421 }
+    const snapshot = buildSnapshotFromEnvelopes(trip, envelopes)
+    const { data } = await buildPublishedTrip(snapshot, [{ ...zone, maskTo: MASK }], async () => null)
+    expect(data.stays.map((s) => s.coords)).toContainEqual([MASK.lon, MASK.lat])
+    expect(data.stays).toHaveLength(2)
+  })
+})

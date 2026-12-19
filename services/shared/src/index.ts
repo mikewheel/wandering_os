@@ -59,6 +59,7 @@ export {
   pointInZone,
   pointInAnyZone,
   zoneVerdict,
+  STAY_ZONE_MARGIN_M,
   type PrivacyZone,
   type ZoneVerdict,
 } from './zones.js'

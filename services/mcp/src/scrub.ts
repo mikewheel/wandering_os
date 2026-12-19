@@ -1,4 +1,4 @@
-import { zoneVerdict, type PrivacyZone } from '@wos/shared'
+import { STAY_ZONE_MARGIN_M, zoneVerdict, type PrivacyZone } from '@wos/shared'
 
 /**
  * Privacy scrubbing (PRD §7.3) — every tool output passes through here.
@@ -12,7 +12,9 @@ import { zoneVerdict, type PrivacyZone } from '@wos/shared'
  * (d) zones with `maskTo` relocate key-named coordinates to the mask target
  *     instead of dropping (West End → North Station). Anything that cannot be
  *     rewritten safely (aliased/anonymous numeric pairs) still drops — the
- *     scrub errs private.
+ *     scrub errs private;
+ * (e) a stay close to a zone counts as inside it, because time spent in a zone
+ *     is recorded at the last fix outside.
  *
  * 100% branch coverage is CI-enforced (PRD §15): bugs here are silent leaks.
  */
@@ -65,8 +67,11 @@ const plausibleLat = (n: number): boolean => n >= -90 && n <= 90
 const plausibleLon = (n: number): boolean => n >= -180 && n <= 180
 
 /** In-zone for scrub purposes: drop AND mask verdicts both count (mask targets don't). */
-const inScrubZone = (lat: number, lon: number, zones: PrivacyZone[]): boolean =>
-  zoneVerdict(lat, lon, zones).kind !== 'clear'
+const inScrubZone = (lat: number, lon: number, zones: PrivacyZone[], marginM: number): boolean =>
+  zoneVerdict(lat, lon, zones, marginM).kind !== 'clear'
+
+const marginOf = (record: Rec, marginM: number): number =>
+  record.type === 'stay' ? Math.max(marginM, STAY_ZONE_MARGIN_M) : marginM
 
 /**
  * §7.3(a)/(d): rewrite key-named coordinates at any depth. Mask zones relocate
@@ -78,18 +83,18 @@ const inScrubZone = (lat: number, lon: number, zones: PrivacyZone[]): boolean =>
  * rewritten — anonymous pairs can't be attributed safely and are left for the
  * drop check in `containsZoneCoord`, which stays the unweakened final gate.
  */
-export function rewriteZoneCoords<T>(value: T, zones: PrivacyZone[]): T {
+export function rewriteZoneCoords<T>(value: T, zones: PrivacyZone[], marginM = 0): T {
   if (Array.isArray(value)) {
-    return value.map((item) => rewriteZoneCoords(item, zones)) as unknown as T
+    return value.map((item) => rewriteZoneCoords(item, zones, marginM)) as unknown as T
   }
   if (!isRecord(value)) return value
   const out: Rec = {}
   for (const [key, item] of Object.entries(value)) {
-    out[key] = rewriteZoneCoords(item, zones)
+    out[key] = rewriteZoneCoords(item, zones, marginM)
   }
   const coord = coordOf(out)
   if (coord !== null) {
-    const verdict = zoneVerdict(coord.lat, coord.lon, zones)
+    const verdict = zoneVerdict(coord.lat, coord.lon, zones, marginOf(out, marginM))
     if (verdict.kind === 'mask') {
       if (typeof out.lat === 'number') out.lat = verdict.lat
       if (typeof out.lon === 'number') out.lon = verdict.lon
@@ -114,7 +119,7 @@ export function rewriteZoneCoords<T>(value: T, zones: PrivacyZone[]): T {
  * exfiltrate via arithmetic or string casts; query_graph protects against
  * accidental leakage by friendly agents, not adversarial queries.
  */
-function numericPairInZone(values: unknown[], zones: PrivacyZone[]): boolean {
+function numericPairInZone(values: unknown[], zones: PrivacyZone[], marginM: number): boolean {
   const nums = values.filter((item): item is number => typeof item === 'number')
   for (let i = 0; i < nums.length; i += 1) {
     const lat = nums[i]!
@@ -122,7 +127,7 @@ function numericPairInZone(values: unknown[], zones: PrivacyZone[]): boolean {
     for (let j = 0; j < nums.length; j += 1) {
       if (i === j) continue
       const lon = nums[j]!
-      if (plausibleLon(lon) && inScrubZone(lat, lon, zones)) return true
+      if (plausibleLon(lon) && inScrubZone(lat, lon, zones, marginM)) return true
     }
   }
   return false
@@ -134,17 +139,19 @@ function numericPairInZone(values: unknown[], zones: PrivacyZone[]): boolean {
  * the scrub errs private — a deeper pair is still a leak. Both key-named
  * pairs and same-container anonymous numeric pairs are checked.
  */
-export function containsZoneCoord(value: unknown, zones: PrivacyZone[]): boolean {
+export function containsZoneCoord(value: unknown, zones: PrivacyZone[], marginM = 0): boolean {
   const coord = coordOf(value)
-  if (coord !== null && inScrubZone(coord.lat, coord.lon, zones)) return true
+  if (coord !== null && inScrubZone(coord.lat, coord.lon, zones, marginOf(value as Rec, marginM))) {
+    return true
+  }
   if (Array.isArray(value)) {
-    if (numericPairInZone(value, zones)) return true
-    return value.some((item) => containsZoneCoord(item, zones))
+    if (numericPairInZone(value, zones, marginM)) return true
+    return value.some((item) => containsZoneCoord(item, zones, marginM))
   }
   if (isRecord(value)) {
     const values = Object.values(value)
-    if (numericPairInZone(values, zones)) return true
-    return values.some((item) => containsZoneCoord(item, zones))
+    if (numericPairInZone(values, zones, marginOf(value, marginM))) return true
+    return values.some((item) => containsZoneCoord(item, zones, marginM))
   }
   return false
 }
@@ -154,12 +161,13 @@ export function containsZoneCoord(value: unknown, zones: PrivacyZone[]): boolean
  * null out), drop what remains zone-interior (unattributable aliased pairs),
  * strip device keys from the survivors. `containsZoneCoord` stays in the
  * pipeline as the final gate: if a rewrite ever misses a key-named pair, the
- * row still drops rather than leaking.
+ * row still drops rather than leaking. Pass `marginM` for rows that may be
+ * stays without saying so.
  */
-export function scrubRows<T>(rows: T[], zones: PrivacyZone[]): T[] {
+export function scrubRows<T>(rows: T[], zones: PrivacyZone[], marginM = 0): T[] {
   return rows
-    .map((row) => rewriteZoneCoords(row, zones))
-    .filter((row) => !containsZoneCoord(row, zones))
+    .map((row) => rewriteZoneCoords(row, zones, marginM))
+    .filter((row) => !containsZoneCoord(row, zones, marginM))
     .map((row) => stripDeviceKeys(row))
 }
 

@@ -1,4 +1,4 @@
-import { localDayOf, type Logger, type PrivacyZone } from '@wos/shared'
+import { localDayOf, STAY_ZONE_MARGIN_M, type Logger, type PrivacyZone } from '@wos/shared'
 import type {
   DataJson,
   LiveJson,
@@ -73,7 +73,7 @@ export async function buildPublishedTrip(
     (fix) => [round6(fix.lon), round6(fix.lat)] as [number, number],
   )
 
-  const stays = scrubTrackPoints(snapshot.stays, zones).map((stay) => ({
+  const stays = scrubTrackPoints(snapshot.stays, zones, { marginM: STAY_ZONE_MARGIN_M }).map((stay) => ({
     coords: [round6(stay.lon), round6(stay.lat)] as [number, number],
     start: stay.start,
     end: stay.end,

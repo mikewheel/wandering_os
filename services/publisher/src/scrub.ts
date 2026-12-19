@@ -22,6 +22,8 @@ export interface ScrubTrackOptions {
    * must NOT collapse: two masked stays are still two distinct dwells.
    */
   collapseMaskRuns?: boolean
+  /** Treat points this close to a zone as inside it. */
+  marginM?: number
 }
 
 export function scrubTrackPoints<T extends LatLonPoint>(
@@ -33,7 +35,7 @@ export function scrubTrackPoints<T extends LatLonPoint>(
   const out: T[] = []
   let previousMasked: { lat: number; lon: number } | null = null
   for (const point of points) {
-    const verdict = zoneVerdict(point.lat, point.lon, zones)
+    const verdict = zoneVerdict(point.lat, point.lon, zones, opts.marginM)
     if (verdict.kind === 'drop') continue
     if (verdict.kind === 'clear') {
       out.push(point)
