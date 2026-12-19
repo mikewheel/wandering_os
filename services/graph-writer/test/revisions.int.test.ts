@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { haversineMeters, newSeq, type Envelope } from '@wos/shared'
-import { writeEnvelope, type WriterPorts } from '../src/writer.js'
+import { writeEnvelope, type TripState, type WriterPorts } from '../src/writer.js'
 import {
   dockerUp,
   eid,
@@ -294,6 +294,38 @@ describe.skipIf(!dockerUp && !external)('edits and deletes in the graph', () => 
       { ids: [eid(304_000), eid(304_001)] },
     )
     expect(rows).toEqual([{ id: eid(304_000), text: 'better' }])
+  })
+
+  // what `just replay --reset` does: clear the markers and positions, resend in receipt order
+  it.each([
+    ['kept', 306_000],
+    ['lost', 307_000],
+  ])('a replay gives the same trip when the graph was %s', async (graph, base) => {
+    const tripId = `test-rev-replay-${graph}`
+    const s = scenario(base, tripId)
+    const ports = h.makePorts()
+    const received = shuffled([...s.events, ...s.revisions], seededRandom(7)).map(stamp)
+    for (const env of received) await writeEnvelope(env, ports)
+    const before = await readTrip(h, tripId)
+    const state = await ports.ledger.getTripState(tripId)
+    const nonZero = () => [...ports.ledger.counts].filter(([, n]) => n !== 0).sort()
+    const counts = nonZero()
+
+    if (graph === 'lost') {
+      await h.graph.transaction(async (run) => {
+        await run(`MATCH (t:Trip {tripId:$tripId})-[:INCLUDES|COVERS]->(n) DETACH DELETE n`, { tripId })
+        await run(`MATCH (t:Trip {tripId:$tripId}) DETACH DELETE t`, { tripId })
+      })
+    }
+    ports.ledger.graphed.clear()
+    ports.ledger.counts.clear()
+    const kept = Object.entries(state!).filter(([key]) => !/^(first|last)(Event|Geo)/.test(key))
+    ports.ledger.trips.set(tripId, Object.fromEntries(kept) as unknown as TripState)
+
+    for (const env of received) await writeEnvelope(env, ports)
+    expect(await readTrip(h, tripId)).toEqual(before)
+    expect(await ports.ledger.getTripState(tripId)).toEqual(state)
+    expect(nonZero()).toEqual(counts)
   })
 
   it('never turns an edit into a bot job or a node', async () => {
