@@ -14,6 +14,10 @@ enum EventType: String, Codable, CaseIterable, Sendable {
     case tripStart
     case tripEnd
     case tripSummary
+    case tripPause
+    case tripResume
+    case eventEdit
+    case eventDelete
 
     var label: String {
         switch self {
@@ -29,6 +33,10 @@ enum EventType: String, Codable, CaseIterable, Sendable {
         case .tripStart: return "Trip start"
         case .tripEnd: return "Trip end"
         case .tripSummary: return "Trip summary"
+        case .tripPause: return "Trip paused"
+        case .tripResume: return "Trip resumed"
+        case .eventEdit: return "Edit"
+        case .eventDelete: return "Deletion"
         }
     }
 
@@ -46,6 +54,10 @@ enum EventType: String, Codable, CaseIterable, Sendable {
         case .tripStart: return "flag.fill"
         case .tripEnd: return "flag.pattern.checkered"
         case .tripSummary: return "text.book.closed"
+        case .tripPause: return "pause.circle"
+        case .tripResume: return "play.circle"
+        case .eventEdit: return "pencil"
+        case .eventDelete: return "trash"
         }
     }
 }

@@ -39,6 +39,10 @@ enum EnvelopeBuilder {
         case .tripStart: return "trip_start"
         case .tripEnd: return "trip_end"
         case .tripSummary: return "trip_summary"
+        case .tripPause: return "trip_pause"
+        case .tripResume: return "trip_resume"
+        case .eventEdit: return "event_edit"
+        case .eventDelete: return "event_delete"
         }
     }
 

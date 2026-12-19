@@ -33,6 +33,12 @@ final class Event {
     var sentAt: Date?
     /// Consecutive failed delivery attempts — drives exponential backoff (§4.4).
     var attemptCount: Int = 0
+    /// The server refused the event for good, so only a tap sends it again.
+    var isRejected: Bool = false
+
+    /// For an edit or deletion, the event it changes, as the Outbox names it.
+    /// Stays on the phone.
+    var revisionSummary: String?
 
     init(type: EventType,
          createdAt: Date = Date(),
@@ -75,6 +81,9 @@ extension Event {
     var metadataPretty: String { JSONValue.prettyJSON(metadata) }
 
     var hasBlob: Bool { blobFilename != nil }
+
+    /// False once the event is deleted, when its properties can no longer be read.
+    var isStored: Bool { modelContext != nil && !isDeleted }
 
     var isImage: Bool { blobMIMEType?.hasPrefix("image/") ?? false }
 

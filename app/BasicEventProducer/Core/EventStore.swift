@@ -8,6 +8,13 @@ import SwiftData
 @MainActor
 @Observable
 final class EventStore {
+    /// The trip recorded on a new event.
+    enum TripStamp {
+        case active
+        /// A given trip, or none.
+        case fixed(UUID?)
+    }
+
     let context: ModelContext
     @ObservationIgnored private let settings: AppSettings
     @ObservationIgnored private let trips: TripManager
@@ -25,6 +32,8 @@ final class EventStore {
                 text: String? = nil,
                 metadata: [String: JSONValue]? = nil,
                 streamSessionId: UUID? = nil,
+                tzOffsetMin: Int? = nil,
+                trip: TripStamp = .active,
                 blob: (data: Data, mimeType: String, fileExtension: String)? = nil) -> Event {
         var blobFilename: String?
         var blobMIME: String?
@@ -34,9 +43,11 @@ final class EventStore {
             blobBytes = written.byteCount
             blobMIME = blob.mimeType
         }
-        return insert(type: type, createdAt: createdAt, text: text, metadata: metadata,
-                      streamSessionId: streamSessionId,
-                      blobFilename: blobFilename, blobMIME: blobMIME, blobBytes: blobBytes)
+        let event = insert(type: type, createdAt: createdAt, text: text, metadata: metadata,
+                           streamSessionId: streamSessionId, tzOffsetMin: tzOffsetMin, trip: trip,
+                           blobFilename: blobFilename, blobMIME: blobMIME, blobBytes: blobBytes)
+        save()
+        return event
     }
 
     /// Create an event that adopts an already-recorded file (audio/video).
@@ -46,31 +57,40 @@ final class EventStore {
                 mimeType: String,
                 createdAt: Date = Date(),
                 text: String? = nil,
-                metadata: [String: JSONValue]? = nil) -> Event {
+                metadata: [String: JSONValue]? = nil,
+                tzOffsetMin: Int? = nil,
+                trip: TripStamp = .active) -> Event {
         var blobFilename: String?
         var blobBytes: Int?
         if let adopted = try? BlobStore.shared.adopt(fileAt: fileURL) {
             blobFilename = adopted.filename
             blobBytes = adopted.byteCount
         }
-        return insert(type: type, createdAt: createdAt, text: text, metadata: metadata,
-                      streamSessionId: nil,
-                      blobFilename: blobFilename, blobMIME: mimeType, blobBytes: blobBytes)
+        let event = insert(type: type, createdAt: createdAt, text: text, metadata: metadata,
+                           streamSessionId: nil, tzOffsetMin: tzOffsetMin, trip: trip,
+                           blobFilename: blobFilename, blobMIME: mimeType, blobBytes: blobBytes)
+        save()
+        return event
     }
 
     private func insert(type: EventType, createdAt: Date, text: String?,
-                        metadata: [String: JSONValue]?, streamSessionId: UUID?,
-                        blobFilename: String?, blobMIME: String?, blobBytes: Int?) -> Event {
+                        metadata: [String: JSONValue]?, streamSessionId: UUID? = nil,
+                        tzOffsetMin: Int? = nil, trip: TripStamp = .active,
+                        blobFilename: String? = nil, blobMIME: String? = nil, blobBytes: Int? = nil) -> Event {
         var meta = metadata ?? [:]
-        if settings.attachDeviceContext { meta["device"] = .object(DeviceContext.snapshot()) }
+        // An edit or deletion is not a capture, so the phone's state says nothing about it.
+        if settings.attachDeviceContext, !type.isRevision { meta["device"] = .object(DeviceContext.snapshot()) }
+        let tripId: UUID? = switch trip {
+        case .active: trips.activeTrip?.id
+        case .fixed(let id): id
+        }
         let event = Event(type: type, createdAt: createdAt, text: text,
                           metadata: meta.isEmpty ? nil : meta,
-                          tripId: trips.activeTrip?.id,
+                          tripId: tripId,
                           streamSessionId: streamSessionId,
-                          tzOffsetMin: EnvelopeBuilder.tzOffsetMinutes(at: createdAt),
+                          tzOffsetMin: tzOffsetMin ?? EnvelopeBuilder.tzOffsetMinutes(at: createdAt),
                           blobFilename: blobFilename, blobMIMEType: blobMIME, blobByteCount: blobBytes)
         context.insert(event)
-        save()
         return event
     }
 
@@ -98,16 +118,77 @@ final class EventStore {
         return (try? context.fetch(descriptor))?.first
     }
 
+    /// Events in any of these states, oldest first.
     func events(matching statuses: [EventStatus]) -> [Event] {
-        let wanted = Set(statuses.map(\.rawValue))
-        let descriptor = FetchDescriptor<Event>(sortBy: [SortDescriptor(\.createdAt)])
-        let all = (try? context.fetch(descriptor)) ?? []
-        return all.filter { wanted.contains($0.statusRaw) }
+        let wanted = statuses.map(\.rawValue)
+        let descriptor = FetchDescriptor<Event>(predicate: #Predicate { wanted.contains($0.statusRaw) },
+                                                sortBy: [SortDescriptor(\.createdAt)])
+        return (try? context.fetch(descriptor)) ?? []
     }
 
+    /// Remove the copy on this phone.
     func delete(_ event: Event) {
+        remove(event)
+        save()
+    }
+
+    private func remove(_ event: Event) {
         if let filename = event.blobFilename { BlobStore.shared.delete(filename) }
         context.delete(event)
+    }
+
+    // MARK: Edits and deletions after capture
+
+    /// Change an event's text, and the trip's name when the event is its
+    /// `trip_start`. Returns the `event_edit` queued for the server, or nil when
+    /// nothing changed or the server cannot have the event yet.
+    @discardableResult
+    func edit(_ event: Event, text: String) -> Event? {
+        let newText = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard event.type.canEditText, newText != event.text ?? "" else { return nil }
+        if event.type == .tripStart {
+            guard !newText.isEmpty else { return nil }
+            if let tripId = event.tripId { trips.renameTrip(tripId, to: newText) }
+        }
+        let revision = event.mayHaveReachedServer ? queueRevision(.eventEdit, of: event, text: newText) : nil
+        event.applyText(newText)
+        save()
+        return revision
+    }
+
+    /// Remove events from this phone and, for those the server may have, queue
+    /// the `event_delete` that removes them everywhere else. Trip starts and
+    /// ends are left alone. Returns what was queued.
+    @discardableResult
+    func deleteEverywhere(_ events: [Event]) -> [Event] {
+        var queued: [Event] = []
+        for event in events where event.type.canDelete {
+            if event.mayHaveReachedServer { queued.append(queueRevision(.eventDelete, of: event, text: nil)) }
+            remove(event)
+        }
+        save()
+        return queued
+    }
+
+    private func queueRevision(_ type: EventType, of target: Event, text: String?) -> Event {
+        let revision = insert(type: type, createdAt: Date(), text: text,
+                              metadata: ["targetEventId": .string(target.id.uuidString.lowercased())],
+                              trip: .fixed(target.tripId))
+        let taken = target.createdAt.formatted(date: .abbreviated, time: .shortened)
+        revision.revisionSummary = "\(target.type.label) from \(taken)"
+        return revision
+    }
+
+    /// Forget edits and deletions the server has accepted. Runs at launch,
+    /// before any view can hold one.
+    func removeDeliveredRevisions() {
+        let sent = EventStatus.sent.rawValue
+        let edit = EventType.eventEdit.rawValue
+        let delete = EventType.eventDelete.rawValue
+        let delivered = FetchDescriptor<Event>(predicate: #Predicate {
+            $0.statusRaw == sent && ($0.typeRaw == edit || $0.typeRaw == delete)
+        })
+        for event in (try? context.fetch(delivered)) ?? [] { remove(event) }
         save()
     }
 }
