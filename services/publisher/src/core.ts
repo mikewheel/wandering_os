@@ -16,6 +16,12 @@ import {
 } from './tripsIndex.js'
 import { atlasTripEntryFrom, parseAtlas, updateAtlas, upsertAtlasTrip } from './atlas.js'
 import { tripAssetDir, type AssetStore } from './assets.js'
+import {
+  buildWithRevisions,
+  deletedAssetKeys,
+  reviseSnapshot,
+  type RevisionLoader,
+} from './revisions.js'
 import type { SnapshotEvent, TripSnapshot, TripSource } from './source.js'
 
 /** Where a trip publishes inside the web bucket. */
@@ -152,6 +158,8 @@ export interface WebWriter {
   getJson(key: string): Promise<unknown>
   /** delete every object under `prefix`; returns how many were removed */
   deletePrefix(prefix: string): Promise<number>
+  /** delete these keys; a key that does not exist is fine */
+  deleteKeys(keys: string[]): Promise<void>
   /**
    * `getJson` plus the version tag a conditional write needs. `null` when the
    * object is absent; `body: null` with a real etag when the object exists
@@ -188,6 +196,12 @@ export interface PublishPorts {
    * or re-expose an owner-hidden trip on the public atlas.
    */
   isTripHidden?: (tripId: string) => Promise<boolean>
+  /**
+   * Edits and deletes from the ledger, applied over the snapshot because the
+   * graph-writer may still be behind. Absent in environments without a ledger
+   * table; a failing read fails the publish.
+   */
+  loadRevisions?: RevisionLoader
   log?: Logger
 }
 
@@ -237,6 +251,10 @@ export type PublishOutcome = PublishResult | HiddenTripResult
  * read throws and fails the whole publish (fail CLOSED — the ESM/CLI retries);
  * it must never silently proceed as visible, or a transient throttle could
  * re-expose an owner-hidden trip.
+ *
+ * Edits and deletes are read from the ledger the same way, before and after
+ * the build. The photos of deleted events leave the web bucket once the new
+ * data.json no longer names them.
  */
 export async function publishTrip(
   tripId: string,
@@ -280,17 +298,23 @@ export async function publishTrip(
   const snapshot = await ports.source.load(tripId)
   const zones = await ports.loadZones()
 
-  let assetsPublished = 0
-  const { data, live } = await buildPublishedTrip(
-    snapshot,
-    zones,
-    async (event) => {
-      const asset = await ports.assets.publishPhoto(tripAssetDir(tripId), event.id, event.s3Key!)
-      if (asset !== null) assetsPublished += 1
-      return asset
-    },
-    opts,
+  const assetDir = tripAssetDir(tripId)
+  // each photo is encoded once, however often the page is rebuilt
+  const encoded = new Map<string, Promise<PublishedAsset | null>>()
+  const publishAsset = (event: SnapshotEvent): Promise<PublishedAsset | null> => {
+    const asset =
+      encoded.get(event.id) ?? ports.assets.publishPhoto(assetDir, event.id, event.s3Key!)
+    encoded.set(event.id, asset)
+    return asset
+  }
+  const {
+    result: { data, live },
+    revisions,
+  } = await buildWithRevisions(
+    async () => (ports.loadRevisions ? ports.loadRevisions(tripId) : new Map()),
+    (current) => buildPublishedTrip(reviseSnapshot(snapshot, current), zones, publishAsset, opts),
   )
+  const assetsPublished = data.events.filter((event) => event.asset !== null).length
 
   // Re-check before writing: an unpublish issued during the minutes-long
   // build above must win — otherwise this publish would silently resurrect
@@ -302,6 +326,8 @@ export async function publishTrip(
   const liveKey = liveKeyFor(tripId)
   await ports.writer.putJson(dataKey, data, DATA_JSON_CACHE)
   await ports.writer.putJson(liveKey, live, LIVE_JSON_CACHE)
+  const purge = deletedAssetKeys(assetDir, revisions)
+  if (purge.length > 0) await ports.writer.deleteKeys(purge)
 
   // Keep the friend-facing trip listing current on EVERY publish (both
   // cadences run through here). Read-modify-write on S3 is not atomic, but a

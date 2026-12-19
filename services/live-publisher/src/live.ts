@@ -2,12 +2,15 @@ import {
   createLogger,
   decodeKafkaEvent,
   envelopeSchema,
+  revisionOf,
   type Logger,
 } from '@wos/shared'
 import {
+  ATLAS_ASSET_DIR,
   PUBLISHED_EVENT_TYPES,
   publishAtlasStrays,
   publishTrip,
+  tripAssetDir,
   type BuildOptions,
   type PublishPorts,
   type StraySource,
@@ -38,6 +41,11 @@ export interface LivePublisherDeps {
   /** untripped events for the atlas strays (graph primary, archive fallback) */
   strays: StraySource
   markers: MarkerStore
+  /**
+   * Drop a deleted event's photos from the CDN, which caches them for a year.
+   * The same reference must not start a second invalidation.
+   */
+  invalidate: (path: string, reference: string) => Promise<void>
   debounceSec: number
   now?: () => Date
   log?: Logger
@@ -48,6 +56,9 @@ interface TouchedTrip {
   hasEnd: boolean
   endedAt?: string
   stats?: LiveStatsRecord
+  revised: boolean
+  /** targets of the event_delete records in this batch */
+  deleted: string[]
 }
 
 /**
@@ -67,6 +78,10 @@ interface TouchedTrip {
  * `pendingSince` flag on the atlas marker, flushed by the next invocation
  * past the window).
  *
+ * event_edit and event_delete bypass the debounce for trips and atlas alike:
+ * no later event may follow them, and removed content must leave the page at
+ * once.
+ *
  * Idempotency (§5.5): regeneration is a pure overwrite of the same keys from
  * the source of truth, so duplicate delivery is a no-op — a redelivered batch
  * either lands inside the debounce window (skipped) or rewrites identical
@@ -75,15 +90,20 @@ interface TouchedTrip {
 export function createLivePublisherHandler(deps: LivePublisherDeps) {
   const log = deps.log ?? defaultLog
   const now = deps.now ?? (() => new Date())
+  const invalidatePhotos = async (pageDir: string, eventIds: string[]): Promise<void> => {
+    for (const id of new Set(eventIds)) {
+      await deps.invalidate(`/${pageDir}/assets/${id}*`, `delete-${id}`)
+    }
+  }
 
   return async (event: unknown): Promise<void> => {
     const records = decodeKafkaEvent(event as Parameters<typeof decodeKafkaEvent>[0])
     const touched = new Map<string, TouchedTrip>()
-    let atlasTouched = false
+    const atlas = { touched: false, revised: false, deleted: [] as string[] }
     const touch = (tripId: string): TouchedTrip => {
       let entry = touched.get(tripId)
       if (!entry) {
-        entry = { hasStart: false, hasEnd: false }
+        entry = { hasStart: false, hasEnd: false, revised: false, deleted: [] }
         touched.set(tripId, entry)
       }
       return entry
@@ -108,11 +128,18 @@ export function createLivePublisherHandler(deps: LivePublisherDeps) {
       }
       // anything else must be an envelope; poison throws → ESM retry → DLT
       const envelope = envelopeSchema.parse(parsed)
+      const revision = revisionOf(envelope)
+      if (revision) {
+        const entry = envelope.tripId === null ? atlas : touch(envelope.tripId)
+        entry.revised = true
+        if (revision.kind === 'delete') entry.deleted.push(revision.targetEventId)
+        continue
+      }
       if (envelope.tripId === null) {
         // Untripped strays publish onto the homepage atlas (§9.7): schedule a
         // debounced regeneration of the strays half. Non-whitelisted types
         // can never change the atlas, so they schedule nothing.
-        if (PUBLISHED_TYPE_SET.has(envelope.type)) atlasTouched = true
+        if (PUBLISHED_TYPE_SET.has(envelope.type)) atlas.touched = true
         continue
       }
       const entry = touch(envelope.tripId)
@@ -126,7 +153,7 @@ export function createLivePublisherHandler(deps: LivePublisherDeps) {
     for (const [tripId, entry] of touched) {
       const marker = (await deps.markers.get(tripId)) ?? {}
       const mergedStats = newestStats(marker.stats, entry.stats)
-      const bypass = entry.hasStart || entry.hasEnd
+      const bypass = entry.hasStart || entry.hasEnd || entry.revised
       const nowMs = now().getTime()
       const lastMs =
         marker.lastPublishedAt !== undefined ? Date.parse(marker.lastPublishedAt) : undefined
@@ -162,6 +189,7 @@ export function createLivePublisherHandler(deps: LivePublisherDeps) {
           : {}),
       }
       const result = await publishTrip(tripId, deps.publish, opts)
+      await invalidatePhotos(tripAssetDir(tripId), entry.deleted)
       if (result.status === 'hidden') {
         // Takedown overlay (UNPUBLISH plan): the core already deleted any
         // residual trips/<id>/* objects and wrote nothing. Capture continues
@@ -203,13 +231,13 @@ export function createLivePublisherHandler(deps: LivePublisherDeps) {
     // elapsed.
     const atlasMarker = (await deps.markers.getAtlas()) ?? {}
     const pending = atlasMarker.pendingSince !== undefined
-    if (atlasTouched || pending) {
+    if (atlas.touched || atlas.revised || pending) {
       const nowMs = now().getTime()
       const lastMs =
         atlasMarker.lastPublishedAt !== undefined
           ? Date.parse(atlasMarker.lastPublishedAt)
           : undefined
-      if (lastMs !== undefined && nowMs - lastMs < deps.debounceSec * 1000) {
+      if (!atlas.revised && lastMs !== undefined && nowMs - lastMs < deps.debounceSec * 1000) {
         if (!pending) {
           await deps.markers.putAtlas({
             ...atlasMarker,
@@ -229,8 +257,10 @@ export function createLivePublisherHandler(deps: LivePublisherDeps) {
           loadZones: deps.publish.loadZones,
           assets: deps.publish.assets,
           writer: deps.publish.writer,
+          loadRevisions: deps.publish.loadRevisions,
           log,
         })
+        await invalidatePhotos(ATLAS_ASSET_DIR, atlas.deleted)
         // The full-item put deliberately drops pendingSince — the flush
         // happened, so the trailing-edge flag is spent.
         await deps.markers.putAtlas({ lastPublishedAt: new Date(nowMs).toISOString() })

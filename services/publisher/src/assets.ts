@@ -79,6 +79,12 @@ const thumbFor = (eventId: string): string => `assets/${eventId}.thumb.jpg`
 export const assetKeyFor = (pageDir: string, relative: string): string =>
   `${pageDir}/${relative}`
 
+/** Both variants of one photo in the web bucket. */
+export const assetKeysFor = (pageDir: string, eventId: string): string[] => [
+  assetKeyFor(pageDir, srcFor(eventId)),
+  assetKeyFor(pageDir, thumbFor(eventId)),
+]
+
 /** A trip page's directory in the web bucket. */
 export const tripAssetDir = (tripId: string): string => `trips/${tripId}`
 

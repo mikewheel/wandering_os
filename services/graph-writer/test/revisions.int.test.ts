@@ -204,7 +204,7 @@ describe.skipIf(!dockerUp && !external)('edits and deletes in the graph', () => 
       ...ports,
       ledger: {
         ...ports.ledger,
-        setTripPointers: async () => {
+        replaceRecomputed: async () => {
           throw new Error('crash')
         },
       },
@@ -261,6 +261,24 @@ describe.skipIf(!dockerUp && !external)('edits and deletes in the graph', () => 
     expect(state?.lastEventId).toBeUndefined()
     expect(state?.lastGeoEventId).toBeUndefined()
     expect(state?.firstEventId).toBeUndefined()
+  })
+
+  it('deleting a summary takes it off the trip and falls back to an earlier one', async () => {
+    const tripId = 'test-rev-summary'
+    const ports = h.makePorts()
+    const summary = (n: number, text: string, minute: number) =>
+      makeEnvelope({ eventId: eid(n), type: 'trip_summary', tripId, text, createdAt: at(minute) })
+    await writeEnvelope(stamp(summary(303_100, 'first', 1)), ports)
+    await writeEnvelope(stamp(summary(303_101, 'second', 2)), ports)
+    const summaryNow = async () => [
+      (await readTrip(h, tripId)).trip[0]!.summary,
+      (await ports.ledger.getTripState(tripId))?.summary,
+    ]
+    expect(await summaryNow()).toEqual(['second', 'second'])
+    await writeEnvelope(stamp(del(303_102, tripId, eid(303_101))), ports)
+    expect(await summaryNow()).toEqual(['first', 'first'])
+    await writeEnvelope(stamp(del(303_103, tripId, eid(303_100))), ports)
+    expect(await summaryNow()).toEqual([null, undefined])
   })
 
   it('edits and deletes untripped events', async () => {

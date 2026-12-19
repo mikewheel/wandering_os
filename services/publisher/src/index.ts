@@ -56,6 +56,7 @@ export {
 } from './source.js'
 export {
   assetKeyFor,
+  assetKeysFor,
   createS3AssetStore,
   renderAssetVariants,
   tripAssetDir,
@@ -80,6 +81,7 @@ export {
   type PublishedTripFiles,
   type WebWriter,
 } from './core.js'
+export { type RevisionLoader, type Revisions } from './revisions.js'
 export {
   TRIPS_INDEX_CACHE,
   TRIPS_INDEX_KEY,

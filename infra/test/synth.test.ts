@@ -650,6 +650,19 @@ describe('CI smoke permissions (PRD §15 post-deploy smoke)', () => {
 })
 
 describe('public MCP endpoint output (CI smoke target)', () => {
+  it('the live publisher can drop deleted photos from this distribution only', () => {
+    const functions = templates.web!.findResources('AWS::Lambda::Function', {
+      Properties: { Environment: { Variables: { WOS_DEBOUNCE_SEC: Match.anyValue() } } },
+    })
+    const [fn] = Object.values(functions)
+    expect(Object.keys(fn!.Properties.Environment.Variables)).toContain('WOS_DISTRIBUTION_ID')
+    const statements = Object.values(templates.web!.findResources('AWS::IAM::Policy'))
+      .flatMap((policy) => policy.Properties.PolicyDocument.Statement as { Action: unknown; Resource: unknown }[])
+      .filter((statement) => JSON.stringify(statement.Action).includes('cloudfront:CreateInvalidation'))
+    expect(statements).toHaveLength(1)
+    expect(JSON.stringify(statements[0]!.Resource)).toContain('distribution/')
+  })
+
   it('WosWebStack exports the CloudFront /mcp URL, not the origin-locked Function URL', () => {
     const outputs = templates.web!.toJSON().Outputs as Record<string, { Value: unknown }>
     const mcp = outputs.McpPublicUrl

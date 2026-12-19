@@ -9,7 +9,7 @@ import {
 } from '@wos/shared'
 import { anchorToNearestFix } from './anchors.js'
 import { labelForType } from './labels.js'
-import type { TripPointers, WriterPorts } from './writer.js'
+import type { RecomputedTrip, WriterPorts } from './writer.js'
 
 interface Target {
   type: CanonicalType
@@ -21,7 +21,7 @@ interface Target {
 interface DeleteOutcome {
   refused?: boolean
   type?: CanonicalType
-  pointers?: TripPointers
+  recomputed?: RecomputedTrip
 }
 
 interface ChainEnd {
@@ -111,12 +111,12 @@ async function deleteTarget(
       await removeNode(run, eventId)
     }
     // Recomputed even when the node is already gone: a crash after the graph
-    // transaction leaves the ledger pointing at a node that no longer exists.
-    return { pointers: await readPointers(run, tripId), type }
+    // transaction leaves the ledger pointing to a node that no longer exists.
+    return { recomputed: await recomputeTrip(run, tripId), type }
   })
   if (outcome.refused) return false
   if (tripId !== null) {
-    if (outcome.pointers) await ports.ledger.setTripPointers(tripId, outcome.pointers)
+    if (outcome.recomputed) await ports.ledger.replaceRecomputed(tripId, outcome.recomputed)
     if (outcome.type) await ports.ledger.incrementTripCount(tripId, labelForType(outcome.type), -1)
   }
   return true
@@ -189,7 +189,7 @@ async function removeEmptyDay(run: RunFn, eventId: string): Promise<void> {
   await run(`MATCH (d:Day {key:$key}) DETACH DELETE d`, { key: day.key })
 }
 
-async function readPointers(run: RunFn, tripId: string): Promise<TripPointers> {
+async function recomputeTrip(run: RunFn, tripId: string): Promise<RecomputedTrip> {
   const edgeOfTrip = async (order: 'ASC' | 'DESC', geoOnly: boolean) => {
     const [row] = await run(
       `MATCH (t:Trip {tripId:$tripId})-[:INCLUDES]->(e:Event)
@@ -200,6 +200,18 @@ async function readPointers(run: RunFn, tripId: string): Promise<TripPointers> {
     )
     return row as { eventId: string; t: number; seq: string | null; lat: number; lon: number } | undefined
   }
+  const [summary] = await run(
+    `MATCH (t:Trip {tripId:$tripId})-[:INCLUDES]->(e:Event {type:'trip_summary'})
+     RETURN e.text AS text ORDER BY e.t DESC, e.seq DESC LIMIT 1`,
+    { tripId },
+  )
+  const summaryText = summary && ((summary.text as string | null) ?? '')
+  await run(
+    summaryText === undefined
+      ? `MATCH (t:Trip {tripId:$tripId}) REMOVE t.summary`
+      : `MATCH (t:Trip {tripId:$tripId}) SET t.summary = $summaryText`,
+    { tripId, summaryText: summaryText ?? null },
+  )
   const last = await edgeOfTrip('DESC', false)
   const lastGeo = await edgeOfTrip('DESC', true)
   const first = await edgeOfTrip('ASC', false)
@@ -215,5 +227,6 @@ async function readPointers(run: RunFn, tripId: string): Promise<TripPointers> {
     firstEventId: first?.eventId,
     firstEventT: first?.t,
     firstEventSeq: first && (first.seq ?? ''),
+    summary: summaryText,
   }
 }

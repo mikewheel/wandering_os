@@ -1,0 +1,113 @@
+import { canDelete, canEditText, haversineMeters, type EventRevision } from '@wos/shared'
+import { assetKeysFor } from './assets.js'
+import {
+  nearestFix,
+  type SnapshotEvent,
+  type StrayEvent,
+  type TripSnapshot,
+} from './source.js'
+
+export type Revisions = ReadonlyMap<string, EventRevision>
+
+/** Reads the merged edits and deletes of one trip, or of untripped events when tripId is null. */
+export type RevisionLoader = (tripId: string | null) => Promise<Revisions>
+
+/** How often a publish starts over because an edit or delete arrived while it was building. */
+export const REVISION_ATTEMPTS = 5
+
+/**
+ * Build from the current edits and deletes, then check that none arrived
+ * meanwhile. Encoding photos takes minutes, and a page built before a delete
+ * must not overwrite the one published after it.
+ */
+export async function buildWithRevisions<T>(
+  load: () => Promise<Revisions>,
+  build: (revisions: Revisions) => Promise<T>,
+): Promise<{ result: T; revisions: Revisions }> {
+  let revisions = await load()
+  for (let attempt = 0; attempt < REVISION_ATTEMPTS; attempt += 1) {
+    const result = await build(revisions)
+    const latest = await load()
+    if (sameRevisions(revisions, latest)) return { result, revisions }
+    revisions = latest
+  }
+  throw new Error(`revisions kept changing during ${REVISION_ATTEMPTS} builds`)
+}
+
+function sameRevisions(a: Revisions, b: Revisions): boolean {
+  if (a.size !== b.size) return false
+  for (const [id, revision] of a) {
+    const other = b.get(id)
+    if (!other || other.deleted !== revision.deleted || other.text !== revision.text) return false
+  }
+  return true
+}
+
+function reviseRow<T extends Pick<StrayEvent, 'id' | 'type' | 'text'>>(
+  row: T,
+  revisions: Revisions,
+): T | null {
+  const revision = revisions.get(row.id)
+  if (!revision) return row
+  if (revision.deleted && canDelete(row.type)) return null
+  if (revision.text === undefined || !canEditText(row.type)) return row
+  if (row.type === 'trip_start' && revision.text.trim() === '') return row
+  return { ...row, text: revision.text === '' ? null : revision.text }
+}
+
+const reviseRows = <T extends Pick<StrayEvent, 'id' | 'type' | 'text'>>(
+  rows: T[],
+  revisions: Revisions,
+): T[] =>
+  rows.flatMap((row) => {
+    const revised = reviseRow(row, revisions)
+    return revised ? [revised] : []
+  })
+
+export const reviseStrays = (rows: StrayEvent[], revisions: Revisions): StrayEvent[] =>
+  reviseRows(rows, revisions)
+
+/** The snapshot with edits and deletes applied that the graph may not have yet. */
+export function reviseSnapshot(snapshot: TripSnapshot, revisions: Revisions): TripSnapshot {
+  if (revisions.size === 0) return snapshot
+  const isDeleted = (id: string | null | undefined): boolean =>
+    id != null && revisions.get(id)?.deleted === true
+
+  const track = snapshot.track.filter((fix) => !isDeleted(fix.id))
+  const replace = (event: SnapshotEvent): SnapshotEvent => {
+    if (!isDeleted(event.anchorId)) return event
+    const anchor = nearestFix(track, Date.parse(event.t))
+    return { ...event, lat: anchor?.lat ?? null, lon: anchor?.lon ?? null, anchorId: anchor?.id }
+  }
+  const events = reviseRows(snapshot.events, revisions).map(replace)
+
+  const gone = new Set<string>()
+  for (const { id } of snapshot.track) if (id !== undefined && isDeleted(id)) gone.add(id)
+  const kept = new Set(events.map((event) => event.id))
+  for (const { id } of snapshot.events) if (!kept.has(id)) gone.add(id)
+
+  const start = events.find((event) => event.type === 'trip_start')
+  const summary = events.find((event) => event.type === 'trip_summary')
+  const hadSummary = snapshot.events.some((event) => event.type === 'trip_summary')
+  return {
+    ...snapshot,
+    name: start && revisions.has(start.id) ? start.text : snapshot.name,
+    summary: hadSummary ? (summary?.text ?? null) : snapshot.summary,
+    track,
+    trackMeters:
+      track.length === snapshot.track.length
+        ? snapshot.trackMeters
+        : track.reduce((meters, fix, i) => {
+            const previous = track[i - 1]
+            return previous
+              ? meters + haversineMeters(previous.lat, previous.lon, fix.lat, fix.lon)
+              : meters
+          }, 0),
+    events,
+    totalEvents: snapshot.totalEvents - gone.size,
+  }
+}
+
+/** Web-bucket keys of every photo a deleted event may have published under `pageDir`. */
+export const deletedAssetKeys = (pageDir: string, revisions: Revisions): string[] =>
+  [...revisions].flatMap(([id, revision]) => (revision.deleted ? assetKeysFor(pageDir, id) : []))

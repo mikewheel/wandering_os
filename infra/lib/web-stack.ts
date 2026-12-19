@@ -284,8 +284,15 @@ export class WebStack extends Stack {
       environment: {
         ...environment, // includes WOS_LEDGER_TABLE — TRIP#<id>/PUBLISH marker + visibility
         WOS_DEBOUNCE_SEC: '45', // §16.7 #2 kill-switch lever: raise to 300 under load
+        WOS_DISTRIBUTION_ID: this.distribution.distributionId, // deleted photos leave the CDN
       },
     })
+    this.livePublisherFn.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ['cloudfront:CreateInvalidation'],
+        resources: [this.distribution.distributionArn],
+      }),
+    )
     this.blogBucket.grantReadWrite(this.livePublisherFn) // read = skipExisting asset HEADs
     this.blogBucket.grantDelete(this.livePublisherFn) // visibility guard residual sweep
     props.core.assetsBucket.grantRead(this.livePublisherFn)

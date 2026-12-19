@@ -1,10 +1,10 @@
 import { GetCommand, UpdateCommand, type DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb'
 import { createLogger } from '@wos/shared'
-import type { TripPointers, TripState, WriterLedger } from './writer.js'
+import type { RecomputedTrip, TripState, WriterLedger } from './writer.js'
 
 const log = createLogger('graph-writer')
 
-const POINTERS: readonly (keyof TripPointers)[] = [
+const RECOMPUTED: readonly (keyof RecomputedTrip)[] = [
   'lastEventId',
   'lastEventT',
   'lastEventSeq',
@@ -16,6 +16,7 @@ const POINTERS: readonly (keyof TripPointers)[] = [
   'firstEventId',
   'firstEventT',
   'firstEventSeq',
+  'summary',
 ]
 
 /**
@@ -93,9 +94,9 @@ export function createDdbWriterLedger(ddb: DynamoDBDocumentClient, table: string
       )
     },
 
-    async setTripPointers(tripId, pointers) {
-      const present = POINTERS.filter((key) => pointers[key] !== undefined)
-      const absent = POINTERS.filter((key) => pointers[key] === undefined)
+    async replaceRecomputed(tripId, recomputed) {
+      const present = RECOMPUTED.filter((key) => recomputed[key] !== undefined)
+      const absent = RECOMPUTED.filter((key) => recomputed[key] === undefined)
       const expression = [
         present.length > 0 ? `SET ${present.map((key) => `${key} = :${key}`).join(', ')}` : '',
         absent.length > 0 ? `REMOVE ${absent.join(', ')}` : '',
@@ -108,7 +109,7 @@ export function createDdbWriterLedger(ddb: DynamoDBDocumentClient, table: string
           ...(present.length > 0
             ? {
                 ExpressionAttributeValues: Object.fromEntries(
-                  present.map((key) => [`:${key}`, pointers[key]]),
+                  present.map((key) => [`:${key}`, recomputed[key]]),
                 ),
               }
             : {}),
@@ -160,10 +161,11 @@ export function createMemoryWriterLedger(): WriterLedger & {
       }
       trips.set(changes.tripId, structuredClone(existing))
     },
-    async setTripPointers(tripId, pointers) {
+    async replaceRecomputed(tripId, recomputed) {
       const state = { ...(trips.get(tripId) ?? { tripId }) }
-      for (const key of POINTERS) delete state[key]
-      trips.set(tripId, { ...state, ...JSON.parse(JSON.stringify(pointers)) as TripPointers })
+      for (const key of RECOMPUTED) delete state[key]
+      const present = JSON.parse(JSON.stringify(recomputed)) as RecomputedTrip
+      trips.set(tripId, { ...state, ...present })
     },
     async incrementTripCount(tripId, label, by = 1) {
       const key = `${tripId}/${label}`

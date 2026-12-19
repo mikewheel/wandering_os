@@ -2,6 +2,7 @@ import { S3Client } from '@aws-sdk/client-s3'
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb'
 import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb'
 import {
+  createDdbRevisionStore,
   createGraphClient,
   createLogger,
   graphConfigFromEnv,
@@ -66,7 +67,10 @@ export function portsFromEnv(env: Record<string, string | undefined> = process.e
     // WOS_LEDGER_TABLE; the guard is optional only so ledger-less CLI
     // environments keep working.
     ...(env.WOS_LEDGER_TABLE
-      ? { isTripHidden: createDdbVisibilityLoader(ddb, env.WOS_LEDGER_TABLE) }
+      ? {
+          isTripHidden: createDdbVisibilityLoader(ddb, env.WOS_LEDGER_TABLE),
+          loadRevisions: createDdbRevisionStore(ddb, env.WOS_LEDGER_TABLE).list,
+        }
       : {}),
     log,
   }

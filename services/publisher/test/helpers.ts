@@ -80,6 +80,9 @@ export function memoryWebWriter(): MemoryWebWriter {
       }
       return removed
     },
+    async deleteKeys(keys) {
+      for (const key of keys) files.delete(key)
+    },
     async getJsonWithEtag(key) {
       if (!files.has(key)) return null
       return { body: structuredClone(files.get(key)), etag: String(versions.get(key)) }

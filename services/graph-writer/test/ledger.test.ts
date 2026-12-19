@@ -58,8 +58,8 @@ describe('markGraphed zombie-row guard', () => {
 })
 
 describe('trip state writes', () => {
-  it('replaces every pointer, removing the ones that no longer exist', async () => {
-    await makeLedger().setTripPointers('trip-1', {
+  it('replaces every recomputed field, removing the ones that no longer exist', async () => {
+    await makeLedger().replaceRecomputed('trip-1', {
       lastEventId: 'e1',
       lastEventT: 5,
       lastEventSeq: '',
@@ -72,12 +72,12 @@ describe('trip state writes', () => {
     expect(update.UpdateExpression).toBe(
       'SET lastEventId = :lastEventId, lastEventT = :lastEventT, lastEventSeq = :lastEventSeq, ' +
         'firstEventId = :firstEventId, firstEventT = :firstEventT, firstEventSeq = :firstEventSeq ' +
-        'REMOVE lastGeoEventId, lastGeoEventT, lastGeoEventSeq, lastGeoLat, lastGeoLon',
+        'REMOVE lastGeoEventId, lastGeoEventT, lastGeoEventSeq, lastGeoLat, lastGeoLon, summary',
     )
   })
 
   it('only removes when the trip has no events left', async () => {
-    await makeLedger().setTripPointers('trip-1', {})
+    await makeLedger().replaceRecomputed('trip-1', {})
     const update = ddbMock.commandCalls(UpdateCommand)[0]!.args[0].input
     expect(update.UpdateExpression).toMatch(/^REMOVE lastEventId, /)
     expect(update.ExpressionAttributeValues).toBeUndefined()

@@ -31,6 +31,11 @@ export interface TripPointers {
   firstEventSeq?: string
 }
 
+/** Everything a delete recomputes from the graph. */
+export interface RecomputedTrip extends TripPointers {
+  summary?: string
+}
+
 /** Chain pointers + trip window kept in the ledger (PRD §5.7) so the live-capture fast path needs no graph reads. */
 export interface TripState extends TripPointers {
   tripId: string
@@ -53,8 +58,8 @@ export interface WriterLedger {
    * value read earlier. Counts are atomic ADDs.
    */
   updateTripState(changes: TripState): Promise<void>
-  /** Replace every pointer; an undefined one is removed. Used after a delete. */
-  setTripPointers(tripId: string, pointers: TripPointers): Promise<void>
+  /** Replace every recomputed field; an undefined one is removed. Used after a delete. */
+  replaceRecomputed(tripId: string, recomputed: RecomputedTrip): Promise<void>
   /**
    * Atomic per-label counter. Stays arrive on the derived topic concurrently
    * with the events topic; an atomic ADD keeps them from racing the
