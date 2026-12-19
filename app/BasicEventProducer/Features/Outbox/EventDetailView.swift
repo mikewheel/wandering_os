@@ -4,9 +4,18 @@ import MapKit
 
 struct EventDetailView: View {
     @Environment(EventProducer.self) private var producer
+    @Environment(\.dismiss) private var dismiss
     @Bindable var event: Event
 
+    @State private var isEditing = false
+    @State private var pendingDeletion: PendingDeletion?
+
     var body: some View {
+        // The screen stays up briefly after its event is deleted.
+        if event.isStored { details } else { Color.clear }
+    }
+
+    private var details: some View {
         List {
             if let coordinate = event.coordinate {
                 Section {
@@ -21,8 +30,11 @@ struct EventDetailView: View {
                 }
             }
 
-            Section("Event") {
+            Section {
                 LabeledContent("Type", value: event.type.label)
+                if let target = event.revisionSummary {
+                    LabeledContent("Changes", value: target)
+                }
                 LabeledContent("Status", value: event.status.label)
                 LabeledContent("Created", value: event.createdAt.formatted(date: .abbreviated, time: .standard))
                 if let sentAt = event.sentAt {
@@ -33,6 +45,12 @@ struct EventDetailView: View {
                 }
                 if let error = event.lastError {
                     LabeledContent("Last error") { Text(error).foregroundStyle(.red) }
+                }
+            } header: {
+                Text("Event")
+            } footer: {
+                if event.isRejected {
+                    Text("The server refused this event, so it is not resent automatically. Tap Send to try again.")
                 }
             }
 
@@ -55,7 +73,20 @@ struct EventDetailView: View {
                     }
                 }
             }
+
+            Section {
+                if event.type.canEditText {
+                    Button { isEditing = true } label: {
+                        Label(event.type.editTitle, systemImage: "pencil")
+                    }
+                }
+                Button(role: .destructive) { pendingDeletion = PendingDeletion([event]) } label: {
+                    Label(event.type.isRevision ? "Discard change" : "Delete", systemImage: "trash")
+                }
+            }
         }
+        .sheet(isPresented: $isEditing) { EditEventSheet(event: event) }
+        .deleteConfirmation($pendingDeletion) { dismiss() }
         .navigationTitle(event.type.label)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {

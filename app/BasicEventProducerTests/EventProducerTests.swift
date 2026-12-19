@@ -22,7 +22,7 @@ final class EventProducerTests: XCTestCase {
     private func makeProducer() -> EventProducer {
         EventProducer(settings: fixture.settings, store: store,
                       network: { [unowned self] in network },
-                      transport: { [unowned self] _, body, _ in try await respond(to: body) },
+                      transport: { [unowned self] _, body, _ in try respond(to: body) },
                       now: { [unowned self] in clock })
     }
 

@@ -192,7 +192,7 @@ final class PrivacyZoneStoreSyncTests: XCTestCase {
     }
 
     private func launch() -> PrivacyZoneStore {
-        PrivacyZoneStore(settings: settings, defaults: defaults) { [server] in try await server.respond(to: $0) }
+        PrivacyZoneStore(settings: settings, defaults: defaults) { [server] in try server.respond(to: $0) }
     }
 
     private func wireZone(_ id: String, name: String, kind: String = "home") -> [String: Any] {
@@ -306,7 +306,7 @@ final class PrivacyZoneStoreSyncTests: XCTestCase {
         let store = PrivacyZoneStore(settings: settings, defaults: defaults) { [server] request in
             request.httpMethod == "PUT"
                 ? (Data(), HTTPURLResponse.stub(500))
-                : try await server.respond(to: request)
+                : try server.respond(to: request)
         }
         store.add(hotel)
         await store.sync()
