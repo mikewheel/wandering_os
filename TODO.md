@@ -81,6 +81,10 @@ None open. The fixes in the [Done](#done) list reach production with T-19 and T-
 - [ ] **T-28** Polygon and decoy privacy zones in the app. Today they need the API.
 - [ ] **T-45** Delete a whole trip. Today a trip can be unpublished, and its events deleted one at a time.
 - [ ] **T-46** Change the time or place of an event after posting. Edits cover text only.
+- [ ] **T-49** Small app issues
+  - A pause or trip end rarely carries a place, because it only reuses a fix from the last 60 s. Tracking gets none after 5 minutes of standing still.
+  - Location tracking keeps running after a trip ends.
+  - Sending a photo or video while offline keeps its capture screen open until the network returns.
 
 **Published pages**
 
