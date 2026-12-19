@@ -27,6 +27,10 @@ export const CANONICAL_TYPES = [
   'workout',
   'bot_reply',
   'stay',
+  // Changes to an event already posted, named by meta.targetEventId. They are
+  // archived like any event, so a replay applies them again (revisions.ts).
+  'event_edit',
+  'event_delete',
 ] as const
 export type CanonicalType = (typeof CANONICAL_TYPES)[number]
 
@@ -64,6 +68,8 @@ const isoDateTime = z.iso.datetime({ offset: true })
 /** ULID: 26 chars of Crockford base32 (no I, L, O, U). */
 export const SEQ_RE = /^[0-9A-HJKMNP-TV-Z]{26}$/
 
+const targetEventIdSchema = z.uuid()
+
 /**
  * The canonical envelope (PRD §3.2). `seq` and `receivedAt` are assigned by
  * the produce λ at receipt; everything else is client-authored. Device
@@ -81,6 +87,18 @@ export const envelopeSchema = z.object({
   meta: z.record(z.string(), jsonValueSchema).default({}),
   seq: z.string().regex(SEQ_RE).optional(),
   receivedAt: isoDateTime.optional(),
+}).superRefine((env, ctx) => {
+  if (env.type !== 'event_edit' && env.type !== 'event_delete') return
+  if (!targetEventIdSchema.safeParse(env.meta.targetEventId).success) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['meta', 'targetEventId'],
+      message: `${env.type} needs meta.targetEventId, the UUID of the event it changes`,
+    })
+  }
+  if (env.type === 'event_edit' && env.text === null) {
+    ctx.addIssue({ code: 'custom', path: ['text'], message: 'event_edit needs text' })
+  }
 })
 export type Envelope = z.infer<typeof envelopeSchema>
 

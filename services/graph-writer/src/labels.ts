@@ -1,7 +1,10 @@
 import { geoOf, type CanonicalType, type Envelope } from '@wos/shared'
 
+/** Edits and deletes change another node and never become one. */
+type NodeType = Exclude<CanonicalType, 'event_edit' | 'event_delete'>
+
 /** Modality labels (PRD §3.3). Video/Llm extend the table for the shipped app's extra types. */
-const MODALITY: Record<CanonicalType, string> = {
+const MODALITY: Record<NodeType, string> = {
   note: 'Note',
   location: 'Location',
   location_stream: 'Location',
@@ -30,7 +33,7 @@ const MODALITY: Record<CanonicalType, string> = {
  * `AND NOT e:Synthetic` in the openCypher common subset (aura + neptune).
  */
 export function labelsFor(env: Envelope): string[] {
-  const labels = ['Event', MODALITY[env.type]]
+  const labels = ['Event', MODALITY[env.type as NodeType]]
   if (geoOf(env) !== null) labels.push('Geo')
   if (env.meta.importedAt !== undefined || env.meta.recalledAt !== undefined) {
     labels.push('Imported')
