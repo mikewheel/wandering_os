@@ -1,0 +1,14 @@
+# Terraform working files. Never commit state or secrets.
+# DO commit .terraform.lock.hcl (it pins provider versions + checksums).
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+!*.tfvars.example
+backend.hcl
+crash.log
+crash.*.log
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
