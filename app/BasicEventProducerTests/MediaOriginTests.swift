@@ -78,21 +78,41 @@ final class MediaOriginTests: XCTestCase {
     }
 
     func testReadsAnEncodedJPEG() throws {
-        let pixel = UIGraphicsImageRenderer(size: CGSize(width: 2, height: 2)).image { _ in }
-        let data = NSMutableData()
-        let destination = try XCTUnwrap(
-            CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil))
-        CGImageDestinationAddImage(destination, try XCTUnwrap(pixel.cgImage), properties(
-            date: "2023:09:14 10:23:45", offset: "+09:00",
-            gps: [kCGImagePropertyGPSLatitude: 35.6586, kCGImagePropertyGPSLatitudeRef: "N",
-                  kCGImagePropertyGPSLongitude: 139.7454, kCGImagePropertyGPSLongitudeRef: "E"]) as CFDictionary)
-        XCTAssertTrue(CGImageDestinationFinalize(destination))
-
-        let origin = MediaOrigin(imageData: data as Data, timeZone: boston)
+        let origin = MediaOrigin(imageData: try makeJPEG(side: 2), timeZone: boston)
         XCTAssertEqual(origin.takenAt, date("2023-09-14T01:23:45Z"))
         XCTAssertEqual(origin.tzOffsetMin, 540)
         XCTAssertEqual(try XCTUnwrap(origin.place?.latitude), 35.6586, accuracy: 0.0001)
         XCTAssertEqual(try XCTUnwrap(origin.place?.longitude), 139.7454, accuracy: 0.0001)
+    }
+
+    /// Photos are re-encoded before upload, with or without downscaling, so a
+    /// place withheld by a privacy zone is not in the file either.
+    func testReencodedPhotosCarryNoPlace() throws {
+        for side in [2, 2100] {
+            let data = try makeJPEG(side: side)
+            XCTAssertNotNil(MediaOrigin(imageData: data, timeZone: boston).place)
+            let image = try XCTUnwrap(UIImage(data: data))
+            let optimized = try XCTUnwrap(ImageOptimizer.optimizedJPEG(from: image)).data
+            let original = try XCTUnwrap(image.jpegData(compressionQuality: 0.95))
+            XCTAssertNil(MediaOrigin(imageData: optimized, timeZone: boston).place, "\(side) px")
+            XCTAssertNil(MediaOrigin(imageData: original, timeZone: boston).place, "\(side) px, Original")
+        }
+    }
+
+    /// A photo taken in Tokyo on 2023-09-14.
+    private func makeJPEG(side: Int) throws -> Data {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let image = UIGraphicsImageRenderer(size: CGSize(width: side, height: side), format: format).image { _ in }
+        let data = NSMutableData()
+        let destination = try XCTUnwrap(
+            CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, try XCTUnwrap(image.cgImage), properties(
+            date: "2023:09:14 10:23:45", offset: "+09:00",
+            gps: [kCGImagePropertyGPSLatitude: 35.6586, kCGImagePropertyGPSLatitudeRef: "N",
+                  kCGImagePropertyGPSLongitude: 139.7454, kCGImagePropertyGPSLongitudeRef: "E"]) as CFDictionary)
+        XCTAssertTrue(CGImageDestinationFinalize(destination))
+        return data as Data
     }
 
     // MARK: Videos
