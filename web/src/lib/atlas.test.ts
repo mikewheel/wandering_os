@@ -5,6 +5,7 @@ import {
   atlasBounds,
   loadAtlasData,
   parseAtlasData,
+  retireSilentTrips,
   tripHref,
   tripStrokeColor,
 } from './atlas'
@@ -53,6 +54,7 @@ describe('parseAtlasData (defensive — a broken atlas must never take the page 
       status: 'archived',
       startedAt: '2026-03-01T00:00:00.000Z',
       endedAt: '2026-03-14T00:00:00.000Z',
+      lastEventAt: null,
       bbox: [135.5, 34.6, 139.9, 35.8],
       route: [
         [139.7, 35.68],
@@ -145,6 +147,28 @@ describe('anyLive (drives the 30 s poll)', () => {
     expect(
       anyLive(parseAtlasData(wire({ trips: [wireTrip(), wireTrip({ id: 'l', status: 'live', endedAt: null })] }))),
     ).toBe(true)
+  })
+})
+
+describe('retireSilentTrips (same 6 h rule as the trip page)', () => {
+  const NOW = Date.parse('2026-07-02T18:00:00.000Z')
+  const statusOf = (over: Record<string, unknown>) =>
+    retireSilentTrips(
+      parseAtlasData(wire({ trips: [wireTrip({ status: 'live', endedAt: null, ...over })] })),
+      NOW,
+    ).trips[0]!.status
+
+  it('keeps a trip heard from in the last 6 hours live', () => {
+    expect(statusOf({ lastEventAt: '2026-07-02T12:00:01.000Z' })).toBe('live')
+  })
+
+  it('archives a trip that went silent without ending', () => {
+    expect(statusOf({ lastEventAt: '2026-07-02T11:59:59.000Z' })).toBe('archived')
+  })
+
+  it('falls back to the start time for atlases published without lastEventAt', () => {
+    expect(statusOf({ startedAt: '2026-07-02T17:00:00.000Z' })).toBe('live')
+    expect(statusOf({ startedAt: '2026-06-01T17:00:00.000Z' })).toBe('archived')
   })
 })
 

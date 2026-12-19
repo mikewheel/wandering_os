@@ -131,6 +131,7 @@ export function seedTripsFromIndex(rawIndex: unknown): AtlasTrip[] {
         status: entry.status,
         startedAt: entry.startedAt,
         endedAt: entry.endedAt,
+        ...(entry.lastEventAt !== undefined ? { lastEventAt: entry.lastEventAt } : {}),
         bbox: null,
         route: null,
         counts: { events: 0, photos: 0 },
@@ -194,7 +195,7 @@ export async function updateAtlas(
  * published page content — never from pre-scrub snapshots. Whatever survived
  * onto data.json is by definition safe to summarize here (§9.7).
  */
-export function atlasTripEntryFrom(data: DataJson): AtlasTrip {
+export function atlasTripEntryFrom(data: DataJson, lastEventAt: string): AtlasTrip {
   const routeCoords = data.route.coordinates
   const allCoords: LonLat[] = [
     ...routeCoords,
@@ -218,6 +219,7 @@ export function atlasTripEntryFrom(data: DataJson): AtlasTrip {
     status: data.trip.status,
     startedAt: data.trip.startedAt,
     endedAt: data.trip.endedAt,
+    lastEventAt,
     bbox,
     route: routeCoords.length > 0 ? decimate(routeCoords, ATLAS_ROUTE_POINTS) : null,
     counts: {
@@ -348,8 +350,8 @@ export async function rebuildAtlas(
       )
       // Assets are not re-encoded for the atlas — trip entries carry no asset
       // references; the per-trip pages own their photos.
-      const { data } = await buildPublishedTrip(snapshot, zones, async () => null)
-      entries.push(atlasTripEntryFrom(data))
+      const { data, live } = await buildPublishedTrip(snapshot, zones, async () => null)
+      entries.push(atlasTripEntryFrom(data, live.lastEventAt))
     } catch (err) {
       // no publishable events / unknown trip — not publishable, not on the atlas
       ports.log?.warn('atlas rebuild skipped a trip', { tripId, err })

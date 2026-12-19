@@ -1,4 +1,5 @@
 import { TYPE_COLORS } from './colors'
+import { isEffectivelyLive } from './staleness'
 import type { EvType } from '../types'
 
 /**
@@ -18,6 +19,8 @@ export interface AtlasTripEntry {
   status: 'live' | 'archived'
   startedAt: string
   endedAt: string | null
+  /** absent in atlases published before this field existed */
+  lastEventAt: string | null
   /** [west, south, east, north] */
   bbox: [number, number, number, number] | null
   route: LonLat[] | null
@@ -53,7 +56,7 @@ const isEvType = (v: unknown): v is EvType =>
   typeof v === 'string' && v in TYPE_COLORS
 
 function parseTrip(row: unknown): AtlasTripEntry | null {
-  const { id, name, status, startedAt, endedAt, bbox, route, counts } = (row ?? {}) as Record<
+  const { id, name, status, startedAt, endedAt, lastEventAt, bbox, route, counts } = (row ?? {}) as Record<
     string,
     unknown
   >
@@ -73,6 +76,7 @@ function parseTrip(row: unknown): AtlasTripEntry | null {
     status: status === 'live' ? 'live' : 'archived',
     startedAt: started,
     endedAt: str(endedAt),
+    lastEventAt: str(lastEventAt),
     bbox: box,
     route: line.length > 0 ? line : null,
     counts: { events: num(c.events) ? c.events : 0, photos: num(c.photos) ? c.photos : 0 },
@@ -139,6 +143,18 @@ export function atlasBounds(atlas: AtlasData): [[number, number], [number, numbe
     [west, south],
     [east, north],
   ]
+}
+
+/** A trip that went silent without ending stops counting as live, by the trip page's 6 h rule. */
+export function retireSilentTrips(atlas: AtlasData, nowMs: number): AtlasData {
+  return {
+    ...atlas,
+    trips: atlas.trips.map((trip) =>
+      isEffectivelyLive(trip.status, trip.lastEventAt ?? trip.startedAt, nowMs)
+        ? trip
+        : { ...trip, status: 'archived' },
+    ),
+  }
 }
 
 /** Any live trip → the homepage polls atlas/data.json every 30 s (§9.3 pattern). */

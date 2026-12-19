@@ -166,9 +166,10 @@ describe('atlas contract (atlas.v1, friend-facing, CLAUDE.md privacy invariant)'
 
 describe('atlasTripEntryFrom (derives from published data.json content)', () => {
   it('copies the header, decimates the route and computes the bbox', () => {
-    const entry = atlasTripEntryFrom(dataFor())
+    const entry = atlasTripEntryFrom(dataFor(), at(10))
     expect(entry.id).toBe('test-trip-1')
     expect(entry.status).toBe('live')
+    expect(entry.lastEventAt).toBe(at(10)) // lets the homepage retire a silent trip
     expect(entry.route).toEqual([
       [-122.4021, 37.7833],
       [-122.4, 37.785],
@@ -184,7 +185,7 @@ describe('atlasTripEntryFrom (derives from published data.json content)', () => 
       { length: 500 },
       (_, i) => [-122.4 + i * 1e-4, 37.78] as [number, number],
     )
-    const entry = atlasTripEntryFrom(dataFor({ route: { type: 'LineString', coordinates } }))
+    const entry = atlasTripEntryFrom(dataFor({ route: { type: 'LineString', coordinates } }), at(10))
     expect(entry.route!.length).toBeLessThanOrEqual(ATLAS_ROUTE_POINTS)
     expect(entry.route![0]).toEqual(coordinates[0])
     expect(entry.route!.at(-1)).toEqual(coordinates.at(-1))
@@ -198,6 +199,7 @@ describe('atlasTripEntryFrom (derives from published data.json content)', () => 
           { id: 'e1', type: 'note', t: at(10), text: 'hi', coords: null, asset: null, replyTo: null },
         ],
       }),
+      at(10),
     )
     expect(entry.route).toBeNull()
     expect(entry.bbox).toBeNull()

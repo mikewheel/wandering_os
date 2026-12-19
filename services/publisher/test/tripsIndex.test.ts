@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { tripsIndexSchema, type TripsIndexEntry } from '../src/schema.js'
+import { liveJsonSchema, tripsIndexSchema, type TripsIndexEntry } from '../src/schema.js'
 import { TRIPS_INDEX_CACHE, TRIPS_INDEX_KEY, upsertTripsIndex } from '../src/tripsIndex.js'
 import { publishTrip, type PublishPorts } from '../src/core.js'
 import type { TripSnapshot } from '../src/source.js'
@@ -119,7 +119,14 @@ describe('publishTrip maintains trips/index.json (PRD §9.2/§9.3)', () => {
     expect(put!.cacheControl).toBe(TRIPS_INDEX_CACHE)
     const index = tripsIndexSchema.parse(writer.files.get(TRIPS_INDEX_KEY))
     expect(index.trips).toEqual([
-      { id: 'test-trip-1', name: 'SF · Jul 2026', startedAt: at(0), endedAt: null, status: 'live' },
+      {
+        id: 'test-trip-1',
+        name: 'SF · Jul 2026',
+        startedAt: at(0),
+        endedAt: null,
+        status: 'live',
+        lastEventAt: liveJsonSchema.parse(writer.files.get('trips/test-trip-1/live.json')).lastEventAt,
+      },
     ])
   })
 
@@ -145,6 +152,7 @@ describe('publishTrip maintains trips/index.json (PRD §9.2/§9.3)', () => {
         startedAt: at(0),
         endedAt: at(720),
         status: 'archived',
+        lastEventAt: at(10),
       },
     ])
   })

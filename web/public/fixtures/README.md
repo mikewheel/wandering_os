@@ -13,5 +13,5 @@ Each trip folder has a `data.json` (trip details, route, stays, events) and a `l
 
 ## Changing it
 
-- **Trips and `index.json`:** edit the trip definitions in [tools/src/fixtures.ts](../../../tools/src/fixtures.ts) and run `npx tsx tools/src/fixtures.ts` from the repo root. The output is the same on every run. The script also writes this file, from its `README` constant.
+- **Trips and `index.json`:** edit the trip definitions in [tools/src/fixtures.ts](../../../tools/src/fixtures.ts) and run `npx tsx tools/src/fixtures.ts` from the repo root. The output is the same on every run.
 - **`atlas/data.json`:** edit by hand. Trip ids in it are folder names. [services/publisher/test/atlas.test.ts](../../../services/publisher/test/atlas.test.ts) checks it against the publisher's schema.

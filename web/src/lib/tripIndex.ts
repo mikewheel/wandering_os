@@ -3,13 +3,15 @@
  *
  *   trips/index.json     — maintained by the publishers on every publish
  *                          (services/publisher tripsIndex.ts): {id, name,
- *                          startedAt, endedAt, status} per published trip
+ *                          startedAt, endedAt, status, lastEventAt} per trip
  *   fixtures/index.json  — committed with the viewer build for dev/demo
  *
  * Both are optional; parsing is deliberately defensive (a broken index must
  * never take the footer down) and copies ONLY the fields the switcher needs —
  * nothing else from the wire ever reaches the DOM.
  */
+
+import { isEffectivelyLive } from './staleness'
 
 export interface TripLink {
   /** trip base path, e.g. `trips/jp-2026` or `fixtures/sf-live` */
@@ -28,9 +30,9 @@ const rows = (json: unknown): unknown[] => {
 }
 
 /** trips/index.json (published trips) → links under `trips/<id>`. */
-export function publishedTripLinks(json: unknown): TripLink[] {
+export function publishedTripLinks(json: unknown, nowMs: number = Date.now()): TripLink[] {
   return rows(json).flatMap((row) => {
-    const { id, name, startedAt, endedAt, status } = (row ?? {}) as Record<string, unknown>
+    const { id, name, startedAt, endedAt, status, lastEventAt } = (row ?? {}) as Record<string, unknown>
     const tripId = str(id)
     const tripName = str(name)
     if (!tripId || !tripName) return []
@@ -38,7 +40,9 @@ export function publishedTripLinks(json: unknown): TripLink[] {
       {
         path: `trips/${tripId}`,
         name: tripName,
-        status: status === 'live' ? ('live' as const) : ('archived' as const),
+        status: isEffectivelyLive(String(status), str(lastEventAt) ?? str(startedAt), nowMs)
+          ? ('live' as const)
+          : ('archived' as const),
         ...(str(startedAt) ? { startedAt: startedAt as string } : {}),
         ...(str(endedAt) || endedAt === null ? { endedAt: (endedAt as string) || null } : {}),
       },

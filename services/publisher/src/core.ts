@@ -341,6 +341,7 @@ export async function publishTrip(
       startedAt: data.trip.startedAt,
       endedAt: data.trip.endedAt,
       status: data.trip.status,
+      lastEventAt: live.lastEventAt,
     },
   )
   if (indexUpdated) await ports.writer.putJson(TRIPS_INDEX_KEY, index, TRIPS_INDEX_CACHE)
@@ -355,7 +356,12 @@ export async function publishTrip(
   const { changed: atlasUpdated } = await updateAtlas(
     ports.writer,
     (existing) =>
-      upsertAtlasTrip(existing, tripId, atlasTripEntryFrom(data), new Date().toISOString()),
+      upsertAtlasTrip(
+        existing,
+        tripId,
+        atlasTripEntryFrom(data, live.lastEventAt),
+        new Date().toISOString(),
+      ),
     ports.log,
   )
 

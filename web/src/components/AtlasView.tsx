@@ -7,6 +7,7 @@ import {
   atlasAssetBase,
   atlasBounds,
   loadAtlasData,
+  retireSilentTrips,
   tripHref,
   tripStrokeColor,
   type AtlasData,
@@ -307,7 +308,7 @@ export function AtlasView({ config }: { config: ViewerConfig }) {
       if (cancelled) return
       if (result) {
         document.title = 'Wandering OS — Atlas'
-        setLoaded(result)
+        setLoaded({ ...result, atlas: retireSilentTrips(result.atlas, Date.now()) })
       } else {
         setError(true)
       }
@@ -325,7 +326,7 @@ export function AtlasView({ config }: { config: ViewerConfig }) {
     if (!live) return
     const id = setInterval(async () => {
       const result = await loadAtlasData(import.meta.env.BASE_URL, fetch, { poll: true })
-      if (result) setLoaded(result)
+      if (result) setLoaded({ ...result, atlas: retireSilentTrips(result.atlas, Date.now()) })
     }, POLL_MS)
     return () => clearInterval(id)
   }, [live])
