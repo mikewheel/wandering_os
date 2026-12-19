@@ -557,6 +557,7 @@ The S3 archive holds every event, and `just replay` rebuilds the graph from it.
    ```
 
 5. In the Aura console, run `MATCH (e:Event) WHERE NOT e:Stay RETURN count(e)`. Compare the result with the dry-run count, less the edits, deletes and deleted events. Then run `just bootstrap-smoke`.
+6. Publish every trip again with `just publish --trip <tripId>`. During the replay, the live-publisher renders each page from a graph that is still filling, which leaves most of the events out.
 
 ### 18.5 Fill gaps in the graph
 
