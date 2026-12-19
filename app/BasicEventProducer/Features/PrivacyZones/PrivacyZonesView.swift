@@ -17,7 +17,7 @@ struct PrivacyZonesView: View {
                     .frame(height: 320)
                     .listRowInsets(EdgeInsets())
             } footer: {
-                Text("Long-press the map to create a zone. Fixes inside a zone are never captured — the route gap is the feature.")
+                Text("Long-press the map to create a zone. Location events inside it are never saved, which leaves a gap in the route. Other captures are saved without a location.")
             }
 
             Section("Zones") {
@@ -52,7 +52,8 @@ struct PrivacyZonesView: View {
                 Button("Sync now") { Task { await zoneStore.sync() } }
                     .disabled(zoneStore.zonesURL == nil || zoneStore.isSyncing)
             } footer: {
-                syncFooter
+                // A footer shows only its first view, so the lines share a stack.
+                VStack(alignment: .leading, spacing: 4) { syncFooter }
             }
         }
         .navigationTitle("Privacy zones")
@@ -126,7 +127,9 @@ struct PrivacyZonesView: View {
 
     @ViewBuilder private var syncFooter: some View {
         if zoneStore.pendingChangeCount > 0 {
-            Text("\(zoneStore.pendingChangeCount) change\(zoneStore.pendingChangeCount == 1 ? "" : "s") waiting to sync. This phone already applies them.")
+            Text(zoneStore.pendingChangeCount == 1
+                 ? "1 change waiting to sync. It already applies on this phone."
+                 : "\(zoneStore.pendingChangeCount) changes waiting to sync. They already apply on this phone.")
         }
         if zoneStore.zonesURL == nil {
             Text("Set a produce endpoint to sync zones to the server (PUT /v1/privacy-zones).")
