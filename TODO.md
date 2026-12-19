@@ -1,102 +1,131 @@
-# Wandering OS — human task board
+# TODO
 
-The running list of things **only Mike can do** — physical device, external
-accounts, consoles, credentials, and product decisions Claude can't make from
-a sandbox. Check a box (`[ ]` → `[x]`) when done and tell Claude; this is the
-precursor to a Jira board (Atlassian MCP server) — each `### T-NN` maps to a
-future ticket.
+Project status and open work. Last audit: 2026-12-19.
 
-Legend: **P0** blocks the July 4th route working on the real phone · **P1**
-correctness/privacy follow-ups · **P2** enhancements & nice-to-haves.
-"Source" points at where the need was found.
+- **P0** blocks the app from working. **P1** is a bug or privacy fix. **P2** is an improvement.
+- **You** marks steps that need your accounts, phone or decision. Claude can do the rest.
 
----
+## Current state
 
-## Now — July 4th route on real hardware
+| Part | State |
+|---|---|
+| Published site (travel.michaelwheeler.ai) | Works. Three trips from July. |
+| API (`/v1/health`) | Responds, but new captures go no further. |
+| Kafka | Cluster deleted. All six Lambda triggers disabled since 2026-08-02. |
+| Graph database (AuraDB) | Instance no longer exists: its hostname does not resolve. |
+| MCP server, `@bot`, live pages | Down. They need Kafka, the graph, or both. |
+| Deploys from GitHub | Fail at AWS sign-in since the repo was renamed. |
+| iPhone app | Needs a new install if it was signed with a free Apple ID. |
+| Event archive (S3) | Intact: 2,704 events, enough to rebuild the graph. |
+| Tests | All pass: services, infra, tools, web, Flink, iOS. |
+| AWS cost | About $9 a month while idle. |
 
-- [ ] **T-01 · P0 · Mint UUID-id privacy zones and PUT them.** The shipped app
-  decodes zone `id` as a `UUID`; the West End / West Falmouth fixtures use
-  slug ids, which the phone rejects (whole list nils, silently). Create the
-  real zones with `crypto.randomUUID()` ids (start from
-  `services/shared/fixtures/zone-west-end.json`, swap in the real BPDA polygon
-  — see T-09) and `PUT /v1/privacy-zones` with the owner token.
-  _Source: report S1._
-- [ ] **T-02 · P0 · Decide capture-drop vs. mask for live West End capture.**
-  Today the phone drops in-zone fixes before upload, so "everything masks to
-  North Station" can't happen for live capture — only retroactively at the
-  server. Decide: (a) accept server-only masking (live West End stays a gap,
-  masks appear only on publish), or (b) greenlight the app change (T-11) so
-  maskTo zones upload and the server masks. Claude can build (b); the call is
-  yours. _Source: report S2._
-- [ ] **T-03 · P0 · Flash the current build to the iPhone before the trip.**
-  `just flash Release` (or Xcode ⌘R). Confirm Developer Mode is on and the
-  provisioning profile is valid — a free personal team's profile expires
-  after 7 days and the app stops launching mid-trip. _Source: PRD §4.8._
-- [ ] **T-04 · P0 · Point the phone's Settings at the deployed API and drain a
-  test event.** Verify a note round-trips (Outbox → produce → Inbox) before
-  relying on it in the field. _Source: PRD §5.8 acceptance._
+The last capture reached the server on 2026-07-11.
 
-## Standing infrastructure (one-time, see docs/GETTING_STARTED.md)
+## P0 · Restore service
 
-- [ ] **T-05 · P0 · Confluent Cloud**: Basic cluster us-east-1, create the
-  three topics, mint a cluster API key. Put key/secret into
-  `WosBusStack ConfluentSecret`.
-- [ ] **T-06 · P0 · Neo4j AuraDB**: one Professional (prod) instance. Put
-  URI/password into `WosGraphStack AuraSecret`. (CI + local tests use a Neo4j
-  testcontainer — no Free instance needed.)
-- [ ] **T-07 · P0 · Anthropic API key** with a $10/mo workspace spend cap →
-  `WosBotStack` secret. This is the key the `@bot` responder uses.
-- [ ] **T-08 · P1 · Custom domain DNS**: delegate the four name servers from
-  the web stack's `NameServers` output. _Source: docs/GETTING_STARTED.md §4.7._
+In this order. The check that runs after a backend deploy needs both Kafka and the graph.
 
-## Privacy & correctness follow-ups (this branch surfaced them)
+- [ ] **T-18 · Let GitHub deploy again.** The deploy role trusts `mikewheel/basic_event_producer_ios`. GitHub now identifies this repo as `mikewheel@22365522/wandering_os@1286418195`.
+  - Claude: change `githubRepo` in [config.ts](infra/lib/config.ts) and the synth test.
+  - **You:** merge, then run "Bootstrap Downstream CDK Account" in `cloud-account-foundry`. The role cannot deploy its own fix.
+- [ ] **T-05 · Create a Basic Kafka cluster** with the Terraform in [infra/confluent/](infra/confluent/README.md). The old one was a Standard cluster on GCP, about $504 a month before usage.
+  - **You:** create a Confluent Cloud API key and run `terraform apply`.
+- [ ] **T-06 · Create a new AuraDB instance.** **You:** choose Professional (about $66 a month) or Free, which pauses when unused. The graph can be rebuilt from S3 at any time, so Free is enough to start.
+- [ ] **T-19 · Connect both and redeploy.**
+  1. `just bootstrap-secrets` with the new Kafka and AuraDB values. Press Ctrl-C at the Anthropic prompt, because an empty answer erases the stored key. The [migration runbook](docs/runbooks/confluent-cluster-migration.md) says to stop after Kafka; enter the AuraDB values too.
+  2. `terraform output -raw ssm_put_command | bash` in `infra/confluent/` stores the broker address in SSM.
+  3. `gh workflow run backend-deploy.yml --ref main`
+  4. Check that all six Lambda triggers are enabled.
+- [ ] **T-20 · Rebuild the graph.** Follow steps 2 to 5 of [GETTING_STARTED §18.4](docs/GETTING_STARTED.md#184-replace-the-auradb-instance). Step 3 matters: without it, `just replay --reset` loses links between events in an empty database (reproduced in a test container).
+- [ ] **T-03 · Reinstall the iPhone app** with `just flash Release`. **You:** connect the phone.
+- [ ] **T-04 · Send a test note.** Check that it leaves the Outbox, then tap "Send all" to upload anything captured since the outage. Failed uploads are never resent automatically (T-36).
+- [ ] **T-07 · Check the Anthropic key** by sending an `@bot` message. It last worked in July.
 
-- [ ] **T-09 · P1 · Fetch the authoritative West End polygon.** This sandbox's
-  egress blocked ArcGIS/boston.gov, so the committed ring is a hand-traced
-  approximation. From an unrestricted network, fetch the BPDA polygon
-  (endpoint in the fixture's `_provenance`), and replace the `polygon` array
-  in `zone-west-end.json`. Do the same for West Falmouth if you want a precise
-  village boundary. _Source: report "Boston GIS"._
-- [ ] **T-10 · P1 · Decide the MCP-vs-blog drop-zone asymmetry.** A note
-  captured in a drop zone publishes to the blog (text, null coords) but is
-  dropped *entirely* from MCP `get_timeline`. Friends' agents can't see what
-  the public page shows. Decide the intended behavior; Claude implements.
-  _Source: report S5._
-- [ ] **T-11 · P1 · Approve the app zone changes** (needs a Mac + Xcode to
-  build/test; can't be done from the Linux sandbox): polygon support in
-  `ZoneFilter`, maskTo-zones-upload-instead-of-drop, per-zone-tolerant
-  decoding, and a version guard so a stale PUT can't clobber server zones.
-  _Source: report S1/S2._
-- [x] **T-12 · P2 · Wire the coverage gates into CI.** The thresholds are
-  declared CI-blocking but `backend.yml` runs `npm test` without
-  `--coverage`; `services/shared` is already under its own 80% gate on main.
-  Add `--coverage` and backfill a `graph.ts` test. _Source: report S11._
-  (coverage gates run in CI — backend.yml --coverage; verified 2026-07-06)
+## P1 · Bugs
 
-## Product decisions for deferred enhancements
+- [ ] **T-35 · Taking a trip down fails partway.** `DELETE /v1/trips/{id}` edits `atlas/data.json`, which its Lambda has no permission to read or write (confirmed with the IAM policy simulator). The request stops before clearing CloudFront, so cached photos stay public and the trip stays on the homepage map. No trip is hidden today. Fix the grant in [api-stack.ts](infra/lib/api-stack.ts).
+- [ ] **T-42 · Owner mode on the website does not work.** The API answers the browser's cross-origin check with 404, so inserting a note, re-publishing and unpublishing from a trip page are all blocked. Add CORS for the site's domain in [api-stack.ts](infra/lib/api-stack.ts).
+- [ ] **T-21 · A repeated `trip_start` resets the trip.** `applyTripLifecycle` in [ledger.ts](services/api/src/ledger.ts) replaces the whole record. A retried upload makes a hidden trip public again, clears its end time and loses the graph-writer's position. It also marks imported old trips as live.
+- [ ] **T-22 · Photos chosen from the library get the wrong date and place.** The app records today's date and the phone's current location instead of the photo's own. See [MediaCaptureView.swift](app/BasicEventProducer/Features/Media/MediaCaptureView.swift).
+- [ ] **T-36 · Failed uploads wait for a manual "Send all".** The app should resend when it opens or the network returns.
+- [ ] **T-37 · Privacy zones created offline are lost.** The upload is not retried, and the next launch replaces the phone's list with the server's. Locations inside the zone are then recorded again. See [PrivacyZoneStore.swift](app/BasicEventProducer/Features/PrivacyZones/PrivacyZoneStore.swift).
+- [ ] **T-38 · `just import-photos` fails on iPhone HEIC photos,** after it has already created the trip. Converting to JPEG first works. Trip names with spaces also need double quoting, because the [justfile](justfile) splits arguments.
+- [ ] **T-23 · Outages are silent.** Only the billing alarm sends email. The other CloudWatch alarms notify nobody, and `/v1/health` does not check Kafka or the graph.
+- [ ] **T-43 · Flink mishandles old and slow-moving trips.**
+  - It drops events more than 5 minutes older than the newest it has seen in any trip, so trips must be replayed oldest first.
+  - A replay can merge two visits to one place into a single stay, which adds a duplicate to the graph.
+  - The app sends nothing while you sit still, so a real stay can be missed.
+- [ ] **T-39 · `just bootstrap-deploy-core` resets the Kafka address** to a placeholder when run again. It should pass the address from SSM, as the other scripts do.
+- [ ] **T-40 · Small cleanups**
+  - `just replay --reset` should clear the graph-writer's saved positions itself.
+  - The GitHub deploy role can read and delete objects in every S3 bucket, including the archive.
+  - `@bot` sends no reply once the daily limit is reached.
+  - `just bootstrap-secrets` should keep the stored value when an answer is empty.
+  - `WosCoreStack` should output the zones table name, which `just publish` needs.
+  - The MCP schema's example route query includes stays.
+  - Two footers in the app's Settings screen are out of date.
+  - The responder loads privacy zones without validating them, unlike the other services.
+  - `tools/__pycache__` is tracked in git.
+  - The homepage shows a trip that never ended as "live now" forever. The trip page stops after 6 hours.
+  - `tools/src/fixtures.ts` overwrites the fixtures README with old text.
 
-- [ ] **T-13 · P2 · Approve the owner-write MCP tier + describe-a-past-trip
-  skill.** Owner-role tools (`create_note`, `link_events`, `import_photo`)
-  that emit through `/v1/produce` (Kafka stays the only write path), an
-  `ABOUT` edge for semantic links, and share-from-Photos → EXIF import.
-  This is the answer to "does the LLM connect to the KG" — say go and Claude
-  designs/builds it. _Source: report S4 + enhancements 1–3._
-- [ ] **T-14 · P2 · Approve `trip_pause`/`trip_resume` markers.** So the Pie
-  In The Sky coffee stop isn't indistinguishable from a dropout and `@bot
-  interview` stops nagging about intentional silence. _Source: report S6._
-- [ ] **T-15 · P2 · Prioritize `workout` type (Apple Watch swim).** HealthKit
-  is a heavy consent surface; the event type itself is small. Say when it's
-  worth the lift. _Source: report S9._
-- [ ] **T-16 · P2 · Pick open-GIS `:Place` enrichment sources.** Street trees,
-  Freedom Trail, public art, food trucks, historic districts, Open Space —
-  which become `(:Event)-[:NEAR]->(:Place)` first? _Source: report "Boston GIS"._
+## Decisions for you
 
-## Meta
+- [ ] **T-13 · Let Claude write to trips through MCP.** Owner-only tools to add notes, link events and import photos, all going through `/v1/produce`. `@bot` would also gain access to the graph.
+- [ ] **T-15 · Apple Watch workouts.** The server accepts the `workout` event. The app does not capture it and would need HealthKit permission.
+- [ ] **T-16 · Sources for nearby places.** Street trees, Freedom Trail, public art, food trucks, historic districts or open space. The `wandering_os_knowledge_graph` repo already loads New England GIS data.
+- [ ] **T-17 · Move this list to Jira**, or keep it here.
+- [ ] **T-24 · Backfill choices.** Three questions at the end of [BACKFILL_PLAN.md](docs/BACKFILL_PLAN.md).
 
-- [ ] **T-17 · P2 · Stand up the Atlassian MCP server** and migrate this board
-  to Jira; keep this file as the human-readable mirror or retire it.
+## Planned
 
----
+- [ ] **T-25 · Backfill past places.** Write a post for a remembered place, or start from a trip the app finds in the photo library. Design and order of work: [BACKFILL_PLAN.md](docs/BACKFILL_PLAN.md). Starts with T-21.
+- [ ] **T-26 · Polish the UI.** Direction is open. Candidates:
 
-<sub>Maintained with Claude. When you check something off, mention it and
-Claude will act on any follow-up it unblocks.</sub>
+  | Where | What looks unfinished |
+  |---|---|
+  | Trip page | The header fills about 40% of a desktop window and half of a phone screen before the map. |
+  | Trip page | The first card is an empty "Trip begins". |
+  | Trip page | The header says "1692 events" and the card below says "1 / 63". |
+  | Trip map | Markers overlap where captures are dense. The bright basemap clashes with the dark page. |
+  | Homepage map | Opens on New Hampshire instead of framing the trips. |
+  | Homepage | A lone bot reply appears among the stray captures. |
+  | iPhone app | Unstyled system lists, and the app is still named "Event Producer". |
+
+## Missing or incomplete features
+
+**Capture (iPhone)**
+
+- [ ] **T-14** Pause and resume buttons. The server already handles both events.
+- [ ] **T-27** Attachments over 4 MB. The API rejects them, which rules out most videos.
+- [ ] **T-28** Polygon and decoy privacy zones in the app. Today they need the API.
+- [ ] **T-29** Remove or edit an event after posting, and delete a whole trip.
+
+**Published pages**
+
+- [ ] **T-30** Videos are captured but never shown. Voice notes show their transcript without a player.
+- [ ] **T-31** A "publish while live" switch (PRD §9.3).
+
+**Platform**
+
+- [ ] **T-32** Attachments in batch uploads.
+- [ ] **T-33** Self-hosted Kafka (`kafkaMode=selfhost`). Specified in the PRD; the code throws an error.
+- [ ] **T-34** A CloudWatch dashboard and request tracing.
+- [ ] **T-41** Update the Lucid originals of the diagrams to match the Mermaid versions.
+
+**Proposals and backlog**
+
+- [AUTH_IDP_PLAN.md](docs/AUTH_IDP_PLAN.md): sign-in through an identity provider.
+- [CI_OIDC_NATIVE_MIGRATION.md](docs/CI_OIDC_NATIVE_MIGRATION.md): native OIDC resources for CI.
+- PRD §14: comments, inReach tracking, GPX export, offline maps.
+
+## Done
+
+- **T-01** Privacy zones use UUID ids
+- **T-02** Decoy zones upload and the server masks them
+- **T-08** Custom domain
+- **T-09** Official West End boundary
+- **T-10** MCP keeps notes from private areas, without coordinates
+- **T-11** App support for polygon and decoy zones on capture
+- **T-12** Coverage gates in CI

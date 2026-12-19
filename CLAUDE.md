@@ -53,7 +53,7 @@ task.
   backend-deploy.yml --ref main`). No hand-run `cdk deploy` recipe — it would
   skip the account guard.
 - `just live-up | live-down | replay | publish --trip <id> | flash`
-- `npm test --workspaces` · `cd web && npm run dev` · `./gradlew -p flink test`
+- `npm test --workspaces` · `cd web && npm run dev` · `flink/gradlew -p flink test`
 
 ## Verify against docs (don't trust memory)
 

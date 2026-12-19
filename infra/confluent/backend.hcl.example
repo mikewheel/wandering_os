@@ -3,11 +3,11 @@
 #
 # Reuse the existing cloud-account-foundry Terraform state bucket; a distinct
 # key keeps this module's state separate from the account baseline.
-bucket = "REPLACE-with-your-terraform-state-bucket"
+bucket = "wandering-os-terraform-state"
 key    = "wandering-os/confluent/terraform.tfstate"
 region = "us-east-1"
 
 # Locking: Terraform 1.10+ supports native S3 lockfiles (no DynamoDB needed):
 use_lockfile = true
 # ...or, if you use the foundry's lock table, swap the line above for:
-# dynamodb_table = "REPLACE-with-your-terraform-lock-table"
+# dynamodb_table = "wandering_os-terraform-state-locks"

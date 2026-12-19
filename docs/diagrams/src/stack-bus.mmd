@@ -1,7 +1,7 @@
 %% Twin of Lucid v2 "WOS Stacks - Pipeline" page 1 (stack-bus)
 %% Flowchart with logos icons; ELK renderer + stepAfter curve for orthogonal
 %% edges to match the Lucid elbow lines. Render with:
-%%   npx -y @mermaid-js/mermaid-cli -i stack-bus.mmd -o stack-bus.svg --iconPacks @iconify-json/logos
+%%   see docs/diagrams/README.md
 %%{init: {"flowchart": {"defaultRenderer": "elk", "curve": "stepAfter"}} }%%
 flowchart TB
 
@@ -40,7 +40,7 @@ flowchart TB
     fn2 -. "OffsetLag metric" .-> lag
   end
 
-  legend["<b>Legend</b><br>AWS icon: resource in this stack or WosCoreStack<br>Dark box: Kafka topic on Confluent Cloud<br>Logo image: external SaaS product<br>Blue box: other WOS stacks<br>Source: repo state 2026-07-06"]
+  legend["<b>Legend</b><br>AWS icon: resource in this stack or WosCoreStack<br>Dark box: Kafka topic on Confluent Cloud<br>Logo image: external SaaS product<br>Blue box: other WOS stacks"]
 
   p1 ~~~ p2
   p2 ~~~ p3

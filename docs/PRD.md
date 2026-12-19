@@ -893,7 +893,7 @@ read the relevant work-block section plus §2–§3 before any task.
 ## Commands
 Deploy: just bootstrap-* for the first deploy / break-glass (GETTING_STARTED). After go-live, CI (*-ci.yml) runs tests on every PR/push, but deploys are manual — dispatch the *-deploy.yml workflow (e.g. gh workflow run backend-deploy.yml --ref main). No auto-deploy on merge.
 just live-up | live-down | replay | publish --trip <id> | flash
-npm test --workspaces · cd web && npm run dev · ./gradlew -p flink test
+npm test --workspaces · cd web && npm run dev · flink/gradlew -p flink test
 
 ## Verify against docs (don't trust memory)
 Anthropic SDK/models: https://docs.claude.com/en/docs_site_map.md

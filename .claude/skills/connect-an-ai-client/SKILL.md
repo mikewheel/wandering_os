@@ -4,29 +4,27 @@ description: Connect an AI client (Claude Code, Claude Desktop, or any MCP clien
 ---
 # Connect an AI client
 
-The MCP (Model Context Protocol) server at `https://travel.michaelwheeler.ai/mcp` is a read-only,
-stateless streamable-HTTP endpoint over the trip graph: 8 tools, 2 resources
-(`graph://schema`, `graph://stats`), 8 slash-command prompts. Trip data is
-public on purpose; every answer is privacy-scrubbed for every tier.
+The MCP (Model Context Protocol) server at `https://travel.michaelwheeler.ai/mcp` answers questions about trips from the graph. It is read-only
+streamable HTTP with 8 tools, 2 resources (`graph://schema`, `graph://stats`) and 8 prompts. Anyone can connect, and every answer has privacy
+zones and device details removed.
 
 ## Read first
-- services/mcp/README.md — Connect section, the eight-tools table, access tiers, and ground rules.
-- docs/GETTING_STARTED.md — the live-surfaces table (fallback URL until the DNS delegation lands).
+- services/mcp/README.md: the tools, access tiers and limits.
 
 ## Commands
 ```bash
-# anonymous (public tier — full read toolset)
+# anonymous
 claude mcp add --transport http wandering-os https://travel.michaelwheeler.ai/mcp
 
-# friend or owner tier
+# friend or owner token
 claude mcp add --transport http wandering-os https://travel.michaelwheeler.ai/mcp \
   --header "Authorization: Bearer <token>"
 ```
-Client can't send headers? Append `?token=<token>` to the URL. Mint tokens with `just mint-token --role friend --label alice --ttl 30d` (see mint-and-revoke-tokens).
+If the client can't send headers, append `?token=<token>` to the URL. Create a token with `just mint-token --role friend --label alice --ttl 30d`.
 
 ## Gotchas
-- The DNS delegation is live for the production deploy, so the primary URL works. On a fresh account before the delegation lands, the working fallback is the CloudFront domain plus `/mcp` (for production, `https://d2na1bvnmer5k1.cloudfront.net/mcp` — see the live-surfaces table). The raw Lambda Function URL is origin-locked — it 403s any caller that is not CloudFront — so it is never usable directly.
-- Friend and anonymous see identical data today; friend is the trusted tier future features hang off. Owner unlocks exactly one thing: presigned links for non-image attachments (raw video/audio keep embedded GPS).
-- A presented-but-invalid token gets 401 even though anonymous access is open — it never silently downgrades to public.
-- Rate limit: 300 requests / 5 min / IP (WAF). Attachment links expire after 15 minutes — ask again.
-- Tell clients to read `graph://schema` before using `query_graph`; writes are rejected twice (guard regex + read-only transaction) and `LIMIT 200` is injected when absent.
+- If the custom domain is not set up in your account, use the CloudFront domain plus `/mcp` (docs/GETTING_STARTED.md lists it). The Lambda Function URL answers 403 to every caller except CloudFront.
+- Friend tokens see the same data as anonymous callers. An owner token also gets download links for video and audio attachments, which can contain GPS data.
+- An invalid token gets 401, even though anonymous access works.
+- The limit is 300 requests per 5 minutes per IP address. Attachment links expire after 15 minutes.
+- Read `graph://schema` before using `query_graph`. The server rejects writes, and adds `LIMIT 200` to queries that have no limit.

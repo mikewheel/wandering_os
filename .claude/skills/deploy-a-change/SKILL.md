@@ -4,28 +4,28 @@ description: Deploy or ship a code change to production, redeploy a stack, or ro
 ---
 # Deploy a change
 
-After go-live, shipping is two separate steps: merge a PR to `main` (the
-`*-ci.yml` workflows test it — merging deploys nothing), then dispatch the
-matching `*-deploy.yml` workflow, which ships through the `wos-github-deploy`
-OIDC role. Deploys stopped auto-running on merge in July 2026. There is
-deliberately no hand-run `cdk deploy` recipe anywhere.
+Shipping takes two steps: merge a pull request to `main`, where the `*-ci.yml` workflows test it, then dispatch the matching `*-deploy.yml`
+workflow. Merging deploys nothing. The deploy workflows sign in to AWS as the `wos-github-deploy` role through GitHub OIDC.
 
 ## Read first
-- docs/DELIVERY.md — §1 "The CI path" and §2 "Deploying is a decision", plus the FAQ (rollback, broker-address history, why no laptop deploys).
-- .github/workflows/ — app-ci.yml, backend-ci.yml, backend-deploy.yml, flink-ci.yml, flink-deploy.yml, web-ci.yml, web-deploy.yml (they are short).
+- docs/DELIVERY.md: what each workflow does, and the rollback procedure.
+- .github/workflows/: the workflows themselves are short.
 
 ## Commands
-- Merge: open a PR, merge to `main`. CI runs; nothing deploys.
-- Deploy: `gh workflow run backend-deploy.yml --ref main` (also `web-deploy.yml`, `flink-deploy.yml`), or the "Run workflow" button on the Actions tab. Watch with `gh run watch`.
-- Roll back: `git revert <commit>` merged through a PR, then dispatch the matching deploy workflow — the revert is not live until you dispatch. No automated rollback exists.
-- Verify: `curl https://api.travel.michaelwheeler.ai/v1/health` → check `sha`.
+```bash
+gh workflow run backend-deploy.yml --ref main   # every CDK stack, then the smoke test
+gh workflow run web-deploy.yml --ref main       # the trip viewer
+gh workflow run flink-deploy.yml --ref main     # the stream job JAR
+gh run watch                                    # follow the run
+curl https://api.travel.michaelwheeler.ai/v1/health   # `sha` is the deployed commit
+```
+To roll back, merge a `git revert <commit>` and dispatch the same deploy workflow.
 
 ## Gotchas
-- Merged is not deployed: the AWS account keeps running the last dispatched deploy until you dispatch again.
-- The deploy workflows do not re-run tests — confirm the CI runs on `main` are green before dispatching.
-- Never run `cdk deploy` by hand — it skips the account guard and drifts from CI. Break-glass repairs go through `just bootstrap-*` (see the first-deploy skill).
-- Which CI workflow runs is path-filtered: `services/**`/`infra/**`/`tools/**`/root `package.json` → backend-ci, `web/**` → web-ci, `flink/**` → flink-ci, `app/**` → app-ci (CI never deploys the app; `just flash` puts it on a phone).
-- A dispatch on any ref other than `main` is skipped by the `github.ref` guard, not shipped.
-- The web sync uses `--delete` but excludes `trips/*` — published trip pages are written by `just publish`, not the deploy workflow.
-- A new Flink JAR uploads on `flink-deploy.yml` dispatch but only takes effect at the next `just live-up` (or a stop/start cycle).
-- The post-deploy smoke needs repo vars `WOS_API_URL`/`WOS_LEDGER_TABLE` and secret `WOS_OWNER_TOKEN` (`WOS_MCP_URL` additionally enables the MCP assertion); missing any of the three prints `SMOKE SKIPPED` and stays green — do not mistake that for a pass.
+- Deploy workflows do not run tests. Check that CI is green on `main` before dispatching.
+- A dispatch from any ref other than `main` is skipped.
+- Use the workflow instead of running `cdk deploy` yourself. It deploys to the right account and passes the stored Kafka address, which a plain `cdk deploy` resets to a placeholder. If CI itself is broken, use the first-deploy skill.
+- CI is filtered by path: `services/`, `infra/`, `tools/` and the root `package.json` run backend-ci, `web/` runs web-ci, `flink/` runs flink-ci. `app/` runs app-ci on pull requests only. The app has no deploy workflow; install it with `just flash`.
+- `flink-deploy` needs the Flink app to be stopped. It uploads the JAR and then fails if the app is running, so run `just live-down` first. The new JAR runs from the next `just live-up`.
+- `web-deploy` deletes old viewer files from the bucket but keeps `trips/*` and `atlas/*`, which the publishers write.
+- The smoke test prints `SMOKE SKIPPED` and passes when a setting is missing. It needs the repo variables `WOS_API_URL`, `WOS_LEDGER_TABLE` and `WOS_ARCHIVE_BUCKET` and the secret `WOS_OWNER_TOKEN`. `WOS_MCP_URL` adds the MCP check.

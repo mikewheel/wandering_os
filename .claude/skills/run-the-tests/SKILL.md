@@ -4,29 +4,26 @@ description: Run the test suites (all of them or one workspace) — TypeScript s
 ---
 # Run the tests
 
-About 85 test files across TypeScript workspaces, the Flink job (Java), and the iOS
-app (Swift). Suites needing Docker or exiftool detect the dependency and
-self-skip, so the root command always completes on a bare laptop. TDD is the
-rule for `services/`, `flink/`, and `web/src/lib`: failing test first.
-
 ## Read first
-- docs/TESTING.md — the 12-stop guided tour, per-suite "Needs" lines, coverage gates, and Known issues.
+- docs/TESTING.md: what each suite covers and needs, and the coverage gates.
 
 ## Commands
 ```bash
-npm test --workspaces --if-present -- --coverage   # everything CI's backend job runs
-npm test --workspace services/<name>               # one service (shared, api, graph-writer, mcp, publisher, ...)
-npm test --workspace infra                         # CDK synth assertions (FinOps, tags, secrets)
-npm test --workspace web                           # web units
-npm run test:e2e --workspace web                   # Playwright (once: cd web && npx playwright install --with-deps chromium)
-./gradlew -p flink test                            # Flink MiniCluster (Java 17, no Docker)
+npm test --workspaces --if-present -- --coverage   # every TypeScript suite, with CI's coverage thresholds
+npm run typecheck                                  # CI also runs this
+npm test --workspace services/<name>               # one service
+npm test --workspace infra                         # CDK assertions on tags, cost rules and secrets
+npm test --workspace web                           # viewer unit tests
+npm run test:e2e --workspace web                   # Playwright (first: cd web && npx playwright install --with-deps chromium)
+flink/gradlew -p flink test                        # Flink job (Java 17)
 xcodebuild test -project app/BasicEventProducer.xcodeproj -scheme BasicEventProducer \
-  -destination 'platform=iOS Simulator,name=iPhone 17 Pro'   # iOS (Mac + Xcode)
+  -destination 'platform=iOS Simulator,name=iPhone 17 Pro'   # iOS app (Mac with Xcode)
 ```
+When several simulators share a name, use `-destination 'platform=iOS Simulator,id=<udid>'` with an id from `xcrun simctl list devices available`.
 
 ## Gotchas
-- Docker is needed by the integration files in services/shared (Redpanda + Neo4j), graph-writer, mcp, and publisher's golden test — they start testcontainers and self-skip when `docker info` fails. Set `WOS_GRAPH_URI`/`_USER`/`_PASSWORD` to use an external Neo4j instead (trip ids prefixed `test-`, torn down).
-- `services/publisher/test/assets.exif.test.ts` needs `exiftool` on PATH (`brew install exiftool`); it self-skips otherwise — including in CI, where no workflow installs it (known gap).
-- Coverage thresholds live in each workspace's vitest.config.ts and only fail the build when `--coverage` is passed — that flag is what makes CI enforcing.
-- First testcontainer run pulls images; hook timeouts allow up to 8 minutes.
-- 100%-branch-gated files: shared/envelope.ts, mcp/scrub.ts, publisher/scrub.ts, graph-writer/labels.ts.
+- Tests that need a missing tool are skipped, so a passing run may not have covered everything. Check the skipped count.
+- Docker runs the Neo4j and Redpanda tests in services/shared, graph-writer, mcp and publisher. To use your own Neo4j for the last three, set `WOS_GRAPH_URI`, `WOS_GRAPH_USER` and `WOS_GRAPH_PASSWORD`.
+- `exiftool` (`brew install exiftool`) runs the photo-metadata tests in services/publisher and tools.
+- Coverage thresholds apply only with `--coverage`. Four files need every branch covered: shared/envelope.ts, mcp/scrub.ts, publisher/scrub.ts and graph-writer/labels.ts.
+- The first Docker run downloads images and can take several minutes.

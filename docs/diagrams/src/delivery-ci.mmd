@@ -2,7 +2,7 @@
 %% Twin of Lucid "WOS Delivery Paths" page 1 (delivery-ci) — v2, redrawn for the #48 CI/deploy split.
 %% Panel 1: automatic CI on every PR/push (tests only). Amber strip = MERGE IS NOT DEPLOY boundary.
 %% Panel 2: manual workflow_dispatch deploys via OIDC role wos-github-deploy to per-workflow AWS targets.
-%% Render: npx -y @mermaid-js/mermaid-cli -i delivery-ci.mmd -o ../delivery-ci.svg --iconPacks @iconify-json/logos
+%% Render: see docs/diagrams/README.md
 flowchart TB
 
   subgraph auto["1 - AUTOMATIC on every PR / push to main: CI tests only, never deploys"]
@@ -38,8 +38,7 @@ flowchart TB
     legOIDC["OIDC: no AWS keys in GitHub -<br/>role trusts refs/heads/main + environment: prod tokens"]
     legGuard["Deploy guard: deploy jobs run only on main with<br/>vars.WOS_DEPLOY_ROLE set; they never re-run tests"]
     legSmoke["Smoke: needs WOS_API_URL + WOS_LEDGER_TABLE +<br/>WOS_OWNER_TOKEN, else prints SMOKE SKIPPED"]
-    legGen["Generated 2026-07-06 from repo state"]
-    legOIDC ~~~ legGuard ~~~ legSmoke ~~~ legGen
+    legOIDC ~~~ legGuard ~~~ legSmoke
   end
 
   repo -- "app/**" --> wfApp
@@ -84,4 +83,4 @@ flowchart TB
   class mainBox mainY
   class boundary amber
   class operator amberOp
-  class jarNote,legOIDC,legGuard,legSmoke,legGen grayNote
+  class jarNote,legOIDC,legGuard,legSmoke grayNote

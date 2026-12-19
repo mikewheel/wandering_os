@@ -4,27 +4,25 @@ description: Add a new event type (capture modality) to the platform — schema,
 ---
 # Add an event type
 
-The event contract lives once, in `services/shared` — every producer and
-consumer imports it, never redefines it. Adding a type touches the schema, the
-graph label table, optionally the publish whitelist, the web viewer, the iOS
-app, and tests at every layer. TDD applies: failing test first.
+`services/shared` defines the event contract, and every producer and consumer imports it. A new type touches the schema, the graph label table,
+the web viewer, the iOS app and their tests, plus the publish whitelist if friends should see it. Write the failing test first at each layer.
 
 ## Read first
-- services/shared/README.md — "The canonical envelope", "The 17 event types", and the reserved-type pattern (`workout`/`trip_pause`/`trip_resume` are wired into every consumer but not yet emitted by any client — the model to follow).
-- docs/DATA_MODEL.md — "Every event type" reference table (who emits, who consumes, published or not, graph label).
-- docs/PRD.md §3.2 — normative for the canonical envelope.
-- app/README.md — "Adding a new capture type" for the iOS side (4 steps).
+- services/shared/README.md: the event envelope and the list of types.
+- docs/DATA_MODEL.md: the reference table of who emits and consumes each type, and whether it is published.
+- docs/PRD.md §3.2: the normative definition of the envelope.
+- app/README.md, "Adding a new capture type": the iOS side.
 
 ## Checklist
-1. `CANONICAL_TYPES` in services/shared/src/schema.ts (+ legacy-name mapping if any); extend services/shared/test/schema.test.ts and envelope tests — envelope.ts has a 100% branch gate.
-2. Graph label + property allowlist in services/graph-writer/src/labels.ts (100% branch gate) and its labels.test.ts.
-3. Publish decision: adding to `PUBLISHED_EVENT_TYPES` in services/publisher/src/schema.ts retroactively exposes the type on every already-published trip's next republish — treat it as a privacy decision.
-4. Web viewer: event colors/rendering in web/src (fixtures in web/public/fixtures drive units and Playwright).
-5. iOS app (if it emits the type): `EventType` in Models/EventKind.swift, wire name in EnvelopeBuilder.swift, extend the golden-snapshot test, capture view + CaptureHomeView row + Info.plist string.
-6. Update the type list in docs/PRD.md §3.2 and the docs/DATA_MODEL.md reference table.
-7. `npm test --workspaces --if-present -- --coverage` and `./gradlew -p flink test` green.
+1. Add the type to `CANONICAL_TYPES` in services/shared/src/schema.ts and extend services/shared/test/schema.test.ts.
+2. Add its graph label to `MODALITY` in services/graph-writer/src/labels.ts. To store a new property on the graph node, add it to `nodePropsFor` in the same file. Extend labels.test.ts, which must cover every branch.
+3. Decide whether to publish it. A type in `PUBLISHED_EVENT_TYPES` (services/publisher/src/schema.ts) becomes visible on every existing trip page at its next republish, so treat this as a privacy decision.
+4. If published, add it to web/src/types.ts and web/src/lib/colors.ts, and to the fixtures in web/public/fixtures.
+5. If the app emits it, follow the four steps in app/README.md.
+6. Update the type list in docs/PRD.md §3.2 and the table in docs/DATA_MODEL.md.
+7. Run `npm test --workspaces --if-present -- --coverage`, `npm run typecheck` and `flink/gradlew -p flink test`.
 
 ## Gotchas
-- Never touch the legacy fixtures in services/shared/fixtures — the v0.1.0 wire shape is accepted forever, and the fixtures are its normative definition.
-- Consumers are idempotent by contract; if the type needs special handling in a consumer, the duplicate-delivery test comes before the handler logic.
-- Ship consumer-side handling first (reserved-type pattern) so the client emitting it later is a client-only change.
+- Leave the legacy fixtures in services/shared/fixtures unchanged. They define the v0.1.0 wire shape, which the API accepts forever.
+- Every consumer must tolerate duplicate delivery. If the type needs special handling in one, write the duplicate-delivery test before the handler.
+- Deploy the server side before a client that emits the type, because the API rejects types it does not know. `workout`, `trip_pause` and `trip_resume` are examples of types the server handles and the iOS app does not emit.

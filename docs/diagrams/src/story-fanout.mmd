@@ -4,8 +4,7 @@ flowchart TB
 %% Small multiples: five stacked panels, one horizontal lane per consumer of the
 %% bus. Each lane reads the same dark topic box on the left - one bus, many
 %% independent readers. The SQS dead-letter path is noted in the legend, not drawn.
-%% Render with:
-%%   npx -y @mermaid-js/mermaid-cli -i story-fanout.mmd -o ../story-fanout.svg --iconPacks @iconify-json/logos
+%% Render: see docs/diagrams/README.md
 
   subgraph pA["A. Archiver - the permanent record"]
     direction LR
@@ -43,7 +42,7 @@ flowchart TB
     d_friend["Friend's browser - polls live.json"]
   end
 
-  subgraph pE["E. The @bot branch - a machine answers (integration-tested; not yet run in production)"]
+  subgraph pE["E. The @bot branch - a machine answers"]
     direction LR
     e_topic["wos.bot.jobs.v1"]
     e_fn@{ icon: "logos:aws-lambda", form: "square", label: "ResponderFn - daily reply cap", h: 48 }
@@ -52,7 +51,7 @@ flowchart TB
     e_ddb@{ icon: "logos:aws-dynamodb", form: "square", label: "phone inbox (sk = receipt seq)", h: 48 }
   end
 
-  legend["Legend<br>Dark box = Kafka topic (Confluent Cloud, external SaaS)<br>Lambda icon = consumer Lambda - own consumer group, idempotent<br>Product logos = external products: Confluent, Neo4j Aura, Anthropic<br>Not drawn = failed batches go to wos-events-dlt (SQS dead-letter queue)<br>The same topic repeats in every panel on purpose - one bus, independent readers.<br>Generated 2026-07-06 from post-merge repo state."]
+  legend["Legend<br>Dark box = Kafka topic (Confluent Cloud, external SaaS)<br>Lambda icon = consumer Lambda - own consumer group, idempotent<br>Product logos = external products: Confluent, Neo4j Aura, Anthropic<br>Not drawn = failed batches go to wos-events-dlt (SQS dead-letter queue)<br>The same topic repeats in every panel on purpose - one bus, independent readers."]
 
   a_topic -- "ESM: wos-archiver" --> a_fn
   a_fn -- "event.json, byte for byte" --> a_s3

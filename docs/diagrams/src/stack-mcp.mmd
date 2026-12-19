@@ -1,8 +1,7 @@
 %% Twin of Lucid "WOS C4-3 Stacks - MCP Bot Web DNS (v2)" page 1 (stack-mcp)
 %% Panels mirror the Lucid rectangleContainers; McpFn appears once per panel,
 %% as on the Lucid page. MCP has no logos:* icon, so the client is a labeled node.
-%% Render with:
-%%   npx -y @mermaid-js/mermaid-cli -i stack-mcp.mmd -o ../stack-mcp.svg --iconPacks @iconify-json/logos
+%% Render: see docs/diagrams/README.md
 %% Dashed arrow = secret or config read at Lambda cold start (Lucid legend).
 %%{init: {"flowchart": {"defaultRenderer": "elk", "curve": "stepAfter"}} }%%
 flowchart TB
@@ -25,7 +24,7 @@ flowchart TB
     auradb@{ icon: "logos:neo4j", form: "square", label: "Neo4j AuraDB (SaaS)", h: 48 }
   end
 
-  legend["<b>Legend</b><br>AWS 2024 icon - AWS resource (caption: name + owning stack)<br>Logo image - External product / SaaS<br>Solid arrow - Request / data flow<br>Dashed arrow - Secret or config read at Lambda cold start<br>Source - repo state 2026-07-06 (post-merge)"]
+  legend["<b>Legend</b><br>AWS 2024 icon - AWS resource (caption: name + owning stack)<br>Logo image - External product / SaaS<br>Solid arrow - Request / data flow<br>Dashed arrow - Secret or config read at Lambda cold start"]
 
   client -- "POST /mcp" --> cf
   cf -- "adds x-origin-verify" --> furl

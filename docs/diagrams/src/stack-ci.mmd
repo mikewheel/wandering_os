@@ -11,17 +11,16 @@
 %%     row above the other grant rows; inside gRest the notes node hoists
 %%     its host row (ssm) to the top, then shorter rows sort first, which
 %%     yields the Lucid row order sts, ssm, dynamodb, s3.
-%% Render with:
-%%   npx -y @mermaid-js/mermaid-cli -i stack-ci.mmd -o ../stack-ci.svg --iconPacks @iconify-json/logos
+%% Render: see docs/diagrams/README.md
 flowchart LR
 
-  legend["<b>Legend - WosCiStack (infra/lib/ci-stack.ts) - generated 2026-07-06</b><br>purple arrow | IAM permission (policy statement)<br>dark arrow | control flow<br>GitHub logo | github.com - external system<br>repeated role icon | same wos-github-deploy role in each grant row"]
+  legend["<b>Legend - WosCiStack (infra/lib/ci-stack.ts)</b><br>purple arrow | IAM permission (policy statement)<br>dark arrow | control flow<br>GitHub logo | github.com - external system<br>repeated role icon | same wos-github-deploy role in each grant row"]
 
   subgraph grantsP["2. Grants - what the role may do (one row per policy statement)"]
     subgraph gRest[" "]
       g2a@{ icon: "logos:aws-iam", form: "square", label: "deploy role", h: 48 }
       g2b@{ icon: "logos:aws-systems-manager", form: "square", label: "/wos/kafka/bootstrap", h: 48 }
-      notes["<b>Notes (post-merge, July 2026)</b><br>deploys | manual workflow_dispatch only<br>OIDC provider | CDK custom resource + helper Lambda<br>Lambda log groups | CDK-owned, 30-day retention (infra/lib/logging.ts)<br>tighten next | S3 + CloudFront statement is resource:*"]
+      notes["<b>Notes</b><br>deploys | manual workflow_dispatch only<br>also granted | Flink app control, CloudWatch metrics, smoke-test cleanup<br>OIDC provider | CDK custom resource + helper Lambda<br>Lambda log groups | CDK-owned, 30-day retention (infra/lib/logging.ts)<br>S3 + CloudFront statement | covers every bucket and distribution"]
       g3a@{ icon: "logos:aws-iam", form: "square", label: "deploy role", h: 48 }
       g3b@{ icon: "logos:aws-dynamodb", form: "square", label: "LedgerTable (smoke test)", h: 48 }
       g4a@{ icon: "logos:aws-iam", form: "square", label: "deploy role", h: 48 }
@@ -40,8 +39,8 @@ flowchart LR
     gh@{ icon: "logos:github-icon", form: "square", label: "GitHub Actions<br>manual workflow_dispatch", h: 48 }
     oidc@{ icon: "logos:aws-iam", form: "square", label: "GithubOidc provider", h: 48 }
     role@{ icon: "logos:aws-iam", form: "square", label: "wos-github-deploy", h: 48 }
-    trustTbl["<b>Trust policy - who may assume</b><br>issuer | token.actions.githubusercontent.com<br>sub | repo:mikewheel/basic_event_producer_ios :ref:refs/heads/main<br>sub | repo:mikewheel/basic_event_producer_ios :environment:prod<br>aud | sts.amazonaws.com<br>max session | 1 hour"]
-    wfTbl["<b>GitHub workflows (.github/workflows) - CI is automatic, DEPLOY is manual</b><br>workflow | trigger | what runs as the role<br>app-ci / backend-ci / flink-ci / web-ci | PR + push to main | nothing - CI never touches AWS<br>backend-deploy | workflow_dispatch | cdk deploy --all + smoke test<br>web-deploy | workflow_dispatch | S3 sync + CloudFront invalidation<br>flink-deploy | workflow_dispatch | Flink jar upload to artifacts bucket<br>all *-deploy jobs | role-to-assume | vars.WOS_DEPLOY_ROLE = DeployRoleArn output"]
+    trustTbl["<b>Trust policy - who may assume</b><br>issuer | token.actions.githubusercontent.com<br>sub | repo:(githubRepo from lib/config.ts) :ref:refs/heads/main<br>sub | repo:(githubRepo from lib/config.ts) :environment:prod<br>aud | sts.amazonaws.com<br>max session | 1 hour"]
+    wfTbl["<b>GitHub workflows (.github/workflows) - CI is automatic, DEPLOY is manual</b><br>workflow | trigger | what runs as the role<br>app-ci / backend-ci / flink-ci / web-ci | PR, push to main (app-ci: PR only) | nothing - CI never touches AWS<br>backend-deploy | workflow_dispatch | cdk deploy --all + smoke test<br>web-deploy | workflow_dispatch | S3 sync + CloudFront invalidation<br>flink-deploy | workflow_dispatch | Flink jar upload + application update<br>all *-deploy jobs | role-to-assume | vars.WOS_DEPLOY_ROLE = DeployRoleArn output"]
   end
 
   %% Trust panel (dark control flow, gold dashed trust restriction)

@@ -1,88 +1,62 @@
-# Confluent Cloud — Wandering OS event bus (Terraform)
+# Kafka cluster (Confluent Cloud)
 
-Infrastructure-as-code for the Kafka bus. This exists because the cluster was
-originally created by hand in the Confluent console and got provisioned as a
-**Standard** cluster on **GCP** — a flat **~$504/mo** base fee that drove the
-July invoice even though actual data throughput was **$0.77**. The design
-(docs/GETTING_STARTED.md §3.1, PRD §16) calls for a **Basic** cluster on **AWS
-us-east-1**, which has **no base fee and scales to zero when idle**.
+Terraform for the event bus: a **Basic** Confluent Cloud cluster on AWS us-east-1, its topics and the API key the services use. Basic bills for usage and has no hourly base fee.
 
-Codifying the cluster here makes the tier a reviewed, one-line choice
-(`basic {}`) instead of a console click nobody sees — a `terraform plan` shows
-exactly what will be billed before you apply.
-
-## What this manages
+## Resources
 
 | Resource | Value |
 |---|---|
-| `confluent_environment` | `wandering-os-prod` |
-| `confluent_kafka_cluster` | **Basic**, AWS, us-east-1, single-zone |
-| `confluent_service_account` + `confluent_role_binding` | `wos-app-manager`, `CloudClusterAdmin` scoped to this cluster |
-| `confluent_api_key` | one Kafka key (creates topics here; runs the app) |
-| `confluent_kafka_topic` ×3 | `wos.events.v1` (6), `wos.derived.v1` (3), `wos.bot.jobs.v1` (3) |
+| Environment | `wandering-os-prod` |
+| Cluster | `wos-events-bus`: Basic, AWS, us-east-1, single zone |
+| Service account and role | `wos-app-manager`, `CloudClusterAdmin` on this cluster only |
+| API key | One key. It creates the topics here, and every producer and consumer uses it. |
+| Topics | `wos.events.v1` (6 partitions), `wos.derived.v1` (3), `wos.bot.jobs.v1` (3) |
 
-## Prerequisites
+## Files
 
-1. **Terraform ≥ 1.6** (repo tested on 1.14).
-2. A Confluent **Cloud** API key with **OrganizationAdmin** (it creates
-   environments, service accounts, and role bindings) — this is *not* a Kafka
-   cluster key. Create one in the console (Cloud API keys) or
-   `confluent api-key create --resource cloud`, then:
+| File | Contents |
+|---|---|
+| [main.tf](main.tf) | All resources |
+| [variables.tf](variables.tf) | Names, cloud and region, with defaults |
+| [outputs.tf](outputs.tf) | Broker address, API key and the command that stores the address in SSM |
+| [versions.tf](versions.tf), [providers.tf](providers.tf) | Provider versions, S3 state backend, credentials |
+| [backend.hcl.example](backend.hcl.example) | Settings for the S3 state backend |
+
+## Before the first run
+
+1. Install Terraform 1.10 or later.
+2. Create a Confluent **Cloud** API key with the OrganizationAdmin role, under "Cloud API keys" in the Confluent console. A key for a single Kafka cluster does not work here.
+
    ```bash
    export CONFLUENT_CLOUD_API_KEY=...
    export CONFLUENT_CLOUD_API_SECRET=...
    ```
-3. Remote state (optional but recommended): copy `backend.hcl.example` to
-   `backend.hcl` and fill in your cloud-account-foundry state bucket.
 
-## Usage
+3. Copy `backend.hcl.example` to `backend.hcl`. The state bucket is `wandering-os-terraform-state`, created by `cloud-account-foundry`. The state contains the Kafka API secret, so keep it in that bucket.
+
+## Create the cluster
 
 ```bash
-terraform init -backend-config=backend.hcl   # omit the flag to use local state
+export AWS_PROFILE=wandering_os
+terraform init -backend-config=backend.hcl
 terraform plan
 terraform apply
 ```
 
-**First apply may retry once.** Confluent RBAC/API-key propagation is eventually
-consistent. A `time_sleep` covers the common case; if topic creation still 403s,
-just run `terraform apply` again.
+If creating the topics fails with a 403, run `terraform apply` again. A new Confluent key can take more than a minute to become active.
 
-## Wiring the outputs into the running system
+## Connect the backend to it
 
-The cluster is only half the job — the AWS backend has to be pointed at it. Two
-independent changes (see the full cutover in
-[docs/runbooks/confluent-cluster-migration.md](../../docs/runbooks/confluent-cluster-migration.md)):
+[GETTING_STARTED §18.3](../../docs/GETTING_STARTED.md#183-replace-the-kafka-cluster) has the full procedure. The values come from these outputs:
 
-1. **Credentials → `WosBusStack` secret (runtime, no redeploy).** Run
-   `just bootstrap-secrets` and paste the new key/secret at the hidden prompts:
-   ```bash
-   terraform output -raw kafka_api_key      # -> "API key:" prompt
-   terraform output -raw kafka_api_secret   # -> "API secret:" prompt
-   ```
-   (The recipe also re-prompts for AuraDB + Anthropic — re-enter the existing
-   values unchanged, or Ctrl-C after the Kafka `stored.` line.)
+| Output | Used for |
+|---|---|
+| `kafka_api_key`, `kafka_api_secret` | The first two prompts of `just bootstrap-secrets` |
+| `ssm_put_command` | Writes the broker address to `/wos/kafka/bootstrap`. A backend deploy then applies it. |
 
-2. **Bootstrap address → SSM + redeploy (deploy-time).** The bootstrap host is
-   baked into every consumer's event-source mapping and the producer λ env at
-   deploy time, so this one needs a redeploy:
-   ```bash
-   terraform output -raw ssm_put_command | bash   # writes /wos/kafka/bootstrap
-   gh workflow run backend-deploy.yml --ref main   # re-reads SSM into every stack
-   ```
-   Note `bootstrap_servers` already has the `SASL_SSL://` scheme stripped —
-   that's the bare `host:9092` the app and ESMs expect.
+```bash
+terraform output -raw kafka_api_key
+terraform output -raw ssm_put_command | bash
+```
 
-## Notes
-
-- **prevent_destroy** is commented out on the cluster for easy first-apply
-  iteration. Enable it in `main.tf` once cutover is verified, to protect the
-  live bus.
-- **Least privilege (follow-up):** this uses one `CloudClusterAdmin` key for
-  everything (matches the current single-secret model). The tighter split —
-  Topic `READ,WRITE` prefixed `wos.`, Consumer group `READ` prefixed `wos-`
-  (GETTING_STARTED §3.1) — can be modeled with `confluent_kafka_acl` later.
-- **Cost:** the Basic cluster is already the PRD §16 cost-table default (no base
-  price; low single-digit $/mo at this volume). This module brings reality into
-  line with that entry.
-- **Tags:** Confluent resources don't take the CDK FinOps tags; cost attribution
-  is per-cluster. Native Stream Catalog tags are an optional follow-up.
+Once the cluster is in use, enable `prevent_destroy` in [main.tf](main.tf).

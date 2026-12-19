@@ -1,226 +1,158 @@
-# Getting started — from a clean AWS account to a live trip
+# Setup and operations guide
 
-One runbook, top to bottom: **credentials → external signups → deploy →
-secrets → tokens → app on the phone → first trip.** Order matters; later steps
-assume earlier ones.
+How to take an empty AWS account to a live trip, run trips day to day, and recover when something breaks.
 
-Every AWS/GitHub incantation that used to be copy-paste now lives in a script
-under [`bootstrap/`](../bootstrap), wrapped as a one-line `just` recipe (run
-`just --list`, the `bootstrap-*` group). Each recipe prints the next one. The
-steps a script *can't* do for you — web-console signups, the DNS record, the
-owner token you keep in your password manager, flashing the app onto a physical
-iPhone — are called out inline as **manual**.
+Each deploy step is a `just` recipe wrapping a script in [bootstrap/](../bootstrap/README.md), and each recipe prints the next one:
 
-> **The one-line spine.** With the account already set up (§2) and the signups
-> done (§3), the deploy happy path is nine lines:
->
-> ```bash
-> just bootstrap-preflight                                             # §1
-> just bootstrap-deploy-core                                           # §4.1
-> just bootstrap-ci-vars                                               # §4.2
-> just bootstrap-flink-jar                                             # §4.3
-> just bootstrap-deploy-backend --confluent-bootstrap <server:9092>    # §4.4
-> just bootstrap-ci-vars                                               # §4.5
-> just bootstrap-secrets                                               # §4.6
-> just bootstrap-responder-token                                       # §5.2
-> just bootstrap-smoke                                                 # §9
-> ```
->
-> The sections below explain each line and the manual steps between them
-> (owner token §5.1, flashing the app §6, phone/browser login §7–8).
+```bash
+just bootstrap-preflight                                                       # §1
+just bootstrap-deploy-core                                                     # §4.1
+just bootstrap-ci-vars                                                         # §4.2
+just bootstrap-flink-jar                                                       # §4.3
+just bootstrap-deploy-backend --confluent-bootstrap <bootstrap-server>:9092    # §4.4
+just bootstrap-ci-vars                                                         # §4.5
+just bootstrap-secrets                                                         # §4.6
+just bootstrap-responder-token                                                 # §5.2
+just bootstrap-smoke                                                           # §9
+```
+
+These steps are manual:
+
+- AWS credentials (§2) and vendor signups (§3)
+- The DNS record (§4.7)
+- Your owner token (§5.1)
+- The phone (§6, §7)
 
 ### The live surfaces
 
-| Surface | URL | Fallback until the DNS delegation lands (§4.7) |
+| Surface | URL | Fallback without the custom domain |
 |---|---|---|
-| Blog / trip viewer | `https://travel.michaelwheeler.ai` | `https://d2na1bvnmer5k1.cloudfront.net/` |
+| Blog and trip viewer | `https://travel.michaelwheeler.ai` | `https://d2na1bvnmer5k1.cloudfront.net/` |
 | API | `https://api.travel.michaelwheeler.ai` | `https://0gvffzr8i6.execute-api.us-east-1.amazonaws.com` |
-| MCP (public) | `https://travel.michaelwheeler.ai/mcp` | `https://d2na1bvnmer5k1.cloudfront.net/mcp` (the raw Lambda Function URL is origin-locked and answers 403) |
+| MCP | `https://travel.michaelwheeler.ai/mcp` | `https://d2na1bvnmer5k1.cloudfront.net/mcp` |
 
-> Until the custom domain's one manual DNS step (§4.7) is done, use the
-> **fallback** column everywhere a URL appears below.
-
----
+A new AWS account gets new fallback hostnames. Read them from the stack outputs `WosWebStack.DistributionDomainName` and `WosApiStack.ApiUrl`.
 
 ## 1. Prerequisites
 
-- An AWS account with admin access — the **wandering_os** project account
-  (§2 wires your CLI to it), region **us-east-1**.
-- **Node 22+**, and `npm ci` green at the repo root.
-- **`aws`** CLI, **`gh`** CLI (authenticated — `gh auth login`), and **`just`**
-  (`brew install just`). Every recipe is also a plain `bootstrap/*.sh` script,
-  so `just` is a convenience, not a hard dependency.
-- For the phone (§6): a **Mac with Xcode** and a **physical iPhone** — not
-  needed for the deploy, only when you put the app on the device.
-
-Confirm the toolchain — and that your credentials point at the right account —
-in one read-only command:
+- Node 22 or later, and `npm ci` run at the repo root
+- The AWS CLI, the GitHub CLI (`gh auth login` done), `just` and `jq`
+- Admin access to the AWS account (§2)
+- For the phone: a Mac with Xcode 26 or later and an iPhone on iOS 26
 
 ```bash
 just bootstrap-preflight
 ```
 
-It checks Node/npm/just, that `aws` resolves to account **458443189947**, and
-that `gh` is authenticated, then tells you what (if anything) to fix.
+This checks the tools, the `gh` login, and that your AWS credentials belong to account 458443189947. It changes nothing.
 
----
+## 2. CLI access to the wandering_os account
 
-## 2. CLI access to the wandering_os account (do this first)
+| | |
+|---|---|
+| Project account | 458443189947 (`wandering_os`) |
+| Region | us-east-1 |
+| Management account | 166047286217 |
+| Created by | [cloud-account-foundry](https://github.com/mikewheel/cloud-account-foundry) |
 
-Everything downstream — `cdk deploy`, minting tokens, reading stack outputs —
-needs credentials in the project account: **458443189947** (`wandering_os`),
-region **us-east-1**, created by
-[cloud-account-foundry](https://github.com/mikewheel/cloud-account-foundry)
-under management account **166047286217**.
+The scripts use the AWS profile `wandering_os` unless `AWS_PROFILE` or access keys are already set in the environment. To deploy a fork into another account, export `WOS_ACCOUNT_ID`.
 
-The `bootstrap/*` scripts default to **`AWS_PROFILE=wandering_os`**. Set up a
-profile of that name (Option A) and every recipe just works; or export
-credentials another way (Option A's raw env vars, SSO, etc.) and the scripts
-respect whatever is already in your environment.
+### Option A: assume the organization role
 
-**Option A (recommended) — assume the org role from management-account
-credentials.** Every child account the foundry makes trusts
-`OrganizationAccountAccessRole` from the management account. The one-time
-profile block in `~/.aws/config` lets the CLI/SDK assume it on demand:
+Add this to `~/.aws/config`. `source_profile` is your management-account profile.
 
 ```ini
 [profile wandering_os]
 role_arn       = arn:aws:iam::458443189947:role/OrganizationAccountAccessRole
-source_profile = management   # whatever your management-account profile is named
+source_profile = management
 region         = us-east-1
 ```
 
 ```bash
-AWS_PROFILE=wandering_os aws sts get-caller-identity   # expect account 458443189947
+AWS_PROFILE=wandering_os aws sts get-caller-identity   # expect 458443189947
 ```
 
-Prefer not to keep a profile? Assume the role by hand and export the three
-values it prints (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`,
-`AWS_SESSION_TOKEN`) — the scripts honor those too:
+AWS does not let a root user assume a role; the error is `Roles may not be assumed by root accounts`. If your management profile holds root keys, create an IAM user in the management account for this purpose and use it as `source_profile`:
 
 ```bash
-aws sts assume-role \
-  --role-arn arn:aws:iam::458443189947:role/OrganizationAccountAccessRole \
-  --role-session-name mike
+aws iam create-user --user-name organization_access
+aws iam put-user-policy --user-name organization_access \
+  --policy-name assume-organization-account-access-role \
+  --policy-document '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"sts:AssumeRole","Resource":"arn:aws:iam::*:role/OrganizationAccountAccessRole"}]}'
+aws iam create-access-key --user-name organization_access
 ```
 
-> **If your management-account profile holds root credentials, Option A fails**
-> with `Roles may not be assumed by root accounts` — AWS forbids the root user
-> from calling `sts:AssumeRole`, and no policy can change that. One-time fix:
-> create a minimal IAM user in the management account whose only permission is
-> assuming the org role, and use it as the `source_profile`:
->
-> ```bash
-> aws iam create-user --user-name organization_access
-> aws iam put-user-policy --user-name organization_access \
->   --policy-name assume-organization-account-access-role \
->   --policy-document '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"sts:AssumeRole","Resource":"arn:aws:iam::*:role/OrganizationAccountAccessRole"}]}'
-> aws iam create-access-key --user-name organization_access
-> # store the key under [organization_access] in ~/.aws/credentials,
-> # then set source_profile = organization_access above
-> ```
->
-> The wildcard resource means this same user works for every child account the
-> foundry creates, now and later.
+### Option B: root on the project account
 
-**Option B — claim root on the child account.** Password-reset the account's
-root email `mbw+wandering_os@mbw.dev` from the AWS sign-in page, log in as
-root, create an IAM admin user + access key, and configure that as the
-`wandering_os` profile. Use this only if management-account credentials aren't
-at hand; Option A leaves no long-lived keys lying around.
+Without management-account credentials, reset the password of the project account's root email (`mbw+wandering_os@mbw.dev`) on the AWS sign-in page, create an IAM admin user, and store its access key as the `wandering_os` profile.
 
----
+## 3. External signups
 
-## 3. External signups (manual — web consoles)
+Keep the credentials from each vendor at hand for §4.6.
 
-Three vendor accounts. Deploy (§4) creates the Secrets Manager secrets that
-hold these values; you fill them in §4.6, so keep the keys handy.
+### 3.1 Confluent Cloud
 
-### 3.1 Confluent Cloud (~10 min)
+Terraform in [infra/confluent/](../infra/confluent/README.md) creates the cluster, its topics and an API key. It needs a Confluent Cloud API key and a bucket for its state. Use local state if the foundry's bucket does not exist yet.
 
-1. Sign up at confluent.cloud (Basic cluster, **AWS us-east-1** — $400/30-day
-   credit at signup).
-2. Create the topics (PRD §5.3):
+To create them in the Confluent console:
 
-   | topic | partitions |
+1. Create a Kafka cluster with these settings:
+
+   | Setting | Value |
+   |---|---|
+   | Cluster type | **Basic** |
+   | Provider | **AWS** |
+   | Region | **us-east-1** |
+
+   Check the type before confirming. Basic bills for usage and costs a few dollars a month at this volume. Standard, Enterprise and Dedicated clusters bill by the hour even when idle.
+
+2. Create the topics:
+
+   | Topic | Partitions |
    |---|---|
    | `wos.events.v1` | 6 |
    | `wos.derived.v1` | 3 |
    | `wos.bot.jobs.v1` | 3 |
 
-3. Create a **Kafka (cluster) API key**. Note the **bootstrap server**
-   (`pkc-….us-east-1.aws.confluent.cloud:9092` — you pass it to
-   `bootstrap-deploy-backend` in §4.4), and the **key** + **secret** (they go
-   into `WosBusStack`'s secret in §4.6).
+3. Create an API key for the cluster with "Global access", owned by "My account". One key serves every producer and consumer.
 
-   **Which account / permissions?** The console asks you to own the key with
-   either *My account* or a *service account*, and a service account makes you
-   pick ACLs across **Cluster / Consumer group / Topic / Transactional ID**.
-   ACLs attach to the *service account*, not the key — the key just inherits
-   them.
-   - **Simplest (default):** own it with **My account**. A user-account key
-     inherits your full cluster permissions, so there are no ACLs to set. This
-     one key is shared by every stack (producer + all consumers).
-   - **Least-privilege (service account):** this single key both produces and
-     consumes across the whole system, so grant the service account:
+4. Note the bootstrap server (`<bootstrap-server>:9092`, on the cluster settings page), the key and the secret.
 
-     | resource type | pattern | prefixed? | operation |
-     |---|---|---|---|
-     | Topic | `wos.` | yes | READ, WRITE |
-     | Consumer group | `wos-` | yes | READ |
+To limit what the key can do, own it with a service account that has these ACLs:
 
-     Nothing on **Cluster** (the producer is idempotent, not transactional —
-     since Kafka 2.8/3.0 idempotent produce needs only topic WRITE, not the old
-     cluster `IDEMPOTENT_WRITE`) and nothing on **Transactional ID** (no
-     `transactional.id` in use). The `wos.` prefix covers `wos.events.v1` /
-     `wos.derived.v1` / `wos.bot.jobs.v1`; the `wos-` prefix covers every
-     consumer group (`wos-archiver`, `wos-graph-writer[-derived]`,
-     `wos-responder`, `wos-live-publisher[-derived]`, `wos-flink`).
-
-   **Pick Global access, not Granular.** When the wizard asks for the key's
-   scope, *Granular access* ties the key to a single resource and its picker
-   only takes one concrete topic — it can't express the `wos.` prefix (don't
-   create a throwaway topic to get past that screen). *Global access* grants
-   nothing on its own; the owning principal's ACLs/RBAC (above) are what
-   authorize it. Choose Global for either account type.
+| Resource | Prefix | Operations |
+|---|---|---|
+| Topic | `wos.` | READ, WRITE |
+| Consumer group | `wos-` | READ |
 
 ### 3.2 Neo4j AuraDB
 
-console.neo4j.io → new **AuraDB Professional** instance, 1 GB, **AWS
-us-east-1** (≈$66/mo — PRD §16.2). Save the connection URI + password (they
-go into `WosGraphStack`'s secret in §4.6).
-
-CI and local integration tests run against a throwaway Neo4j testcontainer, so
-no separate instance is needed for them. (To point a single test run at an
-external graph instead, set `WOS_GRAPH_URI`/`_USER`/`_PASSWORD`.)
+At [console.neo4j.io](https://console.neo4j.io), create an AuraDB Professional instance: 1 GB, AWS us-east-1, about $66 a month. Save the connection URI, username and password.
 
 ### 3.3 Anthropic
 
-console.anthropic.com → API key; set a **$10/mo workspace spend cap** (PRD
-§16.6 #4). This is the key the `@bot` responder uses (into `WosBotStack`'s
-secret in §4.6).
-
----
+At [console.anthropic.com](https://console.anthropic.com), create an API key for the `@bot` responder and set a $10 monthly spend limit on its workspace.
 
 ## 4. Deploy
 
-The first deploy is done locally with your admin credentials from §2. The
-tricky part — which the recipes sequence for you — is that the Flink
-application won't create until its JAR exists, and the JAR upload runs in CI,
-which needs a deploy role that itself comes from a stack. So the order is:
-**core + CI first → publish those two repo variables → build the Flink JAR →
-deploy the rest.**
+The first deploy runs from your laptop. Its order follows from one dependency: AWS checks that the Flink JAR is in S3 when it creates the Flink application, the JAR is built in GitHub Actions, and GitHub Actions needs the role from WosCiStack.
 
-### 4.1 Core + CI stacks
+### 4.1 Core and CI stacks
 
 ```bash
 just bootstrap-deploy-core
 ```
 
-Runs `cdk bootstrap` (once per account/region) then deploys **WosCoreStack**
-(the permanent S3 + DynamoDB + SSM) and **WosCiStack** (the GitHub OIDC deploy
-role). WosCiStack is deployed now on purpose: its `DeployRoleArn` is the gate
-on both the Flink JAR upload and every CI deploy.
+| Creates | For |
+|---|---|
+| `cdk bootstrap` resources | CDK itself, once per account and region |
+| WosCoreStack | S3 buckets, DynamoDB tables, the SSM token list |
+| WosCiStack | The role GitHub Actions deploys with |
+| WosBusStack, WosGraphStack | Dependencies of WosCiStack. They point at a placeholder Kafka broker until §4.4. |
+
+The role trusts one GitHub repository, set by `githubRepo` in [infra/lib/config.ts](../infra/lib/config.ts). It must match the repository you deploy from; §18.7 shows how to check.
+
+Use this recipe on a new account only. It deploys without a broker address, so on a running system it resets the broker to the placeholder.
 
 ### 4.2 First CI variables
 
@@ -228,60 +160,30 @@ on both the Flink JAR upload and every CI deploy.
 just bootstrap-ci-vars
 ```
 
-Reads each CloudFormation output and sets the matching **GitHub Actions repo
-variable** — the "fetch the stack detail, pipe it to `gh`" step, done for every
-variable at once. It's idempotent and order-tolerant: variables whose stacks
-aren't deployed yet are **skipped loudly**. Right now it sets
-`WOS_ARTIFACTS_BUCKET` (← `WosCoreStack.ArtifactsBucketName`),
-`WOS_DEPLOY_ROLE` (← `WosCiStack.DeployRoleArn`), and `WOS_LEDGER_TABLE`;
-`WOS_API_URL` / `WOS_MCP_URL` / the web vars come in §4.5.
+Copies stack outputs into GitHub Actions variables and skips stacks that do not exist yet. The first run sets `WOS_DEPLOY_ROLE`, `WOS_ARTIFACTS_BUCKET`, `WOS_LEDGER_TABLE` and `WOS_ARCHIVE_BUCKET`. The deploy workflows skip their jobs until `WOS_DEPLOY_ROLE` is set.
 
-> **⚙️ Deploy is armed but manual from here:** setting `WOS_DEPLOY_ROLE` lets
-> the `*-deploy.yml` workflows assume the deploy role — they skip with a guard
-> until this variable exists. A push to `main` runs **CI only**
-> (`*-ci.yml`); deploys do **not** auto-run on merge. To ship, dispatch the
-> deploy workflow against main (e.g. `gh workflow run backend-deploy.yml --ref
-> main`), which then runs the smoke (§5.1). The local deploys below are just
-> the first, bootstrapping pass.
-
-### 4.3 Flink JAR (first upload)
+### 4.3 Flink JAR
 
 ```bash
 just bootstrap-flink-jar
 ```
 
-Dispatches the `flink-deploy` GitHub workflow (`workflow_dispatch`), which builds
-the shadowJar and uploads it to the artifacts bucket. This must happen **before**
-the full deploy: Managed Service for Flink validates the JAR the instant
-WosFlinkStack creates the application (a missing JAR fails with "unable to get
-the specified fileKey"). The recipe checks that the two repo variables from
-§4.2 exist, then watches the run to completion.
-
-> **⚙️ Re-uploads stay manual:** `flink-ci.yml` tests `flink/**` on every push
-> to `main`, but the JAR is only re-built and re-uploaded when you dispatch
-> `flink-deploy.yml` again — the same `just bootstrap-flink-jar` (or `gh
-> workflow run flink-deploy.yml --ref main`). MSF picks up the new JAR on the
-> next `just live-up`.
+Dispatches `flink-deploy.yml`, which builds the JAR and uploads it to the artifacts bucket, and waits for it. Without the JAR, §4.4 fails with "unable to get the specified fileKey".
 
 ### 4.4 Full backend
 
 ```bash
-just bootstrap-deploy-backend --confluent-bootstrap pkc-….us-east-1.aws.confluent.cloud:9092
+just bootstrap-deploy-backend --confluent-bootstrap <bootstrap-server>:9092
 ```
 
-Deploys the remaining stacks (`--all`) with the Confluent bootstrap server
-from §3.1 wired into the self-managed-Kafka event sources. WosFlinkStack now
-finds its JAR and succeeds.
+Deploys every stack and stores the broker address in the SSM parameter `/wos/kafka/bootstrap`, where later deploys read it. On a new account the deploy waits at WosDnsStack until you add the DNS record in §4.7.
 
-### 4.5 Remaining CI variables
+### 4.5 Remaining CI variables and the viewer
 
 ```bash
-just bootstrap-ci-vars
+just bootstrap-ci-vars                            # adds the API, MCP and web variables
+gh workflow run web-deploy.yml --ref main         # uploads the trip viewer
 ```
-
-Run it again — now the API/MCP/web stacks exist, so it fills `WOS_API_URL`,
-`WOS_MCP_URL`, `WOS_WEB_BUCKET`, and `WOS_WEB_DISTRIBUTION`. (Re-setting the
-core ones is a harmless no-op.)
 
 ### 4.6 Fill the secrets
 
@@ -289,242 +191,130 @@ core ones is a harmless no-op.)
 just bootstrap-secrets
 ```
 
-The stacks created three Secrets Manager secrets with placeholders. This recipe
-reads each secret's ARN straight from its stack output, prompts you (hidden
-input — nothing lands in your shell history) for the values from §3, and writes
-them. That's the whole step: λ env vars carry only the secret ARNs, each
-service resolves the values at cold start (`services/shared/src/secrets.ts`),
-so no redeploy is needed — the same is true for any later rotation:
+Prompts for the values from §3 with hidden input and writes three secrets:
 
-- **Confluent** key/secret → `WosBusStack` (`{"username","password"}`) — the
-  λ consumers *and* the Flink job read this one secret; the MSF property map
-  carries only its ARN (`secret.arn`), and the job resolves the values at
-  startup, so there is no separate "set the MSF runtime properties" step
-- **AuraDB** URI/user/password → `WosGraphStack` (`{"uri","username","password"}`)
-- **Anthropic** key → `WosBotStack` (raw string, not JSON)
+| Secret | Stack output | Format |
+|---|---|---|
+| Confluent API key | `WosBusStack.KafkaSecretArn` | `{"username","password"}` |
+| AuraDB connection | `WosGraphStack.GraphSecretArn` | `{"uri","username","password"}` |
+| Anthropic key | `WosBotStack.AnthropicSecretArn` | raw string |
 
-### 4.7 Custom domain — one manual DNS step
+- Lambdas read secrets when a container starts, and the Flink job reads them when it starts. Neither needs a redeploy.
+- Each run asks for all three, and an empty answer overwrites the stored value. §18.2 shows how to change one.
 
-`WosDnsStack` deploys the delegated hosted zone for `travel.michaelwheeler.ai`
-into this account; the parent zone (`michaelwheeler.ai`) lives in the
-**management account** (166047286217). The stack's `NameServers` output lists
-four name servers — the one **manual** step:
+### 4.7 Custom domain
 
-1. In the management account's `michaelwheeler.ai` hosted zone, add an **NS
-   record named `travel`** pointing at those four servers:
+WosDnsStack creates a hosted zone for `travel.michaelwheeler.ai`. The parent zone, `michaelwheeler.ai`, is in the management account, so the delegation is manual.
+
+1. While §4.4 waits for the certificate, read the new zone's name servers:
 
    ```bash
-   aws cloudformation describe-stacks --stack-name WosDnsStack \
-     --query "Stacks[0].Outputs[?OutputKey=='NameServers'].OutputValue" --output text
+   ZONE=$(aws route53 list-hosted-zones-by-name --dns-name travel.michaelwheeler.ai \
+     --query 'HostedZones[0].Id' --output text)
+   aws route53 get-hosted-zone --id "$ZONE" --query 'DelegationSet.NameServers' --output text
    ```
 
-2. `infra/cdk.json` already has `"domainReady": true`, which is what adds the
-   ACM cert (`travel` + `api.travel`, DNS-validated), the CloudFront alias, and
-   the API custom domain. Because DNS validation can't complete until the
-   delegation above is live, **the full deploy (§4.4) will pause on
-   WosDnsStack's cert until you add that NS record** — so if you're standing up
-   a brand-new account, add the record as soon as WosDnsStack reports its name
-   servers. (If you ever need to deploy *before* delegating, flip the flag to
-   `false` via PR, deploy, delegate, then flip it back.)
+2. In the management account, add an NS record named `travel` with those four servers to the `michaelwheeler.ai` zone.
+3. The certificate validates within minutes and the deploy continues.
 
-The result: blog at `https://travel.michaelwheeler.ai`, API at
-`https://api.travel.michaelwheeler.ai`, MCP at
-`https://travel.michaelwheeler.ai/mcp`. Until then the fallback URLs from the
-table at the top work.
-
-> **Cost note:** the Route 53 hosted zone (~$0.50/mo) and WAF web ACL (~$6/mo)
-> are in the PRD §16.1 always-on cost table; ACM certs are free.
-
----
+To deploy without the domain, set `domainReady` to `false` in [infra/cdk.json](../infra/cdk.json) and use the fallback URLs.
 
 ## 5. Tokens
 
-Auth is bearer-token; the owner token is the only write credential. Minting
-appends the token's **sha256 hash** to SSM `/wos/tokens` (the shape the API and
-MCP read) and prints the raw token **once**.
+The API and MCP server use bearer tokens. SSM parameter `/wos/tokens` stores their SHA-256 hashes, and each raw token is shown once, when it is created.
 
-### 5.1 Your owner token (manual — you keep this one)
+### 5.1 Your owner token
 
 ```bash
 just mint-token --role owner --label mike
 ```
 
-The raw token prints **exactly once** — put it in your password manager now.
-It fans out to the phone (§7), the browser (§8), and one repo secret for the CI
-smoke:
+1. Save the token in your password manager. The phone (§7) and browser (§8) use it.
+2. Store it for the smoke test in CI: `gh secret set WOS_OWNER_TOKEN`.
 
-```bash
-gh secret set WOS_OWNER_TOKEN   # paste the same raw token
-```
+Friend tokens are optional because MCP and the trip pages are public: `just mint-token --role friend --label ada`. To revoke a token, find its hash with `just list-tokens` and run `just revoke-token --hash <prefix>`.
 
-Until that secret exists the post-deploy smoke skips loudly; after it, every
-backend deploy POSTs a fixture and polls it to `graphed` (PRD §15). Friend
-tokens work the same (`--role friend --label ada`) but are optional — the MCP
-is public; they're the trusted tier reserved for the future comments feature.
-
-### 5.2 The responder's own token
+### 5.2 The responder's token
 
 ```bash
 just bootstrap-responder-token
 ```
 
-The `@bot` responder presents an owner token to `/v1/produce`. `WosBotStack`
-created a secret for it (`OwnerTokenSecretArn`) with a random placeholder that
-is **not** a valid token. This recipe mints a dedicated owner token
-(`--label responder`, so its hash lands in `/wos/tokens`), writes the **raw**
-value straight into that secret, and redeploys WosBotStack — the raw token is
-never printed, because no human ever needs to hold it.
-
----
+Creates an owner token for the `@bot` responder, stores it in the responder's secret and redeploys WosBotStack. The token is never displayed.
 
 ## 6. Flash the app to your phone
 
-To capture anything you need the app on a physical device. This needs a **Mac
-with Xcode**, a **physical iPhone** (this is an iPhone 12 Pro, iOS 26.5), and a
-**free Apple ID** — no paid Developer Program required for personal testing.
-One-time setup, then a one-line rebuild whenever you need a fresh install.
-
-> **Do this close to the trip, not weeks ahead.** A free personal team's
-> provisioning profile **expires after 7 days** and the app stops launching
-> mid-trip until you re-flash (TODO T-03). A paid Apple Developer Program
-> ($99/yr) gives 1-year profiles and removes the 3-app cap.
+A free Apple ID is enough. Apps signed with one stop launching after 7 days, so flash shortly before a trip. A paid Apple Developer account extends this to a year.
 
 ### 6.1 One-time setup
 
-**Toolchain** (already done on this machine):
+On the Mac:
 
 ```bash
 sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
 sudo xcodebuild -license accept
-```
-
-Launch Xcode once so it installs any additional components.
-
-**Open the project** — it lives at `app/BasicEventProducer.xcodeproj`, **not**
-the repo root (opening the wrong path fails with *"missing its project.pbxproj
-file"*). No external deps, nothing to `pod install`:
-
-```bash
 open app/BasicEventProducer.xcodeproj
 ```
 
-**Signing** — in the Project navigator: the **BasicEventProducer** project →
-the **BasicEventProducer** target → **Signing & Capabilities**:
+In Xcode, select the BasicEventProducer target and open Signing & Capabilities:
 
-1. Tick **Automatically manage signing**.
-2. **Team:** pick your Apple ID (or *Add an Account…* → sign in; a free Apple ID
-   becomes a **Personal Team**).
-3. The bundle id ships as `dev.mbw.BasicEventProducer`; if Xcode says it's
-   unavailable, change it to anything unique (e.g. `dev.mbw.BasicEventProducer1`).
+1. Tick "Automatically manage signing".
+2. Set Team to your Apple ID. The project names the owner's team, so anyone else has to choose their own.
+3. If the bundle id `dev.mbw.BasicEventProducer` is unavailable, change it to something unique.
 
-> The project ships with an **empty `DEVELOPMENT_TEAM`** so it opens without a
-> signing error — you must set the team once, as above.
+On the iPhone:
 
-**Prepare the phone:**
-
-1. Connect via USB; on the phone tap **Trust This Computer** and enter your passcode.
-2. Enable **Developer Mode**: Settings → Privacy & Security → **Developer Mode**
-   → on → restart. (Xcode prompts you on the very first install.)
+1. Connect by USB and tap "Trust This Computer".
+2. Turn on Settings → Privacy & Security → Developer Mode and restart. The option appears after Xcode has seen the phone.
 
 ### 6.2 Build, install, launch
 
-With signing and the phone set up, one command from the repo root — no need to
-open Xcode:
-
 ```bash
 just flash            # Release
-just flash Debug      # Debug
+just flash Debug
 ```
 
-That runs [`tools/flash.sh`](../tools/flash.sh), which builds, installs, and
-launches via `xcodebuild`/`devicectl`. If device auto-detection misfires (the
-`devicectl` columns shift between Xcode versions), run
-`xcrun devicectl list devices` and `export WOS_DEVICE=<udid>`. (Xcode ⌘R with
-your iPhone as the run destination does the same thing.)
+If the script picks the wrong device, run `xcrun devicectl list devices` and `export WOS_DEVICE=<udid>`.
 
-### 6.3 First launch: trust the cert + grant permissions
+### 6.3 First launch
 
-- The first launch shows *"Untrusted Developer"*: on the phone, Settings →
-  General → **VPN & Device Management** → under *Developer App* tap your Apple
-  ID → **Trust**, then re-launch.
-- As you exercise each feature the app requests **Location, Microphone, Camera,
-  Bluetooth, Motion & Fitness, Speech Recognition, and Local Network** — approve
-  each (revisit later in Settings → *Event Producer*).
+- For "Untrusted Developer", open Settings → General → VPN & Device Management, tap your Apple ID, then "Trust".
+- The app asks for Location, Camera, Microphone, Photo Library, Bluetooth, Motion, Speech Recognition and Local Network access as you use each feature.
 
-### 6.4 (optional) Prove the app before wiring it to the backend
+### 6.4 Try the app without a backend
 
-You don't need the deployed backend to sanity-check the app:
+With the produce endpoint blank, captures stay on the phone as `pending` in the Outbox.
 
-- **No backend (default):** leave the **Produce endpoint** blank in Settings —
-  every capture stores locally and shows in the **Outbox** as `pending`.
-- **Local mock server:** a tiny stdlib server proves the push path end to end:
+To test uploads, run the mock server on the same Wi-Fi network:
 
-  ```bash
-  python3 tools/mock_server.py        # listens on 0.0.0.0:8080
-  ipconfig getifaddr en0              # your Mac's LAN IP, e.g. 192.168.1.42
-  ```
+```bash
+python3 tools/mock_server.py     # port 8080; saves attachments to ./received_blobs/
+ipconfig getifaddr en0           # the Mac's address
+```
 
-  With the phone on the **same Wi-Fi**, set Produce
-  `http://<LAN-IP>:8080/produce` and Consume `http://<LAN-IP>:8080/consume`,
-  then capture something — the server prints the event JSON and saves blobs to
-  disk. The first request triggers iOS's **Local Network** prompt; allow it.
-  (Plain-HTTP LAN works because `Info.plist` relaxes App Transport Security for
-  local dev.)
-
-Once the app runs, point it at the **deployed** API in §7.
-
-> **Free-provisioning limits (personal team):** apps expire after **7 days**
-> (re-flash to refresh); up to **3 sideloaded apps** per device and **10
-> devices** per account; some capabilities (push, associated domains) need a
-> paid account — none of this app's features do. To compile-check without a
-> device:
->
-> ```bash
-> xcodebuild -project app/BasicEventProducer.xcodeproj -scheme BasicEventProducer \
->   -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
->   CODE_SIGNING_ALLOWED=NO build
-> ```
-
----
+Set the produce endpoint to `http://<address>:8080/produce` and the consume endpoint to `http://<address>:8080/consume`.
 
 ## 7. Log in on the phone
 
-App → **Settings** tab (labels as they appear on screen):
+In the app's Settings tab:
 
 | Field | Value |
 |---|---|
-| **Produce (push) endpoint** | `https://api.travel.michaelwheeler.ai/v1/produce` |
-| **Consume (pull) endpoint** | `https://api.travel.michaelwheeler.ai/v1/consume` |
-| **Blog base URL** | `https://travel.michaelwheeler.ai` |
-| **Auth → Bearer token (optional)** | your owner token (§5.1) |
+| Produce (push) endpoint | `https://api.travel.michaelwheeler.ai/v1/produce` |
+| Consume (pull) endpoint | `https://api.travel.michaelwheeler.ai/v1/consume` |
+| Blog base URL | `https://travel.michaelwheeler.ai` |
+| Auth → Bearer token (optional) | Your owner token (§5.1) |
 
-Each endpoint field shows a **Ready** check once the URL parses. (Until the DNS
-delegation: use the execute-api fallback for both endpoints and the CloudFront
-fallback as the blog base.)
-
-Then drain the backlog: **Outbox** tab → **Send all**. The ~170 San Francisco
-events upload as multipart POSTs — expect a stream of 202s, rows flipping to
-**Sent**, and large attachments waiting for Wi-Fi if that toggle is on.
-
-> **⚙️ Automatic from here:** on the backend, the archiver and graph-writer
-> consume every event off the bus and fan out — S3 archive + both graph spines
-> — with no operator action. The live-publisher writes `data.json`/`live.json`
-> as events land. A few minutes after the drain, the trip exists in the graph
-> (PRD §5.8 acceptance).
-
----
+Then open the Outbox and tap "Send all" to upload anything captured earlier. Events change to Sent, and appear on the trip page a minute or two later.
 
 ## 8. Log in on the browser
 
-Open any trip page → the gear (⚙ **Owner mode**) in the header → paste your
-owner token → **Save**. It persists in that browser's localStorage, and
-**"+ insert here"** affordances appear between cards — backdated notes that
-splice into the timeline (PRD §9.4).
+On any trip page, open the gear menu (Owner mode), paste your owner token and save. The token stays in that browser's local storage and adds:
 
-The phone's **Blog** tab needs no paste: it hands the token over as `?token=`
-on first load and the viewer adopts it automatically (PRD §4.7).
+- "+ insert here" between cards, for backdated notes
+- "Re-publish" and "Unpublish" for the trip
 
----
+The phone's Blog tab signs in by itself.
 
 ## 9. Post-deploy smoke
 
@@ -532,164 +322,278 @@ on first load and the viewer adopts it automatically (PRD §4.7).
 just bootstrap-smoke
 ```
 
-Resolves the API URL, ledger table, and MCP URL from stack outputs, prompts for
-the owner token if `WOS_OWNER_TOKEN` isn't already exported, then POSTs a
-fixture event, polls the ledger to `graphed`, asserts it via MCP `get_event`,
-and cleans up (PRD §15). (It prefers the custom-domain API URL once §4.7 is
-live, else the raw execute-api endpoint.)
+Posts a test note, waits up to 90 seconds for it to reach the S3 archive and the graph, reads it back through MCP, and cleans up. It prompts for the owner token unless `WOS_OWNER_TOKEN` is exported. `backend-deploy.yml` runs the same test after every deploy.
 
-> **⚙️ Automatic from here:** once the `WOS_OWNER_TOKEN` repo secret is set
-> (§5.1), CI runs this exact smoke after every backend deploy — the job goes
-> from `SMOKE SKIPPED` to enforcing.
+To remove the note from the graph as well, load the environment from §18.1 first. Public queries exclude smoke-test notes either way.
 
----
+## 10. What runs automatically
 
-## 10. What runs automatically now
+| Trigger | What happens |
+|---|---|
+| Pull request or push to `main` | Tests run. Nothing deploys. |
+| `gh workflow run backend-deploy.yml --ref main` | Every CDK stack deploys, then the smoke test runs |
+| `gh workflow run web-deploy.yml --ref main` | The trip viewer is updated |
+| `gh workflow run flink-deploy.yml --ref main` | The Flink application gets the new JAR. Run `just live-down` first. |
+| An event arrives from the phone | It is archived to S3, written to the graph and added to the trip page |
+| A capture mentions `@bot` | A reply is written to the Inbox |
+| Flink (§13) | Runs only between `just live-up` and `just live-down` |
 
-You've done the bootstrapping by hand; steady state is mostly hands-off:
+[DELIVERY.md](DELIVERY.md) covers deploys and rollback.
 
-- **Push to `main`** → the `*-ci.yml` workflows run tests for the paths they
-  touch. Deploys do **not** run automatically — when you're ready to ship,
-  dispatch the matching `*-deploy.yml` workflow against main (e.g. `gh workflow
-  run backend-deploy.yml --ref main`). No hand-run local `cdk deploy`.
-- **Backend deploys** run the §9 smoke automatically (once `WOS_OWNER_TOKEN`
-  exists).
-- **Flink** JAR re-uploads are a manual `flink-deploy.yml` dispatch (CI on
-  `main` only tests); MSF picks it up on the next `live-up`.
-- **The consumers** (archiver, graph-writer, responder, live-publisher) run on
-  their own off the bus — the phone draining its outbox is the only trigger.
+## 11. Privacy zones
 
-The one thing that is **not** always-on, on purpose, is the Flink app — it's
-billed only while a trip is live (§13).
+A privacy zone hides a place, such as home or a hotel, from everything published. Location fixes inside one are discarded on the phone, and trip pages, MCP and `live.json` leave a gap there.
 
----
+- To create a zone, open Settings → Privacy → Privacy zones and long-press the map. Tap a zone to edit its name, kind and radius.
+- During a trip, "I'm staying here" creates a 400 m lodging zone around your current position.
+- Edits upload on their own. "Sync now" retries.
 
-## 11. Privacy zones (optional)
-
-Two effects, same zone list: fixes inside a zone are **dropped at capture**
-(never even queued), and published surfaces (pages, MCP, live.json) keep a
-deliberate **gap** there. An empty zone list simply disables the feature —
-this is fine: the primary privacy mechanism is manual trip start/stop
-discipline (don't stream what you don't want published); zones are the backstop
-for the places you always want blanked, like home.
-
-If you want them:
-
-- **Settings → Privacy → Privacy zones** → long-press the map to drop a zone,
-  tap to edit name/kind/radius, swipe to delete.
-- On an active trip, **"I'm staying here"** creates a lodging zone at the
-  current fix — the overnight shortcut.
-- **Sync now** pushes the list to the server (`PUT /v1/privacy-zones`, owner
-  token) so the publishers and MCP scrub with it too.
-
----
+After adding a zone, re-publish trips that pass through it so their pages are scrubbed again. [DATA_MODEL.md](DATA_MODEL.md) describes polygons and decoy points.
 
 ## 12. First trip end to end
 
-1. `just live-up` — starts the Flink stay-detector (~$5.30/day **while
-   running**; this is the only meter that cares — see §13).
-2. Phone: **Start Trip**, pick a tracking profile, walk.
-3. Take a photo and caption it `@bot what am I looking at?` — the responder
-   (Anthropic secret filled in §4.6, responder token in §5.2) replies into the
-   phone's **Inbox** tab.
-4. **End Trip** when done, then `just live-down` (stops Flink with a savepoint
-   → back to $0).
-5. Publish the final pass (same AWS creds; env it reads is documented at the
-   top of `tools/src/publish.ts`):
+1. `just live-up` (optional) to detect stays and show live statistics.
+2. On the phone, tap "Start Trip", name it, and start location tracking with a profile.
+3. Take a photo and caption it `@bot what am I looking at?`. The reply appears in the Inbox tab.
+4. The trip page updates while you travel. It is at `https://travel.michaelwheeler.ai/trips/<tripId>/` and in the app's Blog tab.
+5. Tap "End", with an optional summary.
+6. `just live-down` if you started Flink.
+7. Make the final pass over the page with "Re-publish" in Owner mode (§8), or from the laptop with the environment from §18.1:
 
    ```bash
    just publish --trip <tripId>
    ```
 
-6. The page is live at `https://travel.michaelwheeler.ai/trips/<tripId>/`.
-   The homepage (`https://travel.michaelwheeler.ai/`) shows everything
-   automatically — every published trip plus untripped stray captures on one
-   world map (PRD §9.7); no extra publish step. One-time backfill for data
-   published before the atlas existed: `just publish --atlas`.
+The homepage lists every published trip on one map. `just publish --atlas` rebuilds it.
 
----
-
-## 13. Flink lifecycle (only while a trip is live)
+## 13. Flink lifecycle
 
 ```bash
-just live-up      # starts wos-stream-intelligence (≈$5.30/day while running)
-just live-down    # stop WITH savepoint → $0
+just live-up      # start from the latest snapshot
+just live-down    # take a snapshot and stop
 ```
 
-`live-up` restores from the latest savepoint when one exists (no topic
-reprocessing); `live-down` stops with a savepoint so the next `live-up` resumes
-exactly where it left off.
+The Flink application detects stays and computes live statistics. It costs about $5.30 a day while running, and nothing stops it automatically. The "Live mode" switch in the app's Settings does the same from the phone.
 
-Before starting, `live-up` preflights the Confluent credentials and refuses to
-run while placeholders remain — either placeholder SASL properties on an app
-deployed before the secret-ARN change (fix: dispatch the `backend-deploy` and
-`flink-deploy` workflows so the stack update and new JAR both ship), or a
-bus secret still holding its deploy-time placeholder (fix: `just
-bootstrap-secrets`, §4.6). Without the guard the job reaches RUNNING — and
-starts billing — while unable to authenticate to Kafka.
+`live-up` refuses to start without real Confluent credentials:
 
----
+| Message | Fix |
+|---|---|
+| The Confluent secret still holds its placeholder | `just bootstrap-secrets` (§4.6) |
+| The application has placeholder SASL properties | Dispatch `backend-deploy.yml`, then `flink-deploy.yml` |
 
 ## 14. Verify checklist
 
 ```bash
-# API up
+# The API is up. "sha" is the deployed commit.
 curl https://api.travel.michaelwheeler.ai/v1/health
-# → {"ok":true,"service":"wos-api","sha":"…","time":"…"}
 
-# Owner token works (inbox is owner-only)
+# The owner token works. Expect {"items":[…]}.
 curl -H "Authorization: Bearer $WOS_OWNER_TOKEN" \
   "https://api.travel.michaelwheeler.ai/v1/consume?limit=1"
-# → 200 {"items":[…]}
 
-# Viewer loads
+# The viewer loads.
 open https://travel.michaelwheeler.ai
 
-# MCP answers anonymously
+# MCP answers.
 claude mcp add --transport http wandering-os https://travel.michaelwheeler.ai/mcp
 claude "Where's Mike right now?"
 ```
 
----
+Confirm the alert email subscription too. AWS sends the confirmation link to `alertEmail` on the first deploy, and cost alerts are not delivered until it is clicked.
 
 ## 15. Who can see what
 
-| Surface | Anyone (no token) | Friend token | Owner token |
+| Surface | No token | Friend token | Owner token |
 |---|---|---|---|
-| Published trip pages + live.json | read | read | read + "+ insert here" |
-| MCP (`/mcp`, 8 tools + prompts) | full read toolset | same, as the trusted tier (future comments) | same |
-| `POST /v1/produce` | 401 | 403 | ✓ (the only write path) |
-| `GET /v1/consume` (inbox) | 401 | 403 | ✓ |
-| `PUT /v1/privacy-zones` | 401 | 403 | ✓ |
-| `POST /v1/trips/{tripId}/publish` | 401 | 403 | ✓ (final-pass publish / un-hide, from the Blog tab) |
-| `DELETE /v1/trips/{tripId}` | 401 | 403 | ✓ (hide from web + MCP — re-publishable, nothing erased) |
+| Trip pages, `live.json` | read | read | read, insert notes, re-publish, unpublish |
+| MCP (`/mcp`) | read | read | read, plus links to video and audio files |
+| `GET /v1/health` | yes | yes | yes |
+| `POST /v1/produce` | 401 | 403 | yes |
+| `GET /v1/consume` | 401 | 403 | yes |
+| `GET`, `PUT /v1/privacy-zones` | 401 | 403 | yes |
+| `GET`, `POST /v1/live` | 401 | 403 | yes |
+| `POST /v1/trips/{tripId}/publish` | 401 | 403 | yes |
+| `DELETE /v1/trips/{tripId}` | 401 | 403 | yes; hides the trip and erases nothing |
 
-Everything public is privacy-scrubbed: no device metadata, no privacy-zone
-coordinates, attachment links expire after 15 minutes, and the WAF rate-limits
-`/mcp` to 300 requests / 5 min / IP.
+Public surfaces omit device metadata and anything in a privacy zone. [SECURITY_IAM.md](SECURITY_IAM.md) has the details.
 
----
+## 16. Kill switch
 
-## 16. Kill-switch runbook (PRD §16.7, verbatim order)
+To cut costs or load quickly, work down this list:
 
-1. `just live-down`
-2. live-publisher debounce 45 s → 5 min (`WOS_DEBOUNCE_SEC=300` on the λ)
-3. MCP attachment links → CloudFront signed URLs (backlog, promoted when needed)
-4. Rate-limit friend tokens (`WOS_RATE_LIMIT_PER_HOUR` on the MCP λ)
-5. Pause the Aura instance — published pages keep serving (data.json is static)
-6. Nuclear: CloudFront behavior swap to a static "back soon" page
+| Step | Effect |
+|---|---|
+| `just live-down` | Stops Flink, the largest AWS cost |
+| Set `WOS_DEBOUNCE_SEC=300` on the live-publisher Lambda | Regenerates trip pages every 5 minutes instead of every 45 seconds |
+| Lower `WOS_RATE_LIMIT_PER_HOUR` on the MCP Lambda | Fewer MCP requests per caller |
+| Pause the AuraDB instance in its console | MCP and new graph writes stop. Published pages keep working. |
+| Point CloudFront at a static page | Takes the site offline |
 
----
+Change Lambda variables in the AWS console. The next backend deploy restores the values in the code.
 
-## 17. Fresh-account limits (day 2)
+## 17. Fresh-account limits
 
-A brand-new AWS account starts with a **low Lambda concurrency ceiling**, so
-`mcpReservedConcurrency` is left unset (the WAF rate rule on `/mcp` is the
-front-line control). Once you've requested a concurrency-limit increase
-(Service Quotas → Lambda → "Concurrent executions", or it rises with usage),
-set it to re-enable the flood backstop:
+New AWS accounts have a low limit on concurrent Lambda executions, so `mcpReservedConcurrency` is unset and the WAF rate rule alone protects `/mcp`. After raising the limit in Service Quotas (Lambda, "Concurrent executions"), add `"mcpReservedConcurrency": 25` to the context in [infra/cdk.json](../infra/cdk.json), merge, and dispatch `backend-deploy.yml`.
+
+## 18. Recovery
+
+| Situation | Go to |
+|---|---|
+| A credential leaked or expired | §18.2 |
+| The Kafka cluster is gone or moving | §18.3 |
+| The AuraDB instance is gone or moving | §18.4 |
+| The graph is missing events | §18.5 |
+| A trip page is needed while the graph is down | §18.6 |
+| GitHub Actions cannot deploy | §18.7 |
+| The app will not launch | Flash it again (§6.2) |
+
+Captures made while the backend is down stay in the phone's Outbox. "Send all" delivers them later, and sending an event twice is safe.
+
+### 18.1 Environment for the recovery commands
+
+Run this once per shell. Keep the test suites out of that shell: with `WOS_GRAPH_URI` set, integration tests write to the production graph.
 
 ```bash
-# infra/cdk.json context, or -c on deploy
-npx cdk deploy WosMcpStack -c mcpReservedConcurrency=25
+export AWS_PROFILE=wandering_os AWS_REGION=us-east-1
+
+out()    { aws cloudformation describe-stacks --stack-name "$1" \
+             --query "Stacks[0].Outputs[?OutputKey=='$2'].OutputValue" --output text; }
+secret() { aws secretsmanager get-secret-value --secret-id "$(out "$1" "$2")" \
+             --query SecretString --output text; }
+
+# just replay
+export WOS_ARCHIVE_BUCKET=$(out WosCoreStack ArchiveBucketName)
+export WOS_LEDGER_TABLE=$(out WosCoreStack LedgerTableName)
+export WOS_KAFKA_BROKERS=$(aws ssm get-parameter --name /wos/kafka/bootstrap \
+  --query Parameter.Value --output text)
+export WOS_KAFKA_API_KEY=$(secret WosBusStack KafkaSecretArn | jq -r .username)
+export WOS_KAFKA_API_SECRET=$(secret WosBusStack KafkaSecretArn | jq -r .password)
+
+# just publish
+export WOS_WEB_BUCKET=$(out WosWebStack BlogBucketName)
+export WOS_ASSETS_BUCKET=$(out WosCoreStack AssetsBucketName)
+export WOS_ZONES_TABLE=$(aws cloudformation list-stack-resources --stack-name WosCoreStack \
+  --query "StackResourceSummaries[?ResourceType=='AWS::DynamoDB::Table' && starts_with(LogicalResourceId,'ZonesTable')].PhysicalResourceId" \
+  --output text)
+export WOS_GRAPH_URI=$(secret WosGraphStack GraphSecretArn | jq -r .uri)
+export WOS_GRAPH_USER=$(secret WosGraphStack GraphSecretArn | jq -r .username)
+export WOS_GRAPH_PASSWORD=$(secret WosGraphStack GraphSecretArn | jq -r .password)
+export WOS_WEB_URL=https://travel.michaelwheeler.ai
 ```
+
+### 18.2 Rotate one credential
+
+Create the new credential at the vendor, write it, then delete the old one:
+
+```bash
+# Put the value in a file so it stays out of your shell history.
+aws secretsmanager put-secret-value --secret-id "$(out WosBusStack KafkaSecretArn)" \
+  --secret-string file://secret.json
+rm secret.json
+```
+
+§4.6 lists each secret's stack output and format. Running Lambda containers keep the old value until AWS recycles them, usually within minutes, so wait before deleting the old credential. If Flink is running, run `just live-down` and `just live-up`.
+
+For your own token, mint a new one (§5.1), update the phone, browser and GitHub secret, then revoke the old one. For the responder, run `just bootstrap-responder-token` and revoke the older `responder` entry.
+
+### 18.3 Replace the Kafka cluster
+
+1. Create the new cluster, topics and API key (§3.1), with Terraform or in the console. The type must be **Basic**, on AWS us-east-1.
+2. Write the new key: `just bootstrap-secrets`, or §18.2 to change the Kafka secret alone.
+3. Store the new broker address:
+
+   ```bash
+   aws ssm put-parameter --name /wos/kafka/bootstrap --overwrite \
+     --value '<bootstrap-server>:9092'
+   ```
+
+4. Deploy. The workflow reads the address from SSM and updates the Lambdas, their Kafka triggers and the Flink application:
+
+   ```bash
+   gh workflow run backend-deploy.yml --ref main && gh run watch
+   ```
+
+   From a laptop, `just bootstrap-deploy-backend --confluent-bootstrap <bootstrap-server>:9092` replaces steps 3 and 4.
+
+5. Delete old Flink snapshots before the next `just live-up`. They hold read positions from the old cluster.
+
+   ```bash
+   aws kinesisanalyticsv2 list-application-snapshots --application-name wos-stream-intelligence
+   aws kinesisanalyticsv2 delete-application-snapshot --application-name wos-stream-intelligence \
+     --snapshot-name <name> --snapshot-creation-timestamp <timestamp>
+   ```
+
+6. Check that every Kafka trigger is enabled, run `just bootstrap-smoke`, then tap "Send all" on the phone.
+
+   ```bash
+   aws lambda list-event-source-mappings \
+     --query 'EventSourceMappings[].[UUID,State,LastProcessingResult]' --output table
+   ```
+
+The archive and graph already hold earlier events, so a new cluster can start empty.
+
+### 18.4 Replace the AuraDB instance
+
+The S3 archive holds every event, and `just replay` rebuilds the graph from it.
+
+1. Create the new instance (§3.2) and write its connection details to the graph secret (§18.2, output `WosGraphStack.GraphSecretArn`).
+2. Load the environment (§18.1) and check what will be replayed:
+
+   ```bash
+   just replay --dry-run
+   ```
+
+3. Clear the position each trip has stored in DynamoDB. The graph-writer links new events to these positions, and they refer to nodes in the old graph.
+
+   ```bash
+   aws dynamodb scan --table-name "$WOS_LEDGER_TABLE" --filter-expression "sk = :s" \
+     --expression-attribute-values '{":s":{"S":"STATE"}}' --projection-expression pk \
+     --query 'Items[].pk.S' --output text | tr '\t' '\n' | grep '^TRIP#' |
+   while read -r pk; do
+     aws dynamodb update-item --table-name "$WOS_LEDGER_TABLE" \
+       --key "{\"pk\":{\"S\":\"$pk\"},\"sk\":{\"S\":\"STATE\"}}" \
+       --update-expression "REMOVE lastEventId, lastEventT, lastEventSeq, lastGeoEventId, lastGeoEventT, lastGeoEventSeq, lastGeoLat, lastGeoLon, firstEventId, firstEventT, firstEventSeq, count_Marker, count_Note, count_Location, count_Photo, count_Video, count_Audio, count_Sensor, count_Bluetooth, count_Llm, count_Workout, count_Reply, count_Stay"
+   done
+   ```
+
+4. Stays come from Flink and are not archived. To regenerate them, run `just live-up` now and `just live-down` after the replay. Flink ignores events much older than the newest it has seen, so old trips imported after newer ones may not get their stays back.
+5. Replay everything. `--reset` is required: without it, the graph-writer skips events it has already processed.
+
+   ```bash
+   just replay --reset
+   ```
+
+6. In the Aura console, run `MATCH (e:Event) WHERE NOT e:Stay RETURN count(e)` and compare it with the dry-run count. Then run `just bootstrap-smoke`.
+
+### 18.5 Fill gaps in the graph
+
+When the graph was unreachable for a while, replay without `--reset`. Events already in the graph are skipped.
+
+```bash
+just replay                          # every trip
+just replay --trip <tripId>          # one trip
+just replay --since 2026-07-04       # by capture time
+```
+
+### 18.6 Publish without the graph
+
+```bash
+just publish --trip <tripId> --from-archive
+```
+
+### 18.7 GitHub Actions cannot deploy
+
+`Not authorized to perform sts:AssumeRoleWithWebIdentity` means the role's trust policy does not match the repository, usually because the repository was renamed or forked. GitHub reports how it identifies the repository:
+
+```bash
+gh api repos/mikewheel/wandering_os/actions/oidc/customization/sub --jq .sub_claim_prefix
+```
+
+1. Set `githubRepo` in [infra/lib/config.ts](../infra/lib/config.ts) to that value without the leading `repo:`.
+2. Run `just bootstrap-deploy-backend` from a laptop. It reuses the broker address stored in SSM and updates the role.
+3. Run `just bootstrap-ci-vars`, then dispatch the workflow again.
+
+To update the role alone, dispatch `bootstrap_downstream_cdk.yaml` in the `cloud-account-foundry` repo.
+
+`just bootstrap-deploy-backend` also deploys the backend whenever Actions is unavailable.
