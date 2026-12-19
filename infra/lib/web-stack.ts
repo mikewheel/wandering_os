@@ -9,6 +9,7 @@ import { NodejsFunction, OutputFormat, type NodejsFunctionProps } from 'aws-cdk-
 import { sharpLinuxBundling } from './bundling.js'
 import * as iam from 'aws-cdk-lib/aws-iam'
 import * as cloudwatch from 'aws-cdk-lib/aws-cloudwatch'
+import * as cwactions from 'aws-cdk-lib/aws-cloudwatch-actions'
 import { applyStandardTags } from './tags.js'
 import { lambdaLogGroup } from './logging.js'
 import { servicesDir } from './bus-stack.js'
@@ -342,7 +343,7 @@ export class WebStack extends Stack {
       evaluationPeriods: 6,
       comparisonOperator: cloudwatch.ComparisonOperator.GREATER_THAN_THRESHOLD,
       treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
-    })
+    }).addAlarmAction(new cwactions.SnsAction(props.core.alertTopic))
 
     // CI vars: the viewer build syncs to the bucket + invalidates the distribution.
     new CfnOutput(this, 'BlogBucketName', { value: this.blogBucket.bucketName })

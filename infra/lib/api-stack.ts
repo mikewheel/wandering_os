@@ -3,10 +3,13 @@ import type { Construct } from 'constructs'
 import { join } from 'node:path'
 import * as apigwv2 from 'aws-cdk-lib/aws-apigatewayv2'
 import { HttpLambdaIntegration } from 'aws-cdk-lib/aws-apigatewayv2-integrations'
+import * as events from 'aws-cdk-lib/aws-events'
+import * as eventTargets from 'aws-cdk-lib/aws-events-targets'
 import * as iam from 'aws-cdk-lib/aws-iam'
 import * as lambda from 'aws-cdk-lib/aws-lambda'
 import { NodejsFunction, OutputFormat, type NodejsFunctionProps } from 'aws-cdk-lib/aws-lambda-nodejs'
 import * as cloudwatch from 'aws-cdk-lib/aws-cloudwatch'
+import * as cwactions from 'aws-cdk-lib/aws-cloudwatch-actions'
 import { applyStandardTags } from './tags.js'
 import { lambdaLogGroup } from './logging.js'
 import { servicesDir } from './bus-stack.js'
@@ -15,6 +18,7 @@ import type { WosConfig } from './config.js'
 import type { CoreStack } from './core-stack.js'
 import type { BusStack } from './bus-stack.js'
 import type { DnsStack } from './dns-stack.js'
+import type { GraphStack } from './graph-stack.js'
 import type { WebStack } from './web-stack.js'
 import * as route53 from 'aws-cdk-lib/aws-route53'
 import * as targets from 'aws-cdk-lib/aws-route53-targets'
@@ -23,6 +27,8 @@ export interface ApiStackProps extends StackProps {
   config: WosConfig
   core: CoreStack
   bus: BusStack
+  /** the dependency check queries the graph */
+  graph: GraphStack
   dns: DnsStack
   /**
    * Api → Web cross-stack dependency (PUBLISH_TRIGGER_PLAN step 2): TripsFn
@@ -138,13 +144,16 @@ export class ApiStack extends Stack {
         conditions: { StringLike: { 's3:prefix': 'trips/*' } },
       }),
     )
-    // The takedown also edits the friend-facing listing — trips/index.json
-    // sits OUTSIDE the swept trips/<id>/ prefix, and the only other remover
-    // (publishTrip's hidden guard) needs a publish a hidden trip never gets.
+    // The takedown also removes the trip from the friend-facing listing and the
+    // homepage atlas. Both sit outside the swept trips/<id>/ prefix, and the
+    // only other remover (publishTrip's hidden guard) needs a publish a hidden
+    // trip never gets.
     tripsFn.addToRolePolicy(
       new iam.PolicyStatement({
         actions: ['s3:GetObject', 's3:PutObject'],
-        resources: [props.web.blogBucket.arnForObjects('trips/index.json')],
+        resources: ['trips/index.json', 'atlas/data.json'].map((key) =>
+          props.web.blogBucket.arnForObjects(key),
+        ),
       }),
     )
     tripsFn.addToRolePolicy(
@@ -161,8 +170,56 @@ export class ApiStack extends Stack {
       timeout: Duration.seconds(5),
       bundling,
       logGroup: lambdaLogGroup(this, 'HealthLogs'),
-      environment: { WOS_BUILD_SHA: process.env.GITHUB_SHA ?? 'dev' },
+      environment: {
+        WOS_BUILD_SHA: process.env.GITHUB_SHA ?? 'dev',
+        WOS_LEDGER_TABLE: props.core.ledgerTable.tableName,
+      },
     })
+    props.core.ledgerTable.grantReadData(healthFn) // the last dependency check
+
+    // Kafka and the graph live outside AWS, where no AWS metric shows them
+    // going away. This function asks them, fails when either is gone, and its
+    // Errors metric raises the alarm. About 1,500 short runs a month: free tier.
+    const dependencyCheckFn = new NodejsFunction(this, 'DependencyCheckFn', {
+      entry: join(servicesDir, 'api', 'src', 'dependencies.ts'),
+      handler: 'handler',
+      runtime: lambda.Runtime.NODEJS_22_X,
+      timeout: Duration.seconds(60),
+      retryAttempts: 0, // one error per failed check keeps the alarm threshold meaningful
+      bundling,
+      logGroup: lambdaLogGroup(this, 'DependencyCheckLogs'),
+      environment: {
+        WOS_LEDGER_TABLE: props.core.ledgerTable.tableName,
+        WOS_KAFKA_BROKERS: props.config.confluentBootstrap,
+        WOS_KAFKA_SECRET_ARN: props.bus.kafkaSecret.secretArn,
+        WOS_GRAPH_MODE: props.config.graphMode,
+        ...(props.graph.graphSecret
+          ? { WOS_GRAPH_SECRET_ARN: props.graph.graphSecret.secretArn }
+          : {}),
+      },
+    })
+    props.core.ledgerTable.grantWriteData(dependencyCheckFn)
+    props.bus.kafkaSecret.grantRead(dependencyCheckFn)
+    props.graph.graphSecret?.grantRead(dependencyCheckFn)
+    dependencyCheckFn.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ['lambda:ListEventSourceMappings'],
+        resources: ['*'], // the action has no resource-level scope
+      }),
+    )
+    new events.Rule(this, 'DependencyCheckSchedule', {
+      schedule: events.Schedule.rate(Duration.minutes(30)),
+      targets: [new eventTargets.LambdaFunction(dependencyCheckFn, { retryAttempts: 0 })],
+    })
+    new cloudwatch.Alarm(this, 'DependencyAlarm', {
+      alarmDescription:
+        'dependency check failed twice in an hour: Kafka, the graph or a Kafka trigger is down. See GET /v1/health and docs/OBSERVABILITY.md',
+      metric: dependencyCheckFn.metricErrors({ period: Duration.hours(1) }),
+      threshold: 2,
+      evaluationPeriods: 1,
+      comparisonOperator: cloudwatch.ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
+      treatMissingData: cloudwatch.TreatMissingData.BREACHING,
+    }).addAlarmAction(new cwactions.SnsAction(props.core.alertTopic))
 
     // Live-mode control plane: the phone's remote on/off switch for the MSF
     // Flink job (PRD §11.2), replacing the laptop-only `just live-up/down`.
@@ -206,7 +263,22 @@ export class ApiStack extends Stack {
       }),
     )
 
-    this.httpApi = new apigwv2.HttpApi(this, 'HttpApi', { apiName: 'wos-api' })
+    this.httpApi = new apigwv2.HttpApi(this, 'HttpApi', {
+      apiName: 'wos-api',
+      // Owner mode on the site calls the API from the browser. Tokens travel in
+      // a header, never a cookie, so no credentials mode is needed.
+      corsPreflight: {
+        allowOrigins: [`https://${props.config.domainName}`],
+        allowHeaders: ['authorization', 'content-type'],
+        allowMethods: [
+          apigwv2.CorsHttpMethod.GET,
+          apigwv2.CorsHttpMethod.POST,
+          apigwv2.CorsHttpMethod.PUT,
+          apigwv2.CorsHttpMethod.DELETE,
+        ],
+        maxAge: Duration.days(1),
+      },
+    })
     this.httpApi.addRoutes({
       path: '/v1/produce',
       methods: [apigwv2.HttpMethod.POST],
@@ -251,7 +323,7 @@ export class ApiStack extends Stack {
       evaluationPeriods: 3,
       comparisonOperator: cloudwatch.ComparisonOperator.GREATER_THAN_THRESHOLD,
       treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
-    })
+    }).addAlarmAction(new cwactions.SnsAction(props.core.alertTopic))
 
     if (props.config.domainReady && props.dns.certificate) {
       const apiDomainName = `api.${props.config.domainName}`

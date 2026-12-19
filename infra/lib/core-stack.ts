@@ -29,6 +29,8 @@ export class CoreStack extends Stack {
   readonly inboxTable: dynamodb.Table
   readonly zonesTable: dynamodb.Table
   readonly tokensParam: ssm.StringParameter
+  /** emails alertEmail; budgets and every CloudWatch alarm publish here */
+  readonly alertTopic: sns.Topic
 
   constructor(scope: Construct, id: string, props: CoreStackProps) {
     super(scope, id, props)
@@ -91,8 +93,9 @@ export class CoreStack extends Stack {
     })
 
     // ---- FinOps machinery (PRD §16.6) ----
-    const alertTopic = new sns.Topic(this, 'CostAlerts')
-    alertTopic.addSubscription(new subscriptions.EmailSubscription(props.config.alertEmail))
+    // Named for its first use. Renaming it would replace it and need the email confirmed again.
+    this.alertTopic = new sns.Topic(this, 'CostAlerts')
+    this.alertTopic.addSubscription(new subscriptions.EmailSubscription(props.config.alertEmail))
 
     new budgets.CfnBudget(this, 'MonthlyBudget', {
       budget: {
@@ -111,7 +114,7 @@ export class CoreStack extends Stack {
           },
           subscribers: [
             { subscriptionType: 'EMAIL' as const, address: props.config.alertEmail },
-            { subscriptionType: 'SNS' as const, address: alertTopic.topicArn },
+            { subscriptionType: 'SNS' as const, address: this.alertTopic.topicArn },
           ],
         })),
         {
@@ -159,7 +162,7 @@ export class CoreStack extends Stack {
       comparisonOperator: cloudwatch.ComparisonOperator.GREATER_THAN_THRESHOLD,
       treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
     })
-    billingAlarm.addAlarmAction(new cwactions.SnsAction(alertTopic))
+    billingAlarm.addAlarmAction(new cwactions.SnsAction(this.alertTopic))
 
     new CfnOutput(this, 'ArchiveBucketName', { value: this.archiveBucket.bucketName })
     new CfnOutput(this, 'AssetsBucketName', { value: this.assetsBucket.bucketName })
@@ -167,6 +170,7 @@ export class CoreStack extends Stack {
       value: this.artifactsBucket.bucketName,
       description: 'Set as the WOS_ARTIFACTS_BUCKET GitHub Actions variable',
     })
+    new CfnOutput(this, 'ZonesTableName', { value: this.zonesTable.tableName })
     new CfnOutput(this, 'LedgerTableName', {
       value: this.ledgerTable.tableName,
       description: 'Set as the WOS_LEDGER_TABLE GitHub Actions variable',

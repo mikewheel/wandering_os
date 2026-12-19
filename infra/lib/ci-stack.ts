@@ -116,17 +116,23 @@ export class CiStack extends Stack {
         }),
       )
     }
+    // web-deploy syncs the viewer into the site bucket, flink-deploy uploads the
+    // jar. The site bucket is matched by name: it lives in WosWebStack, which
+    // does not exist yet when the first deploy creates this stack.
+    const siteBucket = 'arn:aws:s3:::woswebstack-blogbucket*'
+    const artifactsBucket = props.core.artifactsBucket.bucketArn
     deployRole.addToPolicy(
       new iam.PolicyStatement({
         sid: 'WebAndArtifactSync',
-        actions: [
-          's3:PutObject',
-          's3:DeleteObject',
-          's3:ListBucket',
-          's3:GetObject',
-          'cloudfront:CreateInvalidation',
-        ],
-        resources: ['*'], // scoped by bucket policy; blog + artifacts buckets only exist in this account
+        actions: ['s3:PutObject', 's3:DeleteObject', 's3:ListBucket', 's3:GetObject'],
+        resources: [siteBucket, `${siteBucket}/*`, artifactsBucket, `${artifactsBucket}/*`],
+      }),
+    )
+    deployRole.addToPolicy(
+      new iam.PolicyStatement({
+        sid: 'WebInvalidate',
+        actions: ['cloudfront:CreateInvalidation'],
+        resources: [`arn:aws:cloudfront::${this.account}:distribution/*`],
       }),
     )
     deployRole.addToPolicy(

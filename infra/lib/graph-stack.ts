@@ -118,6 +118,7 @@ export class GraphStack extends Stack {
       bootstrapServers: props.bus.bootstrapServers,
       kafkaSecret: props.bus.kafkaSecret,
       dlq: props.bus.dlq,
+      alertTopic: props.core.alertTopic,
       environment,
       memorySize: 1024,
       ...(vpc ? { vpc } : {}),

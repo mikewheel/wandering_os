@@ -8,6 +8,8 @@ import * as sqs from 'aws-cdk-lib/aws-sqs'
 import * as iam from 'aws-cdk-lib/aws-iam'
 import type * as ec2 from 'aws-cdk-lib/aws-ec2'
 import * as cloudwatch from 'aws-cdk-lib/aws-cloudwatch'
+import * as cwactions from 'aws-cdk-lib/aws-cloudwatch-actions'
+import type * as sns from 'aws-cdk-lib/aws-sns'
 import type * as secretsmanager from 'aws-cdk-lib/aws-secretsmanager'
 
 export interface KafkaConsumerProps {
@@ -22,6 +24,8 @@ export interface KafkaConsumerProps {
   kafkaSecret: secretsmanager.ISecret
   /** on-failure destination (the operational stand-in for wos.events.dlt) */
   dlq: sqs.IQueue
+  /** notified when the consumer falls behind */
+  alertTopic: sns.ITopic
   environment?: Record<string, string>
   batchSize?: number
   timeout?: Duration
@@ -125,5 +129,6 @@ export class KafkaConsumer extends Construct {
       comparisonOperator: cloudwatch.ComparisonOperator.GREATER_THAN_THRESHOLD,
       treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
     })
+    this.offsetLagAlarm.addAlarmAction(new cwactions.SnsAction(props.alertTopic))
   }
 }

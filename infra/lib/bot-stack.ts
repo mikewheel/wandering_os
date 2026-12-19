@@ -83,6 +83,7 @@ export class BotStack extends Stack {
       bootstrapServers: props.bus.bootstrapServers,
       kafkaSecret: props.bus.kafkaSecret,
       dlq: props.bus.dlq,
+      alertTopic: props.core.alertTopic,
       environment,
       // image fetch + downscale + a Claude round-trip per job
       timeout: Duration.minutes(2),

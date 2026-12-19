@@ -53,7 +53,7 @@ export function makeApp(context: Record<string, unknown> = {}, env?: Environment
   // bucket (Api → Web dependency, PUBLISH_TRIGGER_PLAN step 2). Acyclic —
   // Web depends on core/bus/graph/mcp/dns, never on Api.
   const web = new WebStack(app, 'WosWebStack', { config, core, bus, graph, mcp, dns, env })
-  const api = new ApiStack(app, 'WosApiStack', { config, core, bus, dns, web, env })
+  const api = new ApiStack(app, 'WosApiStack', { config, core, bus, graph, dns, web, env })
   const bot = new BotStack(app, 'WosBotStack', { config, core, bus, graph, api, env })
   const flink = new FlinkStack(app, 'WosFlinkStack', { config, core, bus, env })
   const ci = new CiStack(app, 'WosCiStack', { config, env, core, graph })
