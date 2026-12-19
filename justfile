@@ -2,6 +2,9 @@
 
 set shell := ["bash", "-uc"]
 
+# "$@" keeps quoted arguments whole, such as a trip name with spaces
+set positional-arguments := true
+
 default:
     @just --list
 
@@ -25,7 +28,7 @@ bootstrap-deploy-core:
 # Push CloudFormation outputs into GitHub Actions repo variables (idempotent;
 # pass names to set a subset, e.g. `just bootstrap-ci-vars WOS_ARTIFACTS_BUCKET`)
 bootstrap-ci-vars *VARS:
-    bootstrap/set-ci-vars.sh {{VARS}}
+    bootstrap/set-ci-vars.sh "$@"
 
 # Dispatch the flink workflow to build + upload the first shadowJar
 bootstrap-flink-jar:
@@ -33,7 +36,7 @@ bootstrap-flink-jar:
 
 # Deploy the full backend (pass --confluent-bootstrap <server:9092>)
 bootstrap-deploy-backend *ARGS:
-    bootstrap/deploy-backend.sh {{ARGS}}
+    bootstrap/deploy-backend.sh "$@"
 
 # Fill the Confluent / AuraDB / Anthropic secrets (no redeploy — Lambdas
 # resolve secret values from their ARNs at cold start, so a write is enough)
@@ -72,27 +75,27 @@ live-smoke:
 
 # Re-produce archived events from S3 back onto the bus
 replay *ARGS:
-    npx tsx tools/src/replay.ts {{ARGS}}
+    npx tsx tools/src/replay.ts "$@"
 
 # Final-pass publish of a trip to the web bucket (--atlas: rebuild the homepage atlas)
 publish *ARGS:
-    npx tsx tools/src/publish.ts {{ARGS}}
+    npx tsx tools/src/publish.ts "$@"
 
 # Mint an owner or friend bearer token (optional --ttl 30d | --expires <iso>)
 mint-token *ARGS:
-    npx tsx tools/src/mint-token.ts {{ARGS}}
+    npx tsx tools/src/mint-token.ts "$@"
 
 # List every issued token: label, role, hash prefix, expiry, active/expired (hashes only)
 list-tokens *ARGS:
-    npx tsx tools/src/list-tokens.ts {{ARGS}}
+    npx tsx tools/src/list-tokens.ts "$@"
 
 # Revoke tokens by --label or --hash prefix (deletes the hash from the allowlist)
 revoke-token *ARGS:
-    npx tsx tools/src/revoke-token.ts {{ARGS}}
+    npx tsx tools/src/revoke-token.ts "$@"
 
 # Import a folder of old geotagged photos as a trip
 import-photos *ARGS:
-    npx tsx tools/src/import-photos.ts {{ARGS}}
+    npx tsx tools/src/import-photos.ts "$@"
 
 # Cost Explorer report by stack + unit-economics KPIs (PRD §16.6)
 cost-report:
