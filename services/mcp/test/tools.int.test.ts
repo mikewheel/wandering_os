@@ -324,6 +324,14 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('MCP tools against a se
         nearbyEvents: Record<string, unknown>[]
       }
       expect(result.nearbyEvents.map((e) => e.eventId)).not.toContain(smokeId)
+      // query_graph: a projection with no label column still withholds it,
+      // while the real notes around it still come back.
+      const texts = (await call('query_graph', {
+        cypher: 'MATCH (e:Note) RETURN e.eventId AS id, e.text AS text',
+      })) as { rows: { id: string; text: string }[] }
+      expect(texts.rows.length).toBeGreaterThan(0)
+      expect(texts.rows.map((r) => r.id)).not.toContain(smokeId)
+      expect(texts.rows.map((r) => r.text)).not.toContain('wos smoke test — safe to delete')
     } finally {
       await harness.graph.transaction(async (run) => {
         await run(`MATCH (e:Event {eventId:$id}) DETACH DELETE e`, { id: smokeId })

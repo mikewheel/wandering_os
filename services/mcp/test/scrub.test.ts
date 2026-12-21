@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { haversineMeters, type PrivacyZone } from '@wos/shared'
 import {
   collectHiddenTripValues,
+  collectSyntheticValues,
   containsHiddenTripRef,
   containsHiddenTripValue,
   containsZoneCoord,
@@ -507,5 +508,46 @@ describe('containsHiddenTripValue / dropRowsWithHiddenValues', () => {
   it('an empty fingerprint is a fast no-op that returns the rows untouched', () => {
     const rows = [{ name: 'Secret honeymoon · Jul 2026' }]
     expect(dropRowsWithHiddenValues(rows, { strings: new Set(), numbers: new Set() })).toBe(rows)
+  })
+})
+
+describe('collectSyntheticValues', () => {
+  const SMOKE = {
+    event: {
+      eventId: 'e-smoke',
+      type: 'note', // low-entropy key: never collected
+      text: 'wos smoke test — safe to delete',
+      createdAt: '2026-07-06T12:00:00.000Z',
+      t: 1783080000000,
+      tzOffsetMin: -240, // low-entropy key: never collected
+    },
+  }
+
+  it('reads the :Synthetic nodes and collects their identifying values', async () => {
+    const calls: string[] = []
+    const values = await collectSyntheticValues(async (cypher) => {
+      calls.push(cypher)
+      return [SMOKE]
+    })
+    expect(calls).toHaveLength(1)
+    expect(calls[0]).toContain('(e:Synthetic)')
+    expect([...values.strings].sort()).toEqual(
+      ['2026-07-06T12:00:00.000Z', 'e-smoke', 'wos smoke test — safe to delete'].sort(),
+    )
+    expect([...values.numbers]).toEqual([1783080000000])
+  })
+
+  it('no synthetic nodes give an empty set of values', async () => {
+    const values = await collectSyntheticValues(async () => [])
+    expect(values.strings.size).toBe(0)
+    expect(values.numbers.size).toBe(0)
+  })
+
+  it('a failed read fails the call', async () => {
+    await expect(
+      collectSyntheticValues(async () => {
+        throw new Error('graph down')
+      }),
+    ).rejects.toThrow('graph down')
   })
 })

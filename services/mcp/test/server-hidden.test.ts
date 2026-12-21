@@ -19,14 +19,20 @@ interface FakeGraph {
   read(cypher: string, params?: Record<string, unknown>): Promise<Record<string, unknown>[]>
 }
 
-/** Rows keyed by a recognizable fragment of each tool's Cypher. */
+/** query_graph's read of smoke-test nodes (server-synthetic.test.ts covers it). */
+const isSyntheticRead = (cypher: string): boolean => cypher.includes('(e:Synthetic)')
+
+/**
+ * Rows keyed by a recognizable fragment of each tool's Cypher. The graph holds
+ * no smoke-test nodes, so their read comes back empty.
+ */
 function fakeGraph(rowsFor: (cypher: string, params?: Record<string, unknown>) => Record<string, unknown>[]): FakeGraph {
   const reads: FakeGraph['reads'] = []
   return {
     reads,
     async read(cypher, params) {
       reads.push({ cypher, params })
-      return rowsFor(cypher, params)
+      return isSyntheticRead(cypher) ? [] : rowsFor(cypher, params)
     },
   }
 }
@@ -297,7 +303,7 @@ describe('query_graph row filter (the §7.3 choke point)', () => {
         textOf(await call('query_graph', { cypher: 'MATCH (t:Trip) RETURN t.name AS name' })),
       ) as { rows: unknown[] }
       expect(payload.rows).toEqual([{ name: 'kept' }])
-      expect(graph.reads).toHaveLength(1) // the user query only
+      expect(graph.reads.filter((r) => !isSyntheticRead(r.cypher))).toHaveLength(1) // the user query only
     })
   })
 
