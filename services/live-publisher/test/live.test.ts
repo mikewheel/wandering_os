@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { TOPICS, type PrivacyZone } from '@wos/shared'
+import type { PrivacyZone } from '@wos/shared'
 import { dataJsonSchema, liveJsonSchema, tripsIndexSchema } from '@wos/publisher'
 import { createLivePublisherHandler } from '../src/live.js'
 import { at, eid, esmEvent, fakeWorld, makeEnvelope } from './helpers.js'
@@ -31,8 +31,8 @@ describe('live-publisher page regeneration (PRD §9.3)', () => {
     await handler(
       esmEvent([
         { value: seed()[3]! },
-        { value: statsRecord({ windowEnd: at(120), km: 2.9 }), topic: TOPICS.derived },
-        { value: statsRecord(), topic: TOPICS.derived }, // newer window wins
+        { value: statsRecord({ windowEnd: at(120), km: 2.9 }) },
+        { value: statsRecord() }, // newer window wins
       ]),
     )
 
@@ -57,7 +57,7 @@ describe('live-publisher page regeneration (PRD §9.3)', () => {
     await handler(esmEvent([{ value: seed()[3]! }])) // publish #1, no stats yet
     world.clock.advanceSec(10)
     // stats-only batch inside the window: debounced, but the marker keeps them
-    await handler(esmEvent([{ value: statsRecord() }].map((m) => ({ ...m, topic: TOPICS.derived }))))
+    await handler(esmEvent([{ value: statsRecord() }].map((m) => ({ ...m }))))
     expect(world.dataWrites(TRIP)).toHaveLength(1)
 
     world.clock.advanceSec(60)
@@ -106,7 +106,7 @@ describe('live-publisher page regeneration (PRD §9.3)', () => {
     const handler = createLivePublisherHandler(world.deps)
     await handler(
       esmEvent([
-        { value: { schema: 'live_stats.v1', bogus: true }, topic: TOPICS.derived },
+        { value: { schema: 'live_stats.v1', bogus: true } },
         { value: stray },
         { value: seed()[3]! },
       ]),

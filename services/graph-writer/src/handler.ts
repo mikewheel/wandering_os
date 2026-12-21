@@ -7,6 +7,7 @@ import {
   createLogger,
   decodeKafkaEvent,
   envelopeSchema,
+  forwardRecords,
   getProducer,
   graphConfigFromEnv,
   kafkaConfigFromEnv,
@@ -14,6 +15,7 @@ import {
   resolveSecretEnv,
   type Envelope,
   type GraphClient,
+  type KafkaRecord,
 } from '@wos/shared'
 import { ensureGraphRules } from './schema.js'
 import { writeEnvelope, type WriterPorts } from './writer.js'
@@ -23,38 +25,62 @@ const log = createLogger('graph-writer')
 
 export interface HandlerDeps {
   ports: WriterPorts
+  /** Produce records to wos.graphed.v1 once they are in the graph. */
+  forward: (records: KafkaRecord[]) => Promise<void>
 }
 
 /**
  * Consumes wos.events.v1 AND wos.derived.v1 (two ESMs, one function, group
  * wos-graph-writer). Derived-topic `live_stats.v1` records are for the
- * live-publisher — skipped here. Anything else unparseable throws → ESM retry
- * → DLT.
+ * live-publisher — not written here. Anything else unparseable throws → ESM
+ * retry → DLT.
+ *
+ * Every record handled, duplicates and `live_stats.v1` included, is then
+ * forwarded unchanged to wos.graphed.v1, the live-publisher's only input, so
+ * no page renders from a graph that lacks the event. Records keep their key,
+ * so a trip's trip_end reaches the live-publisher after all of its earlier
+ * events are stored. When a record fails, the ones handled before it are
+ * still forwarded and the error is rethrown; the ESM retry sees them as
+ * duplicates and forwards them again, which the live-publisher tolerates.
  */
 export function createGraphWriterHandler(deps: HandlerDeps) {
   return async (event: unknown): Promise<void> => {
     const records = decodeKafkaEvent(event as Parameters<typeof decodeKafkaEvent>[0])
-    for (const record of records) {
-      const parsed: unknown = JSON.parse(record.value)
-      if (
-        typeof parsed === 'object' &&
-        parsed !== null &&
-        (parsed as { schema?: unknown }).schema === 'live_stats.v1'
-      ) {
-        continue
+    const handled: KafkaRecord[] = []
+    try {
+      for (const record of records) {
+        await writeRecord(record, deps.ports)
+        handled.push(record)
       }
-      const envelope: Envelope = envelopeSchema.parse(parsed)
-      const outcome = await writeEnvelope(envelope, deps.ports)
-      log.info('processed', {
-        eventId: envelope.eventId,
-        type: envelope.type,
-        tripId: envelope.tripId,
-        outcome,
-        topic: record.topic,
-        offset: record.offset,
-      })
+    } catch (err) {
+      await deps.forward(handled).catch((forwardErr: unknown) =>
+        log.error('forward after a failed record also failed', { err: forwardErr }),
+      )
+      throw err
     }
+    await deps.forward(handled)
   }
+}
+
+async function writeRecord(record: KafkaRecord, ports: WriterPorts): Promise<void> {
+  const parsed: unknown = JSON.parse(record.value)
+  if (
+    typeof parsed === 'object' &&
+    parsed !== null &&
+    (parsed as { schema?: unknown }).schema === 'live_stats.v1'
+  ) {
+    return
+  }
+  const envelope: Envelope = envelopeSchema.parse(parsed)
+  const outcome = await writeEnvelope(envelope, ports)
+  log.info('processed', {
+    eventId: envelope.eventId,
+    type: envelope.type,
+    tripId: envelope.tripId,
+    outcome,
+    topic: record.topic,
+    offset: record.offset,
+  })
 }
 
 let cached: HandlerDeps | undefined
@@ -82,6 +108,10 @@ const defaultDeps = async (): Promise<HandlerDeps> => {
           const producer = await getProducer(kafkaConfigFromEnv(env))
           await produceEnvelopes(producer, TOPICS.botJobs, [envelope])
         },
+      },
+      forward: async (records) => {
+        const producer = await getProducer(kafkaConfigFromEnv(env))
+        await forwardRecords(producer, TOPICS.graphed, records)
       },
     }
   }

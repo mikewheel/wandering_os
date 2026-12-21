@@ -64,10 +64,10 @@ One rule, `mcp-rate-per-ip`, blocks an IP that sends more than 300 requests in 5
 | | `LivePublisherFn` | `PublisherFn` |
 | --- | --- | --- |
 | Source | [services/live-publisher](../../services/live-publisher/README.md) | [services/publisher](../../services/publisher/README.md) |
-| Started by | Kafka: `wos.events.v1` (group `wos-live-publisher`) and `wos.derived.v1` (group `wos-live-publisher-derived`) | `POST /v1/trips/{tripId}/publish`. `just publish` runs the same code on your machine. |
+| Started by | Kafka: `wos.graphed.v1` (group `wos-live-publisher-graphed`), where the graph-writer forwards each record once stored | `POST /v1/trips/{tripId}/publish`. `just publish` runs the same code on your machine. |
 | Writes | Pages of trips that received events, at most every 45 s per trip | Every file of one trip |
 
-Both read trips from the graph and fall back to the S3 archive, so publishing works while the graph is down. In Neptune mode they read only the archive.
+Both read trips from the graph and fall back to the S3 archive. In Neptune mode they read only the archive. `just publish` therefore works while the graph is down, but live updates wait for it, because the graph-writer forwards nothing it could not store.
 
 ## Configuration
 

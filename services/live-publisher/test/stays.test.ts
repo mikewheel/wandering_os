@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { TOPICS, type PrivacyZone } from '@wos/shared'
+import type { PrivacyZone } from '@wos/shared'
 import { dataJsonSchema, liveJsonSchema } from '@wos/publisher'
 import { createLivePublisherHandler } from '../src/live.js'
 import { at, eid, esmEvent, fakeWorld, makeEnvelope, type FakeWorld } from './helpers.js'
@@ -33,7 +33,7 @@ describe('a stay on the derived topic', () => {
     const handler = createLivePublisherHandler(world.deps)
     await handler(esmEvent([{ value: end }]))
     world.clock.advanceSec(5)
-    await handler(esmEvent([{ value: stay(20, 2000), topic: TOPICS.derived }]))
+    await handler(esmEvent([{ value: stay(20, 2000) }]))
 
     const { data, live } = page(world)
     expect(data.stays).toEqual([
@@ -46,8 +46,8 @@ describe('a stay on the derived topic', () => {
   it('appears once, in time order, when the graph has it too', async () => {
     const world = fakeWorld({ store: [...seed(), stay(21, 3000)] })
     const handler = createLivePublisherHandler(world.deps)
-    const message = { value: stay(20, 500), topic: TOPICS.derived }
-    await handler(esmEvent([message, message, { value: stay(21, 3000), topic: TOPICS.derived }]))
+    const message = { value: stay(20, 500) }
+    await handler(esmEvent([message, message, { value: stay(21, 3000) }]))
     expect(page(world).data.stays.map((s) => s.start)).toEqual([at(500), at(3000)])
   })
 
@@ -57,14 +57,14 @@ describe('a stay on the derived topic', () => {
     }
     const world = fakeWorld({ store: seed(), zones: [zone] })
     const handler = createLivePublisherHandler(world.deps)
-    await handler(esmEvent([{ value: stay(20, 500), topic: TOPICS.derived }]))
+    await handler(esmEvent([{ value: stay(20, 500) }]))
     expect(page(world).data.stays).toEqual([])
   })
 
   it('without a position publishes the page without it', async () => {
     const world = fakeWorld({ store: seed() })
     const handler = createLivePublisherHandler(world.deps)
-    await handler(esmEvent([{ value: { ...stay(20, 500), meta: {} }, topic: TOPICS.derived }]))
+    await handler(esmEvent([{ value: { ...stay(20, 500), meta: {} } }]))
     expect(page(world).data.stays).toEqual([])
   })
 

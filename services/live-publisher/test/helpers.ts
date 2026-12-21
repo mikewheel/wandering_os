@@ -46,7 +46,7 @@ export function esmEvent(
 ): { records: Record<string, unknown[]> } {
   const records: Record<string, { topic: string; partition: number; offset: number; timestamp: number; key: null; value: string; headers: never[] }[]> = {}
   messages.forEach((message, i) => {
-    const topic = message.topic ?? TOPICS.events
+    const topic = message.topic ?? TOPICS.graphed
     const key = `${topic}-0`
     records[key] ??= []
     records[key].push({

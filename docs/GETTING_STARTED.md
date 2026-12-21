@@ -113,6 +113,7 @@ To create them in the Confluent console:
    | `wos.events.v1` | 6 |
    | `wos.derived.v1` | 3 |
    | `wos.bot.jobs.v1` | 3 |
+   | `wos.graphed.v1` | 6 |
 
 3. Create an API key for the cluster with "Global access", owned by "My account". One key serves every producer and consumer.
 
@@ -434,7 +435,7 @@ To cut costs or load quickly, work down this list:
 | `just live-down` | Stops Flink, the largest AWS cost |
 | Set `WOS_DEBOUNCE_SEC=300` on the live-publisher Lambda | Regenerates trip pages every 5 minutes instead of every 45 seconds |
 | Lower `WOS_RATE_LIMIT_PER_HOUR` on the MCP Lambda | Fewer MCP requests per caller |
-| Pause the AuraDB instance in its console | MCP and new graph writes stop. Published pages keep working. |
+| Pause the AuraDB instance in its console | MCP, new graph writes and live page updates stop. Published pages keep working. |
 | Point CloudFront at a static page | Takes the site offline |
 
 Change Lambda variables in the AWS console. The next backend deploy restores the values in the code.
@@ -557,11 +558,10 @@ The S3 archive holds every event, and `just replay` rebuilds the graph from it.
    ```
 
 5. In the Aura console, run `MATCH (e:Event) WHERE NOT e:Stay RETURN count(e)`. Compare the result with the dry-run count, less the edits, deletes and deleted events. Then run `just bootstrap-smoke`.
-6. Publish every trip again with `just publish --trip <tripId>`. During the replay, the live-publisher renders each page from a graph that is still filling, which leaves most of the events out.
 
 ### 18.5 Fill gaps in the graph
 
-When the graph was unreachable for a while, replay without `--reset`. Events already in the graph are skipped.
+When the graph was unreachable for a while, replay without `--reset`. Events already in the graph are skipped. Live pages wait for the graph, so the replay also brings them up to date.
 
 ```bash
 just replay                          # every trip

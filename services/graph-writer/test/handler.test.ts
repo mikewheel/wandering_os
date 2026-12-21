@@ -1,23 +1,44 @@
 import { describe, expect, it, vi } from 'vitest'
-import { createMemoryRevisionStore, type Envelope } from '@wos/shared'
+import { createMemoryRevisionStore, type Envelope, type KafkaRecord } from '@wos/shared'
 import { createGraphWriterHandler } from '../src/handler.js'
 import type { WriterPorts } from '../src/writer.js'
 import { createMemoryWriterLedger } from '../src/ledger.js'
 
-const kafkaEvent = (values: string[]) => ({
+const kafkaEvent = (values: string[], topic = 'wos.derived.v1', key: string | null = null) => ({
   records: {
-    'wos.derived.v1-0': values.map((value, i) => ({
-      topic: 'wos.derived.v1',
+    [`${topic}-0`]: values.map((value, i) => ({
+      topic,
       partition: 0,
       offset: i,
       timestamp: 0,
       timestampType: 'CREATE_TIME',
-      key: null,
+      key: key === null ? null : Buffer.from(key).toString('base64'),
       value: Buffer.from(value).toString('base64'),
       headers: [],
     })),
   },
 })
+
+const note = (n: number): Envelope => ({
+  schema: 1,
+  eventId: `0197d2a6-0000-4000-8000-00000000010${n}`,
+  type: 'note',
+  createdAt: `2026-06-03T18:0${n}:00.000Z`,
+  tzOffsetMin: null,
+  tripId: null,
+  streamSessionId: null,
+  text: `note ${n}`,
+  meta: {},
+})
+
+/** Records the forward port received, and when (relative to graph writes). */
+const recordForwards = (runs: string[]) => {
+  const batches: { records: KafkaRecord[]; writesBefore: number }[] = []
+  const forward = async (records: KafkaRecord[]) => {
+    batches.push({ records, writesBefore: runs.length })
+  }
+  return { batches, forward }
+}
 
 const stay: Envelope = {
   schema: 1,
@@ -55,7 +76,7 @@ const makePorts = (): { ports: WriterPorts; runs: string[] } => {
 describe('graph-writer handler (derived-topic contract, PRD §11.1)', () => {
   it('skips live_stats.v1 records and writes stay envelopes', async () => {
     const { ports, runs } = makePorts()
-    const handler = createGraphWriterHandler({ ports })
+    const handler = createGraphWriterHandler({ ports, forward: async () => {} })
     await handler(
       kafkaEvent([
         JSON.stringify({ schema: 'live_stats.v1', tripId: 't', kmSoFar: 1.2 }),
@@ -67,17 +88,83 @@ describe('graph-writer handler (derived-topic contract, PRD §11.1)', () => {
 
   it('throws on poison records so the ESM retries → DLT', async () => {
     const { ports } = makePorts()
-    const handler = createGraphWriterHandler({ ports })
+    const handler = createGraphWriterHandler({ ports, forward: async () => {} })
     await expect(handler(kafkaEvent(['{"schema":9,"nope":true}']))).rejects.toThrow()
   })
 
   it('duplicate delivery of the same record is a no-op on the second pass', async () => {
     const { ports, runs } = makePorts()
-    const handler = createGraphWriterHandler({ ports })
+    const handler = createGraphWriterHandler({ ports, forward: async () => {} })
     const event = kafkaEvent([JSON.stringify(stay)])
     await handler(event)
     const runsAfterFirst = runs.length
     await handler(event)
     expect(runs.length).toBe(runsAfterFirst) // ledger says graphed → skipped
+  })
+})
+
+describe('graph-writer forwards stored records to wos.graphed.v1 (T-50)', () => {
+  it('forwards every record of the batch, in order, after writing them all', async () => {
+    const { ports, runs } = makePorts()
+    const { batches, forward } = recordForwards(runs)
+    const values = [
+      JSON.stringify(note(1)),
+      JSON.stringify({ schema: 'live_stats.v1', tripId: 't', kmSoFar: 1.2 }),
+      JSON.stringify(note(2)),
+    ]
+    await createGraphWriterHandler({ ports, forward })(kafkaEvent(values, 'wos.events.v1', 'dev-1'))
+    expect(batches).toHaveLength(1)
+    expect(batches[0]!.writesBefore).toBe(runs.length) // nothing written after the forward
+    expect(batches[0]!.records.map((r) => r.value)).toEqual(values)
+    expect(batches[0]!.records.every((r) => r.topic === 'wos.events.v1' && r.key === 'dev-1')).toBe(
+      true,
+    )
+  })
+
+  it('forwards the records stored before a poison record, then throws', async () => {
+    const { ports, runs } = makePorts()
+    const { batches, forward } = recordForwards(runs)
+    const handler = createGraphWriterHandler({ ports, forward })
+    await expect(
+      handler(kafkaEvent([JSON.stringify(note(1)), '{"schema":9,"nope":true}', JSON.stringify(note(2))])),
+    ).rejects.toThrow()
+    expect(batches.flatMap((b) => b.records.map((r) => r.value))).toEqual([JSON.stringify(note(1))])
+  })
+
+  it('throws when the forward fails, so the ESM retries the batch', async () => {
+    const { ports } = makePorts()
+    const handler = createGraphWriterHandler({
+      ports,
+      forward: async () => {
+        throw new Error('broker unavailable')
+      },
+    })
+    await expect(handler(kafkaEvent([JSON.stringify(note(1))]))).rejects.toThrow('broker unavailable')
+  })
+
+  it('keeps the write error when forwarding after it also fails', async () => {
+    const { ports } = makePorts()
+    const handler = createGraphWriterHandler({
+      ports,
+      forward: async () => {
+        throw new Error('broker unavailable')
+      },
+    })
+    await expect(
+      handler(kafkaEvent([JSON.stringify(note(1)), '{"schema":9,"nope":true}'])),
+    ).rejects.toThrow(/schema|invalid|expected/i)
+  })
+
+  it('forwards a redelivered record again without writing it twice', async () => {
+    // A forward lost to a failed produce comes back as a duplicate on retry.
+    const { ports, runs } = makePorts()
+    const { batches, forward } = recordForwards(runs)
+    const handler = createGraphWriterHandler({ ports, forward })
+    const event = kafkaEvent([JSON.stringify(note(1))])
+    await handler(event)
+    const writes = runs.length
+    await handler(event)
+    expect(runs.length).toBe(writes)
+    expect(batches.map((b) => b.records.length)).toEqual([1, 1])
   })
 })

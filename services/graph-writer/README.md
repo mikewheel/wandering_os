@@ -2,7 +2,7 @@
 
 A Lambda function that turns the event stream into a graph of trips, days and events. The MCP server, the publishers and the `@bot` responder all read that graph. It can be rebuilt at any time from the S3 archive.
 
-![The graph stack: two topics in, AuraDB, ledger and bot jobs out](../../docs/diagrams/stack-graph.svg)
+![The graph stack: two topics in, AuraDB, ledger, bot jobs and stored records out](../../docs/diagrams/stack-graph.svg)
 
 ## Entry point
 
@@ -11,10 +11,11 @@ A Lambda function that turns the event stream into a graph of trips, days and ev
 | | |
 |---|---|
 | Trigger | `wos.events.v1`, group `wos-graph-writer` |
-| Trigger | `wos.derived.v1`, group `wos-graph-writer-derived`: `stay` events from Flink. `live_stats.v1` records on this topic are skipped |
+| Trigger | `wos.derived.v1`, group `wos-graph-writer-derived`: `stay` events from Flink. `live_stats.v1` records on this topic are forwarded without a write |
 | Reads and writes | Graph database, through [shared/src/graph.ts](../shared/src/graph.ts) |
 | Reads and writes | Ledger table: `graphedAt` per event, chain pointers and label counts per trip ([src/ledger.ts](src/ledger.ts)), edits and deletes per target |
 | Produces | `wos.bot.jobs.v1`, the original envelope of each `@bot` event |
+| Produces | `wos.graphed.v1`, every record of the batch once handled, unchanged |
 | On failure | Batch metadata to the SQS queue `wos-events-dlt` |
 
 ## Graph model
@@ -75,6 +76,15 @@ When a target arrives after its edit or delete, `writeEnvelope` finds the stored
 ## One writer per trip
 
 The trip id is the Kafka message key, so one trip has one writer at a time. That makes the read-then-write in the splice safe. The exception is a batch that times out: its last transaction can overlap the retry. On AuraDB the whole write is one transaction; Neptune commits each statement separately.
+
+## Forwarding to the live-publisher
+
+After a batch, the handler produces every record it handled to `wos.graphed.v1` with its key, value and headers unchanged, plus a `wos-source-topic` header. Duplicates and `live_stats.v1` records are included. The live-publisher reads only that topic, so it never renders a page from a graph that lacks the event, and a trip's `trip_end` reaches it after the trip's earlier events.
+
+| Failure | Handling |
+|---|---|
+| A record fails | The records before it are forwarded, then the error is rethrown and the ESM retries the batch |
+| The forward fails | The handler throws and the ESM retries. Records already in the graph come back as `duplicate` and are forwarded again |
 
 ## Idempotency
 

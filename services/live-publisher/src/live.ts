@@ -65,14 +65,15 @@ interface TouchedTrip {
 }
 
 /**
- * The live path (PRD §9.3): one consumer function (group `wos-live-publisher`)
- * fed by one ESM per topic — `wos.events.v1` and `wos.derived.v1` (the infra
- * creates a mapping per topic; see infra/lib/kafka-consumer.ts). Per batch:
- * for each trip touched,
+ * The live path (PRD §9.3): one consumer function (group
+ * `wos-live-publisher-graphed`) on `wos.graphed.v1`, where the graph-writer
+ * forwards each `wos.events.v1` and `wos.derived.v1` record unchanged once it
+ * is in the graph. A page therefore never renders without the events that
+ * triggered it. Per batch: for each trip touched,
  * regenerate `data.json` + `live.json` through the publisher core (zone scrub
  * included), debounced via a persisted `lastPublishedAt` marker —
  * trip_start/trip_end bypass the debounce, and trip_end regenerates with
- * status `archived` even before the graph-writer has caught up. Untripped
+ * status `archived`. Untripped
  * envelopes of whitelisted types schedule the same debounced regeneration for
  * the atlas strays (§9.7), tracked apart from the trips (its marker rides its
  * own ledger row, `pk=ATLAS, sk=PUBLISH` — see markers.ts — so no tripId can
@@ -169,7 +170,7 @@ export function createLivePublisherHandler(deps: LivePublisherDeps) {
 
       if (!bypass && lastMs !== undefined && nowMs - lastMs < deps.debounceSec * 1000) {
         // Debounced — but never lose the freshest Flink stats. mergeStats is
-        // race-safe against the concurrent events-topic invocation.
+        // race-safe against a concurrent invocation on another partition.
         if (entry.stats && mergedStats) {
           await deps.markers.mergeStats(tripId, mergedStats)
         }

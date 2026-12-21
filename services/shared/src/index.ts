@@ -47,6 +47,8 @@ export {
   getProducer,
   messageKeyFor,
   produceEnvelopes,
+  forwardRecords,
+  SOURCE_TOPIC_HEADER,
   decodeKafkaEvent,
   parseEnvelopeRecord,
   type KafkaConfig,

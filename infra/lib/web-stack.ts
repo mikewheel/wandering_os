@@ -301,9 +301,11 @@ export class WebStack extends Stack {
     props.core.ledgerTable.grantReadWriteData(this.livePublisherFn)
     props.graph.graphSecret?.grantRead(this.livePublisherFn)
 
-    // ESM wiring per topic (Kafka ESMs take exactly one topic each), matching
-    // the KafkaConsumer construct's shape: BASIC_AUTH via the Confluent
-    // secret, failure destination on the DLT queue, OffsetLag alarm.
+    // One ESM on wos.graphed.v1, where the graph-writer forwards each record
+    // once it is in the graph (T-50), matching the KafkaConsumer construct's
+    // shape: BASIC_AUTH via the Confluent secret, failure destination on the
+    // DLT queue, OffsetLag alarm. (endpoints, group) is the ESM identity, so
+    // the group differs from the retired events/derived ESMs' groups.
     props.bus.kafkaSecret.grantRead(this.livePublisherFn)
     props.bus.dlq.grantSendMessages(this.livePublisherFn)
     this.livePublisherFn.addToRolePolicy(
@@ -312,31 +314,20 @@ export class WebStack extends Stack {
         resources: [props.bus.dlq.queueArn],
       }),
     )
-    const topics = ['wos.events.v1', 'wos.derived.v1']
-    topics.forEach(
-      (topic, index) =>
-        new lambda.CfnEventSourceMapping(this, index === 0 ? 'Esm' : `Esm${index}`, {
-          functionName: this.livePublisherFn.functionName,
-          topics: [topic],
-          batchSize: 100,
-          startingPosition: 'TRIM_HORIZON',
-          enabled: true,
-          maximumBatchingWindowInSeconds: 2,
-          selfManagedEventSource: {
-            endpoints: { kafkaBootstrapServers: props.bus.bootstrapServers },
-          },
-          // per-topic group: (endpoints, group) is the ESM identity — a
-          // duplicate group across topics 409s (see KafkaConsumer)
-          selfManagedKafkaEventSourceConfig: {
-            consumerGroupId:
-              index === 0 ? 'wos-live-publisher' : `wos-live-publisher-${topic.split('.')[1]}`,
-          },
-          sourceAccessConfigurations: [
-            { type: 'BASIC_AUTH', uri: props.bus.kafkaSecret.secretArn },
-          ],
-          destinationConfig: { onFailure: { destination: props.bus.dlq.queueArn } },
-        }),
-    )
+    new lambda.CfnEventSourceMapping(this, 'GraphedEsm', {
+      functionName: this.livePublisherFn.functionName,
+      topics: ['wos.graphed.v1'],
+      batchSize: 100,
+      startingPosition: 'TRIM_HORIZON',
+      enabled: true,
+      maximumBatchingWindowInSeconds: 2,
+      selfManagedEventSource: {
+        endpoints: { kafkaBootstrapServers: props.bus.bootstrapServers },
+      },
+      selfManagedKafkaEventSourceConfig: { consumerGroupId: 'wos-live-publisher-graphed' },
+      sourceAccessConfigurations: [{ type: 'BASIC_AUTH', uri: props.bus.kafkaSecret.secretArn }],
+      destinationConfig: { onFailure: { destination: props.bus.dlq.queueArn } },
+    })
     new cloudwatch.Alarm(this, 'OffsetLagAlarm', {
       alarmDescription: 'wos-live-publisher sustained consumer lag (PRD §16.6 #7)',
       metric: new cloudwatch.Metric({

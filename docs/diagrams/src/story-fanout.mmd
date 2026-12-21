@@ -21,6 +21,7 @@ flowchart TB
     b_fn@{ icon: "logos:aws-lambda", form: "square", label: "GraphWriterFn", h: 48 }
     b_neo@{ icon: "logos:neo4j", form: "square", label: "Neo4j AuraDB", h: 48 }
     b_bot["wos.bot.jobs.v1"]
+    b_graphed["wos.graphed.v1"]
     b_ddb@{ icon: "logos:aws-dynamodb", form: "square", label: "ledger table", h: 48 }
   end
 
@@ -34,8 +35,7 @@ flowchart TB
 
   subgraph pD["D. Live-publisher - the live trip page"]
     direction LR
-    d_topic1["wos.events.v1"]
-    d_topic2["wos.derived.v1"]
+    d_topic1["wos.graphed.v1 - events, stays, live stats"]
     d_fn@{ icon: "logos:aws-lambda", form: "square", label: "LivePublisherFn - 45 s debounce", h: 48 }
     d_s3@{ icon: "logos:aws-s3", form: "square", label: "blog bucket", h: 48 }
     d_cf@{ icon: "logos:aws-cloudfront", form: "square", label: "travel.michaelwheeler.ai", h: 48 }
@@ -62,13 +62,13 @@ flowchart TB
   b_fn -- "append or splice NEXT + TRACK" --> b_neo
   b_fn -- "@bot note -> job" --> b_bot
   b_fn -- "graphedAt + chain pointers" --> b_ddb
+  b_fn -- "each record, once stored" --> b_graphed
 
   c_topic -- "GPS fixes (source)" --> c_flink
   c_flink -- "stays + stats, deterministic IDs" --> c_topic2
   c_flink -- "reads SASL secret" --> c_sec
 
-  d_topic1 -- "ESM: wos-live-publisher" --> d_fn
-  d_topic2 -- "merge live stats" --> d_fn
+  d_topic1 -- "ESM: wos-live-publisher-graphed" --> d_fn
   d_fn -- "data.json + live.json + trips/index.json" --> d_s3
   d_s3 -- "origin (OAC)" --> d_cf
   d_cf -- "serves page" --> d_friend
@@ -97,7 +97,6 @@ flowchart TB
   style c_topic fill:#231F20,stroke:#231F20,stroke-width:2px,color:#FFFFFF
   style c_topic2 fill:#231F20,stroke:#231F20,stroke-width:2px,color:#FFFFFF
   style d_topic1 fill:#231F20,stroke:#231F20,stroke-width:2px,color:#FFFFFF
-  style d_topic2 fill:#231F20,stroke:#231F20,stroke-width:2px,color:#FFFFFF
   style e_topic fill:#231F20,stroke:#231F20,stroke-width:2px,color:#FFFFFF
   style d_friend fill:#D5E8D4,stroke:#82B366,stroke-width:2px
   style legend fill:#FFFFFF,stroke:#666666,stroke-width:1px

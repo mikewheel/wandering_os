@@ -69,8 +69,7 @@ just replay --reset                    # reprocess everything
 | `--reset` | Clears `graphedAt` in the ledger first, and the chain positions and counts of each trip. Without it, the graph-writer skips events it has already processed. With `--since`, the positions stay |
 | `--dry-run` | Prints and exits |
 
-- Every consumer receives the replayed events and handles repeats: the archiver overwrites the same objects, and the live-publisher rewrites the trip pages.
-- With `--reset`, publish each replayed trip again once the graph-writer has caught up. The live-publisher may have rendered its page from a partly filled graph.
+- Every consumer receives the replayed events and handles repeats: the archiver overwrites the same objects, and the live-publisher rewrites the trip pages. The live-publisher sees each event only after the graph-writer has stored it, so a trip's last render comes from a complete graph.
 - With `--reset`, notes that start with `@bot` go to the bot again. The reply keeps its id and does not appear twice, but each one costs a model call and counts toward the daily limit of 30.
 - Edits and deletes in the archive are written to the ledger before anything is sent, so deleted events stay hidden during a replay.
 - An archived event that fails schema validation stops the run.

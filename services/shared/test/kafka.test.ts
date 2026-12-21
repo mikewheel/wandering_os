@@ -1,11 +1,15 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+import type { Producer } from 'kafkajs'
 import {
   kafkaConfigFromEnv,
   messageKeyFor,
   decodeKafkaEvent,
+  forwardRecords,
   parseEnvelopeRecord,
+  SOURCE_TOPIC_HEADER,
   TOPICS,
   type Envelope,
+  type KafkaRecord,
 } from '../src/index.js'
 
 const envelope: Envelope = {
@@ -25,7 +29,52 @@ describe('topic names (PRD §5.3)', () => {
     expect(TOPICS.events).toBe('wos.events.v1')
     expect(TOPICS.derived).toBe('wos.derived.v1')
     expect(TOPICS.botJobs).toBe('wos.bot.jobs.v1')
+    expect(TOPICS.graphed).toBe('wos.graphed.v1')
     expect(TOPICS.dlt).toBe('wos.events.dlt')
+  })
+})
+
+describe('forwardRecords — pass consumed records on unchanged', () => {
+  const record = (over: Partial<KafkaRecord>): KafkaRecord => ({
+    topic: 'wos.events.v1',
+    partition: 2,
+    offset: 7,
+    timestamp: 0,
+    key: 'trip-1',
+    value: JSON.stringify(envelope),
+    headers: {},
+    ...over,
+  })
+
+  it('keeps key, value and headers, adds the source topic, in order, acks=all', async () => {
+    const send = vi.fn(async () => [])
+    await forwardRecords({ send } as unknown as Producer, TOPICS.graphed, [
+      record({ headers: { 'wos-replay': 'true' } }),
+      record({ topic: 'wos.derived.v1', key: null, value: '{"schema":"live_stats.v1"}' }),
+    ])
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(send).toHaveBeenCalledWith({
+      topic: 'wos.graphed.v1',
+      acks: -1,
+      messages: [
+        {
+          key: 'trip-1',
+          value: JSON.stringify(envelope),
+          headers: { 'wos-replay': 'true', [SOURCE_TOPIC_HEADER]: 'wos.events.v1' },
+        },
+        {
+          key: null,
+          value: '{"schema":"live_stats.v1"}',
+          headers: { [SOURCE_TOPIC_HEADER]: 'wos.derived.v1' },
+        },
+      ],
+    })
+  })
+
+  it('sends nothing for an empty list', async () => {
+    const send = vi.fn(async () => [])
+    await forwardRecords({ send } as unknown as Producer, TOPICS.graphed, [])
+    expect(send).not.toHaveBeenCalled()
   })
 })
 

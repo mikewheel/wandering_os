@@ -27,4 +27,3 @@ It needs AWS credentials for account 458443189947 and these variables: `WOS_ARCH
 - Edited and deleted events stay edited and deleted.
 - Every consumer sees a replay. With `--reset`, notes that mention `@bot` are answered again, and the new answers replace the old ones in the phone's Inbox.
 - Stays come from the Flink job and are not archived. To restore them, replay while the job runs: `just live-up`, `just replay`, wait for it to finish, `just live-down`. If the graph still holds stays from an older version of the job, delete those `:Stay` nodes first, or they appear twice.
-- After a `--reset`, run `just publish --trip <tripId>` for each replayed trip once the graph-writer has caught up. The live-publisher renders pages during the replay, while the graph is still incomplete.

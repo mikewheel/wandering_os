@@ -10,8 +10,7 @@ A Lambda function that keeps a trip's public page current while the trip is happ
 
 | | |
 |---|---|
-| Trigger | `wos.events.v1`, group `wos-live-publisher` |
-| Trigger | `wos.derived.v1`, group `wos-live-publisher-derived`: live statistics and stays from Flink |
+| Trigger | `wos.graphed.v1`, group `wos-live-publisher-graphed`: each `wos.events.v1` and `wos.derived.v1` record (events, Flink stays and live statistics), forwarded by the [graph-writer](../graph-writer/README.md) once it is stored |
 | Reads | What the publisher reads, plus debounce markers in the ledger table |
 | Writes | Blog bucket and debounce markers; CloudFront invalidations for deleted photos |
 | On failure | Batch metadata to the SQS queue `wos-events-dlt` |
@@ -26,7 +25,7 @@ The ledger row `TRIP#<id>` / `PUBLISH` holds `lastPublishedAt` ([markers.ts](src
 |---|---|
 | The trip was rebuilt within the last 45 seconds | Skip. The next batch or the final publish picks up the change |
 | The batch has a `trip_start` or `trip_end` | Rebuild now |
-| The batch has a `trip_end` | Publish with status `archived` and the end time from the event, so it need not wait for the graph-writer. The marker keeps the end time for later rebuilds |
+| The batch has a `trip_end` | Publish with status `archived` and the end time from the event. The marker keeps the end time for later rebuilds |
 | The batch has an `event_edit` or `event_delete` | Rebuild now. After a delete, also clear the event's photos from CloudFront, which caches them for a year |
 | The batch has a `stay` | Rebuild now with that stay added. Flink closes the last one when it sees `trip_end`, so it arrives seconds after the final page |
 | The trip is hidden | `publishTrip` deletes leftover files and writes nothing; the marker is still updated |
@@ -45,7 +44,7 @@ While the Flink job runs it emits a `live_stats.v1` record per trip each minute.
 | `counts`, summed | `stats.events` | Events in the latest one-minute window |
 | `paceMinPerKm` | `stats.paceMinPerKm` | Current pace |
 
-Both triggers can run at the same time, so the marker keeps the record with the newest `windowEnd` through a conditional write. A malformed statistics record is logged and skipped. Any other malformed record throws.
+Invocations for different partitions can run at the same time, so the marker keeps the record with the newest `windowEnd` through a conditional write. A malformed statistics record is logged and skipped. Any other malformed record throws.
 
 ### Duplicates and cost
 
