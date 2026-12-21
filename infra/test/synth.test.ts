@@ -414,7 +414,7 @@ describe('WosMcpStack / WosBotStack / WosWebStack / WosFlinkStack (PRD §5.1)', 
     })
   })
 
-  it('web stack: CloudFront + private bucket + live-publisher on wos.graphed.v1 only (T-50)', () => {
+  it('web stack: CloudFront + private bucket + live-publisher on wos.graphed.v1 only', () => {
     templates.web!.resourceCountIs('AWS::CloudFront::Distribution', 1)
     templates.web!.resourceCountIs('AWS::Lambda::EventSourceMapping', 1)
     templates.web!.hasResourceProperties('AWS::Lambda::EventSourceMapping', {

@@ -134,7 +134,7 @@ A skill fits better than a connector: the photos are local files, and the work i
 
 **Why not a connector**
 
-The MCP server runs in AWS and cannot see the laptop's files. Write tools on it (T-13) would mean passing every photo through a tool call as base64, slowly and within the API's 4 MB limit. The existing read-only connector is still useful during gathering: `list_trips` shows which trips are already imported.
+The MCP server runs in AWS and cannot see the laptop's files. Write tools on it would mean passing every photo through a tool call as base64, slowly and within the API's 4 MB limit. The existing read-only connector is still useful during gathering: `list_trips` shows which trips are already imported.
 
 ## Finding past trips in a photo library
 
@@ -211,7 +211,7 @@ The old photos are on the laptop, so the laptop path comes first.
 | Question | Suggestion |
 |---|---|
 | Does *Post* publish at once, or keep the post hidden until a second step? | Publish at once, with a "keep private" switch on the composer |
-| Can a post be edited after posting? Titles, captions and stories can be edited and photos deleted today; times and places cannot (T-46). | Enough for now |
+| Can a post be edited after posting? Titles, captions and stories can be edited and photos deleted today; times and places cannot. | Enough for now |
 | Should backfilled posts look different on the atlas? | Same list, with a small "from memory" label when there are no photos |
 | Who uploads staged folders: you in the browser, or Claude after approval? | The browser by default; Claude from a Code session for large batches |
 | How many photos per trip should Claude stage by default? | About 30, and say how many it left out |
