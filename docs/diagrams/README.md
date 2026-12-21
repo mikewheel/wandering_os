@@ -51,4 +51,4 @@ npx -y -p @mermaid-js/mermaid-cli@11.16.0 -p @mermaid-js/layout-elk@0.2.2 mmdc \
 - The comment at the top of each `.mmd` file names its Lucid page. Change both copies together.
 - The [regenerate-diagrams](../../.claude/skills/regenerate-diagrams/SKILL.md) skill covers the same steps.
 
-[backfill-wireframe.svg](backfill-wireframe.svg) illustrates the [backfill design](../BACKFILL_PLAN.md).
+[backfill-wireframe.svg](backfill-wireframe.svg) illustrates the [backfill design](../plans/BACKFILL_PLAN.md).

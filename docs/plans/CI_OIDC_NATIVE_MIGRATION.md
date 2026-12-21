@@ -13,7 +13,7 @@ the trust anchor intact throughout.
 
 ## TL;DR
 
-`iam.OpenIdConnectProvider` (what [`ci-stack.ts`](../infra/lib/ci-stack.ts) uses
+`iam.OpenIdConnectProvider` (what [`ci-stack.ts`](../../infra/lib/ci-stack.ts) uses
 today) is a **custom resource**: a CloudFormation custom resource backed by a
 Lambda that calls `iam:CreateOpenIDConnectProvider`. `iam.OidcProviderNative`
 synthesizes to a plain **`AWS::IAM::OIDCProvider`** with no Lambda at all.
@@ -32,7 +32,7 @@ provider and the role's trust are never disturbed — only which CDK construct
 
 ## Current state (2026-07-06)
 
-In code — [`infra/lib/ci-stack.ts`](../infra/lib/ci-stack.ts):
+In code — [`infra/lib/ci-stack.ts`](../../infra/lib/ci-stack.ts):
 
 - `new iam.OpenIdConnectProvider(this, 'GithubOidc', { url, clientIds })` — the
   custom resource.
@@ -92,7 +92,7 @@ confident — the split exists so each risky change is verified in isolation.
 
 ### PR A — decouple the role, then retain the provider (normal CI deploy)
 
-Two changes to [`ci-stack.ts`](../infra/lib/ci-stack.ts), both to the provider
+Two changes to [`ci-stack.ts`](../../infra/lib/ci-stack.ts), both to the provider
 and role, nothing else:
 
 1. **Point the role's trust at a deterministic ARN** instead of the construct's
@@ -142,7 +142,7 @@ and role, nothing else:
 
 ### PR B — orphan the provider (normal CI deploy)
 
-Delete, from [`ci-stack.ts`](../infra/lib/ci-stack.ts):
+Delete, from [`ci-stack.ts`](../../infra/lib/ci-stack.ts):
 
 - the `OpenIdConnectProvider` construct, **and**
 - the PR #45 additions that exist only to serve its Lambda: the
@@ -250,7 +250,7 @@ back to the [§ Cheaper alternative](#cheaper-alternative-if-the-goal-is-only-ki
 
 ## Test and doc changes
 
-- **Synth test** ([`infra/test/synth.test.ts`](../infra/test/synth.test.ts)): the
+- **Synth test** ([`infra/test/synth.test.ts`](../../infra/test/synth.test.ts)): the
   per-λ log-retention invariant added in PR #45 iterates every
   `AWS::Lambda::Function`. After PR B/C, `WosCiStack` has none, so it passes with
   no change. In PR D, add positive assertions to lock the intent:
@@ -261,7 +261,7 @@ back to the [§ Cheaper alternative](#cheaper-alternative-if-the-goal-is-only-ki
   Also review the existing `WosCiStack` OIDC test (`deploy role trusts only this
   repo main via OIDC`) — it asserts the `sub`/`aud` conditions, which are
   unchanged, so it should keep passing. Confirm it does.
-- **`CustomResourceConfig`** in [`infra/lib/app.ts`](../infra/lib/app.ts): keep
+- **`CustomResourceConfig`** in [`infra/lib/app.ts`](../../infra/lib/app.ts): keep
   it. After this migration the app has **zero** custom resources (no
   BucketDeployment/AwsCustomResource anywhere — verified 2026-07-06), so it
   becomes a pure safety net for future framework handlers. Removing it would save
@@ -269,21 +269,21 @@ back to the [§ Cheaper alternative](#cheaper-alternative-if-the-goal-is-only-ki
   BucketDeployment.
 - **This doc + GETTING_STARTED**: once done, mark this file `Status: completed`
   and add the `bootstrap-adopt-oidc` recipe to the break-glass list in
-  [`docs/GETTING_STARTED.md`](GETTING_STARTED.md).
+  [`docs/GETTING_STARTED.md`](../GETTING_STARTED.md).
 
 ## The break-glass recipe
 
 `cdk import` is a hand-run operation, which collides with the repo invariant "no
-hand-run `cdk deploy` — it would skip the account guard" ([`justfile`](../justfile)).
+hand-run `cdk deploy` — it would skip the account guard" ([`justfile`](../../justfile)).
 Preserve the guard by wrapping the import in a `bootstrap-*` recipe that sources
 `_common.sh`, exactly like every other bootstrap script — it inherits the
-`require_aws` account check ([`bootstrap/_common.sh`](../bootstrap/_common.sh)).
+`require_aws` account check ([`bootstrap/_common.sh`](../../bootstrap/_common.sh)).
 
 `justfile`:
 
 ```make
 # Break-glass: adopt the pre-existing GitHub OIDC provider into WosCiStack as a
-# native AWS::IAM::OIDCProvider (docs/CI_OIDC_NATIVE_MIGRATION.md, PR C).
+# native AWS::IAM::OIDCProvider (docs/plans/CI_OIDC_NATIVE_MIGRATION.md, PR C).
 bootstrap-adopt-oidc:
     bootstrap/adopt-oidc.sh
 ```
@@ -294,7 +294,7 @@ bootstrap-adopt-oidc:
 #!/usr/bin/env bash
 # One-shot: adopt the existing GitHub OIDC provider into WosCiStack under the
 # native AWS::IAM::OIDCProvider logical id. cdk import cannot run through the
-# normal CI deploy path. See docs/CI_OIDC_NATIVE_MIGRATION.md (PR C).
+# normal CI deploy path. See docs/plans/CI_OIDC_NATIVE_MIGRATION.md (PR C).
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 # shellcheck source=bootstrap/_common.sh

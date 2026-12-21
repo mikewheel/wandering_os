@@ -160,4 +160,4 @@ Friends and anonymous visitors never receive:
 - MCP logs the role and label of each request, and rejected queries, for 30 days. There is no other audit trail.
 - Events are not signed. Consumers trust whatever is on the Kafka topics.
 
-[AUTH_IDP_PLAN.md](AUTH_IDP_PLAN.md) describes an alternative with user accounts and MFA.
+[AUTH_IDP_PLAN.md](plans/AUTH_IDP_PLAN.md) describes an alternative with user accounts and MFA.

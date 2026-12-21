@@ -45,57 +45,43 @@ None open.
 
 - [ ] **T-13 · Let Claude write to trips through MCP.** Owner-only tools to add notes, link events and import photos, all going through `/v1/produce`. `@bot` would also gain access to the graph.
 - [ ] **T-15 · Apple Watch workouts.** The server accepts the `workout` event. The app does not capture it and would need HealthKit permission.
-- [ ] **T-16 · Sources for nearby places.** Street trees, Freedom Trail, public art, food trucks, historic districts or open space. The `wandering_os_knowledge_graph` repo already loads New England GIS data.
-- [ ] **T-17 · Move this list to Jira**, or keep it here.
-- [ ] **T-24 · Backfill choices.** Three questions at the end of [BACKFILL_PLAN.md](docs/BACKFILL_PLAN.md).
+- [ ] **T-24 · Backfill choices.** The questions at the end of [BACKFILL_PLAN.md](docs/plans/BACKFILL_PLAN.md).
 
 ## Planned
 
-- [ ] **T-25 · Backfill past places.** Write a post for a remembered place, or start from a trip the app finds in the photo library. Design and order of work: [BACKFILL_PLAN.md](docs/BACKFILL_PLAN.md).
-- [ ] **T-26 · Polish the UI.** Direction is open. Candidates:
-
-  | Where | What looks unfinished |
-  |---|---|
-  | Trip page | The header fills about 40% of a desktop window and half of a phone screen before the map. |
-  | Trip page | The first card is an empty "Trip begins". |
-  | Trip page | The header says "1692 events" and the card below says "1 / 63". |
-  | Trip map | Markers overlap where captures are dense. The bright basemap clashes with the dark page. |
-  | Homepage map | Opens on New Hampshire instead of framing the trips. |
-  | Homepage | A lone bot reply appears among the stray captures. |
-  | iPhone app | Unstyled system lists, and the app is still named "Event Producer". |
+- [ ] **T-25 · Backfill past places.** Add past trips from memory, from photo folders on the laptop (staged by Claude, posted through a web importer), or from the iPhone photo library. Design and order of work: [BACKFILL_PLAN.md](docs/plans/BACKFILL_PLAN.md).
+- [ ] **T-26 · Polish the UI.** Candidates and where the code is: [UI_POLISH.md](docs/plans/UI_POLISH.md).
 
 ## Missing or incomplete features
 
-**Capture (iPhone)**
+In priority order within each group.
 
-- [ ] **T-27** Attachments over 4 MB. The API rejects them, which rules out most videos.
-- [ ] **T-28** Polygon and decoy privacy zones in the app. Today they need the API.
-- [ ] **T-45** Delete a whole trip. Today a trip can be unpublished, and its events deleted one at a time.
-- [ ] **T-46** Change the time or place of an event after posting. Edits cover text only.
-- [ ] **T-49** Small app issues
+**Next**
+
+- [ ] **T-49 · Small app issues.** First because they affect every trip.
+  - Location tracking keeps running after a trip ends, which drains the battery and records where you go afterwards.
   - A pause or trip end rarely carries a place, because it only reuses a fix from the last 60 s. Tracking gets none after 5 minutes of standing still.
-  - Location tracking keeps running after a trip ends.
   - Sending a photo or video while offline keeps its capture screen open until the network returns.
+- [ ] **T-48 · Remove a detected stay when the location points behind it are deleted.** Today the stay still shows where you were.
+- [ ] **T-27 · Attachments over 4 MB.** The API rejects them, which rules out most videos.
+- [ ] **T-30 · Show videos and voice notes on the pages.** Videos are captured but never shown. Voice notes show their transcript without a player. Videos need T-27 first.
+- [ ] **T-52 · Major upgrades.** Node 22 on Lambda reaches end of life in April 2027. Plan: [MAJOR_UPGRADES_PLAN.md](docs/plans/MAJOR_UPGRADES_PLAN.md).
 
-**Published pages**
+**Later**
 
-- [ ] **T-30** Videos are captured but never shown. Voice notes show their transcript without a player.
-- [ ] **T-31** A "publish while live" switch (PRD §9.3).
-- [ ] **T-47** Edit and delete buttons in the website's owner mode. Today they are in the app only.
+- [ ] **T-47 · Edit and delete buttons in the website's owner mode.** Today they are in the app only.
+- [ ] **T-46 · Change the time or place of an event after posting.** Edits cover text only.
+- [ ] **T-45 · Delete a whole trip.** Today a trip can be unpublished, and its events deleted one at a time.
+- [ ] **T-28 · Polygon and decoy privacy zones in the app.** The API and the `manage-privacy-zones` skill handle them today.
+- [ ] **T-34 · A CloudWatch dashboard and request tracing.** Alarms already email on failures.
+- [ ] **T-31 · A "publish while live" switch** (PRD §9.3).
 
-**Platform**
+**Backlog**
 
-- [ ] **T-32** Attachments in batch uploads.
-- [ ] **T-33** Self-hosted Kafka (`kafkaMode=selfhost`). Specified in the PRD; the code throws an error.
-- [ ] **T-34** A CloudWatch dashboard and request tracing.
-- [ ] **T-52** Move to the next major versions of TypeScript, the Anthropic SDK, Node, MapLibre and Flink: [MAJOR_UPGRADES_PLAN.md](docs/MAJOR_UPGRADES_PLAN.md).
-- [ ] **T-41** Update the Lucid originals of the diagrams to match the Mermaid versions.
-- [ ] **T-48** Remove a detected stay when the location points behind it are deleted.
-
-**Proposals and backlog**
-
-- [AUTH_IDP_PLAN.md](docs/AUTH_IDP_PLAN.md): sign-in through an identity provider.
-- [CI_OIDC_NATIVE_MIGRATION.md](docs/CI_OIDC_NATIVE_MIGRATION.md): native OIDC resources for CI.
+- [ ] **T-32 · Attachments in batch uploads.** The app sends attachments one at a time, which works.
+- [ ] **T-33 · Self-hosted Kafka** (`kafkaMode=selfhost`). Specified in the PRD; the code throws an error. The Basic cluster costs $1 to $8 a month, so there is little to save.
+- [ ] **T-41 · Update the Lucid originals of the diagrams** to match the Mermaid versions.
+- Plans without a schedule: [identity-provider sign-in](docs/plans/AUTH_IDP_PLAN.md), [native OIDC resources for CI](docs/plans/CI_OIDC_NATIVE_MIGRATION.md), [other model providers for the app](docs/plans/APPLE_FOUNDATION_MODELS_PROVIDERS.md).
 - PRD §14: comments, inReach tracking, GPX export, offline maps.
 
 ## Done
