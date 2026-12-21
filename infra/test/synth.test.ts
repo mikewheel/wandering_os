@@ -334,6 +334,13 @@ describe('WosCiStack (PRD §13)', () => {
     })
   })
 
+  it('keeps the GitHub OIDC provider when the stack is deleted', () => {
+    templates.ci!.hasResource('Custom::AWSCDKOpenIdConnectProvider', {
+      DeletionPolicy: 'Retain',
+      UpdateReplacePolicy: 'Retain',
+    })
+  })
+
   it('web and artifact sync reaches only the site and artifact buckets', () => {
     const statements = Object.values(templates.ci!.findResources('AWS::IAM::Policy')).flatMap(
       (p) =>

@@ -1,4 +1,4 @@
-import { CfnOutput, type CfnResource, Duration, Stack, type StackProps } from 'aws-cdk-lib'
+import { CfnOutput, type CfnResource, Duration, RemovalPolicy, Stack, type StackProps } from 'aws-cdk-lib'
 import type { Construct } from 'constructs'
 import * as iam from 'aws-cdk-lib/aws-iam'
 import { applyStandardTags } from './tags.js'
@@ -29,6 +29,8 @@ export class CiStack extends Stack {
     const provider = new iam.OpenIdConnectProvider(this, 'GithubOidc', {
       url: 'https://token.actions.githubusercontent.com',
       clientIds: ['sts.amazonaws.com'],
+      // Other repos in this account sign in through it, so it outlives the stack.
+      removalPolicy: RemovalPolicy.RETAIN,
     })
 
     // The provider's custom-resource handler is a raw CfnResource (core
