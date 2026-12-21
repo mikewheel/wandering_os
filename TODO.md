@@ -45,11 +45,11 @@ None open.
 
 - [ ] **T-13 · Let Claude write to trips through MCP.** Owner-only tools to add notes, link events and import photos, all going through `/v1/produce`. `@bot` would also gain access to the graph.
 - [ ] **T-15 · Apple Watch workouts.** The server accepts the `workout` event. The app does not capture it and would need HealthKit permission.
-- [ ] **T-24 · Backfill choices.** Three questions at the end of [BACKFILL_PLAN.md](docs/plans/BACKFILL_PLAN.md).
+- [ ] **T-24 · Backfill choices.** The questions at the end of [BACKFILL_PLAN.md](docs/plans/BACKFILL_PLAN.md).
 
 ## Planned
 
-- [ ] **T-25 · Backfill past places.** Write a post for a remembered place, or start from a trip the app finds in the photo library. Design and order of work: [BACKFILL_PLAN.md](docs/plans/BACKFILL_PLAN.md).
+- [ ] **T-25 · Backfill past places.** Add past trips from memory, from photo folders on the laptop (staged by Claude, posted through a web importer), or from the iPhone photo library. Design and order of work: [BACKFILL_PLAN.md](docs/plans/BACKFILL_PLAN.md).
 - [ ] **T-26 · Polish the UI.** Candidates and where the code is: [UI_POLISH.md](docs/plans/UI_POLISH.md).
 
 ## Missing or incomplete features

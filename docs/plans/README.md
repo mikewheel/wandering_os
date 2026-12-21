@@ -4,7 +4,7 @@ Designs for work that has not been built. [TODO.md](../../TODO.md) tracks which 
 
 | Plan | Contents | TODO |
 |---|---|---|
-| [BACKFILL_PLAN.md](BACKFILL_PLAN.md) | Adding past places from memory and the photo library | T-24, T-25 |
+| [BACKFILL_PLAN.md](BACKFILL_PLAN.md) | Adding past places from memory, photo folders on the laptop and the iPhone photo library | T-24, T-25 |
 | [UI_POLISH.md](UI_POLISH.md) | Parts of the pages and the app that look unfinished | T-26 |
 | [MAJOR_UPGRADES_PLAN.md](MAJOR_UPGRADES_PLAN.md) | Moving TypeScript, the Anthropic SDK, Node, MapLibre and Flink to their next major versions | T-52 |
 | [AUTH_IDP_PLAN.md](AUTH_IDP_PLAN.md) | Replacing bearer tokens with an identity provider | |
