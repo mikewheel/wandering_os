@@ -18,7 +18,7 @@ not a shortcut:
 
 - The user population is **one owner + a few trusted friends, hand-managed**. An
   IdP is built for scale, self-service signup, and federation we don't need.
-- It is **~50 lines of tested code** ([`tokens.ts`](../services/shared/src/tokens.ts))
+- It is **~50 lines of tested code** ([`tokens.ts`](../../services/shared/src/tokens.ts))
   with **no runtime dependency** on an external auth service being up.
 - **Stateless**: each request is a constant-time hash check against the SSM
   allowlist `/wos/tokens`; no session store, no refresh dance.
@@ -80,12 +80,12 @@ enforces).
 
 - Replace the per-λ bearer check with a **custom Lambda authorizer** on
   `/v1/produce`, `/v1/consume`, `/v1/privacy-zones`
-  ([`api-stack.ts`](../infra/lib/api-stack.ts)). Custom rather than the built-in
+  ([`api-stack.ts`](../../infra/lib/api-stack.ts)). Custom rather than the built-in
   JWT authorizer **specifically so it can dual-accept**: valid Cognito JWT → allow;
   else fall back to the legacy hashed-bearer check against `/wos/tokens`.
 - In the handlers, role now comes from the authorizer context (`cognito:groups`),
-  not `verifyToken`'s return ([`produce.ts`](../services/api/src/produce.ts)).
-  `loadTokensFromSsm` ([`auth.ts`](../services/api/src/auth.ts)) stays only for the
+  not `verifyToken`'s return ([`produce.ts`](../../services/api/src/produce.ts)).
+  `loadTokensFromSsm` ([`auth.ts`](../../services/api/src/auth.ts)) stays only for the
   legacy fallback, deleted when the window closes.
 - Rewrite the 401/403 tests for both paths (coverage gates are CI-blocking,
   [PRD §15]).
@@ -105,7 +105,7 @@ bearer into Settings" with a hosted-UI login:
 ```
 
 **The one real gotcha — offline queue.** The app queues events offline
-([`LocationStreamEngine.swift`](../app/BasicEventProducer/Features/Location/LocationStreamEngine.swift)
+([`LocationStreamEngine.swift`](../../app/BasicEventProducer/Features/Location/LocationStreamEngine.swift)
 and the Outbox). A queued event may flush *after* the access token has expired, so
 the send path must **refresh-then-flush**, and on refresh failure **hold the queue**
 (never drop events) until the user re-authenticates. This is the piece to get right;
@@ -114,7 +114,7 @@ everything else is standard OIDC.
 ## Step 4 — Web login flow (~1–2 days)
 
 Owner mode today is paste-token → `localStorage['wos.ownerToken']`
-([`OwnerMode.tsx`](../web/src/components/OwnerMode.tsx)). Replace with an Amplify
+([`OwnerMode.tsx`](../../web/src/components/OwnerMode.tsx)). Replace with an Amplify
 Auth hosted-UI redirect:
 
 ```
@@ -137,7 +137,7 @@ This is where an IdP fits *worst*, so be deliberate. Two options:
   depends on each client supporting the flow.
 - **Option B — keep a friend credential (recommended for now).** Friends keep a
   bearer (legacy hashed token, or a long-lived Cognito-issued one), still accepted
-  via header or `?token=` ([`handler.ts`](../services/mcp/src/handler.ts)). The
+  via header or `?token=` ([`handler.ts`](../../services/mcp/src/handler.ts)). The
   Function URL stays `authType: NONE`.
 
 Why defer: many MCP clients are **headless config files** — that is why `?token=`
@@ -148,7 +148,7 @@ schedule Option A if/when the clients you care about support it.
 ## Step 6 — Bot / responder (phase 2, ~0.5–1 day)
 
 Swap the raw owner token in Secrets Manager
-([`bot-stack.ts`](../infra/lib/bot-stack.ts)) for a **client-credentials** grant:
+([`bot-stack.ts`](../../infra/lib/bot-stack.ts)) for a **client-credentials** grant:
 the λ authenticates to Cognito's token endpoint (client id/secret still in Secrets
 Manager), gets a short-lived JWT, and presents it to `/v1/produce`. Cleaner than a
 static credential, but not required for the iOS slice.

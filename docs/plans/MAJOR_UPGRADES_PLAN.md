@@ -18,7 +18,7 @@ The first five can ship together. MapLibre and Flink each need their own change 
 
 TypeScript 7 is the compiler rewritten in Go. The project uses `tsc` only for `--noEmit` typechecks: Vitest, Vite, esbuild and tsx compile with esbuild. Nothing in the repository imports the `typescript` package.
 
-1. Set `"typescript": "^7.1.2"` in the root [package.json](../package.json).
+1. Set `"typescript": "^7.1.2"` in the root [package.json](../../package.json).
 2. Run `npm run typecheck --workspaces`.
 
 ## Anthropic SDK 1
@@ -27,15 +27,15 @@ Version 1.0 sends API version `2026-10-21` by default. That version removes `tem
 
 Migration guide: https://platform.claude.com/docs/en/api/migration-2026-10-21
 
-1. Set `"@anthropic-ai/sdk": "^1.24.0"` in [services/responder/package.json](../services/responder/package.json).
+1. Set `"@anthropic-ai/sdk": "^1.24.0"` in [services/responder/package.json](../../services/responder/package.json).
 2. Run the responder tests. They replace the client with a stub, so after deploying, send one `@bot` note and check that a reply arrives.
 
 The bot runs `claude-sonnet-5` with thinking disabled. A move to `claude-sonnet-5-5` is a separate decision: that model rejects `thinking: {type: "disabled"}` and needs `{type: "between_tools"}` at effort `high` or below.
 
 ## Smaller libraries
 
-- **`@aws-crypto/sha256-js` 6:** used in [services/shared](../services/shared/) to sign requests. Change the range in its `package.json`.
-- **jsdom 31:** test environment for the web unit tests only. Change the range in [web/package.json](../web/package.json).
+- **`@aws-crypto/sha256-js` 6:** used in [services/shared](../../services/shared/) to sign requests. Change the range in its `package.json`.
+- **jsdom 31:** test environment for the web unit tests only. Change the range in [web/package.json](../../web/package.json).
 
 ## Node.js 24 on Lambda and in CI
 
@@ -43,10 +43,10 @@ Node 22 reaches end of life in April 2027. CDK already offers `NODEJS_24_X`.
 
 | File | Change |
 |---|---|
-| [infra/lib/api-stack.ts](../infra/lib/api-stack.ts), [mcp-stack.ts](../infra/lib/mcp-stack.ts), [web-stack.ts](../infra/lib/web-stack.ts), [kafka-consumer.ts](../infra/lib/kafka-consumer.ts) | `Runtime.NODEJS_22_X` → `NODEJS_24_X`, esbuild `target: 'node22'` → `'node24'` |
-| [infra/test/bundling.test.ts](../infra/test/bundling.test.ts) | The expected esbuild target |
+| [infra/lib/api-stack.ts](../../infra/lib/api-stack.ts), [mcp-stack.ts](../../infra/lib/mcp-stack.ts), [web-stack.ts](../../infra/lib/web-stack.ts), [kafka-consumer.ts](../../infra/lib/kafka-consumer.ts) | `Runtime.NODEJS_22_X` → `NODEJS_24_X`, esbuild `target: 'node22'` → `'node24'` |
+| [infra/test/bundling.test.ts](../../infra/test/bundling.test.ts) | The expected esbuild target |
 | `.github/workflows/backend-*.yml`, `web-*.yml` | `node-version: 24` |
-| [package.json](../package.json) | `"engines": {"node": ">=24"}` |
+| [package.json](../../package.json) | `"engines": {"node": ">=24"}` |
 
 Sharp 0.35 and the neo4j driver both support Node 24. The deploy runs the existing end-to-end smoke check.
 
@@ -54,7 +54,7 @@ Sharp 0.35 and the neo4j driver both support Node 24. The deploy runs the existi
 
 Version 6 ships ES modules without a default export.
 
-1. In [web/src/components/MapView.tsx](../web/src/components/MapView.tsx) and [AtlasView.tsx](../web/src/components/AtlasView.tsx), replace `import maplibregl, { type Map as MLMap } from 'maplibre-gl'` with `import * as maplibregl from 'maplibre-gl'`, and keep the type import separate.
+1. In [web/src/components/MapView.tsx](../../web/src/components/MapView.tsx) and [AtlasView.tsx](../../web/src/components/AtlasView.tsx), replace `import maplibregl, { type Map as MLMap } from 'maplibre-gl'` with `import * as maplibregl from 'maplibre-gl'`, and keep the type import separate.
 2. Read the [MapLibre 6 changelog](https://github.com/maplibre/maplibre-gl-js/blob/main/CHANGELOG.md) for changed map options, marker and popup behavior, and style handling.
 3. Run `npm run build` and the Playwright tests, then open the homepage and a trip page with `npm run dev`. Check the routes, markers, popups and the stray-capture list, on desktop and phone widths.
 
@@ -63,10 +63,10 @@ Version 6 ships ES modules without a default export.
 Amazon Managed Service for Apache Flink runs Flink 2.2 and 2.3 ([supported versions](https://docs.aws.amazon.com/managed-flink/latest/java/release-version-list.html), [2.3 notes](https://docs.aws.amazon.com/managed-flink/latest/java/flink-2-3.html)). The job uses the DataStream API, which Flink 2 keeps, and Java 17, which Flink 2 recommends. A Kafka connector release built for 2.3 exists (`5.1.0-2.3`).
 
 1. Replace the APIs that Flink 2 removed. Each replacement already exists in 1.20, so this step can ship first:
-   - In [StayPointDetector.java](../flink/src/main/java/dev/wanderingos/flink/StayPointDetector.java) and [LiveStatsFunction.java](../flink/src/main/java/dev/wanderingos/flink/LiveStatsFunction.java), `open(Configuration parameters)` becomes `open(OpenContext openContext)`, imported from `org.apache.flink.api.common.functions`.
-   - In [ReplayTest.java](../flink/src/test/java/dev/wanderingos/flink/ReplayTest.java), `env.getConfig().disableGenericTypes()` becomes `rocksDb.set(PipelineOptions.GENERIC_TYPES, false)` on the configuration the environment is built from.
-2. In [flink/build.gradle](../flink/build.gradle), set `flinkVersion = '2.3.1'` and `kafkaConnectorVersion = '5.1.0-2.3'`. Recheck the lz4 dependency rule next to them.
-3. In [infra/lib/flink-stack.ts](../infra/lib/flink-stack.ts), set `runtimeEnvironment: 'FLINK-2_3'`.
+   - In [StayPointDetector.java](../../flink/src/main/java/dev/wanderingos/flink/StayPointDetector.java) and [LiveStatsFunction.java](../../flink/src/main/java/dev/wanderingos/flink/LiveStatsFunction.java), `open(Configuration parameters)` becomes `open(OpenContext openContext)`, imported from `org.apache.flink.api.common.functions`.
+   - In [ReplayTest.java](../../flink/src/test/java/dev/wanderingos/flink/ReplayTest.java), `env.getConfig().disableGenericTypes()` becomes `rocksDb.set(PipelineOptions.GENERIC_TYPES, false)` on the configuration the environment is built from.
+2. In [flink/build.gradle](../../flink/build.gradle), set `flinkVersion = '2.3.1'` and `kafkaConnectorVersion = '5.1.0-2.3'`. Recheck the lz4 dependency rule next to them.
+3. In [infra/lib/flink-stack.ts](../../infra/lib/flink-stack.ts), set `runtimeEnvironment: 'FLINK-2_3'`.
 4. Run `flink/gradlew -p flink test`.
 5. Deploy while the job is stopped. Start it with `just live-up` and check that stays and live statistics still appear.
 

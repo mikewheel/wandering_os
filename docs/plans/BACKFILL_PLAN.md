@@ -2,7 +2,7 @@
 
 A design for adding places visited before the app existed, from memory or from the photo library, through an ordinary "write a post" screen.
 
-![Wireframe: suggestions, composer and the resulting atlas](diagrams/backfill-wireframe.svg)
+![Wireframe: suggestions, composer and the resulting atlas](../diagrams/backfill-wireframe.svg)
 
 ## What the screens do
 
@@ -68,7 +68,7 @@ The thresholds are starting points to tune against a real library. Skipped sugge
 
 ## Changes needed
 
-**API** ([ledger.ts](../services/api/src/ledger.ts))
+**API** ([ledger.ts](../../services/api/src/ledger.ts))
 
 - `trip_start` replaces the whole trip record. A repeated `trip_start`, which any retry or second import sends, erases the hidden flag and the graph-writer's position. It must update the record instead.
 - `trip_start` with `meta.importedAt` must not mark the trip live or make it the active trip.
