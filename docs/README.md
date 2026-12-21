@@ -24,5 +24,6 @@ Runbooks for single tasks, such as publishing a trip or rotating a token, are in
 | [APPLE_FOUNDATION_MODELS_PROVIDERS.md](APPLE_FOUNDATION_MODELS_PROVIDERS.md) | Running the in-app LLM on other model providers |
 | [PUBLISH_TRIGGER_PLAN.md](PUBLISH_TRIGGER_PLAN.md) | Design of publishing from the phone |
 | [UNPUBLISH_PLAN.md](UNPUBLISH_PLAN.md) | Design of hiding a published trip |
+| [MAJOR_UPGRADES_PLAN.md](MAJOR_UPGRADES_PLAN.md) | What moving TypeScript, the Anthropic SDK, Node, MapLibre and Flink to their next major versions takes |
 | [runbooks/confluent-cluster-migration.md](runbooks/confluent-cluster-migration.md) | Moving the event bus from a Standard cluster on GCP to a Basic one on AWS |
 | [JULY4-E2E-REPORT.md](JULY4-E2E-REPORT.md) | Findings from the first end-to-end test. Code comments cite its S1–S11 labels. |

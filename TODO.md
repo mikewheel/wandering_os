@@ -35,7 +35,9 @@ The last capture reached the server on 2026-07-11.
 
 ## P1 · Bugs
 
-- [ ] **T-50 · A full replay leaves trip pages incomplete.** The live-publisher renders a page when the replayed `trip_end` arrives, before the graph-writer has caught up. Until this is fixed, publish each trip again after a replay ([GETTING_STARTED §18.4](docs/GETTING_STARTED.md#184-replace-the-auradb-instance), step 6).
+- [ ] **T-50 · Pages can miss the newest event.** The live-publisher and the graph-writer read the same Kafka topic independently, and the live-publisher often renders first, from a graph without the event. Nothing renders the page again until the next event.
+  - After a full replay, every trip page loses most of its events. Until this is fixed, publish each trip again afterwards ([GETTING_STARTED §18.4](docs/GETTING_STARTED.md#184-replace-the-auradb-instance), step 6).
+  - On 2026-12-21 a note outside any trip missed the homepage by 0.2 s. `just publish --atlas` adds it.
 
 ## Decisions for you
 
@@ -84,6 +86,7 @@ The last capture reached the server on 2026-07-11.
 - [ ] **T-32** Attachments in batch uploads.
 - [ ] **T-33** Self-hosted Kafka (`kafkaMode=selfhost`). Specified in the PRD; the code throws an error.
 - [ ] **T-34** A CloudWatch dashboard and request tracing.
+- [ ] **T-52** Move to the next major versions of TypeScript, the Anthropic SDK, Node, MapLibre and Flink: [MAJOR_UPGRADES_PLAN.md](docs/MAJOR_UPGRADES_PLAN.md).
 - [ ] **T-41** Update the Lucid originals of the diagrams to match the Mermaid versions.
 - [ ] **T-48** Remove a detected stay when the location points behind it are deleted.
 

@@ -17,7 +17,7 @@
     "@wos/publisher": "0.1.0",
     "@wos/shared": "0.1.0",
     "exifr": "^7.1.3",
-    "sharp": "^0.34.5"
+    "sharp": "^0.35.6"
   },
   "devDependencies": {
     "tsx": "^4.22.5"
