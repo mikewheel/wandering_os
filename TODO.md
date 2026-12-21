@@ -1,6 +1,6 @@
 # TODO
 
-Project status and open work. Last audit: 2026-12-19.
+Project status and open work. Last audit: 2026-12-21.
 
 - **P0** blocks the app from working. **P1** is a bug or privacy fix. **P2** is an improvement.
 - **You** marks steps that need your accounts, phone or decision. Claude can do the rest.
@@ -17,18 +17,20 @@ Project status and open work. Last audit: 2026-12-19.
 | Live pages, edits, pauses | Deployed, not yet tried on a real trip (T-44). |
 | Flink | Deployed and stopped. Start it for a trip with `just live-up`. |
 | Deploys from GitHub | Work. |
-| iPhone app | Needs a new install (T-03). |
+| iPhone app | Reinstalled 2026-12-21. Notes reach the server. |
 | Event archive (S3) | Intact. |
 | Tests | All pass: services, infra, tools, web, Flink, iOS. |
+| Dependencies | Up to date within their version ranges, with no known vulnerabilities. Major upgrades are planned in T-52. |
 | AWS cost | About $9 a month while idle, plus $1 to $8 for Kafka. |
-
-The last capture reached the server on 2026-07-11.
 
 ## P0 · Restore service
 
-- [ ] **T-03 · Reinstall the iPhone app** with `just flash Release`. **You:** connect the phone.
-- [ ] **T-04 · Send a test note.** Check that it leaves the Outbox. Anything captured since the outage uploads by itself.
-- [ ] **T-44 · Try the new behavior in production.**
+None open.
+
+## Try on the next trip
+
+- [ ] **T-44 · Try the new behavior in production.** **You:** start a short trip.
+  - Check that a stay and live statistics appear while Flink runs (`just live-up`, then `just live-down`).
   - Edit a caption and delete a photo on a live trip. The page should follow within a minute, and the photo's address should stop working.
   - Pause and resume a trip.
   - Unpublish and republish a trip from the phone and from the website.
@@ -98,14 +100,10 @@ The last capture reached the server on 2026-07-11.
 
 ## Done
 
-Waiting for the app install (T-03). The app half of T-14 and T-29 also waits for it.
+Restored and deployed in December 2026:
 
-- **T-22** Photos from the library keep their own date and place
-- **T-36** The app resends unsent events by itself
-- **T-37** Privacy zones changed offline are kept and sent later
-
-Deployed:
-
+- **T-03** iPhone app reinstalled
+- **T-04** A test note reached the server and the homepage
 - **T-05** New Kafka cluster, managed by Terraform
 - **T-06** New AuraDB instance
 - **T-07** The Anthropic key works: `@bot` answered the replayed notes
@@ -114,15 +112,20 @@ Deployed:
 - **T-19** Kafka and the graph connected, everything redeployed
 - **T-20** Graph rebuilt from S3
 - **T-21** A repeated `trip_start` no longer resets the trip
+- **T-22** Photos from the library keep their own date and place
 - **T-23** Kafka, the graph and the triggers are checked every 30 minutes, and every alarm sends email
 - **T-29** Edit the text of an event, or delete it, after posting
 - **T-35** Taking a trip down finishes and clears the photo cache
+- **T-36** The app resends unsent events by itself
+- **T-37** Privacy zones changed offline are kept and sent later
 - **T-38** `just import-photos` reads HEIC and checks every photo before uploading
 - **T-39** `just bootstrap-deploy-core` keeps the Kafka address
 - **T-40** Small cleanups: replay, deploy permissions, bot limit, secrets, zone validation, "live now" trips
 - **T-42** Owner mode on the website can call the API
 - **T-43** Flink handles old trips in any order and finds stays while the phone is silent. A stay at the edge of a privacy zone stays private
 - **T-51** The graph refuses duplicate events when graph-writer runs overlap
+- **T-53** `just flash` finds the phone with Xcode 27
+- **T-54** Packages updated, including sharp 0.35 for its security fixes
 
 Earlier:
 
