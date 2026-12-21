@@ -33,9 +33,13 @@ if [ -n "${WOS_XCODE:-}" ]; then
 fi
 [ -n "${DEVELOPER_DIR:-}" ] && echo "→ toolchain: $(xcrun xcodebuild -version 2>/dev/null | head -1) ($DEVELOPER_DIR)"
 
+# A physical iPhone shows as "connected" or "available (paired)", depending on
+# the Xcode version, and its id looks like 00008150-001645483668C01C.
+# Simulators are excluded by their "simulated" fidelity column.
 DEVICE=${WOS_DEVICE:-$(xcrun devicectl list devices 2>/dev/null \
-  | awk '/iPhone/ && /connected/ {print; exit}' \
-  | grep -oiE '[0-9a-f]{8}-([0-9a-f]{4}-){3}[0-9a-f]{12}')}
+  | awk '/iPhone/ && !/simulated/ && !/unavailable/ && (/connected/ || /available/) {print; exit}' \
+  | grep -oiE '[0-9a-f]{8}-[0-9a-f]{16}|[0-9a-f]{8}-([0-9a-f]{4}-){3}[0-9a-f]{12}' \
+  | head -1 || true)}
 [ -n "${DEVICE:-}" ] || { echo "No iPhone found. Plug in via USB, trust this Mac, or export WOS_DEVICE=<udid>."; exit 1; }
 
 xcodebuild -project "$PROJ" -scheme "$SCHEME" -configuration "$CONFIG" \
