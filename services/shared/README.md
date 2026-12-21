@@ -10,7 +10,7 @@
 |---|---|
 | [schema.ts](src/schema.ts) | `envelopeSchema`, `CANONICAL_TYPES`, `LEGACY_TYPE_MAP` |
 | [envelope.ts](src/envelope.ts) | `normalizeEnvelope`, `geoOf`, `isBotTrigger`, `isBotEvent`, `localDayOf` |
-| [kafka.ts](src/kafka.ts) | `TOPICS`, the producer, `messageKeyFor`, `decodeKafkaEvent`, `parseEnvelopeRecord` |
+| [kafka.ts](src/kafka.ts) | `TOPICS`, the producer, `messageKeyFor`, `forwardRecords`, `decodeKafkaEvent`, `parseEnvelopeRecord` |
 | [graph.ts](src/graph.ts) | `createGraphClient` for AuraDB, Neo4j and Neptune |
 | [tokens.ts](src/tokens.ts) | `mintToken`, `hashToken`, `verifyToken`, `bearerFrom` |
 | [zones.ts](src/zones.ts) | `zoneSchema`, `pointInZone`, `zoneVerdict` |
@@ -116,6 +116,7 @@ Invalid input throws `EnvelopeError`. The app shows its message to the user, so 
 | `wos.events.v1` | Every event, as a canonical envelope |
 | `wos.derived.v1` | Output of the Flink job: `stay` envelopes and `live_stats.v1` records |
 | `wos.bot.jobs.v1` | Envelopes whose text starts with `@bot` |
+| `wos.graphed.v1` | Every `wos.events.v1` and `wos.derived.v1` record, forwarded unchanged by the graph-writer once stored |
 
 - `messageKeyFor` picks the message key: trip id, then device id (`meta.device.idfv`), then event id. Events of one trip therefore share a partition and stay in order.
 - The producer is a singleton per Lambda container, idempotent, and waits for all in-sync replicas.

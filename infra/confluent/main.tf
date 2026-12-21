@@ -82,6 +82,7 @@ locals {
     "wos.events.v1"   = 6
     "wos.derived.v1"  = 3
     "wos.bot.jobs.v1" = 3
+    "wos.graphed.v1"  = 6
   }
 }
 

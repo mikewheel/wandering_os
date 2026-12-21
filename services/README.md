@@ -10,9 +10,9 @@ The server side of Wandering OS: seven services and one shared library, each an 
 |---|---|---|---|
 | [`@wos/api`](api/README.md) | `handler` in `api/src/{produce,consume,zones,live,trips,health}.ts` | HTTPS requests to `/v1/*` | `wos.events.v1`, assets bucket, ledger and zones tables |
 | [`@wos/archiver`](archiver/README.md) | [`archiver/src/handler.ts`](archiver/src/handler.ts) | `wos.events.v1` | Archive bucket |
-| [`@wos/graph-writer`](graph-writer/README.md) | [`graph-writer/src/handler.ts`](graph-writer/src/handler.ts) | `wos.events.v1`, `wos.derived.v1` | Graph database, `wos.bot.jobs.v1` |
+| [`@wos/graph-writer`](graph-writer/README.md) | [`graph-writer/src/handler.ts`](graph-writer/src/handler.ts) | `wos.events.v1`, `wos.derived.v1` | Graph database, `wos.bot.jobs.v1`, `wos.graphed.v1` |
 | [`@wos/responder`](responder/README.md) | [`responder/src/handler.ts`](responder/src/handler.ts) | `wos.bot.jobs.v1` | `bot_reply` events through the API, inbox table |
-| [`@wos/live-publisher`](live-publisher/README.md) | [`live-publisher/src/handler.ts`](live-publisher/src/handler.ts) | `wos.events.v1`, `wos.derived.v1` | Blog bucket |
+| [`@wos/live-publisher`](live-publisher/README.md) | [`live-publisher/src/handler.ts`](live-publisher/src/handler.ts) | `wos.graphed.v1` | Blog bucket |
 | [`@wos/publisher`](publisher/README.md) | [`publisher/src/handler.ts`](publisher/src/handler.ts) | `just publish`, `POST /v1/trips/{tripId}/publish` | Blog bucket |
 | [`@wos/mcp`](mcp/README.md) | [`mcp/src/handler.ts`](mcp/src/handler.ts) | HTTPS `POST /mcp` from AI clients | Nothing; read-only |
 | [`@wos/shared`](shared/README.md) | [`shared/src/index.ts`](shared/src/index.ts) | Imported by every other workspace | The event schema, plus Kafka, graph, token, zone and secret helpers |
@@ -20,12 +20,12 @@ The server side of Wandering OS: seven services and one shared library, each an 
 ## How an event moves through them
 
 1. The app posts an event to `/v1/produce`. The API converts it to the canonical envelope, stamps a receipt id (`seq`), stores any attachment in S3, records the event in the ledger table, and produces it to the Kafka topic `wos.events.v1`. The message key is the trip id, so each trip stays in order on one partition.
-2. Three consumers read that topic independently:
+2. Two consumers read that topic independently:
    - the archiver writes the envelope to S3, the permanent record
-   - the graph-writer adds it to the trip graph
-   - the live-publisher rebuilds the trip's public page, at most once per 45 seconds
-3. When the text starts with `@bot`, the graph-writer also copies the event to `wos.bot.jobs.v1`. The responder asks Claude for a reply and posts it to `/v1/produce`, so the reply goes back through step 1.
-4. While the [Flink job](../flink/README.md) runs, it reads `wos.events.v1` and emits stays and live statistics to `wos.derived.v1`. The graph-writer stores the stays and the live-publisher shows the statistics.
+   - the graph-writer adds it to the trip graph, then forwards the record to `wos.graphed.v1`
+3. The live-publisher reads `wos.graphed.v1` and rebuilds the trip's public page, at most once per 45 seconds. Because it reads after the graph-writer, the graph always holds the event it is rendering.
+4. When the text starts with `@bot`, the graph-writer also copies the event to `wos.bot.jobs.v1`. The responder asks Claude for a reply and posts it to `/v1/produce`, so the reply goes back through step 1.
+5. While the [Flink job](../flink/README.md) runs, it reads `wos.events.v1` and emits stays and live statistics to `wos.derived.v1`. The graph-writer stores the stays and forwards both kinds, and the live-publisher shows them.
 
 ## The ledger table
 

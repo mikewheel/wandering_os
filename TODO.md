@@ -12,7 +12,7 @@ Project status and open work. Last audit: 2026-12-21.
 | Published site (travel.michaelwheeler.ai) | Works. Three trips from July. |
 | API (`/v1/health`) | Works. Reports Kafka, graph and triggers as true. |
 | Kafka | New Basic cluster on AWS us-east-1, created with Terraform. |
-| Graph database (AuraDB) | New Free instance, rebuilt from S3. It runs in Belgium, about 90 ms per query from AWS. Free instances pause after 3 days without use and are deleted after 30 days paused. |
+| Graph database (AuraDB) | New Free instance, rebuilt from S3. It runs in Belgium, about 90 ms per query from AWS. Free instances pause after 3 days without use and are deleted after 30 days paused. While it is paused, live pages wait for it. |
 | MCP server, `@bot` | Work. |
 | Live pages, edits, pauses | Deployed, not yet tried on a real trip (T-44). |
 | Flink | Deployed and stopped. Start it for a trip with `just live-up`. |
@@ -31,15 +31,15 @@ None open.
 
 - [ ] **T-44 · Try the new behavior in production.** **You:** start a short trip.
   - Check that a stay and live statistics appear while Flink runs (`just live-up`, then `just live-down`).
+  - Check that a note sent outside a trip appears under "Stray Captures" within a minute.
   - Edit a caption and delete a photo on a live trip. The page should follow within a minute, and the photo's address should stop working.
   - Pause and resume a trip.
   - Unpublish and republish a trip from the phone and from the website.
 
 ## P1 · Bugs
 
-- [ ] **T-50 · Pages can miss the newest event.** The live-publisher and the graph-writer read the same Kafka topic independently, and the live-publisher often renders first, from a graph without the event. Nothing renders the page again until the next event.
-  - After a full replay, every trip page loses most of its events. Until this is fixed, publish each trip again afterwards ([GETTING_STARTED §18.4](docs/GETTING_STARTED.md#184-replace-the-auradb-instance), step 6).
-  - On 2026-12-21 a note outside any trip missed the homepage by 0.2 s. `just publish --atlas` adds it.
+- [ ] **T-55 · Pages can lag after the last event of a burst.** The live-publisher skips a rebuild within 45 seconds of the previous one. If no event follows, a trip page waits for the next event, or for `trip_end`. Homepage strays mark the rebuild as pending, but the pending rebuild also waits for the next event of any kind.
+  - Likely fix: a schedule that runs the live-publisher every few minutes to finish pending rebuilds, and a pending mark for trips like the one strays have. The schedule needs a row in PRD §16.1.
 
 ## Decisions for you
 
@@ -112,6 +112,7 @@ Restored and deployed in December 2026:
 - **T-51** The graph refuses duplicate events when graph-writer runs overlap
 - **T-53** `just flash` finds the phone with Xcode 27
 - **T-54** Packages updated, including sharp 0.35 for its security fixes
+- **T-50** The live-publisher reads `wos.graphed.v1`, which the graph-writer fills after each write, so pages and the homepage no longer miss the newest event, and a replay needs no republish
 
 Earlier:
 

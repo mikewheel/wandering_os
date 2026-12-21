@@ -6,8 +6,13 @@ export const TOPICS = {
   events: 'wos.events.v1',
   derived: 'wos.derived.v1',
   botJobs: 'wos.bot.jobs.v1',
+  /** Every record the graph-writer has stored, forwarded unchanged (live-publisher input). */
+  graphed: 'wos.graphed.v1',
   dlt: 'wos.events.dlt',
 } as const
+
+/** Header naming the topic a forwarded record was first consumed from. */
+export const SOURCE_TOPIC_HEADER = 'wos-source-topic'
 
 export interface KafkaConfig {
   brokers: string[]
@@ -88,6 +93,27 @@ export async function produceEnvelopes(
       key: messageKeyFor(env),
       value: JSON.stringify(env),
       headers,
+    })),
+  })
+}
+
+/**
+ * Produce consumed records to another topic unchanged: same key (so the same
+ * ordering domain), value and headers, plus SOURCE_TOPIC_HEADER.
+ */
+export async function forwardRecords(
+  producer: Producer,
+  topic: string,
+  records: KafkaRecord[],
+): Promise<void> {
+  if (records.length === 0) return
+  await producer.send({
+    topic,
+    acks: -1,
+    messages: records.map((record) => ({
+      key: record.key,
+      value: record.value,
+      headers: { ...record.headers, [SOURCE_TOPIC_HEADER]: record.topic },
     })),
   })
 }

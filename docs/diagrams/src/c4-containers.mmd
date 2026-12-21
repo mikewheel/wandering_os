@@ -33,7 +33,8 @@ flowchart LR
         f_arch@{ icon: "logos:aws-lambda", form: "square", label: "ArchiverFn (wos-archiver)", pos: "b" }
         f_gw@{ icon: "logos:aws-lambda", form: "square", label: "GraphWriterFn (wos-graph-writer, -derived)", pos: "b" }
         f_flink@{ icon: "logos:apache-flink-icon", form: "square", label: "wos-stream-intelligence (Flink, live trips only)", pos: "b" }
-        f_live@{ icon: "logos:aws-lambda", form: "square", label: "LivePublisherFn (wos-live-publisher, -derived)", pos: "b" }
+        f_tgraphed@{ icon: "logos:kafka-icon", form: "square", label: "wos.graphed.v1", pos: "b" }
+        f_live@{ icon: "logos:aws-lambda", form: "square", label: "LivePublisherFn (wos-live-publisher-graphed)", pos: "b" }
         f_archive@{ icon: "logos:aws-s3", form: "square", label: "archive bucket (system of record)", pos: "b" }
         f_aura@{ icon: "logos:neo4j", form: "square", label: "Neo4j AuraDB", pos: "b" }
         f_tderived_out@{ icon: "logos:kafka-icon", form: "square", label: "wos.derived.v1", pos: "b" }
@@ -67,9 +68,9 @@ flowchart LR
     f_tevents -->|"wos-archiver"| f_arch
     f_tevents --> f_gw
     f_tevents -.-> f_flink
-    f_tevents --> f_live
+    f_gw -->|"each record, once stored"| f_tgraphed
     f_tderived --> f_gw
-    f_tderived --> f_live
+    f_tgraphed --> f_live
     f_arch -->|"event.json"| f_archive
     f_gw -->|"Cypher: NEXT + TRACK spines"| f_aura
     f_flink -.->|"stays + live stats"| f_tderived_out

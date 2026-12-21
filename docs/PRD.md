@@ -73,8 +73,8 @@ flowchart LR
   GW -->|"@bot detected"| KB[["wos.bot.jobs.v1"]]
   K --> FLK["Flink (MSF)<br/>runs while live"] --> KD[["wos.derived.v1"]]
   KD --> GW
-  KD --> LP
-  K --> LP["live-publisher λ (ESM)"] --> WEB[("S3 + CloudFront<br/>data.json · live.json · assets")]
+  GW -->|"each record, once stored"| KG[["wos.graphed.v1"]]
+  KG --> LP["live-publisher λ (ESM)"] --> WEB[("S3 + CloudFront<br/>data.json · live.json · assets")]
 
   KB --> BOT["responder λ"] --> ANT["Anthropic API"]
   BOT -->|"bot_reply via produce"| PAPI
@@ -87,7 +87,7 @@ flowchart LR
   WEB --> FRW["Friends' browsers"]
 ```
 
-**Kafka teaching note #1 — why the bus earns its keep here:** three independent consumer groups (archiver, graph-writer, live-publisher) read the *same* stream at their own pace. That fan-out is the thing SQS can't do cleanly and the live blog is the first consumer that genuinely needs it. Partition key = `tripId` makes the partition the ordering domain: everything in one trip is totally ordered, trips are parallel — the Kafka-native replacement for SQS FIFO message groups.
+**Kafka teaching note #1 — why the bus earns its keep here:** independent consumer groups (archiver, graph-writer, Flink) read the *same* stream at their own pace. That fan-out is the thing SQS can't do cleanly. The live blog reads `wos.graphed.v1` instead, where the graph-writer forwards each record once it is stored, so a page never renders from a graph that lacks the event. Partition key = `tripId` makes the partition the ordering domain: everything in one trip is totally ordered, trips are parallel — the Kafka-native replacement for SQS FIFO message groups.
 
 **Repo layout** (npm workspaces + Gradle + Xcode):
 
@@ -303,9 +303,10 @@ CDK context flag `kafkaMode: confluent | selfhost` selects wiring; both use Lamb
 
 | Topic | Key | Partitions | Producers → Consumers (group) |
 |---|---|---|---|
-| `wos.events.v1` | `tripId ?? deviceId` | 6 | produce λ, replay, responder → `wos-archiver`, `wos-graph-writer`, `wos-live-publisher`, Flink |
-| `wos.derived.v1` | `tripId` | 3 | Flink → `wos-graph-writer`, `wos-live-publisher` |
+| `wos.events.v1` | `tripId ?? deviceId` | 6 | produce λ, replay, responder → `wos-archiver`, `wos-graph-writer`, Flink |
+| `wos.derived.v1` | `tripId` | 3 | Flink → `wos-graph-writer` |
 | `wos.bot.jobs.v1` | `tripId` | 3 | graph-writer → `wos-responder` |
+| `wos.graphed.v1` | unchanged from the source record | 6 | graph-writer (every `wos.events.v1` and `wos.derived.v1` record, once stored, unchanged plus a `wos-source-topic` header) → `wos-live-publisher-graphed` |
 | `wos.events.dlt` | – | 1 | ESM failure destinations → manual triage |
 
 Messages are the §3.2 envelope as JSON (attachments never ride the bus — S3 keys do). Producer config: idempotent, `acks=all` (**teaching note #2:** this is the exactly-once-ish producer story — dedupe on retry at the broker; consumers still must be idempotent because delivery is at-least-once). Retention on `wos.events.v1`: 7–30 days per tier — irrelevant to durability because of the archiver. Schema Registry + Avro is a stretch goal (§14).
@@ -321,7 +322,7 @@ Messages are the §3.2 envelope as JSON (attachments never ride the bus — S3 k
 ### 5.5 Consumers (thin ESM handlers)
 - **archiver:** envelope → `events/{yyyy}/{mm}/{dd}/{eventId}/event.json`. Idempotent by key overwrite.
 - **graph-writer:** §6.2. Per-partition sequential delivery = per-trip ordering (**teaching note #3:** one consumer invocation per partition at a time — this is where partition-count = max parallelism becomes visceral).
-- **live-publisher:** §9.3.
+- **live-publisher:** §9.3. Reads `wos.graphed.v1` only, so it renders events the graph already holds.
 All consumers: idempotency check first (ledger status / content hash) — write the duplicate-delivery test before the handler (§15). Failures → retry → `wos.events.dlt` + CloudWatch alarm on DLT depth and consumer lag (`OffsetLag`).
 
 ### 5.6 `GET /v1/consume`, `PUT /v1/privacy-zones`, and the trips surface
@@ -370,7 +371,7 @@ graph LR
 
 ### 6.2 Writer algorithm — append fast path + **splice**
 
-Per message: load envelope → read `TRIP#` state → one openCypher transaction → update state → mark `graphed` → if `@bot`, produce to `wos.bot.jobs.v1`.
+Per message: load envelope → read `TRIP#` state → one openCypher transaction → update state → mark `graphed` → if `@bot`, produce to `wos.bot.jobs.v1`. After the batch, every record handled (duplicates and `live_stats.v1` included) is forwarded unchanged to `wos.graphed.v1`. If a record fails, the ones before it are forwarded and the batch is retried.
 
 - **Fast path** (`createdAt ≥ trip.lastEventAt`, the live-capture common case): chain from the ledger's `lastEventId` / `lastGeoEventId` pointers. No graph reads.
 - **Splice path** (retro import into an existing trip, backdated gap-fill notes, stragglers from batched uploads — including self-located content events (§4.10), which are `TRACK` members like any `:Geo`): find temporal neighbors —
@@ -492,7 +493,7 @@ Pull from the graph (AuraDB by default, D-3; S3+ledger fallback so publishing ne
 Every publish (both cadences — the final pass here and the live path in §9.3) also **emits the trip's atlas entry**: `publishTrip` upserts `atlas/data.json` (§9.7) right beside `trips/index.json`, summarizing the trip from the *already-scrubbed* `data.json` content it just produced (route decimated to ≤ 100 pts, bbox, event/photo counts) — never from pre-scrub snapshots. Trips hidden via the ledger visibility overlay (docs/UNPUBLISH_PLAN.md) leave the atlas on their next publish.
 
 ### 9.3 Live mode
-A trip is **live** from `trip_start` until `trip_end`. The **live-publisher** ESM consumer debounces (45 s) and regenerates `data.json` + `live.json {status, lastEventAt, headEventId, stats}` (stats merged from `wos.derived.v1` while Flink runs — km so far, current pace). CloudFront TTLs: `live.json` no-cache, `data.json` 30 s, `atlas/data.json` 30 s (it deliberately matches the existing `*/data.json` behavior — no extra CloudFront rule), assets immutable. App Settings toggle **"Publish while live"** (default ON; OFF = final-pass publish at trip end only).
+A trip is **live** from `trip_start` until `trip_end`. The **live-publisher** ESM consumer reads `wos.graphed.v1`, debounces (45 s) and regenerates `data.json` + `live.json {status, lastEventAt, headEventId, stats}` (stats merged from Flink's `live_stats.v1` records while Flink runs — km so far, current pace). CloudFront TTLs: `live.json` no-cache, `data.json` 30 s, `atlas/data.json` 30 s (it deliberately matches the existing `*/data.json` behavior — no extra CloudFront rule), assets immutable. App Settings toggle **"Publish while live"** (default ON; OFF = final-pass publish at trip end only).
 
 **Visibility semantics (takedown overlay, implemented 2026-07-06):** every trip carries `visibility: visible|hidden` on its ledger `TRIP#<id>/STATE` row (absent = visible; survives `just replay` — it is an overlay like privacy zones, never an event). Both publishers check it before writing — twice: at entry and again after the slow build, immediately before the first web write, so a takedown issued during an in-flight publish is never overwritten. A hidden trip regenerates nothing, its residual `trips/<id>/*` objects are swept, and it leaves `trips/index.json` — replayed/duplicate Kafka batches stay no-ops. Hiding a **live** trip hides the page only: the live-publisher keeps consuming (debounce marker stays fresh), capture continues, and no `trip_end` is emitted — un-hide via the publish endpoint brings the page straight back.
 
@@ -744,7 +745,7 @@ Steady-month scenarios, default lean config (**Aura Pro 1 GB + Confluent Basic +
 | Component | Lowkey (~20 viewers) | Viral month (~1,000 viewers + agent swarm) |
 |---|---|---|
 | AuraDB Professional, 1 GB (~$0.09/hr, storage/IO/backup/transfer bundled) | ~$66 | ~$66 — capacity-priced, so load makes it *slower*, never *pricier* |
-| Confluent Basic (no base price; throughput ~$0.014–0.05/GB + storage ~$0.08/GB-mo post-3× replication) | ~$1–5 | ~$2–8 (three consumer groups re-read everything) |
+| Confluent Basic (no base price; throughput ~$0.014–0.05/GB + storage ~$0.08/GB-mo post-3× replication) | ~$1–5 | ~$2–8 (three consumer groups re-read everything; the graph-writer writes each record again to `wos.graphed.v1`) |
 | Flink (MSF): $0.11/KPU-hr × 2-KPU min, per-second billing | ~$5.30/live-day | same |
 | API GW + λ + DynamoDB + S3 (includes the 30-minute dependency check) | < $4 | ~$5–10 (MCP invocations, ledger reads) |
 | CloudFront + AWS egress | ~$0 (inside free tiers) | ~$1–5 (presigned S3 image pulls by agents — see 16.5) |

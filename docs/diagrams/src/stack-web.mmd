@@ -21,14 +21,12 @@ flowchart TB
 
   subgraph panel3["3. Publishers - live (Kafka ESMs) + full pass (manual)"]
     direction LR
-    t1["wos.events.v1"]
-    t2["wos.derived.v1"]
+    t1["wos.graphed.v1"]
     livepub@{ icon: "logos:aws-lambda", form: "square", label: "LivePublisherFn", h: 48 }
     manual["just publish --trip {id}"]
     pub@{ icon: "logos:aws-lambda", form: "square", label: "PublisherFn", h: 48 }
     blog2@{ icon: "logos:aws-s3", form: "square", label: "BlogBucket", h: 48 }
-    t1 -- "2 ESMs: wos-live-publisher + -derived, batch 100" --> livepub
-    t2 --> livepub
+    t1 -- "ESM wos-live-publisher-graphed, batch 100" --> livepub
     livepub -- "live.json + data.json" --> blog2
     manual -- "manual invoke" --> pub
     pub -- "trips/{tripId}/ + trips/index.json" --> blog2
@@ -56,5 +54,4 @@ flowchart TB
   style ruletable fill:#FFFFFF,stroke:#FFFFFF
   style legend fill:#FFFFFF,stroke:#8C8C8C,stroke-width:1px
   style t1 fill:#F5F5F5,stroke:#231F20,stroke-width:2px,color:#231F20
-  style t2 fill:#F5F5F5,stroke:#231F20,stroke-width:2px,color:#231F20
   style manual fill:#FFFFFF,stroke:#4A4A4A,stroke-width:1px

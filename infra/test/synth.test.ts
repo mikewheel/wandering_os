@@ -414,11 +414,13 @@ describe('WosMcpStack / WosBotStack / WosWebStack / WosFlinkStack (PRD §5.1)', 
     })
   })
 
-  it('web stack: CloudFront + private bucket + live-publisher on both topics', () => {
+  it('web stack: CloudFront + private bucket + live-publisher on wos.graphed.v1 only (T-50)', () => {
     templates.web!.resourceCountIs('AWS::CloudFront::Distribution', 1)
-    const esms = templates.web!.findResources('AWS::Lambda::EventSourceMapping')
-    const topics = Object.values(esms).flatMap((esm) => esm.Properties.Topics)
-    expect(topics.sort()).toEqual(['wos.derived.v1', 'wos.events.v1'])
+    templates.web!.resourceCountIs('AWS::Lambda::EventSourceMapping', 1)
+    templates.web!.hasResourceProperties('AWS::Lambda::EventSourceMapping', {
+      Topics: ['wos.graphed.v1'],
+      SelfManagedKafkaEventSourceConfig: { ConsumerGroupId: 'wos-live-publisher-graphed' },
+    })
   })
 
   it('trips/index.json rides the mutable 30 s class, ordered before immutable trips/*', () => {

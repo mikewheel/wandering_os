@@ -35,14 +35,14 @@ cd infra/confluent
 export CONFLUENT_CLOUD_API_KEY=...      # Cloud API key, OrganizationAdmin
 export CONFLUENT_CLOUD_API_SECRET=...
 terraform init -backend-config=backend.hcl
-terraform apply                          # creates env, Basic cluster, SA, key, 3 topics
+terraform apply                          # creates env, Basic cluster, SA, key, 4 topics
 ```
 
 Outputs you'll use next: `kafka_api_key`, `kafka_api_secret`, `bootstrap_servers`.
 
 > Manual alternative (no Terraform): in the console create a **Basic** cluster,
 > cloud **AWS**, region **us-east-1**; add topics `wos.events.v1` (6),
-> `wos.derived.v1` (3), `wos.bot.jobs.v1` (3); create a Kafka cluster API key.
+> `wos.derived.v1` (3), `wos.bot.jobs.v1` (3), `wos.graphed.v1` (6); create a Kafka cluster API key.
 
 ## Phase 2 — Repoint the backend
 

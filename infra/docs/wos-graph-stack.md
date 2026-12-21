@@ -38,8 +38,10 @@ In Neptune mode, Lambdas in the isolated subnets cannot reach Confluent or SSM, 
 For each event it:
 
 1. merges nodes and relationships into the graph;
-2. publishes a job to `wos.bot.jobs.v1` if the text starts with `@bot`, which is why it has Kafka producer credentials;
+2. publishes a job to `wos.bot.jobs.v1` if the text starts with `@bot`;
 3. stamps `graphedAt` on the ledger row.
+
+After each batch it forwards every record it handled, unchanged, to `wos.graphed.v1` for the live-publisher. Both outputs use the Kafka producer credentials.
 
 ## Configuration
 

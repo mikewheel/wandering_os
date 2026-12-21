@@ -20,13 +20,15 @@ flowchart TB
     writer -- "Cypher: nodes + NEXT/TRACK spines" --> neo4j
   end
 
-  subgraph panel2["2. Side effects: ledger stamp + bot jobs"]
+  subgraph panel2["2. Side effects: ledger stamp, bot jobs, forward to the live-publisher"]
     direction LR
     writer2@{ icon: "logos:aws-lambda", form: "square", label: "GraphWriterFn", h: 48 }
     ledger@{ icon: "logos:aws-dynamodb", form: "square", label: "ledger table", h: 48 }
     botjobs["wos.bot.jobs.v1"]
+    graphed["wos.graphed.v1"]
     writer2 -- "graphedAt - only if row exists" --> ledger
     writer2 -- "text starts @bot -> job envelope" --> botjobs
+    writer2 -- "every handled record, unchanged, after the batch" --> graphed
   end
 
   neptable["<table style='border-collapse:collapse;font-size:13px;text-align:left'><tr><th colspan='2' style='background:rgb(181,137,0);color:rgb(255,255,255);border:1px solid rgb(153,153,153);padding:3px 8px;white-space:nowrap'>Alternative: graphMode=neptune (not deployed - default is aura)</th></tr><tr><td style='border:1px solid rgb(153,153,153);padding:3px 8px;white-space:nowrap'>Network</td><td style='border:1px solid rgb(153,153,153);padding:3px 8px;white-space:nowrap'>VPC: 2 AZs, isolated subnets, no NAT</td></tr><tr><td style='border:1px solid rgb(153,153,153);padding:3px 8px;white-space:nowrap'>Database</td><td style='border:1px solid rgb(153,153,153);padding:3px 8px;white-space:nowrap'>Neptune Serverless 1-4 NCU, IAM auth</td></tr><tr><td style='border:1px solid rgb(153,153,153);padding:3px 8px;white-space:nowrap'>Writer</td><td style='border:1px solid rgb(153,153,153);padding:3px 8px;white-space:nowrap'>GraphWriterFn moves inside the VPC</td></tr><tr><td style='border:1px solid rgb(153,153,153);padding:3px 8px;white-space:nowrap'>Config</td><td style='border:1px solid rgb(153,153,153);padding:3px 8px;white-space:nowrap'>endpoint env var replaces AuraSecret</td></tr><tr><td style='border:1px solid rgb(153,153,153);padding:3px 8px;white-space:nowrap'>Caveat</td><td style='border:1px solid rgb(153,153,153);padding:3px 8px;white-space:nowrap'>no internet path to Confluent#59; synth warns</td></tr></table>"]
@@ -43,6 +45,7 @@ flowchart TB
   style events fill:#231F20,stroke:#111111,stroke-width:2px,color:#FFFFFF
   style derived fill:#231F20,stroke:#111111,stroke-width:2px,color:#FFFFFF
   style botjobs fill:#231F20,stroke:#111111,stroke-width:2px,color:#FFFFFF
+  style graphed fill:#231F20,stroke:#111111,stroke-width:2px,color:#FFFFFF
   style panel1 fill:#FFFFFF,stroke:#232F3E,stroke-width:2px
   style panel2 fill:#FFFFFF,stroke:#232F3E,stroke-width:2px
   style neptable fill:#FFFFFF,stroke:#B58900,stroke-width:2px

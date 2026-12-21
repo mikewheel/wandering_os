@@ -164,9 +164,10 @@ aws lambda invoke --function-name "$FN" /dev/stdout
 ### A trip page is out of date
 
 1. Read the `live-publisher` log. `debounced` means the last rebuild was under 45 seconds ago, and `hidden` means the trip was unpublished.
-2. Check `lastPublishedAt` in the ledger row `pk=TRIP#<tripId>`, `sk=PUBLISH`.
-3. Allow for caching: CloudFront keeps `data.json` for 30 seconds and images for up to a year.
-4. Rebuild the page with `just publish --trip <tripId>`.
+2. With no such lines, check that the graph-writer logged `processed` for the event. The live-publisher sees an event only after the graph-writer has stored it.
+3. Check `lastPublishedAt` in the ledger row `pk=TRIP#<tripId>`, `sk=PUBLISH`.
+4. Allow for caching: CloudFront keeps `data.json` for 30 seconds and images for up to a year.
+5. Rebuild the page with `just publish --trip <tripId>`.
 
 ### Stays or live statistics are missing
 

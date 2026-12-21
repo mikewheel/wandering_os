@@ -10,7 +10,7 @@ Terraform for the event bus: a **Basic** Confluent Cloud cluster on AWS us-east-
 | Cluster | `wos-events-bus`: Basic, AWS, us-east-1, single zone |
 | Service account and role | `wos-app-manager`, `CloudClusterAdmin` on this cluster only |
 | API key | One key. It creates the topics here, and every producer and consumer uses it. |
-| Topics | `wos.events.v1` (6 partitions), `wos.derived.v1` (3), `wos.bot.jobs.v1` (3) |
+| Topics | `wos.events.v1` (6 partitions), `wos.derived.v1` (3), `wos.bot.jobs.v1` (3), `wos.graphed.v1` (6) |
 
 ## Files
 
