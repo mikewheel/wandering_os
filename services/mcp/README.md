@@ -105,7 +105,7 @@ If zones or hidden trips cannot be loaded, the call fails and returns no data.
 
 ### Hidden trips
 
-A trip taken down through the API has `visibility: hidden` in the ledger. [src/hiddenTrips.ts](src/hiddenTrips.ts) makes every tool answer for it as if the trip did not exist, and removes its data from `query_graph` results. Smoke-test events, labelled `:Synthetic`, are left out of `get_timeline` and `where_at`.
+A trip taken down through the API has `visibility: hidden` in the ledger. [src/hiddenTrips.ts](src/hiddenTrips.ts) makes every tool answer for it as if the trip did not exist, and removes its data from `query_graph` results. Smoke-test events, labelled `:Synthetic`, are left out of `get_timeline` and `where_at`, and `query_graph` drops rows that carry their values, as it does for hidden trips.
 
 ### Read-only enforcement
 

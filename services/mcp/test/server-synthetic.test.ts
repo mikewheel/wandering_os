@@ -18,13 +18,15 @@ interface FakeGraph {
   read(cypher: string, params?: Record<string, unknown>): Promise<Record<string, unknown>[]>
 }
 
-function fakeGraph(): FakeGraph {
+function fakeGraph(
+  rowsFor: (cypher: string) => Record<string, unknown>[] = () => [],
+): FakeGraph {
   const reads: FakeGraph['reads'] = []
   return {
     reads,
     async read(cypher, params) {
       reads.push({ cypher, params })
-      return []
+      return rowsFor(cypher)
     },
   }
 }
@@ -77,5 +79,57 @@ describe('friend-facing tools exclude synthetic (smoke) nodes', () => {
     })
     // where_at's event ranking is the untripped-visible path a smoke would ride.
     everyMatching(graph, 'abs(e.t - $t)')
+  })
+})
+
+const textOf = (result: CallToolResult): string => {
+  const first = result.content?.[0]
+  if (first?.type !== 'text') throw new Error('no text content')
+  return first.text
+}
+
+describe('query_graph withholds synthetic events however the caller projects them', () => {
+  const SMOKE_ID = '0197d2a6-0000-4000-8000-000000000070'
+  const SMOKE_TEXT = 'wos smoke test — safe to delete'
+  const isHarvest = (cypher: string): boolean => cypher.includes('(e:Synthetic)')
+  // The harvest returns the smoke node's properties; the caller's own query
+  // returns one smoke row and one real row, with no label column to filter on.
+  const graphWith = (smokeRow: Record<string, unknown>, realRow: Record<string, unknown>) =>
+    fakeGraph((cypher) =>
+      isHarvest(cypher)
+        ? [{ event: { eventId: SMOKE_ID, type: 'note', text: SMOKE_TEXT, t: 1783080000000 } }]
+        : [smokeRow, realRow],
+    )
+  const query = async (graph: FakeGraph, cypher: string) => {
+    let payload: { rowCount: number; rows: Record<string, unknown>[] } | undefined
+    await withClient(graph, async (call) => {
+      payload = JSON.parse(textOf(await call('query_graph', { cypher })))
+    })
+    return payload!
+  }
+
+  it('RETURN e.text: the smoke text is withheld and rowCount counts what leaves', async () => {
+    const graph = graphWith({ text: SMOKE_TEXT }, { text: 'a real note' })
+    const payload = await query(graph, 'MATCH (e:Event) RETURN e.text AS text')
+    expect(payload.rows).toEqual([{ text: 'a real note' }])
+    expect(payload.rowCount).toBe(1)
+  })
+
+  it('RETURN e.eventId under an alias: the smoke id is withheld', async () => {
+    const graph = graphWith({ id: SMOKE_ID }, { id: 'real-1' })
+    const payload = await query(graph, 'MATCH (e:Event) RETURN e.eventId AS id')
+    expect(payload.rows).toEqual([{ id: 'real-1' }])
+  })
+
+  it('RETURN e.t: a synthetic timestamp is withheld', async () => {
+    const graph = graphWith({ t: 1783080000000 }, { t: 1783080000001 })
+    const payload = await query(graph, 'MATCH (e:Event) RETURN e.t AS t')
+    expect(payload.rows).toEqual([{ t: 1783080000001 }])
+  })
+
+  it('with no synthetic nodes in the graph, every row leaves', async () => {
+    const graph = fakeGraph((cypher) => (isHarvest(cypher) ? [] : [{ text: 'a' }, { text: 'b' }]))
+    const payload = await query(graph, 'MATCH (e:Event) RETURN e.text AS text')
+    expect(payload.rows).toEqual([{ text: 'a' }, { text: 'b' }])
   })
 })

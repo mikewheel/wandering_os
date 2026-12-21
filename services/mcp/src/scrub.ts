@@ -1,4 +1,4 @@
-import { STAY_ZONE_MARGIN_M, zoneVerdict, type PrivacyZone } from '@wos/shared'
+import { STAY_ZONE_MARGIN_M, zoneVerdict, type PrivacyZone, type RunFn } from '@wos/shared'
 
 /**
  * Privacy scrubbing (PRD §7.3) — every tool output passes through here.
@@ -278,6 +278,17 @@ export function containsHiddenTripValue(value: unknown, values: HiddenTripValues
     return Object.values(value).some((item) => containsHiddenTripValue(item, values))
   }
   return false
+}
+
+/**
+ * The same value fingerprint for synthetic (smoke) events. `get_timeline` and
+ * `where_at` exclude `:Synthetic` in their own queries, but a `query_graph`
+ * caller writes the query, and `RETURN e.text` carries no label to filter on.
+ * The server reads the synthetic nodes' properties and drops any row carrying
+ * one of their values. A failed read fails the call (§7.3).
+ */
+export async function collectSyntheticValues(read: RunFn): Promise<HiddenTripValues> {
+  return collectHiddenTripValues(await read('MATCH (e:Synthetic) RETURN properties(e) AS event'))
 }
 
 /** Drop rows carrying hidden-subgraph values — the whole row, never a husk. */

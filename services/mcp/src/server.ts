@@ -11,6 +11,7 @@ import {
 import { guardCypher, withTimeout } from './cypher-guard.js'
 import {
   collectHiddenTripValues,
+  collectSyntheticValues,
   dropHiddenTripRows,
   dropRowsWithHiddenValues,
   scrubLineStringCoords,
@@ -475,6 +476,10 @@ export function createWosMcpServer(deps: WosMcpDeps): McpServer {
           )
           out = dropRowsWithHiddenValues(out, collectHiddenTripValues(subgraph))
         }
+        // Smoke-test events: the other tools exclude `:Synthetic` in their own
+        // queries, but this caller can project `e.text` with no label in the
+        // row, so drop rows carrying a synthetic node's values instead.
+        out = dropRowsWithHiddenValues(out, await collectSyntheticValues(read))
         // rowCount reflects what leaves, not what matched — a count gap would
         // itself leak that something was taken down.
         return ok({ rowCount: out.length, rows: out })
