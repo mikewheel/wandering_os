@@ -37,4 +37,4 @@ The repository name comes from the `githubRepo` context key. It must match the n
 
 ## The helper Lambda
 
-The CDK's `OpenIdConnectProvider` construct manages the provider through a small Lambda, which appears in the template. An AWS account allows one provider per URL, so nothing else in the account can create one for GitHub.
+The CDK's `OpenIdConnectProvider` construct manages the provider through a small Lambda, which appears in the template. An AWS account allows one provider per URL, so nothing else in the account can create one for GitHub. Other repos in the account sign in through this one, so it stays when the stack is deleted.
