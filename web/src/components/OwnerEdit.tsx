@@ -179,7 +179,8 @@ function EditForm({
 export interface DeleteEventDialogProps {
   /** The event, looked up by id on each render; undefined once it has left the page. */
   event: Ev | undefined
-  tripId: string
+  /** The event's trip; null for a stray, an event outside any trip. */
+  tripId: string | null
   apiBase: string
   token: string
   /** The API accepted the delete. */

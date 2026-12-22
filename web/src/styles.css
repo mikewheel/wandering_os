@@ -1288,6 +1288,33 @@ video.atlas-stray-media {
   height: auto;
   background: #0d0c0b;
 }
+/* Owner mode: Edit and Delete under a stray's row, lined up with its text,
+   and in its popup. */
+.atlas-stray-owner {
+  margin: 0.1rem 0 0.35rem calc(1.15rem + 9px);
+}
+.atlas-stray-owner .owner-actions {
+  justify-content: flex-start;
+}
+.atlas-stray-owner-status {
+  margin: 0.3rem 0 0;
+  font-size: 0.85rem;
+  color: var(--ink-dim);
+}
+.atlas-stray-status {
+  margin: -0.4rem 0 0.7rem;
+  font-size: 0.9rem;
+  color: var(--ink-dim);
+}
+.atlas-stray-owner-status:empty,
+.atlas-stray-status:empty {
+  margin: 0;
+}
+@media (max-width: 899px), (pointer: coarse) {
+  .atlas-stray-owner button {
+    min-height: 44px;
+  }
+}
 
 .atlas-live-badge {
   font-family: var(--mono);
@@ -1385,4 +1412,11 @@ video.atlas-popup-media {
   font-size: 0.68rem;
   letter-spacing: 0.05em;
   color: var(--ink-faint);
+}
+/* Empty for a visitor; owner mode puts Edit and Delete here. */
+.atlas-popup-owner:empty {
+  display: none;
+}
+.atlas-popup-owner .atlas-stray-owner {
+  margin: 0;
 }

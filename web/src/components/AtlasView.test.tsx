@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ViewerConfig } from '../config'
 import { parseAtlasData, type AtlasStrayEntry } from '../lib/atlas'
-import { AtlasView, strayPopupContent } from './AtlasView'
+import { AtlasView, refreshStrayPopup, strayPopupContent } from './AtlasView'
 import { OWNER_TOKEN_KEY } from './OwnerMode'
 import { OWNER_LIST_POLL_MS } from './OwnerTripList'
 
@@ -204,7 +204,9 @@ describe('AtlasView owner mode', () => {
     await screen.findByText('Oakland ferry dock')
 
     fireEvent.click(screen.getByRole('button', { name: 'Owner mode' }))
-    expect(screen.getByText('Lists the hidden and held trips on this page, with Re-publish.')).toBeTruthy()
+    expect(
+      screen.getByText('Lists the hidden and held trips on this page, and unlocks Edit and Delete on the stray captures.'),
+    ).toBeTruthy()
     fireEvent.change(screen.getByLabelText('Owner token'), { target: { value: 'owner-secret' } })
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
     expect(await screen.findByRole('region', { name: 'Hidden and held trips' })).toBeTruthy()
@@ -277,7 +279,160 @@ describe('AtlasView owner mode', () => {
   })
 })
 
+describe('AtlasView owner mode: strays', () => {
+  const API = 'https://api.example.com'
+  const OWNER_CONFIG: ViewerConfig = { ...CONFIG, apiBase: API }
+  /** The note's whole text, longer than the 200 characters the atlas keeps. */
+  const FULL_TEXT = `${'Oakland ferry dock at dusk, with gulls on every post. '.repeat(5)}The end.`
+  const LONG_ATLAS = {
+    ...ATLAS,
+    strays: ATLAS.strays.map((s) => (s.eventId === 'n1' ? { ...s, text: FULL_TEXT.slice(0, 200) } : s)),
+  }
+  const LIVE_TRIP = {
+    id: 'lisbon-dec-2026',
+    name: 'Lisbon',
+    status: 'live',
+    startedAt: '2026-12-18T09:00:00.000Z',
+    endedAt: null,
+    lastEventAt: '2026-12-20T11:58:00.000Z',
+    bbox: null,
+    route: null,
+    counts: { events: 12, photos: 3 },
+  }
+  /** What `atlas/data.json` holds. */
+  let atlasBody: object
+  const fetchMock = vi.fn(async (url: string, _init?: RequestInit) => {
+    if (url === '/atlas/data.json') return { ok: true, status: 200, json: async () => atlasBody } as unknown as Response
+    if (url === `${API}/v1/trips`) return new Response(JSON.stringify({ trips: [] }), { status: 200 })
+    if (url === `${API}/v1/events/n1`) {
+      const answer = { eventId: 'n1', tripId: null, type: 'note', text: FULL_TEXT, edited: false, deleted: false }
+      return new Response(JSON.stringify(answer), { status: 200 })
+    }
+    if (url === `${API}/v1/produce`) return new Response(JSON.stringify({ duplicate: false }), { status: 202 })
+    return { ok: false, status: 404 } as unknown as Response
+  })
+  const strayList = () => screen.getByRole('region', { name: 'Stray captures' })
+  const rowOf = (eventId: string) => strayList().querySelector<HTMLElement>(`li[data-event-id="${eventId}"]`)
+  const ownerButtons = (eventId: string) =>
+    within(within(rowOf(eventId)!).getByRole('group', { name: 'Owner actions' }))
+      .getAllByRole('button')
+      .map((b) => b.textContent)
+  const facts = () => document.querySelector('.trip-facts')!.textContent
+  async function sentEnvelope(): Promise<Record<string, unknown>> {
+    const [, init] = fetchMock.mock.calls.find(([url]) => url === `${API}/v1/produce`)!
+    return JSON.parse(await ((init!.body as FormData).get('event') as Blob).text())
+  }
+
+  async function renderOwner(config: ViewerConfig = OWNER_CONFIG) {
+    localStorage.setItem(OWNER_TOKEN_KEY, 'owner-secret')
+    render(<AtlasView config={config} />)
+    await screen.findByText('Bridge errand. Fog won.')
+  }
+
+  beforeEach(() => {
+    vi.stubGlobal('localStorage', memoryStorage())
+    atlasBody = LONG_ATLAS
+    fetchMock.mockClear()
+    vi.stubGlobal('fetch', fetchMock)
+  })
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('offers a visitor no Edit or Delete on the strays', async () => {
+    render(<AtlasView config={OWNER_CONFIG} />)
+    await screen.findByText('Bridge errand. Fog won.')
+    expect(within(strayList()).queryByRole('group', { name: 'Owner actions' })).toBeNull()
+  })
+
+  it('offers none on a page without an API address', async () => {
+    await renderOwner(CONFIG)
+    expect(within(strayList()).queryByRole('group', { name: 'Owner actions' })).toBeNull()
+  })
+
+  it('offers the owner Edit and Delete on each stray, described by the stray', async () => {
+    await renderOwner()
+
+    expect(ownerButtons('n1')).toEqual(['Edit note', 'Delete note'])
+    expect(ownerButtons('p1')).toEqual(['Edit caption', 'Delete photo'])
+    expect(ownerButtons('a1')).toEqual(['Edit caption', 'Delete voice note'])
+    expect(ownerButtons('v1')).toEqual(['Edit caption', 'Delete video'])
+    const describedBy = within(rowOf('p1')!).getByRole('button', { name: 'Edit caption' }).getAttribute('aria-describedby')
+    expect(document.getElementById(describedBy!)?.textContent).toBe('Bridge errand. Fog won.')
+  })
+
+  it('edits a stray from its whole text, and the row shows an excerpt of the new text at once', async () => {
+    await renderOwner()
+    await act(async () => fireEvent.click(within(rowOf('n1')!).getByRole('button', { name: 'Edit note' })))
+
+    const dialog = screen.getByRole('dialog', { name: 'Edit note' })
+    const field = within(dialog).getByRole('textbox', { name: 'Note' }) as HTMLTextAreaElement
+    expect(field.value).toBe(FULL_TEXT)
+    const edited = `${FULL_TEXT} Written up later.`
+    fireEvent.change(field, { target: { value: edited } })
+    await act(async () => fireEvent.click(within(dialog).getByRole('button', { name: 'Save' })))
+
+    expect(await sentEnvelope()).toMatchObject({ type: 'event_edit', tripId: null, text: edited })
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(within(rowOf('n1')!).getByText(edited.slice(0, 200))).toBeTruthy()
+    expect(within(rowOf('n1')!).getByRole('status').textContent).toBe(
+      'Saved. The public homepage shows it within two minutes.',
+    )
+  })
+
+  it('deletes a stray: its row and its count go at once, and focus moves to the heading', async () => {
+    await renderOwner()
+    expect(facts()).toBe('0 trips · 4 stray captures')
+    fireEvent.click(within(rowOf('p1')!).getByRole('button', { name: 'Delete photo' }))
+    const dialog = screen.getByRole('alertdialog', { name: 'Delete this photo?' })
+    await act(async () => fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' })))
+
+    expect(await sentEnvelope()).toMatchObject({ type: 'event_delete', tripId: null, meta: { targetEventId: 'p1' } })
+    expect(rowOf('p1')).toBeNull()
+    expect(screen.queryByText('Bridge errand. Fog won.')).toBeNull()
+    expect(facts()).toBe('0 trips · 3 stray captures')
+    const note = within(strayList()).getByText('Deleted. The public homepage drops it within two minutes.')
+    expect(note.getAttribute('role')).toBe('status')
+    expect(document.activeElement).toBe(within(strayList()).getByRole('heading', { name: 'Stray captures' }))
+  })
+
+  describe('while a trip on the atlas is live', () => {
+    const advance = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms))
+
+    beforeEach(() => {
+      vi.useFakeTimers()
+      vi.setSystemTime(new Date('2026-12-20T12:00:00.000Z'))
+      localStorage.setItem(OWNER_TOKEN_KEY, 'owner-secret')
+      atlasBody = { ...LONG_ATLAS, trips: [LIVE_TRIP] }
+    })
+    afterEach(() => {
+      vi.useRealTimers()
+    })
+
+    it('keeps a deleted stray off the page while the atlas it reads still lists it', async () => {
+      render(<AtlasView config={OWNER_CONFIG} />)
+      await advance(0)
+      fireEvent.click(within(rowOf('p1')!).getByRole('button', { name: 'Delete photo' }))
+      const dialog = screen.getByRole('alertdialog', { name: 'Delete this photo?' })
+      await act(async () => fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' })))
+      expect(rowOf('p1')).toBeNull()
+
+      await advance(30_000)
+      expect(fetchMock.mock.calls.filter(([url]) => url === '/atlas/data.json').length).toBeGreaterThan(1)
+      expect(rowOf('p1')).toBeNull()
+      expect(facts()).toBe('1 trip · 3 stray captures')
+    })
+  })
+})
+
 describe('strayPopupContent', () => {
+  it('ends with an empty slot for the owner buttons', () => {
+    const root = strayPopupContent(stray('n1'), '/atlas/')
+    const slot = root.lastElementChild!
+    expect(slot.className).toBe('atlas-popup-owner')
+    expect(slot.childNodes).toHaveLength(0)
+  })
+
   it('plays a stray voice note in its popup', () => {
     const root = strayPopupContent(stray('a1'), '/atlas/')
     const player = root.querySelector('audio')!
@@ -310,5 +465,35 @@ describe('strayPopupContent', () => {
     const note = strayPopupContent(stray('n1'), '/atlas/')
     expect(note.querySelector('img, audio, video')).toBeNull()
     expect(note.textContent).toContain('Oakland ferry dock')
+  })
+})
+
+describe('refreshStrayPopup', () => {
+  it('shows the new text in place, and keeps the player and the owner slot', () => {
+    const root = strayPopupContent(stray('v1'), '/atlas/')
+    const player = root.querySelector('video')!
+    const slot = root.querySelector('.atlas-popup-owner')!
+
+    refreshStrayPopup(root, { ...stray('v1'), text: 'Ferry leaving Oakland' })
+    expect(root.querySelector('.atlas-popup-text')!.textContent).toBe('Ferry leaving Oakland')
+    expect(player.getAttribute('aria-label')).toBe('Video: Ferry leaving Oakland')
+    expect(root.querySelector('video')).toBe(player)
+    expect(root.querySelector('.atlas-popup-owner')).toBe(slot)
+  })
+
+  it('adds a text the stray did not have, ahead of the time, and removes one it no longer has', () => {
+    const untexted = { ...stray('p1'), text: null }
+    const root = strayPopupContent(untexted, '/atlas/')
+    expect(root.querySelector('.atlas-popup-text')).toBeNull()
+
+    refreshStrayPopup(root, { ...untexted, text: 'Fog won.' })
+    const text = root.querySelector('.atlas-popup-text')!
+    expect(text.textContent).toBe('Fog won.')
+    expect(text.nextElementSibling!.className).toBe('atlas-popup-meta')
+    expect(root.querySelector('img')!.getAttribute('alt')).toBe('Fog won.')
+
+    refreshStrayPopup(root, untexted)
+    expect(root.querySelector('.atlas-popup-text')).toBeNull()
+    expect(root.querySelector('img')!.getAttribute('alt')).toBe('Photo')
   })
 })
