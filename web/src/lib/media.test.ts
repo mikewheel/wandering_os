@@ -1,6 +1,15 @@
 import { describe, expect, it } from 'vitest'
-import type { Ev, TripData } from '../types'
-import { assetUrl, readMedia, readTranscript, resolveTripAssets } from './media'
+import type { Ev, Media, TripData } from '../types'
+import { formatDayTime } from './format'
+import {
+  assetUrl,
+  mediaLabel,
+  playableMedia,
+  playerSource,
+  readMedia,
+  readTranscript,
+  resolveTripAssets,
+} from './media'
 
 const TRIP_BASE = '/trips/jp-2026/'
 
@@ -235,5 +244,78 @@ describe('readTranscript', () => {
     ['an object', { text: 'Rain on the roof.' }],
   ])('drops %s', (_name, value) => {
     expect(readTranscript(value)).toBeNull()
+  })
+})
+
+const AUDIO: Media = { kind: 'audio', src: '/trips/jp-2026/assets/e1.m4a', durationSec: 10.7 }
+const VIDEO: Media = { kind: 'video', src: '/trips/jp-2026/assets/e2.mp4', durationSec: 42, w: 1280, h: 720 }
+
+describe('playableMedia', () => {
+  it('plays a voice note and a video', () => {
+    expect(playableMedia('audio', AUDIO)).toBe(AUDIO)
+    expect(playableMedia('video', VIDEO)).toBe(VIDEO)
+  })
+
+  it('plays nothing when the file does not match the event type', () => {
+    expect(playableMedia('audio', VIDEO)).toBeNull()
+    expect(playableMedia('video', AUDIO)).toBeNull()
+    expect(playableMedia('photo', AUDIO)).toBeNull()
+  })
+
+  it('plays nothing without a file', () => {
+    expect(playableMedia('audio', undefined)).toBeNull()
+    expect(playableMedia('video', null)).toBeNull()
+  })
+})
+
+describe('playerSource', () => {
+  it('a voice note fetches its metadata, so the control shows its length', () => {
+    expect(playerSource(AUDIO, { poster: false, eager: true })).toEqual({ src: AUDIO.src, preload: 'metadata' })
+  })
+
+  it('a video with a poster fetches nothing until play', () => {
+    expect(playerSource(VIDEO, { poster: true, eager: true })).toEqual({ src: VIDEO.src, preload: 'none' })
+  })
+
+  it('a video without a poster fetches its metadata and asks for the first frame', () => {
+    expect(playerSource(VIDEO, { poster: false, eager: true })).toEqual({
+      src: `${VIDEO.src}#t=0.001`,
+      preload: 'metadata',
+    })
+  })
+
+  it('keeps a fragment the file already has', () => {
+    const cued = { ...VIDEO, src: `${VIDEO.src}#t=5` }
+    expect(playerSource(cued, { poster: false, eager: true }).src).toBe(cued.src)
+  })
+
+  it('fetches nothing until play where many players share a page', () => {
+    for (const media of [AUDIO, VIDEO]) {
+      for (const poster of [true, false]) {
+        expect(playerSource(media, { poster, eager: false })).toEqual({ src: media.src, preload: 'none' })
+      }
+    }
+  })
+})
+
+describe('mediaLabel', () => {
+  const T = '2026-07-08T00:52:13.859Z'
+
+  it('names a recording by its kind and caption', () => {
+    expect(mediaLabel('audio', 'Sound of rain', T)).toBe('Voice note: Sound of rain')
+    expect(mediaLabel('video', 'Ferry leaving', T)).toBe('Video: Ferry leaving')
+  })
+
+  it('names a recording without a caption by its kind and time', () => {
+    expect(mediaLabel('audio', null, T)).toBe(`Voice note, ${formatDayTime(T)}`)
+    expect(mediaLabel('video', '', T)).toBe(`Video, ${formatDayTime(T)}`)
+  })
+
+  it('shortens a long caption', () => {
+    const caption = 'word '.repeat(40).trim()
+    const label = mediaLabel('audio', caption, T)
+    expect(label.length).toBeLessThanOrEqual('Voice note: '.length + 80)
+    expect(label.endsWith('…')).toBe(true)
+    expect(caption.startsWith(label.slice('Voice note: '.length, -1))).toBe(true)
   })
 })

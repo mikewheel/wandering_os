@@ -398,11 +398,44 @@ button:disabled {
   color: var(--audio);
   margin-bottom: 0.6rem;
 }
-.audio-transcript {
+.audio-caption {
   font-family: var(--serif);
   font-style: italic;
   font-size: 1.05rem;
   color: var(--ink-dim);
+}
+.card-duration {
+  color: var(--ink-dim);
+}
+
+/* voice note and video players: the browser's own controls */
+.media-player {
+  display: block;
+  width: 100%;
+  color-scheme: dark;
+}
+.card-audio .media-player {
+  margin-bottom: 0.6rem;
+}
+.transcript {
+  margin-top: 1rem;
+}
+.transcript-label {
+  font-family: var(--mono);
+  font-size: 0.66rem;
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+  color: var(--ink-faint);
+  margin: 0 0 0.35rem;
+}
+.transcript-text {
+  margin: 0;
+  padding-left: 0.9rem;
+  border-left: 3px solid var(--audio);
+  font-family: var(--serif);
+  font-size: 1rem;
+  line-height: 1.6;
+  white-space: pre-line;
 }
 
 .card-bot .bot-quote {

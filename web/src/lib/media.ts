@@ -1,4 +1,5 @@
-import type { Ev, Media, TripData } from '../types'
+import type { Ev, EvType, Media, TripData } from '../types'
+import { formatDayTime } from './format'
 
 /**
  * The URL of an asset named in a trip's data.json. The publisher writes asset
@@ -50,4 +51,46 @@ export function resolveTripAssets(data: TripData, tripBase: string): TripData {
       }
     }),
   }
+}
+
+/**
+ * The file a card plays: the event's `media` when its kind matches the
+ * event's type, so a voice note plays sound and a video plays a video.
+ */
+export const playableMedia = (type: EvType, media: Media | null | undefined): Media | null =>
+  media && media.kind === type ? media : null
+
+export interface PlayerSource {
+  src: string
+  preload: 'none' | 'metadata'
+}
+
+/**
+ * The `src` and `preload` of a player.
+ *
+ * - A voice note fetches its metadata, so the control shows its length.
+ * - A video with a poster fetches nothing until play.
+ * - A video without a poster fetches its metadata, and the `#t=0.001`
+ *   fragment makes browsers paint its first frame in the poster's place.
+ *
+ * Where many players share a page (`eager: false`), none fetches anything
+ * until play.
+ */
+export function playerSource(media: Media, opts: { poster: boolean; eager: boolean }): PlayerSource {
+  if (!opts.eager || (media.kind === 'video' && opts.poster)) return { src: media.src, preload: 'none' }
+  if (media.kind === 'audio' || media.src.includes('#')) return { src: media.src, preload: 'metadata' }
+  return { src: `${media.src}#t=0.001`, preload: 'metadata' }
+}
+
+const LABEL_CAPTION_MAX = 80
+
+/**
+ * The accessible name of a player: "Voice note" or "Video" and the caption,
+ * or the time when there is no caption.
+ */
+export function mediaLabel(kind: Media['kind'], text: string | null, t: string): string {
+  const name = kind === 'audio' ? 'Voice note' : 'Video'
+  if (!text) return `${name}, ${formatDayTime(t)}`
+  const caption = text.length > LABEL_CAPTION_MAX ? `${text.slice(0, LABEL_CAPTION_MAX - 1).trimEnd()}…` : text
+  return `${name}: ${caption}`
 }

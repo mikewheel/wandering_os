@@ -1,11 +1,13 @@
 import { useRef, useState, type TouchEvent } from 'react'
 import { typeColor, typeLabel } from '../lib/colors'
-import { formatDayTime } from '../lib/format'
+import { formatDayTime, formatDuration } from '../lib/format'
 import type { NavSource } from '../lib/brushLink'
+import { playableMedia } from '../lib/media'
 import type { Ev, TripMeta } from '../types'
+import { VoiceNoteBody } from './MediaPlayer'
 import { InsertComposer } from './OwnerMode'
 
-function CardBody({ e, events }: { e: Ev; events: readonly Ev[] }) {
+function CardBody({ e, events, onPlay }: { e: Ev; events: readonly Ev[]; onPlay?: () => void }) {
   switch (e.type) {
     case 'photo':
       return (
@@ -23,14 +25,7 @@ function CardBody({ e, events }: { e: Ev; events: readonly Ev[] }) {
     case 'note':
       return <blockquote className="card-note">{e.text}</blockquote>
     case 'audio':
-      return (
-        <div className="card-audio">
-          <span className="audio-glyph" aria-hidden="true">
-            ◉◡◠◡◠◡◉
-          </span>
-          <p className="audio-transcript">{e.text}</p>
-        </div>
-      )
+      return <VoiceNoteBody e={e} onPlay={onPlay} />
     case 'bot_reply': {
       const asked = e.replyTo ? events.find((x) => x.id === e.replyTo) : undefined
       return (
@@ -56,6 +51,8 @@ export interface EventCardProps {
   trip: TripMeta
   apiBase: string
   ownerToken: string | null
+  /** A voice note or video on the card started playing. */
+  onHold?: () => void
 }
 
 /**
@@ -63,7 +60,7 @@ export interface EventCardProps {
  * swipe, and — in owner mode — "+ insert here" gap-fill affordances between
  * adjacent cards (PRD §9.4).
  */
-export function EventCard({ events, activeIndex, onNav, trip, apiBase, ownerToken }: EventCardProps) {
+export function EventCard({ events, activeIndex, onNav, trip, apiBase, ownerToken, onHold }: EventCardProps) {
   const e = events[activeIndex]
   const touchX = useRef<number | null>(null)
   const [insertBetween, setInsertBetween] = useState<[number, number] | null>(null)
@@ -71,7 +68,9 @@ export function EventCard({ events, activeIndex, onNav, trip, apiBase, ownerToke
   if (!e) return null
 
   const onTouchStart = (ev: TouchEvent) => {
-    touchX.current = ev.touches[0]?.clientX ?? null
+    // a drag along a player's seek bar belongs to the player
+    const onPlayer = ev.target instanceof Element && ev.target.closest('audio, video') !== null
+    touchX.current = onPlayer ? null : (ev.touches[0]?.clientX ?? null)
   }
   const onTouchEnd = (ev: TouchEvent) => {
     const startX = touchX.current
@@ -83,6 +82,7 @@ export function EventCard({ events, activeIndex, onNav, trip, apiBase, ownerToke
     onNav(activeIndex + (dx < 0 ? 1 : -1), 'card')
   }
 
+  const media = playableMedia(e.type, e.media)
   const before = insertBetween ? events[insertBetween[0]] : undefined
   const after = insertBetween ? events[insertBetween[1]] : undefined
 
@@ -126,12 +126,13 @@ export function EventCard({ events, activeIndex, onNav, trip, apiBase, ownerToke
         <header className="card-head">
           <span className="type-badge" style={{ color: typeColor(e.type) }}>
             {typeLabel(e.type)}
+            {media && <span className="card-duration"> · {formatDuration(media.durationSec)}</span>}
           </span>
           <time className="card-time" dateTime={e.t}>
             {formatDayTime(e.t)}
           </time>
         </header>
-        <CardBody e={e} events={events} />
+        <CardBody e={e} events={events} onPlay={onHold} />
         {/* card-footer slot reserved for comments (PRD §14) */}
         <footer className="card-foot" />
       </article>
