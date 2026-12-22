@@ -129,7 +129,7 @@ Gradle downloads JDK 17 if it is missing. The tests run an embedded Flink cluste
 | `ReplayTest` | Live runs and replays of the same events give the same output |
 | `StayPointDetectorTest`, `LiveStatsTest` | Each operator alone |
 | `PipelineTest` | Both operators together |
-| `JobWiringTest` | The Kafka source, both operators and the Kafka sink form one job graph. The source reads the configured source topic, and the sink writes to the configured sink topic with the trip as key and the JSON as value. It builds the graph without a broker. |
+| `JobWiringTest` | The job graph `wire` builds, without a broker: the Kafka source and sink on the configured topics, both operators between them, the trip as key and the JSON as value of each record, and no checkpoint interval |
 
 To run the job against a local Kafka, see [dev/README.md](dev/README.md).
 

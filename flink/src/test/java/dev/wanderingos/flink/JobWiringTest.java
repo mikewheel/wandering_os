@@ -15,6 +15,7 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** The whole job graph, Kafka source and sink included, built without a broker. */
@@ -49,6 +50,12 @@ class JobWiringTest {
         assertEquals("test-out", written.topic());
         assertArrayEquals("trip-é".getBytes(StandardCharsets.UTF_8), written.key());
         assertArrayEquals("{\"tripId\":\"trip-é\"}".getBytes(StandardCharsets.UTF_8), written.value());
+    }
+
+    @Test
+    void theClusterSetsTheCheckpointInterval() {
+        // Managed Flink 2.2 and later fails a job that sets the interval in code.
+        assertFalse(wired().getCheckpointConfig().isCheckpointingEnabled());
     }
 
     /** An environment holding the job, configured to read {@code test-in} and write {@code test-out}. */
