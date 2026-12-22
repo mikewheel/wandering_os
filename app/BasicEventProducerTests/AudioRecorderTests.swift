@@ -30,7 +30,7 @@ final class AudioRecorderTests: XCTestCase {
 }
 
 /// Records how it was asked to record, and records nothing.
-private final class RecorderSpy: AVAudioRecorder {
+private final class RecorderSpy: AVAudioRecorder, @unchecked Sendable {
     /// Infinite for a recording without a limit.
     private(set) var requestedDuration: TimeInterval?
 
