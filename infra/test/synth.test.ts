@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { describe, expect, it, beforeAll } from 'vitest'
 import { Match, Template } from 'aws-cdk-lib/assertions'
 import { makeApp, type WosApp } from '../lib/app.js'
@@ -907,6 +908,15 @@ describe('WosMcpStack / WosBotStack / WosWebStack / WosFlinkStack (PRD §5.1)', 
         ApplicationSnapshotConfiguration: { SnapshotsEnabled: true },
       },
     })
+  })
+
+  // flink-ci runs RuntimeVersionTest, the same check from the JAR's side.
+  it('MSF runtime runs the Flink version flink/build.gradle builds the JAR against', () => {
+    const gradle = readFileSync(new URL('../../flink/build.gradle', import.meta.url), 'utf8')
+    const version = /^def flinkVersion = '(\d+)\.(\d+)\.\d+'$/m.exec(gradle)
+    expect(version, 'flinkVersion in flink/build.gradle').not.toBeNull()
+    const [app] = Object.values(templates.flink!.findResources('AWS::KinesisAnalyticsV2::Application'))
+    expect(app!.Properties.RuntimeEnvironment).toBe(`FLINK-${version![1]}_${version![2]}`)
   })
 
   it('MSF property map carries the bus secret ARN, never SASL values (runtime resolution)', () => {

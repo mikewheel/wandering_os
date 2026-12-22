@@ -136,6 +136,7 @@ The job builds against Flink 2.3.0 for Java 17, the versions the Managed Flink r
 | `StayPointDetectorTest`, `LiveStatsTest` | Each operator alone |
 | `PipelineTest` | Both operators together |
 | `JobWiringTest` | The job `main` runs, built without a broker: the Kafka source and sink on the configured topics, both operators between them, the operator ids snapshots are matched by, and no checkpoint interval. Separately, the record serializer `wire` gives the sink: the trip as key and the JSON as value of each record |
+| `RuntimeVersionTest` | The Managed Flink runtime in [infra/lib/flink-stack.ts](../infra/lib/flink-stack.ts) runs the Flink version the job builds against. A synth test in `infra` checks the same pair when the stack changes |
 
 To run the job against a local Kafka, see [dev/README.md](dev/README.md).
 

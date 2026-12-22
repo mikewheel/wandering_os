@@ -3,6 +3,8 @@
 // Version pins (verified 2026-12-22):
 // - Apache Flink 2.3.0: the version the Amazon Managed Service for Apache Flink
 //   runtime FLINK-2_3 runs (docs.aws.amazon.com/managed-flink/latest/java/flink-2-3.html).
+//   infra/lib/flink-stack.ts sets the runtime, and RuntimeVersionTest fails when
+//   it names another Flink version.
 // - flink-connector-kafka 5.1.0-2.3: the latest connector release built for Flink 2.3.
 // - aws-kinesisanalytics-runtime 1.2.0: per the MSF 2.3 components table.
 // - AWS SDK v2 2.46.7: latest on Maven Central (verified 2026-07-06); only the
@@ -71,6 +73,8 @@ dependencies {
 tasks.named('test') {
     useJUnitPlatform()
     maxHeapSize = '2g'
+    // RuntimeVersionTest reads the runtime the Flink stack declares.
+    inputs.file('../infra/lib/flink-stack.ts')
     testLogging {
         events 'passed', 'failed', 'skipped'
     }

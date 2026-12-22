@@ -125,6 +125,7 @@ The TypeScript suites sign links offline and mock S3, and the app's suite uses a
 - limited log retention
 - secret ARNs, and no secret values, in Lambda environment variables
 - the permissions of each role
+- a Managed Flink runtime that runs the Flink version in `flink/build.gradle`
 
 ## Other suites
 
@@ -140,7 +141,7 @@ The TypeScript suites sign links offline and mock S3, and the app's suite uses a
 | `infra/test/bot-stack.test.ts` | The responder's Anthropic IDs and identity-token policy, the role's logical ID that the federation rule depends on, and the bundled STS client |
 | `web` unit tests | Map, timeline and media staying in step, live updates, voice note and video players, owner mode, dialog focus, the owner's edit and delete rules against `services/shared`, owner changes shown before the public page has them |
 | `web/e2e` | Homepage, trip viewer, voice note and video players, and owner mode in Chromium, against `web/public/fixtures`: edits, deletes and inserts with a mocked API, and the page catching up with a `data.json` the test publishes. A native `alert`, `confirm` or `prompt` fails the test that opened it, and so does a request to the production site or its API, which the test browser cannot reach. |
-| `flink` | Stay detection and live statistics in an in-process Flink cluster, without Docker |
+| `flink` | Stay detection and live statistics in an in-process Flink cluster, without Docker. `RuntimeVersionTest` checks that the runtime in `infra/lib/flink-stack.ts` runs the Flink version the job builds against |
 | `app/BasicEventProducerTests` | Upload format, batching, uploads by link, video preparation, trips, zones, settings. [app/README.md](../app/README.md) lists the files. |
 
 ## Coverage thresholds
