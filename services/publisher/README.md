@@ -15,7 +15,7 @@ Turns one trip into the static files behind its public page: JSON for the map an
 
 | Reads | Writes |
 |---|---|
-| Graph database or archive bucket, zones table, ledger table (visibility, holds, edits, deletes), assets bucket (original photos, voice notes and videos) | Blog bucket |
+| Graph database or archive bucket, zones table, ledger table (visibility, holds, edits, deletes), assets bucket (original photos, voice notes and videos, and their tags) | Blog bucket, and a tag on each original voice note or video that the cleaner refused |
 
 ```bash
 just publish --trip <id>                  # one trip
@@ -97,11 +97,16 @@ The page address is `/trips/<id>/`. A CloudFront function sends it to the viewer
 
 - A video's cover art keeps its own EXIF inside the upload, so it is re-encoded like a photo into `assets/<eventId>.jpg` and `.thumb.jpg`, and the event's `asset` points at it. When the cover art cannot be decoded, the video publishes without a poster, and the warning `video poster failed — video publishes without a poster` gives the reason in `err`. A poster that another pipeline version stored for the video is then deleted.
 - The S3 object carries `v`, the pipeline version, and `d`, the duration. A video's object also carries `w` and `h`, and `pw` and `ph` when it has a poster, whose two JPEGs carry `v` as well. When the object's `v` equals `MEDIA_PIPELINE_VERSION`, a publish reuses the file and its poster without downloading the original.
-- A voice note or video whose file cannot be published keeps its caption and any transcript on the page, without `media`. The warning `media publish failed — event publishes without its file` names the event, the original's key and the reason in `err`. It repeats at every publish of the page until the event is deleted.
-- When that happens to a file the bucket holds from another pipeline version, or one whose metadata could not be read, the publisher removes the old copy:
+- A voice note or video whose file cannot be published keeps its caption and any transcript on the page, without `media`. The warning `media publish failed — event publishes without its file` names the event, the original's key and the reason in `err`.
+- When a publish makes no new copy and the blog bucket holds a copy from another pipeline version, or one whose metadata could not be read, the publisher removes the old copy:
   - It deletes each poster JPEG whose own `v` is not current, then reads the file's metadata again and deletes the file if it is still not from the current version. The file goes last, so a removal cut short leaves it stale and the next publish finishes the removal. The warning `stale media removed` lists the keys.
   - A copy that another publish of the current version stored in the meantime stays, with the poster that publish put before its video, and the event publishes with it. The warning then reads `media publish failed — event publishes the copy another publish stored`.
   - A read or delete that fails fails the publish.
+- A refusal, one of the `MediaRejected` rows in the table below, is recorded on the original in the assets bucket as the tag `wos-media-refused`, whose value is the `MEDIA_PIPELINE_VERSION` that refused the file:
+  - A publish reads the original's tags before the original. For a file this version refused, it reads nothing more and logs `media refused earlier — event publishes without its file` at info level, so the warning appears once for each file and version.
+  - The tag is added to the original's other tags. When it cannot be written, the warning `media refusal not recorded — the next publish reads the file again` gives the reason in `err`, and the publish goes on as before.
+  - A failure that is not a refusal, such as an S3 error or a box outside the allowlist, records nothing.
+  - A new upload of the file replaces the object and its tags, and a raised `MEDIA_PIPELINE_VERSION` reads every refused file again. To read one file again, for example after raising `MAX_MEDIA_BYTES`, or to see a reason whose warning has left the logs, delete its tags and publish the trip: `aws s3api delete-object-tagging --bucket <assets bucket> --key <s3Key>`. The bucket name is the `AssetsBucketName` output of WosCoreStack.
 
 | `err` | Cause | What to do |
 |---|---|---|
@@ -109,7 +114,7 @@ The page address is `/trips/<id>/`. A CloudFront function sends it to the viewer
 | `MediaRejected: the original is … bytes, over the limit of …` | The original is over `MAX_MEDIA_BYTES`, 100 MB. A clip the app sends with Media quality set to Optimized stays under it | Set Media quality to Optimized, send the clip again and delete this event |
 | `MediaRejected: cannot copy the video track (hvc1, …)` | The picture is HEVC. With Media quality set to Original the app sends a clip as recorded, and iPhones record HEVC under Settings → Camera → Formats → High Efficiency | Set Media quality to Optimized, which converts each clip to H.264, send the clip again and delete this event |
 | Another `MediaRejected` message, such as `unreadable file`, `no video track`, `cannot copy the audio track` or `the audio track carries a name` | The cleaner cannot copy the file: an unknown container, a sound other than AAC, or a named track | Download the original through MCP `get_event` with an owner token and check it with `exiftool` |
-| `NotFound` or another S3 error | The original named in `s3Key` is missing from the assets bucket, or S3 failed | Check that the key exists. After an S3 failure, publish the trip again |
+| `NoSuchKey`, `NotFound` or another S3 error | The original named in `s3Key` is missing from the assets bucket, or S3 failed | Check that the key exists. After an S3 failure, publish the trip again |
 | `Error: cleaned file holds boxes outside the allowlist: …` | mediabunny wrote a box the allowlist does not name, usually after an upgrade | Keep the pinned version, or review the box and add it to the allowlist in media.ts with a test |
 
 To send a clip again, pick it from the library in the app. Photos does not keep a clip recorded in the app, so save its original to Photos first: MCP `get_event` gives an owner token a link to it.
@@ -119,7 +124,7 @@ To send a clip again, pick it from the library in the app. Photos does not keep 
 A republished file keeps its key, and CloudFront and browsers cache it for up to a year. A fix to the cleaner reaches the public files in three steps:
 
 1. Raise `MEDIA_PIPELINE_VERSION` in [media.ts](src/media.ts) and deploy the publishers (`backend-deploy.yml`).
-2. Run `just publish --trip <id>` for each trip in `trips/index.json`, then `just publish --atlas` for the homepage strays. Every file is cleaned again, and the old copy of a file the new cleaner refuses is deleted.
+2. Run `just publish --trip <id>` for each trip in `trips/index.json`, then `just publish --atlas` for the homepage strays. Every file is cleaned again, files the old cleaner refused included, and the old copy of a file the new cleaner refuses is deleted.
 3. Remove the old copies from CloudFront:
 
    ```bash

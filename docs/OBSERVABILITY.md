@@ -26,7 +26,7 @@ CloudFormation adds a random suffix to each log group name, so search by prefix.
 | `archiver` | `WosBusStack-ArchiverLogs` | `archived` |
 | `graph-writer` | `WosGraphStack-GraphWriterLogs` | `processed`, with `outcome` `graphed`, `duplicate`, or `ignored` for an event that was deleted |
 | `live-publisher` | `WosWebStack-LivePublisherLogs` | `regenerated`, `debounced`, `hidden`, `held`, `waiting for trip_start`, `rebuild left pending`, `flush failed`. `trigger` is `kafka` for a rebuild started by events and `schedule` for one started by the one-minute schedule |
-| `publisher` | `WosWebStack-PublisherLogs` | `published`, `asset publish failed`, `media publish failed`, `video poster failed`, `stale media removed`; `hidden` or `held` for a trip it took down instead of publishing. The live-publisher writes the same lines to its own log group |
+| `publisher` | `WosWebStack-PublisherLogs` | `published`, `asset publish failed`, `media publish failed`, `media refusal not recorded`, `video poster failed`, `stale media removed`; `media refused earlier` (info) for a voice note or video that an earlier publish refused; `hidden` or `held` for a trip it took down instead of publishing. The live-publisher writes the same lines to its own log group |
 | `responder` | `WosBotStack-ResponderLogs` | `anthropic sign-in confirmed` or `anthropic sign-in failed` from the sign-in check, and `anthropic sign-in failed` from a job that failed on the sign-in; `job processed`, with `outcome` `replied`, `interviewed`, `no_gaps`, `capped` or `skipped_…` |
 | `mcp` | `WosMcpStack-McpLogs` | `mcp request`, `tool failed`, `query_graph rejected` |
 | Flink | `WosFlinkStack-MsfLogs` | Framework messages: job lifecycle, checkpoints, connector errors |
@@ -284,18 +284,18 @@ aws lambda invoke --function-name "$FN" --cli-binary-format raw-in-base64-out \
 
 A card shows the caption without a player when the publisher could not publish the event's file.
 
-1. Find the warning for the event in the log of the function that rebuilt the page: `WosWebStack-LivePublisherLogs` during a trip and for events outside a trip, `WosWebStack-PublisherLogs` after a publish from the phone. `just publish` prints its warnings in the terminal.
+1. Find the lines for the event in the log of the function that rebuilt the page: `WosWebStack-LivePublisherLogs` during a trip and for events outside a trip, `WosWebStack-PublisherLogs` after a publish from the phone. `just publish` prints its warnings in the terminal. A file the cleaner refused logs the warning `media publish failed` once, at the publish that refused it, and `media refused earlier` at info level after that, so search the 30 days the logs keep.
 
    ```bash
    GROUP=$(aws logs describe-log-groups --log-group-name-prefix WosWebStack-LivePublisherLogs \
      --query 'logGroups[0].logGroupName' --output text)
    aws logs filter-log-events --log-group-name "$GROUP" \
-     --start-time $(( ($(date +%s) - 86400) * 1000 )) \
-     --filter-pattern '"media publish failed" "<eventId>"' \
+     --start-time $(( ($(date +%s) - 30 * 86400) * 1000 )) \
+     --filter-pattern '"media" "<eventId>"' \
      --query 'events[].message' --output text
    ```
 
-2. `err` holds the reason. The [publisher README](../services/publisher/README.md#voice-notes-and-videos) lists each reason and what to do about it.
+2. `err` holds the reason. The [publisher README](../services/publisher/README.md#voice-notes-and-videos) lists each reason and what to do about it. When only `media refused earlier` lines are left, the README also says how to read the file again and log the reason.
 3. Without a warning, check that the event in `data.json` has `media`, and allow for caching: CloudFront keeps `data.json` for 30 seconds.
 
 ### Stays or live statistics are missing

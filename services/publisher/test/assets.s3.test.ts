@@ -1,14 +1,17 @@
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { describe, expect, it, beforeEach } from 'vitest'
+import { describe, expect, it, beforeEach, vi } from 'vitest'
 import { mockClient } from 'aws-sdk-client-mock'
 import {
   DeleteObjectCommand,
   GetObjectCommand,
+  GetObjectTaggingCommand,
   HeadObjectCommand,
   PutObjectCommand,
+  PutObjectTaggingCommand,
   S3Client,
+  type Tag,
 } from '@aws-sdk/client-s3'
 import sharp from 'sharp'
 import { BufferSource, BufferTarget, Conversion, Input, MP4, Mp4OutputFormat, Output } from 'mediabunny'
@@ -115,11 +118,26 @@ const IMMUTABLE = 'public, max-age=31536000, immutable'
 describe('S3 asset store: voice notes and videos', () => {
   beforeEach(() => s3Mock.reset())
 
-  /** The upload in the assets bucket. */
-  const original = (bytes: Buffer, size = bytes.length): void => {
+  /**
+   * The upload in the assets bucket, and the tags of each upload by key,
+   * which it returns. A tag write replaces the whole set, as in S3.
+   */
+  const original = (bytes: Buffer, size = bytes.length, tags = new Map<string, Tag[]>()): Map<string, Tag[]> => {
+    s3Mock
+      .on(GetObjectTaggingCommand, { Bucket: 'assets' })
+      .callsFake((input: { Key: string }) => ({ TagSet: tags.get(input.Key) ?? [] }))
+    s3Mock
+      .on(PutObjectTaggingCommand, { Bucket: 'assets' })
+      .callsFake((input: { Key: string; Tagging: { TagSet: Tag[] } }) => {
+        tags.set(input.Key, input.Tagging.TagSet)
+        return {}
+      })
     s3Mock.on(HeadObjectCommand, { Bucket: 'assets' }).resolves({ ContentLength: size })
     s3Mock.on(GetObjectCommand, { Bucket: 'assets' }).resolves({ Body: body(bytes) })
+    return tags
   }
+  /** The tag that records a refusal by this pipeline version. */
+  const REFUSED = { Key: 'wos-media-refused', Value: MEDIA_PIPELINE_VERSION }
   /** What the web bucket already holds under the media key. */
   const published = (metadata?: Record<string, string>): void => {
     if (metadata) s3Mock.on(HeadObjectCommand, { Bucket: 'web' }).resolves({ Metadata: metadata })
@@ -269,7 +287,10 @@ describe('S3 asset store: voice notes and videos', () => {
 
   it('a missing original, a codec it cannot copy and an oversized original publish no file and say why', async () => {
     published()
-    s3Mock.on(HeadObjectCommand, { Bucket: 'assets' }).rejects(Object.assign(new Error('NotFound'), { name: 'NotFound' }))
+    // the first request for the original reads its tags, and S3 answers NoSuchKey for a missing key
+    s3Mock
+      .on(GetObjectTaggingCommand, { Bucket: 'assets' })
+      .rejects(Object.assign(new Error('The specified key does not exist.'), { name: 'NoSuchKey' }))
     const missing = storeWithLog()
     await expect(missing.store.publishMedia!('trips/trip-1', 'ev-1', 'raw/gone', 'audio')).resolves.toBeNull()
     expect(missing.lines).toEqual([
@@ -280,9 +301,11 @@ describe('S3 asset store: voice notes and videos', () => {
         eventId: 'ev-1',
         s3Key: 'raw/gone',
         kind: 'audio',
-        err: 'NotFound: NotFound',
+        err: 'NoSuchKey: The specified key does not exist.',
       }),
     ])
+    expect(s3Mock.commandCalls(HeadObjectCommand, { Bucket: 'assets' })).toHaveLength(0)
+    expect(s3Mock.commandCalls(PutObjectTaggingCommand)).toHaveLength(0)
 
     s3Mock.reset()
     published()
@@ -312,6 +335,7 @@ describe('S3 asset store: voice notes and videos', () => {
     Object.assign(new Error('We encountered an internal error. Please try again.'), { name: 'InternalError' })
   /** An upload that cannot be read this time. */
   const unreachableOriginal = (): void => {
+    s3Mock.on(GetObjectTaggingCommand, { Bucket: 'assets' }).resolves({ TagSet: [] })
     s3Mock.on(HeadObjectCommand, { Bucket: 'assets' }).resolves({ ContentLength: 100 })
     s3Mock.on(GetObjectCommand, { Bucket: 'assets' }).rejects(passingFault())
   }
@@ -459,6 +483,7 @@ describe('S3 asset store: voice notes and videos', () => {
       upload: new Promise((resolve) => (finishUpload = resolve)),
       onPut: (key) => key.endsWith('.thumb.jpg') && posterStored(),
     })
+    s3Mock.on(GetObjectTaggingCommand, { Bucket: 'assets' }).resolves({ TagSet: [] })
     s3Mock.on(HeadObjectCommand, { Bucket: 'assets' }).resolves({ ContentLength: 100 })
     s3Mock.on(GetObjectCommand, { Bucket: 'assets', Key: 'raw' }).resolves({ Body: body(fixture('clip-cover.mp4')) })
     // this publish cannot read the original, and fails once the other one has put its poster
@@ -590,6 +615,7 @@ describe('S3 asset store: voice notes and videos', () => {
         err: expect.stringContaining('corrupt header'),
       }),
     ])
+    expect(s3Mock.commandCalls(PutObjectTaggingCommand)).toHaveLength(0)
   })
 
   it('removes the poster another version stored when the new copy has none', async () => {
@@ -608,5 +634,193 @@ describe('S3 asset store: voice notes and videos', () => {
         removed: ['trips/t/assets/ev.jpg', 'trips/t/assets/ev.thumb.jpg'],
       }),
     ])
+  })
+
+  /** Each request this store sent, in order, as `<operation> <bucket>`. */
+  const requests = (): string[] =>
+    s3Mock.calls().map((call) => {
+      const command = call.args[0] as unknown as { constructor: { name: string }; input: { Bucket: string } }
+      return `${command.constructor.name.replace(/Command$/, '')} ${command.input.Bucket}`
+    })
+
+  it("records a refusal in the original's tags, and a later publish leaves the original unread and logs below warning level", async () => {
+    const tooLarge = `the original is ${MAX_MEDIA_BYTES + 1} bytes, over the limit of ${MAX_MEDIA_BYTES}`
+    for (const [name, size, kind, reason, reads] of [
+      [
+        'clip-hevc.mov',
+        undefined,
+        'video',
+        'cannot copy the video track (hvc1, cannot_copy)',
+        ['HeadObject assets', 'GetObject assets'],
+      ],
+      ['tone.m4a', MAX_MEDIA_BYTES + 1, 'audio', tooLarge, ['HeadObject assets']],
+    ] as const) {
+      s3Mock.reset()
+      published()
+      const tags = original(fixture(name), size)
+      const first = storeWithLog()
+      await expect(first.store.publishMedia!('trips/trip-1', 'ev-1', 'raw', kind)).resolves.toBeNull()
+      // the tags are read before the original, and the refusal is added to them
+      expect(requests()).toEqual(['HeadObject web', 'GetObjectTagging assets', ...reads, 'PutObjectTagging assets'])
+      expect(tags.get('raw')).toEqual([REFUSED])
+      expect(first.lines.map((line) => [line.level, line.msg, line.err])).toEqual([
+        ['warn', 'media publish failed — event publishes without its file', `MediaRejected: ${reason}`],
+      ])
+
+      s3Mock.resetHistory()
+      const later = storeWithLog()
+      await expect(later.store.publishMedia!('trips/trip-1', 'ev-1', 'raw', kind)).resolves.toBeNull()
+      expect(requests()).toEqual(['HeadObject web', 'GetObjectTagging assets'])
+      expect(later.lines).toEqual([
+        {
+          level: 'info',
+          component: 'publisher',
+          msg: 'media refused earlier — event publishes without its file',
+          time: expect.any(String),
+          pageDir: 'trips/trip-1',
+          eventId: 'ev-1',
+          s3Key: 'raw',
+          kind,
+        },
+      ])
+    }
+  })
+
+  it("keeps the original's other tags, and cleans again a file that another pipeline version refused", async () => {
+    const PROJECT = { Key: 'project', Value: 'wandering-os' }
+    const OLD_REFUSAL = { Key: 'wos-media-refused', Value: '0' }
+    published()
+    const tags = original(Buffer.from('not a recording'), undefined, new Map([['raw', [PROJECT, OLD_REFUSAL]]]))
+    await expect(storeWithLog().store.publishMedia!('trips/trip-1', 'ev-1', 'raw', 'audio')).resolves.toBeNull()
+    expect(s3Mock.commandCalls(GetObjectCommand)).toHaveLength(1)
+    expect(tags.get('raw')).toEqual([PROJECT, REFUSED])
+
+    // a file that this version accepts is published, and its tags stay as they were
+    s3Mock.reset()
+    published()
+    s3Mock.on(PutObjectCommand).resolves({})
+    const accepted = original(fixture('tone.m4a'), undefined, new Map([['raw', [OLD_REFUSAL]]]))
+    await expect(storeWithLog().store.publishMedia!('trips/trip-1', 'ev-1', 'raw', 'audio')).resolves.toMatchObject({
+      media: { kind: 'audio', durationSec: 3 },
+    })
+    expect(s3Mock.commandCalls(PutObjectTaggingCommand)).toHaveLength(0)
+    expect(accepted.get('raw')).toEqual([OLD_REFUSAL])
+  })
+
+  it('records nothing for a failure that is not a refusal', async () => {
+    const failures: [string, () => void][] = [
+      ['an S3 error on the download', () => s3Mock.on(GetObjectCommand, { Bucket: 'assets' }).rejects(passingFault())],
+      [
+        'a connection that drops during the download',
+        () =>
+          s3Mock.on(GetObjectCommand, { Bucket: 'assets' }).resolves({
+            Body: {
+              transformToByteArray: async () => {
+                throw Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' })
+              },
+            } as never,
+          }),
+      ],
+      [
+        'a copy that holds a box outside the allowlist',
+        () => {
+          const init = Conversion.init
+          vi.spyOn(Conversion, 'init').mockImplementation((options) =>
+            init.call(Conversion, { ...options, tags: (tags) => tags }),
+          )
+        },
+      ],
+    ]
+    for (const [failure, inject] of failures) {
+      s3Mock.reset()
+      published()
+      const tags = original(fixture('clip-h264.mov'))
+      inject()
+      try {
+        const { store, lines } = storeWithLog()
+        await expect(store.publishMedia!('trips/trip-1', 'ev-2', 'raw', 'video'), failure).resolves.toBeNull()
+        expect(lines.map((line) => line.msg), failure).toEqual(['media publish failed — event publishes without its file'])
+        expect(s3Mock.commandCalls(PutObjectTaggingCommand), failure).toHaveLength(0)
+        expect(tags.size, failure).toBe(0)
+      } finally {
+        vi.restoreAllMocks()
+      }
+    }
+  })
+
+  it('leaves the original unread when its tags cannot be read', async () => {
+    published()
+    original(fixture('tone.m4a'))
+    s3Mock.on(GetObjectTaggingCommand, { Bucket: 'assets' }).rejects(passingFault())
+    const { store, lines } = storeWithLog()
+
+    await expect(store.publishMedia!('trips/trip-1', 'ev-1', 'raw', 'audio')).resolves.toBeNull()
+    expect(requests()).toEqual(['HeadObject web', 'GetObjectTagging assets'])
+    expect(lines.map((line) => [line.msg, line.err])).toEqual([
+      [
+        'media publish failed — event publishes without its file',
+        'InternalError: We encountered an internal error. Please try again.',
+      ],
+    ])
+  })
+
+  it('a failed tag write says that the next publish reads the file again, and the publish goes on as before', async () => {
+    published(OLD_AUDIO)
+    original(Buffer.from('not a recording'))
+    s3Mock
+      .on(PutObjectTaggingCommand, { Bucket: 'assets' })
+      .rejects(Object.assign(new Error('Access Denied'), { name: 'AccessDenied' }))
+    s3Mock.on(DeleteObjectCommand).resolves({})
+    const { store, lines } = storeWithLog()
+
+    await expect(store.publishMedia!('trips/trip-1', 'ev-1', 'raw', 'audio')).resolves.toBeNull()
+    // the copy another version stored is removed all the same
+    expect(deletes()).toEqual(['trips/trip-1/assets/ev-1.m4a'])
+    expect(lines).toEqual([
+      expect.objectContaining({
+        level: 'warn',
+        msg: 'media refusal not recorded — the next publish reads the file again',
+        pageDir: 'trips/trip-1',
+        eventId: 'ev-1',
+        s3Key: 'raw',
+        kind: 'audio',
+        err: 'AccessDenied: Access Denied',
+      }),
+      expect.objectContaining({ level: 'warn', msg: 'stale media removed' }),
+      expect.objectContaining({
+        level: 'warn',
+        msg: 'media publish failed — event publishes without its file',
+        err: expect.stringMatching(/^MediaRejected: unreadable file: /),
+      }),
+    ])
+  })
+
+  it('removes the copy another version stored for a file refused earlier, and publishes a copy of this version', async () => {
+    published(OLD_AUDIO)
+    original(fixture('tone.m4a'), undefined, new Map([['raw', [REFUSED]]]))
+    s3Mock.on(DeleteObjectCommand).resolves({})
+    const refused = storeWithLog()
+    await expect(refused.store.publishMedia!('trips/trip-1', 'ev-1', 'raw', 'audio')).resolves.toBeNull()
+    expect(deletes()).toEqual(['trips/trip-1/assets/ev-1.m4a'])
+    expect(s3Mock.commandCalls(HeadObjectCommand, { Bucket: 'assets' })).toHaveLength(0)
+    expect(refused.lines.map((line) => [line.level, line.msg])).toEqual([
+      ['warn', 'stale media removed'],
+      ['info', 'media refused earlier — event publishes without its file'],
+    ])
+
+    // another publish stored a copy of this version since the first read, which the event publishes
+    s3Mock.reset()
+    s3Mock
+      .on(HeadObjectCommand, { Bucket: 'web' })
+      .resolvesOnce({ Metadata: OLD_AUDIO })
+      .resolves({ Metadata: { v: MEDIA_PIPELINE_VERSION, d: '3' } })
+    original(fixture('tone.m4a'), undefined, new Map([['raw', [REFUSED]]]))
+    const stored = storeWithLog()
+    await expect(stored.store.publishMedia!('trips/trip-1', 'ev-1', 'raw', 'audio')).resolves.toEqual({
+      media: { kind: 'audio', src: 'assets/ev-1.m4a', durationSec: 3 },
+      poster: null,
+    })
+    expect(deletes()).toEqual([])
+    expect(stored.lines).toEqual([])
   })
 })

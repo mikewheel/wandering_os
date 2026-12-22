@@ -1,9 +1,12 @@
 import {
   DeleteObjectCommand,
   GetObjectCommand,
+  GetObjectTaggingCommand,
   HeadObjectCommand,
   PutObjectCommand,
+  PutObjectTaggingCommand,
   type S3Client,
+  type Tag,
 } from '@aws-sdk/client-s3'
 import sharp from 'sharp'
 import { createLogger, type Logger } from '@wos/shared'
@@ -70,6 +73,9 @@ interface StoredMedia {
   stale: boolean
 }
 
+/** A voice note or video to publish, as its log lines name it. */
+type MediaFile = { pageDir: string; eventId: string; s3Key: string; kind: MediaKind }
+
 /** Publishes one photo's web+thumb variants; `null` means "no asset" (degrade, don't fail). */
 export interface AssetStore {
   /**
@@ -83,7 +89,9 @@ export interface AssetStore {
    * photos, with a video's cover art as its poster. `null` means the event
    * publishes without its file, and a copy another pipeline version stored
    * is deleted if it is still there; a failed read or delete of that copy
-   * rejects. A store without this method publishes no media.
+   * rejects. A file the cleaner refuses is recorded on its original, and
+   * later publishes return `null` without reading it. A store without this
+   * method publishes no media.
    */
   publishMedia?(
     pageDir: string,
@@ -155,6 +163,14 @@ export const tripAssetDir = (tripId: string): string => `trips/${tripId}`
 
 /** Assets are content-addressed by eventId → safe to cache forever (§9.3). */
 const IMMUTABLE = 'public, max-age=31536000, immutable'
+
+/**
+ * The tag on an original in the assets bucket that records a refusal by the
+ * cleaner. Its value is the `MEDIA_PIPELINE_VERSION` that refused the file,
+ * so a raised version reads the file again. A new upload of the file
+ * replaces the object and its tags.
+ */
+const REFUSED_TAG = 'wos-media-refused'
 
 export function createS3AssetStore(config: S3AssetStoreConfig): AssetStore {
   const log = config.log ?? createLogger('publisher')
@@ -286,6 +302,134 @@ export function createS3AssetStore(config: S3AssetStoreConfig): AssetStore {
     return stored.files
   }
 
+  /** The tags of an original in the assets bucket. */
+  const originalTags = async (s3Key: string): Promise<Tag[]> => {
+    const tagging = await config.s3.send(
+      new GetObjectTaggingCommand({ Bucket: config.assetsBucket, Key: s3Key }),
+    )
+    return tagging.TagSet ?? []
+  }
+
+  /**
+   * Adds to `tags`, the tags the original carries, a record that this
+   * pipeline version refused the file, so later publishes leave it unread.
+   * A tag write replaces the whole set. A failed write is logged, and the
+   * next publish reads the file again.
+   */
+  const recordRefusal = async (file: MediaFile, tags: Tag[]): Promise<void> => {
+    try {
+      await config.s3.send(
+        new PutObjectTaggingCommand({
+          Bucket: config.assetsBucket,
+          Key: file.s3Key,
+          Tagging: {
+            TagSet: [
+              ...tags.filter((tag) => tag.Key !== REFUSED_TAG),
+              { Key: REFUSED_TAG, Value: MEDIA_PIPELINE_VERSION },
+            ],
+          },
+        }),
+      )
+    } catch (err) {
+      log.warn('media refusal not recorded — the next publish reads the file again', { ...file, err })
+    }
+  }
+
+  /**
+   * Cleans an event's original into the web bucket and returns its files.
+   * `stale` marks a bucket that may hold a copy from another pipeline
+   * version, whose poster is deleted when the new copy has none. Throws
+   * `MediaRejected` for a file over `MAX_MEDIA_BYTES` or one the cleaner
+   * refuses, and the error of any read or write that fails.
+   */
+  const copyMedia = async (file: MediaFile, stale: boolean): Promise<PublishedMediaFiles> => {
+    const { pageDir, eventId, s3Key, kind } = file
+    // The copy is made in memory, so the size is checked before the download.
+    const head = await config.s3.send(
+      new HeadObjectCommand({ Bucket: config.assetsBucket, Key: s3Key }),
+    )
+    const size = head.ContentLength ?? 0
+    if (size > MAX_MEDIA_BYTES) {
+      throw new MediaRejected(
+        `the original is ${size} bytes, over the limit of ${MAX_MEDIA_BYTES}`,
+      )
+    }
+    const original = await config.s3.send(
+      new GetObjectCommand({ Bucket: config.assetsBucket, Key: s3Key }),
+    )
+    const clean = await cleanMedia(await original.Body!.transformToByteArray(), kind)
+    const durationSec = Math.max(0.1, Math.round(clean.durationSec * 10) / 10)
+
+    // Cover art keeps its own EXIF until it is re-encoded like a photo. A
+    // video whose cover art cannot be decoded publishes without a poster.
+    let poster: PublishedAsset | null = null
+    if (clean.poster) {
+      const variants = await renderAssetVariants(clean.poster).catch((err: unknown) => {
+        log.warn('video poster failed — video publishes without a poster', { pageDir, eventId, s3Key, err })
+        return null
+      })
+      if (variants) {
+        await putJpegs(pageDir, eventId, variants, { v: MEDIA_PIPELINE_VERSION })
+        poster = posterFor(eventId, variants.w, variants.h)
+      }
+    }
+    // A poster from another version leaves the bucket when this copy has
+    // none, before the video, whose version would mark the set complete.
+    if (kind === 'video' && !poster && stale) {
+      const removed = await removeStalePoster(pageDir, eventId)
+      if (removed.length > 0) log.warn('stale media removed', { pageDir, eventId, kind, removed })
+    }
+
+    const src = mediaFor(eventId, kind)
+    const media: PublishedMedia =
+      kind === 'audio'
+        ? { kind, src, durationSec }
+        : { kind, src, durationSec, w: clean.w!, h: clean.h! }
+    // Written last: its version marks a complete set of files.
+    await config.s3.send(
+      new PutObjectCommand({
+        Bucket: config.webBucket,
+        Key: assetKeyFor(pageDir, src),
+        Body: clean.bytes,
+        ContentType: kind === 'audio' ? 'audio/mp4' : 'video/mp4',
+        CacheControl: IMMUTABLE,
+        Metadata: {
+          v: MEDIA_PIPELINE_VERSION,
+          d: String(durationSec),
+          ...(media.kind === 'video' ? { w: String(media.w), h: String(media.h) } : {}),
+          ...(poster ? { pw: String(poster.w), ph: String(poster.h) } : {}),
+        },
+      }),
+    )
+    return { media, poster }
+  }
+
+  /**
+   * Ends a publish that made no copy of an event's file, and logs `err`, the
+   * reason. A copy from another version of the cleaner leaves the bucket
+   * as well, because a fault in what that version kept may be why the
+   * version was raised. A copy that another publish of this version stored
+   * in the meantime is published instead.
+   */
+  const publishWithoutCopy = async (
+    file: MediaFile,
+    stale: boolean,
+    err: unknown,
+  ): Promise<PublishedMediaFiles | null> => {
+    let files: PublishedMediaFiles | null = null
+    try {
+      if (stale) files = await removeStale(file.pageDir, file.eventId, file.kind)
+    } finally {
+      log.warn(
+        files
+          ? 'media publish failed — event publishes the copy another publish stored'
+          : 'media publish failed — event publishes without its file',
+        { ...file, err },
+      )
+    }
+    return files
+  }
+
   return {
     async publishPhoto(pageDir, eventId, s3Key) {
       const src = srcFor(eventId)
@@ -333,83 +477,25 @@ export function createS3AssetStore(config: S3AssetStoreConfig): AssetStore {
         (): StoredMedia => ({ files: null, stale: true }),
       )
       if (stored.files) return stored.files
+      const file: MediaFile = { pageDir, eventId, s3Key, kind }
+      let tags: Tag[]
       try {
-        // The copy is made in memory, so the size is checked before the download.
-        const head = await config.s3.send(
-          new HeadObjectCommand({ Bucket: config.assetsBucket, Key: s3Key }),
-        )
-        const size = head.ContentLength ?? 0
-        if (size > MAX_MEDIA_BYTES) {
-          throw new MediaRejected(
-            `the original is ${size} bytes, over the limit of ${MAX_MEDIA_BYTES}`,
-          )
-        }
-        const original = await config.s3.send(
-          new GetObjectCommand({ Bucket: config.assetsBucket, Key: s3Key }),
-        )
-        const clean = await cleanMedia(await original.Body!.transformToByteArray(), kind)
-        const durationSec = Math.max(0.1, Math.round(clean.durationSec * 10) / 10)
-
-        // Cover art keeps its own EXIF until it is re-encoded like a photo. A
-        // video whose cover art cannot be decoded publishes without a poster.
-        let poster: PublishedAsset | null = null
-        if (clean.poster) {
-          const variants = await renderAssetVariants(clean.poster).catch((err: unknown) => {
-            log.warn('video poster failed — video publishes without a poster', { pageDir, eventId, s3Key, err })
-            return null
-          })
-          if (variants) {
-            await putJpegs(pageDir, eventId, variants, { v: MEDIA_PIPELINE_VERSION })
-            poster = posterFor(eventId, variants.w, variants.h)
-          }
-        }
-        // A poster from another version leaves the bucket when this copy has
-        // none, before the video, whose version would mark the set complete.
-        if (kind === 'video' && !poster && stored.stale) {
-          const removed = await removeStalePoster(pageDir, eventId)
-          if (removed.length > 0) log.warn('stale media removed', { pageDir, eventId, kind, removed })
-        }
-
-        const src = mediaFor(eventId, kind)
-        const media: PublishedMedia =
-          kind === 'audio'
-            ? { kind, src, durationSec }
-            : { kind, src, durationSec, w: clean.w!, h: clean.h! }
-        // Written last: its version marks a complete set of files.
-        await config.s3.send(
-          new PutObjectCommand({
-            Bucket: config.webBucket,
-            Key: assetKeyFor(pageDir, src),
-            Body: clean.bytes,
-            ContentType: kind === 'audio' ? 'audio/mp4' : 'video/mp4',
-            CacheControl: IMMUTABLE,
-            Metadata: {
-              v: MEDIA_PIPELINE_VERSION,
-              d: String(durationSec),
-              ...(media.kind === 'video' ? { w: String(media.w), h: String(media.h) } : {}),
-              ...(poster ? { pw: String(poster.w), ph: String(poster.h) } : {}),
-            },
-          }),
-        )
-        return { media, poster }
+        tags = await originalTags(s3Key)
       } catch (err) {
-        // A file that cannot be cleaned leaves its event on the page without a
-        // player. A copy from another version of the cleaner leaves the bucket
-        // as well, because a fault in what that version kept may be why the
-        // version was raised. A copy that another publish of this version
-        // stored in the meantime is published instead.
-        let files: PublishedMediaFiles | null = null
-        try {
-          if (stored.stale) files = await removeStale(pageDir, eventId, kind)
-        } finally {
-          log.warn(
-            files
-              ? 'media publish failed — event publishes the copy another publish stored'
-              : 'media publish failed — event publishes without its file',
-            { pageDir, eventId, s3Key, kind, err },
-          )
-        }
+        return publishWithoutCopy(file, stored.stale, err)
+      }
+      if (tags.some((tag) => tag.Key === REFUSED_TAG && tag.Value === MEDIA_PIPELINE_VERSION)) {
+        // The publish that recorded the refusal logged its reason.
+        const files = stored.stale ? await removeStale(pageDir, eventId, kind) : null
+        if (!files) log.info('media refused earlier — event publishes without its file', file)
         return files
+      }
+      try {
+        return await copyMedia(file, stored.stale)
+      } catch (err) {
+        // A file that cannot be cleaned leaves its event on the page without a player.
+        if (err instanceof MediaRejected) await recordRefusal(file, tags)
+        return publishWithoutCopy(file, stored.stale, err)
       }
     },
   }

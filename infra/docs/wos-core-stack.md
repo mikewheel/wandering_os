@@ -18,6 +18,7 @@ Storage shared by every other stack (three S3 buckets, three DynamoDB tables, th
 
 - All buckets block public access, encrypt at rest and require TLS.
 - The assets bucket deletes objects under `uploads/` 7 days after they were written, and incomplete multipart uploads after 7 days. Nothing under `assets/` expires.
+- The publishers tag an original voice note or video that the cleaner refused with `wos-media-refused` ([publisher README](../../services/publisher/README.md#voice-notes-and-videos)). No lifecycle rule reads tags.
 - All tables are on-demand with string keys `pk` and `sk`. The services that write the items define their shape.
 - The ledger has point-in-time recovery and an index `gsi1`. Event rows are keyed there by trip id and receipt sequence, and the live-publisher lists its pending page rebuilds under `PUBLISH#PENDING`.
 - `/wos/tokens` starts as `[]`. Use `just mint-token`, `list-tokens` and `revoke-token` to manage it ([tools/README.md](../../tools/README.md)).
