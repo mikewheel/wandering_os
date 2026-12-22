@@ -136,7 +136,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Privacy")
                 } footer: {
-                    Text("Fixes inside a zone are dropped at capture and never queued. A zone with a decoy point sends them, and the server shows the decoy instead.")
+                    Text("Fixes inside a zone are dropped at capture and never queued. A zone with a decoy point sends them once the server has had the zone for two minutes, and the server shows the decoy instead.")
                 }
 
                 Section {

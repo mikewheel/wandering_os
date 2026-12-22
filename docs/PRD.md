@@ -242,14 +242,14 @@ Poll `GET /v1/consume?cursor=<ulid>` on foreground, after each successful send, 
 Per-item read state: every inbox item carries a nullable `readAt` (optional on decode, so pre-`readAt` `inbox.json` archives keep loading). Items sit in a **New** section and stay there while the tab is open — nothing vanishes mid-read; leaving the tab (switching tabs or fully backgrounding the app — transient interruptions like Control Center or a call banner don't count) stamps everything visible as read, and on the next visit those render in a collapsed **Earlier** section (newest first, expansion per-visit). The unread badge is the count of `readAt == nil` items (the legacy single counter migrates once, preserving the badge count). Swipe actions: **Archive** stamps an item read immediately (drops to Earlier); **Delete** removes it from the phone only — bot replies remain archived server-side.
 
 ### 4.6 Privacy zones (home **and lodging**)
-Model: `{id, name, center{lat,lon}, radiusM (default 400), kind: home|lodging}`. Zones are **permanent scrub filters** — a hotel stays sensitive after checkout (the fixes walking to it on night one exist even though capture was suppressed during the stay).
+Model: `{id, name, center{lat,lon}, radiusM (default 400), kind: home|lodging, polygon?, maskTo?}`, where `polygon` is a `[lon,lat]` ring that replaces the circle and `maskTo` `{lat, lon, name?}` is a public decoy point. Zones are **permanent scrub filters** — a hotel stays sensitive after checkout (the fixes walking to it on night one exist even though capture was suppressed during the stay).
 
 Creation paths:
-1. Settings → map long-press → zone (set the West End one first).
+1. Settings → map long-press → zone (set the West End one first). Tapping a zone opens the editor, which draws a shape of up to 100 points in place of the circle, moves the pin and sets a decoy.
 2. **"I'm staying here"** quick action (Capture header while a trip is active): creates a lodging zone at the current fix — the SF-hotel case, two taps.
 3. **Auto-prompt:** after an overnight Camp dwell (> 6 h spanning 00:00–05:00 local), next foreground: *"Looks like you stayed near ⟨reverse-geocode⟩ — create a privacy zone here?"*
 
-Enforcement is layered: (a) **client capture-drop** — fixes inside any zone are never queued (what never leaves the phone can't leak); content geotags (§4.10) ride the same filter at attach time, with one twist: the event still sends, only its coordinates are omitted — the content survives, the position doesn't; (b) publisher scrub; (c) MCP scrub; (d) live.json scrub. Sync: `PUT /v1/privacy-zones` (owner token) → DynamoDB `zones` table → client pulls on launch; server layers always use the server copy, so scrubbing is retroactive to fixes captured before a zone existed. Dropped fixes leave a route gap by design — the gap is the feature.
+Enforcement is layered: (a) **client capture-drop** — fixes inside any zone without a decoy, or inside a decoy zone the server has not had for two minutes, are never queued (what never leaves the phone can't leak); content geotags (§4.10) ride the same filter at attach time, with one twist: the event still sends, only its coordinates are omitted — the content survives, the position doesn't; (b) publisher scrub; (c) MCP scrub; (d) live.json scrub. Sync: `PUT /v1/privacy-zones` (owner token) → DynamoDB `zones` table → client pulls on launch; server layers always use the server copy, so scrubbing is retroactive to fixes captured before a zone existed. Dropped fixes leave a route gap by design — the gap is the feature.
 
 ### 4.7 Blog tab (in-app mirror)
 New tab: WKWebView loading the trip's published URL — **byte-identical to what friends see, by construction.** Pull-to-refresh; LIVE badge when the active trip is live; owner token injected (query param on first load → viewer stores it) so owner mode (§9.4) works in-app. Requires connectivity; capture tabs remain the offline workhorse.
@@ -266,7 +266,7 @@ The script itself — [`tools/flash.sh`](../tools/flash.sh) — is the source of
 - [ ] 30-min Stroll walk: ≤ ~3% battery, ≤ 30 network requests
 - [ ] Duplicate send → `duplicate: true`, treated as success
 - [ ] Inbox shows a bot reply end-to-end; leaving the Inbox tab tucks read items into "Earlier"; Blog tab renders the live trip
-- [ ] "I'm staying here" creates a synced zone; a walk through any zone yields zero queued fixes
+- [ ] "I'm staying here" creates a synced zone; a walk through any zone without a decoy yields zero queued fixes
 - [ ] Note captured with **Include Location** inside a privacy zone sends without coordinates; outside a zone it carries them and lands on the map
 - [ ] Ending a trip stops tracking; the `trip_end` arrives after the trip's last fixes and, outside a zone, carries the phone's position
 - [ ] A photo taken offline closes its screen at once and sends when the network returns
@@ -276,7 +276,7 @@ The script itself — [`tools/flash.sh`](../tools/flash.sh) — is the source of
 Every content-capture form (note, photo/video, audio, LLM) gets an **Include Location** toggle, **default ON at each appearance**, with the footer *"Attaches your current position so this capture can appear on the map."* Semantics (all decisions in `CaptureLocationPolicy`, a pure XCTested type; composition in `CaptureGeotagger`):
 
 1. **Fix acquisition — battery first (§4.9 budget):** reuse the freshest fix already in hand (stream engine's last fix or the one-shot service's `latest`) when ≤ 60 s old — no radio wake. Only otherwise request a one-shot, raced against a 5 s timeout. On denial/timeout/error the capture proceeds **without** coordinates — location never blocks or fails a capture. One-shots are single-slot: a newer request supersedes a pending one, which resumes with an error instead of stranding its caller (a stranded await would silently lose the capture behind it).
-2. **Privacy (§4.6 layer a):** the fix is checked against the zone filter at attach time. Inside a drop zone the coordinates are omitted but the event still sends (unlike location events, where the whole fix is dropped). Mask zones don't drop client-side — their coords upload for server-side relocation, mirroring `zoneVerdict`.
+2. **Privacy (§4.6 layer a):** the fix is checked against the zone filter at attach time. Inside a drop zone the coordinates are omitted but the event still sends (unlike location events, where the whole fix is dropped). Mask zones the server has had for two minutes don't drop client-side — their coords upload for server-side relocation, mirroring `zoneVerdict`; until then a mask zone drops like a drop zone.
 3. **Wire shape:** `LocationService.metadata` keys (`latitude`/`longitude`/`horizontalAccuracy`/…) merge into the event's `meta` without clobbering the form's own keys (characterCount, durationSeconds, width/height, model, …). Downstream the event becomes `:Geo` and joins `TRACK` (§3.3, §6.1) — no schema change; `geoOf()` already reads both meta spellings for any type.
 
 ### 4.11 Trip marker places

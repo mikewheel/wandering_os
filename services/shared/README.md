@@ -179,17 +179,18 @@ Tokens are 32 random bytes in base64url. Only their SHA-256 hashes are stored, a
 
 ## Privacy zones
 
-A zone is an area whose coordinates must never be published.
+A zone is an area whose coordinates must never be published. This one, in [fixtures/zone-app-drawn.json](fixtures/zone-app-drawn.json), is
+what the app's editor writes for a four-point shape with a decoy:
 
 ```json
 {
   "id": "0b8f6d52-3c1e-4a7b-9d20-5e6f7a8b9c0d",
   "name": "Example home",
-  "center": { "lat": 40.0, "lon": -74.0 },
-  "radiusM": 500,
+  "center": { "lat": 40, "lon": -74 },
+  "radiusM": 477,
   "kind": "home",
   "polygon": [[-74.004, 39.997], [-73.996, 39.997], [-73.996, 40.003], [-74.004, 40.003]],
-  "maskTo": { "lat": 40.01, "lon": -74.01, "name": "City center" }
+  "maskTo": { "lat": 40.0015, "lon": -74.002, "name": "City library" }
 }
 ```
 
@@ -202,9 +203,9 @@ A zone is an area whose coordinates must never be published.
 | `mask` | Inside zones that all have `maskTo` | Replace it with the first matching zone's `maskTo` point |
 
 - The boundary counts as inside, and `drop` wins when zones overlap.
-- When `polygon` is present the server uses it and ignores the circle. Clients that only know circles use `center` and `radiusM`, so make the circle cover the polygon.
+- When `polygon` is present the server uses it and ignores the circle. Clients that only know circles use `center` and `radiusM`, so make the circle cover the polygon. The app sets `radiusM` to reach the farthest vertex.
 - Polygon vertices are `[lon, lat]`, as in GeoJSON.
-- For stays, pass `STAY_ZONE_MARGIN_M` (250 m) as the fourth argument, which widens every zone. The phone sends nothing from inside a zone, so time spent there can appear as a stay at the last fix outside it.
+- For stays, pass `STAY_ZONE_MARGIN_M` (250 m) as the fourth argument, which widens every zone. The phone sends no fixes from inside a zone without a decoy, so time spent there can appear as a stay at the last fix outside it.
 
 Zones live in DynamoDB and are edited through [`/v1/privacy-zones`](../api/README.md).
 
