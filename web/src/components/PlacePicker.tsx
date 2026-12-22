@@ -1,0 +1,310 @@
+import { useEffect, useId, useRef, useState, type ClipboardEvent, type CSSProperties } from 'react'
+import { OSM_RASTER_STYLE, flattenBuildings } from '../lib/basemap'
+import { ROUTE_COLOR } from '../lib/colors'
+import { maplibregl, type MLMap } from '../lib/maplibre'
+import { formatCoordinate, parseCoordinate, parseLatLonPair, round6, wrapLon, type LonLat } from '../lib/place'
+import type { LineString } from '../types'
+
+const MAP_LABEL = 'Map. Pan so the pin marks the place.'
+const NO_MAP = 'Map unavailable in this browser — enter coordinates.'
+const NO_PLACE = 'No place. Move the map or enter coordinates to set one.'
+const REMOVE_HINT =
+  'Without a place of its own, the event sits on the route at the point nearest its time, ' +
+  'when there is one within 15 minutes.'
+/** Where a map opens when nothing on the page has a place, at zoom 1. */
+const WORLD: LonLat = [0, 20]
+
+/** What the picker holds: a place, no place, or fields that name no place. */
+export type PickedPlace = LonLat | null | 'invalid'
+
+export interface PlacePickerProps {
+  /** The event's place when the dialog opened, or null. The map draws it as a ring. */
+  initial: LonLat | null
+  /** Where the map opens, at zoom 15; null opens on the whole world. */
+  center: LonLat | null
+  route: LineString
+  /** The main map's style: a style URL, or `osm` for the raster fallback. */
+  styleUrl: string
+  /** The pin's and the ring's color, the event type's. */
+  color: string
+  /** Offers "Remove place", and reads two empty fields as no place. */
+  canRemove: boolean
+  disabled?: boolean
+  /** Each change: a new place, no place, or `'invalid'` while a field names none. */
+  onChange: (place: PickedPlace) => void
+}
+
+/** What two fields hold, and what is wrong with them. */
+function readFields(lat: string, lon: string, emptyIsNone: boolean) {
+  const latEmpty = lat.trim() === ''
+  const lonEmpty = lon.trim() === ''
+  if (latEmpty && lonEmpty) {
+    return emptyIsNone
+      ? { place: null, latProblem: null, lonProblem: null }
+      : { place: 'invalid' as const, latProblem: 'Enter a latitude and a longitude.', lonProblem: null }
+  }
+  const latValue = parseCoordinate(lat, 'lat')
+  const lonValue = parseCoordinate(lon, 'lon')
+  const latProblem = latEmpty
+    ? 'Enter a latitude.'
+    : latValue === null
+      ? 'Latitude must be a number from \u221290 to 90.'
+      : null
+  const lonProblem = lonEmpty
+    ? 'Enter a longitude.'
+    : lonValue === null
+      ? 'Longitude must be a number from \u2212180 to 180.'
+      : null
+  const place: PickedPlace = latValue === null || lonValue === null ? 'invalid' : [round6(lonValue), round6(latValue)]
+  return { place, latProblem, lonProblem }
+}
+
+const point = (coordinates: LonLat) => ({
+  type: 'Feature' as const,
+  geometry: { type: 'Point' as const, coordinates },
+  properties: {},
+})
+
+/**
+ * The route as a faint line, and the event's place on the page as a ring. A
+ * dark casing under the line keeps it readable on light and dark styles.
+ */
+function addPickerLayers(map: MLMap, route: LineString, current: LonLat | null, color: string): void {
+  if (map.getSource('place-route')) return
+  map.addSource('place-route', { type: 'geojson', data: { type: 'Feature', geometry: route, properties: {} } })
+  const layout = { 'line-cap': 'round', 'line-join': 'round' } as const
+  map.addLayer({
+    id: 'place-route-casing',
+    type: 'line',
+    source: 'place-route',
+    layout,
+    paint: { 'line-color': '#131110', 'line-opacity': 0.35, 'line-width': 5 },
+  })
+  map.addLayer({
+    id: 'place-route-line',
+    type: 'line',
+    source: 'place-route',
+    layout,
+    paint: { 'line-color': ROUTE_COLOR, 'line-opacity': 0.9, 'line-width': 2.5 },
+  })
+  if (!current) return
+  map.addSource('place-current', { type: 'geojson', data: point(current) })
+  map.addLayer({
+    id: 'place-current-ring',
+    type: 'circle',
+    source: 'place-current',
+    paint: { 'circle-radius': 9, 'circle-opacity': 0, 'circle-stroke-color': color, 'circle-stroke-width': 2 },
+  })
+}
+
+/**
+ * Picks a place on a small map with a pin fixed at its center: panning moves
+ * the place under the pin, and a click or tap eases the map to that point.
+ * Two fields beneath show the place to six decimals and take typed or pasted
+ * coordinates. Without WebGL the fields work alone.
+ *
+ * Zoom keeps the center, and the map does not rotate or tilt. MapLibre's
+ * keyboard handler pans the focused map with the arrow keys and zooms with
+ * `+` and `-`. `window.__wosPicker` holds the map for browser tests.
+ */
+export function PlacePicker({
+  initial,
+  center,
+  route,
+  styleUrl,
+  color,
+  canRemove,
+  disabled = false,
+  onChange,
+}: PlacePickerProps) {
+  const containerRef = useRef<HTMLDivElement>(null)
+  const mapRef = useRef<MLMap | null>(null)
+  const latRef = useRef<HTMLInputElement>(null)
+  const [failed, setFailed] = useState(false)
+  const [lat, setLat] = useState(initial ? formatCoordinate(initial[1]) : '')
+  const [lon, setLon] = useState(initial ? formatCoordinate(initial[0]) : '')
+  const ids = { lat: useId(), lon: useId(), latProblem: useId(), lonProblem: useId(), hint: useId() }
+
+  // Two empty fields remove the place, or keep an event without one as it is.
+  const emptyIsNone = canRemove || initial === null
+  const { place, latProblem, lonProblem } = readFields(lat, lon, emptyIsNone)
+
+  const onChangeRef = useRef(onChange)
+  onChangeRef.current = onChange
+  const disabledRef = useRef(disabled)
+  disabledRef.current = disabled
+
+  /** A place from the map: into the fields, and out to the dialog. */
+  const pick = (raw: LonLat): LonLat => {
+    const picked: LonLat = [round6(wrapLon(raw[0])), round6(raw[1])]
+    setLat(formatCoordinate(picked[1]))
+    setLon(formatCoordinate(picked[0]))
+    onChangeRef.current(picked)
+    return picked
+  }
+  const pickRef = useRef(pick)
+  pickRef.current = pick
+
+  /** New field text: out to the dialog, and a valid pair moves the map. */
+  const typed = (nextLat: string, nextLon: string) => {
+    setLat(nextLat)
+    setLon(nextLon)
+    const next = readFields(nextLat, nextLon, emptyIsNone).place
+    onChange(next)
+    if (Array.isArray(next)) mapRef.current?.jumpTo({ center: next })
+  }
+
+  // "37.8024, -122.4058" pasted into either field fills both.
+  const onPaste = (e: ClipboardEvent<HTMLInputElement>) => {
+    const pair = parseLatLonPair(e.clipboardData.getData('text/plain'))
+    if (!pair) return
+    e.preventDefault()
+    typed(formatCoordinate(pair[1]), formatCoordinate(pair[0]))
+  }
+
+  const remove = () => {
+    setLat('')
+    setLon('')
+    onChange(null)
+    // The button goes with the place; the latitude field is where a new one starts.
+    latRef.current?.focus()
+  }
+
+  useEffect(() => {
+    const container = containerRef.current
+    if (!container) return
+    let map: MLMap
+    try {
+      map = new maplibregl.Map({
+        container,
+        style: styleUrl === 'osm' ? OSM_RASTER_STYLE : styleUrl,
+        center: center ?? WORLD,
+        zoom: center ? 15 : 1,
+        attributionControl: { compact: true },
+        locale: { 'Map.Title': MAP_LABEL },
+        dragRotate: false,
+        pitchWithRotate: false,
+        touchPitch: false,
+        boxZoom: false,
+        doubleClickZoom: false,
+        scrollZoom: { around: 'center' },
+        touchZoomRotate: { around: 'center' },
+      })
+    } catch {
+      setFailed(true)
+      return
+    }
+    map.keyboard.disableRotation()
+    map.touchZoomRotate.disableRotation()
+    mapRef.current = map
+    ;(window as unknown as { __wosPicker?: unknown }).__wosPicker = { map }
+
+    let styleLoaded = false
+    let fellBack = styleUrl === 'osm'
+    map.on('style.load', () => {
+      styleLoaded = true
+      flattenBuildings(map)
+      addPickerLayers(map, route, initial, color)
+    })
+    // The style unreachable before it loads: the raster style, once.
+    map.on('error', () => {
+      if (!styleLoaded && !fellBack) {
+        fellBack = true
+        map.setStyle(OSM_RASTER_STYLE)
+      }
+    })
+    // The owner's own moves carry the input event; the picker's jumps and eases do not.
+    map.on('moveend', (e: { originalEvent?: unknown }) => {
+      if (!e.originalEvent || disabledRef.current) return
+      const { lng, lat: centerLat } = map.getCenter()
+      pickRef.current([lng, centerLat])
+    })
+    map.on('click', (e: { lngLat: { lng: number; lat: number } }) => {
+      if (disabledRef.current) return
+      const picked = pickRef.current([e.lngLat.lng, e.lngLat.lat])
+      map.easeTo({ center: picked, duration: 300 })
+    })
+
+    return () => {
+      mapRef.current = null
+      delete (window as unknown as { __wosPicker?: unknown }).__wosPicker
+      map.remove()
+    }
+    // One map per dialog: it opens where the dialog opened.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  const mapClass = ['place-map', failed && 'is-failed', disabled && 'is-disabled'].filter(Boolean).join(' ')
+  return (
+    <div className="place-picker">
+      <div className={mapClass} style={{ '--pin-color': color } as CSSProperties}>
+        <div ref={containerRef} className="place-map-canvas" />
+        {!failed && place !== null && (
+          <svg className="place-pin" aria-hidden="true" viewBox="0 0 24 36" width="24" height="36">
+            <path d="M12 1C5.9 1 1 5.9 1 12c0 8.3 11 23 11 23s11-14.7 11-23C23 5.9 18.1 1 12 1z" />
+            <circle cx="12" cy="12" r="4" />
+          </svg>
+        )}
+        {failed && <p className="place-fallback">{NO_MAP}</p>}
+      </div>
+      <div className="place-fields">
+        <div className="place-field">
+          <label htmlFor={ids.lat} className="dialog-label">
+            Latitude
+          </label>
+          <input
+            ref={latRef}
+            id={ids.lat}
+            type="text"
+            value={lat}
+            autoComplete="off"
+            spellCheck={false}
+            disabled={disabled}
+            aria-invalid={latProblem ? true : undefined}
+            aria-describedby={latProblem ? ids.latProblem : undefined}
+            onChange={(e) => typed(e.target.value, lon)}
+            onPaste={onPaste}
+          />
+        </div>
+        <div className="place-field">
+          <label htmlFor={ids.lon} className="dialog-label">
+            Longitude
+          </label>
+          <input
+            id={ids.lon}
+            type="text"
+            value={lon}
+            autoComplete="off"
+            spellCheck={false}
+            disabled={disabled}
+            aria-invalid={lonProblem ? true : undefined}
+            aria-describedby={lonProblem ? ids.lonProblem : undefined}
+            onChange={(e) => typed(lat, e.target.value)}
+            onPaste={onPaste}
+          />
+        </div>
+      </div>
+      {latProblem && (
+        <p id={ids.latProblem} className="composer-error">
+          {latProblem}
+        </p>
+      )}
+      {lonProblem && (
+        <p id={ids.lonProblem} className="composer-error">
+          {lonProblem}
+        </p>
+      )}
+      {place === null && <p className="dialog-hint">{NO_PLACE}</p>}
+      {canRemove && place !== null && (
+        <div className="place-remove">
+          <button type="button" disabled={disabled} aria-describedby={ids.hint} onClick={remove}>
+            Remove place
+          </button>
+          <p id={ids.hint} className="dialog-hint">
+            {REMOVE_HINT}
+          </p>
+        </div>
+      )}
+    </div>
+  )
+}

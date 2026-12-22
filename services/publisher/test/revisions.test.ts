@@ -249,6 +249,44 @@ describe('edits and deletes on a published trip', () => {
   })
 })
 
+describe('a bot reply to a deleted question', () => {
+  // the photo asks @bot, and the reply comes ten minutes later
+  const asked = (): Envelope[] => [
+    ...seed().map((env) => (env.eventId === eid(4) ? { ...env, text: '@bot what bird is this?' } : env)),
+    makeEnvelope({ eventId: eid(8), type: 'bot_reply', tripId: TRIP, text: 'A herring gull.', createdAt: at(90), meta: { replyTo: eid(4) } }),
+  ]
+  const ids = (page: { events: { id: string }[] }) => page.events.map((event) => event.id)
+
+  it('leaves the page with its question while the graph still has both', async () => {
+    const writer = memoryWebWriter()
+    const revisions = createMemoryRevisionStore()
+    const stale = () => buildSnapshotFromEnvelopes(TRIP, asked())
+    await publishTrip(TRIP, portsFor(writer, stale(), revisions))
+    expect(pageOf(writer).events.find((event) => event.id === eid(8))?.replyTo).toBe(eid(4))
+
+    await revisions.record(del(eid(4)))
+    await publishTrip(TRIP, portsFor(writer, stale(), revisions))
+    const page = pageOf(writer)
+    expect(ids(page)).not.toContain(eid(4))
+    expect(ids(page)).not.toContain(eid(8))
+    expect(page.trip.stats.events).toBe(asked().length - 2)
+  })
+
+  it('stays when its question was only edited', async () => {
+    const writer = memoryWebWriter()
+    const revisions = createMemoryRevisionStore()
+    await revisions.record(edit(eid(4), '@bot which gull is this?'))
+    await publishTrip(TRIP, portsFor(writer, buildSnapshotFromEnvelopes(TRIP, asked()), revisions))
+    expect(ids(pageOf(writer))).toEqual(expect.arrayContaining([eid(4), eid(8)]))
+  })
+
+  it('the archive alone gives the same page', async () => {
+    const snapshot = await archiveOf([...asked(), del(eid(4))]).load(TRIP)
+    expect(ids(snapshot)).not.toContain(eid(8))
+    expect(snapshot.totalEvents).toBe(asked().length - 2)
+  })
+})
+
 describe('a build starts over', () => {
   const place = { lat: 44.3, lon: -68.2 }
   const builds = async (...states: Partial<EventRevision>[]) => {
@@ -492,5 +530,34 @@ describe('edits and deletes on the atlas', () => {
       del(eid(22), null),
     ])
     expect(rows.map((row) => row.text)).toEqual(['better'])
+  })
+
+  describe('a stray reply to a deleted question', () => {
+    const asking = [
+      makeEnvelope({ eventId: eid(23), type: 'note', text: '@bot where am I?', createdAt: at(10) }),
+      makeEnvelope({ eventId: eid(24), type: 'bot_reply', text: 'On the pier.', createdAt: at(11), meta: { replyTo: eid(23) } }),
+    ]
+    const atlasIds = (writer: MemoryWebWriter) =>
+      atlasSchema.parse(writer.files.get('atlas/data.json')).strays.map((stray) => stray.eventId)
+
+    it('leaves the atlas with its question while the graph still has both', async () => {
+      const writer = memoryWebWriter()
+      const revisions = createMemoryRevisionStore()
+      const ports = {
+        ...portsFor(writer, staleSnapshot(), revisions),
+        strays: { loadStrays: async () => strayEventsFromEnvelopes([...strays, ...asking]) },
+      }
+      await publishAtlasStrays(ports)
+      expect(atlasIds(writer)).toEqual([eid(21), eid(22), eid(23), eid(24)])
+
+      await revisions.record(del(eid(23), null))
+      await publishAtlasStrays(ports)
+      expect(atlasIds(writer)).toEqual([eid(21), eid(22)])
+    })
+
+    it('the archive alone gives the same strays', () => {
+      const rows = strayEventsFromEnvelopes([...strays, ...asking, del(eid(23), null)])
+      expect(rows.map((row) => row.id)).toEqual([eid(21), eid(22)])
+    })
   })
 })

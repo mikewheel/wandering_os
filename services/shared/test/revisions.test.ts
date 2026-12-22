@@ -10,7 +10,10 @@ import {
   envelopeSchema,
   isBotEvent,
   isRevision,
+  questionOf,
+  revisionFor,
   revisionOf,
+  withQuestionDelete,
   type Envelope,
   type JsonValue,
 } from '../src/index.js'
@@ -259,6 +262,71 @@ describe('applyRevisions (rebuilding from the archive)', () => {
         applyRevisions([...trip1, edit('fixed'), del(), tripDelete('trip-1'), tripDelete('trip-1')]),
       ).toEqual([])
     })
+  })
+
+  describe('a bot reply to a deleted question', () => {
+    const question = event({ eventId: TARGET, text: '@bot what bird is this?' })
+    const reply = (over: Partial<Envelope> = {}): Envelope =>
+      event({ type: 'bot_reply', text: 'A heron.', meta: { replyTo: TARGET }, ...over })
+    const answer = reply()
+
+    it('drops the reply with its question, whichever of the reply and the delete came first', () => {
+      expect(applyRevisions([question, answer, other, del()])).toEqual([other])
+      expect(applyRevisions([question, del(), answer, other])).toEqual([other])
+      expect(applyRevisions([del(), answer, question, other])).toEqual([other])
+    })
+
+    it('drops the reply to an untripped question', () => {
+      const untripped = [
+        event({ eventId: TARGET, tripId: null, text: '@bot where am I?' }),
+        reply({ tripId: null }),
+        del({ tripId: null }),
+      ]
+      expect(applyRevisions(untripped)).toEqual([])
+    })
+
+    it('keeps a reply whose question was only edited, and the replies to other questions', () => {
+      const elsewhere = reply({ meta: { replyTo: OTHER } })
+      const kept = applyRevisions([question, answer, other, elsewhere, edit('@bot what is this?')])
+      expect(kept.map((env) => env.eventId)).toEqual([TARGET, answer.eventId, OTHER, elsewhere.eventId])
+    })
+
+    it('finds the question whatever the case of meta.replyTo, and tolerates a repeated delete', () => {
+      expect(applyRevisions([question, reply({ meta: { replyTo: TARGET.toUpperCase() } }), del(), del()])).toEqual(
+        [],
+      )
+    })
+
+    it('reads meta.replyTo on a bot reply only', () => {
+      const note = event({ text: 'see above', meta: { replyTo: TARGET } })
+      expect(applyRevisions([question, note, del()])).toEqual([note])
+    })
+  })
+})
+
+describe('the reply rule, for consumers that read revisions from the ledger', () => {
+  const deleted = { deleted: true }
+
+  it('names the question of a bot reply only, lowercased as revisions are keyed', () => {
+    expect(questionOf('bot_reply', TARGET.toUpperCase())).toBe(TARGET)
+    expect(questionOf('note', TARGET)).toBeUndefined()
+    expect(questionOf('bot_reply', undefined)).toBeUndefined()
+    expect(questionOf('bot_reply', 42)).toBeUndefined()
+  })
+
+  it("adds the question's delete to the reply's own revision and nothing else of it", () => {
+    expect(withQuestionDelete(undefined, undefined)).toBeUndefined()
+    expect(withQuestionDelete(undefined, deleted)).toEqual(deleted)
+    expect(withQuestionDelete({ deleted: false, text: 'kept' }, deleted)).toEqual({ deleted: true, text: 'kept' })
+    const own = { deleted: false, text: 'own' }
+    expect(withQuestionDelete(own, { deleted: false, text: 'the question, edited' })).toBe(own)
+  })
+
+  it('looks up both in merged revisions keyed by lowercased eventId', () => {
+    const revisions = new Map([[TARGET, deleted]])
+    expect(revisionFor(revisions, { eventId: OTHER, type: 'bot_reply', replyTo: TARGET })).toEqual(deleted)
+    expect(revisionFor(revisions, { eventId: TARGET.toUpperCase(), type: 'note' })).toEqual(deleted)
+    expect(revisionFor(revisions, { eventId: OTHER, type: 'note', replyTo: TARGET })).toBeUndefined()
   })
 })
 

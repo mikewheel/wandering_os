@@ -164,6 +164,13 @@ describe('node properties (PRD §6.1)', () => {
     expect('gapStart' in nodePropsFor(base)).toBe(false)
   })
 
+  it('a bot reply names its question, lowercased as revisions are keyed', () => {
+    const reply = { ...base, type: 'bot_reply' as const, meta: { replyTo: '0197D2A6-0000-4000-8000-00000000000A' } }
+    expect(nodePropsFor(reply).replyTo).toBe('0197d2a6-0000-4000-8000-00000000000a')
+    expect('replyTo' in nodePropsFor({ ...reply, meta: { replyTo: 42 } })).toBe(false)
+    expect('replyTo' in nodePropsFor({ ...base, meta: { replyTo: reply.meta.replyTo } })).toBe(false)
+  })
+
   it('stay nodes carry durationMin', () => {
     const stay = {
       ...base,
