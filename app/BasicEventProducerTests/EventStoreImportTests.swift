@@ -1,3 +1,4 @@
+import SwiftData
 import XCTest
 @testable import BasicEventProducer
 
@@ -69,7 +70,18 @@ final class EventStoreImportTests: XCTestCase {
         }
         XCTAssertTrue(events[0] === events[1], "the second create finds the first")
         XCTAssertEqual(fixture.allEvents.count, 1)
-        XCTAssertFalse(store.context.hasChanges, "saved once at the end")
+        XCTAssertFalse(store.context.hasChanges, "saved at the end")
+    }
+
+    func testEventsCreatedUnderOneSaveAreWrittenOnce() {
+        let saves = SaveCounter(of: store.context)
+        store.savingOnce {
+            for _ in 0..<3 { store.create(type: .locationStream) }
+        }
+        XCTAssertEqual(saves.count, 1)
+
+        store.create(type: .locationStream)
+        XCTAssertEqual(saves.count, 2, "a create on its own saves at once")
     }
 
     // MARK: The phone's own fixes
@@ -84,5 +96,20 @@ final class EventStoreImportTests: XCTestCase {
         store.create(type: .locationStream, createdAt: start + 200)
 
         XCTAssertEqual(store.phoneFixTimes(from: start, to: start + 120), [start, start + 60])
+    }
+}
+
+/// Counts the saves of one model context.
+private final class SaveCounter {
+    private(set) var count = 0
+    private var observer: NSObjectProtocol?
+
+    init(of context: ModelContext) {
+        observer = NotificationCenter.default.addObserver(forName: ModelContext.didSave, object: context,
+                                                          queue: nil) { [unowned self] _ in self.count += 1 }
+    }
+
+    deinit {
+        if let observer { NotificationCenter.default.removeObserver(observer) }
     }
 }
