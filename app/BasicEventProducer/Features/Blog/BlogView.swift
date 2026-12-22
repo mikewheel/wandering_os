@@ -64,8 +64,15 @@ struct LiveBadge: View {
 struct BlogWebView: UIViewRepresentable {
     let url: URL
 
+    /// Videos on the page play inside their card; an iPhone's default is full screen.
+    static func makeWebView() -> WKWebView {
+        let configuration = WKWebViewConfiguration()
+        configuration.allowsInlineMediaPlayback = true
+        return WKWebView(frame: .zero, configuration: configuration)
+    }
+
     func makeUIView(context: Context) -> WKWebView {
-        let webView = WKWebView()
+        let webView = Self.makeWebView()
         webView.allowsBackForwardNavigationGestures = true
         webView.navigationDelegate = context.coordinator
 
