@@ -18,8 +18,10 @@ export {
 } from './markers.js'
 export {
   DEFAULT_DEBOUNCE_SEC,
+  FLUSH_PENDING_EVENT,
   createLivePublisherHandler,
   debounceSecFromEnv,
+  type InvocationContext,
   type LivePublisherDeps,
 } from './live.js'
 export { depsFromEnv, handler } from './handler.js'

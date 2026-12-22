@@ -28,6 +28,41 @@ export const DEFAULT_DEBOUNCE_SEC = 45
 /** Only whitelisted types can change the atlas — others never schedule work. */
 const PUBLISHED_TYPE_SET = new Set<string>(PUBLISHED_EVENT_TYPES)
 
+/**
+ * A tick: the input of the schedule's rule, and of a tick run by hand with
+ * `aws lambda invoke --payload '{"wos":"flush-pending"}'`.
+ */
+export const FLUSH_PENDING_EVENT = { wos: 'flush-pending' } as const
+
+/** The part of the Lambda context a tick reads. */
+export interface InvocationContext {
+  getRemainingTimeInMillis(): number
+}
+
+/** The shortest and the longest wait before a tick attempts a claimed page again. */
+const MIN_RETRY_MS = 60_000
+const MAX_RETRY_MS = 6 * 60 * 60_000
+
+type KafkaBatch = Parameters<typeof decodeKafkaEvent>[0]
+
+const isFlushTick = (event: unknown): boolean =>
+  typeof event === 'object' &&
+  event !== null &&
+  (event as { wos?: unknown }).wos === FLUSH_PENDING_EVENT.wos
+
+const isKafkaBatch = (event: unknown): event is KafkaBatch => {
+  if (typeof event !== 'object' || event === null) return false
+  const { records } = event as { records?: unknown }
+  return typeof records === 'object' && records !== null && !Array.isArray(records)
+}
+
+/** What an unknown event looks like, without its values. */
+const shapeOf = (event: unknown): string => {
+  if (event === null) return 'null'
+  if (typeof event !== 'object') return typeof event
+  return `keys: ${Object.keys(event).slice(0, 10).join(', ') || 'none'}`
+}
+
 export function debounceSecFromEnv(
   env: Record<string, string | undefined> = process.env,
 ): number {
@@ -65,6 +100,7 @@ interface TouchedTrip {
 }
 
 interface Rebuild {
+  trigger: 'kafka' | 'schedule'
   /** `rev` of the marker the rebuild started from */
   rev: number
   /** start of the rebuild, which becomes `lastPublishedAt` */
@@ -85,11 +121,12 @@ interface TripRebuild extends Rebuild {
 const iso = (ms: number): string => new Date(ms).toISOString()
 
 /**
- * The live path (PRD §9.3): one consumer function (group
- * `wos-live-publisher-graphed`) on `wos.graphed.v1`, where the graph-writer
- * forwards each `wos.events.v1` and `wos.derived.v1` record unchanged once it
- * is in the graph. A page therefore never renders without the events that
- * triggered it.
+ * The live path (PRD §9.3). The function has two triggers:
+ * - Kafka batches from `wos.graphed.v1` (group `wos-live-publisher-graphed`),
+ *   where the graph-writer forwards each `wos.events.v1` and `wos.derived.v1`
+ *   record unchanged once it is in the graph. A page therefore never renders
+ *   without the events that triggered it.
+ * - A tick of the one-minute schedule, `FLUSH_PENDING_EVENT`.
  *
  * Per batch, each trip touched gets `data.json` and `live.json` rebuilt
  * through the publisher core, zone scrub included. Untripped envelopes of
@@ -98,22 +135,30 @@ const iso = (ms: number): string => new Date(ms).toISOString()
  *
  * Debounce: a batch that arrives within `debounceSec` of the page's last
  * rebuild is skipped, and the skip is recorded on the page's marker as
- * `pendingSince`. A batch flushes a pending homepage at its end once the
- * window has passed. These bypass the debounce:
+ * `pendingSince`. A tick rebuilds every pending page whose window has passed,
+ * and a batch does the same for the homepage at its end. These bypass the
+ * debounce:
  * - trip_start and trip_end; trip_end rebuilds with status `archived`.
  * - event_edit and event_delete, for trips and strays: removed content
  *   leaves the page at once.
  * - a stay, which is added to the page directly; the last one of a trip
  *   arrives seconds after trip_end.
  *
- * Two rebuilds of one page can overlap: batches from different partitions
- * both rewrite the strays. A rebuild therefore records its page as current
- * only if the marker's `rev` is unchanged since it read the marker. A lost
- * write leaves the page pending.
+ * Two rebuilds of one page can overlap: a tick and a batch, or batches from
+ * different partitions that both rewrite the strays. The one that loaded its
+ * data first can write its page last. A rebuild therefore records its page as
+ * current only if the marker's `rev` is unchanged since it read the marker.
+ * A lost write leaves the page pending for a later tick.
+ *
+ * A tick claims a page before it rebuilds it. The claim sets `retryAt`, and
+ * ticks leave the page alone until then. A rebuild that throws is logged as
+ * `flush failed` and keeps its claim, so a page that cannot be rebuilt is
+ * attempted at growing intervals, up to six hours. Batches ignore `retryAt`.
  *
  * Idempotency (§5.5): a rebuild overwrites the same keys from the source of
- * truth. A redelivered batch lands inside the window and is skipped, or
- * rewrites identical content.
+ * truth. A redelivered batch lands inside the window and is skipped, which
+ * costs one identical rebuild on a tick, or rewrites identical content. A
+ * tick delivered twice finds the page rebuilt or claimed the second time.
  */
 export function createLivePublisherHandler(deps: LivePublisherDeps) {
   const log = deps.log ?? defaultLog
@@ -166,18 +211,20 @@ export function createLivePublisherHandler(deps: LivePublisherDeps) {
     if (!stored) {
       await deps.markers.markPending({ tripId }, at, endedAt ? { endedAt } : undefined)
       if (stats && job.statsAreNew) await deps.markers.mergeStats(tripId, stats)
-      log.info('rebuild left pending', { tripId })
+      log.info('rebuild left pending', { tripId, trigger: job.trigger })
     }
 
     if (result.status === 'hidden') {
       log.info('hidden — takedown enforced, no page regenerated', {
         tripId,
+        trigger: job.trigger,
         deletedObjects: result.deletedObjects,
       })
       return
     }
     log.info('regenerated', {
       tripId,
+      trigger: job.trigger,
       status: result.status,
       headEventId: result.headEventId,
       events: result.events,
@@ -198,13 +245,66 @@ export function createLivePublisherHandler(deps: LivePublisherDeps) {
     const at = iso(job.nowMs)
     if (!(await deps.markers.putIfUnchanged(ATLAS_MARKER, { lastPublishedAt: at }, job.rev))) {
       await deps.markers.markPending(ATLAS_MARKER, at)
-      log.info('rebuild left pending', { page: 'atlas' })
+      log.info('rebuild left pending', { page: 'atlas', trigger: job.trigger })
     }
-    log.info('atlas strays regenerated', result)
+    log.info('atlas strays regenerated', { trigger: job.trigger, ...result })
   }
 
-  return async (event: unknown): Promise<void> => {
-    const records = decodeKafkaEvent(event as Parameters<typeof decodeKafkaEvent>[0])
+  /**
+   * One tick: rebuilds every pending page whose debounce window has passed.
+   * With nothing pending it is one index query.
+   */
+  const flushPending = async (context?: InvocationContext): Promise<void> => {
+    for (const key of await deps.markers.listPending()) {
+      // The index can trail the table, so the row decides.
+      const marker = await deps.markers.get(key)
+      const nowMs = now().getTime()
+      if (marker?.pendingSince === undefined) continue
+      if (ageInsideWindow(marker, nowMs) !== undefined) continue
+      if (marker.retryAt !== undefined && Date.parse(marker.retryAt) > nowMs) continue
+
+      // The claim lasts as long as the page has been pending, within the two
+      // bounds, so the wait doubles with each failed attempt. It also lasts
+      // as long as this invocation can still run, so the next tick leaves a
+      // rebuild in progress alone.
+      const pendingMs = nowMs - Date.parse(marker.pendingSince)
+      const waitMs = Math.max(
+        Math.min(Math.max(pendingMs, MIN_RETRY_MS), MAX_RETRY_MS),
+        context?.getRemainingTimeInMillis() ?? 0,
+      )
+      const retryAt = iso(nowMs + waitMs)
+      const rev = await deps.markers.claimFlush(key, retryAt, marker.rev ?? 0)
+      if (rev === false) continue // another writer changed the row first
+
+      try {
+        if ('tripId' in key) {
+          await rebuildTrip(key.tripId, {
+            trigger: 'schedule',
+            rev,
+            nowMs,
+            endedAt: marker.endedAt,
+            stats: marker.stats,
+          })
+        } else {
+          await rebuildStrays({ trigger: 'schedule', rev, nowMs })
+        }
+      } catch (err) {
+        // The row keeps its claim: the next attempt comes after `retryAt`.
+        log.error('flush failed', {
+          ...('tripId' in key ? { tripId: key.tripId } : { page: 'atlas' }),
+          retryAt,
+          err,
+        })
+      }
+    }
+  }
+
+  return async (event: unknown, context?: InvocationContext): Promise<void> => {
+    if (isFlushTick(event)) return flushPending(context)
+    if (!isKafkaBatch(event)) {
+      throw new Error(`neither a Kafka batch nor a flush tick (${shapeOf(event)})`)
+    }
+    const records = decodeKafkaEvent(event)
     const touched = new Map<string, TouchedTrip>()
     const atlas = { touched: false, revised: false, deleted: [] as string[] }
     const touch = (tripId: string): TouchedTrip => {
@@ -279,6 +379,7 @@ export function createLivePublisherHandler(deps: LivePublisherDeps) {
       }
 
       await rebuildTrip(tripId, {
+        trigger: 'kafka',
         rev: marker.rev ?? 0,
         nowMs,
         endedAt: entry.endedAt ?? marker.endedAt,
@@ -302,7 +403,12 @@ export function createLivePublisherHandler(deps: LivePublisherDeps) {
         if (atlas.touched) await deps.markers.markPending(ATLAS_MARKER, iso(nowMs))
         log.info('atlas debounced', { ageSec, debounceSec: deps.debounceSec })
       } else {
-        await rebuildStrays({ rev: atlasMarker.rev ?? 0, nowMs, deleted: atlas.deleted })
+        await rebuildStrays({
+          trigger: 'kafka',
+          rev: atlasMarker.rev ?? 0,
+          nowMs,
+          deleted: atlas.deleted,
+        })
       }
     }
   }

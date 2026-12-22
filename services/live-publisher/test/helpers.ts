@@ -82,6 +82,10 @@ export interface FakeWorld {
   invalidations: { path: string; reference: string }[]
   /** the handler's log lines, parsed */
   logs: { level: string; msg: string; [field: string]: unknown }[]
+  /** what the handler loaded: the trip id of each trip load, and the count of stray loads */
+  loads: { trips: string[]; strays: number }
+  /** loads that reject, as when neither the graph nor the archive answers */
+  broken: { trips: Set<string>; strays: boolean }
   /**
    * Runs `fn` once, inside the next trip or stray load, after that load has
    * taken its snapshot of `store`: whatever `fn` does overlaps the rebuild.
@@ -159,9 +163,13 @@ export function fakeWorld(options: {
     duringLoad = undefined
     if (fn) await fn()
   }
+  const loads: FakeWorld['loads'] = { trips: [], strays: 0 }
+  const broken: FakeWorld['broken'] = { trips: new Set(), strays: false }
   const publish: PublishPorts = {
     source: {
       load: async (tripId) => {
+        loads.trips.push(tripId)
+        if (broken.trips.has(tripId)) throw new Error(`no source could load ${tripId}`)
         const snapshot = buildSnapshotFromEnvelopes(tripId, store)
         await interrupt()
         return snapshot
@@ -184,6 +192,8 @@ export function fakeWorld(options: {
     publish,
     strays: {
       loadStrays: async () => {
+        loads.strays += 1
+        if (broken.strays) throw new Error('no source could load the strays')
         const rows = strayEventsFromEnvelopes(store)
         await interrupt()
         return rows
@@ -208,6 +218,8 @@ export function fakeWorld(options: {
     revisions,
     invalidations,
     logs,
+    loads,
+    broken,
     duringNextLoad: (fn) => {
       duringLoad = fn
     },
