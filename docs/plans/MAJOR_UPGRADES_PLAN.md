@@ -4,21 +4,13 @@ Packages and runtimes whose next major version the current version ranges do not
 
 | Upgrade | From → to | Trial result | Work | Risk |
 |---|---|---|---|---|
-| [TypeScript](#typescript-7) | 6.0 → 7.1 | Typecheck passes in every workspace | Change one version range | Low |
 | [`@aws-crypto/sha256-js`](#smaller-libraries) | 5.2 → 6.0 | 139 shared tests pass | Change one version range | Low |
 | [jsdom](#smaller-libraries) | 29 → 31 | 187 web tests pass | Change one version range | Low |
 | [Lambda runtime and CI](#nodejs-24-on-lambda-and-in-ci) | Node 22 → 24 | 54 infra tests and `cdk synth` pass, 14 functions on `nodejs24.x` | Replace the runtime and the esbuild target in four stacks, and the Node version in five workflows | Low |
 | [MapLibre GL](#maplibre-gl-6) | 5.24 → 6.23 | Tests pass. Typecheck and build fail: the package has no default export | Change two imports, then check both maps by eye | Medium |
 | [Flink on MSF](#flink-2) | 1.20 → 2.3 | The Flink tests pass on 2.3.0. On a local 2.3.0 cluster the job runs and a 1.20 savepoint restores | Change the versions in Gradle and the stack, the restart metric of the live smoke and the docs, then run three workflows in one sitting. Afterwards 1.20 cannot read the saved state. | Medium |
 
-The first four can ship together. MapLibre and Flink each need their own change and a manual check.
-
-## TypeScript 7
-
-TypeScript 7 is the compiler rewritten in Go. The project uses `tsc` only for `--noEmit` typechecks: Vitest, Vite, esbuild and tsx compile with esbuild. Nothing in the repository imports the `typescript` package.
-
-1. Set `"typescript": "^7.1.2"` in the root [package.json](../../package.json).
-2. Run `npm run typecheck --workspaces`.
+MapLibre and Flink each need their own change and a manual check.
 
 ## Smaller libraries
 
