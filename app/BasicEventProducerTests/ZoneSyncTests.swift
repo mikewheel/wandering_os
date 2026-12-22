@@ -61,6 +61,56 @@ final class ZoneSyncTests: XCTestCase {
         XCTAssertEqual(merged.first?.maskTo, theirs.maskTo)
     }
 
+    // MARK: The boundary merges as one unit
+
+    /// The zone redrawn on another device: a ring with a new pin and radius.
+    private func redrawn(_ zone: PrivacyZone) -> PrivacyZone {
+        var theirs = zone
+        theirs.center = .init(lat: 35.01, lon: 139.01)
+        theirs.polygon = [[139.0, 35.0], [139.02, 35.0], [139.02, 35.02], [139.0, 35.02]]
+        theirs.radiusM = 1600
+        return theirs
+    }
+
+    func testABoundaryChangedOnBothSidesIsThePhonesWholeBoundary() {
+        var sync = synced([zone("a")])
+        let mine = zone("a", radiusM: 600)
+        sync.recordSave(of: mine, replacing: zone("a"))
+        var theirs = redrawn(zone("a"))
+        theirs.name = "Renamed elsewhere"
+
+        let merged = sync.merge(server: [theirs], version: 2, from: url, into: [mine])
+        XCTAssertEqual(merged.first?.radiusM, 600)
+        XCTAssertEqual(merged.first?.center, mine.center, "the pin goes with the radius")
+        XCTAssertNil(merged.first?.polygon, "their ring does not stay with this radius")
+        XCTAssertEqual(merged.first?.name, "Renamed elsewhere")
+    }
+
+    func testARenameHereKeepsTheirWholeBoundary() {
+        var sync = synced([zone("a")])
+        let mine = zone("a", name: "Ryokan")
+        sync.recordSave(of: mine, replacing: zone("a"))
+        let theirs = redrawn(zone("a"))
+
+        let merged = sync.merge(server: [theirs], version: 2, from: url, into: [mine])
+        var expected = theirs
+        expected.name = "Ryokan"
+        XCTAssertEqual(merged, [expected])
+    }
+
+    func testADecoySetHereRidesOnTheirBoundary() {
+        var sync = synced([zone("a")])
+        var mine = zone("a")
+        mine.maskTo = .init(lat: 35.005, lon: 139.005, name: "Station")
+        sync.recordSave(of: mine, replacing: zone("a"))
+        let theirs = redrawn(zone("a"))
+
+        let merged = sync.merge(server: [theirs], version: 2, from: url, into: [mine])
+        var expected = theirs
+        expected.maskTo = mine.maskTo
+        XCTAssertEqual(merged, [expected])
+    }
+
     func testTheOldestBaseIsKeptAcrossSeveralEdits() {
         var sync = synced([zone("a")])
         let first = zone("a", name: "Ryokan")

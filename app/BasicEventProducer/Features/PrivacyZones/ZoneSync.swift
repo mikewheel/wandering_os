@@ -145,16 +145,22 @@ struct ZoneSync: Codable, Equatable {
 }
 
 extension PrivacyZone {
-    /// The server's copy with the fields changed here since `base`. Without a
+    /// The server's copy with the parts changed here since `base`. Without a
     /// base the zone was created here and this copy stands.
+    ///
+    /// The parts are the name, the kind, the boundary (`center`, `radiusM` and
+    /// `polygon` together) and the decoy. A boundary is taken whole, because a
+    /// radius from one device and a ring from another make a shape nobody drew.
     func rebased(from base: PrivacyZone?, onto server: PrivacyZone) -> PrivacyZone {
         guard let base else { return self }
         var result = server
         if name != base.name { result.name = name }
-        if center != base.center { result.center = center }
-        if radiusM != base.radiusM { result.radiusM = radiusM }
         if kind != base.kind { result.kind = kind }
-        if polygon != base.polygon { result.polygon = polygon }
+        if center != base.center || radiusM != base.radiusM || polygon != base.polygon {
+            result.center = center
+            result.radiusM = radiusM
+            result.polygon = polygon
+        }
         if maskTo != base.maskTo { result.maskTo = maskTo }
         return result
     }
