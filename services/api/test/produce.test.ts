@@ -20,6 +20,7 @@ import { DynamoDBClient } from '@aws-sdk/client-dynamodb'
 import { hashToken, isSeq, type Envelope, type TokenEntry } from '@wos/shared'
 import { createProduceHandler, type ProduceDeps } from '../src/produce.js'
 import { apiEvent, multipartBody, parseBody, readFixture } from './helpers.js'
+import { REQUEST_ID_HEADER, childLogger, createLogger, mintToken } from '@wos/shared'
 
 const s3Mock = mockClient(S3Client)
 const ddbMock = mockClient(DynamoDBDocumentClient)
@@ -1090,5 +1091,435 @@ describe('malformed requests → actionable 4xx (rendered verbatim in the app)',
     const result = await handler(post(body))
     expect(result.statusCode).toBe(400)
     expect(typeof parseBody(result).error).toBe('string')
+  })
+})
+
+describe('log lines and the request id (docs/OBSERVABILITY.md)', () => {
+  const REQUEST_ID = 'Ix2rChLRIAMEZIw='
+  const IP = '203.0.113.77'
+  const AGENT = 'BasicEventProducer/42 CFNetwork/3826 Darwin/25.0.0'
+  type Line = Record<string, unknown>
+
+  const capture = (sink?: () => void) => {
+    const lines: Line[] = []
+    const log = createLogger('produce', (line) => {
+      sink?.()
+      lines.push(JSON.parse(line) as Line)
+    })
+    return { lines, log }
+  }
+
+  /** A request as API Gateway delivers it: a request id, the caller's address and user agent. */
+  const traced = (body: Buffer, token: string = OWNER, requestId: string | null = REQUEST_ID) => {
+    const event = post(body, token)
+    event.headers = { ...event.headers, 'user-agent': AGENT, 'x-forwarded-for': IP }
+    event.requestContext = {
+      ...event.requestContext,
+      requestId: (requestId ?? undefined) as string,
+      http: { ...event.requestContext.http, sourceIp: IP, userAgent: AGENT },
+    }
+    return event
+  }
+
+  const item = (n: number, over: Partial<Envelope> = {}): Envelope => ({
+    schema: 1,
+    eventId: `0197d2a6-bbbb-4bbb-8ccc-00000000000${n}`,
+    type: 'location',
+    createdAt: `2026-07-04T16:00:0${n}.000Z`,
+    tzOffsetMin: -420,
+    tripId: 'trip-7',
+    streamSessionId: null,
+    text: null,
+    meta: { lat: 37.78392406041985, lon: -122.40103469417318, device: { idfv: 'D1A2B3C4-E5F6' } },
+    ...over,
+  })
+  const single = (envelope: unknown) =>
+    multipartBody(boundary, [{ name: 'event', data: JSON.stringify(envelope) }])
+  const batch = (envelopes: unknown[]) =>
+    multipartBody(boundary, [{ name: 'events', data: JSON.stringify(envelopes) }])
+
+  const SECRET_KEYS =
+    /^(authorization|token|bearer|headers|body|text|meta|metadata|device|idfv|sourceip|ip|useragent|lat|lon|latitude|longitude|alt|altitude)$/i
+  /** Every text value under metadata.device in the v0.1.0 fixtures sent below: model, OS, app version, … */
+  const DEVICE_VALUES = ['legacy-note.json', 'legacy-location.json', 'legacy-photo.json'].flatMap(
+    (name) => {
+      const fixture = JSON.parse(readFixture(name)) as { metadata: { device: object } }
+      return Object.values(fixture.metadata.device).filter((v): v is string => typeof v === 'string')
+    },
+  )
+  const SECRET_VALUES = [
+    ...[OWNER, FRIEND, 'bearer', IP, AGENT, 'D1A2B3C4-E5F6', 'Moscone', '37.78', '-122.40'],
+    ...DEVICE_VALUES,
+  ]
+  /**
+   * The logger's timestamp on every line. Its digits can spell a secret value:
+   * 14:30:26.540 holds the fixtures' OS version, 26.5.
+   */
+  const STAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/
+
+  /** Every way a line can carry something the logs must not hold. */
+  const leaks = (value: unknown, path = ''): string[] => {
+    if (typeof value === 'number') {
+      return Number.isInteger(value) ? [] : [`${path}: fractional number, coordinate-shaped`]
+    }
+    if (typeof value === 'string') {
+      if (path === 'time' && STAMP.test(value)) return []
+      const found = SECRET_VALUES.filter((secret) => value.toLowerCase().includes(secret.toLowerCase()))
+      if (/^[A-Za-z0-9_-]{40,}$/.test(value)) found.push('token-shaped')
+      return found.map((secret) => `${path}: ${secret}`)
+    }
+    if (Array.isArray(value)) return value.flatMap((v, i) => leaks(v, `${path}[${i}]`))
+    if (typeof value === 'object' && value !== null) {
+      return Object.entries(value).flatMap(([key, v]) => [
+        ...(path !== '' ? [`${path}.${key}: nested object`] : []),
+        ...(SECRET_KEYS.test(key) ? [`${path}${key}: secret key`] : []),
+        ...leaks(v, path === '' ? key : `${path}.${key}`),
+      ])
+    }
+    return []
+  }
+
+  it('the privacy check catches a token-shaped field, a coordinate field, device metadata and nested metadata', () => {
+    const { lines, log } = capture()
+    childLogger(log, { requestId: REQUEST_ID }).info('request', { auth: mintToken() })
+    log.info('request', { position: 37.78392406041985 })
+    log.info('request', { lat: 37 })
+    log.info('request', { model: 'iPhone13,3' })
+    log.info('request', { appVersion: '0.1.0 (7)' })
+    log.info('request', { extra: { idfv: 'x' } })
+    log.info('request', { time: 'iPhone13,3' })
+    expect(lines).toHaveLength(7)
+    for (const line of lines) expect(leaks(line)).not.toEqual([])
+  })
+
+  it('the privacy check passes a clean line whose timestamp contains a secret value', () => {
+    const { lines, log } = capture()
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      for (const instant of ['2026-12-22T14:30:26.540Z', '2026-12-22T14:30:37.781Z']) {
+        vi.setSystemTime(new Date(instant))
+        childLogger(log, { requestId: REQUEST_ID }).info('accepted', { eventId: item(1).eventId, type: 'location' })
+      }
+    } finally {
+      vi.useRealTimers()
+    }
+    expect(lines.map((line) => line.time)).toEqual(['2026-12-22T14:30:26.540Z', '2026-12-22T14:30:37.781Z'])
+    expect(lines.flatMap((line) => leaks(line))).toEqual([])
+  })
+
+  it('writes no token, body, coordinate, device metadata, IP address or user agent', async () => {
+    const { lines, log } = capture()
+    const handler = createProduceHandler({ ...makeDeps().deps, log })
+    const failing = createProduceHandler({
+      ...makeDeps().deps,
+      log,
+      sendEnvelopes: async () => {
+        throw new Error('broker unreachable')
+      },
+    })
+    const photo = multipartBody(boundary, [
+      { name: 'event', data: readFixture('legacy-photo.json') },
+      { name: 'blob', data: Buffer.alloc(64, 0xd8), filename: 'p.jpg', contentType: 'image/jpeg' },
+    ])
+    const statuses = [
+      (await handler(traced(single(JSON.parse(readFixture('legacy-note.json')))))).statusCode,
+      (await handler(traced(single(JSON.parse(readFixture('legacy-location.json')))))).statusCode,
+      (await handler(traced(photo))).statusCode,
+      (await handler(traced(batch([item(1), item(2)])))).statusCode,
+      (await handler(traced(single({ ...item(3), createdAt: 'yesterday' })))).statusCode,
+      (await handler(traced(single({ type: 'teleport', metadata: { latitude: 37.78 } })))).statusCode,
+      (await handler(traced(single(item(4)), mintToken()))).statusCode,
+      (await failing(traced(single(item(5))))).statusCode,
+    ]
+
+    expect(statuses).toEqual([202, 202, 202, 202, 400, 400, 401, 500])
+    expect(new Set(lines.map((line) => line.msg))).toEqual(
+      new Set(['request', 'accepted', 'batch accepted', 'rejected', 'produce failed']),
+    )
+    expect(lines.flatMap((line) => leaks(line))).toEqual([])
+  })
+
+  it('sends the API Gateway request id with every record, as the wos-request-id header', async () => {
+    const { deps } = makeDeps()
+    const handler = createProduceHandler(deps)
+    await handler(traced(single(item(1))))
+    await handler(traced(batch([item(2), item(3)])))
+
+    expect(REQUEST_ID_HEADER).toBe('wos-request-id')
+    expect(deps.sendEnvelopes).toHaveBeenNthCalledWith(
+      1,
+      [expect.objectContaining({ eventId: item(1).eventId })],
+      { 'wos-request-id': REQUEST_ID },
+    )
+    expect(deps.sendEnvelopes).toHaveBeenNthCalledWith(
+      2,
+      [
+        expect.objectContaining({ eventId: item(2).eventId }),
+        expect.objectContaining({ eventId: item(3).eventId }),
+      ],
+      { 'wos-request-id': REQUEST_ID },
+    )
+  })
+
+  it('sends no header for a request without a request id', async () => {
+    const { deps } = makeDeps()
+    await createProduceHandler(deps)(traced(single(item(1)), OWNER, null))
+    expect(deps.sendEnvelopes).toHaveBeenCalledWith(
+      [expect.objectContaining({ eventId: item(1).eventId })],
+      undefined,
+    )
+  })
+
+  it('names every event of the request before it calls S3 or DynamoDB', async () => {
+    const callsWhenLogged: number[] = []
+    const { lines, log } = capture(() =>
+      callsWhenLogged.push(s3Mock.calls().length + ddbMock.calls().length),
+    )
+    await createProduceHandler({ ...makeDeps().deps, log })(traced(batch([item(1), item(2)])))
+
+    expect(lines[0]).toMatchObject({
+      level: 'info',
+      msg: 'request',
+      requestId: REQUEST_ID,
+      events: 2,
+      eventIds: [item(1).eventId, item(2).eventId],
+    })
+    expect(callsWhenLogged[0]).toBe(0)
+  })
+
+  it('names a v0.1.0 payload by the id it is accepted under', async () => {
+    const { lines, log } = capture()
+    await createProduceHandler({ ...makeDeps().deps, log })(
+      traced(single(JSON.parse(readFixture('legacy-note.json')))),
+    )
+    expect(lines.find((line) => line.msg === 'request')).toMatchObject({
+      events: 1,
+      eventIds: ['e3b7a0f2-8c4d-4e5a-9b1c-2d3e4f5a6b7c'],
+    })
+    expect(lines.find((line) => line.msg === 'accepted')).toMatchObject({
+      eventId: 'e3b7a0f2-8c4d-4e5a-9b1c-2d3e4f5a6b7c',
+    })
+  })
+
+  it('leaves out an id that is not a UUID, which the event is not accepted under', async () => {
+    const { lines, log } = capture()
+    const legacy = { ...JSON.parse(readFixture('legacy-note.json')), id: 'note-17' }
+    await createProduceHandler({ ...makeDeps().deps, log })(traced(single(legacy)))
+    expect(lines.find((line) => line.msg === 'request')).toMatchObject({ events: 1, eventIds: [] })
+  })
+
+  it('logs each accepted event with its ids, whether it was a duplicate and whether it was sent', async () => {
+    const { lines, log } = capture()
+    await createProduceHandler({ ...makeDeps().deps, log })(traced(single(item(1))))
+    const accepted = lines.find((line) => line.msg === 'accepted')
+    expect(accepted).toMatchObject({
+      level: 'info',
+      requestId: REQUEST_ID,
+      eventId: item(1).eventId,
+      type: 'location',
+      tripId: 'trip-7',
+      duplicate: false,
+      produced: true,
+    })
+    expect(isSeq(accepted!.seq as string)).toBe(true)
+  })
+
+  it('logs one accepted line per event of a batch, then the batch totals', async () => {
+    ddbMock.on(PutCommand).callsFake((input) => {
+      if (input.Item?.pk === `EV#${item(2).eventId}`) {
+        throw Object.assign(new Error('The conditional request failed'), {
+          name: 'ConditionalCheckFailedException',
+        })
+      }
+      return {}
+    })
+    ddbMock
+      .on(GetCommand, { TableName: 'wos-ledger', Key: { pk: `EV#${item(2).eventId}`, sk: 'META' } })
+      .resolves({ Item: { status: 'produced', seq: '01ARZ3NDEKTSV4RRFFQ69G5FAV' } })
+    const { lines, log } = capture()
+    await createProduceHandler({ ...makeDeps().deps, log })(
+      traced(batch([item(1), item(2), item(3)])),
+    )
+
+    expect(lines.map((line) => line.msg)).toEqual([
+      'request',
+      'accepted',
+      'accepted',
+      'accepted',
+      'batch accepted',
+    ])
+    expect(lines.slice(1, 4)).toMatchObject([
+      { eventId: item(1).eventId, duplicate: false, produced: true, requestId: REQUEST_ID },
+      {
+        eventId: item(2).eventId,
+        seq: '01ARZ3NDEKTSV4RRFFQ69G5FAV',
+        duplicate: true,
+        produced: false,
+        requestId: REQUEST_ID,
+      },
+      { eventId: item(3).eventId, duplicate: false, produced: true, requestId: REQUEST_ID },
+    ])
+    expect(lines[4]).toMatchObject({ accepted: 2, duplicates: 1, requestId: REQUEST_ID })
+  })
+
+  it('names the event an edit changes and the event a reply answers', async () => {
+    const { lines, log } = capture()
+    const handler = createProduceHandler({ ...makeDeps().deps, log })
+    const target = item(1).eventId
+    await handler(
+      traced(single(item(2, { type: 'event_edit', text: 'fixed', meta: { targetEventId: target } }))),
+    )
+    await handler(traced(single(item(3, { type: 'bot_reply', text: 'hi', meta: { replyTo: target } }))))
+
+    const accepted = lines.filter((line) => line.msg === 'accepted')
+    expect(accepted[0]).toMatchObject({ eventId: item(2).eventId, targetEventId: target })
+    expect(accepted[1]).toMatchObject({ eventId: item(3).eventId, replyTo: target })
+  })
+
+  it('logs a refused request as rejected, with the status, the reason and the event ids', async () => {
+    const { lines, log } = capture()
+    const handler = createProduceHandler({ ...makeDeps().deps, log })
+    const result = await handler(traced(single({ ...item(1), createdAt: 'yesterday' })))
+
+    expect(result.statusCode).toBe(400)
+    expect(lines.at(-1)).toEqual({
+      level: 'warn',
+      component: 'produce',
+      msg: 'rejected',
+      time: expect.any(String),
+      requestId: REQUEST_ID,
+      status: 400,
+      reason: parseBody(result).error,
+      eventIds: [item(1).eventId],
+    })
+  })
+
+  it('logs rejected for a body it cannot read, a missing upload and an oversized file', async () => {
+    s3Mock.on(HeadObjectCommand).rejects(
+      new NotFound({ message: 'UnknownError', $metadata: { httpStatusCode: 404 } }),
+    )
+    const { lines, log } = capture()
+    const handler = createProduceHandler({ ...makeDeps().deps, log })
+    const statuses = [
+      (await handler(traced(multipartBody(boundary, [{ name: 'events', data: '[{' }])))).statusCode,
+      (
+        await handler(
+          traced(
+            single({
+              ...item(1, { type: 'video' }),
+              attachment: { uploadKey: `uploads/${item(1).eventId}/attachment.mp4` },
+            }),
+          ),
+        )
+      ).statusCode,
+      (
+        await handler(
+          traced(
+            multipartBody(boundary, [
+              { name: 'event', data: JSON.stringify(item(2, { type: 'photo' })) },
+              {
+                name: 'attachment',
+                data: Buffer.alloc(4 * 1024 * 1024 + 1),
+                filename: 'p.jpg',
+                contentType: 'image/jpeg',
+              },
+            ]),
+          ),
+        )
+      ).statusCode,
+    ]
+
+    expect(statuses).toEqual([400, 409, 413])
+    expect(lines.filter((line) => line.msg === 'rejected')).toMatchObject([
+      { level: 'warn', status: 400, reason: 'events part is not valid JSON', requestId: REQUEST_ID },
+      { level: 'warn', status: 409, eventIds: [item(1).eventId], requestId: REQUEST_ID },
+      { level: 'warn', status: 413, eventIds: [item(2).eventId], requestId: REQUEST_ID },
+    ])
+  })
+
+  it('names the events of a batch it refuses for carrying a file part', async () => {
+    const { lines, log } = capture()
+    const result = await createProduceHandler({ ...makeDeps().deps, log })(
+      traced(
+        multipartBody(boundary, [
+          { name: 'events', data: JSON.stringify([item(1), item(2)]) },
+          { name: 'attachment', data: Buffer.alloc(64), filename: 'p.jpg', contentType: 'image/jpeg' },
+        ]),
+      ),
+    )
+
+    expect(result.statusCode).toBe(400)
+    expect(lines).toMatchObject([
+      {
+        level: 'warn',
+        msg: 'rejected',
+        status: 400,
+        eventIds: [item(1).eventId, item(2).eventId],
+        requestId: REQUEST_ID,
+      },
+    ])
+  })
+
+  it('writes the lines about an uploaded attachment with the request id', async () => {
+    const staged = `uploads/${item(1).eventId}/attachment.mp4`
+    const missing = () => new NotFound({ message: 'UnknownError', $metadata: { httpStatusCode: 404 } })
+    const video = single({ ...item(1, { type: 'video', meta: {} }), attachment: { uploadKey: staged } })
+    s3Mock.on(HeadObjectCommand).rejects(missing())
+    s3Mock
+      .on(HeadObjectCommand, { Bucket: 'wos-assets', Key: staged })
+      .resolvesOnce({ ContentLength: 2048, ContentType: 'video/mp4' })
+      .rejects(missing())
+    s3Mock.on(CopyObjectCommand).resolves({})
+    s3Mock.on(DeleteObjectCommand).rejects(new Error('AccessDenied'))
+    const { lines, log } = capture()
+    const handler = createProduceHandler({ ...makeDeps().deps, log })
+
+    expect((await handler(traced(video))).statusCode).toBe(202)
+    expect((await handler(traced(video))).statusCode).toBe(409)
+    const attachmentLines = lines.filter((line) => /^(attachment|staged)/.test(String(line.msg)))
+    expect(attachmentLines).toMatchObject([
+      { level: 'warn', msg: 'staged upload not deleted', uploadKey: staged, requestId: REQUEST_ID },
+      { level: 'info', msg: 'attachment promoted', bytes: 2048, requestId: REQUEST_ID },
+      { level: 'warn', msg: 'attachment upload missing', uploadKey: staged, requestId: REQUEST_ID },
+    ])
+  })
+
+  it('writes no line for a request without a valid owner token', async () => {
+    const { lines, log } = capture()
+    const handler = createProduceHandler({ ...makeDeps().deps, log })
+    expect((await handler(traced(single(item(1)), mintToken()))).statusCode).toBe(401)
+    expect((await handler(traced(single(item(1)), FRIEND))).statusCode).toBe(403)
+    expect(lines).toEqual([])
+  })
+
+  it('logs produce failed with the request id and the event ids when the send fails', async () => {
+    const { lines, log } = capture()
+    const handler = createProduceHandler({
+      ...makeDeps().deps,
+      log,
+      sendEnvelopes: async () => {
+        throw new Error('broker unreachable')
+      },
+    })
+    const result = await handler(traced(batch([item(1), item(2)])))
+
+    expect(result.statusCode).toBe(500)
+    expect(lines.at(-1)).toMatchObject({
+      level: 'error',
+      msg: 'produce failed',
+      requestId: REQUEST_ID,
+      eventIds: [item(1).eventId, item(2).eventId],
+      err: 'Error: broker unreachable',
+    })
+  })
+
+  it('answers as usual when the log sink throws', async () => {
+    const log = createLogger('produce', () => {
+      throw new Error('EPIPE')
+    })
+    const { deps, sent } = makeDeps()
+    const result = await createProduceHandler({ ...deps, log })(traced(single(item(1))))
+    expect(result.statusCode).toBe(202)
+    expect(sent).toHaveLength(1)
   })
 })

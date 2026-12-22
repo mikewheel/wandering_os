@@ -58,6 +58,8 @@ For each event the handler:
 6. updates the trip's ledger row for `trip_start`, `trip_end` and `trip_summary`. A repeated `trip_start` changes nothing that is already set. A `trip_start` with `meta.publishWhileLive: false` also stores that flag, which holds the trip's page until `trip_end` stores `endedAt` (PRD §9.3)
 7. produces to `wos.events.v1`, keyed by trip id, and marks the row `produced`
 
+Each record produced in step 7 carries the API Gateway request id in the `wos-request-id` header, which API Gateway also returns to the app in the `apigw-requestid` response header. The handler logs a `request` line with every event id of the request before step 2, then one `accepted` line per event, or `rejected` with the status and the message the app shows. Every line carries `requestId`. [OBSERVABILITY.md](../../docs/OBSERVABILITY.md#following-one-event) lists the fields.
+
 ### Retries and duplicates
 
 The app keeps an event in its outbox until it gets a `202`, so retries are normal.
@@ -251,4 +253,4 @@ Locally, `WOS_TOKENS` (a JSON list) replaces the SSM parameter, and `WOS_KAFKA_A
 npm test --workspace services/api
 ```
 
-Most tests use in-memory fakes and the v0.1.0 fixtures from [shared/fixtures](../shared/fixtures/). [test/ledger.int.test.ts](test/ledger.int.test.ts) runs the ledger against DynamoDB Local and skips without Docker.
+Most tests use in-memory fakes and the v0.1.0 fixtures from [shared/fixtures](../shared/fixtures/). [test/ledger.int.test.ts](test/ledger.int.test.ts) runs the ledger against DynamoDB Local and skips without Docker. [test/produce-deployed.test.ts](test/produce-deployed.test.ts) runs the deployed `produce` handler with its own dependencies, with a stand-in Kafka producer, and checks the `wos-request-id` header on the record it sends.

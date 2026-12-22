@@ -81,4 +81,5 @@ To try the app without a backend, run `python3 tools/mock_server.py` and enter i
 | Publish the final version of a trip | `just publish --trip <id>` |
 | Import a folder of old photos as a trip | `just import-photos <folder> --name "Iceland · Sep 2019"` |
 | Rebuild the graph from the archive | [GETTING_STARTED §18.4](docs/GETTING_STARTED.md) |
+| Follow one event through every stage's logs | `just trace <eventId>` |
 | See spending | `just cost-report` |
