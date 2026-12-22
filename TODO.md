@@ -42,7 +42,26 @@ Open work in priority order: sections first, then items within each section. Eac
    - A pause or trip end rarely carries a place, because it only reuses a fix from the last 60 s. Tracking gets none after 5 minutes of standing still.
    - Sending a photo or video while offline keeps its capture screen open until the network returns.
 2. **Polygon and decoy privacy zones in the app** · Claude. The API and the `manage-privacy-zones` skill handle them today.
-3. **Apple Watch workouts** · Decide. The server accepts the `workout` event. The app does not capture it and would need HealthKit permission.
+3. **Apple Watch workouts** · Decide. The server accepts a `workout` event and shows it on trip pages, and the app never sends one. Finished when the app imports the workouts recorded on the watch during a trip, in the form chosen below, or when the item is dropped.
+
+   Background:
+   - **HealthKit** is the store on the iPhone where the Apple Watch saves each workout: its kind, start, end and distance, and for an outdoor workout the GPS route. An app reads it after you allow each kind of data on a system sheet. iOS does not tell an app that you refused, so a refusal looks the same as having no workouts.
+   - **The `workout` event** is the server's record of one workout, and every server part already handles it. On a trip page it is a card with a line such as "Ride · 55 min · 18.4 km", placed where the phone's track was when the workout started. The MCP server lists it with the trip's other events. Heart rate and calories would not be read.
+   - **The watch's route** is the GPS line the watch records during an outdoor workout. The page already draws the phone's own track, so the route adds to the map only where the phone was not tracking, such as a run with the phone left behind. Its points are coordinates from a second device and need the same filtering by privacy zones, the areas around home and lodging whose coordinates never leave the phone.
+   - **Signing.** `just flash` signs the app with a profile that covers every app of your Apple developer team. HealthKit needs a profile for this app alone, which Xcode creates in your developer account during the first `just flash` after the change. That needs the Mac online and Xcode signed in to your Apple ID. If it fails, the build stops and the phone keeps the app it has.
+
+   Options:
+   1. **Import workouts with their routes.** The app adds the workout card and adds the watch's route points to the trip's line where the phone has no fixes of its own. The server does not change.
+      - Pros: a run or ride without the phone is drawn on the map and counted in the trip's distance.
+      - Cons: about twice the work of option 2, and the added half can only be tested by a real workout on the phone. Two Health permissions. Watch coordinates leave the phone through new filtering code. A long route delays other page updates for several minutes. Where both devices tracked, the line can zig-zag and overstate distance.
+   2. **Import workouts without routes.** The app adds the card only: kind, duration and distance at the workout's start time. The server does not change.
+      - Pros: one Health permission. No new coordinates leave the phone. Everything except the read from HealthKit is unit-tested. Routes can be added later without changing what was sent.
+      - Cons: a workout done without the phone has a card with no place and leaves a gap in the line. It still needs the signing change. A workout appears when the app is next opened, which can be minutes or hours after it ended.
+   3. **Leave it.** The app stays as it is.
+      - Pros: nothing to build or keep, no Health permission, signing unchanged.
+      - Cons: a workout reaches a trip only as a note typed by hand, and the server's `workout` handling stays unused.
+
+   Recommended: option 2, flashed after the real-trip test, because it puts the workout on the trip for one permission and no new coordinates, and the route can follow if runs without the phone turn out to matter.
 
 ## Backfill past places
 
