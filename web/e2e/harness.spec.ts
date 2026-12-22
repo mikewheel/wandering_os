@@ -2,7 +2,8 @@ import { readdirSync, readFileSync } from 'node:fs'
 import { dirname, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { TEST_FILES } from '../playwright.config'
-import { expect, test } from './harness'
+import { DEFAULT_API_BASE } from '../src/config'
+import { expect, isProduction, PRODUCTION_SITE, test } from './harness'
 
 const specsDir = dirname(fileURLToPath(import.meta.url))
 
@@ -14,6 +15,20 @@ test('expected failure: a native dialog box fails the test that opened it', asyn
   await page.goto('/?trip=fixtures/sf-archived')
   await page.evaluate(() => confirm('Hide this trip?'))
 })
+
+for (const [name, address] of [
+  ['API', `${DEFAULT_API_BASE}/v1/produce`],
+  ['site', `${PRODUCTION_SITE}/trips/index.json`],
+] as const) {
+  test(`expected failure: a request to the production ${name} fails the test that sent it`, async ({ page }) => {
+    // Only the harness can fail this test, as with the dialog box. The test's
+    // own route stops the request in the browser, so it never reaches
+    // production, whatever the harness does.
+    test.fail()
+    await page.route(isProduction, (route) => route.abort())
+    await page.evaluate((url) => fetch(url).then(() => undefined, () => undefined), address)
+  })
+}
 
 test('every test file takes its test from the harness', () => {
   // Every file Playwright runs, in subfolders too, paths relative to e2e/.

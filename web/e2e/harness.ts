@@ -1,15 +1,35 @@
 import { expect, test as base } from '@playwright/test'
+import { DEFAULT_API_BASE } from '../src/config'
+
+/**
+ * The production site's origin. Infra serves the API at the site's host with
+ * `api.` in front (infra/lib/api-stack.ts), and a build's default API base
+ * names that host.
+ */
+export const PRODUCTION_SITE = `https://${new URL(DEFAULT_API_BASE).hostname.replace(/^api\./, '')}`
+
+/** Whether `url` is in production: the site's host, or a host under it such as the API's. */
+export function isProduction(url: URL): boolean {
+  const site = new URL(PRODUCTION_SITE).hostname
+  const host = url.hostname.replace(/\.$/, '')
+  return host === site || host.endsWith(`.${site}`)
+}
 
 /**
  * The `test` every spec imports. It fails a test whose page opened a native
- * alert, confirm or prompt box.
+ * alert, confirm or prompt box, or sent a request to production. The checks
+ * run after the test body.
  *
- * The iPhone app's Blog tab shows the site in a web view that answers those
- * boxes without showing them (a confirm returns Cancel), so anything the site
- * asks has to be drawn in the page. The listener answers the same way and
- * records the box; the check runs after the test body.
+ * - The iPhone app's Blog tab shows the site in a web view that answers those
+ *   boxes without showing them (a confirm returns Cancel), so anything the
+ *   site asks has to be drawn in the page. The listener answers the same way
+ *   and records the box.
+ * - The preview serves a production build, whose owner mode sends to the
+ *   production API unless `?api=` names another base, such as `/mock-api`.
+ *   A request to the production site or its API is recorded and aborted in
+ *   the browser.
  */
-export const test = base.extend<{ failOnNativeDialog: void }>({
+export const test = base.extend<{ failOnNativeDialog: void; failOnProductionRequest: void }>({
   failOnNativeDialog: [
     async ({ page }, use) => {
       const opened: string[] = []
@@ -19,6 +39,20 @@ export const test = base.extend<{ failOnNativeDialog: void }>({
       })
       await use()
       expect(opened, 'native dialog boxes opened by the page').toEqual([])
+    },
+    { auto: true },
+  ],
+  failOnProductionRequest: [
+    async ({ context }, use) => {
+      const sent: string[] = []
+      // Every page of the test's context, popups included. A request that a
+      // spec's own route answers is still recorded.
+      context.on('request', (request) => {
+        if (isProduction(new URL(request.url()))) sent.push(`${request.method()} ${request.url()}`)
+      })
+      await context.route(isProduction, (route) => route.abort('blockedbyclient'))
+      await use()
+      expect(sent, 'requests to the production site or API').toEqual([])
     },
     { auto: true },
   ],
