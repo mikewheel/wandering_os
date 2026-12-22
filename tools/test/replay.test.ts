@@ -79,6 +79,21 @@ describe('ledger changes before a replay', () => {
     expect(update!.UpdateExpression).toMatch(/^REMOVE #\w+(, #\w+)+$/)
   })
 
+  it('leaves the hold, its release and the end of a trip (PRD §9.3)', async () => {
+    ddbMock.on(GetCommand).resolves({
+      Item: {
+        pk: 'TRIP#t1', sk: 'STATE', tripId: 't1', startedAt: '2026-07-04T16:00:00.000Z',
+        publishWhileLive: false, holdReleasedAt: '2026-07-05T00:00:00.000Z',
+        endedAt: '2026-07-08T16:00:00.000Z', lastEventId: 'e', count_Note: 3,
+      },
+    })
+    await clearTripPositions(ddb, 'ledger', 't1')
+    expect(Object.values(updates()[0]!.ExpressionAttributeNames!).sort()).toEqual([
+      'count_Note',
+      'lastEventId',
+    ])
+  })
+
   it('writes nothing for a trip without a row or without positions', async () => {
     await clearTripPositions(ddb, 'ledger', 'unknown')
     ddbMock.on(GetCommand).resolves({ Item: { pk: 'TRIP#t1', sk: 'STATE', name: 'Maine' } })

@@ -984,6 +984,42 @@ describe('trip lifecycle side effects on the ledger', () => {
     expect(puts.some((p) => p.Item?.pk === 'ACTIVE' && p.Item?.tripId === 'trip-9')).toBe(true)
   })
 
+  const stateUpdate = () =>
+    ddbMock
+      .commandCalls(UpdateCommand)
+      .map((c) => c.args[0].input)
+      .find((input) => input.Key?.pk === 'TRIP#trip-9')
+
+  it('stores publishWhileLive false from trip_start before the event reaches Kafka', async () => {
+    const { deps } = makeDeps()
+    let storedBeforeSend = false
+    deps.sendEnvelopes = async () => {
+      storedBeforeSend = stateUpdate() !== undefined
+    }
+    const held = { ...tripStart, meta: { publishWhileLive: false } }
+    const body = multipartBody(boundary, [{ name: 'event', data: JSON.stringify(held) }])
+    expect((await createProduceHandler(deps)(post(body))).statusCode).toBe(202)
+    const update = stateUpdate()
+    expect(update?.UpdateExpression).toContain(
+      'publishWhileLive = if_not_exists(publishWhileLive, :off)',
+    )
+    expect(update?.ExpressionAttributeValues).toMatchObject({ ':off': false })
+    expect(storedBeforeSend).toBe(true)
+  })
+
+  it.each([{}, { publishWhileLive: true }])(
+    'leaves publishWhileLive unset for a trip_start with meta %o',
+    async (meta) => {
+      const { deps } = makeDeps()
+      const body = multipartBody(boundary, [
+        { name: 'event', data: JSON.stringify({ ...tripStart, meta }) },
+      ])
+      await createProduceHandler(deps)(post(body))
+      expect(stateUpdate()?.UpdateExpression).not.toContain('publishWhileLive')
+      expect(stateUpdate()?.ExpressionAttributeValues).not.toHaveProperty(':off')
+    },
+  )
+
   it('trip_end archives the trip and clears the ACTIVE pointer', async () => {
     ddbMock
       .on(GetCommand, { TableName: 'wos-ledger', Key: { pk: 'ACTIVE', sk: 'TRIP' } })

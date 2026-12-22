@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { createLogger, createMemoryRevisionStore, type Envelope, type GraphClient } from '@wos/shared'
+import {
+  createLogger,
+  createMemoryRevisionStore,
+  type Envelope,
+  type GraphClient,
+  type WithheldReason,
+} from '@wos/shared'
 import { atlasSchema, type PublishedAsset } from '../src/schema.js'
 import {
   createArchiveStraySource,
@@ -479,6 +485,7 @@ describe('publishAtlasStrays creating atlas/data.json fresh seeds the trips half
 // ---------------------------------------------------------------------------
 
 describe('rebuildAtlas (CLI backfill)', () => {
+  const withheld: Record<string, WithheldReason> = { 'test-hidden': 'hidden', 'test-held': 'held' }
   const world = () => {
     const envelopes = [
       makeEnvelope({ eventId: eid(10), type: 'trip_start', tripId: 'test-a', text: 'A · Jul 2026', createdAt: at(0) }),
@@ -486,6 +493,8 @@ describe('rebuildAtlas (CLI backfill)', () => {
       makeEnvelope({ eventId: eid(12), type: 'note', tripId: 'test-a', text: 'inside', createdAt: at(40) }),
       makeEnvelope({ eventId: eid(13), type: 'trip_start', tripId: 'test-hidden', text: 'H · Jul 2026', createdAt: at(100) }),
       makeEnvelope({ eventId: eid(14), type: 'location_stream', tripId: 'test-empty', createdAt: at(50), meta: { lat: 1, lon: 2 } }),
+      makeEnvelope({ eventId: eid(15), type: 'trip_start', tripId: 'test-held', text: 'L · Jul 2026', createdAt: at(200), meta: { publishWhileLive: false } }),
+      makeEnvelope({ eventId: eid(16), type: 'note', tripId: 'test-held', text: 'held', createdAt: at(210) }),
       strayNote(1),
     ]
     const reader = memoryReader(envelopes)
@@ -504,12 +513,12 @@ describe('rebuildAtlas (CLI backfill)', () => {
         loadZones: async () => [],
         assets: { publishPhoto: async () => null },
         writer,
-        isTripHidden: async (tripId: string) => tripId === 'test-hidden',
+        withheldReason: async (tripId: string) => withheld[tripId] ?? null,
       },
     }
   }
 
-  it('rebuilds every visible trip + all strays; hidden and empty trips are skipped', async () => {
+  it('rebuilds every visible trip + all strays; hidden, held and empty trips are skipped', async () => {
     const { ports, writer } = world()
     const result = await rebuildAtlas(ports)
     expect(result).toEqual({ trips: 1, strays: 1 })
@@ -520,7 +529,7 @@ describe('rebuildAtlas (CLI backfill)', () => {
 
   it('a failing visibility read fails the rebuild — never silently all-visible', async () => {
     const { ports } = world()
-    ports.isTripHidden = async () => {
+    ports.withheldReason = async () => {
       throw new Error('ledger read throttled')
     }
     await expect(rebuildAtlas(ports)).rejects.toThrow('ledger read throttled')

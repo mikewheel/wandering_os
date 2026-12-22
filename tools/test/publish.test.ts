@@ -1,5 +1,16 @@
-import { describe, expect, it } from 'vitest'
-import { parseArgs, tripUrl } from '../src/publish.js'
+import {
+  GetObjectCommand,
+  ListObjectsV2Command,
+  PutObjectCommand,
+  S3Client,
+  type PutObjectCommandInput,
+} from '@aws-sdk/client-s3'
+import { DynamoDBDocumentClient, GetCommand, QueryCommand } from '@aws-sdk/lib-dynamodb'
+import { mockClient } from 'aws-sdk-client-mock'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { newSeq } from '@wos/shared'
+import type { HiddenTripResult } from '@wos/publisher'
+import { parseArgs, publish, tripUrl, withheldMessage } from '../src/publish.js'
 
 describe('publish CLI plumbing (PRD §9.2)', () => {
   it('parses --trip and --from-archive', () => {
@@ -18,10 +29,119 @@ describe('publish CLI plumbing (PRD §9.2)', () => {
     expect(parseArgs(['--atlas', '--from-archive'])).toEqual({ fromArchive: true, atlas: true })
   })
 
+  it('says a held trip is held until it ends, and how to release it (PRD §9.3)', () => {
+    const message = withheldMessage({ tripId: 't1', reason: 'held', deletedObjects: 0 })
+    expect(message).toBe(
+      'NOT published: t1 is held until it ends, because it started with "Publish while live" off. ' +
+        'Removed 0 residual object(s). trip_end publishes it; ' +
+        'POST /v1/trips/t1/publish releases it now and it then publishes live.',
+    )
+  })
+
+  it('says a hidden trip is hidden, and how to un-hide it', () => {
+    expect(withheldMessage({ tripId: 't1', reason: 'hidden', deletedObjects: 2 })).toBe(
+      'NOT published: t1 is hidden (unpublished). Removed 2 residual object(s). ' +
+        'Re-publish from the phone (POST /v1/trips/t1/publish) to un-hide.',
+    )
+  })
+
+  it('names a reason added to the shared rule later, without the advice for a hidden trip', () => {
+    const reason = 'deleted' as HiddenTripResult['reason']
+    expect(withheldMessage({ tripId: 't1', reason, deletedObjects: 1 })).toBe(
+      'NOT published: t1 is withheld (deleted). Removed 1 residual object(s).',
+    )
+  })
+
   it('prints the CloudFront URL when WOS_WEB_URL is set, an s3 hint otherwise', () => {
     expect(tripUrl('t1', { WOS_WEB_URL: 'https://blog.example/' })).toBe(
       'https://blog.example/trips/t1/',
     )
     expect(tripUrl('t1', { WOS_WEB_BUCKET: 'bucket' })).toContain('s3://bucket/trips/t1/')
+  })
+})
+
+/**
+ * `just publish` end to end over mocked AWS clients: the ledger holds one
+ * trip, the archive has a note in it and in a visible trip, and the web
+ * bucket keeps what the CLI writes.
+ */
+describe('just publish over a held trip', () => {
+  const HELD = 'test-held-1'
+  const VISIBLE = 'test-visible-1'
+  const s3 = mockClient(S3Client)
+  const ddb = mockClient(DynamoDBDocumentClient)
+  const web = new Map<string, string>()
+  const archive = new Map(
+    [
+      [HELD, '0197d2a6-0000-4000-8000-000000000001'],
+      [VISIBLE, '0197d2a6-0000-4000-8000-000000000002'],
+    ].map(([tripId, eventId], i) => [
+      `events/2026/07/10/${eventId}/event.json`,
+      JSON.stringify({
+        schema: 1,
+        eventId,
+        type: 'note',
+        createdAt: `2026-07-1${i}T12:00:00.000Z`,
+        tzOffsetMin: -420,
+        tripId,
+        streamSessionId: null,
+        text: `a note in ${tripId}`,
+        meta: {},
+        seq: newSeq(Date.parse('2026-07-10T12:00:00.000Z') + i),
+      }),
+    ]),
+  )
+  let printed: string[]
+
+  beforeEach(() => {
+    web.clear()
+    s3.reset()
+    ddb.reset()
+    s3.on(ListObjectsV2Command).callsFake(({ Bucket, Prefix }) => ({
+      Contents: [...(Bucket === 'test-archive' ? archive : web).keys()]
+        .filter((Key) => Key.startsWith(Prefix ?? ''))
+        .map((Key) => ({ Key })),
+    }))
+    s3.on(GetObjectCommand).callsFake(({ Bucket, Key }) => {
+      const body = (Bucket === 'test-archive' ? archive : web).get(Key)
+      if (body === undefined) throw Object.assign(new Error(`no ${Key}`), { name: 'NoSuchKey' })
+      return { ETag: '"1"', Body: { transformToString: async () => body } }
+    })
+    s3.on(PutObjectCommand).callsFake(({ Key, Body }: PutObjectCommandInput) => {
+      web.set(Key!, String(Body))
+      return { ETag: '"1"' }
+    })
+    ddb.on(GetCommand, { TableName: 'test-zones' }).resolves({ Item: { zones: [] } })
+    ddb.on(GetCommand, { TableName: 'test-ledger' }).callsFake(({ Key }) => ({
+      Item:
+        Key.pk === `TRIP#${HELD}`
+          ? { tripId: HELD, startedAt: '2026-07-10T09:00:00.000Z', publishWhileLive: false }
+          : undefined,
+    }))
+    ddb.on(QueryCommand).resolves({ Items: [] })
+    vi.stubEnv('WOS_WEB_BUCKET', 'test-web')
+    vi.stubEnv('WOS_ASSETS_BUCKET', 'test-assets')
+    vi.stubEnv('WOS_ZONES_TABLE', 'test-zones')
+    vi.stubEnv('WOS_ARCHIVE_BUCKET', 'test-archive')
+    vi.stubEnv('WOS_LEDGER_TABLE', 'test-ledger')
+    printed = []
+    vi.spyOn(console, 'log').mockImplementation((line: unknown) => void printed.push(String(line)))
+  })
+
+  afterEach(() => {
+    vi.unstubAllEnvs()
+    vi.restoreAllMocks()
+  })
+
+  it('--trip says the trip is held and writes nothing', async () => {
+    await publish(['--trip', HELD, '--from-archive'])
+    expect(printed).toContain(withheldMessage({ tripId: HELD, reason: 'held', deletedObjects: 0 }))
+    expect([...web.keys()]).toEqual([])
+  })
+
+  it('--atlas leaves the held trip out', async () => {
+    await publish(['--atlas', '--from-archive'])
+    const atlas = JSON.parse(web.get('atlas/data.json')!) as { trips: { id: string }[] }
+    expect(atlas.trips.map((trip) => trip.id)).toEqual([VISIBLE])
   })
 })

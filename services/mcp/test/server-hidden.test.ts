@@ -219,7 +219,7 @@ describe('query_graph row filter (the §7.3 choke point)', () => {
           lon: -74,
         },
       ],
-      dates: ['2026-07-10'],
+      days: [{ key: `${HIDDEN_TRIP}#2026-07-10`, date: '2026-07-10', tz: -240 }],
     },
   ]
 
