@@ -58,14 +58,22 @@ struct StartTripSheet: View {
     }
 
     private func start() {
-        // `startTrip` ends an active trip, so a second tap while the sheet
-        // closes would end the trip the first one started.
-        guard !trips.hasActiveTrip else { dismiss(); return }
-        let trip = trips.startTrip(named: trimmedName, publishWhileLive: settings.publishWhileLive)
-        // Created after startTrip so the marker itself carries the new tripId.
-        let event = store.create(type: .tripStart, text: trip.name, metadata: Self.metadata(for: trip))
-        producer.submit(event)
+        if let event = Self.startTrip(named: trimmedName, settings: settings, trips: trips, store: store) {
+            producer.submit(event)
+        }
         dismiss()
+    }
+
+    /// Starts a trip with the Publish while live switch as it stands and saves
+    /// its `trip_start`. Nil when a trip is already active: `startTrip` ends an
+    /// active trip, so a second tap while the sheet closes would end the trip
+    /// the first one started.
+    static func startTrip(named name: String, settings: AppSettings, trips: TripManager,
+                          store: EventStore) -> Event? {
+        guard !trips.hasActiveTrip else { return nil }
+        let trip = trips.startTrip(named: name, publishWhileLive: settings.publishWhileLive)
+        // Created after startTrip so the marker itself carries the new tripId.
+        return store.create(type: .tripStart, text: trip.name, metadata: metadata(for: trip))
     }
 
     /// The `trip_start` metadata. A trip started with Publish while live off

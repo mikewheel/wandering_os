@@ -72,22 +72,35 @@ final class PublishWhileLiveTests: XCTestCase {
 
     // MARK: The trip_start event
 
-    func testTripStartCarriesTheKeyOnlyWhenTheSwitchIsOff() {
-        let trips = TripManager(defaults: defaults)
-        let held = trips.startTrip(named: "Kyoto", publishWhileLive: false)
-        XCTAssertEqual(StartTripSheet.metadata(for: held), ["name": "Kyoto", "publishWhileLive": false])
+    /// Starts a trip as the Start Trip sheet does, with the switch set to `on`.
+    private func startTrip(_ name: String, switchOn on: Bool, in fixture: StoreFixture) throws -> Event {
+        fixture.settings.publishWhileLive = on
+        return try XCTUnwrap(StartTripSheet.startTrip(named: name, settings: fixture.settings,
+                                                      trips: fixture.trips, store: fixture.store))
+    }
 
-        let live = trips.startTrip(named: "Osaka", publishWhileLive: true)
-        XCTAssertEqual(StartTripSheet.metadata(for: live), ["name": "Osaka"], "an absent key means publish")
+    func testTripStartCarriesTheKeyOnlyWhenTheSwitchIsOff() throws {
+        let fixture = try StoreFixture()
+        fixture.settings.attachDeviceContext = false
+
+        let held = try startTrip("Kyoto", switchOn: false, in: fixture)
+        XCTAssertEqual(held.type, .tripStart)
+        XCTAssertEqual(held.tripId, fixture.trips.activeTrip?.id)
+        XCTAssertEqual(held.metadata, ["name": "Kyoto", "publishWhileLive": false])
+        XCTAssertEqual(fixture.trips.activeTrip?.isHeld, true)
+
+        fixture.trips.endTrip()
+        let live = try startTrip("Osaka", switchOn: true, in: fixture)
+        XCTAssertEqual(live.metadata, ["name": "Osaka"], "an absent key means publish")
+        XCTAssertEqual(fixture.trips.activeTrip?.isHeld, false)
     }
 
     /// The server holds the page when `meta.publishWhileLive` is the JSON value `false`.
     func testTheFlagGoesOutAsAJSONBoolean() throws {
         let fixture = try StoreFixture()
         fixture.settings.attachDeviceContext = false
-        let trip = fixture.trips.startTrip(named: "Kyoto", publishWhileLive: false)
-        let event = fixture.store.create(type: .tripStart, text: trip.name,
-                                         metadata: StartTripSheet.metadata(for: trip))
+        let event = try startTrip("Kyoto", switchOn: false, in: fixture)
+        let trip = try XCTUnwrap(fixture.trips.activeTrip)
 
         let json = try EnvelopeBuilder.encode(EnvelopeBuilder.envelope(for: event))
         let envelope = try XCTUnwrap(JSONSerialization.jsonObject(with: json) as? [String: Any])
