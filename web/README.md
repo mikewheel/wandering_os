@@ -230,10 +230,12 @@ Browser test specs import `test` and `expect` from [e2e/harness.ts](e2e/harness.
 
 A request to production also fails before it leaves the browser:
 
-- `guardProduction` in the harness aborts it with a route on the test's context. A spec's own `page.route` runs first, and one that calls `route.continue()` passes the request on.
-- Chromium resolves neither the production site nor any host under it: `playwright.config.ts` launches it with `UNRESOLVED_PRODUCTION`, a `--host-resolver-rules` switch from `e2e/harness.ts`. A request that a spec's route passes on fails there. WebKit has no such switch, so there the route alone stops it.
+- `guardProduction` in the harness aborts it with a route on the test's context. A spec's own `page.route` runs first, and one that calls `route.continue()` sends the request on without reaching the harness's route.
+- Chromium resolves neither the production site nor any host under it: `playwright.config.ts` launches it with `UNRESOLVED_PRODUCTION`, a `--host-resolver-rules` switch from `e2e/harness.ts`. A request that a spec's route passes on fails there.
 
-A route handler that calls `route.fetch()` sends the request again from Node, outside both; the harness still fails the test.
+WebKit has no such switch. There a request that a spec's route passes on with `route.continue()` reaches production, and the harness fails the test after the request has gone out, so a spec's route passes on only requests to the preview server.
+
+A route handler that calls `route.fetch()` sends the request again from Node, outside both guards; the harness still fails the test.
 
 [e2e/harness.spec.ts](e2e/harness.spec.ts) checks the dialog and production rules, the abort and the resolver rules. It also checks that every file Playwright runs, in subfolders of `e2e/` too, takes `test` from the harness, using Playwright's own file pattern, `TEST_FILES` in `playwright.config.ts`. [e2e/csp.spec.ts](e2e/csp.spec.ts) checks the policy rule, in a page and at a worker's first line, in both browsers, and that a worker starts from a `blob:` URL, as MapLibre 5 starts its workers.
 
