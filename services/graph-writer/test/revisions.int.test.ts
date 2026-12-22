@@ -399,22 +399,22 @@ describe.skipIf(!dockerUp && !external)('edits and deletes in the graph', () => 
     }
 
     const refPorts = h.makePorts()
-    for (const env of trip(316_000, 'test-move-cut-ref', 24 * 60 + 40, place)) {
+    for (const env of trip(698_000, 'test-move-cut-ref', 24 * 60 + 40, place)) {
       await writeEnvelope(stamp(env), refPorts)
     }
-    const want = await stateOf(316_000, 'test-move-cut-ref', refPorts)
+    const want = await stateOf(698_000, 'test-move-cut-ref', refPorts)
     expect(JSON.stringify(want)).toContain('{"e":"3","g":"8","dtSec":720}')
 
     const whole = statementByStatement()
     const wholePorts = h.makePorts()
-    for (const env of trip(316_100, 'test-move-cut-whole', 38 * 60 + 5, captured)) {
+    for (const env of trip(698_100, 'test-move-cut-whole', 38 * 60 + 5, captured)) {
       await writeEnvelope(stamp(env), wholePorts)
     }
-    await writeEnvelope(changeOf(316_100, 'test-move-cut-whole'), { ...wholePorts, graph: whole.graph })
-    expect(await stateOf(316_100, 'test-move-cut-whole', wholePorts)).toEqual(want)
+    await writeEnvelope(changeOf(698_100, 'test-move-cut-whole'), { ...wholePorts, graph: whole.graph })
+    expect(await stateOf(698_100, 'test-move-cut-whole', wholePorts)).toEqual(want)
 
     for (let limit = 1; limit <= whole.statements(); limit += 1) {
-      const idBase = 316_100 + limit * 100
+      const idBase = 700_000 + limit * 100
       const tripId = `test-move-cut-${limit}`
       const ports = h.makePorts()
       for (const env of trip(idBase, tripId, 38 * 60 + 5, captured)) await writeEnvelope(stamp(env), ports)
