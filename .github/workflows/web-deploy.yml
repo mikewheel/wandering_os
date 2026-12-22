@@ -34,7 +34,16 @@ jobs:
           # every web deploy (2026-07-08): the live-publisher then re-seeded a
           # geometry-less stub from trips/index.json, so the map lost its route
           # and stopped centering. Keep BOTH excludes.
-          aws s3 sync web/dist "s3://$WOS_WEB_BUCKET/" --delete --exclude "trips/*" --exclude "atlas/*"
+          #
+          # The first pass uploads the build. The second deletes files the
+          # build no longer has, except the MapLibre worker files of earlier
+          # builds: MapLibre fetches its worker file again whenever it restarts
+          # its workers (after iOS stops them in the background, for one), so
+          # a page left open across a deploy still asks for its own build's
+          # worker. An --exclude also skips the upload, so the second pass
+          # alone would never upload a new worker.
+          aws s3 sync web/dist "s3://$WOS_WEB_BUCKET/" --exclude "trips/*" --exclude "atlas/*"
+          aws s3 sync web/dist "s3://$WOS_WEB_BUCKET/" --delete --exclude "trips/*" --exclude "atlas/*" --exclude "assets/maplibre-gl-worker-*"
           aws cloudfront create-invalidation --distribution-id "$WOS_WEB_DISTRIBUTION" --paths "/*"
         env:
           WOS_WEB_BUCKET: ${{ vars.WOS_WEB_BUCKET }}
