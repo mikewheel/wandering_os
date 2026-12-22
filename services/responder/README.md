@@ -61,7 +61,7 @@ The reply goes to two places:
 
 ## Signing in to Anthropic
 
-The function has no Anthropic API key. It signs in as its own IAM role through [workload identity federation](https://platform.claude.com/docs/en/manage-claude/workload-identity-federation), which the SDK runs whenever it needs an access token:
+The function signs in as its own IAM role through [workload identity federation](https://platform.claude.com/docs/en/manage-claude/workload-identity-federation), which the SDK runs whenever it needs an access token:
 
 1. [federation.ts](src/federation.ts) calls `sts:GetWebIdentityToken` on the STS endpoint of the function's region. AWS returns a JWT signed by the account's issuer, with the role's ARN as its subject.
 2. The SDK posts the JWT to `https://api.anthropic.com/v1/oauth/token`, with the IDs of the federation rule, the organization, the service account and the workspace.
@@ -162,4 +162,4 @@ Everything external is replaced, so the tests need no Anthropic credential, AWS 
 | [test/provider.wire.test.ts](test/provider.wire.test.ts) | The HTTP requests the real SDK sends for the token exchange and the model call, against the stand-in for `api.anthropic.com` in [test/fake-anthropic.ts](test/fake-anthropic.ts) |
 | [test/federation.test.ts](test/federation.test.ts) | The STS request and the timeouts |
 | [test/signin.test.ts](test/signin.test.ts) | The sign-in check, and that a failed sign-in writes nothing to the daily counter. It runs the handler, the real SDK and the cap code together |
-| [test/handler.test.ts](test/handler.test.ts) | A repeated job leaves one inbox row |
+| [test/handler.test.ts](test/handler.test.ts) | A repeated job leaves one inbox row. The handler confirms the sign-in before it reads a batch, and the deployed entry point stops at startup without the federation IDs |

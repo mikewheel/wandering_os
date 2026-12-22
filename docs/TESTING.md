@@ -104,9 +104,10 @@ The same suites check that an unparseable record throws, so Lambda retries it an
 | `services/mcp` | Tools, prompts, roles, rate limiting, presigned links, hidden trips |
 | `services/publisher` | Page schema, photos, homepage map, publishing from the S3 archive when the graph is down |
 | `services/live-publisher` | 45-second debounce, live statistics, hidden trips |
-| `services/responder` | Triggers, context, interview mode, the daily cap. The Anthropic client is mocked. |
+| `services/responder` | Triggers, context, interview mode, the daily cap, the sign-in to Anthropic and the check that runs before a reply slot is reserved. Anthropic is a stub of the SDK or a stand-in for `api.anthropic.com`, and STS and DynamoDB are mocked. |
 | `tools` | Replay, publish, token management, photo import, smoke test |
 | `infra/test/bundling.test.ts` | Deploys from a Mac ship Linux image libraries |
+| `infra/test/bot-stack.test.ts` | The responder's Anthropic IDs and identity-token policy, the role's logical ID that the federation rule depends on, and the bundled STS client |
 | `web` unit tests | Map, timeline and media staying in step, live updates, owner mode |
 | `web/e2e` | Homepage and trip viewer in Chromium, against `web/public/fixtures` |
 | `flink` | Stay detection and live statistics in an in-process Flink cluster, without Docker |

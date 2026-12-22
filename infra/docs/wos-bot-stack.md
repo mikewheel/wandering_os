@@ -2,7 +2,7 @@
 
 Answers trail notes that start with `@bot`. One Lambda reads jobs from Kafka, gathers trip context from the graph, asks Claude, and posts the reply back as an event. Source: [lib/bot-stack.ts](../lib/bot-stack.ts).
 
-![Job path, reply path and secrets of the responder](../../docs/diagrams/stack-bot.svg)
+![Job path with the sign-in to Anthropic, reply path and secrets of the responder](../../docs/diagrams/stack-bot.svg)
 
 ## How a reply is made
 
@@ -28,9 +28,9 @@ The responder signs in as its IAM role. It asks AWS STS for a signed JWT that na
 
 | Where | What | Set up |
 | --- | --- | --- |
-| AWS account | Outbound web identity federation is enabled, which gives the account a token issuer URL | By hand, once: IAM → Account settings |
+| AWS account | Outbound web identity federation is enabled, which gives the account a token issuer URL | By hand, once: IAM → Account settings ([GETTING_STARTED §4.8](../../docs/GETTING_STARTED.md#48-connect-the-responder-to-anthropic)) |
 | This stack | The policy `MintAnthropicIdentityToken`, and the four IDs in the function's environment | By CDK, on every deploy |
-| Anthropic organization | An issuer for the account's issuer URL, a service account, and a federation rule that admits the responder's role ARN | By hand in the Console: [docs/GETTING_STARTED.md](../../docs/GETTING_STARTED.md) |
+| Anthropic organization | An issuer for the account's issuer URL, a service account, and a federation rule that admits the responder's role ARN | By hand in the Claude Console ([GETTING_STARTED §3.3 and §4.8](../../docs/GETTING_STARTED.md#48-connect-the-responder-to-anthropic)) |
 
 The policy allows `sts:GetWebIdentityToken` under four conditions, which together describe the one request the responder makes:
 
