@@ -84,8 +84,8 @@ struct MediaCaptureView: View {
                 }
             }
         }
-        // `send()` has read the caption, the location choice and the selection
-        // before it waits for the place and the video conversion.
+        // `send()` reads the caption, the location choice and the selection
+        // before it waits for the place and the video conversion, so later edits would be lost.
         .disabled(isSending)
         .navigationTitle("Photo / Video")
         .navigationBarTitleDisplayMode(.inline)
@@ -174,6 +174,10 @@ struct MediaCaptureView: View {
     private func send() async {
         isSending = true
         defer { isSending = false }
+        // Read before the first wait: a library pick that finishes loading
+        // meanwhile must not change what is sent.
+        let selectedImage = pendingImage
+        let selectedVideo = pendingVideoURL
         let text = caption.trimmingCharacters(in: .whitespacesAndNewlines)
         let captionOrNil = text.isEmpty ? nil : text
         let plan = libraryPlan()
@@ -187,7 +191,7 @@ struct MediaCaptureView: View {
         let createdAt = plan?.createdAt ?? Date()
         let trip: EventStore.TripStamp = plan.map { .fixed($0.trip?.id) } ?? .active
 
-        if let image = pendingImage, let jpeg = encodedJPEG(from: image) {
+        if let image = selectedImage, let jpeg = encodedJPEG(from: image) {
             var metadata: [String: JSONValue] = [
                 "width": .int(jpeg.pixelWidth),
                 "height": .int(jpeg.pixelHeight),
@@ -206,7 +210,7 @@ struct MediaCaptureView: View {
             )
             producer.submit(event)
             dismiss()
-        } else if let recorded = pendingVideoURL {
+        } else if let recorded = selectedVideo {
             var url = recorded
             var metadata: [String: JSONValue] = [:]
             if let seconds = try? await AVURLAsset(url: url).load(.duration) {
