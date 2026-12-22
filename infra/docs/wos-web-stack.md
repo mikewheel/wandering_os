@@ -23,7 +23,7 @@ Serves `https://travel.michaelwheeler.ai`: the web viewer, the published trip fi
 | --- | --- |
 | root | `web-deploy.yml`: the viewer build |
 | `trips/<tripId>/` and `trips/index.json` | the publishers |
-| `atlas/` | the publishers: data and photos for the homepage map |
+| `atlas/` | the publishers: data, photos and voice notes for the homepage map |
 
 ## CloudFront paths
 
