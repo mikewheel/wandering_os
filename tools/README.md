@@ -218,6 +218,7 @@ just diagrams --out /tmp/renders     # writes the SVGs to another folder
 | --- | --- |
 | `--out <folder>` | Writes the SVGs to this folder, creating it, in place of `docs/diagrams` |
 
+- A diagram is named by its base name (`stack-bus`), its file name, or its path in docs/diagrams/src. A path to a file in another folder stops the run. To try a change, edit the source in docs/diagrams/src and render it with `--out`.
 - It runs mmdc through `npx` with every package that shapes the output at a fixed version: `@mermaid-js/mermaid-cli`, `@mermaid-js/layout-elk`, `mermaid`, and `puppeteer`, which picks the Chromium build. The first run downloads them and a headless Chromium, which takes several minutes.
 - The icons come from a fixed version of the Iconify `logos` set, which each render fetches from unpkg.com. A diagram with an icon that did not load, which Mermaid draws as a question mark, stops the run.
 - Mermaid draws a frame behind each icon with rough.js, which places the frame's curve points at random unless it has a seed. The Mermaid config sets one, `handDrawnSeed`. A diagram's own `%%{init}%%` line adds to that config.

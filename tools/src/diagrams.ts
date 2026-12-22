@@ -17,9 +17,9 @@
  *   the layout or redraw an icon.
  */
 import { spawn } from 'node:child_process'
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { basename, join, resolve } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 /** The npm packages that render a diagram: mmdc and the versions it runs with. */
@@ -69,7 +69,7 @@ export function hasMissingIcon(svg: string): boolean {
 }
 
 export interface DiagramArgs {
-  /** Diagrams to render, by name, file name or path; every diagram when empty. */
+  /** Diagrams to render, by name, file name or path in the sources folder; every diagram when empty. */
   names: string[]
   /** Folder to write the SVGs to, in place of docs/diagrams. */
   out?: string
@@ -110,6 +110,11 @@ export function mmdcArgs({ input, output, config }: { input: string; output: str
   ]
 }
 
+/** `path` with its symbolic links resolved (macOS's /tmp is one), or as given when it does not exist. */
+async function realpathOr(path: string): Promise<string> {
+  return realpath(path).catch(() => path)
+}
+
 /** Runs npx with the terminal attached, so the first run's downloads show. */
 function npx(args: string[]): Promise<void> {
   return new Promise((done, fail) => {
@@ -144,6 +149,13 @@ export async function runDiagrams(argv: string[], deps: DiagramDeps = {}): Promi
     .filter((file) => file.endsWith('.mmd'))
     .map((file) => basename(file, '.mmd'))
     .sort()
+  const sourcesFolder = await realpath(sources)
+  for (const arg of args.names) {
+    // A path is taken only inside the sources folder, where its base name names the file it points to.
+    if (basename(arg) !== arg && (await realpathOr(dirname(resolve(arg)))) !== sourcesFolder) {
+      throw new Error(`${arg} is outside ${sources}; name a diagram in that folder`)
+    }
+  }
   const names = args.names.length === 0 ? available : args.names.map((name) => basename(name, '.mmd'))
   for (const name of names) {
     if (!available.includes(name)) {

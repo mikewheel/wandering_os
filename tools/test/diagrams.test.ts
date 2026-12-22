@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, relative } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import {
   ICON_SET,
@@ -225,18 +225,34 @@ describe('runDiagrams', () => {
   })
 
   it('renders only the diagrams named, by name, file name or path', async () => {
-    const written = await runDiagrams(['stack-bus.mmd', 'docs/diagrams/src/ai-mcp.mmd'], deps())
+    const written = await runDiagrams(['stack-bus.mmd', join(sources, 'ai-mcp.mmd')], deps())
     expect(written).toEqual([join(target, 'stack-bus.svg'), join(target, 'ai-mcp.svg')])
 
     renders = []
     await runDiagrams(['stack-bus'], deps())
     expect(renders).toHaveLength(1)
+
+    expect(await runDiagrams([relative(process.cwd(), join(sources, 'ai-mcp.mmd'))], deps())).toEqual([
+      join(target, 'ai-mcp.svg'),
+    ])
   })
 
   it('refuses a name without a source and renders nothing', async () => {
     await expect(runDiagrams(['stack-bus', 'stack-nope'], deps())).rejects.toThrow(
       'no source for stack-nope in ' + sources + '; the diagrams are ai-mcp, stack-bus',
     )
+    expect(renders).toEqual([])
+  })
+
+  it('refuses a source outside the sources folder, even one named like a diagram, and renders nothing', async () => {
+    const copy = join(root, 'try', 'stack-bus.mmd')
+    await mkdir(dirname(copy))
+    await writeFile(copy, 'flowchart LR\n  bus\n')
+
+    await expect(runDiagrams(['ai-mcp', copy], deps())).rejects.toThrow(
+      `${copy} is outside ${sources}; name a diagram in that folder`,
+    )
+    await expect(runDiagrams([relative(process.cwd(), copy)], deps())).rejects.toThrow(`is outside ${sources}`)
     expect(renders).toEqual([])
   })
 
