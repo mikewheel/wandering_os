@@ -97,3 +97,41 @@ export function VoiceNoteBody({ e, onPlay }: { e: Ev; onPlay?: () => void }) {
     </div>
   )
 }
+
+/**
+ * The card body of a video: its player behind the poster, with the caption
+ * under it. A video published without a playable file shows its poster as a
+ * picture, or only its caption.
+ */
+export function VideoBody({ e, onPlay }: { e: Ev; onPlay?: () => void }) {
+  const media = playableMedia(e.type, e.media)
+  const transcriptId = `transcript-${e.id}`
+  return (
+    <>
+      <figure className="card-video">
+        {media ? (
+          <MediaPlayer
+            key={e.id}
+            media={media}
+            label={mediaLabel(media.kind, e.text, e.t)}
+            poster={e.asset?.src}
+            describedBy={e.transcript ? transcriptId : undefined}
+            onPlay={onPlay}
+          />
+        ) : (
+          e.asset && (
+            <img
+              key={e.id}
+              src={e.asset.src}
+              alt={e.text ?? 'Video from the trip'}
+              width={e.asset.w}
+              height={e.asset.h}
+            />
+          )
+        )}
+        {e.text && <figcaption>{e.text}</figcaption>}
+      </figure>
+      {e.transcript && <Transcript id={transcriptId} text={e.transcript} />}
+    </>
+  )
+}

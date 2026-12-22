@@ -359,10 +359,13 @@ button:disabled {
   white-space: nowrap;
 }
 
-.card-photo {
+.card-photo,
+.card-video {
   margin: 0;
 }
-.card-photo img {
+.card-photo img,
+.card-video img,
+.card-video .media-player {
   width: 100%;
   height: auto;
   max-height: 52vh;
@@ -370,7 +373,8 @@ button:disabled {
   border-radius: 6px;
   background: #0d0c0b;
 }
-.card-photo figcaption {
+.card-photo figcaption,
+.card-video figcaption {
   font-family: var(--serif);
   font-size: 1.02rem;
   line-height: 1.55;
@@ -436,6 +440,9 @@ button:disabled {
   font-size: 1rem;
   line-height: 1.6;
   white-space: pre-line;
+}
+.card-video + .transcript .transcript-text {
+  border-left-color: var(--video);
 }
 
 .card-bot .bot-quote {

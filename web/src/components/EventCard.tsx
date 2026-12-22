@@ -4,7 +4,7 @@ import { formatDayTime, formatDuration } from '../lib/format'
 import type { NavSource } from '../lib/brushLink'
 import { playableMedia } from '../lib/media'
 import type { Ev, TripMeta } from '../types'
-import { VoiceNoteBody } from './MediaPlayer'
+import { VideoBody, VoiceNoteBody } from './MediaPlayer'
 import { InsertComposer } from './OwnerMode'
 
 function CardBody({ e, events, onPlay }: { e: Ev; events: readonly Ev[]; onPlay?: () => void }) {
@@ -26,6 +26,8 @@ function CardBody({ e, events, onPlay }: { e: Ev; events: readonly Ev[]; onPlay?
       return <blockquote className="card-note">{e.text}</blockquote>
     case 'audio':
       return <VoiceNoteBody e={e} onPlay={onPlay} />
+    case 'video':
+      return <VideoBody e={e} onPlay={onPlay} />
     case 'bot_reply': {
       const asked = e.replyTo ? events.find((x) => x.id === e.replyTo) : undefined
       return (
