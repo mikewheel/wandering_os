@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { Envelope, GraphClient } from '@wos/shared'
+import { createMemoryRevisionStore, type Envelope, type GraphClient } from '@wos/shared'
 import { atlasSchema, type PublishedAsset } from '../src/schema.js'
 import {
   createArchiveStraySource,
@@ -252,6 +252,40 @@ describe('publishAtlasStrays (PRD §9.7)', () => {
       media: { kind: 'audio', src: `assets/${eid(7)}.m4a`, durationSec: 3.1 },
     })
     expect(atlas.strays[1]).not.toHaveProperty('media')
+  })
+
+  it('cleans each stray voice note once, however often the strays are rebuilt', async () => {
+    const revisions = createMemoryRevisionStore()
+    const calls: string[] = []
+    const ports = strayPorts(
+      [
+        strayNote(1),
+        makeEnvelope({ eventId: eid(7), type: 'audio', tripId: null, createdAt: at(120), meta: { s3Key: 'assets/rain.m4a' } }),
+      ],
+      {
+        loadRevisions: (tripId) => revisions.list(tripId),
+        assets: {
+          publishPhoto: async () => null,
+          async publishMedia(_dir, eventId) {
+            calls.push(eventId)
+            // an edit lands while the file is cleaned, so the strays are built again
+            await revisions.record(
+              makeEnvelope({
+                eventId: eid(801), type: 'event_edit', tripId: null, text: 'edited', createdAt: at(1000),
+                meta: { targetEventId: eid(1) },
+              }),
+            )
+            return { media: { kind: 'audio', src: `assets/${eventId}.m4a`, durationSec: 3.1 }, poster: null }
+          },
+        },
+      },
+    )
+    await publishAtlasStrays(ports)
+
+    expect(calls).toEqual([eid(7)])
+    const atlas = atlasSchema.parse(ports.writer.files.get(ATLAS_KEY))
+    expect(atlas.strays.map((stray) => stray.text)).toEqual(['edited', null])
+    expect(atlas.strays[1]!.media).toEqual({ kind: 'audio', src: `assets/${eid(7)}.m4a`, durationSec: 3.1 })
   })
 
   it('truncates stray text to the excerpt budget', async () => {
