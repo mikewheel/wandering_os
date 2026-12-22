@@ -13,8 +13,10 @@ import {
   REQUEST_ID_HEADER,
   TOPICS,
   bearerFrom,
+  canClearPlace,
   canDelete,
   canEditText,
+  canMove,
   createDdbRevisionStore,
   createLogger,
   childLogger,
@@ -41,7 +43,7 @@ import {
   uploadKeyFor,
 } from './attachments.js'
 import { loadTokensFromSsm } from './auth.js'
-import { createLedger } from './ledger.js'
+import { createLedger, type TripWindow } from './ledger.js'
 import { bodyBuffer, error, headerOf, json, type ApiResult } from './http.js'
 import { parseMultipart, type ParsedFile } from './multipart.js'
 
@@ -235,6 +237,21 @@ async function promoteUpload(
   throw new UploadMissingError()
 }
 
+/** How far past its receipt an edit may set an event's time, for a phone clock that runs ahead. */
+const FUTURE_SLACK_MS = 5 * 60_000
+
+/** Why a time lies outside the trip, with the trip's start or end; undefined inside it. */
+function outsideTrip(t: number, trip: TripWindow | undefined): string | undefined {
+  const iso = (value: string) => new Date(value).toISOString()
+  if (trip?.startedAt !== undefined && t < Date.parse(trip.startedAt)) {
+    return `before the trip, which started at ${iso(trip.startedAt)}`
+  }
+  if (trip?.endedAt !== undefined && t > Date.parse(trip.endedAt)) {
+    return `after the trip, which ended at ${iso(trip.endedAt)}`
+  }
+  return undefined
+}
+
 export function createProduceHandler(deps: ProduceDeps) {
   const ledger = createLedger(deps.ddb, deps.env.ledgerTable)
   const revisions = createDdbRevisionStore(deps.ddb, deps.env.ledgerTable)
@@ -245,18 +262,35 @@ export function createProduceHandler(deps: ProduceDeps) {
    * trip, which puts both on the same Kafka partition. A target that has not
    * arrived yet (phones upload out of order) is accepted on the client's word.
    */
-  const resolveRevision = async (env: Envelope) => {
+  const resolveRevision = async (env: Envelope, receivedAt: Date) => {
     const revision = revisionOf(env)
     if (!revision) return undefined
+    const newT =
+      revision.kind === 'edit' && revision.createdAt ? Date.parse(revision.createdAt) : undefined
+    if (newT !== undefined && newT > receivedAt.getTime() + FUTURE_SLACK_MS) {
+      throw new EnvelopeError('meta.newCreatedAt is more than five minutes in the future')
+    }
     const target = await ledger.getReceived(revision.targetEventId)
     if (!target) return undefined
-    const allowed = revision.kind === 'edit' ? canEditText(target.type) : canDelete(target.type)
-    if (!allowed) {
-      const verb = revision.kind === 'edit' ? 'edited' : 'deleted'
-      throw new EnvelopeError(`a ${target.type} event cannot be ${verb}`)
-    }
-    if (target.type === 'trip_start' && revision.kind === 'edit' && revision.text.trim() === '') {
-      throw new EnvelopeError('a trip needs a name')
+    if (revision.kind === 'delete') {
+      if (!canDelete(target.type)) throw new EnvelopeError(`a ${target.type} event cannot be deleted`)
+    } else {
+      if (revision.text !== undefined && !canEditText(target.type)) {
+        throw new EnvelopeError(`a ${target.type} event cannot be edited`)
+      }
+      if ((newT !== undefined || revision.place !== undefined) && !canMove(target.type)) {
+        throw new EnvelopeError(`a ${target.type} event cannot be moved`)
+      }
+      if (revision.place === null && !canClearPlace(target.type)) {
+        throw new EnvelopeError(`a ${target.type} event needs a place`)
+      }
+      if (target.type === 'trip_start' && revision.text?.trim() === '') {
+        throw new EnvelopeError('a trip needs a name')
+      }
+      if (newT !== undefined && target.tripId) {
+        const outside = outsideTrip(newT, await ledger.getTripWindow(target.tripId))
+        if (outside) throw new EnvelopeError(`meta.newCreatedAt is ${outside}`)
+      }
     }
     env.tripId = target.tripId
     return target
@@ -286,7 +320,7 @@ export function createProduceHandler(deps: ProduceDeps) {
     if (base.type === 'trip_delete' && (file || upload)) {
       throw new EnvelopeError('trip_delete carries no attachment')
     }
-    const target = await resolveRevision(base)
+    const target = await resolveRevision(base, receivedAt)
     const envelope: Envelope = {
       ...base,
       seq: newSeq(receivedAt.getTime()),

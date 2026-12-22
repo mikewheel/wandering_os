@@ -63,7 +63,7 @@ After retries run out, Lambda sends a record of the failed batch to `wos-events-
 - `KafkaSecretArn`
 - `DltQueueUrl`
 
-Other stacks use the `kafkaSecret`, `dlq` and `bootstrapServers` properties. The module also exports `servicesDir`, the path to the Lambda sources.
+Other stacks use the `kafkaSecret`, `dlq` and `bootstrapServers` properties, and [WosObservabilityStack](wos-observability-stack.md) reads `archiver` and `dltDepthAlarm`. The module also exports `servicesDir`, the path to the Lambda sources.
 
 ## Permissions
 

@@ -297,6 +297,61 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('MCP tools against a se
     expect(page2.events[0]).toMatchObject({ lat: null, lon: null })
   })
 
+  it('get_timeline shows a moved event at its new time and place, and no place inside a zone', async () => {
+    const trip = `test-mcp-moved-${randomUUID()}`
+    const outside = { lat: 40.751, lon: -73.991 }
+    const events = [
+      makeEnvelope({ eventId: eid(9130), type: 'trip_start', tripId: trip, createdAt: at(0), text: 'Moved' }),
+      makeEnvelope({ eventId: eid(9131), type: 'location', tripId: trip, createdAt: at(60), meta: { lat: 40.75, lon: -73.99 } }),
+      makeEnvelope({ eventId: eid(9132), type: 'note', tripId: trip, createdAt: at(90), text: 'captured outside', meta: { lat: 40.76, lon: -73.98 } }),
+      makeEnvelope({ eventId: eid(9133), type: 'photo', tripId: trip, createdAt: at(100), text: 'no place yet' }),
+      makeEnvelope({ eventId: eid(9134), type: 'location', tripId: trip, createdAt: at(300), meta: { lat: 40.752, lon: -73.992 } }),
+    ]
+    const edit = (n: number, target: number, meta: Envelope['meta']) =>
+      makeEnvelope({
+        eventId: eid(n), type: 'event_edit', tripId: trip, createdAt: at(400), text: null,
+        meta: { targetEventId: eid(target), ...meta },
+      })
+    const ports = harness.makePorts()
+    try {
+      // the photo's edit arrives before the photo, the note's after the note
+      const arrivals = [edit(9136, 9133, { place: outside }), ...events, edit(9135, 9132, { newCreatedAt: at(200), place: INSIDE })]
+      for (const envelope of arrivals) expect(await writeEnvelope(envelope, ports)).toBe('graphed')
+      const { events: timeline } = (await call('get_timeline', { tripId: trip })) as {
+        events: Record<string, unknown>[]
+      }
+      expect(timeline.map(({ eventId, createdAt, lat, lon }) => [eventId, createdAt, lat, lon])).toEqual([
+        [eid(9130), at(0), 40.75, -73.99],
+        [eid(9131), at(60), 40.75, -73.99],
+        [eid(9133), at(100), outside.lat, outside.lon],
+        [eid(9132), at(200), null, null],
+        [eid(9134), at(300), 40.752, -73.992],
+      ])
+      expect(containsZoneCoord(timeline, [ZONE])).toBe(false)
+      const rows = await call(
+        'query_graph',
+        {
+          cypher: `MATCH (:Trip {tripId:'${trip}'})-[:INCLUDES]->(e:Geo) RETURN e.eventId AS eventId, e.lat AS lat, e.lon AS lon`,
+        },
+        ownerClient,
+      ) as { rows: { eventId: string; lat: number | null }[] }
+      // the note moved into the zone is there, without its coordinates
+      expect(rows.rows.find((row) => row.eventId === eid(9132))).toMatchObject({ lat: null })
+      expect(containsZoneCoord(rows, [ZONE])).toBe(false)
+    } finally {
+      await harness.graph.transaction(async (run) => {
+        await run(
+          `MATCH (t:Trip {tripId:$tripId}) OPTIONAL MATCH (t)-[:INCLUDES]->(e:Event)
+           DETACH DELETE t, e`,
+          { tripId: trip },
+        )
+        await run(`MATCH (d:Day) WHERE d.key STARTS WITH $prefix DETACH DELETE d`, {
+          prefix: `${trip}#`,
+        })
+      })
+    }
+  })
+
   it('get_stays returns dwells with duration and nearby event counts', async () => {
     const { stays } = (await call('get_stays', { tripId: TRIP })) as {
       stays: Record<string, unknown>[]
@@ -810,6 +865,7 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('MCP tools against a se
     expect(schemaText).toContain('ORDER BY e.t, e.seq')
     expect(schemaText).toContain('TRACK')
     expect(schemaText).toContain('endT')
+    expect(schemaText).toContain('tzOffsetMin')
 
     const stats = await client.readResource({ uri: 'graph://stats' })
     const parsed = JSON.parse((stats.contents[0] as { text: string }).text) as {

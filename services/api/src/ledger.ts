@@ -7,6 +7,7 @@ import {
 } from '@aws-sdk/lib-dynamodb'
 import {
   createDdbTripTombstoneStore,
+  geoOf,
   holdsPage,
   isImported,
   type CanonicalType,
@@ -15,7 +16,8 @@ import {
 
 /**
  * DynamoDB single-table ledger (PRD §5.7):
- * - `EV#<eventId>` / `META` — idempotency + status (`received → archived/graphed → failed`)
+ * - `EV#<eventId>` / `META` — idempotency + status (`received → archived/graphed → failed`),
+ *   and the capture time and whether the event came with coordinates
  * - `TRIP#<tripId>` / `STATE` — trip window + writer chain pointers, and the
  *   tombstone `deletedAt` of a deleted trip (shared `createDdbTripTombstoneStore`)
  * - `ACTIVE` / `TRIP` — the active-trip pointer for legacy stamping
@@ -45,6 +47,8 @@ export interface Ledger {
   getActiveTripId(): Promise<string | null>
   /** What the ledger knows of a received event; undefined when it never arrived. */
   getReceived(eventId: string): Promise<ReceivedEvent | undefined>
+  /** A trip's start and end as its row holds them; undefined when there is no row. */
+  getTripWindow(tripId: string): Promise<TripWindow | undefined>
   /**
    * Trip rows for trip_start, trip_end, trip_summary and trip_delete. Runs
    * again on every retry, so repeats must leave whatever happened since in
@@ -58,6 +62,12 @@ export interface Ledger {
 export interface ReceivedEvent {
   type: CanonicalType
   tripId: string | null
+}
+
+/** ISO-8601 times from the trip's trip_start and trip_end. */
+export interface TripWindow {
+  startedAt?: string
+  endedAt?: string
 }
 
 export function createLedger(ddb: DynamoDBDocumentClient, table: string): Ledger {
@@ -93,6 +103,8 @@ export function createLedger(ddb: DynamoDBDocumentClient, table: string): Ledger
               type: env.type,
               tripId: env.tripId,
               createdAt: env.createdAt,
+              // with createdAt, the event as captured, which edits leave alone
+              located: geoOf(env) !== null,
               receivedAt: env.receivedAt,
               seq: env.seq,
               ...(extra?.s3Key ? { s3Key: extra.s3Key } : {}),
@@ -148,6 +160,21 @@ export function createLedger(ddb: DynamoDBDocumentClient, table: string): Ledger
         }),
       )
       return Item ? { type: Item.type as CanonicalType, tripId: Item.tripId ?? null } : undefined
+    },
+
+    async getTripWindow(tripId) {
+      const { Item } = await ddb.send(
+        new GetCommand({
+          TableName: table,
+          Key: { pk: `TRIP#${tripId}`, sk: 'STATE' },
+          ConsistentRead: true,
+        }),
+      )
+      if (!Item) return undefined
+      return {
+        ...(typeof Item.startedAt === 'string' ? { startedAt: Item.startedAt } : {}),
+        ...(typeof Item.endedAt === 'string' ? { endedAt: Item.endedAt } : {}),
+      }
     },
 
     async applyTripLifecycle(env) {
