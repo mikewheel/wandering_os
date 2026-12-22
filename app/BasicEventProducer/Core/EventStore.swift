@@ -26,8 +26,15 @@ final class EventStore {
     }
 
     /// Create an event from in-memory bytes (or no blob at all).
+    ///
+    /// An `id` names the event for a source that derives ids from its own
+    /// records, such as Apple Watch workouts. When an event with that id is
+    /// stored, it is returned unchanged: inserting it again would make
+    /// SwiftData overwrite the stored one, and a sent event would go back to
+    /// pending.
     @discardableResult
-    func create(type: EventType,
+    func create(id: UUID? = nil,
+                type: EventType,
                 createdAt: Date = Date(),
                 text: String? = nil,
                 metadata: [String: JSONValue]? = nil,
@@ -35,6 +42,7 @@ final class EventStore {
                 tzOffsetMin: Int? = nil,
                 trip: TripStamp = .active,
                 blob: (data: Data, mimeType: String, fileExtension: String)? = nil) -> Event {
+        if let id, let stored = event(withId: id) { return stored }
         var blobFilename: String?
         var blobMIME: String?
         var blobBytes: Int?
@@ -43,7 +51,7 @@ final class EventStore {
             blobBytes = written.byteCount
             blobMIME = blob.mimeType
         }
-        let event = insert(type: type, createdAt: createdAt, text: text, metadata: metadata,
+        let event = insert(id: id ?? UUID(), type: type, createdAt: createdAt, text: text, metadata: metadata,
                            streamSessionId: streamSessionId, tzOffsetMin: tzOffsetMin, trip: trip,
                            blobFilename: blobFilename, blobMIME: blobMIME, blobBytes: blobBytes)
         save()
@@ -73,7 +81,7 @@ final class EventStore {
         return event
     }
 
-    private func insert(type: EventType, createdAt: Date, text: String?,
+    private func insert(id: UUID = UUID(), type: EventType, createdAt: Date, text: String?,
                         metadata: [String: JSONValue]?, streamSessionId: UUID? = nil,
                         tzOffsetMin: Int? = nil, trip: TripStamp = .active,
                         blobFilename: String? = nil, blobMIME: String? = nil, blobBytes: Int? = nil) -> Event {
@@ -84,7 +92,7 @@ final class EventStore {
         case .active: trips.activeTrip?.id
         case .fixed(let id): id
         }
-        let event = Event(type: type, createdAt: createdAt, text: text,
+        let event = Event(id: id, type: type, createdAt: createdAt, text: text,
                           metadata: meta.isEmpty ? nil : meta,
                           tripId: tripId,
                           streamSessionId: streamSessionId,
