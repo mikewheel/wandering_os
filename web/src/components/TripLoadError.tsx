@@ -64,7 +64,11 @@ export function TripLoadError({ tripId, apiBase, reload, children }: TripLoadErr
   return (
     <>
       <div className="load-error-bar">
-        <OwnerGear token={token} onToken={onToken} hint="Unlocks Re-publish for this trip." />
+        <OwnerGear
+          token={token}
+          onToken={onToken}
+          hint="Unlocks Re-publish for this trip, and Delete trip… once it has ended."
+        />
       </div>
       <div className="load-state">
         <div className="load-error-text" role="alert">

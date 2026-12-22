@@ -139,7 +139,7 @@ describe('TripLoadError for a visitor without a token', () => {
   it('takes a token in the gear, and then offers Re-publish', () => {
     renderScreen()
     fireEvent.click(screen.getByRole('button', { name: 'Owner mode' }))
-    expect(screen.getByText('Unlocks Re-publish for this trip.')).toBeTruthy()
+    expect(screen.getByText('Unlocks Re-publish for this trip, and Delete trip… once it has ended.')).toBeTruthy()
     fireEvent.change(screen.getByLabelText('Owner token'), { target: { value: ' owner-secret ' } })
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
 
