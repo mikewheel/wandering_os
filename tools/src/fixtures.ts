@@ -2,9 +2,9 @@
  * tools/src/fixtures.ts — deterministic fixture trips for the web viewer (PRD §9).
  *
  * Emits `web/public/fixtures/{sf-archived,sf-live,sf-video}/{data.json,live.json}`,
- * the files under each trip's `assets/` and an index.json, in the exact
- * publisher output shape of PRD §9.2/§9.3, so the frontend builds and tests
- * fully offline.
+ * the files under each trip's `assets/`, an index.json, and the files that the
+ * hand-written `atlas/data.json` names, in the exact publisher output shape of
+ * PRD §9.2/§9.3/§9.7, so the frontend builds and tests fully offline.
  *
  * Run:  npx tsx tools/src/fixtures.ts
  *
@@ -12,7 +12,7 @@
  * dates, deterministic ids via sha256-derived UUIDs from @wos/shared, pictures
  * computed pixel by pixel, and recordings copied from `tools/fixture-media/`.
  */
-import { copyFileSync, mkdirSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { haversineMeters, uuidFromSha256 } from '@wos/shared'
@@ -627,6 +627,38 @@ const VIDEO: TripSpec = {
 
 // ---------------------------------------------------------------------------
 
+/**
+ * Draws the photos and copies the recordings that the hand-written
+ * `atlas/data.json` names for its strays, picking each recording by kind.
+ */
+async function writeAtlasFiles(): Promise<void> {
+  const dir = join(OUT_DIR, 'atlas')
+  const atlas = JSON.parse(readFileSync(join(dir, 'data.json'), 'utf8')) as {
+    strays: {
+      eventId: string
+      asset: string | null
+      thumb: string | null
+      media?: { kind: Recording['kind']; src: string; durationSec: number }
+    }[]
+  }
+  for (const stray of atlas.strays) {
+    const recording = stray.media && (stray.media.kind === 'audio' ? VOICE_NOTE : CLIP)
+    if (stray.asset && stray.thumb) {
+      const picture = recording?.kind === 'video' ? recording.poster : STREET_CANYON
+      await writePicture(dir, { src: stray.asset, thumb: stray.thumb }, picture)
+    }
+    if (stray.media && recording) {
+      if (stray.media.durationSec !== recording.durationSec) {
+        throw new Error(
+          `atlas stray ${stray.eventId}: durationSec ${stray.media.durationSec} does not match ` +
+            `${recording.file} (${recording.durationSec})`,
+        )
+      }
+      copyRecording(dir, stray.media.src, recording)
+    }
+  }
+}
+
 async function main(): Promise<void> {
   const trips = [ARCHIVED, LIVE, VIDEO]
   const index: { path: string; name: string; status: string }[] = []
@@ -645,6 +677,7 @@ async function main(): Promise<void> {
   }
 
   writeFileSync(join(OUT_DIR, 'index.json'), JSON.stringify({ trips: index }, null, 2) + '\n')
+  await writeAtlasFiles()
 
   console.log(`fixtures → ${OUT_DIR}`)
   for (const l of lines) console.log(`  ${l}`)

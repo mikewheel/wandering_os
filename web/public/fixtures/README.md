@@ -10,7 +10,8 @@ Made-up trips that let the viewer run and be tested without a backend. Open one 
 | `sf-video/` | A short finished walk with one video. It is left out of `index.json`. |
 | `sf-video/assets/` | The video and its poster with the poster's thumbnail |
 | `index.json` | `sf-archived` and `sf-live`, for the footer's trip list |
-| `atlas/data.json` | A sample atlas: both trips and three strays, one of them without a location |
+| `atlas/data.json` | A sample atlas: both listed trips and three strays, one of them without a location |
+| `atlas/assets/` | The stray photo with its thumbnail and the stray voice note's recording |
 
 Each trip folder has a `data.json` (trip details, route, stays, events) and a `live.json` (status, last event, stats).
 
@@ -26,4 +27,4 @@ The video in `sf-video` has its file at `assets/<eventId>.mp4` and its size and 
 ## Changing it
 
 - **Trips, the pictures, the recordings and `index.json`:** edit the trip definitions in [tools/src/fixtures.ts](../../../tools/src/fixtures.ts) and run `npx tsx tools/src/fixtures.ts` from the repo root. The script draws the photo and the poster and copies the recordings from [tools/fixture-media](../../../tools/fixture-media/README.md). The output is the same on every run.
-- **`atlas/data.json`:** edit by hand. Trip ids in it are folder names. [services/publisher/test/atlas.test.ts](../../../services/publisher/test/atlas.test.ts) checks it against the publisher's schema.
+- **`atlas/data.json`:** edit by hand. Trip ids in it are folder names. [services/publisher/test/atlas.test.ts](../../../services/publisher/test/atlas.test.ts) checks it against the publisher's schema. Then run `npx tsx tools/src/fixtures.ts`: it draws a picture for each stray `asset` and `thumb` and copies the fixture recording of each stray's `media.kind` to `media.src`, and stops if `media.durationSec` differs from the recording's.
