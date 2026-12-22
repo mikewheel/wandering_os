@@ -7,6 +7,7 @@ import { afterAll, describe, expect, it } from 'vitest'
 import { mockClient } from 'aws-sdk-client-mock'
 import {
   GetObjectCommand,
+  GetObjectTaggingCommand,
   HeadObjectCommand,
   PutObjectCommand,
   S3Client,
@@ -183,6 +184,7 @@ describe.skipIf(!exiftool)('a published video and its poster carry no metadata (
       s3Mock
         .on(HeadObjectCommand, { Bucket: 'web' })
         .rejects(Object.assign(new Error('Not Found'), { name: 'NotFound' }))
+      s3Mock.on(GetObjectTaggingCommand, { Bucket: 'assets' }).resolves({ TagSet: [] })
       s3Mock.on(HeadObjectCommand, { Bucket: 'assets' }).resolves({ ContentLength: 1 })
       s3Mock.on(GetObjectCommand).resolves({
         Body: { transformToByteArray: async () => new Uint8Array(readFileSync(clip)) } as never,
