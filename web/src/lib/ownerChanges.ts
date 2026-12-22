@@ -139,6 +139,9 @@ const ACCEPTED_STATUS: Record<OwnerChange['kind'], string> = {
   insert: 'Inserted. The public page updates within a few minutes.',
 }
 
+/** What the status line says once the public file shows every change. */
+export const UP_TO_DATE_STATUS = 'The public page is up to date.'
+
 /** What the status line says when the API accepts a change. */
 export const acceptedStatus = (change: OwnerChange): string => ACCEPTED_STATUS[change.kind]
 
@@ -155,6 +158,6 @@ export function catchUpStatus(result: Settlement, checked: boolean): string | nu
       : `The public page could not be checked for ${changes}.`
     return `${lead} Reload to check, or Re-publish from the gear menu.`
   }
-  if (result.settled.length > 0 && result.pending.length === 0) return 'The public page is up to date.'
+  if (result.settled.length > 0 && result.pending.length === 0) return UP_TO_DATE_STATUS
   return null
 }

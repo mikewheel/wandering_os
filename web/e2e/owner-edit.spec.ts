@@ -1,0 +1,318 @@
+import type { Page } from '@playwright/test'
+import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import type { TripData } from '../src/types'
+import { expect, test } from './harness'
+
+/**
+ * Editing and deleting events from owner mode, against a mocked API and a
+ * data.json the test publishes by hand. `?api=/mock-api` keeps the requests
+ * on the preview server's origin, where `page.route` answers them.
+ *
+ * sf-archived has 16 cards; card 2 is a geotagged photo, card 3 a note.
+ */
+
+const fixturesDir = join(dirname(fileURLToPath(import.meta.url)), '..', 'public', 'fixtures')
+const archived = JSON.parse(readFileSync(join(fixturesDir, 'sf-archived', 'data.json'), 'utf8')) as TripData
+
+const OWNER_URL = '/?trip=fixtures/sf-archived&api=/mock-api&token=owner-secret'
+const START = archived.events[0]!
+const PHOTO = archived.events[1]!
+const NOTE = archived.events[2]!
+const CARDS = archived.events.length
+
+interface Sent {
+  authorization: string | undefined
+  envelope: Record<string, unknown> & { meta: Record<string, unknown> }
+}
+
+/**
+ * Answers `POST /v1/produce` with `answer` (a 202 by default) and returns the
+ * list of envelopes sent, read from the multipart `event` part.
+ */
+async function mockProduce(
+  page: Page,
+  answer: () => { status: number; body: unknown } = () => ({ status: 202, body: { duplicate: false } }),
+): Promise<Sent[]> {
+  const sent: Sent[] = []
+  await page.route('**/mock-api/v1/produce', async (route) => {
+    const request = route.request()
+    const body = request.postDataBuffer()?.toString('utf8') ?? ''
+    const json = /\r\n\r\n(\{[\s\S]*\})\r\n--/.exec(body)?.[1] ?? '{}'
+    sent.push({ authorization: request.headers()['authorization'], envelope: JSON.parse(json) })
+    const { status, body: reply } = answer()
+    await route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(reply) })
+  })
+  return sent
+}
+
+/** Serves the trip's data.json: the fixture, then `next` once `publish` is called. */
+async function servePublished(page: Page, next: TripData): Promise<{ publish: () => void }> {
+  let current = archived
+  await page.route('**/fixtures/sf-archived/data.json', (route) =>
+    route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(current) }),
+  )
+  return {
+    publish: () => {
+      current = next
+    },
+  }
+}
+
+const withEvents = (events: TripData['events'], change: Partial<TripData> = {}): TripData => ({
+  ...archived,
+  ...change,
+  events,
+})
+
+const counter = (page: Page) => page.getByTestId('event-counter')
+const card = (page: Page) => page.getByTestId('event-card')
+const ownerStatus = (page: Page) => page.locator('.card-pane').getByRole('status')
+const markers = (page: Page) => page.locator('.wos-marker')
+
+/** How many points the map's route line has now. */
+const routeLength = (page: Page) =>
+  page.evaluate(async () => {
+    const map = (window as unknown as { __wos: { map: import('maplibre-gl').Map } }).__wos.map
+    const source = map.getSource('wos-route') as import('maplibre-gl').GeoJSONSource | undefined
+    const data = (await source?.getData()) as { geometry?: { coordinates: unknown[] } } | undefined
+    return data?.geometry?.coordinates.length ?? -1
+  })
+
+/** Opens the trip and moves to card `n` with the card's Next button. */
+async function openCard(page: Page, n: number, url = OWNER_URL) {
+  await page.goto(url)
+  await expect(counter(page)).toHaveText(`Event 1 / ${CARDS}`)
+  for (let i = 2; i <= n; i += 1) {
+    await page.locator('.card-nav').getByRole('button', { name: 'Next event' }).click()
+    await expect(counter(page)).toHaveText(`Event ${i} / ${CARDS}`)
+  }
+}
+
+test('owner mode: an edited caption shows at once and settles when the public page has it', async ({ page }) => {
+  const caption = 'Badge pickup at Moscone, with the lanyard counted twice.'
+  const sent = await mockProduce(page)
+  const site = await servePublished(
+    page,
+    withEvents(archived.events.map((e) => (e.id === PHOTO.id ? { ...e, text: caption } : e))),
+  )
+  await openCard(page, 2)
+
+  const edit = page.getByRole('button', { name: 'Edit caption' })
+  await edit.click()
+  const dialog = page.getByRole('dialog', { name: 'Edit caption' })
+  const field = dialog.getByRole('textbox', { name: 'Caption' })
+  await expect(field).toBeFocused()
+  await expect(field).toHaveValue(PHOTO.text!)
+  await field.fill(caption)
+  await dialog.getByRole('button', { name: 'Save' }).click()
+
+  await expect(dialog).toHaveCount(0)
+  await expect(edit).toBeFocused()
+  await expect(card(page)).toContainText(caption)
+  await expect(ownerStatus(page)).toHaveText('Saved. The public page updates within a minute.')
+  await expect(page.getByText('updating the public page…')).toBeVisible()
+  await expect(page.locator(`.wos-marker[aria-label="Photo: ${caption}"]`)).toHaveCount(1)
+  expect(sent).toEqual([
+    {
+      authorization: 'Bearer owner-secret',
+      envelope: expect.objectContaining({
+        schema: 1,
+        type: 'event_edit',
+        tripId: archived.trip.id,
+        text: caption,
+        meta: { targetEventId: PHOTO.id },
+      }),
+    },
+  ])
+
+  // The publisher catches up; the first refetch after the change sees it.
+  site.publish()
+  await expect(ownerStatus(page)).toHaveText('The public page is up to date.', { timeout: 20_000 })
+  await expect(page.getByText('updating the public page…')).toHaveCount(0)
+  await expect(card(page)).toContainText(caption)
+})
+
+test('owner mode: a deleted photo leaves the card, its marker and the line at once', async ({ page }) => {
+  const sent = await mockProduce(page)
+  const route = archived.route.coordinates.filter(([lng, lat]) => lng !== PHOTO.coords![0] || lat !== PHOTO.coords![1])
+  const site = await servePublished(
+    page,
+    withEvents(
+      archived.events.filter((e) => e.id !== PHOTO.id),
+      {
+        route: { type: 'LineString', coordinates: route },
+        trip: { ...archived.trip, stats: { ...archived.trip.stats, events: archived.trip.stats.events - 1 } },
+      },
+    ),
+  )
+  await openCard(page, 2)
+  await expect(markers(page)).toHaveCount(CARDS)
+  await expect.poll(() => routeLength(page)).toBe(archived.route.coordinates.length)
+
+  await page.getByRole('button', { name: 'Delete photo' }).click()
+  const dialog = page.getByRole('alertdialog', { name: 'Delete this photo?' })
+  await expect(dialog).toContainText('The private archive keeps the original.')
+  await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeFocused()
+  await dialog.getByRole('button', { name: 'Delete' }).click()
+
+  await expect(dialog).toHaveCount(0)
+  await expect(counter(page)).toHaveText(`Event 2 / ${CARDS - 1}`)
+  await expect(card(page)).toContainText(NOTE.text!)
+  await expect(card(page)).toBeFocused()
+  await expect(markers(page)).toHaveCount(CARDS - 1)
+  await expect(page.locator('.trip-facts')).toContainText(`${archived.trip.stats.events - 1} events`)
+  await expect(ownerStatus(page)).toHaveText('Deleted. The public page updates within a minute.')
+  expect(sent.map((s) => s.envelope)).toEqual([
+    expect.objectContaining({ type: 'event_delete', text: null, meta: { targetEventId: PHOTO.id } }),
+  ])
+
+  // The refetch brings the published route without the photo's point.
+  site.publish()
+  await expect(ownerStatus(page)).toHaveText('The public page is up to date.', { timeout: 20_000 })
+  await expect.poll(() => routeLength(page)).toBe(route.length)
+  await expect(counter(page)).toHaveText(`Event 2 / ${CARDS - 1}`)
+})
+
+test('owner mode: a refused edit keeps the dialog open with the reason and the text', async ({ page }) => {
+  await mockProduce(page, () => ({ status: 400, body: { error: 'a trip_end event cannot be edited' } }))
+  await openCard(page, 3)
+
+  await page.getByRole('button', { name: 'Edit note' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Edit note' })
+  await dialog.getByRole('textbox', { name: 'Note' }).fill('A different note')
+  await dialog.getByRole('button', { name: 'Save' }).click()
+
+  await expect(dialog.getByRole('alert')).toHaveText('Edit failed: a trip_end event cannot be edited')
+  await expect(dialog.getByRole('textbox', { name: 'Note' })).toHaveValue('A different note')
+  await expect(dialog.getByRole('button', { name: 'Save' })).toBeEnabled()
+  await expect(card(page)).toContainText(NOTE.text!)
+  await expect(ownerStatus(page)).toHaveText('')
+})
+
+test('owner mode: keys stay in the edit dialog, and Escape hands focus back', async ({ page }) => {
+  const sent = await mockProduce(page)
+  await openCard(page, 2)
+
+  const edit = page.getByRole('button', { name: 'Edit caption' })
+  await edit.click()
+  const dialog = page.getByRole('dialog', { name: 'Edit caption' })
+  // Tab from the field to Delete, Save (off until the text changes) is skipped, then Cancel.
+  await page.keyboard.press('Tab')
+  await expect(dialog.getByRole('button', { name: 'Delete photo…' })).toBeFocused()
+  await page.keyboard.press('Tab')
+  await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeFocused()
+  await page.keyboard.press('ArrowRight')
+  await page.keyboard.press('End')
+  await expect(counter(page)).toHaveText(`Event 2 / ${CARDS}`)
+
+  await page.keyboard.press('Escape')
+  await expect(dialog).toHaveCount(0)
+  await expect(edit).toBeFocused()
+  expect(sent).toEqual([])
+})
+
+test.describe('on a phone', () => {
+  test.use({ viewport: { width: 375, height: 667 } })
+
+  test('owner mode: the card buttons are 44 px high and on screen', async ({ page }) => {
+    await mockProduce(page)
+    await openCard(page, 2)
+    for (const name of [
+      '+ insert here (before this card)',
+      'Edit caption',
+      'Delete photo',
+      '+ insert here (after this card)',
+    ]) {
+      const box = (await page.getByRole('button', { name }).boundingBox())!
+      expect(box.height, name).toBeGreaterThanOrEqual(44)
+      expect(box.x, name).toBeGreaterThanOrEqual(0)
+      expect(box.x + box.width, name).toBeLessThanOrEqual(375)
+    }
+  })
+
+  test('owner mode: Delete in the edit dialog asks over it, and confirming closes both', async ({ page }) => {
+    const sent = await mockProduce(page)
+    await openCard(page, 3)
+    const scrollY = () => page.evaluate(() => window.scrollY)
+
+    await page.getByRole('button', { name: 'Edit note' }).click()
+    const edit = page.getByRole('dialog', { name: 'Edit note' })
+    const deleteButton = edit.getByRole('button', { name: 'Delete note…' })
+    const fits = (await edit.boundingBox())!
+    expect(fits.y + fits.height).toBeLessThanOrEqual(667)
+
+    // Escape closes the confirmation alone.
+    await deleteButton.click()
+    const confirm = page.getByRole('alertdialog', { name: 'Delete this note?' })
+    await expect(confirm.getByRole('button', { name: 'Cancel' })).toBeFocused()
+    await page.keyboard.press('Escape')
+    await expect(confirm).toHaveCount(0)
+    await expect(edit).toBeVisible()
+    await expect(deleteButton).toBeFocused()
+
+    await deleteButton.click()
+    await confirm.getByRole('button', { name: 'Delete' }).click()
+    await expect(confirm).toHaveCount(0)
+    await expect(edit).toHaveCount(0)
+    await expect(counter(page)).toHaveText(`Event 3 / ${CARDS - 1}`)
+    await expect(card(page)).toBeFocused()
+    expect(sent.map((s) => s.envelope)).toEqual([
+      expect.objectContaining({ type: 'event_delete', meta: { targetEventId: NOTE.id } }),
+    ])
+
+    // The page behind scrolls again.
+    await page.mouse.move(20, 20)
+    await page.mouse.wheel(0, 800)
+    await expect.poll(scrollY).toBeGreaterThan(0)
+  })
+})
+
+test('owner mode: an inserted note shows at once, selected, between its neighbours', async ({ page }) => {
+  const text = 'A bench by the Embarcadero, and a pigeon with opinions.'
+  const sent = await mockProduce(page)
+  await openCard(page, 2)
+
+  await page.getByRole('button', { name: '+ insert here (after this card)' }).click()
+  const composer = page.getByRole('dialog', { name: 'Insert a backdated note' })
+  await composer.getByLabel('Backdated note').fill(text)
+  await composer.getByRole('button', { name: 'Insert' }).click()
+
+  await expect(composer).toHaveCount(0)
+  await expect(counter(page)).toHaveText(`Event 3 / ${CARDS + 1}`)
+  await expect(card(page)).toContainText(text)
+  await expect(card(page)).toBeFocused()
+  await expect(ownerStatus(page)).toHaveText('Inserted. The public page updates within a few minutes.')
+  const midpoint = new Date((Date.parse(PHOTO.t) + Date.parse(NOTE.t)) / 2).toISOString()
+  expect(sent.map((s) => s.envelope)).toEqual([
+    expect.objectContaining({ type: 'note', text, createdAt: midpoint, tripId: archived.trip.id }),
+  ])
+})
+
+test('owner mode: Rename trip on the first card renames the page', async ({ page }) => {
+  const name = 'San Francisco, one long day'
+  const sent = await mockProduce(page)
+  await openCard(page, 1)
+
+  await page.getByRole('button', { name: 'Rename trip' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Rename trip' })
+  const field = dialog.getByRole('textbox', { name: 'Trip name' })
+  await expect(field).toHaveValue(archived.trip.name)
+  await field.fill(name)
+  await page.keyboard.press('Enter')
+
+  await expect(dialog).toHaveCount(0)
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText(name)
+  await expect(page).toHaveTitle(`${name} — Wandering OS`)
+  expect(sent.map((s) => s.envelope)).toEqual([
+    expect.objectContaining({ type: 'event_edit', text: name, meta: { targetEventId: START.id } }),
+  ])
+})
+
+test('a reader without the owner token sees no owner controls', async ({ page }) => {
+  await openCard(page, 2, '/?trip=fixtures/sf-archived')
+  await expect(page.getByRole('group', { name: 'Owner actions' })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: /insert here|Edit caption|Delete photo/ })).toHaveCount(0)
+  await expect(page.locator('.owner-status')).toHaveCount(0)
+})

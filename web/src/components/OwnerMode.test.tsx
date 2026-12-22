@@ -1,6 +1,8 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { OwnerGear, TripAdminActions } from './OwnerMode'
+import type { OwnerChange } from '../lib/ownerChanges'
+import type { Ev } from '../types'
+import { InsertComposer, OwnerGear, TripAdminActions } from './OwnerMode'
 
 const API = 'https://api.example.com'
 const TRIP = 'sf-jul-2026'
@@ -264,7 +266,7 @@ describe('OwnerGear: keyboard', () => {
 describe('OwnerGear: hint', () => {
   it('says what the token unlocks on a trip page', () => {
     openGear(null)
-    expect(screen.getByText('Unlocks “+ insert here” gap-fill between cards.')).toBeTruthy()
+    expect(screen.getByText('Unlocks Edit, Delete and “+ insert here” on the cards.')).toBeTruthy()
   })
 
   it('takes the hint of the page it is on', () => {
@@ -328,5 +330,118 @@ describe('TripAdminActions for a page that reports the publish itself', () => {
     await expect(onPublish.mock.calls[0]![0]).rejects.toThrow(`Publish failed: no trip ${TRIP}`)
     expect(screen.queryByRole('status')).toBeNull()
     expect(screen.getByRole('button', { name: 'Re-publish' })).toBeTruthy()
+  })
+})
+
+describe('InsertComposer', () => {
+  const TRIP_ID = '0cd83122-38c8-8e2b-9c87-2b5f7a6cde3b'
+  const card = (id: string, t: string): Ev => ({
+    id,
+    type: 'photo',
+    t,
+    text: null,
+    coords: [-122.401, 37.784],
+    asset: null,
+    replyTo: null,
+  })
+  const BEFORE = card('53fcfa39-1c55-8849-962c-2ccb499c5009', '2026-06-26T16:41:00.000Z')
+  const AFTER = card('a3570fa7-5b3c-8c11-9b0e-3f6a2b1c4d5e', '2026-06-26T17:05:00.000Z')
+  const MIDPOINT = '2026-06-26T16:53:00.000Z'
+
+  function renderComposer() {
+    const onAccepted = vi.fn<(change: OwnerChange) => void>()
+    const onClose = vi.fn()
+    render(
+      <InsertComposer
+        tripId={TRIP_ID}
+        before={BEFORE}
+        after={AFTER}
+        apiBase={API}
+        token="owner-secret"
+        onAccepted={onAccepted}
+        onClose={onClose}
+      />,
+    )
+    return { onAccepted, onClose }
+  }
+
+  const composer = () => screen.getByRole('dialog', { name: 'Insert a backdated note' })
+  const noteField = () => screen.getByRole('textbox', { name: 'Backdated note' }) as HTMLTextAreaElement
+  const insertButton = () => within(composer()).getByRole('button', { name: /^Insert/ }) as HTMLButtonElement
+  const sentEnvelope = async (call = 0) => {
+    const part = (fetchMock.mock.calls[call]?.[1].body as FormData).get('event') as Blob
+    return JSON.parse(await part.text()) as { eventId: string } & Record<string, unknown>
+  }
+
+  it('opens on the dialog shell, on the note field', () => {
+    renderComposer()
+    expect(composer().getAttribute('aria-modal')).toBe('true')
+    expect(document.activeElement).toBe(noteField())
+    expect(composer().textContent).toContain('this note will be timestamped')
+    expect(insertButton().disabled).toBe(true)
+  })
+
+  it('sends the trimmed note at the midpoint and reports it as an insert', async () => {
+    const { onAccepted, onClose } = renderComposer()
+    fireEvent.change(noteField(), { target: { value: '  The missing quarter hour  ' } })
+    await act(async () => fireEvent.click(insertButton()))
+
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(fetchMock.mock.calls[0]?.[0]).toBe(`${API}/v1/produce`)
+    const envelope = await sentEnvelope()
+    expect(envelope).toMatchObject({
+      type: 'note',
+      tripId: TRIP_ID,
+      createdAt: MIDPOINT,
+      text: 'The missing quarter hour',
+    })
+    expect(onAccepted).toHaveBeenCalledTimes(1)
+    expect(onAccepted).toHaveBeenCalledWith({
+      kind: 'insert',
+      event: {
+        id: envelope.eventId,
+        type: 'note',
+        t: MIDPOINT,
+        text: 'The missing quarter hour',
+        coords: null,
+        asset: null,
+        replyTo: null,
+      },
+      acceptedAt: expect.any(Number),
+    })
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows a failure, keeps the note, and a retry sends the same eventId', async () => {
+    fetchMock.mockImplementationOnce(async () => {
+      throw new TypeError('fetch failed')
+    })
+    const { onAccepted } = renderComposer()
+    fireEvent.change(noteField(), { target: { value: 'The missing quarter hour' } })
+    await act(async () => fireEvent.click(insertButton()))
+
+    expect(screen.getByRole('alert').textContent).toBe(`Couldn't reach the API at ${API} — nothing changed.`)
+    expect(noteField().value).toBe('The missing quarter hour')
+    expect(onAccepted).not.toHaveBeenCalled()
+
+    await act(async () => fireEvent.click(insertButton()))
+    expect((await sentEnvelope(1)).eventId).toBe((await sentEnvelope(0)).eventId)
+    expect(onAccepted).toHaveBeenCalledTimes(1)
+  })
+
+  it('inserts on Cmd+Enter or Ctrl+Enter, and Enter alone adds a line', async () => {
+    renderComposer()
+    fireEvent.change(noteField(), { target: { value: 'The missing quarter hour' } })
+    fireEvent.keyDown(noteField(), { key: 'Enter' })
+    expect(fetchMock).not.toHaveBeenCalled()
+    await act(async () => fireEvent.keyDown(noteField(), { key: 'Enter', ctrlKey: true }))
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('Cancel closes without sending', () => {
+    const { onClose } = renderComposer()
+    fireEvent.click(within(composer()).getByRole('button', { name: 'Cancel' }))
+    expect(onClose).toHaveBeenCalledTimes(1)
+    expect(fetchMock).not.toHaveBeenCalled()
   })
 })

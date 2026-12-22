@@ -457,6 +457,42 @@ button:disabled {
   align-self: center;
 }
 
+/* Owner mode: the edit and delete buttons under the card, and the line that
+   says what became of the last change. */
+.owner-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+}
+.owner-btn {
+  font-family: var(--mono);
+  font-size: 0.72rem;
+  letter-spacing: 0.08em;
+  padding: 0.3rem 0.8rem;
+}
+.owner-pending {
+  font-family: var(--serif);
+  font-style: italic;
+  font-size: 0.85rem;
+  color: var(--ink-faint);
+}
+.owner-status {
+  margin: 0;
+  font-size: 0.85rem;
+  color: var(--ink-dim);
+  text-align: center;
+}
+@media (max-width: 899px), (pointer: coarse) {
+  /* Touch targets, as for dialog buttons: the iPhone app's Blog tab shows
+     these pages. */
+  .owner-btn,
+  .insert-btn {
+    min-height: 44px;
+  }
+}
+
 /* ---------- timeline row ---------- */
 
 .timeline-row {
