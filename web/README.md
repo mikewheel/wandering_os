@@ -17,13 +17,14 @@ cd web
 npm run dev         # http://localhost:5173
 ```
 
-Sample data is committed, so no backend or cloud account is needed. Map tiles and all but one of the sample photos load from the internet.
+Sample data is committed, so no backend or cloud account is needed. Map tiles and most of the sample photos load from the internet.
 
 | Open | Shows |
 |---|---|
-| `/` | The atlas, with two sample trips and three strays |
-| `/?trip=fixtures/sf-archived` | A finished trip |
+| `/` | The atlas, with two sample trips and three strays, one of them a voice note |
+| `/?trip=fixtures/sf-archived` | A finished trip with a voice note and its transcript |
 | `/?trip=fixtures/sf-live` | A trip with no end ([how to see it live](#see-live-mode-locally)) |
+| `/?trip=fixtures/sf-video` | A short trip with a video. The footer's trip list leaves it out. |
 
 ## Entry points
 
@@ -45,10 +46,10 @@ Sample data is committed, so no backend or cloud account is needed. Map tiles an
 
 The [publisher](../services/publisher/README.md) writes all of them except `fixtures/`. [src/types.ts](src/types.ts) and [src/lib/atlas.ts](src/lib/atlas.ts) define the shapes the viewer expects.
 
-Photo paths in `data.json` and `atlas/data.json` are relative to the folder that holds the file, such as `assets/<eventId>.jpg`. The page's own address can be in another folder, as with `/?trip=trips/<tripId>`, so the viewer resolves each path against the file's folder:
+Photo and recording paths in `data.json` and `atlas/data.json` are relative to the folder that holds the file, such as `assets/<eventId>.jpg` or `assets/<eventId>.m4a`. The page's own address can be in another folder, as with `/?trip=trips/<tripId>`, so the viewer resolves each path against the file's folder:
 
-- trip photos in `resolveTripAssets` ([src/lib/media.ts](src/lib/media.ts)), as `data.json` is fetched
-- stray photos with `atlasAssetBase` ([src/lib/atlas.ts](src/lib/atlas.ts)), as a stray's popup opens
+- trip photos, posters and recordings in `resolveTripAssets` ([src/lib/media.ts](src/lib/media.ts)), as `data.json` is fetched
+- stray photos and recordings with `atlasAssetBase` ([src/lib/atlas.ts](src/lib/atlas.ts)), as the stray list renders and a stray's popup opens
 
 ## Trip page
 
@@ -58,12 +59,24 @@ The map, the event card and the timeline show the same selected event. Selecting
 - **Link to an event:** the address bar always ends in `#e=<eventId>` for the selected event.
 - **Timeline:** dots are evenly spaced, one per event. The strip below them shows true time, with stays as shaded bands.
 
+### Voice notes and videos
+
+A voice note or video whose file was published has `media` in `data.json`: the file's path, its length and a video's size. The card shows the browser's own player, the length in the type badge and the transcript, when there is one, as text under the player. Events without `media` show the caption alone.
+
+- While a player has focus, ←, →, Home and End go to the player and the card stays.
+- A swipe that starts on a player leaves the card in place.
+- Playing a recording on a live trip stops following, as moving back does, and **Jump to live** resumes it.
+- A video loads nothing but its poster until it plays. Without a poster it loads its first frame.
+- On the atlas, stray voice notes and videos play in the stray list and in their map popup.
+
+[src/README.md](src/README.md#voice-notes-and-videos) maps the code.
+
 ### Live trips
 
 A trip counts as live when its status is `live` and its last event is less than 6 hours old.
 
 - The page fetches `data.json` and `live.json` every 30 seconds and adds new events. The route, stays and header stats update on reload.
-- A viewer on the newest event follows along as events arrive. Moving back stops that, and **Jump to live** resumes it.
+- A viewer on the newest event follows along as events arrive. Moving back or playing a recording stops that, and **Jump to live** resumes it.
 - After 15 quiet minutes a banner says when the last event arrived.
 
 The atlas and the trip list follow the same 6-hour rule, so a trip that never ended stops showing as live. The atlas refetches every 30 seconds while any trip on it has status `live`.
