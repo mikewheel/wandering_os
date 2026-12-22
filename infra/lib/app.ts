@@ -12,6 +12,7 @@ import { BotStack } from './bot-stack.js'
 import { WebStack } from './web-stack.js'
 import { FlinkStack } from './flink-stack.js'
 import { CiStack } from './ci-stack.js'
+import { ObservabilityStack } from './observability-stack.js'
 
 export interface WosApp {
   app: App
@@ -25,6 +26,7 @@ export interface WosApp {
   web: WebStack
   flink: FlinkStack
   ci: CiStack
+  observability: ObservabilityStack
 }
 
 /** One factory for bin/wos.ts and the synth tests — one stack per PRD §5.1 row. */
@@ -57,5 +59,18 @@ export function makeApp(context: Record<string, unknown> = {}, env?: Environment
   const bot = new BotStack(app, 'WosBotStack', { config, core, bus, graph, api, env })
   const flink = new FlinkStack(app, 'WosFlinkStack', { config, core, bus, env })
   const ci = new CiStack(app, 'WosCiStack', { config, env, core, graph })
-  return { app, dns, core, bus, api, graph, mcp, bot, web, flink, ci }
+  // Last: the dashboard reads functions, log groups and alarms from the
+  // stacks above, and no stack reads from it.
+  const observability = new ObservabilityStack(app, 'WosObservabilityStack', {
+    config,
+    core,
+    bus,
+    graph,
+    mcp,
+    web,
+    api,
+    bot,
+    env,
+  })
+  return { app, dns, core, bus, api, graph, mcp, bot, web, flink, ci, observability }
 }

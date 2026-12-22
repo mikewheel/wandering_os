@@ -33,6 +33,8 @@ export class BusStack extends Stack {
   readonly kafkaSecret: secretsmanager.Secret
   readonly dlq: sqs.Queue
   readonly bootstrapServers: string[]
+  readonly dltDepthAlarm: cloudwatch.Alarm
+  readonly archiver: KafkaConsumer
 
   constructor(scope: Construct, id: string, props: BusStackProps) {
     super(scope, id, props)
@@ -56,14 +58,15 @@ export class BusStack extends Stack {
       enforceSSL: true,
     })
 
-    new cloudwatch.Alarm(this, 'DltDepthAlarm', {
+    this.dltDepthAlarm = new cloudwatch.Alarm(this, 'DltDepthAlarm', {
       alarmDescription: 'wos.events.dlt depth ≥ 1 — poison message needs manual triage (PRD §5.5)',
       metric: this.dlq.metricApproximateNumberOfMessagesVisible({ period: Duration.minutes(5) }),
       threshold: 1,
       evaluationPeriods: 1,
       comparisonOperator: cloudwatch.ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
       treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
-    }).addAlarmAction(new cwactions.SnsAction(props.core.alertTopic))
+    })
+    this.dltDepthAlarm.addAlarmAction(new cwactions.SnsAction(props.core.alertTopic))
 
     new ssm.StringParameter(this, 'BootstrapParam', {
       parameterName: '/wos/kafka/bootstrap',
@@ -71,7 +74,7 @@ export class BusStack extends Stack {
     })
 
     // The archiver: first consumer group on the bus (PRD §5.5).
-    const archiver = new KafkaConsumer(this, 'Archiver', {
+    this.archiver = new KafkaConsumer(this, 'Archiver', {
       entry: join(servicesDir, 'archiver', 'src', 'handler.ts'),
       topics: ['wos.events.v1'],
       consumerGroupId: 'wos-archiver',
@@ -84,8 +87,8 @@ export class BusStack extends Stack {
         WOS_LEDGER_TABLE: props.core.ledgerTable.tableName,
       },
     })
-    props.core.archiveBucket.grantWrite(archiver.fn)
-    props.core.ledgerTable.grantWriteData(archiver.fn)
+    props.core.archiveBucket.grantWrite(this.archiver.fn)
+    props.core.ledgerTable.grantWriteData(this.archiver.fn)
 
     new CfnOutput(this, 'KafkaSecretArn', { value: this.kafkaSecret.secretArn })
     new CfnOutput(this, 'DltQueueUrl', { value: this.dlq.queueUrl })

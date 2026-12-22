@@ -32,6 +32,23 @@ const del = (n: number, target: string, tripId: string | null): Envelope =>
     meta: { targetEventId: target },
   })
 
+const edit = (
+  n: number,
+  target: string,
+  createdAt: string,
+  text: string | null,
+  meta: Envelope['meta'],
+): Envelope =>
+  envelopeSchema.parse({
+    schema: 1,
+    eventId: uuid(n),
+    type: 'event_edit',
+    createdAt,
+    tripId: 't-fields',
+    text,
+    meta: { targetEventId: target, ...meta },
+  })
+
 describe.skipIf(!dockerUp)('revision store (DynamoDB Local)', () => {
   let container: StartedTestContainer
   let store: RevisionStore
@@ -88,5 +105,36 @@ describe.skipIf(!dockerUp)('revision store (DynamoDB Local)', () => {
     expect(await store.get(null, uuid(12))).toEqual({ deleted: true, fixT: FIX_T })
     expect(await store.get('t-fix', uuid(12))).toBeUndefined()
     expect((await store.list('t-fix')).has(uuid(12))).toBe(false)
+  })
+
+  it('keeps the newest text, time and place of an event, each by its own stamp', async () => {
+    const target = uuid(20)
+    await store.record(
+      edit(21, target, '2026-07-03T10:00:00.000Z', null, {
+        newCreatedAt: '2026-07-02T08:00:00.000Z',
+        place: { lat: 37.8, lon: -122.4 },
+      }),
+    )
+    await store.record(
+      edit(22, target, '2026-07-03T09:00:00.000Z', 'older', {
+        newCreatedAt: '2026-07-02T07:00:00.000Z',
+      }),
+    )
+    expect(await store.get('t-fields', target)).toEqual({
+      deleted: false,
+      text: 'older',
+      createdAt: '2026-07-02T08:00:00.000Z',
+      place: { lat: 37.8, lon: -122.4 },
+    })
+    await store.record(edit(23, target, '2026-07-03T11:00:00.000Z', null, { place: null }))
+    await store.record(
+      edit(21, target, '2026-07-03T10:00:00.000Z', null, { place: { lat: 1, lon: 2 } }),
+    )
+    expect(await store.get('t-fields', target)).toEqual({
+      deleted: false,
+      text: 'older',
+      createdAt: '2026-07-02T08:00:00.000Z',
+      place: null,
+    })
   })
 })

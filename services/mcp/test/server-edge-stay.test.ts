@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import type { PrivacyZone } from '@wos/shared'
-import { createWosMcpServer } from '../src/server.js'
+import { createWosMcpServer, type WosRole } from '../src/server.js'
 
 /**
  * A night inside a privacy zone is recorded at the last fix outside it. The two
@@ -13,12 +13,18 @@ const ZONE: PrivacyZone = {
 }
 const AT_DOOR = { lat: 40.7 + 430 / 111_195, lon: -74 }
 
-async function call(rows: Record<string, unknown>[], name: string, args: Record<string, unknown>) {
+async function call(
+  rows: Record<string, unknown>[],
+  name: string,
+  args: Record<string, unknown>,
+  role?: WosRole,
+) {
   const server = createWosMcpServer({
     graph: { read: async () => rows },
     zones: { load: async () => [ZONE] },
     hiddenTrips: { load: async () => new Set<string>() },
     presign: async (key) => `https://stub/${key}`,
+    role,
   })
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
   await server.connect(serverTransport)
@@ -38,10 +44,13 @@ describe('stays at the edge of a zone', () => {
     expect(out.stays).toEqual([{ eventId: 's', lat: null, lon: null, durationMin: 600 }])
   })
 
-  it('query_graph drops renamed columns', async () => {
-    const out = await call([{ a: AT_DOOR.lat, b: AT_DOOR.lon }], 'query_graph', {
-      cypher: 'MATCH (s:Stay) RETURN s.lat AS a, s.lon AS b',
-    })
+  it('query_graph drops renamed columns for the owner', async () => {
+    const out = await call(
+      [{ a: AT_DOOR.lat, b: AT_DOOR.lon }],
+      'query_graph',
+      { cypher: 'MATCH (s:Stay) RETURN s.lat AS a, s.lon AS b' },
+      'owner',
+    )
     expect(out).toEqual({ rowCount: 0, rows: [] })
   })
 })

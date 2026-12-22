@@ -1,4 +1,4 @@
-import { CfnOutput, Duration, RemovalPolicy, Stack, type StackProps } from 'aws-cdk-lib'
+import { CfnOutput, Duration, Fn, RemovalPolicy, Stack, type StackProps } from 'aws-cdk-lib'
 import type { Construct } from 'constructs'
 import { join } from 'node:path'
 import * as s3 from 'aws-cdk-lib/aws-s3'
@@ -12,6 +12,7 @@ import * as cloudwatch from 'aws-cdk-lib/aws-cloudwatch'
 import * as cwactions from 'aws-cdk-lib/aws-cloudwatch-actions'
 import * as events from 'aws-cdk-lib/aws-events'
 import * as eventTargets from 'aws-cdk-lib/aws-events-targets'
+import * as logs from 'aws-cdk-lib/aws-logs'
 import { applyStandardTags } from './tags.js'
 import { lambdaLogGroup } from './logging.js'
 import { servicesDir } from './bus-stack.js'
@@ -48,6 +49,11 @@ export class WebStack extends Stack {
   readonly distribution: cloudfront.Distribution
   readonly publisherFn: NodejsFunction
   readonly livePublisherFn: NodejsFunction
+  readonly livePublisherLagAlarm: cloudwatch.Alarm
+  /** Rebuilds of the live-publisher keep failing or timing out. */
+  readonly rebuildFailureAlarm: cloudwatch.Alarm
+  /** The web ACL's name, the `WebACL` dimension of its AWS/WAFV2 metrics. */
+  readonly webAclName: string
 
   constructor(scope: Construct, id: string, props: WebStackProps) {
     super(scope, id, props)
@@ -177,6 +183,9 @@ export class WebStack extends Stack {
         },
       ],
     })
+    // Ref is `name|id|scope`. CloudFormation generates the name, and the
+    // metrics use it in place of the visibility config's metricName.
+    this.webAclName = Fn.select(0, Fn.split('|', webAcl.ref))
 
     const domainReady = props.config.domainReady && props.dns.certificate !== undefined
     this.distribution = new cloudfront.Distribution(this, 'Distribution', {
@@ -284,6 +293,7 @@ export class WebStack extends Stack {
     props.graph.graphSecret?.grantRead(this.publisherFn)
 
     // ---- live-publisher (PRD §9.3): one Kafka trigger and one schedule ----
+    const livePublisherLogs = lambdaLogGroup(this, 'LivePublisherLogs')
     this.livePublisherFn = new NodejsFunction(this, 'LivePublisherFn', {
       entry: join(servicesDir, 'live-publisher', 'src', 'handler.ts'),
       handler: 'handler',
@@ -298,7 +308,7 @@ export class WebStack extends Stack {
       retryAttempts: 0,
       maxEventAge: Duration.minutes(1),
       bundling,
-      logGroup: lambdaLogGroup(this, 'LivePublisherLogs'),
+      logGroup: livePublisherLogs,
       environment: {
         ...environment, // includes WOS_LEDGER_TABLE — TRIP#<id>/PUBLISH marker + visibility
         WOS_DEBOUNCE_SEC: '45', // §16.7 #2 kill-switch lever: raise to 300 under load
@@ -348,7 +358,7 @@ export class WebStack extends Stack {
       sourceAccessConfigurations: [{ type: 'BASIC_AUTH', uri: props.bus.kafkaSecret.secretArn }],
       destinationConfig: { onFailure: { destination: props.bus.dlq.queueArn } },
     })
-    new cloudwatch.Alarm(this, 'OffsetLagAlarm', {
+    this.livePublisherLagAlarm = new cloudwatch.Alarm(this, 'OffsetLagAlarm', {
       alarmDescription: 'wos-live-publisher sustained consumer lag (PRD §16.6 #7)',
       metric: new cloudwatch.Metric({
         namespace: 'AWS/Lambda',
@@ -361,7 +371,39 @@ export class WebStack extends Stack {
       evaluationPeriods: 6,
       comparisonOperator: cloudwatch.ComparisonOperator.GREATER_THAN_THRESHOLD,
       treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
-    }).addAlarmAction(new cwactions.SnsAction(props.core.alertTopic))
+    })
+    this.livePublisherLagAlarm.addAlarmAction(new cwactions.SnsAction(props.core.alertTopic))
+
+    // Failed rebuilds. A tick logs `flush failed` for a page whose rebuild
+    // threw, and attempts the page again after about 5, 11, 23 and 47
+    // minutes, then up to six hours apart. A run that uses its five minutes,
+    // a tick or a Kafka batch, ends in Lambda's `Task timed out` line, and a
+    // run that throws, such as a tick whose read of the pending pages fails,
+    // in its `Invoke Error` line. Ticks are asynchronous invocations that are
+    // not retried, so these lines are their only record. The
+    // alarm counts five-minute periods that hold a failure: one failure that
+    // the next attempt repairs, or many pages failing in one tick, fills one
+    // period, and a page that keeps failing fills three within about 15
+    // minutes. With no default value, a period without failures has no data,
+    // which counts as healthy.
+    const rebuildFailures = new logs.MetricFilter(this, 'RebuildFailureFilter', {
+      logGroup: livePublisherLogs,
+      filterPattern: logs.FilterPattern.anyTerm('flush failed', 'Task timed out', 'Invoke Error'),
+      metricNamespace: 'Wos/LivePublisher',
+      metricName: 'RebuildFailures',
+      metricValue: '1',
+    })
+    this.rebuildFailureAlarm = new cloudwatch.Alarm(this, 'RebuildFailureAlarm', {
+      alarmDescription:
+        'the live-publisher failed or timed out in 3 of the last 12 five-minute periods: a page keeps failing to rebuild. See "Scheduled rebuilds keep failing" in docs/OBSERVABILITY.md',
+      metric: rebuildFailures.metric({ statistic: 'Sum', period: Duration.minutes(5) }),
+      threshold: 1,
+      evaluationPeriods: 12,
+      datapointsToAlarm: 3,
+      comparisonOperator: cloudwatch.ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
+      treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
+    })
+    this.rebuildFailureAlarm.addAlarmAction(new cwactions.SnsAction(props.core.alertTopic))
 
     // Pending rebuilds (PRD §9.3): a batch that arrives inside the debounce
     // window marks its page pending instead of rebuilding it, and Kafka does

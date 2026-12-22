@@ -118,7 +118,15 @@ Revert the commit, merge the revert and dispatch the same deploy workflow.
 | Viewer | The site matches the reverted build |
 | Flink JAR | Run `just live-down` first. The old code runs from the next `just live-up`. |
 
+A revert that narrows the event schema in `services/shared/src/schema.ts` breaks the readers of the archive once the archive holds an event that only the newer schema accepts. `just replay` and the publisher's archive fallbacks parse every `events/…/event.json` and fail on the first event the older schema refuses. From that point on, fix forward instead of reverting.
+
 CloudFormation undoes a stack update by itself when the update fails partway.
+
+A revert that removes a whole stack, such as WosObservabilityStack, needs one more step. `cdk deploy --all` leaves a stack that has left the app in place, and while its imports remain, the stacks it reads from cannot drop their exports, so their deploy fails and rolls back. Delete the stack before dispatching the deploy:
+
+```bash
+aws cloudformation delete-stack --stack-name WosObservabilityStack
+```
 
 ## 6. Deploying from a laptop
 

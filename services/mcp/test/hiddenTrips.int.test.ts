@@ -116,7 +116,7 @@ describe.skipIf(!dockerUp)('withheld-trip scan (DynamoDB Local)', () => {
     await container?.stop()
   })
 
-  it('finds deleted, hidden and held trips, and drops the ones that ended or were released', async () => {
+  it('finds deleted, hidden and held trips, and shows friends the ones that ended or were released', async () => {
     const withheld = await createLedgerWithheldTripSource(ddb, TABLE).load()
     expect(Object.fromEntries([...withheld].sort())).toEqual({
       'test-both': 'hidden',
@@ -125,8 +125,12 @@ describe.skipIf(!dockerUp)('withheld-trip scan (DynamoDB Local)', () => {
       'test-deleted-held': 'deleted',
       'test-deleted-unseen': 'deleted',
       'test-early': 'held', // its trip_start, which can hold it, is not stored yet
+      'test-ended': null,
       'test-held': 'held',
       'test-hidden': 'hidden',
+      'test-open': null,
+      'test-released': null,
+      'test-visible': null,
     })
   })
 
@@ -149,6 +153,12 @@ describe.skipIf(!dockerUp)('withheld-trip scan (DynamoDB Local)', () => {
       'test-early',
       'test-held',
       'test-hidden',
+    ])
+    expect([...((await hiddenTripsFor('friend', source).visible?.()) ?? [])].sort()).toEqual([
+      'test-ended',
+      'test-open',
+      'test-released',
+      'test-visible',
     ])
   })
 })

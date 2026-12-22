@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { PROMPTS } from '../src/prompts.js'
 
+/** The tools every tier has; `query_graph` answers the owner token only. */
 const TOOL_NAMES = [
   'list_trips',
   'get_trip',
@@ -9,7 +10,6 @@ const TOOL_NAMES = [
   'get_stays',
   'get_event',
   'where_at',
-  'query_graph',
 ]
 
 describe('the §12 prompt book', () => {
@@ -32,6 +32,13 @@ describe('the §12 prompt book', () => {
       const text = prompt.build({})
       expect(text.length).toBeGreaterThan(50)
       expect(TOOL_NAMES.some((tool) => text.includes(tool))).toBe(true)
+    },
+  )
+
+  it.each(PROMPTS.map((prompt) => [prompt.name, prompt] as const))(
+    '%s keeps to the tools every tier has',
+    (_name, prompt) => {
+      expect(prompt.build({ day: '2026-07-04', rounds: '3' })).not.toContain('query_graph')
     },
   )
 
