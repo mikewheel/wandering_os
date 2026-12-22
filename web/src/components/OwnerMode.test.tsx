@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { OwnerGear } from './OwnerMode'
+import { OwnerGear, TripAdminActions } from './OwnerMode'
 
 const API = 'https://api.example.com'
 const TRIP = 'sf-jul-2026'
@@ -156,6 +156,37 @@ describe('OwnerGear: panel', () => {
     expect((unpublishButton() as HTMLButtonElement).disabled).toBe(false)
   })
 
+  it('gives focus back to Re-publish when disabling it dropped focus', async () => {
+    let respond!: (res: Response) => void
+    fetchMock.mockImplementation(() => new Promise<Response>((resolve) => (respond = resolve)))
+    openGear()
+    const republish = screen.getByRole('button', { name: 'Re-publish' })
+    republish.focus()
+    fireEvent.click(republish)
+    // Browsers drop focus to <body> from a control that becomes disabled;
+    // jsdom does that only for a focused element that leaves the page.
+    const stand = document.body.appendChild(document.createElement('button'))
+    stand.focus()
+    stand.remove()
+    expect(document.activeElement).toBe(document.body)
+
+    await act(async () => respond(new Response('{"status":"publishing"}', { status: 202 })))
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Re-publish' }))
+  })
+
+  it('leaves focus where the owner moved it during the request', async () => {
+    let respond!: (res: Response) => void
+    fetchMock.mockImplementation(() => new Promise<Response>((resolve) => (respond = resolve)))
+    openGear()
+    const republish = screen.getByRole('button', { name: 'Re-publish' })
+    republish.focus()
+    fireEvent.click(republish)
+    screen.getByLabelText('Owner token').focus()
+
+    await act(async () => respond(new Response('{"status":"publishing"}', { status: 202 })))
+    expect(document.activeElement).toBe(screen.getByLabelText('Owner token'))
+  })
+
   it('shows a failed Re-publish in the status note', async () => {
     fetchMock.mockImplementation(async () => new Response('<html>bad</html>', { status: 502 }))
     openGear()
@@ -186,5 +217,116 @@ describe('OwnerGear: panel', () => {
     expect(screen.queryByRole('button', { name: 'Unpublish' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Re-publish' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Sign out' })).toBeNull()
+  })
+})
+
+describe('OwnerGear: keyboard', () => {
+  const gear = () => screen.getByRole('button', { name: /^Owner mode/ })
+
+  it('closes the panel on Escape and gives focus back to the gear', () => {
+    openGear()
+    const field = screen.getByLabelText('Owner token')
+    field.focus()
+    fireEvent.keyDown(field, { key: 'Escape' })
+
+    expect(screen.queryByLabelText('Owner token')).toBeNull()
+    expect(document.activeElement).toBe(gear())
+  })
+
+  it('leaves Escape in the Unpublish dialog to the dialog', () => {
+    openGear()
+    fireEvent.click(unpublishButton())
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    expect(screen.getByLabelText('Owner token')).toBeTruthy()
+    expect(document.activeElement).toBe(unpublishButton())
+  })
+
+  it('gives focus back to the gear after Save', () => {
+    openGear(null)
+    fireEvent.change(screen.getByLabelText('Owner token'), { target: { value: 'tok-1' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    expect(screen.queryByLabelText('Owner token')).toBeNull()
+    expect(document.activeElement).toBe(gear())
+  })
+
+  it('gives focus back to the gear after Sign out', () => {
+    openGear()
+    fireEvent.click(screen.getByRole('button', { name: 'Sign out' }))
+
+    expect(screen.queryByLabelText('Owner token')).toBeNull()
+    expect(document.activeElement).toBe(gear())
+  })
+})
+
+describe('OwnerGear: hint', () => {
+  it('says what the token unlocks on a trip page', () => {
+    openGear(null)
+    expect(screen.getByText('Unlocks “+ insert here” gap-fill between cards.')).toBeTruthy()
+  })
+
+  it('takes the hint of the page it is on', () => {
+    render(<OwnerGear token={null} onToken={vi.fn()} hint="Unlocks Re-publish for this trip." />)
+    fireEvent.click(screen.getByRole('button', { name: 'Owner mode' }))
+    expect(screen.getByText('Unlocks Re-publish for this trip.')).toBeTruthy()
+    expect(screen.queryByText(/insert here/)).toBeNull()
+  })
+})
+
+describe('TripAdminActions for a page that reports the publish itself', () => {
+  function renderActions(props: Partial<Parameters<typeof TripAdminActions>[0]> = {}) {
+    const onPublish = vi.fn<(request: Promise<unknown>) => void>()
+    render(
+      <TripAdminActions
+        tripId={TRIP}
+        apiBase={API}
+        token="owner-secret"
+        offerUnpublish={false}
+        onPublish={onPublish}
+        {...props}
+      />,
+    )
+    return { onPublish }
+  }
+
+  it('offers Re-publish alone', () => {
+    renderActions()
+    expect(screen.getAllByRole('button').map((b) => b.textContent)).toEqual(['Re-publish'])
+  })
+
+  it('hands the page each Re-publish request as it is sent, and shows no note of its own', async () => {
+    let respond!: (res: Response) => void
+    fetchMock.mockImplementation(() => new Promise<Response>((resolve) => (respond = resolve)))
+    const { onPublish } = renderActions()
+    fireEvent.click(screen.getByRole('button', { name: 'Re-publish' }))
+
+    expect(screen.getByRole('button', { name: 'Publishing…' })).toBeTruthy()
+    expect(onPublish).toHaveBeenCalledTimes(1)
+    const request = onPublish.mock.calls[0]![0]
+
+    await act(async () => respond(new Response('{"status":"publishing"}', { status: 202 })))
+    await expect(request).resolves.toEqual({ status: 'publishing' })
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    const [url, init] = fetchMock.mock.calls[0]!
+    expect(url).toBe(`${API}/v1/trips/${TRIP}/publish`)
+    expect(init.method).toBe('POST')
+    expect(onPublish).toHaveBeenCalledTimes(1)
+    expect(screen.queryByRole('status')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Re-publish' })).toBeTruthy()
+  })
+
+  it('hands the page a refused request, and shows no note of its own', async () => {
+    fetchMock.mockImplementation(async () => new Response(`{"error":"no trip ${TRIP}"}`, { status: 404 }))
+    const { onPublish } = renderActions()
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Re-publish' }))
+    })
+
+    expect(onPublish).toHaveBeenCalledTimes(1)
+    await expect(onPublish.mock.calls[0]![0]).rejects.toThrow(`Publish failed: no trip ${TRIP}`)
+    expect(screen.queryByRole('status')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Re-publish' })).toBeTruthy()
   })
 })
