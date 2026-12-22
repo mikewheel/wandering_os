@@ -71,7 +71,7 @@ Every write to a marker adds one to its `rev` field. A tick's claim and the mark
 
 A rebuild that throws on a tick is logged as `flush failed`, and the tick goes on to the next page. The page keeps its claim, so the next attempt waits until `retryAt`.
 
-The claim lasts as long as the page has been pending, between one minute and six hours, and at least as long as the invocation can still run. A page that cannot be rebuilt is attempted about 1, 3, 6, 12, 24 … minutes after the skip, with the wait doubling until it reaches six hours.
+The claim lasts as long as the page has been pending, between one minute and six hours, and at least as long as the invocation can still run, which is up to the function's five-minute timeout. A page that cannot be rebuilt is attempted about 1, 6, 12, 24, 48 … minutes after the skip, with the wait doubling until it reaches six hours.
 
 A Kafka batch ignores `retryAt`: the next event for the page rebuilds it and clears the mark.
 
