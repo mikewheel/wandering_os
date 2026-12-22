@@ -1,8 +1,8 @@
 # API
 
-The HTTP API the iPhone app talks to. Six Lambda functions behind one API Gateway accept captured events, serve bot replies, store privacy zones, start and stop the Flink job, and publish or take down trip pages. A seventh checks Kafka and the graph on a schedule.
+The HTTP API the iPhone app talks to. Seven Lambda functions behind one API Gateway accept captured events, sign upload links for large attachments, serve bot replies, store privacy zones, start and stop the Flink job, and publish or take down trip pages. An eighth checks Kafka and the graph on a schedule.
 
-![The API stack: API Gateway, six Lambda functions, and the stores they use](../../docs/diagrams/stack-api.svg)
+![The API stack: API Gateway, seven Lambda functions, and the stores they use](../../docs/diagrams/stack-api.svg)
 
 ## Entry points
 
@@ -11,6 +11,7 @@ Each file in [src/](src/) exports `handler`, plus a `create…Handler(deps)` fac
 | Route | File | Reads and writes |
 |---|---|---|
 | `POST /v1/produce` | [produce.ts](src/produce.ts) | Writes the assets bucket, ledger table and `wos.events.v1` |
+| `POST /v1/uploads` | [uploads.ts](src/uploads.ts) | Signs a link that writes one object under `uploads/` in the assets bucket |
 | `GET /v1/consume` | [consume.ts](src/consume.ts) | Reads the inbox table |
 | `GET`, `PUT /v1/privacy-zones` | [zones.ts](src/zones.ts) | Reads and writes the zones table |
 | `GET`, `POST /v1/live` | [live.ts](src/live.ts) | Reads, starts and stops the Flink application |
@@ -86,6 +87,46 @@ The handler checks that the target's type allows the change, files the event und
 
 Attachments should have GPS and device metadata removed before upload. The MCP server hands out links to the stored image, and the API stores it unchanged.
 
+## Upload links
+
+`POST /v1/uploads` returns a link that takes one attachment straight to S3. API Gateway hands a whole request to Lambda, which accepts 6 MB per call, so a file over 4 MB cannot travel inside a produce request.
+
+```bash
+curl -sS https://api.travel.michaelwheeler.ai/v1/uploads \
+  -H "Authorization: Bearer $WOS_TOKEN" -H "Content-Type: application/json" \
+  -d '{"eventId":"7c1d2e3f-4a5b-4c6d-8e9f-0a1b2c3d4e5f","contentType":"video/mp4","bytes":48211234}'
+```
+
+```json
+{
+  "uploadKey": "uploads/7c1d2e3f-4a5b-4c6d-8e9f-0a1b2c3d4e5f/attachment.mp4",
+  "url": "https://<assets bucket>.s3.us-east-1.amazonaws.com/uploads/7c1d2e3f-…/attachment.mp4?X-Amz-Algorithm=…",
+  "method": "PUT",
+  "headers": { "content-type": "video/mp4" },
+  "expiresAt": "2026-12-22T09:15:00.000Z"
+}
+```
+
+- `PUT` the file to `url` with every header in `headers`. S3 answers `200`.
+- The link is signed for exactly `bytes` and the content type. S3 answers `403` to a body of another size or type, and to a request that starts after `expiresAt`, one hour on.
+- A link can stop working before `expiresAt`, when the function's own credentials expire. After any refusal from S3, ask for a new link. The route keeps no state, and a second upload overwrites the first.
+- `eventId` is used as given, so the event posted afterwards must carry the same string.
+
+| Status | When |
+|---|---|
+| `400` | The body is not JSON, `eventId` is not a UUID, or `bytes` is not a positive integer |
+| `413` | `bytes` is over the cap for its type |
+| `415` | The content type is outside the list |
+
+| Content type | Key extension | Cap |
+|---|---|---|
+| `image/jpeg`, `image/png`, `image/heic` | `jpg`, `png`, `heic` | 50 MB |
+| `video/mp4`, `video/quicktime`, `video/x-m4v` | `mp4`, `mov`, `m4v` | 250 MB |
+| `audio/mp4`, `audio/m4a`, `audio/x-m4a` | `m4a` | 250 MB |
+| `application/octet-stream` | `bin` | 250 MB |
+
+[attachments.ts](src/attachments.ts) holds the list. Images have the lower cap because the publishers and the responder read a whole photo into memory.
+
 ## The bot inbox
 
 `GET /v1/consume?cursor=<ulid>&limit=50` returns `{items, nextCursor}`, oldest first. Items are `bot_reply` envelopes written by the [responder](../responder/README.md), and expire after 30 days.
@@ -158,7 +199,7 @@ Repeat the request after a failure; it runs the whole sweep again. The archive a
 | Variable | Function | Meaning |
 |---|---|---|
 | `WOS_TOKENS_PARAM` | All except health | SSM parameter with token hashes. Defaults to `/wos/tokens` |
-| `WOS_ASSETS_BUCKET` | produce | Attachments bucket |
+| `WOS_ASSETS_BUCKET` | produce, uploads | Attachments bucket |
 | `WOS_LEDGER_TABLE` | produce, trips, health, dependencies | Ledger table |
 | `WOS_KAFKA_BROKERS` | produce, dependencies | Comma-separated bootstrap servers |
 | `WOS_KAFKA_SECRET_ARN` | produce, dependencies | Secret with the Confluent API key |
