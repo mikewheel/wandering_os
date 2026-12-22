@@ -8,6 +8,7 @@ import {
   createLogger,
   graphConfigFromEnv,
   resolveSecretEnv,
+  tripStartStored,
 } from '@wos/shared'
 import {
   createArchiveStraySource,
@@ -35,10 +36,11 @@ import {
 const log = createLogger('live-publisher')
 
 /**
- * Whether a trip's `trip_start` is stored: its `TRIP#<id>/STATE` row has
- * `startedAt`. The produce function writes it before `trip_start` reaches
- * Kafka, and a replay rebuilds it in the graph-writer. A missing table counts
- * as started, as in the visibility loader; any other read failure throws.
+ * Whether a trip's `trip_start` is stored, by the shared `tripStartStored`
+ * rule over its `TRIP#<id>/STATE` row. The produce function writes
+ * `startedAt` before `trip_start` reaches Kafka, and a replay rebuilds it in
+ * the graph-writer. A missing table counts as started, as in the visibility
+ * loader; any other read failure throws.
  */
 export function createDdbTripStartedLoader(
   ddb: DynamoDBDocumentClient,
@@ -54,7 +56,7 @@ export function createDdbTripStartedLoader(
           ProjectionExpression: 'startedAt',
         }),
       )
-      return Item?.startedAt !== undefined
+      return tripStartStored(Item)
     } catch (error) {
       if ((error as Error).name === 'ResourceNotFoundException') return true
       throw error

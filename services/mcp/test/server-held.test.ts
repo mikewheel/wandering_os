@@ -2,15 +2,21 @@ import { describe, expect, it } from 'vitest'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
-import { withheldReason, type TripVisibilityState } from '@wos/shared'
+import type { TripVisibilityState } from '@wos/shared'
 import { createWosMcpServer, type WosMcpDeps, type WosRole } from '../src/server.js'
-import { hiddenTripsFor, type WithheldTripSource } from '../src/hiddenTrips.js'
+import {
+  hiddenTripsFor,
+  mcpWithheldReason,
+  type WithheldTripSource,
+} from '../src/hiddenTrips.js'
 
 /**
  * A trip that started with "Publish while live" off is held until it ends
  * (PRD §9.3). Friends and anonymous callers get the answer a trip that does
- * not exist gets, from every tool; the owner token sees the trip. The hold
- * comes from the ledger STATE row through the shared rule, as in production.
+ * not exist gets, from every tool; the owner token sees the trip. The same
+ * holds before the trip's trip_start is stored, because that event can hold
+ * the trip. The hold comes from the ledger STATE row through the server's
+ * rule, as in production.
  */
 
 const HELD = 'test-held-1'
@@ -86,17 +92,20 @@ const TOOLS: { name: string; args: Record<string, unknown> }[] = [
   { name: 'query_graph', args: { cypher: 'MATCH (t:Trip) RETURN t.name AS name, t.startedAt AS startedAt' } },
 ]
 
-/** The ledger as the MCP handler reads it: one STATE row, classified by the shared rule. */
-const ledgerWith = (state: TripVisibilityState): WithheldTripSource => ({
+/** A STATE row: the fields the rule reads, and pointers and counts that it ignores. */
+type StateRow = TripVisibilityState & Record<string, unknown>
+
+/** The ledger as the MCP handler reads it: one STATE row, classified by the server's rule. */
+const ledgerWith = (state: StateRow): WithheldTripSource => ({
   load: async () => {
-    const reason = withheldReason(state)
+    const reason = mcpWithheldReason(state)
     return new Map(reason ? [[HELD, reason]] : [])
   },
 })
 
 async function answer(
   role: WosRole,
-  state: TripVisibilityState,
+  state: StateRow,
   graph: Graph,
   tool: { name: string; args: Record<string, unknown> },
 ): Promise<string> {
@@ -120,27 +129,44 @@ async function answer(
   }
 }
 
-const held: TripVisibilityState = { publishWhileLive: false }
-const ended: TripVisibilityState = { publishWhileLive: false, endedAt: '2026-07-12T18:00:00.000Z' }
-const released: TripVisibilityState = { publishWhileLive: false, holdReleasedAt: '2026-07-11T08:00:00.000Z' }
+const started = { startedAt: heldTrip.startedAt }
+const held: StateRow = { ...started, publishWhileLive: false }
+const ended: StateRow = { ...held, endedAt: '2026-07-12T18:00:00.000Z' }
+const released: StateRow = { ...held, holdReleasedAt: '2026-07-11T08:00:00.000Z' }
+/**
+ * Events that reached the graph before their trip_start: the graph-writer's
+ * row has pointers and counts and no startedAt, and the trip_start that
+ * arrives later can hold the trip.
+ */
+const early: StateRow = { lastEventId: heldNote.eventId, lastEventT: heldNote.t, count_Note: 1 }
 
-describe.each(['friend', 'public'] as const)('a held trip, asked by the %s tier', (role) => {
+describe.each([
+  ['friend', 'a held trip', held],
+  ['public', 'a held trip', held],
+  ['friend', 'a trip whose trip_start is not stored yet', early],
+  ['public', 'a trip whose trip_start is not stored yet', early],
+] as const)('asked by the %s tier, %s', (role, _, state) => {
   it.each(TOOLS)('$name answers as for a trip that does not exist', async (tool) => {
-    const asked = await answer(role, held, heldGraph, tool)
-    expect(asked).toBe(await answer(role, held, emptyGraph, tool))
+    const asked = await answer(role, state, heldGraph, tool)
+    expect(asked).toBe(await answer(role, state, emptyGraph, tool))
     expect(asked).not.toContain('Held trip')
     expect(asked).not.toContain('held note')
   })
 })
 
-describe('a held trip, asked by the owner token', () => {
+describe.each([
+  ['a held trip', held],
+  ['a trip whose trip_start is not stored yet', early],
+] as const)('asked by the owner token, %s', (_, state) => {
   it.each(TOOLS)('$name shows the trip', async (tool) => {
-    expect(await answer('owner', held, heldGraph, tool)).not.toBe(
-      await answer('owner', held, emptyGraph, tool),
+    expect(await answer('owner', state, heldGraph, tool)).not.toBe(
+      await answer('owner', state, emptyGraph, tool),
     )
   })
+})
 
-  it('a trip both held and hidden stays hidden from the owner too', async () => {
+describe('a held trip that is also hidden', () => {
+  it('stays hidden from the owner too', async () => {
     const both = { ...held, visibility: 'hidden' }
     const tool = TOOLS[1]!
     expect(await answer('owner', both, heldGraph, tool)).toBe(

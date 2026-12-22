@@ -1,5 +1,11 @@
 import { ScanCommand, type DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb'
-import { TRIP_VISIBILITY_FIELDS, withheldReason, type WithheldReason } from '@wos/shared'
+import {
+  TRIP_VISIBILITY_FIELDS,
+  tripStartStored,
+  withheldReason,
+  type TripVisibilityState,
+  type WithheldReason,
+} from '@wos/shared'
 import type { WosRole } from './server.js'
 
 /**
@@ -15,7 +21,8 @@ export interface HiddenTripSource {
 /**
  * Every trip the ledger withholds from friends, with the reason: `hidden`
  * (unpublished with `DELETE /v1/trips/{tripId}`) or `held` (started with
- * "Publish while live" off and not yet ended or released, PRD §9.3).
+ * "Publish while live" off and not yet ended or released, PRD §9.3, or with
+ * its `trip_start` not stored yet).
  */
 export interface WithheldTripSource {
   load(): Promise<Map<string, WithheldReason>>
@@ -25,12 +32,24 @@ export interface WithheldTripSource {
 const PROJECTED_FIELDS = ['tripId', ...TRIP_VISIBILITY_FIELDS]
 
 /**
+ * Why the MCP server withholds a trip, from a STATE row: the shared
+ * `withheldReason`, and a trip whose `trip_start` is not stored yet counts as
+ * held. Its events can reach the graph first, as when the outbox sends a
+ * trip's fixes before its `trip_start`, and that `trip_start` can hold the
+ * trip.
+ */
+export function mcpWithheldReason(state: TripVisibilityState): WithheldReason | null {
+  return withheldReason(state) ?? (tripStartStored(state) ? null : 'held')
+}
+
+/**
  * Scan the ledger's STATE overlay rows for withheld trips. A scan is fine
  * here: trips number in the dozens at personal scale, the projection is the
- * fields the shared `withheldReason` rule reads, and the cached wrapper below
- * keeps this off the per-tool hot path. The scan returns every STATE row and
- * the rule decides, so a field or reason the rule gains needs no change
- * here. Failures throw — the filter fails closed, privacy over availability.
+ * fields the shared rule reads, and the cached wrapper below keeps this off
+ * the per-tool hot path. The scan returns every STATE row and
+ * `mcpWithheldReason` decides, so a field or reason the shared rule gains
+ * needs no change here. Failures throw — the filter fails closed, privacy
+ * over availability.
  */
 export function createLedgerWithheldTripSource(
   ddb: DynamoDBDocumentClient,
@@ -55,7 +74,7 @@ export function createLedgerWithheldTripSource(
           }),
         )
         for (const item of page.Items ?? []) {
-          const reason = withheldReason(item)
+          const reason = mcpWithheldReason(item)
           if (reason && typeof item.tripId === 'string') withheld.set(item.tripId, reason)
         }
         key = page.LastEvaluatedKey

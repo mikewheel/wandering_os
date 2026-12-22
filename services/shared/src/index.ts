@@ -28,6 +28,7 @@ export {
   holdsPage,
   isHeld,
   withheldReason,
+  tripStartStored,
   TRIP_VISIBILITY_FIELDS,
   type NormalizeContext,
   type NormalizedEnvelope,

@@ -158,6 +158,7 @@ export function holdsPage(env: Envelope): boolean {
 export const TRIP_VISIBILITY_FIELDS = [
   'visibility',
   'publishWhileLive',
+  'startedAt',
   'endedAt',
   'holdReleasedAt',
 ] as const
@@ -187,6 +188,19 @@ export function withheldReason(state: TripVisibilityState | undefined): Withheld
   if (state === undefined) return null
   if (state.visibility === 'hidden') return 'hidden'
   return isHeld(state) ? 'held' : null
+}
+
+/**
+ * Whether the trip's `trip_start` is stored: its STATE row has `startedAt`,
+ * which the produce function and the graph-writer write together with the
+ * hold. Until then the trip's other events can already be in the graph, and
+ * the `trip_start` that follows can still hold the trip. The live-publisher
+ * builds no first page and the MCP server answers friends as for an unknown
+ * trip until it is stored. The publishers' rule leaves the case out, because
+ * the final pass publishes a trip whenever it is asked to.
+ */
+export function tripStartStored(state: TripVisibilityState | undefined): boolean {
+  return state?.startedAt != null
 }
 
 /**

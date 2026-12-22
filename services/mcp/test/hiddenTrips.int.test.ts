@@ -64,6 +64,22 @@ describe.skipIf(!dockerUp)('withheld-trip scan (DynamoDB Local)', () => {
     await state('test-ended', { publishWhileLive: false, endedAt: '2026-07-12T18:00:00Z' })
     await state('test-released', { publishWhileLive: false, holdReleasedAt: '2026-07-11T08:00:00Z' })
     await state('test-both', { visibility: 'hidden', publishWhileLive: false })
+    // the graph-writer's row for fixes that arrived before their trip_start
+    await ddb.send(
+      new PutCommand({
+        TableName: TABLE,
+        Item: {
+          pk: 'TRIP#test-early',
+          sk: 'STATE',
+          tripId: 'test-early',
+          lastEventId: 'e-early-1',
+          lastGeoEventId: 'e-early-1',
+          lastGeoLat: 40.7,
+          lastGeoLon: -74,
+          count_Geo: 12,
+        },
+      }),
+    )
     // other rows that carry the same attributes stay out of the scan
     await ddb.send(
       new PutCommand({
@@ -87,6 +103,7 @@ describe.skipIf(!dockerUp)('withheld-trip scan (DynamoDB Local)', () => {
     const withheld = await createLedgerWithheldTripSource(ddb, TABLE).load()
     expect(Object.fromEntries([...withheld].sort())).toEqual({
       'test-both': 'hidden',
+      'test-early': 'held', // its trip_start, which can hold it, is not stored yet
       'test-held': 'held',
       'test-hidden': 'hidden',
     })
@@ -100,6 +117,7 @@ describe.skipIf(!dockerUp)('withheld-trip scan (DynamoDB Local)', () => {
     ])
     expect([...(await hiddenTripsFor('friend', source).load())].sort()).toEqual([
       'test-both',
+      'test-early',
       'test-held',
       'test-hidden',
     ])

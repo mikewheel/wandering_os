@@ -105,12 +105,13 @@ If zones or the hidden and held trips cannot be loaded, the call fails and retur
 
 ### Hidden and held trips
 
-[src/hiddenTrips.ts](src/hiddenTrips.ts) finds both kinds with one ledger scan and makes every tool answer for such a trip as if it did not exist. It also removes the trip's data from `query_graph` results.
+[src/hiddenTrips.ts](src/hiddenTrips.ts) finds these trips with one scan of the ledger's `STATE` rows, and every tool answers a caller who may not see such a trip as if it did not exist. `query_graph` also drops rows that carry the trip's data.
 
 | Trip | Ledger state | `public`, `friend` | `owner` |
 |---|---|---|---|
 | Hidden | `visibility: hidden`, set by a takedown through the API | Withheld | Withheld |
 | Held | Started with `publishWhileLive: false`, and neither ended nor released through `POST /v1/trips/{tripId}/publish` | Withheld | Visible |
+| Not started | No `startedAt`: the trip's events reached the graph before its `trip_start`, which can hold the trip | Withheld | Visible |
 
 Smoke-test events, labelled `:Synthetic`, are left out of `get_timeline` and `where_at`, and `query_graph` drops rows that carry their values, as it does for hidden trips.
 

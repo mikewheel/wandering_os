@@ -13,6 +13,7 @@ import {
   holdsPage,
   isHeld,
   withheldReason,
+  tripStartStored,
   TRIP_VISIBILITY_FIELDS,
   type CanonicalType,
   type Envelope,
@@ -419,8 +420,19 @@ describe('publish while live (PRD §9.3)', () => {
     ]) {
       withheldReason(recorded(state))
       isHeld(recorded(state))
+      tripStartStored(recorded(state))
     }
     expect([...read].sort()).toEqual([...TRIP_VISIBILITY_FIELDS].sort())
+  })
+
+  it.each([
+    [undefined, false],
+    [{}, false],
+    [{ startedAt: null }, false],
+    [{ ...ended }, false],
+    [{ startedAt: '2026-07-04T16:00:00.000Z' }, true],
+  ])('STATE %o has its trip_start stored: %s', (state, expected) => {
+    expect(tripStartStored(state)).toBe(expected)
   })
 })
 

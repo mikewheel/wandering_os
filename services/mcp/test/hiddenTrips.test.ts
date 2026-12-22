@@ -7,8 +7,10 @@ import {
   cachedWithheldTripSource,
   createLedgerWithheldTripSource,
   hiddenTripsFor,
+  mcpWithheldReason,
 } from '../src/hiddenTrips.js'
 
+const started = { startedAt: '2026-07-04T09:00:00.000Z' }
 const ended = { endedAt: '2026-07-08T16:00:00.000Z' }
 const released = { holdReleasedAt: '2026-07-05T00:00:00.000Z' }
 
@@ -19,18 +21,24 @@ describe('createLedgerWithheldTripSource (UNPUBLISH plan step 4, PRD §9.3)', ()
       .on(ScanCommand)
       .resolvesOnce({
         Items: [
-          { tripId: 'test-hidden-1', visibility: 'hidden' },
-          { tripId: 'test-held-1', publishWhileLive: false },
+          { tripId: 'test-hidden-1', visibility: 'hidden', ...started },
+          { tripId: 'test-held-1', publishWhileLive: false, ...started },
         ],
         LastEvaluatedKey: { pk: 'TRIP#test-held-1', sk: 'STATE' },
       })
       .resolvesOnce({
         Items: [
-          { tripId: 'test-ended-1', publishWhileLive: false, ...ended },
-          { tripId: 'test-released-1', publishWhileLive: false, ...released },
-          { tripId: 'test-both-1', visibility: 'hidden', publishWhileLive: false },
-          { tripId: 'test-hidden-ended-1', visibility: 'hidden', publishWhileLive: false, ...ended },
-          { tripId: 'test-open-1', visibility: 'visible' },
+          { tripId: 'test-ended-1', publishWhileLive: false, ...started, ...ended },
+          { tripId: 'test-released-1', publishWhileLive: false, ...started, ...released },
+          { tripId: 'test-both-1', visibility: 'hidden', publishWhileLive: false, ...started },
+          {
+            tripId: 'test-hidden-ended-1',
+            visibility: 'hidden',
+            publishWhileLive: false,
+            ...started,
+            ...ended,
+          },
+          { tripId: 'test-open-1', visibility: 'visible', ...started },
           { junk: true, visibility: 'hidden' },
         ],
       })
@@ -59,6 +67,41 @@ describe('createLedgerWithheldTripSource (UNPUBLISH plan step 4, PRD §9.3)', ()
     )
     expect(projected).toEqual(['tripId', ...TRIP_VISIBILITY_FIELDS])
     expect(ddbMock.commandCalls(ScanCommand)).toHaveLength(2) // paginated
+  })
+
+  it('counts a trip whose trip_start is not stored yet as held, because that event can hold it', async () => {
+    // Fixes sent from the outbox before the trip_start: the graph-writer has
+    // stored them and left pointers and counts on STATE, and no startedAt.
+    const ddbMock = mockClient(DynamoDBDocumentClient)
+    ddbMock.on(ScanCommand).resolves({
+      Items: [
+        { tripId: 'test-early-1', lastEventId: 'e1', lastGeoEventId: 'e1', count_Geo: 12 },
+        { tripId: 'test-early-hidden-1', visibility: 'hidden' },
+      ],
+    })
+    const source = createLedgerWithheldTripSource(
+      DynamoDBDocumentClient.from(new DynamoDBClient({})),
+      'ledger-table',
+    )
+    await expect(source.load()).resolves.toEqual(
+      new Map<string, WithheldReason>([
+        ['test-early-1', 'held'],
+        ['test-early-hidden-1', 'hidden'],
+      ]),
+    )
+  })
+
+  // STATE rows as the scan returns them, other attributes included
+  it.each<[Record<string, unknown>, WithheldReason | null]>([
+    [{ ...started }, null],
+    [{}, 'held'],
+    [{ lastEventId: 'e1', count_Note: 1 }, 'held'],
+    [{ publishWhileLive: false, ...started }, 'held'],
+    [{ publishWhileLive: false, ...started, ...ended }, null],
+    [{ visibility: 'hidden' }, 'hidden'],
+    [{ visibility: 'hidden', ...started }, 'hidden'],
+  ])('mcpWithheldReason(%o) is %s', (state, expected) => {
+    expect(mcpWithheldReason(state)).toBe(expected)
   })
 
   it('an empty ledger yields an empty map (default: everything visible)', async () => {
