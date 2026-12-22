@@ -1,0 +1,77 @@
+import XCTest
+@testable import BasicEventProducer
+
+/// Which trip a workout joins, or why it stays on the phone.
+@MainActor
+final class WorkoutImportPlanTests: XCTestCase {
+    private var trips: TripManager!
+    private var stored: Set<UUID> = []
+    /// When the import was switched on.
+    private let since = Date(timeIntervalSince1970: 0)
+
+    override func setUp() async throws {
+        trips = TripManager(defaults: UserDefaults(suiteName: "WorkoutImportPlanTests-\(UUID().uuidString)")!)
+    }
+
+    private func date(_ seconds: TimeInterval) -> Date { Date(timeIntervalSince1970: seconds) }
+
+    private func workout(at start: TimeInterval, from device: String? = "Watch7,1") -> WorkoutSample {
+        WorkoutSample(uuid: UUID(), activity: .run, start: date(start), end: date(start + 1_800),
+                      activeSeconds: 1_800, sourceProductType: device)
+    }
+
+    private func plan(_ sample: WorkoutSample, since: Date? = nil) -> WorkoutImportPlan {
+        WorkoutImportPlan(sample, since: since ?? self.since, trips: trips,
+                          isStored: { [stored] in stored.contains($0) })
+    }
+
+    func testAWorkoutInsideTheActiveTripJoinsIt() {
+        let trip = trips.startTrip(named: "Kyoto", at: date(10_000))
+        XCTAssertEqual(plan(workout(at: 12_000)), .add(to: trip))
+    }
+
+    func testAPausedTripStillTakesTheWorkout() throws {
+        trips.startTrip(named: "Kyoto", at: date(10_000))
+        trips.pauseTrip(trackingWasOn: true, at: date(11_000))
+        XCTAssertEqual(plan(workout(at: 12_000)), .add(to: try XCTUnwrap(trips.activeTrip)))
+    }
+
+    func testAWorkoutInsideAPastTripJoinsThatTrip() throws {
+        trips.startTrip(named: "Kyoto", at: date(1_000))
+        let past = try XCTUnwrap(trips.endTrip(at: date(5_000)))
+        trips.startTrip(named: "Osaka", at: date(10_000))
+        XCTAssertEqual(plan(workout(at: 2_000)), .add(to: past))
+    }
+
+    func testAWorkoutThatStartedBeforeTheTripIsSkipped() {
+        trips.startTrip(named: "Kyoto", at: date(10_000))
+        XCTAssertEqual(plan(workout(at: 9_000)), .skip(.outsideTrip), "even though it ends inside the trip")
+    }
+
+    func testAWorkoutOutsideEveryTripIsSkipped() {
+        XCTAssertEqual(plan(workout(at: 12_000)), .skip(.outsideTrip))
+        trips.startTrip(named: "Kyoto", at: date(1_000))
+        trips.endTrip(at: date(5_000))
+        XCTAssertEqual(plan(workout(at: 6_000)), .skip(.outsideTrip), "after the trip ended")
+    }
+
+    func testOnlyAppleWatchWorkoutsCount() {
+        trips.startTrip(named: "Kyoto", at: date(10_000))
+        XCTAssertEqual(plan(workout(at: 12_000, from: "iPhone18,1")), .skip(.notFromWatch))
+        XCTAssertEqual(plan(workout(at: 12_000, from: nil)), .skip(.notFromWatch))
+        XCTAssertNotEqual(plan(workout(at: 12_000, from: "watch2,4")), .skip(.notFromWatch))
+    }
+
+    func testAWorkoutAlreadyStoredIsSkipped() {
+        trips.startTrip(named: "Kyoto", at: date(10_000))
+        let run = workout(at: 12_000)
+        stored = [WorkoutIdentity.eventId(forWorkout: run.uuid)]
+        XCTAssertEqual(plan(run), .skip(.alreadyStored))
+    }
+
+    func testAWorkoutFromBeforeTheImportWasSwitchedOnIsSkipped() {
+        trips.startTrip(named: "Kyoto", at: date(10_000))
+        XCTAssertEqual(plan(workout(at: 12_000), since: date(13_000)), .skip(.beforeImportStart))
+        XCTAssertNotEqual(plan(workout(at: 13_000), since: date(13_000)), .skip(.beforeImportStart))
+    }
+}
