@@ -13,9 +13,10 @@ final class TripLifecycleTests: XCTestCase {
     /// Event types of every request the server has answered, in order.
     private var requests: [[String]] = []
     /// The server holds its answer to a request carrying this event type until
-    /// the test resumes `heldAnswer`.
+    /// the test resumes `heldAnswer`. Cancelling the task that waits for the
+    /// answer cuts the request short, as it does a `URLSession` request.
     private var answerLater: String?
-    private var heldAnswer: CheckedContinuation<Void, Never>?
+    private var heldAnswer: CheckedContinuation<Void, Error>?
     /// Event types whose requests the server refuses with a 503.
     private var failing: Set<String> = []
     /// The newest fix in hand.
@@ -72,11 +73,21 @@ final class TripLifecycleTests: XCTestCase {
     private func respond(to body: Data) async throws -> (Data, URLResponse) {
         let types = try Self.types(in: body)
         if let answerLater, types.contains(answerLater) {
-            await withCheckedContinuation { heldAnswer = $0 }
+            try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { heldAnswer = $0 }
+            } onCancel: {
+                Task { @MainActor in self.cutHeldAnswerShort() }
+            }
         }
         requests.append(types)
         let status = types.contains(where: failing.contains) ? 503 : 202
         return (Data("{}".utf8), HTTPURLResponse.stub(status))
+    }
+
+    private func cutHeldAnswerShort() {
+        let answer = heldAnswer
+        heldAnswer = nil
+        answer?.resume(throwing: URLError(.cancelled))
     }
 
     /// Event types in the `event` or `events` part of a multipart body.
@@ -187,9 +198,9 @@ final class TripLifecycleTests: XCTestCase {
     func testATripEndWaitsForABatchAlreadyOnItsWay() async throws {
         tracking.isStreaming = true
         answerLater = "location_stream"
-        // Flushed a moment before the tap, by the timer: tracking holds nothing more.
+        // Flushed a moment before the tap, by a capture: tracking holds nothing more.
         let flushed = store.create(type: .locationStream)
-        let timerFlush = Task { await producer.trySendBatch([flushed]) }
+        let captureFlush = Task { await producer.trySendBatch([flushed]) }
         await yield { heldAnswer != nil }
 
         let ending = lifecycle.end()
@@ -197,7 +208,22 @@ final class TripLifecycleTests: XCTestCase {
         XCTAssertEqual(try event(.tripEnd).status, .pending, "the batch has no answer yet")
 
         heldAnswer?.resume()
-        await timerFlush.value
+        await captureFlush.value
+        await ending?.value
+        XCTAssertEqual(requests, [["location_stream"], ["trip_end"]])
+    }
+
+    func testATripEndWaitsForTheBatchTheFlushTimerIsSending() async throws {
+        trackWithASlowLastBatch()
+        tracking.flushOnTimer()
+        await yield { heldAnswer != nil }
+
+        // Stopping tracking cancels the flush timer while its batch waits for an answer.
+        let ending = lifecycle.end()
+        for _ in 0..<20 { await Task.yield() }
+        XCTAssertEqual(try event(.tripEnd).status, .pending, "the batch has no answer yet")
+
+        heldAnswer?.resume()
         await ending?.value
         XCTAssertEqual(requests, [["location_stream"], ["trip_end"]])
     }
@@ -511,9 +537,9 @@ final class TripLifecycleTests: XCTestCase {
     }
 }
 
-/// Stands in for `LocationStreamEngine`: it holds fixes for the next batch and
-/// sends them in a task of its own when it stops, and it forgets a held
-/// position when it stops.
+/// Stands in for `LocationStreamEngine`: it holds fixes for the next batch
+/// and sends them from its flush timer, or in a task of its own when it
+/// stops. Stopping cancels the timer and forgets a held position.
 @MainActor
 private final class FakeTracking: TripTracking {
     var isStreaming = false
@@ -523,10 +549,20 @@ private final class FakeTracking: TripTracking {
     weak var producer: EventProducer?
     private(set) var starts = 0
     private(set) var stops = 0
+    private var flushTimer: Task<Void, Never>?
 
     func start() {
         starts += 1
         isStreaming = true
+    }
+
+    /// Sends the buffer from the timer's task, as the engine's 60 s flush does.
+    func flushOnTimer() {
+        flushTimer = Task {
+            let batch = buffer
+            buffer = []
+            await producer?.trySendBatch(batch)
+        }
     }
 
     func stop() -> Task<Void, Never>? {
@@ -534,6 +570,8 @@ private final class FakeTracking: TripTracking {
         stops += 1
         isStreaming = false
         isHoldingPosition = false
+        flushTimer?.cancel()
+        flushTimer = nil
         return Task {
             // Starts after the caller has gone on, as the engine's flush task
             // can, so only the wait on this task keeps the fixes first.

@@ -280,9 +280,8 @@ final class EventProducer {
         if policy.waitsForWiFi(attachmentBytes: event.blobByteCount) {
             return hold([event], reason: "Waiting for Wi-Fi (attachment over 2 MB)")
         }
-        return await exchange([event]) {
-            let (request, body) = try makeRequest(for: event, endpoint: endpoint)
-            return try await transport(request, body, event.hasBlob)
+        return await exchange([event], hasAttachment: event.hasBlob) {
+            try makeRequest(for: event, endpoint: endpoint)
         }
     }
 
@@ -294,9 +293,8 @@ final class EventProducer {
         guard let endpoint = settings.produceURL else {
             return hold(events, reason: ProducerError.noEndpoint.localizedDescription)
         }
-        let outcome = await exchange(events) {
-            let (request, body) = try makeBatchRequest(for: events, endpoint: endpoint)
-            return try await transport(request, body, false)
+        let outcome = await exchange(events, hasAttachment: false) {
+            try makeBatchRequest(for: events, endpoint: endpoint)
         }
         guard outcome == .rejected, events.count > 1 else { return outcome }
 
@@ -317,8 +315,11 @@ final class EventProducer {
     }
 
     /// Run one request for `events` and record the result on all of them.
-    private func exchange(_ events: [Event],
-                          _ send: () async throws -> (Data, URLResponse)) async -> Outcome {
+    /// The request runs in a task of its own, so cancelling the caller does
+    /// not cancel it: stopping tracking cancels the engine's flush timer, and
+    /// a pause or an end waits for the answer to the batch that timer sent.
+    private func exchange(_ events: [Event], hasAttachment: Bool,
+                          _ buildRequest: () throws -> (URLRequest, Data)) async -> Outcome {
         let carriesFixes = events.contains { $0.type == .locationStream }
         if carriesFixes { fixRequestsInFlight += 1 }
         defer { if carriesFixes { fixRequestAnswered() } }
@@ -333,7 +334,10 @@ final class EventProducer {
         var message: String
         var remoteID: String?
         do {
-            let (data, response) = try await send()
+            let (request, body) = try buildRequest()
+            let (data, response) = try await Task { [transport] in
+                try await transport(request, body, hasAttachment)
+            }.value
             guard let http = response as? HTTPURLResponse else { throw ProducerError.badResponse }
             message = Self.errorMessage(from: data, statusCode: http.statusCode)
             if (200..<300).contains(http.statusCode) {
