@@ -20,8 +20,8 @@ import Observation
 /// - An outdoor workout added while routes are on, or by the import that
 ///   turns the workout import on, waits in `WorkoutRouteBacklog` until its
 ///   route is read. After 24 hours the next import reads it once more and
-///   gives it up, unless a route read fails in that import. Turning either
-///   switch off drops the routes still to come.
+///   gives it up, unless Health is locked or out of reach in that import.
+///   Turning either switch off drops the routes still to come.
 ///   Routes are read while their own switch is on, and only for workouts
 ///   still on the phone. `WorkoutRoutePlan` picks the points, with the
 ///   privacy zones as they are at that moment.
@@ -233,10 +233,11 @@ final class WorkoutImporter {
         result.added = added.count
 
         var fixes: [Event] = []
-        if settings.importWorkoutRoutes { fixes = await importRoutes(into: &result) }
+        var triedEveryRoute = true
+        if settings.importWorkoutRoutes { (fixes, triedEveryRoute) = await importRoutes(into: &result) }
         // After the reads, so a route saved while no import ran is read once more before it is given up.
-        // A failed read ends the reads and leaves the routes after it unread, so none is given up then.
-        if result.routeError == nil { updateBacklog { $0.removeExpired(at: now()) } }
+        // Reads ended by a locked or unreachable Health leave routes unread, so none is given up then.
+        if triedEveryRoute { updateBacklog { $0.removeExpired(at: now()) } }
         if settings.importWorkoutRoutes { result.routesWaiting = WorkoutRouteBacklog.load(from: defaults).entries.count }
         lastImportAt = now()
         lastSummary = result.summary
@@ -297,10 +298,14 @@ final class WorkoutImporter {
     // MARK: Routes
 
     /// Reads the routes still to come and stores the points kept. A workout
-    /// deleted from the Outbox takes its route with it. A failed read ends
-    /// the reads, and the routes left wait for the next import.
-    private func importRoutes(into result: inout WorkoutImportResult) async -> [Event] {
+    /// deleted from the Outbox takes its route with it. A route whose read
+    /// fails keeps waiting, and the reads go on to the next. Health locked
+    /// or out of reach fails every read, so it ends the reads, and the
+    /// routes left wait for the next import. Returns the fixes stored, and
+    /// whether every route still to come was tried.
+    private func importRoutes(into result: inout WorkoutImportResult) async -> (fixes: [Event], triedEvery: Bool) {
         var fixes: [Event] = []
+        var triedEvery = true
         for entry in WorkoutRouteBacklog.load(from: defaults).entries {
             let workout = entry.sample.uuid
             guard isWaitingForRoute(workout) else { continue }
@@ -309,6 +314,10 @@ final class WorkoutImporter {
                 route = try await source.route(ofWorkout: workout)
             } catch {
                 result.routeError = Self.describe(error)
+                // Health locked or out of reach (`WorkoutSourceError`) fails every read;
+                // any other failure counts as this route's own.
+                guard error is WorkoutSourceError else { continue }
+                triedEvery = false
                 break
             }
             // The owner can turn routes off, or delete the workout, during the read.
@@ -317,7 +326,7 @@ final class WorkoutImporter {
             updateBacklog { $0.remove(workout) }
         }
         result.routePoints = fixes.count
-        return fixes
+        return (fixes, triedEvery)
     }
 
     /// True while routes are on, the workout is listed and its event is on
