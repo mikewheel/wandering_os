@@ -47,7 +47,8 @@ export function createDdbVisibilityLoader(
       const result = await ddb.send(
         new GetCommand({ TableName: table, Key: { pk: `TRIP#${tripId}`, sk: 'STATE' } }),
       )
-      return result.Item?.visibility === 'hidden'
+      // A deleted trip (shared/src/tripTombstones.ts) is hidden whatever its visibility says.
+      return result.Item?.visibility === 'hidden' || result.Item?.deletedAt !== undefined
     } catch (error) {
       // table not wired yet = visible; everything else surfaces
       if ((error as Error).name === 'ResourceNotFoundException') return false

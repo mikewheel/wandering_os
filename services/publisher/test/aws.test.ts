@@ -52,6 +52,19 @@ describe('AWS adapters', () => {
     await expect(isHidden('t3')).resolves.toBe(false)
   })
 
+  it('visibility loader: a deleted trip (deletedAt) counts as hidden, whatever its visibility', async () => {
+    const isHidden = createDdbVisibilityLoader(ddb, 'ledger')
+    const deletedAt = '2026-08-13T15:00:00.000Z'
+    ddbMock
+      .on(GetCommand)
+      .resolvesOnce({ Item: { pk: 'TRIP#t1', sk: 'STATE', visibility: 'hidden', deletedAt } })
+      .resolvesOnce({ Item: { pk: 'TRIP#t2', sk: 'STATE', deletedAt } })
+      .resolvesOnce({ Item: { pk: 'TRIP#t3', sk: 'STATE', visibility: 'public', deletedAt } })
+    await expect(isHidden('t1')).resolves.toBe(true)
+    await expect(isHidden('t2')).resolves.toBe(true)
+    await expect(isHidden('t3')).resolves.toBe(true)
+  })
+
   it('visibility loader: a missing ledger table means visible (sibling PR not landed)', async () => {
     ddbMock.on(GetCommand).rejects(
       Object.assign(new Error('Requested resource not found'), {

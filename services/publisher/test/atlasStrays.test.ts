@@ -138,6 +138,18 @@ describe('stray sources (untripped events, PUBLISHED_EVENT_TYPES only)', () => {
     )
     expect(await archive.listTripIds()).toEqual(['test-a'])
   })
+
+  it('the archive lister leaves out a trip with a trip_delete', async () => {
+    const archive = createArchiveTripLister(
+      memoryReader([
+        makeEnvelope({ eventId: eid(2), type: 'note', tripId: 'test-a' }),
+        makeEnvelope({ eventId: eid(3), type: 'note', tripId: 'test-gone' }),
+        makeEnvelope({ eventId: eid(4), type: 'trip_delete', tripId: 'test-gone' }),
+        makeEnvelope({ eventId: eid(5), type: 'note', tripId: 'test-gone' }),
+      ]),
+    )
+    expect(await archive.listTripIds()).toEqual(['test-a'])
+  })
 })
 
 // ---------------------------------------------------------------------------
@@ -321,7 +333,7 @@ describe('publishAtlasStrays creating atlas/data.json fresh seeds the trips half
 // ---------------------------------------------------------------------------
 
 describe('rebuildAtlas (CLI backfill)', () => {
-  const world = () => {
+  const world = (more: Envelope[] = []) => {
     const envelopes = [
       makeEnvelope({ eventId: eid(10), type: 'trip_start', tripId: 'test-a', text: 'A · Jul 2026', createdAt: at(0) }),
       makeEnvelope({ eventId: eid(11), type: 'location_stream', tripId: 'test-a', createdAt: at(30), meta: { lat: 37.7833, lon: -122.4021 } }),
@@ -329,6 +341,7 @@ describe('rebuildAtlas (CLI backfill)', () => {
       makeEnvelope({ eventId: eid(13), type: 'trip_start', tripId: 'test-hidden', text: 'H · Jul 2026', createdAt: at(100) }),
       makeEnvelope({ eventId: eid(14), type: 'location_stream', tripId: 'test-empty', createdAt: at(50), meta: { lat: 1, lon: 2 } }),
       strayNote(1),
+      ...more,
     ]
     const reader = memoryReader(envelopes)
     const writer = memoryWebWriter()
@@ -358,6 +371,17 @@ describe('rebuildAtlas (CLI backfill)', () => {
     const atlas = atlasSchema.parse(writer.files.get(ATLAS_KEY))
     expect(atlas.trips.map((t) => t.id)).toEqual(['test-a'])
     expect(atlas.strays.map((s) => s.eventId)).toEqual([eid(1)])
+  })
+
+  it('skips a deleted trip, with its tombstone in the ledger or without', async () => {
+    const tripDelete = makeEnvelope({ eventId: eid(15), type: 'trip_delete', tripId: 'test-a', createdAt: at(60) })
+    for (const tombstone of [true, false]) {
+      const { ports, writer } = world([tripDelete])
+      if (tombstone) ports.isTripHidden = async (tripId: string) => tripId === 'test-a' || tripId === 'test-hidden'
+      const result = await rebuildAtlas(ports)
+      expect(result).toEqual({ trips: 0, strays: 1 })
+      expect(atlasSchema.parse(writer.files.get(ATLAS_KEY)).trips).toEqual([])
+    }
   })
 
   it('a failing visibility read fails the rebuild — never silently all-visible', async () => {
