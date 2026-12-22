@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { GetWebIdentityTokenCommand, STSClient } from '@aws-sdk/client-sts'
 import type { OIDCFederationConfig } from '@anthropic-ai/sdk/lib/credentials/oidc-federation'
 import { mockClient } from 'aws-sdk-client-mock'
@@ -50,13 +50,16 @@ beforeEach(() => {
   federationConfigs.length = 0
 })
 
+afterEach(() => vi.unstubAllEnvs())
+
 describe('createAnthropicProvider: signing in (mocked Anthropic)', () => {
   it('builds its client with federation credentials for api.anthropic.com, and with no API key', () => {
     createAnthropicProvider(IDS)
 
     expect(constructed).toHaveLength(1)
-    // Exact match: an `apiKey` or `authToken` option would fail this.
-    expect(constructed[0]).toEqual({
+    // Strict match: an `apiKey` or `authToken` option fails this, even one
+    // whose value is undefined.
+    expect(constructed[0]).toStrictEqual({
       baseURL: 'https://api.anthropic.com',
       credentials: federationCredentials,
     })
@@ -71,6 +74,19 @@ describe('createAnthropicProvider: signing in (mocked Anthropic)', () => {
         fetch: expect.any(Function),
       },
     ])
+  })
+
+  it('builds the same client when an API key and an auth token are in the environment', () => {
+    const stored = { ANTHROPIC_API_KEY: 'key-from-the-environment', ANTHROPIC_AUTH_TOKEN: 'token-from-the-environment' }
+    for (const [name, value] of Object.entries(stored)) vi.stubEnv(name, value)
+
+    createAnthropicProvider({ ...IDS, ...stored })
+
+    expect(constructed).toHaveLength(1)
+    expect(constructed[0]).toStrictEqual({
+      baseURL: 'https://api.anthropic.com',
+      credentials: federationCredentials,
+    })
   })
 
   it("takes the identity token from STS in the function's region, again for every exchange", async () => {

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import Anthropic from '@anthropic-ai/sdk'
 import { GetWebIdentityTokenCommand, STSClient } from '@aws-sdk/client-sts'
 import { WorkloadIdentityError } from '@anthropic-ai/sdk/lib/credentials/types'
@@ -32,6 +32,26 @@ describe('createAnthropicProvider over the real SDK', () => {
   beforeEach(() => {
     stsMock.reset()
     issueIdentityTokens()
+  })
+
+  afterEach(() => vi.unstubAllEnvs())
+
+  it('signs in through the exchange when an API key and an auth token are in the environment', async () => {
+    const stored = { ANTHROPIC_API_KEY: 'key-from-the-environment', ANTHROPIC_AUTH_TOKEN: 'token-from-the-environment' }
+    for (const [name, value] of Object.entries(stored)) vi.stubEnv(name, value)
+    const anthropic = fakeAnthropic()
+    const provider = createAnthropicProvider({ ...IDS, ...stored }, { sts, fetch: anthropic.fetch })
+
+    await provider.reply({ system: 's', context: 'c' })
+
+    expect(anthropic.requests.map((request) => `${request.method} ${request.path}`)).toEqual([
+      'POST /v1/oauth/token',
+      'POST /v1/messages',
+    ])
+    for (const request of anthropic.requests) {
+      expect(request.headers.has('x-api-key')).toBe(false)
+    }
+    expect(anthropic.to('/v1/messages')[0]!.headers.get('authorization')).toBe('Bearer access-token-1')
   })
 
   it('exchanges an AWS identity token for an access token, then calls the Messages API with it', async () => {
