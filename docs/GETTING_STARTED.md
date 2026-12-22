@@ -493,7 +493,7 @@ To cut costs or load quickly, work down this list:
 | `just live-down` | Stops Flink, the largest AWS cost |
 | Set `WOS_DEBOUNCE_SEC=300` on the live-publisher Lambda | Regenerates trip pages every 5 minutes instead of every 45 seconds |
 | Lower `WOS_RATE_LIMIT_PER_HOUR` on the MCP Lambda | Fewer MCP requests per caller |
-| Pause the AuraDB instance in its console | MCP, new graph writes and live page updates stop. Published pages keep working. |
+| Pause the AuraDB instance in its console | MCP, new graph writes and live page updates stop. Published pages keep working. A trip deleted meanwhile stays published until the graph is back; `DELETE /v1/trips/<id>` takes its page down. |
 | Point CloudFront at a static page | Takes the site offline |
 
 Change Lambda variables in the AWS console. The next backend deploy restores the values in the code.

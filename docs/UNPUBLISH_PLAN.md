@@ -179,6 +179,13 @@ the owner can restore a trip by hand:
 4. Send `POST /v1/trips/<id>/publish`, which clears `visibility: hidden` and
    publishes the page.
 
+The page comes down when the live-publisher receives the `trip_delete` from
+`wos.graphed.v1`, which the graph-writer forwards after it has removed the trip
+from the graph. While AuraDB is paused or unreachable, the tombstone already
+refuses a publish, but the page, its `trips/index.json` entry and its atlas
+entry stay up until the graph is back. `DELETE /v1/trips/<id>` needs no graph
+and takes them down meanwhile.
+
 The live-publisher clears a deleted trip from CloudFront with the caller
 reference `trip-delete-<id>`. A second delete of a restored trip reuses that
 reference, and CloudFront answers with the first invalidation instead of
