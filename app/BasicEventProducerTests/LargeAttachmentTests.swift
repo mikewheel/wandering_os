@@ -30,6 +30,11 @@ final class LargeAttachmentTests: XCTestCase {
         uploader = FakeUploader()
     }
 
+    override func tearDown() async throws {
+        // The files are in the app's own blob folder, and most are over 4 MiB.
+        for filename in fixture.allEvents.compactMap(\.blobFilename) { BlobStore.shared.delete(filename) }
+    }
+
     private func makeProducer() -> EventProducer {
         EventProducer(settings: fixture.settings, store: store,
                       network: { [unowned self] in network },
