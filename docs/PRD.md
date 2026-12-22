@@ -506,6 +506,8 @@ Gear icon → paste owner token (kept in browser storage on his own site). Unloc
 
 **Dialogs are drawn in the page.** The Blog tab's `WKWebView` has no UI delegate, so it answers `window.alert`, `confirm` and `prompt` without showing them, and a confirm returns Cancel. Owner mode asks through in-page dialogs (Unpublish confirms that way), the site calls no native dialog, and the Playwright suite fails on one.
 
+**A hidden trip comes back from its own page.** After Unpublish the trip's files leave the bucket, so its page shows the load error; during a trip that is the page the Blog tab opens (`/?trip=trips/<id>`). On a `trips/<id>` path the error screen carries the owner gear, and with a token stored it offers **Re-publish** for that trip, without Unpublish. After the `202` the page loads `data.json` again 10 times over two minutes (`web/src/lib/republish.ts`): the publisher runs after the API answers, and CloudFront keeps `data.json` for 30 s. The trip renders in place as soon as a load succeeds. When two minutes pass without the trip it says so, and **Try again** sends the publish again and restarts the wait. A visitor sees the same error for a hidden trip as for one that never existed (no tombstone, §5.6). Fixture paths keep the plain error.
+
 ### 9.5 Brushing & linking
 
 ```
