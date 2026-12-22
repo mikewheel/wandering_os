@@ -52,6 +52,30 @@ async function withoutSound(bytes: Uint8Array): Promise<Uint8Array> {
   return new Uint8Array(output.target.buffer!)
 }
 
+/** Creation and modification times in the movie, track and media headers. */
+function headerDates(file: Uint8Array): { box: string; created: bigint; modified: bigint }[] {
+  const view = new DataView(file.buffer, file.byteOffset, file.byteLength)
+  const dates: { box: string; created: bigint; modified: bigint }[] = []
+  const walk = (start: number, end: number): void => {
+    for (let at = start; at + 8 <= end; ) {
+      const type = fourcc(file, at + 4)
+      const size = view.getUint32(at) === 1 ? Number(view.getBigUint64(at + 8)) : view.getUint32(at) || end - at
+      if (type === 'moov' || type === 'trak' || type === 'mdia') walk(at + 8, at + size)
+      if (type === 'mvhd' || type === 'tkhd' || type === 'mdhd') {
+        const long = file[at + 8] === 1 // version 1 holds 64-bit times
+        dates.push({
+          box: type,
+          created: long ? view.getBigUint64(at + 12) : BigInt(view.getUint32(at + 12)),
+          modified: long ? view.getBigUint64(at + 20) : BigInt(view.getUint32(at + 16)),
+        })
+      }
+      at += size
+    }
+  }
+  walk(0, file.byteLength)
+  return dates
+}
+
 /** One second of a voice note recorded as uncompressed PCM in a QuickTime file. */
 async function pcmVoiceNote(): Promise<Uint8Array> {
   const output = new Output({ format: new MovOutputFormat(), target: new BufferTarget() })
@@ -83,6 +107,19 @@ describe('cleanMedia copies sound and picture into a new MP4', () => {
     const first = await cleanMedia(fixture('clip-h264.mov'), 'video')
     const second = await cleanMedia(fixture('clip-h264.mov'), 'video')
     expect(Buffer.from(first.bytes).equals(Buffer.from(second.bytes))).toBe(true)
+  })
+
+  it('writes header dates of zero, so a file shows neither its capture time nor its publish time', async () => {
+    for (const [name, kind, boxes] of [
+      ['tone.m4a', 'audio', ['mvhd', 'tkhd', 'mdhd']],
+      ['clip-h264.mov', 'video', ['mvhd', 'tkhd', 'mdhd', 'tkhd', 'mdhd']],
+    ] as const) {
+      const original = fixture(name)
+      expect(headerDates(original).some(({ created }) => created > 0n), `${name} is dated`).toBe(true)
+      const dates = headerDates((await cleanMedia(original, kind)).bytes)
+      expect(dates.map(({ box }) => box)).toEqual(boxes)
+      for (const date of dates) expect(date, `${name} ${date.box}`).toMatchObject({ created: 0n, modified: 0n })
+    }
   })
 
   it('a video keeps its picture, its sound and its display size', async () => {
