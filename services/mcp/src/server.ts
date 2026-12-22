@@ -43,7 +43,8 @@ export interface WosMcpDeps {
    * `trip_delete` for every tier, and for every tier but the owner trips held
    * until they end (§9.3) and trips the ledger scan has no STATE row for
    * (`hiddenTripsFor`). They must be indistinguishable from trips that never
-   * existed, on every tool.
+   * existed, on every tool. For every tier but the owner, a source without
+   * `visible()` withholds every trip.
    */
   hiddenTrips: HiddenTripSource
   presign: Presigner
@@ -125,15 +126,27 @@ export function createWosMcpServer(deps: WosMcpDeps): McpServer {
   }
 
   /**
+   * The only trips the caller may see, or undefined when the caller may see
+   * every trip the ledger does not withhold. For every role but `owner`, an
+   * absent role included, the list is empty, which withholds every trip, when
+   * `hiddenTrips` has no `visible()` or it resolves to anything but a Set.
+   * That case logs a warning.
+   */
+  const visibleTrips = async (): Promise<Set<string> | undefined> => {
+    const list = await deps.hiddenTrips.visible?.()
+    if (list instanceof Set) return list
+    if (isOwner) return undefined
+    log.warn('no visible-trip list; every trip withheld', { role: deps.role ?? 'none' })
+    return new Set<string>()
+  }
+
+  /**
    * What the caller may see of the trips: `hidden` holds the ids the ledger
-   * withholds, and for friends and anonymous callers `visible` holds the only
-   * trips they may see. `hides` applies both to one trip.
+   * withholds, and `visible` the only trips the caller may see. `hides`
+   * applies both to one trip.
    */
   const tripAccess = async () => {
-    const [hidden, visible] = await Promise.all([
-      deps.hiddenTrips.load(),
-      deps.hiddenTrips.visible?.(),
-    ])
+    const [hidden, visible] = await Promise.all([deps.hiddenTrips.load(), visibleTrips()])
     return {
       hidden,
       visible,

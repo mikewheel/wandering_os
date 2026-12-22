@@ -1070,15 +1070,22 @@ button:disabled {
   margin: 0 auto;
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(300px, 380px);
+  /* The owner's hidden and held trips, when listed, sit under the map. */
+  grid-template-rows: 1fr auto;
+  grid-template-areas:
+    'map panel'
+    'owner panel';
   border-block: 1px solid var(--hairline);
   min-height: min(76vh, 860px);
 }
 .atlas-map-cell {
+  grid-area: map;
   position: relative;
   border-right: 1px solid var(--hairline);
   min-height: 420px;
 }
 .atlas-panel {
+  grid-area: panel;
   min-width: 0;
   background: var(--bg-raise);
   overflow-y: auto;
@@ -1099,6 +1106,80 @@ button:disabled {
   .atlas-panel {
     max-height: none;
     overflow-y: visible;
+  }
+}
+
+/* The owner's hidden and held trips (components/OwnerTripList.tsx). On a
+   phone the stage stacks its cells, and the list comes between the map and
+   the side panel. */
+.atlas-owner {
+  grid-area: owner;
+  min-width: 0;
+  padding: 1.1rem 1.2rem 1.4rem;
+  border-top: 1px solid var(--hairline);
+  border-right: 1px solid var(--hairline);
+}
+.atlas-owner-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.15rem 0.8rem;
+  padding: 0.45rem 0.55rem;
+}
+.atlas-owner-name {
+  font-size: 0.95rem;
+  line-height: 1.35;
+}
+.atlas-owner .owner-trip-admin {
+  border-top: none;
+  padding-top: 0;
+}
+.atlas-owner-status {
+  grid-column: 1 / -1;
+  margin: 0;
+  font-size: 0.85rem;
+  color: var(--ink-dim);
+}
+.atlas-owner-refused {
+  margin: 0;
+  font-size: 0.9rem;
+  color: var(--ink-dim);
+}
+/* The trips the last answer no longer withholds, under the heading. Empty,
+   it takes no room, and stays in the page so screen readers hear it fill. */
+.atlas-owner-left {
+  margin: -0.4rem 0 0.7rem;
+  font-size: 0.9rem;
+  color: var(--ink-dim);
+}
+.atlas-owner-left:empty {
+  margin: 0;
+}
+@media (max-width: 899px) {
+  .atlas-owner {
+    border-top: none;
+    border-right: none;
+    border-bottom: 1px solid var(--hairline);
+  }
+}
+@media (max-width: 899px), (pointer: coarse) {
+  .atlas-owner button {
+    min-height: 44px;
+  }
+  /* The name is the row's way to the trip's page. Its underline is drawn
+     under the text, where a link's bottom border would follow the taller box. */
+  .atlas-owner-name a {
+    display: flex;
+    align-items: center;
+    min-height: 44px;
+    border-bottom: none;
+    text-decoration-line: underline;
+    text-decoration-color: rgba(62, 184, 165, 0.35);
+    text-decoration-thickness: 1px;
+    text-underline-offset: 3px;
+  }
+  .atlas-owner-name a:hover {
+    text-decoration-color: var(--start);
   }
 }
 

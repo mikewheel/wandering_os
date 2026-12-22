@@ -42,6 +42,8 @@ export function multipartBody(boundary: string, parts: Part[]): Buffer {
 export function apiEvent(options: {
   method?: string
   path?: string
+  /** The route API Gateway matched, such as `GET /v1/trips/{tripId}`. */
+  routeKey?: string
   headers?: Record<string, string>
   body?: Buffer | string
   isBase64Encoded?: boolean
@@ -54,9 +56,10 @@ export function apiEvent(options: {
       : Buffer.isBuffer(options.body)
         ? options.body
         : Buffer.from(options.body, 'utf8')
+  const routeKey = options.routeKey ?? '$default'
   return {
     version: '2.0',
-    routeKey: '$default',
+    routeKey,
     rawPath: options.path ?? '/v1/produce',
     rawQueryString: '',
     headers: options.headers ?? {},
@@ -75,7 +78,7 @@ export function apiEvent(options: {
         userAgent: 'test',
       },
       requestId: 'req-1',
-      routeKey: '$default',
+      routeKey,
       stage: '$default',
       time: '',
       timeEpoch: 0,

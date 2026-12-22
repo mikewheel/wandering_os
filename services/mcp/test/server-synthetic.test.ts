@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
+import { hiddenTripsFor } from '../src/hiddenTrips.js'
 import { createWosMcpServer, type WosMcpDeps, type WosRole } from '../src/server.js'
 
 /**
@@ -12,6 +13,8 @@ import { createWosMcpServer, type WosMcpDeps, type WosRole } from '../src/server
  * a friend-facing surface (MCP is one). This is a pure query-shape assertion:
  * the real exclusion is proven end-to-end against Neo4j in tools.int.test.ts.
  */
+
+const TRIP = 'test-trip'
 
 interface FakeGraph {
   reads: { cypher: string; params?: Record<string, unknown> }[]
@@ -39,7 +42,8 @@ async function withClient(
   const deps: WosMcpDeps = {
     graph,
     zones: { load: async () => [] },
-    hiddenTrips: { load: async () => new Set<string>() },
+    // the ledger shows the trip these tests ask about
+    hiddenTrips: hiddenTripsFor(role, { load: async () => new Map([[TRIP, null]]) }),
     presign: async (key) => `https://stub/${key}`,
     role,
   }
@@ -69,7 +73,7 @@ describe('friend-facing tools exclude synthetic (smoke) nodes', () => {
   it('get_timeline filters e:Synthetic', async () => {
     const graph = fakeGraph()
     await withClient(graph, async (call) => {
-      await call('get_timeline', { tripId: 'test-trip' })
+      await call('get_timeline', { tripId: TRIP })
     })
     everyMatching(graph, '(e:Event)')
   })

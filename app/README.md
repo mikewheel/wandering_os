@@ -39,8 +39,8 @@ resends what is due, syncs privacy zones and polls for replies.
 | Folder in `BasicEventProducer/` | Contents |
 | --- | --- |
 | `App/` | App entry point, app delegate, tab bar, capture menu |
-| `Models/` | `Event` (the one SwiftData model), `EventType` and `EventStatus`, which types can be edited or deleted, `JSONValue` for free-form metadata |
-| `Core/` | Storage (`EventStore`, `BlobStore`), upload (`EventProducer`, `BackgroundUploader`, `AttachmentUploader`, `BackgroundTime`, `EnvelopeBuilder`, `BatchPolicy`, `ResendPolicy`, `RetryPolicy`, `ConnectivityMonitor`), settings, trips, live mode, privacy-zone geometry |
+| `Models/` | `Event` (the one SwiftData model), `EventType` and `EventStatus`, which types can be edited, moved or deleted, what one edit changes (`EventChanges`), `JSONValue` for free-form metadata |
+| `Core/` | Storage (`EventStore`, `BlobStore`), upload (`EventProducer`, `BackgroundUploader`, `AttachmentUploader`, `BackgroundTime`, `EnvelopeBuilder`, `BatchPolicy`, `ResendPolicy`, `RetryPolicy`, `ConnectivityMonitor`), settings, trips, live mode, privacy-zone geometry, the new time and place of an edit (`EventTimeEdit`, `PlaceEdit`) |
 | `Features/Notes`, `Media`, `Audio`, `Bluetooth`, `Sensors`, `LLM` | One capture screen each, with the service that reads the hardware or model. `Media` also prepares videos (`VideoOptimizer`, `VideoLength`) |
 | `Features/Location` | Single fixes, continuous tracking (`LocationStreamEngine`), tracking profiles, the "Include Location" option on other captures |
 | `Features/Trips` | Start, pause, resume and end (`TripLifecycle`), and "I'm staying here" |
@@ -114,11 +114,13 @@ the event being changed.
 
 | Event | Edit | Delete |
 | --- | --- | --- |
-| No upload tried yet | Changes the copy on the phone | Removes the only copy |
-| Sent, or tried and unconfirmed | Sends `event_edit` with the full new text | "Delete everywhere" sends `event_delete`; "Remove from this phone" leaves the published page alone |
+| No upload tried yet | Changes the copy on the phone, which goes out with the new values | Removes the only copy |
+| Sent, or tried and unconfirmed | Sends one `event_edit` with the fields that changed | "Delete everywhere" sends `event_delete`; "Remove from this phone" leaves the published page alone |
 
 - Text can be edited on notes, locations, photos, videos, voice memos, trip names and trip summaries.
 - Every type can be deleted except a trip's start and end.
+- Notes, locations, photos, videos and voice memos can be moved to another time and place, and all of them except locations can lose their
+  place.
 - Edits and deletions change the published page and the AI tools. The S3 archive keeps the original.
 - Unsent ones are listed under "Edits and deletions" at the top of the Outbox. Discarding one there cancels it.
 - Deleting a tracking session sends one `event_delete` per fix, in batches of 20.
@@ -126,6 +128,29 @@ the event being changed.
 [EventRevisions.swift](BasicEventProducer/Models/EventRevisions.swift) holds these rules and mirrors
 [revisions.ts](../services/shared/src/revisions.ts), as the website's owner mode does in
 [ownerRules.ts](../web/src/lib/ownerRules.ts). Change all three together.
+
+The edit sheet ([EditEventSheet.swift](BasicEventProducer/Features/Outbox/EditEventSheet.swift)) has a section for each field the type allows.
+
+| Section | Control | Field of the `event_edit` |
+| --- | --- | --- |
+| Text | A text field for a trip's name, which cannot be empty, and a text editor for the other types | `text` |
+| Time | A date and time picker in the time zone the event was captured in (`tzOffsetMin`). It offers times from a second after the trip's start to a second before its end (`EventTimeEdit.allowedRange`), or to now for the active trip and for an event outside a trip. It sets the minute, and the event keeps its seconds | `meta.newCreatedAt` |
+| Place | The coordinates, "Choose on map", and "Remove place" for the types that can lose their place | `meta.place`: `{lat, lon}` to 6 decimals, or `null` |
+
+- An edit carries only the fields that changed. One that changes only the time or the place has no `text`, which the server reads as
+  unchanged.
+- A new place replaces `latitude` and `longitude` in the event's `meta`, and removes the accuracy, altitude, speed, course and time of the fix
+  the event was captured with.
+- The map picker ([PlacePickerView.swift](BasicEventProducer/Features/Outbox/PlacePickerView.swift)) moves the map under a fixed pin. It
+  starts at the event's place, else at the place of the event of the same trip nearest in time, else at the phone's last fix. "Use current
+  location" moves it to the phone's position.
+- The picker and `EventStore.revise` follow the capture rule for privacy zones (`CaptureLocationPolicy.mayAttach`). A spot inside a zone
+  without a decoy, or with a decoy the server may not have yet, cannot be used. A spot inside a zone with a decoy can, and the published page
+  shows the decoy.
+- Without a place of its own, an event in a trip appears on the trip page at the position recorded nearest to its time, if one is within 15
+  minutes. An event outside a trip appears without a place.
+- The server checks the same rules and refuses a time more than 5 minutes ahead of its clock. A refused edit stays under "Edits and
+  deletions" with the server's reason as its last error, and the copy on the phone keeps the change.
 
 ### Pausing and ending a trip
 
@@ -331,7 +356,7 @@ runtimes or none.
 | Wire format and batching | `EnvelopeBuilderTests`, `BatchPolicyTests` |
 | Sending and resending | `EventProducerTests`, `ResendPolicyTests`, `BackgroundTimeTests` |
 | Files over 4 MiB: upload links, progress, cancelling | `LargeAttachmentTests` |
-| Edits, deletions | `EventRevisionTests`, `OutboxDeleteConfirmationTests` |
+| Edits, deletions | `EventRevisionTests`, `EventTimeEditTests`, `PlaceEditTests`, `OutboxDeleteConfirmationTests` |
 | Privacy zones | `ZoneFilterTests`, `ZoneSyncTests`, `PolygonZoneTests`, `ZoneGeometryTests`, `PrivacyZoneStoreTests`, `PrivacyZoneEditorTests`, `PrivacyZoneMapOverlayTests` |
 | Location | `LocationServiceTests`, `CaptureLocationPolicyTests` |
 | Library photos and videos | `MediaOriginTests`, `LibraryCapturePlanTests` |

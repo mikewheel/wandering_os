@@ -62,6 +62,7 @@ export {
   deletedTripIds,
   type TripTombstoneStore,
 } from './tripTombstones.js'
+export { readTripStates, TRIP_STATE_FIELDS, type TripStateRow } from './tripStates.js'
 export {
   deletedFixTimes,
   deletedFixTimesIn,
