@@ -1,6 +1,7 @@
 import { readdirSync, readFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { dirname, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { TEST_FILES } from '../playwright.config'
 import { expect, test } from './harness'
 
 const specsDir = dirname(fileURLToPath(import.meta.url))
@@ -14,12 +15,21 @@ test('expected failure: a native dialog box fails the test that opened it', asyn
   await page.evaluate(() => confirm('Hide this trip?'))
 })
 
-test('every spec takes its test from the harness', () => {
-  const specs = readdirSync(specsDir).filter((name) => name.endsWith('.spec.ts'))
-  expect(specs.length).toBeGreaterThan(1)
-  for (const name of specs) {
+test('every test file takes its test from the harness', () => {
+  // Every file Playwright runs, in subfolders too, paths relative to e2e/.
+  const files = readdirSync(specsDir, { recursive: true, encoding: 'utf8' })
+    .map((name) => name.split('\\').join('/'))
+    .filter((name) => TEST_FILES.test(name))
+  expect(files).toContain('harness.spec.ts')
+  expect(files.length).toBeGreaterThan(1)
+  for (const name of files) {
     const source = readFileSync(join(specsDir, name), 'utf8')
-    expect(source, name).toMatch(/import \{[^}]*\btest\b[^}]*\} from '\.\/harness'/)
+    const toHarness = relative(dirname(name), 'harness').split('\\').join('/')
+    const specifier = toHarness.startsWith('.') ? toHarness : `./${toHarness}`
+    const fromHarness = new RegExp(
+      `import \\{[^}]*\\btest\\b[^}]*\\} from '${specifier.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')}'`,
+    )
+    expect(source, name).toMatch(fromHarness)
     expect(source, name).not.toMatch(/import \{[^}]*\btest\b[^}]*\} from '@playwright\/test'/)
   }
 })

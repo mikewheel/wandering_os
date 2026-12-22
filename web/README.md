@@ -106,7 +106,7 @@ Run these in `web/`.
 | `npm run build` | Type-checks and writes the site to `dist/` |
 | `npm run preview` | Serves `dist/` |
 
-Browser test specs import `test` and `expect` from [e2e/harness.ts](e2e/harness.ts). Its `test` fails any test whose page opens a native `alert`, `confirm` or `prompt`.
+Browser test specs import `test` and `expect` from [e2e/harness.ts](e2e/harness.ts). Its `test` fails any test whose page opens a native `alert`, `confirm` or `prompt`. [e2e/harness.spec.ts](e2e/harness.spec.ts) checks that every file Playwright runs, in subfolders of `e2e/` too, takes `test` from the harness; both read the file pattern `TEST_FILES` in `playwright.config.ts`.
 
 ## Deploy
 
