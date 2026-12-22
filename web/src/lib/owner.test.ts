@@ -1,18 +1,23 @@
 import { envelopeSchema } from '@wos/shared'
 import { describe, expect, it, vi } from 'vitest'
 import {
+  browserOffsetMin,
   buildDeleteEnvelope,
   buildEditEnvelope,
   buildInsertEnvelope,
+  buildTripDeleteEnvelope,
   midpointIso,
   OwnerRequestError,
   postEvent,
   postInsert,
+  requestEvent,
   requestPublish,
+  requestTrip,
   requestTrips,
   requestUnpublish,
   type InsertEnvelope,
   type OwnerEnvelope,
+  type OwnerEvent,
   type OwnerTrip,
 } from './owner'
 
@@ -202,6 +207,67 @@ describe('buildDeleteEnvelope', () => {
   })
 })
 
+describe('a change to a stray, which has no trip', () => {
+  const STRAY_ID = '7a1f4b3c-0d2e-4f56-8a9b-1c2d3e4f5a6b'
+
+  it('builds an edit and a delete with a null tripId that parse with envelopeSchema', () => {
+    const edit = buildEditEnvelope({ tripId: null, targetEventId: STRAY_ID, text: 'Ferry dock', now: NOW, newId: () => EDIT_ID })
+    const removal = buildDeleteEnvelope({ tripId: null, targetEventId: STRAY_ID, now: NOW, newId: () => DELETE_ID })
+    expect(edit).toMatchObject({ type: 'event_edit', tripId: null, meta: { targetEventId: STRAY_ID } })
+    expect(removal).toMatchObject({ type: 'event_delete', tripId: null, meta: { targetEventId: STRAY_ID } })
+    expect(envelopeSchema.safeParse(edit).success).toBe(true)
+    expect(envelopeSchema.safeParse(removal).success).toBe(true)
+  })
+})
+
+describe('buildTripDeleteEnvelope', () => {
+  const TRIP_DELETE_ID = '9e8d7c6b-5a49-4f38-9e27-d16c05b4a392'
+  const removal = { tripId: TRIP_ID, now: NOW, newId: () => TRIP_DELETE_ID }
+
+  it('builds a trip_delete for the trip, with no text, an empty meta and the browser offset', () => {
+    const offset = vi.spyOn(Date.prototype, 'getTimezoneOffset').mockReturnValue(420)
+    try {
+      expect(buildTripDeleteEnvelope(removal)).toEqual({
+        schema: 1,
+        eventId: TRIP_DELETE_ID,
+        type: 'trip_delete',
+        createdAt: '2026-07-02T20:00:00.000Z',
+        tzOffsetMin: -420,
+        tripId: TRIP_ID,
+        streamSessionId: null,
+        text: null,
+        meta: {},
+      })
+    } finally {
+      offset.mockRestore()
+    }
+  })
+
+  it('parses with envelopeSchema', () => {
+    const parsed = envelopeSchema.safeParse(buildTripDeleteEnvelope(removal))
+    expect(parsed.success).toBe(true)
+    expect(parsed.data).toMatchObject({ type: 'trip_delete', tripId: TRIP_ID, text: null, meta: {} })
+  })
+
+  it('mints a UUID per delete when no id factory is injected', () => {
+    const env = buildTripDeleteEnvelope({ ...removal, newId: undefined })
+    expect(env.eventId).not.toBe(TRIP_DELETE_ID)
+    expect(envelopeSchema.safeParse(env).success).toBe(true)
+  })
+
+  it('reads the offset east of UTC, with no negative zero in UTC', () => {
+    const offset = vi.spyOn(Date.prototype, 'getTimezoneOffset')
+    try {
+      offset.mockReturnValue(-60)
+      expect(browserOffsetMin(NOW)).toBe(60)
+      offset.mockReturnValue(0)
+      expect(Object.is(browserOffsetMin(NOW), 0)).toBe(true)
+    } finally {
+      offset.mockRestore()
+    }
+  })
+})
+
 describe('postEvent', () => {
   const edit = buildEditEnvelope({
     tripId: TRIP_ID,
@@ -252,6 +318,19 @@ describe('postEvent', () => {
   it('returns an empty object for a 202 without a JSON body', async () => {
     const fetchImpl = answer(202, '')
     await expect(postEvent({ apiBase, token: TOKEN, envelope: edit, fetchImpl })).resolves.toEqual({})
+  })
+
+  it('sends a trip_delete and words its refusal like the other deletes', async () => {
+    const tripDelete = buildTripDeleteEnvelope({ tripId: TRIP_ID, now: NOW, newId: () => DELETE_ID })
+    const sent = answer(202, JSON.stringify({ eventId: DELETE_ID, duplicate: false, seq: SEQ }))
+    await postEvent({ apiBase, token: TOKEN, envelope: tripDelete, fetchImpl: sent })
+    const part = (sent.mock.calls[0]![1]!.body as FormData).get('event') as Blob
+    expect(JSON.parse(await part.text())).toEqual(tripDelete)
+
+    const refused = answer(403, '{"error":"owner token required"}')
+    expect(await messageOf(postEvent({ apiBase, token: TOKEN, envelope: tripDelete, fetchImpl: refused }))).toBe(
+      'Delete failed: owner token required. Check the owner token in the gear menu.',
+    )
   })
 
   it.each([
@@ -624,6 +703,107 @@ describe('requestTrips (the owner trip list)', () => {
     const offline = await requestTrips({ ...opts, fetchImpl }).catch((err: unknown) => err)
     expect((offline as Error).message).toMatch(/Couldn't reach the API/)
     expect(offline).not.toBeInstanceOf(OwnerRequestError)
+  })
+})
+
+describe('requestEvent (one event\'s current text)', () => {
+  const STRAY_ID = '7a1f4b3c-0d2e-4f56-8a9b-1c2d3e4f5a6b'
+  const opts = { apiBase: 'https://api.example.com/', token: 'tok-1', eventId: STRAY_ID }
+  const STRAY: OwnerEvent = {
+    eventId: STRAY_ID,
+    tripId: null,
+    type: 'note',
+    text: 'Oakland ferry dock, the whole note.',
+    edited: false,
+    deleted: false,
+  }
+  const answer = (body: unknown, status = 200) =>
+    vi.fn(async () => new Response(JSON.stringify(body), { status }))
+
+  it('GETs /v1/events/<id> with the bearer, past the browser cache, and returns the event', async () => {
+    const fetchImpl = answer(STRAY)
+    expect(await requestEvent({ ...opts, fetchImpl })).toEqual(STRAY)
+    const [url, init] = fetchImpl.mock.calls[0] as unknown as [string, RequestInit]
+    expect(url).toBe(`https://api.example.com/v1/events/${STRAY_ID}`)
+    expect(init.method).toBe('GET')
+    expect(init.cache).toBe('no-store')
+    expect((init.headers as Record<string, string>).Authorization).toBe('Bearer tok-1')
+  })
+
+  it('keeps the six fields alone, and reads a deleted event with no text', async () => {
+    const fetchImpl = answer({ ...STRAY, text: null, deleted: true, meta: { lat: 1 } })
+    expect(await requestEvent({ ...opts, fetchImpl })).toEqual({ ...STRAY, text: null, deleted: true })
+  })
+
+  it('URL-encodes the event id', async () => {
+    const fetchImpl = answer(STRAY)
+    await requestEvent({ ...opts, eventId: 'a/b', fetchImpl })
+    expect((fetchImpl.mock.calls[0] as unknown as [string])[0]).toBe('https://api.example.com/v1/events/a%2Fb')
+  })
+
+  it('fails when the answer is not an event', async () => {
+    for (const body of [null, { ...STRAY, edited: 'yes' }, { ...STRAY, text: 7 }, { ...STRAY, eventId: undefined }]) {
+      await expect(requestEvent({ ...opts, fetchImpl: answer(body) })).rejects.toThrow(
+        'Loading the text failed: the API sent no event',
+      )
+    }
+  })
+
+  it('says to check the token when the API refuses it, and carries the status', async () => {
+    const refused = await requestEvent({
+      ...opts,
+      fetchImpl: answer({ error: 'events are owner-only' }, 403),
+    }).catch((err: unknown) => err)
+    expect(refused).toBeInstanceOf(OwnerRequestError)
+    expect((refused as OwnerRequestError).status).toBe(403)
+    expect((refused as Error).message).toBe(
+      'Loading the text failed: events are owner-only. Check the owner token in the gear menu.',
+    )
+  })
+
+  it('asks to try again later when the archive does not have the event yet', async () => {
+    expect(await messageOf(requestEvent({ ...opts, fetchImpl: answer({ error: 'not archived yet' }, 409) }))).toBe(
+      'Loading the text failed: not archived yet. Try again in a minute.',
+    )
+    expect(await messageOf(requestEvent({ ...opts, fetchImpl: answer({ error: `no event ${STRAY_ID}` }, 404) }))).toBe(
+      `Loading the text failed: no event ${STRAY_ID}`,
+    )
+  })
+})
+
+describe('requestTrip (one trip of the owner list)', () => {
+  const opts = { apiBase: 'https://api.example.com', token: 'tok-1', tripId: 'lisbon-dec-2026' }
+  const HELD: OwnerTrip = {
+    tripId: 'lisbon-dec-2026',
+    name: 'Lisbon',
+    startedAt: '2026-12-18T09:00:00.000Z',
+    endedAt: null,
+    status: 'live',
+    withheld: 'held',
+    holdReleasedAt: null,
+  }
+  const answer = (body: unknown, status = 200) =>
+    vi.fn(async () => new Response(JSON.stringify(body), { status }))
+
+  it('GETs /v1/trips/<id> with the bearer, past the browser cache, and returns the trip', async () => {
+    const fetchImpl = answer({ ...HELD, summary: 'never sent' })
+    expect(await requestTrip({ ...opts, fetchImpl })).toEqual(HELD)
+    const [url, init] = fetchImpl.mock.calls[0] as unknown as [string, RequestInit]
+    expect(url).toBe('https://api.example.com/v1/trips/lisbon-dec-2026')
+    expect(init.method).toBe('GET')
+    expect(init.cache).toBe('no-store')
+    expect((init.headers as Record<string, string>).Authorization).toBe('Bearer tok-1')
+  })
+
+  it('fails on an answer that is not a trip, and carries the status of a refusal', async () => {
+    await expect(requestTrip({ ...opts, fetchImpl: answer({ name: 'no id' }) })).rejects.toThrow(
+      'Reading the trip failed: the API sent no trip',
+    )
+    const gone = await requestTrip({ ...opts, fetchImpl: answer({ error: 'this trip was deleted' }, 410) }).catch(
+      (err: unknown) => err,
+    )
+    expect((gone as OwnerRequestError).status).toBe(410)
+    expect((gone as Error).message).toBe('Reading the trip failed: this trip was deleted')
   })
 })
 

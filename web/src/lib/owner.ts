@@ -7,11 +7,14 @@
  *   `meta.recalledAt` = now. The graph-writer's splice path does the rest.
  * - Edit and delete: an `event_edit` or `event_delete` that names the changed
  *   event in `meta.targetEventId`. The page, the map and the AI tools show the
- *   change; the archive keeps the original event.
+ *   change; the archive keeps the original event. An edit starts from
+ *   `GET /v1/events/<id>`, the event's whole current text.
+ * - Delete a trip: a `trip_delete` for an ended trip.
  * - Re-publish and Unpublish: `POST /v1/trips/<id>/publish` and
  *   `DELETE /v1/trips/<id>`.
  * - The trip list: `GET /v1/trips`, every trip with whether friends see it,
- *   for the homepage's list of hidden and held trips.
+ *   for the homepage's list of hidden and held trips, and `GET /v1/trips/<id>`
+ *   for one of them.
  *
  * Events go to `<apiBase>/v1/produce` as the multipart `event` part.
  */
@@ -67,9 +70,13 @@ export function buildInsertEnvelope(draft: InsertDraft): InsertEnvelope {
   }
 }
 
-/** A change to an event already on the trip. `createdAt` is `now`, the moment of the change. */
+/**
+ * A change to an event already posted. `createdAt` is `now`, the moment of the
+ * change. `tripId` is the event's trip, or null for a stray; the API files the
+ * change under the trip it has for the event.
+ */
 export interface RevisionDraft {
-  tripId: string
+  tripId: string | null
   /** The id of the event to change. */
   targetEventId: string
   now: Date
@@ -88,7 +95,7 @@ export interface EditEnvelope {
   type: 'event_edit'
   createdAt: string
   tzOffsetMin: null
-  tripId: string
+  tripId: string | null
   streamSessionId: null
   text: string
   meta: { targetEventId: string }
@@ -100,7 +107,7 @@ export interface DeleteEnvelope {
   type: 'event_delete'
   createdAt: string
   tzOffsetMin: null
-  tripId: string
+  tripId: string | null
   streamSessionId: null
   text: null
   meta: { targetEventId: string }
@@ -136,7 +143,49 @@ export function buildDeleteEnvelope(draft: RevisionDraft): DeleteEnvelope {
   }
 }
 
-export type OwnerEnvelope = InsertEnvelope | EditEnvelope | DeleteEnvelope
+/** Minutes east of UTC on this device at `at`, the envelope's `tzOffsetMin`. */
+export const browserOffsetMin = (at: Date): number => 0 - at.getTimezoneOffset()
+
+export interface TripDeleteDraft {
+  tripId: string
+  now: Date
+  /** Injectable for deterministic tests. */
+  newId?: () => string
+}
+
+export interface TripDeleteEnvelope {
+  schema: 1
+  eventId: string
+  type: 'trip_delete'
+  createdAt: string
+  tzOffsetMin: number
+  tripId: string
+  streamSessionId: null
+  text: null
+  meta: Record<string, never>
+}
+
+/**
+ * The event that removes a whole trip from the graph, the published pages, the
+ * homepage and the MCP server. The archive keeps the trip's events, and no
+ * request undoes it.
+ */
+export function buildTripDeleteEnvelope(draft: TripDeleteDraft): TripDeleteEnvelope {
+  const newId = draft.newId ?? (() => crypto.randomUUID())
+  return {
+    schema: 1,
+    eventId: newId(),
+    type: 'trip_delete',
+    createdAt: draft.now.toISOString(),
+    tzOffsetMin: browserOffsetMin(draft.now),
+    tripId: draft.tripId,
+    streamSessionId: null,
+    text: null,
+    meta: {},
+  }
+}
+
+export type OwnerEnvelope = InsertEnvelope | EditEnvelope | DeleteEnvelope | TripDeleteEnvelope
 
 /**
  * How long an owner request may take, answer included. The API gives up on its
@@ -269,6 +318,7 @@ const VERBS: Record<OwnerEnvelope['type'], string> = {
   note: 'Insert',
   event_edit: 'Edit',
   event_delete: 'Delete',
+  trip_delete: 'Delete',
 }
 
 /**
@@ -395,4 +445,78 @@ export async function requestTrips(opts: RequestTripsOptions): Promise<OwnerTrip
   )
   if (!Array.isArray(body.trips)) throw new Error('Trip list failed: the API sent no list of trips')
   return body.trips.flatMap((row: unknown) => ownerTripOf(row) ?? [])
+}
+
+/**
+ * One trip as `GET /v1/trips/<id>` gives it, past the browser cache. A refusal
+ * rejects with an `OwnerRequestError` that carries its status: 404 for a trip
+ * the ledger does not have, 410 for a deleted one.
+ */
+export async function requestTrip(opts: TripAdminOptions): Promise<OwnerTrip> {
+  const body = await ownerRequest(
+    opts,
+    `/v1/trips/${encodeURIComponent(opts.tripId)}`,
+    { method: 'GET', cache: 'no-store' },
+    (_status, reason) => `Reading the trip failed: ${reason}`,
+  )
+  const trip = ownerTripOf(body)
+  if (!trip) throw new Error('Reading the trip failed: the API sent no trip')
+  return trip
+}
+
+// ---------------------------------------------------------------------------
+// One event: GET /v1/events/<id>
+// ---------------------------------------------------------------------------
+
+/** One event's current text, as services/api sends it. */
+export interface OwnerEvent {
+  eventId: string
+  tripId: string | null
+  type: string
+  /** The newest edit's text, else the captured one; null for a deleted event or one without text. */
+  text: string | null
+  /** True when `text` comes from an edit. */
+  edited: boolean
+  deleted: boolean
+}
+
+export interface RequestEventOptions {
+  apiBase: string
+  token: string
+  eventId: string
+  fetchImpl?: typeof fetch
+}
+
+/** The answer's six fields, or null when one is missing or of another type. */
+function ownerEventOf(body: Record<string, unknown>): OwnerEvent | null {
+  const { eventId, tripId, type, text, edited, deleted } = body
+  if (typeof eventId !== 'string' || typeof type !== 'string') return null
+  if (tripId !== null && typeof tripId !== 'string') return null
+  if (text !== null && typeof text !== 'string') return null
+  if (typeof edited !== 'boolean' || typeof deleted !== 'boolean') return null
+  return { eventId, tripId, type, text, edited, deleted }
+}
+
+/**
+ * The event's whole current text, which the editor starts from: the homepage
+ * atlas keeps only an excerpt of a stray's text. The browser cache is
+ * skipped, so an edit saved a moment ago shows.
+ */
+export async function requestEvent(opts: RequestEventOptions): Promise<OwnerEvent> {
+  const body = await ownerRequest(
+    opts,
+    `/v1/events/${encodeURIComponent(opts.eventId)}`,
+    { method: 'GET', cache: 'no-store' },
+    (status, reason) => {
+      if (status === 401 || status === 403) {
+        return `Loading the text failed: ${reason}. Check the owner token in the gear menu.`
+      }
+      // the archiver stores an event seconds after the API accepts it
+      if (status === 409) return `Loading the text failed: ${reason}. Try again in a minute.`
+      return `Loading the text failed: ${reason}`
+    },
+  )
+  const event = ownerEventOf(body)
+  if (!event) throw new Error('Loading the text failed: the API sent no event')
+  return event
 }
