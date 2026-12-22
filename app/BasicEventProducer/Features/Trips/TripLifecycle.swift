@@ -88,6 +88,8 @@ struct TripLifecycle {
         // Saved while the trip is active, so both carry its id.
         let text = summary.trimmingCharacters(in: .whitespacesAndNewlines)
         let summaryID = text.isEmpty ? nil : store.create(type: .tripSummary, createdAt: at, text: text).id
+        // Held with the marker, so that it is answered before the end goes out.
+        if let summaryID { producer.hold(summaryID) }
         let endedAt = summaryID == nil ? at : at.addingTimeInterval(Self.endAfterSummary)
         let marker = saveMarker(.tripEnd, at: endedAt)
         trips.endTrip(at: endedAt)
@@ -152,16 +154,17 @@ struct TripLifecycle {
     }
 
     /// Finds the marker's place, waits for the fixes tracking still held, then
-    /// sends the events with these ids in order, the marker last. `force`
-    /// sends them with auto-send off too. Events are looked up by id, because
-    /// the user can delete a pause or resume marker meanwhile.
+    /// lets go of the held events with these ids and sends them in order, the
+    /// marker last. `force` sends them with auto-send off too. Events are
+    /// looked up by id, because the user can delete a pause or resume marker
+    /// meanwhile.
     private func send(_ ids: [UUID], placing place: KnownPlace, at date: Date,
                       after lastFixes: Task<Void, Never>?, force: Bool) async {
         let found = await fix(for: place, at: date)
         await lastFixes?.value
         guard let marker = ids.last else { return }
         if let found, let event = store.event(withId: marker) { attach(found, to: event) }
-        producer.release(marker)
+        for id in ids { producer.release(id) }
         for id in ids {
             guard let event = store.event(withId: id) else { continue }
             if force { await producer.send(event) } else { await producer.trySend(event) }

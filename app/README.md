@@ -122,8 +122,8 @@ The pause, resume and end markers are saved at the tap with the tap's time, and 
 | Anything else: tracking off, a resume, an older fix while moving | A new fix, if one arrives within 15 s and is accurate to 100 m |
 | The fix is inside a privacy zone that drops coordinates | None |
 
-- Automatic sends leave the marker alone until its place is known and the last fixes are sent, with no screen waiting. "Send all" sends it at
-  once, without the place.
+- Automatic sends leave the marker alone until its place is known and the last fixes are sent, with no screen waiting. A summary waits with
+  its `trip_end` and goes out just before it. "Send all" sends them at once, without the place.
 - The End sheet requests a fix as it opens when a marker would need one, so the fix is usually in hand by the tap.
 - The fix's own time is in the marker's `meta.timestamp`. A held fix can be hours older than the marker, and a requested one up to 15 s newer.
 - The marker goes out without a place when location is denied, when no fix arrives within 15 s, when the fix is vaguer than 100 m, and when a

@@ -207,6 +207,20 @@ final class TripLifecycleTests: XCTestCase {
         XCTAssertEqual(requests, [["trip_summary"], ["trip_end"]])
     }
 
+    func testAnAutomaticPassLeavesTheSummaryToGoOutJustBeforeTheEnd() async throws {
+        answerFixRequestsLater = true
+        let ending = lifecycle.end(summary: "Good trip")
+
+        await yield { fixAnswer != nil }
+        await producer.resendDue()
+        XCTAssertEqual(try event(.tripSummary).status, .pending,
+                       "sent now, it could still be on its way when the end goes out")
+
+        fixAnswer?.resume(returning: nil)
+        await ending?.value
+        XCTAssertEqual(requests, [["trip_summary"], ["trip_end"]])
+    }
+
     func testABlankSummarySendsOnlyTheTripEnd() async throws {
         await lifecycle.end(summary: "  \n")?.value
         XCTAssertEqual(requests, [["trip_end"]])
