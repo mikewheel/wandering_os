@@ -39,15 +39,18 @@ const captureLog = () => {
 const refusedExchange = () =>
   new WorkloadIdentityError('Token exchange failed with status 401', 401, 'Authentication failed', 'req_exchange')
 
+const apiError = (status: number, type: string) =>
+  Anthropic.APIError.generate(status, { type: 'error', error: { type, message: type } }, undefined, new Headers())
+
 describe('createSignInGate: sign-in is confirmed once per container', () => {
   it('logs which credential and workspace answered, once', async () => {
     const { log, lines } = captureLog()
     const confirmSignIn = vi.fn(async () => SIGN_IN)
     const gate = createSignInGate({ settings: SETTINGS, confirmSignIn }, log)
 
-    await gate()
-    await gate()
-    await gate()
+    await gate.confirm()
+    await gate.confirm()
+    await gate.confirm()
 
     expect(confirmSignIn).toHaveBeenCalledTimes(1)
     expect(lines).toHaveLength(1)
@@ -69,8 +72,8 @@ describe('createSignInGate: sign-in is confirmed once per container', () => {
     const confirmSignIn = vi.fn(async () => SIGN_IN).mockRejectedValueOnce(refusal).mockRejectedValueOnce(refusal)
     const gate = createSignInGate({ settings: SETTINGS, confirmSignIn }, log)
 
-    await expect(gate()).rejects.toBe(refusal)
-    await expect(gate()).rejects.toBe(refusal)
+    await expect(gate.confirm()).rejects.toBe(refusal)
+    await expect(gate.confirm()).rejects.toBe(refusal)
     expect(confirmSignIn).toHaveBeenCalledTimes(2)
     expect(named('anthropic sign-in failed')).toHaveLength(2)
     expect(lines[0]).toMatchObject({
@@ -86,8 +89,8 @@ describe('createSignInGate: sign-in is confirmed once per container', () => {
     })
     expect(lines[0]!.action).toContain(SIGN_IN_HISTORY_URL)
 
-    await gate()
-    await gate()
+    await gate.confirm()
+    await gate.confirm()
     expect(confirmSignIn).toHaveBeenCalledTimes(3)
     expect(named('anthropic sign-in confirmed')).toHaveLength(1)
   })
@@ -97,8 +100,66 @@ describe('createSignInGate: sign-in is confirmed once per container', () => {
     const confirmSignIn = vi.fn(async () => SIGN_IN)
     const gate = createSignInGate({ settings: SETTINGS, confirmSignIn }, log)
 
-    await Promise.all([gate(), gate(), gate()])
+    await Promise.all([gate.confirm(), gate.confirm(), gate.confirm()])
     expect(confirmSignIn).toHaveBeenCalledTimes(1)
+  })
+
+  it('checks again after a job fails on the sign-in, and logs that failure', async () => {
+    const { log, named } = captureLog()
+    const confirmSignIn = vi.fn(async () => SIGN_IN)
+    const gate = createSignInGate({ settings: SETTINGS, confirmSignIn }, log)
+    await gate.confirm()
+
+    gate.jobFailed(refusedExchange())
+
+    expect(named('anthropic sign-in failed')).toEqual([
+      expect.objectContaining({
+        level: 'error',
+        step: 'token-exchange',
+        status: 401,
+        requestId: 'req_exchange',
+        federationRuleId: 'fdrl_test',
+        serviceAccountId: 'svac_test',
+        workspaceId: 'wrkspc_test',
+        error: 'WorkloadIdentityError: Token exchange failed with status 401',
+      }),
+    ])
+    await gate.confirm()
+    await gate.confirm()
+    expect(confirmSignIn).toHaveBeenCalledTimes(2)
+    expect(named('anthropic sign-in confirmed')).toHaveLength(2)
+  })
+
+  it.each([
+    ['AWS STS issued no identity token', new IdentityTokenError('AWS STS did not issue an identity token: AccessDenied')],
+    ['Anthropic refused the exchange', refusedExchange()],
+    ['the API refused the access token', apiError(401, 'authentication_error')],
+    ['the API would not serve the access token', apiError(403, 'permission_error')],
+  ])('counts a job that failed because %s as a failed sign-in', async (_reason, err) => {
+    const { log, named } = captureLog()
+    const confirmSignIn = vi.fn(async () => SIGN_IN)
+    const gate = createSignInGate({ settings: SETTINGS, confirmSignIn }, log)
+    await gate.confirm()
+
+    gate.jobFailed(err)
+    await gate.confirm()
+
+    expect(named('anthropic sign-in failed')).toHaveLength(1)
+    expect(confirmSignIn).toHaveBeenCalledTimes(2)
+  })
+
+  it('stays confirmed, and logs nothing, when a job fails for another reason', async () => {
+    const { log, lines } = captureLog()
+    const confirmSignIn = vi.fn(async () => SIGN_IN)
+    const gate = createSignInGate({ settings: SETTINGS, confirmSignIn }, log)
+    await gate.confirm()
+
+    gate.jobFailed(new Error('graph unavailable'))
+    gate.jobFailed(apiError(529, 'overloaded_error'))
+    await gate.confirm()
+
+    expect(confirmSignIn).toHaveBeenCalledTimes(1)
+    expect(lines.map((line) => line.msg)).toEqual(['anthropic sign-in confirmed'])
   })
 })
 
@@ -321,6 +382,35 @@ describe('a sign-in that fails costs no reply slot', () => {
     expect(named('anthropic sign-in confirmed')).toHaveLength(1)
     expect(slotsReserved()).toHaveLength(2)
     expect(anthropic.to('/v1/messages')).toHaveLength(2)
+  })
+
+  it('checks again before the retries of a job during which Anthropic refused to renew the token', async () => {
+    // An access token with under 30 seconds left is renewed at the next request,
+    // so each reply here renews the token the check obtained. A warm container
+    // does the same when its 10-minute token runs out.
+    const { invoke, anthropic, emitted, named } = container(fakeAnthropic({ expiresIn: 20 }))
+    await invoke(kafkaEvent([JSON.stringify(job)]))
+    expect(slotsReserved()).toHaveLength(1)
+
+    anthropic.state.exchangeStatus = 401
+    const next: Envelope = { ...job, eventId: '0197d2a6-0000-4000-8000-000000000043' }
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      await expect(invoke(kafkaEvent([JSON.stringify(next)]))).rejects.toBeInstanceOf(WorkloadIdentityError)
+    }
+
+    // The first attempt had reserved its slot when the renewal failed. The
+    // retries stopped at the check.
+    expect(slotsReserved()).toHaveLength(2)
+    expect(named('anthropic sign-in failed')).toHaveLength(3)
+    expect(named('anthropic sign-in failed')[0]).toMatchObject({ step: 'token-exchange', status: 401 })
+    expect(anthropic.to('/v1/models')).toHaveLength(1)
+
+    anthropic.state.exchangeStatus = 200
+    await invoke(kafkaEvent([JSON.stringify(next)]))
+
+    expect(slotsReserved()).toHaveLength(3)
+    expect(emitted.map((reply) => reply.meta.replyTo)).toEqual([job.eventId, next.eventId])
+    expect(named('anthropic sign-in confirmed')).toHaveLength(2)
   })
 
   it('runs the check on an empty batch, which reserves nothing', async () => {

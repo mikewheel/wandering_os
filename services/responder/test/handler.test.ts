@@ -34,7 +34,7 @@ const job: Envelope = {
 }
 
 /** A container whose sign-in to Anthropic is already confirmed. */
-const signedIn = async (): Promise<void> => {}
+const signedIn = () => ({ confirm: vi.fn(async () => {}), jobFailed: vi.fn() })
 
 const makePorts = () => {
   const emitted: Envelope[] = []
@@ -56,22 +56,35 @@ const makePorts = () => {
 describe('responder handler (ESM consumer on wos.bot.jobs.v1)', () => {
   it('decodes the job topic envelope and emits a reply', async () => {
     const { ports, emitted } = makePorts()
-    await createResponderHandler(ports, signedIn)(kafkaEvent([JSON.stringify(job)]))
+    const signIn = signedIn()
+    await createResponderHandler(ports, signIn)(kafkaEvent([JSON.stringify(job)]))
     expect(emitted).toHaveLength(1)
     expect(emitted[0]!.type).toBe('bot_reply')
     expect(emitted[0]!.meta.replyTo).toBe(job.eventId)
+    expect(signIn.jobFailed).not.toHaveBeenCalled()
   })
 
   it('throws on poison records so the ESM retries → DLT (§8.3)', async () => {
     const { ports } = makePorts()
     await expect(
-      createResponderHandler(ports, signedIn)(kafkaEvent(['{"schema":9,"nope":true}'])),
+      createResponderHandler(ports, signedIn())(kafkaEvent(['{"schema":9,"nope":true}'])),
     ).rejects.toThrow()
+  })
+
+  it('hands the error of a failed job to the sign-in gate, then throws it', async () => {
+    const { ports, emitted } = makePorts()
+    const failure = new Error('token renewal refused')
+    vi.mocked(ports.provider.reply).mockRejectedValueOnce(failure)
+    const signIn = signedIn()
+
+    await expect(createResponderHandler(ports, signIn)(kafkaEvent([JSON.stringify(job)]))).rejects.toBe(failure)
+    expect(signIn.jobFailed).toHaveBeenCalledExactlyOnceWith(failure)
+    expect(emitted).toHaveLength(0)
   })
 
   it('duplicate delivery yields byte-identical reply envelopes modulo createdAt (produce dedupes on eventId)', async () => {
     const { ports, emitted } = makePorts()
-    const handler = createResponderHandler(ports, signedIn)
+    const handler = createResponderHandler(ports, signedIn())
     await handler(kafkaEvent([JSON.stringify(job)]))
     await handler(kafkaEvent([JSON.stringify(job)]))
     expect(emitted).toHaveLength(2)
@@ -105,7 +118,7 @@ describe('responder handler (ESM consumer on wos.bot.jobs.v1)', () => {
       { produceUrl: 'https://api.example/v1/produce', ownerToken: 't', inboxTable: 'wos-inbox' },
       fetchFn as unknown as typeof fetch,
     )
-    const handler = createResponderHandler(ports, signedIn)
+    const handler = createResponderHandler(ports, signedIn())
     await handler(kafkaEvent([JSON.stringify(job)]))
     await handler(kafkaEvent([JSON.stringify(job)]))
 
@@ -120,9 +133,9 @@ describe('responder handler (ESM consumer on wos.bot.jobs.v1)', () => {
   it('confirms the sign-in before it reads the batch, and stops there when it fails', async () => {
     const { ports, emitted } = makePorts()
     const refused = new Error('sign-in refused')
-    const handle = createResponderHandler(ports, async () => {
-      throw refused
-    })
+    const signIn = signedIn()
+    signIn.confirm.mockRejectedValue(refused)
+    const handle = createResponderHandler(ports, signIn)
 
     await expect(handle(kafkaEvent([JSON.stringify(job)]))).rejects.toBe(refused)
     // A record that cannot be parsed would throw a different error if it were read.
@@ -134,7 +147,7 @@ describe('responder handler (ESM consumer on wos.bot.jobs.v1)', () => {
 
   it('a bot_reply job on the topic is skipped without touching any port (loop guard end-to-end)', async () => {
     const { ports, emitted } = makePorts()
-    await createResponderHandler(ports, signedIn)(
+    await createResponderHandler(ports, signedIn())(
       kafkaEvent([JSON.stringify({ ...job, type: 'bot_reply', meta: { replyTo: 'x' } })]),
     )
     expect(emitted).toHaveLength(0)

@@ -77,11 +77,12 @@ The function signs in as its own IAM role through [workload identity federation]
 
 ### The sign-in check
 
-A reply slot is reserved before the model call, and every retry of a job reserves another. A sign-in that Anthropic refuses would use up the day's 30 slots on jobs that cannot be answered. So each container confirms its sign-in once, at the start of its first invocation and before it reads the batch ([signin.ts](src/signin.ts)):
+A reply slot is reserved before the model call, and every retry of a job reserves another. A sign-in that Anthropic refuses would use up the day's 30 slots on jobs that cannot be answered. So a container confirms its sign-in before it reads a batch, at its first invocation and again after a job fails on the sign-in ([signin.ts](src/signin.ts)):
 
 - **The check** lists one model through the client that makes the model calls. The request is free and passes every step of the sign-in. Its access token stays in the client, so the first reply needs no second exchange.
 - **On success** the function logs `anthropic sign-in confirmed` with the federation rule, the service account, and the organization and workspace that served the request. Later invocations of the container skip the check.
 - **On failure** the function logs `anthropic sign-in failed` and the invocation fails with no slot reserved. That holds for every job in the batch, `@bot interview` included, which needs no model. The batch is retried, and every invocation runs the check again until it passes. A batch that uses up its retries goes to the dead-letter queue.
+- **A failure during a job.** In a warm container the SDK renews the access token during a model call, about every 10 minutes, and the API can refuse a token it issued. Both happen after the job has reserved its slot, so that slot is spent. The function logs `anthropic sign-in failed` for the job, and the container's next invocation, usually the job's retry, runs the check before it reserves anything.
 
 The failure log has these fields:
 
@@ -108,7 +109,7 @@ The result is one of the two log lines in the function's log group. A container 
 |---|---|
 | The same job delivered twice | The reply's event id is a hash of the question's id, so the API answers `duplicate: true` with the original `seq`. The inbox row uses that `seq` as its key and is overwritten |
 | Retry loops | The daily slot is reserved before the model call, so every attempt counts against the cap |
-| A sign-in that fails | The [sign-in check](#the-sign-in-check) fails the invocation before a slot is reserved |
+| A sign-in that fails | The [sign-in check](#the-sign-in-check) fails the invocation before a slot is reserved. A renewal refused during a model call spends that job's slot, and the retries go through the check first |
 | Bot loops | `bot_reply` events are skipped here and in the graph-writer |
 
 The cap is 30 jobs per UTC day, counted in `BOTCAP` / `<date>` in the inbox table. The same row remembers which message was told about the cap. Interview questions use a slot too.
@@ -161,5 +162,5 @@ Everything external is replaced, so the tests need no Anthropic credential, AWS 
 | [test/provider.test.ts](test/provider.test.ts) | The exact model request and the options the client is built with, against a stub of the SDK |
 | [test/provider.wire.test.ts](test/provider.wire.test.ts) | The HTTP requests the real SDK sends for the token exchange and the model call, against the stand-in for `api.anthropic.com` in [test/fake-anthropic.ts](test/fake-anthropic.ts) |
 | [test/federation.test.ts](test/federation.test.ts) | The STS request and the timeouts |
-| [test/signin.test.ts](test/signin.test.ts) | The sign-in check, and that a failed sign-in writes nothing to the daily counter. It runs the handler, the real SDK and the cap code together |
-| [test/handler.test.ts](test/handler.test.ts) | A repeated job leaves one inbox row. The handler confirms the sign-in before it reads a batch, and the deployed entry point stops at startup without the federation IDs |
+| [test/signin.test.ts](test/signin.test.ts) | The sign-in check, that a failed check writes nothing to the daily counter, and that the retries of a job whose renewal was refused reserve no slot. It runs the handler, the real SDK and the cap code together |
+| [test/handler.test.ts](test/handler.test.ts) | A repeated job leaves one inbox row. The handler confirms the sign-in before it reads a batch and hands the error of a failed job to the gate, and the deployed entry point stops at startup without the federation IDs |

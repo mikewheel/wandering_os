@@ -13,8 +13,8 @@ import { DEFAULT_DAILY_CAP, createDdbCapNotice, createDdbDailyCap } from './cap.
 import { createInboxAskedGaps, createReplyEmitter } from './emit.js'
 import { createS3ImageFetcher } from './images.js'
 import { createAnthropicProvider } from './provider.js'
-import { respond, type ResponderPorts } from './respond.js'
-import { createSignInGate } from './signin.js'
+import { respond, type RespondOutcome, type ResponderPorts } from './respond.js'
+import { createSignInGate, type SignInGate } from './signin.js'
 import { createDdbZoneLoader } from './zones.js'
 
 const log = createLogger('responder')
@@ -25,17 +25,24 @@ const log = createLogger('responder')
  * mid-flight failure throw → ESM retry → DLT, with no partial reply emitted
  * (§8.2/§8.3: an Anthropic outage stalls nothing else).
  *
- * `confirmSignIn` runs first, on every invocation, an empty batch included. It
- * resolves once the container has confirmed its sign-in to Anthropic, and it
- * throws while the sign-in fails, so those invocations reserve no reply slot.
+ * The sign-in gate comes first, on every invocation, an empty batch included.
+ * It resolves once the container has confirmed its sign-in to Anthropic, and
+ * it throws while the sign-in fails, so those invocations reserve no reply
+ * slot. The error of a failed job goes to the gate before it is thrown.
  */
-export function createResponderHandler(ports: ResponderPorts, confirmSignIn: () => Promise<void>) {
+export function createResponderHandler(ports: ResponderPorts, signIn: SignInGate) {
   return async (event: unknown): Promise<void> => {
-    await confirmSignIn()
+    await signIn.confirm()
     const records = decodeKafkaEvent(event as Parameters<typeof decodeKafkaEvent>[0])
     for (const record of records) {
       const asking = parseEnvelopeRecord(record)
-      const outcome = await respond(asking, ports)
+      let outcome: RespondOutcome
+      try {
+        outcome = await respond(asking, ports)
+      } catch (err) {
+        signIn.jobFailed(err)
+        throw err
+      }
       log.info('job processed', {
         eventId: asking.eventId,
         type: asking.type,
@@ -50,7 +57,7 @@ export function createResponderHandler(ports: ResponderPorts, confirmSignIn: () 
 
 interface Container {
   ports: ResponderPorts
-  confirmSignIn: () => Promise<void>
+  signIn: SignInGate
 }
 
 let cached: Container | undefined
@@ -71,7 +78,7 @@ const defaultContainer = async (): Promise<Container> => {
     const inboxTable = env.WOS_INBOX_TABLE ?? ''
     const cap = Number(env.WOS_BOT_DAILY_CAP ?? DEFAULT_DAILY_CAP)
     cached = {
-      confirmSignIn: createSignInGate(provider, log),
+      signIn: createSignInGate(provider, log),
       ports: {
         graphRead: graph.read,
         provider,
@@ -92,6 +99,6 @@ const defaultContainer = async (): Promise<Container> => {
 }
 
 export const handler = async (event: unknown): Promise<void> => {
-  const { ports, confirmSignIn } = await defaultContainer()
-  return createResponderHandler(ports, confirmSignIn)(event)
+  const { ports, signIn } = await defaultContainer()
+  return createResponderHandler(ports, signIn)(event)
 }

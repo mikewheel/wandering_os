@@ -79,47 +79,86 @@ export function describeSignInFailure(err: unknown): SignInFailure {
   }
 }
 
+/**
+ * Whether `err` is a failed sign-in: STS issued no identity token, the token
+ * exchange failed, or the API refused the access token.
+ */
+function isSignInFailure(err: unknown): boolean {
+  return (
+    err instanceof IdentityTokenError ||
+    err instanceof WorkloadIdentityError ||
+    (err instanceof Anthropic.APIError && (err.status === 401 || err.status === 403))
+  )
+}
+
 /** What the gate needs from the provider. */
 export interface SignInCheck {
   readonly settings: FederationSettings
   confirmSignIn(): Promise<SignIn>
 }
 
+/** Keeps a container whose sign-in to Anthropic fails from reserving reply slots. */
+export interface SignInGate {
+  /**
+   * Resolves once this container has confirmed its sign-in. The first call
+   * runs the check and logs who answered, and later calls resolve at once. A
+   * failed check is logged with what to look at and thrown, and the next call
+   * runs the check again.
+   */
+  confirm(): Promise<void>
+  /**
+   * Takes the error of a failed job. When the sign-in failed, it is logged as
+   * a failed check is, and the next `confirm` runs the check again.
+   */
+  jobFailed(err: unknown): void
+}
+
 /**
- * Returns a function that resolves once this container has confirmed that the
- * sign-in to Anthropic works. The handler awaits it before it reads a batch.
+ * Returns the gate the handler passes before it reads a batch.
  *
  * A reply slot is reserved before the model call, and every retry of a job
  * reserves another. Without the check, a sign-in that Anthropic refuses would
  * use up the day's slots on jobs that can never be answered.
  *
- * The first call runs the check and logs who answered. Later calls resolve at
- * once. A failed check is logged with what to look at and thrown, and the next
- * call runs the check again.
+ * The SDK renews the access token during a later model call, after that job
+ * has reserved its slot. When the renewal fails, or the API refuses the
+ * token, that job's slot is spent, and `jobFailed` sends the next invocation,
+ * usually the job's retry, through the check first.
  */
-export function createSignInGate(check: SignInCheck, log: Logger): () => Promise<void> {
+export function createSignInGate(check: SignInCheck, log: Logger): SignInGate {
   let confirmed: Promise<void> | undefined
 
-  const confirm = async (): Promise<void> => {
+  const logFailure = (err: unknown): void => {
+    const { federationRuleId, serviceAccountId, workspaceId } = check.settings
+    log.error('anthropic sign-in failed', {
+      ...describeSignInFailure(err),
+      federationRuleId,
+      serviceAccountId,
+      workspaceId,
+      error: err,
+    })
+  }
+
+  const runCheck = async (): Promise<void> => {
     try {
       const signIn = await check.confirmSignIn()
       log.info('anthropic sign-in confirmed', { credential: 'workload identity federation', ...signIn })
     } catch (err) {
-      const { federationRuleId, serviceAccountId, workspaceId } = check.settings
-      log.error('anthropic sign-in failed', {
-        ...describeSignInFailure(err),
-        federationRuleId,
-        serviceAccountId,
-        workspaceId,
-        error: err,
-      })
+      logFailure(err)
       throw err
     }
   }
 
-  return () =>
-    (confirmed ??= confirm().catch((err: unknown) => {
+  return {
+    confirm: () =>
+      (confirmed ??= runCheck().catch((err: unknown) => {
+        confirmed = undefined
+        throw err
+      })),
+    jobFailed: (err) => {
+      if (!isSignInFailure(err)) return
+      logFailure(err)
       confirmed = undefined
-      throw err
-    }))
+    },
+  }
 }
