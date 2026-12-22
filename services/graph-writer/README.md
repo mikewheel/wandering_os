@@ -105,6 +105,10 @@ After a batch, the handler produces every record it handled to `wos.graphed.v1` 
 | A record fails | The records before it are forwarded, then the error is rethrown and the ESM retries the batch |
 | The forward fails | The handler throws and the ESM retries. Records already in the graph come back as `duplicate` and are forwarded again |
 
+## Logs and the request id
+
+The handler logs a `batch` line with every event id before it writes, a `processed` line per event with its `outcome` and `tookMs`, and `record failed` with the record's offset before it rethrows. A bot job carries the `wos-request-id` header of the `@bot` event's record, so the responder's lines name the same produce request. [OBSERVABILITY.md](../../docs/OBSERVABILITY.md#following-one-event) lists the fields.
+
 ## Idempotency
 
 `writeEnvelope` returns `duplicate` when the event's ledger row already has `graphedAt`, and sets it after a successful write. Three crash cases have their own handling:

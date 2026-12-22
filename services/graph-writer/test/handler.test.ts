@@ -1,5 +1,10 @@
 import { describe, expect, it, vi } from 'vitest'
-import { createMemoryRevisionStore, type Envelope, type KafkaRecord } from '@wos/shared'
+import {
+  createLogger,
+  createMemoryRevisionStore,
+  type Envelope,
+  type KafkaRecord,
+} from '@wos/shared'
 import { createGraphWriterHandler } from '../src/handler.js'
 import type { WriterPorts } from '../src/writer.js'
 import { createMemoryWriterLedger } from '../src/ledger.js'
@@ -185,5 +190,162 @@ describe('graph-writer forwards stored records to wos.graphed.v1', () => {
     await handler(event)
     expect(runs.length).toBe(writes)
     expect(batches.map((b) => b.records.length)).toEqual([1, 1])
+  })
+})
+
+describe('log lines and the request id (docs/OBSERVABILITY.md)', () => {
+  const REQUEST_ID = 'Ix2rChLRIAMEZIw='
+  type Line = Record<string, unknown>
+  const capture = (onLine?: () => void) => {
+    const lines: Line[] = []
+    const log = createLogger('graph-writer', (line) => {
+      onLine?.()
+      lines.push(JSON.parse(line) as Line)
+    })
+    return { lines, log }
+  }
+  const esmEvent = (
+    records: { value: string; headers?: Record<string, string>; timestamp?: number }[],
+    topic = 'wos.events.v1',
+  ) => ({
+    records: {
+      [`${topic}-3`]: records.map((r, i) => ({
+        topic,
+        partition: 3,
+        offset: 1339 + i,
+        timestamp: r.timestamp ?? 0,
+        timestampType: 'CREATE_TIME',
+        key: null,
+        value: Buffer.from(r.value).toString('base64'),
+        headers: Object.entries(r.headers ?? {}).map(([name, value]) => ({
+          [name]: [...Buffer.from(value)],
+        })),
+      })),
+    },
+  })
+  const ask: Envelope = { ...note(5), text: '@bot what was that bridge?' }
+  const botJobSpy = () =>
+    vi.fn(async (_envelope: Envelope, _headers?: Record<string, string>) => {})
+
+  it('names every record of the batch before it writes anything', async () => {
+    const { ports, runs } = makePorts()
+    const writesWhenLogged: number[] = []
+    const { lines, log } = capture(() => writesWhenLogged.push(runs.length))
+    await createGraphWriterHandler({ ports, forward: async () => {}, log })(
+      esmEvent([
+        { value: JSON.stringify(note(1)) },
+        { value: JSON.stringify({ schema: 'live_stats.v1', tripId: 't', kmSoFar: 1.2 }) },
+        { value: JSON.stringify(note(2)) },
+      ]),
+    )
+    expect(lines[0]).toMatchObject({
+      level: 'info',
+      component: 'graph-writer',
+      msg: 'batch',
+      count: 3,
+      eventIds: [note(1).eventId, note(2).eventId],
+      spans: ['wos.events.v1/3:1339-1341'],
+    })
+    expect(writesWhenLogged[0]).toBe(0)
+  })
+
+  it('logs processed per event with the record fields, the outcome and tookMs', async () => {
+    const { ports } = makePorts()
+    const { lines, log } = capture()
+    await createGraphWriterHandler({ ports, forward: async () => {}, log })(
+      esmEvent([
+        {
+          value: JSON.stringify(note(1)),
+          headers: { 'wos-request-id': REQUEST_ID },
+          timestamp: Date.now() - 2000,
+        },
+      ]),
+    )
+    const processed = lines.find((line) => line.msg === 'processed')
+    expect(processed).toMatchObject({
+      eventId: note(1).eventId,
+      type: 'note',
+      tripId: null,
+      topic: 'wos.events.v1',
+      partition: 3,
+      offset: 1339,
+      outcome: 'graphed',
+      requestId: REQUEST_ID,
+    })
+    expect(processed!.lagMs).toBeGreaterThanOrEqual(2000)
+    expect(processed!.tookMs).toBeGreaterThanOrEqual(0)
+  })
+
+  it('passes the request id of an @bot note on to its bot job', async () => {
+    const { ports } = makePorts()
+    const produceBotJob = botJobSpy()
+    await createGraphWriterHandler({ ports: { ...ports, produceBotJob }, forward: async () => {} })(
+      esmEvent([{ value: JSON.stringify(ask), headers: { 'wos-request-id': REQUEST_ID } }]),
+    )
+    expect(produceBotJob).toHaveBeenCalledTimes(1)
+    expect(produceBotJob.mock.calls[0]![0]).toMatchObject({ eventId: ask.eventId })
+    expect(produceBotJob.mock.calls[0]![1]).toEqual({ 'wos-request-id': REQUEST_ID })
+  })
+
+  it('sends a bot job without headers when its record has no request id', async () => {
+    const { ports } = makePorts()
+    const produceBotJob = botJobSpy()
+    await createGraphWriterHandler({ ports: { ...ports, produceBotJob }, forward: async () => {} })(
+      esmEvent([{ value: JSON.stringify(ask) }]),
+    )
+    expect(produceBotJob).toHaveBeenCalledTimes(1)
+    expect(produceBotJob.mock.calls[0]![1]).toBeUndefined()
+  })
+
+  it('a redelivered @bot note sends no second bot job and logs processed as a duplicate', async () => {
+    const { ports } = makePorts()
+    const produceBotJob = botJobSpy()
+    const { lines, log } = capture()
+    const handler = createGraphWriterHandler({
+      ports: { ...ports, produceBotJob },
+      forward: async () => {},
+      log,
+    })
+    const event = esmEvent([{ value: JSON.stringify(ask), headers: { 'wos-request-id': REQUEST_ID } }])
+    await handler(event)
+    await handler(event)
+    expect(produceBotJob).toHaveBeenCalledTimes(1)
+    expect(lines.filter((line) => line.msg === 'processed').map((line) => line.outcome)).toEqual([
+      'graphed',
+      'duplicate',
+    ])
+  })
+
+  it('logs record failed with the failing record before it rethrows', async () => {
+    const { ports } = makePorts()
+    const { lines, log } = capture()
+    const poison = JSON.stringify({ schema: 9, eventId: '0197d2a6-0000-4000-8000-000000000999' })
+    await expect(
+      createGraphWriterHandler({ ports, forward: async () => {}, log })(
+        esmEvent([{ value: JSON.stringify(note(1)) }, { value: poison }]),
+      ),
+    ).rejects.toThrow()
+    expect(lines.map((line) => line.msg)).toEqual(['batch', 'processed', 'record failed'])
+    expect(lines[2]).toMatchObject({
+      level: 'error',
+      eventId: '0197d2a6-0000-4000-8000-000000000999',
+      topic: 'wos.events.v1',
+      partition: 3,
+      offset: 1340,
+      err: expect.stringMatching(/^ZodError/),
+    })
+  })
+
+  it('writes and forwards as usual when the log sink throws', async () => {
+    const { ports, runs } = makePorts()
+    const { batches, forward } = recordForwards(runs)
+    const log = createLogger('graph-writer', () => {
+      throw new Error('EPIPE')
+    })
+    await createGraphWriterHandler({ ports, forward, log })(
+      esmEvent([{ value: JSON.stringify(note(1)) }]),
+    )
+    expect(runs.length).toBeGreaterThan(0)
+    expect(batches.flatMap((b) => b.records)).toHaveLength(1)
   })
 })
