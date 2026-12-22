@@ -10,7 +10,7 @@ import {
 import { atlasSchema, ATLAS_KEY, dataJsonSchema, liveJsonSchema } from '@wos/publisher'
 import { handler as lambdaHandler } from '../src/handler.js'
 import { FLUSH_PENDING_EVENT, createLivePublisherHandler } from '../src/live.js'
-import { ATLAS_MARKER, createDdbMarkerStore } from '../src/markers.js'
+import { ATLAS_MARKER, createDdbMarkerStore, type MarkerKey } from '../src/markers.js'
 import { at, eid, esmEvent, fakeWorld, makeEnvelope, type FakeWorld } from './helpers.js'
 
 const TRIP = 'test-live-tick-1'
@@ -303,7 +303,7 @@ describe('a debounced change reaches the page on a tick', () => {
   })
 })
 
-describe('a tick and a batch that rebuild one trip at the same time', () => {
+describe('a tick and a batch that rebuild one page at the same time', () => {
   it('a batch that publishes while a tick is rebuilding leaves the trip pending, and the next tick puts the newest event on the page', async () => {
     const world = fakeWorld({ store: seed() })
     const handler = createLivePublisherHandler(world.deps)
@@ -361,6 +361,92 @@ describe('a tick and a batch that rebuild one trip at the same time', () => {
     expect(live.status).toBe('archived')
     expect(live.stats.km).toBe(3.2)
     expect(await world.markers.get({ tripId: TRIP })).toMatchObject({ endedAt: at(200) })
+    expect(await world.markers.listPending()).toEqual([])
+  })
+
+  /**
+   * Runs `batch` and a tick so that each defeats the other's marker write: the
+   * tick claims the page while the batch is loading it, and is still loading
+   * it when the batch ends.
+   */
+  async function defeatBothWrites(
+    world: FakeWorld,
+    handler: Handler,
+    batch: unknown,
+    page: MarkerKey,
+  ): Promise<void> {
+    const gate = (): { opened: Promise<void>; open: () => void } => {
+      let open!: () => void
+      const opened = new Promise<void>((resolve) => {
+        open = resolve
+      })
+      return { opened, open }
+    }
+    const tickLoads = gate()
+    const batchEnds = gate()
+    let tick!: Promise<void>
+    world.duringNextLoad(async () => {
+      world.duringNextLoad(async () => {
+        tickLoads.open()
+        await batchEnds.opened
+      })
+      // Lambda gives the tick two minutes, and its claim lasts as long
+      tick = handler(FLUSH_PENDING_EVENT, { getRemainingTimeInMillis: () => 120_000 })
+      await tickLoads.opened
+    })
+    await handler(batch)
+    // the batch lost its write to the claim, which stays while the tick rebuilds
+    expect((await world.markers.get(page))?.retryAt).toBe(nowIso(world, 120))
+    batchEnds.open()
+    await tick
+  }
+
+  it('a tick that loses its marker write gives up its claim, and the next tick rebuilds the trip', async () => {
+    const world = fakeWorld({ store: seed() })
+    const handler = createLivePublisherHandler(world.deps)
+    await skipOneNote(world, handler)
+    const skippedAt = nowIso(world)
+    world.clock.advanceSec(50)
+
+    const fourth = note(4)
+    world.store.push(fourth)
+    await defeatBothWrites(world, handler, esmEvent([{ value: fourth }]), { tripId: TRIP })
+
+    const lost = world.logs.filter((line) => line.msg === 'rebuild left pending')
+    expect(lost.map((line) => line.trigger)).toEqual(['kafka', 'schedule'])
+    const marker = await world.markers.get({ tripId: TRIP })
+    expect(marker?.pendingSince).toBe(skippedAt)
+    expect(marker?.retryAt).toBeUndefined()
+
+    world.clock.advanceSec(60)
+    await handler(FLUSH_PENDING_EVENT)
+    expect(world.loads.trips).toHaveLength(4) // the first rebuild, the batch and the two ticks
+    expect(await world.markers.listPending()).toEqual([])
+  })
+
+  it('a tick that loses its marker write for the homepage gives up its claim too', async () => {
+    const world = fakeWorld({ store: [strayNote(1)] })
+    const handler = createLivePublisherHandler(world.deps)
+    await handler(esmEvent([{ value: strayNote(1) }]))
+    world.clock.advanceSec(10)
+    world.store.push(strayNote(2))
+    await handler(esmEvent([{ value: strayNote(2) }])) // deferred
+    world.clock.advanceSec(50)
+
+    const third = strayNote(3)
+    world.store.push(third)
+    await defeatBothWrites(world, handler, esmEvent([{ value: third }]), ATLAS_MARKER)
+
+    expect(world.logs.filter((line) => line.msg === 'rebuild left pending')).toEqual([
+      expect.objectContaining({ page: 'atlas', trigger: 'kafka' }),
+      expect.objectContaining({ page: 'atlas', trigger: 'schedule' }),
+    ])
+    expect((await world.markers.get(ATLAS_MARKER))?.retryAt).toBeUndefined()
+
+    world.clock.advanceSec(60)
+    await handler(FLUSH_PENDING_EVENT)
+    expect(world.loads.strays).toBe(4) // the first rebuild, the batch and the two ticks
+    expect(strayIds(world)).toEqual([eid(101), eid(102), eid(103)])
     expect(await world.markers.listPending()).toEqual([])
   })
 })

@@ -63,9 +63,14 @@ export interface MarkerStore {
   /**
    * Records that the page is behind: sets `pendingSince` unless it is set,
    * and lists the row for `listPending`. `endedAt` keeps a trip end whose
-   * marker write was lost.
+   * marker write was lost. `releaseClaim` removes `retryAt`, for the tick
+   * that holds the claim and has finished its rebuild.
    */
-  markPending(key: MarkerKey, at: string, extra?: { endedAt?: string }): Promise<void>
+  markPending(
+    key: MarkerKey,
+    at: string,
+    extra?: { endedAt?: string; releaseClaim?: boolean },
+  ): Promise<void>
   /**
    * Reserves a pending row for one scheduled rebuild by setting `retryAt`.
    * Returns the new `rev`, or `false` when the row changed since it was read.
@@ -154,6 +159,7 @@ export function createDdbMarkerStore(
           UpdateExpression:
             'SET pendingSince = if_not_exists(pendingSince, :at), gsi1pk = :pending, gsi1sk = :pk' +
             (endedAt !== undefined ? ', endedAt = :endedAt' : '') +
+            (extra?.releaseClaim ? ' REMOVE retryAt' : '') +
             ' ADD rev :one',
           ExpressionAttributeValues: {
             ':at': at,
@@ -255,9 +261,10 @@ export function createMemoryMarkerStore(): MarkerStore & { rows: Map<string, Mar
     },
     async markPending(key, at, extra) {
       const pk = pkOf(key)
-      const row = rows.get(pk) ?? {}
+      const { retryAt, ...row } = rows.get(pk) ?? {}
       rows.set(pk, {
         ...row,
+        ...(retryAt !== undefined && !extra?.releaseClaim ? { retryAt } : {}),
         pendingSince: row.pendingSince ?? at,
         gsi1pk: PENDING_INDEX_PK,
         gsi1sk: pk,

@@ -125,6 +125,22 @@ export function describeMarkerStore(name: string, setup: () => Promise<MarkerHar
       expect(await store.listPending()).toEqual([TRIP])
     })
 
+    it('markPending can give up a claim: retryAt goes and the mark stays', async () => {
+      await store.markPending(TRIP, at(10))
+      await store.claimFlush(TRIP, at(120), 1)
+
+      await store.markPending(TRIP, at(20)) // a writer that holds no claim leaves it in force
+      expect((await store.get(TRIP))?.retryAt).toBe(at(120))
+
+      await store.markPending(TRIP, at(30), { releaseClaim: true })
+      expect(await store.get(TRIP)).toEqual({ pendingSince: at(10), rev: 4 })
+      expect(await store.listPending()).toEqual([TRIP])
+
+      // a row that carries no claim is marked all the same
+      await store.markPending(ATLAS_MARKER, at(40), { releaseClaim: true })
+      expect(await store.get(ATLAS_MARKER)).toEqual({ pendingSince: at(40), rev: 1 })
+    })
+
     it('mergeStats keeps the newest window and raises rev only when it stores one', async () => {
       await store.putIfUnchanged(TRIP, { lastPublishedAt: at(0) }, 0)
 

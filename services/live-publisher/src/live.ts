@@ -151,8 +151,9 @@ const iso = (ms: number): string => new Date(ms).toISOString()
  * A lost write leaves the page pending for a later tick.
  *
  * A tick claims a page before it rebuilds it. The claim sets `retryAt`, and
- * ticks leave the page alone until then. A rebuild that throws is logged as
- * `flush failed` and keeps its claim, so a page that cannot be rebuilt is
+ * ticks leave the page alone until then. The claim ends with the rebuild,
+ * whether its marker write lands or is lost. A rebuild that throws is logged
+ * as `flush failed` and keeps its claim, so a page that cannot be rebuilt is
  * attempted at growing intervals, up to six hours. Batches ignore `retryAt`.
  *
  * Idempotency (§5.5): a rebuild overwrites the same keys from the source of
@@ -175,6 +176,13 @@ export function createLivePublisherHandler(deps: LivePublisherDeps) {
     const ageMs = nowMs - Date.parse(marker.lastPublishedAt)
     return ageMs < deps.debounceSec * 1000 ? ageMs / 1000 : undefined
   }
+
+  /**
+   * A rebuild started by a tick holds the claim on its page. When its marker
+   * write is lost the rebuild is over all the same, so it gives the claim up
+   * and the next tick can rebuild the page.
+   */
+  const holdsClaim = (job: Rebuild): boolean => job.trigger === 'schedule'
 
   const rebuildTrip = async (tripId: string, job: TripRebuild): Promise<void> => {
     const { endedAt, stats } = job
@@ -209,7 +217,10 @@ export function createLivePublisherHandler(deps: LivePublisherDeps) {
       job.rev,
     )
     if (!stored) {
-      await deps.markers.markPending({ tripId }, at, endedAt ? { endedAt } : undefined)
+      await deps.markers.markPending({ tripId }, at, {
+        ...(endedAt ? { endedAt } : {}),
+        releaseClaim: holdsClaim(job),
+      })
       if (stats && job.statsAreNew) await deps.markers.mergeStats(tripId, stats)
       log.info('rebuild left pending', { tripId, trigger: job.trigger })
     }
@@ -244,7 +255,7 @@ export function createLivePublisherHandler(deps: LivePublisherDeps) {
     await invalidatePhotos(ATLAS_ASSET_DIR, job.deleted ?? [])
     const at = iso(job.nowMs)
     if (!(await deps.markers.putIfUnchanged(ATLAS_MARKER, { lastPublishedAt: at }, job.rev))) {
-      await deps.markers.markPending(ATLAS_MARKER, at)
+      await deps.markers.markPending(ATLAS_MARKER, at, { releaseClaim: holdsClaim(job) })
       log.info('rebuild left pending', { page: 'atlas', trigger: job.trigger })
     }
     log.info('atlas strays regenerated', { trigger: job.trigger, ...result })

@@ -65,7 +65,7 @@ Every write to a marker adds one to its `rev` field. A tick's claim and the mark
 | Write | Condition | When the condition fails |
 |---|---|---|
 | The claim | `rev` is the value the tick read | Another writer changed the row first, and the tick skips the page |
-| The marker write that ends a rebuild, on a tick or a batch | `rev` is the value the rebuild started from | The page is marked pending again and the log says `rebuild left pending`. A later tick rebuilds it |
+| The marker write that ends a rebuild, on a tick or a batch | `rev` is the value the rebuild started from | The page is marked pending again and the log says `rebuild left pending`. A tick gives up its claim in the same write, and the next tick after the window rebuilds the page |
 
 ### Failed rebuilds
 
@@ -128,7 +128,7 @@ npm test --workspace services/live-publisher
 | Test | Covers |
 |---|---|
 | [test/duplicate.test.ts](test/duplicate.test.ts) | Redelivered batches |
-| [test/schedule.test.ts](test/schedule.test.ts) | Ticks: duplicates, a tick and a batch on one trip, failed rebuilds, unknown events |
+| [test/schedule.test.ts](test/schedule.test.ts) | Ticks: duplicates, a tick and a batch on one page, failed rebuilds, unknown events |
 | [test/debounce.test.ts](test/debounce.test.ts) | The timing rules and the pending mark |
 | [test/conflict.test.ts](test/conflict.test.ts) | A marker that changes while its page is rebuilt |
 | [test/atlas.test.ts](test/atlas.test.ts) | Events outside a trip |

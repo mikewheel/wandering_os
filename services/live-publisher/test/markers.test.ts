@@ -110,6 +110,28 @@ describe('DynamoDB marker store: what each function sends', () => {
     })
   })
 
+  it('markPending that gives up a claim removes retryAt in the same update', async () => {
+    ddbMock.on(UpdateCommand).resolves({})
+    await store.markPending(TRIP, '2026-07-02T16:00:30.000Z', {
+      endedAt: '2026-07-02T15:59:00.000Z',
+      releaseClaim: true,
+    })
+
+    expect(ddbMock.commandCalls(UpdateCommand)[0]!.args[0].input).toEqual({
+      TableName: 'ledger',
+      Key: { pk: 'TRIP#t1', sk: 'PUBLISH' },
+      UpdateExpression:
+        'SET pendingSince = if_not_exists(pendingSince, :at), gsi1pk = :pending, gsi1sk = :pk, endedAt = :endedAt REMOVE retryAt ADD rev :one',
+      ExpressionAttributeValues: {
+        ':at': '2026-07-02T16:00:30.000Z',
+        ':pending': 'PUBLISH#PENDING',
+        ':pk': 'TRIP#t1',
+        ':one': 1,
+        ':endedAt': '2026-07-02T15:59:00.000Z',
+      },
+    })
+  })
+
   it('putIfUnchanged puts the whole row, one rev on, if rev is still the one read', async () => {
     ddbMock.on(PutCommand).resolves({})
     await expect(
