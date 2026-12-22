@@ -215,7 +215,12 @@ Run these in `web/`.
 | `npm run build` | Type-checks and writes the site to `dist/` |
 | `npm run preview` | Serves `dist/` |
 
-Each spec runs in Chromium and in WebKit, the engine of Safari and of the iPhone app's Blog tab. `playwright.config.ts` leaves two out of WebKit: `harness.spec.ts`, which tests Chromium's switches, and `owner-edit.spec.ts`, whose mock API reads the multipart body that Playwright's WebKit does not hand to a route.
+Each spec runs in Chromium and in WebKit, the engine of Safari and of the iPhone app's Blog tab. WebKit leaves out:
+
+- `harness.spec.ts`, which tests Chromium's switches (`playwright.config.ts`)
+- `owner-edit.spec.ts`, whose mock API reads the multipart body that Playwright's WebKit does not hand to a route (`playwright.config.ts`)
+- the keyboard test in `republish.spec.ts`: WebKit's Tab key skips buttons, as Safari's does by default
+- on Linux, which CI runs, the voice note and video tests in `media.spec.ts`. WebKit there plays media through GStreamer, which requests the files differently.
 
 Browser test specs import `test` and `expect` from [e2e/harness.ts](e2e/harness.ts). Its `test` fails a test whose page:
 
