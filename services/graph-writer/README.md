@@ -13,7 +13,7 @@ A Lambda function that turns the event stream into a graph of trips, days and ev
 | Trigger | `wos.events.v1`, group `wos-graph-writer` |
 | Trigger | `wos.derived.v1`, group `wos-graph-writer-derived`: `stay` events from Flink. `live_stats.v1` records on this topic are forwarded without a write |
 | Reads and writes | Graph database, through [shared/src/graph.ts](../shared/src/graph.ts) |
-| Reads and writes | Ledger table: `graphedAt` per event; per trip its window, its hold from `trip_start` (`publishWhileLive: false`), chain pointers and label counts ([src/ledger.ts](src/ledger.ts)); edits and deletes per target; reads the capture time and `located` flag of an event's `EV#` row |
+| Reads and writes | Ledger table: `graphedAt` per event; per trip its window, its hold from `trip_start` (`publishWhileLive: false`), chain pointers and label counts ([src/ledger.ts](src/ledger.ts)); edits and deletes per target; reads the capture time and `located` flag of an event's `EV#` row, and fills in `located` on a row from before the API recorded it |
 | Produces | `wos.bot.jobs.v1`, the original envelope of each `@bot` event |
 | Produces | `wos.graphed.v1`, every record of the batch once handled, unchanged |
 | On failure | Batch metadata to the SQS queue `wos-events-dlt` |
@@ -80,7 +80,7 @@ A stay is removed when the capture time of a deleted event that was captured wit
 
 | Arrives | What the writer does |
 |---|---|
-| A delete of an event captured with coordinates | Records `fixT`, the capture time from the event's `EV#` row, then removes the node and, in the same transaction, the trip's stays around it. The row says whether the event came with coordinates; the node's `t` and coordinates stand in for a row without those fields |
+| A delete of an event captured with coordinates | Records `fixT`, the capture time from the event's `EV#` row, then removes the node and, in the same transaction, the trip's stays around it. The row says whether the event came with coordinates. On a row from before the API recorded that, the writer fills in `located` from the event or its node before an edit first changes the event's place. The node's `t` and coordinates stand in for a row without those fields |
 | A delete whose node is already gone, as on a redelivery | Removes the stays around the `fixT` the row already holds |
 | A deleted event captured with coordinates, after its delete | Records `fixT` from its own `createdAt` and removes the stays around it. The event itself is not written |
 | A stay | Reads the trip's revisions before the write. A stay around a `fixT` is not written, is not counted and returns `ignored`; a node that an earlier delivery stored is removed. After the write commits, the writer reads the revisions again and removes the stay if a `fixT` appeared meanwhile |

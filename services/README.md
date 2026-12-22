@@ -35,7 +35,7 @@ The services coordinate through one DynamoDB table. Each consumer updates only i
 |---|---|---|
 | `EV#<eventId>` / `META` | API | `status` (`received`, then `produced`), `seq`, `receivedAt`, `s3Key`, and the event as captured: `createdAt` and `located` |
 | | archiver | `archivedAt`, `s3EventKey` |
-| | graph-writer | `graphedAt` |
+| | graph-writer | `graphedAt`; `located` on a row the API wrote before it recorded the flag |
 | `REV#<tripId>` / `<eventId>` | API | The merged edits and deletes of the event: text, time and place, each with the stamp of the edit that set it, and `deletedAt` |
 | | graph-writer | `fixT`, the capture time of a deleted event captured with coordinates |
 | `TRIP#<tripId>` / `STATE` | API | name, start and end, `status`, `visibility`, publish and takedown timestamps |

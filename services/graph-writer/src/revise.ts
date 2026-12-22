@@ -116,8 +116,9 @@ async function editTarget(
  * at the same moment by the derived-topic trigger then reads the time after
  * its own commit, so one side or the other removes it. Time and coordinates
  * come from the event as the API received it, because Flink computed the
- * stays from events as captured, and the node holds any later edit; the node
- * stands in for a row without them.
+ * stays from events as captured, and the node holds any later edit. The node
+ * stands in for a row without them; an older row gets `located` before an
+ * edit first changes the node's place (moveTarget, writeEnvelope).
  */
 async function deleteTarget(
   tripId: string | null,
@@ -181,6 +182,7 @@ export async function moveTarget(
   tzOffsetMin?: number | null,
 ): Promise<void> {
   const state = tripId === null ? undefined : await ports.ledger.getTripState(tripId)
+  const capture = revision.place === undefined ? undefined : await ports.ledger.captureOf(eventId)
   const recomputed = await ports.graph.transaction(async (run) => {
     const target = await findTarget(run, tripId, eventId)
     if (!target || !canMove(target.type)) return undefined
@@ -189,6 +191,11 @@ export async function moveTarget(
     // a location event records a place, so an edit cannot clear it
     const keepsPlace = revision.place === null && !canClearPlace(target.type)
     const place = keepsPlace ? undefined : revision.place
+    if (place !== undefined && capture && capture.located === undefined) {
+      // An EV# row from before the API recorded `located` gets it from the
+      // node while the node still has the place it was captured with.
+      await ports.ledger.recordLocated(eventId, coordinatesOf(target) !== null)
+    }
     if (tripId === null) {
       await setPosition(run, eventId, createdAt, t, place)
       return undefined

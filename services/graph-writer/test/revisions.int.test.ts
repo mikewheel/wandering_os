@@ -1020,6 +1020,40 @@ describe.skipIf(!dockerUp && !external)('edits and deletes in the graph', () => 
       expect(await remove(53, placeless)).toEqual({ fixT: tOf(placeless), stays: [] })
     })
 
+    it('an event whose row predates `located` is judged as captured when an edit changed its place', async () => {
+      const s = stop(548_000)
+      const ports = h.makePorts()
+      const event = (n: number, type: Envelope['type'], minute: number, meta: Envelope['meta']) =>
+        makeEnvelope({ eventId: eid(s.idBase + n), type, tripId: s.tripId, createdAt: at(minute), meta })
+      const unlocated = event(11, 'note', 45, {}) // inside the stop's stay
+      const placeless = event(12, 'photo', 110, { lat: 44.3, lon: -68.2 })
+      const late = event(13, 'note', 210, {}) // reaches the writer after its edit, as on a replay
+      const stays = [s.stay, stayAt(s.idBase + 21, s.tripId, 100, 130), stayAt(s.idBase + 22, s.tripId, 200, 230)]
+      const place = { lat: 44.3001, lon: -68.2001 }
+      const placeLate = stamp(move(s.idBase + 42, s.tripId, late.eventId, { place }))
+      for (const env of [...s.others, s.deleted, unlocated, placeless, placeLate, late, ...stays]) {
+        // EV# rows the API wrote before it recorded whether an event came with coordinates
+        if (env.type !== 'stay' && env.type !== 'event_edit') {
+          ports.ledger.received.set(env.eventId, { createdAt: env.createdAt })
+        }
+        await deliver(env === placeLate ? env : stamp(env), ports)
+      }
+      await deliver(stamp(move(s.idBase + 40, s.tripId, unlocated.eventId, { place })), ports)
+      await deliver(stamp(move(s.idBase + 41, s.tripId, placeless.eventId, { place: null })), ports)
+      const located = (env: Envelope) => ports.ledger.received.get(env.eventId)?.located
+      expect([unlocated, placeless, late].map(located)).toEqual([false, true, false])
+
+      const remove = async (n: number, env: Envelope) => {
+        await deliver(stamp(del(s.idBase + n, s.tripId, env.eventId)), ports)
+        const left = (await readTrip(h, s.tripId)).stays.map((stay) => stay.id)
+        return { fixT: (await ports.revisions.get(s.tripId, env.eventId))?.fixT, left }
+      }
+      const ids = stays.map((stay) => stay.eventId)
+      expect(await remove(50, unlocated)).toEqual({ fixT: undefined, left: ids })
+      expect(await remove(51, late)).toEqual({ fixT: undefined, left: ids })
+      expect(await remove(52, placeless)).toEqual({ fixT: tOf(placeless), left: [ids[0], ids[2]] })
+    })
+
     it('the exact end decides, to the second', async () => {
       const tripId = 'test-stay-exact-end'
       const ports = h.makePorts()

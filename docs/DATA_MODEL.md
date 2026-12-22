@@ -400,6 +400,7 @@ Each service writes its own fields on the event row:
 | `status: "produced"` | API | After Kafka confirms the write |
 | `archivedAt`, `s3EventKey` | archiver | After the S3 write |
 | `graphedAt` | graph-writer | After the graph write, and after the bot job for `@bot` events |
+| `located` on a row the API wrote before it recorded the flag | graph-writer | Before an edit first changes the event's place, from the event as captured |
 
 Duplicates are resolved from this row:
 

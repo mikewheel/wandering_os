@@ -77,6 +77,22 @@ export function createDdbWriterLedger(ddb: DynamoDBDocumentClient, table: string
       }
     },
 
+    async recordLocated(eventId, located) {
+      try {
+        await ddb.send(
+          new UpdateCommand({
+            TableName: table,
+            Key: { pk: `EV#${eventId}`, sk: 'META' },
+            UpdateExpression: 'SET located = :located',
+            ConditionExpression: 'attribute_exists(pk) AND attribute_not_exists(located)',
+            ExpressionAttributeValues: { ':located': located },
+          }),
+        )
+      } catch (err) {
+        if (!(err instanceof Error && err.name === 'ConditionalCheckFailedException')) throw err
+      }
+    },
+
     async getTripState(tripId) {
       const result = await ddb.send(
         new GetCommand({ TableName: table, Key: { pk: `TRIP#${tripId}`, sk: 'STATE' } }),
@@ -146,17 +162,20 @@ export function createDdbWriterLedger(ddb: DynamoDBDocumentClient, table: string
   }
 }
 
-/** In-memory ledger for tests and replay dry-runs. `received` stands in for the API's `EV#` rows. */
+/**
+ * In-memory ledger for tests and replay dry-runs. `received` stands in for the
+ * API's `EV#` rows; one without `located` is a row from before the API wrote it.
+ */
 export function createMemoryWriterLedger(): WriterLedger & {
   graphed: Set<string>
   trips: Map<string, TripState>
   counts: Map<string, number>
-  received: Map<string, { createdAt: string; located: boolean }>
+  received: Map<string, { createdAt: string; located?: boolean }>
 } {
   const graphed = new Set<string>()
   const trips = new Map<string, TripState>()
   const counts = new Map<string, number>()
-  const received = new Map<string, { createdAt: string; located: boolean }>()
+  const received = new Map<string, { createdAt: string; located?: boolean }>()
   return {
     graphed,
     trips,
@@ -170,7 +189,12 @@ export function createMemoryWriterLedger(): WriterLedger & {
     },
     async captureOf(eventId) {
       const row = received.get(eventId)
-      return row ? { t: Date.parse(row.createdAt), located: row.located } : {}
+      if (!row) return {}
+      return { t: Date.parse(row.createdAt), ...(row.located === undefined ? {} : { located: row.located }) }
+    },
+    async recordLocated(eventId, located) {
+      const row = received.get(eventId)
+      if (row && row.located === undefined) received.set(eventId, { ...row, located })
     },
     async getTripState(tripId) {
       const state = trips.get(tripId)

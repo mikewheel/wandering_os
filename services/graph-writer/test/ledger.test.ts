@@ -14,6 +14,11 @@ beforeEach(() => {
   ddbMock.on(UpdateCommand).resolves({})
 })
 
+const conditionalCheckFailed = () =>
+  Object.assign(new Error('The conditional request failed'), {
+    name: 'ConditionalCheckFailedException',
+  })
+
 /**
  * Same zombie-row hazard as the archiver's archivedAt stamp: the CI smoke
  * test deletes its fixture row the moment graphedAt appears, so a duplicate
@@ -30,11 +35,6 @@ beforeEach(() => {
  * path (the smoke fixture) is untripped: no spine, pointer, or count writes.
  */
 describe('markGraphed zombie-row guard', () => {
-  const conditionalCheckFailed = () =>
-    Object.assign(new Error('The conditional request failed'), {
-      name: 'ConditionalCheckFailedException',
-    })
-
   it('conditions the stamp on the row still existing, so it never re-creates a deleted item', async () => {
     await makeLedger().markGraphed('0197d2a6-0000-4000-8000-000000000001')
     const update = ddbMock.commandCalls(UpdateCommand)[0]!.args[0].input
@@ -89,6 +89,48 @@ describe('the event as captured', () => {
       t: Date.parse('2026-06-07T17:00:00.000Z'),
       located: false,
     })
+    expect(await ledger.captureOf('0197d2a6-0000-4000-8000-000000000002')).toEqual({})
+  })
+})
+
+/**
+ * Rows the API wrote before it recorded `located` get it from the writer,
+ * before an edit first changes the event's place.
+ */
+describe('filling in located on an older EV# row', () => {
+  const id = '0197d2a6-0000-4000-8000-000000000001'
+
+  it('writes the flag only to a row that exists and lacks it', async () => {
+    await makeLedger().recordLocated(id, true)
+    expect(ddbMock.commandCalls(UpdateCommand)[0]!.args[0].input).toEqual({
+      TableName: 'wos-ledger',
+      Key: { pk: `EV#${id}`, sk: 'META' },
+      UpdateExpression: 'SET located = :located',
+      ConditionExpression: 'attribute_exists(pk) AND attribute_not_exists(located)',
+      ExpressionAttributeValues: { ':located': true },
+    })
+  })
+
+  it('leaves a row that has the flag, or no row, as it is', async () => {
+    ddbMock.on(UpdateCommand).rejects(conditionalCheckFailed())
+    await expect(makeLedger().recordLocated(id, false)).resolves.toBeUndefined()
+  })
+
+  it('throws on other ledger errors so the ESM retries the batch', async () => {
+    ddbMock.on(UpdateCommand).rejects(new Error('provisioned throughput exceeded'))
+    await expect(makeLedger().recordLocated(id, false)).rejects.toThrow('provisioned throughput exceeded')
+  })
+
+  it('the memory ledger fills in a row without the flag and leaves the others', async () => {
+    const ledger = createMemoryWriterLedger()
+    const createdAt = '2026-06-07T17:00:00.000Z'
+    const t = Date.parse(createdAt)
+    ledger.received.set(id, { createdAt })
+    expect(await ledger.captureOf(id)).toEqual({ t })
+    await ledger.recordLocated(id, true)
+    await ledger.recordLocated(id, false)
+    expect(await ledger.captureOf(id)).toEqual({ t, located: true })
+    await ledger.recordLocated('0197d2a6-0000-4000-8000-000000000002', true)
     expect(await ledger.captureOf('0197d2a6-0000-4000-8000-000000000002')).toEqual({})
   })
 })

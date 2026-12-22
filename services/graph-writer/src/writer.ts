@@ -82,6 +82,11 @@ export interface WriterLedger {
   markGraphed(eventId: string): Promise<void>
   /** The event as the API received it, from its `EV#` row, which edits leave as it was. */
   captureOf(eventId: string): Promise<Capture>
+  /**
+   * Fill in `located` on an `EV#` row that the API wrote before it recorded
+   * the flag; a row that has it, and a missing row, are left as they are.
+   */
+  recordLocated(eventId: string, located: boolean): Promise<void>
   getTripState(tripId: string): Promise<TripState | undefined>
   /**
    * SET of the fields given. Pass only what changed: the API writes the same
@@ -154,9 +159,14 @@ export async function writeEnvelope(original: Envelope, ports: WriterPorts): Pro
 
   const isStay = env.type === 'stay'
   if (isStay && (await liesOverDeletedFix(env, ports))) return dropStay(env, ports)
-  // A node already in the graph, as on a redelivery or a replay into a kept
-  // graph, may still be where it was captured: it is moved first.
   if (revision && isMove(revision) && canMove(env.type)) {
+    // An older EV# row learns from the event as captured whether it had
+    // coordinates, before the node takes the place the edit set.
+    if (revision.place !== undefined) {
+      await ports.ledger.recordLocated(original.eventId, geoOf(original) !== null)
+    }
+    // A node already in the graph, as on a redelivery or a replay into a
+    // kept graph, may still be where it was captured: it is moved first.
     await moveTarget(env.tripId, env.eventId, revision, ports, env.tzOffsetMin)
   }
 
