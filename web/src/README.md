@@ -56,7 +56,7 @@ Both resolve a relative value with the URL parser on a placeholder origin (`path
 
 After Unpublish a trip's files leave the site, and its page shows the load error. `App` renders the error inside `TripLoadError` when the path names a trip (`tripIdFromPath` in [lib/republish.ts](lib/republish.ts)), and passes it `reload`, which loads the trip and replaces the screen with `Viewer`. `reload` also sets the text of a visually hidden live region (`trip-announcer`) that `App` renders first on both screens, so the same element announces the trip.
 
-1. A token stored and an API base set: `TripLoadError` renders `TripAdminActions`, which is also in `components/OwnerMode.tsx`, with `offerUnpublish={false}`. It asks `requestTrip` ([lib/owner.ts](lib/owner.ts)) for `GET /v1/trips/<id>` and passes on the trip's name, `ended` (`tripHasEnded`) and `confirmPublish` (`publishNeedsConfirm`), which is true until the answer says the trip is hidden and has ended.
+1. A token stored and an API base set: `TripLoadError` renders `TripAdminActions`, which is also in `components/OwnerMode.tsx`, with `offerUnpublish={false}`. It asks `requestTrip` ([lib/owner.ts](lib/owner.ts)) for `GET /v1/trips/<id>` and passes on the trip's name, `ended` (`tripHasEnded`), `confirmPublish` (`publishNeedsConfirm`), which is true until the answer says the trip is hidden and has ended, and `publishBody`, the question's text for what the answer says.
 2. `TripAdminActions` hands each Re-publish request to `onPublish` and shows no note of its own. `TripLoadError` shows a refusal in its status line until the next press, or until the wait from an earlier accepted Re-publish ends.
 3. Once the API accepts a Re-publish, `TripLoadError` calls `reload` at each time in `REPUBLISH_LOOK_TIMES_MS`, counted from the acceptance, until one call succeeds. A call that has not answered does not hold back the next. The status line (`role="status"`) says what is happening.
 4. When the last call fails, or has not answered by `REPUBLISH_GIVE_UP_MS`, the screen shows Try again, which starts the looks over without a request. An accepted Re-publish starts them over too.
@@ -197,7 +197,7 @@ An event with a playable file has `media` ([types.ts](types.ts)); `resolveTripAs
 | URL parameters and defaults | `config.ts` |
 | AI prompts in the footer | `PROMPTS` in `components/FooterPrompts.tsx` |
 | Dialog behavior and look | `components/Dialog.tsx`, and the dialogs section of `styles.css` |
-| Unpublish, Delete trip and Publish now confirmation texts, and which trips may be deleted | `TripAdminActions` in `components/OwnerMode.tsx`; `tripHasEnded` and `publishNeedsConfirm` in `lib/owner.ts` |
+| Unpublish, Delete trip and Publish now confirmation texts, and which trips may be deleted | `TripAdminActions` in `components/OwnerMode.tsx` and, for a trip's error screen, `publishBody` in `components/TripLoadError.tsx`; `tripHasEnded` and `publishNeedsConfirm` in `lib/owner.ts` |
 | Which cards the owner can edit, move or delete, and the button labels | `lib/ownerRules.ts`, which mirrors `services/shared/src/revisions.ts`; its test compares the two |
 | Edit and delete dialog texts | `components/OwnerEdit.tsx` |
 | The place picker's map, pin and coordinate fields | `components/PlacePicker.tsx`, and its section of `styles.css` |

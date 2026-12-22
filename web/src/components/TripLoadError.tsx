@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { publishNeedsConfirm, requestTrip, tripHasEnded, type OwnerTrip } from '../lib/owner'
 import { REPUBLISH_GIVE_UP_MS, REPUBLISH_LOOK_TIMES_MS, REPUBLISH_WAIT_MS } from '../lib/republish'
-import { loadOwnerToken, OwnerGear, storeOwnerToken, TripAdminActions } from './OwnerMode'
+import { loadOwnerToken, OwnerGear, PUBLISH_LIVE, storeOwnerToken, TripAdminActions } from './OwnerMode'
 
 const OWNER_TEXT =
   'If you unpublished this trip, Re-publish brings it back. It also publishes a trip that has no page yet.'
@@ -9,6 +9,15 @@ const WAITING = 'Re-publish accepted. The trip shows here as soon as its page is
 const GAVE_UP =
   `The trip has not come back after ${Math.round(REPUBLISH_WAIT_MS / 60_000)} minutes. ` +
   'A trip with many photos can take longer to publish.'
+
+/**
+ * What the question before Re-publish says publishing does, by the API's
+ * answer about the trip: undefined while it is out, null when it failed.
+ */
+function publishBody(trip: OwnerTrip | null | undefined): string {
+  if (!trip) return 'If it is held until it ends, it will show on the site while it is live.'
+  return tripHasEnded(trip) ? 'It will show on the site.' : PUBLISH_LIVE
+}
 
 export interface TripLoadErrorProps {
   /** The trip the page's path names. */
@@ -42,10 +51,11 @@ export interface TripLoadErrorProps {
  * - The owner's screen asks `GET /v1/trips/<id>` about the trip. Re-publish
  *   asks first unless the answer says the trip is hidden and has ended:
  *   publishing a held trip puts it on the site while it is live, and while
- *   the answer is out or has failed the trip may be held. A trip that has
- *   ended also gets Delete trip…; one still live gets a line saying to end
- *   it on the phone first. After a delete the screen says so in place of
- *   Re-publish, and stops looking for the trip.
+ *   the answer is out or has failed the trip may be held. The question's
+ *   text follows the answer (`publishBody`). A trip that has ended also
+ *   gets Delete trip…; one still live gets a line saying to end it on the
+ *   phone first. After a delete the screen says so in place of Re-publish,
+ *   and stops looking for the trip.
  *
  * The screen reads the same for a hidden trip as for one that does not
  * exist, so it tells a visitor nothing about the trip. Unpublish stays on
@@ -186,6 +196,7 @@ function OwnerRepublish({ tripId, apiBase, token, reload }: OwnerRepublishProps)
         offerUnpublish={false}
         ended={trip ? tripHasEnded(trip) : undefined}
         confirmPublish={publishNeedsConfirm(trip)}
+        publishBody={publishBody(trip)}
         onPublish={onPublish}
         onDeleted={onDeleted}
       />

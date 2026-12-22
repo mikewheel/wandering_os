@@ -54,6 +54,8 @@ export interface TripAdminActionsProps {
   deleteLabel?: string
   /** Re-publish asks first, because it may put the trip on the site while it is live. */
   confirmPublish?: boolean
+  /** What the question before Re-publish says publishing does. Defaults to `PUBLISH_LIVE`. */
+  publishBody?: string
   /**
    * Gets each Re-publish request as it is sent. The page shows how the
    * request went, and the actions show no note for it.
@@ -69,6 +71,8 @@ const DELETE_TRIP_NOTE =
   'Its page, its homepage entry and its answers in MCP go. The private archive keeps its events. ' +
   'This cannot be undone.'
 const DELETED_NOTE = "Deleted. The trip's page and its homepage entry go within a minute."
+/** What publishing a held or live trip does, under the question before Re-publish. */
+export const PUBLISH_LIVE = 'It will show on the site while it is live.'
 
 /**
  * Owner trip admin (PUBLISH_TRIGGER_PLAN step 3 + UNPUBLISH_PLAN step 5):
@@ -98,6 +102,7 @@ export function TripAdminActions({
   ended,
   deleteLabel = 'Delete trip…',
   confirmPublish = false,
+  publishBody = PUBLISH_LIVE,
   onPublish,
   onDeleted,
   describedBy,
@@ -232,7 +237,7 @@ export function TripAdminActions({
       {confirming === 'publish' && (
         <ConfirmDialog
           title={`Publish ${name} now?`}
-          body="It will show on the site while it is live."
+          body={publishBody}
           confirmLabel="Publish now"
           busyLabel="Publishing…"
           onConfirm={publishConfirmed}

@@ -409,6 +409,8 @@ describe('TripLoadError for the owner, with an API base', () => {
 describe('TripLoadError: what the API says about the trip', () => {
   const HELD_TRIP = { ...HIDDEN_TRIP, name: 'Lisbon', endedAt: null, status: 'live', withheld: 'held' }
   const publishDialog = (name: string) => screen.getByRole('alertdialog', { name: `Publish ${name} now?` })
+  /** The text under the question, which says what publishing does. */
+  const bodyOf = (dialog: HTMLElement) => document.getElementById(dialog.getAttribute('aria-describedby')!)?.textContent
 
   it('asks the API for the trip with the owner token, past the browser cache', async () => {
     await renderOwnerScreen()
@@ -443,6 +445,19 @@ describe('TripLoadError: what the API says about the trip', () => {
     expect(reload).not.toHaveBeenCalled()
   })
 
+  it.each([
+    ['a held trip', HELD_TRIP, 'It will show on the site while it is live.'],
+    ['a hidden trip that is live', { ...HIDDEN_TRIP, status: 'live', endedAt: null }, 'It will show on the site while it is live.'],
+    ['a trip friends see that is live', { ...HELD_TRIP, withheld: null }, 'It will show on the site while it is live.'],
+    ['a trip friends see that has ended', { ...HIDDEN_TRIP, withheld: null }, 'It will show on the site.'],
+  ])('says what Re-publish of %s does', async (_case, trip, body) => {
+    tripLookup.mockImplementation(tripAnswer(trip))
+    await renderOwnerScreen()
+    fireEvent.click(republish())
+
+    expect(bodyOf(publishDialog(trip.name))).toBe(body)
+  })
+
   it('publishes a held trip once the owner confirms, then looks for it', async () => {
     tripLookup.mockImplementation(tripAnswer(HELD_TRIP))
     await renderOwnerScreen()
@@ -468,7 +483,8 @@ describe('TripLoadError: what the API says about the trip', () => {
     expect(buttonNames()).toEqual(['⚙', 'Re-publish'])
 
     fireEvent.click(republish())
-    expect(screen.getByRole('alertdialog', { name: 'Publish this trip now?' })).toBeTruthy()
+    const dialog = screen.getByRole('alertdialog', { name: 'Publish this trip now?' })
+    expect(bodyOf(dialog)).toBe('If it is held until it ends, it will show on the site while it is live.')
     expect(fetchMock).not.toHaveBeenCalled()
   })
 
