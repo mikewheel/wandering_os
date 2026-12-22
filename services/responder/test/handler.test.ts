@@ -1,11 +1,14 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DynamoDBDocumentClient, PutCommand } from '@aws-sdk/lib-dynamodb'
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb'
+import { GetWebIdentityTokenCommand, STSClient } from '@aws-sdk/client-sts'
+import { WorkloadIdentityError } from '@anthropic-ai/sdk/lib/credentials/types'
 import { mockClient } from 'aws-sdk-client-mock'
 import { newSeq, type Envelope } from '@wos/shared'
 import { createReplyEmitter } from '../src/emit.js'
 import { createResponderHandler, handler } from '../src/handler.js'
 import type { ResponderPorts } from '../src/respond.js'
+import { fakeAnthropic, type FakeAnthropic } from './fake-anthropic.js'
 
 const kafkaEvent = (values: string[]) => ({
   records: {
@@ -156,23 +159,95 @@ describe('responder handler (ESM consumer on wos.bot.jobs.v1)', () => {
   })
 })
 
+const SECRET_ARNS = [
+  'WOS_KAFKA_SECRET_ARN',
+  'WOS_GRAPH_SECRET_ARN',
+  'WOS_ORIGIN_VERIFY_SECRET_ARN',
+  'WOS_OWNER_TOKEN_SECRET_ARN',
+]
+
+/**
+ * The exported `handler` in a new container: the module is loaded again, so
+ * nothing is cached. STS, DynamoDB and api.anthropic.com are stand-ins.
+ */
+const coldStart = async (anthropic: FakeAnthropic) => {
+  for (const name of SECRET_ARNS) vi.stubEnv(name, '')
+  vi.stubEnv('AWS_REGION', 'us-east-1')
+  vi.stubEnv('ANTHROPIC_FEDERATION_RULE_ID', 'fdrl_test')
+  vi.stubEnv('ANTHROPIC_ORGANIZATION_ID', '00000000-0000-4000-8000-000000000000')
+  vi.stubEnv('ANTHROPIC_SERVICE_ACCOUNT_ID', 'svac_test')
+  vi.stubEnv('ANTHROPIC_WORKSPACE_ID', 'wrkspc_test')
+  vi.stubEnv('WOS_GRAPH_MODE', 'aura')
+  vi.stubEnv('WOS_GRAPH_URI', 'bolt://localhost:7687')
+  vi.stubEnv('WOS_INBOX_TABLE', 'wos-inbox')
+  vi.stubEnv('WOS_ZONES_TABLE', 'wos-zones')
+  vi.stubGlobal('fetch', anthropic.fetch)
+  const lines: string[] = []
+  vi.spyOn(console, 'log').mockImplementation((line: unknown) => {
+    lines.push(String(line))
+  })
+  vi.resetModules()
+  const { handler: coldHandler } = await import('../src/handler.js')
+  const named = (msg: string) =>
+    lines
+      .filter((line) => line.startsWith('{'))
+      .map((line) => JSON.parse(line) as Record<string, unknown>)
+      .filter((line) => line.msg === msg)
+  return { handler: coldHandler, named }
+}
+
 describe('the deployed entry point', () => {
-  afterEach(() => vi.unstubAllEnvs())
+  const stsMock = mockClient(STSClient)
+  const ddbMock = mockClient(DynamoDBDocumentClient)
+
+  afterEach(() => {
+    vi.unstubAllEnvs()
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+    stsMock.reset()
+    ddbMock.reset()
+  })
 
   it('fails at startup, before it reads a job, when the federation IDs are missing', async () => {
-    for (const name of [
-      'WOS_KAFKA_SECRET_ARN',
-      'WOS_GRAPH_SECRET_ARN',
-      'WOS_ORIGIN_VERIFY_SECRET_ARN',
-      'WOS_OWNER_TOKEN_SECRET_ARN',
-      'ANTHROPIC_FEDERATION_RULE_ID',
-      'ANTHROPIC_ORGANIZATION_ID',
-    ]) {
+    for (const name of [...SECRET_ARNS, 'ANTHROPIC_FEDERATION_RULE_ID', 'ANTHROPIC_ORGANIZATION_ID']) {
       vi.stubEnv(name, '')
     }
     // A record that cannot be parsed would throw a different error if it were read.
     await expect(handler(kafkaEvent(['not an envelope']))).rejects.toThrow(
       /ANTHROPIC_FEDERATION_RULE_ID and ANTHROPIC_ORGANIZATION_ID must be set/,
     )
+  })
+
+  it('confirms the sign-in on an empty batch, and touches nothing else', async () => {
+    stsMock.on(GetWebIdentityTokenCommand).resolves({ WebIdentityToken: 'jwt-1' })
+    const anthropic = fakeAnthropic()
+    const { handler: coldHandler, named } = await coldStart(anthropic)
+
+    await coldHandler({ records: {} })
+
+    expect(anthropic.requests.map((request) => `${request.method} ${request.path}`)).toEqual([
+      'POST /v1/oauth/token',
+      'GET /v1/models',
+    ])
+    expect(stsMock.commandCalls(GetWebIdentityTokenCommand)).toHaveLength(1)
+    expect(named('anthropic sign-in confirmed')).toEqual([
+      expect.objectContaining({ federationRuleId: 'fdrl_test', workspaceId: 'wrkspc_test' }),
+    ])
+    expect(ddbMock.calls()).toHaveLength(0)
+  })
+
+  it('stops a @bot job at the sign-in check, before the daily counter, when Anthropic refuses the exchange', async () => {
+    stsMock.on(GetWebIdentityTokenCommand).resolves({ WebIdentityToken: 'jwt-1' })
+    ddbMock.resolves({})
+    const anthropic = fakeAnthropic({ exchangeStatus: 401 })
+    const { handler: coldHandler, named } = await coldStart(anthropic)
+
+    await expect(coldHandler(kafkaEvent([JSON.stringify(job)]))).rejects.toBeInstanceOf(WorkloadIdentityError)
+
+    expect(named('anthropic sign-in failed')).toEqual([
+      expect.objectContaining({ step: 'token-exchange', status: 401 }),
+    ])
+    expect(ddbMock.calls()).toHaveLength(0)
+    expect(anthropic.to('/v1/messages')).toHaveLength(0)
   })
 })
