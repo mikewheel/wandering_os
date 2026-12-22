@@ -32,4 +32,68 @@ final class PublishWhileLiveTests: XCTestCase {
         AppSettings(defaults: defaults).publishWhileLive = true
         XCTAssertTrue(AppSettings(defaults: defaults).publishWhileLive)
     }
+
+    // MARK: The trip
+
+    func testATripKeepsTheSwitchAsItStoodAtItsStart() {
+        let trips = TripManager(defaults: defaults)
+        let trip = trips.startTrip(named: "Kyoto", publishWhileLive: false)
+        XCTAssertEqual(trip.publishWhileLive, false)
+        XCTAssertTrue(trip.isHeld)
+
+        let relaunched = TripManager(defaults: defaults)
+        XCTAssertEqual(relaunched.activeTrip?.publishWhileLive, false)
+        XCTAssertEqual(relaunched.activeTrip?.isHeld, true)
+
+        let ended = relaunched.endTrip()
+        XCTAssertEqual(ended?.publishWhileLive, false)
+        XCTAssertEqual(ended?.isHeld, false, "the server publishes the page when the trip ends")
+    }
+
+    func testATripStartedWithTheSwitchOnIsNotHeld() {
+        let trip = TripManager(defaults: defaults).startTrip(named: "Osaka", publishWhileLive: true)
+        XCTAssertEqual(trip.publishWhileLive, true)
+        XCTAssertFalse(trip.isHeld)
+    }
+
+    func testTripsStoredBeforeTheSwitchExistedDecodeAndPublishLive() {
+        let id = "33333333-3333-3333-3333-333333333333"
+        defaults.set(Data(#"{"id":"\#(id)","name":"Old trip","startedAt":1000}"#.utf8),
+                     forKey: "trips.active")
+        defaults.set(Data(#"[{"id":"\#(id)","name":"Older trip","startedAt":10,"endedAt":20}]"#.utf8),
+                     forKey: "trips.past")
+
+        let trips = TripManager(defaults: defaults)
+        XCTAssertEqual(trips.activeTrip?.name, "Old trip")
+        XCTAssertNil(trips.activeTrip?.publishWhileLive)
+        XCTAssertEqual(trips.activeTrip?.isHeld, false)
+        XCTAssertEqual(trips.pastTrips.map(\.name), ["Older trip"])
+    }
+
+    // MARK: The trip_start event
+
+    func testTripStartCarriesTheKeyOnlyWhenTheSwitchIsOff() {
+        let trips = TripManager(defaults: defaults)
+        let held = trips.startTrip(named: "Kyoto", publishWhileLive: false)
+        XCTAssertEqual(StartTripSheet.metadata(for: held), ["name": "Kyoto", "publishWhileLive": false])
+
+        let live = trips.startTrip(named: "Osaka", publishWhileLive: true)
+        XCTAssertEqual(StartTripSheet.metadata(for: live), ["name": "Osaka"], "an absent key means publish")
+    }
+
+    /// The server holds the page when `meta.publishWhileLive` is the JSON value `false`.
+    func testTheFlagGoesOutAsAJSONBoolean() throws {
+        let fixture = try StoreFixture()
+        fixture.settings.attachDeviceContext = false
+        let trip = fixture.trips.startTrip(named: "Kyoto", publishWhileLive: false)
+        let event = fixture.store.create(type: .tripStart, text: trip.name,
+                                         metadata: StartTripSheet.metadata(for: trip))
+
+        let json = try EnvelopeBuilder.encode(EnvelopeBuilder.envelope(for: event))
+        let envelope = try XCTUnwrap(JSONSerialization.jsonObject(with: json) as? [String: Any])
+        XCTAssertEqual(envelope["type"] as? String, "trip_start")
+        XCTAssertEqual(envelope["tripId"] as? String, trip.id.uuidString.lowercased())
+        let wire = String(decoding: json, as: UTF8.self)
+        XCTAssertTrue(wire.contains(#""meta":{"name":"Kyoto","publishWhileLive":false}"#), wire)
+    }
 }

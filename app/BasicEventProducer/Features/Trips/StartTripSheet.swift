@@ -3,6 +3,7 @@ import SwiftUI
 /// Start a trip: name pre-filled "<Locality> · <Mon YYYY>" from a reverse-geocoded
 /// fix (editable), then emits a canonical `trip_start` event (PRD §4.1).
 struct StartTripSheet: View {
+    @Environment(AppSettings.self) private var settings
     @Environment(TripManager.self) private var trips
     @Environment(EventStore.self) private var store
     @Environment(EventProducer.self) private var producer
@@ -60,11 +61,19 @@ struct StartTripSheet: View {
         // `startTrip` ends an active trip, so a second tap while the sheet
         // closes would end the trip the first one started.
         guard !trips.hasActiveTrip else { dismiss(); return }
-        let trip = trips.startTrip(named: trimmedName)
+        let trip = trips.startTrip(named: trimmedName, publishWhileLive: settings.publishWhileLive)
         // Created after startTrip so the marker itself carries the new tripId.
-        let event = store.create(type: .tripStart, text: trip.name,
-                                 metadata: ["name": .string(trip.name)])
+        let event = store.create(type: .tripStart, text: trip.name, metadata: Self.metadata(for: trip))
         producer.submit(event)
         dismiss()
+    }
+
+    /// The `trip_start` metadata. A trip started with Publish while live off
+    /// carries `publishWhileLive: false`, which asks the server to hold its
+    /// page until the trip ends (PRD §9.3). An absent key means publish.
+    static func metadata(for trip: TripRecord) -> [String: JSONValue] {
+        var metadata: [String: JSONValue] = ["name": .string(trip.name)]
+        if trip.publishWhileLive == false { metadata["publishWhileLive"] = .bool(false) }
+        return metadata
     }
 }
