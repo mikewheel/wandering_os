@@ -172,6 +172,17 @@ aws lambda invoke --function-name "$FN" /dev/stdout
    | 415 | An upload of a content type the API does not accept |
    | 409 with `upload_missing` | The event names an upload that is not in the bucket. The upload never finished, or it waited under `uploads/` for more than 7 days. Uploading the file again through a new link clears it |
 
+   The upload of a file over 4 MiB goes from the phone straight to S3, so no API log records how it ends. The app records it instead:
+
+   | Last error | Meaning |
+   |---|---|
+   | `S3 refused the upload (HTTP 403) — will retry with a new link` | S3 refused the PUT with 403. Usually the link is more than an hour old or the credentials that signed it expired, and the next attempt's new link clears it. A 403 on every attempt points at `UploadsFn`'s `s3:PutObject` grant on `uploads/*`, which every link it signs depends on |
+   | `Upload failed with HTTP <status> — will retry` | S3 answered the PUT with another status |
+   | `Interrupted — will retry` | The app stopped while the event was sending, for example after a force quit, and the next launch marked the event failed. The next attempt sends it again, and a file upload that iOS kept going in the background turns it back to sending |
+   | `Upload stopped — will retry` | iOS reported the upload cancelled while the event was sending, though the owner did not tap "Cancel upload". The next attempt starts the upload again from the first byte |
+   | `Upload cancelled` | The owner tapped "Cancel upload". Send uploads the file again |
+   | A network error, such as `The Internet connection appears to be offline.` | The upload stopped on the phone's side and starts again after the backoff |
+
 2. Call `/v1/health` and read `dependencies`.
 3. Look for `rejected` or `produce failed` in the `produce` log, or `uploads failed` in the `uploads` log. `rejected` repeats the status and message the app shows. The `err` field of the other two names the failing dependency: Kafka, S3, DynamoDB or SSM.
 4. For an attachment sent through an upload link, follow its event id through both logs: `upload link issued`, then `attachment promoted` once the file is at its permanent key. `attachment upload missing` is logged with each 409 `upload_missing`. `staged upload not deleted` is harmless, because the lifecycle rule removes the leftover copy.

@@ -15,10 +15,15 @@ Execution starts in [App/BasicEventProducerApp.swift](BasicEventProducer/App/Bas
 each service, and every view reads them through SwiftUI's `@Environment`. During `init()`:
 
 - `EventStore` marks uploads that were cut off when the app last stopped as failed, and clears edits and deletions that were delivered.
+- `AttachmentUploader` reconnects to its background session, so file uploads that ended while the app was not running report to
+  `EventProducer`.
 - `PrivacyZoneStore` syncs the zone list with the server.
 - `ConnectivityMonitor` starts watching the network.
 - `InboxService` starts its polling timer.
 - `WorkoutImporter` starts watching Health for new workouts, when the workout import is on.
+
+[App/AppDelegate.swift](BasicEventProducer/App/AppDelegate.swift) receives iOS's wake-up when the uploads of a closed app finish, and passes
+it to `AttachmentUploader`.
 
 [App/RootView.swift](BasicEventProducer/App/RootView.swift) then shows five tabs. Each time the app comes to the foreground, it
 resends what is due, syncs privacy zones, polls for replies and imports new workouts.
@@ -28,17 +33,17 @@ resends what is due, syncs privacy zones, polls for replies and imports new work
 | Capture | `CaptureHomeView` | Start, pause, resume or end a trip, and open a capture screen. Captures made during a trip carry its id. |
 | Outbox | `OutboxView` | Every event with its delivery status, grouped by trip, with "Send all". Edit or delete an event from its detail screen. |
 | Inbox | `InboxView` | Replies from the trip bot |
-| Blog | `BlogView` | The published trip page in a web view |
+| Blog | `BlogView` | The published trip page in a web view, with videos playing inside the page |
 | Settings | `SettingsView` | Endpoints, token, upload and tracking options, live mode, privacy zones, Apple Watch workouts |
 
 ## Source map
 
 | Folder in `BasicEventProducer/` | Contents |
 | --- | --- |
-| `App/` | App entry point, tab bar, capture menu |
+| `App/` | App entry point, app delegate, tab bar, capture menu |
 | `Models/` | `Event` (the one SwiftData model), `EventType` and `EventStatus`, which types can be edited or deleted, `JSONValue` for free-form metadata |
-| `Core/` | Storage (`EventStore`, `BlobStore`), upload (`EventProducer`, `BackgroundUploader`, `BackgroundTime`, `EnvelopeBuilder`, `BatchPolicy`, `ResendPolicy`, `RetryPolicy`, `ConnectivityMonitor`), settings, trips, live mode, privacy-zone geometry |
-| `Features/Notes`, `Media`, `Audio`, `Bluetooth`, `Sensors`, `LLM` | One capture screen each, with the service that reads the hardware or model |
+| `Core/` | Storage (`EventStore`, `BlobStore`), upload (`EventProducer`, `BackgroundUploader`, `AttachmentUploader`, `BackgroundTime`, `EnvelopeBuilder`, `BatchPolicy`, `ResendPolicy`, `RetryPolicy`, `ConnectivityMonitor`), settings, trips, live mode, privacy-zone geometry |
+| `Features/Notes`, `Media`, `Audio`, `Bluetooth`, `Sensors`, `LLM` | One capture screen each, with the service that reads the hardware or model. `Media` also prepares videos (`VideoOptimizer`, `VideoLength`) |
 | `Features/Location` | Single fixes, continuous tracking (`LocationStreamEngine`), tracking profiles, the "Include Location" option on other captures |
 | `Features/Trips` | Start, pause, resume and end (`TripLifecycle`), and "I'm staying here" |
 | `Features/PrivacyZones` | Zone map, zone editor, server sync (`PrivacyZoneStore`, and the merge in `ZoneSync`) |
@@ -51,15 +56,23 @@ resends what is due, syncs privacy zones, polls for replies and imports new work
 ## From capture to upload
 
 1. A capture screen calls `store.create(...)`. [EventStore](BasicEventProducer/Core/EventStore.swift) writes any attachment to disk, adds the trip
-   id, timezone offset and device context, and saves an `Event` with status `pending`.
+   id, timezone offset and device context, and saves an `Event` with status `pending`. Videos are prepared before this step (see
+   [Photo and video quality](#photo-and-video-quality)).
 2. The screen calls `producer.submit(event)` and closes. With auto-send on, [EventProducer](BasicEventProducer/Core/EventProducer.swift) posts the
    event in a task of its own and asks iOS for background time to finish it ([BackgroundTime.swift](BasicEventProducer/Core/BackgroundTime.swift)).
-   Attachments use a background `URLSession`, so an upload continues while the app is suspended. An attachment sent offline shows as "Sending…"
-   in the Outbox until the network returns.
+   The size of the attachment file on disk decides how it travels:
+   - Up to 4 MiB, inside the produce request, through a background `URLSession` (`BackgroundUploader`). An attachment sent offline shows as
+     "Sending…" in the Outbox until the network returns.
+   - Over 4 MiB, in two steps. The app asks `POST …/v1/uploads` for a link, and
+     [AttachmentUploader](BasicEventProducer/Core/AttachmentUploader.swift) PUTs the file straight from disk to S3 in a second background
+     session. When that upload succeeds, the event goes out naming the file's `uploadKey`, without the file. The Outbox and the event's detail
+     screen show "Uploading 42% of 86 MB" meanwhile. Offline, the link request fails at once, so the event shows as failed with the network
+     error until the network returns.
 3. Any 2xx response marks the event `sent`. Any other result marks it `failed` and stores the server's message as "Last error" on the event's
    detail screen.
 
-The event's UUID is the server's idempotency key, so sending the same event twice is safe.
+The event's UUID is the server's idempotency key, so sending the same event twice is safe. The detail screen shows it as "Event ID", in the
+lowercase form the server and its logs use.
 
 ### Sending and retrying
 
@@ -72,16 +85,27 @@ The event's UUID is the server's idempotency key, so sending the same event twic
 
   | Answer | Automatic resend |
   | --- | --- |
-  | 400, 413, 415, 422 | No. The event is at fault, and its detail screen says the server refused it. |
+  | 400, 413, 415, 422, from produce or from `/v1/uploads` | No. The event is at fault, and its detail screen says the server refused it. |
+  | 403 from S3 on the file upload, most often an expired link | Yes, after the delay, with a new link |
+  | 409 `upload_missing` from produce: the uploaded file is gone | Yes, after the delay; the file is uploaded again first |
   | Any other error, or no answer | Yes, after the delay |
 
 - "Send all" sends every `pending` and `failed` event at once, including those waiting out a delay and those the server refused. The Send button
   on an event's detail screen sends that one.
+- A file upload continues while the app is suspended, and after iOS ends the app; iOS wakes the app when it finishes, and the event goes out.
+  At launch the app marks every event that was sending as failed, and an event whose upload is still running shows as sending again at the
+  upload's next progress report. Force-quitting the app cancels the upload, and the next launch starts it again from the first byte. A failed
+  produce request after a successful upload is retried without uploading the file again.
+- "Cancel upload" on the detail screen stops a file upload and marks the event failed. It waits for Send or "Send all", which upload the file
+  from the start. Deleting the event also cancels its upload.
+- Within a pass, events whose file goes through an upload link come last, so a long upload does not hold back notes and photos.
 - Location tracking uploads fixes in batches: at 20 fixes, after 60 s, when another event is captured, and when tracking stops
   ([BatchPolicy.swift](BasicEventProducer/Core/BatchPolicy.swift)). A batch succeeds or fails as a whole; the events of a refused batch are then
   sent one at a time.
 - With "Wi-Fi only for large attachments" on, attachments over 2 MB stay `pending` on cellular and go out on Wi-Fi.
-  "Send all" respects this too.
+  "Send all" respects this too. A file upload that started on Wi-Fi waits while the phone is on cellular, and once the file is uploaded the
+  event itself goes out on any network. An upload keeps the network rule it started with, so after the toggle is turned off, "Cancel upload"
+  and then Send restart a waiting upload on cellular, from the first byte.
 - With auto-send off, captures stay `pending` until you send them, and nothing is resent automatically. Trip-end and trip-summary events are still
   sent once. Turning auto-send on sends the backlog.
 - With no produce URL, everything stays `pending` and the app works as a local recorder.
@@ -157,28 +181,61 @@ The trip is the one that was under way on that date, or none. Captures made with
 [MediaOrigin.swift](BasicEventProducer/Features/Media/MediaOrigin.swift) reads the file, and
 [LibraryCapturePlan.swift](BasicEventProducer/Features/Media/LibraryCapturePlan.swift) decides what the event gets.
 
+A clip longer than a minute is refused when it is picked, with its length and a hint to trim it in Photos.
+
+### Photo and video quality
+
+Settings → Media quality decides what a photo or video becomes before it is stored.
+
+| Media quality | Photo | Video |
+| --- | --- | --- |
+| Optimized (default) | A 2048 px JPEG at quality 0.8, about 1–2 MB | A 1280×720 H.264 and AAC MP4 with the frame at 0.5 s as cover art, up to about 56 MB a minute. The file carries no location, device details or capture date. The capture screen shows "Preparing video…" while it converts. |
+| Original | A full-resolution JPEG at quality 0.95, up to 50 MB | The file as recorded, up to 250 MB: HEVC in a QuickTime movie from an iPhone camera. A library clip whose place must not be sent loses its location and keeps its make, model, software and creation date. |
+
+- [VideoOptimizer.swift](BasicEventProducer/Features/Media/VideoOptimizer.swift) exports with `AVAssetExportPreset1280x720`, moov first and
+  `.forSharing()`, and sets the cover art as the file's only metadata. A clip with no frame to show gets an encoding-tool tag naming the app
+  in its place, because an export given no item at all writes the source's creation date. It writes through AVFoundation's M4V writer: an
+  MP4 marked `M4V ` and compatible with `isom` and `mp42`, named `.mp4` and sent as `video/mp4`. On iOS only that writer stores cover art as
+  an iTunes `covr` item, the form the [publisher's media cleaner](../services/publisher/README.md#voice-notes) reads as a poster; the plain
+  MP4 writer stores a `udta/thmb` box.
+- The publisher's media cleaner copies H.264 video and refuses HEVC, so an Optimized clip is in the form it accepts and an HEVC original is
+  not. The publishers leave `video` events off the pages.
+- Clips run up to a minute ([VideoLength.swift](BasicEventProducer/Features/Media/VideoLength.swift)). The camera stops recording at 60 s.
+- Videos recorded in the app are not saved to Photos, so with Optimized the 720p upload is the only copy.
+- Voice notes stop at 30 minutes, about 14 MB at 62 kbit/s, and the recorder shows the limit beside its clock.
+
 ### HTTP calls
 
 | Call | When | Purpose |
 | --- | --- | --- |
-| `POST <produce URL>`, multipart part `event` plus optional `attachment` | After each capture, and on each resend | Deliver one event |
-| `POST <produce URL>`, multipart part `events` (JSON array) | During tracking, and when unsent events go out | Deliver up to 20 location fixes, edits or deletions |
+| `POST <produce URL>`, multipart part `event` plus an `attachment` part of up to 4 MiB | After each capture, and on each resend | Deliver one event |
+| `POST <produce URL>`, multipart part `event` naming `attachment.uploadKey`, no file part | After the event's file reached S3 | Deliver one event whose file is over 4 MiB |
+| `POST …/v1/uploads`, JSON `{eventId, contentType, bytes}` | Before an attachment over 4 MiB goes out | Get a presigned link for the file |
+| `PUT <link>` with the headers the link names, from the file on disk | Right after, in a background session | Upload the file to S3 |
+| `POST <produce URL>`, multipart part `events` (JSON array), no file parts | During tracking, and when unsent events go out | Deliver up to 20 location fixes, edits or deletions |
 | `GET <consume URL>?cursor=<id>&limit=50` | On foreground, when the Inbox opens, 2 s after a successful send, every 120 s during a trip | Fetch bot replies |
 | `GET`, `PUT …/v1/privacy-zones` | At launch, on foreground, when the network returns, and after each zone edit | Sync privacy zones |
 | `GET`, `POST …/v1/live` | When Settings opens, and when the switch changes | Read, start or stop the [Flink job](../flink/README.md) |
 | `GET <blog URL>/?trip=trips/<tripId>` | Blog tab | Show the active trip, or the site home page when no trip is active or the server holds the trip's page |
 
-The privacy-zones and live URLs replace the last path segment of the produce URL; Settings has an override for the live one. Requests send the
-token as `Authorization: Bearer <token>`, except the Blog page, which receives it as `?token=` and opens in owner mode.
+The privacy-zones, uploads and live URLs replace the last path segment of the produce URL; Settings has an override for the live one. Requests send
+the token as `Authorization: Bearer <token>`, except the PUT to S3, which the link's signature authorizes, and the Blog page, which receives it as
+`?token=` and opens in owner mode.
 
 ### Wire format
 
 [EnvelopeBuilder.swift](BasicEventProducer/Core/EnvelopeBuilder.swift) builds the event JSON with sorted keys, empty fields omitted and snake_case
-type names. Attachments travel in their own multipart part, which carries the filename and MIME type. The contract is defined in
+type names. An attachment of up to 4 MiB travels in its own multipart part, which carries the filename and MIME type. The contract is defined in
 [services/shared](../services/shared/README.md).
 
 ```json
 {"createdAt":"2026-07-04T14:02:11.006Z","eventId":"7f3a9c1e-2b4d-4f6a-9c1e-2b4d4f6a9c1e","meta":{"height":1536,"width":2048},"schema":1,"text":"Woods Hole harbor","tripId":"c9d1e2f3-a4b5-4c6d-8e9f-0a1b2c3d4e5f","type":"photo","tzOffsetMin":-240}
+```
+
+A larger file is uploaded first and named in the `attachment` member, and the request has no file part:
+
+```json
+{"attachment":{"uploadKey":"uploads/0b6e2f4a-8c1d-4e3f-9a2b-5c6d7e8f9a0b/attachment.mp4"},"createdAt":"2026-07-04T15:40:02.517Z","eventId":"0b6e2f4a-8c1d-4e3f-9a2b-5c6d7e8f9a0b","meta":{"durationSeconds":42.5},"schema":1,"type":"video","tzOffsetMin":-240}
 ```
 
 ## Privacy zones
@@ -262,6 +319,8 @@ that fails to answer three times.
 | Produce, consume and blog URLs | blank | Production values are in [GETTING_STARTED.md](../docs/GETTING_STARTED.md) §7 |
 | Bearer token | blank | Create one with `just mint-token`. Stored in `UserDefaults`, outside the Keychain |
 | Auto-send, attach device context | on | Device context is battery, thermal state, model and OS version |
+| Media quality | Optimized | See [Photo and video quality](#photo-and-video-quality). Stored as `settings.photoUploadOriginal`, the name it had when it covered photos only |
+| Wi-Fi only for large attachments | off | Attachments over 2 MB wait for a network that is not cellular |
 | Publish while live | on | Read when a trip starts, so a change applies to the next trip. Off, the trip's `trip_start` carries `meta.publishWhileLive: false`, and the server keeps the trip's page, its homepage entry and its place in the trip list off the site until the trip ends |
 | Tracking profile | Stroll | Minimum spacing between fixes: Stroll 12 m, Transit 100 m, Precision 5 m |
 | Import Apple Watch workouts, Include routes | off | Turning one on asks for Health access |
@@ -315,11 +374,13 @@ runtimes or none.
 | --- | --- |
 | Wire format and batching | `EnvelopeBuilderTests`, `BatchPolicyTests` |
 | Sending and resending | `EventProducerTests`, `ResendPolicyTests`, `BackgroundTimeTests` |
+| Files over 4 MiB: upload links, progress, cancelling | `LargeAttachmentTests` |
 | Edits, deletions | `EventRevisionTests`, `OutboxDeleteConfirmationTests` |
 | Privacy zones | `ZoneFilterTests`, `ZoneSyncTests`, `PolygonZoneTests`, `ZoneGeometryTests`, `PrivacyZoneStoreTests`, `PrivacyZoneEditorTests`, `PrivacyZoneMapOverlayTests` |
 | Location | `LocationServiceTests`, `CaptureLocationPolicyTests` |
 | Library photos and videos | `MediaOriginTests`, `LibraryCapturePlanTests` |
-| Trips, tabs, live mode | `TripManagerTests`, `TripPauseTests`, `TripLifecycleTests`, `PublishWhileLiveTests`, `OutboxSectioningTests`, `InboxReadStateTests`, `BlogURLTests`, `LiveModeTests` |
+| Video preparation and length, voice-note length | `VideoOptimizerTests` (re-encodes a clip it writes with an iPhone's metadata), `VideoLengthTests`, `AudioRecorderTests` |
+| Trips, tabs, live mode | `TripManagerTests`, `TripPauseTests`, `TripLifecycleTests`, `PublishWhileLiveTests`, `OutboxSectioningTests`, `EventDetailTests`, `InboxReadStateTests`, `BlogURLTests`, `BlogWebViewTests`, `LiveModeTests` |
 | Apple Watch workouts | `WorkoutIdentityTests`, `WorkoutActivityTests`, `WorkoutEnvelopeTests`, `WorkoutImportPlanTests`, `WorkoutRoutePlanTests`, `WorkoutRouteBacklogTests`, `WorkoutImporterTests`, `HealthKitWorkoutSampleTests`, `EventStoreImportTests` |
 | AI prompts | `ModelChoiceTests`, `ReasoningEffortTests`, `AppSettingsLLMTests` |
 
@@ -332,8 +393,10 @@ python3 tools/mock_server.py   # listens on :8080, prints each event, saves atta
 ipconfig getifaddr en0         # the Mac's address
 ```
 
-Set the produce URL to `http://<address>:8080/produce`. The mock handles uploads only: privacy-zone syncs fail against it, and the
-phone keeps its zones.
+Set the produce URL to `http://<address>:8080/produce`. The app derives `/uploads` from it, and the mock hands out links that point back at
+itself, stores PUT files under `./received_blobs/uploads/`, and answers 409 `upload_missing` to an event that names a file it never received
+([tools/README.md](../tools/README.md#mock-server)). The mock handles uploads only: privacy-zone syncs fail against it, and the phone keeps its
+zones.
 
 ## Adding a new capture type
 
@@ -351,7 +414,10 @@ both sides.
 
 | Limit | Effect |
 | --- | --- |
-| 4 MB per attachment | The server answers 413 and the event stays in the Outbox. Photos are reduced to 2048 px JPEGs of about 1–2 MB unless you choose Original. Videos upload as recorded, so most clips longer than a few seconds exceed it. |
+| 50 MB per photo, 250 MB per video or voice note | `/v1/uploads` answers 413, and the event stays in the Outbox as refused. Optimized media stays well below: a minute of 720p video is up to about 56 MB. |
+| 4 MiB inside the produce request | A larger file takes three requests: the link, the upload to S3, then the event. |
+| One minute per video | The camera stops at 60 s, and a longer library clip is refused when it is picked. |
+| 30 minutes per voice note | The recorder stops by itself; a full-length note is about 14 MB. |
 | One library item at a time | Use the [import-old-photos skill](../.claude/skills/import-old-photos/SKILL.md) to add a folder of photos as a past trip. |
 | On-device AI needs Apple Intelligence | It runs on an iPhone 15 Pro or later. Other phones, including the iPhone 12 Pro, show the reason it is unavailable. The Apple cloud option needs iOS 27 and a build from Xcode 27. |
 | Free Apple ID signing | The app stops launching 7 days after it was installed. A paid developer account extends this to a year. |

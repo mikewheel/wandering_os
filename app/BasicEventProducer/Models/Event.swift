@@ -25,6 +25,9 @@ final class Event {
     var blobFilename: String?
     var blobMIMEType: String?
     var blobByteCount: Int?
+    /// Where the attachment waits in S3 after its upload through a link from
+    /// `/v1/uploads`. The event then goes out naming this key, without the file.
+    var attachmentUploadKey: String?
 
     // Delivery bookkeeping.
     var lastAttemptAt: Date?
@@ -82,6 +85,10 @@ extension Event {
     var metadataPretty: String { JSONValue.prettyJSON(metadata) }
 
     var hasBlob: Bool { blobFilename != nil }
+
+    /// The id as the server knows it, the envelope's `eventId`, which the
+    /// server's logs carry.
+    var wireID: String { id.uuidString.lowercased() }
 
     /// False once the event is deleted, when its properties can no longer be read.
     var isStored: Bool { modelContext != nil && !isDeleted }

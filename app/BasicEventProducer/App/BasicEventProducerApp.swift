@@ -3,6 +3,7 @@ import SwiftData
 
 @main
 struct BasicEventProducerApp: App {
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     private let container: ModelContainer
     @State private var settings: AppSettings
     @State private var trips: TripManager
@@ -31,6 +32,9 @@ struct BasicEventProducerApp: App {
         let connectivity = ConnectivityMonitor()
         let producer = EventProducer(settings: settings, store: store,
                                      network: { connectivity.status })
+        // At launch, so uploads that ended while the app was not running report back.
+        AttachmentUploader.shared.activate(delegate: producer)
+        store.onRemove = { [weak producer] id in producer?.stopUpload(of: id) }
         let zones = PrivacyZoneStore(settings: settings)
         let streamEngine = LocationStreamEngine(settings: settings, store: store,
                                                 producer: producer, zones: zones)

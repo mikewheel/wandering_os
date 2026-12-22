@@ -228,6 +228,7 @@ struct OutboxView: View {
 }
 
 struct EventRow: View {
+    @Environment(EventProducer.self) private var producer
     let event: Event
 
     var body: some View {
@@ -245,6 +246,7 @@ struct EventRow: View {
     }
 
     private var subtitle: String {
+        if let progress = producer.uploadProgress[event.id] { return progress.label }
         if let target = event.revisionSummary { return target }
         if let text = event.text, !text.isEmpty { return text }
         if event.hasBlob { return "\(event.blobMIMEType ?? "binary") • \(Formatters.byteCount(event.blobByteCount))" }

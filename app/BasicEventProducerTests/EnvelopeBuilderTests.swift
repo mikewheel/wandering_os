@@ -111,6 +111,32 @@ final class EnvelopeBuilderTests: XCTestCase {
         """)
     }
 
+    // MARK: Attachments uploaded ahead of their event
+
+    func testAnUploadedAttachmentIsNamedInTheEnvelope() throws {
+        let envelope = EnvelopeBuilder.envelope(
+            eventId: eventId, type: .video, createdAt: epoch, tzOffsetMin: nil,
+            attachmentUploadKey: "uploads/11111111-1111-1111-1111-111111111111/attachment.mp4")
+        let json = String(decoding: try EnvelopeBuilder.encode(envelope), as: UTF8.self)
+        XCTAssertEqual(json, """
+        {"attachment":{"uploadKey":"uploads/11111111-1111-1111-1111-111111111111/attachment.mp4"},\
+        "createdAt":"1970-01-01T00:00:00.000Z","eventId":"11111111-1111-1111-1111-111111111111",\
+        "schema":1,"type":"video"}
+        """)
+    }
+
+    @MainActor
+    func testAStoredEventCarriesItsUploadKey() throws {
+        let fixture = try StoreFixture()
+        let video = fixture.store.create(type: .video)
+        XCTAssertNil(EnvelopeBuilder.envelope(for: video).attachment)
+
+        video.attachmentUploadKey = "uploads/\(video.wireID)/attachment.mov"
+        XCTAssertEqual(EnvelopeBuilder.envelope(for: video).attachment?.uploadKey,
+                       "uploads/\(video.wireID)/attachment.mov")
+        XCTAssertEqual(video.wireID, EnvelopeBuilder.envelope(for: video).eventId)
+    }
+
     // MARK: Identifiers & offsets
 
     func testEventIdIsLowercased() {

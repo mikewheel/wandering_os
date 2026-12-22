@@ -97,7 +97,7 @@ struct SettingsView: View {
                 }
 
                 Section {
-                    Picker("Photo quality", selection: $settings.photoUploadOriginal) {
+                    Picker("Media quality", selection: $settings.photoUploadOriginal) {
                         Text("Optimized").tag(false)
                         Text("Original").tag(true)
                     }
@@ -105,11 +105,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Uploads")
                 } footer: {
-                    if settings.photoUploadOriginal {
-                        Text("⚠︎ Original photos may exceed the server's 4 MB attachment cap and fail to send. Optimized re-encodes to a 2048 px JPEG (~1–2 MB). Attachments over 2 MB wait for Wi-Fi when the toggle is on.")
-                    } else {
-                        Text("Optimized re-encodes photos to a 2048 px JPEG (~1–2 MB). Attachments over 2 MB wait for Wi-Fi when the toggle is on.")
-                    }
+                    Text("Optimized re-encodes photos to a 2048 px JPEG (~1–2 MB) and videos to a 720p H.264 MP4 (up to ~56 MB a minute) with no location or device details in the file. Original keeps photos at full resolution, up to 50 MB, and sends videos as recorded, up to 250 MB. Videos recorded here are not saved to Photos, so with Optimized the upload is their only copy. Attachments over 2 MB wait for Wi-Fi when the toggle is on.")
                 }
 
                 Section {
