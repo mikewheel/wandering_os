@@ -173,4 +173,45 @@ describe('trip admin: requestPublish / requestUnpublish (owner-only trips surfac
     })
     await expect(requestUnpublish({ ...opts, fetchImpl })).rejects.toThrow(/Couldn't reach the API/)
   })
+
+  it('gives up after 35 s without an answer, and says the request may have gone through', async () => {
+    vi.useFakeTimers()
+    try {
+      // A request the network holds: it settles only when its signal aborts.
+      const fetchImpl = vi.fn(
+        (_url: URL | RequestInfo, init?: RequestInit) =>
+          new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () =>
+              reject(new DOMException('The operation was aborted.', 'AbortError')),
+            )
+          }),
+      )
+      let outcome: unknown = 'pending'
+      const run = requestUnpublish({ ...opts, fetchImpl }).then(
+        () => (outcome = 'resolved'),
+        (err: unknown) => (outcome = err),
+      )
+      await vi.advanceTimersByTimeAsync(34_999)
+      expect(outcome).toBe('pending')
+      await vi.advanceTimersByTimeAsync(1)
+      expect(outcome).toBeInstanceOf(Error)
+      expect((outcome as Error).message).toBe(
+        'No answer from the API at https://api.example.com/ in 35 s — the request may still have gone through, and trying again is safe.',
+      )
+      await run
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('stops its timer once the answer arrives', async () => {
+    vi.useFakeTimers()
+    try {
+      const fetchImpl = vi.fn(async () => new Response('{"status":"hidden"}', { status: 202 }))
+      await requestUnpublish({ ...opts, fetchImpl })
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

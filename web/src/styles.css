@@ -643,6 +643,10 @@ button:disabled {
   gap: 0.55rem;
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
 }
+.owner-token-form {
+  display: grid;
+  gap: 0.55rem;
+}
 .owner-panel label {
   font-family: var(--mono);
   font-size: 0.7rem;
@@ -718,6 +722,36 @@ button:disabled {
   display: flex;
   gap: 0.6rem;
   justify-content: flex-end;
+}
+
+/* ---------- dialogs (components/Dialog.tsx) ----------
+   The shell's panel is `.composer.dialog` inside `.composer-backdrop`. */
+
+.dialog {
+  /* The backdrop pads 1rem on each side; a taller dialog scrolls inside it,
+     and a scroll that reaches its end stops there. The shell stops the page
+     itself from scrolling while a dialog is open. */
+  max-height: calc(100vh - 2rem);
+  max-height: calc(100dvh - 2rem);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.dialog:focus-visible {
+  /* The panel takes focus only when none of its controls can. */
+  outline: none;
+}
+.dialog-title {
+  margin: 0;
+  font-family: var(--serif);
+  font-weight: 500;
+  font-size: 1.17rem;
+}
+@media (max-width: 899px), (pointer: coarse) {
+  /* Touch targets: the iPhone app's Blog tab shows this page, and on an
+     iPad in landscape the page is wider than the phone layout. */
+  .dialog button {
+    min-height: 44px;
+  }
 }
 
 /* ---------- footer ---------- */

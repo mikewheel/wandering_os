@@ -130,9 +130,10 @@ the ledger, not a graph property (a node property wouldn't survive replay):
 
 Add **"Unpublish"** next to "Re-publish" in owner mode
 ([`OwnerMode.tsx`](../web/src/components/OwnerMode.tsx)) — `DELETE
-${apiBase}/v1/trips/${tripId}` with the owner bearer, behind a confirm ("Hide
-this trip from the web and MCP? You can re-publish it later."). It surfaces in the
-in-app Blog tab automatically (§4.7), like every other owner control.
+${apiBase}/v1/trips/${tripId}` with the owner bearer, behind an in-page confirm
+dialog ("Unpublish this trip?"; the Blog tab's web view answers a native
+`window.confirm` with Cancel). It surfaces in the in-app Blog tab automatically
+(§4.7), like every other owner control.
 
 ## Replay-safety (the property that makes this correct)
 

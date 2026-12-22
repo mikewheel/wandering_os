@@ -1,8 +1,9 @@
-import { expect, test, type Page, type Response } from '@playwright/test'
+import type { Page, Response } from '@playwright/test'
 import { readFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { Asset, Ev, TripData } from '../src/types'
+import { expect, test } from './harness'
 
 /**
  * Photo paths in data.json are relative to the trip's directory. The viewer

@@ -504,6 +504,8 @@ Viewer behavior: fetch `live.json` on load → if live, poll 30 s, append new ev
 ### 9.4 Owner mode (gap-fill surface)
 Gear icon → paste owner token (kept in browser storage on his own site). Unlocks **"+ insert here"** affordances between adjacent slideshow cards → note composer POSTs to `/v1/produce` with `createdAt` = midpoint of the neighbors and `meta.recalledAt = now` → splice (§6.2) puts it in place; live-publisher refreshes the page within a minute. Because the in-app Blog tab is the same page (§4.7), gap-fill works from the phone with zero extra Swift.
 
+**Dialogs are drawn in the page.** The Blog tab's `WKWebView` has no UI delegate, so it answers `window.alert`, `confirm` and `prompt` without showing them, and a confirm returns Cancel. Owner mode asks through in-page dialogs (Unpublish confirms that way), the site calls no native dialog, and the Playwright suite fails on one.
+
 ### 9.5 Brushing & linking
 
 ```
