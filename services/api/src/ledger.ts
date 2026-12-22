@@ -38,6 +38,8 @@ export interface Ledger {
   getActiveTripId(): Promise<string | null>
   /** What the ledger knows of a received event; undefined when it never arrived. */
   getReceived(eventId: string): Promise<ReceivedEvent | undefined>
+  /** A trip's start and end as its row holds them; undefined when there is no row. */
+  getTripWindow(tripId: string): Promise<TripWindow | undefined>
   /**
    * Trip rows for trip_start, trip_end and trip_summary. Runs again on every
    * retry, so repeats must leave whatever happened since in place.
@@ -50,6 +52,12 @@ export interface Ledger {
 export interface ReceivedEvent {
   type: CanonicalType
   tripId: string | null
+}
+
+/** ISO-8601 times from the trip's trip_start and trip_end. */
+export interface TripWindow {
+  startedAt?: string
+  endedAt?: string
 }
 
 export function createLedger(ddb: DynamoDBDocumentClient, table: string): Ledger {
@@ -122,6 +130,21 @@ export function createLedger(ddb: DynamoDBDocumentClient, table: string): Ledger
         }),
       )
       return Item ? { type: Item.type as CanonicalType, tripId: Item.tripId ?? null } : undefined
+    },
+
+    async getTripWindow(tripId) {
+      const { Item } = await ddb.send(
+        new GetCommand({
+          TableName: table,
+          Key: { pk: `TRIP#${tripId}`, sk: 'STATE' },
+          ConsistentRead: true,
+        }),
+      )
+      if (!Item) return undefined
+      return {
+        ...(typeof Item.startedAt === 'string' ? { startedAt: Item.startedAt } : {}),
+        ...(typeof Item.endedAt === 'string' ? { endedAt: Item.endedAt } : {}),
+      }
     },
 
     async applyTripLifecycle(env) {
