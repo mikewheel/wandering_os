@@ -17,13 +17,13 @@ import type { Ev, LiveInfo, TripData } from './types'
 
 // jsdom has no WebGL: the map fails to start, as it does in such a browser,
 // and the rest of the page renders without it.
-vi.mock('maplibre-gl', () => {
+vi.mock('./lib/maplibre', () => {
   class NoWebGl {
     constructor() {
       throw new Error('WebGL is not available')
     }
   }
-  return { default: { Map: NoWebGl, Marker: NoWebGl, Popup: NoWebGl, NavigationControl: NoWebGl } }
+  return { maplibregl: { Map: NoWebGl, Marker: NoWebGl, Popup: NoWebGl, NavigationControl: NoWebGl } }
 })
 
 const archived = archivedFile as unknown as TripData

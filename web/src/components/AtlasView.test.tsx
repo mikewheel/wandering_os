@@ -6,13 +6,13 @@ import { AtlasView, strayPopupContent } from './AtlasView'
 
 // jsdom has no WebGL: the map fails to start, as it does in such a browser,
 // and the side panel renders on its own.
-vi.mock('maplibre-gl', () => {
+vi.mock('../lib/maplibre', () => {
   class NoWebGl {
     constructor() {
       throw new Error('WebGL is not available')
     }
   }
-  return { default: { Map: NoWebGl, Marker: NoWebGl, Popup: NoWebGl, NavigationControl: NoWebGl } }
+  return { maplibregl: { Map: NoWebGl, Marker: NoWebGl, Popup: NoWebGl, NavigationControl: NoWebGl } }
 })
 
 const CONFIG: ViewerConfig = {

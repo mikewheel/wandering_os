@@ -150,6 +150,7 @@ Everything in `lib/` is plain TypeScript with no React. Most files have a unit t
 | `focusTrap.ts` | The controls Tab stops on inside a dialog, and where each Tab press moves focus |
 | `format.ts` | Dates, times and lengths |
 | `liveFeed.ts` | Finds the selected event again after a fetch replaces the list |
+| `maplibre.ts` | MapLibre for the components, with its stylesheet loaded and the URL of its worker file set. MapLibre 6 needs that URL before it builds a map, so components import MapLibre from here rather than from `maplibre-gl`. |
 | `mapPort.ts` | Interface between the selection hook and the map |
 | `markerDiff.ts` | The marker adds, moves, relabels and removes that take the map to a new event list |
 | `media.ts` | Resolves the photo, poster and recording paths in a trip's `data.json` against the trip's folder; reads `media` and `transcript`; the players' source, `preload` and label |

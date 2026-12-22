@@ -1,5 +1,4 @@
-import maplibregl, { type GeoJSONSource, type Map as MLMap } from 'maplibre-gl'
-import 'maplibre-gl/dist/maplibre-gl.css'
+import { maplibregl, type GeoJSONSource, type MLMap } from '../lib/maplibre'
 import { useEffect, useRef, useState, type RefObject } from 'react'
 import { MAP_STYLE_KEY } from '../config'
 import {

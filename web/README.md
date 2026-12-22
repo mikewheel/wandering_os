@@ -208,4 +208,6 @@ Playwright reuses a server that is already listening on port 4173. Stop it and r
 
 ### The map looks different or is missing
 
-If the vector style cannot load, the map switches to plain OpenStreetMap tiles. Without WebGL, the map area shows a message and the card and timeline still work.
+- If the vector style cannot load, the map switches to plain OpenStreetMap tiles.
+- Without WebGL 2, the map area shows a message and the card and timeline still work.
+- If the map switches to OpenStreetMap tiles, draws no route or stays, and the browser console says `Worker failed to load`, MapLibre was built without the URL of its worker file. [src/lib/maplibre.ts](src/lib/maplibre.ts) sets that URL, so import MapLibre from there.
