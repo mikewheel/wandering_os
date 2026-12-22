@@ -14,9 +14,10 @@ import Observation
 /// - `WorkoutImportPlan` decides each workout's trip. Workouts outside every
 ///   trip, or saved by a phone app, are never stored.
 /// - An outdoor workout waits in `WorkoutRouteBacklog` until its route is
-///   read, for up to 24 hours. Routes are read while their own switch is on,
-///   and only for workouts still on the phone. `WorkoutRoutePlan` picks the
-///   points, with the privacy zones as they are at that moment.
+///   read. After 24 hours the next import reads it once more and gives it
+///   up. Routes are read while their own switch is on, and only for workouts
+///   still on the phone. `WorkoutRoutePlan` picks the points, with the
+///   privacy zones as they are at that moment.
 /// - An import runs when the app becomes active, on "Import now", and when
 ///   Health reports a new workout, which can wake the app in the background.
 /// - Imports run one at a time, in the order they were asked for.
@@ -160,7 +161,6 @@ final class WorkoutImporter {
                 result.skipped[reason, default: 0] += 1
             }
         }
-        backlog.removeExpired(at: now())
         backlog.save(to: defaults)
         // After the events, so a read cut short is read again.
         if let anchor = batch.anchor { defaults.set(anchor, forKey: Key.anchor) }
@@ -168,6 +168,10 @@ final class WorkoutImporter {
 
         var fixes: [Event] = []
         if settings.importWorkoutRoutes { fixes = await importRoutes(&backlog, into: &result) }
+        // After the reads, so a route saved while no import ran is read once more before it is given up.
+        backlog.removeExpired(at: now())
+        backlog.save(to: defaults)
+        if settings.importWorkoutRoutes { result.routesWaiting = backlog.entries.count }
         lastImportAt = now()
         lastSummary = result.summary
 
@@ -217,9 +221,7 @@ final class WorkoutImporter {
             fixes += save(route, of: entry)
             backlog.remove(workout)
         }
-        backlog.save(to: defaults)
         result.routePoints = fixes.count
-        result.routesWaiting = backlog.entries.count
         return fixes
     }
 

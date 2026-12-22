@@ -458,7 +458,7 @@ final class WorkoutImporterTests: XCTestCase {
         XCTAssertEqual(source.routeReads, [run.uuid, run.uuid], "read until it arrives, and no more")
     }
 
-    func testARouteIsGivenUpAfter24Hours() async {
+    func testARouteSavedWhileNoImportRanIsReadAfter24Hours() async {
         trips.startTrip(named: "Kyoto", at: now.addingTimeInterval(-7_200))
         let run = workout(startingAgo: 3_600)
         await importWithRoutes([run])
@@ -467,8 +467,22 @@ final class WorkoutImporterTests: XCTestCase {
         source.routes[run.uuid] = route(of: run)
         await importer.importNew()
 
+        XCTAssertEqual(routeFixes(of: run).count, 5, "the first import after 24 hours reads it once more")
+    }
+
+    func testARouteIsGivenUpAfter24Hours() async {
+        trips.startTrip(named: "Kyoto", at: now.addingTimeInterval(-7_200))
+        let run = workout(startingAgo: 3_600)
+        await importWithRoutes([run])
+
+        now += WorkoutRouteBacklog.patience + 1
+        await importer.importNew()
+        XCTAssertEqual(importer.lastSummary, "No workouts found", "no route still to come")
+
+        source.routes[run.uuid] = route(of: run)
+        await importer.importNew()
         XCTAssertTrue(routeFixes(of: run).isEmpty)
-        XCTAssertEqual(source.routeReads, [run.uuid])
+        XCTAssertEqual(source.routeReads, [run.uuid, run.uuid])
     }
 
     func testARouteWaitsForItsSwitch() async {

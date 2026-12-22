@@ -4,7 +4,8 @@ import Foundation
 ///
 /// The watch saves a route a little after its workout, so the route is often
 /// missing when the workout is first read. Each import looks again for the
-/// workouts listed here, and gives one up 24 hours after listing it.
+/// workouts listed here. A workout listed more than 24 hours before is looked
+/// for once more and then given up.
 struct WorkoutRouteBacklog: Codable, Equatable {
     static let patience: TimeInterval = 24 * 3_600
 
