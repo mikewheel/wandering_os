@@ -336,6 +336,29 @@ test.describe('time and place', () => {
       })
       .toBeGreaterThan(20)
   })
+
+  test('owner mode: the map goes to a new place it does not show', async ({ page }) => {
+    const sent = await mockProduce(page)
+    await openCard(page, 2)
+    // Oakland, across the bay from the route the map is fitted to.
+    const pick = { lng: -122.2712, lat: 37.8044 }
+    const distance = () =>
+      page.evaluate(({ lng, lat }) => {
+        const center = (window as unknown as { __wos: { map: import('maplibre-gl').Map } }).__wos.map.getCenter()
+        return Math.hypot(center.lng - lng, center.lat - lat)
+      }, pick)
+    expect(await distance()).toBeGreaterThan(0.05)
+
+    await page.getByRole('button', { name: 'Edit caption' }).click()
+    const dialog = page.getByRole('dialog', { name: 'Edit caption' })
+    await dialog.getByRole('textbox', { name: 'Latitude' }).fill(String(pick.lat))
+    await dialog.getByRole('textbox', { name: 'Longitude' }).fill(String(pick.lng))
+    await dialog.getByRole('button', { name: 'Save' }).click()
+
+    await expect(dialog).toHaveCount(0)
+    expect(sent).toHaveLength(1)
+    await expect.poll(distance).toBeLessThan(0.0001)
+  })
 })
 
 test.describe('on a phone', () => {
