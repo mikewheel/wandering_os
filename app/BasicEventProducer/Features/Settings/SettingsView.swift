@@ -139,6 +139,8 @@ struct SettingsView: View {
                     Text("Fixes inside a zone are dropped at capture and never queued. A zone with a decoy point sends them once the server has had the zone for two minutes, and the server shows the decoy instead.")
                 }
 
+                WorkoutSettingsSection()
+
                 Section {
                     Picker("Default model", selection: $settings.llmModel) {
                         ForEach(ModelChoice.allCases) { choice in

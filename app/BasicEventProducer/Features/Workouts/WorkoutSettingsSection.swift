@@ -1,0 +1,47 @@
+import SwiftUI
+
+/// The Settings section for Apple Watch workouts: the switch for workouts,
+/// the one for their routes, "Import now" and what the last import did.
+struct WorkoutSettingsSection: View {
+    @Environment(AppSettings.self) private var settings
+    @Environment(WorkoutImporter.self) private var workouts
+
+    var body: some View {
+        Section {
+            Toggle("Import Apple Watch workouts", isOn: Binding(
+                get: { settings.importWorkouts },
+                set: { on in Task { await workouts.setEnabled(on) } }
+            ))
+            .disabled(workouts.isRequestingAccess)
+
+            if settings.importWorkouts {
+                Toggle("Include routes", isOn: Binding(
+                    get: { settings.importWorkoutRoutes },
+                    set: { on in Task { await workouts.setRoutesEnabled(on) } }
+                ))
+                .disabled(workouts.isRequestingAccess)
+
+                Button {
+                    Task { await workouts.importNew() }
+                } label: {
+                    Label("Import now", systemImage: "arrow.down.circle")
+                }
+                .disabled(workouts.isImporting)
+            }
+
+            if let summary = workouts.lastSummary {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(summary)
+                    if let at = workouts.lastImportAt {
+                        Text(at.formatted(date: .abbreviated, time: .shortened))
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
+        } header: {
+            Text("Apple Watch workouts")
+        } footer: {
+            Text("A workout the watch records during a trip joins the trip as a card with its kind, duration and distance. With routes on, its route joins the trip's line where the phone has no fixes of its own, with the privacy zones applied as to the phone's fixes. Workouts outside a trip stay on the phone. What the app may read is set in Settings → Privacy & Security → Health → Event Producer.")
+        }
+    }
+}

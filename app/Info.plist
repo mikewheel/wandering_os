@@ -59,6 +59,8 @@
 	<string>Used to transcribe a voice memo on-device before sending it.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Used to reach a local/LAN API endpoint when you are testing without a public server.</string>
+	<key>NSHealthShareUsageDescription</key>
+	<string>Used to add the workouts your Apple Watch records during a trip, and their routes when you turn that on, to the trip.</string>
 
 	<!-- ===== Background execution ===== -->
 	<key>UIBackgroundModes</key>

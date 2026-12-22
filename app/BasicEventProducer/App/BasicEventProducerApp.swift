@@ -13,6 +13,7 @@ struct BasicEventProducerApp: App {
     @State private var zones: PrivacyZoneStore
     @State private var inbox: InboxService
     @State private var liveMode: LiveModeService
+    @State private var workouts: WorkoutImporter
     private let connectivity: ConnectivityMonitor
 
     init() {
@@ -46,6 +47,8 @@ struct BasicEventProducerApp: App {
         producer.onDelivered = { [weak inbox] in
             inbox?.pollSoon()
         }
+        let workouts = WorkoutImporter(settings: settings, trips: trips, store: store, producer: producer,
+                                       source: HealthKitWorkoutSource(), zones: zones)
 
         self.container = container
         self.connectivity = connectivity
@@ -58,6 +61,7 @@ struct BasicEventProducerApp: App {
         _zones = State(initialValue: zones)
         _inbox = State(initialValue: inbox)
         _liveMode = State(initialValue: LiveModeService(settings: settings))
+        _workouts = State(initialValue: workouts)
     }
 
     var body: some Scene {
@@ -72,6 +76,7 @@ struct BasicEventProducerApp: App {
                 .environment(zones)
                 .environment(inbox)
                 .environment(liveMode)
+                .environment(workouts)
         }
         .modelContainer(container)
     }
