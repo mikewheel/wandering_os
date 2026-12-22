@@ -9,6 +9,12 @@ struct EventChanges: Equatable {
         case at(latitude: Double, longitude: Double)
         /// No coordinates of its own.
         case nowhere
+
+        /// The place to the 6 decimals of the map picker (`PlaceEdit.picked`).
+        var snapped: Place {
+            guard case .at(let latitude, let longitude) = self else { return self }
+            return PlaceEdit.picked(latitude: latitude, longitude: longitude)
+        }
     }
 
     /// The new text, without the white space around it.
@@ -20,6 +26,7 @@ struct EventChanges: Equatable {
 
     /// The fields of an edit that differ from the event and that its type
     /// allows to change. A trip's name that would become empty is left out.
+    /// Two places that agree to the picker's 6 decimals are the same place.
     static func between(_ event: Event, text: String, createdAt: Date, place: Place) -> EventChanges {
         var changes = EventChanges()
         let newText = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -28,7 +35,9 @@ struct EventChanges: Equatable {
         }
         guard event.type.canMove else { return changes }
         if createdAt != event.createdAt { changes.createdAt = createdAt }
-        if place != event.place, place != .nowhere || event.type.canClearPlace { changes.place = place }
+        if place.snapped != event.place.snapped, place != .nowhere || event.type.canClearPlace {
+            changes.place = place
+        }
         return changes
     }
 

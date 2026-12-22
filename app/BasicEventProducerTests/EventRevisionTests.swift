@@ -257,6 +257,17 @@ final class EventRevisionTests: XCTestCase {
         XCTAssertEqual(movedOnly, EventChanges(createdAt: note.createdAt - 60), "only the time changed")
     }
 
+    /// The picker rounds to 6 decimals, and a captured fix has more. Picking
+    /// the spot where the map opened keeps the fix and its readings.
+    func testPickingTheEventsOwnPlaceChangesNothing() {
+        let photo = sentEvent(.photo, text: "Harbor",
+                              metadata: ["latitude": 35.00392134871, "longitude": 135.77844219032, "altitude": 41.2])
+        let picked = PlaceEdit.picked(latitude: 35.00392134871, longitude: 135.77844219032)
+        XCTAssertNotEqual(picked, photo.place)
+
+        XCTAssertTrue(EventChanges.between(photo, text: "Harbor", createdAt: photo.createdAt, place: picked).isEmpty)
+    }
+
     func testATripStartKeepsItsTime() {
         let trip = fixture.trips.startTrip(named: "Kyoto", at: tripStart)
         let marker = sentEvent(.tripStart, at: tripStart, text: "Kyoto")
