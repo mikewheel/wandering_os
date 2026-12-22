@@ -1,6 +1,6 @@
 # Operator tools
 
-Command-line tools for running Wandering OS from a laptop: rebuild the graph, publish trips, manage access tokens, import old photos, control the Flink job, check costs, and install the app on a phone.
+Command-line tools for running Wandering OS from a laptop: rebuild the graph, follow an event through the logs, publish trips, manage access tokens, import old photos, control the Flink job, check costs, and install the app on a phone.
 
 ## Entry points
 
@@ -9,6 +9,7 @@ Each tool is one file with a recipe in the [justfile](../justfile). Flags go aft
 | Command | Runs | Does |
 | --- | --- | --- |
 | [`just replay`](#replay) | [src/replay.ts](src/replay.ts) | Sends archived events back through Kafka |
+| [`just trace`](#trace) | [src/trace.ts](src/trace.ts) | Follows one event through the ledger and the logs |
 | [`just publish`](#publish) | [src/publish.ts](src/publish.ts) | Publishes a trip page, or rebuilds the homepage atlas |
 | [`just mint-token`](#mint-token-list-tokens-revoke-token) | [src/mint-token.ts](src/mint-token.ts) | Creates an access token |
 | [`just list-tokens`](#mint-token-list-tokens-revoke-token) | [src/list-tokens.ts](src/list-tokens.ts) | Lists issued tokens |
@@ -25,6 +26,7 @@ Each tool is one file with a recipe in the [justfile](../justfile). Flags go aft
 
 - `src/` holds TypeScript CLIs, run with `tsx` and no build step. They import the event schema, Kafka and token code from [services/shared](../services/shared/README.md).
 - `bin/` holds shell scripts around the AWS CLI.
+- [fixture-media/](fixture-media/README.md) holds the recordings that the sample trips play.
 
 ## Credentials and environment
 
@@ -34,7 +36,7 @@ Export `AWS_PROFILE=wandering_os` and `AWS_REGION=us-east-1` first. `import-phot
 | --- | --- | --- |
 | `WOS_ARCHIVE_BUCKET` | replay, publish | `WosCoreStack` output `ArchiveBucketName` |
 | `WOS_ASSETS_BUCKET` | publish | `WosCoreStack` output `AssetsBucketName` |
-| `WOS_LEDGER_TABLE` | replay, publish | `WosCoreStack` output `LedgerTableName` |
+| `WOS_LEDGER_TABLE` | replay, publish, trace (optional) | `WosCoreStack` output `LedgerTableName` |
 | `WOS_ZONES_TABLE` | publish | `WosCoreStack` output `ZonesTableName` |
 | `WOS_WEB_BUCKET` | publish | `WosWebStack` output `BlogBucketName` |
 | `WOS_WEB_URL` | publish, optional | `https://travel.michaelwheeler.ai`; prints full page links |
@@ -74,6 +76,42 @@ just replay --reset                    # reprocess everything
 - Edits and deletes in the archive are written to the ledger before anything is sent, so deleted events stay hidden during a replay.
 - An archived event that fails schema validation stops the run.
 
+## trace
+
+Follows one event through the logs of every stage, with the delay after the API received it.
+
+```sh
+just trace <eventId>
+just trace <eventId> --since 7d    # search the last 7 days
+just trace <requestId>             # every event of one /v1/produce call
+just trace <tripId> --json
+```
+
+```text
+trace 30135593-5f8a-4c51-9d2e-7b6a1c0e4f21 · 2026-12-21 23:44:19.491 to 2026-12-22 09:00:00.000 UTC
+ledger  note · trip sf-ai-week-2026 · seq 01MADGE2F3B21N2PWX2EA1VENK · produced · received 2026-12-21 23:54:19.491 · archived +1.6 s · graphed +3.3 s
+2026-12-21 23:54:19.480    +0.0 s  produce         request    requestId=Ix2rChLRIAMEZIw= events=1 eventIds=30135593-5f8a-4c51-9d2e-7b6a1c0e4f21  [invocation 210 ms, 98 MB]
+2026-12-21 23:54:19.689    +0.2 s  produce         accepted   requestId=Ix2rChLRIAMEZIw= duplicate=false produced=true
+2026-12-21 23:54:20.854    +1.4 s  archiver        batch      count=1 eventIds=30135593-5f8a-4c51-9d2e-7b6a1c0e4f21 spans=wos.events.v1/3:1339 requestIds=Ix2rChLRIAMEZIw=  [invocation 77 ms, 88 MB]
+2026-12-21 23:54:21.091    +1.6 s  archiver        archived   topic=wos.events.v1 partition=3 offset=1339 lagMs=1363 tookMs=237 requestId=Ix2rChLRIAMEZIw= key=events/2026/12/21/30135593-5f8a-4c51-9d2e-7b6a1c0e4f21/event.json
+2026-12-21 23:54:22.452    +3.0 s  graph-writer    batch      count=2 eventIds=30135593-5f8a-4c51-9d2e-7b6a1c0e4f21,0197ec00-0000-4000-8000-000000000044 spans=wos.events.v1/3:1339-1340 requestIds=Ix2rChLRIAMEZIw=  [invocation 402 ms, cold start 812 ms, 140 MB]
+2026-12-21 23:54:22.770    +3.3 s  graph-writer    processed  topic=wos.events.v1 partition=3 offset=1339 lagMs=3091 tookMs=318 requestId=Ix2rChLRIAMEZIw= outcome=graphed
+2026-12-21 23:54:23.100    +3.6 s  live-publisher  batch      count=2 eventIds=30135593-5f8a-4c51-9d2e-7b6a1c0e4f21,0197ec00-0000-4000-8000-000000000044 spans=wos.graphed.v1/1:880-881 requestIds=Ix2rChLRIAMEZIw=  [invocation 1204 ms, 161 MB]
+```
+
+| Flag | Effect |
+| --- | --- |
+| `--since <duration>` | Search from this long ago, such as `7d`, `12h` or `90m`. Without it the search starts 10 minutes before the event's `receivedAt`, or 24 hours ago when the ledger has no row |
+| `--json` | Prints the ledger row, the lines and the invocations as JSON |
+
+- The id is an event id, the API Gateway request id of a `/v1/produce` call (the `apigw-requestid` response header, or `requestId` in the produce log), or a trip id.
+- With `WOS_LEDGER_TABLE` set, an event id also reads the event's ledger row: its `seq`, its status and when it was received, archived and graphed. Without it the tool reads the logs only.
+- It runs two CloudWatch Logs Insights queries over every log group whose name starts with `Wos`: one for the lines that contain the id, and one for the `REPORT` line, timeout or crash of each Lambda invocation that wrote them. The first line of each invocation shows its duration, cold start and memory.
+- It prints at most the first 1,000 lines of the window, and says when it reaches that limit, as a busy trip id can. A shorter `--since` shows later lines.
+- Fields that repeat the id or the ledger line (`type`, `tripId`, `seq`) are left out, and lists of more than three items are shortened.
+- Log groups keep 30 days of lines, and the tool says so for an older event. It exits 1 when neither the ledger nor the logs know the id.
+- It needs `logs:StartQuery`, `logs:GetQueryResults` and `dynamodb:GetItem` on the ledger table. Logs Insights charges $0.005 per GB scanned. A busy trip day writes about 7 MB of logs, so a query costs well under a cent.
+
 ## publish
 
 Publishes a trip by the same code path as the publisher Lambda: loads the trip, applies the privacy zones, strips photo metadata, and writes the page data and photos to the site bucket.
@@ -87,12 +125,12 @@ just publish --atlas
 | Flag | Effect |
 | --- | --- |
 | `--trip <id>` | Publishes one trip |
-| `--atlas` | Rebuilds the homepage map from every visible trip and every event outside a trip |
+| `--atlas` | Rebuilds the homepage map from every trip that is neither hidden nor held, and every event outside a trip |
 | `--from-archive` | Reads only the S3 archive |
 
 - It reads from the graph when `WOS_GRAPH_URI` is set and falls back to the archive when `WOS_ARCHIVE_BUCKET` is set. Set at least one.
 - It refuses to run without `WOS_ZONES_TABLE`, so a page never goes out without the privacy zones applied.
-- Set `WOS_LEDGER_TABLE`. Without it the tool cannot tell which trips are hidden and publishes them. A hidden trip is unhidden with `POST /v1/trips/{tripId}/publish`.
+- Set `WOS_LEDGER_TABLE`. Without it the tool cannot tell which trips are hidden or held, and publishes them. `POST /v1/trips/{tripId}/publish` unhides a hidden trip and releases a held one.
 
 ## mint-token, list-tokens, revoke-token
 
@@ -190,7 +228,7 @@ Builds the app with Xcode, installs it on a USB-connected iPhone and launches it
 
 ## Fixtures
 
-`fixtures.ts` writes two sample trips to [web/public/fixtures](../web/public/fixtures), with one photo that it draws. The output is identical on every run. The web viewer and its tests read these files.
+`fixtures.ts` writes three sample trips to [web/public/fixtures](../web/public/fixtures), with a photo and a video poster that it draws and the recordings in [fixture-media](fixture-media/README.md). It also writes the photos and recordings that the hand-written sample atlas names. The output is identical on every run. The web viewer and its tests read these files.
 
 ## Mock server
 

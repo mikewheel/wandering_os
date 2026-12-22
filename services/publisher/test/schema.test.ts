@@ -7,6 +7,7 @@ import {
   dataJsonSchema,
   liveJsonSchema,
   publishedEventSchema,
+  publishedMediaSchema,
 } from '../src/schema.js'
 
 /**
@@ -74,6 +75,48 @@ describe('published contract (PRD §9.2/§9.3) vs the committed viewer fixtures'
         deviceId: 'leak', // friend-facing surfaces never expose device metadata
       }),
     ).toThrow()
+  })
+})
+
+describe('voice notes: media and transcript (PRD §9.2)', () => {
+  const voiceNote = {
+    id: 'e1',
+    type: 'audio',
+    t: '2026-07-08T00:52:13.859Z',
+    text: 'Sound of rain',
+    coords: null,
+    asset: null,
+    replyTo: null,
+  }
+  const audio = { kind: 'audio', src: 'assets/e1.m4a', durationSec: 10.7 }
+  const video = { kind: 'video', src: 'assets/e2.mp4', durationSec: 42.5, w: 1280, h: 720 }
+
+  it('an event may carry its playable file and its transcript', () => {
+    const event = publishedEventSchema.parse({
+      ...voiceNote,
+      media: audio,
+      transcript: 'Rain on the tent all night.',
+    })
+    expect(event.media).toEqual(audio)
+    expect(event.transcript).toBe('Rain on the tent all night.')
+  })
+
+  it('an event without either key still validates', () => {
+    expect(publishedEventSchema.parse(voiceNote)).toEqual(voiceNote)
+  })
+
+  it('a video carries its display size', () => {
+    expect(publishedMediaSchema.parse(video)).toEqual(video)
+    const { w: _w, ...sizeless } = video
+    expect(publishedMediaSchema.safeParse(sizeless).success).toBe(false)
+  })
+
+  it('is strict: unknown keys, unknown kinds and empty values are refused', () => {
+    expect(publishedMediaSchema.safeParse({ ...audio, model: 'iPhone 12 Pro' }).success).toBe(false)
+    expect(publishedMediaSchema.safeParse({ ...audio, kind: 'image' }).success).toBe(false)
+    expect(publishedMediaSchema.safeParse({ ...audio, durationSec: 0 }).success).toBe(false)
+    expect(publishedMediaSchema.safeParse({ ...audio, src: '' }).success).toBe(false)
+    expect(publishedEventSchema.safeParse({ ...voiceNote, transcript: '' }).success).toBe(false)
   })
 })
 

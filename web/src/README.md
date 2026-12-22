@@ -9,22 +9,29 @@ main.tsx
     │   ├── OwnerGear           token entry
     │   └── TripAdminActions    Re-publish alone
     ├── AtlasView           homepage: world map, trip list, strays
-    │   └── BasemapSwitcher
-    └── Viewer              trip page: live polling, owner token, selected event
+    │   ├── BasemapSwitcher
+    │   └── MediaPlayer     a stray voice note's or video's player
+    └── Viewer              trip page: fetched data, owner changes, polling, owner token, selected event
         ├── HeaderIntro     name, dates, stats, summary
         │   └── OwnerGear       token entry, re-publish, unpublish
         │       └── ConfirmDialog   "Unpublish this trip?"
         ├── MapView         route, stays, event markers
         │   └── BasemapSwitcher
         ├── StalenessBanner "Last heard from Mike 2h 14m ago"
-        ├── EventCard       one event, previous/next, swipe
-        │   └── InsertComposer  owner's backdated note
+        ├── EventCard       one event, previous/next, swipe; owner buttons and status line
+        │   └── VoiceNoteBody, VideoBody    player, caption, transcript
+        │       └── MediaPlayer
         ├── TimelineScrubber    event dots, true-time strip, clock readouts
         ├── LivePill        "LIVE · following" or "Jump to live"
-        └── FooterPrompts   AI prompts, MCP command, trip list
+        ├── FooterPrompts   AI prompts, MCP command, trip list
+        └── the owner dialog open, one at a time:
+            ├── InsertComposer      owner's backdated note
+            ├── EditEventDialog     a note, caption, summary or trip name
+            │   └── DeleteEventDialog   Delete from inside the edit dialog
+            └── DeleteEventDialog   "Delete this photo?"
 ```
 
-`OwnerGear` and `InsertComposer` are in `components/OwnerMode.tsx`; `StalenessBanner` and `LivePill` are in `components/LiveStatus.tsx`. The other components have a file each. `ConfirmDialog` is built on `Dialog`, the shell for [modal dialogs](#dialogs).
+`OwnerGear`, `TripAdminActions` and `InsertComposer` are in `components/OwnerMode.tsx`, and `EditEventDialog` and `DeleteEventDialog` in `components/OwnerEdit.tsx`; `StalenessBanner` and `LivePill` are in `components/LiveStatus.tsx`; `VoiceNoteBody`, `VideoBody` and `MediaPlayer` are in `components/MediaPlayer.tsx`. The other components have a file each. `ConfirmDialog` is built on `Dialog`, the shell for [modal dialogs](#dialogs), as are the owner dialogs.
 
 ## When a trip page fails to load
 
@@ -37,11 +44,21 @@ After Unpublish a trip's files leave the site, and its page shows the load error
 
 Signing out in the gear, or a successful `reload`, unmounts the part that waits, and its timers stop.
 
+## Owner changes on a trip page
+
+`Viewer` keeps two things: `data`, the last `data.json` it fetched, and `changes`, the owner's edits, deletes and inserted notes that the API has accepted. It renders `applyChanges(data, changes)` from [lib/ownerChanges.ts](lib/ownerChanges.ts), so a change shows as soon as the API answers.
+
+1. A button on the card calls `onOwnerAction`, and `Viewer` opens the matching dialog. Dialogs find their event by id. A fetch that moves the event while a dialog is open leaves the dialog on the same event, and one that removes it makes the dialog say the event is no longer on the page.
+2. The dialog sends the event with `postEvent` ([lib/owner.ts](lib/owner.ts)) and reports the accepted change. `Viewer` adds it with `recordChange`, sets the status line, and after a delete or an insert moves focus to the card.
+3. [hooks/useRefetchSchedule.ts](hooks/useRefetchSchedule.ts) fetches `data.json` at each of `REFETCH_DELAYS_MS` after the newest change. Every fetch, from the schedule or the live poll, replaces `data` and runs `settle`, which drops the changes the file shows and expires those it has not shown within `OVERLAY_TTL_MS`. A fetch that started earlier than the last one applied is ignored when it answers.
+
+The map follows the list it is given: [lib/markerDiff.ts](lib/markerDiff.ts) turns a new list into marker adds, moves, relabels and removes, and the route and stays sources take each new `data`.
+
 ## How the map, card and timeline stay linked
 
 The index of the selected event is the only selection state. [lib/brushLink.ts](lib/brushLink.ts) is a reducer that owns it, along with whether the viewer is following a live trip.
 
-1. Marker clicks, the card, the timeline, the keyboard and `#e=` links call `nav(index, source)`. A live poll calls `sync`.
+1. Marker clicks, the card, the timeline, the keyboard and `#e=` links call `nav(index, source)`. A live poll calls `sync`. Playing a voice note or video, or opening an owner dialog from the card, calls `hold`, which stops following a live trip so that new events do not replace the card that is playing or being edited.
 2. [hooks/useBrushLink.ts](hooks/useBrushLink.ts) runs the reducer. When the selected event changes, it updates the URL, pans the map if the event is off screen, and preloads the neighboring photos.
 3. `Viewer` passes the new index to the map, card and timeline.
 
@@ -64,18 +81,40 @@ What the shell does:
 | Focus | Moves to `initialFocus`, or the first control, on open. Returns to the element that had focus when the dialog closes. |
 | Tab | Tab and Shift+Tab, with or without Option, move to the next or previous control and wrap at the ends. The shell moves focus on every press, since Safari's own Tab skips buttons and links. [lib/focusTrap.ts](lib/focusTrap.ts) has the rules. |
 | Escape | Calls `onClose`, unless `busy` is set |
+| A dialog over a dialog | A dialog can open another, such as a confirmation over a form. Tab and Escape act on the one that opened last. |
 | A request in flight | While `busy` disables the focused control, focus waits on the panel, then returns to the control |
 | Placement | A child of `<body>`, through a portal. Submit and touch events stop at the backdrop, so a form or a swipe area around the component that renders the dialog does not see them. |
-| Page behind | Does not scroll while the dialog is open (`overflow: hidden` on `<html>`). A scrollbar that takes up width keeps its space, so the page does not shift sideways. |
-| Size | At most the viewport height less 2 rem, scrolling inside. Buttons are at least 44 px high below 900 px and on touch screens of any width. |
+| Page behind | Does not scroll while any dialog is open (`overflow: hidden` on `<html>`). A scrollbar that takes up width keeps its space, so the page does not shift sideways. `overscroll-behavior: none` on `<html>` stops the bounce that WebKit allows on a pinch-zoomed page, so a pull at the top cannot reach the Blog tab's pull-to-refresh. The first dialog to open sets these, and the last to close puts back the page's own values. |
+| Size | The backdrop covers the visual viewport, which the phone keyboard and pinch zoom make smaller than the window. Its size is capped at the window's, so it shrinks as soon as the window does. The panel is at most that height less 2 rem and scrolls inside, so its buttons stay above the keyboard. Buttons are at least 44 px high below 900 px and on touch screens of any width. |
 
 To add a dialog:
 
 - Render it while it is open, and unmount it to close.
-- Render it where no React ancestor acts on clicks or key presses from inside it. React passes a dialog's events to the ancestors of the component that renders it, wherever the dialog sits in the page, and the backdrop stops only submit and touch events. `TripAdminActions` is a sibling of the token form for that reason.
+- Render it where no React ancestor acts on clicks or key presses from inside it. React passes a dialog's events to the ancestors of the component that renders it, wherever the dialog sits in the page, and the backdrop stops only submit and touch events. `TripAdminActions` is a sibling of the token form for that reason, and `Viewer` renders the owner dialogs after the footer, outside the card's swipe area.
 - Have the button that opens it call `focus()` on itself first. Safari does not focus a button on click, and the shell returns focus to whatever had it.
 
 The card navigation keys do nothing while the page holds an element with `aria-modal="true"`, wherever focus is.
+
+## Voice notes and videos
+
+An event with a playable file has `media` ([types.ts](types.ts)); `resolveTripAssets` and `readMedia` in [lib/media.ts](lib/media.ts) drop a malformed one. A card without `media` has no player: a voice note shows its caption and any transcript, and a video its poster and caption.
+
+| Piece | Where |
+|---|---|
+| `<audio>` or `<video>` with native controls, its label and `preload` | `MediaPlayer` in [components/MediaPlayer.tsx](components/MediaPlayer.tsx), with `playerSource` and `mediaLabel` in `lib/media.ts` |
+| Card body: player, caption and transcript | `VoiceNoteBody` and `VideoBody` in the same file |
+| Length in the type badge, swipes that start on a player | `components/EventCard.tsx` |
+| Arrow keys, Home and End inside a player | Left to the player by the key handler in [hooks/useBrushLink.ts](hooks/useBrushLink.ts) |
+| Stray players in the list and the popup | `components/AtlasView.tsx`. The popup is built through the DOM, so `strayPlayer` sets the same attributes as `MediaPlayer`. |
+
+`preload` decides how much of the file loads before the visitor presses play:
+
+| Player | `preload` |
+|---|---|
+| Voice note | `metadata`, so the player shows the length |
+| Video with a poster | `none`; the poster shows until it plays |
+| Video without a poster | `metadata`, with `#t=0.001` added to the address so the browser draws the first frame |
+| Atlas stray list | `none`, since the list can hold many |
 
 ## Where to make a change
 
@@ -83,13 +122,16 @@ The card navigation keys do nothing while the page holds an element with `aria-m
 |---|---|
 | Layout, spacing, type, colors | `styles.css` |
 | Event colors and labels | `lib/colors.ts`. `styles.css` repeats the colors as variables, so update both. |
-| Event card contents per type | `CardBody` in `components/EventCard.tsx` |
+| Event card contents per type | `CardBody` in `components/EventCard.tsx`; voice notes and videos in `components/MediaPlayer.tsx` |
 | Route and stay drawing | `addTripLayers` in `components/MapView.tsx`, `addAtlasLayers` in `components/AtlasView.tsx` |
 | Map styles on offer | `OPENFREEMAP_STYLES` in `config.ts` and `BASEMAPS` in `lib/basemap.ts` |
 | URL parameters and defaults | `config.ts` |
 | AI prompts in the footer | `PROMPTS` in `components/FooterPrompts.tsx` |
 | Dialog behavior and look | `components/Dialog.tsx`, and the dialogs section of `styles.css` |
 | Unpublish confirmation text | `TripAdminActions` in `components/OwnerMode.tsx` |
+| Which cards the owner can edit or delete, and the button labels | `lib/ownerRules.ts`, which mirrors `services/shared/src/revisions.ts`; its test compares the two |
+| Edit and delete dialog texts | `components/OwnerEdit.tsx` |
+| Status line texts, and how long the page waits for the public file | `lib/ownerChanges.ts` |
 | Error screen of a trip page, and its owner text | `components/TripLoadError.tsx` |
 | How long the page waits for a re-published trip | `REPUBLISH_LOOK_TIMES_MS` and `REPUBLISH_GIVE_UP_MS` in `lib/republish.ts` |
 
@@ -106,15 +148,18 @@ Everything in `lib/` is plain TypeScript with no React. Most files have a unit t
 | `brushLink.ts` | Selection and live-follow rules |
 | `colors.ts` | Event colors and labels |
 | `focusTrap.ts` | The controls Tab stops on inside a dialog, and where each Tab press moves focus |
-| `format.ts` | Dates and times |
-| `liveFeed.ts` | Finds the selected event again after a poll replaces the list |
+| `format.ts` | Dates, times and lengths |
+| `liveFeed.ts` | Finds the selected event again after a fetch replaces the list |
 | `mapPort.ts` | Interface between the selection hook and the map |
-| `media.ts` | Resolves the photo paths in a trip's `data.json` against the trip's folder |
-| `owner.ts` | Owner requests: insert, publish, unpublish |
+| `markerDiff.ts` | The marker adds, moves, relabels and removes that take the map to a new event list |
+| `media.ts` | Resolves the photo, poster and recording paths in a trip's `data.json` against the trip's folder; reads `media` and `transcript`; the players' source, `preload` and label |
+| `owner.ts` | Owner requests: insert, edit, delete, publish, unpublish |
+| `ownerChanges.ts` | The owner's accepted changes drawn over the fetched trip, when they settle or expire, and the status line texts |
+| `ownerRules.ts` | Which cards the owner can edit or delete, and the button labels |
 | `pointer.ts` | Mouse or touch, so a tap on a trip opens it directly |
 | `republish.ts` | The trip a `trips/<id>` path names, and when the page looks for a re-published trip |
 | `staleness.ts` | Whether a trip still counts as live, and the banner text |
 | `timeline.ts` | Timeline layout, hit testing and clock formats |
 | `tripIndex.ts` | Loads the footer's trip list |
 
-`types.ts` has the shapes of `data.json` and `live.json`. To show a new event type, add it to `EvType` there; the compiler then points to the missing entries in `lib/colors.ts`.
+`types.ts` has the shapes of `data.json` and `live.json`. To show a new event type, add it to `EvType` there; the compiler then points to the missing entries in `lib/colors.ts` and `lib/ownerRules.ts`.

@@ -9,29 +9,31 @@ Logs, metrics and alarms are in CloudWatch, in the project account (us-east-1). 
 Every Lambda writes one JSON object per line through [`createLogger(component)`](../services/shared/src/logger.ts):
 
 ```json
-{"level":"info","component":"graph-writer","msg":"processed","time":"2026-07-05T18:22:11.482Z","eventId":"7f7fdb2e-…","type":"note","tripId":"…","outcome":"graphed","topic":"wos.events.v1","offset":1234}
+{"level":"info","component":"graph-writer","msg":"processed","time":"2026-07-05T18:22:11.482Z","eventId":"7f7fdb2e-…","seq":"01KD…","type":"note","tripId":"…","topic":"wos.events.v1","partition":3,"offset":1234,"lagMs":3091,"tookMs":318,"requestId":"Ix2rChLRIAMEZIw=","outcome":"graphed"}
 ```
 
 CloudFormation adds a random suffix to each log group name, so search by prefix.
 
 | Component | Log group prefix | Messages to look for |
 |---|---|---|
-| `produce` | `WosApiStack-ProduceLogs` | `accepted`, `batch accepted`, `attachment promoted`, `attachment upload missing`, `staged upload not deleted`, `produce failed` |
+| `produce` | `WosApiStack-ProduceLogs` | `request`, `accepted` (one per event), `batch accepted`, `rejected`, `attachment promoted`, `attachment upload missing`, `staged upload not deleted`, `produce failed` |
 | `uploads` | `WosApiStack-UploadsLogs` | `upload link issued`, `uploads failed` |
 | `consume` | `WosApiStack-ConsumeLogs` | `consume failed` |
 | `zones` | `WosApiStack-ZonesLogs` | `zones replaced`, `zones failed` |
-| `trips` | `WosApiStack-TripsLogs` | `publish triggered`, `publish debounced`, `hidden`, `trips failed` |
+| `trips` | `WosApiStack-TripsLogs` | `publish triggered`, with `holdReleased: true` when it released a held trip; `publish debounced`, `hidden`, `trips failed` |
 | `live` | `WosApiStack-LiveLogs` | `live start requested`, `live stop requested`, `live failed` |
 | `dependencies` | `WosApiStack-DependencyCheckLogs` | `dependencies ok`, or an error naming what failed |
 | `archiver` | `WosBusStack-ArchiverLogs` | `archived` |
 | `graph-writer` | `WosGraphStack-GraphWriterLogs` | `processed`, with `outcome` `graphed`, `duplicate`, or `ignored` for an event that was deleted |
-| `live-publisher` | `WosWebStack-LivePublisherLogs` | `regenerated`, `debounced`, `hidden`, `rebuild left pending`, `flush failed`. `trigger` is `kafka` for a rebuild started by events and `schedule` for one started by the one-minute schedule |
-| `publisher` | `WosWebStack-PublisherLogs` | `asset publish failed` |
+| `live-publisher` | `WosWebStack-LivePublisherLogs` | `regenerated`, `debounced`, `hidden`, `held`, `waiting for trip_start`, `rebuild left pending`, `flush failed`. `trigger` is `kafka` for a rebuild started by events and `schedule` for one started by the one-minute schedule |
+| `publisher` | `WosWebStack-PublisherLogs` | `published`, `asset publish failed`, `media publish failed`, `stale media removed`; `hidden` or `held` for a trip it took down instead of publishing. The live-publisher writes the same lines to its own log group |
 | `responder` | `WosBotStack-ResponderLogs` | `anthropic sign-in confirmed` or `anthropic sign-in failed` from the sign-in check, and `anthropic sign-in failed` from a job that failed on the sign-in; `job processed`, with `outcome` `replied`, `interviewed`, `no_gaps`, `capped` or `skipped_…` |
 | `mcp` | `WosMcpStack-McpLogs` | `mcp request`, `tool failed`, `query_graph rejected` |
 | Flink | `WosFlinkStack-MsfLogs` | Framework messages: job lifecycle, checkpoints, connector errors |
 
 Lambda logs are kept for 30 days and Flink logs for 14.
+
+The archiver, graph-writer, responder and live-publisher also log `batch` before they work on a Kafka batch, and the first three log `record failed` before they rethrow. [Following one event](#following-one-event) lists their fields.
 
 ```bash
 # Follow one component
@@ -40,13 +42,35 @@ GROUP=$(aws logs describe-log-groups --log-group-name-prefix WosGraphStack-Graph
 aws logs tail "$GROUP" --follow
 ```
 
-To follow one event through the system, select several groups in CloudWatch Logs Insights and run:
+To follow one event through the system, run `just trace <eventId>`.
 
-```
-fields @timestamp, component, msg, outcome
-| filter eventId = "<eventId>"
-| sort @timestamp
-```
+## Following one event
+
+[`just trace <eventId>`](../tools/README.md#trace) prints the event's ledger row, then every line in the `Wos` log groups that names the event, in order, with the delay after the API received it and the duration of each Lambda invocation. It also takes the API Gateway request id of a `/v1/produce` call, which every stage logs as `requestId`, or a trip id.
+
+| Component | Lines | Fields |
+|---|---|---|
+| `produce` | `request` before it writes anything; one `accepted` per event; `rejected` for a `400`, `409`, `413` or `415`; `produce failed` for a `500` | `requestId` on every line. `eventIds` on `request`, `rejected` and `produce failed`. `accepted` has `eventId`, `type`, `tripId`, `seq`, `duplicate`, `produced` (sent to Kafka by this request), and `targetEventId` for an edit or delete or `replyTo` for a bot reply. `rejected` has `status` and `reason`, the message the app shows |
+| `archiver`, `graph-writer`, `responder`, `live-publisher` | `batch`, before the first record | `count`, `eventIds`, `spans` (one `topic/partition:first-last` per partition), and `requestIds` and `replay: true` when a record carries those headers |
+| `archiver` | `archived` per record | Record fields, `key` |
+| `graph-writer` | `processed` per record | Record fields, `outcome` |
+| `responder` | `job processed` per job | Record fields, `outcome`, `replyEventId` |
+| `archiver`, `graph-writer`, `responder` | `record failed`, before the handler rethrows | Record fields, `err` |
+
+The record fields come from `recordFields` in [services/shared](../services/shared/README.md#logging):
+
+| Field | Meaning |
+|---|---|
+| `eventId`, `seq`, `type`, `tripId` | The event. For a record that fails validation they are read from the record value when it has them |
+| `topic`, `partition`, `offset` | The record's place in Kafka |
+| `lagMs` | Time since the record was written to Kafka |
+| `tookMs` | Time the handler spent on the record |
+| `requestId` | API Gateway request id of the `/v1/produce` call that accepted the event, from the record's `wos-request-id` header. The graph-writer copies the header to `wos.graphed.v1` and to bot jobs. Replayed records and the Flink job's stays have none |
+| `replay` | `true` for a record that `just replay` sent |
+
+In `anthropic sign-in failed`, `requestId` is the id of the STS or Anthropic request that failed.
+
+The lines hold ids, types, counts, sizes, Kafka positions and timings. Tokens, request bodies, coordinates, device metadata, IP addresses and user agents stay out of them; a test in [services/api](../services/api/test/produce.test.ts) fails when a produce line holds one.
 
 ## The ledger
 
@@ -149,12 +173,12 @@ aws lambda invoke --function-name "$FN" /dev/stdout
    | 409 with `upload_missing` | The event names an upload that is not in the bucket. The upload never finished, or it waited under `uploads/` for more than 7 days. Uploading the file again through a new link clears it |
 
 2. Call `/v1/health` and read `dependencies`.
-3. Look for `produce failed` in the `produce` log, or `uploads failed` in the `uploads` log. The `err` field names the failing dependency: Kafka, S3, DynamoDB or SSM.
+3. Look for `rejected` or `produce failed` in the `produce` log, or `uploads failed` in the `uploads` log. `rejected` repeats the status and message the app shows. The `err` field of the other two names the failing dependency: Kafka, S3, DynamoDB or SSM.
 4. For an attachment sent through an upload link, follow its event id through both logs: `upload link issued`, then `attachment promoted` once the file is at its permanent key. `attachment upload missing` is logged with each 409 `upload_missing`. `staged upload not deleted` is harmless, because the lifecycle rule removes the leftover copy.
 
 ### Events are accepted but go no further
 
-1. Read the event's ledger row. The missing field names the stage that stopped.
+1. Run `just trace <eventId>`. The ledger row's missing field names the stage that stopped, and the last line shows how far the event got, with any timeout or crash of that invocation.
 2. Check the Kafka trigger of that consumer. `LastProcessingResult` reports connection and authentication errors.
 
    ```bash
@@ -170,7 +194,7 @@ aws lambda invoke --function-name "$FN" /dev/stdout
 ### The bot does not reply
 
 1. Look for `job processed` in the `responder` log. `capped` means it reached the limit of 30 replies a day. The bot says so once, in reply to the first message over the limit.
-2. With no such lines, look for `anthropic sign-in failed`. A container confirms its sign-in to Anthropic before it reads its first batch, and a failed check fails the batch before it reserves a reply. The access token is renewed about every 10 minutes during a model call, and a renewal that fails there spends one of the day's replies on that job; the container then runs the check before its next batch, so the retries spend none. The line's `step` names the request that failed, and `action` what to check. Anthropic answers every refused token exchange with "Authentication failed" and gives the reason in the Console, under [Workload identity → History](https://platform.claude.com/keys/workload-identity?tab=history). To run the check again without spending a reply, invoke the responder with an empty batch:
+2. With no such lines, look for `anthropic sign-in failed`. A container confirms its sign-in to Anthropic before it parses its first job, and a failed check fails the batch before it reserves a reply. The access token is renewed about every 10 minutes during a model call, and a renewal that fails there spends one of the day's replies on that job; the container then runs the check before its next batch, so the retries spend none. The line's `step` names the request that failed, and `action` what to check. Anthropic answers every refused token exchange with "Authentication failed" and gives the reason in the Console, under [Workload identity → History](https://platform.claude.com/keys/workload-identity?tab=history). To run the check again without spending a reply, invoke the responder with an empty batch:
 
    ```bash
    FN=$(aws lambda list-functions \
@@ -179,8 +203,8 @@ aws lambda invoke --function-name "$FN" /dev/stdout
      --payload '{"records":{}}' /dev/stdout
    ```
 
-   A container that has passed the check skips it until a job fails on the sign-in, and logs nothing. The first invocation after a deploy starts a new container. AWS CLI v1 takes the payload without `--cli-binary-format raw-in-base64-out`.
-3. With neither, check that the graph-writer logged `processed` for the event. The graph-writer queues bot jobs on `wos.bot.jobs.v1`.
+   A container that has passed the check skips it until a job fails on the sign-in, and logs only the `batch` line. The first invocation after a deploy starts a new container. AWS CLI v1 takes the payload without `--cli-binary-format raw-in-base64-out`.
+3. With neither, run `just trace <eventId>` for the `@bot` note. A graph-writer `processed` line with `outcome: "graphed"` means the job went to `wos.bot.jobs.v1`, and a responder `batch` line naming the note means the job arrived.
 4. Check that `just list-tokens` shows a `responder` entry.
 
 ### A trip page is out of date
@@ -191,14 +215,17 @@ aws lambda invoke --function-name "$FN" /dev/stdout
    |---|---|
    | `debounced` | The last rebuild was under 45 seconds ago. The trip is marked pending, and `regenerated` with `trigger: "schedule"` follows within about two minutes |
    | `hidden` | The trip was unpublished |
+   | `held` | The trip started with "Publish while live" off and has not ended. The `trip_end` batch publishes it |
+   | `waiting for trip_start` | The trip has no page, and its `trip_start` has not reached the server. The `trip_start` batch builds the first page with every event before it. Look for the `trip_start` in the app's Outbox |
    | `rebuild left pending` | Two rebuilds of the page overlapped. The schedule rebuilds it again within about two minutes |
    | `flush failed` | A scheduled rebuild threw; see [Scheduled rebuilds keep failing](#scheduled-rebuilds-keep-failing) |
    | `Invoke Error`, `Task timed out` | Lambda's lines for a run that threw or ran out of time. For a tick, see [Scheduled rebuilds keep failing](#scheduled-rebuilds-keep-failing). A Kafka batch that keeps failing also leaves a record in the [dead-letter queue](#dead-letter-queue) |
 
 2. With no such lines, check that the graph-writer logged `processed` for the event. The live-publisher sees an event only after the graph-writer has stored it.
 3. Read the ledger row `pk=TRIP#<tripId>`, `sk=PUBLISH`. `lastPublishedAt` is the last rebuild, `pendingSince` is set while a rebuild is due, and `retryAt` is the earliest time of the next scheduled attempt.
-4. Allow for caching: CloudFront keeps `data.json` for 30 seconds and images for up to a year.
-5. Rebuild the page with `just publish --trip <tripId>`.
+4. Read the row `sk=STATE` of the same trip. `visibility: hidden` means the trip was unpublished. `publishWhileLive: false` with neither `endedAt` nor `holdReleasedAt` means it is held until it ends, and `POST /v1/trips/<tripId>/publish` releases it.
+5. Allow for caching: CloudFront keeps `data.json` for 30 seconds and images for up to a year.
+6. Rebuild the page with `just publish --trip <tripId>`.
 
 ### Scheduled rebuilds keep failing
 
@@ -219,7 +246,7 @@ Every minute the schedule invokes the live-publisher, which rebuilds the pages m
    |---|---|---|
    | `flush failed` | The function | The rebuild of one page threw. `err` holds the error, and the tick went on to the next page |
    | `Invoke Error` | Lambda | The run threw outside a page's rebuild, and the function logged nothing about it: the query for pending pages, a marker read or a claim failed, or the function could not read its secrets. The line holds the error. The pages the run did not reach wait for a run that succeeds. A Kafka batch that threw writes the same line, and a batch that keeps failing also leaves a record in `wos-events-dlt` |
-   | `Task timed out` | Lambda | The run used its two minutes, usually on a rebuild from the S3 archive while the graph does not answer |
+   | `Task timed out` | Lambda | The run used its five minutes, usually on a rebuild from the S3 archive while the graph does not answer, or on the `trip_end` batch of a held trip with hundreds of photos. Photos already in the blog bucket are skipped, so the retried batch resumes where the run stopped |
 
 2. For a `flush failed` line, read the marker of its page: the ledger row `pk=TRIP#<tripId>` or `pk=ATLAS`, with `sk=PUBLISH`. `pendingSince` is when the page fell behind, and `retryAt` is the earliest next attempt.
 3. Fix the cause. `/v1/health` shows whether the graph is reachable.

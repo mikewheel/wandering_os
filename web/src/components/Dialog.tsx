@@ -25,6 +25,61 @@ export interface DialogProps {
   children: ReactNode
 }
 
+/** The panels of the open dialogs, in the order they opened. */
+const openPanels: HTMLElement[] = []
+
+/** The inline styles of `<html>` from before the first open dialog locked the page. */
+let unlockedPage: { overflow: string; gutter: string; overscroll: string } | null = null
+
+/**
+ * Registers an open dialog and returns the function that unregisters it.
+ * The first dialog to open locks the page behind, and the last to close
+ * restores it, whatever order they close in: an edit dialog and the
+ * confirmation opened from it can close in one update, the edit dialog's
+ * cleanup first.
+ */
+function registerOpen(panel: HTMLElement): () => void {
+  if (openPanels.length === 0) lockPage()
+  openPanels.push(panel)
+  return () => {
+    const at = openPanels.lastIndexOf(panel)
+    if (at !== -1) openPanels.splice(at, 1)
+    if (openPanels.length === 0) unlockPage()
+  }
+}
+
+/** The dialog that opened last, which is drawn on top, gets the keys. */
+const isOnTop = (panel: HTMLElement): boolean => openPanels[openPanels.length - 1] === panel
+
+// The page behind stays still: wheel, touch and keys move nothing behind the
+// backdrop, and the app's web view has no page to pull down and reload.
+function lockPage(): void {
+  const root = document.documentElement
+  unlockedPage = {
+    overflow: root.style.overflow,
+    gutter: root.style.getPropertyValue('scrollbar-gutter'),
+    overscroll: root.style.getPropertyValue('overscroll-behavior'),
+  }
+  // A scrollbar that takes up width keeps its space, so the page does not
+  // shift sideways when the scrollbar goes.
+  if (window.innerWidth > root.clientWidth) root.style.setProperty('scrollbar-gutter', 'stable')
+  root.style.overflow = 'hidden'
+  // While the page is pinch-zoomed, WebKit lets the web view scroll despite
+  // overflow: hidden, and a pull at the top would reach the app's
+  // pull-to-refresh. WebKit takes the root's overscroll-behavior for the
+  // bounce of that scroll view.
+  root.style.setProperty('overscroll-behavior', 'none')
+}
+
+function unlockPage(): void {
+  if (!unlockedPage) return
+  const root = document.documentElement
+  root.style.overflow = unlockedPage.overflow
+  root.style.setProperty('scrollbar-gutter', unlockedPage.gutter)
+  root.style.setProperty('overscroll-behavior', unlockedPage.overscroll)
+  unlockedPage = null
+}
+
 /**
  * The shell of a modal dialog: a backdrop and a titled panel that keeps
  * keyboard focus inside while it is mounted.
@@ -35,7 +90,9 @@ export interface DialogProps {
  * - Tab and Shift+Tab, with or without Option, cycle through the panel's
  *   controls. The panel moves focus on every press.
  * - Escape calls `onClose`, unless `busy` is set.
- * - The page behind does not scroll while the dialog is open.
+ * - A dialog can open another, such as a confirmation over a form. Tab and
+ *   Escape act on the one that opened last.
+ * - The page behind does not scroll or bounce while any dialog is open.
  * - While `busy` disables the focused control, focus waits on the panel, so
  *   key presses keep reaching the dialog, and returns to the control after.
  * - The backdrop is a child of `<body>`, outside any form or card that opened
@@ -55,6 +112,7 @@ export function Dialog({
   children,
 }: DialogProps) {
   const titleId = useId()
+  const backdropRef = useRef<HTMLDivElement>(null)
   const panelRef = useRef<HTMLDivElement>(null)
   // The control that last had focus, to hand focus back to after `busy`.
   const lastFocusRef = useRef<HTMLElement | null>(null)
@@ -77,29 +135,44 @@ export function Dialog({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  // The page behind stays still: wheel, touch and keys move nothing behind the
-  // backdrop, and the app's web view has no page to pull down and reload.
+  // Locks the page while any dialog is open, and tells the key handler below
+  // which dialog is on top.
   useEffect(() => {
-    const root = document.documentElement
-    const { overflow } = root.style
-    const gutter = root.style.getPropertyValue('scrollbar-gutter')
-    // A scrollbar that takes up width keeps its space, so the page does not
-    // shift sideways when the scrollbar goes.
-    if (window.innerWidth > root.clientWidth) root.style.setProperty('scrollbar-gutter', 'stable')
-    root.style.overflow = 'hidden'
+    const panel = panelRef.current
+    return panel ? registerOpen(panel) : undefined
+  }, [])
+
+  // The backdrop covers the visible part of the page. On a phone the keyboard
+  // and pinch zoom shrink it, which 100dvh does not follow, so the panel would
+  // reach under the keyboard; fitted, the panel scrolls inside what is visible.
+  useEffect(() => {
+    const backdrop = backdropRef.current
+    const viewport = window.visualViewport
+    if (!backdrop || !viewport) return
+    const fit = () => {
+      backdrop.style.setProperty('--viewport-top', `${viewport.offsetTop}px`)
+      backdrop.style.setProperty('--viewport-left', `${viewport.offsetLeft}px`)
+      backdrop.style.setProperty('--viewport-width', `${viewport.width}px`)
+      backdrop.style.setProperty('--viewport-height', `${viewport.height}px`)
+    }
+    fit()
+    viewport.addEventListener('resize', fit)
+    viewport.addEventListener('scroll', fit)
     return () => {
-      root.style.overflow = overflow
-      root.style.setProperty('scrollbar-gutter', gutter)
+      viewport.removeEventListener('resize', fit)
+      viewport.removeEventListener('scroll', fit)
     }
   }, [])
 
   // Tab stays inside; Escape closes. Listening on the document covers a press
   // made while focus is on <body>. Option+Tab is Safari's Tab to buttons and
-  // links; Ctrl+Tab and Cmd+Tab belong to the browser and the system.
+  // links; Ctrl+Tab and Cmd+Tab belong to the browser and the system. A
+  // dialog under another leaves the keys to the one on top, whose listener
+  // runs later.
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const panel = panelRef.current
-      if (!panel || e.defaultPrevented || e.isComposing) return
+      if (!panel || !isOnTop(panel) || e.defaultPrevented || e.isComposing) return
       if (e.key === 'Tab' && !e.ctrlKey && !e.metaKey) {
         e.preventDefault()
         moveFocus(panel, e.shiftKey)
@@ -132,6 +205,7 @@ export function Dialog({
 
   return createPortal(
     <div
+      ref={backdropRef}
       className="composer-backdrop"
       onMouseDown={(e) => {
         // A press on the backdrop would move focus to <body>.

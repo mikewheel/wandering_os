@@ -14,6 +14,12 @@ export const TOPICS = {
 /** Header naming the topic a forwarded record was first consumed from. */
 export const SOURCE_TOPIC_HEADER = 'wos-source-topic'
 
+/** Header carrying the API Gateway request id of the `/v1/produce` call that accepted the event. */
+export const REQUEST_ID_HEADER = 'wos-request-id'
+
+/** Header marking a record that `just replay` re-produced from the archive. Its presence is the mark. */
+export const REPLAY_HEADER = 'wos-replay'
+
 export interface KafkaConfig {
   brokers: string[]
   clientId: string
@@ -79,7 +85,7 @@ export function messageKeyFor(env: Envelope): string {
   return env.eventId
 }
 
-/** Produce envelopes with acks=all; optional headers (e.g. `wos-replay`). */
+/** Produce envelopes with acks=all; optional headers (`wos-request-id`, `wos-replay`). */
 export async function produceEnvelopes(
   producer: Producer,
   topic: string,
@@ -169,4 +175,100 @@ export function decodeKafkaEvent(event: { records: Record<string, RawEsmRecord[]
 /** Parse a decoded record as a canonical envelope; throws on poison (→ retry → DLT). */
 export function parseEnvelopeRecord(record: KafkaRecord): Envelope {
   return envelopeSchema.parse(JSON.parse(record.value))
+}
+
+/** When work on a record started, and the clock to measure against. */
+export interface RecordTiming {
+  /** Epoch milliseconds when work on the record began; adds `tookMs`. */
+  startedAt?: number
+  /** Defaults to `Date.now`. */
+  now?: () => number
+}
+
+/**
+ * The fields a consumer logs for one record: the event's ids, the record's
+ * place in Kafka, `lagMs` since the record was written, `tookMs` since
+ * `timing.startedAt`, the `requestId` of the produce call that accepted the
+ * event and `replay: true` for a replayed record. Without an envelope the ids
+ * come from the record value, so a record that fails validation can still be
+ * named. Reads only the ids from the value, so no coordinates or device
+ * metadata reach the log line. Never throws.
+ */
+export function recordFields(
+  record: KafkaRecord,
+  envelope?: Envelope,
+  timing: RecordTiming = {},
+): Record<string, unknown> {
+  const now = (timing.now ?? Date.now)()
+  const headers = record.headers ?? {}
+  const fields: Record<string, unknown> = {
+    ...idFields(envelope ?? readValue(record.value)),
+    topic: record.topic,
+    partition: record.partition,
+    offset: record.offset,
+  }
+  if (record.timestamp > 0) fields.lagMs = now - record.timestamp
+  if (timing.startedAt !== undefined) fields.tookMs = now - timing.startedAt
+  if (headers[REQUEST_ID_HEADER] !== undefined) fields.requestId = headers[REQUEST_ID_HEADER]
+  if (headers[REPLAY_HEADER] !== undefined) fields.replay = true
+  return fields
+}
+
+/**
+ * The fields for the one line a consumer logs before it works on a batch: the
+ * record count, every event id, one offset span per topic-partition
+ * (`wos.events.v1/3:1339-1341`), the distinct request ids and `replay: true`
+ * when any record was replayed. Values without an event id (live statistics,
+ * invalid JSON) are counted and spanned but have no id to list. Never throws.
+ */
+export function batchFields(records: KafkaRecord[]): Record<string, unknown> {
+  const eventIds: string[] = []
+  const requestIds = new Set<string>()
+  const spans = new Map<string, { first: number; last: number }>()
+  let replay = false
+  for (const record of records) {
+    const { eventId } = idFields(readValue(record.value))
+    if (typeof eventId === 'string') eventIds.push(eventId)
+    const where = `${record.topic}/${record.partition}`
+    const span = spans.get(where)
+    if (span) {
+      span.first = Math.min(span.first, record.offset)
+      span.last = Math.max(span.last, record.offset)
+    } else {
+      spans.set(where, { first: record.offset, last: record.offset })
+    }
+    const headers = record.headers ?? {}
+    if (headers[REQUEST_ID_HEADER] !== undefined) requestIds.add(headers[REQUEST_ID_HEADER])
+    if (headers[REPLAY_HEADER] !== undefined) replay = true
+  }
+  const fields: Record<string, unknown> = {
+    count: records.length,
+    eventIds,
+    spans: [...spans].map(([where, { first, last }]) =>
+      first === last ? `${where}:${first}` : `${where}:${first}-${last}`,
+    ),
+  }
+  if (requestIds.size > 0) fields.requestIds = [...requestIds]
+  if (replay) fields.replay = true
+  return fields
+}
+
+function readValue(value: string): unknown {
+  try {
+    return JSON.parse(value)
+  } catch {
+    return undefined
+  }
+}
+
+/** eventId, seq, type and tripId when `source` has a string eventId; nothing else from it. */
+function idFields(source: unknown): Record<string, unknown> {
+  if (typeof source !== 'object' || source === null) return {}
+  const { eventId, seq, type, tripId } = source as Record<string, unknown>
+  if (typeof eventId !== 'string') return {}
+  const fields: Record<string, unknown> = { eventId }
+  if (typeof seq === 'string') fields.seq = seq
+  if (typeof type === 'string') fields.type = type
+  if (typeof tripId === 'string' || tripId === null) fields.tripId = tripId
+  return fields
 }

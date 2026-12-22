@@ -1,7 +1,9 @@
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb'
 import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb'
 import {
+  REQUEST_ID_HEADER,
   TOPICS,
+  batchFields,
   createDdbRevisionStore,
   createGraphClient,
   createLogger,
@@ -12,10 +14,12 @@ import {
   graphConfigFromEnv,
   kafkaConfigFromEnv,
   produceEnvelopes,
+  recordFields,
   resolveSecretEnv,
   type Envelope,
   type GraphClient,
   type KafkaRecord,
+  type Logger,
 } from '@wos/shared'
 import { ensureGraphRules } from './schema.js'
 import { writeEnvelope, type WriterPorts } from './writer.js'
@@ -23,10 +27,16 @@ import { createDdbWriterLedger } from './ledger.js'
 
 const log = createLogger('graph-writer')
 
+/** The writer's ports, with a bot-job producer that also takes headers for the job's record. */
+export type GraphWriterPorts = Omit<WriterPorts, 'produceBotJob'> & {
+  produceBotJob: (envelope: Envelope, headers?: Record<string, string>) => Promise<void>
+}
+
 export interface HandlerDeps {
-  ports: WriterPorts
+  ports: GraphWriterPorts
   /** Produce records to wos.graphed.v1 once they are in the graph. */
   forward: (records: KafkaRecord[]) => Promise<void>
+  log?: Logger
 }
 
 /**
@@ -42,19 +52,24 @@ export interface HandlerDeps {
  * events are stored. When a record fails, the ones handled before it are
  * still forwarded and the error is rethrown; the ESM retry sees them as
  * duplicates and forwards them again, which the live-publisher tolerates.
+ *
+ * A bot job carries the `wos-request-id` header of the record that asked for it.
  */
 export function createGraphWriterHandler(deps: HandlerDeps) {
+  const logger = deps.log ?? log
   return async (event: unknown): Promise<void> => {
     const records = decodeKafkaEvent(event as Parameters<typeof decodeKafkaEvent>[0])
+    logger.info('batch', batchFields(records))
     const handled: KafkaRecord[] = []
     try {
       for (const record of records) {
-        await writeRecord(record, deps.ports)
+        await writeRecord(record, deps.ports, logger)
         handled.push(record)
       }
     } catch (err) {
+      logger.error('record failed', { ...recordFields(records[handled.length]!), err })
       await deps.forward(handled).catch((forwardErr: unknown) =>
-        log.error('forward after a failed record also failed', { err: forwardErr }),
+        logger.error('forward after a failed record also failed', { err: forwardErr }),
       )
       throw err
     }
@@ -62,7 +77,18 @@ export function createGraphWriterHandler(deps: HandlerDeps) {
   }
 }
 
-async function writeRecord(record: KafkaRecord, ports: WriterPorts): Promise<void> {
+/** Ports for one record: its bot job, if any, carries the record's request id. */
+function portsFor(record: KafkaRecord, ports: GraphWriterPorts): WriterPorts {
+  const requestId = record.headers[REQUEST_ID_HEADER]
+  if (requestId === undefined) return ports
+  return {
+    ...ports,
+    produceBotJob: (envelope) => ports.produceBotJob(envelope, { [REQUEST_ID_HEADER]: requestId }),
+  }
+}
+
+async function writeRecord(record: KafkaRecord, ports: GraphWriterPorts, logger: Logger): Promise<void> {
+  const startedAt = Date.now()
   const parsed: unknown = JSON.parse(record.value)
   if (
     typeof parsed === 'object' &&
@@ -72,15 +98,8 @@ async function writeRecord(record: KafkaRecord, ports: WriterPorts): Promise<voi
     return
   }
   const envelope: Envelope = envelopeSchema.parse(parsed)
-  const outcome = await writeEnvelope(envelope, ports)
-  log.info('processed', {
-    eventId: envelope.eventId,
-    type: envelope.type,
-    tripId: envelope.tripId,
-    outcome,
-    topic: record.topic,
-    offset: record.offset,
-  })
+  const outcome = await writeEnvelope(envelope, portsFor(record, ports))
+  logger.info('processed', { ...recordFields(record, envelope, { startedAt }), outcome })
 }
 
 let cached: HandlerDeps | undefined
@@ -104,9 +123,9 @@ const defaultDeps = async (): Promise<HandlerDeps> => {
         graph,
         ledger: createDdbWriterLedger(ddb, env.WOS_LEDGER_TABLE ?? ''),
         revisions: createDdbRevisionStore(ddb, env.WOS_LEDGER_TABLE ?? ''),
-        produceBotJob: async (envelope) => {
+        produceBotJob: async (envelope, headers) => {
           const producer = await getProducer(kafkaConfigFromEnv(env))
-          await produceEnvelopes(producer, TOPICS.botJobs, [envelope])
+          await produceEnvelopes(producer, TOPICS.botJobs, [envelope], headers)
         },
         log,
       },

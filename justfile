@@ -77,6 +77,10 @@ live-smoke:
 replay *ARGS:
     npx tsx tools/src/replay.ts "$@"
 
+# Follow one event (or produce request, or trip) through the ledger and the logs of every stage
+trace *ARGS:
+    npx tsx tools/src/trace.ts "$@"
+
 # Final-pass publish of a trip to the web bucket (--atlas: rebuild the homepage atlas)
 publish *ARGS:
     npx tsx tools/src/publish.ts "$@"

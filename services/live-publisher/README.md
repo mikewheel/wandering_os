@@ -6,7 +6,7 @@ A Lambda function that keeps a trip's public page current while the trip is happ
 
 ## Entry point
 
-`handler` in [src/handler.ts](src/handler.ts) builds the dependencies. The logic is `createLivePublisherHandler` in [src/live.ts](src/live.ts), which calls `publishTrip` from the [publisher](../publisher/README.md). Scrubbing, photo processing and the file formats all live there.
+`handler` in [src/handler.ts](src/handler.ts) builds the dependencies. The logic is `createLivePublisherHandler` in [src/live.ts](src/live.ts), which calls `publishTrip` from the [publisher](../publisher/README.md). Scrubbing, the processing of photos and voice notes, and the file formats all live there.
 
 The function has two triggers, and the handler tells them apart by the shape of the event. Any other event throws.
 
@@ -17,8 +17,8 @@ The function has two triggers, and the handler tells them apart by the shape of 
 
 | | |
 |---|---|
-| Reads | What the publisher reads, plus debounce markers in the ledger table |
-| Writes | Blog bucket and debounce markers; CloudFront invalidations for deleted photos |
+| Reads | What the publisher reads, plus debounce markers and trip start times in the ledger table |
+| Writes | Blog bucket and debounce markers; CloudFront invalidations for the files of deleted events |
 | On failure | Kafka: batch metadata to the SQS queue `wos-events-dlt`. Schedule: Lambda drops the failed tick, and the next one starts a minute later |
 
 ## Design
@@ -32,9 +32,17 @@ The ledger row `TRIP#<id>` / `PUBLISH` is the trip's marker ([markers.ts](src/ma
 | The trip was rebuilt within the last 45 seconds | Skip the rebuild and mark the trip pending |
 | The batch has a `trip_start` or `trip_end` | Rebuild now |
 | The batch has a `trip_end` | Publish with status `archived` and the end time from the event. The marker keeps the end time for later rebuilds |
-| The batch has an `event_edit` or `event_delete` | Rebuild now. After a delete, also clear the event's photos from CloudFront, which caches them for a year |
+| The batch has an `event_edit` or `event_delete` | Rebuild now. After a delete, also clear the event's photos and voice note from CloudFront, which caches them for a year |
 | The batch has a `stay` | Rebuild now with that stay added. Flink closes the last one when it sees `trip_end`, so it arrives seconds after the final page. The graph-writer forwards the stays it drops too, so `publishTrip` leaves out a stay around a deleted event with coordinates |
-| The trip is hidden | `publishTrip` deletes leftover files and writes nothing; the marker is still updated |
+| The trip is hidden, or held until it ends | `publishTrip` deletes leftover files and writes nothing; the marker is still updated. The log line gives the reason, `hidden` or `held` |
+| No rebuild has started for the trip, and its `trip_start` is in neither the batch nor the ledger | Skip the batch without a marker and log `waiting for trip_start`. The `trip_start` batch builds the first page with every event before it |
+
+### Trips held until they end
+
+A trip whose `trip_start` carried `meta.publishWhileLive: false` is held (PRD §9.3). The function keeps consuming its batches and keeps its marker current, and every rebuild, from a batch or a tick, writes nothing for it.
+
+- **`trip_end`.** The graph-writer stores `endedAt` before it forwards the event, so the `trip_end` batch publishes the whole trip as `archived`, with every photo. On a long trip that is the slowest rebuild, and the function's five-minute timeout is sized for it.
+- **Release.** `POST /v1/trips/{tripId}/publish` ends the hold and runs the final-pass publisher. Later batches keep the page current, as for any live trip.
 
 ### Pending rebuilds
 
@@ -67,17 +75,19 @@ Every write to a marker adds one to its `rev` field. A tick's claim and the mark
 | The claim | `rev` is the value the tick read | Another writer changed the row first, and the tick skips the page |
 | The marker write that ends a rebuild, on a tick or a batch | `rev` is the value the rebuild started from | The page is marked pending again and the log says `rebuild left pending`. A tick gives up its claim in the same write, and the next tick after the window rebuilds the page |
 
+A batch rebuilds without claiming the page, so a tick that finds the page pending can run the same rebuild alongside it. This costs most at the `trip_end` of a held trip whose last fixes were debounced: the batch and the tick both encode every photo of the trip, one of their marker writes is lost, and the next tick rebuilds the trip a third time.
+
 ### Failed rebuilds
 
 A rebuild that throws on a tick is logged as `flush failed`, and the tick goes on to the next page. The page keeps its claim, so the next attempt waits until `retryAt`.
 
-The claim lasts as long as the page has been pending, between one minute and six hours, and at least as long as the invocation can still run. A page that cannot be rebuilt is attempted about 1, 3, 6, 12, 24 … minutes after the skip, with the wait doubling until it reaches six hours.
+The claim lasts as long as the page has been pending, between one minute and six hours, and at least as long as the invocation can still run, which is up to the function's five-minute timeout. A page that cannot be rebuilt is attempted about 1, 6, 12, 24, 48 … minutes after the skip, with the wait doubling until it reaches six hours.
 
 A Kafka batch ignores `retryAt`: the next event for the page rebuilds it and clears the mark.
 
 ### Events outside a trip
 
-A note or photo without a trip id belongs on the homepage map. Its marker is `ATLAS` / `PUBLISH`, with the same fields. A skipped update marks the homepage pending, and the first tick or batch after the window rebuilds it. Edits and deletes are not held back.
+A note, photo or voice note without a trip id belongs on the homepage map. Its marker is `ATLAS` / `PUBLISH`, with the same fields. A skipped update marks the homepage pending, and the first tick or batch after the window rebuilds it. Edits and deletes are not held back.
 
 ### Live statistics
 
@@ -99,7 +109,11 @@ Invocations for different partitions can run at the same time, so the marker kee
 | A batch, the second time after the window, or a batch that bypasses the debounce | Rewrites the same files |
 | A tick, or a tick that starts while a slow one is still running | Finds nothing pending, or finds the page claimed and skips it |
 
-Photos that are already in the blog bucket are skipped, so a rebuild costs little. A skipped batch costs one ledger write. To cut cost further, raise `WOS_DEBOUNCE_SEC` to 300; scheduled rebuilds wait for the same window.
+Photos that are already in the blog bucket are skipped, and so are voice notes that the current `MEDIA_PIPELINE_VERSION` wrote there, so a rebuild costs little. A skipped batch costs one ledger write. To cut cost further, raise `WOS_DEBOUNCE_SEC` to 300; scheduled rebuilds wait for the same window.
+
+### Logs
+
+A Kafka batch logs a `batch` line with the event ids and offset spans of its records before anything is loaded. The lines of each rebuild follow, listed in [OBSERVABILITY.md](../../docs/OBSERVABILITY.md#a-trip-page-is-out-of-date).
 
 ## Configuration
 
@@ -108,10 +122,10 @@ Set in [infra/lib/web-stack.ts](../../infra/lib/web-stack.ts).
 | Variable | Required | Meaning |
 |---|---|---|
 | `WOS_WEB_BUCKET` | Yes | Blog bucket |
-| `WOS_ASSETS_BUCKET` | Yes | Original photos |
+| `WOS_ASSETS_BUCKET` | Yes | Original photos and voice notes |
 | `WOS_ZONES_TABLE` | Yes | Privacy zones table |
-| `WOS_LEDGER_TABLE` | Yes | Debounce markers, trip visibility, edits and deletes |
-| `WOS_DISTRIBUTION_ID` | Yes | CloudFront distribution to clear deleted photos from |
+| `WOS_LEDGER_TABLE` | Yes | Debounce markers, trip visibility, holds and start times, edits and deletes |
+| `WOS_DISTRIBUTION_ID` | Yes | CloudFront distribution to clear the files of deleted events from |
 | `WOS_ARCHIVE_BUCKET` | This or the graph | Event archive |
 | `WOS_GRAPH_SECRET_ARN` | This or the archive | Secret with the AuraDB address and credentials |
 | `WOS_GRAPH_MODE` | No | `aura` (default) or `neptune` |
@@ -128,10 +142,12 @@ npm test --workspace services/live-publisher
 | Test | Covers |
 |---|---|
 | [test/duplicate.test.ts](test/duplicate.test.ts) | Redelivered batches |
+| [test/logs.test.ts](test/logs.test.ts) | The `batch` line |
 | [test/schedule.test.ts](test/schedule.test.ts) | Ticks: duplicates, a tick and a batch on one page, failed rebuilds, unknown events |
 | [test/debounce.test.ts](test/debounce.test.ts) | The timing rules and the pending mark |
 | [test/conflict.test.ts](test/conflict.test.ts) | A marker that changes while its page is rebuilt |
 | [test/atlas.test.ts](test/atlas.test.ts) | Events outside a trip |
 | [test/hidden.test.ts](test/hidden.test.ts) | Taken-down trips |
+| [test/held.test.ts](test/held.test.ts) | Trips held until they end, and batches that arrive before `trip_start` |
 | [test/revisions.test.ts](test/revisions.test.ts) | Edits and deletes |
 | [test/stays.test.ts](test/stays.test.ts) | Stays |

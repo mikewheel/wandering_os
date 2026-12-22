@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest'
-import type { Envelope, GraphClient } from '@wos/shared'
+import {
+  createMemoryRevisionStore,
+  type Envelope,
+  type GraphClient,
+  type WithheldReason,
+} from '@wos/shared'
 import { atlasSchema, type PublishedAsset } from '../src/schema.js'
 import {
   createArchiveStraySource,
@@ -218,6 +223,76 @@ describe('publishAtlasStrays (PRD §9.7)', () => {
     expect(atlas.strays[0]!.thumb).toBe(`assets/${eid(7)}.thumb.jpg`)
   })
 
+  it('publishes stray voice notes under atlas/assets/ with their file', async () => {
+    const calls: string[][] = []
+    const ports = strayPorts(
+      [
+        makeEnvelope({
+          eventId: eid(7), type: 'audio', tripId: null, text: 'Sound of rain', createdAt: at(60),
+          meta: { s3Key: 'assets/rain.m4a', transcript: 'rain on the tent' },
+        }),
+        makeEnvelope({ eventId: eid(8), type: 'audio', tripId: null, createdAt: at(120), meta: { s3Key: 'assets/bad.m4a' } }),
+      ],
+      {
+        assets: {
+          publishPhoto: async () => null,
+          async publishMedia(dir, eventId, s3Key, kind) {
+            calls.push([dir, eventId, s3Key, kind])
+            if (eventId !== eid(7)) return null // a file that cannot be cleaned
+            return { media: { kind: 'audio', src: `assets/${eventId}.m4a`, durationSec: 3.1 }, poster: null }
+          },
+        },
+      },
+    )
+    await publishAtlasStrays(ports)
+    expect(calls).toEqual([
+      [ATLAS_ASSET_DIR, eid(7), 'assets/rain.m4a', 'audio'],
+      [ATLAS_ASSET_DIR, eid(8), 'assets/bad.m4a', 'audio'],
+    ])
+    const atlas = atlasSchema.parse(ports.writer.files.get(ATLAS_KEY))
+    expect(atlas.strays[0]).toMatchObject({
+      text: 'Sound of rain',
+      asset: null,
+      thumb: null,
+      media: { kind: 'audio', src: `assets/${eid(7)}.m4a`, durationSec: 3.1 },
+    })
+    expect(atlas.strays[1]).not.toHaveProperty('media')
+  })
+
+  it('cleans each stray voice note once, however often the strays are rebuilt', async () => {
+    const revisions = createMemoryRevisionStore()
+    const calls: string[] = []
+    const ports = strayPorts(
+      [
+        strayNote(1),
+        makeEnvelope({ eventId: eid(7), type: 'audio', tripId: null, createdAt: at(120), meta: { s3Key: 'assets/rain.m4a' } }),
+      ],
+      {
+        loadRevisions: (tripId) => revisions.list(tripId),
+        assets: {
+          publishPhoto: async () => null,
+          async publishMedia(_dir, eventId) {
+            calls.push(eventId)
+            // an edit lands while the file is cleaned, so the strays are built again
+            await revisions.record(
+              makeEnvelope({
+                eventId: eid(801), type: 'event_edit', tripId: null, text: 'edited', createdAt: at(1000),
+                meta: { targetEventId: eid(1) },
+              }),
+            )
+            return { media: { kind: 'audio', src: `assets/${eventId}.m4a`, durationSec: 3.1 }, poster: null }
+          },
+        },
+      },
+    )
+    await publishAtlasStrays(ports)
+
+    expect(calls).toEqual([eid(7)])
+    const atlas = atlasSchema.parse(ports.writer.files.get(ATLAS_KEY))
+    expect(atlas.strays.map((stray) => stray.text)).toEqual(['edited', null])
+    expect(atlas.strays[1]!.media).toEqual({ kind: 'audio', src: `assets/${eid(7)}.m4a`, durationSec: 3.1 })
+  })
+
   it('truncates stray text to the excerpt budget', async () => {
     const ports = strayPorts([strayNote(1, { text: 'y'.repeat(500) })])
     await publishAtlasStrays(ports)
@@ -321,6 +396,7 @@ describe('publishAtlasStrays creating atlas/data.json fresh seeds the trips half
 // ---------------------------------------------------------------------------
 
 describe('rebuildAtlas (CLI backfill)', () => {
+  const withheld: Record<string, WithheldReason> = { 'test-hidden': 'hidden', 'test-held': 'held' }
   const world = () => {
     const envelopes = [
       makeEnvelope({ eventId: eid(10), type: 'trip_start', tripId: 'test-a', text: 'A · Jul 2026', createdAt: at(0) }),
@@ -328,6 +404,8 @@ describe('rebuildAtlas (CLI backfill)', () => {
       makeEnvelope({ eventId: eid(12), type: 'note', tripId: 'test-a', text: 'inside', createdAt: at(40) }),
       makeEnvelope({ eventId: eid(13), type: 'trip_start', tripId: 'test-hidden', text: 'H · Jul 2026', createdAt: at(100) }),
       makeEnvelope({ eventId: eid(14), type: 'location_stream', tripId: 'test-empty', createdAt: at(50), meta: { lat: 1, lon: 2 } }),
+      makeEnvelope({ eventId: eid(15), type: 'trip_start', tripId: 'test-held', text: 'L · Jul 2026', createdAt: at(200), meta: { publishWhileLive: false } }),
+      makeEnvelope({ eventId: eid(16), type: 'note', tripId: 'test-held', text: 'held', createdAt: at(210) }),
       strayNote(1),
     ]
     const reader = memoryReader(envelopes)
@@ -346,12 +424,12 @@ describe('rebuildAtlas (CLI backfill)', () => {
         loadZones: async () => [],
         assets: { publishPhoto: async () => null },
         writer,
-        isTripHidden: async (tripId: string) => tripId === 'test-hidden',
+        withheldReason: async (tripId: string) => withheld[tripId] ?? null,
       },
     }
   }
 
-  it('rebuilds every visible trip + all strays; hidden and empty trips are skipped', async () => {
+  it('rebuilds every visible trip + all strays; hidden, held and empty trips are skipped', async () => {
     const { ports, writer } = world()
     const result = await rebuildAtlas(ports)
     expect(result).toEqual({ trips: 1, strays: 1 })
@@ -362,7 +440,7 @@ describe('rebuildAtlas (CLI backfill)', () => {
 
   it('a failing visibility read fails the rebuild — never silently all-visible', async () => {
     const { ports } = world()
-    ports.isTripHidden = async () => {
+    ports.withheldReason = async () => {
       throw new Error('ledger read throttled')
     }
     await expect(rebuildAtlas(ports)).rejects.toThrow('ledger read throttled')

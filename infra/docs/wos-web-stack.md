@@ -14,7 +14,7 @@ Serves `https://travel.michaelwheeler.ai`: the web viewer, the published trip fi
 | `WebAcl` | WAF | Rate limit on `/mcp`, about $6 a month |
 | `BlogAlias` | Route 53 | The domain's alias record, when `domainReady=true` |
 | `PublisherFn` | Lambda, 1536 MB, 5 min | Full publish of one trip |
-| `LivePublisherFn` | Lambda, 1536 MB, 2 min | Updates pages as events arrive |
+| `LivePublisherFn` | Lambda, 1536 MB, 5 min | Updates pages as events arrive. Five minutes covers the `trip_end` run of a trip held until it ends, which encodes all of its photos |
 | `PendingRebuildSchedule` | EventBridge rule, every minute | Invokes `LivePublisherFn` with `{"wos":"flush-pending"}` to rebuild pages its debounce left pending |
 | `OffsetLagAlarm` | CloudWatch | Live-publisher lag above 1000 for 30 minutes |
 
@@ -24,7 +24,7 @@ Serves `https://travel.michaelwheeler.ai`: the web viewer, the published trip fi
 | --- | --- |
 | root | `web-deploy.yml`: the viewer build |
 | `trips/<tripId>/` and `trips/index.json` | the publishers |
-| `atlas/` | the publishers: data and photos for the homepage map |
+| `atlas/` | the publishers: data, photos and voice notes for the homepage map |
 
 ## CloudFront paths
 
@@ -66,7 +66,7 @@ One rule, `mcp-rate-per-ip`, blocks an IP that sends more than 300 requests in 5
 | --- | --- | --- |
 | Source | [services/live-publisher](../../services/live-publisher/README.md) | [services/publisher](../../services/publisher/README.md) |
 | Started by | Kafka: `wos.graphed.v1` (group `wos-live-publisher-graphed`), where the graph-writer forwards each record once stored. `PendingRebuildSchedule`: every minute | `POST /v1/trips/{tripId}/publish`. `just publish` runs the same code on your machine. |
-| Writes | Pages of trips that received events, at most every 45 s per trip | Every file of one trip |
+| Writes | Pages of trips that received events, at most every 45 s per trip. A trip held until it ends gets its first page from its `trip_end` batch | Every file of one trip |
 
 Both read trips from the graph and fall back to the S3 archive. In Neptune mode they read only the archive. `just publish` therefore works while the graph is down, but live updates wait for it, because the graph-writer forwards nothing it could not store.
 
