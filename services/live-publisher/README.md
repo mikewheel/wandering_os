@@ -12,7 +12,7 @@ The function has two triggers, and the handler tells them apart by the shape of 
 
 | Trigger | Event | Work |
 |---|---|---|
-| Kafka | A batch from `wos.graphed.v1`, group `wos-live-publisher-graphed`: each `wos.events.v1` and `wos.derived.v1` record (events, Flink stays and live statistics), forwarded by the [graph-writer](../graph-writer/README.md) once it is stored | Rebuild the pages the batch touches, or mark them pending inside the debounce window |
+| Kafka | A batch from `wos.graphed.v1`, group `wos-live-publisher-graphed`: each `wos.events.v1` and `wos.derived.v1` record (events, Flink stays and live statistics), forwarded by the [graph-writer](../graph-writer/README.md) once it is stored, and each `trip_delete` before the graph-writer writes its batch | Rebuild the pages the batch touches, or mark them pending inside the debounce window |
 | Schedule | `{"wos":"flush-pending"}`, the constant input of the EventBridge rule `PendingRebuildSchedule`, every minute. One such invocation is a tick | Rebuild the pending pages whose window has passed |
 
 | | |
@@ -34,7 +34,7 @@ The ledger row `TRIP#<id>` / `PUBLISH` is the trip's marker ([markers.ts](src/ma
 | The batch has a `trip_end` | Publish with status `archived` and the end time from the event. The marker keeps the end time for later rebuilds |
 | The batch has an `event_edit` or `event_delete` | Rebuild now. After a delete, also clear the event's files from CloudFront, which caches them for a year: a photo, a voice note, or a video and its poster. The delete of a question to `@bot` takes its replies off the page too, also while the graph still holds them |
 | The batch has a `stay` | Rebuild now with that stay added. Flink closes the last one when it sees `trip_end`, so it arrives seconds after the final page. The graph-writer forwards the stays it drops too, so `publishTrip` leaves out a stay around a deleted event with coordinates |
-| The batch has a `trip_delete` | Rebuild now. The graph-writer has recorded the trip's tombstone, which withholds the trip as `deleted`, so `publishTrip` deletes `trips/<id>/*` and removes the trip from `trips/index.json` and `atlas/data.json`. Then one invalidation of `/trips/<id>/*` with the reference `trip-delete-<tripId>` clears the trip's files from CloudFront |
+| The batch has a `trip_delete` | Rebuild now. The graph-writer forwards a `trip_delete` before it writes its batch, after storing the trip's tombstone, so it arrives while the graph is unreachable too. The tombstone withholds the trip as `deleted`, so `publishTrip` deletes `trips/<id>/*` and removes the trip from `trips/index.json` and `atlas/data.json` without reading the graph. Then one invalidation of `/trips/<id>/*` with the reference `trip-delete-<tripId>` clears the trip's files from CloudFront |
 | The trip is hidden, held until it ends, or deleted | `publishTrip` deletes leftover files and writes nothing; the marker is still updated. The log line gives the reason, `hidden`, `held` or `deleted` |
 | No rebuild has started for the trip, and its `trip_start` is in neither the batch nor the ledger | Skip the batch without a marker and log `waiting for trip_start`. The `trip_start` batch builds the first page with every event before it. A batch with a `trip_delete` is never skipped, because the final-pass publisher can have built a page the function has no marker for |
 
@@ -109,7 +109,7 @@ Invocations for different partitions can run at the same time, so the marker kee
 | A batch, the second time inside the window | Skipped and marked pending. A tick rewrites the same files once |
 | A batch, the second time after the window, or a batch that bypasses the debounce | Rewrites the same files |
 | A tick, or a tick that starts while a slow one is still running | Finds nothing pending, or finds the page claimed and skips it |
-| A `trip_delete` | The takedown finds nothing left. CloudFront answers the invalidation with the one it made for the same reference |
+| A `trip_delete` | The takedown finds nothing left. CloudFront answers the invalidation with the one it made for the same reference. While the graph is unreachable, every retry of the graph-writer's batch forwards the `trip_delete` again, with the same result |
 
 Photos that are already in the blog bucket are skipped, and so are voice notes and videos that the current `MEDIA_PIPELINE_VERSION` wrote there, so a rebuild costs little. A file the cleaner refuses, such as an HEVC video, is downloaded and refused again at every rebuild of its page, up to 100 MB read from S3 inside the region each time, until the event is deleted. A skipped batch costs one ledger write. To cut cost further, raise `WOS_DEBOUNCE_SEC` to 300; scheduled rebuilds wait for the same window.
 
@@ -153,4 +153,5 @@ npm test --workspace services/live-publisher
 | [test/held.test.ts](test/held.test.ts) | Trips held until they end, and batches that arrive before `trip_start` |
 | [test/revisions.test.ts](test/revisions.test.ts) | Edits and deletes, and the replies to a deleted question on a trip page and the atlas |
 | [test/trip-delete.test.ts](test/trip-delete.test.ts) | Deleted trips: duplicates, the takedown inside the window with the trip's voice notes and videos, later records and a pending page on a tick |
+| [test/trip-delete-graph-down.test.ts](test/trip-delete-graph-down.test.ts) | A `trip_delete` that the graph-writer forwards from a batch the graph refuses, on every retry, takes the page down. Every takedown sends CloudFront the same request, which makes one invalidation |
 | [test/stays.test.ts](test/stays.test.ts) | Stays |
