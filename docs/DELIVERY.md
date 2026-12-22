@@ -120,6 +120,8 @@ Revert the commit, merge the revert and dispatch the same deploy workflow.
 
 CloudFormation undoes a stack update by itself when the update fails partway.
 
+Reverting a Flink version upgrade, the runtime in [flink-stack.ts](../infra/lib/flink-stack.ts) together with the JAR, also changes the first start. Managed Flink cannot restore a snapshot that a newer Flink version wrote, and `just live-up` and the app's switch start from the newest snapshot. Start the application once with `aws kinesisanalyticsv2 start-application`, from a snapshot taken before the upgrade or without state; [MAJOR_UPGRADES_PLAN.md](plans/MAJOR_UPGRADES_PLAN.md#rollback) covers the choice.
+
 ## 6. Deploying from a laptop
 
 Use `just bootstrap-deploy-backend`. It checks the AWS account and reuses the broker address stored in SSM, which a plain `cdk deploy` does not.
