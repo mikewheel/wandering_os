@@ -1,16 +1,19 @@
 %%{init: {"flowchart": {"defaultRenderer": "elk", "curve": "stepAfter"}} }%%
 flowchart TB
 %% Twin of Lucid "WOS C4-3 Stacks - Bus API Graph Flink (v2)" page 2 (stack-api), document 69e080f4-2a6e-4cf2-bd0f-838216f4ec28.
-%% Six panels, one per route family, match the Lucid containers.
+%% Six panels, one per route family, match the Lucid containers. UploadsFn and the upload
+%% link in panel 1 are not in Lucid yet.
 %% logos:* has no Managed Flink icon, so the Flink app uses the Kinesis logo; Lucid uses
 %% the Managed Service for Apache Flink icon.
 %% Render with: see docs/diagrams/README.md
 
-  subgraph p1["1. Produce: app -> API GW -> ProduceFn -> assets + ledger + Kafka"]
+  subgraph p1["1. Produce + uploads: app -> API GW -> ProduceFn -> assets + ledger + Kafka; a file over 4 MB reaches S3 through a link from UploadsFn"]
     direction LR
     ios1@{ icon: "logos:apple", form: "square", label: "iOS capture app", h: 48 }
     apigw1@{ icon: "logos:aws-api-gateway", form: "square", label: "wos-api (HTTP API)", h: 48 }
     produce@{ icon: "logos:aws-lambda", form: "square", label: "ProduceFn (29 s / 1 GB)", h: 48 }
+    uploads@{ icon: "logos:aws-lambda", form: "square", label: "UploadsFn (owner-only)", h: 48 }
+    link1["upload link<br>one file, one hour"]
     tokens@{ icon: "logos:aws-systems-manager", form: "square", label: "/wos/tokens (sha256)", h: 48 }
     assets@{ icon: "logos:aws-s3", form: "square", label: "assets bucket", h: 48 }
     ledger@{ icon: "logos:aws-dynamodb", form: "square", label: "ledger table", h: 48 }
@@ -68,14 +71,18 @@ flowchart TB
     depalarm@{ icon: "logos:aws-cloudwatch", form: "square", label: "DependencyAlarm (email)", h: 48 }
   end
 
-  legend["Legend<br>AWS icon = resource in this stack or WosCoreStack (label names the stack otherwise)<br>Dark box = Kafka topic on Confluent Cloud<br>Logo image = external product (Apple = iOS app)<br>Dashed arrow = auth or certificate wiring"]
+  legend["Legend<br>AWS icon = resource in this stack or WosCoreStack (label names the stack otherwise)<br>Dark box = Kafka topic on Confluent Cloud<br>Yellow box = presigned S3 link, returned to the client<br>Logo image = external product (Apple = iOS app)<br>Dashed arrow = auth or certificate wiring"]
 
-  ios1 -- "POST /v1/produce (bearer)" --> apigw1
-  apigw1 -- "invokes" --> produce
-  produce -- "blob" --> assets
+  ios1 -- "POST /v1/produce, POST /v1/uploads (bearer)" --> apigw1
+  apigw1 -- "POST /v1/produce" --> produce
+  apigw1 -- "POST /v1/uploads" --> uploads
+  produce -- "file part, or copy from uploads/" --> assets
   produce -- "receipt" --> ledger
   produce -- "envelope (SASL at cold start)" --> topic1
   produce -. "verifies token" .-> tokens
+  uploads -. "verifies owner token" .-> tokens
+  uploads -. "signs (s3:PutObject on uploads/*)" .-> link1
+  link1 -- "client PUTs a file over 4 MB to uploads/" --> assets
 
   ios2 -- "bearer token" --> apigw2
   apigw2 -- "GET /v1/consume" --> consume
@@ -124,4 +131,5 @@ flowchart TB
   style p6 fill:#FFFFFF,stroke:#232F3E,stroke-width:2px
   style kafka6 fill:#231F20,stroke:#111111,stroke-width:2px,color:#FFFFFF
   style topic1 fill:#231F20,stroke:#111111,stroke-width:2px,color:#FFFFFF
+  style link1 fill:#FFF9C4,stroke:#C9A227,stroke-width:2px
   style legend fill:#FFFFFF,stroke:#232F3E,stroke-width:1px

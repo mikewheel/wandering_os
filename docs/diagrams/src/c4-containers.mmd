@@ -2,6 +2,7 @@
 %% Containers (C4 level 2) as four numbered left-to-right flow panels.
 %% Red edges = Kafka produce/consume (label = consumer group). Dashed = live trips only.
 %% Kafka topics repeat across panels (same topic, drawn per panel like the Lucid page).
+%% The uploads/ wording on the assets bucket and on the arrow into it is not in Lucid yet.
 %% Render: see docs/diagrams/README.md
 %%{init: {"flowchart": {"defaultRenderer": "elk", "curve": "stepAfter"}} }%%
 flowchart LR
@@ -46,7 +47,7 @@ flowchart LR
         c_apigw@{ icon: "logos:aws-api-gateway", form: "square", label: "wos-api", pos: "b" }
         c_produce@{ icon: "logos:aws-lambda", form: "square", label: "ProduceFn", pos: "b" }
         c_tevents@{ icon: "logos:kafka-icon", form: "square", label: "wos.events.v1", pos: "b" }
-        c_assets@{ icon: "logos:aws-s3", form: "square", label: "assets bucket (blobs)", pos: "b" }
+        c_assets@{ icon: "logos:aws-s3", form: "square", label: "assets bucket (blobs; uploads/ takes presigned PUTs)", pos: "b" }
         c_ledger@{ icon: "logos:aws-dynamodb", form: "square", label: "ledger table", pos: "b" }
     end
 
@@ -61,7 +62,7 @@ flowchart LR
     c_ios -->|"POST /v1/produce"| c_apigw
     c_apigw --> c_produce
     c_produce -->|"envelope (key = tripId)"| c_tevents
-    c_produce -->|"blob -> meta.s3Key"| c_assets
+    c_produce -->|"file part, or copy from uploads/ -> meta.s3Key"| c_assets
     c_produce -->|"seq + status"| c_ledger
 
     %% 2. Consumer fan-out
