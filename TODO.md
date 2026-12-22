@@ -85,10 +85,7 @@ Open work in priority order: sections first, then items within each section. Eac
 
 1. **Major upgrades** · Claude. Node 22 on Lambda reaches end of life in April 2027. Plan: [MAJOR_UPGRADES_PLAN.md](docs/plans/MAJOR_UPGRADES_PLAN.md).
 2. **A CloudWatch dashboard and request tracing** · Claude. Alarms already email on failures.
-3. **Update the Lucid originals of the diagrams** · Claude. Match them to the Mermaid versions in [docs/diagrams/src](docs/diagrams/src). Pages that still differ:
-   - Components or arrows: Core and CI page 1 (`stack-core`, which still shows the alert email as unconfirmed), Bus API Graph Flink page 2 (`stack-api`, no dependency-check panel), Data Story page 3 (`story-graph-shapes`), Observability (seven alarms, no `DependencyAlarm`) and Test Map (older test lists).
-   - Wording only: `stack-flink`, `stack-dns`, `story-fanout`, `delivery-ops` and `iam-tokens`.
-4. **Self-hosted Kafka** (`kafkaMode=selfhost`) · Decide. Specified in the PRD; the code throws an error. The Basic cluster costs $1 to $8 a month, so there is little to save.
+3. **Self-hosted Kafka** (`kafkaMode=selfhost`) · Decide. Specified in the PRD; the code throws an error. The Basic cluster costs $1 to $8 a month, so there is little to save.
 
 ## Look and feel
 
@@ -104,15 +101,29 @@ Open work in priority order: sections first, then items within each section. Eac
 1. **Identity-provider sign-in** · Decide. Plan: [AUTH_IDP_PLAN.md](docs/plans/AUTH_IDP_PLAN.md).
 2. **Native OIDC resources for CI** · Decide. Plan: [CI_OIDC_NATIVE_MIGRATION.md](docs/plans/CI_OIDC_NATIVE_MIGRATION.md).
 3. **Ideas from PRD §14** · Decide. Comments, inReach tracking, GPX export, offline maps.
-4. **setup-gradle v6** · Decide. `flink-ci.yml` and `flink-deploy.yml` use `gradle/actions/setup-gradle@v5`, which runs on Node 24 but has had no release since February 2026. v6 moves its caching to a proprietary component under Gradle's Terms of Use, free for public repos.
-   1. Stay on v5: caching as before, MIT licensed, but no fixes are coming.
-   2. v6 with its default caching: the maintained version; using it accepts Gradle's terms.
-   3. v6 with `cache-provider: basic`: MIT licensed; it caches `~/.gradle/caches` and `~/.gradle/wrapper` with `actions/cache` in place of the action's own caching.
+4. **setup-gradle v6** · Decide. `flink-ci.yml` and `flink-deploy.yml` use `gradle/actions/setup-gradle@v5`, which runs on Node 24 but has had no release since February 2026. Finished when both workflows use the chosen version and `flink-ci` passes.
+
+   Background:
+   - **setup-gradle** installs Gradle in a GitHub Actions job and caches its downloads between runs, so the Flink build doesn't fetch its dependencies again each time.
+   - **v6's default caching** is a proprietary component under Gradle's Terms of Use, free for public repos. v5, and v6's `basic` cache provider, are MIT licensed.
+
+   Options:
+   1. **Stay on v5.**
+      - Pros: caching as before, under the MIT license.
+      - Cons: no fixes are coming, so a change to the runners can break it with no release to move to.
+   2. **v6 with its default caching.**
+      - Pros: the maintained version, with its full caching.
+      - Cons: using it accepts Gradle's Terms of Use, which Gradle can change.
+   3. **v6 with `cache-provider: basic`.** It caches `~/.gradle/caches` and `~/.gradle/wrapper` with `actions/cache` in place of the action's own caching.
+      - Pros: the maintained version, under the MIT license.
+      - Cons: a plainer cache with no cleanup, so it can grow larger and slower to restore than the default.
+
+   Recommended: option 3, because it keeps a maintained action without new terms, and the Flink build is one project, where a plainer cache costs little.
 
 ## Done recently
 
 - 2026-12-22 · Every action in the workflows runs on Node 24: `setup-node` v7, `setup-java` v6, `configure-aws-credentials` v6 and `setup-gradle` v5
-- 2026-12-22 · The Lucid copies of `stack-ci` and `delivery-ci` match their Mermaid files, including the Confluent deploy path and the deploy role's state grants
+- 2026-12-22 · Every Lucid diagram page matches its Mermaid file, including the Confluent deploy path, the dependency-check panel and the eight alarms. Each `.mmd` file's first comment names its Lucid document by title and id
 - 2026-12-22 · The Kafka cluster's Terraform runs from GitHub Actions (`confluent-deploy.yml`), signed in to Confluent as the project's identity pool from cloud-account-foundry; no Confluent key is stored
 - 2026-12-21 · Pages and the homepage no longer miss the newest event: the live-publisher reads `wos.graphed.v1`, which the graph-writer fills after each write, and a replay needs no republish
 - 2026-12-21 · Packages updated, including sharp 0.35 for its security fixes

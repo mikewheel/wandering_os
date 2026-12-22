@@ -1,12 +1,10 @@
 %%{init: {"flowchart": {"defaultRenderer": "elk", "curve": "stepAfter"}} }%%
 flowchart TB
-%% Twin of Lucid "WOS stacks-pipeline" v2, page 2 (stack-api).
-%% Panels 1-5, one per route family, match the Lucid containers. Panel 6 is not in Lucid yet.
+%% Twin of Lucid "WOS C4-3 Stacks - Bus API Graph Flink (v2)" page 2 (stack-api), document 69e080f4-2a6e-4cf2-bd0f-838216f4ec28.
+%% Six panels, one per route family, match the Lucid containers.
+%% logos:* has no Managed Flink icon, so the Flink app uses the Kinesis logo; Lucid uses
+%% the Managed Service for Apache Flink icon.
 %% Render with: see docs/diagrams/README.md
-%% Both twins carry the first five panels; panels 4 (LiveFn, PR #51) + 5 (TripsFn, PR #56)
-%% were mirrored into Lucid page 2 on 2026-07-06 (there the iOS app + MSF app are
-%% labelled boxes — the Lucid API can't set the Apple image fill or load the
-%% MSF/Kinesis icon; everything else uses the same AWS icons as in Mermaid).
 
   subgraph p1["1. Produce: app -> API GW -> ProduceFn -> assets + ledger + Kafka"]
     direction LR
