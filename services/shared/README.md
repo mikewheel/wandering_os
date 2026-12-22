@@ -78,7 +78,7 @@ A client that sent a file to S3 ahead of its event names the file in one more to
 | Changes to an earlier event | `event_edit`, `event_delete` |
 | Created by the server | `stay` (a detected stop, from Flink), `bot_reply` (the answer to an `@bot` message) |
 
-`workout` is reserved. Every consumer handles it, and no client sends it. Emitting it needs a client change only, starting in [EventKind.swift](../../app/BasicEventProducer/Models/EventKind.swift).
+The iOS app sends `workout` for the Apple Watch workouts it imports during a trip ([PRD §4.12](../../docs/PRD.md)). The ids of a workout and of its route fixes come from `uuidFromSha256` over the workout's HealthKit UUID, so they are version-8 UUIDs. [ids.test.ts](test/ids.test.ts) pins the vectors that `WorkoutIdentityTests` in the app also checks.
 
 ### Edits and deletes
 

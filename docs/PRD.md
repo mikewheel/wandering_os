@@ -159,7 +159,7 @@ wandering-os/
 }
 ```
 
-`workout` is **reserved — no producer emits it yet** (it lives in `CANONICAL_TYPES`, `services/shared/src/schema.ts`, so consumers and the publisher whitelist already handle it).
+`workout` events come from the Apple Watch workouts the app imports (§4.12). They carry no coordinates, so the graph places each one by its `AT` fix.
 
 **Edits and deletes.** `event_edit` replaces the text of the event named in `meta.targetEventId`; `event_delete` removes that event from the graph and every public surface. Both are ordinary events: archived, replayed, idempotent, and accepted before their target arrives. The newest edit wins by `createdAt`, then `seq`, and a delete is final. The archive keeps the original. A trip cannot lose its `trip_start` or `trip_end`, and time and place cannot be edited. Deleting an event with coordinates also removes every stay whose start and exact end enclose its capture time, because Flink computed the stay from it; the ledger keeps that time, so a stay that arrives later is dropped as well. `services/shared/README.md` has the table of types.
 
@@ -176,13 +176,13 @@ Every node gets `:Event` **plus a modality label**, plus cross-cutting labels wh
 | | `:Imported` — retro-imported or backdated provenance |
 | | `:Derived` — system-generated (Flink stays, WB-9 chapters) |
 
-The `type` property is retained verbatim for exactness; labels exist for query ergonomics (`MATCH (p:Photo:Geo)`). Examples: a live stream tick = `:Event:Location:Geo`; a geotagged 2019 photo = `:Event:Photo:Geo:Imported`; a Flink dwell = `:Event:Stay:Geo:Derived`; a note captured with **Include Location** (§4.10) = `:Event:Note:Geo`. Any content event may carry its own fix in `meta` and become `:Geo` — coordinates in meta make it a track member like any location tick (`workout` set the precedent, §3.2 reserved types).
+The `type` property is retained verbatim for exactness; labels exist for query ergonomics (`MATCH (p:Photo:Geo)`). Examples: a live stream tick = `:Event:Location:Geo`; a geotagged 2019 photo = `:Event:Photo:Geo:Imported`; a Flink dwell = `:Event:Stay:Geo:Derived`; a note captured with **Include Location** (§4.10) = `:Event:Note:Geo`. Any content event may carry its own fix in `meta` and become `:Geo` — coordinates in meta make it a track member like any location tick.
 
 **Terminology note:** the GNSS term of art for a position sample is, ironically, a *fix*; GPX vocabulary calls recorded samples *trackpoints* and deliberate marks *waypoints*. We adopt `:Geo` as the explicit membership label and name the spatial chain **`TRACK`** — which also makes GPX export a trivial future MCP tool.
 
 ### 3.4 Identifiers, ordering, bot trigger
 
-Client `eventId` = UUIDv4 (dedupe only). Server assigns a **ULID** `seq` at receipt (Inbox cursors, tie-breaking). Ordering and graph placement use device `createdAt` (tenet 6). **Bot trigger:** any inbound event whose `text` starts with `@bot` (case-insensitive), never fired by `type = bot_reply`.
+Client `eventId` = UUIDv4 (dedupe only), except for an imported Apple Watch workout and its route fixes: their ids derive from the workout's HealthKit UUID through `uuidFromSha256` (version 8, §4.12), so reading a workout again repeats them. Server assigns a **ULID** `seq` at receipt (Inbox cursors, tie-breaking). Ordering and graph placement use device `createdAt` (tenet 6). **Bot trigger:** any inbound event whose `text` starts with `@bot` (case-insensitive), never fired by `type = bot_reply`.
 
 ---
 
@@ -256,7 +256,7 @@ New tab: WKWebView loading the trip's published URL — **byte-identical to what
 
 ### 4.8 Deploying to the device (`tools/flash.sh`)
 
-One-time prerequisites: (1) Xcode signed into the Apple ID, team selected under Signing & Capabilities, unique bundle id; (2) iPhone: Settings → Privacy & Security → **Developer Mode** on (reboots); (3) plug in via USB, "Trust This Computer". **Strong recommendation: the paid Apple Developer Program ($99/yr).** A free personal team's provisioning profile **expires after 7 days** — the app stops launching mid-trip until re-flashed — and caps you at 3 sideloaded apps. Paid = 1-year profiles.
+One-time prerequisites: (1) Xcode signed into the Apple ID, team selected under Signing & Capabilities, unique bundle id; (2) iPhone: Settings → Privacy & Security → **Developer Mode** on (reboots); (3) plug in via USB, "Trust This Computer". **Strong recommendation: the paid Apple Developer Program ($99/yr).** A free personal team's provisioning profile **expires after 7 days** — the app stops launching mid-trip until re-flashed — and caps you at 3 sideloaded apps. Paid = 1-year profiles. The HealthKit entitlement (§4.12) needs a profile for the app's own App ID: the first signed build registers the App ID with HealthKit and creates that profile, which needs the Mac online and Xcode signed in to the Apple ID.
 
 The script itself — [`tools/flash.sh`](../tools/flash.sh) — is the source of truth (an embedded copy here would drift; one already did). In short: `just flash [Debug]` (default Release) auto-detects the connected iPhone via `devicectl` (`export WOS_DEVICE=<udid>` to override), then builds, installs, and launches the app. Troubleshooting and the manual-Xcode fallback (select the device in the run destination bar, ⌘R) live in the script header and [`app/README.md`](../app/README.md).
 
@@ -270,6 +270,8 @@ The script itself — [`tools/flash.sh`](../tools/flash.sh) — is the source of
 - [ ] Note captured with **Include Location** inside a privacy zone sends without coordinates; outside a zone it carries them and lands on the map
 - [ ] Ending a trip stops tracking; the `trip_end` arrives after the trip's last fixes and, outside a zone, carries the phone's position
 - [ ] A photo taken offline closes its screen at once and sends when the network returns
+- [ ] An Apple Watch workout recorded during a trip arrives once as a `workout` event of that trip, without coordinates; "Import now" again adds nothing
+- [ ] With routes on, the workout's route arrives as fixes of the trip, without the points in privacy zones, in pauses or within 60 s of the phone's own fixes
 
 ### 4.10 "Include Location" content geotags
 
@@ -295,6 +297,33 @@ Every content-capture form (note, photo/video, audio, LLM) gets an **Include Loc
 3. **Limits:** the server stores a marker's position as a `:Geo` on the track and never filters by accuracy, so a vague fix would draw a spike in the route and end the stay it was meant to extend. 100 m admits a typical Wi-Fi fix and rejects a cell-tower fix. The limit covers the fix in hand as well as the one-shot, because a one-shot's fix of any accuracy, the End sheet's included, becomes the fix in hand (`LocationService.latest`). 15 s gives CoreLocation's own search time to end. Content captures (§4.10) keep their 5 s limit, because a screen waits for them, and take a fix of any accuracy.
 4. **Time:** `meta.timestamp` is the fix's own time, hours older than `createdAt` for a held fix and up to 15 s newer for a one-shot.
 5. **One request at a time:** `LocationService` serves one one-shot, and a newer request supersedes a pending one. A capture with Include Location or "I'm staying here" that asks meanwhile takes the slot, and the marker goes without a place. "I'm staying here" asks again when a marker or the End sheet takes the slot from it, so a lodging zone (§4.6) is still created; when no fix comes, an alert says so.
+
+### 4.12 Apple Watch workouts
+
+Two switches in Settings, both off by default, import what an Apple Watch records during a trip: **Import Apple Watch workouts** adds each workout as a `workout` event, and **Include routes** adds its GPS route as `location_stream` fixes. Composition in `WorkoutImporter`; decisions in pure types (`WorkoutImportPlan`, `WorkoutEnvelope`, `WorkoutIdentity`, `WorkoutRoutePlan`, `WorkoutRouteBacklog`); HealthKit behind the `WorkoutSource` protocol.
+
+1. **Reading:** read access to workouts, and to workout routes once routes are on; no other Health data. An anchored query returns what Health gained since the last read, among workouts that started after the import's start: the active trip's start when the switch went on, else that moment. The anchor is saved after the events. An import runs when the app becomes active, on "Import now", and when an observer query reports a new workout; with background delivery that wakes the app once the phone is unlocked.
+2. **Which workouts:** a workout saved by an Apple Watch (`sourceRevision.productType` starting with `Watch`) joins the trip its start falls in: the active trip from its start, paused or not, else the past trip whose span holds the start. Other workouts are not stored, so nothing about them leaves the phone.
+3. **The event:**
+
+   | Field | Value |
+   |---|---|
+   | `eventId` | `uuidFromSha256("wos.workout.v1:<HealthKit UUID>")` |
+   | `createdAt` | The workout's start |
+   | `tzOffsetMin` | From the workout's time zone (`HKMetadataKeyTimeZone`), else the phone's |
+   | `text` | Kind, active minutes and distance, such as "Ride · 55 min · 18.4 km" |
+   | `meta` | `activityType`, `durationMin`, `distanceM` when known, `endedAt`, `indoor` when known, `source: "apple_watch"` |
+
+   No coordinates, no device block, no health metrics. `activityType` is one of `walk`, `run`, `hike`, `ride`, `swim`, `paddle`, `row`, `sail`, `surf`, `ski`, `snowboard`, `skate`, `climb`, `golf`, `yoga`, `strength`, and `other` (labelled "Workout") for the remaining HealthKit activity types.
+4. **Routes:** the watch saves a route shortly after its workout, so each outdoor workout imported is listed in a backlog for 24 h, whether routes are on or not, and each import with routes on reads the routes still to come. A route is read once. A point becomes a fix when:
+   - the trip at the point's time is the workout's trip and was not paused then, counting pauses that have ended;
+   - its position is valid and the zone filter at import time would keep a phone fix there (§4.6 layer a), so a decoy zone drops it until the server has had the zone for two minutes;
+   - the phone stored no fix of its own within 60 s of it, so two tracks do not interleave;
+   - it lies ≥ 50 m from the point kept before it; a route keeps at most 300 points, spread evenly.
+
+   Each fix has the id `uuidFromSha256("wos.workout.v1:<uuid>:fix:<epoch ms>")`, the stream session `uuidFromSha256("wos.workout.v1:<uuid>:route")`, the point's time as `createdAt`, the `LocationService.metadata` keys plus `source`, no device block, and the workout's trip. Fixes go out 20 to a request and reach the graph through the splice path (§6.2). A workout deleted from the Outbox takes its waiting route with it.
+5. **Failures:** without any access to Health (no entitlement, restricted, never asked) both switches turn off and Settings shows the reason. A refusal on the Health sheet looks like an empty Health store, reported as "No workouts found". Health cannot be read while the phone is locked, and the next import reads from the same anchor.
+6. **Limits:** the overlap rule sees only the fixes still on the phone, so fixes removed from the Outbox count as a gap. Flink drops events that arrive after later ones (§11), so stays and live statistics leave route points out.
 
 ---
 
@@ -410,7 +439,7 @@ graph LR
 
 - `:Trip {tripId, name, startedAt, endedAt, summary, tz, status}` · `:Day {date, tz}` bucketed in **trip-local time** (`createdAt + tzOffsetMin`; fallback trip tz, else UTC).
 - Event nodes per the §3.3 taxonomy, properties `{eventId, seq, type, createdAt, text, s3Key, mime, lat, lon, alt, hAcc, streamSessionId}`; a `:Stay` adds `durationMin` (rounded) and `endT` (epoch ms of its exact end).
-- Edges: `INCLUDES`, `ON`, `COVERS`, `FIRST`; temporal `NEXT` between consecutive Events `{dtSec}`; spatial `TRACK` between consecutive `:Geo` nodes `{dtSec, meters}` (haversine, writer-computed); `AT` from each non-Geo event to the nearest-in-time Geo within 15 min; `REPLIES_TO`. `AT` vs `TRACK` is decided by the `:Geo` label alone: a self-located content event (an **Include Location** capture, §4.10, or a geotagged workout/import) carries its own fix, so it joins `TRACK` instead of anchoring via `AT` — designed behavior, per the workout precedent (§3.3).
+- Edges: `INCLUDES`, `ON`, `COVERS`, `FIRST`; temporal `NEXT` between consecutive Events `{dtSec}`; spatial `TRACK` between consecutive `:Geo` nodes `{dtSec, meters}` (haversine, writer-computed); `AT` from each non-Geo event to the nearest-in-time Geo within 15 min; `REPLIES_TO`. `AT` vs `TRACK` is decided by the `:Geo` label alone: a self-located content event (an **Include Location** capture, §4.10, or a geotagged import) carries its own fix, so it joins `TRACK` instead of anchoring via `AT`.
 - Device metadata never enters the graph (S3 only) — it can't leak through MCP or the blog.
 
 ### 6.2 Writer algorithm — append fast path + **splice**
@@ -788,7 +817,7 @@ jobs:
 | MCP | integration | read-only denylist + IAM rejection; LIMIT injection; privacy filter inside `query_graph` rows |
 | Flink | JUnit + MiniCluster harness | late-batch stay correctness within watermark bound; window boundaries; savepoint→restore idempotency |
 | Web | vitest + testing-library; Playwright vs fixtures | **brush-link invariant**: all five `activeIndex` writers converge, no drift after 100 random interactions; live follow→detach→rejoin; deep-link restore |
-| Swift | XCTest (logic extracted into pure types) | batch flush policy (60 s / 20 fixes / on-capture); zone filter; envelope builder; TripManager lifecycle; trip lifecycle (ending stops tracking, markers follow the last fixes, marker places, §4.11); capture-location policy (reuse ≤ 60 s fix / 5 s one-shot bound / zone-omit / no-clobber merge, §4.10) |
+| Swift | XCTest (logic extracted into pure types) | batch flush policy (60 s / 20 fixes / on-capture); zone filter; envelope builder; TripManager lifecycle; trip lifecycle (ending stops tracking, markers follow the last fixes, marker places, §4.11); capture-location policy (reuse ≤ 60 s fix / 5 s one-shot bound / zone-omit / no-clobber merge, §4.10); workout import (trip choice, derived ids matching `uuidFromSha256`, metadata keys without coordinates, each route filter, route backlog, importer against a fake HealthKit source, §4.12) |
 | E2E smoke | `npm run smoke` post-deploy in Actions | POST fixture event → poll ledger until BOTH `archived` AND `graphed` (asserts the archive path end-to-end) → assert node via MCP `get_event` → PUT 16 bytes to S3 through a `/v1/uploads` link → re-POST the event naming the upload (`duplicate:true`, file copied to `assets/`) → `409 upload_missing` for an upload nobody made → clean up the ledger row + graph node + S3 archive object. The only test of the presigned link and the copy against real S3; each run leaves the 16-byte file under `assets/` |
 
 ---

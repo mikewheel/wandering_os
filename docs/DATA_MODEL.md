@@ -35,10 +35,10 @@ A DynamoDB table, the ledger, tracks how far each event has got.
 
 | Field | Set by | Meaning |
 |---|---|---|
-| `eventId` | client | UUID. Sending the same id again is safe |
+| `eventId` | client | UUID. Sending the same id again is safe. An imported workout and its route fixes get ids derived from the workout's HealthKit UUID, so a second import repeats them |
 | `createdAt` | client | Time of capture. Every ordering uses it, so late uploads sort correctly |
 | `tzOffsetMin` | client | Offset from UTC, used to assign local days |
-| `streamSessionId` | client | Groups the fixes of one tracking session |
+| `streamSessionId` | client | Groups the fixes of one tracking session, or of one imported workout route |
 | `meta` | client | Type-specific data: coordinates, photo size, device details |
 | `seq` | API | Sortable id assigned on receipt. Breaks ties in `createdAt` and sets replay order |
 | `receivedAt` | API | Time of receipt |
@@ -323,7 +323,7 @@ Unless noted, the producer is the iOS app, and the archiver, graph-writer and li
 |---|---|---|---|
 | `note` | `:Note` | yes | Text starting with `@bot` also goes to `wos.bot.jobs.v1` |
 | `location` | `:Location` | no | A single fix. Feeds the route |
-| `location_stream` | `:Location` | no | A fix from continuous tracking. Main input of the Flink job |
+| `location_stream` | `:Location` | no | A fix from continuous tracking, or a point of an imported workout's route, which carries `meta.source` `apple_watch`. Main input of the Flink job |
 | `photo` | `:Photo` | yes | Published as re-encoded JPEGs |
 | `video` | `:Video` | no | Up to 250 MB. A file over 4 MB arrives through an upload link |
 | `audio` | `:Audio` | yes, text only | Voice memo, with an optional transcript in `text` |
@@ -336,7 +336,7 @@ Unless noted, the producer is the iOS app, and the archiver, graph-writer and li
 | `trip_pause`, `trip_resume` | `:Marker` | yes | Location tracking stops in between. The bot treats a paused span as intentional silence, and Flink ends a stay at the pause |
 | `event_edit` | none | no | New text for an earlier event, named in `meta.targetEventId` |
 | `event_delete` | none | no | Removes an earlier event everywhere except the archive |
-| `workout` | `:Workout` | yes | Reserved. Consumers handle it and the app does not send it |
+| `workout` | `:Workout` | yes | An Apple Watch workout the app imported. `meta`: `activityType`, `durationMin`, `distanceM`, `endedAt`, `indoor`, `source`. No coordinates: the `AT` fix places it |
 | `bot_reply` | `:Reply` | yes | Sent by the responder. Also written to the inbox |
 | `stay` | `:Stay` | in `stays` | Sent by Flink on `wos.derived.v1`. Not archived |
 
