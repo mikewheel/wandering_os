@@ -138,10 +138,11 @@ export async function publish(argv: string[]): Promise<void> {
 
   const loadZones = createDdbZoneLoader(ddb, zonesTable)
   const writer = createS3WebWriter(s3, webBucket)
-  // hidden trips (ledger visibility overlay) stay off the atlas; no ledger
-  // table configured (or not created yet) means everything is visible, but a
-  // FAILING read aborts the publish (fail closed — rerun the command)
-  const isTripHidden = env.WOS_LEDGER_TABLE
+  // hidden and held trips (ledger visibility overlay) stay off the atlas; no
+  // ledger table configured (or not created yet) means everything is
+  // visible, but a FAILING read aborts the publish (fail closed — rerun the
+  // command)
+  const withheldReason = env.WOS_LEDGER_TABLE
     ? createDdbVisibilityLoader(ddb, env.WOS_LEDGER_TABLE)
     : undefined
   const loadRevisions = env.WOS_LEDGER_TABLE
@@ -159,7 +160,7 @@ export async function publish(argv: string[]): Promise<void> {
         // their photos and the atlas trip entries carry no asset references
         assets: createS3AssetStore({ s3, assetsBucket, webBucket, skipExisting: true, log }),
         writer,
-        ...(isTripHidden ? { isTripHidden } : {}),
+        withheldReason,
         ...(loadRevisions ? { loadRevisions } : {}),
         log,
       })
@@ -174,11 +175,11 @@ export async function publish(argv: string[]): Promise<void> {
       // final pass re-encodes everything — re-publishing overwrites (§9.2)
       assets: createS3AssetStore({ s3, assetsBucket, webBucket, log }),
       writer,
-      // Takedown overlay (UNPUBLISH plan): a stray CLI publish of a hidden trip
-      // re-hides (and removes it from the atlas) instead of re-exposing.
-      // Optional so ledger-less local setups keep working — the deployed λs
-      // always wire it.
-      ...(isTripHidden ? { isTripHidden } : {}),
+      // Takedown overlay (UNPUBLISH plan): a stray CLI publish of a hidden or
+      // held trip re-hides (and removes it from the atlas) instead of
+      // re-exposing. Optional so ledger-less local setups keep working — the
+      // deployed λs always wire it.
+      withheldReason,
       ...(loadRevisions ? { loadRevisions } : {}),
       log,
     })

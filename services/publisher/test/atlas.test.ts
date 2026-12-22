@@ -348,16 +348,19 @@ describe('publishTrip maintains atlas/data.json (PRD §9.7)', () => {
     expect(writer.puts.filter((p) => p.key === ATLAS_KEY)).toHaveLength(1)
   })
 
-  it('a hidden trip is excluded — and removed if it was already listed', async () => {
-    const writer = memoryWebWriter()
-    await publishTrip('test-trip-1', portsFor(writer, snapshot()))
-    await publishTrip(
-      'test-trip-1',
-      portsFor(writer, snapshot(), { isTripHidden: async () => true }),
-    )
-    const atlas = atlasSchema.parse(writer.files.get(ATLAS_KEY))
-    expect(atlas.trips).toEqual([])
-  })
+  it.each(['hidden', 'held'] as const)(
+    'a %s trip is excluded — and removed if it was already listed',
+    async (reason) => {
+      const writer = memoryWebWriter()
+      await publishTrip('test-trip-1', portsFor(writer, snapshot()))
+      await publishTrip(
+        'test-trip-1',
+        portsFor(writer, snapshot(), { withheldReason: async () => reason }),
+      )
+      const atlas = atlasSchema.parse(writer.files.get(ATLAS_KEY))
+      expect(atlas.trips).toEqual([])
+    },
+  )
 
   it('a failing visibility read fails the publish — never silently visible', async () => {
     // Fail CLOSED: a throttled/denied ledger read must fail the attempt (the
@@ -367,7 +370,7 @@ describe('publishTrip maintains atlas/data.json (PRD §9.7)', () => {
       publishTrip(
         'test-trip-1',
         portsFor(writer, snapshot(), {
-          isTripHidden: async () => {
+          withheldReason: async () => {
             throw new Error('ledger read throttled')
           },
         }),

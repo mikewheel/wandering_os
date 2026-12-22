@@ -182,7 +182,7 @@ export function fakeWorld(options: {
       },
     },
     writer,
-    isTripHidden: async (tripId) => hidden.has(tripId),
+    withheldReason: async (tripId) => (hidden.has(tripId) ? 'hidden' : null),
     loadRevisions: (tripId) => revisions.list(tripId),
   }
   const invalidations: FakeWorld['invalidations'] = []
