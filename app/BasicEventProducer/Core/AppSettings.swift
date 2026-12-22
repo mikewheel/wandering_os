@@ -16,7 +16,9 @@ final class AppSettings {
     var attachDeviceContext: Bool { didSet { defaults.set(attachDeviceContext, forKey: Key.attachContext) } }
     /// Battery-vs-accuracy profile for location streaming (PRD §4.3).
     var locationProfileRaw: String { didSet { defaults.set(locationProfileRaw, forKey: Key.locationProfile) } }
-    /// Upload photos at original quality instead of the 2048 px optimized JPEG (§4.4).
+    /// "Media quality" Original: photos at full resolution instead of the 2048 px
+    /// JPEG, videos as recorded instead of the 720p MP4 (§4.4). The stored key
+    /// keeps the name it had when the setting covered photos only.
     var photoUploadOriginal: Bool { didSet { defaults.set(photoUploadOriginal, forKey: Key.photoOriginal) } }
     /// Hold attachments over 2 MB until the network path is not expensive (§4.4).
     var wifiOnlyLargeAttachments: Bool { didSet { defaults.set(wifiOnlyLargeAttachments, forKey: Key.wifiOnly) } }

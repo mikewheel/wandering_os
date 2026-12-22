@@ -27,6 +27,7 @@ struct MediaCaptureView: View {
     @State private var cameraAllowsMovies = false
     @State private var isLoading = false
     @State private var isSending = false
+    @State private var isPreparingVideo = false
     @State private var errorText: String?
 
     var body: some View {
@@ -72,9 +73,11 @@ struct MediaCaptureView: View {
                                        footer: "Attaches the place stored in this photo or video.")
             }
 
-            if settings.photoUploadOriginal, pendingImage != nil {
+            if settings.photoUploadOriginal, hasSelection {
                 Section {
-                    Label("Original quality: the photo is sent as taken, up to 50 MB.",
+                    Label(pendingImage != nil
+                          ? "Original quality: the photo is sent at full resolution, up to 50 MB."
+                          : "Original quality: the video is sent as recorded, up to 250 MB.",
                           systemImage: "info.circle")
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -117,7 +120,15 @@ struct MediaCaptureView: View {
                 .scaledToFit()
                 .frame(maxWidth: .infinity, maxHeight: 280)
         } else if pendingVideoURL != nil {
-            Label("Video selected", systemImage: "video.fill").foregroundStyle(.secondary)
+            if isPreparingVideo {
+                HStack(spacing: 8) {
+                    ProgressView()
+                    Text("Preparing video…")
+                }
+                .foregroundStyle(.secondary)
+            } else {
+                Label("Video selected", systemImage: "video.fill").foregroundStyle(.secondary)
+            }
         }
     }
 
@@ -185,7 +196,8 @@ struct MediaCaptureView: View {
             )
             producer.submit(event)
             dismiss()
-        } else if var url = pendingVideoURL {
+        } else if let recorded = pendingVideoURL {
+            var url = recorded
             var metadata: [String: JSONValue] = [:]
             if let seconds = try? await AVURLAsset(url: url).load(.duration) {
                 metadata["durationSeconds"] = .double(CMTimeGetSeconds(seconds))
@@ -193,8 +205,19 @@ struct MediaCaptureView: View {
             if let geotag {
                 metadata = CaptureLocationPolicy.merged(formMetadata: metadata, locationMetadata: geotag)
             }
-            // Photos lose their metadata when they are re-encoded; videos upload as files.
-            if plan?.mustRemovePlaceFromFile == true {
+            // Photos lose their metadata when they are re-encoded. An Optimized video is
+            // re-encoded without it; an Original one loses only its place, when that must not be sent.
+            if !settings.photoUploadOriginal {
+                isPreparingVideo = true
+                defer { isPreparingVideo = false }
+                do {
+                    url = try await VideoOptimizer.optimized(from: url)
+                } catch {
+                    errorText = "Not sent: this video couldn't be converted to MP4. "
+                        + "Set Media quality to Original in Settings to send it as recorded."
+                    return
+                }
+            } else if plan?.mustRemovePlaceFromFile == true {
                 do {
                     url = try await VideoMetadata.removingPlace(from: url)
                 } catch {
@@ -202,6 +225,7 @@ struct MediaCaptureView: View {
                     return
                 }
             }
+            defer { if url != recorded { try? FileManager.default.removeItem(at: url) } }
             let event = store.create(
                 type: .video,
                 fileURL: url,
