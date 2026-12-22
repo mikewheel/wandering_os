@@ -2,7 +2,7 @@ import type { Locator, Page } from '@playwright/test'
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { REPUBLISH_RETRY_DELAYS_MS } from '../src/lib/republish'
+import { REPUBLISH_LOOK_TIMES_MS } from '../src/lib/republish'
 import type { TripData } from '../src/types'
 import { expect, test } from './harness'
 
@@ -178,14 +178,14 @@ test('a hidden trip: after two minutes the page says so, and Try again re-publis
   const status = page.getByTestId('republish-status')
   await expect(status).toHaveText(WAITING)
 
-  // Every look finds no trip. Each move of the clock is at least the longest wait.
+  // Every look finds no trip.
   const tryAgain = page.getByRole('button', { name: 'Try again' })
   await expect(async () => {
     await page.clock.fastForward(20_000)
     await expect(tryAgain).toBeVisible({ timeout: 1_000 })
   }).toPass({ timeout: 60_000 })
   await expect(status).toHaveText(GAVE_UP)
-  expect(trip.dataRequests).toBe(1 + REPUBLISH_RETRY_DELAYS_MS.length)
+  await expect.poll(() => trip.dataRequests).toBe(1 + REPUBLISH_LOOK_TIMES_MS.length)
 
   trip.published = true
   await tryAgain.click()

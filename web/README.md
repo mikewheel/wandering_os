@@ -99,9 +99,9 @@ After Unpublish the trip's files leave the site, so its page shows the load erro
 
 After the API accepts Re-publish, the page waits for the trip:
 
-- It loads `data.json` again 10 times over two minutes, a few seconds apart at first and 20 seconds apart at the end (`REPUBLISH_RETRY_DELAYS_MS` in [src/lib/republish.ts](src/lib/republish.ts)). The publisher runs after the API has answered and writes `data.json` once the trip's photos are in place, and CloudFront keeps the error for a missing file for 10 seconds at most.
+- It loads `data.json` again 10 times in the two minutes after the API's answer, a few seconds apart at first and 20 seconds apart at the end (`REPUBLISH_LOOK_TIMES_MS` in [src/lib/republish.ts](src/lib/republish.ts)). Each load starts on time, whether or not the ones before it have answered. The publisher runs after the API has answered and writes `data.json` once the trip's photos are in place, and CloudFront keeps the error for a missing file for 10 seconds at most.
 - A status line, a polite live region, says it is waiting. The trip renders as soon as a load succeeds, without a reload.
-- After two minutes the status line says the trip has not come back, and the button becomes **Try again**. It sends Re-publish again and waits another two minutes. A trip with many photos can take longer than two minutes to publish.
+- When the last load fails, or 10 seconds after it started if it has not answered (`REPUBLISH_GIVE_UP_MS`), the status line says the trip has not come back, and the button becomes **Try again**. It sends Re-publish again and waits another two minutes. A trip with many photos can take longer than two minutes to publish.
 - A refused Re-publish shows the API's error under the button, such as `Publish failed: no trip <id>`.
 
 The screen offers Re-publish alone. A page that failed to load belongs to a trip that is hidden already, or to one the owner cannot see, so Unpublish stays on the trip page. Fixture paths (`fixtures/...`) keep the plain error without owner mode.

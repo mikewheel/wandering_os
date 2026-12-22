@@ -32,8 +32,8 @@ After Unpublish a trip's files leave the site, and its page shows the load error
 
 1. A token stored and an API base set: `TripLoadError` renders `TripAdminActions` with `offerUnpublish={false}`.
 2. `TripAdminActions` calls `onPublished` when the API accepts Re-publish, in place of its own note.
-3. `TripLoadError` then calls `reload` after each wait in `REPUBLISH_RETRY_DELAYS_MS`, until one succeeds or the waits run out. The status line (`role="status"`) says what is happening.
-4. When the waits run out, the button's label becomes Try again, and the next accepted Re-publish starts the waits over.
+3. `TripLoadError` then calls `reload` at each time in `REPUBLISH_LOOK_TIMES_MS`, counted from the accepted Re-publish, until one call succeeds. A call that has not answered does not hold back the next. The status line (`role="status"`) says what is happening.
+4. When the last call fails, or has not answered by `REPUBLISH_GIVE_UP_MS`, the button's label becomes Try again, and the next accepted Re-publish starts the looks over.
 
 Signing out in the gear, or a successful `reload`, unmounts the part that waits, and its timers stop.
 
@@ -91,7 +91,7 @@ The card navigation keys do nothing while the page holds an element with `aria-m
 | Dialog behavior and look | `components/Dialog.tsx`, and the dialogs section of `styles.css` |
 | Unpublish confirmation text | `TripAdminActions` in `components/OwnerMode.tsx` |
 | Error screen of a trip page, and its owner text | `components/TripLoadError.tsx` |
-| How long the page waits for a re-published trip | `REPUBLISH_RETRY_DELAYS_MS` in `lib/republish.ts` |
+| How long the page waits for a re-published trip | `REPUBLISH_LOOK_TIMES_MS` and `REPUBLISH_GIVE_UP_MS` in `lib/republish.ts` |
 
 `styles.css` is the only stylesheet. Its variables are at the top, followed by one commented section per area of the page. The layout switches to a single column below 900 px.
 

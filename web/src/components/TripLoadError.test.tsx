@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { REPUBLISH_RETRY_DELAYS_MS } from '../lib/republish'
+import { REPUBLISH_GIVE_UP_MS, REPUBLISH_LOOK_TIMES_MS } from '../lib/republish'
 import { OWNER_TOKEN_KEY } from './OwnerMode'
 import { TripLoadError } from './TripLoadError'
 
@@ -24,6 +24,9 @@ function lookInFlight() {
   const promise = new Promise<void>((_, rej) => (reject = rej))
   return { promise, reject }
 }
+
+/** A look that never answers, as a request the network holds. */
+const hangingLook = () => new Promise<void>(() => {})
 
 /**
  * The browser storage the owner token is kept in. Node 25 and later define
@@ -76,11 +79,16 @@ const publishCalls = () => fetchMock.mock.calls.filter(([url]) => url.endsWith('
 
 /** Moves the clock on and lets the looks it sets off settle. */
 const advance = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms))
-/** Runs the schedule's next `count` looks. */
-async function runLooks(count: number, from = 0) {
-  for (const delay of REPUBLISH_RETRY_DELAYS_MS.slice(from, from + count)) await advance(delay)
+/** When the last press of a button happened, on the test's clock. */
+let pressedAt = 0
+/** Moves the clock on to `ms` after the last press. */
+const advanceTo = (ms: number) => advance(pressedAt + ms - Date.now())
+/** Moves the clock on to the look number `count` of the schedule, counted from 1. */
+const runLooks = (count: number) => advanceTo(REPUBLISH_LOOK_TIMES_MS[count - 1]!)
+async function press(button: HTMLElement) {
+  await act(async () => fireEvent.click(button))
+  pressedAt = Date.now()
 }
-const press = (button: HTMLElement) => act(async () => fireEvent.click(button))
 
 describe('TripLoadError for a visitor without a token', () => {
   it('shows the failure as an alert, with the gear and nothing else of owner mode', () => {
@@ -136,12 +144,12 @@ describe('TripLoadError for the owner, with an API base', () => {
     expect(waitStatus().textContent).toBe(WAITING)
     expect(document.activeElement).toBe(republish())
 
-    // Nothing until the first wait is over, then one look per wait.
-    await advance(REPUBLISH_RETRY_DELAYS_MS[0]! - 1)
+    // Nothing before the first look is due, then one look at each time on the schedule.
+    await advanceTo(REPUBLISH_LOOK_TIMES_MS[0]! - 1)
     expect(reload).not.toHaveBeenCalled()
     await advance(1)
     expect(reload).toHaveBeenCalledTimes(1)
-    await runLooks(3, 1)
+    await runLooks(4)
     expect(reload).toHaveBeenCalledTimes(4)
     expect(waitStatus().textContent).toBe(WAITING)
     expect(publishCalls()).toHaveLength(1)
@@ -161,20 +169,47 @@ describe('TripLoadError for the owner, with an API base', () => {
   it('says so after two minutes and offers Try again, which sends Re-publish again and starts over', async () => {
     renderScreen({ token: 'owner-secret' })
     await press(republish())
-    await runLooks(REPUBLISH_RETRY_DELAYS_MS.length)
+    await runLooks(REPUBLISH_LOOK_TIMES_MS.length)
 
-    expect(reload).toHaveBeenCalledTimes(REPUBLISH_RETRY_DELAYS_MS.length)
+    expect(reload).toHaveBeenCalledTimes(REPUBLISH_LOOK_TIMES_MS.length)
     expect(waitStatus().textContent).toBe(GAVE_UP)
     expect(buttonNames()).toEqual(['⚙', 'Try again'])
     await advance(10 * 60_000)
-    expect(reload).toHaveBeenCalledTimes(REPUBLISH_RETRY_DELAYS_MS.length)
+    expect(reload).toHaveBeenCalledTimes(REPUBLISH_LOOK_TIMES_MS.length)
 
     await press(screen.getByRole('button', { name: 'Try again' }))
     expect(publishCalls()).toHaveLength(2)
     expect(waitStatus().textContent).toBe(WAITING)
     expect(buttonNames()).toEqual(['⚙', 'Re-publish'])
     await runLooks(1)
-    expect(reload).toHaveBeenCalledTimes(REPUBLISH_RETRY_DELAYS_MS.length + 1)
+    expect(reload).toHaveBeenCalledTimes(REPUBLISH_LOOK_TIMES_MS.length + 1)
+  })
+
+  it('keeps to the schedule while a look hangs, and gives up after the last look', async () => {
+    reload.mockReturnValueOnce(hangingLook())
+    renderScreen({ token: 'owner-secret' })
+    await press(republish())
+
+    await runLooks(3)
+    expect(reload).toHaveBeenCalledTimes(3)
+    await runLooks(REPUBLISH_LOOK_TIMES_MS.length)
+    expect(reload).toHaveBeenCalledTimes(REPUBLISH_LOOK_TIMES_MS.length)
+    expect(waitStatus().textContent).toBe(GAVE_UP)
+  })
+
+  it('gives up on time when no look answers', async () => {
+    reload.mockImplementation(hangingLook)
+    renderScreen({ token: 'owner-secret' })
+    await press(republish())
+
+    await runLooks(REPUBLISH_LOOK_TIMES_MS.length)
+    expect(reload).toHaveBeenCalledTimes(REPUBLISH_LOOK_TIMES_MS.length)
+    expect(waitStatus().textContent).toBe(WAITING)
+    await advanceTo(REPUBLISH_GIVE_UP_MS - 1)
+    expect(waitStatus().textContent).toBe(WAITING)
+    await advance(1)
+    expect(waitStatus().textContent).toBe(GAVE_UP)
+    expect(buttonNames()).toEqual(['⚙', 'Try again'])
   })
 
   it('starts the looks over when Re-publish is pressed again while it waits', async () => {
@@ -185,7 +220,7 @@ describe('TripLoadError for the owner, with an API base', () => {
 
     await press(republish())
     expect(publishCalls()).toHaveLength(2)
-    await advance(REPUBLISH_RETRY_DELAYS_MS[0]! - 1)
+    await advanceTo(REPUBLISH_LOOK_TIMES_MS[0]! - 1)
     expect(reload).toHaveBeenCalledTimes(2)
     await advance(1)
     expect(reload).toHaveBeenCalledTimes(3)
@@ -250,7 +285,7 @@ describe('TripLoadError for the owner, with an API base', () => {
     await press(republish())
     await act(async () => inFlight.reject(new Error('HTTP 403')))
 
-    // Only the new round looks: once per wait, from the start of the schedule.
+    // Only the new round looks, on the schedule counted from the second press.
     await runLooks(2)
     expect(reload).toHaveBeenCalledTimes(3)
   })

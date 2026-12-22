@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { REPUBLISH_WAIT_MS, retryDelayMs } from '../lib/republish'
+import { REPUBLISH_GIVE_UP_MS, REPUBLISH_LOOK_TIMES_MS, REPUBLISH_WAIT_MS } from '../lib/republish'
 import { loadOwnerToken, OwnerGear, storeOwnerToken, TripAdminActions } from './OwnerMode'
 
 const OWNER_TEXT =
@@ -30,10 +30,10 @@ export interface TripLoadErrorProps {
  * - A visitor sees the failure and the owner gear, where an owner can paste
  *   a token.
  * - With a token stored and an API base, the owner also gets Re-publish for
- *   the trip. Once the API accepts it, the screen looks for the trip on the
- *   schedule in `lib/republish.ts` and calls `reload`, which shows the trip.
- *   When the schedule runs out, the button becomes Try again, which sends
- *   Re-publish again and starts the looks over.
+ *   the trip. Once the API accepts it, the screen calls `reload`, which shows
+ *   the trip, at each time in `REPUBLISH_LOOK_TIMES_MS`. When the last look
+ *   fails, or has not answered by `REPUBLISH_GIVE_UP_MS`, the button becomes
+ *   Try again, which sends Re-publish again and starts the looks over.
  *
  * The screen reads the same for a hidden trip as for one that does not
  * exist, so it tells a visitor nothing about the trip. Unpublish is left
@@ -88,26 +88,29 @@ function OwnerRepublish({ tripId, apiBase, token, reload }: OwnerRepublishProps)
   useEffect(() => {
     if (wait !== 'waiting') return
     let stopped = false
-    let timer: ReturnType<typeof setTimeout> | undefined
-    const lookAfterWait = (attempt: number) => {
-      const delay = retryDelayMs(attempt)
-      if (delay === null) {
-        setWait('gaveUp')
-        return
-      }
-      timer = setTimeout(async () => {
-        try {
-          await reloadRef.current() // shows the trip in place of this screen
-        } catch {
-          if (!stopped) lookAfterWait(attempt + 1)
-        }
-      }, delay)
-    }
-    lookAfterWait(0)
-    return () => {
+    const timers: ReturnType<typeof setTimeout>[] = []
+    const stop = () => {
       stopped = true
-      clearTimeout(timer)
+      timers.forEach(clearTimeout)
     }
+    const giveUp = () => {
+      if (stopped) return
+      stop()
+      setWait('gaveUp')
+    }
+    const last = REPUBLISH_LOOK_TIMES_MS.length - 1
+    REPUBLISH_LOOK_TIMES_MS.forEach((at, look) => {
+      timers.push(
+        setTimeout(() => {
+          // A look that finds the trip shows it in place of this screen.
+          reloadRef.current().then(stop, () => {
+            if (look === last) giveUp()
+          })
+        }, at),
+      )
+    })
+    timers.push(setTimeout(giveUp, REPUBLISH_GIVE_UP_MS))
+    return stop
   }, [wait, round])
 
   return (
