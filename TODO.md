@@ -30,6 +30,8 @@ Open work in priority order: sections first, then items within each section. Eac
    - pausing or ending the trip turns location tracking off (Settings shows "Streaming: Idle"), and the pause, resume and end markers carry a place;
    - a trip can be unpublished and republished from the phone and from the website;
    - a note that starts with `@bot` gets a reply in the Inbox tab.
+2. **Deploy what waited for the trip test** · Claude. Two changes are merged but not deployed: a stay goes when a location point inside it is deleted (server), and the zone editor draws shapes and sets decoys (app). Finished when `backend-deploy.yml` has run after the test, deleting a point inside a stay removes the stay from the page and from MCP, and `just flash` has put the zone editor on the phone.
+3. **Check the zone editor on the phone** · You. Once it is installed, run the six checks in pull request 113: drawing a shape, decoys, the West End ring, a decoy that waits two minutes after its sync, and VoiceOver.
 
 ## Live pages
 
@@ -37,8 +39,7 @@ Open work in priority order: sections first, then items within each section. Eac
 
 ## The iPhone app
 
-1. **Polygon and decoy privacy zones in the app** · Claude. The API and the `manage-privacy-zones` skill handle them today.
-2. **Apple Watch workouts** · Claude. The server accepts a `workout` event and shows it on trip pages, and the app never sends one. The app imports the workouts the watch records during a trip, each as a card, with its GPS route added to the trip's line where the phone has no fixes of its own. Route points pass the same filters as the phone's fixes (trip span, pauses, privacy zones). Workouts outside a trip are skipped. Finished when the import is merged and the first `just flash` with HealthKit has run with you present: Xcode creates the app's own signing profile, and you allow Health access on the phone.
+1. **Apple Watch workouts** · Claude. The server accepts a `workout` event and shows it on trip pages, and the app never sends one. The app imports the workouts the watch records during a trip, each as a card, with its GPS route added to the trip's line where the phone has no fixes of its own. Route points pass the same filters as the phone's fixes (trip span, pauses, privacy zones). Workouts outside a trip are skipped. Finished when the import is merged and the first `just flash` with HealthKit has run with you present: Xcode creates the app's own signing profile, and you allow Health access on the phone.
 
 ## Backfill past places
 
@@ -47,11 +48,10 @@ Open work in priority order: sections first, then items within each section. Eac
 
 ## Editing trips
 
-1. **Remove a detected stay when the location points behind it are deleted** · Claude. Today the stay still shows where you were.
-2. **List hidden trips for the owner on the homepage** · Claude. After a trip ends, the app's Blog tab opens the homepage, which lists only published trips, so a hidden trip that has ended cannot be brought back from the phone. Finished when the homepage in owner mode lists hidden trips, each with Re-publish.
-3. **Edit and delete buttons in the website's owner mode** · Claude. Today they are in the app only.
-4. **Change the time or place of an event after posting** · Claude. Edits cover text only.
-5. **Delete a whole trip** · Claude. Today a trip can be unpublished, and its events deleted one at a time.
+1. **List hidden trips for the owner on the homepage** · Claude. After a trip ends, the app's Blog tab opens the homepage, which lists only published trips, so a hidden trip that has ended cannot be brought back from the phone. Finished when the homepage in owner mode lists hidden trips, each with Re-publish.
+2. **Edit and delete buttons in the website's owner mode** · Claude. Today they are in the app only.
+3. **Change the time or place of an event after posting** · Claude. Edits cover text only.
+4. **Delete a whole trip** · Claude. Today a trip can be unpublished, and its events deleted one at a time.
 
 ## Video and voice
 
@@ -117,6 +117,8 @@ Open work in priority order: sections first, then items within each section. Eac
 
 ## Done recently
 
+- 2026-12-22 · The app's zone editor draws shapes of up to 100 points and sets decoys; the phone drops positions in a decoy zone until two minutes after the server has the zone (merged; installed after the real-trip test)
+- 2026-12-22 · Deleting a location point inside a stay removes the stay from the page and from MCP (merged; deploys after the real-trip test)
 - 2026-12-22 · The page of a hidden trip offers the owner Re-publish and shows the trip once it is back
 - 2026-12-22 · The app stops location tracking when a trip is paused or ended, gives pause, resume and end markers a place more often, and closes capture screens at once while offline
 - 2026-12-22 · A batch upload can carry attachments: each item names a file sent ahead through an upload link (`POST /v1/uploads`)

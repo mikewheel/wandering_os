@@ -20,6 +20,12 @@ export type Revision =
 export interface EventRevision {
   deleted: boolean
   text?: string
+  /**
+   * Capture time, in epoch ms, of a deleted event that had coordinates. The
+   * graph-writer records it, and a stay whose window holds it is removed
+   * (stays.ts).
+   */
+  fixT?: number
 }
 
 const EDITABLE: ReadonlySet<CanonicalType> = new Set<CanonicalType>([
@@ -110,11 +116,14 @@ export function applyRevisions(all: Envelope[]): Envelope[] {
  * Merged revisions in the ledger table: pk `REV#<tripId>` (or `REV#UNTRIPPED`),
  * sk = the target's eventId. The produce Lambda writes them before the event
  * reaches Kafka, so a consumer that runs ahead of the graph-writer still hides
- * a deleted event. Reads are strongly consistent.
+ * a deleted event. The graph-writer adds `fixT` to the row of a deleted event
+ * that had coordinates. Reads are strongly consistent.
  */
 export interface RevisionStore {
   /** Merge one event_edit or event_delete. Repeats and late arrivals are harmless. */
   record(env: Envelope): Promise<void>
+  /** Store the capture time, in epoch ms, of a deleted event that had coordinates. The first value is kept. */
+  recordDeletedFix(tripId: string | null, eventId: string, t: number): Promise<void>
   get(tripId: string | null, eventId: string): Promise<EventRevision | undefined>
   /** every revision in a trip, or of untripped events when tripId is null */
   list(tripId: string | null): Promise<Map<string, EventRevision>>
@@ -125,6 +134,7 @@ const revisionPk = (tripId: string | null): string => `REV#${tripId ?? 'UNTRIPPE
 const fromItem = (item: Record<string, unknown>): EventRevision => ({
   deleted: item.deletedAt !== undefined,
   ...(typeof item.text === 'string' ? { text: item.text } : {}),
+  ...(typeof item.fixT === 'number' ? { fixT: item.fixT } : {}),
 })
 
 export function createDdbRevisionStore(ddb: DynamoDBDocumentClient, table: string): RevisionStore {
@@ -166,6 +176,17 @@ export function createDdbRevisionStore(ddb: DynamoDBDocumentClient, table: strin
       }
     },
 
+    async recordDeletedFix(tripId, eventId, t) {
+      await ddb.send(
+        new UpdateCommand({
+          TableName: table,
+          Key: { pk: revisionPk(tripId), sk: eventId.toLowerCase() },
+          UpdateExpression: 'SET fixT = if_not_exists(fixT, :t)',
+          ExpressionAttributeValues: { ':t': t },
+        }),
+      )
+    },
+
     async get(tripId, eventId) {
       const result = await ddb.send(
         new GetCommand({
@@ -201,13 +222,26 @@ export function createDdbRevisionStore(ddb: DynamoDBDocumentClient, table: strin
 /** In-memory store for tests and dry runs. */
 export function createMemoryRevisionStore(): RevisionStore {
   const recorded = new Map<string, Envelope[]>()
-  const inTrip = (tripId: string | null): Map<string, EventRevision> =>
-    collectRevisions(recorded.get(revisionPk(tripId)) ?? [])
+  const fixTimes = new Map<string, Map<string, number>>()
+  const inTrip = (tripId: string | null): Map<string, EventRevision> => {
+    const pk = revisionPk(tripId)
+    const merged = collectRevisions(recorded.get(pk) ?? [])
+    for (const [eventId, fixT] of fixTimes.get(pk) ?? []) {
+      merged.set(eventId, { ...(merged.get(eventId) ?? { deleted: false }), fixT })
+    }
+    return merged
+  }
   return {
     async record(env) {
       if (!isRevision(env)) return
       const pk = revisionPk(env.tripId)
       recorded.set(pk, [...(recorded.get(pk) ?? []), structuredClone(env)])
+    },
+    async recordDeletedFix(tripId, eventId, t) {
+      const pk = revisionPk(tripId)
+      const times = fixTimes.get(pk) ?? new Map<string, number>()
+      if (!times.has(eventId.toLowerCase())) times.set(eventId.toLowerCase(), t)
+      fixTimes.set(pk, times)
     },
     async get(tripId, eventId) {
       return inTrip(tripId).get(eventId.toLowerCase())

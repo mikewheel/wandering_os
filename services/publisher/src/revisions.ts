@@ -1,8 +1,16 @@
-import { canDelete, canEditText, haversineMeters, type EventRevision } from '@wos/shared'
+import {
+  canDelete,
+  canEditText,
+  deletedFixTimes,
+  haversineMeters,
+  holdsDeletedFix,
+  type EventRevision,
+} from '@wos/shared'
 import { assetKeysFor } from './assets.js'
 import {
   nearestFix,
   type SnapshotEvent,
+  type SnapshotStay,
   type StrayEvent,
   type TripSnapshot,
 } from './source.js'
@@ -39,6 +47,7 @@ function sameRevisions(a: Revisions, b: Revisions): boolean {
   for (const [id, revision] of a) {
     const other = b.get(id)
     if (!other || other.deleted !== revision.deleted || other.text !== revision.text) return false
+    if (other.fixT !== revision.fixT) return false
   }
   return true
 }
@@ -67,6 +76,31 @@ const reviseRows = <T extends Pick<StrayEvent, 'id' | 'type' | 'text'>>(
 export const reviseStrays = (rows: StrayEvent[], revisions: Revisions): StrayEvent[] =>
   reviseRows(rows, revisions)
 
+/**
+ * The stays in which no deleted event with coordinates was captured
+ * (shared/src/stays.ts). The capture times come from the ledger, from the
+ * deleted fixes still in the snapshot, and from the deletes the archive source
+ * applied. The graph-writer may not have recorded the last two in the ledger
+ * yet.
+ */
+export function reviseStays(
+  stays: SnapshotStay[],
+  snapshot: TripSnapshot,
+  revisions: Revisions,
+): SnapshotStay[] {
+  const fixTimes = [
+    ...deletedFixTimes(revisions),
+    ...snapshot.track.flatMap((fix) =>
+      fix.id !== undefined && revisions.get(fix.id)?.deleted === true ? [fix.t] : [],
+    ),
+    ...(snapshot.deletedFixTimes ?? []),
+  ]
+  return stays.filter(
+    (stay) =>
+      !holdsDeletedFix({ startT: Date.parse(stay.start), endT: Date.parse(stay.end) }, fixTimes),
+  )
+}
+
 /** The snapshot with edits and deletes applied that the graph may not have yet. */
 export function reviseSnapshot(snapshot: TripSnapshot, revisions: Revisions): TripSnapshot {
   if (revisions.size === 0) return snapshot
@@ -74,6 +108,7 @@ export function reviseSnapshot(snapshot: TripSnapshot, revisions: Revisions): Tr
     id != null && revisions.get(id)?.deleted === true
 
   const track = snapshot.track.filter((fix) => !isDeleted(fix.id))
+  const stays = reviseStays(snapshot.stays, snapshot, revisions)
   const replace = (event: SnapshotEvent): SnapshotEvent => {
     if (!isDeleted(event.anchorId)) return event
     const anchor = nearestFix(track, Date.parse(event.t))
@@ -103,8 +138,9 @@ export function reviseSnapshot(snapshot: TripSnapshot, revisions: Revisions): Tr
               ? meters + haversineMeters(previous.lat, previous.lon, fix.lat, fix.lon)
               : meters
           }, 0),
+    stays,
     events,
-    totalEvents: snapshot.totalEvents - gone.size,
+    totalEvents: snapshot.totalEvents - gone.size - (snapshot.stays.length - stays.length),
   }
 }
 

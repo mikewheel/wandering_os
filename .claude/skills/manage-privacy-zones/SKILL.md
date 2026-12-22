@@ -1,6 +1,6 @@
 ---
 name: manage-privacy-zones
-description: Create, edit, move, or seed privacy zones and their decoy (maskTo) points — the parts the app can't do (polygon geofences and mask-to-point decoys) — via the /v1/privacy-zones API or the Zones DynamoDB item. Covers the schema, the geometry invariants, seeding a boundary from an authoritative source, and a starting point for building first-class in-app support.
+description: Create, edit, move, or seed privacy zones and their decoy (maskTo) points via the /v1/privacy-zones API or the Zones DynamoDB item — boundaries from a public source, bulk edits and repairs. The app itself draws shapes of up to 100 points, moves the pin and sets decoys. Covers the schema, the rules the app checks and the API does not, and seeding a boundary from an authoritative source.
 ---
 # Manage privacy zones
 
@@ -8,13 +8,17 @@ A privacy zone hides coordinates around a sensitive place. Location fixes inside
 has a `maskTo`. The app, the publishers (pages and `live.json`) and the MCP server all enforce the same list. The server-side layers read it
 fresh, so a changed zone applies to old data the next time a trip is published or queried.
 
-The iOS editor creates circular zones and edits names, kinds and radii. Polygons and decoys are written through the API or DynamoDB, as below.
+The iOS editor (Settings → Privacy zones) draws circles and shapes of up to 100 points, moves the pin and sets decoys. Use the API or
+DynamoDB, as below, for a boundary from a public source, edits to many zones at once, and repairs. The app keeps a ring of more than
+100 points as it is: it can rename the zone and move its pin or decoy, and it asks before replacing the boundary.
 
 ## Read first
 - `services/shared/src/zones.ts`: the zod schema (`zoneSchema`, `zoneListSchema`) and the geometry (`pointInZone`, `zoneVerdict`).
 - `services/api/src/zones.ts`: `GET` and `PUT /v1/privacy-zones`, owner token only.
 - `app/BasicEventProducer/Core/PrivacyZone.swift`: the Swift copy of the shape and geometry.
+- `app/BasicEventProducer/Core/ZoneDraft.swift`: the rules the app's editor applies before a save.
 - `services/shared/fixtures/zone-west-end.json`: a complete example with a polygon and a decoy.
+- `services/shared/fixtures/zone-app-drawn.json`: a zone as the app's editor writes it.
 
 ## Zone shape
 ```jsonc
@@ -33,6 +37,14 @@ The iOS editor creates circular zones and edits names, kinds and radii. Polygons
 - The polygon is a single ring. Holes and MultiPolygons are unsupported, so take the largest ring from such a source.
 - Put the decoy inside the zone. The decoy point itself is always shown.
 - Points on the boundary count as inside. Where a drop zone overlaps a decoy zone, the point is dropped.
+
+The app's editor also checks these rules, which the API does not. Follow them in a zone written by hand:
+- Give every zone a name.
+- Set `radiusM` to reach the farthest vertex of the polygon, rounded up to a whole meter.
+- Keep the pin (`center`) inside the ring and every edge at least 100 m from it.
+- Keep the ring simple: no edge crosses another, and the ring does not cross the 180° meridian.
+- Give a decoy 6 decimals. Place it at least 50 m from the pin and outside every other zone, because a decoy is public. For the same
+  reason, keep every zone's boundary off the decoys of the other zones.
 
 ## Change the list through the API
 `PUT` replaces the whole list, so fetch it, edit it and send all of it back. Use an owner token
@@ -99,16 +111,12 @@ print("home center inside:", inside(z["center"]["lon"], z["center"]["lat"], ring
 if z.get("maskTo"): print("decoy inside:", inside(z["maskTo"]["lon"], z["maskTo"]["lat"], ring))
 PY
 ```
-4. Write the full list, then relaunch the app so it fetches the new zones.
-5. If you changed the West End zone, update `zone-west-end.json` to match. `services/mcp/test/journey-july4.int.test.ts` loads it and needs the decoy inside the ring.
+4. Write the full list, then tap Sync now in Settings → Privacy zones so the app fetches it.
+5. `zone-west-end.json` is a test input and need not follow edits made in the app or through the API. If you change the file,
+   `services/mcp/test/journey-july4.int.test.ts` loads it and needs the decoy inside the ring.
 
 ## Gotchas
 - Zone coordinates must stay off every friend-facing surface: MCP answers, published pages and `live.json`.
 - Republish a trip after adding a zone that covers it (`just publish --trip <tripId>`).
-
-## Building polygon and decoy editing into the app
-The event contract and the app's `PrivacyZone` type already carry both fields, and the map and editor already display them. The work is in
-`ZoneEditorSheet`:
-- A decoy picker: long-press the map to set or clear `maskTo`.
-- A polygon editor: draw points, or paste a GeoJSON boundary.
-- Validation before `PrivacyZoneStore.push()`: 3 or more points, the decoy inside the ring (`ZoneFilter.pointInZone`), and an unchanged id.
+- After a decoy zone changes, in the app or here, the phone drops positions inside it until two minutes after the phone has synced
+  the change. The MCP server caches the zone list for up to 60 seconds, and the wait covers that.

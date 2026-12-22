@@ -240,10 +240,11 @@ After five minutes without movement the app stops GPS until motion resumes. The 
 }
 ```
 
-- A stay gets `INCLUDES` and `ON` edges and joins neither chain.
+- A stay gets `INCLUDES` and `ON` edges and joins neither chain. Its node keeps `endT`, the epoch milliseconds of `end`.
 - Its id is computed from the trip, start and end, so processing the same fixes again gives the same stay.
 - Stays are not archived. They can be recomputed from the archived fixes.
 - The live-publisher adds a stay to the page as soon as it arrives. The last one of a trip comes seconds after `trip_end`.
+- Deleting an event with coordinates that was captured between a stay's start and end removes the stay from the graph and the pages.
 
 Every minute the job also writes live statistics to the same topic, which the live-publisher merges into `live.json`:
 
@@ -310,6 +311,8 @@ Captures stay editable. An edit and a delete are new events that name the old on
 3. The graph-writer changes the caption on the photo's node. It removes the note's node and links its neighbours to each other.
 4. The archiver stores both events. The original note and photo stay in the private archive, and a replay ends with the same result.
 
+Deleting the fix from 12:50 removes the lunch stay as well, because Flink computed the stay from that fix. The graph-writer writes the fix's capture time to its ledger row as `fixT`. A stay arriving later, from a running Flink job or a replay, is dropped when it encloses that time, and the publishers apply the same check.
+
 ## Reference
 
 ### Every event type
@@ -349,7 +352,7 @@ Adding a type to the published list exposes it on every existing trip at its nex
 |---|---|
 | `:Trip` | `tripId`, `name`, `startedAt`, `endedAt`, `summary`, `tz`, `status` |
 | `:Day` | `key` (`<tripId>#<date>`), `date`, `tz` |
-| `:Event` | `eventId`, `type`, `createdAt`, `t` (epoch ms), `seq`, `text`, `streamSessionId`, `lat`, `lon`, `alt`, `hAcc`, `s3Key`, `mime`, `durationMin`, `activityType`, `gapStart`, `gapEnd` |
+| `:Event` | `eventId`, `type`, `createdAt`, `t` (epoch ms), `seq`, `text`, `streamSessionId`, `lat`, `lon`, `alt`, `hAcc`, `s3Key`, `mime`, `durationMin`, `endT` (end of a stay, epoch ms), `activityType`, `gapStart`, `gapEnd` |
 
 Every event node has `:Event`, the label from the table above, and any of these:
 
@@ -379,7 +382,7 @@ Every event node has `:Event`, the label from the table above, and any of these:
 | `EV#<eventId>` / `META` | One event's progress |
 | `TRIP#<tripId>` / `STATE` | Name, dates, `status`, `visibility`, the last and first event of each chain, and counts per label |
 | `TRIP#<tripId>` / `PUBLISH` | The live-publisher's marker for the trip page: last publish time, latest Flink statistics, the end time once `trip_end` was seen, and the pending mark |
-| `REV#<tripId>` / `<eventId>` | The merged edits and deletes of one event: `text`, `editedAt`, `deletedAt`. `REV#UNTRIPPED` for events outside a trip |
+| `REV#<tripId>` / `<eventId>` | The merged edits and deletes of one event: `text`, `editedAt`, `deletedAt`, and `fixT`, the capture time of a deleted event with coordinates. `REV#UNTRIPPED` for events outside a trip |
 | `ACTIVE` / `TRIP` | The trip given to v0.1.0 uploads, which carry no trip id |
 | `ATLAS` / `PUBLISH` | The live-publisher's marker for the homepage map: last update and the pending mark |
 | `HEALTH` / `DEPENDENCIES` | Result of the last check of Kafka, the graph and the Kafka triggers |
@@ -445,11 +448,11 @@ A zone is a circle, an optional polygon that replaces the circle, and an optiona
 |---|---|---|---|
 | `clear` | Outside every zone | Uploaded | Shown |
 | `drop` | In a zone without `maskTo` | Location fixes are discarded. Other captures are sent without coordinates | Coordinates removed |
-| `mask` | In a zone with `maskTo` | Uploaded as captured | Moved to the decoy |
+| `mask` | In a zone with `maskTo` | Uploaded as captured once the server has had the zone for two minutes. Before then, handled as `drop` | Moved to the decoy |
 
 - `drop` wins where zones overlap, and a point on the boundary counts as inside.
 - Public surfaces use the server's current list, so a new zone also covers past trips once they are published again.
-- For a stay, public surfaces widen every zone by 250 m. The phone sends nothing from inside a zone, so a night at a hotel there would otherwise appear as a stay at its edge.
+- For a stay, public surfaces widen every zone by 250 m. The phone sends no fixes from inside a zone without a decoy, so a night at a hotel there would otherwise appear as a stay at its edge.
 
 ### Where each rule is enforced
 
@@ -459,6 +462,6 @@ A zone is a circle, an optional polygon that replaces the circle, and an optiona
 | Photo metadata | Removed by re-encoding on publish |
 | Video and audio files | Keep their embedded metadata, so MCP links to them only for the owner |
 | Device metadata (`meta.device`) | Kept in Kafka and S3 only. Graph properties come from an allowlist, and page schemas reject unknown keys |
-| Deleted events | The ledger's `REV#` rows, read on every publish, and removal from the graph, which MCP reads |
+| Deleted events | The ledger's `REV#` rows, read on every publish, and removal from the graph, which MCP reads. Stays around a deleted event with coordinates go with it |
 | Hidden trips | `visibility: "hidden"` on the trip's ledger row. Publishers refuse to write the trip, and MCP behaves as if it did not exist |
 | Bot replies | Zone coordinates are removed from the prompt, and the bot is told not to repeat raw coordinates |

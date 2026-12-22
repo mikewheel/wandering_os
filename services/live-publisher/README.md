@@ -33,7 +33,7 @@ The ledger row `TRIP#<id>` / `PUBLISH` is the trip's marker ([markers.ts](src/ma
 | The batch has a `trip_start` or `trip_end` | Rebuild now |
 | The batch has a `trip_end` | Publish with status `archived` and the end time from the event. The marker keeps the end time for later rebuilds |
 | The batch has an `event_edit` or `event_delete` | Rebuild now. After a delete, also clear the event's photos from CloudFront, which caches them for a year |
-| The batch has a `stay` | Rebuild now with that stay added. Flink closes the last one when it sees `trip_end`, so it arrives seconds after the final page |
+| The batch has a `stay` | Rebuild now with that stay added. Flink closes the last one when it sees `trip_end`, so it arrives seconds after the final page. The graph-writer forwards the stays it drops too, so `publishTrip` leaves out a stay around a deleted event with coordinates |
 | The trip is hidden | `publishTrip` deletes leftover files and writes nothing; the marker is still updated |
 
 ### Pending rebuilds

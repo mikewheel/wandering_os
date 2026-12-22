@@ -22,6 +22,8 @@ interface DeleteOutcome {
   refused?: boolean
   type?: CanonicalType
   recomputed?: RecomputedTrip
+  fixT?: number
+  staysRemoved?: string[]
 }
 
 interface ChainEnd {
@@ -42,7 +44,7 @@ export async function applyRevision(
   revision: EventRevision,
   ports: WriterPorts,
 ): Promise<void> {
-  if (revision.deleted && (await deleteTarget(env.tripId, targetEventId, ports))) return
+  if (revision.deleted && (await deleteTarget(env.tripId, targetEventId, revision, ports))) return
   if (revision.text !== undefined) {
     await editTarget(env.tripId, targetEventId, revision.text, ports)
   }
@@ -90,19 +92,32 @@ async function editTarget(
   if (type === 'trip_summary') await ports.ledger.updateTripState({ tripId, summary: text })
 }
 
-/** Returns false when the target's type cannot be deleted. */
+/**
+ * Returns false when the target's type cannot be deleted. A target with
+ * coordinates takes the stays around it along (shared/src/stays.ts). Its
+ * capture time goes to the ledger before any stay is looked for: a stay stored
+ * at the same moment by the derived-topic trigger then reads the time after
+ * its own commit, so one side or the other removes it.
+ */
 async function deleteTarget(
   tripId: string | null,
   eventId: string,
+  revision: EventRevision,
   ports: WriterPorts,
 ): Promise<boolean> {
   const outcome = await ports.graph.transaction(async (run): Promise<DeleteOutcome> => {
     const target = await findTarget(run, tripId, eventId)
     const type = target?.type
     if (type !== undefined && !canDelete(type)) return { refused: true }
+    // A redelivered delete finds the node gone and the time already stored.
+    let fixT = revision.fixT
+    if (target && target.lat !== null && target.lon !== null) {
+      await ports.revisions.recordDeletedFix(tripId, eventId, target.t)
+      fixT = target.t
+    }
     if (tripId === null) {
       if (type !== undefined) await removeNode(run, eventId)
-      return {}
+      return { fixT, staysRemoved: fixT === undefined ? [] : await removeStaysAround(run, null, fixT) }
     }
     if (target) {
       await rejoinSpines(run, tripId, eventId)
@@ -110,16 +125,79 @@ async function deleteTarget(
       await removeEmptyDay(run, eventId)
       await removeNode(run, eventId)
     }
+    const staysRemoved = fixT === undefined ? [] : await removeStaysAround(run, tripId, fixT)
     // Recomputed even when the node is already gone: a crash after the graph
     // transaction leaves the ledger pointing to a node that no longer exists.
-    return { recomputed: await recomputeTrip(run, tripId), type }
+    return { recomputed: await recomputeTrip(run, tripId), type, fixT, staysRemoved }
   })
   if (outcome.refused) return false
   if (tripId !== null) {
     if (outcome.recomputed) await ports.ledger.replaceRecomputed(tripId, outcome.recomputed)
     if (outcome.type) await ports.ledger.incrementTripCount(tripId, labelForType(outcome.type), -1)
   }
+  await recordRemovedStays(ports, { tripId, eventId }, outcome.staysRemoved ?? [], outcome.fixT)
   return true
+}
+
+/**
+ * After the graph transaction: lower the trip's `count_Stay` by the stays
+ * removed, and log their ids with the event whose handling removed them and,
+ * when known, the capture time that matched.
+ */
+export async function recordRemovedStays(
+  ports: WriterPorts,
+  by: Pick<Envelope, 'tripId' | 'eventId'>,
+  stayIds: string[],
+  fixT?: number,
+): Promise<void> {
+  if (stayIds.length === 0) return
+  if (by.tripId !== null) await ports.ledger.incrementTripCount(by.tripId, 'Stay', -stayIds.length)
+  ports.log?.info('stays removed', {
+    tripId: by.tripId,
+    eventId: by.eventId,
+    ...(fixT === undefined ? {} : { fixT }),
+    stayIds,
+  })
+}
+
+/** Where a stay ends: its exact end, or its start plus its rounded duration for a stay stored without one. */
+const STAY_END = 's.t + coalesce(s.durationMin, 0) * 60000'
+
+/**
+ * Remove the stays whose window holds `t`, the capture time of a deleted event
+ * that had coordinates: those of the trip, or the untripped ones when tripId
+ * is null. Returns the ids of the stays removed.
+ */
+export async function removeStaysAround(run: RunFn, tripId: string | null, t: number): Promise<string[]> {
+  const rows = await run(
+    tripId === null
+      ? `MATCH (s:Stay) WHERE s.t <= $t AND coalesce(s.endT, ${STAY_END}) >= $t
+         OPTIONAL MATCH (trip:Trip)-[:INCLUDES]->(s)
+         WITH s, trip WHERE trip IS NULL
+         RETURN s.eventId AS eventId`
+      : `MATCH (:Trip {tripId:$tripId})-[:INCLUDES]->(s:Stay)
+         WHERE s.t <= $t AND coalesce(s.endT, ${STAY_END}) >= $t
+         RETURN s.eventId AS eventId`,
+    { tripId, t },
+  )
+  return removeStayNodes(run, rows)
+}
+
+/** Remove one stay, and its day when nothing else is on it. Returns its id when it was in the graph. */
+export async function removeStay(run: RunFn, eventId: string): Promise<string[]> {
+  const rows = await run(`MATCH (s:Stay {eventId:$eventId}) RETURN s.eventId AS eventId`, { eventId })
+  return removeStayNodes(run, rows)
+}
+
+async function removeStayNodes(run: RunFn, rows: Record<string, unknown>[]): Promise<string[]> {
+  const ids = rows.map((row) => row.eventId as string)
+  for (const id of ids) await removeStayNode(run, id)
+  return ids
+}
+
+async function removeStayNode(run: RunFn, eventId: string): Promise<void> {
+  await removeEmptyDay(run, eventId)
+  await removeNode(run, eventId)
 }
 
 const removeNode = (run: RunFn, eventId: string) =>
@@ -215,6 +293,18 @@ async function recomputeTrip(run: RunFn, tripId: string): Promise<RecomputedTrip
   const last = await edgeOfTrip('DESC', false)
   const lastGeo = await edgeOfTrip('DESC', true)
   const first = await edgeOfTrip('ASC', false)
+  if (first) {
+    // A replay into a graph that still holds the trip can leave FIRST on an
+    // event sent before the trip's first one, which then no longer moves it.
+    await run(
+      `MATCH (t:Trip {tripId:$tripId})-[f:FIRST]->(e:Event) WHERE e.eventId <> $eventId DELETE f`,
+      { tripId, eventId: first.eventId },
+    )
+    await run(
+      `MATCH (t:Trip {tripId:$tripId}), (e:Event {eventId:$eventId}) MERGE (t)-[:FIRST]->(e)`,
+      { tripId, eventId: first.eventId },
+    )
+  }
   return {
     lastEventId: last?.eventId,
     lastEventT: last?.t,

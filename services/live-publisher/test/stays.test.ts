@@ -68,6 +68,28 @@ describe('a stay on the derived topic', () => {
     expect(page(world).data.stays).toEqual([])
   })
 
+  describe('behind a deleted fix', () => {
+    const deletion = (target: string) =>
+      makeEnvelope({ eventId: eid(40), type: 'event_delete', tripId: TRIP, createdAt: at(3000), meta: { targetEventId: target } })
+
+    it('is not published after the graph-writer dropped it', async () => {
+      // The graph-writer removed the fix, kept its capture time and forwarded the stay it dropped.
+      const [start, fix, note] = seed()
+      const world = fakeWorld({ store: [start!, note!] })
+      await world.revisions.record(deletion(fix!.eventId))
+      await world.revisions.recordDeletedFix(TRIP, fix!.eventId, Date.parse(fix!.createdAt))
+      await createLivePublisherHandler(world.deps)(esmEvent([{ value: stay(20, 30) }]))
+      expect(page(world).data.stays).toEqual([])
+    })
+
+    it('is not published while the graph still has the fix', async () => {
+      const world = fakeWorld({ store: [...seed(), stay(20, 30)] })
+      await world.revisions.record(deletion(seed()[1]!.eventId))
+      await createLivePublisherHandler(world.deps)(esmEvent([{ value: stay(20, 30) }]))
+      expect(page(world).data.stays).toEqual([])
+    })
+  })
+
   it('a debounced or stats-only batch does not forget that the trip ended', async () => {
     const world = fakeWorld({ store: seed() })
     const handler = createLivePublisherHandler(world.deps)
