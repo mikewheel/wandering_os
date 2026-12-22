@@ -109,6 +109,14 @@ describe('AtlasView stray list', () => {
     expect(document.querySelectorAll('audio, video')).toHaveLength(2)
   })
 
+  it('lists the strays beside a message in place of the map when the map cannot start', async () => {
+    render(<AtlasView config={CONFIG} />)
+
+    expect(await screen.findByText(/^Map unavailable in this browser/)).toBeTruthy()
+    expect(screen.queryByLabelText('Basemap style')).toBeNull()
+    expect(screen.getByText('Oakland ferry dock')).toBeTruthy()
+  })
+
   it('shows the length of a stray recording in its row', async () => {
     render(<AtlasView config={CONFIG} />)
     expect((await screen.findByText(/^Audio · 0:11 · /)).textContent).toMatch(/no location$/)

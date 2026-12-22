@@ -1,0 +1,54 @@
+import type { Locator, Page } from '@playwright/test'
+import { expect, test } from './harness'
+
+/**
+ * MapLibre on both map pages, in the browser: the atlas at `/` and a trip page.
+ */
+
+const PAGES: { name: string; path: string; rest: (page: Page) => Locator }[] = [
+  {
+    name: 'atlas',
+    path: '/',
+    rest: (page) => page.locator('section[aria-label="Stray captures"]').getByRole('listitem').first(),
+  },
+  {
+    name: 'trip page',
+    path: '/?trip=fixtures/sf-archived',
+    rest: (page) => page.getByTestId('event-card'),
+  },
+]
+
+test.beforeEach(async ({ page }) => {
+  // `vite preview` answers a missing atlas/data.json with index.html. The 404
+  // that CloudFront gives sends the atlas to its committed fixture instead.
+  await page.route('**/atlas/data.json', (route) =>
+    route.request().url().includes('/fixtures/')
+      ? route.continue()
+      : route.fulfill({ status: 404, contentType: 'text/plain', body: 'Not Found' }),
+  )
+})
+
+for (const { name, path, rest } of PAGES) {
+  test(`${name}: a browser without WebGL 2 gets a message in place of the map`, async ({ page }) => {
+    const pageErrors: string[] = []
+    page.on('pageerror', (error) => pageErrors.push(error.message))
+    // MapLibre 6 draws with WebGL 2 only, and its Map constructor throws when
+    // the canvas has no WebGL 2 context.
+    await page.addInitScript(() => {
+      const getContext = HTMLCanvasElement.prototype.getContext
+      HTMLCanvasElement.prototype.getContext = function (
+        this: HTMLCanvasElement,
+        contextId: string,
+        options?: unknown,
+      ) {
+        return contextId === 'webgl2' ? null : getContext.call(this, contextId, options)
+      } as typeof getContext
+    })
+    await page.goto(path)
+
+    await expect(page.locator('.map-fallback')).toContainText('Map unavailable in this browser')
+    await expect(page.getByLabel('Basemap style')).toHaveCount(0)
+    await expect(rest(page)).toBeVisible()
+    expect(pageErrors).toEqual([])
+  })
+}

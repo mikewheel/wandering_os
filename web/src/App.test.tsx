@@ -215,6 +215,16 @@ describe('Viewer after an owner change', () => {
   })
 })
 
+describe('Viewer in a browser without WebGL 2', () => {
+  it('shows a message in place of the map, and the card and timeline still work', async () => {
+    await openTrip('/?trip=fixtures/sf-archived')
+
+    expect(screen.getByText(/^Map unavailable in this browser/)).toBeTruthy()
+    expect(screen.queryByLabelText('Basemap style')).toBeNull()
+    expect(screen.getByRole('slider', { name: 'Timeline scrubber' })).toBeTruthy()
+  })
+})
+
 describe('Viewer on a live trip', () => {
   const live = liveFile as unknown as TripData
   // The newest card, a photo, is the one a live page follows.
