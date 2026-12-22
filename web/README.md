@@ -100,7 +100,7 @@ Run these in `web/`.
 |---|---|
 | `npm run dev` | Development server with live reload |
 | `npm test` | Unit tests (Vitest with jsdom) |
-| `npm run test:e2e` | Browser tests (Playwright). Builds the site and serves it on port 4173. Run `npx playwright install chromium` once first. |
+| `npm run test:e2e` | Browser tests (Playwright). Builds the site and serves it on port 4173, or on the port in `WOS_E2E_PORT`. Run `npx playwright install chromium` once first. |
 | `npm run build` | Type-checks and writes the site to `dist/` |
 | `npm run preview` | Serves `dist/` |
 
@@ -128,7 +128,7 @@ Vite answers requests for missing files with `index.html`, so the atlas gets HTM
 
 ### Browser tests run against an old build
 
-Playwright reuses a server that is already listening on port 4173. Stop it and run the tests again.
+Playwright reuses a server that is already listening on port 4173. Stop it and run the tests again. A second checkout on the same machine needs its own port: `WOS_E2E_PORT=4273 npm run test:e2e`.
 
 ### The map looks different or is missing
 
