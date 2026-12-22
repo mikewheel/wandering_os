@@ -875,7 +875,12 @@
       "coords": null,
       "text": "Voice memo from a parking garage, location off — it still belongs to the record.",
       "asset": null,
-      "thumb": null
+      "thumb": null,
+      "media": {
+        "kind": "audio",
+        "src": "assets/9c3f6d5e-2f4a-4b78-8c1d-3e4f5a6b7c8d.m4a",
+        "durationSec": 3
+      }
     }
   ]
 }

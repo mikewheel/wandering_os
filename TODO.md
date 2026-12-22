@@ -123,6 +123,7 @@ Open work in priority order: sections first, then items within each section. Eac
 
 ## Done recently
 
+- 2026-12-22 · Trip pages play voice notes and videos that have a published file, and show a voice note's transcript
 - 2026-12-22 · Voice notes publish as a cleaned audio file with their transcript (merged; deploys after the real-trip test)
 - 2026-12-22 · The app's zone editor draws shapes of up to 100 points and sets decoys; the phone drops positions in a decoy zone until two minutes after the server has the zone (merged; installed after the real-trip test)
 - 2026-12-22 · Deleting a location point inside a stay removes the stay from the page and from MCP (merged; deploys after the real-trip test)
