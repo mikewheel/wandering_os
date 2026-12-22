@@ -463,6 +463,6 @@ A zone is a circle, an optional polygon that replaces the circle, and an optiona
 | Video and audio files | Keep their embedded metadata, so MCP links to them only for the owner |
 | Device metadata (`meta.device`) | Kept in Kafka and S3 only. Graph properties come from an allowlist, and page schemas reject unknown keys |
 | Deleted events | The ledger's `REV#` rows, read on every publish, and removal from the graph, which MCP reads. Stays around a deleted event with coordinates go with it |
-| Hidden trips | `visibility: "hidden"` on the trip's ledger row. Publishers refuse to write the trip, and MCP behaves as if it did not exist |
-| Held trips | `publishWhileLive: false` on the trip's ledger row, with no `endedAt` and no `holdReleasedAt`. Publishers refuse to write the trip until it ends or is released, and MCP behaves as if it did not exist for every caller but the owner. Until a trip's `trip_start` is stored (`startedAt` on the row), the live-publisher builds no page for it and MCP treats it as held |
+| Hidden trips | `visibility: "hidden"` on the trip's ledger row. Publishers refuse to write the trip, and MCP behaves as if it did not exist, apart from what PRD §7.3 lists for `query_graph` and `graph://stats` |
+| Held trips | `publishWhileLive: false` on the trip's ledger row, with no `endedAt` and no `holdReleasedAt`. Publishers refuse to write the trip until it ends or is released, and MCP behaves as if it did not exist for every caller but the owner, with the same exceptions. Until a trip's `trip_start` is stored (`startedAt` on the row), the live-publisher builds no page for it and MCP treats it as held |
 | Bot replies | Zone coordinates are removed from the prompt, and the bot is told not to repeat raw coordinates |

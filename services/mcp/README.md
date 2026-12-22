@@ -113,6 +113,14 @@ If zones or the hidden and held trips cannot be loaded, the call fails and retur
 | Held | Started with `publishWhileLive: false`, and neither ended nor released through `POST /v1/trips/{tripId}/publish` | Withheld | Visible |
 | Not started | No `startedAt`: the trip's events reached the graph before its `trip_start`, which can hold the trip | Withheld | Visible |
 
+Value matching lets some things through to a caller who may not see the trip:
+
+- `graph://stats` and `query_graph` aggregates such as `count()` count the trip's nodes, so polling them shows that a withheld trip exists and grows.
+- Rows built only from low-entropy values (`tz`, `type`) or from edge properties (`TRACK.meters`, `dtSec`) pass, so `MATCH (d:Day) RETURN d.tz` shows the trip's UTC offset.
+- Computed values pass, so `round(g.lat*1000)/1000` gives the trip's positions to about 100 m.
+
+Closing these needs withheld trips excluded inside the query.
+
 Smoke-test events, labelled `:Synthetic`, are left out of `get_timeline` and `where_at`, and `query_graph` drops rows that carry their values, as it does for hidden trips.
 
 ### Read-only enforcement
