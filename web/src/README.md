@@ -52,6 +52,7 @@ What the shell does:
 | Escape | Calls `onClose`, unless `busy` is set |
 | A request in flight | While `busy` disables the focused control, focus waits on the panel, then returns to the control |
 | Placement | A child of `<body>`, through a portal |
+| Page behind | Does not scroll while the dialog is open (`overflow: hidden` on `<html>`). A scrollbar that takes up width keeps its space, so the page does not shift sideways. |
 | Size | At most the viewport height less 2 rem, scrolling inside. Buttons are at least 44 px high below 900 px. |
 
 To add a dialog:

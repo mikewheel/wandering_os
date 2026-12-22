@@ -28,6 +28,7 @@ export interface DialogProps {
  * - Tab and Shift+Tab, with or without Option, cycle through the panel's
  *   controls. The panel moves focus on every press.
  * - Escape calls `onClose`, unless `busy` is set.
+ * - The page behind does not scroll while the dialog is open.
  * - While `busy` disables the focused control, focus waits on the panel, so
  *   key presses keep reaching the dialog, and returns to the control after.
  * - The backdrop is a child of `<body>`, outside any form or card that opened
@@ -67,6 +68,22 @@ export function Dialog({
     }
     // Runs once per mount: the opener is whatever had focus at that moment.
     // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  // The page behind stays still: wheel, touch and keys move nothing behind the
+  // backdrop, and the app's web view has no page to pull down and reload.
+  useEffect(() => {
+    const root = document.documentElement
+    const { overflow } = root.style
+    const gutter = root.style.getPropertyValue('scrollbar-gutter')
+    // A scrollbar that takes up width keeps its space, so the page does not
+    // shift sideways when the scrollbar goes.
+    if (window.innerWidth > root.clientWidth) root.style.setProperty('scrollbar-gutter', 'stable')
+    root.style.overflow = 'hidden'
+    return () => {
+      root.style.overflow = overflow
+      root.style.setProperty('scrollbar-gutter', gutter)
+    }
   }, [])
 
   // Tab stays inside; Escape closes. Listening on the document covers a press

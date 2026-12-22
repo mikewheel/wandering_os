@@ -727,10 +727,13 @@ button:disabled {
    The shell's panel is `.composer.dialog` inside `.composer-backdrop`. */
 
 .dialog {
-  /* The backdrop pads 1rem on each side; a taller dialog scrolls inside it. */
+  /* The backdrop pads 1rem on each side; a taller dialog scrolls inside it,
+     and a scroll that reaches its end stops there. The shell stops the page
+     itself from scrolling while a dialog is open. */
   max-height: calc(100vh - 2rem);
   max-height: calc(100dvh - 2rem);
   overflow-y: auto;
+  overscroll-behavior: contain;
 }
 .dialog:focus-visible {
   /* The panel takes focus only when none of its controls can. */

@@ -144,3 +144,29 @@ test('owner mode: the Unpublish dialog keeps the keyboard, and fits a phone', as
   await expect(counter).toHaveText(firstCard)
   expect(calls).toEqual([])
 })
+
+test('owner mode: the page behind the Unpublish dialog does not scroll', async ({ page }) => {
+  await mockApi(page)
+  await page.setViewportSize({ width: 375, height: 667 })
+  await page.goto(OWNER_URL)
+  const scrollY = () => page.evaluate(() => window.scrollY)
+
+  const unpublish = await openGearPanel(page)
+  await unpublish.click()
+  const dialog = page.getByRole('alertdialog', { name: 'Unpublish this trip?' })
+  await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeFocused()
+
+  // Keys on a dialog button and the wheel over the backdrop leave the page in place.
+  await page.keyboard.press('End')
+  await page.keyboard.press('PageDown')
+  await page.mouse.move(20, 20)
+  await page.mouse.wheel(0, 800)
+  await page.waitForTimeout(500)
+  expect(await scrollY()).toBe(0)
+
+  // With the dialog closed, the same wheel scrolls the page.
+  await page.keyboard.press('Escape')
+  await expect(dialog).toHaveCount(0)
+  await page.mouse.wheel(0, 800)
+  await expect.poll(scrollY).toBeGreaterThan(0)
+})

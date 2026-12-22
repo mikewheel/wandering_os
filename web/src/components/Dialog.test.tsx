@@ -255,6 +255,37 @@ describe('Dialog', () => {
     expect(document.activeElement).toBe(note)
   })
 
+  it('stops the page behind from scrolling while it is open', () => {
+    const root = document.documentElement
+    root.style.overflow = 'clip' // a value the page set before, which close restores
+    openDialog()
+    expect(root.style.overflow).toBe('hidden')
+    fireEvent.click(cancel())
+    expect(root.style.overflow).toBe('clip')
+    root.style.overflow = ''
+  })
+
+  it('keeps the space of a scrollbar that takes up width, so the page does not shift', () => {
+    // jsdom lays nothing out: the root is 0 px wide in a 1024 px window, as if
+    // a scrollbar took the rest.
+    const root = document.documentElement
+    openDialog()
+    expect(root.style.getPropertyValue('scrollbar-gutter')).toBe('stable')
+    fireEvent.click(cancel())
+    expect(root.style.getPropertyValue('scrollbar-gutter')).toBe('')
+  })
+
+  it('reserves no space for a scrollbar that takes no width', () => {
+    const root = document.documentElement
+    Object.defineProperty(root, 'clientWidth', { configurable: true, value: window.innerWidth })
+    try {
+      openDialog()
+      expect(root.style.getPropertyValue('scrollbar-gutter')).toBe('')
+    } finally {
+      Reflect.deleteProperty(root, 'clientWidth')
+    }
+  })
+
   it('keeps focus when the backdrop is pressed', () => {
     openDialog()
     const backdrop = screen.getByRole('dialog').parentElement!
