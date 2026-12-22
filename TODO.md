@@ -134,6 +134,7 @@ Open work in priority order: sections first, then items within each section. Eac
 
 ## Done recently
 
+- 2026-12-22 · Backend and web CI run when only the root `package.json` or `package-lock.json` changes
 - 2026-12-22 · The site loads a trip's files only from its own origin, and a browser test fails when its page sends a request to the production site or API
 - 2026-12-22 · Trip pages and the homepage play videos from a cleaned copy, with the clip's cover art as the poster; a clip the cleaner refuses shows as a text card (merged; deploys after the real-trip test)
 - 2026-12-22 · A failed media publish deletes a stale copy only if a read just before the delete still finds it stale, and publishes a current copy that another publisher stored meanwhile (merged; deploys after the real-trip test)
