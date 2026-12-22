@@ -81,22 +81,6 @@ extension PrivacyZone {
     }
 }
 
-extension PrivacyZone {
-    /// What happens to a location capture inside this zone, mirroring the
-    /// server `zoneVerdict` (services/shared/src/zones.ts): a `maskTo` zone
-    /// relocates in-zone captures to its public decoy point; otherwise the
-    /// capture is dropped. Drives what the editor shows under the boundary.
-    enum InZoneBehavior: Equatable {
-        case dropped
-        case resolvesTo(MaskPoint)
-    }
-
-    var inZoneBehavior: InZoneBehavior {
-        if let maskTo { return .resolvesTo(maskTo) }
-        return .dropped
-    }
-}
-
 /// Client capture-drop enforcement (PRD §4.6, layer a): a fix that must stay
 /// off the record is never queued, because what never leaves the phone cannot
 /// leak.

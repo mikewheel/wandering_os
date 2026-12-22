@@ -705,6 +705,55 @@ final class PrivacyZoneStoreSyncTests: XCTestCase {
         XCTAssertEqual(store.pendingPrompt?.detectedAt, clock)
     }
 
+    // MARK: Saving from the editor
+
+    func testASaveFromTheEditorKeepsWhatASyncChangedMeanwhile() async throws {
+        server.zones = [try wire(hotel)]
+        server.version = 1
+        let store = launch()
+        await store.sync()
+        let opened = try XCTUnwrap(store.zones.first)
+
+        // While the editor is open, another device renames the zone.
+        var renamed = hotel
+        renamed.name = "Ryokan"
+        server.zones = [try wire(renamed)]
+        server.version = 2
+        await store.sync()
+        XCTAssertEqual(store.zones, [renamed])
+
+        var edited = opened
+        edited.maskTo = .init(lat: 35.002, lon: 139, name: "Station")
+        store.update(edited, openedWith: opened)
+        var expected = renamed
+        expected.maskTo = edited.maskTo
+        XCTAssertEqual(store.zones, [expected])
+        await store.sync()
+        XCTAssertEqual(server.names, ["Ryokan"])
+        XCTAssertEqual(store.pendingChangeCount, 0)
+    }
+
+    func testASaveFromTheEditorKeepsAZoneDeletedElsewhereMeanwhile() async throws {
+        // As in a merge, a change made here outlives a deletion made elsewhere.
+        server.zones = [try wire(hotel)]
+        server.version = 1
+        let store = launch()
+        await store.sync()
+        let opened = try XCTUnwrap(store.zones.first)
+
+        server.zones = []
+        server.version = 2
+        await store.sync()
+        XCTAssertEqual(store.zones, [])
+
+        var edited = opened
+        edited.name = "Ryokan"
+        store.update(edited, openedWith: opened)
+        XCTAssertEqual(store.zones, [edited])
+        await store.sync()
+        XCTAssertEqual(server.names, ["Ryokan"])
+    }
+
     // MARK: Lists the server refuses
 
     func testARefusedListShowsTheServersReason() async {

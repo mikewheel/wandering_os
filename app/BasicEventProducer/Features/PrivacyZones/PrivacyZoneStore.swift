@@ -102,6 +102,15 @@ final class PrivacyZoneStore {
         Task { await sync() }
     }
 
+    /// Saves the result of the editor, which opened with `opened`. The parts
+    /// the editor left alone take their current value, so a change that synced
+    /// while it was open is kept. A zone deleted elsewhere in the meantime
+    /// comes back, as a zone changed here does in a merge.
+    func update(_ edited: PrivacyZone, openedWith opened: PrivacyZone) {
+        guard let current = zones.first(where: { $0.id == edited.id }) else { return add(edited) }
+        update(edited.rebased(from: opened, onto: current))
+    }
+
     func remove(_ zone: PrivacyZone) {
         pending.recordDeletion(of: zone.id)
         zones.removeAll { $0.id == zone.id }

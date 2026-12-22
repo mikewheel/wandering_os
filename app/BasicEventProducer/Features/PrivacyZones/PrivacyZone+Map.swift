@@ -17,3 +17,11 @@ extension PrivacyZone {
         maskTo.map { CLLocationCoordinate2D(latitude: $0.lat, longitude: $0.lon) }
     }
 }
+
+extension PrivacyZone.Center {
+    var coordinate: CLLocationCoordinate2D { CLLocationCoordinate2D(latitude: lat, longitude: lon) }
+
+    init(_ coordinate: CLLocationCoordinate2D) {
+        self.init(lat: coordinate.latitude, lon: coordinate.longitude)
+    }
+}
