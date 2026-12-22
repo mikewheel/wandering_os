@@ -143,27 +143,53 @@ describe('publishTrip holds a trip until it ends', () => {
       warn: () => {},
       error: () => {},
     }
+    /** The trips the build loaded and the photos it encoded, by page directory. */
+    const built = { loads: [] as string[], photos: [] as string[] }
+    const photo = {
+      id: 'p1',
+      type: 'photo' as const,
+      t: at(20),
+      text: null,
+      lat: null,
+      lon: null,
+      s3Key: 'originals/p1.jpg',
+      replyTo: null,
+    }
     const ports: PublishPorts = {
       ...portsFor(writer),
-      source: { load: async (tripId) => ({ ...snapshot(), tripId }) },
+      source: {
+        load: async (tripId) => {
+          built.loads.push(tripId)
+          return { ...snapshot({ events: [...snapshot().events, photo], totalEvents: 2 }), tripId }
+        },
+      },
+      assets: {
+        publishPhoto: async (pageDir) => {
+          built.photos.push(pageDir)
+          return null
+        },
+      },
       withheldReason: async (tripId) => (tripId === TRIP ? withheldReason(state) : null),
       log,
     }
-    return { ports, logs }
+    return { ports, logs, built }
   }
   const listed = (writer: ReturnType<typeof memoryWebWriter>) => ({
     index: (writer.files.get(TRIPS_INDEX_KEY) as { trips: { id: string }[] }).trips.map((t) => t.id),
     atlas: atlasSchema.parse(writer.files.get(ATLAS_KEY)).trips.map((t) => t.id),
   })
 
-  it('writes nothing for a held trip and reports the reason', async () => {
+  it('writes nothing for a held trip, builds nothing, and reports the reason', async () => {
     const writer = memoryWebWriter()
     const state: TripVisibilityState = { publishWhileLive: false }
-    const { ports, logs } = statePorts(writer, state)
+    const { ports, logs, built } = statePorts(writer, state)
     await publishTrip(OTHER, ports) // seeds trips/index.json and the atlas
+    expect(built).toEqual({ loads: [OTHER], photos: [`trips/${OTHER}`] })
     const seeded = writer.puts.length
 
     const result = await publishTrip(TRIP, ports)
+    // the check before the build withholds the trip: no load, no photo encoded
+    expect(built).toEqual({ loads: [OTHER], photos: [`trips/${OTHER}`] })
     expect(result).toEqual({
       tripId: TRIP,
       status: 'hidden',
