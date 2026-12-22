@@ -31,7 +31,7 @@ flowchart TD
 
     subgraph iB["2b - Flink island: flink/dev/docker-compose.yml"]
         jar["cd flink && ./gradlew shadowJar"]
-        flinkbox["Flink 1.20 (Java 11)<br/>jobmanager + taskmanager - UI :8081"]
+        flinkbox["Flink 2.3 (Java 17)<br/>jobmanager + taskmanager - UI :8081"]
         evtopic["wos.events.v1"]
         drtopic["wos.derived.v1"]
         rpNote["topics live on Redpanda :19092 (Kafka API)<br/>wos.bot.jobs.v1 NOT created"]
