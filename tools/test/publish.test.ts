@@ -45,10 +45,17 @@ describe('publish CLI plumbing (PRD §9.2)', () => {
     )
   })
 
+  it('says a deleted trip was deleted, without the advice for a hidden trip', () => {
+    expect(withheldMessage({ tripId: 't1', reason: 'deleted', deletedObjects: 3 })).toBe(
+      'NOT published: t1 was deleted by a trip_delete. Removed 3 residual object(s). ' +
+        'A deleted trip cannot be published again.',
+    )
+  })
+
   it('names a reason added to the shared rule later, without the advice for a hidden trip', () => {
-    const reason = 'deleted' as HiddenTripResult['reason']
+    const reason = 'expired' as HiddenTripResult['reason']
     expect(withheldMessage({ tripId: 't1', reason, deletedObjects: 1 })).toBe(
-      'NOT published: t1 is withheld (deleted). Removed 1 residual object(s).',
+      'NOT published: t1 is withheld (expired). Removed 1 residual object(s).',
     )
   })
 

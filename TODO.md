@@ -9,7 +9,7 @@ Open work in priority order: sections first, then items within each section. Eac
 | Published site (travel.michaelwheeler.ai) | Works. Three trips from July. |
 | API (`/v1/health`) | Works. Reports Kafka, graph and triggers as true. |
 | Kafka | New Basic cluster on AWS us-east-1, created with Terraform. |
-| Graph database (AuraDB) | New Free instance, rebuilt from S3. It runs in Belgium, about 90 ms per query from AWS. Free instances pause after 3 days without use and are deleted after 30 days paused. While it is paused, live pages wait for it. |
+| Graph database (AuraDB) | New Free instance, rebuilt from S3. It runs in Belgium, about 90 ms per query from AWS. Free instances pause after 3 days without use and are deleted after 30 days paused. While it is paused, events still reach the S3 archive, but Lambda sends the graph-writer's failed batches to the dead-letter queue after 10 retries, and those events reach the graph and the pages only through `just replay`. |
 | MCP server, `@bot` | Work. `@bot` signs in to Anthropic as its AWS role; no Anthropic key is stored. |
 | Live pages, edits, pauses | Deployed, not yet tried on a real trip. |
 | Flink | Deployed and stopped. Start it for a trip with `just live-up`. |
@@ -37,10 +37,11 @@ Open work in priority order: sections first, then items within each section. Eac
    - publish while live, server half: a trip whose `trip_start` carries `publishWhileLive: false` stays off the site, and off MCP for friends, until it ends. Run the held-trip check in pull request 117 while no real trip is active;
    - request tracing: every stage logs the event's id and the API request id. Check it with the event id that the deploy's smoke test prints: `just trace <eventId> --since 1h` shows produce, the archiver, the graph-writer and the live-publisher with one request id;
    - videos: the publisher publishes a video with a cleaned copy and its cover art as the poster, and a failed publish keeps a good copy;
+   - trip delete: a `trip_delete` event removes a whole trip from the graph, its page, the homepage, the atlas and MCP. Post one only after the deploy has finished, and run the check in pull request 122 with a `test-` trip;
    - MapLibre GL 6 on the website, with `web-deploy.yml`: both maps draw on a computer and in the Blog tab, and the deploy log's second sync pass deletes no `assets/maplibre-gl-worker-*` file;
    - the app's zone editor, its "Publish while live" switch, and its uploads of files over 4 MB with videos prepared at 720p, installed with `just flash` after the backend deploy, because an older server publishes a held trip live.
 
-   Finished when `backend-deploy.yml` and `web-deploy.yml` have run after the test, the production checks in pull requests 110, 111, 117, 119, 125 and 128 pass, and the new app is on the phone.
+   Finished when `backend-deploy.yml` and `web-deploy.yml` have run after the test, the production checks in pull requests 110, 111, 117, 119, 122, 125 and 128 pass, and the new app is on the phone.
 3. **Check the new app on the phone** · You. Once it is installed:
    - run the six zone-editor checks in pull request 113: drawing a shape, decoys, the West End ring, a decoy that waits two minutes after its sync, and VoiceOver;
    - turn "Publish while live" off and start a trip: the Blog tab shows the homepage with HELD, and the trip has no page until it ends. The trip publishes when it ends, so name it as you want it shown, or unpublish it afterwards;
@@ -66,7 +67,13 @@ Open work in priority order: sections first, then items within each section. Eac
 
 1. **List hidden and held trips for the owner on the homepage** · Claude. The app's Blog tab opens the homepage after a trip ends and during a held trip, and the homepage lists only published trips, so the phone can neither bring back a hidden trip nor release a held one early. Finished when the homepage in owner mode lists hidden and held trips, each with Re-publish.
 2. **Change the time or place of an event after posting** · Claude. Edits cover text only.
-3. **Delete a whole trip** · Claude. Today a trip can be unpublished, and its events deleted one at a time.
+3. **Delete a whole trip** · Claude. The server half is merged (`trip_delete`, pull request 122) and deploys after the real-trip test. Left:
+   - a Delete action on the website and in the app, refused for a live trip, and the trip's local copy on the phone;
+   - a phone whose live trip was deleted from another device stops capturing for it;
+   - the page goes even while the graph is paused. Today a `trip_delete` that fails in the graph-writer goes to the dead-letter queue, and the page stays up until `just replay` or `DELETE /v1/trips/<id>`. The API records the trip's tombstone before the event reaches Kafka, and the publisher's takedown reads only the ledger, so the graph-writer can forward a `trip_delete` to `wos.graphed.v1` before its graph write;
+   - Flink counts a `trip_delete` as activity (`EventRecord.isActivity`).
+
+   Finished when the owner can delete an ended trip from the website and from the phone, and its page goes within a minute whether or not the graph is up.
 4. **Edit and delete strays from the homepage** · Claude. Owner mode edits and deletes on trip pages only. The homepage's stray captures have no buttons, and the atlas cuts their text to 200 characters, so an edit there needs the full text first.
 5. **The phone does not learn of edits made on the website** · Claude. The Outbox keeps the text the phone sent. A later edit on the phone starts from that text and wins, because revisions are ordered by the editing device's clock. Finished when an edit on the phone starts from the published text.
 6. **Deleting a question to `@bot` leaves its reply** · Claude. The reply is a separate event, so it stays on the page until it is deleted by hand. Finished when deleting a note also deletes the bot's reply to it, or the reply says its question is gone.
@@ -132,9 +139,12 @@ Open work in priority order: sections first, then items within each section. Eac
       - Cons: a missed step breaks main until the next CI run on main shows it.
 
    Recommended: option 1, because several sessions merge into main and a fresh CI run costs less than a red main.
+6. **Write `trips/index.json` with a condition** · Claude. The publishers' upsert and takedown in services/publisher/src/core.ts, and `removeFromTripsIndex` in services/api/src/trips.ts, read the trips index and write it back with no condition, so a publish of one trip that reads it just before another trip's takedown can write the hidden or deleted trip back. The atlas is already written with `If-Match`. Finished when every write of the index is conditional on the ETag it read and retries on a 412, with a test.
+7. **Check a whole batch before any ledger write** · Claude. `POST /v1/produce` writes each event's ledger rows as it goes, so a batch refused at a later event leaves the earlier events' rows behind. A `trip_delete` among them leaves its tombstone, which hides the trip before the delete is accepted. The app then sends the batch's events one at a time, and the ledger tracks which events reached Kafka, so nothing is lost. Finished when services/api/src/produce.ts validates every event of a batch before it writes anything, with a test.
 
 ## Done recently
 
+- 2026-12-22 · A `trip_delete` event removes a whole trip from the graph, its page, the homepage, the atlas and MCP, and keeps it in the archive (merged; deploys after the real-trip test)
 - 2026-12-22 · The website runs MapLibre GL 6, and a web deploy keeps the map worker files of earlier builds, so a page left open across a deploy keeps its map (merged; deploys after the real-trip test)
 - 2026-12-22 · The site loads a trip's files only from its own origin, and a browser test fails when its page sends a request to the production site or API
 - 2026-12-22 · Trip pages and the homepage play videos from a cleaned copy, with the clip's cover art as the poster; a clip the cleaner refuses shows as a text card (merged; deploys after the real-trip test)

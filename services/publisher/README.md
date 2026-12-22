@@ -25,8 +25,8 @@ just publish --atlas                      # rebuild the homepage map from every 
 
 ## How a publish works
 
-1. **Check visibility.** For a trip marked hidden in the ledger, or held until it ends, delete `trips/<id>/*`, remove it from the trip list and the homepage atlas, and stop. The result says which (`reason: 'hidden' | 'held'`).
-2. **Load the trip** from the graph. Any failure falls back to the S3 archive ([source.ts](src/source.ts)).
+1. **Check visibility.** For a trip marked hidden in the ledger, held until it ends, or deleted (a `deletedAt` tombstone on its row), delete `trips/<id>/*`, remove it from the trip list and the homepage atlas, and stop. The result says which (`reason: 'hidden' | 'held' | 'deleted'`).
+2. **Load the trip** from the graph. Any failure falls back to the S3 archive ([source.ts](src/source.ts)). The archive drops every event of a trip that has an archived `trip_delete`, so a deleted trip cannot be published from it.
 3. **Load privacy zones** from DynamoDB, uncached.
 4. **Apply edits and deletes** from the ledger ([revisions.ts](src/revisions.ts)), because the graph may not have them yet. A stay goes when a deleted event with coordinates was captured inside it. The capture time comes from the ledger (`fixT`), from the deleted fix still in the graph, or from the delete in the archive when the trip was loaded from there. Stays the live-publisher passes in from the bus pass the same check.
 5. **Scrub, then simplify.** [scrub.ts](src/scrub.ts) removes or masks coordinates inside zones. [route.ts](src/route.ts) then reduces the route to 2,000 points and rounds to six decimals. Scrubbing first keeps hidden points from shaping the line.
@@ -141,6 +141,7 @@ The publisher writes the trips half of `atlas/data.json` and the live-publisher 
 | Coordinates inside privacy zones | Dropped or masked by [scrub.ts](src/scrub.ts), using the rules in [shared](../shared/README.md#privacy-zones). The text of the event is kept |
 | Stays within 250 m of a zone | Treated as inside it |
 | Deleted events | Left out, and their photos, voice notes, videos and video posters removed from the bucket. The live-publisher also clears them from CloudFront |
+| Deleted trips | Taken down like a hidden trip, and left out of an atlas rebuild, also when it lists trips from the archive. The live-publisher also clears `/trips/<id>/*` from CloudFront |
 | Stays around a deleted event with coordinates | Left out: the stay's place was computed from that event |
 | A trip started with "Publish while live" off | Held: no files, and no entry in the trip list or the atlas, until `trip_end` or `POST /v1/trips/{tripId}/publish`. Its rule is `isHeld` in [shared](../shared/README.md) |
 | Location points, sensor readings, Bluetooth, `llm_exchange` | Absent from `PUBLISHED_EVENT_TYPES` |

@@ -55,7 +55,7 @@ For each event the handler:
 3. stamps `seq` (a ULID) and `receivedAt`
 4. stores the [attachment](#attachments) at `assets/<eventId>/attachment.<ext>` and records `s3Key`, `mime` and `bytes` in `meta`
 5. inserts the ledger row `EV#<eventId>` with status `received`, only if it is absent
-6. updates the trip's ledger row for `trip_start`, `trip_end` and `trip_summary`. A repeated `trip_start` changes nothing that is already set. A `trip_start` with `meta.publishWhileLive: false` also stores that flag, which holds the trip's page until `trip_end` stores `endedAt` (PRD §9.3)
+6. updates the trip's ledger row for `trip_start`, `trip_end`, `trip_summary` and [`trip_delete`](#deleting-a-trip). A repeated `trip_start` changes nothing that is already set. A `trip_start` with `meta.publishWhileLive: false` also stores that flag, which holds the trip's page until `trip_end` stores `endedAt` (PRD §9.3)
 7. produces to `wos.events.v1`, keyed by trip id, and marks the row `produced`
 
 Each record produced in step 7 carries the API Gateway request id in the `wos-request-id` header, which API Gateway also returns to the app in the `apigw-requestid` response header. The handler logs a `request` line with every event id of the request before step 2, then one `accepted` line per event, or `rejected` with the status and the message the app shows. Every line carries `requestId`. [OBSERVABILITY.md](../../docs/OBSERVABILITY.md#following-one-event) lists the fields.
@@ -84,6 +84,29 @@ The handler checks that the target's type allows the change, files the event und
 |---|---|
 | The target's type does not allow it, or a trip's name is cleared | `400` with the reason |
 | The target has not arrived yet | `202`. The change applies when it does |
+
+### Deleting a trip
+
+`trip_delete` removes a whole trip from the graph, the published pages, the homepage atlas and the MCP server. It is an event, so it goes alone or in an `events` batch and is archived and replayed:
+
+```json
+{ "schema": 1, "eventId": "3f9a…", "type": "trip_delete", "createdAt": "2026-07-09T10:00:00Z", "tzOffsetMin": null,
+  "tripId": "sf-ai-week-2026", "streamSessionId": null, "text": null, "meta": {} }
+```
+
+Before the event goes to Kafka, the handler sets the tombstone `deletedAt` on the trip's ledger row together with `visibility: hidden`, and removes `ACTIVE/TRIP` when it names the trip. A repeat keeps the first `deletedAt`.
+
+| Request | Response |
+|---|---|
+| No `tripId`, any `text`, a non-empty `meta`, or a file | `400` with the reason |
+| A trip the ledger has not seen, or a trip that is still live | `202`. Keeping a live trip from being deleted is left to the clients |
+| A repeat | `202` with `duplicate: true` |
+
+- Events of the trip that arrive later are accepted and archived, and every consumer ignores them. A late `trip_start` leaves the trip inactive.
+- `POST /v1/trips/{tripId}/publish` answers `410` from then on.
+- The page comes down after the graph-writer has removed the trip from the graph. While the graph is unreachable the `trip_delete` goes to the dead-letter queue after the graph-writer's retries, and the page stays up until `DELETE /v1/trips/{tripId}`, which needs no graph, or a replay that covers the `trip_delete` once the graph is back ([GETTING_STARTED.md](../../docs/GETTING_STARTED.md) §18.5).
+- A batch that answers `400` is refused whole, but the items before the refused one have already been through steps 2 to 6, so a `trip_delete` among them has set its trip's tombstone without reaching Kafka. Send the batch's events again one at a time, as the app does.
+- The archive and the uploaded originals keep the trip, and no route undoes the delete.
 
 ### Attachments
 
@@ -204,7 +227,7 @@ The publishers and the MCP server read this list every time they render or answe
 
 Both routes return `404` when the ledger has no `TRIP#<id>` row.
 
-**`POST /v1/trips/{tripId}/publish`** marks the trip visible and invokes the [publisher](../publisher/README.md) asynchronously, so `202` means started. For a trip held until it ends, it also sets `holdReleasedAt`, and the trip then publishes live like any other. A second request within 30 seconds returns `debounced: true`, unless the trip is hidden or held.
+**`POST /v1/trips/{tripId}/publish`** marks the trip visible and invokes the [publisher](../publisher/README.md) asynchronously, so `202` means started. For a trip held until it ends, it also sets `holdReleasedAt`, and the trip then publishes live like any other. A second request within 30 seconds returns `debounced: true`, unless the trip is hidden or held. A trip removed with [`trip_delete`](#deleting-a-trip) answers `410 this trip was deleted` and nothing is invoked.
 
 **`DELETE /v1/trips/{tripId}`** takes the trip off the web:
 
@@ -214,7 +237,7 @@ Both routes return `404` when the ledger has no `TRIP#<id>` row.
 4. removes the trip from `trips/index.json` and `atlas/data.json`
 5. sets `takedownCompletedAt`
 
-Repeat the request after a failure; it runs the whole sweep again. The archive and the graph keep the trip, capture continues if it is live, and publishing it brings the page back.
+Repeat the request after a failure; it runs the whole sweep again. The archive and the graph keep the trip, capture continues if it is live, and publishing it brings the page back. On a deleted trip the request still runs the sweep, and the trip stays deleted.
 
 ## Health
 
