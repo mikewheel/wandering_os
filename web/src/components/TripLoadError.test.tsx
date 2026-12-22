@@ -142,7 +142,6 @@ describe('TripLoadError for the owner, with an API base', () => {
 
   it('sends one Re-publish with the token, then looks for the trip on the schedule', async () => {
     renderScreen({ token: 'owner-secret' })
-    republish().focus()
     await press(republish())
 
     expect(fetchMock).toHaveBeenCalledTimes(1)
@@ -151,7 +150,6 @@ describe('TripLoadError for the owner, with an API base', () => {
     expect(init.method).toBe('POST')
     expect((init.headers as Record<string, string>).Authorization).toBe('Bearer owner-secret')
     expect(waitStatus().textContent).toBe(WAITING)
-    expect(document.activeElement).toBe(republish())
 
     // Nothing before the first look is due, then one look at each time on the schedule.
     await advanceTo(REPUBLISH_LOOK_TIMES_MS[0]! - 1)
@@ -162,6 +160,24 @@ describe('TripLoadError for the owner, with an API base', () => {
     expect(reload).toHaveBeenCalledTimes(4)
     expect(waitStatus().textContent).toBe(WAITING)
     expect(publishCalls()).toHaveLength(1)
+  })
+
+  it('gives focus back to Re-publish when disabling it during the request dropped focus', async () => {
+    let respond!: (res: Response) => void
+    fetchMock.mockImplementationOnce(() => new Promise<Response>((resolve) => (respond = resolve)))
+    renderScreen({ token: 'owner-secret' })
+    republish().focus()
+    fireEvent.click(republish())
+    // Browsers drop focus to <body> from a control that becomes disabled;
+    // jsdom does that only for a focused element that leaves the page.
+    const stand = document.body.appendChild(document.createElement('button'))
+    stand.focus()
+    stand.remove()
+    expect(document.activeElement).toBe(document.body)
+
+    await act(async () => respond(new Response('{"status":"publishing"}', { status: 202 })))
+    expect(waitStatus().textContent).toBe(WAITING)
+    expect(document.activeElement).toBe(republish())
   })
 
   it('stops looking once a look finds the trip', async () => {
