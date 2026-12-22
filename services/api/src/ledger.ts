@@ -5,11 +5,12 @@ import {
   UpdateCommand,
   type DynamoDBDocumentClient,
 } from '@aws-sdk/lib-dynamodb'
-import { isImported, type CanonicalType, type Envelope } from '@wos/shared'
+import { geoOf, isImported, type CanonicalType, type Envelope } from '@wos/shared'
 
 /**
  * DynamoDB single-table ledger (PRD §5.7):
- * - `EV#<eventId>` / `META` — idempotency + status (`received → archived/graphed → failed`)
+ * - `EV#<eventId>` / `META` — idempotency + status (`received → archived/graphed → failed`),
+ *   and the capture time and whether the event came with coordinates
  * - `TRIP#<tripId>` / `STATE` — trip window + writer chain pointers
  * - `ACTIVE` / `TRIP` — the active-trip pointer for legacy stamping
  * - `REV#<tripId>` / `<eventId>` — edits and deletes (shared `createDdbRevisionStore`)
@@ -75,6 +76,8 @@ export function createLedger(ddb: DynamoDBDocumentClient, table: string): Ledger
               type: env.type,
               tripId: env.tripId,
               createdAt: env.createdAt,
+              // with createdAt, the event as captured, which edits leave alone
+              located: geoOf(env) !== null,
               receivedAt: env.receivedAt,
               seq: env.seq,
               ...(extra?.s3Key ? { s3Key: extra.s3Key } : {}),

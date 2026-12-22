@@ -1134,6 +1134,20 @@ describe('event_edit with a new time or place', () => {
     expect((await send(move({ newCreatedAt: '2020-01-01T00:00:00.000Z' }))).status).toBe(202)
   })
 
+  it("records on the event's own row whether it came with coordinates", async () => {
+    const { deps } = makeDeps()
+    const handler = createProduceHandler(deps)
+    for (const fixture of ['legacy-location.json', 'legacy-note.json']) {
+      const body = multipartBody(boundary, [{ name: 'event', data: readFixture(fixture) }])
+      expect((await handler(post(body))).statusCode).toBe(202)
+    }
+    const rows = stored().map((call) => call.args[0].input.Item)
+    expect(rows.map((row) => [row?.type, row?.located])).toEqual([
+      ['location', true],
+      ['note', false],
+    ])
+  })
+
   it('still refuses new text for a type whose text cannot change', async () => {
     target('location_stream')
     const result = await send(move({}, { text: 'hello' }))
