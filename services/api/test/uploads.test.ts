@@ -178,15 +178,27 @@ describe('POST /v1/uploads: the presigned link', () => {
     expect(await signatureFor(1000)).not.toBe(await signatureFor(1001))
   })
 
+  it('signs a different link for a different content type with the same key', async () => {
+    const handler = createUploadsHandler(makeDeps())
+    const urlFor = async (contentType: string) =>
+      new URL(parseBody(await handler(post({ ...video, contentType }))).url as string)
+    const [mp4, m4a] = [await urlFor('audio/mp4'), await urlFor('audio/x-m4a')]
+    expect(mp4.pathname).toBe(m4a.pathname)
+    expect(mp4.searchParams.get('X-Amz-Signature')).not.toBe(m4a.searchParams.get('X-Amz-Signature'))
+  })
+
   it('lowercases the content type it signs and returns', async () => {
-    const result = await createUploadsHandler(makeDeps())(
-      post({ ...video, contentType: ' Video/MP4 ' }),
-    )
+    const handler = createUploadsHandler(makeDeps())
+    const result = await handler(post({ ...video, contentType: ' Video/MP4 ' }))
     expect(result.statusCode).toBe(200)
     expect(parseBody(result)).toMatchObject({
       uploadKey: `uploads/${EVENT_ID}/attachment.mp4`,
       headers: { 'content-type': 'video/mp4' },
     })
+    // S3 compares the PUT's content-type with the signed one, case included, so
+    // the link must be the one signed for the type the client is told to send
+    const normalized = await handler(post({ ...video, contentType: 'video/mp4' }))
+    expect(parseBody(result).url).toBe(parseBody(normalized).url)
   })
 
   it.each([
