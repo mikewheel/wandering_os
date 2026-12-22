@@ -46,9 +46,10 @@ Open work in priority order: sections first, then items within each section. Eac
    - MCP fails closed: a server for friends or anonymous callers that has no list of the trips they may see withholds every trip and logs a warning. Production always supplies the list, so answers stay the same. Run the checks in pull request 135;
    - security headers: CloudFront sends a Content-Security-Policy, HSTS, nosniff and a referrer policy with every page and trip file. Dispatch `web-deploy.yml` right after `backend-deploy.yml`, because the policy blocks the old fixture trips' photos until the web deploy replaces them. Run the checks in pull request 136;
    - MapLibre GL 6 on the website, with `web-deploy.yml`: both maps draw on a computer and in the Blog tab, and the deploy log's second sync pass deletes no `assets/maplibre-gl-worker-*` file;
+   - the website's time and place editor in owner mode, also with `web-deploy.yml`, which must follow `backend-deploy.yml` because an older backend sends an edit without text to the dead-letter queue. Run the checks in pull request 138 on a `test-` trip;
    - the app's zone editor, its "Publish while live" switch, its uploads of files over 4 MB with videos prepared at 720p, and its time and place editor, installed with `just flash` after the backend deploy, because an older server publishes a held trip live and refuses or drops an edit's new time or place.
 
-   Finished when `backend-deploy.yml` and `web-deploy.yml` have run after the test, the production checks in pull requests 110, 111, 117, 119, 122, 124, 125, 126, 128, 129, 131, 134, 135 and 136 pass, and the new app is on the phone.
+   Finished when `backend-deploy.yml` and `web-deploy.yml` have run after the test, the production checks in pull requests 110, 111, 117, 119, 122, 124, 125, 126, 128, 129, 131, 134, 135, 136 and 138 pass, and the new app is on the phone.
 3. **Check the new app on the phone** · You. Once it is installed:
    - run the six zone-editor checks in pull request 113: drawing a shape, decoys, the West End ring, a decoy that waits two minutes after its sync, and VoiceOver;
    - turn "Publish while live" off and start a trip: the Blog tab shows the homepage with HELD, and the trip has no page until it ends. The trip publishes when it ends, so name it as you want it shown, or unpublish it afterwards;
@@ -73,24 +74,26 @@ Open work in priority order: sections first, then items within each section. Eac
 
 ## Editing trips
 
-1. **Change the time or place of an event after posting** · Claude. The server half (an `event_edit` with `newCreatedAt` or `place`, pull request 124) and the app's editor (pull request 137) are merged and ship after the real-trip test. Left: the editor in the website's owner mode, offering only what `canMove` and `canClearPlace` in services/shared/src/revisions.ts allow, released after the backend deploy. Finished when the owner can move an event from the phone and from the website.
-2. **Delete a whole trip** · Claude. The server half is merged (`trip_delete`, pull request 122) and deploys after the real-trip test. Left:
+1. **Delete a whole trip** · Claude. The server half is merged (`trip_delete`, pull request 122) and deploys after the real-trip test. Left:
    - a Delete action on the website and in the app, refused for a live trip, and the trip's local copy on the phone;
    - a phone whose live trip was deleted from another device stops capturing for it;
    - the page goes even while the graph is paused. Today a `trip_delete` that fails in the graph-writer goes to the dead-letter queue, and the page stays up until `just replay` or `DELETE /v1/trips/<id>`. The API records the trip's tombstone before the event reaches Kafka, and the publisher's takedown reads only the ledger, so the graph-writer can forward a `trip_delete` to `wos.graphed.v1` before its graph write;
    - Flink counts a `trip_delete` as activity (`EventRecord.isActivity`).
 
    Finished when the owner can delete an ended trip from the website and from the phone, and its page goes within a minute whether or not the graph is up.
-3. **Edit and delete strays from the homepage** · Claude. Owner mode edits and deletes on trip pages only. The homepage's stray captures have no buttons, and the atlas cuts their text to 200 characters, so an edit there needs the full text first.
-4. **The phone does not learn of edits made on the website** · Claude. The Outbox keeps the text the phone sent. A later edit on the phone starts from that text and wins, because revisions are ordered by the editing device's clock. Finished when an edit on the phone starts from the published text.
-5. **Deleting a question to `@bot` leaves its reply** · Claude. The reply is a separate event, so it stays on the page until it is deleted by hand. Finished when deleting a note also deletes the bot's reply to it, or the reply says its question is gone.
-6. **A refused edit stays on the phone** · Claude. When the server refuses an `event_edit`, the app shows its reason under "Edits and deletions" and keeps the new text, time or place, so the phone's copy no longer matches the page. Finished when a refused edit puts the phone's copy back, or offers to, with a test.
+2. **Edit and delete strays from the homepage** · Claude. Owner mode edits and deletes on trip pages only. The homepage's stray captures have no buttons, and the atlas cuts their text to 200 characters, so an edit there needs the full text first.
+3. **The phone does not learn of edits made on the website** · Claude. The Outbox keeps the text, time and place the phone sent, and the website can now change all three. A later edit on the phone starts from the phone's copy, and its text wins, because revisions are ordered by the editing device's clock. Finished when the phone shows the text, time and place the server has, and an edit on the phone starts from them.
+4. **Deleting a question to `@bot` leaves its reply** · Claude. The reply is a separate event, so it stays on the page until it is deleted by hand. Finished when deleting a note also deletes the bot's reply to it, or the reply says its question is gone.
+5. **A refused edit stays on the phone** · Claude. When the server refuses an `event_edit`, the app shows its reason under "Edits and deletions" and keeps the new text, time or place, so the phone's copy no longer matches the page. Finished when a refused edit puts the phone's copy back, or offers to, with a test.
+6. **Remove place for a place the route lends** · Claude. `data.json` gives an event's coordinates without saying whether they are its own or lent by the route (services/publisher/src/source.ts), so the website's edit dialog offers Remove place for both. On a lent place the edit changes nothing, and the status line says so after three minutes. Finished when `data.json` marks a lent place and the dialog offers Remove place only for an event's own place.
+7. **A time picked on the iPhone may land on the minute** · Claude. The website's edit dialog reads a time without seconds as :00 seconds, because Chromium writes 10:30:00 as `10:30`. A picker that sets whole minutes, as Safari on the iPhone may, then puts every moved event at :00 seconds, and touching the picker and putting the same minute back counts as a change. The app keeps the event's own seconds. Finished when the Blog tab has been checked, and, if its picker sets whole minutes, the website keeps the event's own seconds there, with a test.
 
 ## Upkeep
 
 1. **Major upgrades** · Claude. Node 22 on Lambda reaches end of life in April 2027. Plan: [MAJOR_UPGRADES_PLAN.md](docs/plans/MAJOR_UPGRADES_PLAN.md). The Flink job's source already builds on 2.3; the switch itself waits until no trip is live, and `flink-ci` should then build the JAR too (`./gradlew test shadowJar`), with the docs that name its command.
 2. **Reproducible diagram renders** · Claude. Each render of a diagram with icons draws new random frame paths and gradient ids, so re-rendering an unchanged `.mmd` file changes its SVG and no check can compare a committed SVG with its source. Finished when two renders of the same source are identical, with the `regenerate-diagrams` skill updated.
 3. **Self-hosted Kafka** (`kafkaMode=selfhost`) · Decide. Specified in the PRD; the code throws an error. The Basic cluster costs $1 to $8 a month, so there is little to save.
+4. **More browser tests in WebKit** · Claude. The iPhone app's Blog tab runs WebKit, and CI's WebKit run leaves out web/e2e/owner-edit.spec.ts (owner-mode edits, deletes, inserts, and time and place changes), because Playwright's WebKit hands a route no multipart body and the spec's mock API reads one. On Linux it also skips the voice note and video request tests, because WebKit plays media through GStreamer there. Finished when those specs run in WebKit in CI, for example with a mock API served on the preview origin.
 
 ## Look and feel
 
@@ -148,6 +151,7 @@ Open work in priority order: sections first, then items within each section. Eac
 
 ## Done recently
 
+- 2026-12-22 · In owner mode the website can move an event to another time or place: the time at the trip's own UTC offset, the place on a small map or as typed coordinates (merged; deploys after the real-trip test, after the backend)
 - 2026-12-22 · The site sends a Content-Security-Policy and three other security headers from CloudFront, and a browser test fails on any violation of the policy, in Chromium and WebKit (merged; deploys after the real-trip test)
 - 2026-12-22 · The app can move an event to another time or place, offering only what the server allows and refusing a spot inside a privacy zone that hides locations (merged; installed after the backend deploy)
 - 2026-12-22 · MCP withholds every trip from friends and anonymous callers when the list of trips they may see is missing (merged; deploys after the real-trip test)

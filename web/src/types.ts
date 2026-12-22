@@ -69,6 +69,12 @@ export interface TripMeta {
   name: string
   startedAt: string
   endedAt: string | null
+  /**
+   * The trip's UTC offset in minutes, as its trip_start recorded it: -420 for
+   * UTC−07:00. Null when unknown, and absent on pages published before the
+   * key existed.
+   */
+  tzOffsetMin?: number | null
   summary: string | null
   status: 'live' | 'archived'
   stats: TripStats

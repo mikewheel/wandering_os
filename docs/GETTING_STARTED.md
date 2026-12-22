@@ -377,7 +377,7 @@ Then open the Outbox and tap "Send all" to upload anything captured earlier. Eve
 On the homepage or any trip page, open the gear menu (Owner mode), paste your owner token and save. The token stays in that browser's local storage and adds:
 
 - "+ insert here" between cards, for backdated notes
-- buttons under each card to edit its text, rename the trip, or delete the event
+- buttons under each card to edit its text, time or place, rename the trip, or delete the event
 - "Re-publish" and "Unpublish" for the trip
 - on the homepage, a list of the hidden and held trips, each with "Re-publish"
 

@@ -428,6 +428,7 @@ function generateTrip(spec: TripSpec): {
       name: spec.name,
       startedAt: spec.startedAt,
       endedAt,
+      tzOffsetMin: SF_TZ_OFFSET_MIN,
       summary: spec.summary,
       status: spec.status,
       stats,

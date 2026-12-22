@@ -29,12 +29,13 @@ main.tsx
         ├── FooterPrompts   AI prompts, MCP command, trip list
         └── the owner dialog open, one at a time:
             ├── InsertComposer      owner's backdated note
-            ├── EditEventDialog     a note, caption, summary or trip name
+            ├── EditEventDialog     a note, caption, summary or trip name; a time and place
+            │   ├── PlacePicker         a small map with a fixed pin, and coordinate fields
             │   └── DeleteEventDialog   Delete from inside the edit dialog
             └── DeleteEventDialog   "Delete this photo?"
 ```
 
-`OwnerGear`, `TripAdminActions` and `InsertComposer` are in `components/OwnerMode.tsx`, and `EditEventDialog` and `DeleteEventDialog` in `components/OwnerEdit.tsx`; `StalenessBanner` and `LivePill` are in `components/LiveStatus.tsx`; `VoiceNoteBody`, `VideoBody` and `MediaPlayer` are in `components/MediaPlayer.tsx`. The other components have a file each. `ConfirmDialog` is built on `Dialog`, the shell for [modal dialogs](#dialogs), as are the owner dialogs.
+`OwnerGear`, `TripAdminActions` and `InsertComposer` are in `components/OwnerMode.tsx`, and `EditEventDialog` and `DeleteEventDialog` in `components/OwnerEdit.tsx`; `PlacePicker` is in `components/PlacePicker.tsx`; `StalenessBanner` and `LivePill` are in `components/LiveStatus.tsx`; `VoiceNoteBody`, `VideoBody` and `MediaPlayer` are in `components/MediaPlayer.tsx`. The other components have a file each. `ConfirmDialog` is built on `Dialog`, the shell for [modal dialogs](#dialogs), as are the owner dialogs.
 
 ## Settings from the address
 
@@ -72,11 +73,37 @@ In `styles.css` the list takes the `owner` area of the atlas grid, under the map
 
 ## Owner changes on a trip page
 
-`Viewer` keeps two things: `data`, the last `data.json` it fetched, and `changes`, the owner's edits, deletes and inserted notes that the API has accepted. It renders `applyChanges(data, changes)` from [lib/ownerChanges.ts](lib/ownerChanges.ts), so a change shows as soon as the API answers.
+`Viewer` keeps two things: `data`, the last `data.json` it fetched, and `changes`, the owner's edits, moves, deletes and inserted notes that the API has accepted. It renders `applyChanges(data, changes)` from [lib/ownerChanges.ts](lib/ownerChanges.ts), so a change shows as soon as the API answers.
 
 1. A button on the card calls `onOwnerAction`, and `Viewer` opens the matching dialog. Dialogs find their event by id. A fetch that moves the event while a dialog is open leaves the dialog on the same event, and one that removes it makes the dialog say the event is no longer on the page.
-2. The dialog sends the event with `postEvent` ([lib/owner.ts](lib/owner.ts)) and reports the accepted change. `Viewer` adds it with `recordChange`, sets the status line, and after a delete or an insert moves focus to the card.
+2. The dialog sends the event with `postEvent` ([lib/owner.ts](lib/owner.ts)) and reports the accepted changes: one for an insert or a delete, and one per changed field (`text`, `time`, `place`) for an edit, all with the same `acceptedAt`. `Viewer` adds them with `recordChange` and sets the status line. After an insert it selects the new note, and a moved event stays selected at its new index, as every `commit` keeps the selected event; after a delete or an insert it moves focus to the card; after a place change the map eases to the place if it is off screen.
 3. [hooks/useRefetchSchedule.ts](hooks/useRefetchSchedule.ts) fetches `data.json` at each of `REFETCH_DELAYS_MS` after the newest change. Every fetch, from the schedule or the live poll, replaces `data` and runs `settle`, which drops the changes the file shows and expires those it has not shown within `OVERLAY_TTL_MS`. A fetch that started earlier than the last one applied is ignored when it answers.
+
+A time change settles when the file has the same instant. A place change carries `from`, where the file showed the event when the change was saved, and `superseded`, the picks of the place changes it replaced before the file showed them, which `recordChange` fills in. `settle` reads the file's coordinates for the event:
+
+| The file shows | Before `OVERLAY_TTL_MS` | Once `OVERLAY_TTL_MS` is up |
+|---|---|---|
+| The pick, within 0.00001° | Settled | Settled |
+| `from` | Pending | In `unmoved`: the change has not reached the file, or a privacy zone kept the place, or the route lends the event the same point after a removal |
+| A superseded pick | Pending | In `unmoved` for a pick. Expired for a removal, since the superseded pick is the event's own place. |
+| Another place | Settled, and in `elsewhere` for a pick, since the privacy-zone scrub publishes a pick inside a mask zone as its decoy and one inside a drop zone as no place. Pending when the change superseded another, whose pick the place can stand for. | Settled, and in `elsewhere` for a pick |
+
+`catchUpStatus` says why for `unmoved` and `elsewhere`. Its line for `expired` and `unmoved` points to Re-publish, since `data.json` does not tell a change that has not reached it from one that left the place as it was.
+
+### Time and place in the edit dialog
+
+`EditForm` in `components/OwnerEdit.tsx` adds the Time field and the Place section when `canMove(type)` holds.
+
+| Part | Code |
+|---|---|
+| The time field's value, and the instant it names | `toLocalInputValue` and `fromLocalInputValue` in [lib/tripTime.ts](lib/tripTime.ts), at `trip.tzOffsetMin`, or in the browser's zone when the page has none (`null`) |
+| The note under the field | `zoneLabel` and `readerTime` in `lib/tripTime.ts` |
+| Times the API refuses | `timeProblem` in `lib/tripTime.ts`: before the trip's start, after its end, or in the future |
+| The map and the coordinate fields | [components/PlacePicker.tsx](components/PlacePicker.tsx). Its map is a second MapLibre map, removed when the dialog closes. It opens on the trip map's style, which `MapView` reports to `Viewer` with `onStyleChange` after a basemap switch. Only moves that carry an `originalEvent`, the owner's own, change the place; the picker's own `jumpTo` and `easeTo` do not. |
+| Where the picker opens, typed and pasted coordinates, rounding, comparing places | [lib/place.ts](lib/place.ts) |
+| The request | `buildEditEnvelope` in `lib/owner.ts` leaves out the keys of fields that stay, and sends `text: null` when the text stays |
+
+The time and place compare with the values the dialog opened with, so a fetch that moves the event while the dialog is open sends no time or place the owner has not touched. Browser tests reach the picker's map through `window.__wosPicker`.
 
 The map follows the list it is given: [lib/markerDiff.ts](lib/markerDiff.ts) turns a new list into marker adds, moves, relabels and removes, and the route and stays sources take each new `data`.
 
@@ -156,8 +183,9 @@ An event with a playable file has `media` ([types.ts](types.ts)); `resolveTripAs
 | AI prompts in the footer | `PROMPTS` in `components/FooterPrompts.tsx` |
 | Dialog behavior and look | `components/Dialog.tsx`, and the dialogs section of `styles.css` |
 | Unpublish confirmation text | `TripAdminActions` in `components/OwnerMode.tsx` |
-| Which cards the owner can edit or delete, and the button labels | `lib/ownerRules.ts`, which mirrors `services/shared/src/revisions.ts`; its test compares the two |
+| Which cards the owner can edit, move or delete, and the button labels | `lib/ownerRules.ts`, which mirrors `services/shared/src/revisions.ts`; its test compares the two |
 | Edit and delete dialog texts | `components/OwnerEdit.tsx` |
+| The place picker's map, pin and coordinate fields | `components/PlacePicker.tsx`, and its section of `styles.css` |
 | Status line texts, and how long the page waits for the public file | `lib/ownerChanges.ts` |
 | Error screen of a trip page, and its owner text | `components/TripLoadError.tsx` |
 | The homepage's list of hidden and held trips, its texts, and how often it asks the API | `components/OwnerTripList.tsx` |
@@ -182,13 +210,15 @@ Everything in `lib/` is plain TypeScript with no React. Most files have a unit t
 | `mapPort.ts` | Interface between the selection hook and the map |
 | `markerDiff.ts` | The marker adds, moves, relabels and removes that take the map to a new event list |
 | `media.ts` | Resolves the photo, poster and recording paths in a trip's `data.json` against the trip's folder; reads `media` and `transcript`; the players' source, `preload` and label |
-| `owner.ts` | Owner requests: insert, edit, delete, publish, unpublish, the trip list. A refused request throws `OwnerRequestError`, which carries the status. |
+| `owner.ts` | Owner requests: insert, edit (text, time, place), delete, publish, unpublish, the trip list. A refused request throws `OwnerRequestError`, which carries the status. |
 | `ownerChanges.ts` | The owner's accepted changes drawn over the fetched trip, when they settle or expire, and the status line texts |
-| `ownerRules.ts` | Which cards the owner can edit or delete, and the button labels |
+| `ownerRules.ts` | Which cards the owner can edit, move or delete, and the button labels |
+| `place.ts` | Coordinates typed or pasted into the place picker, rounding to six decimals, comparing places, and where the picker opens |
 | `pointer.ts` | Mouse or touch, so a tap on a trip opens it directly |
 | `republish.ts` | The trip a `trips/<id>` path names, and when the page looks for a re-published trip |
 | `staleness.ts` | Whether a trip still counts as live, and the banner text |
 | `timeline.ts` | Timeline layout, hit testing and clock formats |
 | `tripIndex.ts` | Loads the footer's trip list |
+| `tripTime.ts` | The edit dialog's time field: wall-clock values at a UTC offset or in the browser's zone, the zone note, and the times the API refuses |
 
 `types.ts` has the shapes of `data.json` and `live.json`. To show a new event type, add it to `EvType` there; the compiler then points to the missing entries in `lib/colors.ts` and `lib/ownerRules.ts`.
