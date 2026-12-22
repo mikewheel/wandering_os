@@ -83,6 +83,9 @@ const section = () => screen.getByRole('region', { name: 'Hidden and held trips'
 const rows = () => within(section()).getAllByRole('listitem')
 const rowOf = (name: string) => screen.getByRole('link', { name }).closest('li')!
 const names = () => rows().map((row) => within(row).getByRole('link').textContent)
+const republishButton = (name: string) => within(rowOf(name)).getByRole('button', { name: 'Re-publish' })
+/** The section's own status line, outside the rows. */
+const sectionStatus = () => within(section()).getAllByRole('status').find((line) => line.closest('li') === null)!
 
 async function republish(name: string) {
   await act(async () => fireEvent.click(within(rowOf(name)).getByRole('button', { name: 'Re-publish' })))
@@ -122,6 +125,16 @@ describe('OwnerTripList', () => {
     for (const row of rows()) {
       expect(within(row).getAllByRole('button').map((b) => b.textContent)).toEqual(['Re-publish'])
       expect(within(row).getByRole('status').textContent).toBe('')
+    }
+  })
+
+  it('describes each Re-publish with the name of its trip', async () => {
+    await renderList()
+
+    for (const name of ['Lisbon', 'SF · Jul 2026']) {
+      const describedBy = republishButton(name).getAttribute('aria-describedby')
+      expect(describedBy).toBeTruthy()
+      expect(document.getElementById(describedBy!)?.textContent).toBe(name)
     }
   })
 
@@ -180,6 +193,69 @@ describe('OwnerTripList', () => {
 
     await advance(10 * OWNER_LIST_POLL_MS)
     expect(listCalls()).toHaveLength(2)
+  })
+
+  it('says which trips an answer no longer withholds', async () => {
+    await renderList(true)
+    expect(sectionStatus().textContent).toBe('')
+
+    listAnswer = { trips: [{ ...HELD, withheld: null }, PUBLIC, { ...HIDDEN, withheld: null }] }
+    await advance(OWNER_LIST_POLL_MS)
+    expect(sectionStatus().textContent).toBe('Lisbon is no longer held. SF · Jul 2026 is no longer hidden.')
+
+    // The next answer says what it changed, here nothing.
+    await advance(OWNER_LIST_POLL_MS)
+    expect(sectionStatus().textContent).toBe('')
+  })
+
+  it('says nothing of a trip that leaves the list still withheld, as a deleted one does', async () => {
+    await renderList(true)
+
+    listAnswer = { trips: [HELD, PUBLIC] }
+    await advance(OWNER_LIST_POLL_MS)
+    expect(names()).toEqual(['Lisbon'])
+    expect(sectionStatus().textContent).toBe('')
+  })
+
+  it('stays when its last trip leaves, and says no trip is hidden or held', async () => {
+    listAnswer = { trips: [HIDDEN] }
+    await renderList()
+    await republish('SF · Jul 2026')
+
+    listAnswer = { trips: [{ ...HIDDEN, withheld: null }] }
+    await advance(OWNER_LIST_POLL_MS)
+    expect(within(section()).queryAllByRole('listitem')).toEqual([])
+    expect(within(section()).getByText('No trip is hidden or held.')).toBeTruthy()
+    expect(sectionStatus().textContent).toBe('SF · Jul 2026 is no longer hidden.')
+  })
+
+  it('moves focus to its heading when the row that holds it leaves', async () => {
+    listAnswer = { trips: [HIDDEN] }
+    await renderList()
+    republishButton('SF · Jul 2026').focus()
+    await republish('SF · Jul 2026')
+    expect(document.activeElement).toBe(republishButton('SF · Jul 2026'))
+
+    listAnswer = { trips: [{ ...HIDDEN, withheld: null }] }
+    await advance(OWNER_LIST_POLL_MS)
+    expect(document.activeElement).toBe(within(section()).getByRole('heading', { name: 'Hidden and held trips' }))
+  })
+
+  it('leaves focus alone when the owner has moved on before a row leaves', async () => {
+    render(
+      <>
+        <button type="button">Elsewhere</button>
+        <OwnerTripList apiBase={API} token={TOKEN} />
+      </>,
+    )
+    await advance(0)
+    await republish('SF · Jul 2026')
+    screen.getByRole('button', { name: 'Elsewhere' }).focus()
+
+    listAnswer = { trips: [HELD, PUBLIC, { ...HIDDEN, withheld: null }] }
+    await advance(OWNER_LIST_POLL_MS)
+    expect(names()).toEqual(['Lisbon'])
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Elsewhere' }))
   })
 
   it('shows a refused Re-publish in its row, keeps the trip, and does not ask for the list again', async () => {

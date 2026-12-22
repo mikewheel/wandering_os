@@ -139,8 +139,9 @@ With a token stored, the homepage asks the API for the owner's trips (`GET /v1/t
 
 - Each name links to the trip's page (`/?trip=trips/<id>`), whose error screen offers Re-publish too.
 - **Re-publish** sends `POST /v1/trips/<id>/publish`. On the API's `202` the row says the trip is being published, and the list asks the API again 30 seconds later, when the trip has left it. A refused Re-publish shows the API's error in the row until the next press.
+- When a trip leaves the list because friends now see it, a line under the heading says so, such as "Porto is no longer hidden." If the row had keyboard focus, focus moves to the heading.
 - The list also asks every 30 seconds while the atlas polls, which it does while a trip on it is live. Without a live trip, a re-published trip shows on the atlas after a reload.
-- With no hidden or held trip, or when the request fails, the homepage shows no list. A `401` or `403` shows the API's refusal and "Check the owner token in the gear menu." in its place.
+- When the page opens with no hidden or held trip, or the request fails, the homepage shows no list. A list that empties later stays and says "No trip is hidden or held." A `401` or `403` shows the API's refusal and "Check the owner token in the gear menu." in its place.
 - A visitor's homepage, and one without an API address, send the API nothing. The list comes from the API alone, so nothing of it is in the published files. A trip removed by `trip_delete` is not listed.
 
 ### Bring back a hidden trip

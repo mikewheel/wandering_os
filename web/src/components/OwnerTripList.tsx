@@ -31,6 +31,15 @@ function withNote(notes: ReadonlyMap<string, RowNote>, tripId: string, note: Row
   return next
 }
 
+/** The trips withheld in `before` that `after` lists as seen by friends, in words. */
+function noLongerWithheld(before: readonly OwnerTrip[], after: readonly OwnerTrip[]): string {
+  const withheldNow = new Map(after.map((trip) => [trip.tripId, trip.withheld]))
+  return before
+    .filter((trip) => trip.withheld !== null && withheldNow.get(trip.tripId) === null)
+    .map((trip) => `${trip.name} is no longer ${trip.withheld}.`)
+    .join(' ')
+}
+
 /**
  * The owner's hidden and held trips, on the homepage (PRD §9.7). The list
  * comes from `GET /v1/trips` with the owner token, so it exists only in the
@@ -41,16 +50,31 @@ function withNote(notes: ReadonlyMap<string, RowNote>, tripId: string, note: Row
  *   was, and only the newest request's answer counts.
  * - A 401 or 403 replaces the list with the API's refusal, and the list stops
  *   asking.
- * - Each row links to the trip's page and offers Re-publish. An accepted
- *   Re-publish says the trip is being published, and the list asks again 30 s
- *   later, when the API no longer withholds the trip. The note stays until an
- *   answer to a request sent after the acceptance. A refused Re-publish shows
- *   the API's error in the row until the next press.
+ * - Each row links to the trip's page and offers Re-publish, which the trip's
+ *   name describes. An accepted Re-publish says the trip is being published,
+ *   and the list asks again 30 s later, when the API no longer withholds the
+ *   trip. The note stays until an answer to a request sent after the
+ *   acceptance. A refused Re-publish shows the API's error in the row until
+ *   the next press.
+ * - The section's status line names the trips that the last answer no longer
+ *   withholds. Once the section has shown, it stays when its last trip
+ *   leaves, and says no trip is hidden or held.
+ * - When an answer removes the row that has focus, focus goes to the heading,
+ *   unless the owner has moved it elsewhere.
  */
 export function OwnerTripList({ apiBase, token, poll = false }: OwnerTripListProps) {
   const [list, setList] = useState<ListState>({ kind: 'loading' })
   const [notes, setNotes] = useState<ReadonlyMap<string, RowNote>>(() => new Map())
+  /** The trips the last answer no longer withholds, in words. */
+  const [left, setLeft] = useState('')
+  /** A withheld trip has been listed, so the section stays. */
+  const [listed, setListed] = useState(false)
   const loadRef = useRef<() => void>(() => {})
+  const tripsRef = useRef<readonly OwnerTrip[]>([])
+  const sectionRef = useRef<HTMLElement>(null)
+  const headingRef = useRef<HTMLHeadingElement>(null)
+  // Focus was in the section when the answer that redraws it arrived.
+  const hadFocusRef = useRef(false)
   const headingId = useId()
 
   useEffect(() => {
@@ -63,13 +87,18 @@ export function OwnerTripList({ apiBase, token, poll = false }: OwnerTripListPro
         const trips = await requestTrips({ apiBase, token })
         // An older request that answers late must not undo a newer one.
         if (stopped || request !== sent) return
+        hadFocusRef.current = sectionRef.current?.contains(document.activeElement) ?? false
+        setLeft(noLongerWithheld(tripsRef.current, trips))
+        tripsRef.current = trips
         setList({ kind: 'loaded', trips })
+        if (trips.some((trip) => trip.withheld !== null)) setListed(true)
         // The answer shows the trips of the Re-publishes accepted before it was
         // asked for. One accepted since keeps its note until the next answer.
         setNotes((prev) => new Map([...prev].filter(([, note]) => !note.accepted || note.at >= askedAt)))
       } catch (err) {
         if (stopped || request !== sent) return
         if (err instanceof OwnerRequestError && (err.status === 401 || err.status === 403)) {
+          hadFocusRef.current = sectionRef.current?.contains(document.activeElement) ?? false
           setList({ kind: 'refused', message: err.message })
         } else {
           setList((prev) => (prev.kind === 'loaded' ? prev : { kind: 'failed' }))
@@ -82,6 +111,15 @@ export function OwnerTripList({ apiBase, token, poll = false }: OwnerTripListPro
       stopped = true
     }
   }, [apiBase, token])
+
+  // A row that leaves takes focus with it, and browsers leave focus on
+  // <body>. Put it on the heading, which stays, unless the owner has moved on.
+  useEffect(() => {
+    if (!hadFocusRef.current) return
+    hadFocusRef.current = false
+    const active = document.activeElement
+    if (active === null || active === document.body) headingRef.current?.focus()
+  }, [list])
 
   const awaitingRepublish = [...notes.values()].some((note) => note.accepted)
   const polling = list.kind !== 'refused' && (poll || awaitingRepublish)
@@ -104,13 +142,13 @@ export function OwnerTripList({ apiBase, token, poll = false }: OwnerTripListPro
 
   if (list.kind === 'loading' || list.kind === 'failed') return null
   const heading = (
-    <h2 id={headingId} className="atlas-panel-heading">
+    <h2 id={headingId} ref={headingRef} tabIndex={-1} className="atlas-panel-heading">
       Hidden and held trips
     </h2>
   )
   if (list.kind === 'refused') {
     return (
-      <section className="atlas-owner" aria-labelledby={headingId}>
+      <section ref={sectionRef} className="atlas-owner" aria-labelledby={headingId}>
         {heading}
         <p className="atlas-owner-refused" role="status">
           {list.message}
@@ -119,39 +157,52 @@ export function OwnerTripList({ apiBase, token, poll = false }: OwnerTripListPro
     )
   }
   const withheld = list.trips.filter((trip) => trip.withheld !== null)
-  if (withheld.length === 0) return null
+  if (withheld.length === 0 && !listed) return null
   return (
-    <section className="atlas-owner" aria-labelledby={headingId}>
+    <section ref={sectionRef} className="atlas-owner" aria-labelledby={headingId}>
       {heading}
-      <p className="atlas-panel-hint">Friends see none of these trips. Re-publish puts one on the site.</p>
-      <ul className="atlas-list">
-        {withheld.map((trip) => {
-          const note = notes.get(trip.tripId)
-          return (
-            <li key={trip.tripId} className="atlas-owner-row">
-              <span className="atlas-row-main">
-                <span className="atlas-owner-name">
-                  <a href={`?trip=trips/${encodeURIComponent(trip.tripId)}`}>{trip.name}</a>
-                </span>
-                <span className="atlas-row-facts">
-                  {formatDateRange(trip.startedAt, trip.endedAt)} ·{' '}
-                  {trip.withheld === 'hidden' ? 'Hidden' : 'Held until it ends'}
-                </span>
-              </span>
-              <TripAdminActions
-                tripId={trip.tripId}
-                apiBase={apiBase}
-                token={token}
-                offerUnpublish={false}
-                onPublish={onPublish(trip.tripId)}
-              />
-              <p className="atlas-owner-status" role="status">
-                {note === undefined ? '' : note.accepted ? ACCEPTED : note.message}
-              </p>
-            </li>
-          )
-        })}
-      </ul>
+      <p className="atlas-owner-left" role="status">
+        {left}
+      </p>
+      {withheld.length === 0 ? (
+        <p className="atlas-panel-empty">No trip is hidden or held.</p>
+      ) : (
+        <>
+          <p className="atlas-panel-hint">Friends see none of these trips. Re-publish puts one on the site.</p>
+          <ul className="atlas-list">
+            {withheld.map((trip, index) => {
+              const note = notes.get(trip.tripId)
+              const nameId = `${headingId}-${index}`
+              return (
+                <li key={trip.tripId} className="atlas-owner-row">
+                  <span className="atlas-row-main">
+                    <span className="atlas-owner-name">
+                      <a id={nameId} href={`?trip=trips/${encodeURIComponent(trip.tripId)}`}>
+                        {trip.name}
+                      </a>
+                    </span>
+                    <span className="atlas-row-facts">
+                      {formatDateRange(trip.startedAt, trip.endedAt)} ·{' '}
+                      {trip.withheld === 'hidden' ? 'Hidden' : 'Held until it ends'}
+                    </span>
+                  </span>
+                  <TripAdminActions
+                    tripId={trip.tripId}
+                    apiBase={apiBase}
+                    token={token}
+                    offerUnpublish={false}
+                    onPublish={onPublish(trip.tripId)}
+                    describedBy={nameId}
+                  />
+                  <p className="atlas-owner-status" role="status">
+                    {note === undefined ? '' : note.accepted ? ACCEPTED : note.message}
+                  </p>
+                </li>
+              )
+            })}
+          </ul>
+        </>
+      )}
     </section>
   )
 }

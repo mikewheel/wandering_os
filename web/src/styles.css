@@ -1145,6 +1145,16 @@ button:disabled {
   font-size: 0.9rem;
   color: var(--ink-dim);
 }
+/* The trips the last answer no longer withholds, under the heading. Empty,
+   it takes no room, and stays in the page so screen readers hear it fill. */
+.atlas-owner-left {
+  margin: -0.4rem 0 0.7rem;
+  font-size: 0.9rem;
+  color: var(--ink-dim);
+}
+.atlas-owner-left:empty {
+  margin: 0;
+}
 @media (max-width: 899px) {
   .atlas-owner {
     border-top: none;
