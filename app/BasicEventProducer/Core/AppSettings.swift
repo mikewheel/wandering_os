@@ -55,13 +55,21 @@ final class AppSettings {
     var blogBaseURL: URL? { Self.validURL(blogBaseURLString) }
 
     /// The `/v1/live` control endpoint. Prefers the explicit override; otherwise
-    /// derives from the produce URL by swapping its last path component (so
-    /// `…/v1/produce` becomes `…/v1/live`) — the two always share a host. Any
-    /// query or fragment on the produce URL is dropped so it can't ride along.
+    /// derives from the produce URL (so `…/v1/produce` becomes `…/v1/live`) —
+    /// the two always share a host.
     var liveURL: URL? {
         if let explicit = Self.validURL(liveURLString) { return explicit }
-        guard let produce = produceURL else { return nil }
-        let swapped = produce.deletingLastPathComponent().appendingPathComponent("live")
+        return produceURL.map { Self.sibling("live", of: $0) }
+    }
+
+    /// `/v1/uploads`, which hands out links for attachments too large for the
+    /// produce request.
+    var uploadsURL: URL? { produceURL.map { Self.sibling("uploads", of: $0) } }
+
+    /// The produce URL with its last path component swapped for `name`. Any
+    /// query or fragment on the produce URL is dropped so it can't ride along.
+    private static func sibling(_ name: String, of produce: URL) -> URL {
+        let swapped = produce.deletingLastPathComponent().appendingPathComponent(name)
         guard var components = URLComponents(url: swapped, resolvingAgainstBaseURL: false) else {
             return swapped
         }
