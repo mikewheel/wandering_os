@@ -1,7 +1,7 @@
-import { expect, test } from '@playwright/test'
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { expect, test } from './harness'
 
 /**
  * Homepage atlas (PRD §9.7): '/' with no ?trip= renders the world map of
