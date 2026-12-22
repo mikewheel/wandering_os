@@ -257,14 +257,16 @@ The response carries no other field of the ledger row.
 
 **`GET /v1/trips/{tripId}`** returns the same object for one trip. It reads the row with a consistent read, so a release made a moment earlier shows. A trip without `startedAt` answers `404`, and a deleted trip `410 this trip was deleted`.
 
-**Cost.** The list reads the ledger with a paginated `Scan` ([`readTripStates`](../shared/README.md#reading-every-trip)). DynamoDB reads and bills the whole table before the filter keeps the `STATE` rows, and the table gains a row per event, so each request costs more as events arrive:
+**Cost.** The list reads the ledger with a paginated `Scan` ([`readTripStates`](../shared/README.md#reading-every-trip)). DynamoDB reads and bills the whole table before the filter keeps the `STATE` rows, and the table gains a row per event, so each request costs more as events arrive.
 
-| Ledger size | Read units per request | Cost per request, on demand |
-|---|---|---|
-| 1.3 MB, about 2,700 rows | 160 | $0.00002 |
-| 100 MB | 12,800 | $0.0016 |
+The owner's homepage asks for the list when it opens, 30 seconds after an accepted Re-publish, and every 30 seconds while a trip on the atlas is live. A homepage left open through a day with a live trip sends 2,880 requests. On demand, a read unit covers 8 KB of an eventually consistent scan and costs $0.125 per million:
 
-Each megabyte is also one more page, read one after another within the function's 29 seconds. When a request takes long enough to notice, replace the scan with a sparse global secondary index keyed on `sk` and `startedAt`: only `STATE` rows carry `startedAt`, so a `Query` for `sk = STATE` returns the trips alone, newest first.
+| Ledger size | Read units per request | Per request | Per day, one homepage open while a trip is live |
+|---|---|---|---|
+| 1.3 MB, about 2,700 rows | 160 | $0.00002 | $0.06 |
+| 100 MB | 12,800 | $0.0016 | $4.61 |
+
+Each megabyte is also one more page, read one after another within the function's 29 seconds. When a request becomes slow or the daily cost noticeable, replace the scan with a sparse global secondary index keyed on `sk` and `startedAt`: only `STATE` rows carry `startedAt`, so a `Query` for `sk = STATE` returns the trips alone, newest first.
 
 ### Publishing and takedown
 
