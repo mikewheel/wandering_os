@@ -7,11 +7,29 @@ struct TripRecord: Codable, Equatable, Identifiable {
     var name: String
     let startedAt: Date
     var endedAt: Date?
-    /// Set while the trip is paused. Optional, as is `resumeTracking`, so trips
-    /// stored by older versions still decode.
+    /// Set while the trip is paused. Optional, as are `resumeTracking` and
+    /// `endedPauses`, so trips stored by older versions still decode.
     var pausedAt: Date?
     /// Location tracking was on when the trip was paused, so resuming restarts it.
     var resumeTracking: Bool?
+    /// The pauses that have ended, oldest first. A trip stored by a version
+    /// without this list knows only the pause in progress.
+    var endedPauses: [DateInterval]?
+
+    /// True when the trip was paused at `date`: within an ended pause, ends
+    /// included, or at or after the start of the pause in progress.
+    func wasPaused(at date: Date) -> Bool {
+        if let pausedAt, date >= pausedAt { return true }
+        return endedPauses?.contains { $0.contains(date) } ?? false
+    }
+
+    /// Moves the pause in progress, if any, into `endedPauses`. It ends at
+    /// `date`, or at its own start when the clock has stepped back since.
+    fileprivate mutating func closePause(at date: Date) {
+        guard let pausedAt else { return }
+        endedPauses = (endedPauses ?? []) + [DateInterval(start: pausedAt, end: max(date, pausedAt))]
+        self.pausedAt = nil
+    }
 }
 
 /// Owns the active trip plus a local registry of past trips (used to title
@@ -49,7 +67,7 @@ final class TripManager {
     func endTrip(at date: Date = Date()) -> TripRecord? {
         guard var trip = activeTrip else { return nil }
         trip.endedAt = date
-        trip.pausedAt = nil
+        trip.closePause(at: date)
         trip.resumeTracking = nil
         pastTrips.append(trip)
         activeTrip = nil
@@ -75,10 +93,10 @@ final class TripManager {
     }
 
     @discardableResult
-    func resumeTrip() -> ResumeOutcome {
+    func resumeTrip(at date: Date = Date()) -> ResumeOutcome {
         guard isPaused else { return .notPaused }
         let restartTracking = activeTrip?.resumeTracking ?? false
-        activeTrip?.pausedAt = nil
+        activeTrip?.closePause(at: date)
         activeTrip?.resumeTracking = nil
         persist()
         return .resumed(restartTracking: restartTracking)

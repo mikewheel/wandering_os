@@ -144,6 +144,25 @@ final class TripLifecycleTests: XCTestCase {
         XCTAssertEqual(tracking.starts, 0)
     }
 
+    func testThePauseRunsFromThePauseMarkerToTheResumeMarker() async throws {
+        await lifecycle.pause()?.value
+        let pausedAt = now
+        now += 600
+        await lifecycle.resume()?.value
+
+        XCTAssertEqual(trips.activeTrip?.endedPauses, [DateInterval(start: pausedAt, end: now)])
+        XCTAssertEqual(try event(.tripResume).createdAt, now)
+    }
+
+    func testEndingAPausedTripClosesThePauseAtTheEnd() async throws {
+        await lifecycle.pause()?.value
+        let pausedAt = now
+        now += 600
+        await lifecycle.end()?.value
+
+        XCTAssertEqual(trips.pastTrips.last?.endedPauses, [DateInterval(start: pausedAt, end: now)])
+    }
+
     func testNothingHappensOutOfTurn() async throws {
         XCTAssertNil(lifecycle.resume(), "not paused")
         await lifecycle.pause()?.value

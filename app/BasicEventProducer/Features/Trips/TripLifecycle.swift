@@ -69,8 +69,8 @@ struct TripLifecycle {
 
     @discardableResult
     func resume() -> Task<Void, Never>? {
-        guard case .resumed(let restartTracking) = trips.resumeTrip() else { return nil }
         let at = now()
+        guard case .resumed(let restartTracking) = trips.resumeTrip(at: at) else { return nil }
         let place = knownPlace()
         let marker = saveMarker(.tripResume, at: at)
         if restartTracking { tracking.start() }
