@@ -1,7 +1,8 @@
+import CoreLocation
 import XCTest
 @testable import BasicEventProducer
 
-/// Stands in for HealthKit: returns the batches a test queues, in order, and
+/// Stands in for HealthKit: returns the batches and routes a test sets, and
 /// records what the importer asked for.
 @MainActor
 final class FakeWorkoutSource: WorkoutSource {
@@ -10,11 +11,17 @@ final class FakeWorkoutSource: WorkoutSource {
     var accessError: Error?
     /// What the next reads return; an empty batch once these run out.
     var batches: [Result<WorkoutBatch, Error>] = []
-    private(set) var accessRequests = 0
+    /// Routes by workout; a workout missing here has no route yet.
+    var routes: [UUID: [CLLocation]] = [:]
+    /// Thrown by every route read while set.
+    var routeError: Error?
+    /// Whether each access request included routes.
+    private(set) var accessRequests: [Bool] = []
     private(set) var reads: [(since: Date, anchor: Data?)] = []
+    private(set) var routeReads: [UUID] = []
 
-    func requestAccess() async throws {
-        accessRequests += 1
+    func requestAccess(includingRoutes: Bool) async throws {
+        accessRequests.append(includingRoutes)
         if let accessError { throw accessError }
     }
 
@@ -25,6 +32,13 @@ final class FakeWorkoutSource: WorkoutSource {
         guard !batches.isEmpty else { return WorkoutBatch(samples: [], anchor: nil) }
         return try batches.removeFirst().get()
     }
+
+    func route(ofWorkout workout: UUID) async throws -> [CLLocation]? {
+        routeReads.append(workout)
+        await Task.yield()
+        if let routeError { throw routeError }
+        return routes[workout]
+    }
 }
 
 /// Importing workouts through a fake source: what is stored and sent, what
@@ -33,6 +47,7 @@ final class FakeWorkoutSource: WorkoutSource {
 final class WorkoutImporterTests: XCTestCase {
     private var fixture: StoreFixture!
     private var source: FakeWorkoutSource!
+    private var zones: PrivacyZoneStore!
     private var importer: WorkoutImporter!
     private var now = Date(timeIntervalSince1970: 100_000)
     /// Envelopes of every request the server has answered, in order.
@@ -50,12 +65,17 @@ final class WorkoutImporterTests: XCTestCase {
                                      network: { NetworkStatus(isOnline: true, isExpensive: false) },
                                      transport: { [unowned self] _, body, _ in try respond(to: body) },
                                      now: { [unowned self] in now })
+        // The zone server cannot be reached, so no zone is ever confirmed.
+        zones = PrivacyZoneStore(settings: settings, defaults: fixture.defaults,
+                                 transport: { _ in throw URLError(.notConnectedToInternet) })
         importer = WorkoutImporter(settings: settings, trips: trips, store: store, producer: producer,
-                                   source: source, defaults: fixture.defaults, now: { [unowned self] in now })
+                                   source: source, zones: zones, defaults: fixture.defaults,
+                                   now: { [unowned self] in now })
     }
 
     override func tearDown() async throws {
         importer = nil
+        zones = nil
         fixture = nil
     }
 
@@ -67,11 +87,36 @@ final class WorkoutImporterTests: XCTestCase {
         return (Data("{}".utf8), HTTPURLResponse.stub(202))
     }
 
-    private func workout(startingAgo age: TimeInterval, from device: String? = "Watch7,1") -> WorkoutSample {
+    private func workout(startingAgo age: TimeInterval, from device: String? = "Watch7,1",
+                         indoor: Bool? = false) -> WorkoutSample {
         let start = now.addingTimeInterval(-age)
         return WorkoutSample(uuid: UUID(), activity: .run, start: start, end: start.addingTimeInterval(1_500),
-                             activeSeconds: 1_440, distanceMeters: 5_230, indoor: false,
+                             activeSeconds: 1_440, distanceMeters: 5_230, indoor: indoor,
                              timeZoneIdentifier: "Asia/Tokyo", sourceProductType: device)
+    }
+
+    /// A route heading north from the start of `sample`: points 10 s and
+    /// 100 m apart.
+    private func route(of sample: WorkoutSample, points count: Int = 5) -> [CLLocation] {
+        (0..<count).map { index in
+            CLLocation(coordinate: CLLocationCoordinate2D(latitude: 34.9858 + Double(index) * 100 / 111_195,
+                                                          longitude: 135.7588),
+                       altitude: 30, horizontalAccuracy: 5, verticalAccuracy: 4, course: 0, speed: 3,
+                       timestamp: sample.start.addingTimeInterval(Double(index) * 10))
+        }
+    }
+
+    /// The fixes stored from the route of `sample`.
+    private func routeFixes(of sample: WorkoutSample) -> [Event] {
+        let session = WorkoutIdentity.routeSessionId(forWorkout: sample.uuid)
+        return fixture.allEvents.filter { $0.type == .locationStream && $0.streamSessionId == session }
+    }
+
+    /// Turns on the import of workouts, which reads `samples`, then of routes.
+    private func importWithRoutes(_ samples: [WorkoutSample]) async {
+        queue(samples)
+        await importer.setEnabled(true)
+        await importer.setRoutesEnabled(true)
     }
 
     private func queue(_ samples: [WorkoutSample], anchor: String? = nil) {
@@ -89,7 +134,7 @@ final class WorkoutImporterTests: XCTestCase {
         await importer.setEnabled(true)
 
         XCTAssertTrue(settings.importWorkouts)
-        XCTAssertEqual(source.accessRequests, 1)
+        XCTAssertEqual(source.accessRequests, [false])
         XCTAssertEqual(source.reads.map(\.since), [tripStart])
     }
 
@@ -106,7 +151,7 @@ final class WorkoutImporterTests: XCTestCase {
         await importer.importNew()
 
         XCTAssertTrue(source.reads.isEmpty, "nothing is read while the switch is off")
-        XCTAssertEqual(source.accessRequests, 0)
+        XCTAssertEqual(source.accessRequests, [])
         XCTAssertTrue(fixture.allEvents.isEmpty)
     }
 
@@ -114,14 +159,17 @@ final class WorkoutImporterTests: XCTestCase {
         source.isAvailable = false
         await importer.setEnabled(true)
         XCTAssertFalse(settings.importWorkouts)
-        XCTAssertEqual(source.accessRequests, 0)
+        XCTAssertEqual(source.accessRequests, [])
         XCTAssertEqual(importer.lastSummary, "Health data is not available on this device")
     }
 
     func testWithoutTheEntitlementTheSwitchTurnsItselfOff() async {
+        settings.importWorkoutRoutes = true
         source.accessError = WorkoutSourceError.accessUnavailable("Missing com.apple.developer.healthkit entitlement.")
         await importer.setEnabled(true)
         XCTAssertFalse(settings.importWorkouts)
+        XCTAssertFalse(settings.importWorkoutRoutes)
+        XCTAssertEqual(source.accessRequests, [true], "the routes were asked for with the workouts")
         XCTAssertTrue(source.reads.isEmpty)
         XCTAssertEqual(importer.lastSummary,
                        "Health access is unavailable. Missing com.apple.developer.healthkit entitlement.")
@@ -278,5 +326,158 @@ final class WorkoutImporterTests: XCTestCase {
 
         XCTAssertEqual(source.reads.map(\.anchor), [nil, Data("first".utf8), Data("second".utf8)],
                        "the second read starts from where the first ended")
+    }
+
+    // MARK: Routes
+
+    func testTurningRoutesOnAsksForAccessToThem() async {
+        await importer.setEnabled(true)
+        XCTAssertFalse(settings.importWorkoutRoutes, "off until switched on")
+
+        await importer.setRoutesEnabled(true)
+        XCTAssertTrue(settings.importWorkoutRoutes)
+
+        await importer.setEnabled(false)
+        await importer.setEnabled(true)
+        XCTAssertEqual(source.accessRequests, [false, true, true])
+    }
+
+    func testRoutesNeedTheWorkoutImportOn() async {
+        await importer.setRoutesEnabled(true)
+        XCTAssertFalse(settings.importWorkoutRoutes)
+        XCTAssertEqual(source.accessRequests, [])
+    }
+
+    func testARoutesPointsBecomeFixesOfTheWorkoutsTrip() async throws {
+        let trip = trips.startTrip(named: "Kyoto", at: now.addingTimeInterval(-7_200))
+        let run = workout(startingAgo: 3_600)
+        source.routes[run.uuid] = route(of: run)
+
+        await importWithRoutes([run])
+
+        let fixes = routeFixes(of: run)
+        XCTAssertEqual(Set(fixes.map(\.id)),
+                       Set(route(of: run).map { WorkoutIdentity.fixId(forWorkout: run.uuid, at: $0.timestamp) }))
+        for fix in fixes {
+            XCTAssertEqual(fix.tripId, trip.id)
+            XCTAssertEqual(fix.tzOffsetMin, 540)
+            XCTAssertNil(fix.metadata["device"])
+            XCTAssertEqual(fix.metadata["source"], .string("apple_watch"))
+            XCTAssertEqual(fix.status, .sent)
+        }
+        XCTAssertEqual(requests.filter { $0["type"] as? String == "location_stream" }.count, 5)
+        XCTAssertEqual(importer.lastSummary, "Added 5 route points")
+        XCTAssertEqual(source.routeReads, [run.uuid], "read once")
+    }
+
+    func testARouteNotSavedYetIsReadOnALaterImport() async {
+        trips.startTrip(named: "Kyoto", at: now.addingTimeInterval(-7_200))
+        let run = workout(startingAgo: 3_600)
+        await importWithRoutes([run])
+        XCTAssertTrue(routeFixes(of: run).isEmpty)
+        XCTAssertEqual(importer.lastSummary, "No new workouts · 1 route still to come")
+
+        source.routes[run.uuid] = route(of: run)
+        now += 600
+        await importer.importNew()
+        XCTAssertEqual(routeFixes(of: run).count, 5)
+
+        await importer.importNew()
+        XCTAssertEqual(source.routeReads, [run.uuid, run.uuid], "read until it arrives, and no more")
+    }
+
+    func testARouteIsGivenUpAfter24Hours() async {
+        trips.startTrip(named: "Kyoto", at: now.addingTimeInterval(-7_200))
+        let run = workout(startingAgo: 3_600)
+        await importWithRoutes([run])
+
+        now += WorkoutRouteBacklog.patience + 1
+        source.routes[run.uuid] = route(of: run)
+        await importer.importNew()
+
+        XCTAssertTrue(routeFixes(of: run).isEmpty)
+        XCTAssertEqual(source.routeReads, [run.uuid])
+    }
+
+    func testARouteWaitsForItsSwitch() async {
+        trips.startTrip(named: "Kyoto", at: now.addingTimeInterval(-7_200))
+        let run = workout(startingAgo: 3_600)
+        source.routes[run.uuid] = route(of: run)
+        queue([run])
+        await importer.setEnabled(true)
+        XCTAssertTrue(source.routeReads.isEmpty, "routes are off")
+
+        now += 3_600
+        await importer.setRoutesEnabled(true)
+        XCTAssertEqual(routeFixes(of: run).count, 5, "a workout read in the last 24 hours still gets its route")
+    }
+
+    func testAnIndoorWorkoutHasNoRouteToWaitFor() async {
+        trips.startTrip(named: "Kyoto", at: now.addingTimeInterval(-7_200))
+        await importWithRoutes([workout(startingAgo: 3_600, indoor: true)])
+        XCTAssertTrue(source.routeReads.isEmpty)
+    }
+
+    func testTheRouteOfADeletedWorkoutStaysOnThePhone() async {
+        trips.startTrip(named: "Kyoto", at: now.addingTimeInterval(-7_200))
+        let run = workout(startingAgo: 3_600)
+        await importWithRoutes([run])
+        store.deleteEverywhere(workoutEvents)
+
+        source.routes[run.uuid] = route(of: run)
+        await importer.importNew()
+
+        XCTAssertEqual(source.routeReads, [run.uuid], "not read once the workout is gone")
+        XCTAssertTrue(routeFixes(of: run).isEmpty)
+    }
+
+    func testAFailedRouteReadIsTriedAgain() async {
+        trips.startTrip(named: "Kyoto", at: now.addingTimeInterval(-7_200))
+        let run = workout(startingAgo: 3_600)
+        source.routes[run.uuid] = route(of: run)
+        source.routeError = WorkoutSourceError.locked
+        await importWithRoutes([run])
+        XCTAssertTrue(routeFixes(of: run).isEmpty)
+        XCTAssertEqual(importer.lastSummary,
+                       "No new workouts · 1 route still to come · Route not read: Health data is locked")
+
+        source.routeError = nil
+        await importer.importNew()
+        XCTAssertEqual(routeFixes(of: run).count, 5)
+    }
+
+    func testRoutePointsInAPrivacyZoneStayOnThePhone() async {
+        trips.startTrip(named: "Kyoto", at: now.addingTimeInterval(-7_200))
+        let run = workout(startingAgo: 3_600)
+        let points = route(of: run, points: 8)
+        source.routes[run.uuid] = points
+        // Added after the importer was made: the zones are read at import time.
+        zones.add(PrivacyZone(name: "Hotel", lat: points[2].coordinate.latitude, lon: points[2].coordinate.longitude,
+                              radiusM: 120, kind: .lodging))
+        zones.add(PrivacyZone(name: "Friend's flat", lat: points[6].coordinate.latitude,
+                              lon: points[6].coordinate.longitude, radiusM: 20, kind: .lodging,
+                              maskTo: PrivacyZone.MaskPoint(lat: 35.0, lon: 135.76, name: "Kyoto")))
+
+        await importWithRoutes([run])
+
+        let filter = zones.filter
+        let outside = points.filter { !filter.excludes(lat: $0.coordinate.latitude, lon: $0.coordinate.longitude) }
+        XCTAssertEqual(outside.count, 4, "three points in the hotel's zone, and one in a decoy zone not yet confirmed")
+        XCTAssertEqual(Set(routeFixes(of: run).map(\.createdAt)), Set(outside.map(\.timestamp)))
+    }
+
+    func testRoutePointsWithinAMinuteOfThePhonesOwnFixesAreDropped() async {
+        trips.startTrip(named: "Kyoto", at: now.addingTimeInterval(-7_200))
+        let run = workout(startingAgo: 3_600)
+        let points = route(of: run, points: 12)
+        source.routes[run.uuid] = points
+        // The phone took a fix 30 s before the workout started.
+        store.create(type: .locationStream, createdAt: run.start.addingTimeInterval(-30),
+                     metadata: LocationService.metadata(for: points[0]))
+
+        await importWithRoutes([run])
+
+        XCTAssertEqual(routeFixes(of: run).map(\.createdAt).sorted(), points[4...].map(\.timestamp),
+                       "the points up to 30 s into the workout are within a minute of it")
     }
 }

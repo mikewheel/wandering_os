@@ -24,6 +24,8 @@ final class AppSettings {
     var llmModelRaw: String { didSet { defaults.set(llmModelRaw, forKey: Key.llmModel) } }
     /// Import Apple Watch workouts recorded during a trip (`WorkoutImporter`).
     var importWorkouts: Bool { didSet { defaults.set(importWorkouts, forKey: Key.importWorkouts) } }
+    /// Also import the routes of those workouts, as fixes of the trip.
+    var importWorkoutRoutes: Bool { didSet { defaults.set(importWorkoutRoutes, forKey: Key.importWorkoutRoutes) } }
 
     @ObservationIgnored private let defaults: UserDefaults
 
@@ -41,6 +43,7 @@ final class AppSettings {
         wifiOnlyLargeAttachments = defaults.object(forKey: Key.wifiOnly) as? Bool ?? false
         llmModelRaw = defaults.string(forKey: Key.llmModel) ?? ModelChoice.default.rawValue
         importWorkouts = defaults.object(forKey: Key.importWorkouts) as? Bool ?? false
+        importWorkoutRoutes = defaults.object(forKey: Key.importWorkoutRoutes) as? Bool ?? false
     }
 
     var locationProfile: LocationProfile {
@@ -92,5 +95,6 @@ final class AppSettings {
         static let wifiOnly = "settings.wifiOnlyLargeAttachments"
         static let llmModel = "settings.llmModel"
         static let importWorkouts = "settings.importWorkouts"
+        static let importWorkoutRoutes = "settings.importWorkoutRoutes"
     }
 }

@@ -59,4 +59,30 @@ final class EventStoreImportTests: XCTestCase {
         XCTAssertNotNil(captured.metadata["device"])
         XCTAssertEqual(recorded.metadata, ["latitude": .double(35.6)])
     }
+
+    // MARK: Many events at once
+
+    func testEventsCreatedUnderOneSaveAreFoundByIdBeforeIt() {
+        let id = UUID()
+        let events = store.savingOnce {
+            [store.create(id: id, type: .locationStream), store.create(id: id, type: .locationStream)]
+        }
+        XCTAssertTrue(events[0] === events[1], "the second create finds the first")
+        XCTAssertEqual(fixture.allEvents.count, 1)
+        XCTAssertFalse(store.context.hasChanges, "saved once at the end")
+    }
+
+    // MARK: The phone's own fixes
+
+    func testPhoneFixTimesLeaveOutFixesAnotherDeviceRecorded() {
+        let start = Date(timeIntervalSince1970: 50_000)
+        store.create(type: .locationStream, createdAt: start + 60)
+        store.create(type: .locationStream, createdAt: start, metadata: ["latitude": .double(35.6)])
+        store.create(type: .locationStream, createdAt: start + 30,
+                     metadata: ["latitude": .double(35.6), "source": .string("apple_watch")], capturedHere: false)
+        store.create(type: .note, createdAt: start + 70, text: "Lunch")
+        store.create(type: .locationStream, createdAt: start + 200)
+
+        XCTAssertEqual(store.phoneFixTimes(from: start, to: start + 120), [start, start + 60])
+    }
 }

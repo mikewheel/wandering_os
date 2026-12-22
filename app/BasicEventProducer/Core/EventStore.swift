@@ -18,6 +18,8 @@ final class EventStore {
     let context: ModelContext
     @ObservationIgnored private let settings: AppSettings
     @ObservationIgnored private let trips: TripManager
+    /// Above zero while `savingOnce` runs, which saves at its end.
+    @ObservationIgnored private var heldSaves = 0
 
     init(context: ModelContext, settings: AppSettings, trips: TripManager) {
         self.context = context
@@ -111,8 +113,21 @@ final class EventStore {
     }
 
     func save() {
+        guard heldSaves == 0 else { return }
         do { try context.save() }
         catch { print("[EventStore] save failed: \(error)") }
+    }
+
+    /// Runs `body` and saves once at its end, so that many events created in
+    /// a row, such as the fixes of a workout's route, cost one write. Events
+    /// created in `body` are found by id before that save.
+    func savingOnce<T>(_ body: () -> T) -> T {
+        heldSaves += 1
+        defer {
+            heldSaves -= 1
+            save()
+        }
+        return body()
     }
 
     /// Events stuck in `sending` from a previous process (e.g. killed mid-upload)
@@ -140,6 +155,19 @@ final class EventStore {
         let descriptor = FetchDescriptor<Event>(predicate: #Predicate { wanted.contains($0.statusRaw) },
                                                 sortBy: [SortDescriptor(\.createdAt)])
         return (try? context.fetch(descriptor)) ?? []
+    }
+
+    /// When the fixes this phone took from `start` to `end` were made, oldest
+    /// first. Fixes another device recorded carry `source` in their metadata
+    /// and are left out.
+    func phoneFixTimes(from start: Date, to end: Date) -> [Date] {
+        let fix = EventType.locationStream.rawValue
+        let descriptor = FetchDescriptor<Event>(predicate: #Predicate {
+            $0.typeRaw == fix && $0.createdAt >= start && $0.createdAt <= end
+        }, sortBy: [SortDescriptor(\.createdAt)])
+        return ((try? context.fetch(descriptor)) ?? [])
+            .filter { $0.metadata["source"] == nil }
+            .map(\.createdAt)
     }
 
     /// Remove the copy on this phone.
