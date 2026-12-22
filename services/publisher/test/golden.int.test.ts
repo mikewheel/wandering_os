@@ -196,14 +196,23 @@ describe.skipIf(!dockerUp && !external)('publisher golden vs a seeded graph (PRD
 
   it('publishes moved events at their new time and place, as if captured there', async () => {
     const pier = { lat: 37.7955, lon: -122.3937 }
-    const trip = (tripId: string, base: number, photo: Partial<Envelope>, note: Partial<Envelope>) => [
+    const wharf = { lat: 37.8087, lon: -122.4098 }
+    const clip = { s3Key: 'assets/clip/attachment.mp4', mime: 'video/mp4' }
+    const trip = (
+      tripId: string,
+      base: number,
+      photo: Partial<Envelope>,
+      note: Partial<Envelope>,
+      video: Partial<Envelope>,
+    ) => [
       makeEnvelope({ eventId: eid(base), type: 'trip_start', tripId, text: 'Moves', createdAt: at(0) }),
       ...fixes.map((fix, i) =>
         makeEnvelope({ eventId: eid(base + 1 + i), type: 'location_stream', tripId, createdAt: at(60 * (i + 1)), meta: fix }),
       ),
       makeEnvelope({ eventId: eid(base + 6), type: 'photo', tripId, text: 'ferry', createdAt: at(100), meta: {}, ...photo }),
       makeEnvelope({ eventId: eid(base + 7), type: 'note', tripId, text: 'coffee', createdAt: at(130), ...note }),
-      makeEnvelope({ eventId: eid(base + 8), type: 'trip_end', tripId, createdAt: at(400) }),
+      makeEnvelope({ eventId: eid(base + 8), type: 'video', tripId, text: 'sea lions', createdAt: at(200), meta: clip, ...video }),
+      makeEnvelope({ eventId: eid(base + 9), type: 'trip_end', tripId, createdAt: at(400) }),
     ]
     const move = (n: number, target: number, meta: Envelope['meta']) =>
       makeEnvelope({
@@ -213,11 +222,18 @@ describe.skipIf(!dockerUp && !external)('publisher golden vs a seeded graph (PRD
     const ports = h.makePorts()
     const moved = [
       move(79, 67, { newCreatedAt: at(30) }), // arrives before the note
-      ...trip(MOVED_TRIP, 60, {}, {}),
+      ...trip(MOVED_TRIP, 60, {}, {}, {}),
       move(78, 66, { newCreatedAt: at(250), place: pier }),
+      move(77, 68, { newCreatedAt: at(350), place: wharf }),
     ]
     for (const envelope of moved) await writeEnvelope(envelope, ports)
-    const captured = trip(CAPTURED_TRIP, 90, { createdAt: at(250), meta: pier }, { createdAt: at(30) })
+    const captured = trip(
+      CAPTURED_TRIP,
+      90,
+      { createdAt: at(250), meta: pier },
+      { createdAt: at(30) },
+      { createdAt: at(350), meta: { ...clip, ...wharf } },
+    )
     for (const envelope of captured) await writeEnvelope(envelope, ports)
 
     const page = async (tripId: string) => {
@@ -225,14 +241,17 @@ describe.skipIf(!dockerUp && !external)('publisher golden vs a seeded graph (PRD
       await publishTrip(tripId, {
         source: createGraphTripSource(h.graph),
         loadZones: async () => [],
-        assets: { publishPhoto: async () => null },
+        assets,
         writer,
       })
       const { trip: meta, route, events } = dataJsonSchema.parse(writer.files.get(dataKeyFor(tripId)))
       return {
         stats: meta.stats,
         route,
-        events: events.map(({ type, t, text, coords }) => ({ type, t, text, coords })),
+        // the file names hold the event ids, which differ between the two trips
+        events: events.map(({ type, t, text, coords, asset, media }) => ({
+          type, t, text, coords, poster: asset !== null, file: media?.kind ?? null,
+        })),
       }
     }
     const fromMoves = await page(MOVED_TRIP)
@@ -241,9 +260,12 @@ describe.skipIf(!dockerUp && !external)('publisher golden vs a seeded graph (PRD
       ['Moves', at(0)],
       ['coffee', at(30)],
       ['ferry', at(250)],
+      ['sea lions', at(350)],
       [null, at(400)],
     ])
     expect(fromMoves.route.coordinates).toContainEqual([pier.lon, pier.lat])
+    // the moved video keeps its file and poster
+    expect(fromMoves.events[3]).toMatchObject({ coords: [wharf.lon, wharf.lat], poster: true, file: 'video' })
   })
 
   it('publishes the exact end of a stay, which its rounded duration misses', async () => {
