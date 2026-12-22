@@ -279,10 +279,12 @@ final class EventRevisionTests: XCTestCase {
 
         XCTAssertNil(store.revise(note, EventChanges(createdAt: tripStart - 60)), "before the trip")
         XCTAssertNil(store.revise(note, EventChanges(createdAt: tripStart + 7_260)), "after the trip")
+        XCTAssertNil(store.revise(note, EventChanges(createdAt: tripStart + 7_200)),
+                     "the end the phone recorded, which can be later than the trip_end the server has")
         XCTAssertEqual(note.createdAt, tripStart + 3_600)
         XCTAssertEqual(fixture.allEvents.count, 1)
 
-        XCTAssertNotNil(store.revise(note, EventChanges(createdAt: tripStart + 7_200)), "its end is inside")
+        XCTAssertNotNil(store.revise(note, EventChanges(createdAt: tripStart + 7_199)), "a second before its end")
     }
 
     func testAnActiveTripOffersNoTimeAfterNow() {

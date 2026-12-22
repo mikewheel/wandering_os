@@ -134,7 +134,7 @@ The edit sheet ([EditEventSheet.swift](BasicEventProducer/Features/Outbox/EditEv
 | Section | Control | Field of the `event_edit` |
 | --- | --- | --- |
 | Text | A text field for a trip's name, which cannot be empty, and a text editor for the other types | `text` |
-| Time | A date and time picker in the time zone the event was captured in (`tzOffsetMin`). It offers the trip's start to its end, or to now for the active trip and for an event outside a trip. It sets the minute, and the event keeps its seconds | `meta.newCreatedAt` |
+| Time | A date and time picker in the time zone the event was captured in (`tzOffsetMin`). It offers times from a second after the trip's start to a second before its end (`EventTimeEdit.allowedRange`), or to now for the active trip and for an event outside a trip. It sets the minute, and the event keeps its seconds | `meta.newCreatedAt` |
 | Place | The coordinates, "Choose on map", and "Remove place" for the types that can lose their place | `meta.place`: `{lat, lon}` to 6 decimals, or `null` |
 
 - An edit carries only the fields that changed. One that changes only the time or the place has no `text`, which the server reads as

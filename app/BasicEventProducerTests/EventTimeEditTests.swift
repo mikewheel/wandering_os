@@ -38,7 +38,6 @@ final class EventTimeEditTests: XCTestCase {
 
     func testAPastTripRunsFromItsStartToItsEnd() {
         let range = EventTimeEdit.allowedRange(trip: trip(endedAt: start + 7_200), now: start + 86_400)
-        XCTAssertEqual(range.upperBound, start + 7_200)
         XCTAssertFalse(range.contains(start - 1))
         XCTAssertTrue(range.contains(start + 3_600))
         XCTAssertFalse(range.contains(start + 7_201))
@@ -49,6 +48,13 @@ final class EventTimeEditTests: XCTestCase {
     func testTheRangeLeavesTheFirstSecondOfATripOut() {
         let range = EventTimeEdit.allowedRange(trip: trip(endedAt: start + 7_200), now: start + 86_400)
         XCTAssertEqual(range.lowerBound, start + 1)
+    }
+
+    /// A trip ended by an older build has a `trip_end`, whose time the API
+    /// compares with, saved a moment before the trip's end on the phone.
+    func testTheRangeLeavesTheLastSecondOfATripOut() {
+        let range = EventTimeEdit.allowedRange(trip: trip(endedAt: start + 7_200), now: start + 86_400)
+        XCTAssertEqual(range.upperBound, start + 7_199)
     }
 
     func testTheActiveTripRunsToNow() {
@@ -95,7 +101,7 @@ final class EventTimeEditTests: XCTestCase {
     func testAPickInTheFirstOrLastMinuteStaysInsideTheTrip() {
         let range = EventTimeEdit.allowedRange(trip: trip(endedAt: start + 7_230), now: start + 86_400)
         let original = start + 3_659   // its seconds fall after the end's in the last minute
-        XCTAssertEqual(EventTimeEdit.resolved(picked: start + 7_200, original: original, in: range), start + 7_230)
+        XCTAssertEqual(EventTimeEdit.resolved(picked: start + 7_200, original: original, in: range), start + 7_229)
         let early = start + 3_600.5    // and before the start's in the first minute
         XCTAssertEqual(EventTimeEdit.resolved(picked: start, original: early, in: range), start + 1)
     }

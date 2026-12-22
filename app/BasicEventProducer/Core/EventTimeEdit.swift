@@ -32,19 +32,27 @@ enum EventTimeEdit {
     /// the trip starts on the phone.
     static let startMargin: TimeInterval = 1
 
-    /// The times the API accepts for an event of `trip`: from the trip's
-    /// start to its end, or to `now` while the trip is under way. Outside a
-    /// trip, or in a trip the phone does not know, any time up to `now`.
+    /// How far before the trip's end the range stops. The API compares a new
+    /// time with the trip's `trip_end`, which older builds saved a moment
+    /// before they ended the trip on the phone.
+    static let endMargin: TimeInterval = 1
+
+    /// The times the API accepts for an event of `trip`: from a second after
+    /// the trip's start to a second before its end, or to `now` while the
+    /// trip is under way. Outside a trip, or in a trip the phone does not
+    /// know, any time up to `now`.
     static func allowedRange(trip: TripRecord?, now: Date) -> ClosedRange<Date> {
         guard let trip else { return Date.distantPast...now }
         let start = trip.startedAt.addingTimeInterval(startMargin)
-        return start...max(start, trip.endedAt ?? now)
+        let end = trip.endedAt.map { $0.addingTimeInterval(-endMargin) } ?? now
+        return start...max(start, end)
     }
 
     /// The time an event moves to when `picked` is chosen. The picker sets
     /// minutes, so the event keeps the seconds of its `original` time, and a
     /// result outside `range` in the trip's first or last minute moves to
-    /// that end. A pick in the original minute leaves the time unchanged.
+    /// that end of the range. A pick in the original minute leaves the time
+    /// unchanged.
     static func resolved(picked: Date, original: Date, in range: ClosedRange<Date>) -> Date {
         let minute = startOfMinute(picked)
         let originalMinute = startOfMinute(original)
