@@ -7,11 +7,13 @@ import { LivePill, StalenessBanner } from './components/LiveStatus'
 import { MapView } from './components/MapView'
 import { loadOwnerToken, OwnerGear, storeOwnerToken } from './components/OwnerMode'
 import { TimelineScrubber } from './components/TimelineScrubber'
+import { TripLoadError } from './components/TripLoadError'
 import { MAP_STYLE_KEY, readConfig, type ViewerConfig } from './config'
 import { useBrushLink } from './hooks/useBrushLink'
 import { mappedActiveIndex } from './lib/liveFeed'
 import type { MapPort } from './lib/mapPort'
 import { resolveTripAssets } from './lib/media'
+import { tripIdFromPath } from './lib/republish'
 import { isEffectivelyLive, stalenessMessage } from './lib/staleness'
 import type { LiveInfo, TripData } from './types'
 
@@ -26,6 +28,18 @@ async function fetchJson<T>(url: string): Promise<T> {
 /** A trip's data.json, with asset paths resolved against the trip's directory `base`. */
 async function fetchTrip(base: string): Promise<TripData> {
   return resolveTripAssets(await fetchJson<TripData>(`${base}/data.json`), `${base}/`)
+}
+
+/** What a trip page needs before it renders: data.json, and live.json when there is one. */
+async function loadTrip(base: string): Promise<{ data: TripData; live: LiveInfo | null }> {
+  const data = await fetchTrip(base)
+  let live: LiveInfo | null = null
+  try {
+    live = await fetchJson<LiveInfo>(`${base}/live.json`)
+  } catch {
+    live = null // live.json is optional; trip.status carries the truth
+  }
+  return { data, live }
 }
 
 /** §4.7: the in-app Blog tab hands the owner token over as ?token= on first load. */
@@ -186,13 +200,7 @@ export default function App() {
     const base = `${import.meta.env.BASE_URL}${config.tripPath}`
     ;(async () => {
       try {
-        const data = await fetchTrip(base)
-        let live: LiveInfo | null = null
-        try {
-          live = await fetchJson<LiveInfo>(`${base}/live.json`)
-        } catch {
-          live = null // live.json is optional; trip.status carries the truth
-        }
+        const { data, live } = await loadTrip(base)
         if (cancelled) return
         document.title = `${data.trip.name} — Wandering OS`
         setLoaded({ data, live })
@@ -213,14 +221,34 @@ export default function App() {
   if (isAtlas) return <AtlasView config={config} />
 
   if (error) {
-    return (
-      <div className="load-state" role="alert">
+    const failure = (
+      <>
         <p className="kicker">Wandering OS</p>
         <p>{error}</p>
         <p className="load-hint">
           Try <a href="?trip=fixtures/sf-archived">the archived fixture</a> or{' '}
           <a href="?trip=fixtures/sf-live">the live fixture</a>.
         </p>
+      </>
+    )
+    // A trip page offers owner mode here: after Unpublish this is the trip's own page.
+    const tripId = tripIdFromPath(config.tripPath)
+    if (tripId !== null) {
+      const reload = async () => {
+        const { data, live } = await loadTrip(`${import.meta.env.BASE_URL}${config.tripPath}`)
+        document.title = `${data.trip.name} — Wandering OS`
+        setError(null)
+        setLoaded({ data, live })
+      }
+      return (
+        <TripLoadError tripId={tripId} apiBase={config.apiBase} reload={reload}>
+          {failure}
+        </TripLoadError>
+      )
+    }
+    return (
+      <div className="load-state" role="alert">
+        {failure}
       </div>
     )
   }
