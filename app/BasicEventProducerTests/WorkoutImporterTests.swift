@@ -69,9 +69,15 @@ final class WorkoutImporterTests: XCTestCase {
     private var source: FakeWorkoutSource!
     private var zones: PrivacyZoneStore!
     private var importer: WorkoutImporter!
+    private var producer: EventProducer!
     private var now = Date(timeIntervalSince1970: 100_000)
     /// Envelopes of every request the server has answered, in order.
     private var requests: [[String: Any]] = []
+    /// While false the server holds its answers, as on a slow network, until `releaseAnswers()`.
+    private var serverAnswers = true
+    private var heldAnswers: [CheckedContinuation<Void, Never>] = []
+    /// Sends the producer asked background time for, finished before the store goes away.
+    private var backgroundWork: [(name: String, work: Task<Void, Never>)] = []
 
     private var store: EventStore { fixture.store }
     private var trips: TripManager { fixture.trips }
@@ -81,10 +87,11 @@ final class WorkoutImporterTests: XCTestCase {
         fixture = try StoreFixture()
         settings.produceURLString = "https://example.test/v1/produce"
         source = FakeWorkoutSource()
-        let producer = EventProducer(settings: settings, store: store,
-                                     network: { NetworkStatus(isOnline: true, isExpensive: false) },
-                                     transport: { [unowned self] _, body, _ in try respond(to: body) },
-                                     now: { [unowned self] in now })
+        producer = EventProducer(settings: settings, store: store,
+                                 network: { NetworkStatus(isOnline: true, isExpensive: false) },
+                                 transport: { [unowned self] _, body, _ in try await answer(body) },
+                                 now: { [unowned self] in now })
+        producer.keepAwake = { [unowned self] in backgroundWork.append(($0, $1)) }
         // The zone server cannot be reached, so no zone is ever confirmed.
         zones = PrivacyZoneStore(settings: settings, defaults: fixture.defaults,
                                  transport: { _ in throw URLError(.notConnectedToInternet) })
@@ -94,9 +101,23 @@ final class WorkoutImporterTests: XCTestCase {
     }
 
     override func tearDown() async throws {
+        releaseAnswers()
+        for task in backgroundWork { await task.work.value }
         importer = nil
+        producer = nil
         zones = nil
         fixture = nil
+    }
+
+    private func answer(_ body: Data) async throws -> (Data, URLResponse) {
+        if !serverAnswers { await withCheckedContinuation { heldAnswers.append($0) } }
+        return try respond(to: body)
+    }
+
+    private func releaseAnswers() {
+        serverAnswers = true
+        for held in heldAnswers { held.resume() }
+        heldAnswers = []
     }
 
     private func respond(to body: Data) throws -> (Data, URLResponse) {
@@ -358,9 +379,35 @@ final class WorkoutImporterTests: XCTestCase {
         let run = workout(startingAgo: 1_800)
         queue([run])
         await source.workoutSaved()
+        for task in backgroundWork { await task.work.value }
 
         XCTAssertEqual(workoutEvents.map(\.id), [WorkoutIdentity.eventId(forWorkout: run.uuid)])
-        XCTAssertEqual(requests.map { $0["type"] as? String }, ["workout"], "sent before the observer returns")
+        XCTAssertEqual(requests.map { $0["type"] as? String }, ["workout"])
+    }
+
+    func testHealthHearsBackOnceTheWorkoutIsStoredAndTheSendGoesOnWithBackgroundTime() async {
+        trips.startTrip(named: "Kyoto", at: now.addingTimeInterval(-7_200))
+        await importer.setEnabled(true)
+        XCTAssertTrue(backgroundWork.isEmpty)
+
+        serverAnswers = false
+        // Answers come within a few seconds at the latest.
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(5))
+            self?.releaseAnswers()
+        }
+        let run = workout(startingAgo: 1_800)
+        queue([run])
+        await source.workoutSaved()
+
+        XCTAssertEqual(workoutEvents.map(\.id), [WorkoutIdentity.eventId(forWorkout: run.uuid)])
+        XCTAssertNotEqual(workoutEvents.first?.status, .sent, "Health hears back before the server answers")
+        XCTAssertEqual(backgroundWork.map(\.name), ["Workout import"])
+
+        releaseAnswers()
+        for task in backgroundWork { await task.work.value }
+        XCTAssertEqual(requests.map { $0["type"] as? String }, ["workout"])
+        XCTAssertEqual(workoutEvents.first?.status, .sent)
     }
 
     func testObservingRunsWhileTheSwitchIsOn() async {

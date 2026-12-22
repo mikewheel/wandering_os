@@ -22,7 +22,11 @@ import Observation
 ///   privacy zones as they are at that moment.
 /// - An import runs when the app becomes active, on "Import now", and when
 ///   Health reports a new workout, which can wake the app in the background.
-/// - Imports run one at a time, in the order they were asked for.
+///   Health hears back once the new workouts are stored, and their sends go
+///   on under background time of their own: HealthKit stops waking an app
+///   that fails to answer three times.
+/// - Imports read and store one at a time, in the order they were asked
+///   for, and each then sends what it stored.
 @MainActor
 @Observable
 final class WorkoutImporter {
@@ -40,7 +44,7 @@ final class WorkoutImporter {
     @ObservationIgnored private let zones: PrivacyZoneStore
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let now: () -> Date
-    @ObservationIgnored private var lastImport: Task<Void, Never>?
+    @ObservationIgnored private var lastImport: Task<Stored, Never>?
 
     init(settings: AppSettings, trips: TripManager, store: EventStore, producer: EventProducer,
          source: any WorkoutSource, zones: PrivacyZoneStore, defaults: UserDefaults = .standard,
@@ -97,8 +101,10 @@ final class WorkoutImporter {
         guard settings.importWorkouts, source.isAvailable else { return }
         source.observe { [weak self] in
             guard let self else { return }
-            // Background time from iOS, so the new workout can also be sent.
-            await producer.startSend("Workout import") { await self.importNew() }.value
+            let stored = Task { await self.storeNew(listingEveryRoute: false) }
+            // Background time is asked for before Health hears back, so the sends can finish.
+            producer.startSend("Workout import") { await self.send(stored.value) }
+            _ = await stored.value
         }
     }
 
@@ -134,20 +140,38 @@ final class WorkoutImporter {
         await importNew(listingEveryRoute: false)
     }
 
-    /// `listingEveryRoute` lists the outdoor workouts added for their routes
-    /// with routes off too.
     private func importNew(listingEveryRoute: Bool) async {
-        let previous = lastImport
-        let task = Task {
-            await previous?.value
-            await runImport(listingEveryRoute: listingEveryRoute)
-        }
-        lastImport = task
-        await task.value
+        await send(storeNew(listingEveryRoute: listingEveryRoute))
     }
 
-    private func runImport(listingEveryRoute: Bool) async {
-        guard settings.importWorkouts, source.isAvailable else { return }
+    /// What an import stored, to be sent.
+    private struct Stored {
+        var workoutIds: [UUID] = []
+        var hasFixes = false
+    }
+
+    /// Reads and stores, after the imports asked for earlier.
+    /// `listingEveryRoute` lists the outdoor workouts added for their routes
+    /// with routes off too.
+    private func storeNew(listingEveryRoute: Bool) async -> Stored {
+        let previous = lastImport
+        let task = Task {
+            _ = await previous?.value
+            return await runImport(listingEveryRoute: listingEveryRoute)
+        }
+        lastImport = task
+        return await task.value
+    }
+
+    private func send(_ stored: Stored) async {
+        // Looked up again, as the owner can delete a workout before it goes out.
+        for event in stored.workoutIds.compactMap(store.event(withId:)) { await producer.trySend(event) }
+        // Fixes travel 20 to a request, as the phone's own do after a gap.
+        if stored.hasFixes { await producer.resendDue() }
+    }
+
+    private func runImport(listingEveryRoute: Bool) async -> Stored {
+        guard settings.importWorkouts, source.isAvailable else { return Stored() }
         isImporting = true
         defer { isImporting = false }
 
@@ -157,7 +181,7 @@ final class WorkoutImporter {
             batch = try await source.workouts(since: since, anchor: defaults.data(forKey: Key.anchor))
         } catch {
             report(error)
-            return
+            return Stored()
         }
 
         var result = WorkoutImportResult()
@@ -190,10 +214,7 @@ final class WorkoutImporter {
         if settings.importWorkoutRoutes { result.routesWaiting = WorkoutRouteBacklog.load(from: defaults).entries.count }
         lastImportAt = now()
         lastSummary = result.summary
-
-        for event in added { await producer.trySend(event) }
-        // Fixes travel 20 to a request, as the phone's own do after a gap.
-        if !fixes.isEmpty { await producer.resendDue() }
+        return Stored(workoutIds: added.map(\.id), hasFixes: !fixes.isEmpty)
     }
 
     /// The start of the import. Set when the switch is turned on; a phone
