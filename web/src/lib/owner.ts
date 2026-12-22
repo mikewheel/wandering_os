@@ -78,6 +78,13 @@ export interface TripAdminOptions {
 /** The 202 body: `{tripId, status: 'publishing' | 'hidden', …}`. */
 export type TripAdminResult = Record<string, unknown>
 
+/**
+ * How long a trip request may take, answer included. The API gives up on its
+ * side after 30 s, so a request that reached it gets the API's own answer
+ * first; this bounds one that the network holds.
+ */
+export const TRIP_ADMIN_TIMEOUT_MS = 35_000
+
 async function tripAdmin(
   opts: TripAdminOptions,
   method: 'POST' | 'DELETE',
@@ -88,29 +95,41 @@ async function tripAdmin(
   if (!opts.apiBase) {
     throw new Error('No API endpoint configured — set VITE_API_BASE (or ?api=) to enable this.')
   }
-  let res: Response
+  const deadline = new AbortController()
+  const timer = setTimeout(() => deadline.abort(), TRIP_ADMIN_TIMEOUT_MS)
   try {
-    res = await fetchImpl(`${opts.apiBase.replace(/\/+$/, '')}${path}`, {
-      method,
-      headers: { Authorization: `Bearer ${opts.token}` },
-    })
-  } catch {
-    throw new Error(`Couldn't reach the API at ${opts.apiBase} — nothing changed.`)
-  }
-  if (!res.ok) {
-    let reason = `HTTP ${res.status}`
+    let res: Response
     try {
-      const body = (await res.json()) as { error?: string }
-      if (body && typeof body.error === 'string') reason = body.error
+      res = await fetchImpl(`${opts.apiBase.replace(/\/+$/, '')}${path}`, {
+        method,
+        headers: { Authorization: `Bearer ${opts.token}` },
+        signal: deadline.signal,
+      })
     } catch {
-      // non-JSON error body — keep the status line
+      throw new Error(
+        deadline.signal.aborted
+          ? `No answer from the API at ${opts.apiBase} in ${TRIP_ADMIN_TIMEOUT_MS / 1000} s — ` +
+              'the request may still have gone through, and trying again is safe.'
+          : `Couldn't reach the API at ${opts.apiBase} — nothing changed.`,
+      )
     }
-    throw new Error(`${verb} failed: ${reason}`)
-  }
-  try {
-    return (await res.json()) as TripAdminResult
-  } catch {
-    return {} // a 202 with no/odd body still succeeded
+    if (!res.ok) {
+      let reason = `HTTP ${res.status}`
+      try {
+        const body = (await res.json()) as { error?: string }
+        if (body && typeof body.error === 'string') reason = body.error
+      } catch {
+        // non-JSON error body — keep the status line
+      }
+      throw new Error(`${verb} failed: ${reason}`)
+    }
+    try {
+      return (await res.json()) as TripAdminResult
+    } catch {
+      return {} // a 202 with no/odd body still succeeded
+    }
+  } finally {
+    clearTimeout(timer)
   }
 }
 

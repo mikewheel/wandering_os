@@ -1,5 +1,6 @@
 import {
   TOPICS,
+  createLogger,
   createMemoryRevisionStore,
   newSeq,
   type Envelope,
@@ -79,6 +80,17 @@ export interface FakeWorld {
   /** the ledger's edits and deletes, written before the event reaches Kafka */
   revisions: RevisionStore
   invalidations: { path: string; reference: string }[]
+  /** the handler's log lines, parsed */
+  logs: { level: string; msg: string; [field: string]: unknown }[]
+  /** what the handler loaded: the trip id of each trip load, and the count of stray loads */
+  loads: { trips: string[]; strays: number }
+  /** loads that reject, as when neither the graph nor the archive answers */
+  broken: { trips: Set<string>; strays: boolean }
+  /**
+   * Runs `fn` once, inside the next trip or stray load, after that load has
+   * taken its snapshot of `store`: whatever `fn` does overlaps the rebuild.
+   */
+  duringNextLoad(fn: () => Promise<void>): void
   dataWrites(tripId: string): unknown[]
 }
 
@@ -145,8 +157,24 @@ export function fakeWorld(options: {
       return true
     },
   }
+  let duringLoad: (() => Promise<void>) | undefined
+  const interrupt = async (): Promise<void> => {
+    const fn = duringLoad
+    duringLoad = undefined
+    if (fn) await fn()
+  }
+  const loads: FakeWorld['loads'] = { trips: [], strays: 0 }
+  const broken: FakeWorld['broken'] = { trips: new Set(), strays: false }
   const publish: PublishPorts = {
-    source: { load: async (tripId) => buildSnapshotFromEnvelopes(tripId, store) },
+    source: {
+      load: async (tripId) => {
+        loads.trips.push(tripId)
+        if (broken.trips.has(tripId)) throw new Error(`no source could load ${tripId}`)
+        const snapshot = buildSnapshotFromEnvelopes(tripId, store)
+        await interrupt()
+        return snapshot
+      },
+    },
     loadZones: async () => zones,
     assets: {
       async publishPhoto(_tripId, eventId): Promise<PublishedAsset> {
@@ -158,16 +186,26 @@ export function fakeWorld(options: {
     loadRevisions: (tripId) => revisions.list(tripId),
   }
   const invalidations: FakeWorld['invalidations'] = []
+  const logs: FakeWorld['logs'] = []
   const markers = createMemoryMarkerStore()
   const deps: LivePublisherDeps = {
     publish,
-    strays: { loadStrays: async () => strayEventsFromEnvelopes(store) },
+    strays: {
+      loadStrays: async () => {
+        loads.strays += 1
+        if (broken.strays) throw new Error('no source could load the strays')
+        const rows = strayEventsFromEnvelopes(store)
+        await interrupt()
+        return rows
+      },
+    },
     markers,
     invalidate: async (path, reference) => {
       invalidations.push({ path, reference })
     },
     debounceSec: options.debounceSec ?? 45,
     now: () => new Date(clock.now),
+    log: createLogger('live-publisher', (line) => logs.push(JSON.parse(line))),
   }
   return {
     deps,
@@ -179,6 +217,12 @@ export function fakeWorld(options: {
     clock,
     revisions,
     invalidations,
+    logs,
+    loads,
+    broken,
+    duringNextLoad: (fn) => {
+      duringLoad = fn
+    },
     dataWrites: (tripId) => puts.filter((p) => p.key === `trips/${tripId}/data.json`).map((p) => p.body),
   }
 }

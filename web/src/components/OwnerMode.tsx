@@ -8,6 +8,7 @@ import {
   requestUnpublish,
 } from '../lib/owner'
 import type { Ev, TripMeta } from '../types'
+import { ConfirmDialog } from './ConfirmDialog'
 
 export const OWNER_TOKEN_KEY = 'wos.ownerToken'
 
@@ -28,8 +29,6 @@ export function storeOwnerToken(token: string | null): void {
   }
 }
 
-const UNPUBLISH_CONFIRM = 'Hide this trip from the web and MCP? You can re-publish it later.'
-
 export interface TripAdminActionsProps {
   tripId: string
   apiBase: string
@@ -39,11 +38,16 @@ export interface TripAdminActionsProps {
 /**
  * Owner trip admin (PUBLISH_TRIGGER_PLAN step 3 + UNPUBLISH_PLAN step 5):
  * Re-publish fires the final pass from the page (and un-hides a taken-down
- * trip); Unpublish hides the trip from the web + MCP behind a confirm.
+ * trip); Unpublish hides the trip from the web + MCP after a confirmation.
  * Surfaces in the in-app Blog tab automatically (§4.7) — zero Swift.
+ *
+ * The confirmation is an in-page `ConfirmDialog`. The Blog tab's web view
+ * answers the browser's own confirm, alert and prompt boxes without showing
+ * them, so a native confirm there always means Cancel.
  */
 export function TripAdminActions({ tripId, apiBase, token }: TripAdminActionsProps) {
-  const [busy, setBusy] = useState<'publish' | 'unpublish' | null>(null)
+  const [publishing, setPublishing] = useState(false)
+  const [confirmingUnpublish, setConfirmingUnpublish] = useState(false)
   const [note, setNote] = useState<string | null>(null)
 
   // Transient status: linger long enough to read, then get out of the way.
@@ -53,40 +57,59 @@ export function TripAdminActions({ tripId, apiBase, token }: TripAdminActionsPro
     return () => clearTimeout(id)
   }, [note])
 
-  const run = async (kind: 'publish' | 'unpublish') => {
-    if (busy) return
-    if (kind === 'unpublish' && !window.confirm(UNPUBLISH_CONFIRM)) return
-    setBusy(kind)
+  const publish = async () => {
+    if (publishing) return
+    setPublishing(true)
     setNote(null)
     try {
-      if (kind === 'publish') {
-        await requestPublish({ apiBase, token, tripId })
-        setNote('Publishing… the page refreshes shortly.')
-      } else {
-        await requestUnpublish({ apiBase, token, tripId })
-        setNote('Unpublished — hidden from the web and MCP. Re-publish brings it back.')
-      }
+      await requestPublish({ apiBase, token, tripId })
+      setNote('Publishing… the page refreshes shortly.')
     } catch (err) {
       setNote(err instanceof Error ? err.message : String(err))
     } finally {
-      setBusy(null)
+      setPublishing(false)
     }
+  }
+
+  // A rejection is the dialog's to show; it stays open for another try.
+  const unpublish = async () => {
+    setNote(null)
+    await requestUnpublish({ apiBase, token, tripId })
+    setNote('Unpublished — hidden from the web and MCP. Re-publish brings it back.')
   }
 
   return (
     <div className="owner-trip-admin">
       <div className="owner-panel-row">
-        <button type="button" disabled={busy !== null} onClick={() => run('publish')}>
-          {busy === 'publish' ? 'Publishing…' : 'Re-publish'}
+        <button type="button" disabled={publishing} onClick={publish}>
+          {publishing ? 'Publishing…' : 'Re-publish'}
         </button>
-        <button type="button" disabled={busy !== null} onClick={() => run('unpublish')}>
-          {busy === 'unpublish' ? 'Hiding…' : 'Unpublish'}
+        <button
+          type="button"
+          disabled={publishing}
+          onClick={(e) => {
+            // Safari does not focus a clicked button; the dialog returns focus here.
+            e.currentTarget.focus()
+            setConfirmingUnpublish(true)
+          }}
+        >
+          Unpublish
         </button>
       </div>
       {note && (
         <p className="owner-hint" role="status">
           {note}
         </p>
+      )}
+      {confirmingUnpublish && (
+        <ConfirmDialog
+          title="Unpublish this trip?"
+          body="Hides the trip from the website and MCP. Re-publish brings it back."
+          confirmLabel="Unpublish"
+          busyLabel="Hiding…"
+          onConfirm={unpublish}
+          onClose={() => setConfirmingUnpublish(false)}
+        />
       )}
     </div>
   )
@@ -121,44 +144,47 @@ export function OwnerGear({
         ⚙{token && <span className="gear-dot" aria-hidden="true" />}
       </button>
       {open && (
-        <form
-          className="owner-panel"
-          onSubmit={(e: FormEvent) => {
-            e.preventDefault()
-            const t = draft.trim()
-            onToken(t === '' ? null : t)
-            setDraft('')
-            setOpen(false)
-          }}
-        >
-          <label htmlFor="owner-token">Owner token</label>
-          <input
-            id="owner-token"
-            type="password"
-            value={draft}
-            autoComplete="off"
-            placeholder={token ? '•••••• (saved)' : 'paste token'}
-            onChange={(e) => setDraft(e.target.value)}
-          />
-          <div className="owner-panel-row">
-            <button type="submit">Save</button>
-            {token && (
-              <button
-                type="button"
-                onClick={() => {
-                  onToken(null)
-                  setOpen(false)
-                }}
-              >
-                Sign out
-              </button>
-            )}
-          </div>
-          <p className="owner-hint">Unlocks “+ insert here” gap-fill between cards.</p>
+        <div className="owner-panel">
+          <form
+            className="owner-token-form"
+            onSubmit={(e: FormEvent) => {
+              e.preventDefault()
+              const t = draft.trim()
+              onToken(t === '' ? null : t)
+              setDraft('')
+              setOpen(false)
+            }}
+          >
+            <label htmlFor="owner-token">Owner token</label>
+            <input
+              id="owner-token"
+              type="password"
+              value={draft}
+              autoComplete="off"
+              placeholder={token ? '•••••• (saved)' : 'paste token'}
+              onChange={(e) => setDraft(e.target.value)}
+            />
+            <div className="owner-panel-row">
+              <button type="submit">Save</button>
+              {token && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onToken(null)
+                    setOpen(false)
+                  }}
+                >
+                  Sign out
+                </button>
+              )}
+            </div>
+            <p className="owner-hint">Unlocks “+ insert here” gap-fill between cards.</p>
+          </form>
+          {/* A sibling of the token form: a dialog opened from here sends the form no events. */}
           {token && tripId && apiBase !== undefined && (
             <TripAdminActions tripId={tripId} apiBase={apiBase} token={token} />
           )}
-        </form>
+        </div>
       )}
     </div>
   )

@@ -12,7 +12,7 @@ The server side of Wandering OS: seven services and one shared library, each an 
 | [`@wos/archiver`](archiver/README.md) | [`archiver/src/handler.ts`](archiver/src/handler.ts) | `wos.events.v1` | Archive bucket |
 | [`@wos/graph-writer`](graph-writer/README.md) | [`graph-writer/src/handler.ts`](graph-writer/src/handler.ts) | `wos.events.v1`, `wos.derived.v1` | Graph database, `wos.bot.jobs.v1`, `wos.graphed.v1` |
 | [`@wos/responder`](responder/README.md) | [`responder/src/handler.ts`](responder/src/handler.ts) | `wos.bot.jobs.v1` | `bot_reply` events through the API, inbox table |
-| [`@wos/live-publisher`](live-publisher/README.md) | [`live-publisher/src/handler.ts`](live-publisher/src/handler.ts) | `wos.graphed.v1` | Blog bucket |
+| [`@wos/live-publisher`](live-publisher/README.md) | [`live-publisher/src/handler.ts`](live-publisher/src/handler.ts) | `wos.graphed.v1`, and a one-minute schedule | Blog bucket |
 | [`@wos/publisher`](publisher/README.md) | [`publisher/src/handler.ts`](publisher/src/handler.ts) | `just publish`, `POST /v1/trips/{tripId}/publish` | Blog bucket |
 | [`@wos/mcp`](mcp/README.md) | [`mcp/src/handler.ts`](mcp/src/handler.ts) | HTTPS `POST /mcp` from AI clients | Nothing; read-only |
 | [`@wos/shared`](shared/README.md) | [`shared/src/index.ts`](shared/src/index.ts) | Imported by every other workspace | The event schema, plus Kafka, graph, token, zone and secret helpers |
@@ -23,7 +23,7 @@ The server side of Wandering OS: seven services and one shared library, each an 
 2. Two consumers read that topic independently:
    - the archiver writes the envelope to S3, the permanent record
    - the graph-writer adds it to the trip graph, then forwards the record to `wos.graphed.v1`
-3. The live-publisher reads `wos.graphed.v1` and rebuilds the trip's public page, at most once per 45 seconds. Because it reads after the graph-writer, the graph always holds the event it is rendering.
+3. The live-publisher reads `wos.graphed.v1` and rebuilds the trip's public page, at most once per 45 seconds. Because it reads after the graph-writer, the graph always holds the event it is rendering. An event that arrives inside the 45 seconds marks the page pending, and a one-minute schedule rebuilds it.
 4. When the text starts with `@bot`, the graph-writer also copies the event to `wos.bot.jobs.v1`. The responder asks Claude for a reply and posts it to `/v1/produce`, so the reply goes back through step 1.
 5. While the [Flink job](../flink/README.md) runs, it reads `wos.events.v1` and emits stays and live statistics to `wos.derived.v1`. The graph-writer stores the stays and forwards both kinds, and the live-publisher shows them.
 
@@ -38,8 +38,8 @@ The services coordinate through one DynamoDB table. Each consumer updates only i
 | | graph-writer | `graphedAt` |
 | `TRIP#<tripId>` / `STATE` | API | name, start and end, `status`, `visibility`, publish and takedown timestamps |
 | | graph-writer | Pointers to the first, last and last-located events; `count_<Label>` |
-| `TRIP#<tripId>` / `PUBLISH` | live-publisher | Debounce timestamp and the latest Flink statistics |
-| `ATLAS` / `PUBLISH` | live-publisher | Debounce timestamp for the homepage atlas |
+| `TRIP#<tripId>` / `PUBLISH` | live-publisher | Debounce timestamp, the latest Flink statistics, and the mark for a pending rebuild |
+| `ATLAS` / `PUBLISH` | live-publisher | Debounce timestamp and pending mark for the homepage atlas |
 | `ACTIVE` / `TRIP` | API | The current trip, used to fill `tripId` on v0.1.0 events |
 
 ## Kafka consumer conventions
@@ -50,7 +50,7 @@ Lambda event source mappings poll Kafka and invoke the function with batches. De
 |---|---|
 | archiver | Overwrites the same S3 key with the same bytes |
 | graph-writer | Returns early when `graphedAt` is set |
-| live-publisher | Lands inside the debounce window, or rewrites identical files |
+| live-publisher | Lands inside the debounce window and leaves one identical rebuild to the schedule, or rewrites identical files |
 | responder | Produces a reply with the same event id and overwrites the same inbox row |
 
 - Write the duplicate-delivery test before the handler logic.

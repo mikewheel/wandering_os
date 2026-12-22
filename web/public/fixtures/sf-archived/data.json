@@ -1010,10 +1010,10 @@
         37.789819
       ],
       "asset": {
-        "src": "https://picsum.photos/seed/wos-sf-archived-5/1600/1067",
-        "thumb": "https://picsum.photos/seed/wos-sf-archived-5/320/213",
-        "w": 1600,
-        "h": 1067
+        "src": "assets/e28af309-6127-82da-8387-901aae9664b7.jpg",
+        "thumb": "assets/e28af309-6127-82da-8387-901aae9664b7.thumb.jpg",
+        "w": 600,
+        "h": 400
       },
       "replyTo": null
     },
