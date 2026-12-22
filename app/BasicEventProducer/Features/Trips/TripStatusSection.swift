@@ -34,11 +34,11 @@ struct TripStatusSection: View {
 
             if trips.hasActiveTrip {
                 if trips.isPaused {
-                    Button { resume() } label: {
+                    Button { lifecycle.resume() } label: {
                         Label("Resume trip", systemImage: "play.fill")
                     }
                 } else {
-                    Button { pause() } label: {
+                    Button { lifecycle.pause() } label: {
                         Label("Pause trip", systemImage: "pause.fill")
                     }
                 }
@@ -98,24 +98,9 @@ struct TripStatusSection: View {
         }
     }
 
-    /// Tracking stops first, so its last fixes come before the pause.
-    private func pause() {
-        guard trips.pauseTrip(trackingWasOn: engine.isStreaming) else { return }
-        engine.stop()
-        let event = marker(.tripPause)
-        Task { await producer.trySend(event) }
-    }
-
-    private func resume() {
-        guard case .resumed(let restartTracking) = trips.resumeTrip() else { return }
-        let event = marker(.tripResume)
-        if restartTracking { engine.start() }
-        Task { await producer.trySend(event) }
-    }
-
-    private func marker(_ type: EventType) -> Event {
-        store.createTripMarker(type, latestFix: CaptureGeotagger.latestFix(location: location, engine: engine),
-                               filter: zoneStore.filter)
+    private var lifecycle: TripLifecycle {
+        TripLifecycle(trips: trips, store: store, producer: producer,
+                      location: location, engine: engine, zones: zoneStore)
     }
 
     /// Lodging zone at the current fix — the SF-hotel case, two taps.

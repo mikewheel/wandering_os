@@ -218,6 +218,27 @@ final class EventProducerTests: XCTestCase {
         XCTAssertEqual(requests.map(\.count), [3, 3])
     }
 
+    func testAutomaticPassesLeaveHeldEventsAlone() async {
+        let producer = makeProducer()
+        let marker = store.create(type: .tripEnd)
+        producer.hold(marker.id)
+        await producer.resendDue()
+        XCTAssertEqual(requests.count, 0)
+        XCTAssertEqual(marker.status, .pending)
+
+        producer.release(marker.id)
+        await producer.resendDue()
+        XCTAssertEqual(marker.status, .sent)
+    }
+
+    func testSendAllSendsHeldEventsToo() async {
+        let producer = makeProducer()
+        let marker = store.create(type: .tripPause)
+        producer.hold(marker.id)
+        await producer.flushPending()
+        XCTAssertEqual(marker.status, .sent)
+    }
+
     func testAutomaticPassesLeaveBufferedFixesAlone() async {
         let producer = makeProducer()
         let buffered = store.create(type: .locationStream)

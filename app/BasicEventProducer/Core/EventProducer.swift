@@ -59,6 +59,8 @@ final class EventProducer {
     @ObservationIgnored private var stoppedPasses = 0
     @ObservationIgnored private var pausedUntil: Date?
     @ObservationIgnored private var nextPass: Task<Void, Never>?
+    /// Events that automatic passes leave alone until they are released.
+    @ObservationIgnored private var heldIDs: Set<UUID> = []
     @ObservationIgnored private let network: () -> NetworkStatus
     @ObservationIgnored private let transport: Transport
     @ObservationIgnored private let now: () -> Date
@@ -109,6 +111,13 @@ final class EventProducer {
         keepAwake?(name, task)
         return task
     }
+
+    /// Keeps automatic passes away from an event until `release`, while its
+    /// maker still has work to do before it goes out. "Send all" and the Send
+    /// button still send it. Held in memory, so a relaunch lets it go.
+    func hold(_ id: UUID) { heldIDs.insert(id) }
+
+    func release(_ id: UUID) { heldIDs.remove(id) }
 
     /// Force a delivery attempt regardless of the auto-send setting (manual "Send").
     func send(_ event: Event) async {
@@ -203,9 +212,9 @@ final class EventProducer {
     }
 
     private func resendItems() -> [ResendPolicy.Item] {
-        let buffered = bufferedFixIDs?() ?? []
+        let skipped = (bufferedFixIDs?() ?? []).union(heldIDs)
         return store.events(matching: [.pending, .failed])
-            .filter { !buffered.contains($0.id) }
+            .filter { !skipped.contains($0.id) }
             .map {
                 ResendPolicy.Item(id: $0.id, createdAt: $0.createdAt, attemptCount: $0.attemptCount,
                                   isRejected: $0.isRejected, attachmentBytes: $0.blobByteCount,

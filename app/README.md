@@ -38,7 +38,7 @@ resends what is due, syncs privacy zones and polls for replies.
 | `Core/` | Storage (`EventStore`, `BlobStore`), upload (`EventProducer`, `BackgroundUploader`, `BackgroundTime`, `EnvelopeBuilder`, `BatchPolicy`, `ResendPolicy`, `RetryPolicy`, `ConnectivityMonitor`), settings, trips, live mode, privacy-zone geometry |
 | `Features/Notes`, `Media`, `Audio`, `Bluetooth`, `Sensors`, `LLM` | One capture screen each, with the service that reads the hardware or model |
 | `Features/Location` | Single fixes, continuous tracking (`LocationStreamEngine`), tracking profiles, the "Include Location" option on other captures |
-| `Features/Trips` | Start, pause, resume, end and "I'm staying here" |
+| `Features/Trips` | Start, pause, resume and end (`TripLifecycle`), and "I'm staying here" |
 | `Features/PrivacyZones` | Zone map, zone editor, server sync (`PrivacyZoneStore`, and the merge in `ZoneSync`) |
 | `Features/Outbox`, `Inbox`, `Blog`, `Settings` | The remaining tabs |
 
@@ -102,9 +102,15 @@ the event being changed.
 [EventRevisions.swift](BasicEventProducer/Models/EventRevisions.swift) holds these rules and mirrors
 [revisions.ts](../services/shared/src/revisions.ts). Change both together.
 
-### Pausing a trip
+### Pausing and ending a trip
+
+[TripLifecycle.swift](BasicEventProducer/Features/Trips/TripLifecycle.swift) pauses, resumes and ends the trip for the Capture tab and the End sheet.
 
 - Pausing sends `trip_pause` and stops location tracking. Resuming sends `trip_resume` and restarts tracking if it was on.
+- Ending sends `trip_summary` when a summary was written, then `trip_end`, and stops tracking. The End sheet closes at once.
+- A pause or an end goes out after the fixes that tracking still held, so the server has the whole route when the trip is archived. The app asks
+  iOS for background time to finish, because tracking no longer keeps it running.
+- Tracking switched on with no trip active runs until you switch it off.
 - The pause survives a relaunch. Captures made meanwhile still belong to the trip, and tracking stays off until you resume.
 - The pause, resume and end markers carry the last known fix when it is at most 60 s old and outside the privacy zones that drop coordinates. They
   go out without a place otherwise.
@@ -223,7 +229,7 @@ When several simulators share a name, use `-destination 'platform=iOS Simulator,
 | Privacy zones | `ZoneFilterTests`, `ZoneSyncTests`, `PolygonZoneTests`, `PrivacyZoneStoreTests`, `PrivacyZoneEditorTests`, `PrivacyZoneMapOverlayTests` |
 | Location | `LocationServiceTests`, `CaptureLocationPolicyTests`, `TripMarkerLocationTests` |
 | Library photos and videos | `MediaOriginTests`, `LibraryCapturePlanTests` |
-| Trips, tabs, live mode | `TripManagerTests`, `TripPauseTests`, `OutboxSectioningTests`, `InboxReadStateTests`, `BlogURLTests`, `LiveModeTests` |
+| Trips, tabs, live mode | `TripManagerTests`, `TripPauseTests`, `TripLifecycleTests`, `OutboxSectioningTests`, `InboxReadStateTests`, `BlogURLTests`, `LiveModeTests` |
 | AI prompts | `ModelChoiceTests`, `ReasoningEffortTests`, `AppSettingsLLMTests` |
 
 ### Without AWS

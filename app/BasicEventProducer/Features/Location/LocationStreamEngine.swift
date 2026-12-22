@@ -96,8 +96,11 @@ final class LocationStreamEngine: NSObject, @preconcurrency CLLocationManagerDel
         startFlushTimer()
     }
 
-    func stop() {
-        guard phase != .idle else { return }
+    /// Stops tracking. The returned task ends once the fixes still buffered
+    /// have been handed to the producer; nil when tracking was already off.
+    @discardableResult
+    func stop() -> Task<Void, Never>? {
+        guard phase != .idle else { return nil }
         updatesTask?.cancel()
         updatesTask = nil
         flushTimerTask?.cancel()
@@ -107,7 +110,7 @@ final class LocationStreamEngine: NSObject, @preconcurrency CLLocationManagerDel
         backgroundSession = nil
         wakeManager.allowsBackgroundLocationUpdates = false
         phase = .idle
-        Task { await flush() }
+        return Task { await flush() }
     }
 
     /// Piggyback flush when any non-stream event is captured (PRD §4.3).
