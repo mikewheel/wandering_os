@@ -31,6 +31,10 @@ sequenceDiagram
     GW->>GW: 4. isBotEvent - text starts "@bot",<br/>not a bot_reply
     GW->>Jobs: 5. republish envelope to wos.bot.jobs.v1
     Jobs->>Resp: 6. ESM group wos-responder delivers job
+    opt sign-in check - once per container, before the batch is read
+        Resp->>Anthropic: STS identity token for the role, exchanged for<br/>an access token - then models.list (free)
+        Note over Resp,Anthropic: a refused sign-in fails the batch<br/>before any slot is reserved - the batch is retried
+    end
     Resp->>Resp: 7. parse mode - reply or interview
     alt LLM path (steps 8-12)
         Resp->>Resp: 8. graph read - trip header + last 20 events
