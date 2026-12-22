@@ -233,6 +233,15 @@ describe('a stay behind a deleted fix', () => {
     expect(fromGraph.stays).toEqual([])
   })
 
+  it('is not added back from the bus when the trip is loaded from the archive', async () => {
+    // The graph could not be read, and the graph-writer has not recorded the capture time yet.
+    const pending = createMemoryRevisionStore()
+    await pending.record(del(eid(33), STAYS_TRIP))
+    const archived = buildSnapshotFromEnvelopes(STAYS_TRIP, [...events(), del(eid(33), STAYS_TRIP)])
+    const page = await publish(archived, pending, [stayOf(stay)!])
+    expect(page.stays).toEqual([])
+  })
+
   it('stays when the deleted event is outside it or has no coordinates', async () => {
     const revisions = createMemoryRevisionStore()
     await revisions.record(del(eid(36), STAYS_TRIP)) // the fix that closed it

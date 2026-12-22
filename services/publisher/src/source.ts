@@ -62,6 +62,11 @@ export interface TripSnapshot {
   /** full-track meters (TRACK edge sum / haversine chain) — stats.km source */
   trackMeters: number
   stays: SnapshotStay[]
+  /**
+   * Capture times, in epoch ms, of deleted events with coordinates that the
+   * source has already left out of `track`. The archive source fills it.
+   */
+  deletedFixTimes?: number[]
   /** content events in (t, seq) order */
   events: SnapshotEvent[]
   /** every event of the trip, raw ticks included — stats.events source */
@@ -309,6 +314,7 @@ export function buildSnapshotFromEnvelopes(
     track,
     trackMeters,
     stays,
+    deletedFixTimes: fixTimes,
     events,
     totalEvents: envelopes.length,
   }

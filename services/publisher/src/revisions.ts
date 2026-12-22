@@ -78,9 +78,10 @@ export const reviseStrays = (rows: StrayEvent[], revisions: Revisions): StrayEve
 
 /**
  * The stays in which no deleted event with coordinates was captured
- * (shared/src/stays.ts). The capture times come from the ledger, and from the
- * deleted fixes still in the snapshot, whose time the graph-writer may not
- * have recorded yet.
+ * (shared/src/stays.ts). The capture times come from the ledger, from the
+ * deleted fixes still in the snapshot, and from the deletes the archive source
+ * applied. The graph-writer may not have recorded the last two in the ledger
+ * yet.
  */
 export function reviseStays(
   stays: SnapshotStay[],
@@ -92,6 +93,7 @@ export function reviseStays(
     ...snapshot.track.flatMap((fix) =>
       fix.id !== undefined && revisions.get(fix.id)?.deleted === true ? [fix.t] : [],
     ),
+    ...(snapshot.deletedFixTimes ?? []),
   ]
   return stays.filter(
     (stay) =>

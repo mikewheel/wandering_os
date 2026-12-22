@@ -28,7 +28,7 @@ just publish --atlas                      # rebuild the homepage map from every 
 1. **Check visibility.** For a trip marked hidden in the ledger, delete `trips/<id>/*`, remove it from the trip list and the homepage atlas, and stop.
 2. **Load the trip** from the graph. Any failure falls back to the S3 archive ([source.ts](src/source.ts)).
 3. **Load privacy zones** from DynamoDB, uncached.
-4. **Apply edits and deletes** from the ledger ([revisions.ts](src/revisions.ts)), because the graph may not have them yet. A stay goes when a deleted event with coordinates was captured inside it, by the capture time the ledger holds (`fixT`) or the deleted fix still in the graph. Stays the live-publisher passes in from the bus pass the same check.
+4. **Apply edits and deletes** from the ledger ([revisions.ts](src/revisions.ts)), because the graph may not have them yet. A stay goes when a deleted event with coordinates was captured inside it. The capture time comes from the ledger (`fixT`), from the deleted fix still in the graph, or from the delete in the archive when the trip was loaded from there. Stays the live-publisher passes in from the bus pass the same check.
 5. **Scrub, then simplify.** [scrub.ts](src/scrub.ts) removes or masks coordinates inside zones. [route.ts](src/route.ts) then reduces the route to 2,000 points and rounds to six decimals. Scrubbing first keeps hidden points from shaping the line.
 6. **Re-encode photos** ([assets.ts](src/assets.ts)) to 1,600 px and 320 px JPEGs. If one photo fails, its event is published with `asset: null`.
 7. **Check again** for edits, deletes and a takedown that arrived during the run. An edit or delete starts over from step 4.
