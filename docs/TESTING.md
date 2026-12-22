@@ -72,7 +72,7 @@ The same suites check that an unparseable record throws, so Lambda retries it an
 
 ### Late events land in the right place
 
-- [splice.property.int.test.ts](../services/graph-writer/test/splice.property.int.test.ts) inserts events in random order and compares the result with sorted insertion. It also gives events random new times through edits, delivered in random order among the events, and compares the result with the trip captured at those times. Each case is then replayed into the kept graph and compared again.
+- [splice.property.int.test.ts](../services/graph-writer/test/splice.property.int.test.ts) inserts events in random order and compares the result with sorted insertion. It also gives events random new times through edits, delivered in random order among the events or after all of them, and compares the result with the trip captured at those times. Each case is then replayed into the kept graph and compared again.
 - [revisions.int.test.ts](../services/graph-writer/test/revisions.int.test.ts) compares a trip with edits, moves and deletes, delivered before, after and among their targets, with the trip captured at the final text, times and places.
 - [StayPointDetectorTest.java](../flink/src/test/java/dev/wanderingos/flink/StayPointDetectorTest.java) and [LiveStatsTest.java](../flink/src/test/java/dev/wanderingos/flink/LiveStatsTest.java) deliver location batches late and expect the same stays and statistics.
 

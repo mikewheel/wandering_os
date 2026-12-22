@@ -381,6 +381,37 @@ describe.skipIf(!dockerUp && !external)('edits and deletes in the graph', () => 
     expect(await node()).toMatchObject({ geo: false, lat: null, lon: null, t: Date.parse(at(7)) })
   })
 
+  it.each([
+    ['more than 15 minutes away', 40, 313_000],
+    ['farther than another fix', 20, 313_500],
+  ])('an event that borrowed its place from a fix moved %s takes the nearest fix', async (_, minute, base) => {
+    const trip = (idBase: number, tripId: string, fixMinute: number) => {
+      const event = (n: number, type: Envelope['type'], m: number, over: Partial<Envelope> = {}) =>
+        makeEnvelope({ eventId: eid(idBase + n), type, tripId, createdAt: at(m), text: null, ...over })
+      return [
+        event(0, 'trip_start', 0, { text: 'Maine' }),
+        event(1, 'location_stream', 0, { meta: { lat: 44.3, lon: -68.2 } }),
+        event(2, 'location', fixMinute, { meta: { lat: 44.31, lon: -68.21 } }),
+        event(3, 'note', 9, { text: 'nearer the fix at minute 10' }),
+      ]
+    }
+    const tripId = `test-move-anchors-${base}`
+    const ports = h.makePorts()
+    for (const env of trip(base, tripId, 10)) await writeEnvelope(stamp(env), ports)
+    const [anchor] = await h.graph.read(
+      `MATCH (:Event {eventId:$id})-[:AT]->(g) RETURN g.eventId AS id`,
+      { id: eid(base + 3) },
+    )
+    expect(anchor).toEqual({ id: eid(base + 2) })
+    await writeEnvelope(stamp(move(base + 9, tripId, eid(base + 2), { minute })), ports)
+
+    const refPorts = h.makePorts()
+    for (const env of trip(base + 100, `${tripId}-ref`, minute)) await writeEnvelope(stamp(env), refPorts)
+    const got = relative(await readTrip(h, tripId), base)
+    expect(got).toEqual(relative(await readTrip(h, `${tripId}-ref`), base + 100))
+    expect((got as { anchors: unknown[] }).anchors).toContainEqual({ e: '3', g: '1', dtSec: 540 })
+  })
+
   it('a node written before its move was applied moves when its event arrives again', async () => {
     // As in a replay into a kept graph after a consumer on an older build
     // sent the edits to the dead-letter queue.

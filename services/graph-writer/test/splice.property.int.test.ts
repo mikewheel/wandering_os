@@ -139,11 +139,18 @@ describe.skipIf(!dockerUp && !external)(
     /**
      * Moved events: the content events and every third fix, sent as single
      * positions, get random new times inside the trip, some through two edits
-     * of which the older arrives in any order. Events and edits are shuffled
-     * together, and the chains must equal those of the trip captured at the
-     * final times.
+     * of which the older arrives in any order. The edits are shuffled among
+     * the events, or follow them all so that every edit moves a node already
+     * in the graph, and the chains must equal those of the trip captured at
+     * the final times.
      */
-    it.each([5, 19, 77])('random new times delivered as edits, seed %i', async (seed) => {
+    it.each([
+      [5, 'shuffled among the events'],
+      [19, 'shuffled among the events'],
+      [77, 'shuffled among the events'],
+      [23, 'after every event'],
+      [61, 'after every event'],
+    ] as const)('random new times delivered as edits, seed %i, %s', async (seed, when) => {
       const random = seededRandom(seed)
       const idBase = 60_000 + seed * 1000
       const captured = makeBlueprint(idBase).map((b, i) =>
@@ -179,7 +186,11 @@ describe.skipIf(!dockerUp && !external)(
       })
       expect(final.filter((b, i) => b.atSec !== captured[i]!.atSec).length).toBeGreaterThanOrEqual(5)
       const ports = h.makePorts()
-      const all = shuffled([...captured.map((b) => toEnvelope(b, tripId, 0)), ...edits], random)
+      const events = captured.map((b) => toEnvelope(b, tripId, 0))
+      const all =
+        when === 'after every event'
+          ? [...shuffled(events, random), ...shuffled(edits, random)]
+          : shuffled([...events, ...edits], random)
       const received = all.map((env, index) => ({ ...env, seq: newSeq(1_751_700_000_000 + index * 1000) }))
       for (const env of received) await writeEnvelope(env, ports)
       await expectChains(tripId, final)
