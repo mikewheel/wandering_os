@@ -18,8 +18,8 @@ export function tripIdFromPath(tripPath: string): string | null {
  * The waits, in milliseconds, between looks for the trip's `data.json` once
  * the API has accepted a Re-publish. The API answers before the publisher
  * runs, and a trip with many photos takes minutes to publish. CloudFront
- * keeps `data.json` for 30 s and a missing file's error for 10 s, so the
- * looks start a few seconds apart and spread out. They add up to two minutes.
+ * keeps the error for a missing file for 10 s at most, so the looks start a
+ * few seconds apart and then spread out. They add up to two minutes.
  */
 export const REPUBLISH_RETRY_DELAYS_MS: readonly number[] = [
   3_000, 5_000, 7_000, 10_000, 10_000, 15_000, 15_000, 15_000, 20_000, 20_000,
