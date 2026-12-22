@@ -145,9 +145,22 @@ final class EventStore {
 
     // MARK: Edits and deletions after capture
 
+    /// Whether the event's trip was deleted on another device. Such events
+    /// stay on this phone and are not sent.
+    func belongsToDeletedTrip(_ event: Event) -> Bool {
+        trips.isDeleted(event.tripId)
+    }
+
+    /// Whether a change to the event goes to the server as well: the server
+    /// may have the event, and its trip still exists there.
+    private func serverMayHave(_ event: Event) -> Bool {
+        event.mayHaveReachedServer && !belongsToDeletedTrip(event)
+    }
+
     /// Change an event's text, and the trip's name when the event is its
     /// `trip_start`. Returns the `event_edit` queued for the server, or nil when
-    /// nothing changed or the server cannot have the event yet.
+    /// nothing changed, the server cannot have the event yet or its trip was
+    /// deleted.
     @discardableResult
     func edit(_ event: Event, text: String) -> Event? {
         // The place stays as it is, so no privacy zone applies.
@@ -158,7 +171,8 @@ final class EventStore {
     /// Change an event's text, time or place, and the trip's name when the
     /// event is its `trip_start`. An event the server may have gets one
     /// `event_edit` with the changed fields; one never sent changes on the
-    /// phone only and goes out with its new values. Returns the queued edit,
+    /// phone only and goes out with its new values, and one of a trip deleted
+    /// on another device changes on the phone only. Returns the queued edit,
     /// or nil when nothing was queued. Empty changes, a field the type does
     /// not allow, an empty trip name, a time outside the trip and a place
     /// where `zones` would drop a capture's coordinates change nothing
@@ -171,7 +185,7 @@ final class EventStore {
         if event.type == .tripStart, let name = changes.text, let tripId = event.tripId {
             trips.renameTrip(tripId, to: name)
         }
-        let revision = event.mayHaveReachedServer
+        let revision = serverMayHave(event)
             ? queueRevision(.eventEdit, of: event, text: changes.text, changing: changes.revisionMetadata)
             : nil
         if let text = changes.text { event.applyText(text) }
@@ -188,7 +202,7 @@ final class EventStore {
     func deleteEverywhere(_ events: [Event]) -> [Event] {
         var queued: [Event] = []
         for event in events where event.type.canDelete {
-            if event.mayHaveReachedServer { queued.append(queueRevision(.eventDelete, of: event, text: nil)) }
+            if serverMayHave(event) { queued.append(queueRevision(.eventDelete, of: event, text: nil)) }
             remove(event)
         }
         save()

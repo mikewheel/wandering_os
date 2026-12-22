@@ -15,11 +15,14 @@ struct TripRecord: Codable, Equatable, Identifiable {
     /// The "Publish while live" switch as it stood when the trip started.
     /// Optional so trips stored by older versions still decode; they published live.
     let publishWhileLive: Bool?
+    /// When the owner released the hold from the website, as the server
+    /// reported it (`TripStateService`). Optional so trips stored by older
+    /// versions still decode.
+    var holdReleasedAt: Date?
 
-    /// The trip started with Publish while live off and has not ended, so the
-    /// server holds its page (PRD §9.3). A release through the API does not
-    /// reach the app.
-    var isHeld: Bool { publishWhileLive == false && endedAt == nil }
+    /// The trip started with Publish while live off and has neither ended nor
+    /// been released, so the server holds its page (PRD §9.3).
+    var isHeld: Bool { publishWhileLive == false && endedAt == nil && holdReleasedAt == nil }
 }
 
 /// Owns the active trip plus a local registry of past trips (used to title
@@ -30,6 +33,9 @@ struct TripRecord: Codable, Equatable, Identifiable {
 final class TripManager {
     private(set) var activeTrip: TripRecord?
     private(set) var pastTrips: [TripRecord]
+    /// Trips the server reported deleted (`TripStateService`), including
+    /// trips that only this phone's events name.
+    private(set) var deletedTripIDs: Set<UUID>
 
     @ObservationIgnored private let defaults: UserDefaults
 
@@ -37,6 +43,7 @@ final class TripManager {
         self.defaults = defaults
         self.activeTrip = Self.decode(TripRecord.self, from: defaults, key: Key.active)
         self.pastTrips = Self.decode([TripRecord].self, from: defaults, key: Key.past) ?? []
+        self.deletedTripIDs = Self.decode(Set<UUID>.self, from: defaults, key: Key.deleted) ?? []
     }
 
     var hasActiveTrip: Bool { activeTrip != nil }
@@ -93,6 +100,35 @@ final class TripManager {
         return .resumed(restartTracking: restartTracking)
     }
 
+    // MARK: State on the server
+
+    /// Records that the owner released the active trip's hold from the
+    /// website. The first release is kept.
+    func releaseHold(of tripId: UUID, at date: Date) {
+        guard activeTrip?.id == tripId, activeTrip?.holdReleasedAt == nil else { return }
+        activeTrip?.holdReleasedAt = date
+        persist()
+    }
+
+    /// Whether the server reported the trip deleted. Its events stay on this
+    /// phone and are not sent.
+    func isDeleted(_ tripId: UUID?) -> Bool {
+        tripId.map(deletedTripIDs.contains) ?? false
+    }
+
+    /// Records that the trip was deleted on another device. The active trip
+    /// ends here, without the `trip_end` that an end on this phone sends, and
+    /// is returned; any other trip is only marked.
+    @discardableResult
+    func markDeleted(_ tripId: UUID, at date: Date = Date()) -> TripRecord? {
+        deletedTripIDs.insert(tripId)
+        guard activeTrip?.id == tripId else {
+            persist()
+            return nil
+        }
+        return endTrip(at: date)
+    }
+
     // MARK: Lookup and renaming
 
     /// Rename an active or past trip. Blank names are ignored.
@@ -107,7 +143,9 @@ final class TripManager {
     }
 
     /// The trip a moment belongs to: the active trip from its start onwards,
-    /// else the latest past trip whose start and end enclose it.
+    /// else the latest past trip whose start and end enclose it. A trip
+    /// deleted on another device counts, so a library item from its dates
+    /// stays on the phone with the trip's other events.
     func trip(on date: Date) -> TripRecord? {
         if let activeTrip, date >= activeTrip.startedAt { return activeTrip }
         return pastTrips
@@ -143,6 +181,7 @@ final class TripManager {
     private func persist() {
         Self.encode(activeTrip, to: defaults, key: Key.active)
         Self.encode(pastTrips, to: defaults, key: Key.past)
+        Self.encode(deletedTripIDs.isEmpty ? nil : deletedTripIDs, to: defaults, key: Key.deleted)
     }
 
     private static func decode<T: Decodable>(_ type: T.Type, from defaults: UserDefaults, key: String) -> T? {
@@ -161,5 +200,6 @@ final class TripManager {
     private enum Key {
         static let active = "trips.active"
         static let past = "trips.past"
+        static let deleted = "trips.deleted"
     }
 }

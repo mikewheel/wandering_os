@@ -332,7 +332,7 @@ One event removes a trip and everything in it:
 3. The live-publisher takes the page down without waiting for its debounce, removes the trip from `trips/index.json` and `atlas/data.json`, and clears `/trips/9c2f4a71-…/*` from CloudFront. It reads only the tombstone, so this also happens while the graph is unreachable; in that case the trip leaves the graph when a replay sends the event again.
 4. The archiver stores the event. The archive keeps the trip's events, and the assets bucket keeps its photos, voice notes and videos. A replay writes `deletedAt` again from the archived `trip_delete` and sends none of the trip's other events, so the trip stays deleted.
 
-An event of the trip that arrives afterwards, from a phone that was offline, goes to the archive and is ignored everywhere else.
+An event of the trip that arrives afterwards, from a phone that has not yet learned of the deletion, goes to the archive and is ignored everywhere else. The app learns of it when `GET /v1/trips/{tripId}` answers `410`: it stops recording the trip, keeps the trip's unsent events on the phone and sends none of them.
 
 ## Reference
 

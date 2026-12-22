@@ -70,6 +70,14 @@ final class PublishWhileLiveTests: XCTestCase {
         XCTAssertEqual(trips.pastTrips.map(\.name), ["Older trip"])
     }
 
+    func testAHeldTripStoredBeforeReleasesWereReadStaysHeld() {
+        defaults.set(Data(#"{"id":"33333333-3333-3333-3333-333333333333","name":"Kyoto","startedAt":1000,"publishWhileLive":false}"#.utf8),
+                     forKey: "trips.active")
+        let trips = TripManager(defaults: defaults)
+        XCTAssertNil(trips.activeTrip?.holdReleasedAt)
+        XCTAssertEqual(trips.activeTrip?.isHeld, true)
+    }
+
     // MARK: The trip_start event
 
     /// Starts a trip as the Start Trip sheet does, with the switch set to `on`.

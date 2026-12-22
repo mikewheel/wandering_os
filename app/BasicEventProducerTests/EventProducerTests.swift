@@ -305,6 +305,47 @@ final class EventProducerTests: XCTestCase {
         XCTAssertEqual(sentTexts(), ["once"])
     }
 
+    // MARK: Trips deleted on another device
+
+    func testNothingOfADeletedTripIsSent() async throws {
+        let producer = makeProducer()
+        let trip = fixture.trips.startTrip(named: "Kyoto")
+        let note = store.create(type: .note, text: "pending")
+        let photo = fixture.attempted(.photo, text: "failed", status: .failed)
+        let fixes = [store.create(type: .locationStream), store.create(type: .locationStream)]
+        let edit = try XCTUnwrap(store.edit(fixture.attempted(.note, text: "Old"), text: "New"))
+        fixture.trips.markDeleted(trip.id)
+        let untripped = store.create(type: .note, text: "untripped")
+
+        await producer.trySend(note)
+        await producer.send(photo)
+        await producer.trySendBatch(fixes)
+        clock += RetryPolicy.maxDelay
+        await producer.resendDue()
+        XCTAssertEqual(sentTexts(), ["untripped"])
+        XCTAssertEqual(untripped.status, .sent)
+
+        await producer.flushPending()
+        XCTAssertEqual(producer.lastFlushSummary, "Nothing to send")
+        XCTAssertEqual(requests.count, 1)
+        XCTAssertEqual(([note, photo] + fixes + [edit]).map(\.status),
+                       [.pending, .failed, .pending, .pending, .pending])
+    }
+
+    func testAPassStopsSendingATripDeletedWhileItRuns() async {
+        let producer = makeProducer()
+        let trip = fixture.trips.startTrip(named: "Kyoto")
+        let first = store.create(type: .note, text: "first")
+        let second = store.create(type: .note, text: "second")
+        reply = { [trips = fixture.trips] _ in
+            trips.markDeleted(trip.id)
+            return 202
+        }
+        await producer.flushPending()
+        XCTAssertEqual(sentTexts(), ["first"])
+        XCTAssertEqual([first.status, second.status], [.sent, .pending])
+    }
+
     // MARK: Wi-Fi only
 
     func testLargeAttachmentsWaitForWiFi() async {

@@ -55,6 +55,26 @@ final class LibraryCapturePlanTests: XCTestCase {
         XCTAssertNil(trip(at: 30_000))
     }
 
+    /// An item from the dates of a trip deleted on another device joins that
+    /// trip, whose events stay on the phone. Without a trip it would go out
+    /// and show among the homepage's strays.
+    func testAnItemFromADeletedTripsDatesJoinsThatTrip() {
+        let deleted = trips.startTrip(named: "Kyoto", at: Date(timeIntervalSince1970: 1_000))
+        trips.endTrip(at: Date(timeIntervalSince1970: 2_000))
+        let kept = trips.startTrip(named: "Osaka", at: Date(timeIntervalSince1970: 3_000))
+        trips.endTrip(at: Date(timeIntervalSince1970: 4_000))
+        trips.markDeleted(deleted.id)
+        func planned(at seconds: TimeInterval) -> LibraryCapturePlan {
+            plan(MediaOrigin(takenAt: Date(timeIntervalSince1970: seconds), tzOffsetMin: 0))
+        }
+
+        XCTAssertEqual(planned(at: 1_500).trip?.id, deleted.id)
+        XCTAssertTrue(planned(at: 1_500).tripDeleted)
+        XCTAssertEqual(planned(at: 3_500).trip?.id, kept.id)
+        XCTAssertFalse(planned(at: 3_500).tripDeleted)
+        XCTAssertFalse(planned(at: 5_000).tripDeleted, "no trip")
+    }
+
     func testPrivacyZonesAndTheSwitchWithholdThePlace() {
         let origin = MediaOrigin(takenAt: now, tzOffsetMin: 540, place: tower)
         let zone = PrivacyZone(name: "Hotel", lat: 35.6586, lon: 139.7454, kind: .lodging)
