@@ -28,7 +28,7 @@ Suites that need a missing tool are skipped, so check the skipped count before t
 
 | Tool | Suites |
 |---|---|
-| Docker | Neo4j: `services/shared`, `graph-writer`, `mcp`, `publisher`. Redpanda: `services/shared`. DynamoDB Local: `services/api`. The first run pulls images and can take several minutes. |
+| Docker | Neo4j: `services/shared`, `graph-writer`, `mcp`, `publisher`. Redpanda: `services/shared`. DynamoDB Local: `services/api`, `services/shared`. The first run pulls images and can take several minutes. |
 | `exiftool` (`brew install exiftool`) | `services/publisher/test/assets.exif.test.ts`, `tools/test/import-photos.exif.test.ts` |
 
 To run the `graph-writer`, `mcp` and `publisher` suites against your own Neo4j, set `WOS_GRAPH_URI`, `WOS_GRAPH_USER` and `WOS_GRAPH_PASSWORD`. They write trips whose ids start with `test-` and delete them afterwards.
