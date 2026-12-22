@@ -754,6 +754,24 @@ final class PrivacyZoneStoreSyncTests: XCTestCase {
         XCTAssertEqual(server.names, ["Ryokan"])
     }
 
+    func testAnUntouchedSaveLeavesAZoneDeletedElsewhereDeleted() async throws {
+        server.zones = [try wire(hotel)]
+        server.version = 1
+        let store = launch()
+        await store.sync()
+        let opened = try XCTUnwrap(store.zones.first)
+
+        server.zones = []
+        server.version = 2
+        await store.sync()
+
+        store.update(ZoneDraft(editing: opened).zone, openedWith: opened)
+        XCTAssertEqual(store.zones, [])
+        XCTAssertEqual(store.pendingChangeCount, 0)
+        await store.sync()
+        XCTAssertEqual(server.names, [])
+    }
+
     // MARK: Lists the server refuses
 
     func testARefusedListShowsTheServersReason() async {
