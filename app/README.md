@@ -88,8 +88,9 @@ lowercase form the server and its logs use.
 - "Send all" sends every `pending` and `failed` event at once, including those waiting out a delay and those the server refused. The Send button
   on an event's detail screen sends that one.
 - A file upload continues while the app is suspended, and after iOS ends the app; iOS wakes the app when it finishes, and the event goes out.
-  Force-quitting the app cancels the upload, and the next launch starts it again from the first byte. A failed produce request after a
-  successful upload is retried without uploading the file again.
+  At launch the app marks every event that was sending as failed, and an event whose upload is still running shows as sending again at the
+  upload's next progress report. Force-quitting the app cancels the upload, and the next launch starts it again from the first byte. A failed
+  produce request after a successful upload is retried without uploading the file again.
 - "Cancel upload" on the detail screen stops a file upload and marks the event failed. It waits for Send or "Send all", which upload the file
   from the start. Deleting the event also cancels its upload.
 - Within a pass, events whose file goes through an upload link come last, so a long upload does not hold back notes and photos.

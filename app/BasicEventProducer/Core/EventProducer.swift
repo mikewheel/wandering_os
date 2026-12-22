@@ -447,8 +447,17 @@ final class EventProducer {
         return nil
     }
 
+    /// The uploader's report on a running upload. Launch marks every sending
+    /// event failed, so an event whose upload went on across a relaunch shows
+    /// as sending again here, where "Cancel upload" can stop it. A cancelled
+    /// or refused event stays as it is.
     func uploadProgressed(eventID: UUID, sent: Int64, total: Int64) {
-        guard store.event(withId: eventID)?.status == .sending else { return }
+        guard let event = store.event(withId: eventID) else { return }
+        if event.status != .sending {
+            guard Self.isWaiting(event), !event.isRejected, event.attachmentUploadKey == nil else { return }
+            event.status = .sending
+            store.save()
+        }
         uploadProgress[eventID] = UploadProgress(sent: sent, total: total)
     }
 

@@ -103,8 +103,9 @@ final class EventStore {
     }
 
     /// Events stuck in `sending` from a previous process (e.g. killed mid-upload)
-    /// go back to `failed` so they retry. Safe: `eventId` is the dedupe key. A
-    /// file still uploading through a link is found again by the next attempt.
+    /// go back to `failed` so they retry. Safe: `eventId` is the dedupe key. An
+    /// event whose file is still uploading through a link turns `sending` again
+    /// at the upload's next progress report or the next attempt.
     func resetInterruptedSends() {
         let stuck = events(matching: [.sending])
         guard !stuck.isEmpty else { return }

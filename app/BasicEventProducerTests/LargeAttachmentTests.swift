@@ -269,6 +269,25 @@ final class LargeAttachmentTests: XCTestCase {
         XCTAssertEqual(uploader.started.count, 1)
     }
 
+    func testAnUploadStillRunningAfterARelaunchShowsAsSendingWithoutAPass() async {
+        fixture.settings.autoSend = false
+        let clip = video(bytes: limit + 1)
+        await makeProducer().send(clip)   // a tap on Send
+        store.resetInterruptedSends()      // as at launch
+        XCTAssertEqual(clip.status, .failed)
+
+        // With auto-send off no pass runs, and the upload from before the relaunch reports progress.
+        let relaunched = makeProducer()
+        relaunched.uploadProgressed(eventID: clip.id, sent: 2_000_000, total: Int64(limit + 1))
+        XCTAssertEqual(clip.status, .sending)
+        XCTAssertEqual(relaunched.uploadProgress[clip.id], UploadProgress(sent: 2_000_000, total: Int64(limit + 1)))
+        XCTAssertTrue(relaunched.canCancelUpload(clip))
+
+        await finishUpload(of: clip, with: relaunched, .answered(statusCode: 200))
+        XCTAssertEqual(clip.status, .sent)
+        XCTAssertEqual(uploader.started.count, 1)
+    }
+
     func testAnEarlierUploadThatEndsWhileALinkIsRequestedStartsNoSecondUpload() async {
         let clip = video(bytes: limit + 1)
         await makeProducer().trySend(clip)
@@ -453,6 +472,18 @@ final class LargeAttachmentTests: XCTestCase {
         XCTAssertEqual(producer.uploadProgress[clip.id]?.label, "Uploading 42% of 86 MB")
 
         await finishUpload(of: clip, with: producer, .answered(statusCode: 200))
+        XCTAssertNil(producer.uploadProgress[clip.id])
+    }
+
+    func testProgressReportedAfterACancelLeavesTheEventCancelled() async {
+        let producer = makeProducer()
+        let clip = video(bytes: limit + 1)
+        await producer.trySend(clip)
+        producer.cancelUpload(clip)
+        // A report the session queued before the cancel reached the task.
+        producer.uploadProgressed(eventID: clip.id, sent: 3_000_000, total: Int64(limit + 1))
+        XCTAssertEqual(clip.status, .failed)
+        XCTAssertEqual(clip.lastError, EventProducer.uploadCancelledMessage)
         XCTAssertNil(producer.uploadProgress[clip.id])
     }
 
