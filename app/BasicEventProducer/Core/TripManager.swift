@@ -51,9 +51,12 @@ struct TripRecord: Codable, Equatable, Identifiable {
 
     /// Adds to `endedPauses` the ended pauses of `marked` that the record
     /// does not hold, by the rule `wasPaused(at:marked:)` follows. A marked
-    /// pause without a resume is left out whatever its start: it is the
-    /// pause in progress, which `pausedAt` holds also when an older build
-    /// stamped its marker a moment after it.
+    /// pause without a resume is left out whatever its start. In a trip under
+    /// way it is the pause in progress, which `pausedAt` holds also when an
+    /// older build stamped its marker a moment after it. A trip that an older
+    /// build ended while paused forgets that last pause, which only the
+    /// workout import reads: such a trip ended before the import's start
+    /// (`WorkoutImporter.since`), so no workout or route point joins it.
     fileprivate mutating func keep(markedPauses marked: [DateInterval]) {
         let recorded = recordedPauseStarts
         let missing = marked.filter { $0.end != .distantFuture && !recorded.contains($0.start) }
