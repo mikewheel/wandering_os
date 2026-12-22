@@ -235,7 +235,7 @@ A request to production also fails before it leaves the browser:
 
 A route handler that calls `route.fetch()` sends the request again from Node, outside both; the harness still fails the test.
 
-[e2e/harness.spec.ts](e2e/harness.spec.ts) checks the dialog and production rules, the abort and the resolver rules. It also checks that every file Playwright runs, in subfolders of `e2e/` too, takes `test` from the harness, using Playwright's own file pattern, `TEST_FILES` in `playwright.config.ts`. [e2e/csp.spec.ts](e2e/csp.spec.ts) checks the policy rule, in a page and in a worker, in both browsers.
+[e2e/harness.spec.ts](e2e/harness.spec.ts) checks the dialog and production rules, the abort and the resolver rules. It also checks that every file Playwright runs, in subfolders of `e2e/` too, takes `test` from the harness, using Playwright's own file pattern, `TEST_FILES` in `playwright.config.ts`. [e2e/csp.spec.ts](e2e/csp.spec.ts) checks the policy rule, in a page and in a worker, in both browsers, and that a worker starts from a `blob:` URL, as MapLibre 5 starts its workers.
 
 ## Deploy
 

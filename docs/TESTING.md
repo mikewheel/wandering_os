@@ -90,8 +90,8 @@ The same suites check that an unparseable record throws, so Lambda retries it an
 | [mcp/test/server-stats.test.ts](../services/mcp/test/server-stats.test.ts) | `graph://stats` for friends and anonymous callers leaves out the trips withheld from them |
 | [live-publisher/test/held.test.ts](../services/live-publisher/test/held.test.ts) | A held trip has no files and no entry in the trip list or on the homepage map until `trip_end` or a release |
 | [publisher/test/scrub.test.ts](../services/publisher/test/scrub.test.ts) | Zones apply to routes, stays and events on trip pages, also to a place set by an edit |
-| [web/src/securityHeaders.test.ts](../web/src/securityHeaders.test.ts) | The site's Content-Security-Policy names the owner API and every map host the viewer uses, and allows no inline script, `eval` or wildcard host. `vite preview` sends the same headers as CloudFront |
-| [web/e2e/csp.spec.ts](../web/e2e/csp.spec.ts) | A browser test fails when its page, or a worker the page starts, breaks the policy |
+| [web/src/securityHeaders.test.ts](../web/src/securityHeaders.test.ts) | The site's Content-Security-Policy names the owner API and every map host the viewer uses, keeps `blob:` workers for MapLibre 5, and allows no inline script, `eval` or wildcard host. `vite preview` sends the same headers as CloudFront |
+| [web/e2e/csp.spec.ts](../web/e2e/csp.spec.ts) | A browser test fails when its page, or a worker the page starts, breaks the policy. A worker starts from a `blob:` URL, as MapLibre 5 starts its workers |
 | [publisher/test/assets.exif.test.ts](../services/publisher/test/assets.exif.test.ts) | GPS and device tags added to a photo are gone after publishing |
 | [publisher/test/media.exif.test.ts](../services/publisher/test/media.exif.test.ts) | Place, device and date tags added to a voice note or video, and an iPhone clip's timed location track, are gone after publishing. Cover art stamped with a place and a camera leaves no trace in the video's poster or its stored copy |
 | [responder/test/respond.test.ts](../services/responder/test/respond.test.ts) | Coordinates inside a zone never reach the model |

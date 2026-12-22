@@ -54,6 +54,21 @@ async function fetchInWorker(page: Page): Promise<void> {
   )
 }
 
+test('a worker starts from a blob: URL, as MapLibre 5 starts its workers', async ({ page }) => {
+  await page.goto(PAGE)
+  const answer = await page.evaluate(
+    () =>
+      new Promise((resolve, reject) => {
+        const url = URL.createObjectURL(new Blob(["postMessage('up')"], { type: 'text/javascript' }))
+        const worker = new Worker(url)
+        ;(window as unknown as { cspTestWorker: Worker }).cspTestWorker = worker
+        worker.onmessage = (event) => resolve(event.data)
+        worker.onerror = () => reject(new Error('the blob: worker failed to start'))
+      }),
+  )
+  expect(answer).toBe('up')
+})
+
 test('expected failure: an inline script the policy blocks fails the test', async ({ page }) => {
   // Only the harness can fail this test: the body asserts nothing, and the
   // harness checks for violations after it. Reporters mark the test as
