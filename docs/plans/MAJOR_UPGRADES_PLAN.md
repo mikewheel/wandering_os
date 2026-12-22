@@ -99,7 +99,7 @@ Begin each of steps 3 to 5 with the application stopped (`READY`), and leave the
 5. `gh workflow run flink-live-smoke.yml --ref main`, about $0.05. It starts the job from the newest snapshot, reads `numRestarts` and stops the job with a snapshot. If the application was not `READY`, the smoke logs `aborting untouched` and passes without starting the job. Otherwise check:
    - The smoke's log line `numRestarts(recent max)=` shows `0` or `0.0`. `None` means CloudWatch had no datapoint, so the restart check did not run.
    - In the log group `WosFlinkStack-MsfLogs…`, no line from that start contains `Skipping savepoint state for operator`. The job starts with `AllowNonRestoredState`, so Flink drops snapshot state that matches no operator and logs only that line.
-6. The next trip shows whether stays and live statistics appear. To see them sooner: `just live-up`, `just replay --trip <id>` for a short past trip, look at that trip's page, then `just live-down`.
+6. The next trip shows whether stays and live statistics appear. To check stays sooner: `just live-up`, `just replay --trip <id>` for a short past trip that has stays, and `just live-down` once the job has emitted them. Each stay the job emits shows in the log group `WosGraphStack-GraphWriterLogs…` as a `processed` line with `"type":"stay"` and `"topic":"wos.derived.v1"`, logged after the replay began, with `"outcome":"duplicate"` for a stay the graph already holds. The trip's page looks the same either way, because a replayed stay keeps its id.
 
 ### Rollback
 
