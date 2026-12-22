@@ -480,6 +480,34 @@ final class LargeAttachmentTests: XCTestCase {
         XCTAssertEqual(linkRequests.count, 1)
     }
 
+    /// Launch marks the event failed while the system session goes on
+    /// uploading, and the trip can be reported deleted before the upload's
+    /// first progress report.
+    func testAnUploadFromBeforeARelaunchStopsWhenItsTripIsDeleted() async {
+        let trip = fixture.trips.startTrip(named: "Kyoto")
+        let clip = video(bytes: limit + 1)
+        await makeProducer().trySend(clip)
+        store.resetInterruptedSends()   // as at launch
+        XCTAssertEqual(clip.status, .failed)
+
+        let relaunched = makeProducer()
+        fixture.trips.markDeleted(trip.id)
+        relaunched.stopSending(tripID: trip.id)
+        XCTAssertEqual(uploader.cancelled, [clip.id])
+        XCTAssertTrue(uploader.running.isEmpty)
+
+        // A report the session queued before the cancel, then the cancel itself.
+        relaunched.uploadProgressed(eventID: clip.id, sent: 2_000_000, total: Int64(limit + 1))
+        await finishUpload(of: clip, with: relaunched, .cancelled)
+        XCTAssertNil(relaunched.uploadProgress[clip.id])
+        XCTAssertEqual(clip.status, .failed)
+        XCTAssertFalse(relaunched.canCancelUpload(clip))
+        clock += RetryPolicy.maxDelay
+        await relaunched.resendDue()
+        XCTAssertEqual(uploader.started.count, 1)
+        XCTAssertTrue(produceRequests.isEmpty)
+    }
+
     func testTheEventOfAFinishedUploadCannotBeCancelled() async {
         let producer = makeProducer()
         let clip = video(bytes: limit + 1)

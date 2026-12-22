@@ -361,11 +361,15 @@ final class EventProducer {
     }
 
     /// Stops the file uploads of a trip deleted on another device. Its unsent
-    /// events stay on the phone, where no pass and no tap sends them.
+    /// events stay on the phone, where no pass and no tap sends them. An
+    /// upload that went on across a relaunch belongs to an event that launch
+    /// marked failed, so every unsent event whose file needs a link has its
+    /// upload cancelled; the cancel does nothing where none runs.
     func stopSending(tripID: UUID) {
-        for event in store.events(matching: [.sending]) where event.tripId == tripID && canCancelUpload(event) {
+        for event in store.events(matching: [.pending, .failed, .sending])
+        where event.tripId == tripID && event.attachmentUploadKey == nil && Self.fileToUpload(for: event) != nil {
             stopUpload(of: event.id)
-            event.status = .pending
+            if event.status == .sending { event.status = .pending }
         }
         store.save()
     }
