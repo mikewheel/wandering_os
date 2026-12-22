@@ -63,9 +63,27 @@ export interface TripAdminActionsProps {
   onPublish?: (request: Promise<unknown>) => void
   /** The API accepted the trip_delete. */
   onDeleted?: () => void
+  /**
+   * Keeps the trip_delete for actions that a closing panel unmounts. Left
+   * out, the actions keep it while they are mounted.
+   */
+  deleteRecord?: TripDeleteRecord
   /** Id of the element that names the trip, for a page that lists several. */
   describedBy?: string
 }
+
+/** A trip's `trip_delete`, kept by a parent that outlives `TripAdminActions`. */
+export interface TripDeleteRecord {
+  /**
+   * Built on the first confirmed delete and sent again by each retry, so the
+   * API reads a retry as a duplicate. It counts only for the trip it names.
+   */
+  envelope: TripDeleteEnvelope | null
+  /** The API accepted the envelope. */
+  accepted: boolean
+}
+
+const newDeleteRecord = (): TripDeleteRecord => ({ envelope: null, accepted: false })
 
 const DELETE_TRIP_NOTE =
   'Its page, its homepage entry and its answers in MCP go. The private archive keeps its events. ' +
@@ -87,7 +105,8 @@ export const PUBLISH_LIVE = 'It will show on the site while it is live.'
  * - Delete, for a trip that has ended, sends a `trip_delete` after a
  *   confirmation. The envelope is built once, so a retry reaches the API as
  *   a duplicate. Once the API accepts it, the row says so and links to the
- *   homepage in place of its buttons.
+ *   homepage in place of its buttons. A parent that unmounts the actions
+ *   keeps the envelope, and whether the API accepted it, in `deleteRecord`.
  *
  * The confirmations are in-page `ConfirmDialog`s. The Blog tab's web view
  * answers the browser's own confirm, alert and prompt boxes without showing
@@ -105,18 +124,21 @@ export function TripAdminActions({
   publishBody = PUBLISH_LIVE,
   onPublish,
   onDeleted,
+  deleteRecord,
   describedBy,
 }: TripAdminActionsProps) {
+  const ownRecordRef = useRef(newDeleteRecord())
+  const record = deleteRecord ?? ownRecordRef.current
   const [publishing, setPublishing] = useState(false)
   const [confirming, setConfirming] = useState<'publish' | 'unpublish' | 'delete' | null>(null)
-  const [deleted, setDeleted] = useState(false)
+  const [deleted, setDeleted] = useState(() => record.accepted && record.envelope?.tripId === tripId)
   const [note, setNote] = useState<string | null>(null)
   const publishRef = useRef<HTMLButtonElement>(null)
   const homeRef = useRef<HTMLAnchorElement>(null)
   // Re-publish had focus when its request started.
   const hadFocusRef = useRef(false)
-  // Built on the first confirmed delete and kept for every retry.
-  const deleteRef = useRef<TripDeleteEnvelope | null>(null)
+  // The API accepted a delete sent from these actions, rather than before they mounted.
+  const deletedHereRef = useRef(false)
 
   // Transient status: linger long enough to read, then get out of the way.
   useEffect(() => {
@@ -154,7 +176,7 @@ export function TripAdminActions({
 
   // The row's buttons leave with the delete; the link that replaces them takes focus.
   useEffect(() => {
-    if (deleted) homeRef.current?.focus()
+    if (deleted && deletedHereRef.current) homeRef.current?.focus()
   }, [deleted])
 
   // In the dialogs below, a rejection is the dialog's to show; it stays open for another try.
@@ -174,8 +196,13 @@ export function TripAdminActions({
 
   const deleteTrip = async () => {
     setNote(null)
-    deleteRef.current ??= buildTripDeleteEnvelope({ tripId, now: new Date() })
-    await postEvent({ apiBase, token, envelope: deleteRef.current })
+    if (record.envelope?.tripId !== tripId) {
+      record.envelope = buildTripDeleteEnvelope({ tripId, now: new Date() })
+      record.accepted = false
+    }
+    await postEvent({ apiBase, token, envelope: record.envelope })
+    record.accepted = true
+    deletedHereRef.current = true
     setDeleted(true)
     onDeleted?.()
   }
@@ -293,6 +320,8 @@ export function OwnerGear({
   const [open, setOpen] = useState(false)
   const [draft, setDraft] = useState('')
   const gearRef = useRef<HTMLButtonElement>(null)
+  // The panel unmounts the trip's admin actions when it closes; their delete outlives it.
+  const deleteRecordRef = useRef(newDeleteRecord())
   // The control that had focus leaves with the panel; focus goes back to the gear.
   const close = () => {
     setOpen(false)
@@ -358,7 +387,15 @@ export function OwnerGear({
           </form>
           {/* A sibling of the token form: a dialog opened from here sends the form no events. */}
           {token && tripId && apiBase !== undefined && (
-            <TripAdminActions tripId={tripId} tripName={tripName} ended={ended} apiBase={apiBase} token={token} />
+            <TripAdminActions
+              key={tripId}
+              tripId={tripId}
+              tripName={tripName}
+              ended={ended}
+              apiBase={apiBase}
+              token={token}
+              deleteRecord={deleteRecordRef.current}
+            />
           )}
         </div>
       )}

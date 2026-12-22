@@ -473,6 +473,69 @@ describe('TripAdminActions: Delete trip', () => {
     fireEvent.click(deleteButton())
     expect(deleteDialog()).toBeTruthy()
   })
+
+  describe('from the gear, whose panel unmounts the actions when it closes', () => {
+    const gear = () => screen.getByRole('button', { name: /^Owner mode/ })
+    const renderGear = (tripId = TRIP) => (
+      <OwnerGear token="owner-secret" onToken={vi.fn()} tripId={tripId} tripName={NAME} ended apiBase={API} />
+    )
+    const reopen = () => {
+      fireEvent.click(gear())
+      fireEvent.click(gear())
+    }
+    const confirmDelete = () =>
+      act(async () => fireEvent.click(within(deleteDialog()).getByRole('button', { name: 'Delete trip' })))
+
+    it('sends the same eventId from a retry after the panel closed', async () => {
+      fetchMock.mockRejectedValueOnce(new TypeError('Failed to fetch')).mockResolvedValueOnce(accepted(true))
+      render(renderGear())
+      fireEvent.click(gear())
+      fireEvent.click(deleteButton())
+      await confirmDelete()
+      fireEvent.click(within(deleteDialog()).getByRole('button', { name: 'Cancel' }))
+
+      reopen()
+      fireEvent.click(deleteButton())
+      await confirmDelete()
+
+      expect(screen.getByRole('status').textContent).toContain(DELETED)
+      const ids = (await sentEnvelopes()).map((envelope) => envelope.eventId)
+      expect(ids).toHaveLength(2)
+      expect(new Set(ids).size).toBe(1)
+    })
+
+    it('still says the trip is deleted when the panel opens again, and offers none of its actions', async () => {
+      fetchMock.mockResolvedValueOnce(accepted())
+      render(renderGear())
+      fireEvent.click(gear())
+      fireEvent.click(deleteButton())
+      await confirmDelete()
+
+      reopen()
+      expect(screen.getByRole('status').textContent).toBe(`${DELETED} Go to the homepage`)
+      expect(screen.queryByRole('button', { name: /^(Re-publish|Unpublish|Delete trip…)$/ })).toBeNull()
+      // the link took focus when the delete was accepted, and does not take it again
+      expect(document.activeElement).not.toBe(screen.getByRole('link', { name: 'Go to the homepage' }))
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+    })
+
+    it("builds a new trip_delete for another trip, and keeps no other trip's", async () => {
+      fetchMock.mockResolvedValue(accepted())
+      const { rerender } = render(renderGear())
+      fireEvent.click(gear())
+      fireEvent.click(deleteButton())
+      await confirmDelete()
+
+      rerender(renderGear('test-porto'))
+      reopen()
+      fireEvent.click(deleteButton())
+      await confirmDelete()
+
+      const [first, second] = await sentEnvelopes()
+      expect(second).toMatchObject({ type: 'trip_delete', tripId: 'test-porto' })
+      expect(second!.eventId).not.toBe(first!.eventId)
+    })
+  })
 })
 
 describe('TripAdminActions: Re-publish of a trip that may be held', () => {
