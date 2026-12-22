@@ -3,6 +3,7 @@ import {
   anyLive,
   atlasAssetBase,
   atlasBounds,
+  homeHref,
   loadAtlasData,
   parseAtlasData,
   retireSilentTrips,
@@ -214,6 +215,17 @@ describe('tripHref / atlasAssetBase (published vs fixture sources)', () => {
   it('asset paths resolve against the atlas directory that served the data', () => {
     expect(atlasAssetBase('published', '/')).toBe('/atlas/')
     expect(atlasAssetBase('fixture', '/')).toBe('/fixtures/atlas/')
+  })
+})
+
+describe('homeHref (from a trip page back to the homepage)', () => {
+  it('leads to the base path, which shows the homepage', () => {
+    expect(homeHref('', '/')).toBe('/')
+    expect(homeHref('?trip=trips/jp-2026', '/viewer/')).toBe('/viewer/')
+  })
+
+  it('keeps the other settings of the address and drops the trip', () => {
+    expect(homeHref('?trip=trips/jp-2026&api=/mock-api&style=dark', '/')).toBe('/?api=%2Fmock-api&style=dark')
   })
 })
 

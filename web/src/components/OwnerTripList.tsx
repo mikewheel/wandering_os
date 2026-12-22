@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import { formatDateRange } from '../lib/format'
-import { OwnerRequestError, requestTrips, type OwnerTrip } from '../lib/owner'
+import { OwnerRequestError, requestTrips, tripHasEnded, type OwnerTrip } from '../lib/owner'
 import { TripAdminActions } from './OwnerMode'
 
 /** How often the list is asked for again while it polls, as the atlas does. */
@@ -56,11 +56,14 @@ function noLongerWithheld(before: readonly OwnerTrip[], after: readonly OwnerTri
  *   trip. The note stays until an answer to a request sent after the
  *   acceptance. A refused Re-publish shows the API's error in the row until
  *   the next press.
+ * - A hidden trip that has ended also offers Delete…. Once the API accepts
+ *   the `trip_delete`, the row leaves at once, and later answers that still
+ *   list the trip do not bring it back.
  * - The section's status line names the trips that the last answer no longer
  *   withholds. Once the section has shown, it stays when its last trip
  *   leaves, and says no trip is hidden or held.
- * - When an answer removes the row that has focus, focus goes to the heading,
- *   unless the owner has moved it elsewhere.
+ * - When an answer or a delete removes the row that has focus, focus goes to
+ *   the heading, unless the owner has moved it elsewhere.
  */
 export function OwnerTripList({ apiBase, token, poll = false }: OwnerTripListProps) {
   const [list, setList] = useState<ListState>({ kind: 'loading' })
@@ -69,6 +72,8 @@ export function OwnerTripList({ apiBase, token, poll = false }: OwnerTripListPro
   const [left, setLeft] = useState('')
   /** A withheld trip has been listed, so the section stays. */
   const [listed, setListed] = useState(false)
+  /** The trips deleted from this list. */
+  const [deleted, setDeleted] = useState<ReadonlySet<string>>(() => new Set())
   const loadRef = useRef<() => void>(() => {})
   const tripsRef = useRef<readonly OwnerTrip[]>([])
   const sectionRef = useRef<HTMLElement>(null)
@@ -119,7 +124,7 @@ export function OwnerTripList({ apiBase, token, poll = false }: OwnerTripListPro
     hadFocusRef.current = false
     const active = document.activeElement
     if (active === null || active === document.body) headingRef.current?.focus()
-  }, [list])
+  }, [list, deleted])
 
   const awaitingRepublish = [...notes.values()].some((note) => note.accepted)
   const polling = list.kind !== 'refused' && (poll || awaitingRepublish)
@@ -140,6 +145,14 @@ export function OwnerTripList({ apiBase, token, poll = false }: OwnerTripListPro
     )
   }
 
+  // The confirmation had focus, and its row leaves with the delete.
+  const onDeleted = (trip: OwnerTrip) => () => {
+    hadFocusRef.current = true
+    setDeleted((prev) => new Set(prev).add(trip.tripId))
+    setNotes((prev) => withNote(prev, trip.tripId, null))
+    setLeft(`${trip.name} is deleted. Its page goes within a minute.`)
+  }
+
   if (list.kind === 'loading' || list.kind === 'failed') return null
   const heading = (
     <h2 id={headingId} ref={headingRef} tabIndex={-1} className="atlas-panel-heading">
@@ -156,7 +169,7 @@ export function OwnerTripList({ apiBase, token, poll = false }: OwnerTripListPro
       </section>
     )
   }
-  const withheld = list.trips.filter((trip) => trip.withheld !== null)
+  const withheld = list.trips.filter((trip) => trip.withheld !== null && !deleted.has(trip.tripId))
   if (withheld.length === 0 && !listed) return null
   return (
     <section ref={sectionRef} className="atlas-owner" aria-labelledby={headingId}>
@@ -188,10 +201,15 @@ export function OwnerTripList({ apiBase, token, poll = false }: OwnerTripListPro
                   </span>
                   <TripAdminActions
                     tripId={trip.tripId}
+                    tripName={trip.name}
                     apiBase={apiBase}
                     token={token}
                     offerUnpublish={false}
+                    // Held trips have not ended; a list row says nothing about ending one.
+                    ended={trip.withheld === 'hidden' && tripHasEnded(trip) ? true : undefined}
+                    deleteLabel="Delete…"
                     onPublish={onPublish(trip.tripId)}
+                    onDeleted={onDeleted(trip)}
                     describedBy={nameId}
                   />
                   <p className="atlas-owner-status" role="status">

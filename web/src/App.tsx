@@ -240,6 +240,8 @@ function Viewer({ initial, initialLive, config }: { initial: TripData; initialLi
             token={ownerToken}
             onToken={onToken}
             tripId={view.trip.id}
+            tripName={view.trip.name}
+            ended={view.trip.status === 'archived'}
             apiBase={config.apiBase}
           />
         }

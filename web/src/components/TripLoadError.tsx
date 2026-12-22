@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { requestTrip, tripHasEnded, type OwnerTrip } from '../lib/owner'
 import { REPUBLISH_GIVE_UP_MS, REPUBLISH_LOOK_TIMES_MS, REPUBLISH_WAIT_MS } from '../lib/republish'
 import { loadOwnerToken, OwnerGear, storeOwnerToken, TripAdminActions } from './OwnerMode'
 
@@ -38,6 +39,10 @@ export interface TripLoadErrorProps {
  *   publisher run twice. Re-publish stays, to send the publish again. A
  *   refused Re-publish shows the API's error in the status line until the
  *   next press, or until the wait from an earlier accepted Re-publish ends.
+ * - The owner's screen asks `GET /v1/trips/<id>` about the trip. A trip
+ *   that has ended gets Delete trip…; one still live gets a line saying to
+ *   end it on the phone first. After a delete the screen says so in place of
+ *   Re-publish, and stops looking for the trip.
  *
  * The screen reads the same for a hidden trip as for one that does not
  * exist, so it tells a visitor nothing about the trip. Unpublish stays on
@@ -83,8 +88,11 @@ interface OwnerRepublishProps {
   reload: () => Promise<void>
 }
 
-/** Re-publish, then the wait for the trip, told in a polite status line. */
+/** Re-publish, then the wait for the trip, told in a polite status line; and Delete for a trip that has ended. */
 function OwnerRepublish({ tripId, apiBase, token, reload }: OwnerRepublishProps) {
+  // The trip as the API has it: undefined until it answers, null when the request fails.
+  const [trip, setTrip] = useState<OwnerTrip | null | undefined>(undefined)
+  const [deleted, setDeleted] = useState(false)
   const [wait, setWait] = useState<'idle' | 'waiting' | 'gaveUp'>('idle')
   // Counts accepted Re-publishes: each one starts the looks over.
   const [round, setRound] = useState(0)
@@ -93,6 +101,22 @@ function OwnerRepublish({ tripId, apiBase, token, reload }: OwnerRepublishProps)
   const ownerRef = useRef<HTMLDivElement>(null)
   const reloadRef = useRef(reload)
   reloadRef.current = reload
+
+  useEffect(() => {
+    let stopped = false
+    setTrip(undefined)
+    requestTrip({ apiBase, token, tripId }).then(
+      (answer) => {
+        if (!stopped) setTrip(answer)
+      },
+      () => {
+        if (!stopped) setTrip(null)
+      },
+    )
+    return () => {
+      stopped = true
+    }
+  }, [apiBase, token, tripId])
 
   useEffect(() => {
     if (wait !== 'waiting') return
@@ -137,19 +161,31 @@ function OwnerRepublish({ tripId, apiBase, token, reload }: OwnerRepublishProps)
     )
   }
 
+  // The looks stop with the wait.
+  const onDeleted = () => {
+    setDeleted(true)
+    setFailure(null)
+    setWait('idle')
+  }
+
   return (
     <div className="load-error-owner" ref={ownerRef}>
-      <p>{OWNER_TEXT}</p>
+      {!deleted && <p>{OWNER_TEXT}</p>}
       <TripAdminActions
         tripId={tripId}
+        tripName={trip?.name}
         apiBase={apiBase}
         token={token}
         offerUnpublish={false}
+        ended={trip ? tripHasEnded(trip) : undefined}
         onPublish={onPublish}
+        onDeleted={onDeleted}
       />
-      <p className="load-error-status" role="status" data-testid="republish-status">
-        {failure ?? (wait === 'waiting' ? WAITING : wait === 'gaveUp' ? GAVE_UP : '')}
-      </p>
+      {!deleted && (
+        <p className="load-error-status" role="status" data-testid="republish-status">
+          {failure ?? (wait === 'waiting' ? WAITING : wait === 'gaveUp' ? GAVE_UP : '')}
+        </p>
+      )}
       {wait === 'gaveUp' && (
         <button
           type="button"

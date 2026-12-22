@@ -1,12 +1,16 @@
 import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
+import { homeHref } from '../lib/atlas'
 import { formatTime } from '../lib/format'
 import {
   buildInsertEnvelope,
+  buildTripDeleteEnvelope,
   midpointIso,
+  postEvent,
   postInsert,
   requestPublish,
   requestUnpublish,
   type InsertEnvelope,
+  type TripDeleteEnvelope,
 } from '../lib/owner'
 import type { OwnerChange } from '../lib/ownerChanges'
 import type { Ev } from '../types'
@@ -34,18 +38,35 @@ export function storeOwnerToken(token: string | null): void {
 
 export interface TripAdminActionsProps {
   tripId: string
+  /** The trip's name, which the confirmations name. */
+  tripName?: string
   apiBase: string
   token: string
   /** Offer Unpublish beside Re-publish. Defaults to true. */
   offerUnpublish?: boolean
   /**
+   * Whether the trip has ended. A trip that has ended gets Delete; a trip
+   * that is live or held until it ends gets a line saying to end it on the
+   * phone first. Left out, the row offers neither.
+   */
+  ended?: boolean
+  /** The Delete button's text. Defaults to "Delete trip…". */
+  deleteLabel?: string
+  /**
    * Gets each Re-publish request as it is sent. The page shows how the
    * request went, and the actions show no note for it.
    */
   onPublish?: (request: Promise<unknown>) => void
+  /** The API accepted the trip_delete. */
+  onDeleted?: () => void
   /** Id of the element that names the trip, for a page that lists several. */
   describedBy?: string
 }
+
+const DELETE_TRIP_NOTE =
+  'Its page, its homepage entry and its answers in MCP go. The private archive keeps its events. ' +
+  'This cannot be undone.'
+const DELETED_NOTE = "Deleted. The trip's page and its homepage entry go within a minute."
 
 /**
  * Owner trip admin (PUBLISH_TRIGGER_PLAN step 3 + UNPUBLISH_PLAN step 5):
@@ -55,24 +76,37 @@ export interface TripAdminActionsProps {
  * load-error screen of a trip page they offer Re-publish alone, and the
  * screen reports each request it gets through `onPublish`.
  *
- * The confirmation is an in-page `ConfirmDialog`. The Blog tab's web view
+ * - Delete, for a trip that has ended, sends a `trip_delete` after a
+ *   confirmation. The envelope is built once, so a retry reaches the API as
+ *   a duplicate. Once the API accepts it, the row says so and links to the
+ *   homepage in place of its buttons.
+ *
+ * The confirmations are in-page `ConfirmDialog`s. The Blog tab's web view
  * answers the browser's own confirm, alert and prompt boxes without showing
  * them, so a native confirm there always means Cancel.
  */
 export function TripAdminActions({
   tripId,
+  tripName,
   apiBase,
   token,
   offerUnpublish = true,
+  ended,
+  deleteLabel = 'Delete trip…',
   onPublish,
+  onDeleted,
   describedBy,
 }: TripAdminActionsProps) {
   const [publishing, setPublishing] = useState(false)
-  const [confirmingUnpublish, setConfirmingUnpublish] = useState(false)
+  const [confirming, setConfirming] = useState<'unpublish' | 'delete' | null>(null)
+  const [deleted, setDeleted] = useState(false)
   const [note, setNote] = useState<string | null>(null)
   const publishRef = useRef<HTMLButtonElement>(null)
+  const homeRef = useRef<HTMLAnchorElement>(null)
   // Re-publish had focus when its request started.
   const hadFocusRef = useRef(false)
+  // Built on the first confirmed delete and kept for every retry.
+  const deleteRef = useRef<TripDeleteEnvelope | null>(null)
 
   // Transient status: linger long enough to read, then get out of the way.
   useEffect(() => {
@@ -108,53 +142,98 @@ export function TripAdminActions({
     }
   }
 
-  // A rejection is the dialog's to show; it stays open for another try.
+  // The row's buttons leave with the delete; the link that replaces them takes focus.
+  useEffect(() => {
+    if (deleted) homeRef.current?.focus()
+  }, [deleted])
+
+  // In the dialogs below, a rejection is the dialog's to show; it stays open for another try.
   const unpublish = async () => {
     setNote(null)
     await requestUnpublish({ apiBase, token, tripId })
     setNote('Unpublished — hidden from the web and MCP. Re-publish brings it back.')
   }
 
+  const deleteTrip = async () => {
+    setNote(null)
+    deleteRef.current ??= buildTripDeleteEnvelope({ tripId, now: new Date() })
+    await postEvent({ apiBase, token, envelope: deleteRef.current })
+    setDeleted(true)
+    onDeleted?.()
+  }
+
+  /** Opens a confirmation. Safari does not focus a clicked button; the dialog returns focus to it. */
+  const ask = (which: 'unpublish' | 'delete') => (e: { currentTarget: HTMLButtonElement }) => {
+    e.currentTarget.focus()
+    setConfirming(which)
+  }
+  const close = () => setConfirming(null)
+  const name = tripName ?? 'this trip'
+
   return (
     <div className="owner-trip-admin">
-      <div className="owner-panel-row">
-        <button
-          type="button"
-          ref={publishRef}
-          disabled={publishing}
-          onClick={publish}
-          aria-describedby={describedBy}
-        >
-          {publishing ? 'Publishing…' : 'Re-publish'}
-        </button>
-        {offerUnpublish && (
-          <button
-            type="button"
-            disabled={publishing}
-            aria-describedby={describedBy}
-            onClick={(e) => {
-              // Safari does not focus a clicked button; the dialog returns focus here.
-              e.currentTarget.focus()
-              setConfirmingUnpublish(true)
-            }}
-          >
-            Unpublish
-          </button>
-        )}
-      </div>
-      {note && (
+      {deleted ? (
         <p className="owner-hint" role="status">
-          {note}
+          {DELETED_NOTE}{' '}
+          <a ref={homeRef} href={homeHref(location.search, import.meta.env.BASE_URL)}>
+            Go to the homepage
+          </a>
         </p>
+      ) : (
+        <>
+          <div className="owner-panel-row">
+            <button
+              type="button"
+              ref={publishRef}
+              disabled={publishing}
+              onClick={publish}
+              aria-describedby={describedBy}
+            >
+              {publishing ? 'Publishing…' : 'Re-publish'}
+            </button>
+            {offerUnpublish && (
+              <button type="button" disabled={publishing} aria-describedby={describedBy} onClick={ask('unpublish')}>
+                Unpublish
+              </button>
+            )}
+            {ended === true && (
+              <button
+                type="button"
+                className="owner-btn-danger"
+                disabled={publishing}
+                aria-describedby={describedBy}
+                onClick={ask('delete')}
+              >
+                {deleteLabel}
+              </button>
+            )}
+          </div>
+          {ended === false && <p className="owner-hint">To delete this trip, end it on the phone first.</p>}
+          {note && (
+            <p className="owner-hint" role="status">
+              {note}
+            </p>
+          )}
+        </>
       )}
-      {confirmingUnpublish && (
+      {confirming === 'unpublish' && (
         <ConfirmDialog
           title="Unpublish this trip?"
           body="Hides the trip from the website and MCP. Re-publish brings it back."
           confirmLabel="Unpublish"
           busyLabel="Hiding…"
           onConfirm={unpublish}
-          onClose={() => setConfirmingUnpublish(false)}
+          onClose={close}
+        />
+      )}
+      {confirming === 'delete' && (
+        <ConfirmDialog
+          title={`Delete ${name}?`}
+          body={DELETE_TRIP_NOTE}
+          confirmLabel="Delete trip"
+          busyLabel="Deleting…"
+          onConfirm={deleteTrip}
+          onClose={close}
         />
       )}
     </div>
@@ -166,6 +245,8 @@ export function OwnerGear({
   token,
   onToken,
   tripId,
+  tripName,
+  ended,
   apiBase,
   hint = 'Unlocks Edit, Delete and “+ insert here” on the cards.',
 }: {
@@ -173,6 +254,10 @@ export function OwnerGear({
   onToken: (t: string | null) => void
   /** current trip — enables the Re-publish/Unpublish admin row when set */
   tripId?: string
+  /** The current trip's name, for the confirmations. */
+  tripName?: string
+  /** Whether the current trip has ended, which offers Delete (see `TripAdminActions`). */
+  ended?: boolean
   apiBase?: string
   /** What the token unlocks on the page, under the token field. */
   hint?: string
@@ -245,7 +330,7 @@ export function OwnerGear({
           </form>
           {/* A sibling of the token form: a dialog opened from here sends the form no events. */}
           {token && tripId && apiBase !== undefined && (
-            <TripAdminActions tripId={tripId} apiBase={apiBase} token={token} />
+            <TripAdminActions tripId={tripId} tripName={tripName} ended={ended} apiBase={apiBase} token={token} />
           )}
         </div>
       )}

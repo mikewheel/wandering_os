@@ -333,6 +333,148 @@ describe('TripAdminActions for a page that reports the publish itself', () => {
   })
 })
 
+describe('TripAdminActions: Delete trip', () => {
+  const NAME = 'SF · Jul 2026'
+  const EVENT_ID = '9e8d7c6b-5a49-4f38-9e27-d16c05b4a392'
+  const DELETED = "Deleted. The trip's page and its homepage entry go within a minute."
+
+  function renderDelete(props: Partial<Parameters<typeof TripAdminActions>[0]> = {}) {
+    const onDeleted = vi.fn()
+    render(
+      <TripAdminActions tripId={TRIP} tripName={NAME} apiBase={API} token="owner-secret" ended onDeleted={onDeleted} {...props} />,
+    )
+    return { onDeleted }
+  }
+  const deleteButton = () => screen.getByRole('button', { name: 'Delete trip…' })
+  const deleteDialog = () => screen.getByRole('alertdialog', { name: `Delete ${NAME}?` })
+  /** The envelope of each request, as the API received it. */
+  const sentEnvelopes = () =>
+    Promise.all(
+      fetchMock.mock.calls.map(async ([, init]) => {
+        const part = (init.body as FormData).get('event') as Blob
+        return JSON.parse(await part.text()) as Record<string, unknown>
+      }),
+    )
+  const accepted = (duplicate = false) =>
+    new Response(JSON.stringify({ eventId: EVENT_ID, duplicate, seq: '01KDZ7X6M3QW8E5R2T9Y4V1P0N' }), { status: 202 })
+
+  it('offers Delete trip… for a trip that has ended', () => {
+    renderDelete()
+    expect(screen.getAllByRole('button').map((b) => b.textContent)).toEqual(['Re-publish', 'Unpublish', 'Delete trip…'])
+    expect(screen.queryByText(/end it on the phone/)).toBeNull()
+  })
+
+  it('says to end a live or held trip on the phone first, and offers no Delete', () => {
+    renderDelete({ ended: false })
+    expect(screen.queryByRole('button', { name: /Delete/ })).toBeNull()
+    expect(screen.getByText('To delete this trip, end it on the phone first.')).toBeTruthy()
+  })
+
+  it('offers neither while the page does not know whether the trip has ended', () => {
+    renderDelete({ ended: undefined })
+    expect(screen.queryByRole('button', { name: /Delete/ })).toBeNull()
+    expect(screen.queryByText(/end it on the phone/)).toBeNull()
+  })
+
+  it('asks in an in-page dialog that names the trip, and Cancel sends nothing', () => {
+    renderDelete()
+    fireEvent.click(deleteButton())
+
+    expect(deleteDialog().textContent).toContain(
+      'Its page, its homepage entry and its answers in MCP go. The private archive keeps its events. This cannot be undone.',
+    )
+    expect(within(deleteDialog()).getByRole('button', { name: 'Delete trip' })).toBeTruthy()
+    expect(document.activeElement).toBe(within(deleteDialog()).getByRole('button', { name: 'Cancel' }))
+
+    fireEvent.click(within(deleteDialog()).getByRole('button', { name: 'Cancel' }))
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(nativeConfirm).not.toHaveBeenCalled()
+    expect(document.activeElement).toBe(deleteButton())
+  })
+
+  it('sends one trip_delete through /v1/produce, then says the trip is deleted and links to the homepage', async () => {
+    let respond!: (res: Response) => void
+    fetchMock.mockImplementation(() => new Promise<Response>((resolve) => (respond = resolve)))
+    const { onDeleted } = renderDelete()
+    fireEvent.click(deleteButton())
+    fireEvent.click(within(deleteDialog()).getByRole('button', { name: 'Delete trip' }))
+    expect(within(deleteDialog()).getByRole('button', { name: 'Deleting…' })).toBeTruthy()
+
+    await act(async () => respond(accepted()))
+
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    const [url, init] = fetchMock.mock.calls[0]!
+    expect(url).toBe(`${API}/v1/produce`)
+    expect(init.method).toBe('POST')
+    expect((init.headers as Record<string, string>).Authorization).toBe('Bearer owner-secret')
+    const [envelope] = await sentEnvelopes()
+    expect(envelope).toEqual({
+      schema: 1,
+      eventId: expect.any(String),
+      type: 'trip_delete',
+      createdAt: expect.any(String),
+      tzOffsetMin: expect.any(Number),
+      tripId: TRIP,
+      streamSessionId: null,
+      text: null,
+      meta: {},
+    })
+
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    expect(screen.getByRole('status').textContent).toBe(`${DELETED} Go to the homepage`)
+    const home = screen.getByRole('link', { name: 'Go to the homepage' })
+    expect(home.getAttribute('href')).toBe('/')
+    expect(document.activeElement).toBe(home)
+    expect(screen.queryAllByRole('button')).toEqual([])
+    expect(onDeleted).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows each failure in the dialog, and every retry sends the same eventId', async () => {
+    fetchMock
+      .mockResolvedValueOnce(new Response('{"error":"owner token required"}', { status: 403 }))
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      .mockResolvedValueOnce(accepted(true))
+    const { onDeleted } = renderDelete()
+    fireEvent.click(deleteButton())
+    const confirm = () => within(deleteDialog()).getByRole('button', { name: 'Delete trip' })
+
+    await act(async () => fireEvent.click(confirm()))
+    expect(within(deleteDialog()).getByRole('alert').textContent).toBe(
+      'Delete failed: owner token required. Check the owner token in the gear menu.',
+    )
+
+    await act(async () => fireEvent.click(confirm()))
+    expect(within(deleteDialog()).getByRole('alert').textContent).toBe(
+      `Couldn't reach the API at ${API} — if the request got through, trying again is safe.`,
+    )
+
+    // Closing and opening the dialog again keeps the envelope too.
+    fireEvent.click(within(deleteDialog()).getByRole('button', { name: 'Cancel' }))
+    fireEvent.click(deleteButton())
+    await act(async () => fireEvent.click(confirm()))
+
+    // the API answers the repeat as a duplicate, which counts as deleted
+    expect(screen.getByRole('status').textContent).toContain(DELETED)
+    expect(onDeleted).toHaveBeenCalledTimes(1)
+    const ids = (await sentEnvelopes()).map((envelope) => envelope.eventId)
+    expect(ids).toHaveLength(3)
+    expect(new Set(ids).size).toBe(1)
+  })
+
+  it('takes its label from the page, for a list whose rows name the trip', () => {
+    renderDelete({ deleteLabel: 'Delete…', offerUnpublish: false })
+    expect(screen.getAllByRole('button').map((b) => b.textContent)).toEqual(['Re-publish', 'Delete…'])
+  })
+
+  it('reaches the delete from the gear on a trip page', () => {
+    render(<OwnerGear token="owner-secret" onToken={vi.fn()} tripId={TRIP} tripName={NAME} ended apiBase={API} />)
+    fireEvent.click(screen.getByRole('button', { name: /^Owner mode/ }))
+    fireEvent.click(deleteButton())
+    expect(deleteDialog()).toBeTruthy()
+  })
+})
+
 describe('InsertComposer', () => {
   const TRIP_ID = '0cd83122-38c8-8e2b-9c87-2b5f7a6cde3b'
   const card = (id: string, t: string): Ev => ({

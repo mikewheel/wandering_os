@@ -215,6 +215,30 @@ describe('Viewer after an owner change', () => {
   })
 })
 
+describe('Viewer: deleting the trip from the gear', () => {
+  it('offers Delete trip… for a trip that has ended, and the dialog names the trip', async () => {
+    await openTrip(OWNER_PAGE)
+    fireEvent.click(screen.getByRole('button', { name: 'Owner mode (on)' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Delete trip…' }))
+
+    const dialog = screen.getByRole('alertdialog', { name: `Delete ${archived.trip.name}?` })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+    expect(fetchMock.mock.calls.filter(([url]) => url.endsWith('/v1/produce'))).toHaveLength(0)
+  })
+
+  it('says to end a live trip on the phone before deleting it', async () => {
+    vi.setSystemTime(Date.parse('2026-07-02T16:45:41.886Z'))
+    site.folder = '/fixtures/sf-live'
+    site.published = liveFile as unknown as TripData
+    site.live = liveInfoFile as LiveInfo
+    await openTrip('/?trip=fixtures/sf-live&api=/mock-api')
+    fireEvent.click(screen.getByRole('button', { name: 'Owner mode (on)' }))
+
+    expect(screen.queryByRole('button', { name: 'Delete trip…' })).toBeNull()
+    expect(screen.getByText('To delete this trip, end it on the phone first.')).toBeTruthy()
+  })
+})
+
 describe('Viewer in a browser without WebGL 2', () => {
   it('shows a message in place of the map, and the card and timeline still work', async () => {
     await openTrip('/?trip=fixtures/sf-archived')

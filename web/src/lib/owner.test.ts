@@ -15,6 +15,7 @@ import {
   requestTrip,
   requestTrips,
   requestUnpublish,
+  tripHasEnded,
   type InsertEnvelope,
   type OwnerEnvelope,
   type OwnerEvent,
@@ -804,6 +805,29 @@ describe('requestTrip (one trip of the owner list)', () => {
     )
     expect((gone as OwnerRequestError).status).toBe(410)
     expect((gone as Error).message).toBe('Reading the trip failed: this trip was deleted')
+  })
+})
+
+describe('what the owner may do with a trip of the list', () => {
+  const trip = (over: Partial<OwnerTrip>): OwnerTrip => ({
+    tripId: 'lisbon-dec-2026',
+    name: 'Lisbon',
+    startedAt: '2026-12-18T09:00:00.000Z',
+    endedAt: null,
+    status: 'live',
+    withheld: null,
+    holdReleasedAt: null,
+    ...over,
+  })
+  const ENDED = { status: 'archived' as const, endedAt: '2026-12-20T09:00:00.000Z' }
+
+  it('lets a trip be deleted once it has ended, and not while it is live or held', () => {
+    expect(tripHasEnded(trip({ ...ENDED, withheld: 'hidden' }))).toBe(true)
+    expect(tripHasEnded(trip({ ...ENDED }))).toBe(true)
+    expect(tripHasEnded(trip({ withheld: 'hidden' }))).toBe(false)
+    expect(tripHasEnded(trip({ withheld: 'held' }))).toBe(false)
+    // an imported trip is archived from its start; a hold still keeps it
+    expect(tripHasEnded(trip({ status: 'archived', withheld: 'held' }))).toBe(false)
   })
 })
 

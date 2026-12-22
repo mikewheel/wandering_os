@@ -448,6 +448,13 @@ export async function requestTrips(opts: RequestTripsOptions): Promise<OwnerTrip
 }
 
 /**
+ * Whether the trip has ended, which is when the website offers to delete it.
+ * The phone goes on capturing into a live trip, including one held until it
+ * ends, so such a trip is ended on the phone before it is deleted.
+ */
+export const tripHasEnded = (trip: OwnerTrip): boolean => trip.status === 'archived' && trip.withheld !== 'held'
+
+/**
  * One trip as `GET /v1/trips/<id>` gives it, past the browser cache. A refusal
  * rejects with an `OwnerRequestError` that carries its status: 404 for a trip
  * the ledger does not have, 410 for a deleted one.

@@ -768,7 +768,7 @@ button:disabled {
   display: grid;
   gap: 0.55rem;
 }
-/* Delete buttons, on the card and in the edit dialog. */
+/* Delete buttons: on the card, in the edit dialog and in the trip admin row. */
 .owner-btn-danger {
   color: var(--end);
   border-color: rgba(224, 92, 92, 0.4);

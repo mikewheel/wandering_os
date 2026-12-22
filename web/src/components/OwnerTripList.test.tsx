@@ -51,7 +51,12 @@ beforeEach(() => {
   publishAnswer = { status: 202, body: { status: 'publishing' } }
   listGate = null
   fetchMock.mockReset()
-  fetchMock.mockImplementation(async (_url, init) => {
+  fetchMock.mockImplementation(async (url, init) => {
+    if (url === `${API}/v1/produce`) {
+      return new Response(JSON.stringify({ eventId: 'e-1', duplicate: false, seq: '01KDZ7X6M3QW8E5R2T9Y4V1P0N' }), {
+        status: 202,
+      })
+    }
     if (init.method === 'POST') {
       return new Response(JSON.stringify(publishAnswer.body), { status: publishAnswer.status })
     }
@@ -78,7 +83,8 @@ async function renderList(poll = false) {
 }
 
 const listCalls = () => fetchMock.mock.calls.filter(([, init]) => init.method === 'GET')
-const publishCalls = () => fetchMock.mock.calls.filter(([, init]) => init.method === 'POST')
+const publishCalls = () => fetchMock.mock.calls.filter(([url]) => url.endsWith('/publish'))
+const produceCalls = () => fetchMock.mock.calls.filter(([url]) => url === `${API}/v1/produce`)
 const section = () => screen.getByRole('region', { name: 'Hidden and held trips' })
 const rows = () => within(section()).getAllByRole('listitem')
 const rowOf = (name: string) => screen.getByRole('link', { name }).closest('li')!
@@ -119,20 +125,25 @@ describe('OwnerTripList', () => {
     expect(screen.getByRole('link', { name: 'SF · Jul 2026' }).getAttribute('href')).toBe('?trip=trips/sf-jul-2026')
   })
 
-  it('offers Re-publish on each row, and no Unpublish', async () => {
+  it('offers Re-publish on each row and Delete… on a hidden trip that has ended, and no Unpublish', async () => {
     await renderList()
 
-    for (const row of rows()) {
-      expect(within(row).getAllByRole('button').map((b) => b.textContent)).toEqual(['Re-publish'])
-      expect(within(row).getByRole('status').textContent).toBe('')
-    }
+    const buttons = (name: string) => within(rowOf(name)).getAllByRole('button').map((b) => b.textContent)
+    expect(buttons('Lisbon')).toEqual(['Re-publish'])
+    expect(buttons('SF · Jul 2026')).toEqual(['Re-publish', 'Delete…'])
+    for (const row of rows()) expect(within(row).getByRole('status').textContent).toBe('')
+    expect(section().textContent).not.toContain('end it on the phone')
   })
 
-  it('describes each Re-publish with the name of its trip', async () => {
+  it('describes each Re-publish and Delete… with the name of its trip', async () => {
     await renderList()
 
-    for (const name of ['Lisbon', 'SF · Jul 2026']) {
-      const describedBy = republishButton(name).getAttribute('aria-describedby')
+    const buttons = [
+      ...['Lisbon', 'SF · Jul 2026'].map((name) => [name, republishButton(name)] as const),
+      ['SF · Jul 2026', within(rowOf('SF · Jul 2026')).getByRole('button', { name: 'Delete…' })] as const,
+    ]
+    for (const [name, button] of buttons) {
+      const describedBy = button.getAttribute('aria-describedby')
       expect(describedBy).toBeTruthy()
       expect(document.getElementById(describedBy!)?.textContent).toBe(name)
     }
@@ -274,12 +285,12 @@ describe('OwnerTripList', () => {
   it('clears the note of a row when its Re-publish is pressed again', async () => {
     publishAnswer = { status: 500, body: { error: 'internal error' } }
     await renderList()
-    await republish('Lisbon')
-    expect(within(rowOf('Lisbon')).getByRole('status').textContent).toBe('Publish failed: internal error')
+    await republish('SF · Jul 2026')
+    expect(within(rowOf('SF · Jul 2026')).getByRole('status').textContent).toBe('Publish failed: internal error')
 
     publishAnswer = { status: 202, body: { status: 'publishing' } }
-    await republish('Lisbon')
-    expect(within(rowOf('Lisbon')).getByRole('status').textContent).toBe(ACCEPTED)
+    await republish('SF · Jul 2026')
+    expect(within(rowOf('SF · Jul 2026')).getByRole('status').textContent).toBe(ACCEPTED)
   })
 
   it('asks for the list every 30 s while `poll` is set, and keeps the list it has when a request fails', async () => {
@@ -357,5 +368,57 @@ describe('OwnerTripList', () => {
 
     await advance(5 * OWNER_LIST_POLL_MS)
     expect(listCalls()).toHaveLength(1)
+  })
+})
+
+describe('OwnerTripList: Delete…', () => {
+  const deleteDialog = () => screen.getByRole('alertdialog', { name: 'Delete SF · Jul 2026?' })
+  const heading = () => within(section()).getByRole('heading', { name: 'Hidden and held trips' })
+
+  async function deleteHidden() {
+    fireEvent.click(within(rowOf('SF · Jul 2026')).getByRole('button', { name: 'Delete…' }))
+    await act(async () => fireEvent.click(within(deleteDialog()).getByRole('button', { name: 'Delete trip' })))
+  }
+
+  it('sends nothing when the owner cancels', async () => {
+    await renderList()
+    fireEvent.click(within(rowOf('SF · Jul 2026')).getByRole('button', { name: 'Delete…' }))
+    fireEvent.click(within(deleteDialog()).getByRole('button', { name: 'Cancel' }))
+
+    expect(produceCalls()).toEqual([])
+    expect(names()).toEqual(['Lisbon', 'SF · Jul 2026'])
+  })
+
+  it('sends a trip_delete, drops the row at once, says so and moves focus to the heading', async () => {
+    await renderList()
+    await deleteHidden()
+
+    expect(produceCalls()).toHaveLength(1)
+    const part = (produceCalls()[0]![1].body as FormData).get('event') as Blob
+    expect(JSON.parse(await part.text())).toMatchObject({ type: 'trip_delete', tripId: 'sf-jul-2026', text: null, meta: {} })
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    expect(names()).toEqual(['Lisbon'])
+    expect(sectionStatus().textContent).toBe('SF · Jul 2026 is deleted. Its page goes within a minute.')
+    expect(document.activeElement).toBe(heading())
+  })
+
+  it('keeps a deleted trip out of an answer that still lists it', async () => {
+    await renderList(true)
+    await deleteHidden()
+
+    // an answer to a request the API took before the delete
+    await advance(OWNER_LIST_POLL_MS)
+    expect(listCalls()).toHaveLength(2)
+    expect(names()).toEqual(['Lisbon'])
+  })
+
+  it('stays when the deleted trip was the last one, and says no trip is hidden or held', async () => {
+    listAnswer = { trips: [HIDDEN] }
+    await renderList()
+    await deleteHidden()
+
+    expect(within(section()).queryAllByRole('listitem')).toEqual([])
+    expect(within(section()).getByText('No trip is hidden or held.')).toBeTruthy()
+    expect(document.activeElement).toBe(heading())
   })
 })
