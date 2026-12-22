@@ -501,6 +501,32 @@ final class PrivacyZoneEditorTests: XCTestCase {
         XCTAssertTrue(draft.canSave(among: []))
     }
 
+    // MARK: What the server accepts
+
+    func testADrawnZoneWritesTheSharedFixture() throws {
+        // services/shared/fixtures/zone-app-drawn.json holds this JSON, and
+        // services/shared/test/zones.test.ts checks that the server accepts it.
+        let fixture = """
+        {"id": "0b8f6d52-3c1e-4a7b-9d20-5e6f7a8b9c0d", "name": "Example home", "kind": "home",
+         "center": {"lat": 40, "lon": -74}, "radiusM": 477,
+         "polygon": [[-74.004, 39.997], [-73.996, 39.997], [-73.996, 40.003], [-74.004, 40.003]],
+         "maskTo": {"lat": 40.0015, "lon": -74.002, "name": "City library"}}
+        """
+        var draft = ZoneDraft(newAt: Point(lat: 40, lon: -74), id: "0b8f6d52-3c1e-4a7b-9d20-5e6f7a8b9c0d")
+        draft.name = "Example home"
+        draft.startShape()
+        for corner in [Point(lat: 39.997, lon: -74.004), Point(lat: 39.997, lon: -73.996),
+                       Point(lat: 40.003, lon: -73.996), Point(lat: 40.003, lon: -74.004)] {
+            draft.addPoint(corner)
+        }
+        draft.setDecoy(Point(lat: 40.0015, lon: -74.002), name: "City library")
+        XCTAssertEqual(draft.issues(among: []), [])
+
+        let written = try JSONSerialization.jsonObject(with: JSONEncoder().encode(draft.zone)) as? NSDictionary
+        let expected = try JSONSerialization.jsonObject(with: Data(fixture.utf8)) as? NSDictionary
+        XCTAssertEqual(written, expected)
+    }
+
     // MARK: What the server's schema refuses
 
     func testWireProblemsNameEachRefusedField() {
