@@ -336,9 +336,9 @@ export interface AtlasRebuildPorts extends AtlasStrayPorts {
   trips: TripLister
   source: TripSource
   /**
-   * ledger TRIP#<id>/STATE visibility (hidden or held) — absent port/fields =
-   * visible; a failing read throws and fails the rebuild (fail closed, see
-   * aws.ts)
+   * ledger TRIP#<id>/STATE visibility (hidden, held or deleted) — absent
+   * port/fields = visible; a failing read throws and fails the rebuild (fail
+   * closed, see aws.ts)
    */
   withheldReason?: (tripId: string) => Promise<WithheldReason | null>
 }

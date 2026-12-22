@@ -15,8 +15,8 @@
  *
  * Env: WOS_WEB_BUCKET, WOS_ASSETS_BUCKET, WOS_ZONES_TABLE (required);
  * WOS_GRAPH_URI/USER/PASSWORD or WOS_NEPTUNE_ENDPOINT (graph source);
- * WOS_ARCHIVE_BUCKET (fallback source); WOS_LEDGER_TABLE (hidden and held
- * trips, edits and deletes; optional); WOS_WEB_URL (pretty URL printing).
+ * WOS_ARCHIVE_BUCKET (fallback source); WOS_LEDGER_TABLE (hidden, held and
+ * deleted trips, edits and deletes; optional); WOS_WEB_URL (pretty URL printing).
  */
 import { S3Client } from '@aws-sdk/client-s3'
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb'
@@ -171,10 +171,10 @@ export async function publish(argv: string[]): Promise<void> {
 
   const loadZones = createDdbZoneLoader(ddb, zonesTable)
   const writer = createS3WebWriter(s3, webBucket)
-  // hidden and held trips (ledger visibility overlay) stay off the atlas; no
-  // ledger table configured (or not created yet) means everything is
-  // visible, but a FAILING read aborts the publish (fail closed — rerun the
-  // command)
+  // hidden, held and deleted trips (ledger visibility overlay) stay off the
+  // atlas; no ledger table configured (or not created yet) means everything
+  // is visible, but a FAILING read aborts the publish (fail closed — rerun
+  // the command)
   const withheldReason = env.WOS_LEDGER_TABLE
     ? createDdbVisibilityLoader(ddb, env.WOS_LEDGER_TABLE)
     : undefined
@@ -208,8 +208,8 @@ export async function publish(argv: string[]): Promise<void> {
       // final pass re-encodes everything — re-publishing overwrites (§9.2)
       assets: createS3AssetStore({ s3, assetsBucket, webBucket, log }),
       writer,
-      // Takedown overlay (UNPUBLISH plan): a stray CLI publish of a hidden or
-      // held trip re-hides (and removes it from the atlas) instead of
+      // Takedown overlay (UNPUBLISH plan): a stray CLI publish of a hidden,
+      // held or deleted trip re-hides (and removes it from the atlas) instead of
       // re-exposing. Optional so ledger-less local setups keep working — the
       // deployed λs always wire it.
       withheldReason,
