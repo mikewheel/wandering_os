@@ -84,7 +84,7 @@ export interface TripsDeps {
  * DELETE is a **web-visibility verb, not a trip-lifecycle verb** (owner
  * decision, 2026-07-06): hiding a live trip pulls the page but never emits
  * `trip_end` — capture continues to the archive and graph, and the hidden
- * URL hard-404s (no tombstone — a tombstone leaks that the trip existed).
+ * URL hard-404s (no tombstone page — such a page leaks that the trip existed).
  * Hidden trips stay archived and re-publishable forever; hard erase is a
  * separate break-glass CLI, deliberately not this endpoint.
  */
