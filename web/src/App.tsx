@@ -81,6 +81,8 @@ function Viewer({ initial, initialLive, config }: { initial: TripData; initialLi
   // Counts requests to focus the card, made once a dialog has closed.
   const [cardFocus, setCardFocus] = useState(0)
   const cardRef = useRef<HTMLElement>(null)
+  // The trip map's style, after any basemap switch: the place picker opens on it.
+  const [mapStyle, setMapStyle] = useState(config.styleUrl)
 
   // Best available "last heard from" signal. When live.json 404s, liveInfo is
   // null and lastEventAt is undefined — fall back to trip.endedAt, then the last
@@ -266,6 +268,7 @@ function Viewer({ initial, initialLive, config }: { initial: TripData; initialLi
             styleUrl={config.styleUrl}
             onMarkerClick={(i) => brush.nav(i, 'marker')}
             portRef={portRef}
+            onStyleChange={setMapStyle}
           />
           {staleMsg && <StalenessBanner message={staleMsg} />}
         </section>
@@ -314,7 +317,7 @@ function Viewer({ initial, initialLive, config }: { initial: TripData; initialLi
           trip={view.trip}
           events={events}
           route={data.route}
-          styleUrl={config.styleUrl}
+          styleUrl={mapStyle}
           apiBase={config.apiBase}
           token={ownerToken}
           onAccepted={accept}

@@ -359,6 +359,32 @@ test.describe('time and place', () => {
     expect(sent).toHaveLength(1)
     await expect.poll(distance).toBeLessThan(0.0001)
   })
+
+  test('owner mode: the place picker opens on the basemap the main map shows', async ({ page }) => {
+    // Empty stand-ins for the OpenFreeMap styles, each named as its address ends.
+    await page.route('https://tiles.openfreemap.org/styles/*', (route) =>
+      route.fulfill({
+        json: { version: 8, name: new URL(route.request().url()).pathname.split('/').at(-1), sources: {}, layers: [] },
+      }),
+    )
+    await mockProduce(page)
+    await openCard(page, 2)
+    await page.getByLabel('Basemap style').selectOption('dark')
+
+    await page.getByRole('button', { name: 'Edit caption' }).click()
+    await expect
+      .poll(() =>
+        page.evaluate(() => {
+          const picker = (window as unknown as { __wosPicker?: { map: import('maplibre-gl').Map } }).__wosPicker
+          try {
+            return picker?.map.getStyle()?.name ?? null
+          } catch {
+            return null
+          }
+        }),
+      )
+      .toBe('dark')
+  })
 })
 
 test.describe('on a phone', () => {

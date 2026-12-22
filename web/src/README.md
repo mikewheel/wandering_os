@@ -98,7 +98,7 @@ A time change settles when the file has the same instant. A place change carries
 | The time field's value, and the instant it names | `toLocalInputValue` and `fromLocalInputValue` in [lib/tripTime.ts](lib/tripTime.ts), at `trip.tzOffsetMin`, or in the browser's zone when the page has none (`null`) |
 | The note under the field | `zoneLabel` and `readerTime` in `lib/tripTime.ts` |
 | Times the API refuses | `timeProblem` in `lib/tripTime.ts`: before the trip's start, after its end, or in the future |
-| The map and the coordinate fields | [components/PlacePicker.tsx](components/PlacePicker.tsx). Its map is a second MapLibre map, removed when the dialog closes. Only moves that carry an `originalEvent`, the owner's own, change the place; the picker's own `jumpTo` and `easeTo` do not. |
+| The map and the coordinate fields | [components/PlacePicker.tsx](components/PlacePicker.tsx). Its map is a second MapLibre map, removed when the dialog closes. It opens on the trip map's style, which `MapView` reports to `Viewer` with `onStyleChange` after a basemap switch. Only moves that carry an `originalEvent`, the owner's own, change the place; the picker's own `jumpTo` and `easeTo` do not. |
 | Where the picker opens, typed and pasted coordinates, rounding, comparing places | [lib/place.ts](lib/place.ts) |
 | The request | `buildEditEnvelope` in `lib/owner.ts` leaves out the keys of fields that stay, and sends `text: null` when the text stays |
 
