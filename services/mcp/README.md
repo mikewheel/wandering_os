@@ -93,7 +93,7 @@ More example queries are in [docs/queries.md](../../docs/queries.md).
 | SSM `/wos/tokens` | Tiers | 5 minutes |
 | Assets bucket | Presigned links | No |
 
-If zones or the hidden and held trips cannot be loaded, the call fails and returns no data.
+If the zones or the ledger's trip rows cannot be loaded, the call fails and returns no data.
 
 The app uploads positions inside a zone with a decoy only once the server has had the zone for two minutes (`settleSeconds` in
 [ZoneSync.swift](../../app/BasicEventProducer/Features/PrivacyZones/ZoneSync.swift)). The zone cache's 60 seconds plus the Lambda's 29-second
@@ -156,7 +156,7 @@ Set in [infra/lib/mcp-stack.ts](../../infra/lib/mcp-stack.ts). The rate limit an
 | `WOS_GRAPH_SECRET_ARN` | Secret with the AuraDB address and credentials |
 | `WOS_NEPTUNE_ENDPOINT` | Cluster endpoint, in `neptune` mode |
 | `WOS_ZONES_TABLE` | Privacy zones table |
-| `WOS_LEDGER_TABLE` | Ledger table, for hidden and held trips |
+| `WOS_LEDGER_TABLE` | Ledger table: hidden and held trips, and the trips `public` and `friend` may see |
 | `WOS_ASSETS_BUCKET` | Bucket that file links point to |
 | `WOS_TOKENS_PARAM` | SSM parameter with token hashes |
 | `WOS_MCP_PUBLIC` | `true` allows anonymous callers. Set by the CDK context value `mcpPublic`, default true |

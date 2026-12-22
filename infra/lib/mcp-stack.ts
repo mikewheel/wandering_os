@@ -65,12 +65,13 @@ export class McpStack extends Stack {
     const environment: Record<string, string> = {
       WOS_GRAPH_MODE: props.config.graphMode,
       WOS_ZONES_TABLE: props.core.zonesTable.tableName,
-      // hidden-trip overlay (UNPUBLISH plan): filtered out of every tool
+      // trip STATE rows: hidden and held trips, and the trips public and
+      // friend callers may see (§7.3)
       WOS_LEDGER_TABLE: props.core.ledgerTable.tableName,
       WOS_ASSETS_BUCKET: props.core.assetsBucket.bucketName,
       WOS_TOKENS_PARAM: props.core.tokensParam.parameterName,
-      // anonymous full-toolset reads (owner's public-by-intent decision);
-      // scrubbing + owner-only presign rules unchanged
+      // anonymous callers (owner's public-by-intent decision) get the seven
+      // tools friends get; query_graph and non-image presigns stay owner-only (§7.1)
       WOS_MCP_PUBLIC: props.config.mcpPublic ? 'true' : 'false',
       // ARNs, not values: resolved at cold start (services/shared secrets.ts) —
       // deploy-time {{resolve:secretsmanager:…}} refs go stale (2026-07-05)
@@ -110,7 +111,7 @@ export class McpStack extends Stack {
     })
 
     props.core.zonesTable.grantReadData(this.fn)
-    props.core.ledgerTable.grantReadData(this.fn) // hidden-trip set (visibility overlay)
+    props.core.ledgerTable.grantReadData(this.fn) // trip STATE rows (§7.3)
     props.core.assetsBucket.grantRead(this.fn) // presigned GETs are signed with this role (§7.3)
     props.core.tokensParam.grantRead(this.fn)
     this.originVerifySecret.grantRead(this.fn)
