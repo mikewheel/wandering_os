@@ -108,6 +108,6 @@ export function reviseSnapshot(snapshot: TripSnapshot, revisions: Revisions): Tr
   }
 }
 
-/** Web-bucket keys of every photo a deleted event may have published under `pageDir`. */
+/** Web-bucket keys of every file a deleted event may have published under `pageDir`. */
 export const deletedAssetKeys = (pageDir: string, revisions: Revisions): string[] =>
   [...revisions].flatMap(([id, revision]) => (revision.deleted ? assetKeysFor(pageDir, id) : []))

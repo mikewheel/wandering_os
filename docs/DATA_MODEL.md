@@ -304,7 +304,7 @@ Captures stay editable. An edit and a delete are new events that name the old on
 ```
 
 1. The API merges each into a ledger row for its target, then sends it to Kafka.
-2. The live-publisher rebuilds the page at once from the graph and those rows. A deleted photo also leaves the blog bucket and the CloudFront cache.
+2. The live-publisher rebuilds the page at once from the graph and those rows. A deleted photo or voice note also leaves the blog bucket and the CloudFront cache.
 3. The graph-writer changes the caption on the photo's node. It removes the note's node and links its neighbours to each other.
 4. The archiver stores both events. The original note and photo stay in the private archive, and a replay ends with the same result.
 
