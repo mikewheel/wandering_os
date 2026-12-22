@@ -6,7 +6,7 @@ A Lambda function that keeps a trip's public page current while the trip is happ
 
 ## Entry point
 
-`handler` in [src/handler.ts](src/handler.ts) builds the dependencies. The logic is `createLivePublisherHandler` in [src/live.ts](src/live.ts), which calls `publishTrip` from the [publisher](../publisher/README.md). Scrubbing, photo processing and the file formats all live there.
+`handler` in [src/handler.ts](src/handler.ts) builds the dependencies. The logic is `createLivePublisherHandler` in [src/live.ts](src/live.ts), which calls `publishTrip` from the [publisher](../publisher/README.md). Scrubbing, the processing of photos and voice notes, and the file formats all live there.
 
 The function has two triggers, and the handler tells them apart by the shape of the event. Any other event throws.
 
@@ -18,7 +18,7 @@ The function has two triggers, and the handler tells them apart by the shape of 
 | | |
 |---|---|
 | Reads | What the publisher reads, plus debounce markers in the ledger table |
-| Writes | Blog bucket and debounce markers; CloudFront invalidations for deleted photos |
+| Writes | Blog bucket and debounce markers; CloudFront invalidations for the files of deleted events |
 | On failure | Kafka: batch metadata to the SQS queue `wos-events-dlt`. Schedule: Lambda drops the failed tick, and the next one starts a minute later |
 
 ## Design
@@ -77,7 +77,7 @@ A Kafka batch ignores `retryAt`: the next event for the page rebuilds it and cle
 
 ### Events outside a trip
 
-A note or photo without a trip id belongs on the homepage map. Its marker is `ATLAS` / `PUBLISH`, with the same fields. A skipped update marks the homepage pending, and the first tick or batch after the window rebuilds it. Edits and deletes are not held back.
+A note, photo or voice note without a trip id belongs on the homepage map. Its marker is `ATLAS` / `PUBLISH`, with the same fields. A skipped update marks the homepage pending, and the first tick or batch after the window rebuilds it. Edits and deletes are not held back.
 
 ### Live statistics
 
@@ -99,7 +99,7 @@ Invocations for different partitions can run at the same time, so the marker kee
 | A batch, the second time after the window, or a batch that bypasses the debounce | Rewrites the same files |
 | A tick, or a tick that starts while a slow one is still running | Finds nothing pending, or finds the page claimed and skips it |
 
-Photos that are already in the blog bucket are skipped, so a rebuild costs little. A skipped batch costs one ledger write. To cut cost further, raise `WOS_DEBOUNCE_SEC` to 300; scheduled rebuilds wait for the same window.
+Photos that are already in the blog bucket are skipped, and so are voice notes that the current `MEDIA_PIPELINE_VERSION` wrote there, so a rebuild costs little. A skipped batch costs one ledger write. To cut cost further, raise `WOS_DEBOUNCE_SEC` to 300; scheduled rebuilds wait for the same window.
 
 ## Configuration
 
