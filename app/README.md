@@ -100,7 +100,8 @@ lowercase form the server and its logs use.
   sent one at a time.
 - With "Wi-Fi only for large attachments" on, attachments over 2 MB stay `pending` on cellular and go out on Wi-Fi.
   "Send all" respects this too. A file upload that started on Wi-Fi waits while the phone is on cellular, and once the file is uploaded the
-  event itself goes out on any network.
+  event itself goes out on any network. An upload keeps the network rule it started with, so after the toggle is turned off, "Cancel upload"
+  and then Send restart a waiting upload on cellular, from the first byte.
 - With auto-send off, captures stay `pending` until you send them, and nothing is resent automatically. Trip-end and trip-summary events are still
   sent once. Turning auto-send on sends the backlog.
 - With no produce URL, everything stays `pending` and the app works as a local recorder.
