@@ -157,8 +157,13 @@ final class TripManager {
 
     /// Display name for a trip id — active trip, past trip, or nil if unknown.
     func name(for tripId: UUID) -> String? {
-        if activeTrip?.id == tripId { return activeTrip?.name }
-        return pastTrips.last(where: { $0.id == tripId })?.name
+        trip(withId: tripId)?.name
+    }
+
+    /// The active or past trip with this id, or nil when this phone does not know it.
+    func trip(withId tripId: UUID) -> TripRecord? {
+        if activeTrip?.id == tripId { return activeTrip }
+        return pastTrips.last { $0.id == tripId }
     }
 
     /// Default trip name, "<Locality> · <Mon YYYY>" — locality-less fallback "Trip · <Mon YYYY>".
