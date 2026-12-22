@@ -3,7 +3,6 @@ import type { APIGatewayProxyEventV2, APIGatewayProxyStructuredResultV2 } from '
 import { hashToken, type TokenEntry } from '@wos/shared'
 import { createMcpHandler, createRoleServerFactory, type McpHandlerDeps } from '../src/handler.js'
 import { cachedWithheldTripSource } from '../src/hiddenTrips.js'
-import { createWosMcpServer } from '../src/server.js'
 import { createRateLimiter } from '../src/rate-limit.js'
 
 const FRIEND_TOKEN = 'friend-token-abc'
@@ -30,14 +29,13 @@ function makeDeps(overrides: Partial<McpHandlerDeps> = {}): McpHandlerDeps {
   const logs: unknown[] = []
   return {
     loadTokens: async () => ENTRIES,
-    createServer: (role) =>
-      createWosMcpServer({
-        graph: { read: async () => [] },
-        zones: { load: async () => [] },
-        hiddenTrips: { load: async () => new Set<string>() },
-        presign: async (key) => `https://stub/${key}`,
-        role,
-      }),
+    // an empty graph, and a ledger with no trips
+    createServer: createRoleServerFactory({
+      graph: { read: async () => [] },
+      zones: { load: async () => [] },
+      withheldTrips: { load: async () => new Map() },
+      presign: async (key) => `https://stub/${key}`,
+    }),
     log: {
       debug: () => {},
       info: (msg, fields) => logs.push({ msg, fields }),
