@@ -74,9 +74,10 @@ export function useBrushLink(
     return () => window.removeEventListener('hashchange', onHash)
   }, [])
 
-  // Writer: keyboard card nav (←/→, Home/End) — anywhere except form fields
-  // and the scrubber, which is its own writer, and never while a modal dialog
-  // is open, wherever focus is.
+  // Writer: keyboard card nav (←/→, Home/End) — anywhere except form fields,
+  // the scrubber, which is its own writer, and voice note and video players,
+  // whose arrow keys seek; and never while a modal dialog is open, wherever
+  // focus is.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return
@@ -87,6 +88,8 @@ export function useBrushLink(
         (t.tagName === 'INPUT' ||
           t.tagName === 'TEXTAREA' ||
           t.tagName === 'SELECT' ||
+          t.tagName === 'AUDIO' ||
+          t.tagName === 'VIDEO' ||
           t.isContentEditable ||
           t.getAttribute('role') === 'slider')
       ) {

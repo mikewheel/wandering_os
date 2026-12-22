@@ -198,6 +198,30 @@ describe('useBrushLink writers', () => {
     act(() => result.current.jumpToLive())
     expect(result.current.state).toMatchObject({ activeIndex: 11, following: true })
   })
+
+  it('keyboard nav leaves the keys inside a voice note or video player to the player', () => {
+    const events = makeEvents(5)
+    const { result } = renderHook(() => useBrushLink(events, false, portRef(null)))
+    act(() => result.current.nav(2, 'card'))
+
+    for (const tag of ['audio', 'video'] as const) {
+      const player = document.createElement(tag)
+      player.controls = true
+      document.body.appendChild(player)
+      for (const key of ['ArrowRight', 'ArrowLeft', 'Home', 'End']) {
+        // fireEvent returns false when a listener called preventDefault, which
+        // would stop the player from seeking
+        expect(fireEvent.keyDown(player, { key }), `${key} in <${tag}>`).toBe(true)
+      }
+      player.remove()
+    }
+    expect(result.current.state.activeIndex).toBe(2)
+    expect(window.location.hash).toBe('#e=ev-2')
+
+    // outside a player the keys still move the card
+    fireEvent.keyDown(document.body, { key: 'ArrowRight' })
+    expect(result.current.state.activeIndex).toBe(3)
+  })
 })
 
 describe('brush-link invariant: five writers, 120 random interactions, zero drift', () => {
