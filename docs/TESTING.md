@@ -62,8 +62,11 @@ Kafka can deliver a message more than once, and EventBridge can do the same with
 |---|---|---|
 | archiver | [handler.test.ts](../services/archiver/test/handler.test.ts) | Overwrites the same S3 key |
 | graph-writer | [handler.test.ts](../services/graph-writer/test/handler.test.ts) | Changes nothing |
+| graph-writer, a `trip_delete` | [handler.test.ts](../services/graph-writer/test/handler.test.ts) | Writes the same tombstone and forwards the `trip_delete` again, also while the graph is unreachable |
+| graph-writer, a reply to a deleted question | [replies.int.test.ts](../services/graph-writer/test/replies.int.test.ts) | Changes nothing |
 | live-publisher, Kafka batch | [duplicate.test.ts](../services/live-publisher/test/duplicate.test.ts) | Writes identical files |
 | live-publisher, scheduled tick | [schedule.test.ts](../services/live-publisher/test/schedule.test.ts) | Finds the page rebuilt, or claimed by the first delivery, and skips it |
+| live-publisher, a `trip_delete` | [trip-delete-graph-down.test.ts](../services/live-publisher/test/trip-delete-graph-down.test.ts) | Finds the page gone and sends the same CloudFront invalidation request, which CloudFront answers with the first invalidation |
 | live-publisher, a held trip | [held.test.ts](../services/live-publisher/test/held.test.ts) | Writes nothing while the trip is held, and identical files for `trip_end` |
 | responder | [handler.test.ts](../services/responder/test/handler.test.ts) | Sends the same reply id, which the API drops, and rewrites the same inbox row |
 | API | [produce.test.ts](../services/api/test/produce.test.ts) | Answers 202 with `duplicate: true` and sends nothing to Kafka |
@@ -104,6 +107,7 @@ The same suites check that an unparseable record throws, so Lambda retries it an
 |---|---|
 | [graph-writer/test/trip-delete.int.test.ts](../services/graph-writer/test/trip-delete.int.test.ts) | The trip leaves the graph in transactions of at most 1,000 nodes, and the redelivery after a crash between them removes the rest. Later events and stays, including a stay that commits during the delete and one redelivered after a crash part way, leave nothing behind. A replay with the graph or the ledger lost ends without the trip |
 | [live-publisher/test/trip-delete.test.ts](../services/live-publisher/test/trip-delete.test.ts) | The page and its photos, voice notes, videos and video posters leave the bucket and CloudFront at once, inside the debounce window too and for a page the final pass built before the trip's `trip_start` was stored, and neither a later record nor a pending rebuild brings them back |
+| [live-publisher/test/trip-delete-graph-down.test.ts](../services/live-publisher/test/trip-delete-graph-down.test.ts), [graph-writer/test/handler.test.ts](../services/graph-writer/test/handler.test.ts) | With the graph unreachable, the graph-writer writes the tombstone and forwards the `trip_delete` before it touches the graph, on every retry of the batch, and the live-publisher takes the page down. The retries repeat one CloudFront invalidation request, which CloudFront answers with the first invalidation |
 | [tools/test/replay.test.ts](../tools/test/replay.test.ts), [tools/test/replay-deleted-trips.test.ts](../tools/test/replay-deleted-trips.test.ts) | A replay writes the tombstone of every archived `trip_delete`, also outside `--trip` and `--since`, before it sends anything, and leaves out the other events of deleted trips |
 
 ### Large attachments reach the right event

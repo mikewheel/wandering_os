@@ -71,7 +71,7 @@ just replay --reset                    # reprocess everything
 | `--reset` | Clears `graphedAt` in the ledger first, and the chain positions and counts of each trip. Without it, the graph-writer skips events it has already processed. With `--since`, the positions stay |
 | `--dry-run` | Prints and exits |
 
-- Every consumer receives the replayed events and handles repeats: the archiver overwrites the same objects, and the live-publisher rewrites the trip pages. The live-publisher sees each event only after the graph-writer has stored it, so a trip's last render comes from a complete graph.
+- Every consumer receives the replayed events and handles repeats: the archiver overwrites the same objects, and the live-publisher rewrites the trip pages. The live-publisher sees each event only after the graph-writer has stored it, so a trip's last render comes from a complete graph. A `trip_delete` reaches it first and takes the page down.
 - With `--reset`, notes that start with `@bot` go to the bot again. The reply keeps its id and does not appear twice, but each one costs a model call and counts toward the daily limit of 30.
 - Edits and deletes in the archive are written to the ledger before anything is sent, so deleted events stay hidden during a replay.
 - A trip with a `trip_delete` anywhere in the archive stays deleted. Before anything is sent, the tool writes the trip's tombstone to the ledger, also when the `trip_delete` lies outside `--trip` or `--since`. It sends the `trip_delete` events in scope and leaves out every other event of those trips, and says how many it left out. With a `trip_delete` in the archive the tool needs `WOS_LEDGER_TABLE`, as it does for `--reset`.

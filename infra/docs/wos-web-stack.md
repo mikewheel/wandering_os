@@ -69,10 +69,10 @@ In the `AWS/WAFV2` metrics, the `WebACL` dimension is the name CloudFormation gi
 | | `LivePublisherFn` | `PublisherFn` |
 | --- | --- | --- |
 | Source | [services/live-publisher](../../services/live-publisher/README.md) | [services/publisher](../../services/publisher/README.md) |
-| Started by | Kafka: `wos.graphed.v1` (group `wos-live-publisher-graphed`), where the graph-writer forwards each record once stored. `PendingRebuildSchedule`: every minute | `POST /v1/trips/{tripId}/publish`. `just publish` runs the same code on your machine. |
+| Started by | Kafka: `wos.graphed.v1` (group `wos-live-publisher-graphed`), where the graph-writer forwards each record once stored, and each `trip_delete` before it writes the batch. `PendingRebuildSchedule`: every minute | `POST /v1/trips/{tripId}/publish`. `just publish` runs the same code on your machine. |
 | Writes | Pages of trips that received events, at most every 45 s per trip. A trip held until it ends gets its first page from its `trip_end` batch | Every file of one trip |
 
-Both read trips from the graph and fall back to the S3 archive. In Neptune mode they read only the archive. `just publish` therefore works while the graph is down. Live updates stop: the graph-writer forwards nothing it could not store, Lambda sends its failed batches to the dead-letter queue after 10 retries, and those events reach the pages only after `just replay`.
+Both read trips from the graph and fall back to the S3 archive. In Neptune mode they read only the archive. `just publish` therefore works while the graph is down. Live updates stop: the graph-writer forwards nothing it could not store, Lambda sends its failed batches to the dead-letter queue after 10 retries, and those events reach the pages only after `just replay`. A `trip_delete` is the exception: the graph-writer forwards it before it writes the batch, on every retry, and `LivePublisherFn` takes the page down from the trip's tombstone in the ledger.
 
 ### The schedule
 
