@@ -25,7 +25,7 @@ For clients that cannot send headers, use `https://travel.michaelwheeler.ai/mcp?
 |---|---|---|
 | `public` | Connect without a token | All tools; links to images |
 | `friend` | A friend token | Same as `public` |
-| `owner` | An owner token | Adds links to video and audio files, which can contain GPS and device details |
+| `owner` | An owner token | Adds links to video and audio files, which can contain GPS and device details, and trips held until they end |
 
 An invalid or expired token gets `401`, even though anonymous access is open. Tokens are managed with `just mint-token --role friend --label alice --ttl 30d`, `just list-tokens` and `just revoke-token --label alice`.
 
@@ -82,11 +82,11 @@ Two resources help clients write queries: `graph://schema` describes the labels,
 |---|---|---|
 | Graph database | All tools | No |
 | Zones table | Privacy scrub | 60 seconds |
-| Ledger table | Trips marked hidden | 60 seconds |
+| Ledger table | Hidden trips, and trips held until they end | 60 seconds |
 | SSM `/wos/tokens` | Tiers | 5 minutes |
 | Assets bucket | Presigned links | No |
 
-If zones or hidden trips cannot be loaded, the call fails and returns no data.
+If zones or the hidden and held trips cannot be loaded, the call fails and returns no data.
 
 ### Privacy scrub
 
@@ -103,9 +103,16 @@ If zones or hidden trips cannot be loaded, the call fails and returns no data.
 
 `where_at` fetches extra candidates and returns the nearest fix that still has coordinates.
 
-### Hidden trips
+### Hidden and held trips
 
-A trip taken down through the API has `visibility: hidden` in the ledger. [src/hiddenTrips.ts](src/hiddenTrips.ts) makes every tool answer for it as if the trip did not exist, and removes its data from `query_graph` results. Smoke-test events, labelled `:Synthetic`, are left out of `get_timeline` and `where_at`, and `query_graph` drops rows that carry their values, as it does for hidden trips.
+[src/hiddenTrips.ts](src/hiddenTrips.ts) finds both kinds with one ledger scan and makes every tool answer for such a trip as if it did not exist. It also removes the trip's data from `query_graph` results.
+
+| Trip | Ledger state | `public`, `friend` | `owner` |
+|---|---|---|---|
+| Hidden | `visibility: hidden`, set by a takedown through the API | Withheld | Withheld |
+| Held | Started with `publishWhileLive: false`, and neither ended nor released through `POST /v1/trips/{tripId}/publish` | Withheld | Visible |
+
+Smoke-test events, labelled `:Synthetic`, are left out of `get_timeline` and `where_at`, and `query_graph` drops rows that carry their values, as it does for hidden trips.
 
 ### Read-only enforcement
 
@@ -126,7 +133,7 @@ Set in [infra/lib/mcp-stack.ts](../../infra/lib/mcp-stack.ts). The rate limit an
 | `WOS_GRAPH_SECRET_ARN` | Secret with the AuraDB address and credentials |
 | `WOS_NEPTUNE_ENDPOINT` | Cluster endpoint, in `neptune` mode |
 | `WOS_ZONES_TABLE` | Privacy zones table |
-| `WOS_LEDGER_TABLE` | Ledger table, for hidden trips |
+| `WOS_LEDGER_TABLE` | Ledger table, for hidden and held trips |
 | `WOS_ASSETS_BUCKET` | Bucket that file links point to |
 | `WOS_TOKENS_PARAM` | SSM parameter with token hashes |
 | `WOS_MCP_PUBLIC` | `true` allows anonymous callers. Set by the CDK context value `mcpPublic`, default true |
@@ -140,4 +147,4 @@ Set in [infra/lib/mcp-stack.ts](../../infra/lib/mcp-stack.ts). The rate limit an
 npm test --workspace services/mcp
 ```
 
-[test/tools.int.test.ts](test/tools.int.test.ts) and [test/journey-july4.int.test.ts](test/journey-july4.int.test.ts) run against a Neo4j 5 container and need Docker or `WOS_GRAPH_URI`. The second sends events through the real API and graph-writer code, then queries the result with an MCP client. [src/scrub.ts](src/scrub.ts) must keep 100% branch coverage.
+[test/tools.int.test.ts](test/tools.int.test.ts) and [test/journey-july4.int.test.ts](test/journey-july4.int.test.ts) run against a Neo4j 5 container and need Docker or `WOS_GRAPH_URI`. The second sends events through the real API and graph-writer code, then queries the result with an MCP client. [test/hiddenTrips.int.test.ts](test/hiddenTrips.int.test.ts) runs the ledger scan for hidden and held trips against DynamoDB Local and needs Docker. [test/server-held.test.ts](test/server-held.test.ts) checks every tool's answer about a held trip at each tier. [src/scrub.ts](src/scrub.ts) must keep 100% branch coverage.

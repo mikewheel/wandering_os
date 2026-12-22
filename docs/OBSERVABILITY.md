@@ -20,13 +20,13 @@ CloudFormation adds a random suffix to each log group name, so search by prefix.
 | `uploads` | `WosApiStack-UploadsLogs` | `upload link issued`, `uploads failed` |
 | `consume` | `WosApiStack-ConsumeLogs` | `consume failed` |
 | `zones` | `WosApiStack-ZonesLogs` | `zones replaced`, `zones failed` |
-| `trips` | `WosApiStack-TripsLogs` | `publish triggered`, `publish debounced`, `hidden`, `trips failed` |
+| `trips` | `WosApiStack-TripsLogs` | `publish triggered`, with `holdReleased: true` when it released a held trip; `publish debounced`, `hidden`, `trips failed` |
 | `live` | `WosApiStack-LiveLogs` | `live start requested`, `live stop requested`, `live failed` |
 | `dependencies` | `WosApiStack-DependencyCheckLogs` | `dependencies ok`, or an error naming what failed |
 | `archiver` | `WosBusStack-ArchiverLogs` | `archived` |
 | `graph-writer` | `WosGraphStack-GraphWriterLogs` | `processed`, with `outcome` `graphed`, `duplicate`, or `ignored` for an event that was deleted |
-| `live-publisher` | `WosWebStack-LivePublisherLogs` | `regenerated`, `debounced`, `hidden`, `rebuild left pending`, `flush failed`. `trigger` is `kafka` for a rebuild started by events and `schedule` for one started by the one-minute schedule |
-| `publisher` | `WosWebStack-PublisherLogs` | `asset publish failed` |
+| `live-publisher` | `WosWebStack-LivePublisherLogs` | `regenerated`, `debounced`, `hidden`, `held`, `waiting for trip_start`, `rebuild left pending`, `flush failed`. `trigger` is `kafka` for a rebuild started by events and `schedule` for one started by the one-minute schedule |
+| `publisher` | `WosWebStack-PublisherLogs` | `asset publish failed`; `hidden` or `held` for a trip it took down instead of publishing |
 | `responder` | `WosBotStack-ResponderLogs` | `anthropic sign-in confirmed` or `anthropic sign-in failed` from the sign-in check, and `anthropic sign-in failed` from a job that failed on the sign-in; `job processed`, with `outcome` `replied`, `interviewed`, `no_gaps`, `capped` or `skipped_…` |
 | `mcp` | `WosMcpStack-McpLogs` | `mcp request`, `tool failed`, `query_graph rejected` |
 | Flink | `WosFlinkStack-MsfLogs` | Framework messages: job lifecycle, checkpoints, connector errors |
@@ -191,14 +191,17 @@ aws lambda invoke --function-name "$FN" /dev/stdout
    |---|---|
    | `debounced` | The last rebuild was under 45 seconds ago. The trip is marked pending, and `regenerated` with `trigger: "schedule"` follows within about two minutes |
    | `hidden` | The trip was unpublished |
+   | `held` | The trip started with "Publish while live" off and has not ended. The `trip_end` batch publishes it |
+   | `waiting for trip_start` | The trip has no page, and its `trip_start` has not reached the server. The `trip_start` batch builds the first page with every event before it. Look for the `trip_start` in the app's Outbox |
    | `rebuild left pending` | Two rebuilds of the page overlapped. The schedule rebuilds it again within about two minutes |
    | `flush failed` | A scheduled rebuild threw; see [Scheduled rebuilds keep failing](#scheduled-rebuilds-keep-failing) |
    | `Invoke Error`, `Task timed out` | Lambda's lines for a run that threw or ran out of time. For a tick, see [Scheduled rebuilds keep failing](#scheduled-rebuilds-keep-failing). A Kafka batch that keeps failing also leaves a record in the [dead-letter queue](#dead-letter-queue) |
 
 2. With no such lines, check that the graph-writer logged `processed` for the event. The live-publisher sees an event only after the graph-writer has stored it.
 3. Read the ledger row `pk=TRIP#<tripId>`, `sk=PUBLISH`. `lastPublishedAt` is the last rebuild, `pendingSince` is set while a rebuild is due, and `retryAt` is the earliest time of the next scheduled attempt.
-4. Allow for caching: CloudFront keeps `data.json` for 30 seconds and images for up to a year.
-5. Rebuild the page with `just publish --trip <tripId>`.
+4. Read the row `sk=STATE` of the same trip. `visibility: hidden` means the trip was unpublished. `publishWhileLive: false` with neither `endedAt` nor `holdReleasedAt` means it is held until it ends, and `POST /v1/trips/<tripId>/publish` releases it.
+5. Allow for caching: CloudFront keeps `data.json` for 30 seconds and images for up to a year.
+6. Rebuild the page with `just publish --trip <tripId>`.
 
 ### Scheduled rebuilds keep failing
 

@@ -86,7 +86,7 @@ The trip id is the Kafka message key, so a trip's events stay in order on one pa
      -[:COVERS]---> (:Day {date:"2026-07-11"}) <-[:ON]- (the event)
   ```
 
-- **Live-publisher:** writes the trip page. `trip_start` and `trip_end` skip its 45-second debounce. Another event that arrives inside the 45 seconds marks the trip pending, and a one-minute schedule rebuilds the page.
+- **Live-publisher:** writes the trip page. `trip_start` and `trip_end` skip its 45-second debounce. Another event that arrives inside the 45 seconds marks the trip pending, and a one-minute schedule rebuilds the page. Had the trip started with "Publish while live" off, the page would wait for `trip_end`.
 
 The event's ledger row afterwards:
 
@@ -330,7 +330,7 @@ Unless noted, the producer is the iOS app, and the archiver, graph-writer and li
 | `sensor_snapshot` | `:Sensor` | no | |
 | `bluetooth` | `:Bluetooth` | no | |
 | `llm_exchange` | `:Llm` | no | On-device AI chat. Kept off pages because it is private thinking; readable through MCP |
-| `trip_start` | `:Marker` | yes | Creates the trip |
+| `trip_start` | `:Marker` | yes | Creates the trip. `meta.publishWhileLive: false` holds the trip's page until `trip_end` |
 | `trip_end` | `:Marker` | yes | Archives the trip. The app stops location tracking and sends the last fixes before it |
 | `trip_summary` | `:Marker` | yes | Sets the trip's summary |
 | `trip_pause`, `trip_resume` | `:Marker` | yes | Location tracking stops in between. The bot treats a paused span as intentional silence, and Flink ends a stay at the pause |
@@ -380,7 +380,7 @@ Every event node has `:Event`, the label from the table above, and any of these:
 | Key (`pk` / `sk`) | Contents |
 |---|---|
 | `EV#<eventId>` / `META` | One event's progress |
-| `TRIP#<tripId>` / `STATE` | Name, dates, `status`, `visibility`, the last and first event of each chain, and counts per label |
+| `TRIP#<tripId>` / `STATE` | Name, dates, `status`, `visibility`, the last and first event of each chain, and counts per label. `publishWhileLive: false` from a `trip_start` sent with the switch off, and `holdReleasedAt` once the owner released that hold |
 | `TRIP#<tripId>` / `PUBLISH` | The live-publisher's marker for the trip page: last publish time, latest Flink statistics, the end time once `trip_end` was seen, and the pending mark |
 | `REV#<tripId>` / `<eventId>` | The merged edits and deletes of one event: `text`, `editedAt`, `deletedAt`, and `fixT`, the capture time of a deleted event with coordinates. `REV#UNTRIPPED` for events outside a trip |
 | `ACTIVE` / `TRIP` | The trip given to v0.1.0 uploads, which carry no trip id |
@@ -464,4 +464,5 @@ A zone is a circle, an optional polygon that replaces the circle, and an optiona
 | Device metadata (`meta.device`) | Kept in Kafka and S3 only. Graph properties come from an allowlist, and page schemas reject unknown keys |
 | Deleted events | The ledger's `REV#` rows, read on every publish, and removal from the graph, which MCP reads. Stays around a deleted event with coordinates go with it |
 | Hidden trips | `visibility: "hidden"` on the trip's ledger row. Publishers refuse to write the trip, and MCP behaves as if it did not exist |
+| Held trips | `publishWhileLive: false` on the trip's ledger row, with no `endedAt` and no `holdReleasedAt`. Publishers refuse to write the trip until it ends or is released, and MCP behaves as if it did not exist for every caller but the owner |
 | Bot replies | Zone coordinates are removed from the prompt, and the bot is told not to repeat raw coordinates |
