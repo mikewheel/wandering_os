@@ -96,7 +96,9 @@ Begin each of steps 3 to 5 with the application stopped (`READY`), and leave the
 2. Merge once `flink-ci` and `backend-ci` pass.
 3. `gh workflow run backend-deploy.yml --ref main`. Afterwards the first command of step 1 prints `READY` and `FLINK-2_3`.
 4. `gh workflow run flink-deploy.yml --ref main`. Its log prints the new `CodeMD5`.
-5. `gh workflow run flink-live-smoke.yml --ref main`, about $0.05. It starts the job from the newest snapshot, reads `numRestarts` and stops the job with a snapshot. The log line `numRestarts(recent max)=` should show `0` or `0.0`. `None` means CloudWatch had no datapoint, so the restart check did not run. If the application was not `READY`, the smoke logs `aborting untouched` and passes without starting the job.
+5. `gh workflow run flink-live-smoke.yml --ref main`, about $0.05. It starts the job from the newest snapshot, reads `numRestarts` and stops the job with a snapshot. If the application was not `READY`, the smoke logs `aborting untouched` and passes without starting the job. Otherwise check:
+   - The smoke's log line `numRestarts(recent max)=` shows `0` or `0.0`. `None` means CloudWatch had no datapoint, so the restart check did not run.
+   - In the log group `WosFlinkStack-MsfLogs…`, no line from that start contains `Skipping savepoint state for operator`. The job starts with `AllowNonRestoredState`, so Flink drops snapshot state that matches no operator and logs only that line.
 6. The next trip shows whether stays and live statistics appear. To see them sooner: `just live-up`, `just replay --trip <id>` for a short past trip, look at that trip's page, then `just live-down`.
 
 ### Rollback
@@ -122,7 +124,7 @@ After a downgrade, Managed Flink restores state only from a snapshot taken with 
 
 ### Risks
 
-- The job has not run on Managed Flink 2.3. On a local 2.3.0 cluster the job runs, and a savepoint from 1.20 restores with its open stays and trip totals. The first `backend-deploy` shows whether CloudFormation accepts `FLINK-2_3`; a rejection rolls the stack back and leaves the application as it was. The first live smoke shows whether a real 1.20 snapshot restores and whether the job starts under Managed Flink's rules for job configuration.
+- The job has not run on Managed Flink 2.3. On a local 2.3.0 cluster the job runs, and a savepoint from 1.20 restores with its open stays and trip totals. The first `backend-deploy` shows whether CloudFormation accepts `FLINK-2_3`; a rejection rolls the stack back and leaves the application as it was. The first live smoke shows whether the job starts under Managed Flink's rules for job configuration, and the application log of that start shows whether a real 1.20 snapshot restores into every operator.
 - Whether Managed Flink 2.3 publishes `numRestarts` at the application metrics level the stack sets is unverified. If it does not, the smoke test logs `None`, and only the graceful stop at its end catches a crash loop.
 - AWS documents a way back through CloudFormation with the earlier runtime, the earlier code and a snapshot from before the upgrade. That path is untested.
 - The deploy role can describe, update, start and stop the application and list its snapshots. It cannot delete a snapshot or call `RollbackApplication`. Rolling back needs neither.
