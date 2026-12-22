@@ -104,10 +104,54 @@ describe('readConfig api base (owner mode)', () => {
     expect(readConfig('', { PROD: false }).apiBase).toBe('')
   })
 
-  it('?api= still wins over the production default', () => {
-    expect(readConfig('?api=https://api.example.com', { PROD: true }).apiBase).toBe(
+  it('?api= in a development build takes any address', () => {
+    expect(readConfig('?api=https://api.example.com', { PROD: false }).apiBase).toBe(
       'https://api.example.com',
     )
+    expect(readConfig('?api=http://127.0.0.1:9', {}).apiBase).toBe('http://127.0.0.1:9')
+  })
+
+  it('?api= in a production build takes a path on the page’s own origin', () => {
+    expect(readConfig('?api=/mock-api', { PROD: true }).apiBase).toBe('/mock-api')
+    expect(readConfig('?api=/mock-api/', { PROD: true }).apiBase).toBe('/mock-api/')
+    expect(readConfig('?api=mock-api', { PROD: true }).apiBase).toBe('/mock-api')
+  })
+
+  it('?api= in a production build takes an address on the origin of the build’s own API', () => {
+    expect(readConfig(`?api=${DEFAULT_API_BASE}/`, { PROD: true }).apiBase).toBe(`${DEFAULT_API_BASE}/`)
+    expect(
+      readConfig('?api=https://staging.example.com/v1', {
+        PROD: true,
+        VITE_API_BASE: 'https://staging.example.com',
+      }).apiBase,
+    ).toBe('https://staging.example.com/v1')
+  })
+
+  it('?api= in a production build that names another origin leaves owner mode without an API', () => {
+    // Owner requests carry the owner token as a bearer header.
+    for (const value of [
+      'https://api.attacker.example',
+      'http://api.travel.michaelwheeler.ai',
+      '//api.attacker.example',
+      '/\\api.attacker.example',
+      '\\\\api.attacker.example',
+      '/\t/api.attacker.example',
+      ' //api.attacker.example',
+      'javascript:alert(1)',
+    ]) {
+      expect(readConfig(`?api=${encodeURIComponent(value)}`, { PROD: true }).apiBase, value).toBe('')
+    }
+    expect(
+      readConfig('?api=https://api.travel.michaelwheeler.ai', {
+        PROD: true,
+        VITE_API_BASE: 'https://staging.example.com',
+      }).apiBase,
+    ).toBe('')
+  })
+
+  it('an empty ?api= turns owner requests off in any build', () => {
+    expect(readConfig('?api=', { PROD: true }).apiBase).toBe('')
+    expect(readConfig('?api=', { PROD: false }).apiBase).toBe('')
   })
 
   it('VITE_API_BASE still wins over the production default', () => {

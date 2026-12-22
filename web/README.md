@@ -159,7 +159,7 @@ The URL parameter wins, then the build-time variable, then the default.
 |---|---|---|---|
 | `trip` | | Folder that holds the trip's `data.json`, relative to the site root. A value containing `..`, `:` or `//` loads `fixtures/sf-archived`. | none (atlas) |
 | `style` | `VITE_MAP_STYLE` | Map style: `liberty`, `bright`, `positron`, `dark`, `fiord`, `osm`, or a style URL | The last one picked on the map, then `liberty` |
-| `api` | `VITE_API_BASE` | API used by owner mode | `https://api.travel.michaelwheeler.ai` in builds, empty in `npm run dev` |
+| `api` | `VITE_API_BASE` | API used by owner mode. A production build takes the parameter only as a path on the site's own origin, such as `/mock-api`, or as an address on the origin of its own API, since owner requests carry the owner token. Any other value leaves owner mode without an API. | `https://api.travel.michaelwheeler.ai` in builds, empty in `npm run dev` |
 | `mcp` | `VITE_MCP_URL` | MCP address shown in the footer | `<this site>/mcp` |
 
 With an empty API address, owner actions show an error. Pass `?api=<base URL>` to try them in development.

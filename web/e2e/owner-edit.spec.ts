@@ -310,6 +310,26 @@ test('owner mode: Rename trip on the first card renames the page', async ({ page
   ])
 })
 
+test('owner mode sends nothing to an API that a link names on another origin', async ({ page }) => {
+  // The preview serves a production build, which takes ?api= only on its own origins.
+  const elsewhere: string[] = []
+  await page.route('https://api.attacker.example/**', (route) => {
+    elsewhere.push(route.request().url())
+    return route.abort()
+  })
+  await openCard(page, 3, '/?trip=fixtures/sf-archived&api=https://api.attacker.example&token=owner-secret')
+
+  await page.getByRole('button', { name: 'Edit note' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Edit note' })
+  await dialog.getByRole('textbox', { name: 'Note' }).fill('A different note')
+  await dialog.getByRole('button', { name: 'Save' }).click()
+
+  await expect(dialog.getByRole('alert')).toHaveText(
+    'No API endpoint configured — set VITE_API_BASE (or ?api=) to enable this.',
+  )
+  expect(elsewhere).toEqual([])
+})
+
 test('a reader without the owner token sees no owner controls', async ({ page }) => {
   await openCard(page, 2, '/?trip=fixtures/sf-archived')
   await expect(page.getByRole('group', { name: 'Owner actions' })).toHaveCount(0)

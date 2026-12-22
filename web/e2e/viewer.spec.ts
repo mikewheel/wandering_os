@@ -93,8 +93,10 @@ test('staleness banner renders for a stale live fixture', async ({ page }) => {
 })
 
 test('owner mode: token unlocks insert-here; the dev-mode POST failure is visible', async ({ page }) => {
-  // Point apiBase at a dead port so the real fetch path fails loudly.
-  await page.goto('/?trip=fixtures/sf-archived&api=http://127.0.0.1:9')
+  // Point apiBase at a path on this origin whose connections are refused, so
+  // the real fetch path fails loudly. A production build takes no other origin.
+  await page.route('**/unreachable-api/**', (route) => route.abort('connectionrefused'))
+  await page.goto('/?trip=fixtures/sf-archived&api=/unreachable-api')
 
   // No affordances before the token.
   await expect(page.getByRole('button', { name: /insert here/i })).toHaveCount(0)
