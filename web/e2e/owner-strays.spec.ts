@@ -1,4 +1,4 @@
-import type { Page } from '@playwright/test'
+import type { Locator, Page } from '@playwright/test'
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -83,6 +83,32 @@ const rowOf = (page: Page, text: string) => straysPanel(page).getByRole('listite
  */
 const readsEnvelopes = (browserName: string) => browserName === 'chromium'
 
+/** Opens the photo's popup from its row, and waits for its thumbnail and the owner's buttons. */
+async function openPhotoPopup(page: Page): Promise<Locator> {
+  await rowOf(page, PHOTO.text!).getByRole('button', { name: new RegExp(PHOTO.text!) }).click()
+  const popup = page.locator('.atlas-popup')
+  await expect(popup).toContainText(PHOTO.text!)
+  await expect(popup.getByRole('button', { name: 'Edit caption' })).toBeVisible()
+  await expect(popup.locator('.atlas-popup-thumb')).toHaveJSProperty('complete', true)
+  return popup
+}
+
+/**
+ * Whether `part` of the popup lies within the map. The map eases to the
+ * stray, as far below its centre as the popup above it needs to fit, or, in a
+ * map shorter than the popup, as the owner's buttons at its bottom need.
+ */
+async function inMap(page: Page, part: Locator): Promise<boolean> {
+  const map = (await page.getByRole('region', { name: 'Atlas map' }).boundingBox())!
+  const box = (await part.boundingBox())!
+  return (
+    box.x >= map.x &&
+    box.x + box.width <= map.x + map.width &&
+    box.y >= map.y &&
+    box.y + box.height <= map.y + map.height
+  )
+}
+
 test('the owner edits a long stray from the homepage, starting from its whole text', async ({
   page,
   browserName,
@@ -127,11 +153,8 @@ test('the owner deletes a stray from its map popup, after a confirmation', async
   const markers = page.locator('.atlas-stray-marker')
   await expect(markers).toHaveCount(atlas.strays.filter((s) => s.coords !== null).length)
 
-  // Opened from its row, which centres the map on it.
-  await rowOf(page, PHOTO.text!).getByRole('button', { name: new RegExp(PHOTO.text!) }).click()
-  const popup = page.locator('.atlas-popup')
-  await expect(popup).toContainText(PHOTO.text!)
-  await expect(popup.getByRole('button', { name: 'Edit caption' })).toBeVisible()
+  const popup = await openPhotoPopup(page)
+  await expect.poll(() => inMap(page, popup)).toBe(true)
   await popup.getByRole('button', { name: 'Delete photo' }).click()
 
   const dialog = page.getByRole('alertdialog', { name: 'Delete this photo?' })
@@ -175,6 +198,21 @@ test.describe('on a phone', () => {
     await expect(buttons.first()).toBeVisible()
     for (const button of await buttons.all()) {
       await button.scrollIntoViewIfNeeded()
+      const box = (await button.boundingBox())!
+      expect(box.height).toBeGreaterThanOrEqual(44)
+      expect(box.x).toBeGreaterThanOrEqual(0)
+      expect(box.x + box.width).toBeLessThanOrEqual(375)
+    }
+  })
+
+  test("a stray's popup keeps its owner buttons in the map, 44 px high", async ({ page }) => {
+    await mockSiteAndApi(page)
+    await page.goto(OWNER_URL)
+
+    const popup = await openPhotoPopup(page)
+    const owner = popup.getByRole('group', { name: 'Owner actions' })
+    await expect.poll(() => inMap(page, owner)).toBe(true)
+    for (const button of await owner.getByRole('button').all()) {
       const box = (await button.boundingBox())!
       expect(box.height).toBeGreaterThanOrEqual(44)
       expect(box.x).toBeGreaterThanOrEqual(0)

@@ -179,6 +179,22 @@ export function refreshStrayPopup(root: HTMLElement, stray: AtlasStrayEntry): vo
 const strayMarkerLabel = (stray: AtlasStrayEntry): string =>
   `Stray ${typeLabel(stray.type).toLowerCase()}${stray.text ? `: ${stray.text.slice(0, 80)}` : ''}`
 
+/** A stray popup's distance above its stray, and the room it keeps from the map's edges, in px. */
+const POPUP_OFFSET = 14
+const POPUP_MARGIN = 10
+
+/**
+ * How far below the map's centre a stray goes so that its popup, above it,
+ * fits in the map. The stray stays at least POPUP_MARGIN above the map's
+ * bottom edge, so a popup taller than the map loses its top, and the owner's
+ * buttons at its bottom stay in view.
+ */
+function popupShift(map: MLMap, popup: maplibregl.Popup): number {
+  const mapHeight = map.getContainer().clientHeight
+  const needed = popup.getElement().offsetHeight + POPUP_OFFSET + POPUP_MARGIN - mapHeight / 2
+  return Math.max(0, Math.min(needed, mapHeight / 2 - POPUP_MARGIN))
+}
+
 interface AtlasMapProps {
   atlas: AtlasData
   source: AtlasSource
@@ -208,6 +224,8 @@ function AtlasMap({
   const popupRef = useRef<maplibregl.Popup | null>(null)
   // The stray the open popup shows, and the popup's content.
   const popupShownRef = useRef<{ stray: AtlasStrayEntry; root: HTMLElement } | null>(null)
+  // Watches the open popup's size, to keep it in the map.
+  const popupSizeRef = useRef<ResizeObserver | null>(null)
   const onPopupRef = useRef(onPopup)
   onPopupRef.current = onPopup
   const atlasRef = useRef(atlas)
@@ -303,24 +321,42 @@ function AtlasMap({
 
     openStrayRef.current = (stray) => {
       if (!stray.coords) return
+      const coords = stray.coords
       let popup = popupRef.current
       if (!popup) {
-        popup = new maplibregl.Popup({ closeButton: true, offset: 14, maxWidth: '280px', className: 'atlas-popup' })
+        popup = new maplibregl.Popup({
+          anchor: 'bottom',
+          closeButton: true,
+          offset: POPUP_OFFSET,
+          maxWidth: '280px',
+          className: 'atlas-popup',
+        })
         popup.on('close', () => {
+          popupSizeRef.current?.disconnect()
+          popupSizeRef.current = null
           popupShownRef.current = null
           onPopupRef.current(null)
         })
         popupRef.current = popup
       }
+      const shown = popup
       const root = strayPopupContent(stray, assetBase)
       // addTo first closes a popup that is open, which reports it closed.
-      popup.setLngLat(stray.coords).setDOMContent(root).addTo(map)
+      shown.setLngLat(coords).setDOMContent(root).addTo(map)
       popupShownRef.current = { stray, root }
       onPopupRef.current({ eventId: stray.eventId, slot: root.querySelector<HTMLElement>('.atlas-popup-owner')! })
-      map.easeTo({ center: stray.coords, duration: 450 })
+      // The map eases to the stray, placing it as far below the centre as the
+      // popup above it needs, and eases again each time the popup changes
+      // size: its thumbnail loads, the owner's buttons arrive, an edit
+      // changes its text.
+      const fit = () => map.easeTo({ center: coords, offset: [0, popupShift(map, shown)], duration: 450 })
+      fit()
+      popupSizeRef.current = new ResizeObserver(fit)
+      popupSizeRef.current.observe(root)
     }
 
     return () => {
+      popupSizeRef.current?.disconnect()
       openStrayRef.current = null
       delete (window as unknown as { __wos?: unknown }).__wos
       markersRef.current.clear()

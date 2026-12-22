@@ -79,7 +79,7 @@ In `styles.css` the list takes the `owner` area of the atlas grid, under the map
 
 With a token and an API base, `AtlasView` renders `StrayOwnerActions` ([components/StrayOwner.tsx](components/StrayOwner.tsx)) under each stray's row, and in the popup of the stray whose popup is open.
 
-1. `strayPopupContent` ends the popup with an empty `.atlas-popup-owner` element. `AtlasMap` reports the open popup's stray and that element through `onPopup`, and `AtlasView` renders the stray's buttons into it with a portal.
+1. `strayPopupContent` ends the popup with an empty `.atlas-popup-owner` element. `AtlasMap` reports the open popup's stray and that element through `onPopup`, and `AtlasView` renders the stray's buttons into it with a portal. The popup opens above its stray, and `AtlasMap` eases the map to put the stray as far below the centre as the popup needs to fit (`popupShift`), again each time a `ResizeObserver` sees the popup change size. In a map shorter than the popup, the popup's top is cut off and its buttons stay in view.
 2. Edit asks `requestEvent` ([lib/owner.ts](lib/owner.ts)) for `GET /v1/events/<id>` and opens `StrayEditDialog` on the answer's text. Delete opens `DeleteEventDialog` with `tripId={null}`.
 3. `AtlasView` keeps the accepted changes (`recordChange`) and renders `applyStrayChanges` from [lib/strayChanges.ts](lib/strayChanges.ts) over the fetched atlas, for the list, the count, the markers and the popup. An edit changes the open popup's text in place (`refreshStrayPopup`), which keeps its player and its buttons, and a delete closes it.
 4. Each poll of the atlas keeps the changes it does not show yet (`pendingStrayChanges`).

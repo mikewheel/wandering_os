@@ -192,6 +192,7 @@ With a token stored and an API address, each stray in the homepage's "Stray capt
 - The atlas keeps a 200-character excerpt of a stray's text, so **Edit** first asks `GET /v1/events/<id>` for the whole text and starts the editor from it. While the request is out the button reads "Loading…". When it fails, the editor stays closed and the line under the buttons says why, such as "Loading the text failed: not archived yet. Try again in a minute." for a stray the archiver has not stored yet.
 - **Delete** asks in a confirmation and sends an `event_delete`.
 - Both send `tripId: null`, and the API files the change under the stray.
+- A stray's popup opens above the stray, and the map eases to put the stray as low as the popup needs to fit. In a map shorter than the popup, as on a small phone, the popup's top is cut off and the buttons at its bottom stay in view.
 - An accepted edit shows at once in the row, the popup and the marker's label, as the atlas would show it: the first 200 characters, or the type's name for an empty text. A deleted stray leaves the list, the map and the count, and focus moves to the "Stray captures" heading, under which a line says the public homepage drops it within two minutes.
 - A change stays on the page until an atlas the page reads shows it ([src/lib/strayChanges.ts](src/lib/strayChanges.ts)). The page reads the atlas again only while a trip on it is live.
 
