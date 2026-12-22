@@ -54,6 +54,13 @@ describe('sanitizeTripPath', () => {
       'trips/some\ttrip',
       'trips/some\u0000trip',
       'trips/some\u007ftrip',
+      // At either end, trim() removes a tab, a line break, a vertical tab or
+      // a form feed before the URL parser sees it.
+      '\ttrips/some-trip',
+      'trips/some-trip\n',
+      '\rtrips/some-trip',
+      'trips/some-trip\u000b',
+      '\ftrips/some-trip',
       '%2F%2Fevil.example',
       '%2f%2fevil.example',
       '%5C%5Cevil.example',
