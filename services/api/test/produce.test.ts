@@ -1104,7 +1104,17 @@ describe('log lines and the request id (docs/OBSERVABILITY.md)', () => {
 
   const SECRET_KEYS =
     /^(authorization|token|bearer|headers|body|text|meta|metadata|device|idfv|sourceip|ip|useragent|lat|lon|latitude|longitude|alt|altitude)$/i
-  const SECRET_VALUES = [OWNER, FRIEND, 'bearer', IP, AGENT, 'D1A2B3C4-E5F6', 'Moscone', '37.78', '-122.40']
+  /** Every text value under metadata.device in the v0.1.0 fixtures sent below: model, OS, app version, … */
+  const DEVICE_VALUES = ['legacy-note.json', 'legacy-location.json', 'legacy-photo.json'].flatMap(
+    (name) => {
+      const fixture = JSON.parse(readFixture(name)) as { metadata: { device: object } }
+      return Object.values(fixture.metadata.device).filter((v): v is string => typeof v === 'string')
+    },
+  )
+  const SECRET_VALUES = [
+    ...[OWNER, FRIEND, 'bearer', IP, AGENT, 'D1A2B3C4-E5F6', 'Moscone', '37.78', '-122.40'],
+    ...DEVICE_VALUES,
+  ]
 
   /** Every way a line can carry something the logs must not hold. */
   const leaks = (value: unknown, path = ''): string[] => {
@@ -1127,12 +1137,15 @@ describe('log lines and the request id (docs/OBSERVABILITY.md)', () => {
     return []
   }
 
-  it('the privacy check catches a token-shaped field, a coordinate field and nested metadata', () => {
+  it('the privacy check catches a token-shaped field, a coordinate field, device metadata and nested metadata', () => {
     const { lines, log } = capture()
     childLogger(log, { requestId: REQUEST_ID }).info('request', { auth: mintToken() })
     log.info('request', { position: 37.78392406041985 })
     log.info('request', { lat: 37 })
+    log.info('request', { model: 'iPhone13,3' })
+    log.info('request', { appVersion: '0.1.0 (7)' })
     log.info('request', { extra: { idfv: 'x' } })
+    expect(lines).toHaveLength(6)
     for (const line of lines) expect(leaks(line)).not.toEqual([])
   })
 
