@@ -49,7 +49,8 @@ final class VideoOptimizerTests: XCTestCase {
         let after = await MediaOrigin(videoAt: output)
         XCTAssertNil(after.place)
         let bytes = try Data(contentsOf: output)
-        XCTAssertNotNil(bytes.range(of: Data("covr".utf8)), "an iTunes covr item, which the publisher reads as the poster")
+        XCTAssertNotNil(bytes.range(of: Data("covr".utf8)),
+                        "an iTunes covr item, the form the publisher's media cleaner reads as a poster")
         try Self.assertNoTraces(in: output)
     }
 

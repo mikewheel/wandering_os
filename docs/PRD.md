@@ -230,7 +230,7 @@ Replace the fixed 2 s timer — at 2 s the cellular radio never sleeps, and radi
 - Garmin GLO 2 is MFi — when paired, CoreLocation fixes just get better system-wide; no code path needed.
 
 ### 4.4 Upload robustness
-1. **Compression default ON** (D-1), as the Media quality setting `Optimized / Original`. Optimized: photos become a long-edge 2048 px JPEG q≈0.8 (~1–2 MB); videos become a 1280×720 H.264 + AAC MP4 (`AVAssetExportPreset1280x720`, up to ~56 MB a minute) whose only metadata is the frame at 0.5 s as cover art, which the publisher uses as the poster. Original: photos at full resolution up to 50 MB, videos as recorded up to 250 MB (§3.1). Library picks keep their originals in Photos; captures made in the app are not saved there. Clips run up to 60 s (the camera stops; a longer library pick is refused), and voice notes stop at 30 min (~14 MB).
+1. **Compression default ON** (D-1), as the Media quality setting `Optimized / Original`. Optimized: photos become a long-edge 2048 px JPEG q≈0.8 (~1–2 MB); videos become a 1280×720 H.264 + AAC MP4 (`AVAssetExportPreset1280x720`, up to ~56 MB a minute) whose only metadata is the frame at 0.5 s as an iTunes `covr` cover-art item, the form the publisher's media cleaner reads as a poster. Original: photos at full resolution up to 50 MB, videos as recorded up to 250 MB (§3.1). Library picks keep their originals in Photos; captures made in the app are not saved there. Clips run up to 60 s (the camera stops; a longer library pick is refused), and voice notes stop at 30 min (~14 MB).
 2. Exponential backoff + jitter per event; `URLSession` background configuration for attachment sends.
 3. Wi-Fi-only toggle for attachments > 2 MB. An upload that began on Wi-Fi waits on cellular (`allowsExpensiveNetworkAccess = false`); once the file is uploaded, its event goes out on any network.
 4. Drain oldest-first within a trip (writer's fast path benefits; not required).
@@ -253,7 +253,7 @@ Creation paths:
 Enforcement is layered: (a) **client capture-drop** — fixes inside any zone without a decoy, or inside a decoy zone the server has not had for two minutes, are never queued (what never leaves the phone can't leak); content geotags (§4.10) ride the same filter at attach time, with one twist: the event still sends, only its coordinates are omitted — the content survives, the position doesn't; (b) publisher scrub; (c) MCP scrub; (d) live.json scrub. Sync: `PUT /v1/privacy-zones` (owner token) → DynamoDB `zones` table → client pulls on launch; server layers always use the server copy, so scrubbing is retroactive to fixes captured before a zone existed. Dropped fixes leave a route gap by design — the gap is the feature.
 
 ### 4.7 Blog tab (in-app mirror)
-New tab: WKWebView loading the trip's published URL — **byte-identical to what friends see, by construction.** Pull-to-refresh; LIVE badge when the active trip is live; owner token injected (query param on first load → viewer stores it) so owner mode (§9.4) works in-app. Its configuration sets `allowsInlineMediaPlayback`, so voice notes and videos play in their card (§9.5) instead of full screen. Requires connectivity; capture tabs remain the offline workhorse.
+New tab: WKWebView loading the trip's published URL — **byte-identical to what friends see, by construction.** Pull-to-refresh; LIVE badge when the active trip is live; owner token injected (query param on first load → viewer stores it) so owner mode (§9.4) works in-app. Its configuration sets `allowsInlineMediaPlayback`, so a video plays inside its card (§9.5) instead of full screen. Requires connectivity; capture tabs remain the offline workhorse.
 
 ### 4.8 Deploying to the device (`tools/flash.sh`)
 
@@ -272,7 +272,6 @@ The script itself — [`tools/flash.sh`](../tools/flash.sh) — is the source of
 - [ ] Ending a trip stops tracking; the `trip_end` arrives after the trip's last fixes and, outside a zone, carries the phone's position
 - [ ] A photo taken offline closes its screen at once and sends when the network returns
 - [ ] A one-minute video recorded with Optimized quality goes out as a 720p MP4 through an upload link, with progress in the Outbox, while the app is in the background; its event lands with the file at `assets/<eventId>/attachment.mp4`
-- [ ] A video on a trip page plays inside its card in the Blog tab
 
 ### 4.10 "Include Location" content geotags
 

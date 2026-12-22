@@ -1,8 +1,8 @@
 import AVFoundation
 
 /// The longest clip the app sends. A minute of 720p is at most about 56 MB,
-/// which keeps every clip playable on the pages and an upload over cellular
-/// to a few minutes. The camera stops recording there; a longer clip from
+/// under the 100 MB the publisher's media cleaner takes, and a few minutes of
+/// upload over cellular. The camera stops recording there; a longer clip from
 /// the library is refused when it is picked.
 enum VideoLength {
     static let maximum: TimeInterval = 60

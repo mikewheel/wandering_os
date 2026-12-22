@@ -4,8 +4,8 @@ import UIKit
 /// Video upload compression, the video side of the "Optimized" media quality
 /// (PRD §4.4): a 1280×720 H.264 and AAC MP4, which every browser plays, at up
 /// to about 56 MB a minute. The file holds the picture, the sound and one frame
-/// as cover art, which the publisher uses as the poster. The place, the device
-/// details and the capture date are left out.
+/// as cover art, the form the publisher's media cleaner turns into a poster.
+/// The place, the device details and the capture date are left out.
 enum VideoOptimizer {
     /// Where the cover art comes from: half a second in, or the middle of a shorter clip.
     static let coverTime: TimeInterval = 0.5
@@ -14,8 +14,9 @@ enum VideoOptimizer {
     ///
     /// The file is written by the M4V writer, an MP4 marked `M4V ` and compatible
     /// with `isom` and `mp42`. On iOS only that writer stores cover art as an
-    /// iTunes `covr` item, the form the publisher reads; the plain MP4 writer
-    /// stores it as a `udta/thmb` box instead. `cover` makes the cover art.
+    /// iTunes `covr` item, the form the publisher's media cleaner reads; the
+    /// plain MP4 writer stores it as a `udta/thmb` box instead. `cover` makes
+    /// the cover art.
     static func optimized(from source: URL,
                           cover: (AVAsset) async throws -> AVMetadataItem? = coverArt(for:)) async throws -> URL {
         let asset = AVURLAsset(url: source)
