@@ -372,6 +372,7 @@ describe('publish while live (PRD §9.3)', () => {
 
   const ended = { endedAt: '2026-07-05T16:00:00.000Z' }
   const released = { holdReleasedAt: '2026-07-04T18:00:00.000Z' }
+  const deleted = { deletedAt: '2026-07-06T10:00:00.000Z' }
   it.each([
     [{ publishWhileLive: false }, true],
     [{ publishWhileLive: false, ...ended }, false],
@@ -398,6 +399,12 @@ describe('publish while live (PRD §9.3)', () => {
     [{ publishWhileLive: false, ...ended }, null],
     [{ visibility: 'hidden', publishWhileLive: false }, 'hidden'],
     [{ visibility: 'hidden', publishWhileLive: false, ...ended }, 'hidden'],
+    [{ ...deleted }, 'deleted'],
+    [{ ...deleted, visibility: 'hidden' }, 'deleted'],
+    [{ ...deleted, visibility: 'visible' }, 'deleted'],
+    [{ ...deleted, publishWhileLive: false }, 'deleted'],
+    [{ ...deleted, publishWhileLive: false, ...ended, ...released }, 'deleted'],
+    [{ deletedAt: null }, 'deleted'],
   ])('STATE %o is withheld from friends as %s', (state, expected) => {
     expect(withheldReason(state)).toBe(expected)
   })
@@ -413,6 +420,7 @@ describe('publish while live (PRD §9.3)', () => {
       })
     for (const state of [
       {},
+      { ...deleted },
       { visibility: 'hidden' },
       { publishWhileLive: false },
       { publishWhileLive: false, ...ended },

@@ -39,10 +39,11 @@ export interface WosMcpDeps {
   zones: ZoneSource
   /**
    * Takedown overlay (UNPUBLISH plan): the tripIds this caller may not see —
-   * trips hidden via `DELETE /v1/trips/{tripId}` for every tier, and for
-   * every tier but the owner trips held until they end (§9.3) and trips the
-   * ledger scan has no STATE row for (`hiddenTripsFor`). They must be
-   * indistinguishable from trips that never existed, on every tool.
+   * trips hidden via `DELETE /v1/trips/{tripId}` and trips removed by
+   * `trip_delete` for every tier, and for every tier but the owner trips held
+   * until they end (§9.3) and trips the ledger scan has no STATE row for
+   * (`hiddenTripsFor`). They must be indistinguishable from trips that never
+   * existed, on every tool.
    */
   hiddenTrips: HiddenTripSource
   presign: Presigner

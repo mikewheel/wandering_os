@@ -89,7 +89,7 @@ More example queries are in [docs/queries.md](../../docs/queries.md).
 |---|---|---|
 | Graph database | All tools | No |
 | Zones table | Privacy scrub | 60 seconds |
-| Ledger table | Hidden trips, trips held until they end, and the trips `public` and `friend` may see | 60 seconds |
+| Ledger table | Deleted and hidden trips, trips held until they end, and the trips `public` and `friend` may see | 60 seconds |
 | SSM `/wos/tokens` | Tiers | 5 minutes |
 | Assets bucket | Presigned links | No |
 
@@ -114,20 +114,21 @@ timeout must stay below that wait, so lengthen the cache only together with it.
 
 `where_at` fetches extra candidates and returns the nearest fix that still has coordinates.
 
-### Hidden and held trips
+### Deleted, hidden and held trips
 
 [src/hiddenTrips.ts](src/hiddenTrips.ts) finds these trips with one scan of the ledger's `STATE` rows. Every tool drops rows that carry the trip's id, alone or inside a Day key (`<tripId>#<date>`); the tools that take a trip or event id answer as for an unknown one, and `where_at` leaves the trip out of its search. `query_graph` also drops rows that carry a stored value of the trip, its events or its days, a `live` status included. For `public` and `friend`, `graph://stats` leaves out the trip's nodes and every edge that touches one.
 
 | Trip | Ledger state | `public`, `friend` | `owner` |
 |---|---|---|---|
+| Deleted | `deletedAt`, the tombstone a `trip_delete` writes, whatever else the row holds | Withheld | Withheld |
 | Hidden | `visibility: hidden`, set by a takedown through the API | Withheld | Withheld |
 | Held | Started with `publishWhileLive: false`, and neither ended nor released through `POST /v1/trips/{tripId}/publish` | Withheld | Visible |
 | Not started | No `startedAt`: the trip's events reached the graph before its `trip_start`, which can hold the trip | Withheld | Visible |
 | Unknown | No `STATE` row in the cached scan, such as a trip whose row the scan has not picked up yet | Withheld | Visible |
 
-`public` and `friend` see only the trips whose `STATE` row the scan shows as visible. The scan is cached for 60 seconds, so a new trip can take that long to reach them.
+`public` and `friend` see only the trips whose `STATE` row the scan shows as visible. The scan is cached for 60 seconds, so a new trip can take that long to reach them. A deleted trip is unknown to every tier within 60 seconds of its delete, and the graph-writer then removes it from the graph.
 
-`query_graph` compares stored values, so these reach the owner token from a hidden trip:
+`query_graph` compares stored values, so these reach the owner token from a hidden trip, and from a deleted trip until the graph-writer has removed it:
 
 - Values a query computes from stored ones, at whatever precision or form it keeps: `toString(g.lat)` gives a position exactly and `round(g.lat, 4)` to about 10 m, `g.t + 1` gives a time, and `toUpper(t.name)` and `split(e.text, ' ')` give the trip's name and a note's words.
 - Stored numbers other than `t`, `endT`, `lat` and `lon`, such as `alt`, `hAcc` and `durationMin`; low-entropy values such as `tz` and `type`; and edge properties such as `TRACK.meters` and `dtSec`.
@@ -156,7 +157,7 @@ Set in [infra/lib/mcp-stack.ts](../../infra/lib/mcp-stack.ts). The rate limit an
 | `WOS_GRAPH_SECRET_ARN` | Secret with the AuraDB address and credentials |
 | `WOS_NEPTUNE_ENDPOINT` | Cluster endpoint, in `neptune` mode |
 | `WOS_ZONES_TABLE` | Privacy zones table |
-| `WOS_LEDGER_TABLE` | Ledger table: hidden and held trips, and the trips `public` and `friend` may see |
+| `WOS_LEDGER_TABLE` | Ledger table: deleted, hidden and held trips, and the trips `public` and `friend` may see |
 | `WOS_ASSETS_BUCKET` | Bucket that file links point to |
 | `WOS_TOKENS_PARAM` | SSM parameter with token hashes |
 | `WOS_MCP_PUBLIC` | `true` allows anonymous callers. Set by the CDK context value `mcpPublic`, default true |
@@ -170,4 +171,4 @@ Set in [infra/lib/mcp-stack.ts](../../infra/lib/mcp-stack.ts). The rate limit an
 npm test --workspace services/mcp
 ```
 
-[test/tools.int.test.ts](test/tools.int.test.ts) and [test/journey-july4.int.test.ts](test/journey-july4.int.test.ts) run against a Neo4j 5 container and need Docker or `WOS_GRAPH_URI`. The second sends events through the real API and graph-writer code, then queries the result with an MCP client. [test/hiddenTrips.int.test.ts](test/hiddenTrips.int.test.ts) runs the ledger scan for hidden and held trips against DynamoDB Local and needs Docker. [test/server-held.test.ts](test/server-held.test.ts) checks every tool's answer about a held trip, and a trip the ledger scan does not know, at each tier. [test/server-roles.test.ts](test/server-roles.test.ts) checks which tools each tier can call, and [test/server-stats.test.ts](test/server-stats.test.ts) checks `graph://stats` at each tier. [src/scrub.ts](src/scrub.ts) must keep 100% branch coverage.
+[test/tools.int.test.ts](test/tools.int.test.ts) and [test/journey-july4.int.test.ts](test/journey-july4.int.test.ts) run against a Neo4j 5 container and need Docker or `WOS_GRAPH_URI`. The second sends events through the real API and graph-writer code, then queries the result with an MCP client. [test/hiddenTrips.int.test.ts](test/hiddenTrips.int.test.ts) runs the ledger scan for hidden, held and deleted trips against DynamoDB Local and needs Docker. [test/server-held.test.ts](test/server-held.test.ts) checks every tool's answer at each tier about a held trip and a trip the ledger scan does not know, and [test/server-deleted.test.ts](test/server-deleted.test.ts) about a deleted trip. [test/server-roles.test.ts](test/server-roles.test.ts) checks which tools each tier can call, and [test/server-stats.test.ts](test/server-stats.test.ts) checks `graph://stats` at each tier. [src/scrub.ts](src/scrub.ts) must keep 100% branch coverage.

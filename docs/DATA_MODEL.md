@@ -313,6 +313,22 @@ Captures stay editable, in the app and on the trip page in owner mode. An edit a
 
 Deleting the fix from 12:50 removes the lunch stay as well, because Flink computed the stay from that fix. The graph-writer writes the fix's capture time to its ledger row as `fixT`. A stay arriving later, from a running Flink job or a replay, is dropped when it encloses that time, and the publishers apply the same check.
 
+### Later: deleting the whole trip
+
+One event removes a trip and everything in it:
+
+```json
+{ "type": "trip_delete", "eventId": "f1b6…", "tripId": "9c2f4a71-…", "createdAt": "2026-07-20T09:02:44.310Z",
+  "text": null, "meta": {}, "…": "…" }
+```
+
+1. The API writes `deletedAt` and `visibility: "hidden"` to the trip's ledger row, then sends the event to Kafka. From then on the publishers withhold the trip with the reason `deleted`, and within a minute MCP answers every caller, the owner included, as for a trip that does not exist.
+2. The graph-writer removes the trip's events, days and stays, then the trip node.
+3. The live-publisher then takes the page down without waiting for its debounce, removes the trip from `trips/index.json` and `atlas/data.json`, and clears `/trips/9c2f4a71-…/*` from CloudFront.
+4. The archiver stores the event. The archive keeps the trip's events, and the assets bucket keeps its photos, voice notes and videos. A replay writes `deletedAt` again from the archived `trip_delete` and sends none of the trip's other events, so the trip stays deleted.
+
+An event of the trip that arrives afterwards, from a phone that was offline, goes to the archive and is ignored everywhere else.
+
 ## Reference
 
 ### Every event type
@@ -336,6 +352,7 @@ Unless noted, the producer is the iOS app, and the archiver, graph-writer and li
 | `trip_pause`, `trip_resume` | `:Marker` | yes | Location tracking stops in between. The bot treats a paused span as intentional silence, and Flink ends a stay at the pause |
 | `event_edit` | none | no | New text for an earlier event, named in `meta.targetEventId`. Sent by the app and by the website's owner mode |
 | `event_delete` | none | no | Removes an earlier event everywhere except the archive. Sent by the app and by the website's owner mode |
+| `trip_delete` | none | no | Removes a whole trip everywhere except the archive, along with the trip's events that arrive later |
 | `workout` | `:Workout` | yes | Reserved. Consumers handle it and the app does not send it |
 | `bot_reply` | `:Reply` | yes | Sent by the responder. Also written to the inbox |
 | `stay` | `:Stay` | in `stays` | Sent by Flink on `wos.derived.v1`. Not archived |
@@ -380,7 +397,7 @@ Every event node has `:Event`, the label from the table above, and any of these:
 | Key (`pk` / `sk`) | Contents |
 |---|---|
 | `EV#<eventId>` / `META` | One event's progress |
-| `TRIP#<tripId>` / `STATE` | Name, dates, `status`, `visibility`, the last and first event of each chain, and counts per label. `publishWhileLive: false` from a `trip_start` sent with the switch off, and `holdReleasedAt` once the owner released that hold |
+| `TRIP#<tripId>` / `STATE` | Name, dates, `status`, `visibility`, the last and first event of each chain, and counts per label. `publishWhileLive: false` from a `trip_start` sent with the switch off, `holdReleasedAt` once the owner released that hold, and `deletedAt` for a deleted trip |
 | `TRIP#<tripId>` / `PUBLISH` | The live-publisher's marker for the trip page: last publish time, latest Flink statistics, the end time once `trip_end` was seen, and the pending mark |
 | `REV#<tripId>` / `<eventId>` | The merged edits and deletes of one event: `text`, `editedAt`, `deletedAt`, and `fixT`, the capture time of a deleted event with coordinates. `REV#UNTRIPPED` for events outside a trip |
 | `ACTIVE` / `TRIP` | The trip given to v0.1.0 uploads, which carry no trip id |
@@ -468,5 +485,6 @@ A zone is a circle, an optional polygon that replaces the circle, and an optiona
 | Deleted events | The ledger's `REV#` rows, read on every publish, and removal from the graph, which MCP reads. Stays around a deleted event with coordinates go with it |
 | Hidden trips | `visibility: "hidden"` on the trip's ledger row. Publishers refuse to write the trip, and MCP answers as if it did not exist, except to an owner-token `query_graph` query that computes values, such as `toString(g.lat)`, which reads the trip's track, times, name and text (PRD §7.3) |
 | Held trips | `publishWhileLive: false` on the trip's ledger row, with no `endedAt` and no `holdReleasedAt`. Publishers refuse to write the trip until it ends or is released, and MCP answers every caller but the owner as if it did not exist, `graph://stats` included. Until a trip's `trip_start` is stored (`startedAt` on the row), the live-publisher builds no page for it and MCP treats it as held |
+| Deleted trips | `deletedAt` on the trip's ledger row, written with `visibility: "hidden"` before the `trip_delete` reaches Kafka. The shared rule reads it before the other fields: publishers refuse to write the trip, and MCP answers every caller as if it did not exist, except to an owner-token `query_graph` query that computes values before the graph-writer has removed the trip. The graph-writer removes the trip from the graph and ignores its later events, and a replay writes `deletedAt` again from the archive before it sends anything |
 | Trips without a ledger row | MCP answers every caller but the owner as if the trip did not exist until the ledger scan, cached for about a minute, has the trip's `STATE` row |
 | Bot replies | Zone coordinates are removed from the prompt, and the bot is told not to repeat raw coordinates |

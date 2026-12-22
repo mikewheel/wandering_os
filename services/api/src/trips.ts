@@ -78,7 +78,8 @@ export interface TripsDeps {
  * - `POST /v1/trips/{tripId}/publish` — clear the hidden flag (un-hide) and
  *   fire the final-pass publisher λ asynchronously (InvocationType Event; the
  *   sharp re-encode runs minutes and must not sit inside the 29 s API window).
- *   202-only feedback by design; the page refreshes on the next poll.
+ *   202-only feedback by design; the page refreshes on the next poll. A trip
+ *   removed by `trip_delete` (a `deletedAt` tombstone) answers 410.
  * - `DELETE /v1/trips/{tripId}` — takedown: set `visibility: 'hidden'` on the
  *   ledger TRIP#<id>/STATE overlay (durable outside the event stream, so it
  *   survives `just replay` like privacy zones), empty `trips/<id>/*` from the
@@ -90,7 +91,8 @@ export interface TripsDeps {
  * DELETE is a **web-visibility verb, not a trip-lifecycle verb** (owner
  * decision, 2026-07-06): hiding a live trip pulls the page but never emits
  * `trip_end` — capture continues to the archive and graph, and the hidden
- * URL hard-404s (no tombstone — a tombstone leaks that the trip existed).
+ * trip's files answer 403 like missing ones (no tombstone page — such a page
+ * leaks that the trip existed).
  * Hidden trips stay archived and re-publishable forever; hard erase is a
  * separate break-glass CLI, deliberately not this endpoint.
  */
@@ -109,6 +111,8 @@ export function createTripsHandler(deps: TripsDeps) {
     ).Item
 
   const publish = async (tripId: string, state: Record<string, unknown>): Promise<ApiResult> => {
+    // A trip_delete is final: nothing brings the page back.
+    if (state.deletedAt !== undefined) return error(410, 'this trip was deleted')
     const triggeredAt =
       typeof state.publishTriggeredAt === 'string' ? Date.parse(state.publishTriggeredAt) : NaN
     // The cooldown debounces redundant RENDERS only — never a hidden or held
@@ -131,16 +135,25 @@ export function createTripsHandler(deps: TripsDeps) {
     // taken-down page back. It also ends a hold (PRD §9.3), after which the
     // live-publisher keeps the page current like any other.
     const release = isHeld(state)
-    await deps.ddb.send(
-      new UpdateCommand({
-        TableName: deps.env.ledgerTable,
-        Key: { pk: `TRIP#${tripId}`, sk: 'STATE' },
-        UpdateExpression:
-          'SET visibility = :visible, publishTriggeredAt = :now' +
-          (release ? ', holdReleasedAt = if_not_exists(holdReleasedAt, :now)' : ''),
-        ExpressionAttributeValues: { ':visible': 'visible', ':now': now().toISOString() },
-      }),
-    )
+    try {
+      await deps.ddb.send(
+        new UpdateCommand({
+          TableName: deps.env.ledgerTable,
+          Key: { pk: `TRIP#${tripId}`, sk: 'STATE' },
+          UpdateExpression:
+            'SET visibility = :visible, publishTriggeredAt = :now' +
+            (release ? ', holdReleasedAt = if_not_exists(holdReleasedAt, :now)' : ''),
+          // a trip_delete that landed after the read above keeps the trip hidden
+          ConditionExpression: 'attribute_not_exists(deletedAt)',
+          ExpressionAttributeValues: { ':visible': 'visible', ':now': now().toISOString() },
+        }),
+      )
+    } catch (err) {
+      if ((err as Error).name === 'ConditionalCheckFailedException') {
+        return error(410, 'this trip was deleted')
+      }
+      throw err
+    }
 
     await deps.lambda.send(
       new InvokeCommand({

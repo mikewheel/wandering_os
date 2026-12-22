@@ -27,10 +27,10 @@ export interface HiddenTripSource {
 
 /**
  * Every trip with a STATE row in the ledger, and why the ledger withholds it
- * from friends: `hidden` (unpublished with `DELETE /v1/trips/{tripId}`) or
- * `held` (started with "Publish while live" off and not yet ended or
- * released, PRD §9.3, or with its `trip_start` not stored yet). `null` means
- * friends may see it.
+ * from friends: `deleted` (removed by a `trip_delete`), `hidden` (unpublished
+ * with `DELETE /v1/trips/{tripId}`) or `held` (started with "Publish while
+ * live" off and not yet ended or released, PRD §9.3, or with its `trip_start`
+ * not stored yet). `null` means friends may see it.
  */
 export interface WithheldTripSource {
   load(): Promise<Map<string, WithheldReason | null>>
@@ -123,11 +123,11 @@ export function cachedWithheldTripSource(
 /**
  * The trips one caller may not see. A held trip is withheld from friends and
  * anonymous callers only, so the owner's own AI client keeps working during
- * the trip. Every other reason, `hidden` and any reason the shared rule gains
- * later, withholds the trip from every tier, the owner included. Friends and
- * anonymous callers see only the trips whose STATE row the scan shows as
- * visible, so a trip with no row in the cached scan is withheld from them
- * too. An absent role counts as the least-privileged tier.
+ * the trip. Every other reason, `deleted`, `hidden` and any reason the shared
+ * rule gains later, withholds the trip from every tier, the owner included.
+ * Friends and anonymous callers see only the trips whose STATE row the scan
+ * shows as visible, so a trip with no row in the cached scan is withheld from
+ * them too. An absent role counts as the least-privileged tier.
  */
 export function hiddenTripsFor(
   role: WosRole | undefined,

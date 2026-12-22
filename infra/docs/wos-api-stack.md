@@ -10,12 +10,12 @@ Handlers are in [services/api/src](../../services/api/README.md).
 
 | Route | Lambda | What it does |
 | --- | --- | --- |
-| `POST /v1/produce` | `ProduceFn` | Validates one event or a batch, stores the attachment in S3, writes the ledger row, publishes to `wos.events.v1` |
+| `POST /v1/produce` | `ProduceFn` | Validates one event or a batch, stores the attachment in S3, writes the ledger row, publishes to `wos.events.v1`. A `trip_delete` also marks its trip deleted in the ledger before the event goes to Kafka |
 | `POST /v1/uploads` | `UploadsFn` | Returns a one-hour presigned S3 `PUT` link for one attachment, under `uploads/` in the assets bucket |
 | `GET /v1/consume` | `ConsumeFn` | Returns bot replies from the inbox table |
 | `GET`, `PUT /v1/privacy-zones` | `ZonesFn` | Reads or replaces the privacy zones |
 | `GET`, `POST /v1/live` | `LiveFn` | Reports, starts or stops the Flink application |
-| `POST /v1/trips/{tripId}/publish` | `TripsFn` | Unhides the trip and invokes the publisher asynchronously |
+| `POST /v1/trips/{tripId}/publish` | `TripsFn` | Unhides the trip and invokes the publisher asynchronously. Answers `410` for a trip removed by `trip_delete` |
 | `DELETE /v1/trips/{tripId}` | `TripsFn` | Hides the trip and removes its public files. The archive keeps its events. |
 | `GET /v1/health` | `HealthFn` | Returns the deployed git commit and the last dependency check |
 

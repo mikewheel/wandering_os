@@ -158,7 +158,7 @@ Friends and anonymous visitors never receive:
 - coordinates inside a privacy zone
 - device metadata
 - the original video and audio files, which can carry GPS data. Trip pages play a copy of each voice note and video without its metadata, and show a video's cover art re-encoded without EXIF
-- hidden trips and trips held until they end, which look the same as trips that do not exist. MCP withholds a trip the ledger has no row for in the same way
+- hidden and deleted trips, and trips held until they end, which look the same as trips that do not exist. MCP withholds a trip the ledger has no row for in the same way
 
 [DATA_MODEL.md](DATA_MODEL.md#privacy) shows where each rule is enforced.
 
@@ -166,7 +166,7 @@ Friends and anonymous visitors never receive:
 
 | Threat | Protection | Remaining risk |
 |---|---|---|
-| Stolen phone | Revoke the token by label; access ends within five minutes | Until then the holder can post events, read the inbox, and read or change privacy zones, including where they are |
+| Stolen phone | Revoke the token by label; access ends within five minutes | Until then the holder can post events, read the inbox, and read or change privacy zones, including where they are. A `trip_delete` from the holder takes a trip off every surface; the archive keeps it, and [UNPUBLISH_PLAN.md](UNPUBLISH_PLAN.md#deleting-and-erasing-a-trip) has the restore |
 | Leaked friend token | Read-only, filtered, revocable, and labelled in logs | None beyond the public tier, which has the same access |
 | Leaked Confluent key | Held in Secrets Manager and readable by few roles | The holder skips token checks: they can write events that every consumer trusts, and read retained ones. Kafka is reached over the public internet, so the key is its only protection. |
 | Hostile MCP client | Without the owner token the client gets no `query_graph`, so it sends no Cypher of its own. With it, write clauses are rejected by a filter and by the database's read transaction, `LIMIT 200` is added, and queries stop after 10 seconds. Results are filtered at every tier. | The client can read everything public, and use Lambda and AuraDB capacity within the WAF limit |

@@ -1,8 +1,8 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import { mockClient } from 'aws-sdk-client-mock'
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb'
-import { DynamoDBDocumentClient, UpdateCommand } from '@aws-sdk/lib-dynamodb'
-import { createDdbWriterLedger } from '../src/ledger.js'
+import { DynamoDBDocumentClient, GetCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb'
+import { createDdbWriterLedger, createMemoryWriterLedger } from '../src/ledger.js'
 
 const ddbMock = mockClient(DynamoDBDocumentClient)
 
@@ -93,5 +93,55 @@ describe('trip state writes', () => {
     const update = ddbMock.commandCalls(UpdateCommand)[0]!.args[0].input
     expect(update.UpdateExpression).toMatch(/^REMOVE lastEventId, /)
     expect(update.ExpressionAttributeValues).toBeUndefined()
+  })
+})
+
+describe('a deleted trip', () => {
+  it('reads the trip row strongly consistently, tombstone included', async () => {
+    ddbMock.on(GetCommand).resolves({
+      Item: {
+        pk: 'TRIP#trip-1',
+        sk: 'STATE',
+        tripId: 'trip-1',
+        name: 'Maine',
+        visibility: 'hidden',
+        deletedAt: '2026-08-13T15:00:00.000Z',
+      },
+    })
+    const state = await makeLedger().getTripState('trip-1')
+    expect(ddbMock.commandCalls(GetCommand)[0]!.args[0].input).toEqual({
+      TableName: 'wos-ledger',
+      Key: { pk: 'TRIP#trip-1', sk: 'STATE' },
+      ConsistentRead: true,
+    })
+    expect(state).toMatchObject({ tripId: 'trip-1', deletedAt: '2026-08-13T15:00:00.000Z' })
+  })
+
+  it('records the tombstone with the shared store: the first time kept, the trip hidden', async () => {
+    await makeLedger().recordTripDeleted('trip-1', '2026-08-13T15:00:00Z')
+    expect(ddbMock.commandCalls(UpdateCommand)[0]!.args[0].input).toEqual({
+      TableName: 'wos-ledger',
+      Key: { pk: 'TRIP#trip-1', sk: 'STATE' },
+      UpdateExpression:
+        'SET tripId = :tripId, deletedAt = if_not_exists(deletedAt, :at), visibility = :hidden',
+      ExpressionAttributeValues: {
+        ':tripId': 'trip-1',
+        ':at': '2026-08-13T15:00:00.000Z',
+        ':hidden': 'hidden',
+      },
+    })
+  })
+
+  it('the memory ledger keeps the first time too', async () => {
+    const ledger = createMemoryWriterLedger()
+    await ledger.updateTripState({ tripId: 'trip-1', name: 'Maine', lastEventId: 'e1' })
+    await ledger.recordTripDeleted('trip-1', '2026-08-13T15:00:00Z')
+    await ledger.recordTripDeleted('trip-1', '2026-08-14T15:00:00.000Z')
+    expect(await ledger.getTripState('trip-1')).toEqual({
+      tripId: 'trip-1',
+      name: 'Maine',
+      lastEventId: 'e1',
+      deletedAt: '2026-08-13T15:00:00.000Z',
+    })
   })
 })

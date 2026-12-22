@@ -1,7 +1,7 @@
 import { geoOf, isImported, stayEndOf, type CanonicalType, type Envelope } from '@wos/shared'
 
-/** Edits and deletes change another node and never become one. */
-type NodeType = Exclude<CanonicalType, 'event_edit' | 'event_delete'>
+/** Edits and deletes change other nodes and never become one. */
+type NodeType = Exclude<CanonicalType, 'event_edit' | 'event_delete' | 'trip_delete'>
 
 /** Modality labels (PRD §3.3). Video/Llm extend the table for the shipped app's extra types. */
 const MODALITY: Record<NodeType, string> = {
