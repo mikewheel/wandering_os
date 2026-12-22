@@ -51,13 +51,15 @@ Change the synth test first. It fails until the stack changes.
   - `flinkVersion = '2.3.0'`, the version `FLINK-2_3` runs, and `kafkaConnectorVersion = '5.1.0-2.3'`.
   - Delete the `compileJava` block that sets `options.release = 11`. Main code then compiles to Java 17 bytecode, like the tests.
   - Delete the `org.lz4:lz4-java` capability rule. kafka-clients 4.2.0, which the 2.3 connector brings, depends on the `at.yawk.lz4` fork that the rule picks, so nothing conflicts.
+  - `jacksonVersion = '2.22.4'`. The 2.3 connector brings Jackson 2.22.4, which Gradle picks over the 2.18.8 pin.
   - Rewrite the comments on the version pins and the Java target: Flink 2.3.0 for `FLINK-2_3`, the connector built for it, `aws-kinesisanalytics-runtime` 1.2.0 as listed for 2.3, and Java 17 on the runtime.
 - [flink/dev/docker-compose.yml](../../flink/dev/docker-compose.yml): `image: flink:2.3.0-scala_2.12-java17` for both Flink services, and the header comment.
 - [tools/bin/live-smoke.sh](../../tools/bin/live-smoke.sh): `fullRestarts` → `numRestarts` in the comment, the CloudWatch query and the log line. Flink 2 has no `fullRestarts`, and the script counts a missing datapoint as healthy, so the old name would never fail the check.
 - [infra/lib/ci-stack.ts](../../infra/lib/ci-stack.ts): the comment on the `FlinkLiveSmokeMetrics` statement names `fullRestarts`. The grant covers any metric, so only the comment changes.
-- [flink/README.md](../../flink/README.md): delete the gotcha "Main code compiles to Java 11 bytecode".
+- [flink/README.md](../../flink/README.md): delete the gotcha "Main code compiles to Java 11 bytecode", and name Flink 2.3.0 and Java 17 under "Build and test".
 - [infra/docs/wos-flink-stack.md](../../infra/docs/wos-flink-stack.md): runtime `FLINK-2_3`.
 - [stack-flink.mmd](../diagrams/src/stack-flink.mmd) and [delivery-ops.mmd](../diagrams/src/delivery-ops.mmd): `FLINK-2_3` and "Flink 2.3 (Java 17)". Re-render both SVGs and change the Lucid pages to match, as the `regenerate-diagrams` skill describes.
+- [.github/workflows/flink-ci.yml](../../.github/workflows/flink-ci.yml): `./gradlew test shadowJar`, so CI builds the JAR that `flink-deploy.yml` ships. The docs that name its command change with it: [DELIVERY.md](../DELIVERY.md), [TESTING.md](../TESTING.md), §13 of the [PRD](../PRD.md), [flink/README.md](../../flink/README.md), the [workflows README](../../.github/workflows/README.md), and the diagrams delivery-ci and test-map with their Lucid pages.
 
 `aws-kinesisanalytics-runtime` stays at 1.2.0, and `flink-ci.yml` and `flink-deploy.yml` already build with Java 17.
 
