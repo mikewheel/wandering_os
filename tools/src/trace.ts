@@ -310,6 +310,8 @@ export interface Trace {
   truncated?: boolean
   /** The error of an access-log query that failed, so access-log lines may be missing. */
   accessLogError?: string
+  /** The error of an invocation query that failed, so some invocations lack their duration or failure. */
+  invocationError?: string
 }
 
 /** A delay as +1.6 s, +29m02s, +13h46m or +2d05h. */
@@ -402,6 +404,7 @@ export function formatTrace(trace: Trace, nowMs: number): string[] {
   }
   if (trace.truncated) out.push(`note    the first ${MAX_LINES} lines; narrow the window with --since`)
   if (trace.accessLogError !== undefined) out.push(`note    could not read the access log: ${trace.accessLogError}`)
+  if (trace.invocationError !== undefined) out.push(`note    could not read the invocations: ${trace.invocationError}`)
   return out
 }
 
@@ -472,9 +475,15 @@ export async function trace(args: TraceArgs, ports: TracePorts): Promise<number>
   const lambdaIds = [
     ...new Set(lines.flatMap((line) => (line.invocation && UUID_RE.test(line.invocation) ? [line.invocation] : []))),
   ]
+  // A failed query ends the search with the rows found so far, as for the access log.
   const invocationRows: QueryRow[] = []
-  for (const chunk of chunksOf(lambdaIds)) {
-    invocationRows.push(...(await ports.runQuery(invocationQuery(chunk), startSec, endSec)))
+  let invocationError: string | undefined
+  try {
+    for (const chunk of chunksOf(lambdaIds)) {
+      invocationRows.push(...(await ports.runQuery(invocationQuery(chunk), startSec, endSec)))
+    }
+  } catch (err) {
+    invocationError = err instanceof Error ? err.message : String(err)
   }
 
   const result: Trace = {
@@ -485,6 +494,7 @@ export async function trace(args: TraceArgs, ports: TracePorts): Promise<number>
     invocations: parseInvocations(invocationRows),
     ...(named.length >= MAX_LINES ? { truncated: true } : {}),
     ...(access.error !== undefined ? { accessLogError: access.error } : {}),
+    ...(invocationError !== undefined ? { invocationError } : {}),
   }
   ports.print(args.json ? JSON.stringify(result, null, 2) : formatTrace(result, nowMs).join('\n'))
   return ledger || lines.length > 0 ? 0 : 1

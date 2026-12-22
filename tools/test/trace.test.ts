@@ -492,6 +492,8 @@ describe('trace', () => {
     /** What the access-log query throws */
     accessError?: Error
     reports?: QueryRow[]
+    /** What the invocation query throws */
+    reportError?: Error
   }) => {
     const printed: string[] = []
     const queries: { query: string; startSec: number; endSec: number }[] = []
@@ -500,7 +502,10 @@ describe('trace', () => {
       ...(options.withLedgerTable === false ? {} : { getLedgerRow }),
       runQuery: async (query, startSec, endSec) => {
         queries.push({ query, startSec, endSec })
-        if (query.includes('REPORT')) return options.reports ?? []
+        if (query.includes('REPORT')) {
+          if (options.reportError) throw options.reportError
+          return options.reports ?? []
+        }
         if (query.includes('HttpAccessLogs')) {
           if (options.accessError) throw options.accessError
           // the access-log lines of the requests the query names
@@ -625,6 +630,26 @@ describe('trace', () => {
     const parsed = JSON.parse(json.printed[0]!) as Trace
     expect(parsed.lines).toHaveLength(4)
     expect(parsed.accessLogError).toBe('No log groups were found for the query.')
+  })
+
+  it('prints the lines it found, and a note, when the invocation query fails', async () => {
+    const reportError = new Error('Query timed out')
+    const options = { ledger: ledgerRow, lines: produceRows(), reportError }
+
+    const text = fakePorts(options)
+    expect(await trace(parseArgs([EVENT_ID]), text.ports)).toBe(0)
+    const out = text.printed.join('\n').split('\n')
+    expect(out).toContain(
+      `2026-12-21 23:54:22.770    +3.3 s  graph-writer  processed  outcome=graphed tookMs=318 requestId=${REQUEST_ID}`,
+    )
+    expect(out.at(-1)).toBe('note    could not read the invocations: Query timed out')
+
+    const json = fakePorts(options)
+    expect(await trace(parseArgs([EVENT_ID, '--json']), json.ports)).toBe(0)
+    const parsed = JSON.parse(json.printed[0]!) as Trace
+    expect(parsed.lines).toHaveLength(4)
+    expect(parsed.invocations).toEqual({})
+    expect(parsed.invocationError).toBe('Query timed out')
   })
 
   it('looks up at most 50 requests per access-log query', async () => {
