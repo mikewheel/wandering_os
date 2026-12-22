@@ -1,4 +1,4 @@
-import type { Page, Response } from '@playwright/test'
+import type { Locator, Page, Response } from '@playwright/test'
 import { readFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -15,15 +15,40 @@ const fixturesDir = join(dirname(fileURLToPath(import.meta.url)), '..', 'public'
 const readTrip = (slug: string) =>
   JSON.parse(readFileSync(join(fixturesDir, slug, 'data.json'), 'utf8')) as TripData
 
-const archived = readTrip('sf-archived')
-const voiceNote = archived.events.find((e) => e.media?.kind === 'audio') as Ev & {
+const voiceNote = readTrip('sf-archived').events.find((e) => e.media?.kind === 'audio') as Ev & {
   media: Media
   transcript: string
+}
+const video = readTrip('sf-video').events.find((e) => e.media?.kind === 'video') as Ev & {
+  media: Extract<Media, { kind: 'video' }>
+  asset: NonNullable<Ev['asset']>
 }
 
 /** The answer to the page's request for a file. It matches on the file name, so a request to the wrong folder still reaches the path check. */
 const fileResponse = (page: Page, src: string): Promise<Response> =>
   page.waitForResponse((r) => new URL(r.url()).pathname.endsWith(`/${basename(src)}`))
+
+/**
+ * The file itself answered: `vite preview` answers a missing path with the
+ * app's index.html and a 200, so the status alone proves nothing.
+ */
+function expectFile(answer: Response, path: string, contentType: string): void {
+  expect(new URL(answer.url()).pathname).toBe(path)
+  expect([200, 206]).toContain(answer.status())
+  expect(answer.headers()['content-type']).toBe(contentType)
+}
+
+/** While a player has focus, the arrow keys are the player's: the card and the link stay. */
+async function expectKeysStayInPlayer(page: Page, player: Locator, eventId: string): Promise<void> {
+  const counter = page.getByTestId('event-counter')
+  const shown = await counter.textContent()
+  await player.focus()
+  await expect(player).toBeFocused()
+  await page.keyboard.press('ArrowRight')
+  await page.keyboard.press('ArrowLeft')
+  await expect(counter).toHaveText(shown!)
+  await expect(page).toHaveURL(new RegExp(`#e=${eventId}$`))
+}
 
 test('a voice note plays from the trip folder, with its transcript', async ({ page }) => {
   const response = fileResponse(page, voiceNote.media.src)
@@ -38,19 +63,42 @@ test('a voice note plays from the trip folder, with its transcript', async ({ pa
   expect(new URL(src).pathname).toBe(`/fixtures/sf-archived/${voiceNote.media.src}`)
 
   // preload="metadata" requests the start of the file
-  const answer = await response
-  expect(new URL(answer.url()).pathname).toBe(`/fixtures/sf-archived/${voiceNote.media.src}`)
-  expect([200, 206]).toContain(answer.status())
+  expectFile(await response, `/fixtures/sf-archived/${voiceNote.media.src}`, 'audio/mp4')
 
   await expect(card.getByText(voiceNote.transcript)).toBeVisible()
   await expect(card.locator('.type-badge')).toHaveText('Audio · 0:03')
 
-  // While the player has focus, the arrow keys are the player's.
-  const counter = page.getByTestId('event-counter')
-  const shown = await counter.textContent()
-  await player.focus()
-  await expect(player).toBeFocused()
-  await page.keyboard.press('ArrowRight')
-  await expect(counter).toHaveText(shown!)
-  await expect(page).toHaveURL(new RegExp(`#e=${voiceNote.id}$`))
+  await expectKeysStayInPlayer(page, player, voiceNote.id)
+})
+
+test('a video shows its poster and plays from the trip folder', async ({ page }) => {
+  const requested: string[] = []
+  page.on('request', (r) => requested.push(new URL(r.url()).pathname))
+  const poster = fileResponse(page, video.asset.src)
+  await page.goto(`/?trip=fixtures/sf-video#e=${video.id}`)
+
+  const card = page.getByTestId('event-card')
+  const player = card.locator('video')
+  await expect(player).toHaveAttribute('controls', '')
+  await expect(player).toHaveAttribute('playsinline', '')
+  await expect(player).toHaveAttribute('preload', 'none')
+  await expect(player).toHaveAttribute('width', String(video.media.w))
+  await expect(player).toHaveAttribute('height', String(video.media.h))
+  await expect(player).toHaveAccessibleName(`Video: ${video.text}`)
+  const urls = await player.evaluate((el: HTMLVideoElement) => ({ src: el.src, poster: el.poster }))
+  expect(new URL(urls.src).pathname).toBe(`/fixtures/sf-video/${video.media.src}`)
+  expect(new URL(urls.poster).pathname).toBe(`/fixtures/sf-video/${video.asset.src}`)
+  expectFile(await poster, `/fixtures/sf-video/${video.asset.src}`, 'image/jpeg')
+  await expect(card.locator('.type-badge')).toHaveText('Video · 0:03')
+
+  // preload="none" with a poster: the file is requested once the video plays
+  expect(requested.filter((path) => path.endsWith(basename(video.media.src)))).toEqual([])
+  const file = fileResponse(page, video.media.src)
+  await player.evaluate((el: HTMLVideoElement) => {
+    el.muted = true
+    void el.play().catch(() => {})
+  })
+  expectFile(await file, `/fixtures/sf-video/${video.media.src}`, 'video/mp4')
+
+  await expectKeysStayInPlayer(page, player, video.id)
 })

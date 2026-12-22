@@ -1,15 +1,15 @@
 /**
  * tools/src/fixtures.ts — deterministic fixture trips for the web viewer (PRD §9).
  *
- * Emits `web/public/fixtures/{sf-archived,sf-live}/{data.json,live.json}`, one
- * photo and one voice note under `sf-archived/assets/` and an index.json, in
- * the exact publisher output shape of PRD §9.2/§9.3, so the frontend builds
- * and tests fully offline.
+ * Emits `web/public/fixtures/{sf-archived,sf-live,sf-video}/{data.json,live.json}`,
+ * the files under each trip's `assets/` and an index.json, in the exact
+ * publisher output shape of PRD §9.2/§9.3, so the frontend builds and tests
+ * fully offline.
  *
  * Run:  npx tsx tools/src/fixtures.ts
  *
  * Output is byte-identical on every run: seeded PRNG (mulberry32), fixed base
- * dates, deterministic ids via sha256-derived UUIDs from @wos/shared, a photo
+ * dates, deterministic ids via sha256-derived UUIDs from @wos/shared, pictures
  * computed pixel by pixel, and recordings copied from `tools/fixture-media/`.
  */
 import { copyFileSync, mkdirSync, writeFileSync } from 'node:fs'
@@ -27,19 +27,6 @@ const SF_TZ_OFFSET_MIN = -420 // PDT
 
 type LonLat = [number, number]
 
-/** A recording in `tools/fixture-media/` and what the publisher would write for it. */
-interface Recording {
-  file: string
-  kind: 'audio'
-  /** the extension the publisher gives the cleaned copy */
-  ext: 'm4a'
-  /** rounded to 0.1 s, as the publisher rounds it */
-  durationSec: number
-}
-
-/** A 3-second AAC tone. */
-const VOICE_NOTE: Recording = { file: 'tone.m4a', kind: 'audio', ext: 'm4a', durationSec: 3 }
-
 interface WaypointSpec {
   c: LonLat
   /** Dwell at this waypoint → a `stays` entry + a time gap in the track. */
@@ -49,7 +36,7 @@ interface WaypointSpec {
 interface ContentEventSpec {
   /** Position along the route as a fraction of total fixes. */
   frac: number
-  type: 'photo' | 'note' | 'audio'
+  type: 'photo' | 'note' | 'audio' | 'video'
   text: string
   /** This event is an `@bot` ask; `reply` is the bot_reply that follows it. */
   reply?: string
@@ -59,7 +46,10 @@ interface ContentEventSpec {
    * photos are picsum.photos URLs.
    */
   local?: boolean
-  /** Voice notes only. The file is copied under `assets/` and the event gets `media`. */
+  /**
+   * Voice notes and videos only. The file is copied under `assets/` and the
+   * event gets `media`; a video also gets its poster as `asset`.
+   */
   recording?: Recording
   /** Voice notes only. */
   transcript?: string
@@ -75,6 +65,8 @@ interface TripSpec {
   targetFixes: number
   waypoints: WaypointSpec[]
   events: ContentEventSpec[]
+  /** Left out of `index.json`, the footer's trip list. */
+  unlisted?: boolean
 }
 
 interface PublishedEvent {
@@ -85,9 +77,13 @@ interface PublishedEvent {
   coords: LonLat | null
   asset: { src: string; thumb: string; w: number; h: number } | null
   replyTo: string | null
-  media?: { kind: 'audio'; src: string; durationSec: number }
+  media?: PublishedMedia
   transcript?: string
 }
+
+type PublishedMedia =
+  | { kind: 'audio'; src: string; durationSec: number }
+  | { kind: 'video'; src: string; durationSec: number; w: number; h: number }
 
 interface Stay {
   coords: LonLat
@@ -127,16 +123,23 @@ function photoAsset(slug: string, n: number): PublishedEvent['asset'] {
   }
 }
 
-/** Pixel sizes of a local photo: the picture and its thumbnail. */
-const LOCAL_PHOTO = { w: 600, h: 400, tw: 320, th: 213 } as const
+/** A picture the script draws: its pixel size, its thumbnail's, and how to draw it at either. */
+interface LocalPicture {
+  w: number
+  h: number
+  tw: number
+  th: number
+  /** raw RGB pixels at `w` × `h` */
+  draw: (w: number, h: number) => Buffer
+}
 
-/** A photo in the trip's `assets/` folder, at the paths the publisher gives one. */
-function localAsset(eventId: string): NonNullable<PublishedEvent['asset']> {
+/** A picture in the page's `assets/` folder, at the paths the publisher gives a photo or poster. */
+function localAsset(eventId: string, picture: LocalPicture): NonNullable<PublishedEvent['asset']> {
   return {
     src: `assets/${eventId}.jpg`,
     thumb: `assets/${eventId}.thumb.jpg`,
-    w: LOCAL_PHOTO.w,
-    h: LOCAL_PHOTO.h,
+    w: picture.w,
+    h: picture.h,
   }
 }
 
@@ -191,16 +194,81 @@ function drawStreetCanyon(w: number, h: number): Buffer {
   return pixels
 }
 
-/** Writes a local photo and its thumbnail under `<tripDir>/assets/`. */
-async function writeLocalPhoto(tripDir: string, eventId: string): Promise<void> {
+/**
+ * The first frame of `clip-h264.mp4`, a test pattern: red is x + y, green is
+ * y and blue is x, each wrapping at 256.
+ */
+function drawClipFrame(w: number, h: number): Buffer {
+  const pixels = Buffer.alloc(w * h * 3)
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      pixels.set([(x + y) % 256, y % 256, x % 256], (y * w + x) * 3)
+    }
+  }
+  return pixels
+}
+
+/** The photo the fixtures publish themselves. */
+const STREET_CANYON: LocalPicture = { w: 600, h: 400, tw: 320, th: 213, draw: drawStreetCanyon }
+
+/** The cover art of `clip-h264.mp4`, at the sizes the publisher gives a 320 × 240 poster. */
+const CLIP_FRAME: LocalPicture = { w: 320, h: 240, tw: 320, th: 240, draw: drawClipFrame }
+
+/** Writes a picture and its thumbnail as JPEGs, at paths relative to the page's directory. */
+async function writePicture(
+  pageDir: string,
+  paths: { src: string; thumb: string },
+  picture: LocalPicture,
+): Promise<void> {
   const jpeg = (w: number, h: number): Promise<Buffer> =>
-    sharp(drawStreetCanyon(w, h), { raw: { width: w, height: h, channels: 3 } })
+    sharp(picture.draw(w, h), { raw: { width: w, height: h, channels: 3 } })
       .jpeg({ quality: 80 })
       .toBuffer()
-  const asset = localAsset(eventId)
-  mkdirSync(join(tripDir, 'assets'), { recursive: true })
-  writeFileSync(join(tripDir, asset.src), await jpeg(LOCAL_PHOTO.w, LOCAL_PHOTO.h))
-  writeFileSync(join(tripDir, asset.thumb), await jpeg(LOCAL_PHOTO.tw, LOCAL_PHOTO.th))
+  mkdirSync(dirname(join(pageDir, paths.src)), { recursive: true })
+  writeFileSync(join(pageDir, paths.src), await jpeg(picture.w, picture.h))
+  writeFileSync(join(pageDir, paths.thumb), await jpeg(picture.tw, picture.th))
+}
+
+/** A recording in `tools/fixture-media/` and what the publisher writes for it. */
+type Recording =
+  | {
+      file: string
+      kind: 'audio'
+      /** rounded to 0.1 s, as the publisher rounds it */
+      durationSec: number
+    }
+  | {
+      file: string
+      kind: 'video'
+      durationSec: number
+      /** the picture's display size */
+      w: number
+      h: number
+      /** the cover art, which the publisher writes as the event's `asset` */
+      poster: LocalPicture
+    }
+
+/** A 3-second AAC tone. */
+const VOICE_NOTE: Recording = { file: 'tone.m4a', kind: 'audio', durationSec: 3 }
+
+/** A 3-second H.264 test pattern with an AAC tone. */
+const CLIP: Recording = {
+  file: 'clip-h264.mp4',
+  kind: 'video',
+  durationSec: 3,
+  w: 320,
+  h: 240,
+  poster: CLIP_FRAME,
+}
+
+/** The path the publisher gives a voice note's or video's file. */
+const mediaPath = (eventId: string, kind: Recording['kind']): string =>
+  `assets/${eventId}.${kind === 'audio' ? 'm4a' : 'mp4'}`
+
+/** Copies a recording to a path relative to the page's directory. */
+function copyRecording(pageDir: string, src: string, recording: Recording): void {
+  mkdirSync(dirname(join(pageDir, src)), { recursive: true })
+  copyFileSync(join(MEDIA_DIR, recording.file), join(pageDir, src))
 }
 
 interface Track {
@@ -263,8 +331,8 @@ function buildTrack(spec: TripSpec, rng: () => number): Track {
 function generateTrip(spec: TripSpec): {
   data: unknown
   live: unknown
-  /** Events whose photo `writeLocalPhoto` has to write. */
-  localPhotoIds: string[]
+  /** Pictures to draw, by the paths the event names. */
+  pictures: { asset: { src: string; thumb: string }; picture: LocalPicture }[]
   /** Recordings to copy, by the path the event names. */
   recordings: { src: string; recording: Recording }[]
   summaryLine: string
@@ -288,7 +356,7 @@ function generateTrip(spec: TripSpec): {
   })
 
   let photoN = 0
-  const localPhotoIds: string[] = []
+  const pictures: { asset: { src: string; thumb: string }; picture: LocalPicture }[] = []
   const recordings: { src: string; recording: Recording }[] = []
   spec.events.forEach((es, i) => {
     const fx = fixAt(es.frac)
@@ -298,14 +366,26 @@ function generateTrip(spec: TripSpec): {
     if (es.type === 'photo') {
       // every photo takes a number, so the picsum URLs hold when one photo becomes local
       const hosted = photoAsset(spec.slug, photoN++)
-      asset = es.local ? localAsset(id) : hosted
-      if (es.local) localPhotoIds.push(id)
+      if (es.local) {
+        asset = localAsset(id, STREET_CANYON)
+        pictures.push({ asset, picture: STREET_CANYON })
+      } else {
+        asset = hosted
+      }
     }
-    let media: PublishedEvent['media']
-    if (es.recording) {
-      const { kind, ext, durationSec } = es.recording
-      media = { kind, src: `assets/${id}.${ext}`, durationSec }
-      recordings.push({ src: media.src, recording: es.recording })
+    let media: PublishedMedia | undefined
+    const recording = es.recording
+    if (recording) {
+      const src = mediaPath(id, recording.kind)
+      recordings.push({ src, recording })
+      if (recording.kind === 'audio') {
+        media = { kind: 'audio', src, durationSec: recording.durationSec }
+      } else {
+        const { durationSec, w, h, poster } = recording
+        media = { kind: 'video', src, durationSec, w, h }
+        asset = localAsset(id, poster)
+        pictures.push({ asset, picture: poster })
+      }
     }
     events.push({
       id,
@@ -384,7 +464,7 @@ function generateTrip(spec: TripSpec): {
     stats,
   }
   const summaryLine = `${spec.slug}: ${track.fixes.length} fixes · ${events.length} events · ${track.stays.length} stays · ${stats.km} km · ${stats.days} day(s)`
-  return { data, live, localPhotoIds, recordings, summaryLine }
+  return { data, live, pictures, recordings, summaryLine }
 }
 
 // ---------------------------------------------------------------------------
@@ -509,25 +589,58 @@ const LIVE: TripSpec = {
   ],
 }
 
+/**
+ * A walk with a video. The video is kept out of `sf-archived` and `sf-live`
+ * because services/publisher/test/schema.test.ts holds those two to the
+ * publisher's schema, which has no `video` event type.
+ */
+const VIDEO: TripSpec = {
+  slug: 'sf-video',
+  name: 'SF · Aug 2026',
+  summary:
+    'An evening walk down the Embarcadero from the Ferry Building to the foot of the Bay Bridge, ' +
+    'timed for the bridge lights.',
+  status: 'archived',
+  startedAt: '2026-08-14T03:15:00.000Z', // 20:15 PDT on August 13
+  seed: 0xb41e11,
+  targetFixes: 80,
+  unlisted: true,
+  waypoints: [
+    { c: [-122.3937, 37.7955] }, // Ferry Building
+    { c: [-122.3923, 37.793] }, // Embarcadero & Mission
+    { c: [-122.3905, 37.7925], stayMin: 20 }, // Rincon Park
+    { c: [-122.3897, 37.7905] }, // Embarcadero & Folsom
+    { c: [-122.388, 37.7885] }, // Embarcadero & Harrison
+    { c: [-122.387, 37.787] }, // Pier 28, under the bridge
+  ],
+  events: [
+    { frac: 0.1, type: 'note', text: 'Walking south from the Ferry Building to catch the bridge lights.' },
+    {
+      frac: 0.45,
+      type: 'video',
+      text: 'The Bay Bridge lights coming on over Rincon Park.',
+      recording: CLIP,
+    },
+    { frac: 0.9, type: 'note', text: 'Under the deck at Pier 28. The traffic overhead sounds like surf.' },
+  ],
+}
+
 // ---------------------------------------------------------------------------
 
 async function main(): Promise<void> {
-  const trips = [ARCHIVED, LIVE]
+  const trips = [ARCHIVED, LIVE, VIDEO]
   const index: { path: string; name: string; status: string }[] = []
   const lines: string[] = []
 
   for (const spec of trips) {
-    const { data, live, localPhotoIds, recordings, summaryLine } = generateTrip(spec)
+    const { data, live, pictures, recordings, summaryLine } = generateTrip(spec)
     const dir = join(OUT_DIR, spec.slug)
     mkdirSync(dir, { recursive: true })
     writeFileSync(join(dir, 'data.json'), JSON.stringify(data, null, 2) + '\n')
     writeFileSync(join(dir, 'live.json'), JSON.stringify(live, null, 2) + '\n')
-    for (const id of localPhotoIds) await writeLocalPhoto(dir, id)
-    for (const { src, recording } of recordings) {
-      mkdirSync(join(dir, 'assets'), { recursive: true })
-      copyFileSync(join(MEDIA_DIR, recording.file), join(dir, src))
-    }
-    index.push({ path: `fixtures/${spec.slug}`, name: spec.name, status: spec.status })
+    for (const { asset, picture } of pictures) await writePicture(dir, asset, picture)
+    for (const { src, recording } of recordings) copyRecording(dir, src, recording)
+    if (!spec.unlisted) index.push({ path: `fixtures/${spec.slug}`, name: spec.name, status: spec.status })
     lines.push(summaryLine)
   }
 
