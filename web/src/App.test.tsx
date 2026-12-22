@@ -272,17 +272,39 @@ describe('Viewer after an owner change', () => {
     expect(ownerStatus()).toBe(PRIVACY_ZONE_STATUS)
   })
 
-  it('says the route lends a place when the page keeps showing a removed one after 3 minutes', async () => {
+  it('says where a removed place the page keeps after 3 minutes can come from, and points to Re-publish', async () => {
     await openTrip(`${OWNER_PAGE}#e=${NOTE.id}`)
     await saveEdit('Edit note', (dialog) => fireEvent.click(within(dialog).getByRole('button', { name: 'Remove place' })))
     expect(pendingNote()).not.toBeNull()
 
-    // The note has no place of its own: the page keeps the route's point nearest its time.
+    // The page keeps the place: the route's point nearest the note's time, or
+    // the note's own place if the removal has not reached the file.
     await advance(150_000)
     expect(pendingNote()).not.toBeNull()
     await advance(OVERLAY_TTL_MS - 150_000)
     expect(pendingNote()).toBeNull()
     expect(ownerStatus()).toBe(ROUTE_PLACE_STATUS)
+    expect(ownerStatus()).toContain('Re-publish from the gear menu.')
+  })
+
+  it('takes a removal off the page at 3 minutes when the page still shows the pick it replaced', async () => {
+    const pick: [number, number] = [-122.4058, 37.8024]
+    await openTrip(`${OWNER_PAGE}#e=${PHOTO.id}`)
+    await saveEdit('Edit caption', (dialog) => {
+      fireEvent.change(within(dialog).getByRole('textbox', { name: 'Latitude' }), { target: { value: '37.8024' } })
+      fireEvent.change(within(dialog).getByRole('textbox', { name: 'Longitude' }), { target: { value: '-122.4058' } })
+    })
+    await saveEdit('Edit caption', (dialog) => fireEvent.click(within(dialog).getByRole('button', { name: 'Remove place' })))
+
+    // The pick reaches the page, and the removal does not.
+    site.published = withCoords(archived, PHOTO.id, pick)
+    await advance(150_000)
+    expect(pendingNote()).not.toBeNull()
+    await advance(OVERLAY_TTL_MS - 150_000)
+    expect(pendingNote()).toBeNull()
+    expect(ownerStatus()).toBe(
+      'The public page does not show 1 change yet. Reload to check, or Re-publish from the gear menu.',
+    )
   })
 })
 

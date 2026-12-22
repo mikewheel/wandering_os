@@ -84,10 +84,11 @@ A time change settles when the file has the same instant. A place change carries
 | The file shows | Before `OVERLAY_TTL_MS` | Once `OVERLAY_TTL_MS` is up |
 |---|---|---|
 | The pick, within 0.00001° | Settled | Settled |
-| `from` or a superseded pick | Pending | In `unmoved`: a privacy zone kept the place, or the route lends a removed place the same point |
+| `from` | Pending | In `unmoved`: the change has not reached the file, or a privacy zone kept the place, or the route lends the event the same point after a removal |
+| A superseded pick | Pending | In `unmoved` for a pick. Expired for a removal, since the superseded pick is the event's own place. |
 | Another place | Settled, and in `elsewhere` for a pick, since the privacy-zone scrub publishes a pick inside a mask zone as its decoy and one inside a drop zone as no place. Pending when the change superseded another, whose pick the place can stand for. | Settled, and in `elsewhere` for a pick |
 
-`catchUpStatus` says why for `unmoved` and `elsewhere`.
+`catchUpStatus` says why for `unmoved` and `elsewhere`. Its line for `expired` and `unmoved` points to Re-publish, since `data.json` does not tell a change that has not reached it from one that left the place as it was.
 
 ### Time and place in the edit dialog
 

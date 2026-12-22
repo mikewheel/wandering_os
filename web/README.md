@@ -148,7 +148,14 @@ After Save, a moved event takes its new position in the list and stays selected,
 - A new place: coordinates within 0.00001° of the pick. The publisher passes every place through the privacy-zone scrub, which shows a mask zone's decoy, or no place inside a drop zone. When the file shows the event somewhere other than the pick and the places it had before, the status line says "A privacy zone covers that spot, so the public page shows a different place."
 - A place corrected before the file shows the first pick: the corrected pick. Any other place counts only after three minutes, since it can be the first pick's decoy.
 
-A new place that the file has not shown after three minutes, while it still shows an earlier place, leaves the page with a status line of its own. For a pick it says a privacy zone may cover the spot and points to Re-publish. For Remove place it says the event sits on the route at the point nearest its time, which is where a lent place comes from.
+A new place that the file has not shown after three minutes leaves the page. While the file still shows an earlier place, the status line says why it can, and points to Re-publish for a change that has not reached the file:
+
+| Change | The file still shows | The status line says |
+|---|---|---|
+| A pick | The place the event had, or a pick the change replaced | A privacy zone may cover the spot; if not, Re-publish |
+| Remove place | The place the event had | An event without a place of its own sits on the route at the point nearest its time, which is where a lent place comes from; if the event had its own place, Re-publish |
+
+When Remove place follows a pick that the file did not show yet, and the file shows that pick after three minutes, the status line says "The public page does not show 1 change yet. Reload to check, or Re-publish from the gear menu.", since the pick is the event's own place.
 
 The editor and the card can show different clock times for one event: the card shows the reader's zone. A trip that crosses time zones has one offset, the one its start recorded.
 

@@ -149,10 +149,11 @@ export interface Settlement {
   elsewhere: OwnerChange[]
   /**
    * Place changes for which the public file still shows an earlier place
-   * once `OVERLAY_TTL_MS` is up. They leave the page. A privacy zone can
-   * publish a pick as the place the event showed before, and an event
-   * without a place of its own takes the route's point nearest its time,
-   * which can be the place it showed before.
+   * once `OVERLAY_TTL_MS` is up. They leave the page. The change may not
+   * have reached the file, or it reached it and the place stayed: a privacy
+   * zone can publish a pick as the place the event showed before, and an
+   * event without a place of its own takes the route's point nearest its
+   * time, which can be the place it showed before.
    */
   unmoved: OwnerChange[]
 }
@@ -189,8 +190,10 @@ const replacedPlaces = (change: OwnerChange): boolean => change.kind === 'place'
 
 /**
  * What the fetched file shows of a change: the change itself, or not yet.
- * For a place change it can also show the event at an earlier place (the
- * one it had, or a pick the change replaced) or elsewhere.
+ * For a place change it can also show the event at an earlier place or
+ * elsewhere. The earlier place is `from`, or for a pick also a pick the
+ * change replaced. A removal is not yet shown while the file shows a pick it
+ * replaced: that pick is the event's own place, which the removal takes away.
  */
 function shows(
   fetched: TripData,
@@ -207,8 +210,9 @@ function shows(
   if (change.kind === 'time') return yes(Date.parse(target.t) === Date.parse(change.t))
   if (change.kind === 'place') {
     if (samePlace(target.coords, change.coords)) return 'yes'
-    const earlier = [change.from, ...(change.superseded ?? [])]
-    return earlier.some((place) => samePlace(target.coords, place)) ? 'earlier' : 'elsewhere'
+    if (samePlace(target.coords, change.from)) return 'earlier'
+    if (!(change.superseded ?? []).some((place) => samePlace(target.coords, place))) return 'elsewhere'
+    return change.coords === null ? 'not yet' : 'earlier'
   }
   if (target.type === 'trip_start') return yes(fetched.trip.name === change.text)
   return yes((target.text ?? '') === change.text)
@@ -232,9 +236,14 @@ export const PRIVACY_ZONE_STATUS = 'A privacy zone covers that spot, so the publ
 export const PLACE_NOT_SHOWN_STATUS =
   'The public page does not show the new place. A privacy zone may cover it; if not, Re-publish from the gear menu.'
 
-/** What the status line says when the public file still shows a removed place once the overlay ends. */
+/**
+ * What the status line says when the public file still shows the place an
+ * event had before Remove place once the overlay ends. data.json does not
+ * say whether that place is the event's own or one the route lends it.
+ */
 export const ROUTE_PLACE_STATUS =
-  'The public page still shows a place for the event: without one of its own, it sits on the route at the point nearest its time.'
+  'The public page still shows a place for the event. An event without a place of its own sits on the route ' +
+  'at the point nearest its time; if this one had its own place, Re-publish from the gear menu.'
 
 /** What the status line says when the API accepts a change. */
 export const acceptedStatus = (change: OwnerChange): string => ACCEPTED_STATUS[change.kind]

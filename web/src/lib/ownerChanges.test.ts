@@ -3,6 +3,7 @@ import type { Ev, EvType, TripData } from '../types'
 import {
   OVERLAY_TTL_MS,
   REFETCH_DELAYS_MS,
+  ROUTE_PLACE_STATUS,
   acceptedStatus,
   applyChanges,
   catchUpStatus,
@@ -365,6 +366,14 @@ describe('settle', () => {
       expect(settle([change], file, ttl)).toEqual(result({ unmoved: [change] }))
     })
 
+    it("expires a removal while the page shows a pick it replaced, which is the event's own place", () => {
+      // The first pick reached the page and the removal did not.
+      const removal = recordChange([place('photo', PICK)], place('photo', null, PICK, ACCEPTED + 5_000))[0]!
+      const file = showing(PICK)
+      expect(settle([removal], file, now)).toEqual(result({ pending: [removal] }))
+      expect(settle([removal], file, ACCEPTED + 5_000 + OVERLAY_TTL_MS)).toEqual(result({ expired: [removal] }))
+    })
+
     it('expires a place change with the others when the page could not be loaded', () => {
       const change = place('photo', PICK)
       expect(settle([change], null, ttl)).toEqual(result({ expired: [change] }))
@@ -468,8 +477,21 @@ describe('status lines', () => {
       'The public page does not show the new place. A privacy zone may cover it; if not, Re-publish from the gear menu.',
     )
     expect(catchUpStatus(result({ unmoved: [place('note', null)] }), true)).toBe(
-      'The public page still shows a place for the event: without one of its own, it sits on the route at the point nearest its time.',
+      'The public page still shows a place for the event. An event without a place of its own sits on the route ' +
+        'at the point nearest its time; if this one had its own place, Re-publish from the gear menu.',
     )
+  })
+
+  it('points to Re-publish for every change that leaves the page before the page shows it', () => {
+    // The page cannot tell a change that never reached it from one that left the place as it was.
+    const left = [
+      result({ expired: [remove('photo')] }),
+      result({ unmoved: [place('photo', PICK)] }),
+      result({ unmoved: [place('photo', null)] }),
+    ]
+    for (const settlement of left) {
+      expect(catchUpStatus(settlement, true)).toContain('Re-publish from the gear menu.')
+    }
   })
 
   it('puts changes the page does not show ahead of an earlier place it keeps, and that ahead of a privacy zone', () => {
@@ -479,7 +501,7 @@ describe('status lines', () => {
       'The public page does not show 1 change yet. Reload to check, or Re-publish from the gear menu.',
     )
     expect(catchUpStatus(result({ unmoved: [kept], settled: [moved], elsewhere: [moved] }), true)).toBe(
-      'The public page still shows a place for the event: without one of its own, it sits on the route at the point nearest its time.',
+      ROUTE_PLACE_STATUS,
     )
   })
 })
