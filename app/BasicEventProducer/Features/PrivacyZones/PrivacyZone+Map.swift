@@ -6,11 +6,9 @@ extension PrivacyZone {
     /// vertices REPLACES the circle as the authoritative boundary, so the map
     /// must render the ring — otherwise the drawn radius circle would lie about
     /// what actually gets scrubbed. Ring vertices are `[lon, lat]` (GeoJSON
-    /// order); a malformed ring falls back to the circle rather than crashing.
+    /// order); a malformed ring falls back to the circle, as it does in the filter.
     var polygonCoordinates: [CLLocationCoordinate2D]? {
-        guard let ring = polygon, ring.count >= 3,
-              ring.allSatisfy({ $0.count >= 2 }) else { return nil }
-        return ring.map { CLLocationCoordinate2D(latitude: $0[1], longitude: $0[0]) }
+        boundaryRing?.map { CLLocationCoordinate2D(latitude: $0[1], longitude: $0[0]) }
     }
 
     /// The decoy point (`maskTo`) as a map coordinate, for the "resolves here"

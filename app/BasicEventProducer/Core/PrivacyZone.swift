@@ -70,6 +70,18 @@ struct PrivacyZone: Codable, Equatable, Identifiable {
 }
 
 extension PrivacyZone {
+    /// The polygon when it replaces the circle as the boundary: 3 or more
+    /// `[lon, lat]` pairs, the shape the server's schema accepts. Any other
+    /// polygon leaves the circle as the boundary. `GET /v1/privacy-zones`
+    /// returns the stored list unchecked, so a malformed ring can reach the
+    /// phone.
+    var boundaryRing: [[Double]]? {
+        guard let polygon, polygon.count >= 3, polygon.allSatisfy({ $0.count == 2 }) else { return nil }
+        return polygon
+    }
+}
+
+extension PrivacyZone {
     /// What happens to a location capture inside this zone, mirroring the
     /// server `zoneVerdict` (services/shared/src/zones.ts): a `maskTo` zone
     /// relocates in-zone captures to its public decoy point; otherwise the
@@ -110,7 +122,7 @@ struct ZoneFilter: Equatable {
     /// Geometry mirror of services/shared/src/zones.ts `pointInZone`: the
     /// polygon REPLACES the circle test when present.
     static func pointInZone(lat: Double, lon: Double, zone: PrivacyZone) -> Bool {
-        if let ring = zone.polygon, ring.count >= 3 {
+        if let ring = zone.boundaryRing {
             return pointInRing(lat: lat, lon: lon, ring: ring)
         }
         return GeoMath.haversineMeters(lat1: lat, lon1: lon,

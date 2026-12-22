@@ -62,6 +62,24 @@ final class PolygonZoneTests: XCTestCase {
         XCTAssertFalse(filter.excludes(lat: 42.40, lon: -71.10))
     }
 
+    func testARingWithAMalformedVertexFallsBackToTheCircle() {
+        // GET /v1/privacy-zones returns the stored list unchecked, so a ring
+        // edited by hand in DynamoDB can reach the phone.
+        let oneNumber: [[Double]] = [[-71.071, 42.3608], [-71.0672], [-71.058, 42.3655]]
+        let threeNumbers: [[Double]] = ring.map { $0 + [12] }
+        for polygon in [oneNumber, threeNumbers] {
+            let broken = zone(polygon: polygon)
+            XCTAssertNil(broken.boundaryRing)
+            let filter = ZoneFilter(zones: [broken])
+            XCTAssertTrue(filter.excludes(lat: inCircleOutsideRing.lat, lon: inCircleOutsideRing.lon),
+                          "the circle is the boundary")
+            XCTAssertFalse(filter.excludes(lat: 42.40, lon: -71.10))
+        }
+        XCTAssertEqual(zone(polygon: ring).boundaryRing, ring)
+        XCTAssertNil(zone(polygon: Array(ring.prefix(2))).boundaryRing)
+        XCTAssertNil(zone(polygon: nil).boundaryRing)
+    }
+
     // MARK: maskTo capture rule (S2)
 
     func testMaskZoneDoesNotCaptureDrop() {
