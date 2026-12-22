@@ -403,6 +403,32 @@ final class PrivacyZoneEditorTests: XCTestCase {
         XCTAssertEqual(draft.zone.radiusM, 700, "the ring reaches 657 m east and west of the pin")
     }
 
+    func testMovingThePinOfAStoredCircleMovesTheCircle() {
+        let stored = PrivacyZone(id: "home", name: "Home", lat: pin.lat, lon: pin.lon, radiusM: 400, kind: .home)
+        var draft = ZoneDraft(editing: stored)
+        let moved = offset(north: 120.0000004, east: -80)
+        draft.movePin(to: moved)
+        XCTAssertTrue(draft.hasChanges)
+        XCTAssertEqual(draft.zone.center, ZoneGeometry.snapped(moved))
+        XCTAssertEqual(draft.zone.radiusM, 400)
+        XCTAssertNil(draft.zone.polygon)
+        XCTAssertTrue(draft.canSave(among: []))
+    }
+
+    func testMovingThePinOfAStoredShapeRewritesTheRingAndCoversIt() {
+        let open = ZoneGeometry.wireRing(square(300).map(ZoneGeometry.snapped))
+        let stored = PrivacyZone(id: "block", name: "Block", lat: pin.lat, lon: pin.lon, radiusM: 425,
+                                 kind: .home, polygon: open + [open[0]])
+        var draft = ZoneDraft(editing: stored)
+        let moved = offset(north: 100, east: 100)
+        draft.movePin(to: moved)
+        XCTAssertTrue(draft.hasChanges)
+        XCTAssertEqual(draft.zone.center, ZoneGeometry.snapped(moved))
+        XCTAssertEqual(draft.zone.polygon, open, "written open")
+        XCTAssertEqual(draft.zone.radiusM, 566, "the far corner is 400 m away each way")
+        XCTAssertTrue(draft.canSave(among: []))
+    }
+
     func testAClosedRingIsSavedClosedWhenUntouchedAndOpenWhenEdited() {
         let open = ZoneGeometry.wireRing(square(300).map(ZoneGeometry.snapped))
         let closed = open + [open[0]]
