@@ -1,4 +1,4 @@
-import { type BrowserContext, expect, test as base } from '@playwright/test'
+import { type BrowserContext, expect, type Page, test as base, type Worker } from '@playwright/test'
 import { DEFAULT_API_BASE } from '../src/config'
 
 /**
@@ -48,10 +48,72 @@ export async function guardProduction(context: BrowserContext): Promise<string[]
   return sent
 }
 
+/** The page function that `watchContentSecurityPolicy` exposes to every page. */
+const REPORT_VIOLATION = '__wosReportCspViolation'
+
+/**
+ * Records each Content-Security-Policy violation in a page of `context`,
+ * popups included, and in the workers those pages start. Returns the records:
+ *
+ * - `<directive> <blocked address> on <page address>`, from the page's
+ *   `securitypolicyviolation` event;
+ * - `console: <text>`, for each console message, of a page or a worker, that
+ *   names the Content Security Policy. WebKit logs every violation, Chromium
+ *   those of pages, and each worker logs its own events, which the function
+ *   listens for from a moment after the worker starts.
+ */
+export async function watchContentSecurityPolicy(context: BrowserContext): Promise<string[]> {
+  const violations: string[] = []
+  await context.exposeBinding(REPORT_VIOLATION, (_source, record: string) => {
+    violations.push(record)
+  })
+  await context.addInitScript((report) => {
+    addEventListener('securitypolicyviolation', (event) => {
+      const send = (window as unknown as Record<string, (record: string) => Promise<void>>)[report]
+      void send?.(`${event.effectiveDirective} ${event.blockedURI || 'inline'} on ${location.href}`).catch(() => {})
+    })
+  }, REPORT_VIOLATION)
+  context.on('console', (message) => {
+    if (/content.security.policy/i.test(message.text())) violations.push(`console: ${message.text()}`)
+  })
+  const watchWorker = (worker: Worker) =>
+    void worker
+      .evaluate(() => {
+        addEventListener('securitypolicyviolation', (event) => {
+          console.error(
+            `Content Security Policy violation in worker ${location.href}: ${event.effectiveDirective} ${event.blockedURI}`,
+          )
+        })
+      })
+      .catch(() => {})
+  const watchPage = (page: Page) => {
+    page.workers().forEach(watchWorker)
+    page.on('worker', watchWorker)
+  }
+  context.pages().forEach(watchPage)
+  context.on('page', watchPage)
+  return violations
+}
+
+/**
+ * Waits until each page and worker of `context` has run the tasks it had
+ * queued, such as reporting a violation, or for a second at most.
+ */
+async function settle(context: BrowserContext): Promise<void> {
+  const nextTask = () => new Promise((resolve) => setTimeout(resolve))
+  const settled = context.pages().flatMap((page) => [
+    page.evaluate(nextTask).catch(() => undefined),
+    ...page.workers().map((worker) => worker.evaluate(nextTask).catch(() => undefined)),
+  ])
+  let timer: ReturnType<typeof setTimeout> | undefined
+  await Promise.race([Promise.all(settled), new Promise((resolve) => (timer = setTimeout(resolve, 1_000)))])
+  clearTimeout(timer)
+}
+
 /**
  * The `test` every spec imports. It fails a test whose page opened a native
- * alert, confirm or prompt box, or sent a request to production. The checks
- * run after the test body.
+ * alert, confirm or prompt box, sent a request to production or broke the
+ * site's Content-Security-Policy. The checks run after the test body.
  *
  * - The iPhone app's Blog tab shows the site in a web view that answers those
  *   boxes without showing them (a confirm returns Cancel), so anything the
@@ -61,8 +123,15 @@ export async function guardProduction(context: BrowserContext): Promise<string[]
  *   production API unless `?api=` names another base, such as `/mock-api`.
  *   `guardProduction` records and aborts a request to the production site
  *   or its API, and Chromium resolves neither (UNRESOLVED_PRODUCTION).
+ * - The preview sends the headers that CloudFront sends (vite.config.ts), so
+ *   a script, image, fetch or worker that production would block is blocked
+ *   here too, and `watchContentSecurityPolicy` records it.
  */
-export const test = base.extend<{ failOnNativeDialog: void; failOnProductionRequest: void }>({
+export const test = base.extend<{
+  failOnNativeDialog: void
+  failOnProductionRequest: void
+  failOnPolicyViolation: void
+}>({
   failOnNativeDialog: [
     async ({ page }, use) => {
       const opened: string[] = []
@@ -80,6 +149,15 @@ export const test = base.extend<{ failOnNativeDialog: void; failOnProductionRequ
       const sent = await guardProduction(context)
       await use()
       expect(sent, 'requests to the production site or API').toEqual([])
+    },
+    { auto: true },
+  ],
+  failOnPolicyViolation: [
+    async ({ context }, use) => {
+      const violations = await watchContentSecurityPolicy(context)
+      await use()
+      await settle(context)
+      expect(violations, 'Content-Security-Policy violations').toEqual([])
     },
     { auto: true },
   ],

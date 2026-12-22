@@ -219,6 +219,7 @@ Browser test specs import `test` and `expect` from [e2e/harness.ts](e2e/harness.
 
 - opens a native `alert`, `confirm` or `prompt`
 - sends a request to the production site or its API. The preview serves a production build, whose owner mode sends to the production API unless `?api=` names another base, so a spec that uses owner mode opens the page with `?api=/mock-api` and answers that path with `page.route`.
+- breaks the [Content-Security-Policy](#content-security-policy). `watchContentSecurityPolicy` records each `securitypolicyviolation` event of a page and each console message that names the policy. In a worker it listens from a moment after the worker starts.
 
 A request to production also fails before it leaves the browser:
 
@@ -227,7 +228,7 @@ A request to production also fails before it leaves the browser:
 
 A route handler that calls `route.fetch()` sends the request again from Node, outside both; the harness still fails the test.
 
-[e2e/harness.spec.ts](e2e/harness.spec.ts) checks the two rules, the abort and the resolver rules. It also checks that every file Playwright runs, in subfolders of `e2e/` too, takes `test` from the harness, using Playwright's own file pattern, `TEST_FILES` in `playwright.config.ts`.
+[e2e/harness.spec.ts](e2e/harness.spec.ts) checks the dialog and production rules, the abort and the resolver rules. It also checks that every file Playwright runs, in subfolders of `e2e/` too, takes `test` from the harness, using Playwright's own file pattern, `TEST_FILES` in `playwright.config.ts`. [e2e/csp.spec.ts](e2e/csp.spec.ts) checks the policy rule, in a page and in a worker.
 
 ## Deploy
 

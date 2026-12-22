@@ -87,6 +87,8 @@ The same suites check that an unparseable record throws, so Lambda retries it an
 | [mcp/test/server-deleted.test.ts](../services/mcp/test/server-deleted.test.ts) | A deleted trip looks the same as one that does not exist on every tier, the owner's included, while the graph still holds it and after |
 | [live-publisher/test/held.test.ts](../services/live-publisher/test/held.test.ts) | A held trip has no files and no entry in the trip list or on the homepage map until `trip_end` or a release |
 | [publisher/test/scrub.test.ts](../services/publisher/test/scrub.test.ts) | Zones apply to routes, stays and events on trip pages |
+| [web/src/securityHeaders.test.ts](../web/src/securityHeaders.test.ts) | The site's Content-Security-Policy names the owner API and every map host the viewer uses, and allows no inline script, `eval` or wildcard host. `vite preview` sends the same headers as CloudFront |
+| [web/e2e/csp.spec.ts](../web/e2e/csp.spec.ts) | A browser test fails when its page, or a worker the page starts, breaks the policy |
 | [publisher/test/assets.exif.test.ts](../services/publisher/test/assets.exif.test.ts) | GPS and device tags added to a photo are gone after publishing |
 | [publisher/test/media.exif.test.ts](../services/publisher/test/media.exif.test.ts) | Place, device and date tags added to a voice note or video, and an iPhone clip's timed location track, are gone after publishing. Cover art stamped with a place and a camera leaves no trace in the video's poster or its stored copy |
 | [responder/test/respond.test.ts](../services/responder/test/respond.test.ts) | Coordinates inside a zone never reach the model |
@@ -137,7 +139,7 @@ The TypeScript suites sign links offline and mock S3, and the app's suite uses a
 | `infra/test/bundling.test.ts` | Deploys from a Mac ship Linux image libraries |
 | `infra/test/bot-stack.test.ts` | The responder's Anthropic IDs and identity-token policy, the role's logical ID that the federation rule depends on, and the bundled STS client |
 | `web` unit tests | Map, timeline and media staying in step, live updates, voice note and video players, owner mode, dialog focus, the owner's edit and delete rules against `services/shared`, owner changes shown before the public page has them |
-| `web/e2e` | Homepage, trip viewer, voice note and video players, and owner mode in Chromium, against `web/public/fixtures`: edits, deletes and inserts with a mocked API, and the page catching up with a `data.json` the test publishes. A native `alert`, `confirm` or `prompt` fails the test that opened it, and so does a request to the production site or its API, which the test browser cannot reach. |
+| `web/e2e` | Homepage, trip viewer, maps, voice note and video players, and owner mode in Chromium, against `web/public/fixtures` served with the site's security headers: edits, deletes and inserts with a mocked API, and the page catching up with a `data.json` the test publishes. A native `alert`, `confirm` or `prompt` fails the test that opened it, and so do a request to the production site or its API, which the test browser cannot reach, and a Content-Security-Policy violation. |
 | `flink` | Stay detection and live statistics in an in-process Flink cluster, without Docker |
 | `app/BasicEventProducerTests` | Upload format, batching, uploads by link, video preparation, trips, zones, settings. [app/README.md](../app/README.md) lists the files. |
 
