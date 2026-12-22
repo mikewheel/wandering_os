@@ -311,6 +311,35 @@ final class PrivacyZoneEditorTests: XCTestCase {
         XCTAssertTrue(draft.canSave(among: [hotel]))
     }
 
+    func testAZoneStaysOffTheDecoysOfOtherZones() {
+        // The server publishes a decoy wherever it lies, so a zone drawn over
+        // another zone's decoy would have a published point inside it.
+        let hotel = PrivacyZone(id: "hotel", name: "Hotel", lat: north(pin.lat, 600), lon: pin.lon,
+                                radiusM: 400, kind: .lodging,
+                                maskTo: .init(lat: north(pin.lat, 300), lon: pin.lon, name: "Station"))
+        var draft = ZoneDraft(newAt: pin, id: "home")
+        draft.name = "Home"
+        XCTAssertEqual(draft.issues(among: [hotel]), [.coversDecoy("Hotel")])
+        XCTAssertFalse(draft.canSave(among: [hotel]))
+        XCTAssertEqual(ZoneIssue.coversDecoy("Hotel").message,
+                       "The decoy of “Hotel” is inside this zone. A decoy is public.")
+
+        draft.radiusM = 250
+        XCTAssertEqual(draft.issues(among: [hotel]), [])
+
+        draft.startShape()
+        for corner in square(350) { draft.addPoint(corner) }
+        XCTAssertEqual(draft.issues(among: [hotel]), [.coversDecoy("Hotel")])
+
+        let stored = PrivacyZone(id: "home", name: "Home", lat: pin.lat, lon: pin.lon, radiusM: 400, kind: .home)
+        var edit = ZoneDraft(editing: stored)
+        XCTAssertEqual(edit.issues(among: [hotel]), [.coversDecoy("Hotel")])
+        edit.name = "Flat"
+        XCTAssertTrue(edit.canSave(among: [hotel]), "a rename is not held to it")
+        edit.radiusM = 450
+        XCTAssertFalse(edit.canSave(among: [hotel]), "a boundary change is")
+    }
+
     func testAnUnfinishedShapeDoesNotJudgeTheDecoy() {
         var draft = ZoneDraft(newAt: pin)
         draft.name = "Home"

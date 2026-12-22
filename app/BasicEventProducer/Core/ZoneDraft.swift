@@ -13,6 +13,8 @@ enum ZoneIssue: Equatable, Hashable {
     case crossesItself
     case pinOutsideShape
     case pinNearEdge
+    /// Carries the name of the zone whose decoy the boundary covers.
+    case coversDecoy(String)
     case decoyOutsideZone
     case decoyNearPin
     /// Carries the name of the zone the decoy lies in.
@@ -22,7 +24,8 @@ enum ZoneIssue: Equatable, Hashable {
         switch self {
         case .nameMissing:
             return .name
-        case .tooFewPoints, .tooManyPoints, .crossesAntimeridian, .crossesItself, .pinOutsideShape, .pinNearEdge:
+        case .tooFewPoints, .tooManyPoints, .crossesAntimeridian, .crossesItself, .pinOutsideShape, .pinNearEdge,
+             .coversDecoy:
             return .boundary
         case .decoyOutsideZone, .decoyNearPin, .decoyInOtherZone:
             return .decoy
@@ -38,6 +41,7 @@ enum ZoneIssue: Equatable, Hashable {
         case .crossesItself: return "The shape crosses itself. Move or delete a point."
         case .pinOutsideShape: return "The shape must contain the pin."
         case .pinNearEdge: return "Keep every edge at least \(Int(ZoneDraft.minMarginM)) m from the pin."
+        case .coversDecoy(let name): return "The decoy of “\(name)” is inside this zone. A decoy is public."
         case .decoyOutsideZone: return "Put the decoy inside the zone."
         case .decoyNearPin: return "Move the decoy at least \(Int(ZoneDraft.minDecoyDistanceM)) m from the pin."
         case .decoyInOtherZone(let name): return "The decoy is inside “\(name)”. A decoy is public."
@@ -304,6 +308,13 @@ struct ZoneDraft: Equatable {
             } else if ZoneGeometry.metersToRing(from: center, ring: ring) < Self.minMarginM {
                 found.append(.pinNearEdge)
             }
+        }
+        // The server publishes every decoy, even one inside another zone.
+        if hasArea, let other = others.first(where: { other in
+            guard other.id != id, let target = other.maskTo else { return false }
+            return ZoneFilter.pointInZone(lat: target.lat, lon: target.lon, zone: result)
+        }) {
+            found.append(.coversDecoy(other.name))
         }
 
         if let decoy {

@@ -43,7 +43,8 @@ The app's editor also checks these rules, which the API does not. Follow them in
 - Set `radiusM` to reach the farthest vertex of the polygon, rounded up to a whole meter.
 - Keep the pin (`center`) inside the ring and every edge at least 100 m from it.
 - Keep the ring simple: no edge crosses another, and the ring does not cross the 180° meridian.
-- Give a decoy 6 decimals. Place it at least 50 m from the pin and outside every other zone, because a decoy is public.
+- Give a decoy 6 decimals. Place it at least 50 m from the pin and outside every other zone, because a decoy is public. For the same
+  reason, keep every zone's boundary off the decoys of the other zones.
 
 ## Change the list through the API
 `PUT` replaces the whole list, so fetch it, edit it and send all of it back. Use an owner token

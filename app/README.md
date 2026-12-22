@@ -171,6 +171,7 @@ set, every decoy zone counts as one the server may not have.
 - [ZoneDraft.swift](BasicEventProducer/Core/ZoneDraft.swift) holds the zone being edited and the rules a save must pass:
   - a name;
   - a shape of 3 to 100 points that crosses neither itself nor the 180° meridian, contains the pin, and keeps every edge at least 100 m from it;
+  - a boundary that contains no other zone's decoy;
   - a decoy inside the zone, at least 50 m from the pin and outside every other zone.
 
   A drawn shape is saved as an open ring with `radiusM` reaching its farthest vertex, and every coordinate the editor sets has 6 decimals. A
