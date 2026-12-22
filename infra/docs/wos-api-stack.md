@@ -54,7 +54,8 @@ The `$default` stage writes one JSON line per request to `HttpAccessLogs`.
 | `routeKey`, `path` | The matched route, such as `POST /v1/produce`, and the path without its query string |
 | `status`, `responseLength` | The status code and the size of the response in bytes |
 | `responseLatency`, `integrationLatency` | Milliseconds in API Gateway in total, and in the function |
-| `integrationStatus`, `lambdaRequestId` | The function's status and the request id of the invocation that served the request, which is the `@requestId` of that invocation's log lines |
+| `integrationStatus` | The status code that Lambda returned for the invoke: 200 whenever the function ran, including a run that threw |
+| `lambdaRequestId` | The request id of the invocation that served the request, which is the `@requestId` of that invocation's log lines |
 | `error`, `integrationError` | The error messages of API Gateway and of the integration |
 
 - A line holds no source IP, user agent or query string. `GET /v1/consume` accepts `?token=`, and `$context.path` leaves the query string out.
