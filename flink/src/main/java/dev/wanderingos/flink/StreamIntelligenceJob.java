@@ -63,10 +63,8 @@ public final class StreamIntelligenceJob {
                 .setRecordSerializer(KafkaRecordSerializationSchema.<DerivedRecord>builder()
                         .setTopic(cfg.sinkTopic)
                         // Keyed by trip, so each trip's records stay in order on one partition.
-                        .setKeySerializationSchema(
-                                (SerializationSchema<DerivedRecord>) r -> r.key.getBytes(StandardCharsets.UTF_8))
-                        .setValueSerializationSchema(
-                                (SerializationSchema<DerivedRecord>) r -> r.json.getBytes(StandardCharsets.UTF_8))
+                        .setKeySerializationSchema(new KeySchema())
+                        .setValueSerializationSchema(new ValueSchema())
                         .build())
                 // Stay ids are repeatable and consumers accept repeats, so transactions add nothing.
                 .setDeliveryGuarantee(DeliveryGuarantee.AT_LEAST_ONCE)
@@ -74,6 +72,29 @@ public final class StreamIntelligenceJob {
                 .build();
 
         derived.sinkTo(sink).name("wos.derived.v1").uid("wos-derived-sink");
+    }
+
+    /**
+     * The Kafka key of a record. A named class, because the Kafka sink on Flink 2.x reads the record
+     * type of its serializers by reflection, and a lambda does not carry it.
+     */
+    static final class KeySchema implements SerializationSchema<DerivedRecord> {
+        private static final long serialVersionUID = 1L;
+
+        @Override
+        public byte[] serialize(DerivedRecord record) {
+            return record.key.getBytes(StandardCharsets.UTF_8);
+        }
+    }
+
+    /** The Kafka value of a record. A named class for the same reason as {@link KeySchema}. */
+    static final class ValueSchema implements SerializationSchema<DerivedRecord> {
+        private static final long serialVersionUID = 1L;
+
+        @Override
+        public byte[] serialize(DerivedRecord record) {
+            return record.json.getBytes(StandardCharsets.UTF_8);
+        }
     }
 
     /**
