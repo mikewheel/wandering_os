@@ -322,6 +322,24 @@ describe('postEvent', () => {
     expect(fetchImpl).not.toHaveBeenCalled()
   })
 
+  it('sends to a path on the page’s origin by its full address', async () => {
+    const fetchImpl = answer(202, '{}')
+    await postEvent({ apiBase: '/mock-api/', token: TOKEN, envelope: edit, fetchImpl })
+    expect(fetchImpl.mock.calls[0]?.[0]).toBe(`${location.origin}/mock-api/v1/produce`)
+  })
+
+  it.each(['//api.attacker.example', '/\\api.attacker.example', '\\\\api.attacker.example', '/\t/api.attacker.example'])(
+    'sends nothing to a base without a scheme that names another host: %j',
+    async (base) => {
+      const fetchImpl = answer(202, '{}')
+      const failure = await messageOf(postEvent({ apiBase: base, token: TOKEN, envelope: edit, fetchImpl }))
+      expect(failure).toBe(
+        'The API address must be a full URL or a path on this site — set VITE_API_BASE (or ?api=) to one.',
+      )
+      expect(fetchImpl).not.toHaveBeenCalled()
+    },
+  )
+
   it('says a retry is safe when the API cannot be reached, since the request may have got through', async () => {
     const fetchImpl = vi.fn<typeof fetch>(async () => {
       throw new TypeError('fetch failed')
@@ -403,6 +421,14 @@ describe('trip admin: requestPublish / requestUnpublish (owner-only trips surfac
   it('fails loudly when no apiBase is configured (fixtures/dev mode)', async () => {
     await expect(requestPublish({ ...opts, apiBase: '' })).rejects.toThrow(/No API endpoint/)
     await expect(requestUnpublish({ ...opts, apiBase: '' })).rejects.toThrow(/No API endpoint/)
+  })
+
+  it('sends nothing to a base without a scheme that names another host', async () => {
+    const fetchImpl = vi.fn(async () => new Response('{"status":"publishing"}', { status: 202 }))
+    const elsewhere = { ...opts, apiBase: '//api.attacker.example', fetchImpl }
+    await expect(requestPublish(elsewhere)).rejects.toThrow(/must be a full URL or a path on this site/)
+    await expect(requestUnpublish(elsewhere)).rejects.toThrow(/must be a full URL or a path on this site/)
+    expect(fetchImpl).not.toHaveBeenCalled()
   })
 
   it('surfaces the server error verbatim on 4xx', async () => {

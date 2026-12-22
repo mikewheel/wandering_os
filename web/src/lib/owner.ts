@@ -149,10 +149,35 @@ interface OwnerRequestOptions {
   fetchImpl?: typeof fetch
 }
 
+/** The origin of a full URL, or null for a path. */
+function originOf(value: string): string | null {
+  try {
+    return new URL(value).origin
+  } catch {
+    return null
+  }
+}
+
 /**
- * Sends one request with the owner token and returns the JSON body of the
- * answer. A failure throws an Error with a message for the page; `failure`
- * words the one for an answer that is not 2xx. No message carries the token.
+ * The full address of an owner request, or null when it leaves the origin
+ * that `apiBase` names: the base's own for a full URL, the page's for a path.
+ * A base without a scheme, such as `//host` or `/\host`, can name another
+ * host, and the request carries the owner token.
+ */
+function requestUrl(apiBase: string, path: string): string | null {
+  try {
+    const url = new URL(`${apiBase.replace(/\/+$/, '')}${path}`, location.href)
+    return url.origin === (originOf(apiBase) ?? location.origin) ? url.href : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Sends one request with the owner token, to the origin `apiBase` names, and
+ * returns the JSON body of the answer. A failure throws an Error with a
+ * message for the page; `failure` words the one for an answer that is not
+ * 2xx. No message carries the token.
  */
 async function ownerRequest(
   opts: OwnerRequestOptions,
@@ -164,12 +189,16 @@ async function ownerRequest(
   if (!opts.apiBase) {
     throw new Error('No API endpoint configured — set VITE_API_BASE (or ?api=) to enable this.')
   }
+  const url = requestUrl(opts.apiBase, path)
+  if (url === null) {
+    throw new Error('The API address must be a full URL or a path on this site — set VITE_API_BASE (or ?api=) to one.')
+  }
   const deadline = new AbortController()
   const timer = setTimeout(() => deadline.abort(), OWNER_REQUEST_TIMEOUT_MS)
   try {
     let res: Response
     try {
-      res = await fetchImpl(`${opts.apiBase.replace(/\/+$/, '')}${path}`, {
+      res = await fetchImpl(url, {
         ...init,
         headers: { Authorization: `Bearer ${opts.token}` },
         signal: deadline.signal,

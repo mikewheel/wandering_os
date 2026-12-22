@@ -63,7 +63,7 @@ const fetchMock = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>(
     return site.failing ? json(500, { error: 'internal error' }) : json(200, site.published)
   }
   if (url === `${site.folder}/live.json` && site.live) return json(200, site.live)
-  if (url === '/mock-api/v1/produce') return json(202, { duplicate: false })
+  if (url === `${location.origin}/mock-api/v1/produce`) return json(202, { duplicate: false })
   return json(404, { error: 'not found' })
 })
 
