@@ -10,8 +10,8 @@ import Observation
 ///   Health and sets the start of the import: the active trip's start, or
 ///   that moment outside a trip. Workouts that started earlier are left
 ///   alone. Turned back on during the trip it was turned off in, the import
-///   keeps its start and leaves out the workouts that started while it was
-///   off.
+///   keeps its start and leaves out the workouts recorded, in full or in
+///   part, while it was off.
 /// - Each import reads only what Health gained since the last read, by an
 ///   anchor kept in `UserDefaults` and saved after the new events.
 /// - `WorkoutImportPlan` decides each workout's trip. Workouts outside every
@@ -260,7 +260,7 @@ final class WorkoutImporter {
 
     /// The stretches since the start of the import in which the switch was
     /// off, each from the moment it went off to the moment it came back on.
-    /// Workouts that started in one are left alone.
+    /// Workouts recorded, in full or in part, in one are left alone.
     private var offPeriods: [DateInterval] {
         get {
             guard let data = defaults.data(forKey: Key.offPeriods) else { return [] }

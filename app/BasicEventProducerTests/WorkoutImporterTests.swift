@@ -131,11 +131,11 @@ final class WorkoutImporterTests: XCTestCase {
         return (Data("{}".utf8), HTTPURLResponse.stub(202))
     }
 
-    private func workout(startingAgo age: TimeInterval, from device: String? = "Watch7,1",
-                         indoor: Bool? = false) -> WorkoutSample {
+    private func workout(startingAgo age: TimeInterval, lasting duration: TimeInterval = 1_500,
+                         from device: String? = "Watch7,1", indoor: Bool? = false) -> WorkoutSample {
         let start = now.addingTimeInterval(-age)
-        return WorkoutSample(uuid: UUID(), activity: .run, start: start, end: start.addingTimeInterval(1_500),
-                             activeSeconds: 1_440, distanceMeters: 5_230, indoor: indoor,
+        return WorkoutSample(uuid: UUID(), activity: .run, start: start, end: start.addingTimeInterval(duration),
+                             activeSeconds: min(duration, 1_440), distanceMeters: 5_230, indoor: indoor,
                              timeZoneIdentifier: "Asia/Tokyo", sourceProductType: device)
     }
 
@@ -228,13 +228,13 @@ final class WorkoutImporterTests: XCTestCase {
         now += 600
         await importer.setEnabled(false)
         now += 600
-        let firstOff = workout(startingAgo: 300)
+        let firstOff = workout(startingAgo: 300, lasting: 240)
         await importer.setEnabled(true)
         now += 600
-        let between = workout(startingAgo: 300)
+        let between = workout(startingAgo: 300, lasting: 240)
         await importer.setEnabled(false)
         now += 600
-        let secondOff = workout(startingAgo: 300)
+        let secondOff = workout(startingAgo: 300, lasting: 240)
         await importer.setEnabled(true)
 
         // The watch syncs all three at once.
@@ -243,6 +243,27 @@ final class WorkoutImporterTests: XCTestCase {
 
         XCTAssertEqual(workoutEvents.map(\.id), [WorkoutIdentity.eventId(forWorkout: between.uuid)])
         XCTAssertEqual(importer.lastSummary, "Added 1 workout · 2 recorded while the import was off")
+    }
+
+    func testAWorkoutInProgressWhenTheImportWentOffStaysOnThePhoneWithItsRoute() async {
+        trips.startTrip(named: "Kyoto", at: now.addingTimeInterval(-7_200))
+        await importer.setEnabled(true)
+        await importer.setRoutesEnabled(true)
+        // A 45-minute run, with the import off from its 20th to its 30th minute.
+        let run = workout(startingAgo: 1_200, lasting: 2_700)
+        source.routes[run.uuid] = route(of: run)
+        await importer.setEnabled(false)
+        now += 600
+        await importer.setEnabled(true)
+
+        now += 900
+        queue([run])
+        await importer.importNew()
+
+        XCTAssertTrue(settings.importWorkoutRoutes)
+        XCTAssertTrue(fixture.allEvents.isEmpty)
+        XCTAssertTrue(source.routeReads.isEmpty)
+        XCTAssertEqual(importer.lastSummary, "No new workouts · 1 recorded while the import was off")
     }
 
     func testTurningTheImportBackOnInALaterTripReadsFromThatTripsStart() async {

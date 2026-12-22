@@ -15,9 +15,10 @@ final class WorkoutImportPlanTests: XCTestCase {
 
     private func date(_ seconds: TimeInterval) -> Date { Date(timeIntervalSince1970: seconds) }
 
-    private func workout(at start: TimeInterval, from device: String? = "Watch7,1") -> WorkoutSample {
-        WorkoutSample(uuid: UUID(), activity: .run, start: date(start), end: date(start + 1_800),
-                      activeSeconds: 1_800, sourceProductType: device)
+    private func workout(at start: TimeInterval, lasting duration: TimeInterval = 1_800,
+                         from device: String? = "Watch7,1") -> WorkoutSample {
+        WorkoutSample(uuid: UUID(), activity: .run, start: date(start), end: date(start + duration),
+                      activeSeconds: duration, sourceProductType: device)
     }
 
     private func plan(_ sample: WorkoutSample, since: Date? = nil, off: [DateInterval] = []) -> WorkoutImportPlan {
@@ -78,9 +79,19 @@ final class WorkoutImportPlanTests: XCTestCase {
     func testAWorkoutThatStartedWhileTheImportWasOffIsSkipped() {
         let trip = trips.startTrip(named: "Kyoto", at: date(10_000))
         let off = [DateInterval(start: date(12_000), end: date(13_000))]
-        XCTAssertEqual(plan(workout(at: 11_999), off: off), .add(to: trip))
         XCTAssertEqual(plan(workout(at: 12_000), off: off), .skip(.whileImportOff))
         XCTAssertEqual(plan(workout(at: 12_999), off: off), .skip(.whileImportOff))
         XCTAssertEqual(plan(workout(at: 13_000), off: off), .add(to: trip), "on again from that moment")
+    }
+
+    func testAWorkoutInProgressWhenTheImportWentOffIsSkipped() {
+        // Times of day on January 1, 1970: the import is off from 10:20 to 10:30.
+        let trip = trips.startTrip(named: "Kyoto", at: date(30_000))
+        let off = [DateInterval(start: date(37_200), end: date(37_800))]
+        XCTAssertEqual(plan(workout(at: 36_000, lasting: 2_700), off: off), .skip(.whileImportOff),
+                       "from 10:00 to 10:45")
+        XCTAssertEqual(plan(workout(at: 36_000, lasting: 1_200), off: off), .skip(.whileImportOff),
+                       "ended as the import went off")
+        XCTAssertEqual(plan(workout(at: 36_000, lasting: 1_140), off: off), .add(to: trip), "ended at 10:19")
     }
 }
