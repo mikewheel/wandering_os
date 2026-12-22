@@ -3,7 +3,7 @@ import { dirname, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { TEST_FILES } from '../playwright.config'
 import { DEFAULT_API_BASE } from '../src/config'
-import { expect, isProduction, PRODUCTION_SITE, test, UNRESOLVED_PRODUCTION, unresolvedHosts } from './harness'
+import { expect, PRODUCTION_SITE, test, UNRESOLVED_PRODUCTION, unresolvedHosts } from './harness'
 
 const specsDir = dirname(fileURLToPath(import.meta.url))
 
@@ -22,10 +22,10 @@ for (const [name, address] of [
 ] as const) {
   test(`expected failure: a request to the production ${name} fails the test that sent it`, async ({ page }) => {
     // Only the harness can fail this test, as with the dialog box. The test's
-    // own route stops the request in the browser, so it never reaches
-    // production, whatever the harness does.
+    // own route aborts every request of the page without reading its address,
+    // so the request never leaves the browser, whatever the harness does.
     test.fail()
-    await page.route(isProduction, (route) => route.abort())
+    await page.route('**', (route) => route.abort())
     await page.evaluate((url) => fetch(url).then(() => undefined, () => undefined), address)
   })
 }
