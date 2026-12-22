@@ -80,11 +80,11 @@ Each alarm emails `alertEmail` through the SNS topic `CostAlerts`.
 
 The other alarms treat missing data as healthy, because the pipeline is idle between trips. A consumer that cannot connect to Kafka reports no lag, so `DependencyAlarm` is the one that shows an outage. It stays in the alarm state while Kafka or the graph is deliberately switched off, and emails once.
 
-The live-publisher's one-minute schedule reports failures only in its log, and no alarm fires for them. A rebuild that fails on a tick logs `flush failed` and is attempted again later. A tick that throws or times out is dropped, with no message in `wos-events-dlt`. [Scheduled rebuilds keep failing](#scheduled-rebuilds-keep-failing) shows how to find them.
-
 ```bash
 aws cloudwatch describe-alarms --state-value ALARM --query 'MetricAlarms[].AlarmName'
 ```
+
+The live-publisher's one-minute schedule reports failures only in its log, and no alarm fires for them. A rebuild that fails on a tick logs `flush failed` and is attempted again later. A tick that throws or times out is dropped, with no message in `wos-events-dlt`, and Lambda's `Invoke Error` or `Task timed out` line is the only record of it. [Scheduled rebuilds keep failing](#scheduled-rebuilds-keep-failing) shows how to find them.
 
 ## Cost alerts
 
@@ -173,6 +173,7 @@ aws lambda invoke --function-name "$FN" /dev/stdout
    | `hidden` | The trip was unpublished |
    | `rebuild left pending` | Two rebuilds of the page overlapped. The schedule rebuilds it again within about two minutes |
    | `flush failed` | A scheduled rebuild threw; see [Scheduled rebuilds keep failing](#scheduled-rebuilds-keep-failing) |
+   | `Invoke Error`, `Task timed out` | Lambda's lines for a run that threw or ran out of time. For a tick, see [Scheduled rebuilds keep failing](#scheduled-rebuilds-keep-failing). A Kafka batch that keeps failing also leaves a record in the [dead-letter queue](#dead-letter-queue) |
 
 2. With no such lines, check that the graph-writer logged `processed` for the event. The live-publisher sees an event only after the graph-writer has stored it.
 3. Read the ledger row `pk=TRIP#<tripId>`, `sk=PUBLISH`. `lastPublishedAt` is the last rebuild, `pendingSince` is set while a rebuild is due, and `retryAt` is the earliest time of the next scheduled attempt.
@@ -183,17 +184,24 @@ aws lambda invoke --function-name "$FN" /dev/stdout
 
 Every minute the schedule invokes the live-publisher, which rebuilds the pages marked pending. A run with nothing to do logs only Lambda's own `START`, `END` and `REPORT` lines. A rebuild that throws logs `flush failed` with `tripId`, or `page: "atlas"` for the homepage map, and the schedule tries again at doubling intervals, up to six hours apart. The published page stays as it was.
 
-1. List the failures of the last day and read `err` in each `flush failed` line. A run that ends in `Task timed out` logs no such line; the usual cause is a rebuild from the S3 archive while the graph does not answer.
+1. List the failures of the last day:
 
    ```bash
    GROUP=$(aws logs describe-log-groups --log-group-name-prefix WosWebStack-LivePublisherLogs \
      --query 'logGroups[0].logGroupName' --output text)
    aws logs filter-log-events --log-group-name "$GROUP" \
      --start-time $(( ($(date +%s) - 86400) * 1000 )) \
-     --filter-pattern '?"flush failed" ?"Task timed out"' --query 'events[].message' --output text
+     --filter-pattern '?"flush failed" ?"Invoke Error" ?"Task timed out"' \
+     --query 'events[].message' --output text
    ```
 
-2. Read the marker: the ledger row `pk=TRIP#<tripId>` or `pk=ATLAS`, with `sk=PUBLISH`. `pendingSince` is when the page fell behind, and `retryAt` is the earliest next attempt.
+   | Line | Written by | Failure |
+   |---|---|---|
+   | `flush failed` | The function | The rebuild of one page threw. `err` holds the error, and the tick went on to the next page |
+   | `Invoke Error` | Lambda | The run threw outside a page's rebuild, and the function logged nothing about it: the query for pending pages, a marker read or a claim failed, or the function could not read its secrets. The line holds the error. The pages the run did not reach wait for a run that succeeds. A Kafka batch that threw writes the same line, and a batch that keeps failing also leaves a record in `wos-events-dlt` |
+   | `Task timed out` | Lambda | The run used its two minutes, usually on a rebuild from the S3 archive while the graph does not answer |
+
+2. For a `flush failed` line, read the marker of its page: the ledger row `pk=TRIP#<tripId>` or `pk=ATLAS`, with `sk=PUBLISH`. `pendingSince` is when the page fell behind, and `retryAt` is the earliest next attempt.
 3. Fix the cause. `/v1/health` shows whether the graph is reachable.
 4. Rebuild the page now with `just publish --trip <tripId>`, or `just publish --atlas` for the homepage map. The next scheduled attempt rewrites the same files and clears the mark.
 
