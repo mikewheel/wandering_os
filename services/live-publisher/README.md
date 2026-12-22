@@ -6,7 +6,7 @@ A Lambda function that keeps a trip's public page current while the trip is happ
 
 ## Entry point
 
-`handler` in [src/handler.ts](src/handler.ts) builds the dependencies. The logic is `createLivePublisherHandler` in [src/live.ts](src/live.ts), which calls `publishTrip` from the [publisher](../publisher/README.md). Scrubbing, the processing of photos and voice notes, and the file formats all live there.
+`handler` in [src/handler.ts](src/handler.ts) builds the dependencies. The logic is `createLivePublisherHandler` in [src/live.ts](src/live.ts), which calls `publishTrip` from the [publisher](../publisher/README.md). Scrubbing, the processing of photos, voice notes and videos, and the file formats all live there.
 
 The function has two triggers, and the handler tells them apart by the shape of the event. Any other event throws.
 
@@ -32,7 +32,7 @@ The ledger row `TRIP#<id>` / `PUBLISH` is the trip's marker ([markers.ts](src/ma
 | The trip was rebuilt within the last 45 seconds | Skip the rebuild and mark the trip pending |
 | The batch has a `trip_start` or `trip_end` | Rebuild now |
 | The batch has a `trip_end` | Publish with status `archived` and the end time from the event. The marker keeps the end time for later rebuilds |
-| The batch has an `event_edit` or `event_delete` | Rebuild now. After a delete, also clear the event's photos and voice note from CloudFront, which caches them for a year |
+| The batch has an `event_edit` or `event_delete` | Rebuild now. After a delete, also clear the event's files from CloudFront, which caches them for a year: a photo, a voice note, or a video and its poster |
 | The batch has a `stay` | Rebuild now with that stay added. Flink closes the last one when it sees `trip_end`, so it arrives seconds after the final page. The graph-writer forwards the stays it drops too, so `publishTrip` leaves out a stay around a deleted event with coordinates |
 | The trip is hidden, or held until it ends | `publishTrip` deletes leftover files and writes nothing; the marker is still updated. The log line gives the reason, `hidden` or `held` |
 | No rebuild has started for the trip, and its `trip_start` is in neither the batch nor the ledger | Skip the batch without a marker and log `waiting for trip_start`. The `trip_start` batch builds the first page with every event before it |
@@ -87,7 +87,7 @@ A Kafka batch ignores `retryAt`: the next event for the page rebuilds it and cle
 
 ### Events outside a trip
 
-A note, photo or voice note without a trip id belongs on the homepage map. Its marker is `ATLAS` / `PUBLISH`, with the same fields. A skipped update marks the homepage pending, and the first tick or batch after the window rebuilds it. Edits and deletes are not held back.
+A note, photo, voice note, video or other event of a published type without a trip id belongs on the homepage map. Its marker is `ATLAS` / `PUBLISH`, with the same fields. A skipped update marks the homepage pending, and the first tick or batch after the window rebuilds it. Edits and deletes are not held back.
 
 ### Live statistics
 
@@ -109,7 +109,7 @@ Invocations for different partitions can run at the same time, so the marker kee
 | A batch, the second time after the window, or a batch that bypasses the debounce | Rewrites the same files |
 | A tick, or a tick that starts while a slow one is still running | Finds nothing pending, or finds the page claimed and skips it |
 
-Photos that are already in the blog bucket are skipped, and so are voice notes that the current `MEDIA_PIPELINE_VERSION` wrote there, so a rebuild costs little. A skipped batch costs one ledger write. To cut cost further, raise `WOS_DEBOUNCE_SEC` to 300; scheduled rebuilds wait for the same window.
+Photos that are already in the blog bucket are skipped, and so are voice notes and videos that the current `MEDIA_PIPELINE_VERSION` wrote there, so a rebuild costs little. A file the cleaner refuses, such as an HEVC video, is downloaded and refused again at every rebuild of its page, up to 100 MB read from S3 inside the region each time, until the event is deleted. A skipped batch costs one ledger write. To cut cost further, raise `WOS_DEBOUNCE_SEC` to 300; scheduled rebuilds wait for the same window.
 
 ### Logs
 
@@ -122,7 +122,7 @@ Set in [infra/lib/web-stack.ts](../../infra/lib/web-stack.ts).
 | Variable | Required | Meaning |
 |---|---|---|
 | `WOS_WEB_BUCKET` | Yes | Blog bucket |
-| `WOS_ASSETS_BUCKET` | Yes | Original photos and voice notes |
+| `WOS_ASSETS_BUCKET` | Yes | Original photos, voice notes and videos |
 | `WOS_ZONES_TABLE` | Yes | Privacy zones table |
 | `WOS_LEDGER_TABLE` | Yes | Debounce markers, trip visibility, holds and start times, edits and deletes |
 | `WOS_DISTRIBUTION_ID` | Yes | CloudFront distribution to clear the files of deleted events from |

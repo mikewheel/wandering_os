@@ -68,6 +68,31 @@ describe('live-publisher atlas stray regeneration (PRD §9.7)', () => {
     expect(atlas.trips).toEqual([])
   })
 
+  it('an untripped video rebuilds the strays and carries its file and poster', async () => {
+    const video = makeEnvelope({
+      eventId: eid(130), type: 'video', tripId: null, text: 'Ferry leaving', createdAt: at(0),
+      meta: { s3Key: 'assets/ferry.mp4', lat: 37.7955, lon: -122.3937 },
+    })
+    const world = fakeWorld({ store: [video] })
+    const handler = createLivePublisherHandler(world.deps)
+    await handler(esmEvent([{ value: video }]))
+
+    const atlas = atlasSchema.parse(world.writer.files.get(ATLAS_KEY))
+    expect(atlas.strays).toEqual([
+      {
+        eventId: eid(130),
+        type: 'video',
+        t: at(0),
+        coords: [-122.3937, 37.7955],
+        text: 'Ferry leaving',
+        asset: `assets/${eid(130)}.jpg`,
+        thumb: `assets/${eid(130)}.thumb.jpg`,
+        media: { kind: 'video', src: `assets/${eid(130)}.mp4`, durationSec: 42.5, w: 1280, h: 720 },
+      },
+    ])
+    expect(world.writer.files.has(`atlas/assets/${eid(130)}.mp4`)).toBe(true)
+  })
+
   it('unpublishable untripped types never schedule a regeneration', async () => {
     const world = fakeWorld({
       store: [
