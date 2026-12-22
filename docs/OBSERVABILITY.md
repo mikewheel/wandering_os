@@ -80,6 +80,8 @@ Each alarm emails `alertEmail` through the SNS topic `CostAlerts`.
 
 The other alarms treat missing data as healthy, because the pipeline is idle between trips. A consumer that cannot connect to Kafka reports no lag, so `DependencyAlarm` is the one that shows an outage. It stays in the alarm state while Kafka or the graph is deliberately switched off, and emails once.
 
+The live-publisher's one-minute schedule reports failures only in its log, and no alarm fires for them. A rebuild that fails on a tick logs `flush failed` and is attempted again later. A tick that throws or times out is dropped, with no message in `wos-events-dlt`. [Scheduled rebuilds keep failing](#scheduled-rebuilds-keep-failing) shows how to find them.
+
 ```bash
 aws cloudwatch describe-alarms --state-value ALARM --query 'MetricAlarms[].AlarmName'
 ```
@@ -181,7 +183,16 @@ aws lambda invoke --function-name "$FN" /dev/stdout
 
 Every minute the schedule invokes the live-publisher, which rebuilds the pages marked pending. A run with nothing to do logs only Lambda's own `START`, `END` and `REPORT` lines. A rebuild that throws logs `flush failed` with `tripId`, or `page: "atlas"` for the homepage map, and the schedule tries again at doubling intervals, up to six hours apart. The published page stays as it was.
 
-1. Read `err` in the `flush failed` line. A run that ends in `Task timed out` logs no such line; the usual cause is a rebuild from the S3 archive while the graph does not answer.
+1. List the failures of the last day and read `err` in each `flush failed` line. A run that ends in `Task timed out` logs no such line; the usual cause is a rebuild from the S3 archive while the graph does not answer.
+
+   ```bash
+   GROUP=$(aws logs describe-log-groups --log-group-name-prefix WosWebStack-LivePublisherLogs \
+     --query 'logGroups[0].logGroupName' --output text)
+   aws logs filter-log-events --log-group-name "$GROUP" \
+     --start-time $(( ($(date +%s) - 86400) * 1000 )) \
+     --filter-pattern '?"flush failed" ?"Task timed out"' --query 'events[].message' --output text
+   ```
+
 2. Read the marker: the ledger row `pk=TRIP#<tripId>` or `pk=ATLAS`, with `sk=PUBLISH`. `pendingSince` is when the page fell behind, and `retryAt` is the earliest next attempt.
 3. Fix the cause. `/v1/health` shows whether the graph is reachable.
 4. Rebuild the page now with `just publish --trip <tripId>`, or `just publish --atlas` for the homepage map. The next scheduled attempt rewrites the same files and clears the mark.
