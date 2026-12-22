@@ -10,17 +10,19 @@ import { z } from 'zod'
  */
 
 /**
- * Content-event types that publish (§9.2): note/photo/audio/bot_reply/workout
- * + markers (incl. pause/resume). `llm_exchange` is deliberately NOT published
- * (JULY4 S7 — see docs/DATA_MODEL.md); raw geo ticks, sensor, bluetooth and
- * video stay excluded too. Adding a type here retroactively exposes it on
- * EVERY already-published trip's next republish — treat additions as a
- * privacy decision, not a tweak.
+ * Content-event types that publish (§9.2): note, photo, audio, video,
+ * workout, bot_reply and the trip markers, pause and resume included.
+ * Location fixes, sensor readings, Bluetooth and `llm_exchange` stay off the
+ * pages (JULY4 S7, docs/DATA_MODEL.md). A voice note or video publishes with
+ * a cleaned copy of its file (media.ts). Adding a type here exposes it on
+ * every published trip at its next publish, and among the homepage strays,
+ * so an addition is a privacy decision.
  */
 export const PUBLISHED_EVENT_TYPES = [
   'note',
   'photo',
   'audio',
+  'video',
   'workout',
   'bot_reply',
   'trip_start',
@@ -91,7 +93,7 @@ export const publishedEventSchema = z.strictObject({
   replyTo: z.string().nullable(),
   /** written only when the event has a playable file */
   media: publishedMediaSchema.optional(),
-  /** a voice note's transcript, written only when there is one */
+  /** the transcript of a voice note or video, written only when there is one */
   transcript: z.string().min(1).optional(),
 })
 export type PublishedEvent = z.infer<typeof publishedEventSchema>
@@ -207,7 +209,10 @@ export const atlasStraySchema = z.strictObject({
   t: isoDateTime,
   coords: lonLatSchema.nullable(),
   text: z.string().max(ATLAS_STRAY_TEXT_MAX).nullable(),
-  /** `assets/<eventId>.jpg` relative to `atlas/` — mirrors the trip pages. */
+  /**
+   * `assets/<eventId>.jpg` relative to `atlas/`, a photo or a video's poster,
+   * as on the trip pages.
+   */
   asset: z.string().min(1).nullable(),
   thumb: z.string().min(1).nullable(),
   /**

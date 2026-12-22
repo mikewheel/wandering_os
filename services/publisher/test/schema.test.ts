@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import {
   PUBLISHED_EVENT_TYPES,
+  atlasStraySchema,
   dataJsonSchema,
   liveJsonSchema,
   publishedEventSchema,
@@ -60,6 +61,18 @@ describe('published contract (PRD §9.2/§9.3) vs the committed viewer fixtures'
       expect(live.headEventId).toBe(data.events.at(-1)?.id)
     })
   }
+
+  it('sf-video validates: a video plays from its cleaned file behind its poster', () => {
+    const data = dataJsonSchema.parse(readJson('sf-video', 'data.json'))
+    const live = liveJsonSchema.parse(readJson('sf-video', 'live.json'))
+    expect(live.headEventId).toBe(data.events.at(-1)?.id)
+    const videos = data.events.filter((event) => event.type === 'video')
+    expect(videos).toHaveLength(1)
+    expect(videos[0]).toMatchObject({
+      asset: { src: `assets/${videos[0]!.id}.jpg`, thumb: `assets/${videos[0]!.id}.thumb.jpg` },
+      media: { kind: 'video', src: `assets/${videos[0]!.id}.mp4` },
+    })
+  })
 
   it('rejects out-of-range coordinates and unknown keys (strict contract)', () => {
     const good = dataJsonSchema.parse(readJson('sf-archived', 'data.json'))
@@ -120,6 +133,44 @@ describe('voice notes: media and transcript (PRD §9.2)', () => {
     expect(publishedMediaSchema.safeParse({ ...audio, durationSec: 0 }).success).toBe(false)
     expect(publishedMediaSchema.safeParse({ ...audio, src: '' }).success).toBe(false)
     expect(publishedEventSchema.safeParse({ ...voiceNote, transcript: '' }).success).toBe(false)
+  })
+})
+
+describe('videos publish (PRD §9.2, decided 2026-12-22)', () => {
+  const poster = { src: 'assets/e2.jpg', thumb: 'assets/e2.thumb.jpg', w: 1280, h: 720 }
+  const media = { kind: 'video', src: 'assets/e2.mp4', durationSec: 42.5, w: 1280, h: 720 }
+
+  it('a video event carries its poster as asset and its file as media', () => {
+    expect(PUBLISHED_EVENT_TYPES).toContain('video')
+    const event = {
+      id: 'e2',
+      type: 'video',
+      t: '2026-12-22T14:05:00.000Z',
+      text: 'Ferry leaving',
+      coords: null,
+      asset: poster,
+      replyTo: null,
+      media,
+    }
+    expect(publishedEventSchema.parse(event)).toEqual(event)
+    // a video without cover art, or one whose file was refused
+    expect(publishedEventSchema.safeParse({ ...event, asset: null }).success).toBe(true)
+    const { media: _media, ...textOnly } = event
+    expect(publishedEventSchema.safeParse({ ...textOnly, asset: null }).success).toBe(true)
+  })
+
+  it('a stray video carries its poster as asset and thumb, and its file as media', () => {
+    const stray = {
+      eventId: 'e2',
+      type: 'video',
+      t: '2026-12-22T14:05:00.000Z',
+      coords: null,
+      text: 'Ferry leaving',
+      asset: poster.src,
+      thumb: poster.thumb,
+      media,
+    }
+    expect(atlasStraySchema.parse(stray)).toEqual(stray)
   })
 })
 

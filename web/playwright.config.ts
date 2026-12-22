@@ -1,4 +1,5 @@
 import { defineConfig } from '@playwright/test'
+import { UNRESOLVED_PRODUCTION } from './e2e/harness'
 
 /**
  * The files Playwright runs as tests, at any depth under `e2e/`: its default
@@ -20,7 +21,8 @@ const origin = `http://127.0.0.1:${port}`
 /**
  * E2E against `vite preview` + the committed fixtures (PRD §15, web row).
  * Chromium only; `--enable-unsafe-swiftshader` keeps MapLibre's WebGL alive
- * in headless CI.
+ * in headless CI, and UNRESOLVED_PRODUCTION leaves the production site and
+ * its API unresolved.
  */
 export default defineConfig({
   testDir: './e2e',
@@ -31,7 +33,7 @@ export default defineConfig({
   reporter: process.env.CI ? 'line' : 'list',
   use: {
     baseURL: origin,
-    launchOptions: { args: ['--enable-unsafe-swiftshader'] },
+    launchOptions: { args: ['--enable-unsafe-swiftshader', UNRESOLVED_PRODUCTION] },
   },
   projects: [{ name: 'chromium', use: { browserName: 'chromium' } }],
   webServer: {

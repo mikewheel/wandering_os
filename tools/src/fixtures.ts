@@ -590,9 +590,10 @@ const LIVE: TripSpec = {
 }
 
 /**
- * A walk with a video. The video is kept out of `sf-archived` and `sf-live`
- * because services/publisher/test/schema.test.ts holds those two to the
- * publisher's schema, which has no `video` event type.
+ * A short walk with one video, its file and its poster, left out of
+ * `index.json`. web/e2e/media.spec.ts plays the video, and
+ * services/publisher/test/schema.test.ts checks the trip against the
+ * publisher's schema.
  */
 const VIDEO: TripSpec = {
   slug: 'sf-video',

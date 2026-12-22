@@ -15,7 +15,8 @@ import { decimate, round6 } from './route.js'
 import { scrubEventCoords } from './scrub.js'
 import { TRIPS_INDEX_KEY, parseTripsIndex } from './tripsIndex.js'
 import { buildPublishedTrip, type WebWriter } from './core.js'
-import type { AssetStore, PublishedMediaFiles } from './assets.js'
+import { publishEventMedia, type AssetStore, type PublishedMediaFiles } from './assets.js'
+import type { MediaKind } from './media.js'
 import {
   buildWithRevisions,
   deletedAssetKeys,
@@ -23,7 +24,7 @@ import {
   reviseStrays,
   type RevisionLoader,
 } from './revisions.js'
-import type { StraySource, TripLister, TripSource } from './source.js'
+import type { StrayEvent, StraySource, TripLister, TripSource } from './source.js'
 
 /**
  * atlas/data.json — the homepage's single data file (PRD §9.7), maintained
@@ -43,7 +44,7 @@ export const ATLAS_CACHE = 'public, max-age=30'
 /** Bounded optimistic-concurrency budget for the atlas conditional write. */
 export const ATLAS_WRITE_ATTEMPTS = 3
 
-/** Stray photos publish under `atlas/assets/<eventId>.jpg` (+ `.thumb.jpg`). */
+/** Stray photos, voice notes and videos publish under `atlas/assets/`, named as on the trip pages. */
 export const ATLAS_ASSET_DIR = 'atlas'
 
 const EMPTY_GENERATED_AT = '1970-01-01T00:00:00.000Z'
@@ -247,7 +248,7 @@ export interface AtlasStrayPorts {
 /**
  * Regenerate the strays half of atlas/data.json from the untripped events
  * (already whitelisted by the StraySource): zone-scrub every coordinate,
- * publish photo variants and voice notes under atlas/assets/, keep
+ * publish photo variants, voice notes and videos under atlas/assets/, keep
  * location-less strays (coords null — they surface temporally). An EMPTY strays set is a valid
  * result — unlike publishTrip, zero events is not an error here. When no
  * atlas object exists yet the create seeds the trips half from
@@ -265,12 +266,11 @@ export async function publishAtlasStrays(
     return asset
   }
   const cleaned = new Map<string, Promise<PublishedMediaFiles | null>>()
-  const publishVoiceNote = (id: string, s3Key: string): Promise<PublishedMediaFiles | null> => {
+  const publishMedia = (row: StrayEvent, kind: MediaKind): Promise<PublishedMediaFiles | null> => {
     const files =
-      cleaned.get(id) ??
-      ports.assets.publishMedia?.(ATLAS_ASSET_DIR, id, s3Key, 'audio') ??
-      Promise.resolve(null)
-    cleaned.set(id, files)
+      cleaned.get(row.id) ??
+      publishEventMedia(ports.assets, ATLAS_ASSET_DIR, row.id, row.s3Key, kind, ports.log)
+    cleaned.set(row.id, files)
     return files
   }
   const { result: strays, revisions } = await buildWithRevisions(
@@ -284,17 +284,17 @@ export async function publishAtlasStrays(
         const published =
           row.type === 'photo' && row.s3Key !== null ? await publishAsset(row.id, row.s3Key) : null
         const files =
-          row.type === 'audio' && row.s3Key !== null
-            ? await publishVoiceNote(row.id, row.s3Key)
-            : null
+          row.type === 'audio' || row.type === 'video' ? await publishMedia(row, row.type) : null
+        // a video's poster takes the place of a photo
+        const image = published ?? files?.poster ?? null
         built.push({
           eventId: row.id,
           type: row.type,
           t: row.t,
           coords: coords ? [round6(coords.lon), round6(coords.lat)] : null,
           text: row.text === null ? null : row.text.slice(0, ATLAS_STRAY_TEXT_MAX),
-          asset: published?.src ?? null,
-          thumb: published?.thumb ?? null,
+          asset: image?.src ?? null,
+          thumb: image?.thumb ?? null,
           ...(files ? { media: files.media } : {}),
         })
       }
