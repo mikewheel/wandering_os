@@ -3,7 +3,7 @@ import { haversineMeters, type Envelope } from '@wos/shared'
 import { writeEnvelope } from '../../graph-writer/src/writer.js'
 import { startHarness, dockerUp, type Harness } from '../../graph-writer/test/harness.js'
 import type { AssetStore } from '../src/assets.js'
-import { createGraphTripSource } from '../src/source.js'
+import { createGraphStraySource, createGraphTripSource } from '../src/source.js'
 import { dataJsonSchema, liveJsonSchema } from '../src/schema.js'
 import { publishTrip, dataKeyFor, liveKeyFor } from '../src/core.js'
 import { at, eid, makeEnvelope, memoryWebWriter } from './helpers.js'
@@ -13,6 +13,7 @@ const TRIP = 'test-wb6-golden'
 const STAYS_TRIP = 'test-wb6-golden-stays'
 const MOVED_TRIP = 'test-wb6-golden-moved'
 const CAPTURED_TRIP = 'test-wb6-golden-captured'
+const REPLIES_TRIP = 'test-wb6-golden-replies'
 
 const fixes = [
   { lat: 37.7833, lon: -122.4021 },
@@ -76,7 +77,7 @@ describe.skipIf(!dockerUp && !external)('publisher golden vs a seeded graph (PRD
   afterAll(async () => {
     // test- prefix + teardown (CLAUDE.md graph rule)
     await h?.graph.transaction(async (run) => {
-      for (const tripId of [TRIP, STAYS_TRIP, MOVED_TRIP, CAPTURED_TRIP]) {
+      for (const tripId of [TRIP, STAYS_TRIP, MOVED_TRIP, CAPTURED_TRIP, REPLIES_TRIP]) {
         await run(
           `MATCH (t:Trip {tripId:$tripId})
            OPTIONAL MATCH (t)-[:INCLUDES]->(e:Event)
@@ -85,6 +86,9 @@ describe.skipIf(!dockerUp && !external)('publisher golden vs a seeded graph (PRD
           { tripId },
         )
       }
+      await run(`MATCH (e:Event) WHERE e.eventId IN $ids DETACH DELETE e`, {
+        ids: [101, 102, 103, 104].map(eid),
+      })
     })
     await h?.stop()
   })
@@ -289,5 +293,37 @@ describe.skipIf(!dockerUp && !external)('publisher golden vs a seeded graph (PRD
     expect(dataJsonSchema.parse(writer.files.get(dataKeyFor(STAYS_TRIP))).stays).toEqual([
       { coords: [fixes[0]!.lon, fixes[0]!.lat], start: at(60), end: at(60 + 19 * 60 + 40), durationMin: 20 },
     ])
+  })
+
+  it('names the question of every reply it reads, with or without the REPLIES_TO edge', async () => {
+    const ports = h.makePorts()
+    const note = (n: number, tripId: string | null, sec: number) =>
+      makeEnvelope({ eventId: eid(n), type: 'note', tripId, text: '@bot where am I?', createdAt: at(sec) })
+    const reply = (n: number, tripId: string | null, sec: number, question: number) =>
+      makeEnvelope({
+        eventId: eid(n), type: 'bot_reply', tripId, text: `Answer ${n}.`, createdAt: at(sec),
+        meta: { replyTo: eid(question) },
+      })
+    const seed = [
+      // untripped: one reply after its question, one written first, as a replay can
+      note(101, null, 20_000),
+      reply(102, null, 20_060, 101),
+      reply(104, null, 20_160, 103),
+      note(103, null, 20_100),
+      // a trip whose reply is stored without its question
+      makeEnvelope({ eventId: eid(105), type: 'trip_start', tripId: REPLIES_TRIP, text: 'Replies', createdAt: at(0) }),
+      reply(107, REPLIES_TRIP, 60, 106),
+    ]
+    for (const envelope of seed) expect(await writeEnvelope(envelope, ports)).toBe('graphed')
+
+    const strays = await createGraphStraySource(h.graph).loadStrays()
+    expect(
+      strays.filter((row) => row.type === 'bot_reply' && [eid(102), eid(104)].includes(row.id)),
+    ).toMatchObject([
+      { id: eid(102), replyTo: eid(101) },
+      { id: eid(104), replyTo: eid(103) },
+    ])
+    const trip = await createGraphTripSource(h.graph).load(REPLIES_TRIP)
+    expect(trip.events.find((event) => event.id === eid(107))).toMatchObject({ replyTo: eid(106) })
   })
 })

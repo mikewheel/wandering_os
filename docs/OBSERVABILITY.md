@@ -40,7 +40,7 @@ CloudFormation adds a random suffix to each log group name, so search by prefix.
 | `live` | `WosApiStack-LiveLogs` | `live start requested`, `live stop requested`, `live failed` |
 | `dependencies` | `WosApiStack-DependencyCheckLogs` | `dependencies ok`, or an error naming what failed |
 | `archiver` | `WosBusStack-ArchiverLogs` | `archived` |
-| `graph-writer` | `WosGraphStack-GraphWriterLogs` | `processed`, with `outcome` `graphed`, `duplicate`, or `ignored` for an event that was deleted or belongs to a deleted trip; `trip removed`, with the number of graph nodes removed (`nodes`), when it handles a `trip_delete` |
+| `graph-writer` | `WosGraphStack-GraphWriterLogs` | `processed`, with `outcome` `graphed`, `duplicate`, or `ignored` for an event that was deleted, answers a deleted question or belongs to a deleted trip; `replies removed`, with the `replyIds`, when the delete of a question to `@bot` removes its replies; `trip_delete forwarded`, when it sends a `trip_delete` to the live-publisher before it writes the batch, and `trip removed`, with the number of graph nodes removed (`nodes`), once it has removed the trip |
 | `live-publisher` | `WosWebStack-LivePublisherLogs` | `regenerated`, `debounced`, `hidden`, `held`, `deleted`, `waiting for trip_start`, `rebuild left pending`, `flush failed`. `trigger` is `kafka` for a rebuild started by events and `schedule` for one started by the one-minute schedule |
 | `publisher` | `WosWebStack-PublisherLogs` | `published`, `asset publish failed`, `media publish failed`, `media refusal not recorded`, `video poster failed`, `stale media removed`; `media refused earlier` (info) for a voice note or video that an earlier publish refused; `hidden`, `held` or `deleted` for a trip it took down instead of publishing. The live-publisher writes the same lines to its own log group |
 | `responder` | `WosBotStack-ResponderLogs` | `anthropic sign-in confirmed` or `anthropic sign-in failed` from the sign-in check, and `anthropic sign-in failed` from a job that failed on the sign-in; `job processed`, with `outcome` `replied`, `interviewed`, `no_gaps`, `capped` or `skipped_…` |
@@ -76,7 +76,7 @@ In the console, the saved Logs Insights query `WosTrace` runs the same search ov
 | `produce` | `request` before it writes anything; one `accepted` per event; `rejected` for a `400`, `409`, `413` or `415`; `produce failed` for a `500` | `requestId` on every line. `eventIds` on `request`, `rejected` and `produce failed`. `accepted` has `eventId`, `type`, `tripId`, `seq`, `duplicate`, `produced` (sent to Kafka by this request), and `targetEventId` for an edit or delete or `replyTo` for a bot reply. `rejected` has `status` and `reason`, the message the app shows |
 | `archiver`, `graph-writer`, `responder`, `live-publisher` | `batch`, before the first record | `count`, `eventIds`, `spans` (one `topic/partition:first-last` per partition), and `requestIds` and `replay: true` when a record carries those headers |
 | `archiver` | `archived` per record | Record fields, `key` |
-| `graph-writer` | `processed` per record | Record fields, `outcome` |
+| `graph-writer` | `trip_delete forwarded` per `trip_delete`, before the batch is written; `processed` per record | Record fields; `outcome` on `processed` |
 | `responder` | `job processed` per job | Record fields, `outcome`, `replyEventId` |
 | `archiver`, `graph-writer`, `responder` | `record failed`, before the handler rethrows | Record fields, `err` |
 
@@ -262,7 +262,7 @@ aws lambda invoke --function-name "$FN" /dev/stdout
    | `flush failed` | A scheduled rebuild threw; see [Scheduled rebuilds keep failing](#scheduled-rebuilds-keep-failing) |
    | `Invoke Error`, `Task timed out` | Lambda's lines for a run that threw or ran out of time. For a tick, see [Scheduled rebuilds keep failing](#scheduled-rebuilds-keep-failing). A Kafka batch that keeps failing also leaves a record in the [dead-letter queue](#dead-letter-queue) |
 
-2. With no such lines, check that the graph-writer logged `processed` for the event. The live-publisher sees an event only after the graph-writer has stored it.
+2. With no such lines, check that the graph-writer logged `processed` for the event. The live-publisher sees an event only after the graph-writer has stored it, except a `trip_delete`, which the graph-writer sends before it writes the batch and logs as `trip_delete forwarded`.
 3. Read the ledger row `pk=TRIP#<tripId>`, `sk=PUBLISH`. `lastPublishedAt` is the last rebuild, `pendingSince` is set while a rebuild is due, and `retryAt` is the earliest time of the next scheduled attempt.
 4. Read the row `sk=STATE` of the same trip. `deletedAt` means a `trip_delete` removed the trip. `visibility: hidden` without it means the trip was unpublished. `publishWhileLive: false` with neither `endedAt` nor `holdReleasedAt` means it is held until it ends, and `POST /v1/trips/<tripId>/publish` releases it.
 5. Allow for caching: CloudFront keeps `data.json` for 30 seconds and images for up to a year.

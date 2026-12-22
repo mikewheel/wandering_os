@@ -9,10 +9,13 @@ import {
   isImported,
   isRevision,
   localDayOf,
+  questionOf,
   reviseEnvelope,
   revisionOf,
   stayWindowOf,
+  withQuestionDelete,
   type Envelope,
+  type EventRevision,
   type GraphClient,
   type Logger,
   type RevisionStore,
@@ -33,6 +36,7 @@ import {
   isMove,
   moveTarget,
   recordRemovedStays,
+  removeEvent,
   removeStay,
   removeStaysAround,
   removeTrip,
@@ -134,6 +138,12 @@ const seqOf = (env: Envelope): string => env.seq ?? ''
  * already edited is written with its new text, time and place, and one
  * already deleted is never written.
  *
+ * A bot reply counts as deleted once its question has a delete
+ * (shared/src/revisions.ts). The delete removes the replies already in the
+ * graph, and a reply that arrives afterwards is not written. An untripped
+ * reply and its question's delete ride different partitions, so a reply reads
+ * its question's revision again after its write commits.
+ *
  * A stay is removed when a deleted event that had coordinates was captured
  * inside it (shared/src/stays.ts). The delete and the stay arrive on two
  * topics in either order, so each side writes its own fact and then looks for
@@ -167,11 +177,15 @@ export async function writeEnvelope(original: Envelope, ports: WriterPorts): Pro
     return 'graphed'
   }
 
-  const revision = await ports.revisions.get(original.tripId, original.eventId)
+  const revision = withQuestionDelete(
+    await ports.revisions.get(original.tripId, original.eventId),
+    await questionRevision(original, ports),
+  )
   const env = reviseEnvelope(original, revision)
   if (env === null) {
     // It arrived after its delete, so the stays around it are removed now.
     if (geoOf(original)) await removeStaysAroundDeleted(original, ports)
+    if (original.type === 'bot_reply') return dropReply(original, ports)
     await ports.ledger.markGraphed(original.eventId)
     return 'ignored'
   }
@@ -199,8 +213,10 @@ export async function writeEnvelope(original: Envelope, ports: WriterPorts): Pro
     // Untripped events exist as standalone nodes — no spines to maintain.
     await ports.graph.transaction(async (run) => {
       await mergeEventNode(run, labels, props)
+      await linkReply(run, env)
     })
     if (isStay && (await liesOverDeletedFix(env, ports))) return dropStay(env, ports)
+    if ((await questionRevision(env, ports))?.deleted) return dropReply(env, ports)
     await finish(original, ports)
     return 'graphed'
   }
@@ -277,14 +293,7 @@ export async function writeEnvelope(original: Envelope, ports: WriterPorts): Pro
     // within 15 min; a new Geo steals anchors it is strictly closer for
     // (deterministic tie-break keeps insertion order irrelevant).
     await anchorNode(run, tripId, node)
-
-    if (env.type === 'bot_reply' && typeof env.meta.replyTo === 'string') {
-      await run(
-        `MATCH (r:Event {eventId:$replyId}), (q:Event {eventId:$questionId})
-         MERGE (r)-[:REPLIES_TO]->(q)`,
-        { replyId: env.eventId, questionId: env.meta.replyTo },
-      )
-    }
+    await linkReply(run, env)
   })
 
   if (!isStay) {
@@ -304,6 +313,7 @@ export async function writeEnvelope(original: Envelope, ports: WriterPorts): Pro
   await ports.ledger.incrementTripCount(tripId, labels[1]!)
   // Counted first, so the count stays right when a delete removes the stay in between.
   if (isStay && (await liesOverDeletedFix(env, ports))) return dropStay(env, ports)
+  if ((await questionRevision(env, ports))?.deleted) return dropReply(env, ports)
   await finish(original, ports)
   return 'graphed'
 }
@@ -325,6 +335,33 @@ async function dropStay(stay: Envelope, ports: WriterPorts): Promise<WriteOutcom
   await recordRemovedStays(ports, stay, removed)
   await ports.ledger.markGraphed(stay.eventId)
   return 'ignored'
+}
+
+/** The merged revision of the question a bot reply answers; undefined for other events. */
+async function questionRevision(env: Envelope, ports: WriterPorts): Promise<EventRevision | undefined> {
+  const question = questionOf(env.type, env.meta.replyTo)
+  return question === undefined ? undefined : ports.revisions.get(env.tripId, question)
+}
+
+/**
+ * A reply whose question has a delete is not kept. A node that this delivery,
+ * an earlier one or a version without the rule stored is removed as a delete
+ * removes it.
+ */
+async function dropReply(reply: Envelope, ports: WriterPorts): Promise<WriteOutcome> {
+  await removeEvent(reply.tripId, reply.eventId, ports)
+  await ports.ledger.markGraphed(reply.eventId)
+  return 'ignored'
+}
+
+/** A bot reply's edge to its question. Absent when the question is not in the graph. */
+async function linkReply(run: RunFn, env: Envelope): Promise<void> {
+  if (env.type !== 'bot_reply' || typeof env.meta.replyTo !== 'string') return
+  await run(
+    `MATCH (r:Event {eventId:$replyId}), (q:Event {eventId:$questionId})
+     MERGE (r)-[:REPLIES_TO]->(q)`,
+    { replyId: env.eventId, questionId: env.meta.replyTo },
+  )
 }
 
 /** An event of a deleted trip is marked graphed and left out of the graph. */

@@ -351,9 +351,10 @@ export class WebStack extends Stack {
     props.graph.graphSecret?.grantRead(this.livePublisherFn)
 
     // One ESM on wos.graphed.v1, where the graph-writer forwards each record
-    // once it is in the graph, so no page renders ahead of the graph. Same
-    // shape as the KafkaConsumer construct: BASIC_AUTH via the Confluent
-    // secret, failure destination on the DLT queue, OffsetLag alarm.
+    // once it is in the graph, so no page renders ahead of the graph, and each
+    // trip_delete before it writes its batch, so a takedown waits for no graph
+    // write. Same shape as the KafkaConsumer construct: BASIC_AUTH via the
+    // Confluent secret, failure destination on the DLT queue, OffsetLag alarm.
     // (endpoints, group) is the ESM identity, so the group differs from the
     // retired events/derived ESMs' groups.
     props.bus.kafkaSecret.grantRead(this.livePublisherFn)

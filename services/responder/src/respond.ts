@@ -1,4 +1,4 @@
-import { geoOf, uuidFromSha256, zoneVerdict, type Envelope, type PrivacyZone, type RunFn } from '@wos/shared'
+import { botReplyIdFor, geoOf, zoneVerdict, type Envelope, type PrivacyZone, type RunFn } from '@wos/shared'
 import { renderContext, type ContextEvent } from './context.js'
 import { findGaps, interviewQuestion, pickGap, type AskedGap, type Gap } from './gaps.js'
 import type { ReplyImage } from './images.js'
@@ -70,13 +70,14 @@ export function shouldAttachImage(env: Envelope): string | undefined {
 }
 
 /**
- * The reply envelope. Its eventId is derived from the asking eventId, so a
- * crash-retry of the same job converges at the produce ledger
- * (duplicate:true) instead of double-posting.
+ * The reply envelope. Its eventId is derived from the asking eventId
+ * (`botReplyIdFor`), so a crash-retry of the same job converges at the produce
+ * ledger (duplicate:true) instead of double-posting, and a delete of the
+ * question finds the reply in the graph.
  */
 const replyEnvelopeFor = (asking: Envelope, text: string, now: Date, gap?: Gap): Envelope => ({
   schema: 1,
-  eventId: uuidFromSha256(`bot-reply:${asking.eventId}`),
+  eventId: botReplyIdFor(asking.eventId),
   type: 'bot_reply',
   createdAt: now.toISOString(),
   tzOffsetMin: asking.tzOffsetMin,

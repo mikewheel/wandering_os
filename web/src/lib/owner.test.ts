@@ -170,6 +170,62 @@ describe('buildEditEnvelope', () => {
     expect(first.eventId).not.toBe(second.eventId)
     expect(envelopeSchema.safeParse(first).success).toBe(true)
   })
+
+  it('moves the event in time and place with text: null, which leaves the text as it is', () => {
+    const moved = buildEditEnvelope({
+      ...edit,
+      text: null,
+      t: '2026-06-26T17:03:41.469Z',
+      place: [-122.4058, 37.8024],
+    })
+    expect(moved).toEqual({
+      schema: 1,
+      eventId: EDIT_ID,
+      type: 'event_edit',
+      createdAt: '2026-07-02T20:00:00.000Z',
+      tzOffsetMin: null,
+      tripId: TRIP_ID,
+      streamSessionId: null,
+      text: null,
+      meta: {
+        targetEventId: PHOTO_ID,
+        newCreatedAt: '2026-06-26T17:03:41.469Z',
+        place: { lat: 37.8024, lon: -122.4058 },
+      },
+    })
+    const parsed = envelopeSchema.safeParse(moved)
+    expect(parsed.success).toBe(true)
+    expect(parsed.data?.meta).toEqual(moved.meta)
+  })
+
+  it('removes the place with place: null', () => {
+    const removed = buildEditEnvelope({ ...edit, text: null, place: null })
+    expect(removed.meta).toEqual({ targetEventId: PHOTO_ID, place: null })
+    expect(envelopeSchema.safeParse(removed).success).toBe(true)
+  })
+
+  it('names only the fields that change', () => {
+    expect(Object.keys(buildEditEnvelope(edit).meta)).toEqual(['targetEventId'])
+    const timeOnly = buildEditEnvelope({ ...edit, text: null, t: '2026-06-26T17:03:41.469Z' })
+    expect(timeOnly.text).toBeNull()
+    expect(Object.keys(timeOnly.meta)).toEqual(['targetEventId', 'newCreatedAt'])
+    expect(envelopeSchema.safeParse(timeOnly).success).toBe(true)
+  })
+
+  it('carries a new text, time and place in one event', () => {
+    const all = buildEditEnvelope({ ...edit, t: '2026-06-26T17:03:41.469Z', place: [-122.4058, 37.8024] })
+    expect(all.text).toBe('Corrected caption')
+    expect(all.meta).toEqual({
+      targetEventId: PHOTO_ID,
+      newCreatedAt: '2026-06-26T17:03:41.469Z',
+      place: { lat: 37.8024, lon: -122.4058 },
+    })
+    expect(envelopeSchema.safeParse(all).success).toBe(true)
+  })
+
+  it('refuses an edit that changes nothing, which the API would refuse too', () => {
+    expect(() => buildEditEnvelope({ ...edit, text: null })).toThrow('An edit needs a new text, time or place.')
+  })
 })
 
 describe('buildDeleteEnvelope', () => {
