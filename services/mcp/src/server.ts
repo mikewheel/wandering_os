@@ -17,7 +17,7 @@ import {
   scrubLineStringCoords,
   scrubRows,
 } from './scrub.js'
-import { GRAPH_SCHEMA_MD } from './schema-resource.js'
+import { GRAPH_SCHEMA_MD, QUERY_GRAPH_NOTES_MD } from './schema-resource.js'
 import { PROMPTS } from './prompts.js'
 import type { Presigner } from './presign.js'
 import type { ZoneSource } from './zones.js'
@@ -28,8 +28,8 @@ const QUERY_TIMEOUT_MS = 10_000
 /**
  * Access tiers. `public` (anonymous, behind the WOS_MCP_PUBLIC flag) and
  * `friend` (tokened — the trusted tier) have identical read powers; `owner`
- * additionally gets presigned URLs for non-image attachments. The §7.3
- * privacy scrub applies to every tier alike.
+ * additionally gets `query_graph` and presigned URLs for non-image
+ * attachments. The §7.3 privacy scrub applies to every tier alike.
  */
 export type WosRole = 'owner' | 'friend' | 'public'
 
@@ -40,8 +40,8 @@ export interface WosMcpDeps {
   /**
    * Takedown overlay (UNPUBLISH plan): the tripIds this caller may not see —
    * trips hidden via `DELETE /v1/trips/{tripId}` and trips removed by
-   * `trip_delete` for every tier, and trips held until they end (§9.3) for
-   * every tier but the owner
+   * `trip_delete` for every tier, and for every tier but the owner trips held
+   * until they end (§9.3) and trips the ledger scan has no STATE row for
    * (`hiddenTripsFor`). They must be indistinguishable from trips that never
    * existed, on every tool.
    */
@@ -94,20 +94,21 @@ const parseCursor = (cursor: string | undefined): { t: number; seq: string } | n
 }
 
 /**
- * Transport-agnostic server factory (PRD §7): all eight tools, the
- * graph://schema + graph://stats resources, and the §12 prompt book. Stateless
- * transports create one of these per request. Every tool output passes through
- * the §7.3 scrub.
+ * Transport-agnostic server factory (PRD §7): the seven tools every tier
+ * gets, `query_graph` for the owner, the graph://schema + graph://stats
+ * resources, and the §12 prompt book. Stateless transports create one of
+ * these per request. Every tool output passes through the §7.3 scrub.
  */
 export function createWosMcpServer(deps: WosMcpDeps): McpServer {
   const log = deps.log ?? createLogger('mcp')
+  const isOwner = deps.role === 'owner'
   const server = new McpServer(
     { name: 'wandering-os', version: '0.1.0' },
     {
       instructions:
         "Mike's field data: trips, GPS track, photos, notes, dwells — a knowledge graph over " +
-        'everything he captures while wandering. Start with list_trips; read graph://schema ' +
-        'before using query_graph.',
+        'everything he captures while wandering. Start with list_trips' +
+        (isOwner ? '; read graph://schema before using query_graph.' : '.'),
     },
   )
 
@@ -123,8 +124,25 @@ export function createWosMcpServer(deps: WosMcpDeps): McpServer {
     return dropHiddenTripRows(scrubRows(rows, zones, marginM), hidden)
   }
 
-  const isHidden = async (tripId: string): Promise<boolean> =>
-    (await deps.hiddenTrips.load()).has(tripId)
+  /**
+   * What the caller may see of the trips: `hidden` holds the ids the ledger
+   * withholds, and for friends and anonymous callers `visible` holds the only
+   * trips they may see. `hides` applies both to one trip.
+   */
+  const tripAccess = async () => {
+    const [hidden, visible] = await Promise.all([
+      deps.hiddenTrips.load(),
+      deps.hiddenTrips.visible?.(),
+    ])
+    return {
+      hidden,
+      visible,
+      hides: (tripId: string): boolean =>
+        hidden.has(tripId) || (visible !== undefined && !visible.has(tripId)),
+    }
+  }
+
+  const isHidden = async (tripId: string): Promise<boolean> => (await tripAccess()).hides(tripId)
 
   const guardTool =
     <A>(name: string, fn: (args: A) => Promise<CallToolResult>) =>
@@ -160,7 +178,8 @@ export function createWosMcpServer(deps: WosMcpDeps): McpServer {
                 meters / 1000.0 AS km
          ORDER BY t.startedAt`,
       )
-      return ok({ trips: await scrubbed(rows) })
+      const { hides } = await tripAccess()
+      return ok({ trips: await scrubbed(rows.filter((row) => !hides(row.tripId as string))) })
     }),
   )
 
@@ -392,20 +411,24 @@ export function createWosMcpServer(deps: WosMcpDeps): McpServer {
       const zones = await deps.zones.load()
       // Takedown overlay: this tool ranks across ALL trips, and its rows
       // carry no tripId for the row filter to key on — so hidden trips are
-      // excluded in the query itself (untripped events have no Trip, pass).
-      const hidden = [...(await deps.hiddenTrips.load())]
+      // excluded in the query itself (untripped events have no Trip, pass),
+      // and a caller limited to the trips the ledger shows gets only those.
+      const access = await tripAccess()
+      const hidden = [...access.hidden]
+      const visible = access.visible ? [...access.visible] : null
       // Over-fetch candidates: zone-interior fixes are scrubbed, the nearest
       // *visible* fix wins. S5 keeps drop-zone rows as coordinate-less husks,
       // and a nearest FIX must still carry coordinates — skip nulled rows.
       const fixes = await read(
         `MATCH (g:Geo) WHERE NOT g:Stay
          OPTIONAL MATCH (tp:Trip)-[:INCLUDES]->(g)
-         WITH g, tp WHERE tp IS NULL OR NOT tp.tripId IN $hidden
+         WITH g, tp WHERE tp IS NULL
+           OR (NOT tp.tripId IN $hidden AND ($visible IS NULL OR tp.tripId IN $visible))
          WITH g, abs(g.t - $t) AS dtMs
          ORDER BY dtMs ASC LIMIT 25
          RETURN g.eventId AS eventId, g.lat AS lat, g.lon AS lon,
                 g.createdAt AS createdAt, dtMs / 1000.0 AS dtSec`,
-        { t, hidden },
+        { t, hidden, visible },
       )
       const nearest = scrubRows(fixes, zones).find(
         (row) => typeof row.lat === 'number' && typeof row.lon === 'number',
@@ -416,7 +439,8 @@ export function createWosMcpServer(deps: WosMcpDeps): McpServer {
         // here. Exclude it in the query (openCypher common subset).
         `MATCH (e:Event) WHERE NOT e:Synthetic
          OPTIONAL MATCH (tp:Trip)-[:INCLUDES]->(e)
-         WITH e, tp WHERE tp IS NULL OR NOT tp.tripId IN $hidden
+         WITH e, tp WHERE tp IS NULL
+           OR (NOT tp.tripId IN $hidden AND ($visible IS NULL OR tp.tripId IN $visible))
          WITH e, abs(e.t - $t) AS dtMs
          ORDER BY dtMs ASC LIMIT 5
          OPTIONAL MATCH (e)-[:AT]->(g:Geo)
@@ -424,13 +448,13 @@ export function createWosMcpServer(deps: WosMcpDeps): McpServer {
          RETURN e.eventId AS eventId, e.type AS type, e.createdAt AS createdAt,
                 e.text AS text, coalesce(e.lat, g.lat) AS lat, coalesce(e.lon, g.lon) AS lon,
                 dtMs / 1000.0 AS dtSec`,
-        { t, hidden },
+        { t, hidden, visible },
       )
       return ok({ time: iso_time, nearestFix: nearest ?? null, nearbyEvents: scrubRows(events, zones) })
     }),
   )
 
-  server.registerTool(
+  const queryGraph = server.registerTool(
     'query_graph',
     {
       title: 'Query the graph (read-only)',
@@ -491,6 +515,10 @@ export function createWosMcpServer(deps: WosMcpDeps): McpServer {
       },
     ),
   )
+  // The owner's tool only (§7.1). The scrub compares stored values, and a
+  // value the caller's own query computes, such as toString(g.lat), passes
+  // it. Every other tier gets the SDK's unknown-tool error.
+  if (!isOwner) queryGraph.remove()
 
   // ------------------------------------------------------------ resources
 
@@ -500,12 +528,18 @@ export function createWosMcpServer(deps: WosMcpDeps): McpServer {
     {
       title: 'Graph schema',
       description:
-        'Labels, properties, edge directions, the t/seq ordering idiom, and worked queries — ' +
-        'read this before query_graph.',
+        'Labels, properties, edge directions, the t/seq ordering idiom, and worked queries' +
+        (isOwner ? ' — read this before query_graph.' : '.'),
       mimeType: 'text/markdown',
     },
     async () => ({
-      contents: [{ uri: 'graph://schema', mimeType: 'text/markdown', text: GRAPH_SCHEMA_MD }],
+      contents: [
+        {
+          uri: 'graph://schema',
+          mimeType: 'text/markdown',
+          text: isOwner ? GRAPH_SCHEMA_MD + QUERY_GRAPH_NOTES_MD : GRAPH_SCHEMA_MD,
+        },
+      ],
     }),
   )
 
@@ -518,16 +552,60 @@ export function createWosMcpServer(deps: WosMcpDeps): McpServer {
       mimeType: 'application/json',
     },
     async () => {
-      const nodes = await read(
-        `MATCH (n) UNWIND labels(n) AS label
-         WITH label, count(*) AS count
-         RETURN label, count ORDER BY label`,
-      )
-      const edges = await read(
-        `MATCH ()-[r]->()
-         WITH type(r) AS type, count(*) AS count
-         RETURN type, count ORDER BY type`,
-      )
+      let nodes: Row[]
+      let edges: Row[]
+      if (isOwner) {
+        nodes = await read(
+          `MATCH (n) UNWIND labels(n) AS label
+           WITH label, count(*) AS count
+           RETURN label, count ORDER BY label`,
+        )
+        edges = await read(
+          `MATCH ()-[r]->()
+           WITH type(r) AS type, count(*) AS count
+           RETURN type, count ORDER BY type`,
+        )
+      } else {
+        // Friends and anonymous callers get the counts of the graph without
+        // the trips withheld from them: each such trip, the nodes it includes
+        // or covers, and every edge that touches one. Each count is one query
+        // that looks up the trip of every node it counts; totals less a second
+        // read of the withheld share would count a withheld node deleted
+        // between the two reads.
+        const access = await tripAccess()
+        const params = {
+          hidden: [...access.hidden],
+          visible: access.visible ? [...access.visible] : null,
+        }
+        /** Cypher: the trip id held in `trip` is one the caller may see, or there is none. */
+        const shown = (trip: string): string =>
+          `(${trip} IS NULL OR (NOT ${trip} IN $hidden AND ($visible IS NULL OR ${trip} IN $visible)))`
+        // A node's trip is the node itself when the node is a Trip, else the
+        // Trip that includes or covers it.
+        ;[nodes, edges] = await Promise.all([
+          read(
+            `MATCH (n)
+             OPTIONAL MATCH (t:Trip)-[:INCLUDES|COVERS]->(n)
+             WITH n, CASE WHEN n:Trip THEN n.tripId ELSE t.tripId END AS trip
+             WHERE ${shown('trip')}
+             UNWIND labels(n) AS label
+             WITH label, count(*) AS count
+             RETURN label, count ORDER BY label`,
+            params,
+          ),
+          read(
+            `MATCH (a)-[r]->(b)
+             OPTIONAL MATCH (ta:Trip)-[:INCLUDES|COVERS]->(a)
+             OPTIONAL MATCH (tb:Trip)-[:INCLUDES|COVERS]->(b)
+             WITH r, CASE WHEN a:Trip THEN a.tripId ELSE ta.tripId END AS tripA,
+                  CASE WHEN b:Trip THEN b.tripId ELSE tb.tripId END AS tripB
+             WHERE ${shown('tripA')} AND ${shown('tripB')}
+             WITH type(r) AS type, count(*) AS count
+             RETURN type, count ORDER BY type`,
+            params,
+          ),
+        ])
+      }
       return {
         contents: [
           {

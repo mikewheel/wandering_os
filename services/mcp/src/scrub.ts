@@ -115,9 +115,9 @@ export function rewriteZoneCoords<T>(value: T, zones: PrivacyZone[], marginM = 0
  * `RETURN g.lat AS x, g.lon AS y` (or `collect([g.lat, g.lon])`) would slip
  * past a key-name check. Any ordered pair of numbers in the SAME container
  * that lands inside a zone as (lat, lon) marks the row — false positives are
- * acceptable (the scrub errs private). A determined adversary could still
- * exfiltrate via arithmetic or string casts; query_graph protects against
- * accidental leakage by friendly agents, not adversarial queries.
+ * acceptable (the scrub errs private). The check sees only numbers, and only a
+ * pair inside one container, so `toString(g.lat)` or one coordinate per row
+ * passes it. query_graph answers the owner token only for that reason (§7.1).
  */
 function numericPairInZone(values: unknown[], zones: PrivacyZone[], marginM: number): boolean {
   const nums = values.filter((item): item is number => typeof item === 'number')
@@ -283,8 +283,8 @@ export function collectHiddenTripValues(rows: unknown[]): HiddenTripValues {
  * Does this row carry any value harvested from a hidden trip's subgraph, at
  * any depth? False positives (a visible row that happens to share a hidden
  * value) are acceptable — the scrub errs private. Like the zone aliasing
- * defense above, this protects against accidental leakage by friendly
- * agents; arithmetic/string-cast exfiltration is out of scope (§7.3).
+ * defense above, it compares stored values, so a value the query computes,
+ * such as `round(g.lat, 4)` or `toUpper(t.name)`, passes it (§7.3).
  */
 export function containsHiddenTripValue(value: unknown, values: HiddenTripValues): boolean {
   if (typeof value === 'string') return values.strings.has(value)

@@ -8,10 +8,12 @@ import { hiddenTripsFor, mcpWithheldReason, type WithheldTripSource } from '../s
 
 /**
  * A trip removed by trip_delete is withheld as `deleted` through its ledger
- * tombstone (hiddenTrips.int.test.ts runs the scan). Every tool, on every
- * tier, then answers about it as about a trip that never existed: while the
+ * tombstone (hiddenTrips.int.test.ts runs the scan). Every tool a tier can
+ * call then answers about it as about a trip that never existed: while the
  * graph still holds the trip, before the graph-writer has handled the delete,
- * and after the graph-writer has removed it.
+ * and after the graph-writer has removed it. The owner's `query_graph` probes
+ * here return stored values; a value a query computes can still read the
+ * trip until the graph-writer removes it (PRD §7.3).
  */
 
 type Row = Record<string, unknown>
@@ -44,8 +46,13 @@ function stillHeld(cypher: string, params?: Row): Row[] {
   if (cypher.includes('properties(t) AS trip')) {
     return hidden.includes(DELETED) ? [{ trip: TRIP, nodes: [NOTE], dates: ['2026-08-10'] }] : []
   }
-  // where_at leaves the hidden trips out in its query
-  if (cypher.includes('$hidden')) return hidden.includes(DELETED) ? [] : [{ ...NOTE, dtSec: 0 }]
+  // where_at leaves the hidden trips out in its query, and keeps a caller
+  // limited to the trips the ledger shows to those
+  if (cypher.includes('$hidden')) {
+    const visible = params?.visible as string[] | null | undefined
+    const shown = !hidden.includes(DELETED) && (visible == null || visible.includes(DELETED))
+    return shown ? [{ ...NOTE, dtSec: 0 }] : []
+  }
   if (cypher.includes('MATCH (e:Event {eventId:$eventId})')) {
     return [{ event: NOTE, labels: ['Event', 'Note', 'Geo'], atLat: null, atLon: null, tripId: DELETED }]
   }
@@ -63,7 +70,10 @@ function stillHeld(cypher: string, params?: Row): Row[] {
   return []
 }
 
-const calls: [string, Row][] = [
+type Call = [string, Row]
+
+/** The tools every tier has. */
+const TOOLS: Call[] = [
   ['list_trips', {}],
   ['get_trip', { tripId: DELETED }],
   ['get_route', { tripId: DELETED }],
@@ -71,10 +81,17 @@ const calls: [string, Row][] = [
   ['get_stays', { tripId: DELETED }],
   ['get_event', { eventId: NOTE.eventId }],
   ['where_at', { iso_time: NOTE.createdAt }],
+]
+
+/** query_graph answers the owner token only. */
+const QUERIES: Call[] = [
   ['query_graph', { cypher: 'MATCH (t:Trip) RETURN t.tripId AS tripId, t.name AS name' }],
   ['query_graph', { cypher: 'MATCH (t:Trip) RETURN t.name AS name' }],
   ['query_graph', { cypher: 'MATCH (e:Event) RETURN e.text AS text, e.lat AS lat, e.lon AS lon' }],
 ]
+
+/** What one tier can call. */
+const callsOf = (role: WosRole): Call[] => (role === 'owner' ? [...TOOLS, ...QUERIES] : TOOLS)
 
 /**
  * The tombstone as the produce function and the graph-writer write it, on a
@@ -87,12 +104,12 @@ const TOMBSTONE: TripVisibilityState = {
   startedAt: TRIP.startedAt,
 }
 
-/** The ledger as the MCP handler reads it: the trip's STATE row, or no row at all. */
+/**
+ * The ledger as the MCP handler reads it: the trip's STATE row, classified by
+ * the server's rule, or no row at all.
+ */
 const ledgerWith = (state: TripVisibilityState | undefined): WithheldTripSource => ({
-  load: async () => {
-    const reason = state && mcpWithheldReason(state)
-    return new Map(reason ? [[DELETED, reason]] : [])
-  },
+  load: async () => new Map(state ? [[DELETED, mcpWithheldReason(state)]] : []),
 })
 
 /** Every call's answer, from a server on the given tier, graph and STATE row. */
@@ -114,7 +131,7 @@ async function answers(
   await client.connect(clientTransport)
   try {
     const out = []
-    for (const [tool, args] of calls) {
+    for (const [tool, args] of callsOf(role)) {
       const result = (await client.callTool({ name: tool, arguments: args })) as CallToolResult
       const first = result.content?.[0]
       out.push({ tool, isError: result.isError === true, text: first?.type === 'text' ? first.text : '' })

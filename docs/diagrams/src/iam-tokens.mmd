@@ -26,8 +26,8 @@ flowchart TD
         subgraph tiers["Role tiers"]
             direction TB
             th["Role - Unlocks"]
-            tOwner["owner - /v1 writes + reads; all MCP tools; non-image attachment links"]
-            tFriend["friend - MCP read tools, privacy-scrubbed; revocable, labeled in logs"]
+            tOwner["owner - /v1 writes + reads; all 8 MCP tools, query_graph included; non-image attachment links"]
+            tFriend["friend - 7 MCP read tools without query_graph, privacy-scrubbed; revocable, labeled in logs"]
             tPublic["public - same reads as friend, anonymous (mcpPublic: true)"]
             tInvalid["Invalid token = 401 - never downgraded to public"]
         end
@@ -44,7 +44,7 @@ flowchart TD
     subgraph exposure["4. Public surface exposure"]
         eh["Surface - Anonymous gets - Guardrail"]
         e1["travel.michaelwheeler.ai (website) - trip pages, live.json, data.json - private buckets behind CloudFront OAC"]
-        e2["/mcp public tier - 8 read tools, privacy-scrubbed; image links only - WAF: 300 req / 5 min per IP; x-origin-verify header lock"]
+        e2["/mcp public tier - 7 read tools, privacy-scrubbed; image links only - WAF: 300 req / 5 min per IP; x-origin-verify header lock"]
         e3["GET /v1/health - liveness check - reads no secrets"]
         e4["everything else - nothing, owner token required - verifyToken 401 / 403"]
         eNever["Never exposed to friend / public: device metadata - privacy-zone coordinates - raw video/audio (presigned links owner-only)"]
