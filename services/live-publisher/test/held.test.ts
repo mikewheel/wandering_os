@@ -185,6 +185,62 @@ describe('a trip held until it ends (PRD §9.3)', () => {
   })
 })
 
+/**
+ * A replay re-derives the hold from the archive: the graph-writer stores
+ * `publishWhileLive` from the replayed trip_start, and `endedAt` from the
+ * replayed trip_end, before it forwards either event. Each test edits STATE
+ * as the graph-writer would and hands the handler the replayed batches in
+ * archive order.
+ */
+describe('a held trip through a replay', () => {
+  const published = async () => {
+    const { world, handler } = heldWorld()
+    await handler(batch(start))
+    endTrip(world)
+    await handler(batch(end))
+    return { world, handler, page: world.dataWrites(TRIP).at(-1) }
+  }
+
+  it('a finished trip keeps its page, because its STATE row still has endedAt', async () => {
+    const { world, handler, page } = await published()
+    const files = tripFiles(world)
+    world.writer.deletes.length = 0
+    world.clock.advanceSec(600)
+
+    await handler(batch(start))
+    world.clock.advanceSec(60)
+    await handler(batch(fix, note, photo))
+    world.clock.advanceSec(60)
+    await handler(batch(end))
+
+    expect(world.writer.deletes).toEqual([])
+    expect(tripFiles(world)).toEqual(files)
+    expect(world.dataWrites(TRIP).at(-1)).toEqual(page)
+    expect(indexIds(world)).toEqual([TRIP])
+  })
+
+  it('into an empty ledger, the page goes with the replayed trip_start and returns with trip_end', async () => {
+    const { world, handler, page } = await published()
+    world.states.clear()
+    world.markers.rows.clear()
+    world.clock.advanceSec(600)
+
+    world.states.set(TRIP, { startedAt: start.createdAt, publishWhileLive: false })
+    await handler(batch(start))
+    await handler(batch(fix, note, photo))
+    expect(tripFiles(world)).toEqual([])
+    expect(indexIds(world)).toEqual([])
+    expect(atlas(world)?.trips).toEqual([])
+
+    world.states.get(TRIP)!.endedAt = end.createdAt
+    world.clock.advanceSec(60)
+    await handler(batch(end))
+    expect(world.dataWrites(TRIP).at(-1)).toEqual(page)
+    expect(indexIds(world)).toEqual([TRIP])
+    expect(atlas(world)?.trips.map((t) => t.id)).toEqual([TRIP])
+  })
+})
+
 describe('no first page before trip_start is stored', () => {
   const OPEN = 'test-live-early-1'
   const openStart = makeEnvelope({ eventId: eid(11), type: 'trip_start', tripId: OPEN, text: 'Early', createdAt: at(0) })
