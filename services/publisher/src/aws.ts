@@ -6,7 +6,12 @@ import {
   type S3Client,
 } from '@aws-sdk/client-s3'
 import { GetCommand, type DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb'
-import { zoneListSchema, type PrivacyZone } from '@wos/shared'
+import {
+  withheldReason,
+  zoneListSchema,
+  type PrivacyZone,
+  type WithheldReason,
+} from '@wos/shared'
 import type { ArchiveReader } from './source.js'
 import type { WebWriter } from './core.js'
 
@@ -29,29 +34,39 @@ export function createDdbZoneLoader(
 
 /**
  * The one visibility reader shared by the takedown guard (UNPUBLISH plan) and
- * the atlas exclusion (§9.7): `TRIP#<id>/STATE.visibility` from the ledger —
- * the durable takedown overlay the trips API writes. Returns `true` when the
- * trip is hidden. Absent item, absent field, or a missing table (some CLI/λ
- * environments have no ledger wired) all mean visible → `false`, so nothing
- * existing changes. Any OTHER read failure (IAM, throttle, network) throws —
- * fail CLOSED: the publish attempt fails and retries later via the ESM/CLI
- * rather than silently re-publishing (or re-exposing on the fully-public
- * atlas) an owner-hidden trip.
+ * the atlas exclusion (§9.7). It reads the trip's `TRIP#<id>/STATE` row and
+ * applies the shared `withheldReason` rule: `deleted` for a trip removed by
+ * `trip_delete` (shared/src/tripTombstones.ts), `hidden` for the owner's
+ * takedown overlay the trips API writes, `held` for a trip that started with
+ * "Publish while live" off and has not ended or been released (§9.3), `null`
+ * when friends may see the trip. The read is consistent, so the batch that
+ * carries `trip_start` sees the hold and the batch that carries `trip_end`
+ * sees `endedAt`, both written before the event reached Kafka.
+ *
+ * Absent item, absent fields, or a missing table (some CLI/λ environments
+ * have no ledger wired) all mean visible → `null`, so nothing existing
+ * changes. Any OTHER read failure (IAM, throttle, network) throws — fail
+ * CLOSED: the publish attempt fails and retries later via the ESM/CLI rather
+ * than silently re-publishing (or re-exposing on the fully-public atlas) a
+ * withheld trip.
  */
 export function createDdbVisibilityLoader(
   ddb: DynamoDBDocumentClient,
   table: string,
-): (tripId: string) => Promise<boolean> {
+): (tripId: string) => Promise<WithheldReason | null> {
   return async (tripId) => {
     try {
       const result = await ddb.send(
-        new GetCommand({ TableName: table, Key: { pk: `TRIP#${tripId}`, sk: 'STATE' } }),
+        new GetCommand({
+          TableName: table,
+          Key: { pk: `TRIP#${tripId}`, sk: 'STATE' },
+          ConsistentRead: true,
+        }),
       )
-      // A deleted trip (shared/src/tripTombstones.ts) is hidden whatever its visibility says.
-      return result.Item?.visibility === 'hidden' || result.Item?.deletedAt !== undefined
+      return withheldReason(result.Item)
     } catch (error) {
       // table not wired yet = visible; everything else surfaces
-      if ((error as Error).name === 'ResourceNotFoundException') return false
+      if ((error as Error).name === 'ResourceNotFoundException') return null
       throw error
     }
   }

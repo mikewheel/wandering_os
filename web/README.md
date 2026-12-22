@@ -31,7 +31,7 @@ Sample data is committed, so no backend or cloud account is needed. Map tiles an
 1. [index.html](index.html) loads [src/main.tsx](src/main.tsx), which renders `App` from [src/App.tsx](src/App.tsx).
 2. `App` reads the URL and saved settings with `readConfig` ([src/config.ts](src/config.ts)) and picks the page.
    - **Atlas:** renders `AtlasView`, which loads its own data.
-   - **Trip:** fetches `data.json` and `live.json`, then renders `Viewer`. `Viewer` holds the live polling and the owner token, and lays out the page.
+   - **Trip:** fetches `data.json` and `live.json`, then renders `Viewer`. `Viewer` holds the last fetched data, the owner's accepted changes, the live polling and the owner token, and lays out the page.
    - **Trip that fails to load:** shows the error. On a `trips/<id>` path the error screen is `TripLoadError`, which has the owner gear and Re-publish ([Bring back a hidden trip](#bring-back-a-hidden-trip)).
 
 [src/README.md](src/README.md) maps the components, hooks and libraries.
@@ -76,8 +76,8 @@ A voice note or video whose file was published has `media` in `data.json`: the f
 
 A trip counts as live when its status is `live` and its last event is less than 6 hours old.
 
-- The page fetches `data.json` and `live.json` every 30 seconds and adds new events. The route, stays and header stats update on reload.
-- A viewer on the newest event follows along as events arrive. Moving back or playing a recording stops that, and **Jump to live** resumes it.
+- The page fetches `data.json` and `live.json` every 30 seconds and shows what they hold: the events, the route, the stays and the header.
+- A viewer on the newest event follows along as events arrive. Moving back, playing a recording or opening an owner dialog from the card stops that, and **Jump to live** resumes it.
 - After 15 quiet minutes a banner says when the last event arrived.
 
 The atlas and the trip list follow the same 6-hour rule, so a trip that never ended stops showing as live. The atlas refetches every 30 seconds while any trip on it has status `live`.
@@ -91,14 +91,41 @@ Click the gear on a trip page and paste an owner token, created with `just mint-
 | Action | Where | Request |
 |---|---|---|
 | Insert a note between two events | **+ insert here** on the card | `POST /v1/produce`. The note's time is halfway between its neighbors, and `meta.recalledAt` records when it was written. |
+| Edit a note, caption, summary or workout text, or rename the trip | **Edit …** or **Rename trip** under the card | `POST /v1/produce` with an `event_edit` that names the event in `meta.targetEventId`. An empty caption or note clears it; a trip name cannot be empty. |
+| Delete an event | **Delete …** under the card, or in its edit dialog, then **Delete** in the confirmation | `POST /v1/produce` with an `event_delete`. The event leaves the page, the map and the MCP tools; the archive keeps it. |
 | Re-publish, or bring back a hidden trip | Gear panel, or the page of the hidden trip | `POST /v1/trips/<id>/publish` |
 | Unpublish | Gear panel, then **Unpublish** in the confirmation | `DELETE /v1/trips/<id>`. Hides the trip from the website and MCP and keeps the archived events. |
 
-The requests are in [src/lib/owner.ts](src/lib/owner.ts). The API is on a different origin, so it has to allow the website through CORS. Re-publish and Unpublish stop waiting after 35 seconds (`TRIP_ADMIN_TIMEOUT_MS`), a little longer than the API's own 30-second limit, and then say the request may still have gone through. Both requests are safe to repeat.
+The requests are in [src/lib/owner.ts](src/lib/owner.ts). The API is on a different origin, so it has to allow the website through CORS. Every owner request stops waiting after 35 seconds (`OWNER_REQUEST_TIMEOUT_MS`), a little longer than the API's own 30-second limit, and then says the request may still have gone through. All of them are safe to repeat: a note, edit or delete sent again after a failure keeps its `eventId`, and the API answers a repeated `eventId` as a duplicate.
 
-The confirmation is a dialog drawn by the page. The Blog tab's web view answers the browser's own `alert`, `confirm` and `prompt` without showing them, and a confirm comes back as Cancel, so the site calls none of them. [src/README.md](src/README.md#dialogs) describes the dialog components.
+The confirmations and forms are dialogs drawn by the page. The Blog tab's web view answers the browser's own `alert`, `confirm` and `prompt` without showing them, and a confirm comes back as Cancel, so the site calls none of them. [src/README.md](src/README.md#dialogs) describes the dialog components.
 
-Below 900 px and on touch screens, the gear and the controls in its panel are at least 44 px high, as the dialog buttons are.
+Below 900 px and on touch screens, the gear, the controls in its panel and the buttons on the card are at least 44 px high, as the dialog buttons are.
+
+### Edits and deletes
+
+The buttons under each card follow the type, by the rules in [src/lib/ownerRules.ts](src/lib/ownerRules.ts), which mirror `services/shared/src/revisions.ts`:
+
+| Card | Buttons |
+|---|---|
+| Note | Edit note, Delete note |
+| Photo, voice note, video | Edit caption; Delete photo, Delete voice note or Delete video |
+| Workout | Edit text, Delete workout |
+| Trip summary | Edit summary, Delete summary |
+| Trip start | Rename trip |
+| Bot reply, pause, resume | Delete reply, Delete pause marker, Delete resume marker |
+| Trip end | none |
+
+The publisher writes a change into `data.json` within a minute or two, and the page shows it before then:
+
+1. On the API's `202`, the page draws the change over the last `data.json` it fetched: the new text, the event gone, or the inserted note, selected. The card says "updating the public page…", and the status line under it says when the public page should catch up.
+2. The page fetches `data.json` again 5, 12, 25, 40, 60, 90, 120, 150 and 180 seconds after the newest change (`REFETCH_DELAYS_MS` in [src/lib/ownerChanges.ts](src/lib/ownerChanges.ts)). On an archived trip, which does not poll, these are the only fetches after the first.
+3. Each fetch drops the changes that the file shows. Once none is left, the status line says "The public page is up to date."
+4. A change the file has not shown three minutes after the API accepted it (`OVERLAY_TTL_MS`) leaves the page, and the status line says so. **Re-publish** in the gear panel runs the full publisher, which applies every edit and delete the API holds.
+
+A refused change keeps its dialog open with the API's reason. A `401` or `403` adds "Check the owner token in the gear menu." A `5xx` says trying again is safe, since the server may have stored the change before it failed. A request that cannot reach the API says the same, since the connection may have dropped after the API stored the change.
+
+Readers see a change once the publisher has written it and CloudFront's copy of `data.json` has expired, which takes up to 30 seconds more. The app's Outbox keeps its own copy of an event, so an edit made on the website does not change the text shown there.
 
 ### Bring back a hidden trip
 
@@ -132,10 +159,10 @@ The URL parameter wins, then the build-time variable, then the default.
 |---|---|---|---|
 | `trip` | | Folder that holds the trip's `data.json`, relative to the site root. A value containing `..`, `:` or `//` loads `fixtures/sf-archived`. | none (atlas) |
 | `style` | `VITE_MAP_STYLE` | Map style: `liberty`, `bright`, `positron`, `dark`, `fiord`, `osm`, or a style URL | The last one picked on the map, then `liberty` |
-| `api` | `VITE_API_BASE` | API used by owner mode | `https://api.travel.michaelwheeler.ai` in builds, empty in `npm run dev` |
+| `api` | `VITE_API_BASE` | API used by owner mode. A production build takes the parameter only as a path on the site's own origin, such as `/mock-api`, or as an address on the origin of its own API, since owner requests carry the owner token. Any other value leaves owner mode without an API. | `https://api.travel.michaelwheeler.ai` in builds, empty in `npm run dev` |
 | `mcp` | `VITE_MCP_URL` | MCP address shown in the footer | `<this site>/mcp` |
 
-With an empty API address, owner actions show an error. Pass `?api=<base URL>` to try them in development.
+With an empty API address, owner actions show an error. Pass `?api=<base URL>` to try them in development. In every build, an address without a scheme counts as a path on the site, so one that names another host, such as `//host`, also gives an error and sends nothing.
 
 The browser's localStorage holds the owner token (`wos.ownerToken`) and the chosen map style (`wos.mapStyle`).
 

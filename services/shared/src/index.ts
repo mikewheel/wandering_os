@@ -25,9 +25,16 @@ export {
   isBotEvent,
   isImported,
   localDayOf,
+  holdsPage,
+  isHeld,
+  withheldReason,
+  tripStartStored,
+  TRIP_VISIBILITY_FIELDS,
   type NormalizeContext,
   type NormalizedEnvelope,
   type GeoPoint,
+  type TripVisibilityState,
+  type WithheldReason,
 } from './envelope.js'
 export {
   applyRevisions,
@@ -67,10 +74,15 @@ export {
   produceEnvelopes,
   forwardRecords,
   SOURCE_TOPIC_HEADER,
+  REQUEST_ID_HEADER,
+  REPLAY_HEADER,
   decodeKafkaEvent,
   parseEnvelopeRecord,
+  recordFields,
+  batchFields,
   type KafkaConfig,
   type KafkaRecord,
+  type RecordTiming,
 } from './kafka.js'
 export { mintToken, hashToken, verifyToken, isExpired, bearerFrom, type TokenEntry } from './tokens.js'
 export {
@@ -93,4 +105,4 @@ export {
 } from './graph.js'
 export { resolveSecretString, resolveSecretEnv, resetSecretCache } from './secrets.js'
 export { haversineMeters } from './geo.js'
-export { createLogger, type Logger } from './logger.js'
+export { childLogger, createLogger, type Logger } from './logger.js'

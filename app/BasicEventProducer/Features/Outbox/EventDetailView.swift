@@ -40,6 +40,7 @@ struct EventDetailView: View {
                 if let sentAt = event.sentAt {
                     LabeledContent("Sent", value: sentAt.formatted(date: .abbreviated, time: .standard))
                 }
+                EventIDRow(event: event)
                 if let remote = event.remoteID {
                     LabeledContent("Remote ID", value: remote)
                 }
@@ -49,7 +50,9 @@ struct EventDetailView: View {
             } header: {
                 Text("Event")
             } footer: {
-                if event.isRejected {
+                if event.isRejected, event.lastError == EventProducer.uploadCancelledMessage {
+                    Text("The upload was cancelled and does not restart by itself. Tap Send to send the event again.")
+                } else if event.isRejected {
                     Text("The server refused this event, so it is not resent automatically. Tap Send to try again.")
                 }
             }
@@ -75,6 +78,11 @@ struct EventDetailView: View {
             }
 
             Section {
+                if producer.canCancelUpload(event) {
+                    Button { producer.cancelUpload(event) } label: {
+                        Label("Cancel upload", systemImage: "xmark.circle")
+                    }
+                }
                 if event.type.canEditText {
                     Button { isEditing = true } label: {
                         Label(event.type.editTitle, systemImage: "pencil")
@@ -110,5 +118,27 @@ struct EventDetailView: View {
         }
         LabeledContent("Type", value: event.blobMIMEType ?? "binary")
         LabeledContent("Size", value: Formatters.byteCount(event.blobByteCount))
+        if let progress = producer.uploadProgress[event.id] {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(progress.label)
+                ProgressView(value: progress.fraction)
+            }
+        }
+    }
+}
+
+/// The event's id as the server's logs carry it, selectable so it can be
+/// copied into a log search.
+struct EventIDRow: View {
+    let event: Event
+
+    var value: String { event.wireID }
+
+    var body: some View {
+        LabeledContent("Event ID") {
+            Text(value)
+                .font(.footnote.monospaced())
+                .textSelection(.enabled)
+        }
     }
 }

@@ -4,11 +4,12 @@ import { GenericContainer, Wait, type StartedTestContainer } from 'testcontainer
 import { CreateTableCommand, DynamoDBClient } from '@aws-sdk/client-dynamodb'
 import { DynamoDBDocumentClient, PutCommand } from '@aws-sdk/lib-dynamodb'
 import { createDdbTripTombstoneStore } from '@wos/shared'
-import { createLedgerHiddenTripSource } from '../src/hiddenTrips.js'
+import { createLedgerWithheldTripSource, hiddenTripsFor } from '../src/hiddenTrips.js'
 
 /**
- * The hidden-trip scan against DynamoDB Local: a mocked client accepts any
- * filter expression without evaluating it.
+ * The withheld-trip scan against DynamoDB Local, because DynamoDB evaluates
+ * the filter and projection expressions and a mocked client never does. A
+ * scan that DynamoDB rejects fails every MCP tool closed.
  */
 const dockerUp = (() => {
   try {
@@ -21,7 +22,7 @@ const dockerUp = (() => {
 
 const TABLE = 'wos-ledger'
 
-describe.skipIf(!dockerUp)('the hidden set from the ledger (DynamoDB Local)', () => {
+describe.skipIf(!dockerUp)('withheld-trip scan (DynamoDB Local)', () => {
   let container: StartedTestContainer
   let ddb: DynamoDBDocumentClient
 
@@ -50,40 +51,103 @@ describe.skipIf(!dockerUp)('the hidden set from the ledger (DynamoDB Local)', ()
       }),
     )
     ddb = DynamoDBDocumentClient.from(raw)
+    const state = (tripId: string, fields: Record<string, unknown>) =>
+      ddb.send(
+        new PutCommand({
+          TableName: TABLE,
+          Item: { pk: `TRIP#${tripId}`, sk: 'STATE', tripId, startedAt: '2026-07-10T09:00:00Z', ...fields },
+        }),
+      )
+    await state('test-open', {})
+    await state('test-visible', { visibility: 'visible' })
+    await state('test-hidden', { visibility: 'hidden' })
+    await state('test-held', { publishWhileLive: false })
+    await state('test-ended', { publishWhileLive: false, endedAt: '2026-07-12T18:00:00Z' })
+    await state('test-released', { publishWhileLive: false, holdReleasedAt: '2026-07-11T08:00:00Z' })
+    await state('test-both', { visibility: 'hidden', publishWhileLive: false })
+    // the graph-writer's row for fixes that arrived before their trip_start
+    await ddb.send(
+      new PutCommand({
+        TableName: TABLE,
+        Item: {
+          pk: 'TRIP#test-early',
+          sk: 'STATE',
+          tripId: 'test-early',
+          lastEventId: 'e-early-1',
+          lastGeoEventId: 'e-early-1',
+          lastGeoLat: 40.7,
+          lastGeoLon: -74,
+          count_Geo: 12,
+        },
+      }),
+    )
+    // deleted trips, through the tombstone writer the produce function and the graph-writer use
+    const tombstones = createDdbTripTombstoneStore(ddb, TABLE)
+    await state('test-deleted', { name: 'Gone', visibility: 'visible' })
+    await tombstones.record('test-deleted', '2026-08-13T15:00:00.000Z')
+    await state('test-deleted-held', { publishWhileLive: false })
+    await tombstones.record('test-deleted-held', '2026-08-13T15:00:00.000Z')
+    // a trip the ledger had not seen when its trip_delete arrived
+    await tombstones.record('test-deleted-unseen', '2026-08-13T15:00:00.000Z')
+    // a tombstone whose visibility was edited back by hand
+    await state('test-deleted-edited', { visibility: 'visible', deletedAt: '2026-08-13T15:00:00.000Z' })
+    // other rows that carry the same attributes stay out of the scan
+    await ddb.send(
+      new PutCommand({
+        TableName: TABLE,
+        Item: { pk: 'TRIP#test-held', sk: 'PUBLISH', visibility: 'hidden', publishWhileLive: false },
+      }),
+    )
+    await ddb.send(
+      new PutCommand({
+        TableName: TABLE,
+        Item: { pk: 'TRIP#test-open', sk: 'PUBLISH', tripId: 'test-open', deletedAt: 'x' },
+      }),
+    )
+    await ddb.send(
+      new PutCommand({
+        TableName: TABLE,
+        Item: { pk: 'EV#e1', sk: 'META', tripId: 'test-ev', visibility: 'hidden' },
+      }),
+    )
   }, 480_000)
 
   afterAll(async () => {
     await container?.stop()
   })
 
-  const put = (Item: Record<string, unknown>) => ddb.send(new PutCommand({ TableName: TABLE, Item }))
-
-  it('holds hidden and deleted trips, and leaves visible trips and other rows out', async () => {
-    const tombstones = createDdbTripTombstoneStore(ddb, TABLE)
-    await put({ pk: 'TRIP#test-visible', sk: 'STATE', tripId: 'test-visible', name: 'Kept' })
-    await put({ pk: 'TRIP#test-public', sk: 'STATE', tripId: 'test-public', visibility: 'public' })
-    await put({ pk: 'TRIP#test-hidden', sk: 'STATE', tripId: 'test-hidden', visibility: 'hidden' })
-    await put({ pk: 'TRIP#test-deleted', sk: 'STATE', tripId: 'test-deleted', name: 'Gone', visibility: 'public' })
-    await tombstones.record('test-deleted', '2026-08-13T15:00:00.000Z')
-    // a trip the ledger had not seen when its trip_delete arrived
-    await tombstones.record('test-deleted-unseen', '2026-08-13T15:00:00.000Z')
-    // a tombstone whose visibility was edited back by hand
-    await put({
-      pk: 'TRIP#test-deleted-edited',
-      sk: 'STATE',
-      tripId: 'test-deleted-edited',
-      visibility: 'public',
-      deletedAt: '2026-08-13T15:00:00.000Z',
+  it('finds deleted, hidden and held trips, and drops the ones that ended or were released', async () => {
+    const withheld = await createLedgerWithheldTripSource(ddb, TABLE).load()
+    expect(Object.fromEntries([...withheld].sort())).toEqual({
+      'test-both': 'hidden',
+      'test-deleted': 'deleted',
+      'test-deleted-edited': 'deleted',
+      'test-deleted-held': 'deleted',
+      'test-deleted-unseen': 'deleted',
+      'test-early': 'held', // its trip_start, which can hold it, is not stored yet
+      'test-held': 'held',
+      'test-hidden': 'hidden',
     })
-    // rows of other kinds that happen to carry the same attributes
-    await put({ pk: 'TRIP#test-visible', sk: 'PUBLISH', tripId: 'test-visible', deletedAt: 'x' })
-    await put({ pk: 'EV#e1', sk: 'META', tripId: 'test-visible', visibility: 'hidden' })
+  })
 
-    const hidden = await createLedgerHiddenTripSource(ddb, TABLE).load()
-    expect([...hidden].sort()).toEqual([
+  it('gives the owner the deleted and hidden trips and every other tier the held ones too', async () => {
+    const source = createLedgerWithheldTripSource(ddb, TABLE)
+    expect([...(await hiddenTripsFor('owner', source).load())].sort()).toEqual([
+      'test-both',
       'test-deleted',
       'test-deleted-edited',
+      'test-deleted-held',
       'test-deleted-unseen',
+      'test-hidden',
+    ])
+    expect([...(await hiddenTripsFor('friend', source).load())].sort()).toEqual([
+      'test-both',
+      'test-deleted',
+      'test-deleted-edited',
+      'test-deleted-held',
+      'test-deleted-unseen',
+      'test-early',
+      'test-held',
       'test-hidden',
     ])
   })

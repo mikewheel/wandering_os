@@ -241,6 +241,73 @@ describe('POST /v1/trips/{tripId}/publish (PUBLISH_TRIGGER_PLAN)', () => {
       ddbMock.on(UpdateCommand).rejects(new Error('throttled'))
       expect((await createTripsHandler(makeDeps())(publishEvent(OWNER))).statusCode).toBe(500)
     })
+
+    it('releases a held trip only when no tombstone landed after the read', async () => {
+      ddbMock.on(GetCommand).resolves({ Item: stateItem({ status: 'live', publishWhileLive: false }) })
+      ddbMock
+        .on(UpdateCommand)
+        .rejects(Object.assign(new Error('The conditional request failed'), { name: 'ConditionalCheckFailedException' }))
+      const result = await createTripsHandler(makeDeps())(publishEvent(OWNER))
+      expect(result.statusCode).toBe(410)
+      const update = ddbMock.commandCalls(UpdateCommand)[0]!.args[0].input
+      expect(update.UpdateExpression).toContain('holdReleasedAt = if_not_exists(holdReleasedAt, :now)')
+      expect(update.ConditionExpression).toBe('attribute_not_exists(deletedAt)')
+      expect(lambdaMock.commandCalls(InvokeCommand)).toHaveLength(0)
+    })
+  })
+
+  describe('a trip held until it ends (publishWhileLive false)', () => {
+    const recent = new Date(NOW.getTime() - 10 * 1000).toISOString()
+    const held = { status: 'live', publishWhileLive: false }
+
+    it('releases the hold inside the cooldown and invokes the publisher', async () => {
+      ddbMock.on(GetCommand).resolves({ Item: stateItem({ ...held, publishTriggeredAt: recent }) })
+      const result = await createTripsHandler(makeDeps())(publishEvent(OWNER))
+      expect(result.statusCode).toBe(202)
+      expect(parseBody(result)).toEqual({ tripId: TRIP, status: 'publishing' })
+
+      const update = ddbMock.commandCalls(UpdateCommand)[0]!.args[0].input
+      expect(update.UpdateExpression).toContain('holdReleasedAt = if_not_exists(holdReleasedAt, :now)')
+      expect(update.ExpressionAttributeValues).toMatchObject({ ':now': NOW.toISOString() })
+      expect(lambdaMock.commandCalls(InvokeCommand)).toHaveLength(1)
+    })
+
+    it('releases a trip that is both held and hidden', async () => {
+      ddbMock.on(GetCommand).resolves({ Item: stateItem({ ...held, visibility: 'hidden' }) })
+      await createTripsHandler(makeDeps())(publishEvent(OWNER))
+      const update = ddbMock.commandCalls(UpdateCommand)[0]!.args[0].input
+      expect(update.UpdateExpression).toContain('holdReleasedAt')
+      expect(update.ExpressionAttributeValues).toMatchObject({ ':visible': 'visible' })
+    })
+
+    it.each([
+      ['an ordinary trip', {}],
+      ['a held trip that has ended', { ...held, endedAt: '2026-07-06T17:00:00.000Z' }],
+      ['a released trip', { ...held, holdReleasedAt: '2026-07-06T17:00:00.000Z' }],
+    ])('leaves holdReleasedAt unset for %s', async (_, over) => {
+      ddbMock.on(GetCommand).resolves({ Item: stateItem(over) })
+      await createTripsHandler(makeDeps())(publishEvent(OWNER))
+      const update = ddbMock.commandCalls(UpdateCommand)[0]!.args[0].input
+      expect(update.UpdateExpression).not.toContain('holdReleasedAt')
+    })
+
+    it('debounces a released trip like any other', async () => {
+      ddbMock.on(GetCommand).resolves({
+        Item: stateItem({ ...held, holdReleasedAt: recent, publishTriggeredAt: recent }),
+      })
+      const result = await createTripsHandler(makeDeps())(publishEvent(OWNER))
+      expect(parseBody(result)).toMatchObject({ debounced: true })
+      expect(lambdaMock.commandCalls(InvokeCommand)).toHaveLength(0)
+    })
+
+    it('reads STATE consistently, so a hold stored a moment ago is released', async () => {
+      ddbMock.on(GetCommand).resolves({ Item: stateItem(held) })
+      await createTripsHandler(makeDeps())(publishEvent(OWNER))
+      expect(ddbMock.commandCalls(GetCommand)[0]!.args[0].input).toMatchObject({
+        Key: { pk: `TRIP#${TRIP}`, sk: 'STATE' },
+        ConsistentRead: true,
+      })
+    })
   })
 })
 

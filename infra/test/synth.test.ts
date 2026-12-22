@@ -615,6 +615,16 @@ describe('WosMcpStack / WosBotStack / WosWebStack / WosFlinkStack (PRD §5.1)', 
     web.resourceCountIs('AWS::Lambda::EventSourceMapping', 1)
   })
 
+  it('web stack: the live-publisher has five minutes, as the final-pass publisher does', () => {
+    // The trip_end batch of a held trip (PRD §9.3) encodes every photo of
+    // the trip in one run.
+    const functions = Object.values(templates.web!.findResources('AWS::Lambda::Function'))
+    const livePublisher = functions.find(
+      (fn) => fn.Properties.Environment?.Variables?.WOS_DEBOUNCE_SEC !== undefined,
+    )!
+    expect(livePublisher.Properties.Timeout).toBe(300)
+  })
+
   it('web stack: the live-publisher may query the ledger index that lists pending pages', () => {
     const web = templates.web!
     const functions = web.findResources('AWS::Lambda::Function')

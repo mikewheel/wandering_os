@@ -7,7 +7,8 @@
  * semantics (PRD §9.3): while `following`, the head event is active and
  * appended events advance it; any manual nav away from the head detaches
  * (time-traveling), and so does `hold`, which a voice note or video sends
- * when it starts playing so that the next poll does not replace its card;
+ * when it starts playing, and an owner dialog when it opens from the card,
+ * so that the next poll does not replace the card;
  * `jumpToLive` — or navigating back onto the head from another card —
  * reattaches. A nav onto the card already shown changes nothing, so a held
  * card stays held.
@@ -29,7 +30,7 @@ export type BrushAction =
   | { kind: 'sync'; count: number; mappedIndex: number | null; live: boolean }
   /** The "◉ Jump to live" chip. */
   | { kind: 'jumpToLive' }
-  /** A player on the active card started: stop following and keep the card. */
+  /** A player on the active card started, or an owner dialog opened from it: stop following and keep the card. */
   | { kind: 'hold' }
 
 const clamp = (i: number, count: number): number => Math.max(0, Math.min(count - 1, i))

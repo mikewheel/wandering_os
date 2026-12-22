@@ -9,7 +9,7 @@
 | Module | What it provides |
 |---|---|
 | [schema.ts](src/schema.ts) | `envelopeSchema`, `uploadedAttachmentSchema`, `uploadRequestSchema`, `CANONICAL_TYPES`, `LEGACY_TYPE_MAP` |
-| [envelope.ts](src/envelope.ts) | `normalizeEnvelope`, `geoOf`, `isBotTrigger`, `isBotEvent`, `localDayOf` |
+| [envelope.ts](src/envelope.ts) | `normalizeEnvelope`, `geoOf`, `isBotTrigger`, `isBotEvent`, `localDayOf`; `holdsPage`, `isHeld`, `withheldReason` and `TRIP_VISIBILITY_FIELDS` for trips held until they end, hidden or deleted |
 | [kafka.ts](src/kafka.ts) | `TOPICS`, the producer, `messageKeyFor`, `forwardRecords`, `decodeKafkaEvent`, `parseEnvelopeRecord` |
 | [graph.ts](src/graph.ts) | `createGraphClient` for AuraDB, Neo4j and Neptune |
 | [tokens.ts](src/tokens.ts) | `mintToken`, `hashToken`, `verifyToken`, `bearerFrom` |
@@ -18,7 +18,7 @@
 | [tripTombstones.ts](src/tripTombstones.ts) | Deleted trips: `createDdbTripTombstoneStore`, `createMemoryTripTombstoneStore`, `deletedTripIds` |
 | [stays.ts](src/stays.ts) | The window of a stay and the rule that removes one: `stayWindowOf`, `deletedFixTimes`, `holdsDeletedFix` |
 | [secrets.ts](src/secrets.ts) | `resolveSecretEnv` |
-| [ids.ts](src/ids.ts), [geo.ts](src/geo.ts), [logger.ts](src/logger.ts) | `uuidFromSha256` and `newSeq`; `haversineMeters`; a JSON-lines logger |
+| [ids.ts](src/ids.ts), [geo.ts](src/geo.ts), [logger.ts](src/logger.ts) | `uuidFromSha256` and `newSeq`; `haversineMeters`; [`createLogger`](#logging), a JSON-lines logger, and `childLogger` |
 
 ## The canonical envelope
 
@@ -97,6 +97,7 @@ A client that sent a file to S3 ahead of its event names the file in one more to
 - Both may arrive before their target, and repeats are harmless.
 - The merged result is one ledger row per target, `REV#<tripId>` / `<eventId>` (`REV#UNTRIPPED` outside a trip). The API writes it before the event goes to Kafka. The publishers and the graph-writer read it, so a delete takes effect even where the graph lags behind.
 - Readers of the archive call `applyRevisions` on what they load.
+- Two clients keep a copy of the table's rules for editing and deleting, to offer only the edits and deletes the API accepts: the app in [EventRevisions.swift](../../app/BasicEventProducer/Models/EventRevisions.swift), and the website's owner mode in [ownerRules.ts](../../web/src/lib/ownerRules.ts), whose test compares it with this package. Change all three together.
 
 ### Deleted trips
 
@@ -109,7 +110,7 @@ A client that sent a file to S3 ahead of its event names the file in one more to
 
 - It needs `tripId`. `text` is null and `meta` is empty, so it carries no device details and no file.
 - It becomes no graph node, cannot be edited or deleted, and is left out of every page.
-- The tombstone is `deletedAt` on the trip's ledger row `TRIP#<tripId>/STATE`, written with `visibility: hidden` by `createDdbTripTombstoneStore`. The produce function writes it before the event goes to Kafka, `just replay` before it sends anything, and the graph-writer when it handles the event. The first time is kept.
+- The tombstone is `deletedAt` on the trip's ledger row `TRIP#<tripId>/STATE`, written with `visibility: hidden` by `createDdbTripTombstoneStore`. The produce function writes it before the event goes to Kafka, `just replay` before it sends anything, and the graph-writer when it handles the event. The first time is kept. `withheldReason` answers `'deleted'` for the row, whatever else it holds.
 - Events of the trip that arrive afterwards are accepted and archived, and every consumer ignores them.
 - The S3 archive and the uploaded originals keep the trip. `applyRevisions` drops every event of a trip that has a `trip_delete`, and the `trip_delete` itself, so the archive alone cannot rebuild the trip. `deletedTripIds` names those trips.
 
@@ -125,6 +126,18 @@ Flink computes a stay from every event with coordinates between the stay's start
 | Events that count | Any type that can be deleted and carries coordinates, such as a located photo. Deleting an event without coordinates leaves the stay in place |
 
 [stays.ts](src/stays.ts) holds the rule: `stayWindowOf` gives a stay's window, `deletedFixTimes` reads the capture times from ledger rows, `deletedFixTimesIn` reads them from archived envelopes, and `holdsDeletedFix` compares the two. The graph-writer and the publishers both call it.
+
+### Trips held until they end
+
+A `trip_start` with `meta.publishWhileLive: false` holds the trip's public page until the trip ends (PRD §9.3). Without the key, or with `true`, the page publishes while the trip is live.
+
+| Helper | Answers |
+|---|---|
+| `holdsPage(envelope)` | Whether this `trip_start` holds its trip. From it the API and the graph-writer store `publishWhileLive: false` on the trip's `STATE` row in the ledger |
+| `isHeld(state)` | Whether that row holds the trip now: `publishWhileLive` is `false`, and neither `endedAt` nor `holdReleasedAt` is set. `POST /v1/trips/{tripId}/publish` sets `holdReleasedAt` |
+| `withheldReason(state)` | `'deleted'` when the row has `deletedAt`, else `'hidden'`, `'held'` or `null`, for the publishers and the MCP server |
+| `tripStartStored(state)` | Whether the row has `startedAt`, which the API and the graph-writer write with the hold. Before it, the live-publisher builds no first page and the MCP server treats the trip as held. The publishers' rule leaves this case out |
+| `TRIP_VISIBILITY_FIELDS` | The `STATE` fields the rule reads. `TripVisibilityState` is derived from the list, and a reader that projects the row, such as the MCP server's scan, projects these |
 
 ## The v0.1.0 shape and golden fixtures
 
@@ -167,6 +180,40 @@ Invalid input throws `EnvelopeError`. The app shows its message to the user, so 
 - The producer is a singleton per Lambda container, idempotent, and waits for all in-sync replicas.
 - With an API key set it connects over SASL/PLAIN and TLS. Without one it connects in plaintext, for local brokers.
 - `parseEnvelopeRecord` throws on a malformed record, which sends the batch to the dead-letter queue after Lambda's retries.
+
+Record headers:
+
+| Header | Constant | Set by | Meaning |
+|---|---|---|---|
+| `wos-request-id` | `REQUEST_ID_HEADER` | `/v1/produce`; the graph-writer copies it to `wos.graphed.v1` and `wos.bot.jobs.v1` | API Gateway request id of the call that accepted the event |
+| `wos-replay` | `REPLAY_HEADER` | `just replay` | The record was re-produced from the archive. Its presence is the mark. |
+| `wos-source-topic` | `SOURCE_TOPIC_HEADER` | the graph-writer, on `wos.graphed.v1` | Topic the record was first consumed from |
+
+Replayed records and the Flink job's output carry no request id.
+
+## Logging
+
+`createLogger(component)` writes one JSON object per line to standard output, which Lambda sends to the function's log group:
+
+```json
+{"level":"info","component":"graph-writer","msg":"processed","time":"2026-12-21T23:54:23.945Z","eventId":"30135593-…","outcome":"graphed"}
+```
+
+- `childLogger(log, fields)` returns a logger that adds `fields` to every line it writes through `log`, such as the request id of an API request. A field passed to a call wins over a bound one, and a field whose value is `undefined` leaves no key.
+- An `Error` value is written as `name: message`.
+- A log call never throws. A line whose fields cannot be serialized is written with `logError` in place of them, and a sink that throws is ignored.
+- Log ids, types, counts, sizes, Kafka positions and timings. Tokens, request bodies, coordinates, device metadata, IP addresses and user agents stay out of the logs.
+
+Consumers build their fields with two helpers from [kafka.ts](src/kafka.ts), so every service names a record the same way:
+
+| Helper | Fields |
+|---|---|
+| `batchFields(records)` | `count`, `eventIds`, `spans` (one `topic/partition:first-last` per topic-partition), and `requestIds` and `replay` when a record carries those headers |
+| `recordFields(record, envelope?, { startedAt })` | `eventId`, `seq`, `type`, `tripId`, `topic`, `partition`, `offset`, `lagMs` (time since the record was written to Kafka), `tookMs` (time since `startedAt`), `requestId`, `replay` |
+
+Without an envelope, `recordFields` reads the four ids from the record value, so a record that fails validation is still named. Neither helper reads anything else from the value.
+
+[docs/OBSERVABILITY.md](../../docs/OBSERVABILITY.md) lists the lines each service writes.
 
 ## Graph client
 

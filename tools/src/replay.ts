@@ -18,6 +18,7 @@ import { GetObjectCommand, ListObjectsV2Command, S3Client } from '@aws-sdk/clien
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb'
 import { DynamoDBDocumentClient, GetCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb'
 import {
+  REPLAY_HEADER,
   TOPICS,
   createDdbRevisionStore,
   createDdbTripTombstoneStore,
@@ -209,7 +210,7 @@ export async function replay(argv: string[]): Promise<void> {
     const BATCH = 100
     for (let i = 0; i < ordered.length; i += BATCH) {
       await produceEnvelopes(producer, TOPICS.events, ordered.slice(i, i + BATCH), {
-        'wos-replay': 'true',
+        [REPLAY_HEADER]: 'true',
       })
       console.log(`produced ${Math.min(i + BATCH, ordered.length)}/${ordered.length}`)
     }

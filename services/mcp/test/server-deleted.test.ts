@@ -2,14 +2,16 @@ import { describe, expect, it } from 'vitest'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
+import type { TripVisibilityState } from '@wos/shared'
 import { createWosMcpServer, type WosRole } from '../src/server.js'
+import { hiddenTripsFor, mcpWithheldReason, type WithheldTripSource } from '../src/hiddenTrips.js'
 
 /**
- * A trip removed by trip_delete is in the hidden set through its ledger
- * tombstone (hiddenTrips.int.test.ts runs the scan filter). Every tool, on
- * every tier, then answers about it as about a trip that never existed: while
- * the graph still holds the trip, before the graph-writer has handled the
- * delete, and after the graph-writer has removed it.
+ * A trip removed by trip_delete is withheld as `deleted` through its ledger
+ * tombstone (hiddenTrips.int.test.ts runs the scan). Every tool, on every
+ * tier, then answers about it as about a trip that never existed: while the
+ * graph still holds the trip, before the graph-writer has handled the delete,
+ * and after the graph-writer has removed it.
  */
 
 type Row = Record<string, unknown>
@@ -74,16 +76,35 @@ const calls: [string, Row][] = [
   ['query_graph', { cypher: 'MATCH (e:Event) RETURN e.text AS text, e.lat AS lat, e.lon AS lon' }],
 ]
 
-/** Every call's answer, from a server on the given tier, graph and hidden set. */
+/**
+ * The tombstone as the produce function and the graph-writer write it, on a
+ * row that also holds the trip. A hold alone leaves the trip to the owner.
+ */
+const TOMBSTONE: TripVisibilityState = {
+  deletedAt: '2026-08-13T15:00:00.000Z',
+  visibility: 'hidden',
+  publishWhileLive: false,
+  startedAt: TRIP.startedAt,
+}
+
+/** The ledger as the MCP handler reads it: the trip's STATE row, or no row at all. */
+const ledgerWith = (state: TripVisibilityState | undefined): WithheldTripSource => ({
+  load: async () => {
+    const reason = state && mcpWithheldReason(state)
+    return new Map(reason ? [[DELETED, reason]] : [])
+  },
+})
+
+/** Every call's answer, from a server on the given tier, graph and STATE row. */
 async function answers(
   role: WosRole,
   rows: (cypher: string, params?: Row) => Row[],
-  hidden: Set<string>,
+  state: TripVisibilityState | undefined,
 ): Promise<{ tool: string; isError: boolean; text: string }[]> {
   const server = createWosMcpServer({
     graph: { read: async (cypher, params) => rows(cypher, params) },
     zones: { load: async () => [] },
-    hiddenTrips: { load: async () => hidden },
+    hiddenTrips: hiddenTripsFor(role, ledgerWith(state)),
     presign: async (key) => `https://stub/${key}`,
     role,
   })
@@ -110,15 +131,15 @@ describe.each(['owner', 'friend', 'public'] as const)('a deleted trip, %s tier',
     ['while the graph still holds it', stillHeld],
     ['after the graph-writer removed it', () => []],
   ])('%s: every tool answers as for a trip that never existed', async (_, rows) => {
-    const deleted = await answers(role, rows, new Set([DELETED]))
-    const never = await answers(role, () => [], new Set())
+    const deleted = await answers(role, rows, TOMBSTONE)
+    const never = await answers(role, () => [], undefined)
     expect(deleted).toEqual(never)
     expect(JSON.stringify(deleted)).not.toContain(NOTE.text)
     expect(JSON.stringify(deleted)).not.toContain(TRIP.name)
   })
 
   it('the graph still holding it would show it without its tombstone', async () => {
-    const visible = await answers(role, stillHeld, new Set())
+    const visible = await answers(role, stillHeld, { startedAt: TRIP.startedAt })
     expect(JSON.stringify(visible)).toContain(TRIP.name)
     expect(JSON.stringify(visible)).toContain(NOTE.text)
   })

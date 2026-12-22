@@ -38,12 +38,17 @@ async function published(world: FakeWorld) {
   return handler
 }
 
+/** The tombstone on the trip's STATE row (shared/src/tripTombstones.ts), which the shared rule reads. */
+function recordTombstone(world: FakeWorld) {
+  world.states.set(TRIP, { ...world.states.get(TRIP), deletedAt: at(600), visibility: 'hidden' })
+}
+
 /**
  * What the graph-writer does before it forwards the trip_delete: the trip's
- * tombstone, which hides it, and the trip's removal from the graph.
+ * tombstone, which withholds it, and the trip's removal from the graph.
  */
 function deleteInLedgerAndGraph(world: FakeWorld) {
-  world.hidden.add(TRIP)
+  recordTombstone(world)
   for (let i = world.store.length - 1; i >= 0; i -= 1) {
     if (world.store[i]!.tripId === TRIP) world.store.splice(i, 1)
   }
@@ -67,8 +72,11 @@ describe('trip_delete on the live path', () => {
 
     expect(world.writer.puts).toHaveLength(writes)
     expect(world.invalidations).toEqual([wildcard, wildcard])
-    const takedowns = world.logs.filter((line) => line.msg === 'hidden — takedown enforced, no page regenerated')
-    expect(takedowns.map((line) => line.deletedObjects)).toEqual([3, 0])
+    const takedowns = world.logs.filter((line) => line.msg === 'deleted — takedown enforced, no page regenerated')
+    expect(takedowns.map((line) => [line.reason, line.deletedObjects])).toEqual([
+      ['deleted', 3],
+      ['deleted', 0],
+    ])
   })
 
   it('takes the page down at once, inside the debounce window, with one wildcard invalidation', async () => {
@@ -197,11 +205,12 @@ describe('trip_delete on the live path', () => {
   it('a trip that never had a page: nothing to take down, one invalidation', async () => {
     const world = fakeWorld({ store: seed(OTHER, 100) })
     const handler = createLivePublisherHandler(world.deps)
-    world.hidden.add(TRIP)
+    recordTombstone(world)
 
     await handler(esmEvent([{ value: deletion() }]))
 
     expect(world.writer.puts).toEqual([])
     expect(world.invalidations).toEqual([wildcard])
   })
+
 })

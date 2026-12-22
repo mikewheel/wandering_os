@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
 import { formatTime } from '../lib/format'
 import {
   buildInsertEnvelope,
@@ -6,9 +6,12 @@ import {
   postInsert,
   requestPublish,
   requestUnpublish,
+  type InsertEnvelope,
 } from '../lib/owner'
-import type { Ev, TripMeta } from '../types'
+import type { OwnerChange } from '../lib/ownerChanges'
+import type { Ev } from '../types'
 import { ConfirmDialog } from './ConfirmDialog'
+import { Dialog } from './Dialog'
 
 export const OWNER_TOKEN_KEY = 'wos.ownerToken'
 
@@ -154,7 +157,7 @@ export function OwnerGear({
   onToken,
   tripId,
   apiBase,
-  hint = 'Unlocks “+ insert here” gap-fill between cards.',
+  hint = 'Unlocks Edit, Delete and “+ insert here” on the cards.',
 }: {
   token: string | null
   onToken: (t: string | null) => void
@@ -241,11 +244,14 @@ export function OwnerGear({
 }
 
 export interface InsertComposerProps {
-  trip: TripMeta
+  tripId: string
   before: Ev
   after: Ev
   apiBase: string
   token: string
+  /** The API accepted the note. */
+  onAccepted: (change: OwnerChange) => void
+  /** Cancel or Escape was pressed, or the note was accepted. The caller unmounts the dialog. */
   onClose: () => void
 }
 
@@ -253,43 +259,76 @@ export interface InsertComposerProps {
  * The gap-fill composer: a backdated note POSTed as a canonical envelope with
  * createdAt = midpoint of the neighbours and meta.recalledAt = now (PRD §9.4).
  * In fixtures/dev mode the POST has nowhere to go — the failure is shown, not
- * swallowed.
+ * swallowed. On a `202` it reports the note, which the page shows at once.
  */
-export function InsertComposer({ trip, before, after, apiBase, token, onClose }: InsertComposerProps) {
+export function InsertComposer({ tripId, before, after, apiBase, token, onAccepted, onClose }: InsertComposerProps) {
   const [text, setText] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [done, setDone] = useState(false)
+  // The envelope of the last attempt. The same note sends it again, so a
+  // retry after a lost answer reaches the API as a duplicate.
+  const sentRef = useRef<InsertEnvelope | null>(null)
+  const inFlightRef = useRef(false)
+  const mountedRef = useRef(true)
+  const formRef = useRef<HTMLFormElement>(null)
+  const contextId = useId()
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   const midpoint = midpointIso(before.t, after.t)
+  const note = text.trim()
 
   const submit = async (e: FormEvent) => {
     e.preventDefault()
-    if (text.trim() === '' || busy) return
+    if (note === '' || inFlightRef.current) return
+    inFlightRef.current = true
+    if (sentRef.current?.text !== note) {
+      sentRef.current = buildInsertEnvelope({ tripId, text: note, before, after, now: new Date() })
+    }
+    const envelope = sentRef.current
     setBusy(true)
     setError(null)
     try {
-      const envelope = buildInsertEnvelope({
-        tripId: trip.id,
-        text: text.trim(),
-        before,
-        after,
-        now: new Date(),
-      })
       await postInsert({ apiBase, token, envelope })
-      setDone(true)
     } catch (err) {
+      inFlightRef.current = false
+      if (!mountedRef.current) return
       setError(err instanceof Error ? err.message : String(err))
-    } finally {
       setBusy(false)
+      return
     }
+    onAccepted({
+      kind: 'insert',
+      event: {
+        id: envelope.eventId,
+        type: 'note',
+        t: envelope.createdAt,
+        text: envelope.text,
+        coords: null,
+        asset: null,
+        replyTo: null,
+      },
+      acceptedAt: Date.now(),
+    })
+    if (mountedRef.current) onClose()
+  }
+
+  // Enter adds a line; Cmd+Enter or Ctrl+Enter inserts.
+  const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key !== 'Enter' || !(e.metaKey || e.ctrlKey) || e.nativeEvent.isComposing) return
+    e.preventDefault()
+    formRef.current?.requestSubmit()
   }
 
   return (
-    <div className="composer-backdrop" role="dialog" aria-modal="true" aria-label="Insert a backdated note">
-      <form className="composer" onSubmit={submit}>
-        <h3>Insert here</h3>
-        <p className="composer-context">
+    <Dialog role="dialog" title="Insert a backdated note" describedBy={contextId} busy={busy} onClose={onClose}>
+      <form ref={formRef} className="dialog-form" onSubmit={submit}>
+        <p id={contextId} className="composer-context">
           Between {formatTime(before.t)} and {formatTime(after.t)} — this note will be timestamped{' '}
           <strong>{formatTime(midpoint)}</strong>.
         </p>
@@ -299,29 +338,23 @@ export function InsertComposer({ trip, before, after, apiBase, token, onClose }:
           rows={4}
           placeholder="What happened in this gap?"
           onChange={(e) => setText(e.target.value)}
-          disabled={busy || done}
+          onKeyDown={onKeyDown}
+          disabled={busy}
         />
         {error && (
           <p className="composer-error" role="alert">
             {error}
           </p>
         )}
-        {done && (
-          <p className="composer-done" role="status">
-            Inserted — it will splice into place on the next publish pass.
-          </p>
-        )}
         <div className="composer-row">
-          {!done && (
-            <button type="submit" disabled={busy || text.trim() === ''}>
-              {busy ? 'Inserting…' : 'Insert'}
-            </button>
-          )}
-          <button type="button" onClick={onClose}>
-            {done ? 'Close' : 'Cancel'}
+          <button type="submit" disabled={busy || note === ''}>
+            {busy ? 'Inserting…' : 'Insert'}
+          </button>
+          <button type="button" disabled={busy} onClick={onClose}>
+            Cancel
           </button>
         </div>
       </form>
-    </div>
+    </Dialog>
   )
 }

@@ -35,11 +35,14 @@ struct BlobStore {
         let dest = url(for: filename)
         try? FileManager.default.removeItem(at: dest)
         try FileManager.default.copyItem(at: source, to: dest)
-        let size = ((try? FileManager.default.attributesOfItem(atPath: dest.path))?[.size] as? Int) ?? 0
-        return (filename, size)
+        return (filename, fileSize(of: filename) ?? 0)
     }
 
     func url(for filename: String) -> URL { directory.appendingPathComponent(filename) }
+    /// Bytes in the file now; nil when it is missing.
+    func fileSize(of filename: String) -> Int? {
+        (try? FileManager.default.attributesOfItem(atPath: url(for: filename).path))?[.size] as? Int
+    }
     func data(for filename: String) -> Data? { try? Data(contentsOf: url(for: filename)) }
     func delete(_ filename: String) { try? FileManager.default.removeItem(at: url(for: filename)) }
 }
