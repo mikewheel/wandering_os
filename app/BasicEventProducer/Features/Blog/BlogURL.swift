@@ -12,7 +12,7 @@ enum BlogURL {
         return target(base: base, activeTripId: shown, token: token)
     }
 
-    static func target(base: URL?, activeTripId: UUID?, token: String) -> URL? {
+    private static func target(base: URL?, activeTripId: UUID?, token: String) -> URL? {
         guard let base else { return nil }
         var absolute = base.absoluteString
         while absolute.hasSuffix("/") { absolute.removeLast() }

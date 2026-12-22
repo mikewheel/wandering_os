@@ -136,10 +136,16 @@ final class PublishWhileLiveTests: XCTestCase {
     }
 
     func testTheBadgeSaysHeldWhileTheServerHoldsThePage() {
-        XCTAssertEqual(LiveBadge(isPaused: false, isHeld: false).text, "● LIVE")
-        XCTAssertEqual(LiveBadge(isPaused: true, isHeld: false).text, "PAUSED")
-        XCTAssertEqual(LiveBadge(isPaused: false, isHeld: true).text, "HELD")
-        XCTAssertEqual(LiveBadge(isPaused: true, isHeld: true).text, "HELD",
+        func badge(paused: Bool, publishWhileLive: Bool?) -> String {
+            LiveBadge(trip: TripRecord(id: UUID(), name: "Kyoto", startedAt: Date(timeIntervalSince1970: 1_000),
+                                       pausedAt: paused ? Date(timeIntervalSince1970: 2_000) : nil,
+                                       publishWhileLive: publishWhileLive)).text
+        }
+        XCTAssertEqual(badge(paused: false, publishWhileLive: true), "● LIVE")
+        XCTAssertEqual(badge(paused: true, publishWhileLive: true), "PAUSED")
+        XCTAssertEqual(badge(paused: false, publishWhileLive: nil), "● LIVE", "stored before the switch existed")
+        XCTAssertEqual(badge(paused: false, publishWhileLive: false), "HELD")
+        XCTAssertEqual(badge(paused: true, publishWhileLive: false), "HELD",
                        "the badge says why the tab shows the home page")
     }
 }

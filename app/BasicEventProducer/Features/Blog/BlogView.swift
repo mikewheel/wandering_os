@@ -16,7 +16,7 @@ struct BlogView: View {
                         .ignoresSafeArea(edges: .bottom)
                         .overlay(alignment: .topTrailing) {
                             if let trip = trips.activeTrip {
-                                LiveBadge(isPaused: trips.isPaused, isHeld: trip.isHeld).padding(12)
+                                LiveBadge(trip: trip).padding(12)
                             }
                         }
                 } else {
@@ -50,8 +50,10 @@ struct BlogView: View {
 /// trip ends. A paused held trip shows "HELD" too: the hold is what keeps the
 /// tab on the home page.
 struct LiveBadge: View {
-    let isPaused: Bool
-    let isHeld: Bool
+    let trip: TripRecord
+
+    private var isPaused: Bool { trip.pausedAt != nil }
+    private var isHeld: Bool { trip.isHeld }
 
     var text: String { isHeld ? "HELD" : isPaused ? "PAUSED" : "● LIVE" }
 
