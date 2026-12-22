@@ -169,6 +169,13 @@ final class WorkoutImporterTests: XCTestCase {
 
     private var workoutEvents: [Event] { fixture.allEvents.filter { $0.type == .workout } }
 
+    /// An import whose read finds Health out of reach, which turns the switches off.
+    private func loseHealthAccess() async {
+        source.batches = [.failure(WorkoutSourceError.accessUnavailable("Not authorized"))]
+        await importer.importNew()
+        XCTAssertFalse(settings.importWorkouts)
+    }
+
     // MARK: Switching on
 
     func testTurningOnAsksForAccessAndReadsFromTheActiveTripsStart() async {
@@ -263,6 +270,72 @@ final class WorkoutImporterTests: XCTestCase {
         XCTAssertTrue(settings.importWorkoutRoutes)
         XCTAssertTrue(fixture.allEvents.isEmpty)
         XCTAssertTrue(source.routeReads.isEmpty)
+        XCTAssertEqual(importer.lastSummary, "No new workouts · 1 recorded while the import was off")
+    }
+
+    func testLosingHealthAccessAfterTheOwnerTurnedTheImportOffLeavesOutBothStretches() async {
+        let tripStart = now.addingTimeInterval(-7_200)
+        trips.startTrip(named: "Kyoto", at: tripStart)
+        await importer.setEnabled(true)
+        now += 600
+        await importer.setEnabled(false)
+        now += 600
+        let ownerOff = workout(startingAgo: 300, lasting: 240)
+        await importer.setEnabled(true)
+        now += 600
+        let between = workout(startingAgo: 300, lasting: 240)
+        await loseHealthAccess()
+        now += 600
+        let accessLost = workout(startingAgo: 300, lasting: 240)
+        await importer.setEnabled(true)
+
+        queue([ownerOff, between, accessLost])
+        await importer.importNew()
+
+        XCTAssertEqual(source.reads.last?.since, tripStart)
+        XCTAssertEqual(workoutEvents.map(\.id), [WorkoutIdentity.eventId(forWorkout: between.uuid)])
+        XCTAssertEqual(importer.lastSummary, "Added 1 workout · 2 recorded while the import was off")
+    }
+
+    func testTurningTheImportOffAfterHealthAccessWasLostLeavesOutBothStretches() async {
+        trips.startTrip(named: "Kyoto", at: now.addingTimeInterval(-7_200))
+        await importer.setEnabled(true)
+        now += 600
+        await loseHealthAccess()
+        now += 600
+        let accessLost = workout(startingAgo: 300, lasting: 240)
+        await importer.setEnabled(true)
+        now += 600
+        let between = workout(startingAgo: 300, lasting: 240)
+        await importer.setEnabled(false)
+        now += 600
+        let ownerOff = workout(startingAgo: 300, lasting: 240)
+        await importer.setEnabled(true)
+
+        queue([accessLost, between, ownerOff])
+        await importer.importNew()
+
+        XCTAssertEqual(workoutEvents.map(\.id), [WorkoutIdentity.eventId(forWorkout: between.uuid)])
+        XCTAssertEqual(importer.lastSummary, "Added 1 workout · 2 recorded while the import was off")
+    }
+
+    func testAFailedAttemptToTurnTheImportBackOnKeepsWhenItWentOff() async {
+        trips.startTrip(named: "Kyoto", at: now.addingTimeInterval(-7_200))
+        await importer.setEnabled(true)
+        await importer.setEnabled(false)
+        now += 600
+        let whileOff = workout(startingAgo: 300, lasting: 240)
+        source.accessError = WorkoutSourceError.accessUnavailable("Not authorized")
+        await importer.setEnabled(true)
+        XCTAssertFalse(settings.importWorkouts)
+
+        now += 600
+        source.accessError = nil
+        await importer.setEnabled(true)
+        queue([whileOff])
+        await importer.importNew()
+
+        XCTAssertTrue(workoutEvents.isEmpty)
         XCTAssertEqual(importer.lastSummary, "No new workouts · 1 recorded while the import was off")
     }
 

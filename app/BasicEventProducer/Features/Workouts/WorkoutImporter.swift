@@ -9,9 +9,10 @@ import Observation
 /// - The switch is off until the owner turns it on, which asks for access to
 ///   Health and sets the start of the import: the active trip's start, or
 ///   that moment outside a trip. Workouts that started earlier are left
-///   alone. Turned back on during the trip it was turned off in, the import
-///   keeps its start and leaves out the workouts recorded, in full or in
-///   part, while it was off.
+///   alone. Turned back on during the trip it was turned off in, by the
+///   owner or because Health could not be read, the import keeps its start
+///   and leaves out the workouts recorded, in full or in part, while it was
+///   off.
 /// - Each import reads only what Health gained since the last read, by an
 ///   anchor kept in `UserDefaults` and saved after the new events.
 /// - `WorkoutImportPlan` decides each workout's trip. Workouts outside every
@@ -76,11 +77,8 @@ final class WorkoutImporter {
     /// still to come.
     func setEnabled(_ on: Bool) async {
         guard on else {
-            settings.importWorkouts = false
-            source.stopObserving()
+            switchOff()
             updateBacklog { $0.removeAll() }
-            defaults.set(trips.activeTrip?.id.uuidString, forKey: Key.offDuringTrip)
-            defaults.set(now(), forKey: Key.offAt)
             return
         }
         guard !settings.importWorkouts, !isRequestingAccess else { return }
@@ -123,6 +121,20 @@ final class WorkoutImporter {
         guard await requestAccess(includingRoutes: true) else { return }
         settings.importWorkoutRoutes = true
         await importNew()
+    }
+
+    /// Turns the workout import off, at the owner's tap or when Health
+    /// cannot be read at all. A switch that was on notes the moment and the
+    /// active trip, so that turned back on in that trip the import keeps its
+    /// start and leaves out what was recorded meanwhile. A switch already
+    /// off keeps the moment it went off.
+    private func switchOff() {
+        if settings.importWorkouts {
+            defaults.set(trips.activeTrip?.id.uuidString, forKey: Key.offDuringTrip)
+            defaults.set(now(), forKey: Key.offAt)
+        }
+        settings.importWorkouts = false
+        source.stopObserving()
     }
 
     /// Asks Health for access, with both switches held until it answers.
@@ -349,15 +361,14 @@ final class WorkoutImporter {
     // MARK: Failures
 
     /// Records a failure. When Health cannot be read at all both switches
-    /// turn off; otherwise the anchor stays, and the next import reads the
-    /// same workouts again.
+    /// turn off (`switchOff`); otherwise the anchor stays, and the next
+    /// import reads the same workouts again.
     private func report(_ error: Error) {
         lastImportAt = now()
         switch error as? WorkoutSourceError {
         case .accessUnavailable(let reason):
-            settings.importWorkouts = false
+            switchOff()
             settings.importWorkoutRoutes = false
-            source.stopObserving()
             lastSummary = "Health access is unavailable. \(reason)"
         case .locked:
             lastSummary = "Health data is locked until the phone is unlocked"

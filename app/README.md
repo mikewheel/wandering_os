@@ -291,7 +291,7 @@ that fails to answer three times.
 
 | Step | Rule | Type |
 | --- | --- | --- |
-| Read | Workouts Health gained since the last read that started after the import's start: the active trip's start when the switch went on, or that moment outside a trip. Turned back on during the trip it was turned off in, the import keeps its start | `HealthKitWorkoutSource` |
+| Read | Workouts Health gained since the last read that started after the import's start: the active trip's start when the switch went on, or that moment outside a trip. Turned back on during the trip it was turned off in, by you or because Health could not be read, the import keeps its start | `HealthKitWorkoutSource` |
 | Keep | Saved by an Apple Watch, started inside a trip, with no part of it recorded between the switch going off in that trip and coming back on, and not on the phone yet. Other workouts are not stored | `WorkoutImportPlan` |
 | Event | Id derived from the workout's HealthKit UUID, created at its start, text such as "Ride · 55 min · 18.4 km", `meta` with `activityType`, `durationMin`, `distanceM`, `endedAt`, `indoor` and `source`. No coordinates and no device block | `WorkoutIdentity`, `WorkoutEnvelope` |
 | Route | Read for an outdoor workout added while routes are on, or by the import that turns the workout switch on. Read once, when the watch has saved it: each import looks for it until 24 hours after the workout was added, and the first import after that looks once more, or the next one when a route read fails | `WorkoutRouteBacklog` |
@@ -307,9 +307,11 @@ that fails to answer three times.
   routes were on. Turning either switch off cancels the routes not yet read.
 - A route's fixes share one stream session, so the Outbox shows them as one session, and they go out 20 to a request.
 - A workout can be edited and deleted like a note. Deleting it before its route is read also drops the route.
-- Without access to Health, as in a build without the HealthKit entitlement, the switches turn themselves off and Settings shows the reason. A
-  refusal on the permission sheet looks like no workouts, and the status line says "No workouts found". Settings → Privacy & Security → Health
-  → Event Producer changes the answer. On a device without Health data the workout switch is disabled, with the reason beneath it.
+- Without access to Health, as in a build without the HealthKit entitlement, the switches turn themselves off and Settings shows the reason.
+  The import notes when it went off, as it does when you turn it off, so turned back on during the same trip it leaves out the workouts
+  recorded meanwhile. A refusal on the permission sheet looks like no workouts, and the status line says "No workouts found". Settings →
+  Privacy & Security → Health → Event Producer changes the answer. On a device without Health data the workout switch is disabled, with the
+  reason beneath it.
 - The overlap rule also counts the phone's fixes that have left it: deleted everywhere, deleted before they were sent, or removed from the
   phone only. `EventStore` keeps the stretches such fixes cover, split wherever two of them are more than 2 minutes apart, so a route stays
   off a stretch the owner deleted and still fills a gap inside it, such as an hour in which the phone lay still and took no fix. A build
