@@ -25,7 +25,8 @@ Open work in priority order: sections first, then items within each section. Eac
 1. **Try the new behavior in production** · You. Start a short trip, then check that:
    - a stay and live statistics appear while Flink runs (`just live-up`, then `just live-down`);
    - a note sent outside a trip appears under "Stray Captures" within a minute;
-   - an edited caption and a deleted photo on a live trip reach the page within a minute, and the photo's address stops working;
+   - an edited caption and a deleted photo on a live trip reach the page within a minute, and the photo's address stops working, both from the phone and from the website's owner mode;
+   - on the website in the Blog tab, the edit dialog stays above the keyboard, and a pull inside an open dialog does not reload the page;
    - a trip can be paused and resumed;
    - pausing or ending the trip turns location tracking off (Settings shows "Streaming: Idle"), and the pause, resume and end markers carry a place;
    - a trip can be unpublished and republished from the phone and from the website;
@@ -41,9 +42,11 @@ Open work in priority order: sections first, then items within each section. Eac
    - run the six zone-editor checks in pull request 113: drawing a shape, decoys, the West End ring, a decoy that waits two minutes after its sync, and VoiceOver;
    - turn "Publish while live" off and start a trip: the Blog tab shows the homepage with HELD, and the trip has no page until it ends. The trip publishes when it ends, so name it as you want it shown, or unpublish it afterwards.
 
-## MCP server
+## Privacy and security
 
 1. **Keep `query_graph` from reading what the other tools hide** · Claude. The MCP server answers callers without a token, and `query_graph` runs the caller's own Cypher. Its scrub moves or drops a stored coordinate inside a privacy zone and drops rows that carry a stored value of a hidden or held trip, but a value the query computes gets through: `RETURN toString(g.lat), toString(g.lon)` gives positions inside privacy zones exactly, and the same works for hidden and held trips. The other seven tools build their own queries and are not affected. Also, a trip with no ledger row yet counts as visible, so a held trip shows to friends for up to a minute after its `trip_start`. Finished when `query_graph` answers the owner token only, `graph://stats` leaves withheld trips out for the other tiers, a trip without a ledger row is withheld from them, and a test covers each tier.
+2. **Keep the site's trip files on its own origin** · Claude. `sanitizeTripPath` in web/src/config.ts lets a backslash through, so `?trip=\evil.example` makes the page load another site's `data.json` and images. In owner mode the Edit and Delete buttons would then send event ids chosen by that file to the real API. Finished when every trip path the page accepts resolves on the site's own origin, with tests, and no Playwright test can reach the production API.
+3. **A Content-Security-Policy for the site** · Claude. The site sends no `Content-Security-Policy`, so nothing outside the page's own code limits where it can send the owner token. Finished when the CloudFront response headers policy in infra/lib/web-stack.ts limits `connect-src` to the site, the API and the map tile hosts, and maps, photos and owner mode still work in Safari and in the Blog tab.
 
 ## The iPhone app
 
@@ -58,9 +61,11 @@ Open work in priority order: sections first, then items within each section. Eac
 ## Editing trips
 
 1. **List hidden and held trips for the owner on the homepage** · Claude. The app's Blog tab opens the homepage after a trip ends and during a held trip, and the homepage lists only published trips, so the phone can neither bring back a hidden trip nor release a held one early. Finished when the homepage in owner mode lists hidden and held trips, each with Re-publish.
-2. **Edit and delete buttons in the website's owner mode** · Claude. Today they are in the app only.
-3. **Change the time or place of an event after posting** · Claude. Edits cover text only.
-4. **Delete a whole trip** · Claude. Today a trip can be unpublished, and its events deleted one at a time.
+2. **Change the time or place of an event after posting** · Claude. Edits cover text only.
+3. **Delete a whole trip** · Claude. Today a trip can be unpublished, and its events deleted one at a time.
+4. **Edit and delete strays from the homepage** · Claude. Owner mode edits and deletes on trip pages only. The homepage's stray captures have no buttons, and the atlas cuts their text to 200 characters, so an edit there needs the full text first.
+5. **The phone does not learn of edits made on the website** · Claude. The Outbox keeps the text the phone sent. A later edit on the phone starts from that text and wins, because revisions are ordered by the editing device's clock. Finished when an edit on the phone starts from the published text.
+6. **Deleting a question to `@bot` leaves its reply** · Claude. The reply is a separate event, so it stays on the page until it is deleted by hand. Finished when deleting a note also deletes the bot's reply to it, or the reply says its question is gone.
 
 ## Video and voice
 
@@ -127,6 +132,7 @@ Open work in priority order: sections first, then items within each section. Eac
 
 ## Done recently
 
+- 2026-12-22 · The website's owner mode edits text and deletes events on trip pages; a change shows at once, and the page says when the public copy has caught up
 - 2026-12-22 · The app's Settings has a "Publish while live" switch: a trip started with it off sends `publishWhileLive: false`, and the Blog tab shows the homepage with HELD until the trip ends (merged; installed after the real-trip test)
 - 2026-12-22 · A trip whose `trip_start` carries `publishWhileLive: false` has no page and no homepage or atlas entry until it ends or the owner re-publishes it, and MCP withholds it from friends (merged; deploys after the real-trip test)
 - 2026-12-22 · Trip pages play voice notes and videos that have a published file, and show a voice note's transcript
