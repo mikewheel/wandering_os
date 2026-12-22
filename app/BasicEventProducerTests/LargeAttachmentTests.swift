@@ -456,6 +456,25 @@ final class LargeAttachmentTests: XCTestCase {
         XCTAssertTrue(uploader.started.isEmpty)
     }
 
+    func testADeletedTripLeavesTheUploadsOfOtherTripsRunning() async {
+        let producer = makeProducer()
+        let deleted = fixture.trips.startTrip(named: "Kyoto")
+        let gone = video(bytes: limit + 1)
+        await producer.trySend(gone)
+        fixture.trips.startTrip(named: "Osaka")
+        let kept = video(bytes: limit + 1)
+        await producer.trySend(kept)
+        producer.uploadProgressed(eventID: kept.id, sent: 2_000_000, total: Int64(limit + 1))
+
+        fixture.trips.markDeleted(deleted.id)
+        producer.stopSending(tripID: deleted.id)
+
+        XCTAssertEqual(uploader.cancelled, [gone.id])
+        XCTAssertEqual(uploader.running, [kept.id])
+        XCTAssertEqual(kept.status, .sending)
+        XCTAssertEqual(producer.uploadProgress[kept.id], UploadProgress(sent: 2_000_000, total: Int64(limit + 1)))
+    }
+
     func testTheUploadOfADeletedTripsEventStops() async {
         let producer = makeProducer()
         let trip = fixture.trips.startTrip(named: "Kyoto")
