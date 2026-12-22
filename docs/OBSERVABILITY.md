@@ -179,7 +179,7 @@ aws lambda invoke --function-name "$FN" /dev/stdout
 
 ### Scheduled rebuilds keep failing
 
-Every minute the schedule invokes the live-publisher, which rebuilds the pages marked pending. A run with nothing to do logs only Lambda's `REPORT` line. A rebuild that throws logs `flush failed` with `tripId`, or `page: "atlas"` for the homepage map, and the schedule tries again at doubling intervals, up to six hours apart. The published page stays as it was.
+Every minute the schedule invokes the live-publisher, which rebuilds the pages marked pending. A run with nothing to do logs only Lambda's own `START`, `END` and `REPORT` lines. A rebuild that throws logs `flush failed` with `tripId`, or `page: "atlas"` for the homepage map, and the schedule tries again at doubling intervals, up to six hours apart. The published page stays as it was.
 
 1. Read `err` in the `flush failed` line. A run that ends in `Task timed out` logs no such line; the usual cause is a rebuild from the S3 archive while the graph does not answer.
 2. Read the marker: the ledger row `pk=TRIP#<tripId>` or `pk=ATLAS`, with `sk=PUBLISH`. `pendingSince` is when the page fell behind, and `retryAt` is the earliest next attempt.
