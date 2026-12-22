@@ -4,6 +4,15 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterAll, describe, expect, it } from 'vitest'
+import { mockClient } from 'aws-sdk-client-mock'
+import {
+  GetObjectCommand,
+  HeadObjectCommand,
+  PutObjectCommand,
+  S3Client,
+} from '@aws-sdk/client-s3'
+import sharp from 'sharp'
+import { createS3AssetStore } from '../src/assets.js'
 import { cleanMedia, type MediaKind } from '../src/media.js'
 
 /**
@@ -134,4 +143,66 @@ describe.skipIf(!exiftool)('published voice notes and videos carry no metadata (
       }
     })
   }
+})
+
+describe.skipIf(!exiftool)('a published poster carries no metadata (PRD §9.2)', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'wos-poster-exif-'))
+  afterAll(() => rmSync(dir, { recursive: true, force: true }))
+
+  it('cover art stamped with a place and a camera is re-encoded before it is stored', async () => {
+    const cover = join(dir, 'cover.jpg')
+    writeFileSync(
+      cover,
+      await sharp({
+        create: { width: 640, height: 480, channels: 3, background: { r: 40, g: 90, b: 160 } },
+      })
+        .jpeg()
+        .toBuffer(),
+    )
+    execFileSync(exiftool!, [
+      '-q',
+      '-overwrite_original',
+      `-GPSLatitude=${LAT}`,
+      '-GPSLatitudeRef=N',
+      `-GPSLongitude=${LON}`,
+      '-GPSLongitudeRef=E',
+      `-Make=${MAKE}`,
+      `-Model=${MODEL}`,
+      cover,
+    ])
+    expect(readTags(cover)).toHaveProperty(['GPS:GPSLatitude'])
+
+    const clip = join(dir, 'clip.mp4')
+    copyFileSync(join(fixtures, 'clip-cover.mp4'), clip)
+    execFileSync(exiftool!, ['-q', '-overwrite_original', `-ItemList:CoverArt<=${cover}`, clip])
+    expect(readFileSync(clip).includes(readFileSync(cover))).toBe(true)
+
+    const s3Mock = mockClient(S3Client)
+    try {
+      s3Mock.on(HeadObjectCommand, { Bucket: 'web' }).rejects(new Error('NotFound'))
+      s3Mock.on(HeadObjectCommand, { Bucket: 'assets' }).resolves({ ContentLength: 1 })
+      s3Mock.on(GetObjectCommand).resolves({
+        Body: { transformToByteArray: async () => new Uint8Array(readFileSync(clip)) } as never,
+      })
+      s3Mock.on(PutObjectCommand).resolves({})
+      const store = createS3AssetStore({ s3: new S3Client({}), assetsBucket: 'assets', webBucket: 'web' })
+
+      const files = await store.publishMedia!('trips/t', 'ev', 'raw', 'video')
+      expect(files!.poster).toMatchObject({ w: 640, h: 480 }) // the stamped cover, not the clip's own
+
+      const jpegs = s3Mock
+        .commandCalls(PutObjectCommand)
+        .map((call) => call.args[0].input)
+        .filter((put) => put.ContentType === 'image/jpeg')
+      expect(jpegs.map((put) => put.Key)).toEqual(['trips/t/assets/ev.jpg', 'trips/t/assets/ev.thumb.jpg'])
+      for (const put of jpegs) {
+        const file = join(dir, put.Key!.split('/').at(-1)!)
+        writeFileSync(file, put.Body as Buffer)
+        const keys = Object.keys(readTags(file))
+        expect(keys.filter((key) => /GPS|Make|Model/i.test(key)), put.Key).toEqual([])
+      }
+    } finally {
+      s3Mock.restore()
+    }
+  })
 })

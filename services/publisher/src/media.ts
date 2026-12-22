@@ -23,7 +23,10 @@ import {
  * The encoded streams pass through unchanged and are not inspected.
  */
 
-/** Stored on every published media file; raise it to publish each file again after a change here. */
+/**
+ * Stored on every published media file. Raise it after a change here to
+ * publish every file again.
+ */
 export const MEDIA_PIPELINE_VERSION = '1'
 
 /** Larger uploads publish without their file, because the copy is made in memory. */

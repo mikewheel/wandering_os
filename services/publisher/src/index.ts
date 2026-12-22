@@ -74,6 +74,7 @@ export {
   tripAssetDir,
   type AssetStore,
   type AssetVariants,
+  type PublishedMediaFiles,
   type S3AssetStoreConfig,
 } from './assets.js'
 export {
