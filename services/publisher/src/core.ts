@@ -1,4 +1,10 @@
-import { localDayOf, STAY_ZONE_MARGIN_M, type Logger, type PrivacyZone } from '@wos/shared'
+import {
+  localDayOf,
+  STAY_ZONE_MARGIN_M,
+  type Logger,
+  type PrivacyZone,
+  type WithheldReason,
+} from '@wos/shared'
 import type {
   DataJson,
   LiveJson,
@@ -210,15 +216,17 @@ export interface PublishPorts {
   assets: AssetStore
   writer: WebWriter
   /**
-   * The ledger `TRIP#<id>/STATE.visibility` takedown overlay (UNPUBLISH plan):
-   * `true` when the trip is hidden. Drives BOTH the publish takedown guard and
-   * the atlas exclusion (§9.7). Absent port, absent field, or a missing table
-   * (older CLI environments without WOS_LEDGER_TABLE) all mean visible — both
-   * λs and `just publish` wire it — but a FAILING read throws and fails the
-   * publish (fail closed): a transient throttle must never silently re-publish
-   * or re-expose an owner-hidden trip on the public atlas.
+   * Why friends may not see the trip, from its ledger `TRIP#<id>/STATE` row:
+   * `hidden` for the takedown overlay (UNPUBLISH plan), `held` for a trip
+   * held until it ends (§9.3), `null` when it is visible. Drives BOTH the
+   * publish takedown guard and the atlas exclusion (§9.7). Absent port,
+   * absent fields, or a missing table (older CLI environments without
+   * WOS_LEDGER_TABLE) all mean visible — both λs and `just publish` wire it —
+   * but a FAILING read throws and fails the publish (fail closed): a
+   * transient throttle must never silently re-publish or re-expose a
+   * withheld trip on the public atlas.
    */
-  isTripHidden?: (tripId: string) => Promise<boolean>
+  withheldReason?: (tripId: string) => Promise<WithheldReason | null>
   /**
    * Edits and deletes from the ledger, applied over the snapshot because the
    * graph-writer may still be behind. Absent in environments without a ledger
@@ -247,6 +255,8 @@ export interface PublishResult {
 export interface HiddenTripResult {
   tripId: string
   status: 'hidden'
+  /** why the trip is withheld: the owner hid it, or it is held until it ends */
+  reason: WithheldReason
   deletedObjects: number
   indexUpdated: boolean
 }
@@ -260,7 +270,8 @@ export type PublishOutcome = PublishResult | HiddenTripResult
  *
  * Visibility guard (UNPUBLISH plan step 3, the critical bit): the ledger
  * overlay is read FIRST — and re-read AFTER the slow build, right before the
- * first web write. A hidden trip produces ZERO web writes — instead any
+ * first web write. A withheld trip (hidden by the owner, or held until it
+ * ends, §9.3) produces ZERO web writes — instead any
  * residual `trips/<id>/*` objects are deleted, the trip leaves
  * trips/index.json, AND the trip leaves the homepage atlas (§9.7), so a stray
  * publish (CLI, replayed Kafka batch, manual λ invoke) re-hides rather than
@@ -287,7 +298,7 @@ export async function publishTrip(
   ports: PublishPorts,
   opts: BuildOptions = {},
 ): Promise<PublishOutcome> {
-  const takedown = async (): Promise<HiddenTripResult> => {
+  const takedown = async (reason: WithheldReason): Promise<HiddenTripResult> => {
     const deletedObjects = await ports.writer.deletePrefix(tripPathFor(tripId))
     const { index, changed } = removeFromTripsIndex(
       await ports.writer.getJson(TRIPS_INDEX_KEY),
@@ -310,16 +321,20 @@ export async function publishTrip(
           : { atlas: parseAtlas(existing), changed: false },
       ports.log,
     )
-    ports.log?.info('hidden — takedown enforced instead of publish', {
+    ports.log?.info(`${reason} — takedown enforced instead of publish`, {
       tripId,
+      reason,
       deletedObjects,
       indexUpdated: changed,
       atlasUpdated,
     })
-    return { tripId, status: 'hidden', deletedObjects, indexUpdated: changed }
+    return { tripId, status: 'hidden', reason, deletedObjects, indexUpdated: changed }
   }
+  const withheld = async (): Promise<WithheldReason | null> =>
+    ports.withheldReason ? ports.withheldReason(tripId) : null
 
-  if (ports.isTripHidden ? await ports.isTripHidden(tripId) : false) return takedown()
+  const withheldBefore = await withheld()
+  if (withheldBefore) return takedown(withheldBefore)
 
   const snapshot = await ports.source.load(tripId)
   const zones = await ports.loadZones()
@@ -366,7 +381,8 @@ export async function publishTrip(
   // build above must win — otherwise this publish would silently resurrect
   // the taken-down page (and a retried DELETE used to short-circuit, leaving
   // no API path to remove it again).
-  if (ports.isTripHidden ? await ports.isTripHidden(tripId) : false) return takedown()
+  const withheldAfter = await withheld()
+  if (withheldAfter) return takedown(withheldAfter)
 
   const dataKey = dataKeyFor(tripId)
   const liveKey = liveKeyFor(tripId)

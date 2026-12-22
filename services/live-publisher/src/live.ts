@@ -87,6 +87,12 @@ export interface LivePublisherDeps {
   debounceSec: number
   now?: () => Date
   log?: Logger
+  /**
+   * Whether the trip's `trip_start` is stored in the ledger, read before a
+   * trip's first page only. That `trip_start` can hold the trip (PRD §9.3),
+   * so no page is built before it. Absent, every trip counts as started.
+   */
+  tripStarted?: (tripId: string) => Promise<boolean>
 }
 
 interface TouchedTrip {
@@ -144,6 +150,14 @@ const iso = (ms: number): string => new Date(ms).toISOString()
  *   leaves the page at once.
  * - a stay, which is added to the page directly; the last one of a trip
  *   arrives seconds after trip_end.
+ *
+ * Held and hidden trips: a trip that started with "Publish while live" off
+ * is held until trip_end stores `endedAt` (§9.3), and a trip the owner
+ * unpublished is hidden. The publisher core reports either as withheld and
+ * writes nothing; the trip still gets its marker, so its events debounce as
+ * usual. A trip with no page yet waits for its trip_start, because that
+ * event can hold it: until `tripStarted` reports it stored, the trip's
+ * batches are skipped and logged as `waiting for trip_start`.
  *
  * Two rebuilds of one page can overlap: a tick and a batch, or batches from
  * different partitions that both rewrite the strays. The one that loaded its
@@ -227,9 +241,10 @@ export function createLivePublisherHandler(deps: LivePublisherDeps) {
     }
 
     if (result.status === 'hidden') {
-      log.info('hidden — takedown enforced, no page regenerated', {
+      log.info(`${result.reason} — takedown enforced, no page regenerated`, {
         tripId,
         trigger: job.trigger,
+        reason: result.reason,
         deletedObjects: result.deletedObjects,
       })
       return
@@ -377,6 +392,17 @@ export function createLivePublisherHandler(deps: LivePublisherDeps) {
 
     for (const [tripId, entry] of touched) {
       const marker = (await deps.markers.get({ tripId })) ?? {}
+      // No first page before trip_start is stored, because it can hold the
+      // trip. Its batch bypasses the debounce and builds that page instead.
+      if (
+        marker.lastPublishedAt === undefined &&
+        !entry.hasStart &&
+        deps.tripStarted &&
+        !(await deps.tripStarted(tripId))
+      ) {
+        log.info('waiting for trip_start', { tripId })
+        continue
+      }
       const stats = newestStats(marker.stats, entry.stats)
       const bypass = entry.hasStart || entry.hasEnd || entry.revised || entry.stays.length > 0
       const nowMs = now().getTime()

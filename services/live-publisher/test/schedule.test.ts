@@ -85,9 +85,9 @@ describe('a tick delivered twice', () => {
     await skipOneNote(world, handler)
     world.clock.advanceSec(50)
 
-    // Lambda gives a tick two minutes. The first one is still loading the
+    // Lambda gives a tick five minutes. The first one is still loading the
     // trip when the schedule starts the next.
-    const context = { getRemainingTimeInMillis: () => 120_000 }
+    const context = { getRemainingTimeInMillis: () => 300_000 }
     world.duringNextLoad(async () => {
       world.clock.advanceSec(60)
       await handler(FLUSH_PENDING_EVENT, context)
@@ -406,13 +406,13 @@ describe('a tick and a batch that rebuild one page at the same time', () => {
         tickLoads.open()
         await batchEnds.opened
       })
-      // Lambda gives the tick two minutes, and its claim lasts as long
-      tick = handler(FLUSH_PENDING_EVENT, { getRemainingTimeInMillis: () => 120_000 })
+      // Lambda gives the tick five minutes, and its claim lasts as long
+      tick = handler(FLUSH_PENDING_EVENT, { getRemainingTimeInMillis: () => 300_000 })
       await tickLoads.opened
     })
     await handler(batch)
     // the batch lost its write to the claim, which stays while the tick rebuilds
-    expect((await world.markers.get(page))?.retryAt).toBe(nowIso(world, 120))
+    expect((await world.markers.get(page))?.retryAt).toBe(nowIso(world, 300))
     batchEnds.open()
     await tick
   }

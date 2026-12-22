@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { APIGatewayProxyEventV2, APIGatewayProxyStructuredResultV2 } from 'aws-lambda'
 import { hashToken, type TokenEntry } from '@wos/shared'
-import { createMcpHandler, type McpHandlerDeps } from '../src/handler.js'
+import { createMcpHandler, createRoleServerFactory, type McpHandlerDeps } from '../src/handler.js'
 import { createWosMcpServer } from '../src/server.js'
 import { createRateLimiter } from '../src/rate-limit.js'
 
@@ -413,5 +413,51 @@ describe('path tolerance (mounted at /mcp behind CloudFront)', () => {
       }),
     )
     expect(result.statusCode).toBe(200)
+  })
+})
+
+describe('the per-role server the Lambda builds (createRoleServerFactory)', () => {
+  const HELD = 'test-held-1'
+  /** A graph whose list_trips answer is one held trip. */
+  const graph = {
+    read: async (cypher: string) =>
+      cypher.includes('AS eventCount')
+        ? [{ tripId: HELD, name: 'Held trip', status: 'live', eventCount: 1, km: 0 }]
+        : [],
+  }
+  const handler = createMcpHandler(
+    makeDeps({
+      createServer: createRoleServerFactory({
+        graph,
+        zones: { load: async () => [] },
+        withheldTrips: { load: async () => new Map([[HELD, 'held' as const]]) },
+        presign: async (key) => `https://stub/${key}`,
+      }),
+      publicAccess: true,
+    }),
+  )
+  const LIST_TRIPS = JSON.stringify({
+    jsonrpc: '2.0',
+    id: 3,
+    method: 'tools/call',
+    params: { name: 'list_trips', arguments: {} },
+  })
+  const listedTrips = async (headers: Record<string, string>): Promise<string[]> => {
+    const result = await handler(makeEvent({ body: LIST_TRIPS, headers }))
+    expect(result.statusCode).toBe(200)
+    const rpc = bodyOf(result) as { result: { content: { text: string }[] } }
+    const { trips } = JSON.parse(rpc.result.content[0]!.text) as { trips: { tripId: string }[] }
+    return trips.map((trip) => trip.tripId)
+  }
+
+  it.each([
+    ['an anonymous caller', {}],
+    ['a friend token', { authorization: `Bearer ${FRIEND_TOKEN}` }],
+  ])('leaves a held trip out for %s', async (_, headers) => {
+    expect(await listedTrips(headers)).toEqual([])
+  })
+
+  it('shows a held trip to the owner token', async () => {
+    expect(await listedTrips({ authorization: `Bearer ${OWNER_TOKEN}` })).toEqual([HELD])
   })
 })

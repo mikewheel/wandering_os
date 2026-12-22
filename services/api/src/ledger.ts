@@ -5,7 +5,7 @@ import {
   UpdateCommand,
   type DynamoDBDocumentClient,
 } from '@aws-sdk/lib-dynamodb'
-import { isImported, type CanonicalType, type Envelope } from '@wos/shared'
+import { holdsPage, isImported, type CanonicalType, type Envelope } from '@wos/shared'
 
 /**
  * DynamoDB single-table ledger (PRD §5.7):
@@ -129,6 +129,9 @@ export function createLedger(ddb: DynamoDBDocumentClient, table: string): Ledger
       if (env.type === 'trip_start') {
         // if_not_exists on every field: a retry must not undo a rename, an
         // early trip_end, or the hidden flag and graph positions stored here.
+        // The hold (PRD §9.3) is stored before the event reaches Kafka, so
+        // the live-publisher reads it when trip_start arrives.
+        const held = holdsPage(env)
         const { Attributes } = await ddb.send(
           new UpdateCommand({
             TableName: table,
@@ -136,7 +139,8 @@ export function createLedger(ddb: DynamoDBDocumentClient, table: string): Ledger
             UpdateExpression:
               'SET tripId = :tripId, #name = if_not_exists(#name, :name), ' +
               'startedAt = if_not_exists(startedAt, :startedAt), tz = if_not_exists(tz, :tz), ' +
-              '#st = if_not_exists(#st, :status)',
+              '#st = if_not_exists(#st, :status)' +
+              (held ? ', publishWhileLive = if_not_exists(publishWhileLive, :off)' : ''),
             ExpressionAttributeNames: { '#name': 'name', '#st': 'status' },
             ExpressionAttributeValues: {
               ':tripId': env.tripId,
@@ -144,6 +148,7 @@ export function createLedger(ddb: DynamoDBDocumentClient, table: string): Ledger
               ':startedAt': env.createdAt,
               ':tz': env.tzOffsetMin,
               ':status': isImported(env) ? 'archived' : 'live',
+              ...(held ? { ':off': false } : {}),
             },
             ReturnValues: 'ALL_NEW',
           }),
