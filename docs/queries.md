@@ -1,6 +1,6 @@
 # Graph queries
 
-Example Cypher for the trip graph. Run them in the Aura console, or ask an AI client to run them with the MCP tool `query_graph`. [DATA_MODEL.md](DATA_MODEL.md) describes the labels and edges.
+Example Cypher for the trip graph. Run them in the Aura console, or ask an AI client connected with the owner token to run them with the MCP tool `query_graph`. [DATA_MODEL.md](DATA_MODEL.md) describes the labels and edges.
 
 - Parameters start with `$`.
 - Sort by `t` (capture time in epoch milliseconds), then `seq` (order of receipt). `createdAt` holds the same time as ISO text, for display.
