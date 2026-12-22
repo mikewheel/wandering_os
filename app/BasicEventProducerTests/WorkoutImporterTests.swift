@@ -424,6 +424,24 @@ final class WorkoutImporterTests: XCTestCase {
         XCTAssertEqual(source.routeReads, [run.uuid], "read once")
     }
 
+    func testAWorkoutReadAfterItsTripEndedJoinsThatTripWithItsRoute() async {
+        let kyoto = trips.startTrip(named: "Kyoto", at: now.addingTimeInterval(-7_200))
+        await importer.setEnabled(true)
+        await importer.setRoutesEnabled(true)
+        let run = workout(startingAgo: 3_600)
+        source.routes[run.uuid] = route(of: run)
+        trips.endTrip(at: now.addingTimeInterval(-600))
+        let osaka = trips.startTrip(named: "Osaka", at: now.addingTimeInterval(-300))
+
+        queue([run])
+        await importer.importNew()
+
+        XCTAssertNotEqual(kyoto.id, osaka.id)
+        XCTAssertEqual(workoutEvents.map(\.tripId), [kyoto.id], "the trip it was recorded in")
+        XCTAssertEqual(routeFixes(of: run).count, 5)
+        XCTAssertEqual(Set(routeFixes(of: run).map(\.tripId)), [kyoto.id])
+    }
+
     func testARouteNotSavedYetIsReadOnALaterImport() async {
         trips.startTrip(named: "Kyoto", at: now.addingTimeInterval(-7_200))
         let run = workout(startingAgo: 3_600)
