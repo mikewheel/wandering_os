@@ -64,8 +64,9 @@ Open work in priority order: sections first, then items within each section. Eac
 ## Upkeep
 
 1. **Major upgrades** · Claude. Node 22 on Lambda reaches end of life in April 2027. Plan: [MAJOR_UPGRADES_PLAN.md](docs/plans/MAJOR_UPGRADES_PLAN.md).
-2. **A CloudWatch dashboard and request tracing** · Claude. Alarms already email on failures.
-3. **Self-hosted Kafka** (`kafkaMode=selfhost`) · Decide. Specified in the PRD; the code throws an error. The Basic cluster costs $1 to $8 a month, so there is little to save.
+2. **A CloudWatch dashboard and request tracing** · Claude. Alarms already email on failures, except for the live-publisher's scheduled rebuilds: a rebuild that keeps failing shows only as a `flush failed` or `Invoke Error` log line. Finished when a dashboard shows the pipeline, one event can be followed through the logs by its id, and failing scheduled rebuilds raise an alarm.
+3. **Reproducible diagram renders** · Claude. Each render of a diagram with icons draws new random frame paths and gradient ids, so re-rendering an unchanged `.mmd` file changes its SVG and no check can compare a committed SVG with its source. Finished when two renders of the same source are identical, with the `regenerate-diagrams` skill updated.
+4. **Self-hosted Kafka** (`kafkaMode=selfhost`) · Decide. Specified in the PRD; the code throws an error. The Basic cluster costs $1 to $8 a month, so there is little to save.
 
 ## Look and feel
 
