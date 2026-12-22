@@ -6,9 +6,12 @@
  *   note envelope with `createdAt` = the midpoint of the two neighbours and
  *   `meta.recalledAt` = now. The graph-writer's splice path does the rest.
  * - Edit and delete: an `event_edit` or `event_delete` that names the changed
- *   event in `meta.targetEventId`. The page, the map and the AI tools show the
- *   change; the archive keeps the original event. An edit starts from
- *   `GET /v1/events/<id>`, the event's whole current text.
+ *   event in `meta.targetEventId`. An edit carries a new text, a new time
+ *   (`meta.newCreatedAt`), a new place (`meta.place`) or any mix of them, and
+ *   leaves out what stays as it is. The page, the map and the AI tools show
+ *   the change; the archive keeps the original event. An edit of a stray on
+ *   the homepage starts from `GET /v1/events/<id>`, the event's whole
+ *   current text.
  * - Delete a trip: a `trip_delete` for an ended trip.
  * - Re-publish and Unpublish: `POST /v1/trips/<id>/publish` and
  *   `DELETE /v1/trips/<id>`.
@@ -18,6 +21,8 @@
  *
  * Events go to `<apiBase>/v1/produce` as the multipart `event` part.
  */
+
+import type { LonLat } from './place'
 
 export interface Neighbor {
   t: string
@@ -85,8 +90,12 @@ export interface RevisionDraft {
 }
 
 export interface EditDraft extends RevisionDraft {
-  /** The new text. An empty string clears it. */
-  text: string
+  /** The new text, an empty string to clear it, or null to leave it as it is. */
+  text: string | null
+  /** The new time, an ISO-8601 instant. Absent leaves the time as it is. */
+  t?: string
+  /** The new place as `[lon, lat]`, or null to remove the event's own place. Absent leaves the place as it is. */
+  place?: LonLat | null
 }
 
 export interface EditEnvelope {
@@ -97,8 +106,13 @@ export interface EditEnvelope {
   tzOffsetMin: null
   tripId: string | null
   streamSessionId: null
-  text: string
-  meta: { targetEventId: string }
+  /** Null leaves the text as it is. */
+  text: string | null
+  meta: {
+    targetEventId: string
+    newCreatedAt?: string
+    place?: { lat: number; lon: number } | null
+  }
 }
 
 export interface DeleteEnvelope {
@@ -113,8 +127,18 @@ export interface DeleteEnvelope {
   meta: { targetEventId: string }
 }
 
+/**
+ * One `event_edit` with every field the draft changes. The server merges text,
+ * time and place separately, newest first, so a field left out keeps a newer
+ * change made elsewhere. Throws for a draft that changes nothing, which the
+ * API refuses.
+ */
 export function buildEditEnvelope(draft: EditDraft): EditEnvelope {
+  if (draft.text === null && draft.t === undefined && draft.place === undefined) {
+    throw new Error('An edit needs a new text, time or place.')
+  }
   const newId = draft.newId ?? (() => crypto.randomUUID())
+  const place = draft.place
   return {
     schema: 1,
     eventId: newId(),
@@ -124,7 +148,12 @@ export function buildEditEnvelope(draft: EditDraft): EditEnvelope {
     tripId: draft.tripId,
     streamSessionId: null,
     text: draft.text,
-    meta: { targetEventId: draft.targetEventId },
+    meta: {
+      targetEventId: draft.targetEventId,
+      // The API reads a key that is present, so an unchanged field has none.
+      ...(draft.t === undefined ? {} : { newCreatedAt: draft.t }),
+      ...(place === undefined ? {} : { place: place === null ? null : { lat: place[1], lon: place[0] } }),
+    },
   }
 }
 

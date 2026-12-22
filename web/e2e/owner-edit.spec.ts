@@ -10,7 +10,8 @@ import { expect, test } from './harness'
  * data.json the test publishes by hand. `?api=/mock-api` keeps the requests
  * on the preview server's origin, where `page.route` answers them.
  *
- * sf-archived has 16 cards; card 2 is a geotagged photo, card 3 a note.
+ * sf-archived has 16 cards; card 2 is a geotagged photo, card 3 a note, and
+ * card 9 a note taken at 11:03:41 trip time (UTC−07:00).
  */
 
 const fixturesDir = join(dirname(fileURLToPath(import.meta.url)), '..', 'public', 'fixtures')
@@ -20,6 +21,7 @@ const OWNER_URL = '/?trip=fixtures/sf-archived&api=/mock-api&token=owner-secret'
 const START = archived.events[0]!
 const PHOTO = archived.events[1]!
 const NOTE = archived.events[2]!
+const FERRY = archived.events[8]!
 const CARDS = archived.events.length
 
 interface Sent {
@@ -211,19 +213,178 @@ test('owner mode: keys stay in the edit dialog, and Escape hands focus back', as
   const edit = page.getByRole('button', { name: 'Edit caption' })
   await edit.click()
   const dialog = page.getByRole('dialog', { name: 'Edit caption' })
-  // Tab from the field to Delete, Save (off until the text changes) is skipped, then Cancel.
-  await page.keyboard.press('Tab')
-  await expect(dialog.getByRole('button', { name: 'Delete photo…' })).toBeFocused()
-  await page.keyboard.press('Tab')
+  await expect(dialog.getByRole('textbox', { name: 'Caption' })).toBeFocused()
+  // Shift+Tab from the first field wraps to Cancel; Save, off until something changes, is skipped.
+  await page.keyboard.press('Shift+Tab')
   await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeFocused()
+  await page.keyboard.press('Shift+Tab')
+  await expect(dialog.getByRole('button', { name: 'Delete photo…' })).toBeFocused()
   await page.keyboard.press('ArrowRight')
   await page.keyboard.press('End')
+  await expect(counter(page)).toHaveText(`Event 2 / ${CARDS}`)
+
+  // The arrow keys pan the focused place picker, which moves the place, and leave the card alone.
+  const longitude = dialog.getByRole('textbox', { name: 'Longitude' })
+  await expect(longitude).toHaveValue(PHOTO.coords![0].toFixed(6))
+  await dialog.getByRole('region', { name: 'Map. Pan so the pin marks the place.' }).focus()
+  await page.keyboard.press('ArrowRight')
+  await expect(longitude).not.toHaveValue(PHOTO.coords![0].toFixed(6))
+  await expect(dialog.getByRole('button', { name: 'Save' })).toBeEnabled()
   await expect(counter(page)).toHaveText(`Event 2 / ${CARDS}`)
 
   await page.keyboard.press('Escape')
   await expect(dialog).toHaveCount(0)
   await expect(edit).toBeFocused()
   expect(sent).toEqual([])
+})
+
+test.describe('time and place', () => {
+  // The dialog shows trip time; the reader's own time beneath it is New York's.
+  test.use({ timezoneId: 'America/New_York' })
+
+  test('owner mode: a note moved an hour earlier moves in the list and stays selected', async ({ page }) => {
+    const movedT = '2026-06-26T17:03:41.469Z'
+    const sent = await mockProduce(page)
+    const site = await servePublished(
+      page,
+      withEvents(
+        archived.events
+          .map((e) => (e.id === FERRY.id ? { ...e, t: movedT } : e))
+          .sort((a, b) => Date.parse(a.t) - Date.parse(b.t)),
+      ),
+    )
+    await openCard(page, 9)
+
+    await page.getByRole('button', { name: 'Edit note' }).click()
+    const dialog = page.getByRole('dialog', { name: 'Edit note' })
+    const time = dialog.getByLabel('Time', { exact: true })
+    await expect(time).toHaveValue('2026-06-26T11:03:41')
+    await expect(dialog.getByText('Trip time (UTC−07:00). On the page it shows as Jun 26 · 2:03 PM, your local time.')).toBeVisible()
+    await time.fill('2026-06-26T10:03:41')
+    await expect(dialog.getByText('Trip time (UTC−07:00). On the page it shows as Jun 26 · 1:03 PM, your local time.')).toBeVisible()
+    await dialog.getByRole('button', { name: 'Save' }).click()
+
+    await expect(dialog).toHaveCount(0)
+    await expect(counter(page)).toHaveText(`Event 5 / ${CARDS}`)
+    await expect(card(page)).toContainText(FERRY.text!)
+    await expect(ownerStatus(page)).toHaveText('Saved. The public page updates within a minute.')
+    expect(sent.map((s) => s.envelope)).toEqual([
+      expect.objectContaining({
+        type: 'event_edit',
+        text: null,
+        meta: { targetEventId: FERRY.id, newCreatedAt: movedT },
+      }),
+    ])
+
+    site.publish()
+    await expect(ownerStatus(page)).toHaveText('The public page is up to date.', { timeout: 20_000 })
+    await expect(counter(page)).toHaveText(`Event 5 / ${CARDS}`)
+    await expect(card(page)).toContainText(FERRY.text!)
+  })
+
+  test('owner mode: a time at :00 seconds is sent at :00, though the field leaves them out', async ({ page }) => {
+    const sent = await mockProduce(page)
+    await openCard(page, 9)
+
+    await page.getByRole('button', { name: 'Edit note' }).click()
+    const dialog = page.getByRole('dialog', { name: 'Edit note' })
+    const time = dialog.getByLabel('Time', { exact: true })
+    await time.fill('2026-06-26T10:30:00')
+    // Chromium holds a time at :00 without its seconds, as the HTML spec writes it.
+    await expect(time).toHaveValue('2026-06-26T10:30')
+    await dialog.getByRole('button', { name: 'Save' }).click()
+
+    await expect(dialog).toHaveCount(0)
+    expect(sent.map((s) => s.envelope)).toEqual([
+      expect.objectContaining({
+        type: 'event_edit',
+        text: null,
+        meta: { targetEventId: FERRY.id, newCreatedAt: '2026-06-26T17:30:00.469Z' },
+      }),
+    ])
+  })
+
+  test('owner mode: a photo given a new place moves its marker', async ({ page }) => {
+    const sent = await mockProduce(page)
+    await openCard(page, 2)
+    const active = page.locator('.wos-marker.is-active')
+    await expect(active).toHaveCount(1)
+    const before = (await active.boundingBox())!
+
+    await page.getByRole('button', { name: 'Edit caption' }).click()
+    const dialog = page.getByRole('dialog', { name: 'Edit caption' })
+    await page.waitForFunction(() => Boolean((window as unknown as { __wosPicker?: { map?: unknown } }).__wosPicker?.map))
+    const latitude = dialog.getByRole('textbox', { name: 'Latitude' })
+    await expect(latitude).toHaveValue(PHOTO.coords![1].toFixed(6))
+    await latitude.fill('37.8024')
+    await dialog.getByRole('textbox', { name: 'Longitude' }).fill('-122.4058')
+    await dialog.getByRole('button', { name: 'Save' }).click()
+
+    await expect(dialog).toHaveCount(0)
+    expect(sent.map((s) => s.envelope)).toEqual([
+      expect.objectContaining({
+        type: 'event_edit',
+        text: null,
+        meta: { targetEventId: PHOTO.id, place: { lat: 37.8024, lon: -122.4058 } },
+      }),
+    ])
+    await expect(ownerStatus(page)).toHaveText('Saved. The public page updates within a minute.')
+    await expect
+      .poll(async () => {
+        const box = await active.boundingBox()
+        return box ? Math.hypot(box.x - before.x, box.y - before.y) : 0
+      })
+      .toBeGreaterThan(20)
+  })
+
+  test('owner mode: the map goes to a new place it does not show', async ({ page }) => {
+    const sent = await mockProduce(page)
+    await openCard(page, 2)
+    // Oakland, across the bay from the route the map is fitted to.
+    const pick = { lng: -122.2712, lat: 37.8044 }
+    const distance = () =>
+      page.evaluate(({ lng, lat }) => {
+        const center = (window as unknown as { __wos: { map: import('maplibre-gl').Map } }).__wos.map.getCenter()
+        return Math.hypot(center.lng - lng, center.lat - lat)
+      }, pick)
+    expect(await distance()).toBeGreaterThan(0.05)
+
+    await page.getByRole('button', { name: 'Edit caption' }).click()
+    const dialog = page.getByRole('dialog', { name: 'Edit caption' })
+    await dialog.getByRole('textbox', { name: 'Latitude' }).fill(String(pick.lat))
+    await dialog.getByRole('textbox', { name: 'Longitude' }).fill(String(pick.lng))
+    await dialog.getByRole('button', { name: 'Save' }).click()
+
+    await expect(dialog).toHaveCount(0)
+    expect(sent).toHaveLength(1)
+    await expect.poll(distance).toBeLessThan(0.0001)
+  })
+
+  test('owner mode: the place picker opens on the basemap the main map shows', async ({ page }) => {
+    // Empty stand-ins for the OpenFreeMap styles, each named as its address ends.
+    await page.route('https://tiles.openfreemap.org/styles/*', (route) =>
+      route.fulfill({
+        json: { version: 8, name: new URL(route.request().url()).pathname.split('/').at(-1), sources: {}, layers: [] },
+      }),
+    )
+    await mockProduce(page)
+    await openCard(page, 2)
+    await page.getByLabel('Basemap style').selectOption('dark')
+
+    await page.getByRole('button', { name: 'Edit caption' }).click()
+    await expect
+      .poll(() =>
+        page.evaluate(() => {
+          const picker = (window as unknown as { __wosPicker?: { map: import('maplibre-gl').Map } }).__wosPicker
+          try {
+            return picker?.map.getStyle()?.name ?? null
+          } catch {
+            return null
+          }
+        }),
+      )
+      .toBe('dark')
+  })
 })
 
 test.describe('on a phone', () => {
@@ -299,7 +460,7 @@ test('owner mode: an inserted note shows at once, selected, between its neighbou
   await expect(ownerStatus(page)).toHaveText('Inserted. The public page updates within a few minutes.')
   const midpoint = new Date((Date.parse(PHOTO.t) + Date.parse(NOTE.t)) / 2).toISOString()
   expect(sent.map((s) => s.envelope)).toEqual([
-    expect.objectContaining({ type: 'note', text, createdAt: midpoint, tripId: archived.trip.id }),
+    expect.objectContaining({ type: 'note', text, createdAt: midpoint, tzOffsetMin: -420, tripId: archived.trip.id }),
   ])
 })
 
