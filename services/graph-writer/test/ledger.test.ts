@@ -112,6 +112,18 @@ describe('trip state writes', () => {
     )
   })
 
+  it('writes a false field, such as the hold from publish while live', async () => {
+    await makeLedger().updateTripState({ tripId: 'trip-1', publishWhileLive: false })
+    const update = ddbMock.commandCalls(UpdateCommand)[0]!.args[0].input
+    expect(update.UpdateExpression).toBe(
+      'SET tripId = :tripId, #publishWhileLive = :publishWhileLive',
+    )
+    expect(update.ExpressionAttributeValues).toEqual({
+      ':tripId': 'trip-1',
+      ':publishWhileLive': false,
+    })
+  })
+
   it('only removes when the trip has no events left', async () => {
     await makeLedger().replaceRecomputed('trip-1', {})
     const update = ddbMock.commandCalls(UpdateCommand)[0]!.args[0].input

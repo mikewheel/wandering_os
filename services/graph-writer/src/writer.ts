@@ -4,6 +4,7 @@ import {
   geoOf,
   haversineMeters,
   holdsDeletedFix,
+  holdsPage,
   isBotEvent,
   isImported,
   isRevision,
@@ -71,6 +72,8 @@ export interface TripState extends TripPointers {
   summary?: string
   tz?: number | null
   status?: 'live' | 'archived'
+  /** written from a `trip_start` that holds the trip's page (PRD §9.3) */
+  publishWhileLive?: false
 }
 
 export interface WriterLedger {
@@ -396,6 +399,8 @@ function tripFieldsFrom(env: Envelope, state: TripState): Partial<TripState> {
         startedAt: env.createdAt,
         tz: env.tzOffsetMin,
         status: startStatus(env, state),
+        // a replay skips the produce function, so the hold is rebuilt here
+        ...(holdsPage(env) ? { publishWhileLive: false as const } : {}),
       }
     case 'trip_end':
       return { endedAt: env.createdAt, status: 'archived' }

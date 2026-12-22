@@ -55,7 +55,7 @@ For each event the handler:
 3. stamps `seq` (a ULID) and `receivedAt`
 4. stores the [attachment](#attachments) at `assets/<eventId>/attachment.<ext>` and records `s3Key`, `mime` and `bytes` in `meta`
 5. inserts the ledger row `EV#<eventId>` with status `received`, only if it is absent
-6. updates the trip's ledger row for `trip_start`, `trip_end` and `trip_summary`. A repeated `trip_start` changes nothing that is already set
+6. updates the trip's ledger row for `trip_start`, `trip_end` and `trip_summary`. A repeated `trip_start` changes nothing that is already set. A `trip_start` with `meta.publishWhileLive: false` also stores that flag, which holds the trip's page until `trip_end` stores `endedAt` (PRD §9.3)
 7. produces to `wos.events.v1`, keyed by trip id, and marks the row `produced`
 
 ### Retries and duplicates
@@ -207,7 +207,7 @@ The publishers and the MCP server read this list every time they render or answe
 
 Both routes return `404` when the ledger has no `TRIP#<id>` row.
 
-**`POST /v1/trips/{tripId}/publish`** marks the trip visible and invokes the [publisher](../publisher/README.md) asynchronously, so `202` means started. A second request within 30 seconds returns `debounced: true`, unless the trip is hidden.
+**`POST /v1/trips/{tripId}/publish`** marks the trip visible and invokes the [publisher](../publisher/README.md) asynchronously, so `202` means started. For a trip held until it ends, it also sets `holdReleasedAt`, and the trip then publishes live like any other. A second request within 30 seconds returns `debounced: true`, unless the trip is hidden or held.
 
 **`DELETE /v1/trips/{tripId}`** takes the trip off the web:
 

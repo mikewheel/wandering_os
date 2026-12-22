@@ -143,6 +143,67 @@ export function isImported(env: Envelope): boolean {
 }
 
 /**
+ * A `trip_start` sent with the app's "Publish while live" switch off. Its trip
+ * stays off the web until it ends (PRD §9.3). An absent key means publish.
+ */
+export function holdsPage(env: Envelope): boolean {
+  return env.type === 'trip_start' && env.meta.publishWhileLive === false
+}
+
+/**
+ * The fields of a `TRIP#<id>/STATE` row that decide who may see the trip. A
+ * reader that projects the row projects these, so a field the rule gains
+ * reaches every reader.
+ */
+export const TRIP_VISIBILITY_FIELDS = [
+  'visibility',
+  'publishWhileLive',
+  'startedAt',
+  'endedAt',
+  'holdReleasedAt',
+] as const
+
+/** A STATE row as the visibility rule reads it. */
+export type TripVisibilityState = Partial<Record<(typeof TRIP_VISIBILITY_FIELDS)[number], unknown>>
+
+/**
+ * A trip that started with `publishWhileLive: false` and has neither ended
+ * nor been released by `POST /v1/trips/{tripId}/publish`. A stored `null`
+ * reads as an absent field.
+ */
+export function isHeld(state: TripVisibilityState): boolean {
+  return state.publishWhileLive === false && state.endedAt == null && state.holdReleasedAt == null
+}
+
+/** Why friends and anonymous readers may not see a trip. */
+export type WithheldReason = 'hidden' | 'held'
+
+/**
+ * The one rule every reader of trip visibility applies to a STATE row: the
+ * publishers, `just publish` and the MCP server. `hidden` (unpublished by the
+ * owner) wins over `held`, because it outlasts the trip's end and withholds
+ * the trip from the owner's MCP token too. `null` means friends may see it.
+ */
+export function withheldReason(state: TripVisibilityState | undefined): WithheldReason | null {
+  if (state === undefined) return null
+  if (state.visibility === 'hidden') return 'hidden'
+  return isHeld(state) ? 'held' : null
+}
+
+/**
+ * Whether the trip's `trip_start` is stored: its STATE row has `startedAt`,
+ * which the produce function and the graph-writer write together with the
+ * hold. Until then the trip's other events can already be in the graph, and
+ * the `trip_start` that follows can still hold the trip. The live-publisher
+ * builds no first page and the MCP server answers friends as for an unknown
+ * trip until it is stored. The publishers' rule leaves the case out, because
+ * the final pass publishes a trip whenever it is asked to.
+ */
+export function tripStartStored(state: TripVisibilityState | undefined): boolean {
+  return state?.startedAt != null
+}
+
+/**
  * The `:Day` bucket for an event, in trip-local time: `createdAt +
  * tzOffsetMin`, falling back to the trip's offset, else UTC (PRD §6.1).
  */

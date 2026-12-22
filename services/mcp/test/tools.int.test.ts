@@ -10,6 +10,7 @@ import { GRAPH_SCHEMA_MD } from '../src/schema-resource.js'
 import { writeEnvelope } from '@wos/graph-writer/src/writer.js'
 import { dockerUp, eid, makeEnvelope, startHarness, type Harness } from '@wos/graph-writer/test/harness.js'
 import { createMcpHandler } from '../src/handler.js'
+import { hiddenTripsFor } from '../src/hiddenTrips.js'
 import { createWosMcpServer } from '../src/server.js'
 import { containsZoneCoord } from '../src/scrub.js'
 
@@ -476,6 +477,95 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('MCP tools against a se
     })) as { rows: unknown[] }
     expect(result.rows).toHaveLength(5) // S5: the in-zone node survives, coords nulled
     expect(containsZoneCoord(result.rows, [ZONE])).toBe(false)
+  })
+
+  it('query_graph keeps a held trip’s day keys, live status and name from a friend', async () => {
+    // A held trip on dates no other seeded trip covers, and a finished
+    // visible trip, both through the real writer. The friend's server runs
+    // the real harvest of the held subgraph against the graph.
+    const heldTrip = `test-mcp-held-${randomUUID()}`
+    const doneTrip = `test-mcp-done-${randomUUID()}`
+    const after = (start: string, sec: number): string =>
+      new Date(Date.parse(start) + sec * 1000).toISOString()
+    const heldAt = (sec: number): string => after('2026-08-20T17:00:00.000Z', sec)
+    const doneAt = (sec: number): string => after('2026-05-01T17:00:00.000Z', sec)
+    const events = [
+      makeEnvelope({
+        eventId: eid(9200),
+        type: 'trip_start',
+        tripId: heldTrip,
+        createdAt: heldAt(0),
+        tzOffsetMin: -480,
+        text: 'Held MCP trip',
+        meta: { publishWhileLive: false },
+      }),
+      makeEnvelope({
+        eventId: eid(9201),
+        type: 'location',
+        tripId: heldTrip,
+        createdAt: heldAt(60),
+        tzOffsetMin: -480,
+        meta: { lat: 34.05, lon: -118.24 },
+      }),
+      makeEnvelope({
+        eventId: eid(9202),
+        type: 'trip_start',
+        tripId: doneTrip,
+        createdAt: doneAt(0),
+        text: 'Finished MCP trip',
+      }),
+      makeEnvelope({ eventId: eid(9203), type: 'trip_end', tripId: doneTrip, createdAt: doneAt(3600) }),
+    ]
+    const ports = harness.makePorts()
+    for (const envelope of events) expect(await writeEnvelope(envelope, ports)).toBe('graphed')
+    const friend = createWosMcpServer({
+      graph: harness.graph,
+      zones: { load: async () => [ZONE] },
+      hiddenTrips: hiddenTripsFor('friend', { load: async () => new Map([[heldTrip, 'held' as const]]) }),
+      presign: async (s3Key) => `https://assets.test/${s3Key}`,
+      role: 'friend',
+    })
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
+    await friend.connect(serverTransport)
+    const friendClient = new Client({ name: 'int-test-friend', version: '0.0.0' })
+    await friendClient.connect(clientTransport)
+    const rows = async (cypher: string): Promise<Record<string, unknown>[]> => {
+      const result = (await friendClient.callTool({
+        name: 'query_graph',
+        arguments: { cypher },
+      })) as CallToolResult
+      expect(result.isError, JSON.stringify(result.content)).toBeFalsy()
+      const text = (result.content[0] as { text: string }).text
+      return (JSON.parse(text) as { rows: Record<string, unknown>[] }).rows
+    }
+    try {
+      const days = await rows('MATCH (d:Day) RETURN d.key AS key, d.tz AS tz')
+      const keys = days.map((row) => String(row.key))
+      expect(keys).toContain(`${doneTrip}#2026-05-01`)
+      expect(keys.filter((key) => key.startsWith(`${heldTrip}#`))).toEqual([])
+
+      // TRIP is live too, so its row drops with the held trip's
+      const statuses = await rows('MATCH (t:Trip) RETURN t.status AS status, t.tz AS tz')
+      expect(statuses.map((row) => row.status)).toContain('archived')
+      expect(statuses.map((row) => row.status)).not.toContain('live')
+
+      const names = (await rows('MATCH (t:Trip) RETURN t.name AS name')).map((row) => row.name)
+      expect(names).toContain('Finished MCP trip')
+      expect(names).not.toContain('Held MCP trip')
+    } finally {
+      await friendClient.close()
+      await friend.close()
+      await harness.graph.transaction(async (run) => {
+        for (const tripId of [heldTrip, doneTrip]) {
+          await run(
+            `MATCH (t:Trip {tripId:$tripId}) OPTIONAL MATCH (t)-[:INCLUDES]->(e:Event)
+             DETACH DELETE t, e`,
+            { tripId },
+          )
+          await run(`MATCH (d:Day) WHERE d.key STARTS WITH $prefix DETACH DELETE d`, { prefix: `${tripId}#` })
+        }
+      })
+    }
   })
 
   it('resources: graph://schema and graph://stats', async () => {

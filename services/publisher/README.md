@@ -15,7 +15,7 @@ Turns one trip into the static files behind its public page: JSON for the map an
 
 | Reads | Writes |
 |---|---|
-| Graph database or archive bucket, zones table, ledger table (visibility, edits, deletes), assets bucket (original photos and voice notes) | Blog bucket |
+| Graph database or archive bucket, zones table, ledger table (visibility, holds, edits, deletes), assets bucket (original photos and voice notes) | Blog bucket |
 
 ```bash
 just publish --trip <id>                  # one trip
@@ -25,7 +25,7 @@ just publish --atlas                      # rebuild the homepage map from every 
 
 ## How a publish works
 
-1. **Check visibility.** For a trip marked hidden in the ledger, delete `trips/<id>/*`, remove it from the trip list and the homepage atlas, and stop.
+1. **Check visibility.** For a trip marked hidden in the ledger, or held until it ends, delete `trips/<id>/*`, remove it from the trip list and the homepage atlas, and stop. The result says which (`reason: 'hidden' | 'held'`).
 2. **Load privacy zones** from DynamoDB, uncached, and the trip's edits and deletes from the ledger.
 3. **Load the trip** from the graph. Any failure falls back to the S3 archive ([source.ts](src/source.ts)). Times and places, including those an edit set, come from here.
 4. **Apply edits of the text and deletes** from the ledger ([revisions.ts](src/revisions.ts)), because the graph may not have them yet. A stay goes when an event captured inside it with coordinates is deleted. The capture time comes from the ledger (`fixT`), from the deleted fix still in the graph unless an edit moved it, or from the delete in the archive when the trip was loaded from there. Stays the live-publisher passes in from the bus pass the same check.
@@ -122,6 +122,7 @@ The publisher writes the trips half of `atlas/data.json` and the live-publisher 
 | Stays within 250 m of a zone | Treated as inside it |
 | Deleted events | Left out, and their photos and voice notes removed from the bucket. The live-publisher also clears them from CloudFront |
 | Stays around a deleted event with coordinates | Left out: the stay's place was computed from that event |
+| A trip started with "Publish while live" off | Held: no files, and no entry in the trip list or the atlas, until `trip_end` or `POST /v1/trips/{tripId}/publish`. Its rule is `isHeld` in [shared](../shared/README.md) |
 | Location points, sensor readings, Bluetooth, video, `llm_exchange` | Absent from `PUBLISHED_EVENT_TYPES` |
 | GPS and camera details in photos | Re-encoding discards all metadata, after applying the rotation |
 | Location, device details and dates in voice notes | Copying the sound into a new file leaves them behind |
@@ -138,7 +139,7 @@ Set in [infra/lib/web-stack.ts](../../infra/lib/web-stack.ts). For the CLI, expo
 | `WOS_WEB_BUCKET` | Yes | Blog bucket |
 | `WOS_ASSETS_BUCKET` | Yes | Original photos and voice notes |
 | `WOS_ZONES_TABLE` | Yes | Privacy zones table |
-| `WOS_LEDGER_TABLE` | Lambda | Visibility, edits and deletes. Without it the CLI publishes hidden trips too, and sees only the edits and deletes the graph has |
+| `WOS_LEDGER_TABLE` | Lambda | Visibility, holds, edits and deletes. Without it the CLI publishes hidden and held trips too, and sees only the edits and deletes the graph has |
 | `WOS_ARCHIVE_BUCKET` | This or a graph | Event archive |
 | `WOS_GRAPH_SECRET_ARN` | This, the next row, or the archive | Secret with the AuraDB address and credentials (Lambda) |
 | `WOS_GRAPH_URI`, `WOS_GRAPH_USER`, `WOS_GRAPH_PASSWORD` | | Direct graph connection (CLI) |

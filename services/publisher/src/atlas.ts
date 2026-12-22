@@ -1,4 +1,4 @@
-import type { Logger, PrivacyZone } from '@wos/shared'
+import type { Logger, PrivacyZone, WithheldReason } from '@wos/shared'
 import {
   ATLAS_ROUTE_POINTS,
   ATLAS_STRAY_TEXT_MAX,
@@ -338,10 +338,11 @@ export interface AtlasRebuildPorts extends AtlasStrayPorts {
   trips: TripLister
   source: TripSource
   /**
-   * ledger TRIP#<id>/STATE visibility overlay — absent port/field = visible;
-   * a failing read throws and fails the rebuild (fail closed, see aws.ts)
+   * ledger TRIP#<id>/STATE visibility (hidden or held) — absent port/fields =
+   * visible; a failing read throws and fails the rebuild (fail closed, see
+   * aws.ts)
    */
-  isTripHidden?: (tripId: string) => Promise<boolean>
+  withheldReason?: (tripId: string) => Promise<WithheldReason | null>
 }
 
 /**
@@ -357,8 +358,8 @@ export async function rebuildAtlas(
   const zones = await ports.loadZones()
   const entries: AtlasTrip[] = []
   for (const tripId of [...new Set(await ports.trips.listTripIds())]) {
-    const hidden = ports.isTripHidden ? await ports.isTripHidden(tripId) : false
-    if (hidden) continue
+    const withheld = ports.withheldReason ? await ports.withheldReason(tripId) : null
+    if (withheld) continue
     try {
       const snapshot = reviseSnapshot(
         await ports.source.load(tripId),

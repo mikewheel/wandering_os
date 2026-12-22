@@ -12,6 +12,14 @@ struct TripRecord: Codable, Equatable, Identifiable {
     var pausedAt: Date?
     /// Location tracking was on when the trip was paused, so resuming restarts it.
     var resumeTracking: Bool?
+    /// The "Publish while live" switch as it stood when the trip started.
+    /// Optional so trips stored by older versions still decode; they published live.
+    let publishWhileLive: Bool?
+
+    /// The trip started with Publish while live off and has not ended, so the
+    /// server holds its page (PRD §9.3). A release through the API does not
+    /// reach the app.
+    var isHeld: Bool { publishWhileLive == false && endedAt == nil }
 }
 
 /// Owns the active trip plus a local registry of past trips (used to title
@@ -35,10 +43,11 @@ final class TripManager {
     var isPaused: Bool { activeTrip?.pausedAt != nil }
 
     /// Start a new trip. Any still-active trip is ended first (defensive).
+    /// The trip keeps `publishWhileLive`, the Settings switch at its start.
     @discardableResult
-    func startTrip(named name: String, at date: Date = Date()) -> TripRecord {
+    func startTrip(named name: String, publishWhileLive: Bool = true, at date: Date = Date()) -> TripRecord {
         if activeTrip != nil { endTrip(at: date) }
-        let trip = TripRecord(id: UUID(), name: name, startedAt: date)
+        let trip = TripRecord(id: UUID(), name: name, startedAt: date, publishWhileLive: publishWhileLive)
         activeTrip = trip
         persist()
         return trip
