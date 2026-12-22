@@ -220,16 +220,16 @@ function Viewer({ initial, initialLive, config }: { initial: TripData; initialLi
 
   /**
    * The API accepted owner changes, the ones one Save made: show them now,
-   * and say so. An inserted note is selected, and a moved event stays
-   * selected at its new place in the list. The map eases to a new place it
-   * does not show.
+   * and say so. An inserted note is selected, and `commit` keeps a moved
+   * event selected at its new place in the list. The map eases to a new
+   * place it does not show.
    */
   const accept = (accepted: readonly OwnerChange[]) => {
     const last = accepted.at(-1)
     if (!last) return
     const nextChanges = accepted.reduce(recordChange, changesRef.current)
-    const shown = accepted.find((change) => change.kind === 'insert' || change.kind === 'time')
-    commit(dataRef.current, nextChanges, brushRef.current.state.live, shown && changeTarget(shown))
+    const inserted = accepted.find((change) => change.kind === 'insert')
+    commit(dataRef.current, nextChanges, brushRef.current.state.live, inserted && changeTarget(inserted))
     setDialog(null)
     setOwnerStatus(acceptedStatus(last))
     // A deleted card takes its buttons with it, and an inserted note is new.
