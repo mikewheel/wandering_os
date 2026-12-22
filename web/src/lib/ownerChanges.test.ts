@@ -10,6 +10,7 @@ import {
   recordChange,
   settle,
   type OwnerChange,
+  type Settlement,
 } from './ownerChanges'
 
 const at = (minute: number): string => new Date(Date.UTC(2026, 5, 26, 16, minute)).toISOString()
@@ -55,8 +56,23 @@ const text = (eventId: string, value: string, acceptedAt = ACCEPTED): OwnerChang
 const remove = (eventId: string, acceptedAt = ACCEPTED): OwnerChange => ({ kind: 'delete', eventId, acceptedAt })
 const INSERTED = ev('inserted', 'note', 15, 'The missing quarter hour')
 const insert = (event: Ev = INSERTED, acceptedAt = ACCEPTED): OwnerChange => ({ kind: 'insert', event, acceptedAt })
+const move = (eventId: string, t: string, acceptedAt = ACCEPTED): OwnerChange => ({ kind: 'time', eventId, t, acceptedAt })
+const PICK: [number, number] = [-122.4058, 37.8024]
+const place = (
+  eventId: string,
+  coords: [number, number] | null,
+  from: [number, number] | null = [-122.401, 37.784],
+  acceptedAt = ACCEPTED,
+): OwnerChange => ({ kind: 'place', eventId, coords, from, acceptedAt })
 
 const ids = (data: TripData): string[] => data.events.map((e) => e.id)
+const result = (parts: Partial<Settlement>): Settlement => ({
+  pending: [],
+  settled: [],
+  expired: [],
+  elsewhere: [],
+  ...parts,
+})
 const withEvents = (events: Ev[], trip: Partial<TripData['trip']> = {}): TripData => ({
   ...DATA,
   trip: { ...DATA.trip, ...trip },
@@ -130,6 +146,33 @@ describe('applyChanges', () => {
     const view = applyChanges(DATA, [text('gone', 'New text'), remove('also-gone')])
     expect(view).toEqual(DATA)
   })
+
+  it('moves an event to its new time and keeps its other fields', () => {
+    const view = applyChanges(DATA, [move('note', at(5))])
+    expect(ids(view)).toEqual(['start', 'note', 'photo', 'summary', 'end'])
+    expect(view.events[1]).toEqual({ ...NOTE, t: at(5) })
+    expect(view.trip).toBe(DATA.trip)
+    expect(DATA.events[2]?.t).toBe(at(20))
+  })
+
+  it('keeps events that share the new time in the order they had', () => {
+    expect(ids(applyChanges(DATA, [move('note', at(10))]))).toEqual(['start', 'photo', 'note', 'summary', 'end'])
+    expect(ids(applyChanges(DATA, [move('photo', at(20))]))).toEqual(['start', 'photo', 'note', 'summary', 'end'])
+    expect(ids(applyChanges(DATA, [move('photo', at(25))]))).toEqual(['start', 'note', 'photo', 'summary', 'end'])
+  })
+
+  it('gives an event its new place, and takes it away with null', () => {
+    const moved = applyChanges(DATA, [place('photo', PICK)])
+    expect(moved.events[1]).toEqual({ ...PHOTO, coords: PICK })
+    expect(moved.trip).toBe(DATA.trip)
+    expect(applyChanges(DATA, [place('photo', null)]).events[1]?.coords).toBeNull()
+    expect(DATA.events[1]?.coords).toEqual([-122.401, 37.784])
+  })
+
+  it('applies a new text, time and place saved together', () => {
+    const view = applyChanges(DATA, [text('note', 'Coffee at the pier'), move('note', at(5)), place('note', PICK, null)])
+    expect(view.events[1]).toEqual({ ...NOTE, text: 'Coffee at the pier', t: at(5), coords: PICK })
+  })
 })
 
 describe('recordChange', () => {
@@ -151,6 +194,17 @@ describe('recordChange', () => {
     expect(recordChange(changes, remove('inserted'))).toEqual([text('photo', 'Corrected caption'), remove('inserted')])
   })
 
+  it('keeps a text, a time and a place change for one event side by side', () => {
+    const changes = [text('note', 'Coffee at the pier'), move('note', at(5))]
+    expect(recordChange(changes, place('note', PICK, null))).toEqual([...changes, place('note', PICK, null)])
+  })
+
+  it('gives a second place change the place the page showed before the first', () => {
+    const first = place('photo', PICK, [-122.401, 37.784])
+    const second = place('photo', [-122.39, 37.8], PICK, ACCEPTED + 5_000)
+    expect(recordChange([first], second)).toEqual([place('photo', [-122.39, 37.8], [-122.401, 37.784], ACCEPTED + 5_000)])
+  })
+
   it('leaves the list it was given unchanged', () => {
     const changes = [text('photo', 'Corrected caption')]
     recordChange(changes, remove('photo'))
@@ -163,6 +217,8 @@ describe('changeTarget', () => {
     expect(changeTarget(text('photo', 'x'))).toBe('photo')
     expect(changeTarget(remove('note'))).toBe('note')
     expect(changeTarget(insert())).toBe('inserted')
+    expect(changeTarget(move('note', at(5)))).toBe('note')
+    expect(changeTarget(place('photo', PICK))).toBe('photo')
   })
 })
 
@@ -171,9 +227,9 @@ describe('settle', () => {
 
   it('settles a text change when the fetched text is equal, and keeps it pending otherwise', () => {
     const change = text('photo', 'Corrected caption')
-    expect(settle([change], DATA, now)).toEqual({ pending: [change], settled: [], expired: [] })
+    expect(settle([change], DATA, now)).toEqual(result({ pending: [change] }))
     const published = withEvents([START, { ...PHOTO, text: 'Corrected caption' }, NOTE, SUMMARY, END])
-    expect(settle([change], published, now)).toEqual({ pending: [], settled: [change], expired: [] })
+    expect(settle([change], published, now)).toEqual(result({ settled: [change] }))
   })
 
   it('counts an empty text and no text as equal', () => {
@@ -208,13 +264,13 @@ describe('settle', () => {
 
   it('keeps a text change pending while the note it edits waits to be inserted', () => {
     const changes = [insert(), text('inserted', 'The missing half hour')]
-    expect(settle(changes, DATA, now)).toEqual({ pending: changes, settled: [], expired: [] })
+    expect(settle(changes, DATA, now)).toEqual(result({ pending: changes }))
   })
 
   it('expires a change the page has not shown once it is OVERLAY_TTL_MS old', () => {
     const change = text('photo', 'Corrected caption')
     expect(settle([change], DATA, ACCEPTED + OVERLAY_TTL_MS - 1).pending).toEqual([change])
-    expect(settle([change], DATA, ACCEPTED + OVERLAY_TTL_MS)).toEqual({ pending: [], settled: [], expired: [change] })
+    expect(settle([change], DATA, ACCEPTED + OVERLAY_TTL_MS)).toEqual(result({ expired: [change] }))
   })
 
   it('settles rather than expires a change the page shows at the TTL', () => {
@@ -226,11 +282,47 @@ describe('settle', () => {
   it('only expires changes when the fetch failed', () => {
     const fresh = text('photo', 'Corrected caption', ACCEPTED + 60_000)
     const old = remove('note', ACCEPTED)
-    expect(settle([fresh, old], null, ACCEPTED + OVERLAY_TTL_MS)).toEqual({
-      pending: [fresh],
-      settled: [],
-      expired: [old],
-    })
+    expect(settle([fresh, old], null, ACCEPTED + OVERLAY_TTL_MS)).toEqual(result({ pending: [fresh], expired: [old] }))
+  })
+
+  it('settles a time change on the same instant, however the file writes it', () => {
+    const change = move('note', '2026-06-26T16:05:00.000Z')
+    expect(settle([change], DATA, now).pending).toEqual([change])
+    const published = withEvents([START, { ...NOTE, t: '2026-06-26T16:05:00+00:00' }, PHOTO, SUMMARY, END])
+    expect(settle([change], published, now)).toEqual(result({ settled: [change] }))
+  })
+
+  it('settles a time or place change whose event has gone from the page', () => {
+    const changes = [move('photo', at(5)), place('photo', PICK)]
+    expect(settle(changes, withEvents([START, NOTE, SUMMARY, END]), now)).toEqual(result({ settled: changes }))
+  })
+
+  it('keeps a place change pending while the page shows the place it had', () => {
+    const change = place('photo', PICK)
+    expect(settle([change], DATA, now)).toEqual(result({ pending: [change] }))
+  })
+
+  it('settles a place change within 0.00001 degrees of the pick', () => {
+    const change = place('photo', PICK)
+    const published = withEvents([START, { ...PHOTO, coords: [-122.405801, 37.802409] }, NOTE, SUMMARY, END])
+    expect(settle([change], published, now)).toEqual(result({ settled: [change] }))
+  })
+
+  it('settles a removed place when the page shows none, or a place the route lends it', () => {
+    const change = place('photo', null)
+    expect(settle([change], withEvents([START, { ...PHOTO, coords: null }, NOTE, SUMMARY, END]), now)).toEqual(
+      result({ settled: [change] }),
+    )
+    const lent = withEvents([START, { ...PHOTO, coords: [-122.393, 37.795] }, NOTE, SUMMARY, END])
+    expect(settle([change], lent, now)).toEqual(result({ settled: [change] }))
+  })
+
+  it('settles a place the page shows somewhere else as elsewhere: a privacy zone moved or dropped it', () => {
+    const change = place('photo', PICK)
+    const decoy = withEvents([START, { ...PHOTO, coords: [-122.42, 37.79] }, NOTE, SUMMARY, END])
+    expect(settle([change], decoy, now)).toEqual(result({ settled: [change], elsewhere: [change] }))
+    const dropped = withEvents([START, { ...PHOTO, coords: null }, NOTE, SUMMARY, END])
+    expect(settle([change], dropped, now)).toEqual(result({ settled: [change], elsewhere: [change] }))
   })
 })
 
@@ -247,31 +339,50 @@ describe('status lines', () => {
     expect(acceptedStatus(text('photo', 'x'))).toBe('Saved. The public page updates within a minute.')
     expect(acceptedStatus(remove('photo'))).toBe('Deleted. The public page updates within a minute.')
     expect(acceptedStatus(insert())).toBe('Inserted. The public page updates within a few minutes.')
+    expect(acceptedStatus(move('note', at(5)))).toBe('Saved. The public page updates within a minute.')
+    expect(acceptedStatus(place('photo', PICK))).toBe('Saved. The public page updates within a minute.')
   })
 
   it('says the public page is up to date once every change has settled', () => {
     const change = remove('photo')
-    expect(catchUpStatus({ pending: [], settled: [change], expired: [] }, true)).toBe('The public page is up to date.')
+    expect(catchUpStatus(result({ settled: [change] }), true)).toBe('The public page is up to date.')
   })
 
   it('says nothing while a change is pending, or when nothing settled', () => {
-    expect(catchUpStatus({ pending: [remove('note')], settled: [remove('photo')], expired: [] }, true)).toBeNull()
-    expect(catchUpStatus({ pending: [remove('note')], settled: [], expired: [] }, true)).toBeNull()
-    expect(catchUpStatus({ pending: [], settled: [], expired: [] }, true)).toBeNull()
+    expect(catchUpStatus(result({ pending: [remove('note')], settled: [remove('photo')] }), true)).toBeNull()
+    expect(catchUpStatus(result({ pending: [remove('note')] }), true)).toBeNull()
+    expect(catchUpStatus(result({}), true)).toBeNull()
   })
 
   it('names the changes the public page does not show when they expire', () => {
-    expect(catchUpStatus({ pending: [], settled: [], expired: [remove('photo')] }, true)).toBe(
+    expect(catchUpStatus(result({ expired: [remove('photo')] }), true)).toBe(
       'The public page does not show 1 change yet. Reload to check, or Re-publish from the gear menu.',
     )
     expect(
-      catchUpStatus({ pending: [], settled: [remove('note')], expired: [remove('photo'), text('summary', 'x')] }, true),
+      catchUpStatus(result({ settled: [remove('note')], expired: [remove('photo'), text('summary', 'x')] }), true),
     ).toBe('The public page does not show 2 changes yet. Reload to check, or Re-publish from the gear menu.')
   })
 
   it('says the page could not be checked when the changes expire after a failed fetch', () => {
-    expect(catchUpStatus({ pending: [], settled: [], expired: [remove('photo')] }, false)).toBe(
+    expect(catchUpStatus(result({ expired: [remove('photo')] }), false)).toBe(
       'The public page could not be checked for 1 change. Reload to check, or Re-publish from the gear menu.',
+    )
+  })
+
+  it('says a privacy zone moved the place when one settles elsewhere, while other changes wait', () => {
+    const moved = place('photo', PICK)
+    expect(catchUpStatus(result({ settled: [moved], elsewhere: [moved] }), true)).toBe(
+      'A privacy zone covers that spot, so the public page shows a different place.',
+    )
+    expect(catchUpStatus(result({ pending: [remove('note')], settled: [moved], elsewhere: [moved] }), true)).toBe(
+      'A privacy zone covers that spot, so the public page shows a different place.',
+    )
+  })
+
+  it('puts changes the page does not show ahead of a place a privacy zone moved', () => {
+    const moved = place('photo', PICK)
+    expect(catchUpStatus(result({ settled: [moved], elsewhere: [moved], expired: [remove('note')] }), true)).toBe(
+      'The public page does not show 1 change yet. Reload to check, or Re-publish from the gear menu.',
     )
   })
 })
