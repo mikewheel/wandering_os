@@ -89,7 +89,7 @@ Below 900 px and on touch screens, the gear and the controls in its panel are at
 
 ### Bring back a hidden trip
 
-After Unpublish the trip's files leave the site, so its page shows the load error. During a trip that is the page the Blog tab opens (`/?trip=trips/<id>`). When the path names a trip, the error screen has the owner gear:
+After Unpublish the trip's files leave the site, so its page shows the load error. During a trip that is the page the Blog tab opens (`/?trip=trips/<id>`). Once the trip has ended, the Blog tab opens the homepage, which lists no hidden trips, so the page of an ended hidden trip is reached only by its address. When the path names a trip, the error screen has the owner gear:
 
 | Who | Sees |
 |---|---|
