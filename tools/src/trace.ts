@@ -17,6 +17,9 @@ import {
 } from '@aws-sdk/client-cloudwatch-logs'
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb'
 import { DynamoDBDocumentClient, GetCommand } from '@aws-sdk/lib-dynamodb'
+import { MAX_LINES, traceQueryCommands } from './trace-query.js'
+
+export { MAX_LINES }
 
 export interface TraceArgs {
   id: string
@@ -29,8 +32,6 @@ export interface TraceArgs {
 export const LOG_GROUP_PREFIX = 'Wos'
 /** Lambda log groups keep 30 days of lines. */
 export const RETENTION_DAYS = 30
-/** Most lines one query returns. */
-export const MAX_LINES = 1000
 /** Most Lambda request ids one invocation query names. */
 export const INVOCATIONS_PER_QUERY = 50
 
@@ -94,13 +95,7 @@ const source = `SOURCE logGroups(namePrefix: ['${LOG_GROUP_PREFIX}'])`
 /** Every line, in every `Wos` log group, whose text contains the id. */
 export function eventQuery(id: string): string {
   if (!ID_RE.test(id)) throw new Error(`not an id: ${id}`)
-  return [
-    source,
-    '| fields @timestamp, @log, @requestId, @message',
-    `| filter @message like "${id}"`,
-    '| sort @timestamp asc',
-    `| limit ${MAX_LINES}`,
-  ].join('\n')
+  return [source, ...traceQueryCommands(`"${id}"`)].join('\n| ')
 }
 
 /** The REPORT line, and any timeout or crash, of each Lambda invocation. */

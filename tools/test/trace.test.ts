@@ -28,6 +28,7 @@ import {
   type Trace,
   type TracePorts,
 } from '../src/trace.js'
+import { SAVED_TRACE_QUERY } from '../src/trace-query.js'
 
 const EVENT_ID = '30135593-5f8a-4c51-9d2e-7b6a1c0e4f21'
 const REQUEST_ID = 'Ix2rChLRIAMEZIw='
@@ -209,6 +210,21 @@ describe('the queries', () => {
       ].join('\n'),
     )
     expect(() => invocationQuery(['not-a-lambda-id'])).toThrow(/no Lambda request ids/)
+  })
+
+  it('saves the event query for the console as WosTrace, with the parameter {{id}} in place of the quoted id', () => {
+    expect(SAVED_TRACE_QUERY).toBe(
+      [
+        'fields @timestamp, @log, @requestId, @message',
+        '| filter @message like {{id}}',
+        '| sort @timestamp asc',
+        '| limit 1000',
+      ].join('\n'),
+    )
+    // the console has no SOURCE command, so the saved query lists its log groups instead
+    expect(eventQuery(EVENT_ID)).toBe(
+      `SOURCE logGroups(namePrefix: ['Wos'])\n| ${SAVED_TRACE_QUERY.replace('{{id}}', `"${EVENT_ID}"`)}`,
+    )
   })
 })
 
