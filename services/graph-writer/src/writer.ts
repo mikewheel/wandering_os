@@ -1,20 +1,24 @@
 import {
+  deletedFixTimes,
   geoOf,
   haversineMeters,
+  holdsDeletedFix,
   isBotEvent,
   isImported,
   isRevision,
   localDayOf,
   reviseEnvelope,
   revisionOf,
+  stayWindowOf,
   type Envelope,
   type GraphClient,
+  type Logger,
   type RevisionStore,
   type RunFn,
 } from '@wos/shared'
 import { anchorToNearestFix } from './anchors.js'
 import { labelsFor, nodePropsFor } from './labels.js'
-import { applyRevision } from './revise.js'
+import { applyRevision, recordRemovedStays, removeStay, removeStaysAround } from './revise.js'
 
 /** Where the trip's chains start and end. */
 export interface TripPointers {
@@ -74,6 +78,8 @@ export interface WriterPorts {
   /** edits and deletes, including those that arrive before their target */
   revisions: RevisionStore
   produceBotJob: (envelope: Envelope) => Promise<void>
+  /** Receives `stays removed`, one line for each event whose handling removed stays. */
+  log?: Logger
 }
 
 export type WriteOutcome = 'graphed' | 'duplicate' | 'ignored'
@@ -97,6 +103,12 @@ const seqOf = (env: Envelope): string => env.seq ?? ''
  * An event_edit or event_delete changes its target's node. An event that was
  * already edited is written with its new text, and one already deleted is
  * never written.
+ *
+ * A stay is removed when a deleted event that had coordinates was captured
+ * inside it (shared/src/stays.ts). The delete and the stay arrive on two
+ * topics in either order, so each side writes its own fact and then looks for
+ * the other's: a stay is checked against the ledger's deleted fixes before it
+ * is written and again after it commits.
  */
 export async function writeEnvelope(original: Envelope, ports: WriterPorts): Promise<WriteOutcome> {
   if (await ports.ledger.hasGraphed(original.eventId)) {
@@ -117,9 +129,14 @@ export async function writeEnvelope(original: Envelope, ports: WriterPorts): Pro
     await ports.revisions.get(original.tripId, original.eventId),
   )
   if (env === null) {
+    // It arrived after its delete, so the stays around it are removed now.
+    if (geoOf(original)) await removeStaysAroundDeleted(original, ports)
     await ports.ledger.markGraphed(original.eventId)
     return 'ignored'
   }
+
+  const isStay = env.type === 'stay'
+  if (isStay && (await liesOverDeletedFix(env, ports))) return dropStay(env, ports)
 
   const labels = labelsFor(env)
   const props = nodePropsFor(env)
@@ -131,6 +148,7 @@ export async function writeEnvelope(original: Envelope, ports: WriterPorts): Pro
     await ports.graph.transaction(async (run) => {
       await mergeEventNode(run, labels, props)
     })
+    if (isStay && (await liesOverDeletedFix(env, ports))) return dropStay(env, ports)
     await finish(original, ports)
     return 'graphed'
   }
@@ -138,7 +156,6 @@ export async function writeEnvelope(original: Envelope, ports: WriterPorts): Pro
   const tripId = env.tripId
   const state: TripState = (await ports.ledger.getTripState(tripId)) ?? { tripId }
   const day = localDayOf(env.createdAt, env.tzOffsetMin, state.tz)
-  const isStay = env.type === 'stay'
   const fastPath =
     state.lastEventT === undefined ||
     t > state.lastEventT ||
@@ -264,12 +281,38 @@ export async function writeEnvelope(original: Envelope, ports: WriterPorts): Pro
     })
   }
   await ports.ledger.incrementTripCount(tripId, labels[1]!)
+  // Counted first, so the count stays right when a delete removes the stay in between.
+  if (isStay && (await liesOverDeletedFix(env, ports))) return dropStay(env, ports)
   await finish(original, ports)
   return 'graphed'
 }
 
 const isBefore = (t1: number, seq1: string, t2: number, seq2: string): boolean =>
   t1 < t2 || (t1 === t2 && seq1 < seq2)
+
+/** Whether the ledger holds the capture time of a deleted event that had coordinates inside the stay. */
+async function liesOverDeletedFix(stay: Envelope, ports: WriterPorts): Promise<boolean> {
+  return holdsDeletedFix(stayWindowOf(stay), deletedFixTimes(await ports.revisions.list(stay.tripId)))
+}
+
+/**
+ * A stay behind a deleted fix is not kept. The node is removed in case an
+ * earlier delivery stored it and stopped before its second look.
+ */
+async function dropStay(stay: Envelope, ports: WriterPorts): Promise<WriteOutcome> {
+  const removed = await ports.graph.transaction((run) => removeStay(run, stay.eventId))
+  await recordRemovedStays(ports, stay, removed)
+  await ports.ledger.markGraphed(stay.eventId)
+  return 'ignored'
+}
+
+/** Record the capture time of a deleted event that had coordinates, then remove the stays around it. */
+async function removeStaysAroundDeleted(original: Envelope, ports: WriterPorts): Promise<void> {
+  const t = Date.parse(original.createdAt)
+  await ports.revisions.recordDeletedFix(original.tripId, original.eventId, t)
+  const removed = await ports.graph.transaction((run) => removeStaysAround(run, original.tripId, t))
+  await recordRemovedStays(ports, original, removed, t)
+}
 
 async function finish(env: Envelope, ports: WriterPorts): Promise<void> {
   // Bot job BEFORE the graphed marker: a crash in between redelivers the

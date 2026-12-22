@@ -222,19 +222,19 @@ export interface HiddenTripValues {
 const LOW_ENTROPY_KEY_RE = /^(status|type|tz|tzOffsetMin|mime)$/
 
 /**
- * Numbers are fingerprinted only under the coordinate/instant keys — epoch
- * millis and 6-decimal degrees carry enough entropy to identify a hidden fix,
- * while counts/durations (`durationMin: 30`) would collide with every
- * aggregate a visible-trip query returns.
+ * Numbers are fingerprinted only under the coordinate/instant keys (`endT` is
+ * the end of a stay) — epoch millis and 6-decimal degrees carry enough
+ * entropy to identify a hidden fix, while counts/durations (`durationMin: 30`)
+ * would collide with every aggregate a visible-trip query returns.
  */
-const NUMERIC_IDENTIFYING_KEY_RE = /^(t|lat|lon)$/
+const NUMERIC_IDENTIFYING_KEY_RE = /^(t|endT|lat|lon)$/
 
 /**
  * Harvest the identifying values out of the hidden-subgraph rows the server
  * loads (trip properties, INCLUDES'd node properties, covered day dates).
  * Strings are included unless their key is low-entropy (a keyless string —
  * e.g. an array element — is included: errs private); numbers only under
- * t/lat/lon, with arrays inheriting the key of the property that holds them
+ * t/endT/lat/lon, with arrays inheriting the key of the property that holds them
  * (so `collect(g.t)` fingerprints every element).
  */
 export function collectHiddenTripValues(rows: unknown[]): HiddenTripValues {

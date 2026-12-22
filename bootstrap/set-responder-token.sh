@@ -27,4 +27,4 @@ unset token mint_out
 ( cd infra && npx cdk deploy WosBotStack --require-approval never $(kafka_bootstrap_ctx) )
 
 echo
-echo "Responder token set. (@bot replies work once the Anthropic secret is filled too.)"
+echo "Responder token set. (@bot replies also need the Anthropic sign-in: docs/GETTING_STARTED.md §4.8.)"

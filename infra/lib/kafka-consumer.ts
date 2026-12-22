@@ -35,6 +35,11 @@ export interface KafkaConsumerProps {
   vpc?: ec2.IVpc
   /** packages with native binaries (e.g. sharp) — installed instead of bundled */
   nodeModules?: string[]
+  /**
+   * Bundle the AWS SDK at the version in package-lock.json. By default the
+   * function uses the copy in the Lambda runtime, whose version AWS chooses.
+   */
+  bundleAwsSdk?: boolean
 }
 
 /**
@@ -65,11 +70,13 @@ export class KafkaConsumer extends Construct {
           format: OutputFormat.ESM,
           target: 'node22',
           sourceMap: true,
-          // kafkajs is bundled; the AWS SDK v3 ships in the runtime
+          // kafkajs is bundled; the AWS SDK v3 ships in the runtime unless
+          // the consumer asks for its own copy
           mainFields: ['module', 'main'],
           banner:
             "import { createRequire } from 'module'; const require = createRequire(import.meta.url);",
           ...(props.nodeModules ? { nodeModules: props.nodeModules } : {}),
+          ...(props.bundleAwsSdk ? { bundleAwsSDK: true } : {}),
         }
         // sharp needs its linux-x64 binaries staged regardless of deploy host
         return props.nodeModules?.includes('sharp') ? sharpLinuxBundling(base) : base

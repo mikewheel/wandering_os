@@ -16,7 +16,8 @@ CloudFormation adds a random suffix to each log group name, so search by prefix.
 
 | Component | Log group prefix | Messages to look for |
 |---|---|---|
-| `produce` | `WosApiStack-ProduceLogs` | `accepted`, `batch accepted`, `produce failed` |
+| `produce` | `WosApiStack-ProduceLogs` | `accepted`, `batch accepted`, `attachment promoted`, `attachment upload missing`, `staged upload not deleted`, `produce failed` |
+| `uploads` | `WosApiStack-UploadsLogs` | `upload link issued`, `uploads failed` |
 | `consume` | `WosApiStack-ConsumeLogs` | `consume failed` |
 | `zones` | `WosApiStack-ZonesLogs` | `zones replaced`, `zones failed` |
 | `trips` | `WosApiStack-TripsLogs` | `publish triggered`, `publish debounced`, `hidden`, `trips failed` |
@@ -26,7 +27,7 @@ CloudFormation adds a random suffix to each log group name, so search by prefix.
 | `graph-writer` | `WosGraphStack-GraphWriterLogs` | `processed`, with `outcome` `graphed`, `duplicate`, or `ignored` for an event that was deleted |
 | `live-publisher` | `WosWebStack-LivePublisherLogs` | `regenerated`, `debounced`, `hidden`, `rebuild left pending`, `flush failed`. `trigger` is `kafka` for a rebuild started by events and `schedule` for one started by the one-minute schedule |
 | `publisher` | `WosWebStack-PublisherLogs` | `asset publish failed` |
-| `responder` | `WosBotStack-ResponderLogs` | `job processed`, with `outcome` `replied`, `interviewed`, `no_gaps`, `capped` or `skipped_…` |
+| `responder` | `WosBotStack-ResponderLogs` | `anthropic sign-in confirmed` or `anthropic sign-in failed` from the sign-in check, and `anthropic sign-in failed` from a job that failed on the sign-in; `job processed`, with `outcome` `replied`, `interviewed`, `no_gaps`, `capped` or `skipped_…` |
 | `mcp` | `WosMcpStack-McpLogs` | `mcp request`, `tool failed`, `query_graph rejected` |
 | Flink | `WosFlinkStack-MsfLogs` | Framework messages: job lifecycle, checkpoints, connector errors |
 
@@ -138,9 +139,18 @@ aws lambda invoke --function-name "$FN" /dev/stdout
 
 ### Uploads from the phone fail
 
-1. Read **Last error** on the event in the app's Outbox. 401 or 403 means the token is wrong or revoked, and 413 means the attachment exceeds 4 MB.
+1. Read **Last error** on the event in the app's Outbox.
+
+   | Status | Meaning |
+   |---|---|
+   | 401, 403 | The token is wrong or revoked |
+   | 413 | A file part over 4 MB, or an upload over the cap for its type: 250 MB, or 50 MB for an image |
+   | 415 | An upload of a content type the API does not accept |
+   | 409 with `upload_missing` | The event names an upload that is not in the bucket. The upload never finished, or it waited under `uploads/` for more than 7 days. Uploading the file again through a new link clears it |
+
 2. Call `/v1/health` and read `dependencies`.
-3. Look for `produce failed` in the `produce` log. Its `err` field names the failing dependency: Kafka, S3 or DynamoDB.
+3. Look for `produce failed` in the `produce` log, or `uploads failed` in the `uploads` log. The `err` field names the failing dependency: Kafka, S3, DynamoDB or SSM.
+4. For an attachment sent through an upload link, follow its event id through both logs: `upload link issued`, then `attachment promoted` once the file is at its permanent key. `attachment upload missing` is logged with each 409 `upload_missing`. `staged upload not deleted` is harmless, because the lifecycle rule removes the leftover copy.
 
 ### Events are accepted but go no further
 
@@ -160,8 +170,18 @@ aws lambda invoke --function-name "$FN" /dev/stdout
 ### The bot does not reply
 
 1. Look for `job processed` in the `responder` log. `capped` means it reached the limit of 30 replies a day. The bot says so once, in reply to the first message over the limit.
-2. With no such lines, check that the graph-writer logged `processed` for the event. The graph-writer queues bot jobs on `wos.bot.jobs.v1`.
-3. Check that the Anthropic secret holds a real key, and that `just list-tokens` shows a `responder` entry.
+2. With no such lines, look for `anthropic sign-in failed`. A container confirms its sign-in to Anthropic before it reads its first batch, and a failed check fails the batch before it reserves a reply. The access token is renewed about every 10 minutes during a model call, and a renewal that fails there spends one of the day's replies on that job; the container then runs the check before its next batch, so the retries spend none. The line's `step` names the request that failed, and `action` what to check. Anthropic answers every refused token exchange with "Authentication failed" and gives the reason in the Console, under [Workload identity → History](https://platform.claude.com/keys/workload-identity?tab=history). To run the check again without spending a reply, invoke the responder with an empty batch:
+
+   ```bash
+   FN=$(aws lambda list-functions \
+     --query "Functions[?starts_with(FunctionName,'WosBotStack-ResponderFn')].FunctionName" --output text)
+   aws lambda invoke --function-name "$FN" --cli-binary-format raw-in-base64-out \
+     --payload '{"records":{}}' /dev/stdout
+   ```
+
+   A container that has passed the check skips it until a job fails on the sign-in, and logs nothing. The first invocation after a deploy starts a new container. AWS CLI v1 takes the payload without `--cli-binary-format raw-in-base64-out`.
+3. With neither, check that the graph-writer logged `processed` for the event. The graph-writer queues bot jobs on `wos.bot.jobs.v1`.
+4. Check that `just list-tokens` shows a `responder` entry.
 
 ### A trip page is out of date
 
@@ -233,6 +253,7 @@ aws lambda invoke --function-name "$FN" --cli-binary-format raw-in-base64-out \
 
 2. Look for connector errors in `WosFlinkStack-MsfLogs`.
 3. With the application stopped, run `just live-smoke`. It starts the application, checks it for restarts and stops it.
+4. A stay also goes when an event with coordinates captured during it is deleted. The deleted event's ledger row, `pk=REV#<tripId>`, `sk=<eventId>`, then holds its capture time as `fixT`. The graph-writer logs each removal as `stays removed`, with the ids of the stays (`stayIds`), the event that removed them (`eventId`) and the matching `fixT`, and logs a stay that arrives after the delete as `processed` with `outcome: ignored`.
 
 ### A deploy passed but the pipeline is broken
 

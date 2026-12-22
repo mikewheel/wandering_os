@@ -155,6 +155,8 @@ The app scales the photo to 2048 px and sends it in a second multipart part, nam
           "mime": "image/jpeg", "bytes": 1382211 }
 ```
 
+A file over 4 MB is uploaded to S3 through a link from `POST /v1/uploads` and named in the event as `attachment.uploadKey`. The API moves it to the same `assets/<eventId>/` key and sets the same three fields; [services/api](../services/api/README.md#attachments) has the requests.
+
 The photo has no coordinates, so the graph-writer links it to the nearest fix within 15 minutes:
 
 ```text
@@ -238,10 +240,11 @@ After five minutes without movement the app stops GPS until motion resumes. The 
 }
 ```
 
-- A stay gets `INCLUDES` and `ON` edges and joins neither chain.
+- A stay gets `INCLUDES` and `ON` edges and joins neither chain. Its node keeps `endT`, the epoch milliseconds of `end`.
 - Its id is computed from the trip, start and end, so processing the same fixes again gives the same stay.
 - Stays are not archived. They can be recomputed from the archived fixes.
 - The live-publisher adds a stay to the page as soon as it arrives. The last one of a trip comes seconds after `trip_end`.
+- Deleting an event with coordinates that was captured between a stay's start and end removes the stay from the graph and the pages.
 
 Every minute the job also writes live statistics to the same topic, which the live-publisher merges into `live.json`:
 
@@ -253,7 +256,7 @@ Every minute the job also writes live statistics to the same topic, which the li
 
 ### 18:02 End Trip
 
-The app sends a `trip_summary` with the optional recap, then a `trip_end`:
+The app stops location tracking and sends the fixes it still held. Then it sends a `trip_summary` with the optional recap, and a `trip_end` 2 ms later. The `trip_end` carries the phone's position when the app can get one, so Flink runs the last stay up to it. When the `trip_end` arrives:
 
 - The ledger and the graph mark the trip `archived` and set `endedAt`.
 - `live.json` changes to `"status": "archived"` at once.
@@ -308,6 +311,8 @@ Captures stay editable. An edit and a delete are new events that name the old on
 3. The graph-writer changes the caption on the photo's node. It removes the note's node and links its neighbours to each other.
 4. The archiver stores both events. The original note and photo stay in the private archive, and a replay ends with the same result.
 
+Deleting the fix from 12:50 removes the lunch stay as well, because Flink computed the stay from that fix. The graph-writer writes the fix's capture time to its ledger row as `fixT`. A stay arriving later, from a running Flink job or a replay, is dropped when it encloses that time, and the publishers apply the same check.
+
 ## Reference
 
 ### Every event type
@@ -320,13 +325,13 @@ Unless noted, the producer is the iOS app, and the archiver, graph-writer and li
 | `location` | `:Location` | no | A single fix. Feeds the route |
 | `location_stream` | `:Location` | no | A fix from continuous tracking. Main input of the Flink job |
 | `photo` | `:Photo` | yes | Published as re-encoded JPEGs |
-| `video` | `:Video` | no | Limited by the 4 MB attachment cap |
+| `video` | `:Video` | no | Up to 250 MB. A file over 4 MB arrives through an upload link |
 | `audio` | `:Audio` | yes, text only | Voice memo, with an optional transcript in `text` |
 | `sensor_snapshot` | `:Sensor` | no | |
 | `bluetooth` | `:Bluetooth` | no | |
 | `llm_exchange` | `:Llm` | no | On-device AI chat. Kept off pages because it is private thinking; readable through MCP |
 | `trip_start` | `:Marker` | yes | Creates the trip |
-| `trip_end` | `:Marker` | yes | Archives the trip |
+| `trip_end` | `:Marker` | yes | Archives the trip. The app stops location tracking and sends the last fixes before it |
 | `trip_summary` | `:Marker` | yes | Sets the trip's summary |
 | `trip_pause`, `trip_resume` | `:Marker` | yes | Location tracking stops in between. The bot treats a paused span as intentional silence, and Flink ends a stay at the pause |
 | `event_edit` | none | no | New text for an earlier event, named in `meta.targetEventId` |
@@ -334,6 +339,8 @@ Unless noted, the producer is the iOS app, and the archiver, graph-writer and li
 | `workout` | `:Workout` | yes | Reserved. Consumers handle it and the app does not send it |
 | `bot_reply` | `:Reply` | yes | Sent by the responder. Also written to the inbox |
 | `stay` | `:Stay` | in `stays` | Sent by Flink on `wos.derived.v1`. Not archived |
+
+`trip_pause`, `trip_resume` and `trip_end` carry the phone's position in `meta` when the app can get one, with the fix's own time in `meta.timestamp`. [app/README.md](../app/README.md#pausing-and-ending-a-trip) has the rule.
 
 Adding a type to the published list exposes it on every existing trip at its next publish. [services/shared](../services/shared/README.md#edits-and-deletes) lists which types can be edited or deleted.
 
@@ -345,7 +352,7 @@ Adding a type to the published list exposes it on every existing trip at its nex
 |---|---|
 | `:Trip` | `tripId`, `name`, `startedAt`, `endedAt`, `summary`, `tz`, `status` |
 | `:Day` | `key` (`<tripId>#<date>`), `date`, `tz` |
-| `:Event` | `eventId`, `type`, `createdAt`, `t` (epoch ms), `seq`, `text`, `streamSessionId`, `lat`, `lon`, `alt`, `hAcc`, `s3Key`, `mime`, `durationMin`, `activityType`, `gapStart`, `gapEnd` |
+| `:Event` | `eventId`, `type`, `createdAt`, `t` (epoch ms), `seq`, `text`, `streamSessionId`, `lat`, `lon`, `alt`, `hAcc`, `s3Key`, `mime`, `durationMin`, `endT` (end of a stay, epoch ms), `activityType`, `gapStart`, `gapEnd` |
 
 Every event node has `:Event`, the label from the table above, and any of these:
 
@@ -375,7 +382,7 @@ Every event node has `:Event`, the label from the table above, and any of these:
 | `EV#<eventId>` / `META` | One event's progress |
 | `TRIP#<tripId>` / `STATE` | Name, dates, `status`, `visibility`, the last and first event of each chain, and counts per label |
 | `TRIP#<tripId>` / `PUBLISH` | The live-publisher's marker for the trip page: last publish time, latest Flink statistics, the end time once `trip_end` was seen, and the pending mark |
-| `REV#<tripId>` / `<eventId>` | The merged edits and deletes of one event: `text`, `editedAt`, `deletedAt`. `REV#UNTRIPPED` for events outside a trip |
+| `REV#<tripId>` / `<eventId>` | The merged edits and deletes of one event: `text`, `editedAt`, `deletedAt`, and `fixT`, the capture time of a deleted event with coordinates. `REV#UNTRIPPED` for events outside a trip |
 | `ACTIVE` / `TRIP` | The trip given to v0.1.0 uploads, which carry no trip id |
 | `ATLAS` / `PUBLISH` | The live-publisher's marker for the homepage map: last update and the pending mark |
 | `HEALTH` / `DEPENDENCIES` | Result of the last check of Kafka, the graph and the Kafka triggers |
@@ -455,6 +462,6 @@ A zone is a circle, an optional polygon that replaces the circle, and an optiona
 | Photo metadata | Removed by re-encoding on publish |
 | Video and audio files | Keep their embedded metadata, so MCP links to them only for the owner |
 | Device metadata (`meta.device`) | Kept in Kafka and S3 only. Graph properties come from an allowlist, and page schemas reject unknown keys |
-| Deleted events | The ledger's `REV#` rows, read on every publish, and removal from the graph, which MCP reads |
+| Deleted events | The ledger's `REV#` rows, read on every publish, and removal from the graph, which MCP reads. Stays around a deleted event with coordinates go with it |
 | Hidden trips | `visibility: "hidden"` on the trip's ledger row. Publishers refuse to write the trip, and MCP behaves as if it did not exist |
 | Bot replies | Zone coordinates are removed from the prompt, and the bot is told not to repeat raw coordinates |

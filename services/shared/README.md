@@ -8,13 +8,14 @@
 
 | Module | What it provides |
 |---|---|
-| [schema.ts](src/schema.ts) | `envelopeSchema`, `CANONICAL_TYPES`, `LEGACY_TYPE_MAP` |
+| [schema.ts](src/schema.ts) | `envelopeSchema`, `uploadedAttachmentSchema`, `uploadRequestSchema`, `CANONICAL_TYPES`, `LEGACY_TYPE_MAP` |
 | [envelope.ts](src/envelope.ts) | `normalizeEnvelope`, `geoOf`, `isBotTrigger`, `isBotEvent`, `localDayOf` |
 | [kafka.ts](src/kafka.ts) | `TOPICS`, the producer, `messageKeyFor`, `forwardRecords`, `decodeKafkaEvent`, `parseEnvelopeRecord` |
 | [graph.ts](src/graph.ts) | `createGraphClient` for AuraDB, Neo4j and Neptune |
 | [tokens.ts](src/tokens.ts) | `mintToken`, `hashToken`, `verifyToken`, `bearerFrom` |
 | [zones.ts](src/zones.ts) | `zoneSchema`, `pointInZone`, `zoneVerdict` |
 | [revisions.ts](src/revisions.ts) | Edits and deletes: `revisionOf`, `reviseEnvelope`, `applyRevisions`, `createDdbRevisionStore` |
+| [stays.ts](src/stays.ts) | The window of a stay and the rule that removes one: `stayWindowOf`, `deletedFixTimes`, `holdsDeletedFix` |
 | [secrets.ts](src/secrets.ts) | `resolveSecretEnv` |
 | [ids.ts](src/ids.ts), [geo.ts](src/geo.ts), [logger.ts](src/logger.ts) | `uuidFromSha256` and `newSeq`; `haversineMeters`; a JSON-lines logger |
 
@@ -54,6 +55,20 @@ Every event on the bus and in the archive has this shape, checked by `envelopeSc
 
 `geoOf` reads coordinates from `meta` as `lat`, `lon`, `alt` and `hAcc`, or as `latitude`, `longitude`, `altitude` and `horizontalAccuracy`.
 
+### Uploaded attachments
+
+A client that sent a file to S3 ahead of its event names the file in one more top-level member of the event it posts:
+
+```json
+{ "schema": 1, "eventId": "7c1d2e3f-4a5b-4c6d-8e9f-0a1b2c3d4e5f", "type": "video", "…": "…",
+  "attachment": { "uploadKey": "uploads/7c1d2e3f-4a5b-4c6d-8e9f-0a1b2c3d4e5f/attachment.mp4" } }
+```
+
+- `normalizeEnvelope` checks the member with `uploadedAttachmentSchema` and returns it as `upload`, beside the envelope. A malformed one throws `EnvelopeError`.
+- `envelopeSchema` drops it, which keeps it off the bus and out of the archive. The [API](../api/README.md#attachments) turns it into `meta.s3Key`, `meta.mime` and `meta.bytes`, the fields a file sent inside the request gets.
+- It is read from canonical payloads. In a v0.1.0 payload an `attachment` member is ignored.
+- `uploadRequestSchema` checks the request for an upload link: `{eventId, contentType, bytes}`.
+
 ### The 19 event types
 
 | Group | Types |
@@ -80,6 +95,19 @@ Every event on the bus and in the archive has this shape, checked by `envelopeSc
 - Both may arrive before their target, and repeats are harmless.
 - The merged result is one ledger row per target, `REV#<tripId>` / `<eventId>` (`REV#UNTRIPPED` outside a trip). The API writes it before the event goes to Kafka. The publishers and the graph-writer read it, so a delete takes effect even where the graph lags behind.
 - Readers of the archive call `applyRevisions` on what they load.
+
+### Stays and deleted location points
+
+Flink computes a stay from every event with coordinates between the stay's start and its end, and a stay keeps no list of those events. Deleting one of them removes the whole stay:
+
+| Rule | Detail |
+|---|---|
+| A stay is removed | When the capture time of a deleted event that had coordinates lies between the stay's start and its exact end, both included |
+| Exact end | `meta.end` of the `stay` event. A stay without one ends at its start plus `meta.durationMin`, which is rounded to the minute |
+| Where the capture time is kept | `fixT` (epoch ms) on the deleted event's `REV#` row, written once by the graph-writer through `recordDeletedFix` |
+| Events that count | Any type that can be deleted and carries coordinates, such as a located photo. Deleting an event without coordinates leaves the stay in place |
+
+[stays.ts](src/stays.ts) holds the rule: `stayWindowOf` gives a stay's window, `deletedFixTimes` reads the capture times from ledger rows, `deletedFixTimesIn` reads them from archived envelopes, and `holdsDeletedFix` compares the two. The graph-writer and the publishers both call it.
 
 ## The v0.1.0 shape and golden fixtures
 
@@ -190,7 +218,6 @@ Zones live in DynamoDB and are edited through [`/v1/privacy-zones`](../api/READM
 | `WOS_KAFKA_SECRET_ARN` | `{username, password}` | `WOS_KAFKA_API_KEY`, `WOS_KAFKA_API_SECRET` |
 | `WOS_GRAPH_SECRET_ARN` | `{uri, username, password}` | `WOS_GRAPH_URI`, `WOS_GRAPH_USER`, `WOS_GRAPH_PASSWORD` |
 | `WOS_ORIGIN_VERIFY_SECRET_ARN` | String | `WOS_ORIGIN_VERIFY` |
-| `WOS_ANTHROPIC_SECRET_ARN` | String | `ANTHROPIC_API_KEY` |
 | `WOS_OWNER_TOKEN_SECRET_ARN` | String | `WOS_OWNER_TOKEN` |
 
 Other variables read here:
@@ -210,6 +237,6 @@ Other variables read here:
 npm test --workspace services/shared
 ```
 
-`kafka.int.test.ts` starts Redpanda and `graph.test.ts` starts Neo4j 5; both skip without Docker. [src/envelope.ts](src/envelope.ts) must keep 100% branch coverage.
+`kafka.int.test.ts` starts Redpanda, `graph.test.ts` starts Neo4j 5 and `revision-store.int.test.ts` starts DynamoDB Local; all three skip without Docker. [src/envelope.ts](src/envelope.ts) must keep 100% branch coverage.
 
 To add an event type, follow the [add-an-event-type skill](../../.claude/skills/add-an-event-type/SKILL.md). It lists every consumer that needs a change.

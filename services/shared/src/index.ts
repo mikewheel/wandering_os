@@ -6,11 +6,15 @@ export {
   envelopeSchema,
   legacyEnvelopeSchema,
   legacyBlobSchema,
+  uploadedAttachmentSchema,
+  uploadRequestSchema,
   jsonValueSchema,
   type CanonicalType,
   type Envelope,
   type LegacyEnvelope,
   type LegacyBlobDescriptor,
+  type UploadedAttachment,
+  type UploadRequest,
   type JsonValue,
 } from './schema.js'
 export {
@@ -39,6 +43,14 @@ export {
   type Revision,
   type RevisionStore,
 } from './revisions.js'
+export {
+  deletedFixTimes,
+  deletedFixTimesIn,
+  holdsDeletedFix,
+  stayEndOf,
+  stayWindowOf,
+  type StayWindow,
+} from './stays.js'
 export { uuidFromSha256, newSeq, isSeq } from './ids.js'
 export {
   TOPICS,

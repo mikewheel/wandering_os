@@ -455,6 +455,14 @@ describe('collectHiddenTripValues (harvest of the hidden subgraph)', () => {
     expect(values.numbers.has(-240)).toBe(false)
   })
 
+  it('harvests the exact end of a hidden stay, an instant like t', () => {
+    const values = collectHiddenTripValues([
+      { stay: { eventId: 'e-h2', t: 1783080000000, endT: 1783081812000, durationMin: 30 } },
+    ])
+    expect(values.numbers.has(1783081812000)).toBe(true)
+    expect(values.numbers.has(30)).toBe(false)
+  })
+
   it('a top-level string without a key context is included (errs private)', () => {
     const values = collectHiddenTripValues(['bare-string'])
     expect(values.strings.has('bare-string')).toBe(true)

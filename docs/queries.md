@@ -58,6 +58,17 @@ RETURN s.lat AS lat, s.lon AS lon, s.durationMin AS durationMin
 ORDER BY s.durationMin DESC
 ```
 
+What was captured during each stay. A stay runs from `t` to `endT`. One stored without `endT` ends at `t` plus `durationMin`, which is rounded to the minute:
+
+```cypher
+MATCH (t:Trip {tripId:$tripId})-[:INCLUDES]->(s:Stay)
+MATCH (t)-[:INCLUDES]->(e:Event)
+WHERE NOT e:Stay AND e.t >= s.t
+  AND e.t <= coalesce(s.endT, s.t + coalesce(s.durationMin, 0) * 60000)
+WITH s, e ORDER BY e.t, e.seq
+RETURN s.createdAt AS stayStart, collect(e.type) AS types
+```
+
 ## Places
 
 Where an event without coordinates was captured:
