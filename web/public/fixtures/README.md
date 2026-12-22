@@ -18,6 +18,7 @@ Each trip folder has a `data.json` (trip details, route, stays, events) and a `l
 | Photo | Path in `data.json` | Needs |
 |---|---|---|
 | "Market Street canyon at golden hour" in `sf-archived` | `assets/<eventId>.jpg`, relative to the trip folder as in a published trip | Nothing |
+| The stray photo "Bridge errand. Fog won." in `atlas/data.json` | `assets/<eventId>.jpg` and `assets/<eventId>.thumb.jpg`, relative to `atlas/` | Nothing |
 | Every other photo | A picsum.photos URL | A network connection |
 
 The voice note "Voice memo — sidewalk thoughts on eval harnesses" in `sf-archived` has a recording at `assets/<eventId>.m4a`, its length in `media.durationSec` and a `transcript`. The voice note in `sf-live` has none of these and shows its caption alone, as voice notes on older published pages do.
