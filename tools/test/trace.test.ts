@@ -576,17 +576,47 @@ describe('trace', () => {
     ])
   })
 
-  it('looks up the requests that batch lines name, at most 50 per access-log query', async () => {
-    const requestIds = Array.from({ length: 60 }, (_, i) => `Req${String(i).padStart(12, '0')}=`)
+  it('looks up the request each line names in requestId, and not the other requests of its Kafka batch', async () => {
+    const OTHER_REQUEST_ID = 'Zz9qQkLmNOPqRsT='
+    // the archiver's batch also held an event that another, failed request sent
     const batch = row('WosBusStack-ArchiverLogs5F7A1D23-AbCdEf123456', ARCHIVER_RID, '2026-12-21T23:54:20.854Z', {
       level: 'info',
       component: 'archiver',
       msg: 'batch',
-      eventIds: [EVENT_ID],
-      requestIds,
+      count: 2,
+      eventIds: [EVENT_ID, '0197ec00-0000-4000-8000-000000000044'],
+      requestIds: [REQUEST_ID, OTHER_REQUEST_ID],
     })
-    const { ports, queries } = fakePorts({ lines: [batch] })
-    await trace(parseArgs([EVENT_ID]), ports)
+    const access = [accessRow(), accessRow({ requestId: OTHER_REQUEST_ID, status: '500' })]
+
+    const byEvent = fakePorts({ lines: [...produceRows(), batch], access })
+    await trace(parseArgs([EVENT_ID]), byEvent.ports)
+    expect(byEvent.queries.filter((q) => q.query.includes('HttpAccessLogs')).map((q) => q.query)).toEqual([
+      accessLogQuery([REQUEST_ID]),
+    ])
+    const accessLinesOut = byEvent.printed.join('\n').split('\n').filter((line) => line.includes('api-access'))
+    expect(accessLinesOut).toHaveLength(1)
+    expect(accessLinesOut[0]).toContain('POST /v1/produce 202')
+
+    // a request id finds its own access-log line in the first search
+    const byRequest = fakePorts({ lines: [...produceRows().slice(0, 2), accessRow(), batch], access })
+    await trace(parseArgs([REQUEST_ID]), byRequest.ports)
+    expect(byRequest.queries.filter((q) => q.query.includes('HttpAccessLogs'))).toEqual([])
+  })
+
+  it('looks up at most 50 requests per access-log query', async () => {
+    const accepted = Array.from({ length: 60 }, (_, i) =>
+      row('WosApiStack-ProduceLogs1A2B3C4D-AbCdEf123456', PRODUCE_RID, '2026-12-21T23:54:19.689Z', {
+        level: 'info',
+        component: 'produce',
+        msg: 'accepted',
+        requestId: `Req${String(i).padStart(12, '0')}=`,
+        eventId: `0a1b2c3d-5555-4222-8333-${String(i).padStart(12, '0')}`,
+        tripId: 'test-trip-1',
+      }),
+    )
+    const { ports, queries } = fakePorts({ lines: accepted })
+    await trace(parseArgs(['test-trip-1']), ports)
     const accessQueries = queries.filter((q) => q.query.includes('HttpAccessLogs'))
     expect(accessQueries.map((q) => (q.query.match(/"Req\d+="/g) ?? []).length)).toEqual([50, 10])
   })

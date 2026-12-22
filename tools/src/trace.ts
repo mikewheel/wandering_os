@@ -6,9 +6,9 @@
  * request id of a `/v1/produce` call, or a trip id. The tool reads the event's
  * ledger row when WOS_LEDGER_TABLE is set, runs one Logs Insights query for
  * every line that names the id in the `Wos` log groups, a second for the
- * access-log lines of the API requests those lines name, and a third for the
- * Lambda invocations they ran in, then prints the lines in order with the
- * delay since the event was received.
+ * access-log line of the API request each of those lines names in
+ * `requestId`, and a third for the Lambda invocations they ran in, then
+ * prints the lines in order with the delay since the event was received.
  */
 import {
   CloudWatchLogsClient,
@@ -420,9 +420,11 @@ const chunksOf = (ids: string[]): string[][] =>
 const byTime = (a: TraceLine, b: TraceLine): number => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0)
 
 /**
- * The access-log lines of the API requests the lines name in `requestId` or
- * `requestIds`, such as the `/v1/produce` call that sent an event. The traced
- * id, and requests whose access-log line the first search found, are skipped.
+ * The access-log line of the API request that each line names in `requestId`,
+ * such as the `/v1/produce` call that sent an event. The `requestIds` of a
+ * consumer's `batch` line list every request in the Kafka batch, so they are
+ * not followed. The traced id, and requests whose access-log line the first
+ * search found, are skipped.
  */
 async function accessLines(
   tracedId: string,
@@ -435,7 +437,7 @@ async function accessLines(
     tracedId,
     ...lines.flatMap((line) => (line.component === ACCESS_LOG_COMPONENT ? [line.fields.requestId] : [])),
   ])
-  const named = lines.flatMap((line) => [line.fields.requestId, line.fields.requestIds].flat())
+  const named = lines.map((line) => line.fields.requestId)
   const ids = [
     ...new Set(named.filter((id): id is string => typeof id === 'string' && ID_RE.test(id) && !logged.has(id))),
   ]
