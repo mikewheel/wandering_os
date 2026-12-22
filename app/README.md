@@ -1,7 +1,8 @@
 # Event Producer: the iOS capture app
 
 A SwiftUI iPhone app that records timestamped events while you travel: notes, locations, photos, videos, voice memos, Bluetooth data, sensor
-readings, AI prompts and trip markers. Each capture is saved on the phone first, then uploaded to the [ingest API](../services/api/README.md).
+readings, AI prompts and trip markers. It also imports the workouts an Apple Watch records during a trip. Each capture is saved on the phone
+first, then uploaded to the [ingest API](../services/api/README.md).
 Captures made offline wait in the Outbox and go out when the network returns.
 
 It needs iOS 26 and Xcode 26 or later, and has no third-party dependencies. The bundle id is `dev.mbw.BasicEventProducer`.
@@ -17,9 +18,10 @@ each service, and every view reads them through SwiftUI's `@Environment`. During
 - `PrivacyZoneStore` syncs the zone list with the server.
 - `ConnectivityMonitor` starts watching the network.
 - `InboxService` starts its polling timer.
+- `WorkoutImporter` starts watching Health for new workouts, when the workout import is on.
 
 [App/RootView.swift](BasicEventProducer/App/RootView.swift) then shows five tabs. Each time the app comes to the foreground, it
-resends what is due, syncs privacy zones and polls for replies.
+resends what is due, syncs privacy zones, polls for replies and imports new workouts.
 
 | Tab | View | Purpose |
 | --- | --- | --- |
@@ -27,7 +29,7 @@ resends what is due, syncs privacy zones and polls for replies.
 | Outbox | `OutboxView` | Every event with its delivery status, grouped by trip, with "Send all". Edit or delete an event from its detail screen. |
 | Inbox | `InboxView` | Replies from the trip bot |
 | Blog | `BlogView` | The published trip page in a web view |
-| Settings | `SettingsView` | Endpoints, token, upload and tracking options, live mode, privacy zones |
+| Settings | `SettingsView` | Endpoints, token, upload and tracking options, live mode, privacy zones, Apple Watch workouts |
 
 ## Source map
 
@@ -40,9 +42,11 @@ resends what is due, syncs privacy zones and polls for replies.
 | `Features/Location` | Single fixes, continuous tracking (`LocationStreamEngine`), tracking profiles, the "Include Location" option on other captures |
 | `Features/Trips` | Start, pause, resume and end (`TripLifecycle`), and "I'm staying here" |
 | `Features/PrivacyZones` | Zone map, zone editor, server sync (`PrivacyZoneStore`, and the merge in `ZoneSync`) |
+| `Features/Workouts` | Apple Watch workout import: the HealthKit reads, the importer, the rules for trips and route points, the Settings section |
 | `Features/Outbox`, `Inbox`, `Blog`, `Settings` | The remaining tabs |
 
 [Info.plist](Info.plist) holds the permission prompts and the two background modes, `location` and `bluetooth-central`.
+[BasicEventProducer.entitlements](BasicEventProducer.entitlements) grants HealthKit and its background delivery.
 
 ## From capture to upload
 
@@ -93,7 +97,7 @@ the event being changed.
 | No upload tried yet | Changes the copy on the phone | Removes the only copy |
 | Sent, or tried and unconfirmed | Sends `event_edit` with the full new text | "Delete everywhere" sends `event_delete`; "Remove from this phone" leaves the published page alone |
 
-- Text can be edited on notes, locations, photos, videos, voice memos, trip names and trip summaries.
+- Text can be edited on notes, locations, photos, videos, voice memos, workouts, trip names and trip summaries.
 - Every type can be deleted except a trip's start and end.
 - Edits and deletions change the published page and the AI tools. The S3 archive keeps the original.
 - Unsent ones are listed under "Edits and deletions" at the top of the Outbox. Discarding one there cancels it.
@@ -218,6 +222,30 @@ server, and while no server is set, every decoy zone counts as one the server ma
 - A zone leaves the phone when you delete it there, or when the server deletes a zone this phone had already synced. Zones the server has never had
   are uploaded, which also covers a change of server or an emptied list.
 
+## Apple Watch workouts
+
+Settings → Apple Watch workouts has two switches, both off until you turn them on. The first adds each workout an Apple Watch records during a
+trip to that trip as a `workout` event. The second adds the workout's GPS route to the trip as location fixes. Turning a switch on shows the
+Health permission sheet. [WorkoutImporter.swift](BasicEventProducer/Features/Workouts/WorkoutImporter.swift) imports when the app comes to the
+foreground, on "Import now", and when Health reports a new workout, which can wake the app in the background once the phone is unlocked.
+
+| Step | Rule | Type |
+| --- | --- | --- |
+| Read | Workouts Health gained since the last read that started after the import's start: the active trip's start when the switch went on, or that moment outside a trip | `HealthKitWorkoutSource` |
+| Keep | Saved by an Apple Watch, started inside a trip, and not on the phone yet. Other workouts are not stored | `WorkoutImportPlan` |
+| Event | Id derived from the workout's HealthKit UUID, created at its start, text such as "Ride · 55 min · 18.4 km", `meta` with `activityType`, `durationMin`, `distanceM`, `endedAt`, `indoor` and `source`. No coordinates and no device block | `WorkoutIdentity`, `WorkoutEnvelope` |
+| Route | Read once, when the watch has saved it, for up to 24 hours after the workout was imported | `WorkoutRouteBacklog` |
+| Route points | Kept inside the workout's trip, outside its pauses, where the privacy zones would keep a fix the phone took, more than 60 s from the phone's own fixes, and at least 50 m apart, up to 300 per route | `WorkoutRoutePlan` |
+
+- Route points follow the phone's zone rule as it stands at the import: a zone with a decoy drops them until the server has had it for two
+  minutes.
+- A route's fixes share one stream session, so the Outbox shows them as one session, and they go out 20 to a request.
+- A workout can be edited and deleted like a note. Deleting it before its route is read also drops the route.
+- Without access to Health, as in a build without the HealthKit entitlement, the switches turn themselves off and Settings shows the reason. A
+  refusal on the permission sheet looks like no workouts, and the status line says "No workouts found". Settings → Privacy & Security → Health
+  → Event Producer changes the answer.
+- The overlap rule compares route points with the fixes still on the phone, so fixes removed from the Outbox count as a gap.
+
 ## Settings and local data
 
 | Setting | Default | Notes |
@@ -226,9 +254,10 @@ server, and while no server is set, every decoy zone counts as one the server ma
 | Bearer token | blank | Create one with `just mint-token`. Stored in `UserDefaults`, outside the Keychain |
 | Auto-send, attach device context | on | Device context is battery, thermal state, model and OS version |
 | Tracking profile | Stroll | Minimum spacing between fixes: Stroll 12 m, Transit 100 m, Precision 5 m |
+| Import Apple Watch workouts, Include routes | off | Turning one on asks for Health access |
 
 Events live in SwiftData. Attachments are files in `Application Support/Blobs`, and the latest 500 bot replies are in
-`Application Support/inbox.json`. Settings, trips and zones are in `UserDefaults`.
+`Application Support/inbox.json`. Settings, trips, zones, and the workout import's start, anchor and routes still to come are in `UserDefaults`.
 
 When you add a property to `Event`, make it optional or give it a default, so existing stores still open. `EventType` raw values are stored with
 each event and must stay the same.
@@ -247,12 +276,18 @@ WOS_XCODE=/Applications/Xcode-beta.app just flash  # build with another Xcode
 The first time, follow [GETTING_STARTED.md](../docs/GETTING_STARTED.md) §6 to set a signing team, turn on Developer Mode and trust the Mac. The
 project names the owner's team, so pick your own under Signing & Capabilities if you use a different Apple ID.
 
+The HealthKit entitlement needs a provisioning profile for the app's own App ID. The first signed build registers `dev.mbw.BasicEventProducer`
+with HealthKit for the team and creates that profile, which needs the Mac online and Xcode signed in to the Apple ID under Settings →
+Accounts. Later builds reuse the profile. Without `CODE_SIGN_ENTITLEMENTS` the app builds with the team's wildcard profile, and the workout
+switches turn themselves off.
+
 To work in Xcode, open `app/BasicEventProducer.xcodeproj`, select the phone and press Cmd-R. New files under `BasicEventProducer/` join the target
 automatically.
 
 ## Testing
 
-The unit tests run on a simulator and need no backend. The camera and Bluetooth need a real iPhone.
+The unit tests run on a simulator and need no backend. The camera, Bluetooth and Health reads need a real iPhone; no test touches
+`HKHealthStore`.
 
 ```bash
 xcodebuild test -project app/BasicEventProducer.xcodeproj -scheme BasicEventProducer \
@@ -271,6 +306,7 @@ runtimes or none.
 | Location | `LocationServiceTests`, `CaptureLocationPolicyTests` |
 | Library photos and videos | `MediaOriginTests`, `LibraryCapturePlanTests` |
 | Trips, tabs, live mode | `TripManagerTests`, `TripPauseTests`, `TripLifecycleTests`, `OutboxSectioningTests`, `InboxReadStateTests`, `BlogURLTests`, `LiveModeTests` |
+| Apple Watch workouts | `WorkoutIdentityTests`, `WorkoutActivityTests`, `WorkoutEnvelopeTests`, `WorkoutImportPlanTests`, `WorkoutRoutePlanTests`, `WorkoutRouteBacklogTests`, `WorkoutImporterTests`, `HealthKitWorkoutSampleTests`, `EventStoreImportTests` |
 | AI prompts | `ModelChoiceTests`, `ReasoningEffortTests`, `AppSettingsLLMTests` |
 
 ### Without AWS

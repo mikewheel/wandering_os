@@ -86,6 +86,7 @@ The same suites check that an unparseable record throws, so Lambda retries it an
 | [responder/test/respond.test.ts](../services/responder/test/respond.test.ts) | Coordinates inside a zone never reach the model |
 | [ZoneFilterTests.swift](../app/BasicEventProducerTests/ZoneFilterTests.swift), [PolygonZoneTests.swift](../app/BasicEventProducerTests/PolygonZoneTests.swift), [ZoneSyncTests.swift](../app/BasicEventProducerTests/ZoneSyncTests.swift) | Fixes in a zone are discarded on the phone, except in zones with a decoy the server has had for two minutes |
 | [ZoneGeometryTests.swift](../app/BasicEventProducerTests/ZoneGeometryTests.swift), [PrivacyZoneEditorTests.swift](../app/BasicEventProducerTests/PrivacyZoneEditorTests.swift), [shared/test/zones.test.ts](../services/shared/test/zones.test.ts) | The editor saves only shapes and decoys that pass the app's rules, and the server accepts the zone it writes |
+| [WorkoutRoutePlanTests.swift](../app/BasicEventProducerTests/WorkoutRoutePlanTests.swift), [WorkoutImporterTests.swift](../app/BasicEventProducerTests/WorkoutImporterTests.swift), [WorkoutEnvelopeTests.swift](../app/BasicEventProducerTests/WorkoutEnvelopeTests.swift) | A watch route keeps only the points inside its trip, outside its pauses, away from the phone's own fixes and allowed by the zone rule for phone fixes. Workouts outside a trip stay on the phone, and a workout event carries no coordinates, device block or health metrics |
 
 ### Large attachments reach the right event
 
@@ -123,7 +124,7 @@ These suites sign links offline and mock S3. The deployed functions take the AWS
 | `web` unit tests | Map, timeline and media staying in step, live updates, owner mode, dialog focus |
 | `web/e2e` | Homepage, trip viewer and owner mode in Chromium, against `web/public/fixtures`. A native `alert`, `confirm` or `prompt` fails the test that opened it. |
 | `flink` | Stay detection and live statistics in an in-process Flink cluster, without Docker |
-| `app/BasicEventProducerTests` | Upload format, batching, trips, zones, settings. [app/README.md](../app/README.md) lists the files. |
+| `app/BasicEventProducerTests` | Upload format, batching, trips, zones, settings, Apple Watch workout import. [app/README.md](../app/README.md) lists the files. |
 
 ## Coverage thresholds
 

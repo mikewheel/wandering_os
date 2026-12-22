@@ -325,7 +325,8 @@ In Xcode, select the BasicEventProducer target and open Signing & Capabilities:
 
 1. Tick "Automatically manage signing".
 2. Set Team to your Apple ID. The project names the owner's team, so anyone else has to choose their own.
-3. If the bundle id `dev.mbw.BasicEventProducer` is unavailable, change it to something unique.
+3. If the bundle id `dev.mbw.BasicEventProducer` is unavailable, change it to something unique. The app uses HealthKit, so the first build
+   registers the bundle id as an App ID for your team, with the Mac online and Xcode signed in to the Apple ID.
 
 On the iPhone:
 
@@ -344,7 +345,7 @@ If the script picks the wrong device, run `xcrun devicectl list devices` and `ex
 ### 6.3 First launch
 
 - For "Untrusted Developer", open Settings → General → VPN & Device Management, tap your Apple ID, then "Trust".
-- The app asks for Location, Camera, Microphone, Photo Library, Bluetooth, Motion, Speech Recognition and Local Network access as you use each feature.
+- The app asks for Location, Camera, Microphone, Photo Library, Bluetooth, Motion, Speech Recognition and Local Network access as you use each feature, and for Health access when you turn on the Apple Watch workout import in Settings.
 
 ### 6.4 Try the app without a backend
 

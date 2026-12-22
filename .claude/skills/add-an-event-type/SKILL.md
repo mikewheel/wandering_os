@@ -26,4 +26,4 @@ the web viewer, the iOS app and their tests, plus the publish whitelist if frien
 ## Gotchas
 - Leave the legacy fixtures in services/shared/fixtures unchanged. They define the v0.1.0 wire shape, which the API accepts forever.
 - Every consumer must tolerate duplicate delivery. If the type needs special handling in one, write the duplicate-delivery test before the handler.
-- Deploy the server side before a client that emits the type, because the API rejects types it does not know. `workout` is an example of a type the server handles and the iOS app does not emit.
+- Deploy the server side before a client that emits the type, because the API rejects types it does not know. `workout` went this way: every consumer handled it before the app imported Apple Watch workouts.
