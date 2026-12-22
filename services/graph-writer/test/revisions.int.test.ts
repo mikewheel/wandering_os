@@ -12,6 +12,7 @@ import {
   dockerUp,
   eid,
   makeEnvelope,
+  resetForReplay,
   seededRandom,
   shuffled,
   startHarness,
@@ -539,6 +540,44 @@ describe.skipIf(!dockerUp && !external)('edits and deletes in the graph', () => 
 
     expect(await readTrip(h, tripId)).toEqual(before)
     expect(await ports.ledger.getTripState(tripId)).toEqual(state)
+  })
+
+  it.each([
+    ['arrived late', 311_000],
+    ['were moved there', 312_000],
+  ])('a replay into a kept graph gives the same chains when two events of one gap %s', async (how, idBase) => {
+    // The replay sends both ends of the gap first. Each takes the fast path
+    // from the reset pointers, which links them to each other although the
+    // graph still holds the two events between them.
+    const tripId = `test-rev-replay-gap-${idBase}`
+    const located = (n: number, type: Envelope['type'], minute: number) =>
+      makeEnvelope({
+        eventId: eid(idBase + n),
+        type,
+        tripId,
+        createdAt: at(minute),
+        meta: { lat: 44.3 + n * 0.001, lon: -68.2 - n * 0.001 },
+      })
+    const [from, to] = [located(1, 'location', 1), located(2, 'location', 10)]
+    const moved = how === 'were moved there'
+    const between = moved
+      ? [located(3, 'photo', 20), located(4, 'photo', 30)]
+      : [located(3, 'location', 4), located(4, 'location', 7)]
+    const moves = moved
+      ? between.map((env, i) => move(idBase + 5 + i, tripId, env.eventId, { minute: 4 + 3 * i }))
+      : []
+    const received = [from!, to!, ...between, ...moves].map(stamp)
+    const ports = h.makePorts()
+    for (const env of received) await writeEnvelope(env, ports)
+    const before = await readTrip(h, tripId)
+    const chain = [from!, ...between, to!].map((env) => env.eventId)
+    const links = chain.slice(1).map((b, i) => ({ a: chain[i], b }))
+    expect(before.next.map(({ a, b }) => ({ a, b }))).toEqual(links)
+    expect(before.track.map(({ a, b }) => ({ a, b }))).toEqual(links)
+
+    await resetForReplay(ports, tripId)
+    for (const env of received) await writeEnvelope(env, ports)
+    expect(await readTrip(h, tripId)).toEqual(before)
   })
 
   it('never turns an edit into a bot job or a node', async () => {

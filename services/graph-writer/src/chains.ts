@@ -141,8 +141,12 @@ async function neighborQuery(
 }
 
 /**
- * The splice (§6.2): if (pred)-[:CHAIN]->(succ) exists, delete it; wire
- * pred→node→succ with recomputed weights, and distances on `TRACK`.
+ * The splice (§6.2): delete the edges out of pred and into succ, then wire
+ * pred→node→succ with recomputed weights, and distances on `TRACK`. In an
+ * intact chain the edge deleted is the one between pred and succ. A replay
+ * into a kept graph sends the two ends of a gap before the events in it, and
+ * the fast path links those ends to each other from the reset pointers; the
+ * event later spliced in next to either end removes that edge.
  */
 async function spliceChain(
   run: RunFn,
@@ -155,11 +159,15 @@ async function spliceChain(
   const meters = (a: { lat?: number; lon?: number }, b: { lat?: number; lon?: number }) =>
     withMeters ? { meters: haversineMeters(a.lat!, a.lon!, b.lat!, b.lon!) } : {}
   const here = { lat: node.geo?.lat, lon: node.geo?.lon }
-  if (pred && succ) {
-    await run(
-      `MATCH (p:Event {eventId:$predId})-[r:${edge}]->(s:Event {eventId:$succId}) DELETE r`,
-      { predId: pred.eventId, succId: succ.eventId },
-    )
+  if (pred) {
+    await run(`MATCH (:Event {eventId:$predId})-[r:${edge}]->(:Event) DELETE r`, {
+      predId: pred.eventId,
+    })
+  }
+  if (succ) {
+    await run(`MATCH (:Event)-[r:${edge}]->(:Event {eventId:$succId}) DELETE r`, {
+      succId: succ.eventId,
+    })
   }
   if (pred) {
     await run(

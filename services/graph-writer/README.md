@@ -57,7 +57,7 @@ Events are ordered by `t`, the device's `createdAt` in epoch milliseconds, or th
 **Splice.** Late uploads and imports land earlier in the trip. [src/chains.ts](src/chains.ts) then:
 
 1. finds the event's predecessor and successor in the graph
-2. deletes the edge between them, if there is one
+2. deletes the edges out of the predecessor and into the successor: in an intact chain, the edge between them, and on a replay into a kept graph, also an edge the fast path drew between the two ends of a gap from the reset pointers
 3. links predecessor → new event → successor and recomputes `dtSec` and `meters`
 
 It does this for `NEXT`, then for `TRACK` among located events. `FIRST` moves when the new event is the earliest. [src/anchors.ts](src/anchors.ts) then anchors an event without coordinates to its nearest fix, or lets a new fix take over the anchors of nearby events it is nearer to. A moved event is linked again with the same steps.
@@ -161,6 +161,6 @@ npm test --workspace services/graph-writer
 
 - [test/writer.int.test.ts](test/writer.int.test.ts), [test/splice.property.int.test.ts](test/splice.property.int.test.ts) and [test/revisions.int.test.ts](test/revisions.int.test.ts) need Docker for a Neo4j 5 container, or `WOS_GRAPH_URI`.
 - [test/schema.int.test.ts](test/schema.int.test.ts) writes the same events from six overlapping runs. It needs Docker too.
-- The property test inserts the same trip in order, reversed and in three shuffles, and checks that the `NEXT`, `TRACK` and `AT` edges match each time. It also delivers random new times as edits, shuffled with the events, and compares the chains with those of the trip captured at the final times. Run it after any change to the splice.
-- The revisions test compares a trip with edits, moves and deletes to one that never needed them, in several orders of arrival, and checks that a replay gives the same trip. A move is also delivered twice, interrupted before the ledger write, followed by a text edit and followed by a delete. For stays it delivers the fix, its delete and the stay in all six orders, interleaves the delete with a stay being stored, and replays with Flink stopped and running, with the graph kept or lost, and after the ledger was lost.
+- The property test inserts the same trip in order, reversed and in three shuffles, and checks that the `NEXT`, `TRACK` and `AT` edges match each time. It also delivers random new times as edits, shuffled with the events, and compares the chains with those of the trip captured at the final times. Each case is then replayed into the kept graph and checked again. Run it after any change to the splice.
+- The revisions test compares a trip with edits, moves and deletes to one that never needed them, in several orders of arrival, and checks that a replay gives the same trip, also into a kept graph with two late or moved events in one gap. A move is also delivered twice, interrupted before the ledger write, followed by a text edit and followed by a delete. For stays it delivers the fix, its delete and the stay in all six orders, interleaves the delete with a stay being stored, and replays with Flink stopped and running, with the graph kept or lost, and after the ledger was lost.
 - [src/labels.ts](src/labels.ts) must keep 100% branch coverage.

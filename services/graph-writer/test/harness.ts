@@ -2,7 +2,7 @@ import { execSync } from 'node:child_process'
 import { Neo4jContainer, type StartedNeo4jContainer } from '@testcontainers/neo4j'
 import { createGraphClient, createMemoryRevisionStore, newSeq, type Envelope, type GraphClient } from '@wos/shared'
 import { createMemoryWriterLedger } from '../src/ledger.js'
-import type { WriterPorts } from '../src/writer.js'
+import type { TripState, WriterPorts } from '../src/writer.js'
 
 export const dockerUp = (() => {
   try {
@@ -59,6 +59,23 @@ export async function startHarness(): Promise<Harness> {
       await container?.stop()
     },
   }
+}
+
+/**
+ * What `just replay --reset` does to the ledger before it sends a trip again:
+ * the graphed markers, the trip's chain positions and the counts go.
+ */
+export async function resetForReplay(
+  ports: ReturnType<Harness['makePorts']>,
+  tripId: string,
+): Promise<void> {
+  const state = await ports.ledger.getTripState(tripId)
+  ports.ledger.graphed.clear()
+  ports.ledger.counts.clear()
+  const kept = Object.entries(state ?? { tripId }).filter(
+    ([key]) => !/^(first|last)(Event|Geo)/.test(key),
+  )
+  ports.ledger.trips.set(tripId, Object.fromEntries(kept) as unknown as TripState)
 }
 
 let seqCounter = 0

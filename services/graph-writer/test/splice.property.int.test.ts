@@ -1,7 +1,15 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { canMove, haversineMeters, newSeq, type Envelope } from '@wos/shared'
 import { writeEnvelope } from '../src/writer.js'
-import { startHarness, eid, dockerUp, seededRandom, shuffled, type Harness } from './harness.js'
+import {
+  dockerUp,
+  eid,
+  resetForReplay,
+  seededRandom,
+  shuffled,
+  startHarness,
+  type Harness,
+} from './harness.js'
 
 const external = process.env.WOS_GRAPH_URI !== undefined
 
@@ -121,9 +129,10 @@ describe.skipIf(!dockerUp && !external)(
     it.each(orders)('$name', async ({ name, blueprint, events }) => {
       const tripId = `test-splice-${name.replace(/[^a-z0-9]+/gi, '-')}`
       const ports = h.makePorts()
-      for (const [index, event] of events.entries()) {
-        await writeEnvelope(toEnvelope(event, tripId, index), ports)
-      }
+      const received = events.map((event, index) => toEnvelope(event, tripId, index))
+      for (const env of received) await writeEnvelope(env, ports)
+      await expectChains(tripId, blueprint)
+      await replayIntoKeptGraph(ports, tripId, received)
       await expectChains(tripId, blueprint)
     })
 
@@ -171,11 +180,22 @@ describe.skipIf(!dockerUp && !external)(
       expect(final.filter((b, i) => b.atSec !== captured[i]!.atSec).length).toBeGreaterThanOrEqual(5)
       const ports = h.makePorts()
       const all = shuffled([...captured.map((b) => toEnvelope(b, tripId, 0)), ...edits], random)
-      for (const [index, env] of all.entries()) {
-        await writeEnvelope({ ...env, seq: newSeq(1_751_700_000_000 + index * 1000) }, ports)
-      }
+      const received = all.map((env, index) => ({ ...env, seq: newSeq(1_751_700_000_000 + index * 1000) }))
+      for (const env of received) await writeEnvelope(env, ports)
+      await expectChains(tripId, final)
+      await replayIntoKeptGraph(ports, tripId, received)
       await expectChains(tripId, final)
     })
+
+    /** `just replay --trip <id> --reset` with the graph kept: the same envelopes again, in receipt order. */
+    const replayIntoKeptGraph = async (
+      ports: ReturnType<Harness['makePorts']>,
+      tripId: string,
+      received: Envelope[],
+    ) => {
+      await resetForReplay(ports, tripId)
+      for (const env of received) await writeEnvelope(env, ports)
+    }
 
     const expectChains = async (tripId: string, blueprint: Blueprint[]) => {
       const { sorted, next: expectedNext, track: expectedTrack, at: expectedAt } = expectedFor(blueprint)
