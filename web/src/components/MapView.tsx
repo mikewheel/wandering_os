@@ -1,4 +1,4 @@
-import maplibregl, { type Map as MLMap } from 'maplibre-gl'
+import maplibregl, { type GeoJSONSource, type Map as MLMap } from 'maplibre-gl'
 import 'maplibre-gl/dist/maplibre-gl.css'
 import { useEffect, useRef, useState, type RefObject } from 'react'
 import { MAP_STYLE_KEY } from '../config'
@@ -9,8 +9,9 @@ import {
   flattenBuildings,
   styleOf,
 } from '../lib/basemap'
-import { ROUTE_COLOR, STAY_COLOR, typeColor, typeLabel } from '../lib/colors'
+import { ROUTE_COLOR, STAY_COLOR, typeColor } from '../lib/colors'
 import type { MapPort } from '../lib/mapPort'
+import { markerDiff, type ShownMarker } from '../lib/markerDiff'
 import type { Ev, LineString, Stay } from '../types'
 import { BasemapSwitcher } from './BasemapSwitcher'
 
@@ -18,12 +19,20 @@ import { BasemapSwitcher } from './BasemapSwitcher'
 // lives in lib/basemap — shared with the atlas homepage.
 export { OSM_RASTER_STYLE } from '../lib/basemap'
 
+const routeFeature = (route: LineString) => ({ type: 'Feature' as const, geometry: route, properties: {} })
+
+const stayPoints = (stays: Stay[]) => ({
+  type: 'FeatureCollection' as const,
+  features: stays.map((s) => ({
+    type: 'Feature' as const,
+    geometry: { type: 'Point' as const, coordinates: s.coords },
+    properties: { durationMin: s.durationMin },
+  })),
+})
+
 function addTripLayers(map: MLMap, route: LineString, stays: Stay[]): void {
   if (map.getSource('wos-route')) return
-  map.addSource('wos-route', {
-    type: 'geojson',
-    data: { type: 'Feature', geometry: route, properties: {} },
-  })
+  map.addSource('wos-route', { type: 'geojson', data: routeFeature(route) })
   map.addLayer({
     id: 'wos-route-line',
     type: 'line',
@@ -31,17 +40,7 @@ function addTripLayers(map: MLMap, route: LineString, stays: Stay[]): void {
     layout: { 'line-cap': 'round', 'line-join': 'round' },
     paint: { 'line-color': ROUTE_COLOR, 'line-opacity': 0.8, 'line-width': 3 },
   })
-  map.addSource('wos-stays', {
-    type: 'geojson',
-    data: {
-      type: 'FeatureCollection',
-      features: stays.map((s) => ({
-        type: 'Feature' as const,
-        geometry: { type: 'Point' as const, coordinates: s.coords },
-        properties: { durationMin: s.durationMin },
-      })),
-    },
-  })
+  map.addSource('wos-stays', { type: 'geojson', data: stayPoints(stays) })
   map.addLayer({
     id: 'wos-stays-circle',
     type: 'circle',
@@ -75,7 +74,10 @@ export interface MapViewProps {
 export function MapView({ route, stays, events, activeIndex, styleUrl, onMarkerClick, portRef }: MapViewProps) {
   const containerRef = useRef<HTMLDivElement>(null)
   const mapRef = useRef<MLMap | null>(null)
-  const markersRef = useRef(new Map<string, maplibregl.Marker>())
+  const markersRef = useRef(new Map<string, ShownMarker & { marker: maplibregl.Marker }>())
+  // The newest route and stays, for the trip layers a style swap re-adds.
+  const tripRef = useRef({ route, stays })
+  tripRef.current = { route, stays }
   const [failed, setFailed] = useState(false)
   const [basemap, setBasemap] = useState(() => basemapNameOf(styleUrl))
   const clickRef = useRef(onMarkerClick)
@@ -127,7 +129,7 @@ export function MapView({ route, stays, events, activeIndex, styleUrl, onMarkerC
     map.on('style.load', () => {
       styleLoaded = true
       flattenBuildings(map)
-      addTripLayers(map, route, stays)
+      addTripLayers(map, tripRef.current.route, tripRef.current.stays)
     })
     // Vector style unreachable (offline / blocked) → swap to raster once.
     map.on('error', () => {
@@ -156,52 +158,71 @@ export function MapView({ route, stays, events, activeIndex, styleUrl, onMarkerC
       mapRef.current = null
       map.remove()
     }
-    // The map is created once per trip mount; route/stays/style are fixed then.
+    // The map is created once per trip mount; the effects below follow the
+    // route, stays and events.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
+  // The route and the stays follow each fetch, so the line drops a deleted
+  // photo's point without a reload. Before the style loads there are no
+  // sources yet, and style.load adds them from tripRef.
+  useEffect(() => {
+    const map = mapRef.current
+    if (!map) return
+    ;(map.getSource('wos-route') as GeoJSONSource | undefined)?.setData(routeFeature(route))
+    ;(map.getSource('wos-stays') as GeoJSONSource | undefined)?.setData(stayPoints(stays))
+  }, [route, stays])
+
   // Markers: one DOM <button> per content event with coords, colored by type.
+  // markerDiff turns a new event list into adds, moves, relabels and removes.
   useEffect(() => {
     const map = mapRef.current
     if (!map) return
     const markers = markersRef.current
-    events.forEach((e, i) => {
-      const existing = markers.get(e.id)
-      if (existing) {
-        existing.getElement().dataset.index = String(i)
-        return
-      }
-      if (!e.coords) return
+    const diff = markerDiff(markers, events)
+    for (const id of diff.remove) {
+      markers.get(id)?.marker.remove()
+      markers.delete(id)
+    }
+    for (const { id, coords } of diff.move) {
+      const shown = markers.get(id)
+      if (!shown) continue
+      shown.marker.setLngLat(coords)
+      shown.coords = coords
+    }
+    for (const { id, label } of diff.relabel) {
+      const shown = markers.get(id)
+      if (!shown) continue
+      shown.marker.getElement().setAttribute('aria-label', label)
+      shown.label = label
+    }
+    for (const { event, label } of diff.add) {
+      const coords = event.coords
+      if (!coords) continue
       const el = document.createElement('button')
       el.type = 'button'
       el.className = 'wos-marker'
-      el.dataset.index = String(i)
-      el.dataset.type = e.type
-      el.style.setProperty('--marker-color', typeColor(e.type))
-      el.setAttribute(
-        'aria-label',
-        `${typeLabel(e.type)}${e.text ? `: ${e.text.slice(0, 80)}` : ''}`,
-      )
+      el.dataset.type = event.type
+      el.style.setProperty('--marker-color', typeColor(event.type))
+      el.setAttribute('aria-label', label)
       el.addEventListener('click', (ev) => {
         ev.stopPropagation()
         clickRef.current(Number(el.dataset.index))
       })
-      markers.set(e.id, new maplibregl.Marker({ element: el }).setLngLat(e.coords).addTo(map))
-    })
-    const ids = new Set(events.map((e) => e.id))
-    for (const [id, m] of markers) {
-      if (!ids.has(id)) {
-        m.remove()
-        markers.delete(id)
-      }
+      const marker = new maplibregl.Marker({ element: el }).setLngLat(coords).addTo(map)
+      markers.set(event.id, { marker, coords, label })
     }
+    events.forEach((e, i) => {
+      const shown = markers.get(e.id)
+      if (shown) shown.marker.getElement().dataset.index = String(i)
+    })
   }, [events])
 
   // Active marker ring + pulse.
   useEffect(() => {
     const activeId = events[activeIndex]?.id
-    for (const [id, m] of markersRef.current) {
-      m.getElement().classList.toggle('is-active', id === activeId)
+    for (const [id, { marker }] of markersRef.current) {
+      marker.getElement().classList.toggle('is-active', id === activeId)
     }
   }, [events, activeIndex])
 

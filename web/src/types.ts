@@ -69,7 +69,7 @@ export interface TripMeta {
   name: string
   startedAt: string
   endedAt: string | null
-  summary: string
+  summary: string | null
   status: 'live' | 'archived'
   stats: TripStats
 }

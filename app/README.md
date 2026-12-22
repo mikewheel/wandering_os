@@ -100,7 +100,8 @@ the event being changed.
 - Deleting a tracking session sends one `event_delete` per fix, in batches of 20.
 
 [EventRevisions.swift](BasicEventProducer/Models/EventRevisions.swift) holds these rules and mirrors
-[revisions.ts](../services/shared/src/revisions.ts). Change both together.
+[revisions.ts](../services/shared/src/revisions.ts), as the website's owner mode does in
+[ownerRules.ts](../web/src/lib/ownerRules.ts). Change all three together.
 
 ### Pausing and ending a trip
 
