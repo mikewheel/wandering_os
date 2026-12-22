@@ -96,10 +96,10 @@ export interface AssetStore {
    * Publishes a cleaned copy of a voice note or video (media.ts) beside the
    * photos, with a video's cover art as its poster. `null` means the event
    * publishes without its file, and a copy another pipeline version stored
-   * is deleted unless it changed since it was read; a failed read or delete
-   * of that copy rejects. A file the cleaner refuses is recorded on its
-   * original, and later publishes return `null` without reading it. A store
-   * without this method publishes no media.
+   * is deleted unless its bytes changed since it was read; a failed read or
+   * delete of that copy rejects. A file the cleaner refuses is recorded on
+   * its original, and later publishes return `null` without reading it. A
+   * store without this method publishes no media.
    */
   publishMedia?(
     pageDir: string,
@@ -181,10 +181,10 @@ const IMMUTABLE = 'public, max-age=31536000, immutable'
 const REFUSED_TAG = 'wos-media-refused'
 
 /**
- * The errors S3 answers a conditional delete with when the object changed
- * since it was read (412), when a write or delete of it finished during the
- * delete (409), or when it is gone (404, `NotFound` when the answer has no
- * body).
+ * The errors S3 answers a conditional delete with when the object's bytes
+ * changed since it was read (412), when a write or delete of it finished
+ * during the delete (409), or when it is gone (404, `NotFound` when the
+ * answer has no body).
  */
 const CHANGED_SINCE_READ = new Set([
   'PreconditionFailed',
@@ -232,6 +232,10 @@ export function createS3AssetStore(config: S3AssetStoreConfig): AssetStore {
     h,
   })
 
+  /** The keys of the two JPEGs of a video's poster. */
+  const posterKeysFor = (pageDir: string, eventId: string): string[] =>
+    [srcFor(eventId), thumbFor(eventId)].map((src) => assetKeyFor(pageDir, src))
+
   /** An object in the web bucket, `null` when there is none. Any other failed read rejects. */
   const webObject = async (key: string): Promise<WebObject | null> => {
     try {
@@ -246,12 +250,14 @@ export function createS3AssetStore(config: S3AssetStoreConfig): AssetStore {
 
   /**
    * What an earlier publish stored for an event, read from the media object's
-   * metadata. `files` is set when this pipeline version wrote it: one
-   * original and one version give the same bytes, so both publishers reuse
-   * them, and raising `MEDIA_PIPELINE_VERSION` or deleting the object
-   * publishes the file again. `stale` marks an object from another version,
-   * or one whose metadata cannot be parsed. A missing object is neither, and
-   * a read that fails for another reason rejects.
+   * metadata. `files` is set when this pipeline version wrote it, and wrote
+   * both JPEGs of the poster a video's object names: one original and one
+   * version give the same bytes, so both publishers reuse them, and raising
+   * `MEDIA_PIPELINE_VERSION` or deleting the object publishes the file
+   * again. `stale` marks an object from another version, one whose metadata
+   * cannot be parsed, or a video whose poster JPEGs are not both from this
+   * version. A missing object is neither, and a read that fails for another
+   * reason rejects.
    */
   const storedMedia = async (
     pageDir: string,
@@ -272,15 +278,26 @@ export function createS3AssetStore(config: S3AssetStoreConfig): AssetStore {
     if (!media.success) return { files: null, stale: true, etag }
     const pw = Number(metadata.pw)
     const ph = Number(metadata.ph)
-    const poster = pw > 0 && ph > 0 ? posterFor(eventId, pw, ph) : null
-    return { files: { media: media.data, poster }, stale: false, etag }
+    if (!(pw > 0 && ph > 0)) return { files: { media: media.data, poster: null }, stale: false, etag }
+    // A removal of another version's poster can delete this version's JPEGs
+    // after the video was stored (`deleteIfUnchanged`).
+    const jpegs = await Promise.all(posterKeysFor(pageDir, eventId).map((key) => webObject(key)))
+    if (jpegs.some((jpeg) => jpeg?.metadata.v !== MEDIA_PIPELINE_VERSION)) {
+      return { files: null, stale: true, etag }
+    }
+    return { files: { media: media.data, poster: posterFor(eventId, pw, ph) }, stale: false, etag }
   }
 
   /**
    * Deletes an object of the web bucket if it still has `etag`, the ETag of
-   * the read that found it stale, and says whether it did. An object that
-   * changed since that read, is being written or is gone stays as it is
-   * (`CHANGED_SINCE_READ`). Any other failed delete throws.
+   * the read that found it stale, and says whether it did. An object whose
+   * bytes changed since that read, that is being written or that is gone
+   * stays as it is (`CHANGED_SINCE_READ`). Any other failed delete throws.
+   *
+   * The ETag is a hash of the bytes alone, so a copy of this version stored
+   * since the read with the bytes of the stale one is deleted. The next
+   * publish stores it again: it finds the media object missing, or the
+   * video's poster incomplete (`storedMedia`).
    */
   const deleteIfUnchanged = async (key: string, etag: string | undefined): Promise<boolean> => {
     try {
@@ -296,14 +313,13 @@ export function createS3AssetStore(config: S3AssetStoreConfig): AssetStore {
 
   /**
    * Deletes each poster JPEG of a video that another pipeline version put,
-   * read just before its delete, and returns the keys it deleted. A JPEG this
-   * version put stays: another publisher of this version puts the poster
-   * before its video, and may put it between the read and the delete. A
-   * failed read or delete throws.
+   * read just before its delete, and returns the keys it deleted. A JPEG that
+   * this read finds from this version stays: another publisher of this
+   * version puts the poster before its video. A failed read or delete throws.
    */
   const removeStalePoster = async (pageDir: string, eventId: string): Promise<string[]> => {
     const removed: string[] = []
-    for (const key of [srcFor(eventId), thumbFor(eventId)].map((src) => assetKeyFor(pageDir, src))) {
+    for (const key of posterKeysFor(pageDir, eventId)) {
       const object = await webObject(key)
       if (object === null || object.metadata.v === MEDIA_PIPELINE_VERSION) continue
       if (await deleteIfUnchanged(key, object.etag)) removed.push(key)
@@ -314,15 +330,14 @@ export function createS3AssetStore(config: S3AssetStoreConfig): AssetStore {
   /**
    * Deletes the files another pipeline version stored for an event: a
    * video's poster (`removeStalePoster`), then the media object if it is
-   * still stale when read just before its delete. Another publisher of this
-   * version may have replaced it since this one first read it, or between
-   * that read and the delete. That copy stays, and the media object is read
-   * again after a delete that found it changed. The media object goes last
-   * because its version marks a complete set, so a removal cut short leaves
-   * it stale and the next publish finishes the removal. Returns the files of
-   * a media object that this version wrote. A failed read, or a delete that
-   * fails for another reason than a change, throws, so the publish fails
-   * instead of leaving a stale file public.
+   * still stale when read just before its delete. A whole copy that another
+   * publisher of this version stored in the meantime stays and is returned.
+   * When the delete finds the object's bytes changed since that read, the
+   * object is read again. The media object goes last because its version
+   * marks a complete set, so a removal cut short leaves it stale and the
+   * next publish finishes the removal. A failed read, or a delete that fails
+   * for another reason than a change, throws, so the publish fails instead
+   * of leaving a stale file public.
    */
   const removeStale = async (
     pageDir: string,
