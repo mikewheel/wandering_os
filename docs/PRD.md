@@ -748,6 +748,7 @@ Steady-month scenarios, default lean config (**Aura Pro 1 GB + Confluent Basic +
 | Confluent Basic (no base price; throughput ~$0.014–0.05/GB + storage ~$0.08/GB-mo post-3× replication) | ~$1–5 | ~$2–8 (three consumer groups re-read everything; the graph-writer writes each record again to `wos.graphed.v1`) |
 | Flink (MSF): $0.11/KPU-hr × 2-KPU min, per-second billing | ~$5.30/live-day | same |
 | API GW + λ + DynamoDB + S3 (includes the 30-minute dependency check) | < $4 | ~$5–10 (MCP invocations, ledger reads) |
+| Pending-rebuild schedule (WosWebStack): EventBridge rule → live-publisher every minute, ~43,800 runs/month, one ledger query each when nothing is pending | ~$0.15 (~$0.01 inside the Lambda free tier) | ~$0.15 — set by the clock, independent of viewers |
 | CloudFront + AWS egress | ~$0 (inside free tiers) | ~$1–5 (presigned S3 image pulls by agents — see 16.5) |
 | Route 53 hosted zone (WosDnsStack; ACM certs free) | ~$0.50 | ~$0.50 |
 | WAF web ACL + `/mcp` rate rule (WosWebStack) | ~$6 | ~$6 (+$0.60/M req) |
