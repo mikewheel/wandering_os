@@ -60,7 +60,8 @@ Through the `cdk-*` roles, anyone who can run a workflow on `main` can change an
 
 | Role | Reads | Writes |
 |---|---|---|
-| ProduceFn | Token hashes, `ConfluentSecret`, ledger | Assets bucket, ledger |
+| ProduceFn | Token hashes, `ConfluentSecret`, ledger, assets bucket | Assets bucket, ledger |
+| UploadsFn | Token hashes | `uploads/*` in the assets bucket, through the upload links it signs |
 | ConsumeFn | Token hashes, inbox table | |
 | ZonesFn | Token hashes, zones table | Zones table |
 | TripsFn | Token hashes, ledger, `trips/index.json`, `atlas/data.json` | Ledger, those two files, `trips/*` in the blog bucket (delete), CloudFront invalidations. Invokes PublisherFn. |
@@ -133,6 +134,7 @@ A token in a URL can end up in request logs and shell history, so use the header
 | MCP Lambda Function URL | Returns 403 without the `x-origin-verify` header that CloudFront adds |
 | `https://api.travel.michaelwheeler.ai/v1/health` | Returns only the build id and the time |
 | Other API routes | Owner token |
+| Upload links, on the assets bucket's S3 address | Issued to the owner token. Each writes one key under `uploads/`, with one content type and one exact length, for an hour |
 
 Friends and anonymous visitors never receive:
 
@@ -152,6 +154,7 @@ Friends and anonymous visitors never receive:
 | Leaked Confluent key | Held in Secrets Manager and readable by few roles | The holder skips token checks: they can write events that every consumer trusts, and read retained ones. Kafka is reached over the public internet, so the key is its only protection. |
 | Hostile MCP client | Write clauses are rejected by a filter and by the database's read transaction. `LIMIT 200` is added, queries stop after 10 seconds, and results are filtered. | The client can read everything public, and use Lambda and AuraDB capacity within the WAF limit |
 | Replayed upload | TLS, and event ids are idempotent, so an exact replay changes nothing | A captured request contains the token, which can be used for new events until it is revoked |
+| Leaked upload link | A link writes one key under `uploads/` for one hour, and S3 refuses a body of another size or type. Files under `assets/` are outside its reach. The API attaches the staged file only when an event posted with the owner token names it, and keeps the first file it attached | Until the event is posted, the holder can replace the staged file with another of the same size and type |
 | Compromised repository | Deploys need a dispatch on `main`, and other branches and forks cannot assume the role | Someone who can push to `main` and run workflows controls the account |
 
 ## 5. Limits

@@ -16,7 +16,8 @@ CloudFormation adds a random suffix to each log group name, so search by prefix.
 
 | Component | Log group prefix | Messages to look for |
 |---|---|---|
-| `produce` | `WosApiStack-ProduceLogs` | `accepted`, `batch accepted`, `produce failed` |
+| `produce` | `WosApiStack-ProduceLogs` | `accepted`, `batch accepted`, `attachment promoted`, `attachment upload missing`, `staged upload not deleted`, `produce failed` |
+| `uploads` | `WosApiStack-UploadsLogs` | `upload link issued`, `uploads failed` |
 | `consume` | `WosApiStack-ConsumeLogs` | `consume failed` |
 | `zones` | `WosApiStack-ZonesLogs` | `zones replaced`, `zones failed` |
 | `trips` | `WosApiStack-TripsLogs` | `publish triggered`, `publish debounced`, `hidden`, `trips failed` |
@@ -136,9 +137,18 @@ aws lambda invoke --function-name "$FN" /dev/stdout
 
 ### Uploads from the phone fail
 
-1. Read **Last error** on the event in the app's Outbox. 401 or 403 means the token is wrong or revoked, and 413 means the attachment exceeds 4 MB.
+1. Read **Last error** on the event in the app's Outbox.
+
+   | Status | Meaning |
+   |---|---|
+   | 401, 403 | The token is wrong or revoked |
+   | 413 | A file part over 4 MB, or an upload over the cap for its type: 250 MB, or 50 MB for an image |
+   | 415 | An upload of a content type the API does not accept |
+   | 409 with `upload_missing` | The event names an upload that is not in the bucket. The upload never finished, or it waited under `uploads/` for more than 7 days. Uploading the file again through a new link clears it |
+
 2. Call `/v1/health` and read `dependencies`.
-3. Look for `produce failed` in the `produce` log. Its `err` field names the failing dependency: Kafka, S3 or DynamoDB.
+3. Look for `produce failed` in the `produce` log, or `uploads failed` in the `uploads` log. The `err` field names the failing dependency: Kafka, S3, DynamoDB or SSM.
+4. For an attachment sent through an upload link, follow its event id through both logs: `upload link issued`, then `attachment promoted` once the file is at its permanent key. `attachment upload missing` is the 409 above. `staged upload not deleted` is harmless, because the lifecycle rule removes the leftover copy.
 
 ### Events are accepted but go no further
 
