@@ -47,7 +47,8 @@ just diagrams <name>    # docs/diagrams/src/<name>.mmd to docs/diagrams/<name>.s
 just diagrams           # every diagram
 ```
 
-- Renders are reproducible: an unchanged source renders to the same bytes, so after a render `git status` lists only the SVGs whose sources changed. Commit each source with its SVG.
+- Render on a Mac, where renders are reproducible: an unchanged source renders to the same bytes, so after a render `git status` lists only the SVGs whose sources changed. Commit each source with its SVG.
+- Mermaid sizes text with the machine's fonts, and the diagrams ask for Trebuchet MS, which macOS ships. A render on Linux lays the diagrams out differently because of its fonts, so commit only SVGs rendered on a Mac.
 - [`just diagrams`](../../tools/README.md#diagrams) pins every package that shapes the output and the icon set, seeds the frames Mermaid draws behind icons, and renames the random ids Iconify gives each icon.
 - The logos come from the [Iconify "logos" set](https://icon-sets.iconify.design/logos/). GitHub's own Mermaid rendering can't load it, so the docs embed the rendered SVGs.
 - The comment at the top of each `.mmd` file names its Lucid page. Change both copies together.

@@ -18,7 +18,8 @@ just diagrams --out <folder> [<f> ...]   # writes the SVGs to another folder
 ```
 
 ## Gotchas
-- Renders are reproducible: an unchanged source renders to the same bytes. After `just diagrams`, `git status` lists only the SVGs whose sources changed. Any other SVG that changes was out of date with its source.
+- Render on a Mac, where an unchanged source renders to the same bytes: after `just diagrams`, `git status` lists only the SVGs whose sources changed, and any other SVG that changes was out of date with its source.
+- Mermaid sizes text with the fonts of the machine it runs on, and the diagrams ask for Trebuchet MS, which macOS ships. On Linux, in a cloud session for example, the diagrams come out laid out differently, and those changes come from the fonts. Commit no SVG rendered there.
 - Render with `just diagrams` only. [tools/src/diagrams.ts](../../../tools/src/diagrams.ts) pins mmdc, Mermaid, the ELK layout, Puppeteer and the icon set, seeds the frames behind icons and renames Iconify's random ids. Other versions can fail to load the icons or move the layout, and a hand-run `mmdc` draws new frame paths and ids on every run.
 - A diagram with an icon drawn as a question mark stops the run. Check the icon name, and that unpkg.com can be reached.
 - When a merge conflicts in an SVG, resolve the `.mmd` sources, run `just diagrams` and commit its SVGs, in place of merging SVG text.

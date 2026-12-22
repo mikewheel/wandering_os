@@ -206,7 +206,7 @@ Prints the last 30 days of AWS cost by stack, the account total, links to the Co
 
 ## diagrams
 
-Renders the Mermaid sources in [docs/diagrams/src](../docs/diagrams/src) to SVGs of the same name in [docs/diagrams](../docs/diagrams/README.md), where other docs embed them by path. An unchanged source renders to the same bytes, so `git status` after a render lists only the SVGs whose sources changed.
+Renders the Mermaid sources in [docs/diagrams/src](../docs/diagrams/src) to SVGs of the same name in [docs/diagrams](../docs/diagrams/README.md), where other docs embed them by path. On a Mac an unchanged source renders to the same bytes, so `git status` after a render lists only the SVGs whose sources changed.
 
 ```sh
 just diagrams                        # every diagram
@@ -223,7 +223,7 @@ just diagrams --out /tmp/renders     # writes the SVGs to another folder
 - The icons come from a fixed version of the Iconify `logos` set, which each render fetches from unpkg.com. A diagram with an icon that did not load, which Mermaid draws as a question mark, stops the run.
 - Mermaid draws a frame behind each icon with rough.js, which places the frame's curve points at random unless it has a seed. The Mermaid config sets one, `handDrawnSeed`. A diagram's own `%%{init}%%` line adds to that config.
 - Iconify names the ids inside each icon, such as its gradients, after the clock and a random number. The tool renames them `icon-1`, `icon-2` and so on, in order of first appearance, together with every reference to them.
-- Mermaid measures text with the fonts installed on the machine, so a render on another operating system can lay a diagram out differently.
+- Mermaid measures text with the fonts installed on the machine, and the diagrams ask for Trebuchet MS, which macOS ships. A render on another operating system lays the diagrams out differently, so the committed SVGs come from a Mac.
 - To move to newer versions, change `RENDERER` and `ICON_SET` in [src/diagrams.ts](src/diagrams.ts), render every diagram, and commit the SVGs with the change.
 
 ## flash
