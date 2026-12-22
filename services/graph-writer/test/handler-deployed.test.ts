@@ -68,6 +68,36 @@ afterEach(() => {
 })
 
 describe('the deployed graph-writer handler', () => {
+  it('on a cold start forwards a trip_delete before it creates the uniqueness rules or writes', async () => {
+    vi.resetModules()
+    const { handler: cold } = await import('../src/handler.js')
+    const { ensureGraphRules } = await import('../src/schema.js')
+    const order: string[] = []
+    vi.mocked(ensureGraphRules).mockImplementation(async () => {
+      order.push('rules')
+    })
+    producer.send.mockImplementation(async (record: unknown) => {
+      order.push(`send ${(record as { topic: string }).topic}`)
+      return []
+    })
+    const transaction = vi.spyOn(graph, 'transaction').mockImplementation(async () => {
+      order.push('graph')
+      throw new Error('ServiceUnavailable: no routing servers available')
+    })
+    const tripDelete: Envelope = {
+      ...ask,
+      eventId: '0197d2a6-0000-4000-8000-000000000301',
+      type: 'trip_delete',
+      tripId: 'test-takedown',
+      text: null,
+    }
+
+    await expect(cold(esmEvent(tripDelete, {}))).rejects.toThrow('ServiceUnavailable')
+    expect(order).toEqual(['send wos.graphed.v1', 'rules', 'graph'])
+    transaction.mockRestore()
+    producer.send.mockReset()
+  })
+
   it('sends the bot job and the forwarded record with the request id header of the @bot note', async () => {
     await handler(esmEvent(ask, { [REQUEST_ID_HEADER]: REQUEST_ID }))
 

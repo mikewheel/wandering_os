@@ -6,7 +6,7 @@ A Lambda function that turns the event stream into a graph of trips, days and ev
 
 ## Entry point
 
-`handler` in [src/handler.ts](src/handler.ts) decodes a Kafka batch and calls `writeEnvelope` in [src/writer.ts](src/writer.ts) for each record.
+`handler` in [src/handler.ts](src/handler.ts) decodes a Kafka batch, forwards its `trip_delete` records to the live-publisher, and calls `writeEnvelope` in [src/writer.ts](src/writer.ts) for each record.
 
 | | |
 |---|---|
@@ -15,7 +15,7 @@ A Lambda function that turns the event stream into a graph of trips, days and ev
 | Reads and writes | Graph database, through [shared/src/graph.ts](../shared/src/graph.ts) |
 | Reads and writes | Ledger table: `graphedAt` per event; per trip its window, its hold from `trip_start` (`publishWhileLive: false`), the tombstone of a deleted trip, chain pointers and label counts ([src/ledger.ts](src/ledger.ts)); edits and deletes per target; reads the capture time and `located` flag of an event's `EV#` row, and fills in `located` on a row from before the API recorded it |
 | Produces | `wos.bot.jobs.v1`, the original envelope of each `@bot` event |
-| Produces | `wos.graphed.v1`, every record of the batch once handled, unchanged |
+| Produces | `wos.graphed.v1`, every record of the batch once handled, unchanged; a `trip_delete` before the batch is written |
 | On failure | Batch metadata to the SQS queue `wos-events-dlt` |
 
 ## Graph model
@@ -116,7 +116,13 @@ A `trip_delete` removes its whole trip ([services/shared](../shared/README.md#de
 
 The `:Trip` node goes last. A crash part way then leaves each remaining event attached to its trip, where the trip's tombstone hides it, and the redelivery removes the rest. An event without its trip would read as an untripped capture to the publishers and MCP.
 
-The `trip_delete` is forwarded to the live-publisher, which takes the page down, only after these steps. While the graph is unreachable the record is retried and then goes to the dead-letter queue, so the trip stays in the graph and its page stays up. `DELETE /v1/trips/<id>` takes the page down without the graph, and once the graph is back a replay that covers the `trip_delete` ([GETTING_STARTED.md](../../docs/GETTING_STARTED.md) §18.5) removes the trip and its page.
+The handler forwards the `trip_delete` to the live-publisher before these steps, before it writes any record of the batch, and stores the trip's tombstone first. The live-publisher's takedown reads only the ledger, so the page comes down while the graph is unreachable:
+
+| While the graph is unreachable | Result |
+|---|---|
+| Each delivery of the batch | Stores the tombstone, forwards the `trip_delete` and logs `trip_delete forwarded`, then fails on the first graph write and is retried |
+| Each repeated forward | The live-publisher's takedown finds nothing left, and CloudFront answers its invalidation with the one it made for the same reference ([live-publisher](../live-publisher/README.md#duplicates-and-cost)) |
+| The retries end | The batch goes to the dead-letter queue. The trip stays in the graph, where its tombstone withholds it from MCP and the publishers, until a replay that covers the `trip_delete` ([GETTING_STARTED.md](../../docs/GETTING_STARTED.md) §18.5) removes it |
 
 Every event of a deleted trip handled afterwards, edits, deletes and stays included, is marked graphed and returns `ignored`. The writer reads the trip's ledger row once per event of a trip, strongly consistent, and checks `deletedAt` before anything else. A stay arrives through the other trigger and can be stored while the trip is removed, which brings the `:Trip` node back. After its write commits, the stay reads the row again; on a tombstone it removes itself and the trip and returns `ignored`. A stay that finds the tombstone on its first read runs the same removal, since an earlier delivery of it may have been stored and stopped before the removal finished.
 
@@ -130,18 +136,21 @@ The trip id is the Kafka message key, so one trip has one writer at a time. That
 
 After a batch, the handler produces every record it handled to `wos.graphed.v1` with its key, value and headers unchanged, plus a `wos-source-topic` header. Duplicates and `live_stats.v1` records are included. The live-publisher reads only that topic, so it never renders a page from a graph that lacks the event, and a trip's `trip_end` reaches it after the trip's earlier events.
 
+A `trip_delete` goes first instead: before the batch is written, the handler stores its tombstone and forwards it, and leaves it out of the forward after the batch. It renders nothing, and the takedown it triggers reads only the ledger ([Deleted trips](#deleted-trips)).
+
 | Failure | Handling |
 |---|---|
 | A record fails | The records before it are forwarded, then the error is rethrown and the ESM retries the batch |
 | The forward fails | The handler throws and the ESM retries. Records already in the graph come back as `duplicate` and are forwarded again |
+| The tombstone or the forward of a `trip_delete` fails | The handler throws before it writes anything, and the ESM retries the batch |
 
 ## Logs and the request id
 
-The handler logs a `batch` line with every event id before it writes, a `processed` line per event with its `outcome` and `tookMs`, and `record failed` with the record's offset before it rethrows. A delete that takes bot replies along logs `replies removed`, and one that takes stays along logs `stays removed`. A bot job carries the `wos-request-id` header of the `@bot` event's record, so the responder's lines name the same produce request. [OBSERVABILITY.md](../../docs/OBSERVABILITY.md#following-one-event) lists the fields.
+The handler logs a `batch` line with every event id before it writes, `trip_delete forwarded` for each `trip_delete` it forwards ahead of the batch, a `processed` line per event with its `outcome` and `tookMs`, and `record failed` with the record's offset before it rethrows. A delete that takes bot replies along logs `replies removed`, and one that takes stays along logs `stays removed`. A bot job carries the `wos-request-id` header of the `@bot` event's record, so the responder's lines name the same produce request. [OBSERVABILITY.md](../../docs/OBSERVABILITY.md#following-one-event) lists the fields.
 
 ## Idempotency
 
-`writeEnvelope` returns `duplicate` when the event's ledger row already has `graphedAt`, and sets it after a successful write. Three crash cases have their own handling:
+`writeEnvelope` returns `duplicate` when the event's ledger row already has `graphedAt`, and sets it after a successful write. These crash cases have their own handling:
 
 | Crash point | Handling |
 |---|---|
@@ -149,10 +158,12 @@ The handler logs a `batch` line with every event id before it writes, a `process
 | Around the bot job | The job is produced before `graphedAt` is set, so a redelivery repeats the job. The responder deduplicates it |
 | During an edit, move or delete | Every step can be repeated, and the pointers are computed from the graph. A question's replies are removed before the question, whose edges find them. A move unlinks and links the node on every run, so a redelivery ends in the same graph, also after a move that stopped between two statements on Neptune. The events anchored to a moved fix keep that anchor until each has taken the nearest other fix |
 | After a stay is stored, before its second read of the revisions | On redelivery the stay finds the `fixT` before the write and removes its own node |
+| After a reply is stored, before its second read of its question's revision | On redelivery the reply finds the question's delete before the write and removes its own node |
+| After a `trip_delete` is forwarded, before the trip is removed | The redelivery forwards it again, and the live-publisher's takedown finds nothing left |
 | Part way through removing a deleted trip | The tombstone is already recorded, so the trip's events are ignored meanwhile. The redelivery removes what is left |
 | After a stay of a deleted trip is stored, before its removal finishes | On redelivery the stay finds the tombstone on its first read and removes itself and the `:Trip` node it brought back |
 
-On AuraDB, [src/schema.ts](src/schema.ts) creates a uniqueness rule for events, trips and days when the Lambda starts. Overlapping runs then can't store a node twice, and lookups by id use an index. If the log says `uniqueness rule not created`, the graph already holds duplicates: clear it and replay.
+On AuraDB, [src/schema.ts](src/schema.ts) creates a uniqueness rule for events, trips and days before the first write of each Lambda container, after the batch's `trip_delete` records are forwarded. Overlapping runs then can't store a node twice, and lookups by id use an index. If the log says `uniqueness rule not created`, the graph already holds duplicates: clear it and replay.
 
 Setting `graphedAt` requires the row to exist. If the row has been deleted, the stamp is dropped and logged.
 
@@ -200,7 +211,9 @@ npm test --workspace services/graph-writer
 - [test/schema.int.test.ts](test/schema.int.test.ts) writes the same events from six overlapping runs. It needs Docker too.
 - The property test inserts the same trip in order, reversed and in three shuffles, and checks that the `NEXT`, `TRACK` and `AT` edges match each time. It also delivers random new times as edits, shuffled with the events or after all of them, and compares the chains with those of the trip captured at the final times. Each case is then replayed into the kept graph and checked again. Run it after any change to the splice.
 - The revisions test compares a trip with edits, moves and deletes to one that never needed them, in several orders of arrival, and checks that a replay gives the same trip, also into a kept graph with two late or moved events in one gap. A move is also delivered twice, interrupted before the ledger write, cut short after each of its statements with every statement committed on its own, followed by a text edit and followed by a delete, and a moved fix hands the events anchored to it to the nearest fix. For stays it delivers the fix, its delete and the stay in all six orders, interleaves the delete with a stay being stored, and replays with Flink stopped and running, with the graph kept or lost, and after the ledger was lost.
-- [test/handler-deployed.test.ts](test/handler-deployed.test.ts) runs the deployed handler with its own dependencies, with a stand-in graph and Kafka producer, and checks that the bot job and the forwarded record keep the `wos-request-id` header.
+- [test/handler.test.ts](test/handler.test.ts) forwards a `trip_delete` with its tombstone before any record of the batch is written, also on every retry of a batch that a graph refusing every call fails.
+- [test/handler-deployed.test.ts](test/handler-deployed.test.ts) runs the deployed handler with its own dependencies, with a stand-in graph and Kafka producer, and checks that the bot job and the forwarded record keep the `wos-request-id` header, and that a cold start forwards a `trip_delete` before it creates the uniqueness rules.
+- [live-publisher/test/trip-delete-graph-down.test.ts](../live-publisher/test/trip-delete-graph-down.test.ts) feeds what this handler forwards while the graph is unreachable to the live-publisher, which takes the page down with one CloudFront invalidation.
 - [test/replies.int.test.ts](test/replies.int.test.ts) compares a trip whose `@bot` question was deleted with one where it was never asked: the reply before the delete, after it, both after the delete, and late uploads in three shuffles. It also delivers the delete and the reply twice, crashes between removing the reply and the question, replays with `--reset` over a reply an older version left, and races an untripped reply against its question's delete.
 - The trip-delete test removes a trip of 2,500 events in batches, crashes between two batches and after the removal, delivers the trip's events and stays after the delete, interleaves the delete with a stay being stored, and replays with the graph kept, lost or restored from before the delete, and with the ledger kept or lost.
 - [src/labels.ts](src/labels.ts) must keep 100% branch coverage.
