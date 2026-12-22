@@ -117,6 +117,29 @@ describe('stray sources (untripped events, PUBLISHED_EVENT_TYPES only)', () => {
     expect((queries[0]!.params as { types: string[] }).types).not.toContain('llm_exchange')
   })
 
+  it('both sources name the question a stray reply answers, so a delete of the question takes it along', async () => {
+    const reply = { id: eid(9), type: 'bot_reply', createdAt: at(90), text: 'On the pier.', lat: null, lon: null, s3Key: null }
+    let cypher = ''
+    const graph: GraphClient = {
+      read: async (query) => {
+        cypher = query
+        return [{ ...reply, replyTo: eid(8) }]
+      },
+      transaction: async () => {
+        throw new Error('read-only')
+      },
+      close: async () => {},
+    }
+    const [fromGraph] = await createGraphStraySource(graph).loadStrays()
+    expect(cypher).toContain('REPLIES_TO')
+    expect(fromGraph).toMatchObject({ id: eid(9), replyTo: eid(8) })
+
+    const [fromArchive] = strayEventsFromEnvelopes([
+      makeEnvelope({ eventId: eid(9), type: 'bot_reply', tripId: null, text: 'On the pier.', createdAt: at(90), meta: { replyTo: eid(8) } }),
+    ])
+    expect(fromArchive).toMatchObject({ id: eid(9), replyTo: eid(8) })
+  })
+
   it('both sources keep untripped videos now that video is a published type', async () => {
     const rows = strayEventsFromEnvelopes([
       makeEnvelope({

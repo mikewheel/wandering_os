@@ -165,4 +165,43 @@ describe('edits and deletes on the live path', () => {
       { path: `/trips/${TRIP}/assets/${eid(6)}*`, reference: `delete-${eid(6)}` },
     ])
   })
+
+  describe('a deleted question to @bot', () => {
+    const asking = (tripId: string | null) => [
+      makeEnvelope({ eventId: eid(30), type: 'note', tripId, text: '@bot what is this?', createdAt: at(40) }),
+      makeEnvelope({
+        eventId: eid(31), type: 'bot_reply', tripId, text: 'A gull.', createdAt: at(41),
+        meta: { replyTo: eid(30) },
+      }),
+    ]
+
+    it('takes its reply off the page with it while the graph still holds both', async () => {
+      const [question, reply] = asking(TRIP)
+      const world = fakeWorld({ store: [...seed(), question!, reply!] })
+      const handler = createLivePublisherHandler(world.deps)
+      await handler(esmEvent([{ value: reply }]))
+      expect(textsOf(world.dataWrites(TRIP).at(-1))).toEqual(['Maine', 'keep', 'gone', '@bot what is this?', 'A gull.'])
+      world.clock.advanceSec(1)
+
+      const removal = revision(32, 'event_delete', eid(30), TRIP)
+      await world.revisions.record(removal)
+      await handler(esmEvent([{ value: removal }]))
+      expect(textsOf(world.dataWrites(TRIP).at(-1))).toEqual(['Maine', 'keep', 'gone'])
+    })
+
+    it('takes an untripped reply off the atlas with it', async () => {
+      const [question, reply] = asking(null)
+      const world = fakeWorld({ store: [...seed(), question!, reply!] })
+      const handler = createLivePublisherHandler(world.deps)
+      await handler(esmEvent([{ value: reply }]))
+      world.clock.advanceSec(1)
+
+      const removal = revision(33, 'event_delete', eid(30), null)
+      await world.revisions.record(removal)
+      await handler(esmEvent([{ value: removal }]))
+      expect(world.writer.files.get('atlas/data.json')).toMatchObject({
+        strays: [expect.objectContaining({ eventId: eid(4) })],
+      })
+    })
+  })
 })

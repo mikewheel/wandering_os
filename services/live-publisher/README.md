@@ -32,7 +32,7 @@ The ledger row `TRIP#<id>` / `PUBLISH` is the trip's marker ([markers.ts](src/ma
 | The trip was rebuilt within the last 45 seconds | Skip the rebuild and mark the trip pending |
 | The batch has a `trip_start` or `trip_end` | Rebuild now |
 | The batch has a `trip_end` | Publish with status `archived` and the end time from the event. The marker keeps the end time for later rebuilds |
-| The batch has an `event_edit` or `event_delete` | Rebuild now. After a delete, also clear the event's files from CloudFront, which caches them for a year: a photo, a voice note, or a video and its poster |
+| The batch has an `event_edit` or `event_delete` | Rebuild now. After a delete, also clear the event's files from CloudFront, which caches them for a year: a photo, a voice note, or a video and its poster. The delete of a question to `@bot` takes its replies off the page too, also while the graph still holds them |
 | The batch has a `stay` | Rebuild now with that stay added. Flink closes the last one when it sees `trip_end`, so it arrives seconds after the final page. The graph-writer forwards the stays it drops too, so `publishTrip` leaves out a stay around a deleted event with coordinates |
 | The batch has a `trip_delete` | Rebuild now. The graph-writer has recorded the trip's tombstone, which withholds the trip as `deleted`, so `publishTrip` deletes `trips/<id>/*` and removes the trip from `trips/index.json` and `atlas/data.json`. Then one invalidation of `/trips/<id>/*` with the reference `trip-delete-<tripId>` clears the trip's files from CloudFront |
 | The trip is hidden, held until it ends, or deleted | `publishTrip` deletes leftover files and writes nothing; the marker is still updated. The log line gives the reason, `hidden`, `held` or `deleted` |
@@ -151,6 +151,6 @@ npm test --workspace services/live-publisher
 | [test/atlas.test.ts](test/atlas.test.ts) | Events outside a trip |
 | [test/hidden.test.ts](test/hidden.test.ts) | Taken-down trips |
 | [test/held.test.ts](test/held.test.ts) | Trips held until they end, and batches that arrive before `trip_start` |
-| [test/revisions.test.ts](test/revisions.test.ts) | Edits and deletes |
+| [test/revisions.test.ts](test/revisions.test.ts) | Edits and deletes, and the replies to a deleted question on a trip page and the atlas |
 | [test/trip-delete.test.ts](test/trip-delete.test.ts) | Deleted trips: duplicates, the takedown inside the window with the trip's voice notes and videos, later records and a pending page on a tick |
 | [test/stays.test.ts](test/stays.test.ts) | Stays |
