@@ -1,0 +1,53 @@
+%% WosObservabilityStack. It has no Lucid page.
+%% Flowchart with logos icons; two numbered panels:
+%% (1) the seven stacks it reads from, the dashboard and the saved query,
+%% (2) the two deploys that remove a resource the dashboard reads.
+%% Render: see docs/diagrams/README.md
+%%{init: {"flowchart": {"defaultRenderer": "elk", "curve": "stepAfter", "wrappingWidth": 600}} }%%
+flowchart TB
+
+  subgraph p1["1. WosObservabilityStack reads names and ARNs that seven stacks export; no stack reads from it"]
+    direction TB
+    apiStack@{ icon: "logos:aws-api-gateway", form: "square", label: "WosApiStack: wos-api,<br>8 functions, DependencyAlarm,<br>Api5xxAlarm, HttpAccessLogs", h: 48 }
+    busStack@{ icon: "logos:aws-sqs", form: "square", label: "WosBusStack: archiver,<br>its lag alarm, wos-events-dlt,<br>DltDepthAlarm", h: 48 }
+    graphStack@{ icon: "logos:aws-lambda", form: "square", label: "WosGraphStack:<br>graph-writer,<br>its lag alarm", h: 48 }
+    botStack@{ icon: "logos:aws-lambda", form: "square", label: "WosBotStack:<br>responder,<br>its lag alarm", h: 48 }
+    mcpStack@{ icon: "logos:aws-lambda", form: "square", label: "WosMcpStack:<br>MCP function", h: 48 }
+    webStack@{ icon: "logos:aws-cloudfront", form: "square", label: "WosWebStack: publisher,<br>live-publisher, its lag alarm,<br>RebuildFailureAlarm, distribution,<br>web ACL name", h: 48 }
+    coreStack@{ icon: "logos:aws-dynamodb", form: "square", label: "WosCoreStack:<br>ledger table,<br>BillingAlarm", h: 48 }
+    imports["CloudFormation imports:<br>function and log group names, alarm ARNs,<br>API id, queue name, distribution id, web ACL name"]
+    flinkName["MSF_APP_NAME constant<br>(no import from WosFlinkStack)"]
+    traceQuery["tools/src/trace-query.ts:<br>the query just trace runs"]
+    dashboard@{ icon: "logos:aws-cloudwatch", form: "square", label: "Dashboard wos-overview:<br>7 rows, 47 metric entries,<br>9 alarms, last 7 days", h: 48 }
+    query@{ icon: "logos:aws-cloudwatch", form: "square", label: "Saved query WosTrace:<br>14 function log groups<br>and the API access log", h: 48 }
+  end
+
+  subgraph p2["2. Removing or renaming a resource the dashboard reads takes two deploys"]
+    steps["<table style='border-collapse:collapse;font-size:13px;text-align:left'><tr><th style='background:rgb(245,203,167);border:1px solid rgb(153,153,153);padding:3px 8px;white-space:nowrap'>Deploy</th><th style='background:rgb(245,203,167);border:1px solid rgb(153,153,153);padding:3px 8px;white-space:nowrap'>Change</th></tr><tr><td style='border:1px solid rgb(153,153,153);padding:3px 8px;white-space:nowrap'>1</td><td style='border:1px solid rgb(153,153,153);padding:3px 8px;white-space:nowrap'>drop the resource from WosObservabilityStack; its own stack keeps the export with this.exportValue(...)</td></tr><tr><td style='border:1px solid rgb(153,153,153);padding:3px 8px;white-space:nowrap'>2</td><td style='border:1px solid rgb(153,153,153);padding:3px 8px;white-space:nowrap'>remove the resource and the exportValue call</td></tr><tr><td colspan='2' style='border:1px solid rgb(153,153,153);padding:3px 8px;white-space:nowrap'>In one deploy, CloudFormation refuses to delete an export in use, and the producing stack rolls back</td></tr></table>"]
+  end
+
+  legend["<table style='border-collapse:collapse;font-size:13px;text-align:left'><tr><th style='background:rgb(245,203,167);border:1px solid rgb(153,153,153);padding:3px 8px;white-space:nowrap'>Symbol</th><th style='background:rgb(245,203,167);border:1px solid rgb(153,153,153);padding:3px 8px;white-space:nowrap'>Meaning</th></tr><tr><td style='border:1px solid rgb(153,153,153);padding:3px 8px;white-space:nowrap'>AWS icon</td><td style='border:1px solid rgb(153,153,153);padding:3px 8px;white-space:nowrap'>Stack or resource (caption: name, then what it holds)</td></tr><tr><td style='border:1px solid rgb(153,153,153);padding:3px 8px;white-space:nowrap'>White box</td><td style='border:1px solid rgb(153,153,153);padding:3px 8px;white-space:nowrap'>Imports, constants and shared code</td></tr><tr><td style='border:1px solid rgb(153,153,153);padding:3px 8px;white-space:nowrap'>Solid arrow</td><td style='border:1px solid rgb(153,153,153);padding:3px 8px;white-space:nowrap'>What a resource reads</td></tr></table>"]
+
+  apiStack --> imports
+  busStack --> imports
+  graphStack --> imports
+  botStack --> imports
+  mcpStack --> imports
+  webStack --> imports
+  coreStack --> imports
+  imports -- "metrics of every function,<br>the alarms, API, queue,<br>CloudFront, WAF, ledger" --> dashboard
+  imports -- "every function's log group,<br>the access log" --> query
+  flinkName -- "Flink KPUs and restarts" --> dashboard
+  traceQuery -- "query text, {{id}} for the id" --> query
+
+  %% invisible ordering edges: panels stack top to bottom, legend last
+  p1 ~~~ p2
+  p2 ~~~ legend
+
+  style p1 fill:#FBFBFB,stroke:#8C8C8C,stroke-width:2px
+  style p2 fill:#FBFBFB,stroke:#8C8C8C,stroke-width:2px
+  style imports fill:#FFFFFF,stroke:#4A4A4A
+  style flinkName fill:#FFFFFF,stroke:#4A4A4A
+  style traceQuery fill:#FFFFFF,stroke:#4A4A4A
+  style steps fill:#FFFFFF,stroke:#FFFFFF
+  style legend fill:#FFFFFF,stroke:#8C8C8C,stroke-width:1px

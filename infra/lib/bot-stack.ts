@@ -43,6 +43,7 @@ export interface BotStackProps extends StackProps {
  */
 export class BotStack extends Stack {
   readonly ownerTokenSecret: secretsmanager.Secret
+  readonly responder: KafkaConsumer
 
   constructor(scope: Construct, id: string, props: BotStackProps) {
     super(scope, id, props)
@@ -115,6 +116,7 @@ export class BotStack extends Stack {
         ? { vpc: props.graph.vpc }
         : {}),
     })
+    this.responder = responder
 
     // Grants: inbox items + BOTCAP counter + asked-gap scans, asset reads.
     props.core.inboxTable.grantReadWriteData(responder.fn)

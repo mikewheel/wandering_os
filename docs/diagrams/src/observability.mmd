@@ -1,37 +1,68 @@
 %%{init: {"flowchart": {"defaultRenderer": "elk", "curve": "stepAfter"}} }%%
 %%{init: {"flowchart": {"wrappingWidth": 1100, "nodeSpacing": 40, "rankSpacing": 60}} }%%
 %% Twin of Lucid "WOS Observability (v2)" page 1 (observability), document fed3932e-4402-4ee5-9444-420acd76f81a.
-%% Three numbered panels; tables are HTML-table node labels.
+%% Five numbered panels; tables are HTML-table node labels.
 %% AWS nodes use logos:* icons.
 %% Render: see docs/diagrams/README.md
 flowchart TB
 
-    subgraph p1["1. Logs: every Lambda writes JSON to a CDK-owned 30-day log group"]
+    subgraph p1["1. Logs: every Lambda writes JSON lines, and API Gateway one access line per request, to 30-day log groups"]
         direction LR
-        lam9@{ icon: "logos:aws-lambda", form: "square", label: "Service Lambdas", pos: "b", h: 60 }
-        logsCdk@{ icon: "logos:aws-cloudwatch", form: "square", label: "CDK-owned log groups,<br/>30-day", pos: "b", h: 60 }
+        apigw@{ icon: "logos:aws-api-gateway", form: "square", label: "wos-api (HTTP API)", pos: "b", h: 60 }
+        accessLogs@{ icon: "logos:aws-cloudwatch", form: "square", label: "HttpAccessLogs, 30-day", pos: "b", h: 60 }
+        produce@{ icon: "logos:aws-lambda", form: "square", label: "ProduceFn", pos: "b", h: 60 }
+        kafka["Kafka topics<br/>(Confluent Cloud)"]
+        consumers@{ icon: "logos:aws-lambda", form: "square", label: "archiver, graph-writer,<br/>responder, live-publisher", pos: "b", h: 60 }
+        logsCdk@{ icon: "logos:aws-cloudwatch", form: "square", label: "Function log groups,<br/>30-day", pos: "b", h: 60 }
         flink@{ icon: "logos:apache-flink-icon", form: "square", label: "wos-stream-intelligence<br/>(Managed Flink)", pos: "b", h: 60 }
         logsMsf@{ icon: "logos:aws-cloudwatch", form: "square", label: "MsfLogs, 14-day", pos: "b", h: 60 }
     end
 
-    subgraph p2["2. The eight alarms, all emailed through CostAlerts"]
+    subgraph p2["2. Following one event: by event id, API request id or trip id"]
         direction LR
-        alarmIcon@{ icon: "logos:aws-cloudwatch", form: "square", label: "8 CloudWatch alarms", pos: "b", h: 60 }
-        alarmsTable["<table style='border-collapse:collapse;font-size:13px;text-align:left'><tr><th style='background:#35;334155;color:#35;FFFFFF;border:1px solid #35;334155;padding:3px 8px'>Alarm (stack)</th><th style='background:#35;334155;color:#35;FFFFFF;border:1px solid #35;334155;padding:3px 8px'>Watches</th><th style='background:#35;334155;color:#35;FFFFFF;border:1px solid #35;334155;padding:3px 8px'>No data means</th></tr><tr><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>DependencyAlarm (WosApiStack)</td><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>the 30-minute check of Kafka, the graph and the Kafka triggers fails twice in an hour</td><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>alarm</td></tr><tr><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>BillingAlarm (WosCoreStack)</td><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>AWS/Billing EstimatedCharges, 6 h max > $150</td><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>OK</td></tr><tr><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>OffsetLagAlarm x4 (Bus, Graph, Bot, Web stacks)</td><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>AWS/Lambda OffsetLag > 1000 for 30 min</td><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>OK</td></tr><tr><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>DltDepthAlarm (WosBusStack)</td><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>wos-events-dlt visible messages >= 1</td><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>OK</td></tr><tr><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>Api5xxAlarm (WosApiStack)</td><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>wos-api 5xx > 5 per 5 min, 3 consecutive periods</td><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>OK</td></tr><tr><td colspan='3' style='background:#35;F1F5F9;border:1px solid #35;CBD5E1;padding:3px 8px'>Physical names are &lt;stack&gt;-&lt;construct&gt;-&lt;suffix&gt;; synth tests enforce budget, tags, DLT alarm</td></tr></table>;"]
+        laptop["Owner's laptop<br/>just trace &lt;id&gt;"]
+        console["Logs Insights console<br/>$WosTrace(id = &quot;&lt;id&gt;&quot;)"]
+        insights@{ icon: "logos:aws-cloudwatch", form: "square", label: "Logs Insights", pos: "b", h: 60 }
+        ledger@{ icon: "logos:aws-dynamodb", form: "square", label: "Ledger table", pos: "b", h: 60 }
+        groups@{ icon: "logos:aws-cloudwatch", form: "square", label: "Wos log groups", pos: "b", h: 60 }
     end
 
-    subgraph p3["3. Money: budget, anomaly monitor, billing alarm"]
+    subgraph p3["3. Dashboard wos-overview (WosObservabilityStack): the state of every alarm and the metrics of every stage"]
+        direction LR
+        dashboard@{ icon: "logos:aws-cloudwatch", form: "square", label: "Dashboard wos-overview,<br/>last 7 days", pos: "b", h: 60 }
+        rowsTable["<table style='border-collapse:collapse;font-size:13px;text-align:left'><tr><th style='background:#35;334155;color:#35;FFFFFF;border:1px solid #35;334155;padding:3px 8px'>Row</th><th style='background:#35;334155;color:#35;FFFFFF;border:1px solid #35;334155;padding:3px 8px'>Shows</th></tr><tr><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>1</td><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>the nine alarms</td></tr><tr><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>2</td><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>API requests, latency, the produce function</td></tr><tr><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>3</td><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>Kafka consumer lag and errors, the dead-letter queue, graph write time and delay</td></tr><tr><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>4</td><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>errors and duration of the other functions, Lambda across the account</td></tr><tr><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>5</td><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>MCP function URL, WAF, CloudFront</td></tr><tr><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>6</td><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>Flink KPUs, ledger capacity, AWS charges</td></tr><tr><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>7</td><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>the 50 newest errors and warnings of all functions</td></tr><tr><td colspan='2' style='background:#35;F1F5F9;border:1px solid #35;CBD5E1;padding:3px 8px'>a free dashboard holds 50 metrics, and a synth test counts every metric entry</td></tr></table>"]
+    end
+
+    subgraph p4["4. The nine alarms, all emailed through CostAlerts"]
+        direction LR
+        alarmIcon@{ icon: "logos:aws-cloudwatch", form: "square", label: "9 CloudWatch alarms", pos: "b", h: 60 }
+        alarmsTable["<table style='border-collapse:collapse;font-size:13px;text-align:left'><tr><th style='background:#35;334155;color:#35;FFFFFF;border:1px solid #35;334155;padding:3px 8px'>Alarm (stack)</th><th style='background:#35;334155;color:#35;FFFFFF;border:1px solid #35;334155;padding:3px 8px'>Watches</th><th style='background:#35;334155;color:#35;FFFFFF;border:1px solid #35;334155;padding:3px 8px'>No data means</th></tr><tr><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>DependencyAlarm (WosApiStack)</td><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>the 30-minute check of Kafka, the graph and the Kafka triggers fails twice in an hour</td><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>alarm</td></tr><tr><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>BillingAlarm (WosCoreStack)</td><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>AWS/Billing EstimatedCharges, 6 h max > $150</td><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>OK</td></tr><tr><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>OffsetLagAlarm x4 (Bus, Graph, Bot, Web stacks)</td><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>AWS/Lambda OffsetLag > 1000 for 30 min</td><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>OK</td></tr><tr><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>DltDepthAlarm (WosBusStack)</td><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>wos-events-dlt visible messages >= 1</td><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>OK</td></tr><tr><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>RebuildFailureAlarm (WosWebStack)</td><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>live-publisher flush failed or Task timed out lines in 3 of 12 five-minute periods</td><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>OK</td></tr><tr><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>Api5xxAlarm (WosApiStack)</td><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>wos-api 5xx > 5 per 5 min, 3 consecutive periods</td><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>OK</td></tr><tr><td colspan='3' style='background:#35;F1F5F9;border:1px solid #35;CBD5E1;padding:3px 8px'>Physical names are &lt;stack&gt;-&lt;construct&gt;-&lt;suffix&gt;; synth tests check that every alarm notifies CostAlerts and shows on the dashboard</td></tr></table>"]
+    end
+
+    subgraph p5["5. Money: budget, anomaly monitor, billing alarm"]
         direction LR
         budget@{ icon: "logos:aws", form: "square", label: "Budget wandering-os-monthly,<br/>$60/mo", pos: "b", h: 60 }
         anomaly@{ icon: "logos:aws", form: "square", label: "Cost Anomaly Monitor,<br/>>= $10/day", pos: "b", h: 60 }
         billing@{ icon: "logos:aws-cloudwatch", form: "square", label: "BillingAlarm > $150", pos: "b", h: 60 }
         sns@{ icon: "logos:aws-sns", form: "square", label: "CostAlerts topic (SNS)", pos: "b", h: 60 }
-        email["Owner email<br/>mbw@mbw.dev"]
+        email["Owner email<br/>(config alertEmail)"]
     end
 
     %% edges: within a panel ELK stacks later-declared edges higher
     flink -- "framework logs only" --> logsMsf
-    lam9 -- "createLogger one-line JSON" --> logsCdk
+    consumers -- "batch and outcome lines<br/>with the same requestId" --> logsCdk
+    kafka -- "records" --> consumers
+    produce -- "request, accepted:<br/>createLogger JSON with requestId" --> logsCdk
+    produce -- "record header wos-request-id<br/>= the API request id" --> kafka
+    apigw -- "invokes" --> produce
+    apigw -- "one line per request: route, status,<br/>latency, apigw-requestid; no IP" --> accessLogs
+
+    laptop -- "EV#&lt;id&gt; row: received,<br/>archived, graphed" --> ledger
+    laptop -- "lines naming the id, then the<br/>REPORT line of each invocation" --> insights
+    console -- "saved query WosTrace,<br/>same search" --> insights
+    insights -- "SOURCE every Wos group;<br/>WosTrace lists the function groups and the access log" --> groups
+
+    dashboard --> rowsTable
     alarmIcon --> alarmsTable
     alarmIcon -- "alarm action" --> sns
     billing -- "alarm action" --> sns
@@ -42,14 +73,22 @@ flowchart TB
     %% invisible edges: stack the panels top to bottom
     p1 ~~~ p2
     p2 ~~~ p3
+    p3 ~~~ p4
+    p4 ~~~ p5
 
     classDef person fill:#1168BD,stroke:#0B4884,color:#FFFFFF
     classDef amber fill:#FFF7E6,stroke:#B45309,color:#78350F
     classDef tbl fill:#FFFFFF,stroke:#94A3B8
+    classDef topic fill:#231F20,stroke:#111111,color:#FFFFFF
+    classDef plain fill:#FFFFFF,stroke:#4A4A4A
 
     class email person
-    class alarmsTable tbl
+    class alarmsTable,rowsTable tbl
+    class kafka topic
+    class laptop,console plain
 
     style p1 fill:#FFFFFF,stroke:#475569,stroke-width:2px
     style p2 fill:#FFFFFF,stroke:#475569,stroke-width:2px
     style p3 fill:#FFFFFF,stroke:#475569,stroke-width:2px
+    style p4 fill:#FFFFFF,stroke:#475569,stroke-width:2px
+    style p5 fill:#FFFFFF,stroke:#475569,stroke-width:2px

@@ -1,8 +1,24 @@
 # Observability
 
-Logs, metrics and alarms are in CloudWatch, in the project account (us-east-1). To check the whole pipeline at once, run `just bootstrap-smoke`.
+Logs, metrics and alarms are in CloudWatch, in the project account (us-east-1). The dashboard `wos-overview` shows them on one page. To check the whole pipeline at once, run `just bootstrap-smoke`.
 
 ![What emits logs and metrics, and where alarms and budgets send them](diagrams/observability.svg)
+
+## Dashboard
+
+The CloudWatch dashboard [`wos-overview`](https://us-east-1.console.aws.amazon.com/cloudwatch/home?region=us-east-1#dashboards/dashboard/wos-overview) shows the last 7 days of the pipeline:
+
+| Row | Shows |
+|---|---|
+| Alarms | The state of every alarm |
+| API | Requests, 4xx and 5xx; latency, and the time in the function; the produce function's errors, throttles and duration |
+| Kafka consumers | Lag of the archiver, graph-writer, responder and live-publisher against the alarm threshold; their errors; the dead-letter queue; the graph-writer's p95 write time and delay |
+| Other functions | Errors of the other functions; p95 duration of the Kafka consumers and the publisher; concurrent executions and throttles across the account |
+| Edge | The MCP function URL; requests the WAF allowed and blocked; CloudFront requests and 5xx rate |
+| Flink, ledger and spend | Flink KPUs and restarts; the ledger's capacity units; estimated AWS charges against the budget and the billing alarm |
+| Errors and warnings | The 50 newest error and warning lines of all functions, with Lambda's `Task timed out` and `Invoke Error` lines |
+
+WosObservabilityStack defines it, together with the saved query [`WosTrace`](#following-one-event) ([stack page](../infra/docs/wos-observability-stack.md)). The two log widgets run Logs Insights queries each time the dashboard loads, at $0.005 per GB scanned.
 
 ## Logs
 
@@ -48,6 +64,8 @@ To follow one event through the system, run `just trace <eventId>`.
 ## Following one event
 
 [`just trace <eventId>`](../tools/README.md#trace) prints the event's ledger row, then every line in the `Wos` log groups that names the event, in order, with the delay after the API received it and the duration of each Lambda invocation. It also takes the API Gateway request id of a `/v1/produce` call, which every stage logs as `requestId`, or a trip id. A request id also finds the request's line in the access log, shown as `api-access` with its route and status, such as `POST /v1/produce 202`.
+
+In the console, the saved Logs Insights query `WosTrace` runs the same search over every function's log group and the access log. Open Logs Insights, choose **Queries**, then the **+** beside `WosTrace`, and give the id in double quotes: `$WosTrace(id = "<eventId>")`.
 
 | Component | Lines | Fields |
 |---|---|---|
@@ -103,7 +121,7 @@ aws dynamodb get-item --table-name "$WOS_LEDGER_TABLE" \
 | `Api5xxAlarm` | WosApiStack | More than 5 server errors in each of three 5-minute periods | Uploads are failing |
 | `BillingAlarm` | WosCoreStack | Estimated AWS charges exceed $150 | Spend is far above normal |
 
-Each alarm emails `alertEmail` through the SNS topic `CostAlerts`.
+Each alarm emails `alertEmail` through the SNS topic `CostAlerts`, and the [dashboard](#dashboard) shows the state of all of them.
 
 The other alarms treat missing data as healthy, because the pipeline is idle between trips. A consumer that cannot connect to Kafka reports no lag, so `DependencyAlarm` is the one that shows an outage. It stays in the alarm state while Kafka or the graph is deliberately switched off, and emails once.
 

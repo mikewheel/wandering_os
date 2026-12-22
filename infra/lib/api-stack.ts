@@ -67,14 +67,14 @@ export class ApiStack extends Stack {
   readonly httpApi: apigwv2.HttpApi
   /** Every function of the stack, for the dashboard. */
   readonly functions: {
-    produce: lambda.IFunction
-    uploads: lambda.IFunction
-    consume: lambda.IFunction
-    zones: lambda.IFunction
-    trips: lambda.IFunction
-    health: lambda.IFunction
-    dependencyCheck: lambda.IFunction
-    live: lambda.IFunction
+    produce: lambda.Function
+    uploads: lambda.Function
+    consume: lambda.Function
+    zones: lambda.Function
+    trips: lambda.Function
+    health: lambda.Function
+    dependencyCheck: lambda.Function
+    live: lambda.Function
   }
   readonly alarms: { dependency: cloudwatch.Alarm; api5xx: cloudwatch.Alarm }
   /** One line per request to the HTTP API, kept 30 days. */
