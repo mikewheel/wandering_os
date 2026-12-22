@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import type { Producer } from 'kafkajs'
+import type { Producer, ProducerRecord } from 'kafkajs'
 import {
   kafkaConfigFromEnv,
   messageKeyFor,
@@ -7,6 +7,7 @@ import {
   decodeKafkaEvent,
   forwardRecords,
   parseEnvelopeRecord,
+  produceEnvelopes,
   recordFields,
   REPLAY_HEADER,
   REQUEST_ID_HEADER,
@@ -92,6 +93,31 @@ describe('record headers', () => {
   it('names the request id and replay headers', () => {
     expect(REQUEST_ID_HEADER).toBe('wos-request-id')
     expect(REPLAY_HEADER).toBe('wos-replay')
+  })
+})
+
+describe('produceEnvelopes', () => {
+  it('sends each envelope keyed by its trip, acks=all, with the headers on every record', async () => {
+    const send = vi.fn(async () => [])
+    const second: Envelope = { ...envelope, eventId: '0197d2a6-aaaa-4bbb-8ccc-000000000002' }
+    await produceEnvelopes({ send } as unknown as Producer, TOPICS.events, [envelope, second], {
+      [REQUEST_ID_HEADER]: 'Ix2rChLRIAMEZIw=',
+    })
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(send).toHaveBeenCalledWith({
+      topic: 'wos.events.v1',
+      acks: -1,
+      messages: [
+        { key: 'trip-1', value: JSON.stringify(envelope), headers: { 'wos-request-id': 'Ix2rChLRIAMEZIw=' } },
+        { key: 'trip-1', value: JSON.stringify(second), headers: { 'wos-request-id': 'Ix2rChLRIAMEZIw=' } },
+      ],
+    })
+  })
+
+  it('sends records without headers when it is given none', async () => {
+    const send = vi.fn(async (_record: ProducerRecord) => [])
+    await produceEnvelopes({ send } as unknown as Producer, TOPICS.botJobs, [envelope])
+    expect(send.mock.calls[0]![0].messages.map((message) => message.headers)).toEqual([undefined])
   })
 })
 

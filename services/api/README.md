@@ -253,4 +253,4 @@ Locally, `WOS_TOKENS` (a JSON list) replaces the SSM parameter, and `WOS_KAFKA_A
 npm test --workspace services/api
 ```
 
-Most tests use in-memory fakes and the v0.1.0 fixtures from [shared/fixtures](../shared/fixtures/). [test/ledger.int.test.ts](test/ledger.int.test.ts) runs the ledger against DynamoDB Local and skips without Docker.
+Most tests use in-memory fakes and the v0.1.0 fixtures from [shared/fixtures](../shared/fixtures/). [test/ledger.int.test.ts](test/ledger.int.test.ts) runs the ledger against DynamoDB Local and skips without Docker. [test/produce-deployed.test.ts](test/produce-deployed.test.ts) runs the deployed `produce` handler with its own dependencies, with a stand-in Kafka producer, and checks the `wos-request-id` header on the record it sends.
