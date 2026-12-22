@@ -24,6 +24,8 @@ interface Target {
   lat: number | null
   lon: number | null
   tzOffsetMin: number | null
+  /** the date of the node's day */
+  day: string | null
 }
 
 interface DeleteOutcome {
@@ -71,8 +73,9 @@ async function findTarget(
   const [row] = await run(
     `MATCH (e:Event {eventId:$eventId})
      OPTIONAL MATCH (t:Trip)-[:INCLUDES]->(e)
+     OPTIONAL MATCH (e)-[:ON]->(d:Day)
      RETURN e.type AS type, e.createdAt AS createdAt, e.t AS t, e.seq AS seq, e.lat AS lat,
-            e.lon AS lon, e.tzOffsetMin AS tzOffsetMin, t.tripId AS tripId`,
+            e.lon AS lon, e.tzOffsetMin AS tzOffsetMin, t.tripId AS tripId, d.date AS day`,
     { eventId },
   )
   return row && row.tripId === tripId ? (row as unknown as Target) : undefined
@@ -163,8 +166,12 @@ async function deleteTarget(
  * it again as a late arrival is linked, all in one transaction; then
  * recompute the trip's pointers. It unlinks and links on every run, so a
  * redelivery, a crash before the ledger write and a later edit of the same
- * event all end in the same graph. `tzOffsetMin`, when given, is the event's
- * own offset, for a node written before nodes stored theirs.
+ * event all end in the same graph.
+ *
+ * At an unchanged time the node stays on its day. A new time files it under
+ * the local day at the event's own offset: `tzOffsetMin` when given, else the
+ * node's, else the trip's, which stands in for a node written before nodes
+ * stored their offset.
  */
 export async function moveTarget(
   tripId: string | null,
@@ -197,7 +204,8 @@ export async function moveTarget(
     }
     await run(`MATCH (:Trip)-[f:FIRST]->(:Event {eventId:$eventId}) DELETE f`, { eventId })
     const offset = tzOffsetMin ?? target.tzOffsetMin
-    const day = localDayOf(createdAt, offset, state?.tz)
+    const day =
+      t === target.t && target.day !== null ? target.day : localDayOf(createdAt, offset, state?.tz)
     await leaveDay(run, eventId, `${tripId}#${day}`)
 
     await setPosition(run, eventId, createdAt, t, place)

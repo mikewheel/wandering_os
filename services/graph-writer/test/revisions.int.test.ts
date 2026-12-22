@@ -426,6 +426,45 @@ describe.skipIf(!dockerUp && !external)('edits and deletes in the graph', () => 
     }
   })
 
+  it('a new place alone leaves an event on its day, also when its node has no offset of its own', async () => {
+    const tripId = 'test-move-place-day'
+    const start = makeEnvelope({
+      eventId: eid(317_000),
+      type: 'trip_start',
+      tripId,
+      text: 'East',
+      createdAt: '2026-06-07T17:00:00.000Z',
+      tzOffsetMin: -420,
+    })
+    // 00:30 on June 8 where it was written, 21:30 on June 7 at the trip's offset
+    const note = makeEnvelope({
+      eventId: eid(317_001),
+      type: 'note',
+      tripId,
+      text: 'after midnight',
+      createdAt: '2026-06-08T04:30:00.000Z',
+      tzOffsetMin: -240,
+    })
+    const ports = h.makePorts()
+    for (const env of [start, note]) await writeEnvelope(stamp(env), ports)
+    // as a node written before nodes kept their offset
+    await h.graph.transaction((run) =>
+      run(`MATCH (e:Event {eventId:$id}) REMOVE e.tzOffsetMin`, { id: note.eventId }),
+    )
+    const days = async () => {
+      const trip = await readTrip(h, tripId)
+      return { days: trip.days.map((day) => day.date), on: trip.on.map((row) => row.date) }
+    }
+    const filed = { days: ['2026-06-07', '2026-06-08'], on: ['2026-06-07', '2026-06-08'] }
+    expect(await days()).toEqual(filed)
+
+    await writeEnvelope(stamp(move(317_002, tripId, note.eventId, { place: { lat: 44.3, lon: -68.2 } })), ports)
+    expect(await days()).toEqual(filed)
+    // a text edit applies the merged place again
+    await writeEnvelope(stamp(edit(317_003, tripId, note.eventId, 'after midnight, east', 501)), ports)
+    expect(await days()).toEqual(filed)
+  })
+
   it('moves an untripped event, which has no spines', async () => {
     const ports = h.makePorts()
     const photo = makeEnvelope({
