@@ -227,6 +227,19 @@ final class TripStateServiceTests: XCTestCase {
         XCTAssertEqual(trips.activeTrip?.holdReleasedAt, releasedAt)
     }
 
+    func testAReleaseOfATripEndedWhileTheAnswerWasOnItsWayLeavesTheNextTripHeld() async throws {
+        let trip = heldTrip()
+        server.answers[trip.id] = .success(found(withheld: nil, holdReleasedAt: releasedAt, of: trip))
+        var next: TripRecord?
+        server.beforeAnswer = { [trips] in
+            trips.endTrip()
+            next = trips.startTrip(named: "Osaka", publishWhileLive: false)
+        }
+        await makeService().checkActiveTrip()
+        XCTAssertEqual(trips.activeTrip?.id, try XCTUnwrap(next).id)
+        assertHeld(try XCTUnwrap(trips.activeTrip))
+    }
+
     // MARK: Nothing changes
 
     func testAStillHeldTripStaysHeld() async {
