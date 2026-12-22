@@ -82,7 +82,7 @@ A reply slot is reserved before the model call, and every retry of a job reserve
 - **The check** lists one model through the client that makes the model calls. The request is free and passes every step of the sign-in. Its access token stays in the client, so the first reply needs no second exchange.
 - **On success** the function logs `anthropic sign-in confirmed` with the federation rule, the service account, and the organization and workspace that served the request. Later invocations of the container skip the check.
 - **On failure** the function logs `anthropic sign-in failed` and the invocation fails with no slot reserved. That holds for every job in the batch, `@bot interview` included, which needs no model. The batch is retried, and every invocation runs the check again until it passes. A batch that uses up its retries goes to the dead-letter queue.
-- **A failure during a job.** In a warm container the SDK renews the access token during a model call, about every 10 minutes, and the API can refuse a token it issued. Both happen after the job has reserved its slot, so that slot is spent. The function logs `anthropic sign-in failed` for the job, and the container's next invocation, usually the job's retry, runs the check before it reserves anything.
+- **A failure during a job.** In a warm container the SDK renews the access token during a model call, about every 10 minutes, after the job has reserved its slot. A renewal that fails there, or a token the API refuses, fails the job with its slot spent. The function logs `anthropic sign-in failed` for the job, and the container's next invocation, usually the job's retry, runs the check before it reserves anything.
 
 The failure log has these fields:
 
