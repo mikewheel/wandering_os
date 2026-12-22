@@ -72,8 +72,9 @@ export async function applyRevision(
  * as a delete of its own, and log them as `replies removed`. A reply is found
  * by the question its node names in `replyTo`, by its `REPLIES_TO` edge, or by
  * its eventId, which the responder derives from the question's
- * (`botReplyIdFor`). The id finds an untripped reply that older versions
- * stored with neither of the other two. The replies go before the question: a
+ * (`botReplyIdFor`). Older versions stored replies without `replyTo`, so the
+ * id finds the ones without an edge: an untripped reply, and a reply whose
+ * question an older version deleted. The replies go before the question: a
  * crash in between leaves the question and the remaining replies to the
  * redelivery.
  */

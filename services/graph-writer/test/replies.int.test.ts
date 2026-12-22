@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { botReplyIdFor, newSeq, type Envelope, type Logger } from '@wos/shared'
+import { removeEvent } from '../src/revise.js'
 import { writeEnvelope, type WriterPorts } from '../src/writer.js'
 import {
   dockerUp,
@@ -310,6 +311,28 @@ describe.skipIf(!dockerUp && !external)('a bot reply goes with its question', ()
     expect(lines).toEqual([])
     await writeEnvelope(stamp(s.deletion), { ...ports, log })
     expect(lines).toEqual([{ tripId: s.tripId, eventId: s.question.eventId, replyIds: [s.reply.eventId] }])
+  })
+
+  it('a new delete of the question removes a reply that an older version kept', async () => {
+    // Older versions removed a deleted question with its REPLIES_TO edge and
+    // kept the reply, which had no `replyTo`. The responder derived the reply's
+    // id from the question's.
+    const s = scenario(914_000, `${PREFIX}orphan`)
+    const reply = { ...s.reply, eventId: botReplyIdFor(s.question.eventId) }
+    const ports = h.makePorts()
+    for (const env of [...s.others, s.question, reply]) await writeEnvelope(stamp(env), ports)
+    await h.graph.transaction((run) =>
+      run(`MATCH (r:Reply {eventId:$id}) REMOVE r.replyTo`, { id: reply.eventId }),
+    )
+    await ports.revisions.record(stamp(s.deletion))
+    await removeEvent(s.tripId, s.question.eventId, ports)
+    expect(await stored([s.question.eventId, reply.eventId])).toEqual([{ id: reply.eventId }])
+
+    const again = stamp({ ...s.deletion, eventId: eid(914_008) })
+    expect(await writeEnvelope(again, ports)).toBe('graphed')
+    expect(await stored([reply.eventId])).toEqual([])
+    expect(countsOf(s, ports)).toEqual([0, 0])
+    await expectSameAsReference(s, ports)
   })
 
   describe('just replay --reset', () => {
