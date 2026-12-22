@@ -538,9 +538,15 @@ export function createS3AssetStore(config: S3AssetStoreConfig): AssetStore {
         return publishWithoutCopy(file, stored.stale, err)
       }
       if (tags.some((tag) => tag.Key === REFUSED_TAG && tag.Value === MEDIA_PIPELINE_VERSION)) {
-        // The publish that recorded the refusal logged its reason.
-        const files = stored.stale ? await removeStale(pageDir, eventId, kind) : null
-        if (!files) log.info('media refused earlier — event publishes without its file', file)
+        // The publish that recorded the refusal logged its reason. A removal
+        // that fails the publish logs the line as well, so that the failure
+        // has a line that names the event.
+        let files: PublishedMediaFiles | null = null
+        try {
+          if (stored.stale) files = await removeStale(pageDir, eventId, kind)
+        } finally {
+          if (!files) log.info('media refused earlier — event publishes without its file', file)
+        }
         return files
       }
       try {

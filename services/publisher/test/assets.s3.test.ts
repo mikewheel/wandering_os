@@ -1075,4 +1075,29 @@ describe('S3 asset store: voice notes and videos', () => {
     expect(deletes()).toEqual([])
     expect(stored.lines).toEqual([])
   })
+
+  it('fails the publish, naming the event, when the copy another version stored for a file refused earlier cannot be removed', async () => {
+    const web = oldVideoSet()
+    const slowDown = Object.assign(new Error('Please reduce your request rate.'), { name: 'SlowDown' })
+    memoryWebBucket(web, { deleteFault: (key) => (key.endsWith('/ev.jpg') ? slowDown : undefined) })
+    original(fixture('clip-hevc.mov'), undefined, new Map([['raw', [REFUSED]]]))
+    const { store, lines } = storeWithLog()
+
+    await expect(store.publishMedia!('trips/t', 'ev', 'raw', 'video')).rejects.toThrow('Please reduce your request rate.')
+    // the stale video stays, so the next publish finishes the removal
+    expect(web.get('trips/t/assets/ev.mp4')).toEqual(OLD_VIDEO)
+    expect(s3Mock.commandCalls(GetObjectCommand)).toHaveLength(0)
+    expect(lines).toEqual([
+      {
+        level: 'info',
+        component: 'publisher',
+        msg: 'media refused earlier — event publishes without its file',
+        time: expect.any(String),
+        pageDir: 'trips/t',
+        eventId: 'ev',
+        s3Key: 'raw',
+        kind: 'video',
+      },
+    ])
+  })
 })
