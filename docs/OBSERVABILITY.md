@@ -24,9 +24,9 @@ CloudFormation adds a random suffix to each log group name, so search by prefix.
 | `live` | `WosApiStack-LiveLogs` | `live start requested`, `live stop requested`, `live failed` |
 | `dependencies` | `WosApiStack-DependencyCheckLogs` | `dependencies ok`, or an error naming what failed |
 | `archiver` | `WosBusStack-ArchiverLogs` | `archived` |
-| `graph-writer` | `WosGraphStack-GraphWriterLogs` | `processed`, with `outcome` `graphed`, `duplicate`, or `ignored` for an event that was deleted |
-| `live-publisher` | `WosWebStack-LivePublisherLogs` | `regenerated`, `debounced`, `hidden`, `held`, `waiting for trip_start`, `rebuild left pending`, `flush failed`. `trigger` is `kafka` for a rebuild started by events and `schedule` for one started by the one-minute schedule |
-| `publisher` | `WosWebStack-PublisherLogs` | `published`, `asset publish failed`, `media publish failed`, `stale media removed`; `hidden` or `held` for a trip it took down instead of publishing. The live-publisher writes the same lines to its own log group |
+| `graph-writer` | `WosGraphStack-GraphWriterLogs` | `processed`, with `outcome` `graphed`, `duplicate`, or `ignored` for an event that was deleted or belongs to a deleted trip; `trip removed`, with the number of graph nodes removed (`nodes`), when it handles a `trip_delete` |
+| `live-publisher` | `WosWebStack-LivePublisherLogs` | `regenerated`, `debounced`, `hidden`, `held`, `deleted`, `waiting for trip_start`, `rebuild left pending`, `flush failed`. `trigger` is `kafka` for a rebuild started by events and `schedule` for one started by the one-minute schedule |
+| `publisher` | `WosWebStack-PublisherLogs` | `published`, `asset publish failed`, `media publish failed`, `video poster failed`, `stale media removed`; `hidden`, `held` or `deleted` for a trip it took down instead of publishing. The live-publisher writes the same lines to its own log group |
 | `responder` | `WosBotStack-ResponderLogs` | `anthropic sign-in confirmed` or `anthropic sign-in failed` from the sign-in check, and `anthropic sign-in failed` from a job that failed on the sign-in; `job processed`, with `outcome` `replied`, `interviewed`, `no_gaps`, `capped` or `skipped_…` |
 | `mcp` | `WosMcpStack-McpLogs` | `mcp request`, `tool failed`, `query_graph rejected` |
 | Flink | `WosFlinkStack-MsfLogs` | Framework messages: job lifecycle, checkpoints, connector errors |
@@ -227,6 +227,7 @@ aws lambda invoke --function-name "$FN" /dev/stdout
    | `debounced` | The last rebuild was under 45 seconds ago. The trip is marked pending, and `regenerated` with `trigger: "schedule"` follows within about two minutes |
    | `hidden` | The trip was unpublished |
    | `held` | The trip started with "Publish while live" off and has not ended. The `trip_end` batch publishes it |
+   | `deleted` | A `trip_delete` removed the trip. Its page stays down, and `POST /v1/trips/<tripId>/publish` answers `410` |
    | `waiting for trip_start` | The trip has no page, and its `trip_start` has not reached the server. The `trip_start` batch builds the first page with every event before it. Look for the `trip_start` in the app's Outbox |
    | `rebuild left pending` | Two rebuilds of the page overlapped. The schedule rebuilds it again within about two minutes |
    | `flush failed` | A scheduled rebuild threw; see [Scheduled rebuilds keep failing](#scheduled-rebuilds-keep-failing) |
@@ -234,7 +235,7 @@ aws lambda invoke --function-name "$FN" /dev/stdout
 
 2. With no such lines, check that the graph-writer logged `processed` for the event. The live-publisher sees an event only after the graph-writer has stored it.
 3. Read the ledger row `pk=TRIP#<tripId>`, `sk=PUBLISH`. `lastPublishedAt` is the last rebuild, `pendingSince` is set while a rebuild is due, and `retryAt` is the earliest time of the next scheduled attempt.
-4. Read the row `sk=STATE` of the same trip. `visibility: hidden` means the trip was unpublished. `publishWhileLive: false` with neither `endedAt` nor `holdReleasedAt` means it is held until it ends, and `POST /v1/trips/<tripId>/publish` releases it.
+4. Read the row `sk=STATE` of the same trip. `deletedAt` means a `trip_delete` removed the trip. `visibility: hidden` without it means the trip was unpublished. `publishWhileLive: false` with neither `endedAt` nor `holdReleasedAt` means it is held until it ends, and `POST /v1/trips/<tripId>/publish` releases it.
 5. Allow for caching: CloudFront keeps `data.json` for 30 seconds and images for up to a year.
 6. Rebuild the page with `just publish --trip <tripId>`.
 
@@ -279,6 +280,24 @@ FN=$(aws lambda list-functions \
 aws lambda invoke --function-name "$FN" --cli-binary-format raw-in-base64-out \
   --payload '{"wos":"flush-pending"}' /dev/stdout
 ```
+
+### A voice note or video has no player
+
+A card shows the caption without a player when the publisher could not publish the event's file.
+
+1. Find the warning for the event in the log of the function that rebuilt the page: `WosWebStack-LivePublisherLogs` during a trip and for events outside a trip, `WosWebStack-PublisherLogs` after a publish from the phone. `just publish` prints its warnings in the terminal.
+
+   ```bash
+   GROUP=$(aws logs describe-log-groups --log-group-name-prefix WosWebStack-LivePublisherLogs \
+     --query 'logGroups[0].logGroupName' --output text)
+   aws logs filter-log-events --log-group-name "$GROUP" \
+     --start-time $(( ($(date +%s) - 86400) * 1000 )) \
+     --filter-pattern '"media publish failed" "<eventId>"' \
+     --query 'events[].message' --output text
+   ```
+
+2. `err` holds the reason. The [publisher README](../services/publisher/README.md#voice-notes-and-videos) lists each reason and what to do about it.
+3. Without a warning, check that the event in `data.json` has `media`, and allow for caching: CloudFront keeps `data.json` for 30 seconds.
 
 ### Stays or live statistics are missing
 

@@ -24,7 +24,7 @@ Serves `https://travel.michaelwheeler.ai`: the web viewer, the published trip fi
 | --- | --- |
 | root | `web-deploy.yml`: the viewer build |
 | `trips/<tripId>/` and `trips/index.json` | the publishers |
-| `atlas/` | the publishers: data, photos and voice notes for the homepage map |
+| `atlas/` | the publishers: data, photos, voice notes and videos for the homepage map |
 
 ## CloudFront paths
 
@@ -37,7 +37,7 @@ CloudFront uses the first matching pattern, in this order:
 | `*/data.json` | bucket | 30 s |
 | `trips/index.json` | bucket | 30 s |
 | `trips/*/` | bucket | managed `CACHING_OPTIMIZED` policy; trip pages, rewritten to the viewer |
-| `trips/*` | bucket | 365 days; photos and other assets, whose keys contain the event id |
+| `trips/*` | bucket | 365 days; photos, voice notes, videos and video posters, whose keys contain the event id |
 | everything else | bucket | managed `CACHING_OPTIMIZED` policy |
 
 Files that change must match a pattern above `trips/*`, or they stay cached for a year. The synth test checks the order.
@@ -68,7 +68,7 @@ One rule, `mcp-rate-per-ip`, blocks an IP that sends more than 300 requests in 5
 | Started by | Kafka: `wos.graphed.v1` (group `wos-live-publisher-graphed`), where the graph-writer forwards each record once stored. `PendingRebuildSchedule`: every minute | `POST /v1/trips/{tripId}/publish`. `just publish` runs the same code on your machine. |
 | Writes | Pages of trips that received events, at most every 45 s per trip. A trip held until it ends gets its first page from its `trip_end` batch | Every file of one trip |
 
-Both read trips from the graph and fall back to the S3 archive. In Neptune mode they read only the archive. `just publish` therefore works while the graph is down, but live updates wait for it, because the graph-writer forwards nothing it could not store.
+Both read trips from the graph and fall back to the S3 archive. In Neptune mode they read only the archive. `just publish` therefore works while the graph is down. Live updates stop: the graph-writer forwards nothing it could not store, Lambda sends its failed batches to the dead-letter queue after 10 retries, and those events reach the pages only after `just replay`.
 
 ### The schedule
 

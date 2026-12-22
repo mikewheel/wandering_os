@@ -13,7 +13,7 @@ A Lambda function that turns the event stream into a graph of trips, days and ev
 | Trigger | `wos.events.v1`, group `wos-graph-writer` |
 | Trigger | `wos.derived.v1`, group `wos-graph-writer-derived`: `stay` events from Flink. `live_stats.v1` records on this topic are forwarded without a write |
 | Reads and writes | Graph database, through [shared/src/graph.ts](../shared/src/graph.ts) |
-| Reads and writes | Ledger table: `graphedAt` per event; per trip its window, its hold from `trip_start` (`publishWhileLive: false`), chain pointers and label counts ([src/ledger.ts](src/ledger.ts)); edits and deletes per target |
+| Reads and writes | Ledger table: `graphedAt` per event; per trip its window, its hold from `trip_start` (`publishWhileLive: false`), the tombstone of a deleted trip, chain pointers and label counts ([src/ledger.ts](src/ledger.ts)); edits and deletes per target |
 | Produces | `wos.bot.jobs.v1`, the original envelope of each `@bot` event |
 | Produces | `wos.graphed.v1`, every record of the batch once handled, unchanged |
 | On failure | Batch metadata to the SQS queue `wos-events-dlt` |
@@ -92,6 +92,23 @@ Every removal is logged as `stays removed` with `stayIds`, the `tripId`, the `ev
 
 Untripped stays follow the same rule among the standalone `:Stay` nodes, with the times under `REV#UNTRIPPED`.
 
+## Deleted trips
+
+A `trip_delete` removes its whole trip ([services/shared](../shared/README.md#deleted-trips)). `writeEnvelope`:
+
+1. records the tombstone on `TRIP#<tripId>/STATE`: `deletedAt`, kept from the first time, and `visibility: hidden`
+2. removes the trip's events, stays and days in transactions of at most 1,000 nodes (`TRIP_REMOVAL_BATCH` in [src/revise.ts](src/revise.ts)), then the `:Trip` node together with anything attached to it since the last batch
+3. removes the chain pointers and the summary from the trip's ledger row, and logs `trip removed` with `tripId`, `eventId` and the number of `nodes`
+4. sets `graphedAt` on the `trip_delete`
+
+The `:Trip` node goes last. A crash part way then leaves each remaining event attached to its trip, where the trip's tombstone hides it, and the redelivery removes the rest. An event without its trip would read as an untripped capture to the publishers and MCP.
+
+The `trip_delete` is forwarded to the live-publisher, which takes the page down, only after these steps. While the graph is unreachable the record is retried and then goes to the dead-letter queue, so the trip stays in the graph and its page stays up. `DELETE /v1/trips/<id>` takes the page down without the graph, and once the graph is back a replay that covers the `trip_delete` ([GETTING_STARTED.md](../../docs/GETTING_STARTED.md) §18.5) removes the trip and its page.
+
+Every event of a deleted trip handled afterwards, edits, deletes and stays included, is marked graphed and returns `ignored`. The writer reads the trip's ledger row once per event of a trip, strongly consistent, and checks `deletedAt` before anything else. A stay arrives through the other trigger and can be stored while the trip is removed, which brings the `:Trip` node back. After its write commits, the stay reads the row again; on a tombstone it removes itself and the trip and returns `ignored`. A stay that finds the tombstone on its first read runs the same removal, since an earlier delivery of it may have been stored and stopped before the removal finished.
+
+The trip's `EV#` and `REV#` rows and its counts stay in the ledger, and its events stay in the archive.
+
 ## One writer per trip
 
 The trip id is the Kafka message key, so one trip has one writer at a time. That makes the read-then-write in the splice safe. The exception is a batch that times out: its last transaction can overlap the retry. On AuraDB the whole write is one transaction; Neptune commits each statement separately.
@@ -119,6 +136,8 @@ The handler logs a `batch` line with every event id before it writes, a `process
 | Around the bot job | The job is produced before `graphedAt` is set, so a redelivery repeats the job. The responder deduplicates it |
 | During an edit or delete | Every step can be repeated, and the pointers are computed from the graph |
 | After a stay is stored, before its second read of the revisions | On redelivery the stay finds the `fixT` before the write and removes its own node |
+| Part way through removing a deleted trip | The tombstone is already recorded, so the trip's events are ignored meanwhile. The redelivery removes what is left |
+| After a stay of a deleted trip is stored, before its removal finishes | On redelivery the stay finds the tombstone on its first read and removes itself and the `:Trip` node it brought back |
 
 On AuraDB, [src/schema.ts](src/schema.ts) creates a uniqueness rule for events, trips and days when the Lambda starts. Overlapping runs then can't store a node twice, and lookups by id use an index. If the log says `uniqueness rule not created`, the graph already holds duplicates: clear it and replay.
 
@@ -138,6 +157,7 @@ just replay --trip <id> --reset
 - The result is the same whether the database is empty or still holds the trip.
 - Every consumer sees the replayed events. The archiver and live-publisher rewrite identical files. With `--reset`, `@bot` events queue their jobs again and the responder converges on the same reply.
 - Stays come from Flink and are absent from the archive. Run the Flink job during the replay to regenerate them.
+- A deleted trip stays absent. Its events are ignored while the tombstone is in the ledger, and its `trip_delete` removes whatever a graph restored from before the delete still holds.
 - A stay behind a deleted fix does not come back. Flink emits it again, because it skips deletes, and the writer drops it. When the ledger was lost, the replay records the archived deletes first, and each deleted fix records its `fixT` again when it is sent. A replay with `--reset` also removes a stay that a version without this rule left in the graph. Without `--reset` the deleted fix is a duplicate and its stay remains.
 
 ## Configuration
@@ -161,9 +181,10 @@ For local runs, set `WOS_GRAPH_URI`, `WOS_GRAPH_USER`, `WOS_GRAPH_PASSWORD`, `WO
 npm test --workspace services/graph-writer
 ```
 
-- [test/writer.int.test.ts](test/writer.int.test.ts), [test/splice.property.int.test.ts](test/splice.property.int.test.ts) and [test/revisions.int.test.ts](test/revisions.int.test.ts) need Docker for a Neo4j 5 container, or `WOS_GRAPH_URI`.
+- [test/writer.int.test.ts](test/writer.int.test.ts), [test/splice.property.int.test.ts](test/splice.property.int.test.ts), [test/revisions.int.test.ts](test/revisions.int.test.ts) and [test/trip-delete.int.test.ts](test/trip-delete.int.test.ts) need Docker for a Neo4j 5 container, or `WOS_GRAPH_URI`.
 - [test/schema.int.test.ts](test/schema.int.test.ts) writes the same events from six overlapping runs. It needs Docker too.
 - The property test inserts the same trip in order, reversed and in three shuffles, and checks that the `NEXT`, `TRACK` and `AT` edges match each time. Run it after any change to the splice.
 - The revisions test compares a trip with edits and deletes to one that never needed them, in several orders of arrival, and checks that a replay gives the same trip. For stays it delivers the fix, its delete and the stay in all six orders, interleaves the delete with a stay being stored, and replays with Flink stopped and running, with the graph kept or lost, and after the ledger was lost.
 - [test/handler-deployed.test.ts](test/handler-deployed.test.ts) runs the deployed handler with its own dependencies, with a stand-in graph and Kafka producer, and checks that the bot job and the forwarded record keep the `wos-request-id` header.
+- The trip-delete test removes a trip of 2,500 events in batches, crashes between two batches and after the removal, delivers the trip's events and stays after the delete, interleaves the delete with a stay being stored, and replays with the graph kept, lost or restored from before the delete, and with the ledger kept or lost.
 - [src/labels.ts](src/labels.ts) must keep 100% branch coverage.

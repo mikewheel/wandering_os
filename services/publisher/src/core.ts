@@ -21,7 +21,12 @@ import {
   upsertTripsIndex,
 } from './tripsIndex.js'
 import { atlasTripEntryFrom, parseAtlas, updateAtlas, upsertAtlasTrip } from './atlas.js'
-import { tripAssetDir, type AssetStore, type PublishedMediaFiles } from './assets.js'
+import {
+  publishEventMedia,
+  tripAssetDir,
+  type AssetStore,
+  type PublishedMediaFiles,
+} from './assets.js'
 import type { MediaKind } from './media.js'
 import {
   buildWithRevisions,
@@ -56,8 +61,10 @@ export interface BuildOptions {
   newStays?: SnapshotStay[]
   liveStats?: LiveStatsInput
   /**
-   * Publishes the cleaned file of a voice note that carries an original;
-   * `null` publishes the event without it. Absent, no media is published.
+   * Publishes the cleaned file of a voice note or video, with a video's
+   * poster; `null` publishes the event without them. Called for every voice
+   * note and video, with or without an original. Absent, no media is
+   * published.
    */
   publishMedia?: (event: SnapshotEvent, kind: MediaKind) => Promise<PublishedMediaFiles | null>
 }
@@ -71,7 +78,7 @@ export interface PublishedTripFiles {
  * The pure center of both publishers (final pass §9.2 and live §9.3):
  * snapshot + zones → scrubbed, simplified, schema-exact data.json/live.json.
  * `publishAsset` is called for each photo that carries an original, and
- * `opts.publishMedia` for each voice note that does.
+ * `opts.publishMedia` for each voice note and video.
  */
 export async function buildPublishedTrip(
   snapshot: TripSnapshot,
@@ -108,8 +115,8 @@ export async function buildPublishedTrip(
     const asset =
       event.type === 'photo' && event.s3Key !== null ? await publishAsset(event) : null
     const files =
-      event.type === 'audio' && event.s3Key !== null && opts.publishMedia
-        ? await opts.publishMedia(event, 'audio')
+      (event.type === 'audio' || event.type === 'video') && opts.publishMedia
+        ? await opts.publishMedia(event, event.type)
         : null
     events.push({
       id: event.id,
@@ -117,7 +124,8 @@ export async function buildPublishedTrip(
       t: event.t,
       text: event.text,
       coords: coords ? [round6(coords.lon), round6(coords.lat)] : null,
-      asset,
+      // a video's poster takes the place of a photo
+      asset: asset ?? files?.poster ?? null,
       replyTo: event.replyTo,
       // written only with a value, so pages published before stay valid
       ...(files ? { media: files.media } : {}),
@@ -217,8 +225,9 @@ export interface PublishPorts {
   writer: WebWriter
   /**
    * Why friends may not see the trip, from its ledger `TRIP#<id>/STATE` row:
-   * `hidden` for the takedown overlay (UNPUBLISH plan), `held` for a trip
-   * held until it ends (§9.3), `null` when it is visible. Drives BOTH the
+   * `deleted` for a trip removed by `trip_delete`, `hidden` for the takedown
+   * overlay (UNPUBLISH plan), `held` for a trip held until it ends (§9.3),
+   * `null` when it is visible. Drives BOTH the
    * publish takedown guard and the atlas exclusion (§9.7). Absent port,
    * absent fields, or a missing table (older CLI environments without
    * WOS_LEDGER_TABLE) all mean visible — both λs and `just publish` wire it —
@@ -247,7 +256,7 @@ export interface PublishResult {
   routePoints: number
   events: number
   assetsPublished: number
-  /** voice notes published with their file */
+  /** voice notes and videos published with their file */
   mediaPublished: number
 }
 
@@ -255,7 +264,10 @@ export interface PublishResult {
 export interface HiddenTripResult {
   tripId: string
   status: 'hidden'
-  /** why the trip is withheld: the owner hid it, or it is held until it ends */
+  /**
+   * why the trip is withheld: a trip_delete removed it, the owner hid it, or
+   * it is held until it ends
+   */
   reason: WithheldReason
   deletedObjects: number
   indexUpdated: boolean
@@ -348,7 +360,7 @@ export async function publishTrip(
     encoded.set(event.id, asset)
     return asset
   }
-  // and each voice note cleaned once
+  // and each voice note and video cleaned once
   const cleaned = new Map<string, Promise<PublishedMediaFiles | null>>()
   const publishMedia = (
     event: SnapshotEvent,
@@ -356,8 +368,7 @@ export async function publishTrip(
   ): Promise<PublishedMediaFiles | null> => {
     const files =
       cleaned.get(event.id) ??
-      ports.assets.publishMedia?.(assetDir, event.id, event.s3Key!, kind) ??
-      Promise.resolve(null)
+      publishEventMedia(ports.assets, assetDir, event.id, event.s3Key, kind, ports.log)
     cleaned.set(event.id, files)
     return files
   }

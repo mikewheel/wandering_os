@@ -155,3 +155,135 @@ describe('voice notes on a trip page (PRD §9.2)', () => {
     expect(lines.find((line) => line.msg === 'published')).toMatchObject({ assetsPublished: 1, mediaPublished: 1 })
   })
 })
+
+/**
+ * Videos on a trip page (PRD §9.2): a video with a file gets the cleaned copy
+ * as `media` and its cover art, re-encoded like a photo, as `asset`.
+ */
+const VIDEO_TRIP = 'test-videos'
+const FERRY = eid(21)
+const NO_COVER = eid(22)
+const HEVC = eid(23)
+const NO_FILE = eid(24)
+
+const video = (id: string, text: string, sec: number, s3Key?: string): Envelope =>
+  makeEnvelope({
+    eventId: id, type: 'video', tripId: VIDEO_TRIP, text, createdAt: at(sec),
+    meta: s3Key ? { s3Key, mime: 'video/mp4' } : {},
+  })
+
+const videoSeed = (): Envelope[] => [
+  makeEnvelope({ eventId: eid(20), type: 'trip_start', tripId: VIDEO_TRIP, text: 'Bay', createdAt: at(0) }),
+  makeEnvelope({ eventId: eid(25), type: 'location', tripId: VIDEO_TRIP, createdAt: at(5), meta: { lat: 37.7955, lon: -122.3937 } }),
+  video(FERRY, 'Ferry leaving', 10, 'assets/ferry.mp4'),
+  video(NO_COVER, 'Fog horn', 20, 'assets/fog.mp4'),
+  video(HEVC, 'Shot in HEVC', 30, 'assets/hevc.mov'),
+  video(NO_FILE, 'No file', 40),
+]
+
+const videoMedia = (id: string) => ({ kind: 'video' as const, src: `assets/${id}.mp4`, durationSec: 42.5, w: 1280, h: 720 })
+const posterOf = (id: string) => ({ src: `assets/${id}.jpg`, thumb: `assets/${id}.thumb.jpg`, w: 1280, h: 720 })
+
+/** A store that cleans every video but the HEVC one, and writes the files it reports. */
+const videoStore = (writer: MemoryWebWriter, calls: string[][]): AssetStore => ({
+  publishPhoto: async () => null,
+  async publishMedia(pageDir, id, s3Key, kind) {
+    calls.push([pageDir, id, s3Key, kind])
+    if (id === HEVC) return null
+    const poster = id === FERRY ? posterOf(id) : null
+    writer.files.set(`${pageDir}/assets/${id}.mp4`, 'video')
+    if (poster) {
+      writer.files.set(`${pageDir}/${poster.src}`, 'jpeg')
+      writer.files.set(`${pageDir}/${poster.thumb}`, 'jpeg')
+    }
+    return { media: videoMedia(id), poster }
+  },
+})
+
+const videoPorts = (writer: MemoryWebWriter, assets: AssetStore, over: Partial<PublishPorts> = {}): PublishPorts => ({
+  source: { load: async () => buildSnapshotFromEnvelopes(VIDEO_TRIP, videoSeed()) },
+  loadZones: async () => [],
+  assets,
+  writer,
+  ...over,
+})
+
+const videoEvents = (writer: MemoryWebWriter): Map<string, PublishedEvent> =>
+  new Map(dataJsonSchema.parse(writer.files.get(dataKeyFor(VIDEO_TRIP))).events.map((event) => [event.id, event]))
+
+describe('videos on a trip page (PRD §9.2)', () => {
+  it('a video publishes its cleaned file as media and its cover art as the poster', async () => {
+    const writer = memoryWebWriter()
+    const calls: string[][] = []
+    await publishTrip(VIDEO_TRIP, videoPorts(writer, videoStore(writer, calls)))
+    const events = videoEvents(writer)
+
+    expect(events.get(FERRY)).toEqual({
+      id: FERRY,
+      type: 'video',
+      t: at(10),
+      text: 'Ferry leaving',
+      coords: [-122.3937, 37.7955],
+      asset: posterOf(FERRY),
+      replyTo: null,
+      media: videoMedia(FERRY),
+    })
+    // without cover art there is no poster
+    expect(events.get(NO_COVER)).toMatchObject({ asset: null, media: videoMedia(NO_COVER) })
+    expect(calls).toContainEqual([`trips/${VIDEO_TRIP}`, FERRY, 'assets/ferry.mp4', 'video'])
+  })
+
+  it('a refused video and one without a file stay on the page as text, and a missing file is logged', async () => {
+    const writer = memoryWebWriter()
+    const calls: string[][] = []
+    const lines: Record<string, unknown>[] = []
+    const log = createLogger('publisher', (line) => lines.push(JSON.parse(line) as Record<string, unknown>))
+    await publishTrip(VIDEO_TRIP, videoPorts(writer, videoStore(writer, calls), { log }))
+    const events = videoEvents(writer)
+
+    for (const [id, text] of [[HEVC, 'Shot in HEVC'], [NO_FILE, 'No file']] as const) {
+      expect(events.get(id)).toMatchObject({ type: 'video', text, asset: null })
+      expect(events.get(id)).not.toHaveProperty('media')
+    }
+    // the store logs why it refused a file; the publisher logs a video that has none
+    expect(calls.map(([, id]) => id)).not.toContain(NO_FILE)
+    expect(lines.filter((line) => line.level === 'warn')).toEqual([
+      expect.objectContaining({
+        msg: 'media publish failed — event publishes without its file',
+        pageDir: `trips/${VIDEO_TRIP}`,
+        eventId: NO_FILE,
+        kind: 'video',
+        err: 'the event has no file',
+      }),
+    ])
+  })
+
+  it('deleting a video removes its file and its poster', async () => {
+    const writer = memoryWebWriter()
+    const revisions = createMemoryRevisionStore()
+    const ports = videoPorts(writer, videoStore(writer, []), { loadRevisions: (tripId) => revisions.list(tripId) })
+    await publishTrip(VIDEO_TRIP, ports)
+    expect([...writer.files.keys()].filter((key) => key.includes(FERRY)).sort()).toEqual([
+      `trips/${VIDEO_TRIP}/assets/${FERRY}.jpg`,
+      `trips/${VIDEO_TRIP}/assets/${FERRY}.mp4`,
+      `trips/${VIDEO_TRIP}/assets/${FERRY}.thumb.jpg`,
+    ])
+
+    await revisions.record(
+      makeEnvelope({
+        eventId: eid(921), type: 'event_delete', tripId: VIDEO_TRIP, createdAt: at(1000),
+        meta: { targetEventId: FERRY },
+      }),
+    )
+    await publishTrip(VIDEO_TRIP, ports)
+
+    expect(videoEvents(writer).has(FERRY)).toBe(false)
+    expect([...writer.files.keys()].filter((key) => key.includes(FERRY))).toEqual([])
+  })
+
+  it('counts videos with their file, and posters as assets', async () => {
+    const writer = memoryWebWriter()
+    const result = await publishTrip(VIDEO_TRIP, videoPorts(writer, videoStore(writer, [])))
+    expect(result).toMatchObject({ assetsPublished: 1, mediaPublished: 2 })
+  })
+})

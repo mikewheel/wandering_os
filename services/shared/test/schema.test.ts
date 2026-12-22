@@ -28,7 +28,11 @@ describe('canonical envelope schema (PRD §3.2)', () => {
     for (const type of CANONICAL_TYPES) {
       // event_edit and event_delete need a target; revisions.test.ts covers the rest of their rules
       const meta = { targetEventId: base.eventId }
-      expect(envelopeSchema.parse({ ...base, type, meta })).toBeTruthy()
+      const envelope =
+        type === 'trip_delete'
+          ? { ...base, type, tripId: 'trip-1', text: null, meta: {} }
+          : { ...base, type, meta }
+      expect(envelopeSchema.parse(envelope)).toBeTruthy()
     }
     // the v0.1.0 app ships video + llm captures — back-compat keeps them first-class
     expect(CANONICAL_TYPES).toContain('video')
@@ -62,6 +66,29 @@ describe('canonical envelope schema (PRD §3.2)', () => {
     expect(() => envelopeSchema.parse({ ...base, tzOffsetMin: -1000 })).toThrow()
     expect(() => envelopeSchema.parse({ ...base, tzOffsetMin: 3.5 })).toThrow()
     expect(envelopeSchema.parse({ ...base, tzOffsetMin: 840 })).toBeTruthy()
+  })
+})
+
+describe('trip_delete', () => {
+  const tripDelete = { ...base, type: 'trip_delete', tripId: 'trip-1', text: null, meta: {} }
+
+  it('names its trip and carries nothing else', () => {
+    expect(envelopeSchema.parse(tripDelete)).toMatchObject({ type: 'trip_delete', tripId: 'trip-1' })
+    // text and meta may be left out, as for any event
+    const { text: _text, meta: _meta, ...bare } = tripDelete
+    expect(envelopeSchema.parse(bare)).toMatchObject({ text: null, meta: {} })
+  })
+
+  it.each([
+    ['without a trip', { tripId: null }, /tripId: trip_delete needs tripId/],
+    ['with text', { text: 'gone' }, /text: trip_delete carries no text/],
+    ['with an empty text', { text: '' }, /text: trip_delete carries no text/],
+    ['with meta', { meta: { device: { model: 'iPhone' } } }, /meta: trip_delete carries an empty meta/],
+  ])('is refused %s', (_label, over, message) => {
+    const result = envelopeSchema.safeParse({ ...tripDelete, ...over })
+    expect(result.success).toBe(false)
+    const issues = result.error!.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ')
+    expect(issues).toMatch(message)
   })
 })
 

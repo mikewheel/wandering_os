@@ -9,12 +9,13 @@
 | Module | What it provides |
 |---|---|
 | [schema.ts](src/schema.ts) | `envelopeSchema`, `uploadedAttachmentSchema`, `uploadRequestSchema`, `CANONICAL_TYPES`, `LEGACY_TYPE_MAP` |
-| [envelope.ts](src/envelope.ts) | `normalizeEnvelope`, `geoOf`, `isBotTrigger`, `isBotEvent`, `localDayOf`; `holdsPage`, `isHeld`, `withheldReason` and `TRIP_VISIBILITY_FIELDS` for trips held until they end |
+| [envelope.ts](src/envelope.ts) | `normalizeEnvelope`, `geoOf`, `isBotTrigger`, `isBotEvent`, `localDayOf`; `holdsPage`, `isHeld`, `withheldReason` and `TRIP_VISIBILITY_FIELDS` for trips held until they end, hidden or deleted |
 | [kafka.ts](src/kafka.ts) | `TOPICS`, the producer, `messageKeyFor`, `forwardRecords`, `decodeKafkaEvent`, `parseEnvelopeRecord` |
 | [graph.ts](src/graph.ts) | `createGraphClient` for AuraDB, Neo4j and Neptune |
 | [tokens.ts](src/tokens.ts) | `mintToken`, `hashToken`, `verifyToken`, `bearerFrom` |
 | [zones.ts](src/zones.ts) | `zoneSchema`, `pointInZone`, `zoneVerdict` |
 | [revisions.ts](src/revisions.ts) | Edits and deletes: `revisionOf`, `reviseEnvelope`, `applyRevisions`, `createDdbRevisionStore` |
+| [tripTombstones.ts](src/tripTombstones.ts) | Deleted trips: `createDdbTripTombstoneStore`, `createMemoryTripTombstoneStore`, `deletedTripIds` |
 | [stays.ts](src/stays.ts) | The window of a stay and the rule that removes one: `stayWindowOf`, `deletedFixTimes`, `holdsDeletedFix` |
 | [secrets.ts](src/secrets.ts) | `resolveSecretEnv` |
 | [ids.ts](src/ids.ts), [geo.ts](src/geo.ts), [logger.ts](src/logger.ts) | `uuidFromSha256` and `newSeq`; `haversineMeters`; [`createLogger`](#logging), a JSON-lines logger, and `childLogger` |
@@ -43,7 +44,7 @@ Every event on the bus and in the archive has this shape, checked by `envelopeSc
 |---|---|---|
 | `schema` | Client | Always `1` |
 | `eventId` | Client | UUID, and the idempotency key everywhere |
-| `type` | Client | One of the 19 event types |
+| `type` | Client | One of the 20 event types |
 | `createdAt` | Client | ISO 8601 with offset. The device clock decides event order |
 | `tzOffsetMin` | Client | Minutes from UTC, −840 to 840, or null |
 | `tripId` | Client | Null for events outside a trip |
@@ -69,13 +70,14 @@ A client that sent a file to S3 ahead of its event names the file in one more to
 - It is read from canonical payloads. In a v0.1.0 payload an `attachment` member is ignored.
 - `uploadRequestSchema` checks the request for an upload link: `{eventId, contentType, bytes}`.
 
-### The 19 event types
+### The 20 event types
 
 | Group | Types |
 |---|---|
 | Captures | `note`, `location`, `location_stream`, `photo`, `video`, `audio`, `sensor_snapshot`, `bluetooth`, `llm_exchange`, `workout` |
 | Trip lifecycle | `trip_start`, `trip_end`, `trip_summary`, `trip_pause`, `trip_resume` |
 | Changes to an earlier event | `event_edit`, `event_delete` |
+| Removal of a whole trip | `trip_delete` |
 | Created by the server | `stay` (a detected stop, from Flink), `bot_reply` (the answer to an `@bot` message) |
 
 The iOS app sends `workout` for the Apple Watch workouts it imports during a trip ([PRD §4.12](../../docs/PRD.md)). The ids of a workout and of its route fixes come from `uuidFromSha256` over the workout's HealthKit UUID, so they are version-8 UUIDs. [ids.test.ts](test/ids.test.ts) pins the vectors that `WorkoutIdentityTests` in the app also checks.
@@ -88,7 +90,7 @@ The iOS app sends `workout` for the Apple Watch workouts it imports during a tri
 |---|---|---|
 | `note`, `location`, `photo`, `video`, `audio`, `workout`, `trip_summary` | Yes | Yes |
 | `trip_start` (its text is the trip's name, which cannot be empty) | Yes | No |
-| `trip_end`, `stay`, `event_edit`, `event_delete` | No | No |
+| `trip_end`, `stay`, `event_edit`, `event_delete`, `trip_delete` | No | No |
 | All others | No | Yes |
 
 - The edit with the newest `createdAt` wins, then the highest `seq`. A delete is final.
@@ -96,6 +98,21 @@ The iOS app sends `workout` for the Apple Watch workouts it imports during a tri
 - The merged result is one ledger row per target, `REV#<tripId>` / `<eventId>` (`REV#UNTRIPPED` outside a trip). The API writes it before the event goes to Kafka. The publishers and the graph-writer read it, so a delete takes effect even where the graph lags behind.
 - Readers of the archive call `applyRevisions` on what they load.
 - Two clients keep a copy of the table's rules for editing and deleting, to offer only the edits and deletes the API accepts: the app in [EventRevisions.swift](../../app/BasicEventProducer/Models/EventRevisions.swift), and the website's owner mode in [ownerRules.ts](../../web/src/lib/ownerRules.ts), whose test compares it with this package. Change all three together.
+
+### Deleted trips
+
+`trip_delete` removes a whole trip from the graph, the published pages, the homepage atlas and the MCP server:
+
+```json
+{ "schema": 1, "eventId": "<uuid>", "type": "trip_delete", "createdAt": "2026-07-09T10:00:00Z",
+  "tzOffsetMin": null, "tripId": "sf-ai-week-2026", "streamSessionId": null, "text": null, "meta": {} }
+```
+
+- It needs `tripId`. `text` is null and `meta` is empty, so it carries no device details and no file.
+- It becomes no graph node, cannot be edited or deleted, and is left out of every page.
+- The tombstone is `deletedAt` on the trip's ledger row `TRIP#<tripId>/STATE`, written with `visibility: hidden` by `createDdbTripTombstoneStore`. The produce function writes it before the event goes to Kafka, `just replay` before it sends anything, and the graph-writer when it handles the event. The first time is kept. `withheldReason` answers `'deleted'` for the row, whatever else it holds.
+- Events of the trip that arrive afterwards are accepted and archived, and every consumer ignores them.
+- The S3 archive and the uploaded originals keep the trip. `applyRevisions` drops every event of a trip that has a `trip_delete`, and the `trip_delete` itself, so the archive alone cannot rebuild the trip. `deletedTripIds` names those trips.
 
 ### Stays and deleted location points
 
@@ -118,7 +135,7 @@ A `trip_start` with `meta.publishWhileLive: false` holds the trip's public page 
 |---|---|
 | `holdsPage(envelope)` | Whether this `trip_start` holds its trip. From it the API and the graph-writer store `publishWhileLive: false` on the trip's `STATE` row in the ledger |
 | `isHeld(state)` | Whether that row holds the trip now: `publishWhileLive` is `false`, and neither `endedAt` nor `holdReleasedAt` is set. `POST /v1/trips/{tripId}/publish` sets `holdReleasedAt` |
-| `withheldReason(state)` | `'hidden'`, `'held'` or `null`, for the publishers and the MCP server |
+| `withheldReason(state)` | `'deleted'` when the row has `deletedAt`, else `'hidden'`, `'held'` or `null`, for the publishers and the MCP server |
 | `tripStartStored(state)` | Whether the row has `startedAt`, which the API and the graph-writer write with the hold. Before it, the live-publisher builds no first page and the MCP server treats the trip as held. The publishers' rule leaves this case out |
 | `TRIP_VISIBILITY_FIELDS` | The `STATE` fields the rule reads. `TripVisibilityState` is derived from the list, and a reader that projects the row, such as the MCP server's scan, projects these |
 
@@ -284,6 +301,6 @@ Other variables read here:
 npm test --workspace services/shared
 ```
 
-`kafka.int.test.ts` starts Redpanda, `graph.test.ts` starts Neo4j 5 and `revision-store.int.test.ts` starts DynamoDB Local; all three skip without Docker. [src/envelope.ts](src/envelope.ts) must keep 100% branch coverage.
+`kafka.int.test.ts` starts Redpanda, `graph.test.ts` starts Neo4j 5, and `revision-store.int.test.ts` and `trip-tombstones.int.test.ts` start DynamoDB Local; all four skip without Docker. [src/envelope.ts](src/envelope.ts) must keep 100% branch coverage.
 
 To add an event type, follow the [add-an-event-type skill](../../.claude/skills/add-an-event-type/SKILL.md). It lists every consumer that needs a change.

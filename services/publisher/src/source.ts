@@ -47,7 +47,7 @@ export interface SnapshotEvent {
   anchorId?: string | null
   s3Key: string | null
   replyTo: string | null
-  /** the app's transcript of a voice note (graph-writer labels.ts) */
+  /** the app's transcript of a voice note or video (graph-writer labels.ts) */
   transcript?: string | null
 }
 
@@ -485,16 +485,22 @@ export function createGraphTripLister(graph: GraphClient): TripLister {
   }
 }
 
-/** O(archive) like the archive trip source — fine at backfill cadence. */
+/**
+ * O(archive) like the archive trip source — fine at backfill cadence. A trip
+ * with an archived `trip_delete` is left out.
+ */
 export function createArchiveTripLister(reader: ArchiveReader): TripLister {
   return {
     async listTripIds() {
       const ids = new Set<string>()
+      const deleted = new Set<string>()
       for await (const key of reader.listEventKeys()) {
         const envelope = envelopeSchema.parse(JSON.parse(await reader.get(key)))
-        if (envelope.tripId !== null) ids.add(envelope.tripId)
+        if (envelope.tripId === null) continue
+        ids.add(envelope.tripId)
+        if (envelope.type === 'trip_delete') deleted.add(envelope.tripId)
       }
-      return [...ids].sort()
+      return [...ids].filter((id) => !deleted.has(id)).sort()
     },
   }
 }

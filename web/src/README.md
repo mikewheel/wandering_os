@@ -33,6 +33,17 @@ main.tsx
 
 `OwnerGear`, `TripAdminActions` and `InsertComposer` are in `components/OwnerMode.tsx`, and `EditEventDialog` and `DeleteEventDialog` in `components/OwnerEdit.tsx`; `StalenessBanner` and `LivePill` are in `components/LiveStatus.tsx`; `VoiceNoteBody`, `VideoBody` and `MediaPlayer` are in `components/MediaPlayer.tsx`. The other components have a file each. `ConfirmDialog` is built on `Dialog`, the shell for [modal dialogs](#dialogs), as are the owner dialogs.
 
+## Settings from the address
+
+`readConfig` in [config.ts](config.ts) reads the page's address. Two of its settings decide where the page sends requests, so it keeps them on known origins:
+
+| Setting | Read from | Kept to |
+|---|---|---|
+| `tripPath`, the folder of the trip's files | `?trip=`, else a `/trips/<id>/` address | A folder on the page's origin. `sanitizeTripPath` gives `fixtures/sf-archived` for any other value. |
+| `apiBase`, the API of owner mode | `?api=`, else `VITE_API_BASE`, else `DEFAULT_API_BASE` in a production build | In a production build, a path on the page's origin or an address on the origin of the build's own API. `apiBaseOf` gives an empty base for any other value. |
+
+Both resolve a relative value with the URL parser on a placeholder origin (`pathOnPageOrigin`). The parser reads `\` as `/`, drops tabs and line breaks and applies dot segments, so a value that looks like a path can name another host.
+
 ## When a trip page fails to load
 
 After Unpublish a trip's files leave the site, and its page shows the load error. `App` renders the error inside `TripLoadError` when the path names a trip (`tripIdFromPath` in [lib/republish.ts](lib/republish.ts)), and passes it `reload`, which loads the trip and replaces the screen with `Viewer`. `reload` also sets the text of a visually hidden live region (`trip-announcer`) that `App` renders first on both screens, so the same element announces the trip.
@@ -150,6 +161,7 @@ Everything in `lib/` is plain TypeScript with no React. Most files have a unit t
 | `focusTrap.ts` | The controls Tab stops on inside a dialog, and where each Tab press moves focus |
 | `format.ts` | Dates, times and lengths |
 | `liveFeed.ts` | Finds the selected event again after a fetch replaces the list |
+| `maplibre.ts` | MapLibre for the components, with its stylesheet loaded and the URL of its worker file set. MapLibre 6 needs that URL before it builds a map, so components import MapLibre from here rather than from `maplibre-gl`. |
 | `mapPort.ts` | Interface between the selection hook and the map |
 | `markerDiff.ts` | The marker adds, moves, relabels and removes that take the map to a new event list |
 | `media.ts` | Resolves the photo, poster and recording paths in a trip's `data.json` against the trip's folder; reads `media` and `transcript`; the players' source, `preload` and label |

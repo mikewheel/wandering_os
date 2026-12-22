@@ -144,6 +144,32 @@ describe('S3-archive TripSource (PRD §9.2: publishing never requires the graph)
     expect(writer.puts.find((p) => p.key.endsWith('live.json'))?.cacheControl).toContain('no-cache')
   })
 
+  it('the archive alone cannot publish a deleted trip', async () => {
+    const tripDelete = makeEnvelope({ eventId: eid(14), type: 'trip_delete', tripId: TRIP, createdAt: at(700) })
+    const archive = memoryArchive([...envelopes, tripDelete])
+    const source = createArchiveTripSource(archive)
+    await expect(source.load(TRIP)).rejects.toBeInstanceOf(TripNotFoundError)
+    // the other trip in the same archive is untouched
+    await expect(source.load('test-other')).resolves.toMatchObject({ tripId: 'test-other' })
+
+    // graph down and no tombstone to read, as after a lost ledger
+    const downGraph: TripSource = {
+      async load() {
+        throw new Error('Neo.ClientError: connection refused')
+      },
+    }
+    const writer = memoryWebWriter()
+    await expect(
+      publishTrip(TRIP, {
+        source: createFallbackTripSource(downGraph, source),
+        loadZones: async () => [],
+        assets: { publishPhoto: async () => null },
+        writer,
+      }),
+    ).rejects.toBeInstanceOf(TripNotFoundError)
+    expect(writer.puts).toEqual([])
+  })
+
   it('carries the transcript of a voice note, as the graph-writer stores it', () => {
     const trip = 'test-transcripts-1'
     const voice = (n: number, meta: Envelope['meta'], type: Envelope['type'] = 'audio') =>
@@ -163,6 +189,23 @@ describe('S3-archive TripSource (PRD §9.2: publishing never requires the graph)
       [eid(33), null],
       [eid(34), null],
       [eid(35), null],
+    ])
+  })
+
+  it('keeps video events, with the key of their file, now that video is a published type', () => {
+    const trip = 'test-videos-1'
+    const snapshot = buildSnapshotFromEnvelopes(trip, [
+      makeEnvelope({ eventId: eid(40), type: 'trip_start', tripId: trip, text: 'Ferry', createdAt: at(0) }),
+      makeEnvelope({
+        eventId: eid(41), type: 'video', tripId: trip, text: 'Ferry leaving', createdAt: at(10),
+        meta: { s3Key: `assets/${eid(41)}/attachment.mp4`, mime: 'video/mp4' },
+      }),
+      makeEnvelope({ eventId: eid(42), type: 'video', tripId: trip, text: 'no file', createdAt: at(20) }),
+    ])
+    expect(snapshot.events.map((event) => [event.id, event.type, event.s3Key])).toEqual([
+      [eid(40), 'trip_start', null],
+      [eid(41), 'video', `assets/${eid(41)}/attachment.mp4`],
+      [eid(42), 'video', null],
     ])
   })
 

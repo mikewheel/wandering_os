@@ -84,15 +84,24 @@ The same suites check that an unparseable record throws, so Lambda retries it an
 | [mcp/test/cypher-guard.test.ts](../services/mcp/test/cypher-guard.test.ts) | Custom queries are read-only, with a row limit and a timeout |
 | [mcp/test/server-hidden.test.ts](../services/mcp/test/server-hidden.test.ts) | A hidden trip looks the same as one that does not exist |
 | [mcp/test/server-held.test.ts](../services/mcp/test/server-held.test.ts) | To friends and anonymous callers, a trip held until it ends looks the same as one that does not exist. The owner sees it |
+| [mcp/test/server-deleted.test.ts](../services/mcp/test/server-deleted.test.ts) | A deleted trip looks the same as one that does not exist on every tier, the owner's included, while the graph still holds it and after |
 | [live-publisher/test/held.test.ts](../services/live-publisher/test/held.test.ts) | A held trip has no files and no entry in the trip list or on the homepage map until `trip_end` or a release |
 | [publisher/test/scrub.test.ts](../services/publisher/test/scrub.test.ts) | Zones apply to routes, stays and events on trip pages |
 | [publisher/test/assets.exif.test.ts](../services/publisher/test/assets.exif.test.ts) | GPS and device tags added to a photo are gone after publishing |
-| [publisher/test/media.exif.test.ts](../services/publisher/test/media.exif.test.ts) | Place, device and date tags added to a voice note or video, and an iPhone clip's timed location track, are gone after publishing, as is the GPS of cover art used as a poster |
+| [publisher/test/media.exif.test.ts](../services/publisher/test/media.exif.test.ts) | Place, device and date tags added to a voice note or video, and an iPhone clip's timed location track, are gone after publishing. Cover art stamped with a place and a camera leaves no trace in the video's poster or its stored copy |
 | [responder/test/respond.test.ts](../services/responder/test/respond.test.ts) | Coordinates inside a zone never reach the model |
 | [ZoneFilterTests.swift](../app/BasicEventProducerTests/ZoneFilterTests.swift), [PolygonZoneTests.swift](../app/BasicEventProducerTests/PolygonZoneTests.swift), [ZoneSyncTests.swift](../app/BasicEventProducerTests/ZoneSyncTests.swift) | Fixes in a zone are discarded on the phone, except in zones with a decoy the server has had for two minutes |
 | [ZoneGeometryTests.swift](../app/BasicEventProducerTests/ZoneGeometryTests.swift), [PrivacyZoneEditorTests.swift](../app/BasicEventProducerTests/PrivacyZoneEditorTests.swift), [shared/test/zones.test.ts](../services/shared/test/zones.test.ts) | The editor saves only shapes and decoys that pass the app's rules, and the server accepts the zone it writes |
 | [VideoOptimizerTests.swift](../app/BasicEventProducerTests/VideoOptimizerTests.swift) | A video the app prepares from an HEVC clip with an iPhone's place, make, model, software and date is H.264 and AAC in an MP4 whose only metadata is its cover art |
 | [WorkoutRoutePlanTests.swift](../app/BasicEventProducerTests/WorkoutRoutePlanTests.swift), [WorkoutImporterTests.swift](../app/BasicEventProducerTests/WorkoutImporterTests.swift), [WorkoutEnvelopeTests.swift](../app/BasicEventProducerTests/WorkoutEnvelopeTests.swift), [EventStoreImportTests.swift](../app/BasicEventProducerTests/EventStoreImportTests.swift) | A watch route keeps only the points inside its trip, outside its pauses, away from the phone's own fixes, those deleted included, and allowed by the zone rule for phone fixes. Workouts outside a trip stay on the phone, and a workout event carries no coordinates, device block or health metrics |
+
+### A deleted trip stays deleted
+
+| Test | Checks |
+|---|---|
+| [graph-writer/test/trip-delete.int.test.ts](../services/graph-writer/test/trip-delete.int.test.ts) | The trip leaves the graph in transactions of at most 1,000 nodes, and the redelivery after a crash between them removes the rest. Later events and stays, including a stay that commits during the delete and one redelivered after a crash part way, leave nothing behind. A replay with the graph or the ledger lost ends without the trip |
+| [live-publisher/test/trip-delete.test.ts](../services/live-publisher/test/trip-delete.test.ts) | The page and its photos, voice notes, videos and video posters leave the bucket and CloudFront at once, inside the debounce window too and for a page the final pass built before the trip's `trip_start` was stored, and neither a later record nor a pending rebuild brings them back |
+| [tools/test/replay.test.ts](../tools/test/replay.test.ts), [tools/test/replay-deleted-trips.test.ts](../tools/test/replay-deleted-trips.test.ts) | A replay writes the tombstone of every archived `trip_delete`, also outside `--trip` and `--since`, before it sends anything, and leaves out the other events of deleted trips |
 
 ### Large attachments reach the right event
 
@@ -129,7 +138,7 @@ The TypeScript suites sign links offline and mock S3, and the app's suite uses a
 | `infra/test/bundling.test.ts` | Deploys from a Mac ship Linux image libraries |
 | `infra/test/bot-stack.test.ts` | The responder's Anthropic IDs and identity-token policy, the role's logical ID that the federation rule depends on, and the bundled STS client |
 | `web` unit tests | Map, timeline and media staying in step, live updates, voice note and video players, owner mode, dialog focus, the owner's edit and delete rules against `services/shared`, owner changes shown before the public page has them |
-| `web/e2e` | Homepage, trip viewer, voice note and video players, and owner mode in Chromium, against `web/public/fixtures`: edits, deletes and inserts with a mocked API, and the page catching up with a `data.json` the test publishes. A native `alert`, `confirm` or `prompt` fails the test that opened it. |
+| `web/e2e` | Homepage, trip viewer, voice note and video players, and owner mode in Chromium, against `web/public/fixtures`: edits, deletes and inserts with a mocked API, and the page catching up with a `data.json` the test publishes. A native `alert`, `confirm` or `prompt` fails the test that opened it, and so does a request to the production site or its API, which the test browser cannot reach. |
 | `flink` | Stay detection and live statistics in an in-process Flink cluster, without Docker |
 | `app/BasicEventProducerTests` | Upload format, batching, uploads by link, video preparation, trips, zones, settings, Apple Watch workout import. [app/README.md](../app/README.md) lists the files. |
 

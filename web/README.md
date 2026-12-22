@@ -157,10 +157,17 @@ The URL parameter wins, then the build-time variable, then the default.
 
 | URL parameter | Build variable | Sets | Default |
 |---|---|---|---|
-| `trip` | | Folder that holds the trip's `data.json`, relative to the site root. A value containing `..`, `:` or `//` loads `fixtures/sf-archived`. | none (atlas) |
+| `trip` | | Folder on the site that holds the trip's `data.json`, relative to the site root. A value that could name another site or another folder loads `fixtures/sf-archived`. | none (atlas) |
 | `style` | `VITE_MAP_STYLE` | Map style: `liberty`, `bright`, `positron`, `dark`, `fiord`, `osm`, or a style URL | The last one picked on the map, then `liberty` |
 | `api` | `VITE_API_BASE` | API used by owner mode. A production build takes the parameter only as a path on the site's own origin, such as `/mock-api`, or as an address on the origin of its own API, since owner requests carry the owner token. Any other value leaves owner mode without an API. | `https://api.travel.michaelwheeler.ai` in builds, empty in `npm run dev` |
 | `mcp` | `VITE_MCP_URL` | MCP address shown in the footer | `<this site>/mcp` |
+
+The page loads a trip's files only from its own origin, since owner mode's Edit and Delete act on the event ids those files hold. A `trip` value loads `fixtures/sf-archived` when it:
+
+- holds `..`, `:`, `//`, a backslash, a control character, or `%2F` or `%5C` in either case. The browser's URL parser reads `\` as `/` and drops tabs and line breaks, so such a value can name another host.
+- comes back changed from the URL parser, as a dot segment (`.` or `%2e`), a space, `?` or `#` does.
+
+The id in a `/trips/<id>/` address goes through the same check, `sanitizeTripPath` in [src/config.ts](src/config.ts).
 
 With an empty API address, owner actions show an error. Pass `?api=<base URL>` to try them in development. In every build, an address without a scheme counts as a path on the site, so one that names another host, such as `//host`, also gives an error and sends nothing.
 
@@ -178,7 +185,19 @@ Run these in `web/`.
 | `npm run build` | Type-checks and writes the site to `dist/` |
 | `npm run preview` | Serves `dist/` |
 
-Browser test specs import `test` and `expect` from [e2e/harness.ts](e2e/harness.ts). Its `test` fails any test whose page opens a native `alert`, `confirm` or `prompt`. [e2e/harness.spec.ts](e2e/harness.spec.ts) checks that every file Playwright runs, in subfolders of `e2e/` too, takes `test` from the harness; both read the file pattern `TEST_FILES` in `playwright.config.ts`.
+Browser test specs import `test` and `expect` from [e2e/harness.ts](e2e/harness.ts). Its `test` fails a test whose page:
+
+- opens a native `alert`, `confirm` or `prompt`
+- sends a request to the production site or its API. The preview serves a production build, whose owner mode sends to the production API unless `?api=` names another base, so a spec that uses owner mode opens the page with `?api=/mock-api` and answers that path with `page.route`.
+
+A request to production also fails before it leaves the browser:
+
+- `guardProduction` in the harness aborts it with a route on the test's context. A spec's own `page.route` runs first, and one that calls `route.continue()` passes the request on.
+- Chromium resolves neither the production site nor any host under it: `playwright.config.ts` launches it with `UNRESOLVED_PRODUCTION`, a `--host-resolver-rules` switch from `e2e/harness.ts`. A request that a spec's route passes on fails there.
+
+A route handler that calls `route.fetch()` sends the request again from Node, outside both; the harness still fails the test.
+
+[e2e/harness.spec.ts](e2e/harness.spec.ts) checks the two rules, the abort and the resolver rules. It also checks that every file Playwright runs, in subfolders of `e2e/` too, takes `test` from the harness, using Playwright's own file pattern, `TEST_FILES` in `playwright.config.ts`.
 
 ## Deploy
 
@@ -188,7 +207,10 @@ gh workflow run web-deploy.yml --ref main
 
 [web-deploy.yml](../.github/workflows/web-deploy.yml) builds the site, syncs `dist/` to the bucket root and clears the CloudFront cache. Tests run separately, in [web-ci.yml](../.github/workflows/web-ci.yml).
 
-The sync deletes files that are missing from the build. `trips/*` and `atlas/*` are excluded because the publisher owns them; removing those exclusions deletes every published page.
+The sync runs in two passes. The first uploads the build. The second deletes files that are missing from the build, except:
+
+- `trips/*` and `atlas/*`, which the publisher owns. Removing those exclusions deletes every published page.
+- `assets/maplibre-gl-worker-*`, the MapLibre worker files of earlier builds. MapLibre fetches its worker file again each time it restarts its workers, for example after iOS stops them while the page is in the background. A page left open across a deploy asks for the worker file of the build it loaded, and without that file its map goes blank until a reload.
 
 CloudFront serves `index.html` for `/trips/<tripId>/` ([infra/lib/web-stack.ts](../infra/lib/web-stack.ts)), so `base` in [vite.config.ts](vite.config.ts) has to stay `/`.
 
@@ -208,4 +230,8 @@ Playwright reuses a server that is already listening on port 4173. Stop it and r
 
 ### The map looks different or is missing
 
-If the vector style cannot load, the map switches to plain OpenStreetMap tiles. Without WebGL, the map area shows a message and the card and timeline still work.
+- If the vector style cannot load, the map switches to plain OpenStreetMap tiles.
+- Without WebGL 2, the map area shows a message and the card and timeline still work.
+- If the map draws no routes or stays and the browser console says `Worker failed to load`, MapLibre's worker did not start. When that happens as the page loads, the map also switches to OpenStreetMap tiles. The network panel shows the cause:
+  - A request for `/assets/maplibre-gl-worker.mjs`, with no hash in the name: MapLibre was built without the URL of its worker file. [src/lib/maplibre.ts](src/lib/maplibre.ts) sets that URL, so import MapLibre from there.
+  - A failed request for `/assets/maplibre-gl-worker-<hash>.js`: the file is missing from the site, or an extension or proxy blocked it.

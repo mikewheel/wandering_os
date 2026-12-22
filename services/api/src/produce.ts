@@ -282,6 +282,10 @@ export function createProduceHandler(deps: ProduceDeps) {
         'send the attachment as a file part or as attachment.uploadKey, not both',
       )
     }
+    // its meta stays empty: consumers refuse a trip_delete that carries one
+    if (base.type === 'trip_delete' && (file || upload)) {
+      throw new EnvelopeError('trip_delete carries no attachment')
+    }
     const target = await resolveRevision(base)
     const envelope: Envelope = {
       ...base,

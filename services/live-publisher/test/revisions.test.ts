@@ -109,4 +109,32 @@ describe('edits and deletes on the live path', () => {
       { path: `/trips/${TRIP}/assets/${eid(5)}*`, reference: `delete-${eid(5)}` },
     ])
   })
+
+  it('a deleted video leaves the page, and its file and poster leave the bucket and the CDN', async () => {
+    const video = makeEnvelope({
+      eventId: eid(6), type: 'video', tripId: TRIP, text: 'Ferry leaving', createdAt: at(40),
+      meta: { s3Key: 'assets/ferry.mp4', mime: 'video/mp4' },
+    })
+    const world = fakeWorld({ store: [...seed(), video] })
+    const handler = createLivePublisherHandler(world.deps)
+    const filesOf = () => [...world.writer.files.keys()].filter((key) => key.includes(eid(6))).sort()
+    await handler(esmEvent([{ value: video }]))
+    expect(filesOf()).toEqual([
+      `trips/${TRIP}/assets/${eid(6)}.jpg`,
+      `trips/${TRIP}/assets/${eid(6)}.mp4`,
+      `trips/${TRIP}/assets/${eid(6)}.thumb.jpg`,
+    ])
+    world.clock.advanceSec(1)
+
+    const removal = revision(15, 'event_delete', eid(6), TRIP)
+    await world.revisions.record(removal)
+    await handler(esmEvent([{ value: removal }]))
+
+    expect(textsOf(world.dataWrites(TRIP).at(-1))).toEqual(['Maine', 'keep', 'gone'])
+    expect(filesOf()).toEqual([])
+    // one wildcard path covers the .mp4 and both JPEGs
+    expect(world.invalidations).toEqual([
+      { path: `/trips/${TRIP}/assets/${eid(6)}*`, reference: `delete-${eid(6)}` },
+    ])
+  })
 })
