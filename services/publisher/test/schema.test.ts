@@ -10,6 +10,9 @@ import {
   publishedEventSchema,
   publishedMediaSchema,
 } from '../src/schema.js'
+import { buildPublishedTrip } from '../src/core.js'
+import { buildSnapshotFromEnvelopes } from '../src/source.js'
+import { at, eid, makeEnvelope } from './helpers.js'
 
 /**
  * The viewer's data contract is already shipped as committed fixtures
@@ -199,6 +202,20 @@ describe('pause/resume + workout publish (JULY4 report S6/S9)', () => {
           replyTo: null,
         }),
       ).not.toThrow()
+    }
+  })
+})
+
+describe("the trip's UTC offset", () => {
+  it('is published in data.json, for the time editor, and null when unknown', async () => {
+    const trip = 'test-tz-offset'
+    for (const tzOffsetMin of [345, null]) {
+      const snapshot = buildSnapshotFromEnvelopes(trip, [
+        makeEnvelope({ eventId: eid(1), type: 'trip_start', tripId: trip, text: 'Pokhara', createdAt: at(0), tzOffsetMin }),
+        makeEnvelope({ eventId: eid(2), type: 'note', tripId: trip, text: 'tea', createdAt: at(60), tzOffsetMin }),
+      ])
+      const { data } = await buildPublishedTrip(snapshot, [], async () => null)
+      expect(dataJsonSchema.parse(data).trip.tzOffsetMin).toBe(tzOffsetMin)
     }
   })
 })

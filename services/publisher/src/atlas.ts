@@ -258,7 +258,7 @@ export interface AtlasStrayPorts {
 export async function publishAtlasStrays(
   ports: AtlasStrayPorts,
 ): Promise<{ strays: number; changed: boolean }> {
-  const [rows, zones] = await Promise.all([ports.strays.loadStrays(), ports.loadZones()])
+  const zones = await ports.loadZones()
   const encoded = new Map<string, Promise<PublishedAsset | null>>()
   const publishAsset = (id: string, s3Key: string): Promise<PublishedAsset | null> => {
     const asset = encoded.get(id) ?? ports.assets.publishPhoto(ATLAS_ASSET_DIR, id, s3Key)
@@ -276,6 +276,8 @@ export async function publishAtlasStrays(
   const { result: strays, revisions } = await buildWithRevisions(
     async () => (ports.loadRevisions ? ports.loadRevisions(null) : new Map()),
     async (current) => {
+      // read again on each attempt, since a new time or place comes from the rows
+      const rows = await ports.strays.loadStrays()
       const built: AtlasStray[] = []
       for (const row of reviseStrays(rows, current)) {
         const coords = scrubEventCoords(row.lat, row.lon, zones)

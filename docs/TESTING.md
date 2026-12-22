@@ -72,7 +72,8 @@ The same suites check that an unparseable record throws, so Lambda retries it an
 
 ### Late events land in the right place
 
-- [splice.property.int.test.ts](../services/graph-writer/test/splice.property.int.test.ts) inserts events in random order and compares the result with sorted insertion.
+- [splice.property.int.test.ts](../services/graph-writer/test/splice.property.int.test.ts) inserts events in random order and compares the result with sorted insertion. It also gives events random new times through edits, delivered in random order among the events or after all of them, and compares the result with the trip captured at those times. Each case is then replayed into the kept graph and compared again.
+- [revisions.int.test.ts](../services/graph-writer/test/revisions.int.test.ts) compares a trip with edits, moves and deletes, delivered before, after and among their targets, with the trip captured at the final text, times and places.
 - [StayPointDetectorTest.java](../flink/src/test/java/dev/wanderingos/flink/StayPointDetectorTest.java) and [LiveStatsTest.java](../flink/src/test/java/dev/wanderingos/flink/LiveStatsTest.java) deliver location batches late and expect the same stays and statistics.
 
 ### Private data stays private
@@ -88,7 +89,7 @@ The same suites check that an unparseable record throws, so Lambda retries it an
 | [mcp/test/server-roles.test.ts](../services/mcp/test/server-roles.test.ts) | Friends and anonymous callers get seven tools, and a call to `query_graph` reaches no graph. The owner gets eight |
 | [mcp/test/server-stats.test.ts](../services/mcp/test/server-stats.test.ts) | `graph://stats` for friends and anonymous callers leaves out the trips withheld from them |
 | [live-publisher/test/held.test.ts](../services/live-publisher/test/held.test.ts) | A held trip has no files and no entry in the trip list or on the homepage map until `trip_end` or a release |
-| [publisher/test/scrub.test.ts](../services/publisher/test/scrub.test.ts) | Zones apply to routes, stays and events on trip pages |
+| [publisher/test/scrub.test.ts](../services/publisher/test/scrub.test.ts) | Zones apply to routes, stays and events on trip pages, also to a place set by an edit |
 | [web/src/securityHeaders.test.ts](../web/src/securityHeaders.test.ts) | The site's Content-Security-Policy names the owner API and every map host the viewer uses, and allows no inline script, `eval` or wildcard host. `vite preview` sends the same headers as CloudFront |
 | [web/e2e/csp.spec.ts](../web/e2e/csp.spec.ts) | A browser test fails when its page, or a worker the page starts, breaks the policy |
 | [publisher/test/assets.exif.test.ts](../services/publisher/test/assets.exif.test.ts) | GPS and device tags added to a photo are gone after publishing |

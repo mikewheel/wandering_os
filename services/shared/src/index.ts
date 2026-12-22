@@ -38,8 +38,10 @@ export {
 } from './envelope.js'
 export {
   applyRevisions,
+  canClearPlace,
   canDelete,
   canEditText,
+  canMove,
   collectRevisions,
   createDdbRevisionStore,
   createMemoryRevisionStore,
@@ -47,6 +49,7 @@ export {
   reviseEnvelope,
   revisionOf,
   type EventRevision,
+  type Place,
   type Revision,
   type RevisionStore,
 } from './revisions.js'

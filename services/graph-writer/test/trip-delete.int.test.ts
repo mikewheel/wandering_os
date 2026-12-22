@@ -76,6 +76,16 @@ describe.skipIf(!dockerUp && !external)('trip_delete in the graph', () => {
       createdAt: at(5001),
       meta: { targetEventId: target },
     })
+  /** An edit that leaves the text and gives the target a new time (minutes from BASE) and place. */
+  const move = (n: number, tripId: string, target: string, minute: number, place: { lat: number; lon: number }) =>
+    makeEnvelope({
+      eventId: eid(n),
+      type: 'event_edit',
+      tripId,
+      createdAt: at(5002),
+      text: null,
+      meta: { targetEventId: target, newCreatedAt: at(minute), place },
+    })
 
   /** Two local days: fixes, a located photo, notes, a summary, the end, a stay, and the trip's delete. */
   const tripOf = (idBase: number, tripId = `${PREFIX}${idBase}`) => {
@@ -413,6 +423,30 @@ describe.skipIf(!dockerUp && !external)('trip_delete in the graph', () => {
     for (const env of late.filter((env) => env.type !== 'stay')) {
       expect(ports.ledger.graphed.has(env.eventId)).toBe(true)
     }
+  })
+
+  it('ignores a new time or place for an event of the trip, and an event whose move came before the delete', async () => {
+    const s = tripOf(803_500)
+    const ports = h.makePorts()
+    for (const env of s.events.slice(0, 4)) await deliver(stamp(env), ports)
+    const harbor = { lat: 44.31, lon: -68.21 }
+    // the API stores an edit before it reaches Kafka, so the photo it moves finds it when it arrives
+    const early = stamp(move(803_541, s.tripId, s.id(4), 30, harbor))
+    await ports.revisions.record(early)
+    expect(await deliver(stamp(s.deletion), ports)).toBe('graphed')
+    const stateAfter = await ports.ledger.getTripState(s.tripId)
+    const countsAfter = new Map(ports.ledger.counts)
+
+    const late = [
+      move(803_542, s.tripId, s.id(3), 45, harbor), // the note, which the delete removed
+      s.events[4]!, // the photo, still where it was captured
+      early,
+    ]
+    for (const env of late) expect(await deliver(stamp(env), ports)).toBe('ignored')
+
+    expect(await traceOf(s)).toEqual(GONE)
+    expect(await ports.ledger.getTripState(s.tripId)).toEqual(stateAfter)
+    expect(ports.ledger.counts).toEqual(countsAfter)
   })
 
   it('a trip whose every event arrives after the delete never reaches the graph', async () => {

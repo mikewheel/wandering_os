@@ -25,7 +25,7 @@ Execution starts at `main` in [StreamIntelligenceJob.java](src/main/java/dev/wan
 
 Both operators leave out:
 
-- `event_edit` and `event_delete`, which describe other events
+- `event_edit` and `event_delete`, which describe other events, so stays and statistics keep the times and places the events were captured with
 - events with neither a trip nor a device id, which Kafka delivers in a different order on every run
 
 Other events without a trip are grouped by device id. They can form stays and produce no stats.

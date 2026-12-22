@@ -16,6 +16,7 @@ import {
   type SnapshotStay,
   type TripSnapshot,
 } from '../src/source.js'
+import { buildWithRevisions } from '../src/revisions.js'
 import { atlasSchema, dataJsonSchema } from '../src/schema.js'
 import { at, eid, makeEnvelope, memoryWebWriter, type MemoryWebWriter } from './helpers.js'
 
@@ -34,6 +35,24 @@ const del = (target: string, tripId: string | null = TRIP) =>
   makeEnvelope({ eventId: eid(900 + Number(target.slice(-3))), type: 'event_delete', tripId, createdAt: at(1000), meta: { targetEventId: target } })
 const edit = (target: string, text: string, tripId: string | null = TRIP) =>
   makeEnvelope({ eventId: eid(800 + Number(target.slice(-3))), type: 'event_edit', tripId, text, createdAt: at(1000), meta: { targetEventId: target } })
+type Place = { lat: number; lon: number } // a type alias, assignable to Envelope['meta']
+/** An edit that leaves the text and gives the target a new time, a new place, or both. */
+const move = (
+  target: string,
+  change: { newCreatedAt?: string; place?: Place | null },
+  tripId: string | null = TRIP,
+) =>
+  makeEnvelope({ eventId: eid(700 + Number(target.slice(-3))), type: 'event_edit', tripId, text: null, createdAt: at(1000), meta: { targetEventId: target, ...change } })
+/** The archive source over these envelopes, stored as the archiver stores them. */
+const archiveOf = (all: Envelope[]) => {
+  const files = new Map(all.map((env) => [`events/${env.eventId}/event.json`, JSON.stringify(env)]))
+  return createArchiveTripSource({
+    async *listEventKeys() {
+      yield* files.keys()
+    },
+    get: async (key) => files.get(key)!,
+  })
+}
 
 const portsFor = (
   writer: MemoryWebWriter,
@@ -124,6 +143,71 @@ describe('edits and deletes on a published trip', () => {
     expect(encodes).toBe(1)
   })
 
+  it('a move that lands during a slow build restarts it from a fresh snapshot', async () => {
+    const writer = memoryWebWriter()
+    const revisions = createMemoryRevisionStore()
+    const place = { lat: 44.32, lon: -68.22 }
+    const photoMove = move(eid(4), { newCreatedAt: at(30), place })
+    // the graph before the graph-writer has moved the photo, then after
+    let graph = staleSnapshot()
+    let loads = 0
+    const ports = portsFor(writer, graph, revisions)
+    await publishTrip(TRIP, {
+      ...ports,
+      source: {
+        load: async () => {
+          loads += 1
+          return graph
+        },
+      },
+      assets: {
+        async publishPhoto(pageDir, id, key) {
+          if (loads === 1) {
+            await revisions.record(photoMove)
+            graph = buildSnapshotFromEnvelopes(TRIP, [...seed(), photoMove])
+          }
+          return ports.assets.publishPhoto(pageDir, id, key)
+        },
+      },
+    })
+    expect(loads).toBe(2)
+    const page = pageOf(writer)
+    expect(page.events.map((event) => event.id)).toEqual([eid(1), eid(4), eid(3), eid(7)])
+    expect(page.events.find((event) => event.id === eid(4))).toMatchObject({
+      t: at(30),
+      coords: [place.lon, place.lat],
+    })
+    // a place set by hand joins the route
+    expect(page.route.coordinates[0]).toEqual([place.lon, place.lat])
+  })
+
+  it('the archive alone gives the page of the trip captured at the new times and places', async () => {
+    const photoPlace = { lat: 44.32, lon: -68.22 }
+    const fixPlace = { lat: 44.335, lon: -68.255 }
+    const publish = async (all: Envelope[]) => {
+      const writer = memoryWebWriter()
+      const snapshot = await archiveOf(all).load(TRIP)
+      await publishTrip(TRIP, portsFor(writer, snapshot, createMemoryRevisionStore()))
+      return pageOf(writer)
+    }
+    const edited = await publish([
+      ...seed(),
+      move(eid(4), { newCreatedAt: at(30), place: photoPlace }),
+      move(eid(5), { place: fixPlace }),
+      move(eid(3), { newCreatedAt: at(250) }),
+    ])
+    const captured = await publish(
+      seed().map((env) => {
+        if (env.eventId === eid(4)) return { ...env, createdAt: at(30), meta: { ...env.meta, ...photoPlace } }
+        if (env.eventId === eid(5)) return { ...env, meta: fixPlace }
+        if (env.eventId === eid(3)) return { ...env, createdAt: at(250) }
+        return env
+      }),
+    )
+    expect(edited).toEqual(captured)
+    expect(edited.events.map((event) => event.id)).toEqual([eid(1), eid(4), eid(3), eid(7)])
+  })
+
   it('refuses to publish when the revisions cannot be read', async () => {
     const writer = memoryWebWriter()
     const ports = portsFor(writer, staleSnapshot(), createMemoryRevisionStore(), {
@@ -162,6 +246,33 @@ describe('edits and deletes on a published trip', () => {
       [eid(7), 'Good trip'],
     ])
     expect(snapshot.totalEvents).toBe(seed().length - 1)
+  })
+})
+
+describe('a build starts over', () => {
+  const place = { lat: 44.3, lon: -68.2 }
+  const builds = async (...states: Partial<EventRevision>[]) => {
+    const loads = states.map((state) => new Map([[eid(3), { deleted: false, ...state }]]))
+    let count = 0
+    await buildWithRevisions(
+      async () => loads.shift() ?? loads.at(-1)!,
+      async () => (count += 1),
+    )
+    return count
+  }
+
+  it.each([
+    ['a new time', { createdAt: at(1) }, { createdAt: at(2) }],
+    ['a new place', { place }, { place: { lat: 44.3, lon: -68.21 } }],
+    ['a cleared place', { place }, { place: null }],
+    ['a first place', {}, { place }],
+  ])('for %s', async (_, before, after) => {
+    expect(await builds(before, after, after)).toBe(2)
+  })
+
+  it('for nothing else', async () => {
+    expect(await builds({ place }, { place: { ...place } }, { place: { ...place } })).toBe(1)
+    expect(await builds({ place: null, createdAt: at(1) }, { place: null, createdAt: at(1) })).toBe(1)
   })
 })
 
@@ -257,6 +368,31 @@ describe('a stay behind a deleted fix', () => {
     expect(page.stays).toEqual([])
   })
 
+  it('a deleted fix that an edit moved counts at its capture time, which the ledger holds', async () => {
+    // fix 36 closed the stay at 330 s and was moved inside it; fix 33 was captured inside and moved out
+    const moves = [
+      move(eid(36), { newCreatedAt: at(250) }, STAYS_TRIP),
+      move(eid(33), { newCreatedAt: at(400) }, STAYS_TRIP),
+    ]
+    const graph = buildSnapshotFromEnvelopes(STAYS_TRIP, [...events(), stay, ...moves])
+    expect(graph.track.map((fix) => fix.t)).toContain(Date.parse(at(250)))
+    const revisions = createMemoryRevisionStore()
+    for (const env of [...moves, del(eid(36), STAYS_TRIP)]) await revisions.record(env)
+    expect((await publish(graph, revisions)).stays.map((s) => s.end)).toEqual([at(300)])
+
+    // the graph-writer stores the capture time of each delete it applies
+    await revisions.recordDeletedFix(STAYS_TRIP, eid(36), Date.parse(at(330)))
+    expect((await publish(graph, revisions)).stays.map((s) => s.end)).toEqual([at(300)])
+    await revisions.record(del(eid(33), STAYS_TRIP))
+    await revisions.recordDeletedFix(STAYS_TRIP, eid(33), Date.parse(at(240)))
+    expect((await publish(graph, revisions)).stays).toEqual([])
+
+    const archived = (...deletes: Envelope[]) =>
+      buildSnapshotFromEnvelopes(STAYS_TRIP, [...events(), stay, ...moves, ...deletes]).stays
+    expect(archived(del(eid(36), STAYS_TRIP))).toEqual([stayOf(stay)])
+    expect(archived(del(eid(33), STAYS_TRIP))).toEqual([])
+  })
+
   it('a capture time recorded during a slow build starts it over', async () => {
     // The fix reached the graph-writer after its delete, so the graph never had it.
     const revisions = createMemoryRevisionStore()
@@ -312,6 +448,41 @@ describe('edits and deletes on the atlas', () => {
     const atlas = atlasSchema.parse(writer.files.get('atlas/data.json'))
     expect(atlas.strays.map((stray) => stray.text)).toEqual(['better'])
     expect([...writer.files.keys()].filter((key) => key.includes(eid(22)))).toEqual([])
+  })
+
+  it('a move that lands during a slow build restarts it from fresh rows', async () => {
+    const writer = memoryWebWriter()
+    const revisions = createMemoryRevisionStore()
+    const place = { lat: 44.4, lon: -68.4 }
+    const strayMove = move(eid(21), { newCreatedAt: at(10), place }, null)
+    // the graph before the graph-writer has moved the stray, then after
+    let rows = strayEventsFromEnvelopes(strays)
+    let loads = 0
+    const base = portsFor(writer, staleSnapshot(), revisions)
+    await publishAtlasStrays({
+      ...base,
+      strays: {
+        loadStrays: async () => {
+          loads += 1
+          return rows
+        },
+      },
+      assets: {
+        async publishPhoto(pageDir, id, key) {
+          if (loads === 1) {
+            await revisions.record(strayMove)
+            rows = strayEventsFromEnvelopes([...strays, strayMove])
+          }
+          return base.assets.publishPhoto(pageDir, id, key)
+        },
+      },
+    })
+    expect(loads).toBe(2)
+    const atlas = atlasSchema.parse(writer.files.get('atlas/data.json'))
+    expect(atlas.strays.map((stray) => [stray.eventId, stray.t, stray.coords])).toEqual([
+      [eid(22), at(5), null],
+      [eid(21), at(10), [place.lon, place.lat]],
+    ])
   })
 
   it('the archive alone gives the same strays', () => {
