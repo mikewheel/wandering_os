@@ -17,13 +17,13 @@ import type { Ev, LiveInfo, TripData } from './types'
 
 // jsdom has no WebGL: the map fails to start, as it does in such a browser,
 // and the rest of the page renders without it.
-vi.mock('maplibre-gl', () => {
+vi.mock('./lib/maplibre', () => {
   class NoWebGl {
     constructor() {
       throw new Error('WebGL is not available')
     }
   }
-  return { default: { Map: NoWebGl, Marker: NoWebGl, Popup: NoWebGl, NavigationControl: NoWebGl } }
+  return { maplibregl: { Map: NoWebGl, Marker: NoWebGl, Popup: NoWebGl, NavigationControl: NoWebGl } }
 })
 
 const archived = archivedFile as unknown as TripData
@@ -212,6 +212,16 @@ describe('Viewer after an owner change', () => {
     expect(ownerStatus()).toBe(
       'The public page could not be checked for 1 change. Reload to check, or Re-publish from the gear menu.',
     )
+  })
+})
+
+describe('Viewer in a browser without WebGL 2', () => {
+  it('shows a message in place of the map, and the card and timeline still work', async () => {
+    await openTrip('/?trip=fixtures/sf-archived')
+
+    expect(screen.getByText(/^Map unavailable in this browser/)).toBeTruthy()
+    expect(screen.queryByLabelText('Basemap style')).toBeNull()
+    expect(screen.getByRole('slider', { name: 'Timeline scrubber' })).toBeTruthy()
   })
 })
 

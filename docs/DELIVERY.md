@@ -41,7 +41,7 @@ CDK does not remember context values between runs. A deploy without `confluentBo
 
 ### web-deploy.yml
 
-Builds the viewer, syncs `web/dist` to the site bucket and invalidates CloudFront. The sync deletes files that are no longer in the build, except `trips/*` and `atlas/*`, which the publishers write.
+Builds the viewer, syncs `web/dist` to the site bucket and invalidates CloudFront. The sync deletes files that are no longer in the build, except `trips/*` and `atlas/*`, which the publishers write, and the MapLibre worker files of earlier builds, which pages left open across a deploy still load ([web/README.md](../web/README.md#deploy)).
 
 ### flink-deploy.yml
 
