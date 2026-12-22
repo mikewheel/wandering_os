@@ -95,7 +95,7 @@ A client that sent a file to S3 ahead of its event names the file in one more to
 - Both may arrive before their target, and repeats are harmless.
 - The merged result is one ledger row per target, `REV#<tripId>` / `<eventId>` (`REV#UNTRIPPED` outside a trip). The API writes it before the event goes to Kafka. The publishers and the graph-writer read it, so a delete takes effect even where the graph lags behind.
 - Readers of the archive call `applyRevisions` on what they load.
-- Two clients keep a copy of the first two columns, to offer only the edits and deletes the API accepts: the app in [EventRevisions.swift](../../app/BasicEventProducer/Models/EventRevisions.swift), and the website's owner mode in [ownerRules.ts](../../web/src/lib/ownerRules.ts), whose test compares it with this package. Change all three together.
+- Two clients keep a copy of the table's rules for editing and deleting, to offer only the edits and deletes the API accepts: the app in [EventRevisions.swift](../../app/BasicEventProducer/Models/EventRevisions.swift), and the website's owner mode in [ownerRules.ts](../../web/src/lib/ownerRules.ts), whose test compares it with this package. Change all three together.
 
 ### Stays and deleted location points
 
