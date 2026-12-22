@@ -620,9 +620,14 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('MCP tools against a se
     }
   })
 
-  it('graph://stats leaves a held trip out for the friend tier, and the owner counts it', async () => {
+  it.each([
+    { trip: 'a held trip', reason: 'held' as const, base: 9220 },
+    { trip: 'a held trip the ledger scan has no row for yet', reason: undefined, base: 9230 },
+  ])('graph://stats leaves out $trip for the friend tier, and the owner counts it', async ({ reason, base }) => {
     // The friend's counts equal the whole graph's from before the held trip
     // existed. A stray event, which belongs to no trip, counts throughout.
+    // With no reason, the ledger scan has no STATE row for the trip, as in
+    // the minute after its trip_start.
     type Stats = { nodes: { label: string; count: number }[]; edges: { type: string; count: number }[] }
     const stats = async (via: Client): Promise<Stats> => {
       const { contents } = await via.readResource({ uri: 'graph://stats' })
@@ -633,7 +638,7 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('MCP tools against a se
     const heldTrip = `test-mcp-held-${randomUUID()}`
     const heldAt = (sec: number): string =>
       new Date(Date.parse('2026-10-01T17:00:00.000Z') + sec * 1000).toISOString()
-    const stray = eid(9220)
+    const stray = eid(base)
     const ports = harness.makePorts()
     const strayNote = makeEnvelope({
       eventId: stray,
@@ -650,12 +655,12 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('MCP tools against a se
       load: async () =>
         new Map<string, WithheldReason | null>([
           ...known.map((row) => [row.tripId as string, null] as const),
-          [heldTrip, 'held'],
+          ...(reason ? [[heldTrip, reason] as const] : []),
         ]),
     }
     const events = [
       makeEnvelope({
-        eventId: eid(9221),
+        eventId: eid(base + 1),
         type: 'trip_start',
         tripId: heldTrip,
         createdAt: heldAt(0),
@@ -663,13 +668,13 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('MCP tools against a se
         meta: { publishWhileLive: false },
       }),
       makeEnvelope({
-        eventId: eid(9222),
+        eventId: eid(base + 2),
         type: 'location',
         tripId: heldTrip,
         createdAt: heldAt(60),
         meta: { lat: 45.5, lon: -122.68 },
       }),
-      makeEnvelope({ eventId: eid(9223), type: 'note', tripId: heldTrip, createdAt: heldAt(90), text: 'held note' }),
+      makeEnvelope({ eventId: eid(base + 3), type: 'note', tripId: heldTrip, createdAt: heldAt(90), text: 'held note' }),
     ]
     for (const envelope of events) expect(await writeEnvelope(envelope, ports)).toBe('graphed')
     const friend = await connectAs('friend', ledger)
