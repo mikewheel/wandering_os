@@ -86,13 +86,15 @@ Change the synth test first. It fails until the stack changes.
 
 Begin each of steps 3 to 5 with the application stopped (`READY`), and leave the live switch in the app alone until step 5 has finished. CloudFormation applies a runtime change to a running application at once, with the JAR the application already has, and a start between steps 3 and 4 runs the 1.20 JAR on the 2.3 runtime.
 
-1. Record the starting point. The newest snapshot is the last one a 1.20 job can read; keep its name.
+1. Record the starting point: the name and time of the newest snapshot, which is the last one a 1.20 job can read, and the retention of `wos.events.v1`.
    ```bash
    aws kinesisanalyticsv2 describe-application --application-name wos-stream-intelligence --region us-east-1 \
      --query 'ApplicationDetail.[ApplicationStatus,RuntimeEnvironment,ApplicationVersionId]' --output text
    aws kinesisanalyticsv2 list-application-snapshots --application-name wos-stream-intelligence --region us-east-1 \
-     --query 'sort_by(SnapshotSummaries,&SnapshotCreationTimestamp)[-1].SnapshotName' --output text
+     --query 'sort_by(SnapshotSummaries,&SnapshotCreationTimestamp)[-1].[SnapshotName,SnapshotCreationTimestamp]' --output text
+   confluent kafka topic configuration list wos.events.v1 --cluster <cluster id>
    ```
+   The last command lists the topic's settings, `retention.ms` among them, and changes nothing; the topic's Configuration tab in the Confluent Cloud console shows the same. [The Terraform](../../infra/confluent/main.tf) sets no retention, so it is Confluent's default of 604800000 (7 days) unless someone changed it in Confluent. A rollback restores this snapshot fully only while the topic still holds every event since the snapshot. If the snapshot is older than the retention already, `just live-up` and then `just live-down` write a new one; record that one.
 2. Merge once `flink-ci` and `backend-ci` pass.
 3. `gh workflow run backend-deploy.yml --ref main`. Afterwards the first command of step 1 prints `READY` and `FLINK-2_3`.
 4. `gh workflow run flink-deploy.yml --ref main`. Its log prints the new `CodeMD5`.
