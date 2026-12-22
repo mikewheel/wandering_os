@@ -2,6 +2,7 @@
 /**
  * Post-deploy smoke (PRD §15): POST a fixture event → poll the ledger until it
  * is BOTH `graphed` AND `archived` → optionally assert it via MCP get_event →
+ * send a small file through an upload link and have produce attach it →
  * clean up ALL of its writes (ledger row + graph node + S3 archive object).
  * Run from CI's deploy job (has AWS creds) or locally:
  *
@@ -22,6 +23,129 @@ const need = (name: string): string => {
 }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+
+/** The API under test. Tests pass their own `fetch`. */
+export interface ApiTarget {
+  apiUrl: string
+  token: string
+  fetch?: typeof fetch
+}
+
+/** The file the upload check sends: 16 bytes that name their origin. */
+export const SMOKE_UPLOAD = Buffer.from('wos smoke upload')
+
+/** POST one event to /v1/produce the way the app does, as a multipart `event` part. */
+export async function postEvent(target: ApiTarget, event: object): Promise<Response> {
+  const boundary = `Boundary-${randomUUID()}`
+  const body = [
+    `--${boundary}\r\n`,
+    'Content-Disposition: form-data; name="event"\r\n',
+    'Content-Type: application/json\r\n\r\n',
+    JSON.stringify(event),
+    `\r\n--${boundary}--\r\n`,
+  ].join('')
+  return (target.fetch ?? fetch)(`${target.apiUrl}/v1/produce`, {
+    method: 'POST',
+    headers: {
+      authorization: `Bearer ${target.token}`,
+      'content-type': `multipart/form-data; boundary=${boundary}`,
+    },
+    body,
+  })
+}
+
+/**
+ * Ask /v1/uploads for a link and PUT the bytes to it, as the app does for an
+ * attachment over 4 MB. S3 answers 200 only when the signature, the signed
+ * length and the signed content type all hold. Returns the upload key.
+ */
+export async function uploadThroughLink(
+  target: ApiTarget,
+  eventId: string,
+  bytes: Uint8Array,
+): Promise<string> {
+  const send = target.fetch ?? fetch
+  const asked = await send(`${target.apiUrl}/v1/uploads`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${target.token}`, 'content-type': 'application/json' },
+    body: JSON.stringify({
+      eventId,
+      contentType: 'application/octet-stream',
+      bytes: bytes.length,
+    }),
+  })
+  if (asked.status !== 200) {
+    throw new Error(`/v1/uploads returned ${asked.status}: ${await asked.text()}`)
+  }
+  const link = (await asked.json()) as {
+    uploadKey: string
+    url: string
+    method: string
+    headers: Record<string, string>
+  }
+  // The link is the credential, so the request carries its headers and no token.
+  const put = await send(link.url, { method: link.method, headers: link.headers, body: bytes })
+  if (put.status !== 200) {
+    throw new Error(
+      `PUT to the upload link returned ${put.status}: ${(await put.text()).slice(0, 300)}`,
+    )
+  }
+  return link.uploadKey
+}
+
+/**
+ * Post an event the ledger already holds once more, now naming its uploaded
+ * file. Produce moves the file to its permanent key before it consults the
+ * ledger, so 202 means it found the upload and copied it; `duplicate: true`
+ * means nothing went to Kafka a second time.
+ */
+export async function checkPromotion(
+  target: ApiTarget,
+  event: Envelope,
+  uploadKey: string,
+): Promise<void> {
+  const response = await postEvent(target, { ...event, attachment: { uploadKey } })
+  const text = await response.text()
+  if (response.status !== 202) {
+    throw new Error(`produce with an upload reference returned ${response.status}: ${text}`)
+  }
+  if ((JSON.parse(text) as { duplicate?: boolean }).duplicate !== true) {
+    throw new Error(`produce with an upload reference did not answer duplicate: ${text}`)
+  }
+}
+
+/**
+ * Post an event that names a file nobody uploaded. Produce answers 409
+ * `upload_missing` before it stores anything, which shows it can tell a
+ * missing object from one it may not read.
+ */
+export async function checkMissingUpload(target: ApiTarget): Promise<void> {
+  const eventId = randomUUID()
+  const response = await postEvent(target, {
+    schema: 1,
+    eventId,
+    type: 'note',
+    createdAt: new Date().toISOString(),
+    tzOffsetMin: null,
+    tripId: null,
+    streamSessionId: null,
+    text: 'wos smoke test — safe to delete',
+    meta: { smoke: true },
+    attachment: { uploadKey: `uploads/${eventId}/attachment.bin` },
+  })
+  const text = await response.text()
+  let code: unknown
+  try {
+    code = (JSON.parse(text) as { code?: unknown }).code
+  } catch {
+    code = undefined
+  }
+  if (response.status !== 409 || code !== 'upload_missing') {
+    throw new Error(
+      `expected 409 upload_missing for a file that was never uploaded; produce returned ${response.status}: ${text.slice(0, 300)}`,
+    )
+  }
+}
 
 /**
  * Fallback archive key when the ledger row is missing `s3EventKey` (e.g. the
@@ -165,22 +289,8 @@ async function main(): Promise<void> {
   }
 
   // 1. produce
-  const boundary = `Boundary-${randomUUID()}`
-  const body = [
-    `--${boundary}\r\n`,
-    'Content-Disposition: form-data; name="event"\r\n',
-    'Content-Type: application/json\r\n\r\n',
-    JSON.stringify(envelope),
-    `\r\n--${boundary}--\r\n`,
-  ].join('')
-  const produce = await fetch(`${apiUrl}/v1/produce`, {
-    method: 'POST',
-    headers: {
-      authorization: `Bearer ${token}`,
-      'content-type': `multipart/form-data; boundary=${boundary}`,
-    },
-    body,
-  })
+  const target: ApiTarget = { apiUrl, token }
+  const produce = await postEvent(target, envelope)
   if (produce.status !== 202) {
     throw new Error(`produce returned ${produce.status}: ${await produce.text()}`)
   }
@@ -234,17 +344,30 @@ async function main(): Promise<void> {
     console.log('· WOS_MCP_URL not set — skipping MCP assertion')
   }
 
-  // 4. cleanup (best-effort) — ledger + graph + archive object, symmetric with
-  //    everything the smoke wrote.
-  await cleanup({
-    ddb,
-    s3,
-    ledgerTable,
-    archiveBucket,
-    eventId: envelope.eventId,
-    createdAt: envelope.createdAt,
-    s3EventKey: markers.s3EventKey,
-  })
+  // 4. attachments over 4 MB: a file goes to S3 through an upload link, and
+  //    produce attaches it. The event is in the ledger by now, so the second
+  //    post reaches no consumer. Cleanup runs whether or not these pass.
+  try {
+    const uploadKey = await uploadThroughLink(target, envelope.eventId, SMOKE_UPLOAD)
+    console.log('✓ S3 accepted a PUT to the upload link')
+    await checkPromotion(target, envelope, uploadKey)
+    console.log('✓ produce moved the upload to assets/')
+    await checkMissingUpload(target)
+    console.log('✓ produce answers 409 upload_missing for a file that was never uploaded')
+  } finally {
+    // 5. cleanup (best-effort) — ledger + graph + archive object. The deploy
+    //    role has no rights on the assets bucket, so the 16-byte file stays at
+    //    assets/<eventId>/attachment.bin.
+    await cleanup({
+      ddb,
+      s3,
+      ledgerTable,
+      archiveBucket,
+      eventId: envelope.eventId,
+      createdAt: envelope.createdAt,
+      s3EventKey: markers.s3EventKey,
+    })
+  }
   console.log('SMOKE OK')
 }
 
