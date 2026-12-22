@@ -137,8 +137,9 @@ const iso = (ms: number): string => new Date(ms).toISOString()
  * The live path (PRD §9.3). The function has two triggers:
  * - Kafka batches from `wos.graphed.v1` (group `wos-live-publisher-graphed`),
  *   where the graph-writer forwards each `wos.events.v1` and `wos.derived.v1`
- *   record unchanged once it is in the graph. A page therefore never renders
- *   without the events that triggered it.
+ *   record unchanged once it is in the graph, and each trip_delete before it
+ *   writes its batch. A page therefore never renders without the events that
+ *   triggered it.
  * - A tick of the one-minute schedule, `FLUSH_PENDING_EVENT`.
  *
  * Per batch, each trip touched gets `data.json` and `live.json` rebuilt
@@ -156,10 +157,11 @@ const iso = (ms: number): string => new Date(ms).toISOString()
  *   leaves the page at once.
  * - a stay, which is added to the page directly; the last one of a trip
  *   arrives seconds after trip_end.
- * - trip_delete. The graph-writer has recorded the trip's tombstone, which
- *   withholds it as `deleted`, so `publishTrip` takes the page down; then one
- *   wildcard invalidation, `trip-delete-<tripId>`, drops the trip's files
- *   from the CDN.
+ * - trip_delete. It can arrive while the trip is still in the graph, or
+ *   while the graph is unreachable. The trip's tombstone is in the ledger and
+ *   withholds it as `deleted`, so `publishTrip` takes the page down without
+ *   reading the graph; then one wildcard invalidation,
+ *   `trip-delete-<tripId>`, drops the trip's files from the CDN.
  *
  * Held, hidden and deleted trips: a trip that started with "Publish while
  * live" off is held until trip_end stores `endedAt` (§9.3), a trip the owner

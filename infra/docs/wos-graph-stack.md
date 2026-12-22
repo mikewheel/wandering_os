@@ -41,7 +41,7 @@ For each event it:
 2. publishes a job to `wos.bot.jobs.v1` if the text starts with `@bot`;
 3. stamps `graphedAt` on the ledger row.
 
-After each batch it forwards every record it handled, unchanged, to `wos.graphed.v1` for the live-publisher. Both outputs use the Kafka producer credentials.
+After each batch it forwards every record it handled, unchanged, to `wos.graphed.v1` for the live-publisher. A `trip_delete` goes there first, before the batch touches the graph, so the live-publisher takes the deleted trip's page down while the graph is unreachable too. Both outputs use the Kafka producer credentials.
 
 ## Configuration
 

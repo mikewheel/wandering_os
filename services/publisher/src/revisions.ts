@@ -4,6 +4,7 @@ import {
   deletedFixTimes,
   haversineMeters,
   holdsDeletedFix,
+  revisionFor,
   type EventRevision,
   type Place,
 } from '@wos/shared'
@@ -57,11 +58,15 @@ function sameRevisions(a: Revisions, b: Revisions): boolean {
 const samePlace = (a: Place | null | undefined, b: Place | null | undefined): boolean =>
   a === b || (a != null && b != null && a.lat === b.lat && a.lon === b.lon)
 
-function reviseRow<T extends Pick<StrayEvent, 'id' | 'type' | 'text'>>(
+/** What `reviseRow` reads of a trip's event or a stray: `replyTo` names a bot reply's question. */
+type RevisableRow = Pick<StrayEvent, 'id' | 'type' | 'text'> & { replyTo?: string | null }
+
+/** The row with its revision applied, or null when it or the question it answers was deleted. */
+function reviseRow<T extends RevisableRow>(
   row: T,
   revisions: Revisions,
 ): T | null {
-  const revision = revisions.get(row.id)
+  const revision = revisionFor(revisions, { eventId: row.id, type: row.type, replyTo: row.replyTo })
   if (!revision) return row
   if (revision.deleted && canDelete(row.type)) return null
   if (revision.text === undefined || !canEditText(row.type)) return row
@@ -69,7 +74,7 @@ function reviseRow<T extends Pick<StrayEvent, 'id' | 'type' | 'text'>>(
   return { ...row, text: revision.text === '' ? null : revision.text }
 }
 
-const reviseRows = <T extends Pick<StrayEvent, 'id' | 'type' | 'text'>>(
+const reviseRows = <T extends RevisableRow>(
   rows: T[],
   revisions: Revisions,
 ): T[] =>

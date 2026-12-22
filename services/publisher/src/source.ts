@@ -100,7 +100,8 @@ const str = (v: unknown): string | null => (typeof v === 'string' ? v : null)
 /**
  * Reads the projection the graph-writer maintains (PRD §6): route from the
  * trip's :Geo members, km from the writer-computed TRACK edge weights, content
- * events with coords from self or the AT anchor, REPLIES_TO for bot threads.
+ * events with coords from self or the AT anchor, and for a bot reply its
+ * question, from REPLIES_TO or else the `replyTo` the reply node keeps.
  * Queries stay inside the openCypher common subset (aura + neptune).
  */
 export function createGraphTripSource(graph: GraphClient): TripSource {
@@ -142,7 +143,8 @@ export function createGraphTripSource(graph: GraphClient): TripSource {
          RETURN e.eventId AS id, e.type AS type, e.createdAt AS createdAt,
                 e.text AS text, coalesce(e.lat, g.lat) AS lat,
                 coalesce(e.lon, g.lon) AS lon, g.eventId AS anchorId,
-                e.s3Key AS s3Key, q.eventId AS replyTo, e.transcript AS transcript`,
+                e.s3Key AS s3Key, coalesce(q.eventId, e.replyTo) AS replyTo,
+                e.transcript AS transcript`,
         { tripId, types: [...PUBLISHED_EVENT_TYPES] },
       )
       const [count] = await graph.read(
@@ -367,6 +369,8 @@ export interface StrayEvent {
   lat: number | null
   lon: number | null
   s3Key: string | null
+  /** the question a bot reply answers, so that a delete of the question removes the reply (revisions.ts) */
+  replyTo?: string
 }
 
 export interface StraySource {
@@ -389,6 +393,7 @@ export function strayEventsFromEnvelopes(all: Envelope[]): StrayEvent[] {
     })
     .map((env) => {
       const geo = geoOf(env)
+      const replyTo = env.type === 'bot_reply' ? str(env.meta.replyTo) : null
       return {
         id: env.eventId,
         type: env.type as PublishedEventType,
@@ -397,6 +402,7 @@ export function strayEventsFromEnvelopes(all: Envelope[]): StrayEvent[] {
         lat: geo?.lat ?? null,
         lon: geo?.lon ?? null,
         s3Key: typeof env.meta.s3Key === 'string' ? env.meta.s3Key : null,
+        ...(replyTo === null ? {} : { replyTo }),
       }
     })
 }
@@ -416,20 +422,26 @@ export function createGraphStraySource(graph: GraphClient): StraySource {
          WHERE e.type IN $types AND NOT e:Synthetic
          OPTIONAL MATCH (t:Trip)-[:INCLUDES]->(e)
          WITH e, t WHERE t IS NULL
-         WITH e ORDER BY e.t, e.seq
+         OPTIONAL MATCH (e)-[:REPLIES_TO]->(q:Event)
+         WITH e, q ORDER BY e.t, e.seq
          RETURN e.eventId AS id, e.type AS type, e.createdAt AS createdAt,
-                e.text AS text, e.lat AS lat, e.lon AS lon, e.s3Key AS s3Key`,
+                e.text AS text, e.lat AS lat, e.lon AS lon, e.s3Key AS s3Key,
+                coalesce(q.eventId, e.replyTo) AS replyTo`,
         { types: [...PUBLISHED_EVENT_TYPES] },
       )
-      return rows.map((row) => ({
-        id: row.id as string,
-        type: row.type as PublishedEventType,
-        t: row.createdAt as string,
-        text: str(row.text),
-        lat: num(row.lat),
-        lon: num(row.lon),
-        s3Key: str(row.s3Key),
-      }))
+      return rows.map((row) => {
+        const replyTo = str(row.replyTo)
+        return {
+          id: row.id as string,
+          type: row.type as PublishedEventType,
+          t: row.createdAt as string,
+          text: str(row.text),
+          lat: num(row.lat),
+          lon: num(row.lon),
+          s3Key: str(row.s3Key),
+          ...(replyTo === null ? {} : { replyTo }),
+        }
+      })
     },
   }
 }

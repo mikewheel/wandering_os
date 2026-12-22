@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import type { Envelope, RunFn } from '@wos/shared'
+import { botReplyIdFor, type Envelope, type RunFn } from '@wos/shared'
 import type { ReplyRequest } from '../src/provider.js'
 import {
   SYSTEM_PROMPT,
@@ -200,6 +200,8 @@ describe('normal replies (PRD §8.1)', () => {
     await respond(asking({}), first.ports)
     await respond(asking({}), second.ports)
     expect(first.emitted[0]!.eventId).toBe(second.emitted[0]!.eventId)
+    // the graph-writer finds the reply by this id when the question is deleted
+    expect(first.emitted[0]!.eventId).toBe(botReplyIdFor(asking({}).eventId))
   })
 
   it('skips the image for non-image attachments and untripped asks still get replies', async () => {

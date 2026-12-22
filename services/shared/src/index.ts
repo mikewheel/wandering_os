@@ -46,8 +46,11 @@ export {
   createDdbRevisionStore,
   createMemoryRevisionStore,
   isRevision,
+  questionOf,
   reviseEnvelope,
+  revisionFor,
   revisionOf,
+  withQuestionDelete,
   type EventRevision,
   type Place,
   type Revision,
@@ -68,7 +71,7 @@ export {
   stayWindowOf,
   type StayWindow,
 } from './stays.js'
-export { uuidFromSha256, newSeq, isSeq } from './ids.js'
+export { botReplyIdFor, uuidFromSha256, newSeq, isSeq } from './ids.js'
 export {
   TOPICS,
   kafkaConfigFromEnv,
