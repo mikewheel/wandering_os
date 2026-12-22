@@ -45,13 +45,14 @@ Open work in priority order: sections first, then items within each section. Eac
    - the owner's trip list: `GET /v1/trips` and `GET /v1/trips/{tripId}` answer the owner token only, and the homepage in owner mode lists hidden and held trips, each with Re-publish. Run the checks in pull request 134;
    - MCP fails closed: a server for friends or anonymous callers that has no list of the trips they may see withholds every trip and logs a warning. Production always supplies the list, so answers stay the same. Run the checks in pull request 135;
    - MapLibre GL 6 on the website, with `web-deploy.yml`: both maps draw on a computer and in the Blog tab, and the deploy log's second sync pass deletes no `assets/maplibre-gl-worker-*` file;
-   - the app's zone editor, its "Publish while live" switch, and its uploads of files over 4 MB with videos prepared at 720p, installed with `just flash` after the backend deploy, because an older server publishes a held trip live.
+   - the app's zone editor, its "Publish while live" switch, its uploads of files over 4 MB with videos prepared at 720p, and its time and place editor, installed with `just flash` after the backend deploy, because an older server publishes a held trip live and refuses or drops an edit's new time or place.
 
    Finished when `backend-deploy.yml` and `web-deploy.yml` have run after the test, the production checks in pull requests 110, 111, 117, 119, 122, 124, 125, 126, 128, 129, 131, 134 and 135 pass, and the new app is on the phone.
 3. **Check the new app on the phone** · You. Once it is installed:
    - run the six zone-editor checks in pull request 113: drawing a shape, decoys, the West End ring, a decoy that waits two minutes after its sync, and VoiceOver;
    - turn "Publish while live" off and start a trip: the Blog tab shows the homepage with HELD, and the trip has no page until it ends. The trip publishes when it ends, so name it as you want it shown, or unpublish it afterwards;
-   - record a 20-second video and send it: the capture screen shows "Preparing video…", the Outbox shows the upload and then sent, and the clip plays on its trip page. Pull request 123 lists the other upload checks, such as leaving the app or locking the phone during an upload.
+   - record a 20-second video and send it: the capture screen shows "Preparing video…", the Outbox shows the upload and then sent, and the clip plays on its trip page. Pull request 123 lists the other upload checks, such as leaving the app or locking the phone during an upload;
+   - on a `test-` trip, move a note to another time and a photo to another place, and try a spot inside a privacy zone, as pull request 137 lists.
 
 ## Privacy and security
 
@@ -71,7 +72,7 @@ Open work in priority order: sections first, then items within each section. Eac
 
 ## Editing trips
 
-1. **Change the time or place of an event after posting** · Claude. The server half is merged (an `event_edit` with `newCreatedAt` or `place`, pull request 124) and deploys after the real-trip test. Left: a time and place editor in the app and in the website's owner mode, offering only what `canMove` and `canClearPlace` in services/shared/src/revisions.ts allow, released after the backend deploy. Finished when the owner can move an event from the phone and from the website.
+1. **Change the time or place of an event after posting** · Claude. The server half (an `event_edit` with `newCreatedAt` or `place`, pull request 124) and the app's editor (pull request 137) are merged and ship after the real-trip test. Left: the editor in the website's owner mode, offering only what `canMove` and `canClearPlace` in services/shared/src/revisions.ts allow, released after the backend deploy. Finished when the owner can move an event from the phone and from the website.
 2. **Delete a whole trip** · Claude. The server half is merged (`trip_delete`, pull request 122) and deploys after the real-trip test. Left:
    - a Delete action on the website and in the app, refused for a live trip, and the trip's local copy on the phone;
    - a phone whose live trip was deleted from another device stops capturing for it;
@@ -82,6 +83,7 @@ Open work in priority order: sections first, then items within each section. Eac
 3. **Edit and delete strays from the homepage** · Claude. Owner mode edits and deletes on trip pages only. The homepage's stray captures have no buttons, and the atlas cuts their text to 200 characters, so an edit there needs the full text first.
 4. **The phone does not learn of edits made on the website** · Claude. The Outbox keeps the text the phone sent. A later edit on the phone starts from that text and wins, because revisions are ordered by the editing device's clock. Finished when an edit on the phone starts from the published text.
 5. **Deleting a question to `@bot` leaves its reply** · Claude. The reply is a separate event, so it stays on the page until it is deleted by hand. Finished when deleting a note also deletes the bot's reply to it, or the reply says its question is gone.
+6. **A refused edit stays on the phone** · Claude. When the server refuses an `event_edit`, the app shows its reason under "Edits and deletions" and keeps the new text, time or place, so the phone's copy no longer matches the page. Finished when a refused edit puts the phone's copy back, or offers to, with a test.
 
 ## Upkeep
 
@@ -145,6 +147,7 @@ Open work in priority order: sections first, then items within each section. Eac
 
 ## Done recently
 
+- 2026-12-22 · The app can move an event to another time or place, offering only what the server allows and refusing a spot inside a privacy zone that hides locations (merged; installed after the backend deploy)
 - 2026-12-22 · MCP withholds every trip from friends and anonymous callers when the list of trips they may see is missing (merged; deploys after the real-trip test)
 - 2026-12-22 · In owner mode the homepage lists hidden and held trips, each with Re-publish, from a new owner-only `GET /v1/trips` (merged; deploys after the real-trip test)
 - 2026-12-22 · The publisher remembers a voice note or video it refused and skips its download on later publishes, and removes a stale copy only if it is unchanged (merged; deploys after the real-trip test)

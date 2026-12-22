@@ -79,6 +79,18 @@ final class TripManagerTests: XCTestCase {
         XCTAssertEqual(third.pastTrips.map(\.id), [trip.id])
     }
 
+    func testTripWithIdFindsTheActiveAndPastTrips() {
+        let manager = TripManager(defaults: defaults)
+        let past = manager.startTrip(named: "Kyoto", at: Date(timeIntervalSince1970: 1_000))
+        manager.endTrip(at: Date(timeIntervalSince1970: 2_000))
+        let active = manager.startTrip(named: "Osaka", at: Date(timeIntervalSince1970: 3_000))
+
+        XCTAssertEqual(manager.trip(withId: active.id), active)
+        XCTAssertEqual(manager.trip(withId: past.id)?.name, "Kyoto")
+        XCTAssertEqual(manager.trip(withId: past.id)?.endedAt, Date(timeIntervalSince1970: 2_000))
+        XCTAssertNil(manager.trip(withId: UUID()), "a trip this phone does not know")
+    }
+
     func testDefaultNameUsesLocalityWithTripFallback() {
         let date = Date(timeIntervalSince1970: 1_782_000_000)   // mid-2026
         let named = TripManager.defaultName(locality: "San Francisco", date: date)
