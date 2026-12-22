@@ -84,7 +84,12 @@ A `bot_reply` counts as deleted once the question it answers has a delete ([serv
 | A reply whose question already has a delete | Not written and not counted; returns `ignored`. A node of the reply that an earlier delivery or version stored is removed as a delete removes it |
 | A reply, while its question is deleted | After its write commits, the reply reads its question's revision again. On a delete it removes itself and returns `ignored` |
 
-The second read covers untripped replies. The Kafka key of an event is its trip, so a tripped reply and the delete of its question share a partition and are handled one after the other. Without a trip the key falls back to the device and then to the event id (`messageKeyFor` in [shared/src/kafka.ts](../shared/src/kafka.ts)), and a reply carries no device, so the delete and the reply can be handled at the same moment on different partitions. A reply whose question is not in the graph when it is written gets no edge.
+The second read finds a delete recorded while the reply was written:
+
+- An untripped reply and the delete of its question can be handled at the same moment. Without a trip the Kafka key falls back to the device and then to the event id (`messageKeyFor` in [shared/src/kafka.ts](../shared/src/kafka.ts)), and a reply carries no device, so the two ride different partitions.
+- A tripped reply shares its trip's partition with the delete, which waits behind it, but the API records the delete in the revision store before it sends it.
+
+A reply whose question is not in the graph when it is written gets no edge.
 
 ### Stays behind a deleted fix
 
@@ -214,6 +219,6 @@ npm test --workspace services/graph-writer
 - [test/handler.test.ts](test/handler.test.ts) forwards a `trip_delete` with its tombstone before any record of the batch is written, also on every retry of a batch that a graph refusing every call fails.
 - [test/handler-deployed.test.ts](test/handler-deployed.test.ts) runs the deployed handler with its own dependencies, with a stand-in graph and Kafka producer, and checks that the bot job and the forwarded record keep the `wos-request-id` header, and that a cold start forwards a `trip_delete` before it creates the uniqueness rules.
 - [live-publisher/test/trip-delete-graph-down.test.ts](../live-publisher/test/trip-delete-graph-down.test.ts) feeds what this handler forwards while the graph is unreachable to the live-publisher, which takes the page down with one CloudFront invalidation.
-- [test/replies.int.test.ts](test/replies.int.test.ts) compares a trip whose `@bot` question was deleted with one where it was never asked: the reply before the delete, after it, both after the delete, and late uploads in three shuffles. It also delivers the delete and the reply twice, crashes between removing the reply and the question, replays with `--reset` over a reply an older version left, and races an untripped reply against its question's delete.
+- [test/replies.int.test.ts](test/replies.int.test.ts) compares a trip whose `@bot` question was deleted with one where it was never asked: the reply before the delete, after it, both after the delete, and late uploads in three shuffles. It also delivers the delete and the reply twice, crashes between removing the reply and the question, replays with `--reset` over a reply an older version left, and races a tripped and an untripped reply against their question's delete.
 - The trip-delete test removes a trip of 2,500 events in batches, crashes between two batches and after the removal, delivers the trip's events and stays after the delete, interleaves the delete with a stay being stored, and replays with the graph kept, lost or restored from before the delete, and with the ledger kept or lost.
 - [src/labels.ts](src/labels.ts) must keep 100% branch coverage.

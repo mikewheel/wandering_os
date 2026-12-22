@@ -266,6 +266,34 @@ describe.skipIf(!dockerUp && !external)('a bot reply goes with its question', ()
     await expectSameAsReference(s, ports)
   })
 
+  it('a reply whose question’s delete lands in the revisions while it is written removes itself', async () => {
+    // The API records a delete before it sends it, so the revision store can
+    // hold the question's delete while the reply ahead of it on the trip's
+    // partition is written.
+    const s = scenario(913_000, `${PREFIX}race`)
+    const ports = h.makePorts()
+    for (const env of [...s.others, s.question]) await writeEnvelope(stamp(env), ports)
+    const deletion = stamp(s.deletion)
+    let reads = 0
+    const racing: WriterPorts = {
+      ...ports,
+      revisions: {
+        ...ports.revisions,
+        get: async (tripId, eventId) => {
+          const revision = await ports.revisions.get(tripId, eventId)
+          if (eventId === s.question.eventId && (reads += 1) === 1) await ports.revisions.record(deletion)
+          return revision
+        },
+      },
+    }
+    expect(await writeEnvelope(stamp(s.reply), racing)).toBe('ignored')
+    expect(await stored([s.reply.eventId])).toEqual([])
+    expect(countsOf(s, ports)).toEqual([1, 0])
+    expect(await writeEnvelope(deletion, ports)).toBe('graphed')
+    expect(countsOf(s, ports)).toEqual([0, 0])
+    await expectSameAsReference(s, ports)
+  })
+
   it('logs the replies a delete removes, with the question', async () => {
     const s = scenario(906_000, `${PREFIX}log`)
     const lines: unknown[] = []
