@@ -10,6 +10,7 @@ main.tsx
     └── Viewer              trip page: live polling, owner token, selected event
         ├── HeaderIntro     name, dates, stats, summary
         │   └── OwnerGear       token entry, re-publish, unpublish
+        │       └── ConfirmDialog   "Unpublish this trip?"
         ├── MapView         route, stays, event markers
         │   └── BasemapSwitcher
         ├── StalenessBanner "Last heard from Mike 2h 14m ago"
@@ -20,7 +21,7 @@ main.tsx
         └── FooterPrompts   AI prompts, MCP command, trip list
 ```
 
-`OwnerGear` and `InsertComposer` are in `components/OwnerMode.tsx`; `StalenessBanner` and `LivePill` are in `components/LiveStatus.tsx`. The other components have a file each.
+`OwnerGear` and `InsertComposer` are in `components/OwnerMode.tsx`; `StalenessBanner` and `LivePill` are in `components/LiveStatus.tsx`. The other components have a file each. `ConfirmDialog` is built on `Dialog`, the shell for [modal dialogs](#dialogs).
 
 ## How the map, card and timeline stay linked
 
@@ -33,6 +34,8 @@ The index of the selected event is the only selection state. [lib/brushLink.ts](
 The hook reaches the map through the two-method interface in [lib/mapPort.ts](lib/mapPort.ts), so tests run without WebGL.
 
 ## Dialogs
+
+The page draws its own dialogs. The iPhone app's Blog tab answers the browser's `alert`, `confirm` and `prompt` without showing them, so the site calls none of them.
 
 | Component | Use |
 |---|---|
@@ -54,7 +57,7 @@ What the shell does:
 To add a dialog:
 
 - Render it while it is open, and unmount it to close.
-- Render it from a component whose ancestors have no submit or touch handlers. React delivers a dialog's events to the ancestors of the component that rendered it, wherever the dialog sits in the page.
+- Render it from a component whose ancestors have no submit or touch handlers. React delivers a dialog's events to the ancestors of the component that rendered it, wherever the dialog sits in the page. `TripAdminActions` is a sibling of the token form for that reason.
 - Have the button that opens it call `focus()` on itself first. Safari does not focus a button on click, and the shell returns focus to whatever had it.
 
 The card navigation keys do nothing while the key's target is inside an element with `aria-modal="true"`.
@@ -71,6 +74,7 @@ The card navigation keys do nothing while the key's target is inside an element 
 | URL parameters and defaults | `config.ts` |
 | AI prompts in the footer | `PROMPTS` in `components/FooterPrompts.tsx` |
 | Dialog behavior and look | `components/Dialog.tsx`, and the dialogs section of `styles.css` |
+| Unpublish confirmation text | `TripAdminActions` in `components/OwnerMode.tsx` |
 
 `styles.css` is the only stylesheet. Its variables are at the top, followed by one commented section per area of the page. The layout switches to a single column below 900 px.
 

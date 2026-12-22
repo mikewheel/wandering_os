@@ -642,6 +642,10 @@ button:disabled {
   gap: 0.55rem;
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
 }
+.owner-token-form {
+  display: grid;
+  gap: 0.55rem;
+}
 .owner-panel label {
   font-family: var(--mono);
   font-size: 0.7rem;

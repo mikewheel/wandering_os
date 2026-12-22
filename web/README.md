@@ -73,9 +73,11 @@ Click the gear on a trip page and paste an owner token, created with `just mint-
 |---|---|---|
 | Insert a note between two events | **+ insert here** on the card | `POST /v1/produce`. The note's time is halfway between its neighbors, and `meta.recalledAt` records when it was written. |
 | Re-publish, or bring back a hidden trip | Gear panel | `POST /v1/trips/<id>/publish` |
-| Unpublish | Gear panel | `DELETE /v1/trips/<id>`. Hides the trip from the website and MCP and keeps the archived events. |
+| Unpublish | Gear panel, then **Unpublish** in the confirmation | `DELETE /v1/trips/<id>`. Hides the trip from the website and MCP and keeps the archived events. |
 
 The requests are in [src/lib/owner.ts](src/lib/owner.ts). The API is on a different origin, so it has to allow the website through CORS.
+
+The confirmation is a dialog drawn by the page. The Blog tab's web view answers the browser's own `alert`, `confirm` and `prompt` without showing them, and a confirm comes back as Cancel, so the site calls none of them. [src/README.md](src/README.md#dialogs) describes the dialog components.
 
 ## Configuration
 
