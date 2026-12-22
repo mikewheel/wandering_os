@@ -31,11 +31,18 @@ public final class StreamIntelligenceJob {
     private StreamIntelligenceJob() {}
 
     public static void main(String[] args) throws Exception {
-        JobConfig cfg = JobConfig.resolve(args, System.getenv());
         StreamExecutionEnvironment env = StreamExecutionEnvironment.getExecutionEnvironment();
         // Local/dev checkpointing; on MSF the service-managed checkpoint config wins.
         env.enableCheckpointing(60_000L);
+        wire(env, JobConfig.resolve(args, System.getenv()));
+        env.execute("wos-stream-intelligence");
+    }
 
+    /**
+     * Builds the job graph: the Kafka source, both operators and the Kafka sink. Nothing connects
+     * to Kafka until the job runs.
+     */
+    static void wire(StreamExecutionEnvironment env, JobConfig cfg) {
         KafkaSource<EventRecord> source = KafkaSource.<EventRecord>builder()
                 .setBootstrapServers(cfg.bootstrapServers)
                 .setTopics(cfg.sourceTopic)
@@ -67,8 +74,6 @@ public final class StreamIntelligenceJob {
                 .build();
 
         derived.sinkTo(sink).name("wos.derived.v1").uid("wos-derived-sink");
-
-        env.execute("wos-stream-intelligence");
     }
 
     /**

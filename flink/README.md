@@ -11,7 +11,7 @@ In production it runs on Amazon Managed Service for Apache Flink, started for a 
 
 ## Entry points
 
-Execution starts at `main` in [StreamIntelligenceJob.java](src/main/java/dev/wanderingos/flink/StreamIntelligenceJob.java). All classes are in [src/main/java/dev/wanderingos/flink/](src/main/java/dev/wanderingos/flink).
+Execution starts at `main` in [StreamIntelligenceJob.java](src/main/java/dev/wanderingos/flink/StreamIntelligenceJob.java), which builds the job graph with `wire` and runs it. All classes are in [src/main/java/dev/wanderingos/flink/](src/main/java/dev/wanderingos/flink).
 
 | Step | Class | Does |
 |---|---|---|
@@ -21,7 +21,7 @@ Execution starts at `main` in [StreamIntelligenceJob.java](src/main/java/dev/wan
 | 4 | `TripTimeline` | Puts a trip's events into capture order. Each operator has its own. |
 | 5a | `StayPointDetector`, `StayCluster` | Finds stays |
 | 5b | `LiveStatsFunction` | Computes stats per minute |
-| 6 | Kafka sink in `main` | Writes to `wos.derived.v1`, keyed by trip |
+| 6 | Kafka sink in `StreamIntelligenceJob.wire` | Writes to `wos.derived.v1`, keyed by trip |
 
 Both operators leave out:
 
@@ -129,6 +129,7 @@ Gradle downloads JDK 17 if it is missing. The tests run an embedded Flink cluste
 | `ReplayTest` | Live runs and replays of the same events give the same output |
 | `StayPointDetectorTest`, `LiveStatsTest` | Each operator alone |
 | `PipelineTest` | Both operators together |
+| `JobWiringTest` | The Kafka source, both operators and the Kafka sink form one job graph. It builds the graph without a broker. |
 
 To run the job against a local Kafka, see [dev/README.md](dev/README.md).
 
