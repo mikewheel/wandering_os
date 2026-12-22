@@ -101,6 +101,10 @@ test('a hidden trip: the owner re-publishes it from its page, and it shows witho
 
   // A mark on this document, which a reload would lose.
   await page.evaluate(() => Object.assign(window, { beforeRepublish: true }))
+  // The live region that announces the trip is on the page before the trip comes back.
+  const announcer = page.getByTestId('trip-announcer')
+  await expect(announcer).toHaveText('')
+  await announcer.evaluate((el) => el.setAttribute('data-before-republish', ''))
   await republish.click()
   await expect(page.getByTestId('republish-status')).toHaveText(WAITING)
   expect(calls).toEqual([PUBLISH_CALL])
@@ -111,6 +115,9 @@ test('a hidden trip: the owner re-publishes it from its page, and it shows witho
   await expect(tripHeading(page)).toBeVisible({ timeout: 30_000 })
   await expect(page.getByTestId('event-counter')).toHaveText(`Event 1 / ${archived.events.length}`)
   await expect(page).toHaveTitle(`${archived.trip.name} — Wandering OS`)
+  await expect(announcer).toHaveText(`${archived.trip.name} is published again.`)
+  await expect(announcer).toHaveAttribute('role', 'status')
+  await expect(announcer).toHaveAttribute('data-before-republish', '')
   expect(await page.evaluate(() => 'beforeRepublish' in window)).toBe(true)
   expect(calls).toEqual([PUBLISH_CALL])
 })

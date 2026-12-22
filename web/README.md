@@ -100,7 +100,7 @@ After Unpublish the trip's files leave the site, so its page shows the load erro
 After the API accepts Re-publish, the page waits for the trip:
 
 - It loads `data.json` again 10 times in the two minutes after the API's answer, a few seconds apart at first and 20 seconds apart at the end (`REPUBLISH_LOOK_TIMES_MS` in [src/lib/republish.ts](src/lib/republish.ts)). Each load starts on time, whether or not the ones before it have answered. The publisher runs after the API has answered and writes `data.json` once the trip's photos are in place, and CloudFront keeps the error for a missing file for 10 seconds at most.
-- A status line, a polite live region, says it is waiting. The trip renders as soon as a load succeeds, without a reload.
+- A status line, a polite live region, says it is waiting. The trip renders as soon as a load succeeds, without a reload, and a second live region, which `App` keeps on the page across the change, says `<trip name> is published again.`
 - When the last load fails, or 10 seconds after it started if it has not answered (`REPUBLISH_GIVE_UP_MS`), the status line says the trip has not come back, and **Try again** appears under it. Try again looks for the trip for another two minutes and sends nothing: a trip with many photos can take longer than two minutes to publish, and Lambda retries a failed publisher run twice on its own. **Re-publish** stays on the screen to send the publish again.
 - A refused Re-publish shows the API's error in the status line until the next press, such as `Publish failed: no trip <id>`. So does a Re-publish with no answer in 35 seconds, which may still have gone through.
 

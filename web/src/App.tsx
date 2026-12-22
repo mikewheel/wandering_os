@@ -192,6 +192,8 @@ export default function App() {
   }, [])
   const [loaded, setLoaded] = useState<{ data: TripData; live: LiveInfo | null } | null>(null)
   const [error, setError] = useState<string | null>(null)
+  // Said when a trip comes back in place of its load error after Re-publish.
+  const [announcement, setAnnouncement] = useState('')
   const isAtlas = config.mode === 'atlas'
 
   useEffect(() => {
@@ -220,6 +222,14 @@ export default function App() {
   // '/' with nothing selecting a trip = the public homepage atlas (PRD §9.7).
   if (isAtlas) return <AtlasView config={config} />
 
+  // The first child on both the error screen of a trip and the trip, so the
+  // element stays put when one replaces the other and screen readers hear it.
+  const announcer = (
+    <p className="visually-hidden" role="status" data-testid="trip-announcer">
+      {announcement}
+    </p>
+  )
+
   if (error) {
     const failure = (
       <>
@@ -239,11 +249,15 @@ export default function App() {
         document.title = `${data.trip.name} — Wandering OS`
         setError(null)
         setLoaded({ data, live })
+        setAnnouncement(`${data.trip.name} is published again.`)
       }
       return (
-        <TripLoadError tripId={tripId} apiBase={config.apiBase} reload={reload}>
-          {failure}
-        </TripLoadError>
+        <>
+          {announcer}
+          <TripLoadError tripId={tripId} apiBase={config.apiBase} reload={reload}>
+            {failure}
+          </TripLoadError>
+        </>
       )
     }
     return (
@@ -260,5 +274,10 @@ export default function App() {
       </div>
     )
   }
-  return <Viewer key={config.tripPath} initial={loaded.data} initialLive={loaded.live} config={config} />
+  return (
+    <>
+      {announcement !== '' ? announcer : null}
+      <Viewer key={config.tripPath} initial={loaded.data} initialLive={loaded.live} config={config} />
+    </>
+  )
 }
