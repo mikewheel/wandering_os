@@ -50,7 +50,8 @@ describe('createAnthropicProvider (PRD §8.1 step 3 — mocked Anthropic)', () =
     expect(request.max_tokens).toBe(600)
     expect(request.thinking).toEqual({ type: 'disabled' })
     // Deterministic call shape: no sampling params, no thinking budget —
-    // sonnet-5 rejects non-default temperature/top_p/top_k and budget_tokens.
+    // API version 2026-10-21 rejects temperature/top_p/top_k on every model,
+    // and sonnet-5 rejects budget_tokens.
     expect(request).not.toHaveProperty('temperature')
     expect(request).not.toHaveProperty('top_p')
     expect(request).not.toHaveProperty('top_k')

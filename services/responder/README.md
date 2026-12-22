@@ -44,10 +44,11 @@ Latest message from Mike:
 | Setting | Value |
 |---|---|
 | Model | `claude-sonnet-5`, or `WOS_MODEL` |
+| API version | `2026-10-21`, the default of `@anthropic-ai/sdk` 1.x. It rejects `temperature`, `top_p` and `top_k` |
 | System prompt | `SYSTEM_PROMPT` in [respond.ts](src/respond.ts): 2–5 sentences, only facts from the events and image, no raw coordinates |
 | User message | The image block, if any, then the context as text |
 | `max_tokens` | 600 |
-| `thinking` | Disabled. Thinking tokens count toward `max_tokens` and could use up the reply |
+| `thinking` | Disabled. Thinking tokens count toward `max_tokens` and could use up the reply. `claude-sonnet-5-5` rejects this setting, so `WOS_MODEL` can name it only after a code change |
 
 A response without text throws, so the job is retried. `ReplyProvider` is the interface to implement for another model host.
 

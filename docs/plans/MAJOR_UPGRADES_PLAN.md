@@ -5,14 +5,13 @@ Packages and runtimes whose next major version the current version ranges do not
 | Upgrade | From → to | Trial result | Work | Risk |
 |---|---|---|---|---|
 | [TypeScript](#typescript-7) | 6.0 → 7.1 | Typecheck passes in every workspace | Change one version range | Low |
-| [Anthropic SDK](#anthropic-sdk-1) | 0.72 → 1.24 | Typecheck and 83 responder tests pass | Change one version range, then one live `@bot` reply | Low |
 | [`@aws-crypto/sha256-js`](#smaller-libraries) | 5.2 → 6.0 | 139 shared tests pass | Change one version range | Low |
 | [jsdom](#smaller-libraries) | 29 → 31 | 187 web tests pass | Change one version range | Low |
 | [Lambda runtime and CI](#nodejs-24-on-lambda-and-in-ci) | Node 22 → 24 | 54 infra tests and `cdk synth` pass, 14 functions on `nodejs24.x` | Replace the runtime and the esbuild target in four stacks, and the Node version in five workflows | Low |
 | [MapLibre GL](#maplibre-gl-6) | 5.24 → 6.23 | Tests pass. Typecheck and build fail: the package has no default export | Change two imports, then check both maps by eye | Medium |
 | [Flink on MSF](#flink-2) | 1.20 → 2.3 | 61 Flink tests pass after three source changes, which also pass on 1.20 | Change three lines of Java and the versions in Gradle and the stack, then a one-way state migration | Medium |
 
-The first five can ship together. MapLibre and Flink each need their own change and a manual check.
+The first four can ship together. MapLibre and Flink each need their own change and a manual check.
 
 ## TypeScript 7
 
@@ -20,17 +19,6 @@ TypeScript 7 is the compiler rewritten in Go. The project uses `tsc` only for `-
 
 1. Set `"typescript": "^7.1.2"` in the root [package.json](../../package.json).
 2. Run `npm run typecheck --workspaces`.
-
-## Anthropic SDK 1
-
-Version 1.0 sends API version `2026-10-21` by default. That version removes `temperature`, `top_p` and `top_k`, rejects documents in assistant turns and citations in user turns, and drops some Admin API fields. The responder sends none of these. The SDK also changes how API keys are sent (`Authorization: Bearer`); the responder calls `api.anthropic.com` directly with no proxy, so nothing else changes.
-
-Migration guide: https://platform.claude.com/docs/en/api/migration-2026-10-21
-
-1. Set `"@anthropic-ai/sdk": "^1.24.0"` in [services/responder/package.json](../../services/responder/package.json).
-2. Run the responder tests. They replace the client with a stub, so after deploying, send one `@bot` note and check that a reply arrives.
-
-The bot runs `claude-sonnet-5` with thinking disabled. A move to `claude-sonnet-5-5` is a separate decision: that model rejects `thinking: {type: "disabled"}` and needs `{type: "between_tools"}` at effort `high` or below.
 
 ## Smaller libraries
 
