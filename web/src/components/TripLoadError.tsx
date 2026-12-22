@@ -40,9 +40,11 @@ export interface TripLoadErrorProps {
  *   next press.
  *
  * The screen reads the same for a hidden trip as for one that does not
- * exist, so it tells a visitor nothing about the trip. Unpublish is left
- * out: a page that failed to load belongs to a trip that is hidden already,
- * or to one the owner cannot see.
+ * exist, so it tells a visitor nothing about the trip. Unpublish stays on
+ * the trip page, where the owner sees the trip before hiding it: this
+ * screen also shows for a trip that is still public when its data fails to
+ * load, on a network error for example. web/README.md says how to finish a
+ * takedown that stopped halfway.
  */
 export function TripLoadError({ tripId, apiBase, reload, children }: TripLoadErrorProps) {
   const [token, setToken] = useState<string | null>(() => loadOwnerToken())
