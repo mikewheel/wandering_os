@@ -6,7 +6,7 @@ A Lambda function that answers messages starting with `@bot`. It collects the re
 
 ## Entry point
 
-`handler` in [src/handler.ts](src/handler.ts) [confirms the sign-in to Anthropic](#the-sign-in-check), decodes the Kafka batch and calls `respond` in [src/respond.ts](src/respond.ts) for each job. The job is the envelope of the asking event.
+`handler` in [src/handler.ts](src/handler.ts) decodes the Kafka batch and logs a `batch` line with its event ids, [confirms the sign-in to Anthropic](#the-sign-in-check), and calls `respond` in [src/respond.ts](src/respond.ts) for each job. The job is the envelope of the asking event. Each job logs `job processed` with its `outcome` and the `replyEventId` of the reply it sent, or `record failed` before the error is thrown. [OBSERVABILITY.md](../../docs/OBSERVABILITY.md#following-one-event) lists the fields.
 
 | | |
 |---|---|
@@ -77,7 +77,7 @@ The function signs in as its own IAM role through [workload identity federation]
 
 ### The sign-in check
 
-A reply slot is reserved before the model call, and every retry of a job reserves another. A sign-in that Anthropic refuses would use up the day's 30 slots on jobs that cannot be answered. So a container confirms its sign-in before it reads a batch, at its first invocation and again after a job fails on the sign-in ([signin.ts](src/signin.ts)):
+A reply slot is reserved before the model call, and every retry of a job reserves another. A sign-in that Anthropic refuses would use up the day's 30 slots on jobs that cannot be answered. So a container confirms its sign-in before it parses a job, at its first invocation and again after a job fails on the sign-in ([signin.ts](src/signin.ts)):
 
 - **The check** lists one model through the client that makes the model calls. The request is free and passes every step of the sign-in. Its access token stays in the client, so the first reply needs no second exchange.
 - **On success** the function logs `anthropic sign-in confirmed` with the federation rule, the service account, and the organization and workspace that served the request. Later invocations of the container skip the check.
@@ -89,7 +89,7 @@ The failure log has these fields:
 | Field | Meaning |
 |---|---|
 | `step` | `aws-identity-token` (STS issued no token), `token-exchange` (Anthropic refused or did not answer the exchange) or `api-request` (the access token was issued and the request made with it failed) |
-| `status`, `requestId` | HTTP status and request ID of that step |
+| `status`, `requestId` | HTTP status and request ID of that step, from STS or Anthropic. The `requestId` of `job processed` is the produce request's |
 | `federationRuleId`, `serviceAccountId`, `workspaceId` | The IDs the function signed in with |
 | `action` | What to check |
 | `error` | The error message |
@@ -101,7 +101,7 @@ aws lambda invoke --function-name <ResponderFn name> \
   --cli-binary-format raw-in-base64-out --payload '{"records":{}}' /dev/null
 ```
 
-The result is one of the two log lines in the function's log group. A container that has passed the check skips it until a job fails on the sign-in, and logs nothing; a deploy replaces every container.
+The result is a `batch` line with `count: 0` and one of the two sign-in lines in the function's log group. A container that has passed the check skips it until a job fails on the sign-in, and logs only the `batch` line; a deploy replaces every container.
 
 ## Duplicates and spend
 
@@ -163,4 +163,4 @@ Everything external is replaced, so the tests need no Anthropic credential, AWS 
 | [test/provider.wire.test.ts](test/provider.wire.test.ts) | The HTTP requests the real SDK sends for the token exchange and the model call, against the stand-in for `api.anthropic.com` in [test/fake-anthropic.ts](test/fake-anthropic.ts) |
 | [test/federation.test.ts](test/federation.test.ts) | The STS request and the timeouts |
 | [test/signin.test.ts](test/signin.test.ts) | The sign-in check, that a failed check writes nothing to the daily counter, and that the retries of a job whose renewal was refused reserve no slot. It runs the handler, the real SDK and the cap code together |
-| [test/handler.test.ts](test/handler.test.ts) | A repeated job leaves one inbox row. The handler confirms the sign-in before it reads a batch and hands the error of a failed job to the gate. The deployed entry point, loaded as in a new container, confirms the sign-in on an empty batch, stops a job at the check when the exchange is refused, and stops at startup without the federation IDs |
+| [test/handler.test.ts](test/handler.test.ts) | A repeated job leaves one inbox row. The handler logs the batch, confirms the sign-in before it parses a job, and logs the error of a failed job before it hands it to the gate. The deployed entry point, loaded as in a new container, confirms the sign-in on an empty batch, stops a job at the check when the exchange is refused, and stops at startup without the federation IDs |
