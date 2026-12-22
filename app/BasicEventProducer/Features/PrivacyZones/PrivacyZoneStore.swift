@@ -82,15 +82,20 @@ final class PrivacyZoneStore {
 
     // MARK: Editing
 
+    /// Saves a new zone. A zone with `wireProblems` is ignored: the server
+    /// would refuse the list with it, and every later upload of the list.
     func add(_ zone: PrivacyZone) {
+        guard zone.wireProblems.isEmpty else { return }
         pending.recordSave(of: zone, replacing: nil)
         zones.append(zone)
         persist()
         Task { await sync() }
     }
 
+    /// Saves a changed zone, with the same check as `add`.
     func update(_ zone: PrivacyZone) {
-        guard let index = zones.firstIndex(where: { $0.id == zone.id }), zones[index] != zone else { return }
+        guard zone.wireProblems.isEmpty,
+              let index = zones.firstIndex(where: { $0.id == zone.id }), zones[index] != zone else { return }
         pending.recordSave(of: zone, replacing: zones[index])
         zones[index] = zone
         persist()
@@ -189,7 +194,7 @@ final class PrivacyZoneStore {
 
     private func fetch(from url: URL) async throws -> ParsedZoneList {
         let (data, response) = try await transport(request(url: url, method: "GET"))
-        try Self.check(response)
+        try Self.check(response, data)
         // An unreadable list surfaces as an error instead of leaving a stale copy
         // that looks synced (JULY4 report S1).
         guard let parsed = Self.parseZoneList(data) else { throw SyncError.unreadableList }
@@ -209,28 +214,33 @@ final class PrivacyZoneStore {
         putRequest.httpBody = Self.pushBody(for: pushed, keeping: unreadable)
         let (data, response) = try await transport(putRequest)
         if (response as? HTTPURLResponse)?.statusCode == 409 { return }
-        try Self.check(response)
+        try Self.check(response, data)
         pending.acknowledge(pushed: pushed, version: Self.parseZoneList(data)?.version, local: zones, now: now())
         persist()
     }
 
     private enum SyncError: LocalizedError {
-        case http(Int)
+        /// The status, and the `error` field of the reply when it has one.
+        case http(Int, String?)
         case unreadableList
         case conflict
 
         var errorDescription: String? {
             switch self {
-            case .http(let status): return "HTTP \(status)"
+            case .http(let status, let reason?): return "HTTP \(status): \(reason)"
+            case .http(let status, nil): return "HTTP \(status)"
             case .unreadableList: return "unreadable server zone list — keeping the local copy"
             case .conflict: return "the zone list kept changing on the server"
             }
         }
     }
 
-    private static func check(_ response: URLResponse) throws {
+    private static func check(_ response: URLResponse, _ data: Data) throws {
+        struct Refusal: Decodable { let error: String }
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-        guard (200..<300).contains(status) else { throw SyncError.http(status) }
+        guard (200..<300).contains(status) else {
+            throw SyncError.http(status, try? JSONDecoder().decode(Refusal.self, from: data).error)
+        }
     }
 
     private func request(url: URL, method: String) -> URLRequest {

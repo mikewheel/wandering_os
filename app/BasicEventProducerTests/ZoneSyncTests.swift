@@ -705,6 +705,59 @@ final class PrivacyZoneStoreSyncTests: XCTestCase {
         XCTAssertEqual(store.pendingPrompt?.detectedAt, clock)
     }
 
+    // MARK: Lists the server refuses
+
+    func testARefusedListShowsTheServersReason() async {
+        server.version = 1
+        let reason = "invalid zones: zones.0.polygon: Too small: expected array to have >=3 items"
+        let store = PrivacyZoneStore(settings: settings, defaults: defaults) { [server] request in
+            guard request.httpMethod == "PUT" else { return try server.respond(to: request) }
+            return (Data(#"{"error":"\#(reason)"}"#.utf8), HTTPURLResponse.stub(400))
+        }
+        store.add(hotel)
+        await store.sync()
+        XCTAssertEqual(store.lastSyncError, "HTTP 400: \(reason)")
+        XCTAssertEqual(store.pendingChangeCount, 1, "the change stays on the phone")
+    }
+
+    func testARefusedFetchShowsTheServersReason() async {
+        let store = PrivacyZoneStore(settings: settings, defaults: defaults) { _ in
+            (Data(#"{"error":"missing or invalid bearer token"}"#.utf8), HTTPURLResponse.stub(401))
+        }
+        await store.sync()
+        XCTAssertEqual(store.lastSyncError, "HTTP 401: missing or invalid bearer token")
+    }
+
+    func testAZoneTheServerWouldRefuseIsNotSaved() async {
+        // One refused zone would block every later upload of the list.
+        server.version = 1
+        let store = launch()
+        await store.sync()
+
+        let unnamed = PrivacyZone(id: "blank", name: "", lat: 35, lon: 139, kind: .home)
+        store.add(unnamed)
+        XCTAssertEqual(store.zones, [])
+
+        store.add(hotel)
+        await store.sync()
+        var broken = hotel
+        broken.maskTo = .init(lat: 35.001, lon: 139, name: "")
+        store.update(broken)
+        XCTAssertEqual(store.zones, [hotel])
+        XCTAssertEqual(store.pendingChangeCount, 0)
+    }
+
+    func testACircleZoneIsUploadedWithItsFiveKeys() async throws {
+        server.version = 1
+        let store = launch()
+        await store.sync()
+        store.add(hotel)
+        await store.sync()
+        let uploaded = try XCTUnwrap((server.puts.last?["zones"] as? [[String: Any]])?.first)
+        XCTAssertEqual(uploaded.keys.sorted(), ["center", "id", "kind", "name", "radiusM"],
+                       "no polygon, no maskTo, no null")
+    }
+
     func testAFailedUploadKeepsTheChange() async {
         server.version = 1
         let store = PrivacyZoneStore(settings: settings, defaults: defaults) { [server] request in
