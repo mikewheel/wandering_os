@@ -15,8 +15,8 @@
 %%   - inside gState the rows are declared bottom-up, with pad2 hung on the
 %%     bottom row, which yields tfstate, tflock, ListBucket. pad2 widens
 %%     gState to the width of gRest, so its rows start at the same left edge;
-%%   - row order: sts, ssm, dynamodb, s3 as on the Lucid page, then the
-%%     three Confluent Terraform state rows, which the Lucid page lacks.
+%%   - row order: sts, ssm, dynamodb, s3, then the three Confluent
+%%     Terraform state rows, as on the Lucid page.
 %% Render: see docs/diagrams/README.md
 flowchart LR
 

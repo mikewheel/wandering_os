@@ -672,8 +672,8 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with: { node-version: 22, cache: npm }
       - run: npm ci && npm test --workspaces -- --coverage
       - run: npx cdk synth --quiet
@@ -692,8 +692,8 @@ jobs:
     environment: prod
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: aws-actions/configure-aws-credentials@v4
+      - uses: actions/checkout@v7
+      - uses: aws-actions/configure-aws-credentials@v6
         with: { role-to-assume: "${{ vars.WOS_DEPLOY_ROLE }}", aws-region: us-east-1 }
       - run: npm ci && npx cdk deploy --all --require-approval never
         working-directory: infra
