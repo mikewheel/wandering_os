@@ -271,7 +271,7 @@ Every content-capture form (note, photo/video, audio, LLM) gets an **Include Loc
 
 ### 4.11 Trip marker places
 
-`trip_pause`, `trip_resume` and `trip_end` carry the phone's position when the app can get one, so Flink runs the stay before a pause or an end up to the marker (§11) and the page places the marker by its own position. Decisions in `CaptureLocationPolicy`, composition in `TripLifecycle`:
+`trip_pause`, `trip_resume` and `trip_end` carry the phone's position when the app can get one, so Flink runs the stay before a pause or an end up to the marker (§11) and the page places the marker by its own position. Every position a marker carries has ≤ 100 m horizontal accuracy, so a vaguer fix in hand counts as none. Decisions in `CaptureLocationPolicy`, composition in `TripLifecycle`:
 
 | At the tap | Place on the marker |
 |---|---|
@@ -282,7 +282,7 @@ Every content-capture form (note, photo/video, audio, LLM) gets an **Include Loc
 
 1. **Saved at the tap:** the marker keeps the tap's time, and its place is attached once known. Automatic sends leave it alone meanwhile, and leave a `trip_summary` alone until it goes out just before its `trip_end`. "Send all" sends them at once without a place, and a place found later is not attached to a marker that an upload has tried. The hold lives in memory, so after a relaunch the marker goes out without a place.
 2. **No screen waits:** the lookup and the send run under `beginBackgroundTask`. The End sheet starts the one-shot as it opens when the marker would need one.
-3. **Limits:** the server stores a marker's position as a `:Geo` on the track and never filters by accuracy, so a vague fix would draw a spike in the route and end the stay it was meant to extend. 100 m admits a typical Wi-Fi fix and rejects a cell-tower fix. 15 s gives CoreLocation's own search time to end. Content captures (§4.10) keep their 5 s limit, because a screen waits for them, and take a fix of any accuracy.
+3. **Limits:** the server stores a marker's position as a `:Geo` on the track and never filters by accuracy, so a vague fix would draw a spike in the route and end the stay it was meant to extend. 100 m admits a typical Wi-Fi fix and rejects a cell-tower fix. The limit covers the fix in hand as well as the one-shot, because a one-shot's fix of any accuracy, the End sheet's included, becomes the fix in hand (`LocationService.latest`). 15 s gives CoreLocation's own search time to end. Content captures (§4.10) keep their 5 s limit, because a screen waits for them, and take a fix of any accuracy.
 4. **Time:** `meta.timestamp` is the fix's own time, hours older than `createdAt` for a held fix and up to 15 s newer for a one-shot.
 
 ---

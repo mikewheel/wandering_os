@@ -18,7 +18,7 @@ import Foundation
 ///    (characterCount, durationSeconds, width/height, model, …).
 ///
 /// Pause, resume and end markers (`TripLifecycle`) use the same rules, with a
-/// longer wait for a new fix and an accuracy limit on it.
+/// longer wait for a new fix and an accuracy limit on every fix they carry.
 enum CaptureLocationPolicy {
     /// A fix this fresh is reused instead of waking the radio.
     static let maxFixAge: TimeInterval = 60
@@ -28,9 +28,9 @@ enum CaptureLocationPolicy {
     /// How long a trip marker waits for a new fix. No screen waits with it,
     /// so it can outlast CoreLocation's own search for a precise fix.
     static let markerFixTimeout: TimeInterval = 15
-    /// A fix requested for a trip marker is left out when it is vaguer than
-    /// this: a marker with coordinates joins the route, and the server does
-    /// not filter by accuracy. A Wi-Fi fix passes, a cell-tower fix does not.
+    /// A trip marker carries no fix vaguer than this: a marker with
+    /// coordinates joins the route, and the server does not filter by
+    /// accuracy. A Wi-Fi fix passes, a cell-tower fix does not.
     static let maxMarkerAccuracyMeters: Double = 100
 
     enum Source: Equatable {
@@ -50,10 +50,20 @@ enum CaptureLocationPolicy {
         return positionHeld || now.timeIntervalSince(timestamp) <= maxFixAge ? .reuse : .oneShot
     }
 
-    /// Whether a fix requested for a trip marker is precise enough to send.
-    /// CoreLocation marks an invalid fix with a negative accuracy.
+    /// Whether a fix is precise enough for a trip marker. CoreLocation marks
+    /// an invalid fix with a negative accuracy.
     static func isAccurateEnoughForMarker(horizontalAccuracy: Double) -> Bool {
         (0...maxMarkerAccuracyMeters).contains(horizontalAccuracy)
+    }
+
+    /// Where a trip marker's place comes from: the fix in hand when `source`
+    /// would reuse it and it is precise enough for a marker, otherwise a new
+    /// fix. The fix in hand needs the check too, because a requested fix of
+    /// any accuracy becomes the fix in hand (`LocationService.latest`).
+    static func markerSource(latestFixTimestamp: Date, horizontalAccuracy: Double,
+                             positionHeld: Bool, now: Date = Date()) -> Source {
+        guard isAccurateEnoughForMarker(horizontalAccuracy: horizontalAccuracy) else { return .oneShot }
+        return source(latestFixTimestamp: latestFixTimestamp, positionHeld: positionHeld, now: now)
     }
 
     /// Whether a fix may be attached to a content event. `ZoneFilter.excludes`

@@ -114,7 +114,8 @@ the event being changed.
 - Tracking switched on with no trip active runs until you switch it off.
 - The pause survives a relaunch. Captures made meanwhile still belong to the trip, and tracking stays off until you resume.
 
-The pause, resume and end markers are saved at the tap with the tap's time, and carry the phone's place when one can be had:
+The pause, resume and end markers are saved at the tap with the tap's time, and carry the phone's place when one can be had. Every place a
+marker carries is accurate to 100 m, so a vaguer fix in hand counts as no fix:
 
 | At the tap | Place on the marker |
 | --- | --- |

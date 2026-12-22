@@ -50,10 +50,14 @@ final class TripLifecycleTests: XCTestCase {
                       now: { [unowned self] in now })
     }
 
+    /// Stands in for `LocationService.currentLocation`: a fix it finds also
+    /// becomes the newest fix in hand, as `LocationService.latest` does.
     private func requestFix() async -> CLLocation? {
         fixRequests += 1
-        guard answerFixRequestsLater else { return fresh }
-        return await withCheckedContinuation { fixAnswer = $0 }
+        var found = fresh
+        if answerFixRequestsLater { found = await withCheckedContinuation { fixAnswer = $0 } }
+        if let found { known = found }
+        return found
     }
 
     private func fix(age: TimeInterval, latitude: Double = 35.6586, accuracy: Double = 6) -> CLLocation {
@@ -299,12 +303,17 @@ final class TripLifecycleTests: XCTestCase {
         known = fix(age: CaptureLocationPolicy.maxFixAge + 1)
         fresh = fix(age: -3, latitude: 35.0)
         await lifecycle.pause()?.value
+        // Ten minutes on, the fix the pause found is old too.
+        now += 600
+        fresh = fix(age: -3, latitude: 35.1)
         await lifecycle.resume()?.value
+        now += 600
+        fresh = fix(age: -3, latitude: 35.2)
         await lifecycle.end()?.value
 
-        for type in [EventType.tripPause, .tripResume, .tripEnd] {
-            XCTAssertEqual(try event(type).latitude, 35.0, type.rawValue)
-        }
+        XCTAssertEqual(try event(.tripPause).latitude, 35.0)
+        XCTAssertEqual(try event(.tripResume).latitude, 35.1)
+        XCTAssertEqual(try event(.tripEnd).latitude, 35.2)
         XCTAssertEqual(fixRequests, 3)
     }
 
@@ -320,6 +329,40 @@ final class TripLifecycleTests: XCTestCase {
         fresh = fix(age: 0, accuracy: 1_414)
         await lifecycle.end()?.value
         XCTAssertNil(try event(.tripEnd).coordinate)
+    }
+
+    func testAVagueFixInHandIsNotReused() async throws {
+        known = fix(age: 10, accuracy: 1_414)
+        fresh = fix(age: -3, latitude: 35.0)
+        await lifecycle.pause()?.value
+        XCTAssertEqual(try event(.tripPause).latitude, 35.0, "a recent but vague fix")
+
+        known = fix(age: 2 * 3_600, accuracy: 1_414)
+        tracking.isStreaming = true
+        tracking.isHoldingPosition = true
+        fresh = fix(age: -3, latitude: 35.1)
+        await lifecycle.end()?.value
+        XCTAssertEqual(try event(.tripEnd).latitude, 35.1, "a held but vague fix")
+        XCTAssertEqual(fixRequests, 2)
+    }
+
+    func testAVagueFixFoundAsTheEndSheetOpensIsLeftOut() async throws {
+        // The sheet's request finds only a cell-tower fix, which becomes the fix in hand.
+        fresh = fix(age: 0, accuracy: 1_414)
+        await lifecycle.warmUp()
+        now += 20   // the summary is typed
+        await lifecycle.end()?.value
+        XCTAssertNil(try event(.tripEnd).coordinate)
+        XCTAssertEqual(fixRequests, 2, "the end asks for a better fix")
+    }
+
+    func testAVagueFixAPauseLeftOutIsNotReusedOnResume() async throws {
+        fresh = fix(age: 0, accuracy: 1_414)
+        await lifecycle.pause()?.value
+        now += 30
+        await lifecycle.resume()?.value
+        XCTAssertNil(try event(.tripPause).coordinate)
+        XCTAssertNil(try event(.tripResume).coordinate)
     }
 
     func testAMarkerInsideAZoneCarriesNoCoordinates() async throws {

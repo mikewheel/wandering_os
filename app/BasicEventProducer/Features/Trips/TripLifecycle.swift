@@ -31,7 +31,8 @@ extension LocationStreamEngine: TripTracking {}
 ///
 /// A marker carries the phone's place when one can be had (PRD §4.11):
 /// 1. the newest fix in hand, when it is at most `CaptureLocationPolicy.maxFixAge`
-///    old or tracking reports that the phone has not moved since;
+///    old or tracking reports that the phone has not moved since, and it is
+///    accurate to `CaptureLocationPolicy.maxMarkerAccuracyMeters`;
 /// 2. otherwise a new fix, requested for up to `CaptureLocationPolicy.markerFixTimeout`
 ///    and left out when vaguer than `CaptureLocationPolicy.maxMarkerAccuracyMeters`;
 /// 3. none inside a privacy zone that drops coordinates, the rule captures use.
@@ -115,7 +116,10 @@ struct TripLifecycle {
         let isHeld: Bool
 
         func source(at date: Date) -> CaptureLocationPolicy.Source {
-            CaptureLocationPolicy.source(latestFixTimestamp: fix?.timestamp, positionHeld: isHeld, now: date)
+            guard let fix else { return .oneShot }
+            return CaptureLocationPolicy.markerSource(latestFixTimestamp: fix.timestamp,
+                                                      horizontalAccuracy: fix.horizontalAccuracy,
+                                                      positionHeld: isHeld, now: date)
         }
     }
 
