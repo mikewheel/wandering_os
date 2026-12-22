@@ -1,9 +1,10 @@
 import Foundation
 
 /// Builds the Blog tab's target URL. The active trip rides in the viewer's
-/// `?trip=trips/<id>` query parameter — the publishers write no per-trip
-/// index.html, so a path URL like `/trips/<id>/` would come back from
-/// CloudFront as an S3 error instead of the trip page.
+/// `?trip=trips/<id>` query parameter, which needs nothing from the host.
+/// The path form `/trips/<id>/` opens the same page on the deployed site,
+/// where CloudFront's `TripDeepLinkFn` (infra/lib/web-stack.ts) serves the
+/// viewer for it.
 enum BlogURL {
     static func target(base: URL?, activeTripId: UUID?, token: String) -> URL? {
         guard let base else { return nil }
