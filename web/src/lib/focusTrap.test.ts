@@ -13,11 +13,11 @@ describe('tabTrapTarget', () => {
     expect(tabTrapTarget(stops, 'first', true, dialog)).toBe('last')
   })
 
-  it('leaves a move between two stops to the browser', () => {
-    expect(tabTrapTarget(stops, 'first', false, dialog)).toBeNull()
-    expect(tabTrapTarget(stops, 'middle', false, dialog)).toBeNull()
-    expect(tabTrapTarget(stops, 'middle', true, dialog)).toBeNull()
-    expect(tabTrapTarget(stops, 'last', true, dialog)).toBeNull()
+  it('moves Tab to the next stop and Shift+Tab to the previous one', () => {
+    expect(tabTrapTarget(stops, 'first', false, dialog)).toBe('middle')
+    expect(tabTrapTarget(stops, 'middle', false, dialog)).toBe('last')
+    expect(tabTrapTarget(stops, 'middle', true, dialog)).toBe('first')
+    expect(tabTrapTarget(stops, 'last', true, dialog)).toBe('middle')
   })
 
   it('brings focus in from outside: the first stop for Tab, the last for Shift+Tab', () => {

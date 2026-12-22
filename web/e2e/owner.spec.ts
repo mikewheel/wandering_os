@@ -111,6 +111,11 @@ test('owner mode: the Unpublish dialog keeps the keyboard, and fits a phone', as
   await expect(cancelButton).toBeFocused()
   await page.keyboard.press('Shift+Tab')
   await expect(confirmButton).toBeFocused()
+  // Option+Tab, which Safari uses to reach buttons and links, wraps the same way.
+  await page.keyboard.press('Alt+Shift+Tab')
+  await expect(cancelButton).toBeFocused()
+  await page.keyboard.press('Alt+Tab')
+  await expect(confirmButton).toBeFocused()
 
   // Touch targets at the phone breakpoint, inside the viewport.
   for (const button of [confirmButton, cancelButton]) {

@@ -48,7 +48,7 @@ What the shell does:
 |---|---|
 | Semantics | The `role` it is given, `aria-modal="true"`, and `aria-labelledby` pointing at the heading it renders from `title` |
 | Focus | Moves to `initialFocus`, or the first control, on open. Returns to the element that had focus when the dialog closes. |
-| Tab | Wraps between the first and last control. [lib/focusTrap.ts](lib/focusTrap.ts) has the rules. |
+| Tab | Tab and Shift+Tab, with or without Option, move to the next or previous control and wrap at the ends. The shell moves focus on every press, since Safari's own Tab skips buttons and links. [lib/focusTrap.ts](lib/focusTrap.ts) has the rules. |
 | Escape | Calls `onClose`, unless `busy` is set |
 | A request in flight | While `busy` disables the focused control, focus waits on the panel, then returns to the control |
 | Placement | A child of `<body>`, through a portal |
@@ -88,7 +88,7 @@ Everything in `lib/` is plain TypeScript with no React. Most files have a unit t
 | `basemap.ts` | Map styles, the OpenStreetMap fallback, route bounds |
 | `brushLink.ts` | Selection and live-follow rules |
 | `colors.ts` | Event colors and labels |
-| `focusTrap.ts` | The controls Tab stops on inside a dialog, and where Tab goes at its edges |
+| `focusTrap.ts` | The controls Tab stops on inside a dialog, and where each Tab press moves focus |
 | `format.ts` | Dates and times |
 | `liveFeed.ts` | Finds the selected event again after a poll replaces the list |
 | `mapPort.ts` | Interface between the selection hook and the map |

@@ -1,6 +1,6 @@
 /**
  * Keyboard focus containment for a modal dialog: which elements Tab stops on,
- * and where Tab has to land at the edges so that focus stays inside.
+ * and where each Tab press moves focus so that it stays inside.
  */
 
 const CANDIDATES = 'a[href], button, input:not([type="hidden"]), select, textarea, [tabindex]'
@@ -17,11 +17,14 @@ export function tabbableIn(root: ParentNode): HTMLElement[] {
 }
 
 /**
- * Where a Tab press has to move focus to keep it inside a dialog, or `null`
- * when the browser's own move already stays inside.
+ * Where a Tab press moves focus inside a dialog: the next stop, or the
+ * previous one for Shift+Tab, wrapping at the ends. The dialog moves focus
+ * itself on every press, because Safari's own Tab skips buttons and links
+ * unless the system's keyboard navigation setting is on.
  *
  * @param stops    the dialog's tab stops in document order (`tabbableIn`)
- * @param active   the focused element
+ * @param active   the focused element; from outside the stops, Tab goes to
+ *                 the first stop and Shift+Tab to the last
  * @param backward true for Shift+Tab
  * @param dialog   the dialog element, which takes focus when there are no stops
  */
@@ -30,12 +33,11 @@ export function tabTrapTarget<T>(
   active: unknown,
   backward: boolean,
   dialog: T,
-): T | null {
+): T {
   const first = stops[0]
   const last = stops[stops.length - 1]
   if (first === undefined || last === undefined) return dialog
   const at = stops.indexOf(active as T)
   if (at === -1) return backward ? last : first
-  if (backward) return at === 0 ? last : null
-  return at === stops.length - 1 ? first : null
+  return stops[at + (backward ? -1 : 1)] ?? (backward ? last : first)
 }

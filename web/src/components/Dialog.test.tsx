@@ -127,12 +127,42 @@ describe('Dialog', () => {
     expect(document.activeElement).toBe(cancel())
   })
 
-  it('leaves Tab between two stops to the browser', () => {
+  it('moves focus itself on every Tab, between stops too', () => {
+    // Safari's own Tab skips buttons unless the system's keyboard navigation
+    // setting is on, so a move left to the browser can land behind the dialog.
     openDialog()
-    expect(fireEvent.keyDown(field(), { key: 'Tab' })).toBe(true)
-    save().focus()
-    expect(fireEvent.keyDown(save(), { key: 'Tab', shiftKey: true })).toBe(true)
+    expect(fireEvent.keyDown(field(), { key: 'Tab' })).toBe(false)
     expect(document.activeElement).toBe(save())
+    expect(fireEvent.keyDown(save(), { key: 'Tab' })).toBe(false)
+    expect(document.activeElement).toBe(cancel())
+    expect(fireEvent.keyDown(cancel(), { key: 'Tab', shiftKey: true })).toBe(false)
+    expect(document.activeElement).toBe(save())
+  })
+
+  it('treats Option+Tab, which Safari uses to reach buttons and links, as Tab', () => {
+    openDialog()
+    save().focus()
+    expect(fireEvent.keyDown(save(), { key: 'Tab', altKey: true })).toBe(false)
+    expect(document.activeElement).toBe(cancel())
+    field().focus()
+    expect(fireEvent.keyDown(field(), { key: 'Tab', altKey: true, shiftKey: true })).toBe(false)
+    expect(document.activeElement).toBe(cancel())
+  })
+
+  it('passes over a control that refuses focus', () => {
+    openDialog()
+    // A control hidden by CSS stays in the list of stops but cannot take focus.
+    save().focus = () => {}
+    fireEvent.keyDown(field(), { key: 'Tab' })
+    expect(document.activeElement).toBe(cancel())
+    fireEvent.keyDown(cancel(), { key: 'Tab', shiftKey: true })
+    expect(document.activeElement).toBe(field())
+  })
+
+  it('leaves Tab to an input method that is composing text', () => {
+    openDialog()
+    expect(fireEvent.keyDown(field(), { key: 'Tab', isComposing: true })).toBe(true)
+    expect(document.activeElement).toBe(field())
   })
 
   it('pulls focus back in when Tab is pressed outside the dialog', () => {
@@ -149,6 +179,7 @@ describe('Dialog', () => {
     openDialog()
     cancel().focus()
     expect(fireEvent.keyDown(cancel(), { key: 'Tab', ctrlKey: true })).toBe(true)
+    expect(fireEvent.keyDown(cancel(), { key: 'Tab', metaKey: true })).toBe(true)
     expect(document.activeElement).toBe(cancel())
   })
 

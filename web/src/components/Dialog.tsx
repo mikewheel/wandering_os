@@ -25,7 +25,8 @@ export interface DialogProps {
  * - Focus moves in on open and returns to the element that had it on close.
  *   Safari does not focus a button on click, so an opener that wants focus
  *   back calls `focus()` on itself before it opens the dialog.
- * - Tab and Shift+Tab cycle through the panel's controls.
+ * - Tab and Shift+Tab, with or without Option, cycle through the panel's
+ *   controls. The panel moves focus on every press.
  * - Escape calls `onClose`, unless `busy` is set.
  * - While `busy` disables the focused control, focus waits on the panel, so
  *   key presses keep reaching the dialog, and returns to the control after.
@@ -69,18 +70,16 @@ export function Dialog({
   }, [])
 
   // Tab stays inside; Escape closes. Listening on the document covers a press
-  // made while focus is on <body>.
+  // made while focus is on <body>. Option+Tab is Safari's Tab to buttons and
+  // links; Ctrl+Tab and Cmd+Tab belong to the browser and the system.
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const panel = panelRef.current
-      if (!panel || e.defaultPrevented) return
-      if (e.key === 'Tab' && !e.altKey && !e.ctrlKey && !e.metaKey) {
-        const to = tabTrapTarget(tabbableIn(panel), document.activeElement, e.shiftKey, panel)
-        if (to) {
-          e.preventDefault()
-          to.focus()
-        }
-      } else if (e.key === 'Escape' && !e.isComposing && !busyRef.current) {
+      if (!panel || e.defaultPrevented || e.isComposing) return
+      if (e.key === 'Tab' && !e.ctrlKey && !e.metaKey) {
+        e.preventDefault()
+        moveFocus(panel, e.shiftKey)
+      } else if (e.key === 'Escape' && !busyRef.current) {
         e.preventDefault()
         onCloseRef.current()
       }
@@ -136,4 +135,21 @@ export function Dialog({
     </div>,
     document.body,
   )
+}
+
+/**
+ * Moves focus to the panel's next control, or the previous one, wrapping at
+ * the ends. A control hidden by CSS takes no focus and is passed over; when
+ * none takes it, the panel does.
+ */
+function moveFocus(panel: HTMLElement, backward: boolean): void {
+  const stops = tabbableIn(panel)
+  let from: Element | null = document.activeElement
+  for (let tries = 0; tries < stops.length; tries += 1) {
+    const to = tabTrapTarget(stops, from, backward, panel)
+    to.focus()
+    if (document.activeElement === to) return
+    from = to
+  }
+  panel.focus()
 }
