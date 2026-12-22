@@ -34,22 +34,21 @@ Open work in priority order: sections first, then items within each section. Eac
    - stays: deleting a location point inside a stay removes the stay;
    - voice notes: the publisher copies each recording into a clean file and publishes its transcript. After the deploy, run `just publish --atlas` and republish "Maiden Voyage", the trip with the one voice note;
    - publish while live, server half: a trip whose `trip_start` carries `publishWhileLive: false` stays off the site, and off MCP for friends, until it ends. Run the held-trip check in pull request 117 while no real trip is active;
-   - the app's zone editor, installed with `just flash`.
+   - the app's zone editor and its "Publish while live" switch, installed with `just flash` after the backend deploy, because an older server publishes a held trip live.
 
-   Finished when `backend-deploy.yml` has run after the test, the production checks in pull requests 110, 111 and 117 pass, and the zone editor is on the phone.
-3. **Check the zone editor on the phone** · You. Once it is installed, run the six checks in pull request 113: drawing a shape, decoys, the West End ring, a decoy that waits two minutes after its sync, and VoiceOver.
+   Finished when `backend-deploy.yml` has run after the test, the production checks in pull requests 110, 111 and 117 pass, and the new app is on the phone.
+3. **Check the new app on the phone** · You. Once it is installed:
+   - run the six zone-editor checks in pull request 113: drawing a shape, decoys, the West End ring, a decoy that waits two minutes after its sync, and VoiceOver;
+   - turn "Publish while live" off and start a trip: the Blog tab shows the homepage with HELD, and the trip has no page until it ends. The trip publishes when it ends, so name it as you want it shown, or unpublish it afterwards.
 
 ## MCP server
 
 1. **Keep `query_graph` from reading what the other tools hide** · Claude. The MCP server answers callers without a token, and `query_graph` runs the caller's own Cypher. Its scrub moves or drops a stored coordinate inside a privacy zone and drops rows that carry a stored value of a hidden or held trip, but a value the query computes gets through: `RETURN toString(g.lat), toString(g.lon)` gives positions inside privacy zones exactly, and the same works for hidden and held trips. The other seven tools build their own queries and are not affected. Also, a trip with no ledger row yet counts as visible, so a held trip shows to friends for up to a minute after its `trip_start`. Finished when `query_graph` answers the owner token only, `graph://stats` leaves withheld trips out for the other tiers, a trip without a ledger row is withheld from them, and a test covers each tier.
 
-## Live pages
-
-1. **A "publish while live" switch in the app** · Claude. The server half is merged (pull request 117): it holds a trip whose `trip_start` carries `publishWhileLive: false`. The Settings switch that sends the flag is in pull request 118.
-
 ## The iPhone app
 
 1. **Apple Watch workouts** · Claude. The server accepts a `workout` event and shows it on trip pages, and the app never sends one. The app imports the workouts the watch records during a trip, each as a card, with its GPS route added to the trip's line where the phone has no fixes of its own. Route points pass the same filters as the phone's fixes (trip span, pauses, privacy zones). Workouts outside a trip are skipped. Finished when the import is merged and the first `just flash` with HealthKit has run with you present: Xcode creates the app's own signing profile, and you allow Health access on the phone.
+2. **The Blog tab keeps HELD after a release** · Claude. Re-publishing a held trip from the website releases it, but the app does not learn of it, and the Blog tab keeps opening the homepage with HELD until the trip ends. Finished when the Blog tab opens a released trip's own page.
 
 ## Backfill past places
 
@@ -128,6 +127,7 @@ Open work in priority order: sections first, then items within each section. Eac
 
 ## Done recently
 
+- 2026-12-22 · The app's Settings has a "Publish while live" switch: a trip started with it off sends `publishWhileLive: false`, and the Blog tab shows the homepage with HELD until the trip ends (merged; installed after the real-trip test)
 - 2026-12-22 · A trip whose `trip_start` carries `publishWhileLive: false` has no page and no homepage or atlas entry until it ends or the owner re-publishes it, and MCP withholds it from friends (merged; deploys after the real-trip test)
 - 2026-12-22 · Trip pages play voice notes and videos that have a published file, and show a voice note's transcript
 - 2026-12-22 · Voice notes publish as a cleaned audio file with their transcript (merged; deploys after the real-trip test)
