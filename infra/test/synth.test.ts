@@ -839,11 +839,12 @@ describe('WosMcpStack / WosBotStack / WosWebStack / WosFlinkStack (PRD §5.1)', 
     )!
     const logGroup = livePublisher.Properties.LoggingConfig.LogGroup
 
-    // a page whose rebuild threw, or a run that used its five minutes
+    // a page whose rebuild threw, a run that used its five minutes, or a run
+    // that threw, such as a tick whose read of the pending pages failed
     web.resourceCountIs('AWS::Logs::MetricFilter', 1)
     web.hasResourceProperties('AWS::Logs::MetricFilter', {
       LogGroupName: logGroup,
-      FilterPattern: '?"flush failed" ?"Task timed out"',
+      FilterPattern: '?"flush failed" ?"Task timed out" ?"Invoke Error"',
       MetricTransformations: [
         { MetricNamespace: 'Wos/LivePublisher', MetricName: 'RebuildFailures', MetricValue: '1' },
       ],

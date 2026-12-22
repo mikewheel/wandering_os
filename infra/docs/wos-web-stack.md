@@ -17,7 +17,7 @@ Serves `https://travel.michaelwheeler.ai`: the web viewer, the published trip fi
 | `LivePublisherFn` | Lambda, 1536 MB, 5 min | Updates pages as events arrive. Five minutes covers the `trip_end` run of a trip held until it ends, which encodes all of its photos |
 | `PendingRebuildSchedule` | EventBridge rule, every minute | Invokes `LivePublisherFn` with `{"wos":"flush-pending"}` to rebuild pages its debounce left pending |
 | `OffsetLagAlarm` | CloudWatch | Live-publisher lag above 1000 for 30 minutes |
-| `RebuildFailureFilter` | CloudWatch Logs metric filter | Counts the live-publisher's `flush failed` and `Task timed out` lines as the metric `Wos/LivePublisher` `RebuildFailures` |
+| `RebuildFailureFilter` | CloudWatch Logs metric filter | Counts the live-publisher's `flush failed`, `Task timed out` and `Invoke Error` lines as the metric `Wos/LivePublisher` `RebuildFailures` |
 | `RebuildFailureAlarm` | CloudWatch | A failure in 3 of the last 12 five-minute periods. See [Failed rebuilds](#failed-rebuilds) |
 
 ## What is in the bucket
@@ -88,7 +88,7 @@ The Kafka trigger invokes the function synchronously, so these settings leave it
 
 ### Failed rebuilds
 
-A tick that cannot rebuild a page logs `flush failed` and attempts the page again after about 5, 11, 23 and 47 minutes, then at doubling intervals up to six hours. A run that uses its five minutes, whether a tick or a Kafka batch, ends in Lambda's `Task timed out` line. `RebuildFailureFilter` counts both lines, and `RebuildFailureAlarm` emails through `CostAlerts`.
+A tick that cannot rebuild a page logs `flush failed` and attempts the page again after about 5, 11, 23 and 47 minutes, then at doubling intervals up to six hours. A run that uses its five minutes, whether a tick or a Kafka batch, ends in Lambda's `Task timed out` line, and a run that throws, such as a tick whose read of the pending pages fails, in its `Invoke Error` line. `RebuildFailureFilter` counts all three lines, and `RebuildFailureAlarm` emails through `CostAlerts`.
 
 | Setting | Value | Reason |
 | --- | --- | --- |

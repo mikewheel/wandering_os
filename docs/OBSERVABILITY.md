@@ -117,7 +117,7 @@ aws dynamodb get-item --table-name "$WOS_LEDGER_TABLE" \
 | `OffsetLagAlarm` (graph-writer) | WosGraphStack | same | Events are reaching the graph late |
 | `OffsetLagAlarm` (responder) | WosBotStack | same | Bot replies are late |
 | `OffsetLagAlarm` (live-publisher) | WosWebStack | same | Trip pages are out of date |
-| `RebuildFailureAlarm` | WosWebStack | A `flush failed` or `Task timed out` line of the live-publisher in 3 of the last 12 five-minute periods | A trip page or the homepage map keeps failing to rebuild, or live-publisher runs keep timing out |
+| `RebuildFailureAlarm` | WosWebStack | A `flush failed`, `Task timed out` or `Invoke Error` line of the live-publisher in 3 of the last 12 five-minute periods | A trip page or the homepage map keeps failing to rebuild, or live-publisher runs keep timing out or throwing |
 | `Api5xxAlarm` | WosApiStack | More than 5 server errors in each of three 5-minute periods | Uploads are failing |
 | `BillingAlarm` | WosCoreStack | Estimated AWS charges exceed $150 | Spend is far above normal |
 
@@ -129,7 +129,7 @@ The other alarms treat missing data as healthy, because the pipeline is idle bet
 aws cloudwatch describe-alarms --state-value ALARM --query 'MetricAlarms[].AlarmName'
 ```
 
-`RebuildFailureAlarm` reads a metric filter on the live-publisher's log group, which counts `flush failed` and `Task timed out` lines. A tick drops a failed run, with no message in `wos-events-dlt`, so these lines are the only record of it.
+`RebuildFailureAlarm` reads a metric filter on the live-publisher's log group, which counts `flush failed`, `Task timed out` and `Invoke Error` lines. A tick drops a failed run, with no message in `wos-events-dlt`, so these lines are the only record of it.
 
 - One failure that the next attempt repairs, or many pages failing in one tick, fills one five-minute period and sends nothing.
 - A page that keeps failing is attempted again after about 5 and 11 minutes, so the alarm fires about 15 minutes after its first failure. Kafka batches that keep timing out raise it in the same time, before their record reaches `wos-events-dlt`.
@@ -266,7 +266,7 @@ aws lambda invoke --function-name "$FN" /dev/stdout
 
 ### A held trip has no page after it ended
 
-A trip held until it ends gets its first page from the live-publisher's `trip_end` batch, which encodes every photo of the trip. A batch that throws or times out is retried by Lambda up to 10 times. Each timeout counts toward `RebuildFailureAlarm`. After the last retry, Lambda writes a record naming the batch to `wos-events-dlt`, which raises `DltDepthAlarm`, and moves on. No later event rebuilds the page, so the trip stays unpublished.
+A trip held until it ends gets its first page from the live-publisher's `trip_end` batch, which encodes every photo of the trip. A batch that throws or times out is retried by Lambda up to 10 times. Each attempt counts toward `RebuildFailureAlarm`. After the last retry, Lambda writes a record naming the batch to `wos-events-dlt`, which raises `DltDepthAlarm`, and moves on. No later event rebuilds the page, so the trip stays unpublished.
 
 1. Find the cause. `just trace <tripId>` shows the batch with its `Task timed out` or `Invoke Error` lines, and `/v1/health` shows whether the graph is reachable.
 2. Fix the cause, then publish the trip with `POST /v1/trips/<tripId>/publish`. On the site, open the trip's page in owner mode and press **Re-publish**, or call the API with the owner token:
@@ -282,7 +282,7 @@ A trip held until it ends gets its first page from the live-publisher's `trip_en
 
 ### Scheduled rebuilds keep failing
 
-Every minute the schedule invokes the live-publisher, which rebuilds the pages marked pending. A run with nothing to do logs only Lambda's own `START`, `END` and `REPORT` lines. A rebuild that throws logs `flush failed` with `tripId`, or `page: "atlas"` for the homepage map, and the schedule tries again at doubling intervals, up to six hours apart. The published page stays as it was. `RebuildFailureAlarm` fires when `flush failed` or `Task timed out` lines appear in 3 of 12 five-minute periods.
+Every minute the schedule invokes the live-publisher, which rebuilds the pages marked pending. A run with nothing to do logs only Lambda's own `START`, `END` and `REPORT` lines. A rebuild that throws logs `flush failed` with `tripId`, or `page: "atlas"` for the homepage map, and the schedule tries again at doubling intervals, up to six hours apart. The published page stays as it was. `RebuildFailureAlarm` fires when `flush failed`, `Task timed out` or `Invoke Error` lines appear in 3 of 12 five-minute periods.
 
 1. List the failures of the last day:
 

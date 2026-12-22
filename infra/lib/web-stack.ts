@@ -368,7 +368,10 @@ export class WebStack extends Stack {
     // Failed rebuilds. A tick logs `flush failed` for a page whose rebuild
     // threw, and attempts the page again after about 5, 11, 23 and 47
     // minutes, then up to six hours apart. A run that uses its five minutes,
-    // a tick or a Kafka batch, ends in Lambda's `Task timed out` line. The
+    // a tick or a Kafka batch, ends in Lambda's `Task timed out` line, and a
+    // run that throws, such as a tick whose read of the pending pages fails,
+    // in its `Invoke Error` line. Ticks are asynchronous invocations that are
+    // not retried, so these lines are their only record. The
     // alarm counts five-minute periods that hold a failure: one failure that
     // the next attempt repairs, or many pages failing in one tick, fills one
     // period, and a page that keeps failing fills three within about 15
@@ -376,7 +379,7 @@ export class WebStack extends Stack {
     // which counts as healthy.
     const rebuildFailures = new logs.MetricFilter(this, 'RebuildFailureFilter', {
       logGroup: livePublisherLogs,
-      filterPattern: logs.FilterPattern.anyTerm('flush failed', 'Task timed out'),
+      filterPattern: logs.FilterPattern.anyTerm('flush failed', 'Task timed out', 'Invoke Error'),
       metricNamespace: 'Wos/LivePublisher',
       metricName: 'RebuildFailures',
       metricValue: '1',
