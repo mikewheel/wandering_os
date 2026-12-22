@@ -2,10 +2,10 @@ name: web · CI (test + e2e + build)
 on:
   workflow_dispatch: {} # manual run — kick off CI by hand when a push/PR didn't trigger it
   pull_request:
-    paths: ["web/**", ".github/workflows/web-ci.yml"]
+    paths: ["web/**", "package.json", "package-lock.json", ".github/workflows/web-ci.yml"]
   push:
     branches: [main]
-    paths: ["web/**", ".github/workflows/web-ci.yml"]
+    paths: ["web/**", "package.json", "package-lock.json", ".github/workflows/web-ci.yml"]
 permissions:
   contents: read
 concurrency:
