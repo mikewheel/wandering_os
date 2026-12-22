@@ -194,10 +194,17 @@ export function fakeWorld(options: {
       async publishPhoto(_tripId, eventId): Promise<PublishedAsset> {
         return { src: `assets/${eventId}.jpg`, thumb: `assets/${eventId}.thumb.jpg`, w: 1600, h: 1067 }
       },
-      // writes the voice note's file, so a test can see a delete remove it
-      async publishMedia(pageDir, eventId) {
-        files.set(`${pageDir}/assets/${eventId}.m4a`, 'audio')
-        return { media: { kind: 'audio', src: `assets/${eventId}.m4a`, durationSec: 3.1 }, poster: null }
+      // writes the files it reports, so a test can see a delete remove them
+      async publishMedia(pageDir, eventId, _s3Key, kind) {
+        if (kind === 'audio') {
+          files.set(`${pageDir}/assets/${eventId}.m4a`, 'audio')
+          return { media: { kind, src: `assets/${eventId}.m4a`, durationSec: 3.1 }, poster: null }
+        }
+        const poster = { src: `assets/${eventId}.jpg`, thumb: `assets/${eventId}.thumb.jpg`, w: 1280, h: 720 }
+        files.set(`${pageDir}/${poster.src}`, 'jpeg')
+        files.set(`${pageDir}/${poster.thumb}`, 'jpeg')
+        files.set(`${pageDir}/assets/${eventId}.mp4`, 'video')
+        return { media: { kind, src: `assets/${eventId}.mp4`, durationSec: 42.5, w: 1280, h: 720 }, poster }
       },
     },
     writer,

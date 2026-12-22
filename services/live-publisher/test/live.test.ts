@@ -152,6 +152,25 @@ describe('live-publisher page regeneration (PRD §9.3)', () => {
     expect(world.writer.files.has(`trips/${TRIP}/assets/${eid(5)}.m4a`)).toBe(true)
   })
 
+  it('a video on a live trip publishes its file and its poster (PRD §9.2)', async () => {
+    const video = makeEnvelope({
+      eventId: eid(6), type: 'video', tripId: TRIP, text: 'Ferry leaving', createdAt: at(150),
+      meta: { s3Key: 'assets/ferry.mp4', mime: 'video/mp4' },
+    })
+    const world = fakeWorld({ store: [...seed(), video] })
+    const handler = createLivePublisherHandler(world.deps)
+    await handler(esmEvent([{ value: video }]))
+
+    const data = dataJsonSchema.parse(world.writer.files.get(`trips/${TRIP}/data.json`))
+    expect(data.events.find((event) => event.id === eid(6))).toMatchObject({
+      type: 'video',
+      text: 'Ferry leaving',
+      asset: { src: `assets/${eid(6)}.jpg`, thumb: `assets/${eid(6)}.thumb.jpg` },
+      media: { kind: 'video', src: `assets/${eid(6)}.mp4`, w: 1280, h: 720 },
+    })
+    expect(world.writer.files.has(`trips/${TRIP}/assets/${eid(6)}.mp4`)).toBe(true)
+  })
+
   it('a poison record throws so the ESM retries → DLT (PRD §5.5)', async () => {
     const world = fakeWorld({ store: seed() })
     const handler = createLivePublisherHandler(world.deps)
