@@ -90,7 +90,7 @@ The same suites check that an unparseable record throws, so Lambda retries it an
 | Test | Checks |
 |---|---|
 | [api/test/uploads.test.ts](../services/api/test/uploads.test.ts) | An upload link is signed for one key, the exact length and the content type, carries no checksum parameter, and is refused over the cap for its type |
-| [api/test/produce.test.ts](../services/api/test/produce.test.ts) | An uploaded file is copied to its permanent key and the staged copy deleted. A retry after the copy continues, and a later upload leaves an attached file as it is. A missing upload answers 409 before anything is stored, and a key that belongs to another event is refused without a call to S3 |
+| [api/test/produce.test.ts](../services/api/test/produce.test.ts) | An uploaded file is copied to its permanent key and the staged copy deleted. A retry after the copy continues and deletes any staged copy, and a later upload leaves an attached file as it is. A missing upload answers 409 before anything is stored, and a key that belongs to another event is refused without a call to S3 |
 | [tools/test/smoke.test.ts](../tools/test/smoke.test.ts) | The smoke test's upload steps send the headers the API returned and fail on an unexpected status |
 
 These suites sign links offline and mock S3. The deployed functions take the AWS SDK from the Lambda runtime, so the [smoke test](DELIVERY.md#smoke-test) is the proof that S3 accepts a link and that the copy works: after each deploy it uploads a file through a link and has the API attach it.

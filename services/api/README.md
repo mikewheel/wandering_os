@@ -101,7 +101,7 @@ curl -sS https://api.travel.michaelwheeler.ai/v1/produce \
 For a reference the handler:
 
 1. checks that `uploadKey` is the key `/v1/uploads` gives for this `eventId`, before any call to S3
-2. uses the file at the permanent key when one is already there
+2. uses the file at the permanent key when one is already there, and deletes any copy still at `uploadKey`
 3. otherwise reads the size and type of the uploaded object and checks them against the [accepted list](#upload-links)
 4. copies the object to the permanent key and deletes the uploaded copy
 
@@ -111,8 +111,8 @@ For a reference the handler:
 | `409 {"error": "…", "code": "upload_missing"}` | Neither key holds a file. Ask for a new link and upload again |
 | `413`, `415` | The uploaded object is over the cap for its type, or its type does not match the list or the key |
 
-- **Retries.** A request repeated after the copy finds the file at the permanent key and continues. A file at the permanent key stays as it is, so a link that is still valid cannot replace an attachment.
-- **Leftovers.** An uploaded copy that no event claims expires after 7 days. So does one whose delete failed, and one uploaded after its event already had a file.
+- **Retries.** A request repeated after the copy finds the file at the permanent key, deletes any uploaded copy still under `uploads/`, and continues, so it leaves the bucket as the first request would have. A file at the permanent key stays as it is, so a link that is still valid cannot replace an attachment.
+- **Leftovers.** Anything that stays under `uploads/`, such as an upload no event claims or a copy whose delete failed, expires after 7 days.
 - **Batches.** An item of an `events` array may carry `attachment.uploadKey`. The copies run one after another inside the request, which API Gateway ends after 30 seconds, so keep large files to a few per batch. A missing file refuses the whole batch like any invalid item.
 - **Stored events.** `attachment` is read from the canonical envelope only and is left out of the ledger, Kafka and the archive.
 

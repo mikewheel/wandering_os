@@ -395,35 +395,55 @@ describe('attachments uploaded ahead through /v1/uploads (`attachment.uploadKey`
     expect(order.slice(0, 3)).toEqual(['copy', 'delete', 'ledger'])
   })
 
-  it('a retry after the move finds the file at its permanent key and makes no other S3 call', async () => {
+  it('a retry after the move uses the file at its permanent key, copies nothing and deletes at the upload key', async () => {
     s3Mock.on(HeadObjectCommand, { Bucket: 'wos-assets', Key: STAGED }).rejects(missing())
     s3Mock.on(HeadObjectCommand, { Bucket: 'wos-assets', Key: FINAL }).resolves(stored)
     const { deps, sent } = makeDeps()
     const result = await createProduceHandler(deps)(post(referenced()))
 
     expect(result.statusCode).toBe(202)
-    expect(s3Mock.calls()).toHaveLength(1)
-    expect(s3Mock.commandCalls(HeadObjectCommand)[0]!.args[0].input).toEqual({
-      Bucket: 'wos-assets',
-      Key: FINAL,
-    })
+    // S3 answers a delete of an absent key with 204, so the request stays cheap
+    expect(s3Mock.calls().map((call) => call.args[0].input)).toEqual([
+      { Bucket: 'wos-assets', Key: FINAL },
+      { Bucket: 'wos-assets', Key: STAGED },
+    ])
+    expect(s3Mock.commandCalls(DeleteObjectCommand)).toHaveLength(1)
     expect(sent[0]![0]!.meta).toMatchObject({ s3Key: FINAL, mime: 'video/mp4', bytes: BYTES })
     expect(eventPuts()[0]).toMatchObject({ s3Key: FINAL })
   })
 
-  it('keeps the file already at the permanent key when another one is staged', async () => {
-    // a link outlives the request that used it, so a file can be staged again
-    // after the first one was attached: a second upload, or a copy whose delete never ran
-    s3Mock
-      .on(HeadObjectCommand, { Bucket: 'wos-assets', Key: STAGED })
-      .resolves({ ContentLength: BYTES - 1, ContentType: 'video/mp4' })
+  it.each([
+    ['a copy whose delete never ran', BYTES],
+    ['a second upload after the file was attached', BYTES - 1],
+  ])(
+    'keeps the file at the permanent key and deletes the staged one left by %s',
+    async (_label, stagedBytes) => {
+      s3Mock
+        .on(HeadObjectCommand, { Bucket: 'wos-assets', Key: STAGED })
+        .resolves({ ContentLength: stagedBytes, ContentType: 'video/mp4' })
+      s3Mock.on(HeadObjectCommand, { Bucket: 'wos-assets', Key: FINAL }).resolves(stored)
+      const { deps, sent } = makeDeps()
+      const result = await createProduceHandler(deps)(post(referenced()))
+
+      expect(result.statusCode).toBe(202)
+      expect(s3Mock.commandCalls(CopyObjectCommand)).toHaveLength(0)
+      const deletes = s3Mock.commandCalls(DeleteObjectCommand)
+      expect(deletes).toHaveLength(1)
+      expect(deletes[0]!.args[0].input).toEqual({ Bucket: 'wos-assets', Key: STAGED })
+      // the bucket ends as a first attempt leaves it: the file at its permanent key only
+      expect(sent[0]![0]!.meta).toMatchObject({ s3Key: FINAL, mime: 'video/mp4', bytes: BYTES })
+      expect(eventPuts()[0]).toMatchObject({ s3Key: FINAL })
+    },
+  )
+
+  it('a retry still answers 202 when the staged copy it finds cannot be deleted', async () => {
     s3Mock.on(HeadObjectCommand, { Bucket: 'wos-assets', Key: FINAL }).resolves(stored)
+    s3Mock.on(DeleteObjectCommand).rejects(new Error('AccessDenied'))
     const { deps, sent } = makeDeps()
     const result = await createProduceHandler(deps)(post(referenced()))
 
     expect(result.statusCode).toBe(202)
-    expect(s3Mock.commandCalls(CopyObjectCommand)).toHaveLength(0)
-    expect(s3Mock.commandCalls(DeleteObjectCommand)).toHaveLength(0)
+    expect(s3Mock.commandCalls(DeleteObjectCommand)).toHaveLength(1)
     expect(sent[0]![0]!.meta).toMatchObject({ s3Key: FINAL, mime: 'video/mp4', bytes: BYTES })
   })
 

@@ -122,12 +122,26 @@ async function copyObject(
   }
 }
 
+/** Delete the uploaded copy of an attachment. The lifecycle rule on uploads/ removes one left behind. */
+async function deleteStaged(
+  s3: S3Client,
+  bucket: string,
+  eventId: string,
+  uploadKey: string,
+): Promise<void> {
+  try {
+    await s3.send(new DeleteObjectCommand({ Bucket: bucket, Key: uploadKey }))
+  } catch (err) {
+    log.warn('staged upload not deleted', { eventId, uploadKey, err })
+  }
+}
+
 /**
  * Move a file uploaded through `/v1/uploads` to its permanent key,
  * `assets/<eventId>/attachment.<ext>`, and return what to stamp on the event.
- * A file already at the permanent key stays as it is, so a repeated request
- * changes nothing and a link that is still valid cannot replace an attached
- * file.
+ * A file already at the permanent key stays as it is and any copy at the
+ * upload key is deleted, so a repeated request ends where the first one did,
+ * and a link that is still valid cannot replace an attached file.
  */
 async function promoteUpload(
   s3: S3Client,
@@ -139,7 +153,11 @@ async function promoteUpload(
   if (!s3Key) throw new EnvelopeError('attachment.uploadKey does not belong to this event')
 
   const attached = await describeObject(s3, bucket, s3Key)
-  if (attached) return { s3Key, ...attached }
+  if (attached) {
+    // a retry after the copy, or a file uploaded again after the event had one
+    await deleteStaged(s3, bucket, eventId, uploadKey)
+    return { s3Key, ...attached }
+  }
 
   const staged = await describeObject(s3, bucket, uploadKey)
   if (staged) {
@@ -154,12 +172,7 @@ async function promoteUpload(
       )
     }
     if (await copyObject(s3, bucket, uploadKey, s3Key)) {
-      try {
-        await s3.send(new DeleteObjectCommand({ Bucket: bucket, Key: uploadKey }))
-      } catch (err) {
-        // the lifecycle rule on uploads/ removes a copy left behind
-        log.warn('staged upload not deleted', { eventId, uploadKey, err })
-      }
+      await deleteStaged(s3, bucket, eventId, uploadKey)
       log.info('attachment promoted', { eventId, bytes: staged.bytes })
       return { s3Key, mime: type.contentType, bytes: staged.bytes }
     }
