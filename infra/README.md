@@ -88,7 +88,7 @@ Step 3 deploys `WosCiStack` alone, so the stacks it reads from must already exis
 
 ## Cost guardrails
 
-Idle AWS cost is about $9 a month: WAF $6, Secrets Manager $2, Route 53 $0.50. Outside AWS, AuraDB Professional is about $66 a month and Confluent Basic a few dollars. Flink adds about $5.30 a day while it runs.
+Idle AWS cost is about $8 a month: WAF $6, Secrets Manager $1.60 for four secrets, Route 53 $0.50. Outside AWS, AuraDB Professional is about $66 a month and Confluent Basic a few dollars. Flink adds about $5.30 a day while it runs.
 
 | Guardrail | Enforced by |
 | --- | --- |
