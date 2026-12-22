@@ -1100,25 +1100,20 @@ describe('security headers (web/src/securityHeaders.ts)', () => {
     }).toEqual(SECURITY_HEADERS)
   })
 
-  it('every behavior that serves the bucket sends them, and /mcp does not', () => {
+  it("every behavior sends them except those of /mcp's origin", () => {
+    type Behavior = { PathPattern?: string; TargetOriginId: string; ResponseHeadersPolicyId?: unknown }
     const dist = Object.values(templates.web!.findResources('AWS::CloudFront::Distribution'))[0]!
     const config = dist.Properties.DistributionConfig
     const policy = { Ref: Object.keys(policies())[0] }
-    expect(config.DefaultCacheBehavior.ResponseHeadersPolicyId).toEqual(policy)
-    const byPattern = Object.fromEntries(
-      config.CacheBehaviors.map((b: { PathPattern: string; ResponseHeadersPolicyId?: unknown }) => [
-        b.PathPattern,
-        b.ResponseHeadersPolicyId,
-      ]),
-    )
-    expect(byPattern).toEqual({
-      'mcp*': undefined,
-      '*/live.json': policy,
-      '*/data.json': policy,
-      'trips/index.json': policy,
-      'trips/*/': policy,
-      'trips/*': policy,
-    })
+    const behaviors: Behavior[] = [config.DefaultCacheBehavior, ...config.CacheBehaviors]
+    // The MCP function answers clients other than browsers.
+    const mcpOrigin = behaviors.find((b) => b.PathPattern === 'mcp*')?.TargetOriginId
+    expect(mcpOrigin).toBeDefined()
+    for (const b of behaviors) {
+      const path = b.PathPattern ?? 'the default behavior'
+      if (b.TargetOriginId === mcpOrigin) expect(b.ResponseHeadersPolicyId, path).toBeUndefined()
+      else expect(b.ResponseHeadersPolicyId, path).toEqual(policy)
+    }
   })
 })
 
