@@ -2,20 +2,24 @@ import { execSync } from 'node:child_process'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { GenericContainer, Wait, type StartedTestContainer } from 'testcontainers'
 import { S3Client } from '@aws-sdk/client-s3'
+import { CloudFrontClient } from '@aws-sdk/client-cloudfront'
 import { CreateTableCommand, DynamoDBClient } from '@aws-sdk/client-dynamodb'
 import { DynamoDBDocumentClient, GetCommand, PutCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb'
 import {
   createDdbRevisionStore,
   envelopeSchema,
   hashToken,
+  isHeld,
   type Envelope,
 } from '@wos/shared'
 import { createProduceHandler } from '../src/produce.js'
+import { createTripsHandler } from '../src/trips.js'
 import { apiEvent, multipartBody, parseBody } from './helpers.js'
 
 /**
- * The produce handler against DynamoDB Local, because the ledger's rules live
- * in update and condition expressions that a mocked client never evaluates.
+ * The produce handler and the publish route against DynamoDB Local, because
+ * the ledger's rules live in update and condition expressions that a mocked
+ * client never evaluates.
  */
 const dockerUp = (() => {
   try {
@@ -155,6 +159,80 @@ describe.skipIf(!dockerUp)('produce ledger (DynamoDB Local)', () => {
       endedAt: '2026-07-08T16:00:00.000Z',
     })
     expect(await active()).toBeUndefined()
+  })
+
+  describe('publish while live', () => {
+    const off = { publishWhileLive: false }
+
+    it('stores the flag from a trip_start sent with the switch off', async () => {
+      await start('t-held', 90, { meta: off })
+      expect(await state('t-held')).toMatchObject({ startedAt: '2026-07-04T16:00:00.000Z', ...off })
+    })
+
+    it('stores no flag for a trip_start without one', async () => {
+      await start('t-open', 91)
+      expect(await state('t-open')).not.toHaveProperty('publishWhileLive')
+      await end('t-open', 92)
+    })
+
+    it('a retried trip_start leaves a stored flag, the release and the end alone', async () => {
+      await start('t-retry', 93, { meta: off })
+      await ddb.send(
+        new UpdateCommand({
+          TableName: TABLE,
+          Key: { pk: 'TRIP#t-retry', sk: 'STATE' },
+          UpdateExpression: 'SET publishWhileLive = :on, holdReleasedAt = :at',
+          ExpressionAttributeValues: { ':on': true, ':at': '2026-07-05T00:00:00.000Z' },
+        }),
+      )
+      await end('t-retry', 94)
+      const before = await state('t-retry')
+      expect(parseBody(await start('t-retry', 93, { meta: off })).duplicate).toBe(true)
+      expect(await state('t-retry')).toEqual(before)
+    })
+
+    it('trip_end keeps the flag and adds endedAt, which ends the hold', async () => {
+      await start('t-ends', 95, { meta: off })
+      expect(isHeld((await state('t-ends'))!)).toBe(true)
+      await end('t-ends', 96)
+      const ended = await state('t-ends')
+      expect(ended).toMatchObject({ ...off, endedAt: '2026-07-08T16:00:00.000Z', status: 'archived' })
+      expect(isHeld(ended!)).toBe(false)
+    })
+
+    it('publish releases a held trip once, and a retried trip_start keeps it released', async () => {
+      await start('t-release', 97, { meta: off })
+      const invoked: unknown[] = []
+      const trips = createTripsHandler({
+        ddb,
+        s3: new S3Client({}),
+        lambda: { send: async (command: unknown) => void invoked.push(command) } as never,
+        cloudFront: new CloudFrontClient({}),
+        loadTokens: async () => [{ hash: hashToken('owner'), role: 'owner' }],
+        env: { ledgerTable: TABLE, webBucket: 'web', distributionId: 'E1', publisherFn: 'publisher' },
+        now: () => new Date((clock += 1000)),
+      })
+      const publish = () =>
+        trips(
+          apiEvent({
+            method: 'POST',
+            path: '/v1/trips/t-release/publish',
+            pathParameters: { tripId: 't-release' },
+            headers: { authorization: 'Bearer owner' },
+          }),
+        )
+
+      expect((await publish()).statusCode).toBe(202)
+      const released = await state('t-release')
+      expect(released).toMatchObject({ ...off, visibility: 'visible' })
+      expect(released?.holdReleasedAt).toEqual(expect.any(String))
+      expect(isHeld(released!)).toBe(false)
+      expect(invoked).toHaveLength(1)
+
+      await start('t-release', 97, { meta: off })
+      expect(await state('t-release')).toEqual(released)
+      await end('t-release', 98)
+    })
   })
 
   it('an imported trip never goes live or takes over from the active trip', async () => {

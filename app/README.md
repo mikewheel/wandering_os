@@ -124,7 +124,8 @@ the event being changed.
 - Deleting a tracking session sends one `event_delete` per fix, in batches of 20.
 
 [EventRevisions.swift](BasicEventProducer/Models/EventRevisions.swift) holds these rules and mirrors
-[revisions.ts](../services/shared/src/revisions.ts). Change both together.
+[revisions.ts](../services/shared/src/revisions.ts), as the website's owner mode does in
+[ownerRules.ts](../web/src/lib/ownerRules.ts). Change all three together.
 
 ### Pausing and ending a trip
 
@@ -211,7 +212,7 @@ Settings → Media quality decides what a photo or video becomes before it is st
 | `GET <consume URL>?cursor=<id>&limit=50` | On foreground, when the Inbox opens, 2 s after a successful send, every 120 s during a trip | Fetch bot replies |
 | `GET`, `PUT …/v1/privacy-zones` | At launch, on foreground, when the network returns, and after each zone edit | Sync privacy zones |
 | `GET`, `POST …/v1/live` | When Settings opens, and when the switch changes | Read, start or stop the [Flink job](../flink/README.md) |
-| `GET <blog URL>/?trip=trips/<tripId>` | Blog tab | Show the active trip, or the site home page when no trip is active |
+| `GET <blog URL>/?trip=trips/<tripId>` | Blog tab | Show the active trip, or the site home page when no trip is active or the server holds the trip's page |
 
 The privacy-zones, uploads and live URLs replace the last path segment of the produce URL; Settings has an override for the live one. Requests send
 the token as `Authorization: Bearer <token>`, except the PUT to S3, which the link's signature authorizes, and the Blog page, which receives it as
@@ -284,7 +285,11 @@ server, and while no server is set, every decoy zone counts as one the server ma
 | Auto-send, attach device context | on | Device context is battery, thermal state, model and OS version |
 | Media quality | Optimized | See [Photo and video quality](#photo-and-video-quality). Stored as `settings.photoUploadOriginal`, the name it had when it covered photos only |
 | Wi-Fi only for large attachments | off | Attachments over 2 MB wait for a network that is not cellular |
+| Publish while live | on | Read when a trip starts, so a change applies to the next trip. Off, the trip's `trip_start` carries `meta.publishWhileLive: false`, and the server keeps the trip's page, its homepage entry and its place in the trip list off the site until the trip ends |
 | Tracking profile | Stroll | Minimum spacing between fixes: Stroll 12 m, Transit 100 m, Precision 5 m |
+
+During a trip started with Publish while live off, the Blog tab opens the home page and its badge reads HELD. The app does not learn of a
+release through `POST /v1/trips/{tripId}/publish`, so the tab stays on the home page until the trip ends.
 
 Events live in SwiftData. Attachments are files in `Application Support/Blobs`, and the latest 500 bot replies are in
 `Application Support/inbox.json`. Settings, trips and zones are in `UserDefaults`.
@@ -331,7 +336,7 @@ runtimes or none.
 | Location | `LocationServiceTests`, `CaptureLocationPolicyTests` |
 | Library photos and videos | `MediaOriginTests`, `LibraryCapturePlanTests` |
 | Video preparation and length, voice-note length | `VideoOptimizerTests` (re-encodes a clip it writes with an iPhone's metadata), `VideoLengthTests`, `AudioRecorderTests` |
-| Trips, tabs, live mode | `TripManagerTests`, `TripPauseTests`, `TripLifecycleTests`, `OutboxSectioningTests`, `EventDetailTests`, `InboxReadStateTests`, `BlogURLTests`, `BlogWebViewTests`, `LiveModeTests` |
+| Trips, tabs, live mode | `TripManagerTests`, `TripPauseTests`, `TripLifecycleTests`, `PublishWhileLiveTests`, `OutboxSectioningTests`, `EventDetailTests`, `InboxReadStateTests`, `BlogURLTests`, `BlogWebViewTests`, `LiveModeTests` |
 | AI prompts | `ModelChoiceTests`, `ReasoningEffortTests`, `AppSettingsLLMTests` |
 
 ### Without AWS

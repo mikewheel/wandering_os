@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { haversineMeters } from '@wos/shared'
+import { haversineMeters, isHeld } from '@wos/shared'
 import { writeEnvelope } from '../src/writer.js'
 import { startHarness, makeEnvelope, eid, dockerUp, type Harness } from './harness.js'
 
@@ -385,6 +385,39 @@ describe.skipIf(!dockerUp && !external)('graph-writer vs a real Cypher engine (P
     expect(Object.keys(changes[0]!).sort()).toEqual(
       ['lastEventId', 'lastEventSeq', 'lastEventT', 'tripId'],
     )
+  })
+
+  it('a replayed trip_start with publishWhileLive false holds the trip; trip_end ends the hold', async () => {
+    const ports = h.makePorts()
+    const trip = 'test-held-replay'
+    const at = (min: number) => new Date(Date.UTC(2026, 5, 6, 9, min)).toISOString()
+    await writeEnvelope(
+      makeEnvelope({
+        eventId: eid(9120), type: 'trip_start', tripId: trip, text: 'Coast', createdAt: at(0),
+        meta: { publishWhileLive: false },
+      }),
+      ports,
+    )
+    await writeEnvelope(makeEnvelope({ eventId: eid(9121), tripId: trip, createdAt: at(1) }), ports)
+    const held = await ports.ledger.getTripState(trip)
+    expect(held).toMatchObject({ startedAt: at(0), publishWhileLive: false })
+    expect(isHeld(held!)).toBe(true)
+
+    await writeEnvelope(
+      makeEnvelope({ eventId: eid(9122), type: 'trip_end', tripId: trip, createdAt: at(2) }),
+      ports,
+    )
+    const ended = await ports.ledger.getTripState(trip)
+    expect(ended).toMatchObject({ publishWhileLive: false, endedAt: at(2), status: 'archived' })
+    expect(isHeld(ended!)).toBe(false)
+
+    // the flag stays out of the graph, whose node properties come from an allowlist
+    const [row] = await h.graph.read(
+      `MATCH (t:Trip {tripId:$trip}) MATCH (s:Event {eventId:$id})
+       RETURN t.publishWhileLive AS onTrip, s.publishWhileLive AS onEvent`,
+      { trip, id: eid(9120) },
+    )
+    expect(row).toEqual({ onTrip: null, onEvent: null })
   })
 
   it('an imported trip is archived from the start', async () => {

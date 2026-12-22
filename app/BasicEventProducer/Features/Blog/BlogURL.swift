@@ -6,7 +6,14 @@ import Foundation
 /// where CloudFront's `TripDeepLinkFn` (infra/lib/web-stack.ts) serves the
 /// viewer for it.
 enum BlogURL {
-    static func target(base: URL?, activeTripId: UUID?, token: String) -> URL? {
+    /// The page for the active trip. A trip whose page the server holds until
+    /// it ends (Publish while live off) has none, so the home page opens.
+    static func target(base: URL?, activeTrip: TripRecord?, token: String) -> URL? {
+        let shown = activeTrip.flatMap { $0.isHeld ? nil : $0.id }
+        return target(base: base, activeTripId: shown, token: token)
+    }
+
+    private static func target(base: URL?, activeTripId: UUID?, token: String) -> URL? {
         guard let base else { return nil }
         var absolute = base.absoluteString
         while absolute.hasSuffix("/") { absolute.removeLast() }

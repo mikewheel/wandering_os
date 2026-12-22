@@ -41,7 +41,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Blog base URL")
                 } footer: {
-                    Text("The Blog tab opens <base>/?trip=trips/<tripId> during a trip, and the home page otherwise.")
+                    Text("The Blog tab opens <base>/?trip=trips/<tripId> during a trip that publishes live, and the home page otherwise.")
                 }
 
                 Section("Auth") {
@@ -50,9 +50,14 @@ struct SettingsView: View {
                         .autocorrectionDisabled()
                 }
 
-                Section("Behaviour") {
+                Section {
                     Toggle("Auto-send on capture", isOn: $settings.autoSend)
                     Toggle("Attach device context", isOn: $settings.attachDeviceContext)
+                    Toggle("Publish while live", isOn: $settings.publishWhileLive)
+                } header: {
+                    Text("Behaviour")
+                } footer: {
+                    Text("With Publish while live off, a trip's page, its entry on the home page and its place in the trip list wait until the trip ends. The switch is read when a trip starts, so a change applies to the next trip.")
                 }
 
                 Section {

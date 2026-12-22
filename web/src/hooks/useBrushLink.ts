@@ -24,7 +24,7 @@ export interface BrushLink {
   /** Writers: card nav, marker clicks, scrubber — all funnel through here. */
   nav: (index: number, source: NavSource) => void
   jumpToLive: () => void
-  /** A voice note or video on the active card started playing: stop following, keep the card. */
+  /** A voice note or video on the active card started playing, or an owner dialog opened from it: stop following, keep the card. */
   hold: () => void
   /** Live poll landed: new event count, where the active event went, live?. */
   sync: (count: number, mappedIndex: number | null, live: boolean) => void

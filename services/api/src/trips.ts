@@ -10,7 +10,14 @@ import {
 } from '@aws-sdk/client-s3'
 import { InvokeCommand, LambdaClient } from '@aws-sdk/client-lambda'
 import { CloudFrontClient, CreateInvalidationCommand } from '@aws-sdk/client-cloudfront'
-import { bearerFrom, createLogger, verifyToken, type TokenEntry } from '@wos/shared'
+import {
+  bearerFrom,
+  createLogger,
+  isHeld,
+  verifyToken,
+  withheldReason,
+  type TokenEntry,
+} from '@wos/shared'
 import { loadTokensFromSsm } from './auth.js'
 import { error, json, type ApiResult } from './http.js'
 
@@ -96,6 +103,7 @@ export function createTripsHandler(deps: TripsDeps) {
         new GetCommand({
           TableName: deps.env.ledgerTable,
           Key: { pk: `TRIP#${tripId}`, sk: 'STATE' },
+          ConsistentRead: true, // a hold stored by the trip_start a moment ago is released too
         }),
       )
     ).Item
@@ -103,13 +111,13 @@ export function createTripsHandler(deps: TripsDeps) {
   const publish = async (tripId: string, state: Record<string, unknown>): Promise<ApiResult> => {
     const triggeredAt =
       typeof state.publishTriggeredAt === 'string' ? Date.parse(state.publishTriggeredAt) : NaN
-    // The cooldown debounces redundant RENDERS only — never a hidden trip.
-    // Publish is the un-hide verb: after publish → unpublish → re-publish
-    // inside 30 s, the deferred-to in-flight publish sees `hidden` and
-    // performs a takedown, so debouncing here would strand the trip hidden
-    // while telling the owner it is publishing.
+    // The cooldown debounces redundant RENDERS only — never a hidden or held
+    // trip. Publish is the un-hide verb: after publish → unpublish →
+    // re-publish inside 30 s, the deferred-to in-flight publish sees `hidden`
+    // and performs a takedown, so debouncing here would strand the trip
+    // hidden while telling the owner it is publishing.
     if (
-      state.visibility !== 'hidden' &&
+      withheldReason(state) === null &&
       Number.isFinite(triggeredAt) &&
       now().getTime() - triggeredAt < PUBLISH_COOLDOWN_SEC * 1000
     ) {
@@ -120,12 +128,16 @@ export function createTripsHandler(deps: TripsDeps) {
 
     // Un-hide + stamp the cooldown in one write. Publish is also the un-hide
     // verb (UNPUBLISH plan step 1): clearing the flag here is what brings a
-    // taken-down page back.
+    // taken-down page back. It also ends a hold (PRD §9.3), after which the
+    // live-publisher keeps the page current like any other.
+    const release = isHeld(state)
     await deps.ddb.send(
       new UpdateCommand({
         TableName: deps.env.ledgerTable,
         Key: { pk: `TRIP#${tripId}`, sk: 'STATE' },
-        UpdateExpression: 'SET visibility = :visible, publishTriggeredAt = :now',
+        UpdateExpression:
+          'SET visibility = :visible, publishTriggeredAt = :now' +
+          (release ? ', holdReleasedAt = if_not_exists(holdReleasedAt, :now)' : ''),
         ExpressionAttributeValues: { ':visible': 'visible', ':now': now().toISOString() },
       }),
     )
@@ -137,7 +149,7 @@ export function createTripsHandler(deps: TripsDeps) {
         Payload: Buffer.from(JSON.stringify({ tripId })),
       }),
     )
-    log.info('publish triggered', { tripId })
+    log.info('publish triggered', { tripId, ...(release ? { holdReleased: true } : {}) })
     return json(202, { tripId, status: 'publishing' })
   }
 
