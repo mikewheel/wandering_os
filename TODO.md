@@ -48,8 +48,7 @@ Open work in priority order: sections first, then items within each section. Eac
 ## Privacy and security
 
 1. **Keep `query_graph` from reading what the other tools hide** · Claude. The MCP server answers callers without a token, and `query_graph` runs the caller's own Cypher. Its scrub moves or drops a stored coordinate inside a privacy zone and drops rows that carry a stored value of a hidden or held trip, but a value the query computes gets through: `RETURN toString(g.lat), toString(g.lon)` gives positions inside privacy zones exactly, and the same works for hidden and held trips. The other seven tools build their own queries and are not affected. Also, a trip with no ledger row yet counts as visible, so a held trip shows to friends for up to a minute after its `trip_start`. Finished when `query_graph` answers the owner token only, `graph://stats` leaves withheld trips out for the other tiers, a trip without a ledger row is withheld from them, and a test covers each tier.
-2. **Keep the site's trip files on its own origin** · Claude. `sanitizeTripPath` in web/src/config.ts lets a backslash through, so `?trip=\evil.example` makes the page load another site's `data.json` and images. In owner mode the Edit and Delete buttons would then send event ids chosen by that file to the real API. Finished when every trip path the page accepts resolves on the site's own origin, with tests, and no Playwright test can reach the production API.
-3. **A Content-Security-Policy for the site** · Claude. The site sends no `Content-Security-Policy`, so nothing outside the page's own code limits where it can send the owner token. Finished when the CloudFront response headers policy in infra/lib/web-stack.ts limits `connect-src` to the site, the API and the map tile hosts, and maps, photos and owner mode still work in Safari and in the Blog tab.
+2. **A Content-Security-Policy for the site** · Claude. The site sends no `Content-Security-Policy`, so nothing outside the page's own code limits where it can send the owner token. Finished when the CloudFront response headers policy in infra/lib/web-stack.ts limits `connect-src` to the site, the API and the map tile hosts, and maps, photos and owner mode still work in Safari and in the Blog tab.
 
 ## The iPhone app
 
@@ -135,6 +134,7 @@ Open work in priority order: sections first, then items within each section. Eac
 
 ## Done recently
 
+- 2026-12-22 · The site loads a trip's files only from its own origin, and a browser test fails when its page sends a request to the production site or API
 - 2026-12-22 · Trip pages and the homepage play videos from a cleaned copy, with the clip's cover art as the poster; a clip the cleaner refuses shows as a text card (merged; deploys after the real-trip test)
 - 2026-12-22 · A failed media publish deletes a stale copy only if a read just before the delete still finds it stale, and publishes a current copy that another publisher stored meanwhile (merged; deploys after the real-trip test)
 - 2026-12-22 · The app sends files over 4 MB through an upload link that keeps going in the background, and prepares videos as 720p H.264 clips of up to a minute (merged; installed after the real-trip test)
