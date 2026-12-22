@@ -27,7 +27,8 @@ is \`:Event:Photo:Geo:Imported\`; a detected dwell is \`:Event:Stay:Geo:Derived\
 ## Event properties
 
 \`{eventId, seq, type, createdAt, t, text, s3Key, mime, lat, lon, alt, hAcc,
-streamSessionId, durationMin}\` — sparse; only what the event carries.
+streamSessionId, durationMin, transcript}\` — sparse; only what the event carries.
+\`transcript\` is the app's transcript of a voice note or video.
 
 **The ordering idiom (important):** every event stores \`t\` (epoch **ms** —
 use it for all time arithmetic and comparisons) alongside \`createdAt\` (ISO
