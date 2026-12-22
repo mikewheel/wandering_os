@@ -62,18 +62,25 @@ public final class StreamIntelligenceJob {
 
         KafkaSink<DerivedRecord> sink = KafkaSink.<DerivedRecord>builder()
                 .setBootstrapServers(cfg.bootstrapServers)
-                .setRecordSerializer(KafkaRecordSerializationSchema.<DerivedRecord>builder()
-                        .setTopic(cfg.sinkTopic)
-                        // Keyed by trip, so each trip's records stay in order on one partition.
-                        .setKeySerializationSchema(new KeySchema())
-                        .setValueSerializationSchema(new ValueSchema())
-                        .build())
+                .setRecordSerializer(recordSerializer(cfg.sinkTopic))
                 // Stay ids are repeatable and consumers accept repeats, so transactions add nothing.
                 .setDeliveryGuarantee(DeliveryGuarantee.AT_LEAST_ONCE)
                 .setKafkaProducerConfig(cfg.kafkaProducerProps())
                 .build();
 
         derived.sinkTo(sink).name("wos.derived.v1").uid("wos-derived-sink");
+    }
+
+    /**
+     * How the sink writes a record to {@code topic}: the trip as key, so each trip's records stay in
+     * order on one partition, and the JSON as value, both in UTF-8.
+     */
+    static KafkaRecordSerializationSchema<DerivedRecord> recordSerializer(String topic) {
+        return KafkaRecordSerializationSchema.<DerivedRecord>builder()
+                .setTopic(topic)
+                .setKeySerializationSchema(new KeySchema())
+                .setValueSerializationSchema(new ValueSchema())
+                .build();
     }
 
     /**
