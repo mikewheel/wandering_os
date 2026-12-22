@@ -159,8 +159,8 @@ Settings → Privacy zones, with "I'm staying here" during a trip, or by accepti
 | With a decoy point the server may not have yet | As without a decoy | As without a decoy |
 
 The two minutes start when the upload of a change made on the phone succeeds, or when a sync brings a change made elsewhere, and they cover
-the MCP server's 60-second cache of the zone list. Until the first sync after an update of the app or a change of server, and with no server
-set, every decoy zone counts as one the server may not have.
+the MCP server's 60-second cache of the zone list. Until two minutes after the first sync that follows an update of the app or a change of
+server, and while no server is set, every decoy zone counts as one the server may not have.
 
 - A zone is a circle, or a polygon that takes precedence over the circle. Points on the boundary count as inside.
 - The geometry in [PrivacyZone.swift](BasicEventProducer/Core/PrivacyZone.swift) mirrors [zones.ts](../services/shared/src/zones.ts). Change both
