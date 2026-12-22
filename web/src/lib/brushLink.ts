@@ -8,7 +8,9 @@
  * appended events advance it; any manual nav away from the head detaches
  * (time-traveling), and so does `hold`, which a voice note or video sends
  * when it starts playing so that the next poll does not replace its card;
- * `jumpToLive` — or navigating back onto the head — reattaches.
+ * `jumpToLive` — or navigating back onto the head from another card —
+ * reattaches. A nav onto the card already shown changes nothing, so a held
+ * card stays held.
  */
 
 export type NavSource = 'card' | 'marker' | 'scrubber' | 'hash' | 'live'
@@ -42,9 +44,8 @@ export function brushReducer(s: BrushState, a: BrushAction): BrushState {
   switch (a.kind) {
     case 'nav': {
       const activeIndex = clamp(a.index, s.count)
-      const following = s.live && activeIndex === s.count - 1
-      if (activeIndex === s.activeIndex && following === s.following) return s
-      return { ...s, activeIndex, following }
+      if (activeIndex === s.activeIndex) return s
+      return { ...s, activeIndex, following: s.live && activeIndex === s.count - 1 }
     }
     case 'sync': {
       const count = Math.max(0, a.count)
