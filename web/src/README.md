@@ -5,11 +5,11 @@
 ```text
 main.tsx
 └── App                     settings, page choice, first fetch
-    ├── AtlasView           homepage: world map, trip list, strays
-    │   └── BasemapSwitcher
     ├── TripLoadError       a trip page that failed to load: the error, the wait after Re-publish
     │   ├── OwnerGear           token entry
     │   └── TripAdminActions    Re-publish alone
+    ├── AtlasView           homepage: world map, trip list, strays
+    │   └── BasemapSwitcher
     └── Viewer              trip page: live polling, owner token, selected event
         ├── HeaderIntro     name, dates, stats, summary
         │   └── OwnerGear       token entry, re-publish, unpublish
@@ -24,15 +24,15 @@ main.tsx
         └── FooterPrompts   AI prompts, MCP command, trip list
 ```
 
-`OwnerGear`, `TripAdminActions` and `InsertComposer` are in `components/OwnerMode.tsx`; `StalenessBanner` and `LivePill` are in `components/LiveStatus.tsx`. The other components have a file each. `ConfirmDialog` is built on `Dialog`, the shell for [modal dialogs](#dialogs).
+`OwnerGear` and `InsertComposer` are in `components/OwnerMode.tsx`; `StalenessBanner` and `LivePill` are in `components/LiveStatus.tsx`. The other components have a file each. `ConfirmDialog` is built on `Dialog`, the shell for [modal dialogs](#dialogs).
 
 ## When a trip page fails to load
 
 After Unpublish a trip's files leave the site, and its page shows the load error. `App` renders the error inside `TripLoadError` when the path names a trip (`tripIdFromPath` in [lib/republish.ts](lib/republish.ts)), and passes it `reload`, which loads the trip and replaces the screen with `Viewer`. `reload` also sets the text of a visually hidden live region (`trip-announcer`) that `App` renders first on both screens, so the same element announces the trip.
 
-1. A token stored and an API base set: `TripLoadError` renders `TripAdminActions` with `offerUnpublish={false}`.
+1. A token stored and an API base set: `TripLoadError` renders `TripAdminActions`, which is also in `components/OwnerMode.tsx`, with `offerUnpublish={false}`.
 2. `TripAdminActions` hands each Re-publish request to `onPublish` and shows no note of its own. `TripLoadError` shows a refusal in its status line until the next press.
-3. `TripLoadError` then calls `reload` at each time in `REPUBLISH_LOOK_TIMES_MS`, counted from the accepted Re-publish, until one call succeeds. A call that has not answered does not hold back the next. The status line (`role="status"`) says what is happening.
+3. Once the API accepts a Re-publish, `TripLoadError` calls `reload` at each time in `REPUBLISH_LOOK_TIMES_MS`, counted from the acceptance, until one call succeeds. A call that has not answered does not hold back the next. The status line (`role="status"`) says what is happening.
 4. When the last call fails, or has not answered by `REPUBLISH_GIVE_UP_MS`, the screen shows Try again, which starts the looks over without a request. An accepted Re-publish starts them over too.
 
 Signing out in the gear, or a successful `reload`, unmounts the part that waits, and its timers stop.
