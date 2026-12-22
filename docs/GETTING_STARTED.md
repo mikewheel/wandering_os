@@ -282,7 +282,7 @@ The responder signs in to Anthropic as its IAM role. AWS STS issues the role a s
      --payload '{"records":{}}' /dev/stdout
    ```
 
-   AWS CLI v1 takes the payload without `--cli-binary-format raw-in-base64-out`. The responder's log (prefix `WosBotStack-ResponderLogs`) then has `anthropic sign-in confirmed`, or `anthropic sign-in failed` with the failing step and what to check. A container logs the result once, and the first invocation after a deploy starts a new container. Anthropic answers every refused exchange with "Authentication failed" and gives the reason in the Console, under [Workload identity → History](https://platform.claude.com/keys/workload-identity?tab=history).
+   AWS CLI v1 takes the payload without `--cli-binary-format raw-in-base64-out`. The responder's log (prefix `WosBotStack-ResponderLogs`) then has `anthropic sign-in confirmed`, or `anthropic sign-in failed` with the failing step and what to check. A container that has passed the check skips it until a job fails on the sign-in, and the first invocation after a deploy starts a new container. Anthropic answers every refused exchange with "Authentication failed" and gives the reason in the Console, under [Workload identity → History](https://platform.claude.com/keys/workload-identity?tab=history).
 
 ## 5. Tokens
 
@@ -560,7 +560,7 @@ rm secret.json
 
 For your own token, mint a new one (§5.1), update the phone, browser and GitHub secret, then revoke the old one. For the responder, run `just bootstrap-responder-token` and revoke the older `responder` entry.
 
-The responder's access to Anthropic is renewed every 10 minutes from its IAM role. To cut it off, archive the federation rule in the Console. Restoring it takes a new rule and its ID in `infra/cdk.json` (§4.8).
+The responder's access to Anthropic is renewed every 10 minutes from its IAM role. To cut it off, archive the federation rule in the Console. Each warm responder container then spends the reply slot of one more `@bot` job, the one whose model call meets the refusal, and later jobs stop at the sign-in check without a slot. Restoring access takes a new rule and its ID in `infra/cdk.json` (§4.8).
 
 ### 18.3 Replace the Kafka cluster
 

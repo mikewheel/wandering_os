@@ -31,9 +31,9 @@ sequenceDiagram
     GW->>GW: 4. isBotEvent - text starts "@bot",<br/>not a bot_reply
     GW->>Jobs: 5. republish envelope to wos.bot.jobs.v1
     Jobs->>Resp: 6. ESM group wos-responder delivers job
-    opt sign-in check - once per container, before the batch is read
+    opt sign-in check before the batch is read -<br/>in a new container, and after a job fails on the sign-in
         Resp->>Anthropic: STS identity token for the role, exchanged for<br/>an access token - then models.list (free)
-        Note over Resp,Anthropic: a refused sign-in fails the batch<br/>before any slot is reserved - the batch is retried
+        Note over Resp,Anthropic: a refused check fails the batch<br/>before any slot is reserved - the batch is retried
     end
     Resp->>Resp: 7. parse mode - reply or interview
     alt LLM path (steps 8-12)
@@ -42,6 +42,7 @@ sequenceDiagram
         Resp->>Resp: 10. photo - S3 get + downscale to 1568 px
         Resp->>Inbox: 11. reserve BOTCAP slot (n < 30 per UTC day)
         Resp->>Anthropic: 12. messages.create claude-sonnet-5,<br/>max_tokens 600
+        Note over Resp,Anthropic: the SDK renews an expiring access token here -<br/>a refused renewal spends this job's slot,<br/>and the retry runs the check first
     else @bot interview (dashed orange branch)
         Resp-->>Resp: no model call - rank gaps (silence > 90 min,<br/>jump > 2 km), ask one templated question -<br/>still uses a cap slot
         Note over Resp: rejoins at step 13 -<br/>templated question as reply

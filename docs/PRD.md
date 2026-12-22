@@ -458,7 +458,7 @@ Consume `wos.bot.jobs.v1` →
 **Interview mode:** on `@bot interview`, instead of a normal reply: query the trip for gaps (temporal Δ > 90 min, or TRACK jump > 2 km with no content events), pick the largest, and ask one concrete question about it in the Inbox reply ("You went quiet between the ferry photo at 11:04 and the ramen note at 13:40 — where did those two and a half hours go?"), including the gap timestamps so an owner-mode insert (§9.4) drops the answer in the right place. Repeat invocations walk down the gap list. (Auto-inserting conversational answers as backdated notes = P2.)
 
 ### 8.2 Guards & cost
-Trigger only via graph-writer; never on `bot_reply`; 30 replies/day (SSM); context ≤ ~4k tokens. Each λ container confirms its Anthropic sign-in with a free `models.list` before it reserves a reply, so a refused sign-in fails the batch without spending the cap. Fractions of a cent per ask at Sonnet pricing; `claude-haiku-4-5-20251001` via env if it ever matters.
+Trigger only via graph-writer; never on `bot_reply`; 30 replies/day (SSM); context ≤ ~4k tokens. Each λ container confirms its Anthropic sign-in with a free `models.list` before it reserves a reply, and again after a job fails on the sign-in, so a refused check fails the batch without spending the cap. A token renewal refused during a model call spends that job's slot, and its retries go through the check first. Fractions of a cent per ask at Sonnet pricing; `claude-haiku-4-5-20251001` via env if it ever matters.
 
 ### 8.3 Acceptance
 - [ ] Photo + `@bot` caption → reply referencing visible image content < 60 s; `REPLIES_TO` edge exists; replies never cascade
@@ -725,7 +725,7 @@ jobs:
 | Kafka path | **testcontainers (Redpanda)** | produce→consume round-trip; **duplicate-delivery test for every consumer** (at-least-once is a promise the tests must cash); DLT routing on poison message |
 | graph-writer | integration vs an ephemeral Neo4j testcontainer (`WOS_GRAPH_URI` optionally points a run at an external graph — `test-` tripId prefix + teardown) | fast path; **property-based splice test**: N events, random insertion order → NEXT and TRACK chains ≡ sorted order, FIRST correct, AT re-anchored; Day bucketing across tz boundaries; Neptune openCypher dialect assertions |
 | Scrubbing | vitest + `exiftool` in CI | zone interior/boundary/exterior points; retroactive zone applies to pre-zone fixes; published asset has zero GPS EXIF (shell out to exiftool and assert) |
-| Bot | vitest, mocked Anthropic | trigger parsing; loop guard; image downscale path; interview gap-finder on a fixture trip; a failed sign-in reserves no reply slot |
+| Bot | vitest, mocked Anthropic | trigger parsing; loop guard; image downscale path; interview gap-finder on a fixture trip; a failed sign-in check reserves no reply slot, nor do the retries of a job whose token renewal was refused |
 | MCP | integration | read-only denylist + IAM rejection; LIMIT injection; privacy filter inside `query_graph` rows |
 | Flink | JUnit + MiniCluster harness | late-batch stay correctness within watermark bound; window boundaries; savepoint→restore idempotency |
 | Web | vitest + testing-library; Playwright vs fixtures | **brush-link invariant**: all five `activeIndex` writers converge, no drift after 100 random interactions; live follow→detach→rejoin; deep-link restore |

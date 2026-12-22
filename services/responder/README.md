@@ -101,7 +101,7 @@ aws lambda invoke --function-name <ResponderFn name> \
   --cli-binary-format raw-in-base64-out --payload '{"records":{}}' /dev/null
 ```
 
-The result is one of the two log lines in the function's log group. A container that has already confirmed its sign-in logs nothing; a deploy replaces every container.
+The result is one of the two log lines in the function's log group. A container that has passed the check skips it until a job fails on the sign-in, and logs nothing; a deploy replaces every container.
 
 ## Duplicates and spend
 
