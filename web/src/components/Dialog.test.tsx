@@ -1,0 +1,242 @@
+import { fireEvent, render, screen } from '@testing-library/react'
+import { StrictMode, useRef, useState } from 'react'
+import { describe, expect, it, vi } from 'vitest'
+import { Dialog } from './Dialog'
+
+interface HostProps {
+  role?: 'dialog' | 'alertdialog'
+  busy?: boolean
+  focusCancel?: boolean
+  onClose?: () => void
+}
+
+/** A page with an opener button and a dialog holding a field and two buttons. */
+function Host({ role = 'dialog', busy = false, focusCancel = false, onClose }: HostProps) {
+  const [open, setOpen] = useState(false)
+  const cancelRef = useRef<HTMLButtonElement>(null)
+  return (
+    <div className="card-pane">
+      <form>
+        <button type="button" onClick={() => setOpen(true)}>
+          Open
+        </button>
+        {open && (
+          <Dialog
+            role={role}
+            title="Rename trip"
+            describedBy="rename-help"
+            busy={busy}
+            initialFocus={focusCancel ? cancelRef : undefined}
+            onClose={() => {
+              onClose?.()
+              setOpen(false)
+            }}
+          >
+            <p id="rename-help">The new name shows on the page.</p>
+            <input aria-label="Trip name" disabled={busy} />
+            <button type="button" disabled={busy}>
+              Save
+            </button>
+            <button type="button" ref={cancelRef} disabled={busy} onClick={() => setOpen(false)}>
+              Cancel
+            </button>
+          </Dialog>
+        )}
+      </form>
+    </div>
+  )
+}
+
+/** Renders the host and opens its dialog from the focused opener. */
+function openDialog(props: HostProps = {}) {
+  const utils = render(<Host {...props} />)
+  const opener = screen.getByRole('button', { name: 'Open' })
+  opener.focus()
+  fireEvent.click(opener)
+  return { opener, ...utils }
+}
+
+const field = () => screen.getByLabelText('Trip name')
+const save = () => screen.getByRole('button', { name: 'Save' })
+const cancel = () => screen.getByRole('button', { name: 'Cancel' })
+
+describe('Dialog', () => {
+  it('is a modal dialog named by its title', () => {
+    openDialog()
+    const dialog = screen.getByRole('dialog', { name: 'Rename trip' })
+    expect(dialog.tagName).toBe('DIV')
+    expect(dialog.getAttribute('aria-modal')).toBe('true')
+    const title = document.getElementById(dialog.getAttribute('aria-labelledby')!)!
+    expect(title.textContent).toBe('Rename trip')
+    expect(dialog.getAttribute('aria-describedby')).toBe('rename-help')
+    expect(dialog.hasAttribute('aria-busy')).toBe(false)
+  })
+
+  it('takes the alertdialog role for a confirmation', () => {
+    openDialog({ role: 'alertdialog' })
+    expect(screen.getByRole('alertdialog', { name: 'Rename trip' })).toBeTruthy()
+  })
+
+  it('renders under <body>, outside the form and the card pane that opened it', () => {
+    openDialog()
+    const dialog = screen.getByRole('dialog')
+    expect(dialog.closest('form')).toBeNull()
+    expect(dialog.closest('.card-pane')).toBeNull()
+    expect(dialog.parentElement!.className).toBe('composer-backdrop')
+    expect(dialog.parentElement!.parentElement).toBe(document.body)
+  })
+
+  it('moves focus to the first tab stop on open', () => {
+    openDialog()
+    expect(document.activeElement).toBe(field())
+  })
+
+  it('moves focus to initialFocus when one is given', () => {
+    openDialog({ focusCancel: true })
+    expect(document.activeElement).toBe(cancel())
+  })
+
+  it('returns focus to the opener on close', () => {
+    const { opener } = openDialog()
+    fireEvent.click(cancel())
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(document.activeElement).toBe(opener)
+  })
+
+  it('moves focus in and back under StrictMode, which runs each effect twice', () => {
+    render(
+      <StrictMode>
+        <Host />
+      </StrictMode>,
+    )
+    const opener = screen.getByRole('button', { name: 'Open' })
+    opener.focus()
+    fireEvent.click(opener)
+    expect(document.activeElement).toBe(field())
+    fireEvent.keyDown(field(), { key: 'Escape' })
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(document.activeElement).toBe(opener)
+  })
+
+  it('wraps Tab from the last stop to the first, and Shift+Tab back', () => {
+    openDialog()
+    cancel().focus()
+    expect(fireEvent.keyDown(cancel(), { key: 'Tab' })).toBe(false) // default prevented
+    expect(document.activeElement).toBe(field())
+    expect(fireEvent.keyDown(field(), { key: 'Tab', shiftKey: true })).toBe(false)
+    expect(document.activeElement).toBe(cancel())
+  })
+
+  it('leaves Tab between two stops to the browser', () => {
+    openDialog()
+    expect(fireEvent.keyDown(field(), { key: 'Tab' })).toBe(true)
+    save().focus()
+    expect(fireEvent.keyDown(save(), { key: 'Tab', shiftKey: true })).toBe(true)
+    expect(document.activeElement).toBe(save())
+  })
+
+  it('pulls focus back in when Tab is pressed outside the dialog', () => {
+    const { opener } = openDialog()
+    opener.focus()
+    fireEvent.keyDown(opener, { key: 'Tab' })
+    expect(document.activeElement).toBe(field())
+    opener.focus()
+    fireEvent.keyDown(opener, { key: 'Tab', shiftKey: true })
+    expect(document.activeElement).toBe(cancel())
+  })
+
+  it('leaves Tab alone when it is part of a browser shortcut', () => {
+    openDialog()
+    cancel().focus()
+    expect(fireEvent.keyDown(cancel(), { key: 'Tab', ctrlKey: true })).toBe(true)
+    expect(document.activeElement).toBe(cancel())
+  })
+
+  it('closes on Escape and returns focus to the opener', () => {
+    const onClose = vi.fn()
+    const { opener } = openDialog({ onClose })
+    expect(fireEvent.keyDown(field(), { key: 'Escape' })).toBe(false) // default prevented
+    expect(onClose).toHaveBeenCalledTimes(1)
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(document.activeElement).toBe(opener)
+  })
+
+  it('closes on Escape when focus has left the dialog', () => {
+    const onClose = vi.fn()
+    openDialog({ onClose })
+    ;(document.activeElement as HTMLElement).blur()
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('ignores an Escape that ends text composition or that a control already handled', () => {
+    const onClose = vi.fn()
+    openDialog({ onClose })
+    fireEvent.keyDown(field(), { key: 'Escape', isComposing: true })
+    field().addEventListener('keydown', (e) => e.preventDefault(), { once: true })
+    fireEvent.keyDown(field(), { key: 'Escape' })
+    expect(onClose).not.toHaveBeenCalled()
+    expect(screen.getByRole('dialog')).toBeTruthy()
+  })
+
+  it('ignores Escape while busy', () => {
+    const onClose = vi.fn()
+    const { rerender } = openDialog({ onClose })
+    rerender(<Host busy onClose={onClose} />)
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+    expect(onClose).not.toHaveBeenCalled()
+    expect(screen.getByRole('dialog').getAttribute('aria-busy')).toBe('true')
+  })
+
+  it('holds focus on the dialog while its controls are disabled, then hands it back', () => {
+    const { rerender } = openDialog()
+    save().focus()
+
+    rerender(<Host busy />)
+    const dialog = screen.getByRole('dialog')
+    expect(document.activeElement).toBe(dialog)
+    // Nothing to tab to: focus stays on the dialog in both directions.
+    expect(fireEvent.keyDown(dialog, { key: 'Tab' })).toBe(false)
+    expect(fireEvent.keyDown(dialog, { key: 'Tab', shiftKey: true })).toBe(false)
+    expect(document.activeElement).toBe(dialog)
+
+    rerender(<Host />)
+    expect(document.activeElement).toBe(save())
+  })
+
+  it('leaves focus where it is when the focused control stays enabled while busy', () => {
+    function KeepsField({ busy }: { busy: boolean }) {
+      return (
+        <Dialog role="dialog" title="Edit note" busy={busy} onClose={() => {}}>
+          <textarea aria-label="Note" />
+          <button type="button" disabled={busy}>
+            Save
+          </button>
+        </Dialog>
+      )
+    }
+    const { rerender } = render(<KeepsField busy={false} />)
+    const note = screen.getByLabelText('Note')
+    expect(document.activeElement).toBe(note)
+    rerender(<KeepsField busy />)
+    expect(document.activeElement).toBe(note)
+    rerender(<KeepsField busy={false} />)
+    expect(document.activeElement).toBe(note)
+  })
+
+  it('keeps focus when the backdrop is pressed', () => {
+    openDialog()
+    const backdrop = screen.getByRole('dialog').parentElement!
+    expect(fireEvent.mouseDown(backdrop)).toBe(false) // default prevented: no blur
+    expect(fireEvent.mouseDown(field())).toBe(true)
+  })
+
+  it('focuses the dialog itself when it has no tab stops', () => {
+    render(
+      <Dialog role="dialog" title="Gone" onClose={() => {}}>
+        <p>This event is no longer on the page.</p>
+      </Dialog>,
+    )
+    expect(document.activeElement).toBe(screen.getByRole('dialog'))
+  })
+})

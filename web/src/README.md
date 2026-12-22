@@ -32,6 +32,30 @@ The index of the selected event is the only selection state. [lib/brushLink.ts](
 
 The hook reaches the map through the two-method interface in [lib/mapPort.ts](lib/mapPort.ts), so tests run without WebGL.
 
+## Dialogs
+
+| Component | Use |
+|---|---|
+| [components/Dialog.tsx](components/Dialog.tsx) | The shell of a modal: a backdrop and a titled panel. Give it a `role` (`dialog` or `alertdialog`), a `title` and the content. |
+
+What the shell does:
+
+| Behavior | Detail |
+|---|---|
+| Semantics | The `role` it is given, `aria-modal="true"`, and `aria-labelledby` pointing at the heading it renders from `title` |
+| Focus | Moves to `initialFocus`, or the first control, on open. Returns to the element that had focus when the dialog closes. |
+| Tab | Wraps between the first and last control. [lib/focusTrap.ts](lib/focusTrap.ts) has the rules. |
+| Escape | Calls `onClose`, unless `busy` is set |
+| A request in flight | While `busy` disables the focused control, focus waits on the panel, then returns to the control |
+| Placement | A child of `<body>`, through a portal |
+| Size | At most the viewport height less 2 rem, scrolling inside. Buttons are at least 44 px high below 900 px. |
+
+To add a dialog:
+
+- Render it while it is open, and unmount it to close.
+- Render it from a component whose ancestors have no submit or touch handlers. React delivers a dialog's events to the ancestors of the component that rendered it, wherever the dialog sits in the page.
+- Have the button that opens it call `focus()` on itself first. Safari does not focus a button on click, and the shell returns focus to whatever had it.
+
 ## Where to make a change
 
 | To change | Edit |
@@ -43,6 +67,7 @@ The hook reaches the map through the two-method interface in [lib/mapPort.ts](li
 | Map styles on offer | `OPENFREEMAP_STYLES` in `config.ts` and `BASEMAPS` in `lib/basemap.ts` |
 | URL parameters and defaults | `config.ts` |
 | AI prompts in the footer | `PROMPTS` in `components/FooterPrompts.tsx` |
+| Dialog behavior and look | `components/Dialog.tsx`, and the dialogs section of `styles.css` |
 
 `styles.css` is the only stylesheet. Its variables are at the top, followed by one commented section per area of the page. The layout switches to a single column below 900 px.
 
@@ -56,6 +81,7 @@ Everything in `lib/` is plain TypeScript with no React. Most files have a unit t
 | `basemap.ts` | Map styles, the OpenStreetMap fallback, route bounds |
 | `brushLink.ts` | Selection and live-follow rules |
 | `colors.ts` | Event colors and labels |
+| `focusTrap.ts` | The controls Tab stops on inside a dialog, and where Tab goes at its edges |
 | `format.ts` | Dates and times |
 | `liveFeed.ts` | Finds the selected event again after a poll replaces the list |
 | `mapPort.ts` | Interface between the selection hook and the map |

@@ -1,0 +1,139 @@
+import { useEffect, useId, useRef, type ReactNode, type RefObject } from 'react'
+import { createPortal } from 'react-dom'
+import { tabbableIn, tabTrapTarget } from '../lib/focusTrap'
+
+export interface DialogProps {
+  /** `alertdialog` for a confirmation, `dialog` for a form. */
+  role: 'dialog' | 'alertdialog'
+  /** The heading, which is also the dialog's accessible name. */
+  title: string
+  /** Id of the element that describes the dialog, for `aria-describedby`. */
+  describedBy?: string
+  /** A request is in flight. Escape is ignored until it settles. */
+  busy?: boolean
+  /** The element that takes focus on open. Defaults to the first tab stop. */
+  initialFocus?: RefObject<HTMLElement | null>
+  /** Escape was pressed. The caller closes the dialog by unmounting it. */
+  onClose: () => void
+  children: ReactNode
+}
+
+/**
+ * The shell of a modal dialog: a backdrop and a titled panel that keeps
+ * keyboard focus inside while it is mounted.
+ *
+ * - Focus moves in on open and returns to the element that had it on close.
+ *   Safari does not focus a button on click, so an opener that wants focus
+ *   back calls `focus()` on itself before it opens the dialog.
+ * - Tab and Shift+Tab cycle through the panel's controls.
+ * - Escape calls `onClose`, unless `busy` is set.
+ * - While `busy` disables the focused control, focus waits on the panel, so
+ *   key presses keep reaching the dialog, and returns to the control after.
+ * - The backdrop is a child of `<body>`, outside any form or card that opened
+ *   it. React still delivers events from the dialog to the ancestors of the
+ *   component that rendered it, so render it from a component whose ancestors
+ *   have no submit or touch handlers.
+ *
+ * A `div` stands in for `<dialog>` because jsdom has no `showModal`.
+ */
+export function Dialog({
+  role,
+  title,
+  describedBy,
+  busy = false,
+  initialFocus,
+  onClose,
+  children,
+}: DialogProps) {
+  const titleId = useId()
+  const panelRef = useRef<HTMLDivElement>(null)
+  // The control that last had focus, to hand focus back to after `busy`.
+  const lastFocusRef = useRef<HTMLElement | null>(null)
+  const wasBusyRef = useRef(false)
+  const busyRef = useRef(busy)
+  busyRef.current = busy
+  const onCloseRef = useRef(onClose)
+  onCloseRef.current = onClose
+
+  // Focus in on open, back to the opener on close.
+  useEffect(() => {
+    const panel = panelRef.current
+    if (!panel) return
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    ;(initialFocus?.current ?? tabbableIn(panel)[0] ?? panel).focus()
+    return () => {
+      if (opener?.isConnected) opener.focus()
+    }
+    // Runs once per mount: the opener is whatever had focus at that moment.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  // Tab stays inside; Escape closes. Listening on the document covers a press
+  // made while focus is on <body>.
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const panel = panelRef.current
+      if (!panel || e.defaultPrevented) return
+      if (e.key === 'Tab' && !e.altKey && !e.ctrlKey && !e.metaKey) {
+        const to = tabTrapTarget(tabbableIn(panel), document.activeElement, e.shiftKey, panel)
+        if (to) {
+          e.preventDefault()
+          to.focus()
+        }
+      } else if (e.key === 'Escape' && !e.isComposing && !busyRef.current) {
+        e.preventDefault()
+        onCloseRef.current()
+      }
+    }
+    document.addEventListener('keydown', onKeyDown)
+    return () => document.removeEventListener('keydown', onKeyDown)
+  }, [])
+
+  // A disabled control cannot hold focus: browsers drop it to <body> or stop
+  // sending key events. Park focus on the panel for the length of the request.
+  useEffect(() => {
+    const panel = panelRef.current
+    if (!panel) return
+    const active = document.activeElement
+    if (busy) {
+      wasBusyRef.current = true
+      if (!panel.contains(active) || active?.matches(':disabled')) panel.focus()
+    } else if (wasBusyRef.current) {
+      wasBusyRef.current = false
+      if (active !== panel && panel.contains(active)) return
+      const last = lastFocusRef.current
+      const back = last?.isConnected && !last.matches(':disabled') ? last : tabbableIn(panel)[0]
+      ;(back ?? panel).focus()
+    }
+  }, [busy])
+
+  return createPortal(
+    <div
+      className="composer-backdrop"
+      onMouseDown={(e) => {
+        // A press on the backdrop would move focus to <body>.
+        if (e.target === e.currentTarget) e.preventDefault()
+      }}
+    >
+      <div
+        ref={panelRef}
+        className="composer dialog"
+        role={role}
+        aria-modal="true"
+        aria-labelledby={titleId}
+        aria-describedby={describedBy}
+        aria-busy={busy || undefined}
+        tabIndex={-1}
+        onFocus={(e) => {
+          if (e.target !== e.currentTarget) lastFocusRef.current = e.target
+        }}
+      >
+        <h2 id={titleId} className="dialog-title">
+          {title}
+        </h2>
+        {children}
+      </div>
+    </div>,
+    document.body,
+  )
+}
