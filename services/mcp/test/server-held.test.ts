@@ -40,6 +40,7 @@ const heldNote = {
   t: 1783080000000,
   seq: '01J0000000000000000000000A',
 }
+const heldDay = { key: `${HELD}#2026-07-10`, date: '2026-07-10', tz: -420 }
 
 type Graph = WosMcpDeps['graph']
 
@@ -50,7 +51,7 @@ const heldGraph: Graph = {
     if (cypher.includes('(e:Synthetic)')) return [] // no smoke-test nodes
     if (cypher.includes('properties(t) AS trip')) {
       // query_graph's harvest of the withheld subgraph
-      return hidden.includes(HELD) ? [{ trip: heldTrip, nodes: [heldNote], dates: ['2026-07-10'] }] : []
+      return hidden.includes(HELD) ? [{ trip: heldTrip, nodes: [heldNote], days: [heldDay] }] : []
     }
     if (cypher.includes('$hidden')) {
       // where_at excludes withheld trips in the query itself
@@ -74,7 +75,12 @@ const heldGraph: Graph = {
     if (cypher.includes('properties(e) AS event')) {
       return [{ event: heldNote, labels: ['Event', 'Note'], atLat: null, atLon: null, tripId: HELD }]
     }
-    return [{ name: heldTrip.name, startedAt: heldTrip.startedAt }] // query_graph's own query
+    // query_graph's own queries
+    if (cypher.includes('RETURN d.key AS key, d.tz AS tz')) return [{ key: heldDay.key, tz: heldDay.tz }]
+    if (cypher.includes('RETURN t.status AS status, t.tz AS tz')) {
+      return [{ status: heldTrip.status, tz: heldTrip.tz }]
+    }
+    return [{ name: heldTrip.name, startedAt: heldTrip.startedAt }]
   },
 }
 
@@ -90,6 +96,8 @@ const TOOLS: { name: string; args: Record<string, unknown> }[] = [
   { name: 'get_event', args: { eventId: heldNote.eventId } },
   { name: 'where_at', args: { iso_time: heldNote.createdAt } },
   { name: 'query_graph', args: { cypher: 'MATCH (t:Trip) RETURN t.name AS name, t.startedAt AS startedAt' } },
+  { name: 'query_graph', args: { cypher: 'MATCH (d:Day) RETURN d.key AS key, d.tz AS tz' } },
+  { name: 'query_graph', args: { cypher: 'MATCH (t:Trip) RETURN t.status AS status, t.tz AS tz' } },
 ]
 
 /** A STATE row: the fields the rule reads, and pointers and counts that it ignores. */

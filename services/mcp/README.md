@@ -105,7 +105,7 @@ If zones or the hidden and held trips cannot be loaded, the call fails and retur
 
 ### Hidden and held trips
 
-[src/hiddenTrips.ts](src/hiddenTrips.ts) finds these trips with one scan of the ledger's `STATE` rows, and every tool answers a caller who may not see such a trip as if it did not exist. `query_graph` also drops rows that carry the trip's data.
+[src/hiddenTrips.ts](src/hiddenTrips.ts) finds these trips with one scan of the ledger's `STATE` rows, and every tool answers a caller who may not see such a trip as if it did not exist. Every tool drops rows that carry the trip's id, alone or inside a Day key (`<tripId>#<date>`). `query_graph` also drops rows that carry a value of the trip, its events or its days, a `live` status included.
 
 | Trip | Ledger state | `public`, `friend` | `owner` |
 |---|---|---|---|
