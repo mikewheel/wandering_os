@@ -529,6 +529,9 @@ private final class FakeTracking: TripTracking {
         isStreaming = false
         isHoldingPosition = false
         return Task {
+            // Starts after the caller has gone on, as the engine's flush task
+            // can, so only the wait on this task keeps the fixes first.
+            await Task.yield()
             let batch = buffer
             buffer = []
             guard !batch.isEmpty else { return }
