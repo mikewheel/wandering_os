@@ -19,7 +19,7 @@ Node 22 reaches end of life in April 2027. CDK already offers `NODEJS_24_X`.
 | [infra/lib/api-stack.ts](../../infra/lib/api-stack.ts), [mcp-stack.ts](../../infra/lib/mcp-stack.ts), [web-stack.ts](../../infra/lib/web-stack.ts), [kafka-consumer.ts](../../infra/lib/kafka-consumer.ts) | `Runtime.NODEJS_22_X` → `NODEJS_24_X`, esbuild `target: 'node22'` → `'node24'` |
 | [infra/test/bundling.test.ts](../../infra/test/bundling.test.ts) | The expected esbuild target |
 | `.github/workflows/backend-*.yml`, `web-*.yml` | `node-version: 24` |
-| [package.json](../../package.json) | `"engines": {"node": ">=24"}` |
+| [package.json](../../package.json) | `"engines": {"node": "^24.15.0 \|\| >=26"}`. jsdom 31 needs 24.15 or later on the 24 line, and neither it nor Vitest 5 supports Node 25. |
 
 Sharp 0.35 and the neo4j driver both support Node 24. The deploy runs the existing end-to-end smoke check.
 
