@@ -8,6 +8,7 @@ import {
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb'
 import { DynamoDBDocumentClient, GetCommand } from '@aws-sdk/lib-dynamodb'
 import {
+  accessLogQuery,
   awsPorts,
   componentOf,
   describeInvocation,
@@ -28,6 +29,7 @@ import {
   type Trace,
   type TracePorts,
 } from '../src/trace.js'
+import { SAVED_TRACE_QUERY } from '../src/trace-query.js'
 
 const EVENT_ID = '30135593-5f8a-4c51-9d2e-7b6a1c0e4f21'
 const REQUEST_ID = 'Ix2rChLRIAMEZIw='
@@ -88,6 +90,29 @@ const produceRows = (): QueryRow[] => [
     requestId: REQUEST_ID,
   }),
 ]
+
+const ACCESS_LOG_GROUP = '123456789012:WosApiStack-HttpAccessLogs5E1A2B3C-AbCdEf123456'
+
+/** A line of the HTTP API access log, in the format WosApiStack sets on its stage. */
+const accessRow = (over: Record<string, string> = {}): QueryRow => ({
+  '@timestamp': '2026-12-21 23:54:19.721',
+  '@log': ACCESS_LOG_GROUP,
+  '@message': JSON.stringify({
+    requestId: REQUEST_ID,
+    time: '21/Dec/2026:23:54:19 +0000',
+    routeKey: 'POST /v1/produce',
+    path: '/v1/produce',
+    status: '202',
+    responseLatency: '241',
+    integrationLatency: '230',
+    integrationStatus: '200',
+    lambdaRequestId: PRODUCE_RID,
+    responseLength: '84',
+    error: '-',
+    integrationError: '-',
+    ...over,
+  }),
+})
 
 const reportRow = (rid: string, duration: string, init?: string): QueryRow => ({
   '@timestamp': '2026-12-21 23:54:22.900',
@@ -187,6 +212,34 @@ describe('the queries', () => {
     )
     expect(() => invocationQuery(['not-a-lambda-id'])).toThrow(/no Lambda request ids/)
   })
+
+  it('finds the access-log lines of the named API requests in the access log group only', () => {
+    expect(accessLogQuery([REQUEST_ID, 'x" | stats count(*)', 'Ab+cD/eF12gH3iJ='])).toBe(
+      [
+        "SOURCE logGroups(namePrefix: ['WosApiStack-HttpAccessLogs'])",
+        '| fields @timestamp, @log, @requestId, @message',
+        `| filter requestId in ["${REQUEST_ID}", "Ab+cD/eF12gH3iJ="]`,
+        '| sort @timestamp asc',
+        '| limit 1000',
+      ].join('\n'),
+    )
+    expect(() => accessLogQuery(['x" | stats count(*)'])).toThrow(/no API request ids/)
+  })
+
+  it('saves the event query for the console as WosTrace, with the parameter {{id}} in place of the quoted id', () => {
+    expect(SAVED_TRACE_QUERY).toBe(
+      [
+        'fields @timestamp, @log, @requestId, @message',
+        '| filter @message like {{id}}',
+        '| sort @timestamp asc',
+        '| limit 1000',
+      ].join('\n'),
+    )
+    // the console has no SOURCE command, so the saved query lists its log groups instead
+    expect(eventQuery(EVENT_ID)).toBe(
+      `SOURCE logGroups(namePrefix: ['Wos'])\n| ${SAVED_TRACE_QUERY.replace('{{id}}', `"${EVENT_ID}"`)}`,
+    )
+  })
 })
 
 describe('componentOf', () => {
@@ -196,6 +249,11 @@ describe('componentOf', () => {
     expect(componentOf('WosWebStack-LivePublisherLogs0F1E2D3C-AbCdEf123456')).toBe('live-publisher')
     expect(componentOf('WosFlinkStack-MsfLogs0F1E2D3C-AbCdEf123456')).toBe('msf')
     expect(componentOf('/aws/lambda/other')).toBe('/aws/lambda/other')
+  })
+
+  it('names the HTTP API access log api-access', () => {
+    expect(componentOf(ACCESS_LOG_GROUP)).toBe('api-access')
+    expect(componentOf('WosApiStack-HttpAccessLogs5E1A2B3C-AbCdEf123456')).toBe('api-access')
   })
 })
 
@@ -259,6 +317,43 @@ describe('parseLogRow', () => {
       fields: { errorType: 'ZodError', errorMessage: `invalid envelope ${EVENT_ID}` },
     })
     expect(parseLogRow(invokeError).fields).not.toHaveProperty('stack')
+  })
+
+  it('reads an access-log line as its route and status, without the fields API Gateway left empty', () => {
+    expect(parseLogRow(accessRow())).toEqual({
+      at: '2026-12-21T23:54:19.721Z',
+      component: 'api-access',
+      level: 'info',
+      msg: 'POST /v1/produce 202',
+      fields: {
+        requestId: REQUEST_ID,
+        path: '/v1/produce',
+        responseLatency: '241',
+        integrationLatency: '230',
+        integrationStatus: '200',
+        lambdaRequestId: PRODUCE_RID,
+        responseLength: '84',
+      },
+      // the function invocation that served the request
+      invocation: PRODUCE_RID,
+    })
+  })
+
+  it('marks a 4xx access-log line as a warning and a 5xx as an error', () => {
+    expect(parseLogRow(accessRow({ status: '413' }))).toMatchObject({ level: 'warn', msg: 'POST /v1/produce 413' })
+    const failed = parseLogRow(
+      accessRow({ status: '500', integrationError: 'The Lambda function returned an error.' }),
+    )
+    expect(failed).toMatchObject({ level: 'error', msg: 'POST /v1/produce 500' })
+    expect(failed.fields.integrationError).toBe('The Lambda function returned an error.')
+  })
+
+  it('names a request that matched no route by its path, and one that reached no function by no invocation', () => {
+    const unmatched = parseLogRow(
+      accessRow({ routeKey: '-', path: '/v1/nothing', status: '404', lambdaRequestId: '-', integrationStatus: '-' }),
+    )
+    expect(unmatched).toMatchObject({ level: 'warn', msg: '/v1/nothing 404', invocation: undefined })
+    expect(unmatched.fields).not.toHaveProperty('lambdaRequestId')
   })
 })
 
@@ -373,9 +468,9 @@ describe('formatTrace', () => {
     ])
   })
 
-  it('says when the lines reach the query limit', () => {
+  it('says when the lines reached the query limit', () => {
     const line = parseLogRow(produceRows()[2]!)
-    const out = formatTrace(traced({ lines: Array.from({ length: MAX_LINES }, () => line) }), NOW)
+    const out = formatTrace(traced({ lines: Array.from({ length: MAX_LINES }, () => line), truncated: true }), NOW)
     expect(out.at(-1)).toBe(`note    the first ${MAX_LINES} lines; narrow the window with --since`)
     expect(formatTrace(traced(), NOW).join('\n')).not.toContain('the first')
   })
@@ -393,7 +488,12 @@ describe('trace', () => {
     ledger?: LedgerRow
     withLedgerTable?: boolean
     lines?: QueryRow[]
+    access?: QueryRow[]
+    /** What the access-log query throws */
+    accessError?: Error
     reports?: QueryRow[]
+    /** What the invocation query throws */
+    reportError?: Error
   }) => {
     const printed: string[] = []
     const queries: { query: string; startSec: number; endSec: number }[] = []
@@ -402,7 +502,18 @@ describe('trace', () => {
       ...(options.withLedgerTable === false ? {} : { getLedgerRow }),
       runQuery: async (query, startSec, endSec) => {
         queries.push({ query, startSec, endSec })
-        return query.includes('REPORT') ? (options.reports ?? []) : (options.lines ?? [])
+        if (query.includes('REPORT')) {
+          if (options.reportError) throw options.reportError
+          return options.reports ?? []
+        }
+        if (query.includes('HttpAccessLogs')) {
+          if (options.accessError) throw options.accessError
+          // the access-log lines of the requests the query names
+          return (options.access ?? []).filter((access) =>
+            query.includes(`"${(JSON.parse(access['@message']!) as { requestId: string }).requestId}"`),
+          )
+        }
+        return options.lines ?? []
       },
       nowMs: () => NOW,
       print: (text) => printed.push(text),
@@ -410,7 +521,7 @@ describe('trace', () => {
     return { ports, printed, queries, getLedgerRow }
   }
 
-  it('reads the ledger row, then the lines, then their invocations, and prints the stages', async () => {
+  it('reads the ledger row, then the lines, the access log of their requests and their invocations, and prints the stages', async () => {
     const { ports, printed, queries, getLedgerRow } = fakePorts({
       ledger: ledgerRow,
       lines: produceRows(),
@@ -423,6 +534,7 @@ describe('trace', () => {
     const startSec = Math.floor((Date.parse(ledgerRow.receivedAt!) - 600_000) / 1000)
     expect(queries).toEqual([
       { query: eventQuery(EVENT_ID), startSec, endSec: NOW / 1000 },
+      { query: accessLogQuery([REQUEST_ID]), startSec, endSec: NOW / 1000 },
       { query: invocationQuery([PRODUCE_RID, ARCHIVER_RID, WRITER_RID]), startSec, endSec: NOW / 1000 },
     ])
     const text = printed.join('\n')
@@ -436,6 +548,147 @@ describe('trace', () => {
     expect(await trace(parseArgs([EVENT_ID]), ports)).toBe(0)
     expect(queries[0]!.startSec).toBe((NOW - DAY) / 1000)
     expect(printed.join('\n')).not.toContain('ledger')
+  })
+
+  it('shows the API access log line of a request id, with the invocation that served it', async () => {
+    const { ports, printed, queries } = fakePorts({
+      lines: [...produceRows().slice(0, 2), accessRow()],
+      reports: [reportRow(PRODUCE_RID, '210.4')],
+    })
+    expect(await trace(parseArgs([REQUEST_ID]), ports)).toBe(0)
+    // the event query found the access-log line, so no access-log query follows
+    expect(queries.map((q) => q.query)).toEqual([eventQuery(REQUEST_ID), invocationQuery([PRODUCE_RID])])
+    const lines = printed.join('\n').split('\n')
+    expect(lines.at(-1)).toMatch(
+      /^2026-12-21 23:54:19\.721 {4}\+0\.2 s {2}api-access {2}POST \/v1\/produce 202 {2}path=\/v1\/produce responseLatency=241 /,
+    )
+    expect(lines.at(-1)).not.toContain('requestId=')
+  })
+
+  it('adds the access-log line of the request that sent the event, in time order', async () => {
+    const { ports, printed } = fakePorts({
+      ledger: ledgerRow,
+      lines: produceRows(),
+      access: [accessRow()],
+      reports: [reportRow(PRODUCE_RID, '210.4')],
+    })
+    expect(await trace(parseArgs([EVENT_ID]), ports)).toBe(0)
+    // date, time, delay and its unit, then the component and the message
+    const stages = printed.join('\n').split('\n').slice(2).map((line) => line.split(/\s+/).slice(4, 6).join(' '))
+    expect(stages).toEqual([
+      'produce request',
+      'produce accepted',
+      'api-access POST',
+      'archiver archived',
+      'graph-writer processed',
+    ])
+  })
+
+  it('looks up the request each line names in requestId, and not the other requests of its Kafka batch', async () => {
+    const OTHER_REQUEST_ID = 'Zz9qQkLmNOPqRsT='
+    // the archiver's batch also held an event that another, failed request sent
+    const batch = row('WosBusStack-ArchiverLogs5F7A1D23-AbCdEf123456', ARCHIVER_RID, '2026-12-21T23:54:20.854Z', {
+      level: 'info',
+      component: 'archiver',
+      msg: 'batch',
+      count: 2,
+      eventIds: [EVENT_ID, '0197ec00-0000-4000-8000-000000000044'],
+      requestIds: [REQUEST_ID, OTHER_REQUEST_ID],
+    })
+    const access = [accessRow(), accessRow({ requestId: OTHER_REQUEST_ID, status: '500' })]
+
+    const byEvent = fakePorts({ lines: [...produceRows(), batch], access })
+    await trace(parseArgs([EVENT_ID]), byEvent.ports)
+    expect(byEvent.queries.filter((q) => q.query.includes('HttpAccessLogs')).map((q) => q.query)).toEqual([
+      accessLogQuery([REQUEST_ID]),
+    ])
+    const accessLinesOut = byEvent.printed.join('\n').split('\n').filter((line) => line.includes('api-access'))
+    expect(accessLinesOut).toHaveLength(1)
+    expect(accessLinesOut[0]).toContain('POST /v1/produce 202')
+
+    // a request id finds its own access-log line in the first search
+    const byRequest = fakePorts({ lines: [...produceRows().slice(0, 2), accessRow(), batch], access })
+    await trace(parseArgs([REQUEST_ID]), byRequest.ports)
+    expect(byRequest.queries.filter((q) => q.query.includes('HttpAccessLogs'))).toEqual([])
+  })
+
+  it('prints the lines it found, and a note, when the access-log query fails', async () => {
+    // StartQuery's answer while no log group matches the access log's prefix
+    const accessError = new Error('No log groups were found for the query.')
+    const options = { ledger: ledgerRow, lines: produceRows(), reports: [reportRow(WRITER_RID, '402')], accessError }
+
+    const text = fakePorts(options)
+    expect(await trace(parseArgs([EVENT_ID]), text.ports)).toBe(0)
+    const out = text.printed.join('\n').split('\n')
+    expect(out).toContain(
+      `2026-12-21 23:54:22.770    +3.3 s  graph-writer  processed  outcome=graphed tookMs=318 requestId=${REQUEST_ID}  [invocation 402 ms, 112 MB]`,
+    )
+    expect(out.at(-1)).toBe('note    could not read the access log: No log groups were found for the query.')
+
+    const json = fakePorts(options)
+    expect(await trace(parseArgs([EVENT_ID, '--json']), json.ports)).toBe(0)
+    const parsed = JSON.parse(json.printed[0]!) as Trace
+    expect(parsed.lines).toHaveLength(4)
+    expect(parsed.accessLogError).toBe('No log groups were found for the query.')
+  })
+
+  it('prints the lines it found, and a note, when the invocation query fails', async () => {
+    const reportError = new Error('Query timed out')
+    const options = { ledger: ledgerRow, lines: produceRows(), reportError }
+
+    const text = fakePorts(options)
+    expect(await trace(parseArgs([EVENT_ID]), text.ports)).toBe(0)
+    const out = text.printed.join('\n').split('\n')
+    expect(out).toContain(
+      `2026-12-21 23:54:22.770    +3.3 s  graph-writer  processed  outcome=graphed tookMs=318 requestId=${REQUEST_ID}`,
+    )
+    expect(out.at(-1)).toBe('note    could not read the invocations: Query timed out')
+
+    const json = fakePorts(options)
+    expect(await trace(parseArgs([EVENT_ID, '--json']), json.ports)).toBe(0)
+    const parsed = JSON.parse(json.printed[0]!) as Trace
+    expect(parsed.lines).toHaveLength(4)
+    expect(parsed.invocations).toEqual({})
+    expect(parsed.invocationError).toBe('Query timed out')
+  })
+
+  it('looks up at most 50 requests per access-log query', async () => {
+    const accepted = Array.from({ length: 60 }, (_, i) =>
+      row('WosApiStack-ProduceLogs1A2B3C4D-AbCdEf123456', PRODUCE_RID, '2026-12-21T23:54:19.689Z', {
+        level: 'info',
+        component: 'produce',
+        msg: 'accepted',
+        requestId: `Req${String(i).padStart(12, '0')}=`,
+        eventId: `0a1b2c3d-5555-4222-8333-${String(i).padStart(12, '0')}`,
+        tripId: 'test-trip-1',
+      }),
+    )
+    const { ports, queries } = fakePorts({ lines: accepted })
+    await trace(parseArgs(['test-trip-1']), ports)
+    const accessQueries = queries.filter((q) => q.query.includes('HttpAccessLogs'))
+    expect(accessQueries.map((q) => (q.query.match(/"Req\d+="/g) ?? []).length)).toEqual([50, 10])
+  })
+
+  it('notes a cut at the query limit by the lines that name the id, without the access-log lines', async () => {
+    const named = (count: number) =>
+      Array.from({ length: count }, (_, i) =>
+        row('WosApiStack-ProduceLogs1A2B3C4D-AbCdEf123456', PRODUCE_RID, '2026-12-21T23:54:19.480Z', {
+          level: 'info',
+          component: 'produce',
+          msg: 'accepted',
+          requestId: `Req${String(i).padStart(12, '0')}=`,
+          eventId: EVENT_ID,
+        }),
+      )
+    const access = named(MAX_LINES).map((_, i) => accessRow({ requestId: `Req${String(i).padStart(12, '0')}=` }))
+
+    const below = fakePorts({ lines: named(MAX_LINES - 1), access })
+    await trace(parseArgs([EVENT_ID]), below.ports)
+    expect(below.printed.join('\n')).not.toContain('the first')
+
+    const cut = fakePorts({ lines: named(MAX_LINES), access })
+    await trace(parseArgs([EVENT_ID, '--json']), cut.ports)
+    expect((JSON.parse(cut.printed[0]!) as Trace).truncated).toBe(true)
   })
 
   it('looks up no ledger row for a request id or a trip id', async () => {

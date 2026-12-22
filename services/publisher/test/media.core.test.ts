@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { createLogger, createMemoryRevisionStore, type Envelope } from '@wos/shared'
 import type { AssetStore, PublishedMediaFiles } from '../src/assets.js'
-import { dataKeyFor, publishTrip, type PublishPorts } from '../src/core.js'
+import { dataKeyFor, liveKeyFor, publishTrip, type PublishPorts } from '../src/core.js'
 import { dataJsonSchema, type PublishedEvent } from '../src/schema.js'
 import { buildSnapshotFromEnvelopes } from '../src/source.js'
 import { at, eid, makeEnvelope, memoryWebWriter, type MemoryWebWriter } from './helpers.js'
@@ -279,6 +279,63 @@ describe('videos on a trip page (PRD §9.2)', () => {
 
     expect(videoEvents(writer).has(FERRY)).toBe(false)
     expect([...writer.files.keys()].filter((key) => key.includes(FERRY))).toEqual([])
+  })
+
+  it('a video moved while its file is copied publishes at its new time and place, copied once', async () => {
+    const writer = memoryWebWriter()
+    const revisions = createMemoryRevisionStore()
+    const calls: string[][] = []
+    const store = videoStore(writer, calls)
+    const pier = { lat: 37.8087, lon: -122.4098 }
+    const move = makeEnvelope({
+      eventId: eid(721), type: 'event_edit', tripId: VIDEO_TRIP, text: null, createdAt: at(1000),
+      meta: { targetEventId: FERRY, newCreatedAt: at(50), place: pier },
+    })
+    // the graph before the graph-writer has moved the clip, then after
+    let graph = buildSnapshotFromEnvelopes(VIDEO_TRIP, videoSeed())
+    let loads = 0
+    const assets: AssetStore = {
+      ...store,
+      async publishMedia(pageDir, id, s3Key, kind) {
+        if (id === FERRY && loads === 1) {
+          await revisions.record(move)
+          graph = buildSnapshotFromEnvelopes(VIDEO_TRIP, [...videoSeed(), move])
+        }
+        return store.publishMedia!(pageDir, id, s3Key, kind)
+      },
+    }
+    await publishTrip(
+      VIDEO_TRIP,
+      videoPorts(writer, assets, {
+        source: {
+          load: async () => {
+            loads += 1
+            return graph
+          },
+        },
+        loadRevisions: (tripId) => revisions.list(tripId),
+      }),
+    )
+
+    expect(loads).toBe(2)
+    expect(calls.filter(([, id]) => id === FERRY)).toHaveLength(1)
+    const page = dataJsonSchema.parse(writer.files.get(dataKeyFor(VIDEO_TRIP)))
+    expect(page.events.at(-1)).toEqual({
+      id: FERRY,
+      type: 'video',
+      t: at(50),
+      text: 'Ferry leaving',
+      coords: [pier.lon, pier.lat],
+      asset: posterOf(FERRY),
+      replyTo: null,
+      media: videoMedia(FERRY),
+    })
+    // the place joins the route, and the clip is now the latest event
+    expect(page.route.coordinates.at(-1)).toEqual([pier.lon, pier.lat])
+    expect(writer.files.get(liveKeyFor(VIDEO_TRIP))).toMatchObject({
+      headEventId: FERRY,
+      lastEventAt: at(50),
+    })
   })
 
   it('counts videos with their file, and posters as assets', async () => {

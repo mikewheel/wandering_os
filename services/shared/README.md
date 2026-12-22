@@ -14,7 +14,7 @@
 | [graph.ts](src/graph.ts) | `createGraphClient` for AuraDB, Neo4j and Neptune |
 | [tokens.ts](src/tokens.ts) | `mintToken`, `hashToken`, `verifyToken`, `bearerFrom` |
 | [zones.ts](src/zones.ts) | `zoneSchema`, `pointInZone`, `zoneVerdict` |
-| [revisions.ts](src/revisions.ts) | Edits and deletes: `revisionOf`, `reviseEnvelope`, `applyRevisions`, `createDdbRevisionStore` |
+| [revisions.ts](src/revisions.ts) | Edits and deletes: `revisionOf`, `reviseEnvelope`, `applyRevisions`, `createDdbRevisionStore`, and which types allow which change (`canEditText`, `canMove`, `canClearPlace`, `canDelete`) |
 | [tripTombstones.ts](src/tripTombstones.ts) | Deleted trips: `createDdbTripTombstoneStore`, `createMemoryTripTombstoneStore`, `deletedTripIds` |
 | [tripStates.ts](src/tripStates.ts) | `readTripStates`, every trip's `STATE` row in the ledger, for the owner's trip list ([Reading every trip](#reading-every-trip)) |
 | [stays.ts](src/stays.ts) | The window of a stay and the rule that removes one: `stayWindowOf`, `deletedFixTimes`, `holdsDeletedFix` |
@@ -85,18 +85,29 @@ A client that sent a file to S3 ahead of its event names the file in one more to
 
 ### Edits and deletes
 
-`event_edit` replaces the text of an earlier event. `event_delete` removes one from the graph, the published pages and the MCP server. Both name it in `meta.targetEventId`. The archive keeps the original event and its file.
+`event_edit` replaces the text, the time or the place of an earlier event. `event_delete` removes one from the graph, the published pages and the MCP server. Both name it in `meta.targetEventId`. The archive keeps the original event and its file.
 
-| Type of the target | Text can be edited | Can be deleted |
-|---|---|---|
-| `note`, `location`, `photo`, `video`, `audio`, `workout`, `trip_summary` | Yes | Yes |
-| `trip_start` (its text is the trip's name, which cannot be empty) | Yes | No |
-| `trip_end`, `stay`, `event_edit`, `event_delete`, `trip_delete` | No | No |
-| All others | No | Yes |
+| Field of an `event_edit` | Meaning |
+|---|---|
+| `text` | The new text. `null` leaves the text as it is |
+| `meta.newCreatedAt` | The new capture time, an ISO-8601 instant. The event keeps its `tzOffsetMin`, `seq` and trip |
+| `meta.place` | The new coordinates, `{lat, lon}` in degrees, or `null` to remove the event's own coordinates. Nested, because `geoOf` and Flink read `meta.lat` and `meta.lon` of any envelope |
 
-- The edit with the newest `createdAt` wins, then the highest `seq`. A delete is final.
+The schema refuses an edit that changes none of the three.
+
+| Type of the target | Text can be edited | Can be moved (`canMove`) | Can be deleted |
+|---|---|---|---|
+| `note`, `photo`, `video`, `audio`, `workout` | Yes | Yes | Yes |
+| `location` (its place can be replaced and not removed: `canClearPlace` is false) | Yes | Yes | Yes |
+| `trip_summary` | Yes | No | Yes |
+| `trip_start` (its text is the trip's name, which cannot be empty) | Yes | No | No |
+| `trip_end`, `stay`, `event_edit`, `event_delete`, `trip_delete` | No | No | No |
+| All others | No | No | Yes |
+
+- Text, time and place each come from the newest edit that carries them: the newest `createdAt`, then the highest `seq`. A delete is final.
 - Both may arrive before their target, and repeats are harmless.
-- The merged result is one ledger row per target, `REV#<tripId>` / `<eventId>` (`REV#UNTRIPPED` outside a trip). The API writes it before the event goes to Kafka. The publishers and the graph-writer read it, so a delete takes effect even where the graph lags behind.
+- A place set by an edit counts as the event's own coordinates: the event joins the route, and every public surface applies the privacy zones to it. A new place drops the altitude and accuracy of the old one.
+- The merged result is one ledger row per target, `REV#<tripId>` / `<eventId>` (`REV#UNTRIPPED` outside a trip), where text, time and place each keep the stamp of the edit that set them and each is written with its own conditional update. The API writes it before the event goes to Kafka. The publishers and the graph-writer read it, so a delete or a new text takes effect even where the graph lags behind; a new time or place reaches the pages through the graph.
 - Readers of the archive call `applyRevisions` on what they load.
 - Two clients keep a copy of the table's rules for editing and deleting, to offer only the edits and deletes the API accepts: the app in [EventRevisions.swift](../../app/BasicEventProducer/Models/EventRevisions.swift), and the website's owner mode in [ownerRules.ts](../../web/src/lib/ownerRules.ts), whose test compares it with this package. Change all three together.
 
@@ -121,10 +132,10 @@ Flink computes a stay from every event with coordinates between the stay's start
 
 | Rule | Detail |
 |---|---|
-| A stay is removed | When the capture time of a deleted event that had coordinates lies between the stay's start and its exact end, both included |
+| A stay is removed | When the capture time of a deleted event that was captured with coordinates lies between the stay's start and its exact end, both included. An edit that moves the event, or gives it a place or takes it away, changes neither |
 | Exact end | `meta.end` of the `stay` event. A stay without one ends at its start plus `meta.durationMin`, which is rounded to the minute |
-| Where the capture time is kept | `fixT` (epoch ms) on the deleted event's `REV#` row, written once by the graph-writer through `recordDeletedFix` |
-| Events that count | Any type that can be deleted and carries coordinates, such as a located photo. Deleting an event without coordinates leaves the stay in place |
+| Where the capture time is kept | `fixT` (epoch ms) on the deleted event's `REV#` row, written once by the graph-writer through `recordDeletedFix` from the event's `EV#` row, which holds the time and whether the event came with coordinates as captured |
+| Events that count | Any type that can be deleted and was captured with coordinates, such as a located photo. Deleting an event captured without coordinates leaves the stay in place |
 
 [stays.ts](src/stays.ts) holds the rule: `stayWindowOf` gives a stay's window, `deletedFixTimes` reads the capture times from ledger rows, `deletedFixTimesIn` reads them from archived envelopes, and `holdsDeletedFix` compares the two. The graph-writer and the publishers both call it.
 

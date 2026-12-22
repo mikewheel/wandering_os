@@ -17,7 +17,14 @@ import {
   DeleteCommand,
 } from '@aws-sdk/lib-dynamodb'
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb'
-import { hashToken, isSeq, messageKeyFor, type Envelope, type TokenEntry } from '@wos/shared'
+import {
+  hashToken,
+  isSeq,
+  messageKeyFor,
+  type CanonicalType,
+  type Envelope,
+  type TokenEntry,
+} from '@wos/shared'
 import { createProduceHandler, type ProduceDeps } from '../src/produce.js'
 import { apiEvent, multipartBody, parseBody, readFixture } from './helpers.js'
 import { REQUEST_ID_HEADER, childLogger, createLogger, mintToken } from '@wos/shared'
@@ -1038,6 +1045,157 @@ describe('trip lifecycle side effects on the ledger', () => {
     expect(
       ddbMock.commandCalls(DeleteCommand).some((c) => c.args[0].input.Key?.pk === 'ACTIVE'),
     ).toBe(true)
+  })
+})
+
+describe('event_edit with a new time or place', () => {
+  const TARGET = '0197d2a6-2222-4bbb-8ccc-ddddeeee0001'
+  const move = (meta: Envelope['meta'], over: Partial<Envelope> = {}): Envelope => ({
+    schema: 1,
+    eventId: '0197d2a6-2222-4bbb-8ccc-ddddeeee0002',
+    type: 'event_edit',
+    createdAt: '2026-07-02T08:59:00.000Z',
+    tzOffsetMin: null,
+    tripId: 'trip-5',
+    streamSessionId: null,
+    text: null,
+    meta: { targetEventId: TARGET, ...meta },
+    ...over,
+  })
+  const target = (type: CanonicalType) =>
+    ddbMock
+      .on(GetCommand, { TableName: 'wos-ledger', Key: { pk: `EV#${TARGET}`, sk: 'META' } })
+      .resolves({ Item: { type, tripId: 'trip-5' } })
+  const trip = (Item: Record<string, unknown>) =>
+    ddbMock
+      .on(GetCommand, { TableName: 'wos-ledger', Key: { pk: 'TRIP#trip-5', sk: 'STATE' } })
+      .resolves({ Item })
+  const send = async (envelope: Envelope) => {
+    const { deps, sent } = makeDeps()
+    const body = multipartBody(boundary, [{ name: 'event', data: JSON.stringify(envelope) }])
+    const result = await createProduceHandler(deps)(post(body))
+    return { status: result.statusCode, error: parseBody(result).error as string | undefined, sent }
+  }
+  const stored = () =>
+    ddbMock.commandCalls(PutCommand).filter((call) => call.args[0].input.Item?.sk === 'META')
+
+  it('accepts a new time and place for a photo inside its trip', async () => {
+    target('photo')
+    trip({ startedAt: '2026-07-01T08:00:00.000Z' })
+    const { status, sent } = await send(
+      move({ newCreatedAt: '2026-07-01T09:30:00-07:00', place: { lat: 37.8, lon: -122.4 } }),
+    )
+    expect(status).toBe(202)
+    expect(sent[0]![0]).toMatchObject({ type: 'event_edit', tripId: 'trip-5', text: null })
+    const trips = ddbMock
+      .commandCalls(GetCommand)
+      .map((call) => call.args[0].input)
+      .filter((input) => input.Key?.pk === 'TRIP#trip-5')
+    expect(trips).toEqual([expect.objectContaining({ ConsistentRead: true })])
+  })
+
+  it('accepts a move whose target has not arrived', async () => {
+    const { status, sent } = await send(
+      move({ newCreatedAt: '2026-06-01T00:00:00.000Z', place: null }),
+    )
+    expect(status).toBe(202)
+    expect(sent).toHaveLength(1)
+  })
+
+  it.each([
+    'trip_start',
+    'trip_end',
+    'trip_pause',
+    'trip_resume',
+    'trip_summary',
+    'location_stream',
+    'sensor_snapshot',
+    'bluetooth',
+    'llm_exchange',
+    'bot_reply',
+    'stay',
+  ] as const)('400s a move of a %s event and stores nothing', async (type) => {
+    target(type)
+    const moves: Envelope['meta'][] = [
+      { newCreatedAt: '2026-07-02T08:00:00.000Z' },
+      { place: { lat: 1, lon: 2 } },
+    ]
+    for (const meta of moves) {
+      const { status, error, sent } = await send(move(meta))
+      expect(status).toBe(400)
+      expect(error).toBe(`a ${type} event cannot be moved`)
+      expect(sent).toHaveLength(0)
+    }
+    expect(stored()).toHaveLength(0)
+  })
+
+  it('400s a place of null for a location event, and accepts a new place for it', async () => {
+    target('location')
+    const cleared = await send(move({ place: null }))
+    expect(cleared).toMatchObject({ status: 400, error: 'a location event needs a place' })
+    expect((await send(move({ place: { lat: 1, lon: 2 } }))).status).toBe(202)
+  })
+
+  it('lets a note lose its place', async () => {
+    target('note')
+    expect((await send(move({ place: null }))).status).toBe(202)
+  })
+
+  it('400s a time more than five minutes after receipt, also before the target arrives', async () => {
+    const late = await send(move({ newCreatedAt: '2026-07-02T09:05:00.001Z' }))
+    expect(late).toMatchObject({
+      status: 400,
+      error: 'meta.newCreatedAt is more than five minutes in the future',
+    })
+    expect((await send(move({ newCreatedAt: '2026-07-02T02:05:00-07:00' }))).status).toBe(202)
+  })
+
+  it("400s a time outside the trip, naming the trip's start or end", async () => {
+    target('note')
+    trip({ startedAt: '2026-06-28T09:00:00-07:00', endedAt: '2026-07-01T18:00:00.000Z' })
+    expect(await send(move({ newCreatedAt: '2026-06-28T15:59:59.999Z' }))).toMatchObject({
+      status: 400,
+      error: 'meta.newCreatedAt is before the trip, which started at 2026-06-28T16:00:00.000Z',
+    })
+    expect(await send(move({ newCreatedAt: '2026-07-01T18:00:00.001Z' }))).toMatchObject({
+      status: 400,
+      error: 'meta.newCreatedAt is after the trip, which ended at 2026-07-01T18:00:00.000Z',
+    })
+    for (const newCreatedAt of ['2026-06-28T16:00:00.000Z', '2026-07-01T18:00:00.000Z']) {
+      expect((await send(move({ newCreatedAt }))).status).toBe(202)
+    }
+    // a place alone is not checked against the trip's dates
+    expect((await send(move({ place: { lat: 1, lon: 2 } }))).status).toBe(202)
+  })
+
+  it('checks only the start of a trip that has not ended, and nothing without a trip row', async () => {
+    target('note')
+    trip({ startedAt: '2026-06-28T16:00:00.000Z' })
+    expect((await send(move({ newCreatedAt: '2026-07-02T09:00:00.000Z' }))).status).toBe(202)
+    ddbMock
+      .on(GetCommand, { TableName: 'wos-ledger', Key: { pk: 'TRIP#trip-5', sk: 'STATE' } })
+      .resolves({})
+    expect((await send(move({ newCreatedAt: '2020-01-01T00:00:00.000Z' }))).status).toBe(202)
+  })
+
+  it("records on the event's own row whether it came with coordinates", async () => {
+    const { deps } = makeDeps()
+    const handler = createProduceHandler(deps)
+    for (const fixture of ['legacy-location.json', 'legacy-note.json']) {
+      const body = multipartBody(boundary, [{ name: 'event', data: readFixture(fixture) }])
+      expect((await handler(post(body))).statusCode).toBe(202)
+    }
+    const rows = stored().map((call) => call.args[0].input.Item)
+    expect(rows.map((row) => [row?.type, row?.located])).toEqual([
+      ['location', true],
+      ['note', false],
+    ])
+  })
+
+  it('still refuses new text for a type whose text cannot change', async () => {
+    target('location_stream')
+    const result = await send(move({}, { text: 'hello' }))
+    expect(result).toMatchObject({ status: 400, error: 'a location_stream event cannot be edited' })
   })
 })
 

@@ -1,7 +1,15 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { haversineMeters, newSeq, type Envelope } from '@wos/shared'
+import { canMove, haversineMeters, newSeq, type Envelope } from '@wos/shared'
 import { writeEnvelope } from '../src/writer.js'
-import { startHarness, eid, dockerUp, seededRandom, shuffled, type Harness } from './harness.js'
+import {
+  dockerUp,
+  eid,
+  resetForReplay,
+  seededRandom,
+  shuffled,
+  startHarness,
+  type Harness,
+} from './harness.js'
 
 const external = process.env.WOS_GRAPH_URI !== undefined
 
@@ -119,12 +127,89 @@ describe.skipIf(!dockerUp && !external)(
     ]
 
     it.each(orders)('$name', async ({ name, blueprint, events }) => {
-      const { sorted, next: expectedNext, track: expectedTrack, at: expectedAt } = expectedFor(blueprint)
       const tripId = `test-splice-${name.replace(/[^a-z0-9]+/gi, '-')}`
       const ports = h.makePorts()
-      for (const [index, event] of events.entries()) {
-        await writeEnvelope(toEnvelope(event, tripId, index), ports)
+      const received = events.map((event, index) => toEnvelope(event, tripId, index))
+      for (const env of received) await writeEnvelope(env, ports)
+      await expectChains(tripId, blueprint)
+      await replayIntoKeptGraph(ports, tripId, received)
+      await expectChains(tripId, blueprint)
+    })
+
+    /**
+     * Moved events: the content events and every third fix, sent as single
+     * positions, get random new times inside the trip, some through two edits
+     * of which the older arrives in any order. The edits are shuffled among
+     * the events, or follow them all so that every edit moves a node already
+     * in the graph, and the chains must equal those of the trip captured at
+     * the final times.
+     */
+    it.each([
+      [5, 'shuffled among the events'],
+      [19, 'shuffled among the events'],
+      [77, 'shuffled among the events'],
+      [23, 'after every event'],
+      [61, 'after every event'],
+    ] as const)('random new times delivered as edits, seed %i, %s', async (seed, when) => {
+      const random = seededRandom(seed)
+      const idBase = 60_000 + seed * 1000
+      const captured = makeBlueprint(idBase).map((b, i) =>
+        b.type === 'location_stream' && i % 3 === 0 ? { ...b, type: 'location' as const } : b,
+      )
+      const taken = new Set(captured.map((b) => b.atSec))
+      const newTime = (): number => {
+        for (;;) {
+          const atSec = 30 + Math.floor(random() * 124 * 60)
+          if (!taken.has(atSec)) {
+            taken.add(atSec)
+            return atSec
+          }
+        }
       }
+      const tripId = `test-splice-moves-${seed}`
+      const edits: Envelope[] = []
+      const edit = (target: Blueprint, toSec: number, minute: number): Envelope => ({
+        ...toEnvelope(target, tripId, 0),
+        eventId: eid(idBase + 100 + edits.length),
+        type: 'event_edit',
+        createdAt: new Date(BASE + 86_400_000 + minute * 60_000).toISOString(),
+        text: null,
+        meta: { targetEventId: target.id, newCreatedAt: new Date(BASE + toSec * 1000).toISOString() },
+      })
+      const final = captured.map((b) => {
+        if (!canMove(b.type) || random() < 0.2) return b
+        // an older edit, sent in any order, loses to the newer one
+        if (random() < 0.5) edits.push(edit(b, newTime(), edits.length))
+        const atSec = newTime()
+        edits.push(edit(b, atSec, 100 + edits.length))
+        return { ...b, atSec }
+      })
+      expect(final.filter((b, i) => b.atSec !== captured[i]!.atSec).length).toBeGreaterThanOrEqual(5)
+      const ports = h.makePorts()
+      const events = captured.map((b) => toEnvelope(b, tripId, 0))
+      const all =
+        when === 'after every event'
+          ? [...shuffled(events, random), ...shuffled(edits, random)]
+          : shuffled([...events, ...edits], random)
+      const received = all.map((env, index) => ({ ...env, seq: newSeq(1_751_700_000_000 + index * 1000) }))
+      for (const env of received) await writeEnvelope(env, ports)
+      await expectChains(tripId, final)
+      await replayIntoKeptGraph(ports, tripId, received)
+      await expectChains(tripId, final)
+    })
+
+    /** `just replay --trip <id> --reset` with the graph kept: the same envelopes again, in receipt order. */
+    const replayIntoKeptGraph = async (
+      ports: ReturnType<Harness['makePorts']>,
+      tripId: string,
+      received: Envelope[],
+    ) => {
+      await resetForReplay(ports, tripId)
+      for (const env of received) await writeEnvelope(env, ports)
+    }
+
+    const expectChains = async (tripId: string, blueprint: Blueprint[]) => {
+      const { sorted, next: expectedNext, track: expectedTrack, at: expectedAt } = expectedFor(blueprint)
 
       // no duplicate nodes
       const [count] = await h.graph.read(
@@ -173,6 +258,6 @@ describe.skipIf(!dockerUp && !external)(
         { tripId },
       )
       expect(at).toEqual(expectedAt.map((e) => ({ id: e.id, anchor: e.anchor })))
-    })
+    }
   },
 )

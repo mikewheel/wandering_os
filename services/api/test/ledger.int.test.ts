@@ -308,6 +308,41 @@ describe.skipIf(!dockerUp)('produce ledger (DynamoDB Local)', () => {
       expect((await revise('event_edit', 62, uuid(60), { text: '  ' })).statusCode).toBe(400)
     })
 
+    it("moves an event inside its trip and leaves the target's own row as received", async () => {
+      await start('t-move', 100, { meta: { importedAt: 'x' } })
+      await end('t-move', 101, { meta: { importedAt: 'x' } })
+      await post({ eventId: uuid(102), tripId: 't-move', createdAt: '2026-07-05T10:00:00.000Z' })
+      const place = { lat: 44.35, lon: -68.21 }
+      const moved = await revise('event_edit', 103, uuid(102), {
+        text: null,
+        meta: { targetEventId: uuid(102), newCreatedAt: '2026-07-05T12:00:00-07:00', place },
+      })
+      expect(moved.statusCode).toBe(202)
+      expect(sent[0]).toMatchObject({ type: 'event_edit', tripId: 't-move', text: null })
+      expect(await createDdbRevisionStore(ddb, TABLE).get('t-move', uuid(102))).toEqual({
+        deleted: false,
+        createdAt: '2026-07-05T19:00:00.000Z',
+        place,
+      })
+      expect(await row(`EV#${uuid(102)}`, 'META')).toMatchObject({
+        createdAt: '2026-07-05T10:00:00.000Z',
+      })
+
+      const late = await revise('event_edit', 104, uuid(102), {
+        text: null,
+        meta: { targetEventId: uuid(102), newCreatedAt: '2026-07-08T16:00:01.000Z' },
+      })
+      expect(late.statusCode).toBe(400)
+      expect(parseBody(late).error).toBe(
+        'meta.newCreatedAt is after the trip, which ended at 2026-07-08T16:00:00.000Z',
+      )
+      expect(sent).toHaveLength(0)
+      expect(await row(`EV#${uuid(104)}`, 'META')).toBeUndefined()
+      expect((await createDdbRevisionStore(ddb, TABLE).get('t-move', uuid(102)))?.createdAt).toBe(
+        '2026-07-05T19:00:00.000Z',
+      )
+    })
+
     it('keeps an edited trip summary when the original is retried', async () => {
       const summary = { eventId: uuid(70), type: 'trip_summary' as const, tripId: 't-name', text: 'v1' }
       await post(summary)

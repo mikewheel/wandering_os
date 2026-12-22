@@ -33,6 +33,34 @@ describe('edits and deletes on the live path', () => {
     expect(world.invalidations).toEqual([])
   })
 
+  it('republishes a move at once, with the event at its new time and place', async () => {
+    const world = fakeWorld({ store: seed() })
+    const handler = createLivePublisherHandler(world.deps)
+    await handler(esmEvent([{ value: seed()[1] }]))
+    world.clock.advanceSec(1)
+
+    const place = { lat: 44.3, lon: -68.2 }
+    const change = makeEnvelope({
+      eventId: eid(14), type: 'event_edit', tripId: TRIP, text: null, createdAt: at(60),
+      meta: { targetEventId: eid(2), newCreatedAt: at(25), place },
+    })
+    // the graph-writer has moved the note before the edit reaches this topic
+    world.store.push(change)
+    await world.revisions.record(change)
+    await handler(esmEvent([{ value: change }]))
+
+    expect(world.dataWrites(TRIP)).toHaveLength(2)
+    const { events } = world.dataWrites(TRIP)[1] as {
+      events: { id: string; t: string; coords: [number, number] | null }[]
+    }
+    expect(events.map((event) => [event.id, event.t])).toEqual([
+      [eid(1), at(0)],
+      [eid(3), at(20)],
+      [eid(2), at(25)],
+    ])
+    expect(events.at(-1)!.coords).toEqual([place.lon, place.lat])
+  })
+
   it('a delete leaves the page and the CDN, and a duplicate reuses the same invalidation', async () => {
     const world = fakeWorld({ store: seed() })
     const handler = createLivePublisherHandler(world.deps)
