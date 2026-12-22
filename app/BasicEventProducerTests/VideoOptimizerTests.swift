@@ -10,6 +10,8 @@ final class VideoOptimizerTests: XCTestCase {
     private static let model = "iPhone 12 Pro"
     private static let software = "Test OS 26.5"
     private static let created = "2023-09-14T10:23:45+0900"
+    /// Bytes of the place, device and date the source carries.
+    private static let traces = ["+35.6586", "139.7454", model, software, "2023-09-14"]
 
     func testOptimizedVideosAreH264AndAACInMPEG4() async throws {
         let output = try await VideoOptimizer.optimized(from: try await Self.makeClip(codec: .hevc))
@@ -31,9 +33,8 @@ final class VideoOptimizerTests: XCTestCase {
         let source = try await Self.makeClip(codec: .hevc)
         let before = await MediaOrigin(videoAt: source)
         XCTAssertNotNil(before.place, "the source has a place to remove")
-        let traces = ["+35.6586", "139.7454", Self.model, Self.software, "2023-09-14"]
         let sourceBytes = try Data(contentsOf: source)
-        for trace in traces {
+        for trace in Self.traces {
             XCTAssertNotNil(sourceBytes.range(of: Data(trace.utf8)), "\(trace) is in the source")
         }
 
@@ -49,8 +50,20 @@ final class VideoOptimizerTests: XCTestCase {
         XCTAssertNil(after.place)
         let bytes = try Data(contentsOf: output)
         XCTAssertNotNil(bytes.range(of: Data("covr".utf8)), "an iTunes covr item, which the publisher reads as the poster")
-        for trace in traces {
-            XCTAssertNil(bytes.range(of: Data(trace.utf8)), "\(trace) is gone from the file")
+        try Self.assertNoTraces(in: output)
+    }
+
+    /// With no item to write, the export would keep the source's creation date.
+    func testAClipWithNoCoverFrameCarriesNothingFromThePhone() async throws {
+        let noCover: [(AVAsset) async throws -> AVMetadataItem?] = [
+            { _ in nil },
+            { _ in throw AVError(.decodeFailed) },
+        ]
+        for cover in noCover {
+            let output = try await VideoOptimizer.optimized(from: try await Self.makeClip(codec: .hevc), cover: cover)
+            let metadata = try await AVURLAsset(url: output).load(.metadata)
+            XCTAssertEqual(metadata.compactMap(\.identifier), [.iTunesMetadataEncodingTool], "only the tag naming the app")
+            try Self.assertNoTraces(in: output)
         }
     }
 
@@ -77,6 +90,13 @@ final class VideoOptimizerTests: XCTestCase {
         let models = AVMetadataItem.metadataItems(from: metadata, filteredByIdentifier: .quickTimeMetadataModel)
         let model = try await XCTUnwrapAsync(try await models.first?.load(.stringValue))
         XCTAssertEqual(model, Self.model)
+    }
+
+    private static func assertNoTraces(in output: URL, file: StaticString = #filePath, line: UInt = #line) throws {
+        let bytes = try Data(contentsOf: output)
+        for trace in traces {
+            XCTAssertNil(bytes.range(of: Data(trace.utf8)), "\(trace) is gone from the file", file: file, line: line)
+        }
     }
 
     // MARK: A clip like the camera's

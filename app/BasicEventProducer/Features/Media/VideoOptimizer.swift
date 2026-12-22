@@ -15,20 +15,31 @@ enum VideoOptimizer {
     /// The file is written by the M4V writer, an MP4 marked `M4V ` and compatible
     /// with `isom` and `mp42`. On iOS only that writer stores cover art as an
     /// iTunes `covr` item, the form the publisher reads; the plain MP4 writer
-    /// stores it as a `udta/thmb` box instead.
-    static func optimized(from source: URL) async throws -> URL {
+    /// stores it as a `udta/thmb` box instead. `cover` makes the cover art.
+    static func optimized(from source: URL,
+                          cover: (AVAsset) async throws -> AVMetadataItem? = coverArt(for:)) async throws -> URL {
         let asset = AVURLAsset(url: source)
         guard let export = AVAssetExportSession(asset: asset, presetName: AVAssetExportPreset1280x720) else {
             throw CocoaError(.featureUnsupported)
         }
         export.shouldOptimizeForNetworkUse = true
         export.metadataItemFilter = .forSharing()
-        // Metadata set here replaces everything the source carried; an empty list writes none.
-        let cover = try? await coverArt(for: asset)
-        export.metadata = cover.map { [$0] } ?? []
+        // Items set here replace everything the source carried. An empty list does not: the
+        // export then writes the source's creation date. So a clip with no frame to show
+        // gets a tag naming the app in place of the cover.
+        export.metadata = [(try? await cover(asset)) ?? appTag]
         let output = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mp4")
         try await export.export(to: output, as: .m4v)
         return output
+    }
+
+    /// An iTunes encoding-tool item that names the app and nothing else.
+    private static var appTag: AVMetadataItem {
+        let item = AVMutableMetadataItem()
+        item.identifier = .iTunesMetadataEncodingTool
+        item.dataType = kCMMetadataBaseDataType_UTF8 as String
+        item.value = "Wandering OS" as NSString
+        return item
     }
 
     /// What the capture screen says when `optimized(from:)` fails. Sending the

@@ -186,9 +186,11 @@ Settings → Media quality decides what a photo or video becomes before it is st
 | Original | A full-resolution JPEG at quality 0.95, up to 50 MB | The file as recorded, up to 250 MB: HEVC in a QuickTime movie from an iPhone camera. A library clip whose place must not be sent loses its location and keeps its make, model, software and creation date. |
 
 - [VideoOptimizer.swift](BasicEventProducer/Features/Media/VideoOptimizer.swift) exports with `AVAssetExportPreset1280x720`, moov first and
-  `.forSharing()`, and sets the cover art as the file's only metadata. It writes through AVFoundation's M4V writer: an MP4 marked `M4V ` and
-  compatible with `isom` and `mp42`, named `.mp4` and sent as `video/mp4`. On iOS only that writer stores cover art as an iTunes `covr` item,
-  the form the [publisher](../services/publisher/README.md) turns into the video's poster; the plain MP4 writer stores a `udta/thmb` box.
+  `.forSharing()`, and sets the cover art as the file's only metadata. A clip with no frame to show gets an encoding-tool tag naming the app
+  in its place, because an export given no item at all writes the source's creation date. It writes through AVFoundation's M4V writer: an
+  MP4 marked `M4V ` and compatible with `isom` and `mp42`, named `.mp4` and sent as `video/mp4`. On iOS only that writer stores cover art as
+  an iTunes `covr` item, the form the [publisher](../services/publisher/README.md) turns into the video's poster; the plain MP4 writer stores
+  a `udta/thmb` box.
 - The publisher's cleaner copies H.264 video and refuses HEVC, so pages can play an Optimized clip and not an HEVC original.
 - Clips run up to a minute ([VideoLength.swift](BasicEventProducer/Features/Media/VideoLength.swift)). The camera stops recording at 60 s.
 - Videos recorded in the app are not saved to Photos, so with Optimized the 720p upload is the only copy.
