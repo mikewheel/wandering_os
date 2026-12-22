@@ -389,7 +389,7 @@ test('owner mode: an inserted note shows at once, selected, between its neighbou
   await expect(ownerStatus(page)).toHaveText('Inserted. The public page updates within a few minutes.')
   const midpoint = new Date((Date.parse(PHOTO.t) + Date.parse(NOTE.t)) / 2).toISOString()
   expect(sent.map((s) => s.envelope)).toEqual([
-    expect.objectContaining({ type: 'note', text, createdAt: midpoint, tripId: archived.trip.id }),
+    expect.objectContaining({ type: 'note', text, createdAt: midpoint, tzOffsetMin: -420, tripId: archived.trip.id }),
   ])
 })
 

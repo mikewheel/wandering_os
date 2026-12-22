@@ -299,6 +299,7 @@ function Viewer({ initial, initialLive, config }: { initial: TripData; initialLi
       {ownerToken && dialog?.kind === 'insert' && (
         <InsertComposer
           tripId={view.trip.id}
+          tzOffsetMin={view.trip.tzOffsetMin ?? null}
           before={dialog.before}
           after={dialog.after}
           apiBase={config.apiBase}

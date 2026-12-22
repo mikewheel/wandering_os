@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { OwnerChange } from '../lib/ownerChanges'
 import type { Ev } from '../types'
@@ -348,12 +348,13 @@ describe('InsertComposer', () => {
   const AFTER = card('a3570fa7-5b3c-8c11-9b0e-3f6a2b1c4d5e', '2026-06-26T17:05:00.000Z')
   const MIDPOINT = '2026-06-26T16:53:00.000Z'
 
-  function renderComposer() {
+  function renderComposer(tzOffsetMin?: number | null) {
     const onAccepted = vi.fn<(change: OwnerChange) => void>()
     const onClose = vi.fn()
     render(
       <InsertComposer
         tripId={TRIP_ID}
+        tzOffsetMin={tzOffsetMin}
         before={BEFORE}
         after={AFTER}
         apiBase={API}
@@ -410,6 +411,19 @@ describe('InsertComposer', () => {
       acceptedAt: expect.any(Number),
     })
     expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it("stamps the note with the trip's UTC offset, or none on a page without one", async () => {
+    renderComposer(-420)
+    fireEvent.change(noteField(), { target: { value: 'The missing quarter hour' } })
+    await act(async () => fireEvent.click(insertButton()))
+    expect((await sentEnvelope()).tzOffsetMin).toBe(-420)
+    cleanup()
+
+    renderComposer()
+    fireEvent.change(noteField(), { target: { value: 'The missing quarter hour' } })
+    await act(async () => fireEvent.click(insertButton()))
+    expect((await sentEnvelope(1)).tzOffsetMin).toBeNull()
   })
 
   it('shows a failure, keeps the note, and a retry sends the same eventId', async () => {

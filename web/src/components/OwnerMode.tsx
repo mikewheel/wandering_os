@@ -245,6 +245,8 @@ export function OwnerGear({
 
 export interface InsertComposerProps {
   tripId: string
+  /** The trip's UTC offset in minutes, which the note carries; null or absent when the page has none. */
+  tzOffsetMin?: number | null
   before: Ev
   after: Ev
   apiBase: string
@@ -261,7 +263,16 @@ export interface InsertComposerProps {
  * In fixtures/dev mode the POST has nowhere to go — the failure is shown, not
  * swallowed. On a `202` it reports the note, which the page shows at once.
  */
-export function InsertComposer({ tripId, before, after, apiBase, token, onAccepted, onClose }: InsertComposerProps) {
+export function InsertComposer({
+  tripId,
+  tzOffsetMin = null,
+  before,
+  after,
+  apiBase,
+  token,
+  onAccepted,
+  onClose,
+}: InsertComposerProps) {
   const [text, setText] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -288,7 +299,7 @@ export function InsertComposer({ tripId, before, after, apiBase, token, onAccept
     if (note === '' || inFlightRef.current) return
     inFlightRef.current = true
     if (sentRef.current?.text !== note) {
-      sentRef.current = buildInsertEnvelope({ tripId, text: note, before, after, now: new Date() })
+      sentRef.current = buildInsertEnvelope({ tripId, tzOffsetMin, text: note, before, after, now: new Date() })
     }
     const envelope = sentRef.current
     setBusy(true)
