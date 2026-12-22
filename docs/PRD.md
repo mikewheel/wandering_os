@@ -183,7 +183,7 @@ Client `eventId` = UUIDv4 (dedupe only). Server assigns a **ULID** `seq` at rece
 ### 4.1 Trips
 1. `TripManager` (`@Observable`, persisted): active trip `{id, name, startedAt}`.
 2. **Start Trip** (Capture header): sheet, name pre-filled `"<Locality> · <Mon YYYY>"` from reverse-geocode → `trip_start`. Active-trip banner on Capture/Outbox.
-3. **End Trip**: optional summary sheet ("Skip" allowed) → `trip_summary` (if written) + `trip_end`.
+3. **End Trip**: optional summary sheet ("Skip" allowed) → `trip_summary` (if written) + `trip_end` 2 ms later, so the pair keeps its order on the wire, where timestamps are rounded to the millisecond. The sheet closes at once, and ending stops location tracking (§4.3).
 4. Every event stamped with `tripId`, `tzOffsetMin`, fresh `eventId`; streams stamp `streamSessionId`.
 5. Outbox grouped by trip; "Untripped" section for the rest. Unsent work
    (pending/sending/failed) stays prominent at the top; sent history tucks
@@ -214,6 +214,7 @@ Replace the fixed 2 s timer — at 2 s the cellular radio never sleeps, and radi
 
 - Auto-camp: speed < 0.5 m/s for 5 min → significant-change monitoring; `CMMotionActivityManager` resumes the profile. Camped = emit nothing (the graph infers dwell from the gap; Flink names it, §11).
 - **Batched flush:** buffer fixes; flush as one `events` batch every 60 s OR 20 fixes OR immediately when any other event is captured. One radio wake per minute instead of thirty.
+- **Trips switch tracking off:** pausing or ending a trip stops tracking and flushes the buffer, and the `trip_pause` or `trip_end` goes out after that batch. The order matters at the end: the live-publisher rebuilds the page on `trip_end` and skips rebuilds for the next 45 s. Resuming restarts tracking when the pause stopped it. Tracking switched on with no active trip runs until it is switched off.
 - Background: `allowsBackgroundLocationUpdates = true`, `showsBackgroundLocationIndicator = true`, `CLBackgroundActivitySession`; handle auto-pause explicitly.
 - Settings: profile picker + live stats row replaces the interval stepper.
 - Garmin GLO 2 is MFi — when paired, CoreLocation fixes just get better system-wide; no code path needed.
@@ -223,6 +224,7 @@ Replace the fixed 2 s timer — at 2 s the cellular radio never sleeps, and radi
 2. Exponential backoff + jitter per event; `URLSession` background configuration for attachment sends.
 3. Wi-Fi-only toggle for attachments > 2 MB.
 4. Drain oldest-first within a trip (writer's fast path benefits; not required).
+5. **Screens don't wait for uploads:** a capture screen saves the event, hands it to `EventProducer.submit` and closes. The send runs in a task of its own under `beginBackgroundTask`, so it can finish after the user leaves the app. An attachment sent offline waits in the background `URLSession`, shown as "Sending…", until the network returns.
 
 ### 4.5 Inbox
 Poll `GET /v1/consume?cursor=<ulid>` on foreground, after each successful send, and every 2 min while a trip is active. Render `bot_reply` as chat-style cards (question excerpt above reply); tap opens the source event; unread badge; persist cursor.
@@ -256,6 +258,8 @@ The script itself — [`tools/flash.sh`](../tools/flash.sh) — is the source of
 - [ ] Inbox shows a bot reply end-to-end; leaving the Inbox tab tucks read items into "Earlier"; Blog tab renders the live trip
 - [ ] "I'm staying here" creates a synced zone; a walk through any zone yields zero queued fixes
 - [ ] Note captured with **Include Location** inside a privacy zone sends without coordinates; outside a zone it carries them and lands on the map
+- [ ] Ending a trip stops tracking; the `trip_end` arrives after the trip's last fixes and, outside a zone, carries the phone's position
+- [ ] A photo taken offline closes its screen at once and sends when the network returns
 
 ### 4.10 "Include Location" content geotags
 
@@ -264,6 +268,22 @@ Every content-capture form (note, photo/video, audio, LLM) gets an **Include Loc
 1. **Fix acquisition — battery first (§4.9 budget):** reuse the freshest fix already in hand (stream engine's last fix or the one-shot service's `latest`) when ≤ 60 s old — no radio wake. Only otherwise request a one-shot, raced against a 5 s timeout. On denial/timeout/error the capture proceeds **without** coordinates — location never blocks or fails a capture. One-shots are single-slot: a newer request supersedes a pending one, which resumes with an error instead of stranding its caller (a stranded await would silently lose the capture behind it).
 2. **Privacy (§4.6 layer a):** the fix is checked against the zone filter at attach time. Inside a drop zone the coordinates are omitted but the event still sends (unlike location events, where the whole fix is dropped). Mask zones don't drop client-side — their coords upload for server-side relocation, mirroring `zoneVerdict`.
 3. **Wire shape:** `LocationService.metadata` keys (`latitude`/`longitude`/`horizontalAccuracy`/…) merge into the event's `meta` without clobbering the form's own keys (characterCount, durationSeconds, width/height, model, …). Downstream the event becomes `:Geo` and joins `TRACK` (§3.3, §6.1) — no schema change; `geoOf()` already reads both meta spellings for any type.
+
+### 4.11 Trip marker places
+
+`trip_pause`, `trip_resume` and `trip_end` carry the phone's position when the app can get one, so Flink runs the stay before a pause or an end up to the marker (§11) and the page places the marker by its own position. Decisions in `CaptureLocationPolicy`, composition in `TripLifecycle`:
+
+| At the tap | Place on the marker |
+|---|---|
+| Freshest fix in hand ≤ 60 s old | That fix, no radio wake |
+| Tracking camped, or streaming while `CLLocationUpdate.stationary` | The freshest fix, whatever its age |
+| Otherwise: tracking off, a resume, an older fix while moving | A one-shot, waited for up to 15 s and kept only at ≤ 100 m horizontal accuracy |
+| Inside a drop zone (§4.6) | None; the marker still sends |
+
+1. **Saved at the tap:** the marker keeps the tap's time, and its place is attached once known. Automatic sends leave it alone meanwhile; "Send all" sends it at once without a place, and a place found later is not attached to a marker that an upload has tried. The hold lives in memory, so after a relaunch the marker goes out without a place.
+2. **No screen waits:** the lookup and the send run under `beginBackgroundTask`. The End sheet starts the one-shot as it opens when the marker would need one.
+3. **Limits:** the server stores a marker's position as a `:Geo` on the track and never filters by accuracy, so a vague fix would draw a spike in the route and end the stay it was meant to extend. 100 m admits a typical Wi-Fi fix and rejects a cell-tower fix. 15 s gives CoreLocation's own search time to end. Content captures (§4.10) keep their 5 s limit, because a screen waits for them, and take a fix of any accuracy.
+4. **Time:** `meta.timestamp` is the fix's own time, hours older than `createdAt` for a held fix and up to 15 s newer for a one-shot.
 
 ---
 
@@ -731,7 +751,7 @@ jobs:
 | MCP | integration | read-only denylist + IAM rejection; LIMIT injection; privacy filter inside `query_graph` rows |
 | Flink | JUnit + MiniCluster harness | late-batch stay correctness within watermark bound; window boundaries; savepoint→restore idempotency |
 | Web | vitest + testing-library; Playwright vs fixtures | **brush-link invariant**: all five `activeIndex` writers converge, no drift after 100 random interactions; live follow→detach→rejoin; deep-link restore |
-| Swift | XCTest (logic extracted into pure types) | batch flush policy (60 s / 20 fixes / on-capture); zone filter; envelope builder; TripManager lifecycle; capture-location policy (reuse ≤ 60 s fix / 5 s one-shot bound / zone-omit / no-clobber merge, §4.10) |
+| Swift | XCTest (logic extracted into pure types) | batch flush policy (60 s / 20 fixes / on-capture); zone filter; envelope builder; TripManager lifecycle; trip lifecycle (ending stops tracking, markers follow the last fixes, marker places, §4.11); capture-location policy (reuse ≤ 60 s fix / 5 s one-shot bound / zone-omit / no-clobber merge, §4.10) |
 | E2E smoke | `npm run smoke` post-deploy in Actions | POST fixture event → poll ledger until BOTH `archived` AND `graphed` (asserts the archive path end-to-end) → assert node via MCP `get_event` → clean up **all** of its writes: ledger row + graph node + S3 archive object |
 
 ---

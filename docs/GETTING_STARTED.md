@@ -364,7 +364,7 @@ After adding a zone, re-publish trips that pass through it so their pages are sc
 2. On the phone, tap "Start Trip", name it, and start location tracking with a profile.
 3. Take a photo and caption it `@bot what am I looking at?`. The reply appears in the Inbox tab.
 4. The trip page updates while you travel. It is at `https://travel.michaelwheeler.ai/trips/<tripId>/` and in the app's Blog tab.
-5. Tap "End", with an optional summary.
+5. Tap "End", with an optional summary. Location tracking stops.
 6. `just live-down` if you started Flink.
 7. Make the final pass over the page with "Re-publish" in Owner mode (§8), or from the laptop with the environment from §18.1:
 
