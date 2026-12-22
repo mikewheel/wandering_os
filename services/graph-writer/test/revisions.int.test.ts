@@ -820,6 +820,32 @@ describe.skipIf(!dockerUp && !external)('edits and deletes in the graph', () => 
         await expectSameAsReference(s, ports, ref)
       })
 
+      it.each([
+        ['after the stay looked for deleted fixes and before it was stored', 1, 'after'],
+        ['after the stay was stored and before it looked again', 2, 'before'],
+      ] as const)('an untripped stay: the delete is handled %s', async (name, nth, when) => {
+        const base = 546_000 + nth * 100
+        const start = UNTRIPPED_FROM + nth * 1000
+        const fix = makeEnvelope({
+          eventId: eid(base),
+          type: 'location',
+          createdAt: at(start + 10),
+          meta: { lat: 44.3, lon: -68.2 },
+        })
+        const stay = stayAt(base + 20, null, start, start + 30)
+        const ports = h.makePorts()
+        await deliver(stamp(fix), ports)
+        const racing = interleaved(ports, nth, when, () =>
+          writeEnvelope(stamp(del(base + 30, null, fix.eventId)), ports),
+        )
+        expect(await deliver(stamp(stay), ports, racing)).toBe('ignored')
+        const left = await h.graph.read(`MATCH (e:Event) WHERE e.eventId IN $ids RETURN e.eventId AS id`, {
+          ids: [fix.eventId, stay.eventId],
+        })
+        expect(left).toEqual([])
+        expect(await ports.revisions.get(null, fix.eventId)).toEqual({ deleted: true, fixT: tOf(fix) })
+      })
+
       it('the stay is stored while the delete is being applied', async () => {
         const s = stop(543_000)
         const ref = await referenceFor(s)
