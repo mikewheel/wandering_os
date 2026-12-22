@@ -75,7 +75,7 @@ A trip without publishable events throws. If visibility, zones, edits or deletes
 ```
 
 - Coordinates are `[longitude, latitude]`.
-- `trip.tzOffsetMin` is the trip's UTC offset in minutes, or `null` when unknown; the viewer shows and edits times in it. The schema makes it optional, so a page without it stays valid.
+- `trip.tzOffsetMin` is the trip's UTC offset in minutes as its `trip_start` recorded it, or `null` when unknown, for a client that shows times in the trip's local time. The schema makes it optional, so a page without it stays valid.
 - A place set by an edit is published like a captured one: it joins the route, and the zones mask or remove it.
 - `asset` and `media` paths are relative to `trips/<id>/`.
 - `media` and `transcript` are present only when the event has them, so pages published before they existed stay valid. A voice note's caption is `text`, and `transcript` is the transcript the app made of its sound.
