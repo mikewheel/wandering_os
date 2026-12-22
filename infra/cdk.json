@@ -12,6 +12,10 @@
     "@aws-cdk/aws-lambda-nodejs:useLatestRuntimeVersion": true,
     "mcpPublic": true,
     "domainName": "travel.michaelwheeler.ai",
-    "domainReady": true
+    "domainReady": true,
+    "anthropicFederationRuleId": "fdrl_01LUjs7ZMTFtTYHrsD9VoEcN",
+    "anthropicOrganizationId": "69c27c3c-25dd-4b79-8dab-27520fceae17",
+    "anthropicServiceAccountId": "svac_01MWu1S59kXTXzUgTobfWUex",
+    "anthropicWorkspaceId": "wrkspc_0182AbhD24WuYLDnAvdeku5x"
   }
 }

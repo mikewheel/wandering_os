@@ -103,6 +103,28 @@ export const envelopeSchema = z.object({
 export type Envelope = z.infer<typeof envelopeSchema>
 
 /**
+ * A file sent to S3 ahead of its event, through a link from `POST /v1/uploads`.
+ * A canonical event names it in a top-level `attachment` member. The produce λ
+ * resolves it into `meta.s3Key`; `envelopeSchema` drops the member, so it
+ * reaches neither Kafka nor the archive.
+ */
+export const uploadedAttachmentSchema = z.object({
+  uploadKey: z.string().min(1).max(256),
+})
+export type UploadedAttachment = z.infer<typeof uploadedAttachmentSchema>
+
+/**
+ * The body of `POST /v1/uploads`: the event the file belongs to, and the
+ * file's content type and exact size in bytes.
+ */
+export const uploadRequestSchema = z.object({
+  eventId: z.uuid(),
+  contentType: z.string().min(1).max(100),
+  bytes: z.number().int().positive(),
+})
+export type UploadRequest = z.infer<typeof uploadRequestSchema>
+
+/**
  * The exact v0.1.0 wire shape (see `fixtures/legacy-*.json`, captured from the
  * shipped app): `{id, type, createdAt, text?, metadata?, blob?}` with the
  * binary multipart part named by `blob.field` (always `"blob"`).

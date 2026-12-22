@@ -65,6 +65,7 @@ flowchart LR
 
   OB -->|"POST /v1/produce (multipart)"| PAPI["API GW + produce λ"]
   PAPI -->|attachments| S3[("S3<br/>archive + assets")]
+  OB -->|"files over 4 MB: PUT through a link<br/>from POST /v1/uploads"| S3
   PAPI --> LED[("DynamoDB ledger<br/>idempotency + trip state")]
   PAPI -->|"envelope, key=tripId"| K[["Kafka<br/>wos.events.v1"]]
 
@@ -119,7 +120,16 @@ wandering-os/
 
 ### 3.1 Transport
 
-`POST /v1/produce` as `multipart/form-data` — parts: `event` (JSON envelope) **or** `events` (JSON array, batch, no attachments), plus optional `attachment` (binary, content-type + filename). Auth: `Authorization: Bearer <owner-token>`. Responses: `202 {"eventId","duplicate","seq"}` (`seq` = the receipt ULID, the ORIGINAL one on duplicates, so idempotent consumers can key follow-up writes on it) or `4xx {"error":"short actionable reason"}` (rendered verbatim in the app's "Last error"). **Attachment hard cap 4 MB** (API GW→Lambda ~6 MB sync payload minus base64 inflation); the app compresses photos to ≤ ~2 MB by default (D-1, §4.4).
+`POST /v1/produce` as `multipart/form-data` — parts: `event` (JSON envelope) **or** `events` (JSON array, batch, no file parts), plus optional `attachment` (binary, content-type + filename). Auth: `Authorization: Bearer <owner-token>`. Responses: `202 {"eventId","duplicate","seq"}` (`seq` = the receipt ULID, the ORIGINAL one on duplicates, so idempotent consumers can key follow-up writes on it) or `4xx {"error":"short actionable reason"}` (rendered verbatim in the app's "Last error"). The app compresses photos to ≤ ~2 MB by default (D-1, §4.4).
+
+**Attachments** reach S3 in one of two ways, by size:
+
+| Size | Transport | Cap |
+|---|---|---|
+| ≤ 4 MB | The `attachment` file part of a single-event post | **4 MB** (API GW→Lambda ~6 MB sync payload minus base64 inflation) |
+| > 4 MB | `POST /v1/uploads` returns a one-hour presigned S3 PUT link (§5.4a); the client PUTs the file to S3, then posts the event with `"attachment": {"uploadKey": "uploads/<eventId>/attachment.<ext>"}` in the envelope JSON and no file part | **250 MB**; 50 MB for images |
+
+`attachment.uploadKey` is read from canonical envelopes, single or as items of an `events` batch, and is dropped before the ledger, Kafka and the archive. Consumers see `meta.s3Key`, `meta.mime` and `meta.bytes` for either transport. A referenced upload that is absent from the bucket answers `409 {"error","code":"upload_missing"}`.
 
 ### 3.2 Envelope
 
@@ -220,7 +230,7 @@ Replace the fixed 2 s timer — at 2 s the cellular radio never sleeps, and radi
 - Garmin GLO 2 is MFi — when paired, CoreLocation fixes just get better system-wide; no code path needed.
 
 ### 4.4 Upload robustness
-1. **Compression default ON** (D-1): long-edge 2048 px JPEG q≈0.8 (~1–2 MB). Toggle `Optimized / Original`; Original warns of the 4 MB cap until presigned uploads ship (§14). Originals stay in Photos regardless.
+1. **Compression default ON** (D-1): long-edge 2048 px JPEG q≈0.8 (~1–2 MB). Toggle `Optimized / Original`; Original warns of the 4 MB cap on file parts (§3.1). Originals stay in Photos regardless.
 2. Exponential backoff + jitter per event; `URLSession` background configuration for attachment sends.
 3. Wi-Fi-only toggle for attachments > 2 MB.
 4. Drain oldest-first within a trip (writer's fast path benefits; not required).
@@ -299,7 +309,7 @@ Every content-capture form (note, photo/video, audio, LLM) gets an **Include Loc
 | `WosDnsStack` | Route 53 hosted zone (delegated subdomain) + ACM certificate (once `domainReady`) | permanent |
 | `WosCoreStack` | S3 archive+assets buckets, DynamoDB ledger/inbox/zones, SSM params, secrets | permanent |
 | `WosBusStack` | Kafka wiring (per D-2 mode): secrets, ESM configs, DLT | permanent |
-| `WosApiStack` | HTTP API + produce/consume/zones/trips λ | permanent. Cross-stack note: TripsFn invokes `WosWebStack.publisherFn`, sweeps the blog bucket's `trips/<id>/*`, and invalidates the distribution — an acyclic Api → Web dependency (Web never depends on Api; `bin/` constructs Web before Api) |
+| `WosApiStack` | HTTP API + produce/uploads/consume/zones/trips λ | permanent. Cross-stack note: TripsFn invokes `WosWebStack.publisherFn`, sweeps the blog bucket's `trips/<id>/*`, and invalidates the distribution — an acyclic Api → Web dependency (Web never depends on Api; `bin/` constructs Web before Api) |
 | `WosGraphStack` | graph-writer λ + graph connection secret. `graphMode=aura` (default): **no VPC at all**. `graphMode=neptune`: VPC (2 AZ), Neptune Serverless 1–4 NCU IAM-auth, S3+DDB gateway endpoints | **permanent — always-on (tenet 3)** |
 | `WosMcpStack` | MCP λ + Function URL — no VPC in the default `aura` mode; joins the graph VPC only when `graphMode=neptune` | permanent |
 | `WosBotStack` | responder λ | permanent, ~zero idle |
@@ -335,10 +345,22 @@ Messages are the §3.2 envelope as JSON (attachments never ride the bus — S3 k
 ### 5.4 `POST /v1/produce`
 1. Bearer check (constant-time hash compare vs SSM `/wos/tokens`; roles owner|friend — only owner produces).
 2. Parse multipart; zod-validate (`services/shared/schema.ts`); apply §3.2 back-compat synthesis; assign ULID `seq`.
-3. If attachment: put `assets/{eventId}/attachment.<ext>` to S3; set `meta.s3Key`.
+3. If attachment: store it at `assets/{eventId}/attachment.<ext>`; set `meta.s3Key`, `meta.mime`, `meta.bytes`.
+   - **File part** (≤ 4 MB, else `413`): put the bytes.
+   - **`attachment.uploadKey`**: the key must be `uploads/{eventId}/attachment.<ext>` (else `400`, with no S3 call). A file already at the final key is used as it is and any staged copy is deleted, so a retry after the copy ends as the first attempt would have, and a still-valid link cannot replace an attachment. Otherwise `HeadObject` the upload, re-check its size and type against the §5.4a list (`413`/`415`), copy it to the final key, delete the staged copy. Neither key present → `409 {code:"upload_missing"}` before the ledger put.
 4. Ledger conditional put (`attribute_not_exists`) — duplicate → `202 {duplicate:true}`, stop.
 5. Produce envelope to `wos.events.v1` (key per §5.3, `acks=all`).
-6. `202`. Batch mode: steps 2–5 per envelope → `{accepted, duplicates}`. p50 < 400 ms excl. upload.
+6. `202`. Batch mode: steps 2–5 per envelope → `{accepted, duplicates}`; a batch carries no file parts, and an item may carry `attachment.uploadKey`. p50 < 400 ms excl. upload.
+
+### 5.4a `POST /v1/uploads` — links for attachments over 4 MB
+Owner only; served by its own λ (`UploadsFn`), whose one right in the bucket is `s3:PutObject` on `uploads/*`, which bounds what a link can do. `{eventId, contentType, bytes}` → `200 {uploadKey, url, method:"PUT", headers, expiresAt}`: a presigned S3 PUT link for `uploads/{eventId}/attachment.<ext>` in the assets bucket, valid one hour and signed for that exact length and content type, so S3 refuses any other body. The client sends `headers` verbatim on the PUT. The route keeps no state: asking again returns a new link for the same key.
+
+| Content type | Cap |
+|---|---|
+| `image/jpeg`, `image/png`, `image/heic` | 50 MB (the publisher and the responder decode a whole photo in memory) |
+| `video/mp4`, `video/quicktime`, `video/x-m4v`, `audio/mp4`, `audio/m4a`, `audio/x-m4a`, `application/octet-stream` | 250 MB (the copy in §5.4 step 3 has to finish inside the 29 s request) |
+
+Refusals: `400` malformed request, `413` over the cap, `415` type outside the list. A lifecycle rule deletes whatever stays under `uploads/` for 7 days; nothing under `assets/` expires.
 
 ### 5.5 Consumers (thin ESM handlers)
 - **archiver:** envelope → `events/{yyyy}/{mm}/{dd}/{eventId}/event.json`. Idempotent by key overwrite.
@@ -362,7 +384,8 @@ The phone's remote on/off switch for the MSF Flink job (§11.2), so live mode no
 ### 5.8 Acceptance
 - [ ] Clean-account deploy; `/v1/health` returns build info; Confluent topics visible
 - [ ] Real v0.1.0 payload (golden fixture) ingests; duplicate POST → `duplicate:true`, one Kafka record (idempotent producer verified via offsets)
-- [ ] Archiver lands event.json for every produced envelope; 5 MB attachment → 413 with actionable message
+- [ ] Archiver lands event.json for every produced envelope; 5 MB file part → 413 with actionable message
+- [ ] A file over 4 MB, PUT through a `/v1/uploads` link and named by its event, lands at `assets/{eventId}/attachment.<ext>` with `meta.s3Key` set, and nothing stays under `uploads/`
 - [ ] Kill graph-writer ESM for 10 min mid-drain → no loss, lag drains on re-enable (Outbox→bus→consumer resilience demonstrated)
 - [ ] Phone drains the SF outbox (~170 events), zero stuck rows
 
@@ -472,14 +495,14 @@ Every tool output: device metadata absent (never graphed); privacy-zone Geo rows
 Consume `wos.bot.jobs.v1` →
 1. Assemble context: trip header + last 20 events compact-rendered (`[13:26 photo] "Tiny shop with a long line…" @ 37.762,-122.435`) + the asking event.
 2. Photo asks: fetch from S3, downscale ≤ 1568 px, attach as an image block — `@bot what do you think of this?` must *see* it.
-3. `@anthropic-ai/sdk` (key in Secrets Manager), `model: env.WOS_MODEL ?? "claude-sonnet-5"`, `max_tokens: 600`, `thinking: {type: "disabled"}` — Sonnet 5 runs adaptive thinking by default and thinking tokens count toward `max_tokens`, so a 600-token cap without the explicit disable can yield zero visible text (empty reply → retry → burned daily-cap slot); keep the explicit disable even though it's a no-op on pre-5 models. Provider behind a 20-line interface (Bedrock swappable). Verify current model IDs via https://docs.claude.com/en/docs_site_map.md.
+3. `@anthropic-ai/sdk` 1.x (API version `2026-10-21`), signed in as the λ's IAM role through workload identity federation: STS `GetWebIdentityToken` issues a JWT for the role, and Anthropic exchanges it under a federation rule for a short-lived access token. `model: env.WOS_MODEL ?? "claude-sonnet-5"`, `max_tokens: 600`, `thinking: {type: "disabled"}` — Sonnet 5 runs adaptive thinking by default and thinking tokens count toward `max_tokens`, so a 600-token cap without the explicit disable can yield zero visible text (empty reply → retry → burned daily-cap slot); keep the explicit disable even though it's a no-op on pre-5 models. Provider behind a 20-line interface (Bedrock swappable). Verify current model IDs via https://docs.claude.com/en/docs_site_map.md.
 4. System prompt (starter): *"You are the traveling companion riding along in Mike's field-logging app. You see his recent trail of captures. Reply to his latest message in 2–5 sentences: concrete, curious, grounded ONLY in the provided events and image. Never invent facts about the location. No headers, no bullets."*
 5. Emit the reply as a `bot_reply` **through `/v1/produce`** (internal owner token, `meta.replyTo`) + inbox item.
 
 **Interview mode:** on `@bot interview`, instead of a normal reply: query the trip for gaps (temporal Δ > 90 min, or TRACK jump > 2 km with no content events), pick the largest, and ask one concrete question about it in the Inbox reply ("You went quiet between the ferry photo at 11:04 and the ramen note at 13:40 — where did those two and a half hours go?"), including the gap timestamps so an owner-mode insert (§9.4) drops the answer in the right place. Repeat invocations walk down the gap list. (Auto-inserting conversational answers as backdated notes = P2.)
 
 ### 8.2 Guards & cost
-Trigger only via graph-writer; never on `bot_reply`; 30 replies/day (SSM); context ≤ ~4k tokens. Fractions of a cent per ask at Sonnet pricing; `claude-haiku-4-5-20251001` via env if it ever matters.
+Trigger only via graph-writer; never on `bot_reply`; 30 replies/day (SSM); context ≤ ~4k tokens. Each λ container confirms its Anthropic sign-in with a free `models.list` before it reserves a reply, and again after a job fails on the sign-in, so a refused check fails the batch without spending the cap. A token renewal refused during a model call spends that job's slot, and its retries go through the check first. Fractions of a cent per ask at Sonnet pricing; `claude-haiku-4-5-20251001` via env if it ever matters.
 
 ### 8.3 Acceptance
 - [ ] Photo + `@bot` caption → reply referencing visible image content < 60 s; `REPLIES_TO` edge exists; replies never cascade
@@ -739,12 +762,11 @@ jobs:
 ## 14. Out of scope — backlog (do not build now)
 
 1. Comments (tiny API → DynamoDB, moderation flag, read-only render; footer slot reserved).
-2. Presigned two-phase upload — originals + video > 4 MB.
-3. Auto-insert of conversational interview answers as backdated notes.
-4. inReach MapShare KML poller (the off-grid Maine answer; Starlink at camp already just drains the Outbox).
-5. Landmark/POI enrichment (`:Place` nodes) — deferred to keep v1 spartan.
-6. Schema Registry + Avro on the bus (a fine second Kafka lesson).
-7. GPX export MCP tool; offline map tiles; multi-user auth beyond bearer tokens; cheaper graph deployment (revisit when the Neptune line item annoys you).
+2. Auto-insert of conversational interview answers as backdated notes.
+3. inReach MapShare KML poller (the off-grid Maine answer; Starlink at camp already just drains the Outbox).
+4. Landmark/POI enrichment (`:Place` nodes) — deferred to keep v1 spartan.
+5. Schema Registry + Avro on the bus (a fine second Kafka lesson).
+6. GPX export MCP tool; offline map tiles; multi-user auth beyond bearer tokens; cheaper graph deployment (revisit when the Neptune line item annoys you).
 
 ---
 
@@ -756,15 +778,16 @@ jobs:
 |---|---|---|
 | Event contract | vitest + zod | **Golden fixtures**: real captured v0.1.0 payloads (location, stream, photo, note) parse forever; synthesized eventId is stable |
 | Produce/consume λ | vitest + `aws-sdk-client-mock` | multipart golden files; 4 MB boundary → 413 wording; duplicate → single Kafka record; token roles |
+| Uploads λ + produce by reference | vitest; links signed offline with the real presigner | link signed for one key, exact length and content type, with no checksum parameter; caps per type; staged upload copied then deleted; a file at the final key is kept and any staged copy deleted, for a retry after the copy and against a later upload; `409 upload_missing` before the ledger put; a key for another event → 400 with no S3 call |
 | Kafka path | **testcontainers (Redpanda)** | produce→consume round-trip; **duplicate-delivery test for every consumer** (at-least-once is a promise the tests must cash); DLT routing on poison message |
 | graph-writer | integration vs an ephemeral Neo4j testcontainer (`WOS_GRAPH_URI` optionally points a run at an external graph — `test-` tripId prefix + teardown) | fast path; **property-based splice test**: N events, random insertion order → NEXT and TRACK chains ≡ sorted order, FIRST correct, AT re-anchored; Day bucketing across tz boundaries; Neptune openCypher dialect assertions |
 | Scrubbing | vitest + `exiftool` in CI | zone interior/boundary/exterior points; retroactive zone applies to pre-zone fixes; published asset has zero GPS EXIF (shell out to exiftool and assert) |
-| Bot | vitest, mocked Anthropic | trigger parsing; loop guard; image downscale path; interview gap-finder on a fixture trip |
+| Bot | vitest, mocked Anthropic | trigger parsing; loop guard; image downscale path; interview gap-finder on a fixture trip; a failed sign-in check reserves no reply slot, nor do the retries of a job whose token renewal was refused |
 | MCP | integration | read-only denylist + IAM rejection; LIMIT injection; privacy filter inside `query_graph` rows |
 | Flink | JUnit + MiniCluster harness | late-batch stay correctness within watermark bound; window boundaries; savepoint→restore idempotency |
 | Web | vitest + testing-library; Playwright vs fixtures | **brush-link invariant**: all five `activeIndex` writers converge, no drift after 100 random interactions; live follow→detach→rejoin; deep-link restore |
 | Swift | XCTest (logic extracted into pure types) | batch flush policy (60 s / 20 fixes / on-capture); zone filter; envelope builder; TripManager lifecycle; trip lifecycle (ending stops tracking, markers follow the last fixes, marker places, §4.11); capture-location policy (reuse ≤ 60 s fix / 5 s one-shot bound / zone-omit / no-clobber merge, §4.10) |
-| E2E smoke | `npm run smoke` post-deploy in Actions | POST fixture event → poll ledger until BOTH `archived` AND `graphed` (asserts the archive path end-to-end) → assert node via MCP `get_event` → clean up **all** of its writes: ledger row + graph node + S3 archive object |
+| E2E smoke | `npm run smoke` post-deploy in Actions | POST fixture event → poll ledger until BOTH `archived` AND `graphed` (asserts the archive path end-to-end) → assert node via MCP `get_event` → PUT 16 bytes to S3 through a `/v1/uploads` link → re-POST the event naming the upload (`duplicate:true`, file copied to `assets/`) → `409 upload_missing` for an upload nobody made → clean up the ledger row + graph node + S3 archive object. The only test of the presigned link and the copy against real S3; each run leaves the 16-byte file under `assets/` |
 
 ---
 
@@ -822,6 +845,7 @@ Snowflake is neither a graph nor a bus, so it can't replace Aura or Kafka here. 
 | Flow | Rate | Monthly reality |
 |---|---|---|
 | Phone → API GW (ingest) | inbound to AWS: free | $0 |
+| Phone → S3 (presigned uploads, files over 4 MB) | inbound to AWS: free; PUT and COPY requests $0.005 per 1,000 | $0 |
 | produce λ → Confluent (~1–2 GB/mo active) | AWS DTO $0.09/GB worst case (public path; less if same-region AWS-hosted) + Confluent's per-GB write | well under $1 |
 | Confluent → λ ESMs (3 groups, ~3–6 GB/mo) | inbound to AWS free; Confluent bills its own per-GB egress | ~$0.10–0.30 |
 | λ ↔ Aura (KB-scale queries; transfer bundled in Aura's price; instance on AWS us-east-1) | ~free | ~$0 |
@@ -829,7 +853,7 @@ Snowflake is neither a graph nor a bus, so it can't replace Aura or Kafka here. 
 | **S3 presigned → agents (MCP `get_event` images)** | standard DTO $0.09/GB after the account's free 100 GB | **the one real leak at viral scale** (~1,000 agents × 10 images × 1.5 MB ≈ 15 GB ≈ $1.35). FinOps action: switch attachment links to **CloudFront signed URLs** so this rides the free tier — promoted from backlog to do-when-convenient. |
 | OpenFreeMap tiles → browsers | their bill | $0 (be a good citizen — donate) |
 
-Rule of thumb: at KB envelopes and ≤ 2 MB compressed photos, transfer is noise. The design only springs a leak if full-resolution video enters the pipeline — which D-1 keeps out of scope.
+Rule of thumb: at KB envelopes and ≤ 2 MB compressed photos, transfer is noise. Video arrives through upload links at up to 250 MB a file. Inbound transfer is free and the stored bytes cost $0.023/GB-month, kept for good, so 10 GB of clips is about $0.23 a month. A stored video leaves AWS through one path, the owner-only presigned link from MCP `get_event`: about 2 cents for a 200 MB file once the month's free 100 GB is spent.
 
 CloudFront invalidations: trip takedown (§5.6 `DELETE /v1/trips/{tripId}`) issues **one wildcard path** (`/trips/<id>/*`) per takedown — the first 1,000 invalidation paths/month are free and a wildcard counts as one path, so this is $0 at personal scale; per-object paths would bill $0.005 each, which is why the handler never enumerates keys into the invalidation.
 
@@ -854,7 +878,7 @@ CloudFront invalidations: trip takedown (§5.6 `DELETE /v1/trips/{tripId}`) issu
 
 ### 16.8 Security
 
-32-byte random tokens stored as SHA-256 hashes in SSM; owner vs friend roles; friends reach only the MCP λ; graph creds (Aura) or IAM auth (Neptune) per D-3; buckets private behind CloudFront OAC; Anthropic + Confluent + Aura credentials in Secrets Manager; no secrets in repo or CDK context; GitHub deploys via OIDC only (routine deploys are a manual `workflow_dispatch` of the `*-deploy.yml` workflow against main — CI on merge only runs tests, not deploys; first deploy / break-glass is the `just bootstrap-*` recipes). Ops commands: `just live-up | live-down | replay | publish --trip | mint-token | cost-report | flash`. One structured JSON logger in `services/shared`.
+32-byte random tokens stored as SHA-256 hashes in SSM; owner vs friend roles; friends reach only the MCP λ; graph creds (Aura) or IAM auth (Neptune) per D-3; buckets private behind CloudFront OAC; Confluent + Aura credentials in Secrets Manager; the responder reaches Anthropic as its IAM role through workload identity federation (the rule, organization, service account and workspace IDs are CDK context and grant nothing); no secrets in repo or CDK context; GitHub deploys via OIDC only (routine deploys are a manual `workflow_dispatch` of the `*-deploy.yml` workflow against main — CI on merge only runs tests, not deploys; first deploy / break-glass is the `just bootstrap-*` recipes). Ops commands: `just live-up | live-down | replay | publish --trip | mint-token | cost-report | flash`. One structured JSON logger in `services/shared`.
 
 ---
 
