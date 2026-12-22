@@ -37,7 +37,7 @@ export interface TripLoadErrorProps {
  *   with many photos can still be publishing, and Lambda retries a failed
  *   publisher run twice. Re-publish stays, to send the publish again. A
  *   refused Re-publish shows the API's error in the status line until the
- *   next press.
+ *   next press, or until the wait from an earlier accepted Re-publish ends.
  *
  * The screen reads the same for a hidden trip as for one that does not
  * exist, so it tells a visitor nothing about the trip. Unpublish stays on
