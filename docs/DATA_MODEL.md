@@ -307,7 +307,7 @@ Captures stay editable. An edit and a delete are new events that name the old on
 ```
 
 1. The API merges each into a ledger row for its target, then sends it to Kafka.
-2. The live-publisher rebuilds the page at once from the graph and those rows. A deleted photo also leaves the blog bucket and the CloudFront cache.
+2. The live-publisher rebuilds the page at once from the graph and those rows. A deleted photo or voice note also leaves the blog bucket and the CloudFront cache.
 3. The graph-writer changes the caption on the photo's node. It removes the note's node and links its neighbours to each other.
 4. The archiver stores both events. The original note and photo stay in the private archive, and a replay ends with the same result.
 
@@ -326,7 +326,7 @@ Unless noted, the producer is the iOS app, and the archiver, graph-writer and li
 | `location_stream` | `:Location` | no | A fix from continuous tracking. Main input of the Flink job |
 | `photo` | `:Photo` | yes | Published as re-encoded JPEGs |
 | `video` | `:Video` | no | Up to 250 MB. A file over 4 MB arrives through an upload link |
-| `audio` | `:Audio` | yes, text only | Voice memo, with an optional transcript in `text` |
+| `audio` | `:Audio` | yes | Voice note. The caption is in `text` and the app's transcript in `meta.transcript`, which the graph keeps as `transcript`. Published with both and a cleaned copy of the recording |
 | `sensor_snapshot` | `:Sensor` | no | |
 | `bluetooth` | `:Bluetooth` | no | |
 | `llm_exchange` | `:Llm` | no | On-device AI chat. Kept off pages because it is private thinking; readable through MCP |
@@ -352,7 +352,7 @@ Adding a type to the published list exposes it on every existing trip at its nex
 |---|---|
 | `:Trip` | `tripId`, `name`, `startedAt`, `endedAt`, `summary`, `tz`, `status` |
 | `:Day` | `key` (`<tripId>#<date>`), `date`, `tz` |
-| `:Event` | `eventId`, `type`, `createdAt`, `t` (epoch ms), `seq`, `text`, `streamSessionId`, `lat`, `lon`, `alt`, `hAcc`, `s3Key`, `mime`, `durationMin`, `endT` (end of a stay, epoch ms), `activityType`, `gapStart`, `gapEnd` |
+| `:Event` | `eventId`, `type`, `createdAt`, `t` (epoch ms), `seq`, `text`, `streamSessionId`, `lat`, `lon`, `alt`, `hAcc`, `s3Key`, `mime`, `durationMin`, `endT` (end of a stay, epoch ms), `activityType`, `gapStart`, `gapEnd`, `transcript` (voice notes and videos) |
 
 Every event node has `:Event`, the label from the table above, and any of these:
 
@@ -428,9 +428,10 @@ The index `gsi1` has two uses:
 | `trips/<tripId>/data.json` | Trip, route, stays, events | 30 seconds |
 | `trips/<tripId>/live.json` | Status, latest event, statistics | not cached |
 | `trips/<tripId>/assets/<eventId>.jpg`, `.thumb.jpg` | Photos | 1 year |
+| `trips/<tripId>/assets/<eventId>.m4a` | Voice notes | 1 year |
 | `trips/index.json` | Id, name, dates, status and latest event time of every visible trip | 30 seconds |
 | `atlas/data.json` | The homepage map: each trip's route in at most 100 points, plus events outside any trip | 30 seconds |
-| `atlas/assets/` | Photos of events outside any trip | 1 year |
+| `atlas/assets/` | Photos and voice notes of events outside any trip | 1 year |
 
 - Coordinates are `[longitude, latitude]`, rounded to six decimals.
 - A trip that never ended keeps the status `live`. The viewer stops showing it as live six hours after `lastEventAt`.
@@ -460,7 +461,8 @@ A zone is a circle, an optional polygon that replaces the circle, and an optiona
 |---|---|
 | Coordinates in zones | The phone at capture, the publishers before simplifying the route, every MCP result, and the bot's context |
 | Photo metadata | Removed by re-encoding on publish |
-| Video and audio files | Keep their embedded metadata, so MCP links to them only for the owner |
+| Voice note metadata | Removed on publish by copying the recording into a new file without tags, timed metadata or dates |
+| Original video and audio files | Keep their embedded metadata, so MCP links to them only for the owner |
 | Device metadata (`meta.device`) | Kept in Kafka and S3 only. Graph properties come from an allowlist, and page schemas reject unknown keys |
 | Deleted events | The ledger's `REV#` rows, read on every publish, and removal from the graph, which MCP reads. Stays around a deleted event with coordinates go with it |
 | Hidden trips | `visibility: "hidden"` on the trip's ledger row. Publishers refuse to write the trip, and MCP behaves as if it did not exist |
