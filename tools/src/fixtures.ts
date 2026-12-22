@@ -1,19 +1,21 @@
 /**
  * tools/src/fixtures.ts — deterministic fixture trips for the web viewer (PRD §9).
  *
- * Emits `web/public/fixtures/{sf-archived,sf-live}/{data.json,live.json}` and an
- * index.json, in the exact publisher output shape of PRD §9.2/§9.3,
- * so the frontend builds and tests fully offline.
+ * Emits `web/public/fixtures/{sf-archived,sf-live}/{data.json,live.json}`, one
+ * photo under `sf-archived/assets/` and an index.json, in the exact publisher
+ * output shape of PRD §9.2/§9.3, so the frontend builds and tests fully offline.
  *
  * Run:  npx tsx tools/src/fixtures.ts
  *
  * Output is byte-identical on every run: seeded PRNG (mulberry32), fixed base
- * dates, deterministic ids via sha256-derived UUIDs from @wos/shared.
+ * dates, deterministic ids via sha256-derived UUIDs from @wos/shared, and a
+ * photo computed pixel by pixel.
  */
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { haversineMeters, uuidFromSha256 } from '@wos/shared'
+import sharp from 'sharp'
 
 const OUT_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', 'web', 'public', 'fixtures')
 
@@ -35,6 +37,12 @@ interface ContentEventSpec {
   text: string
   /** This event is an `@bot` ask; `reply` is the bot_reply that follows it. */
   reply?: string
+  /**
+   * Photos only. The picture is written under `assets/` and the event gets
+   * paths relative to the trip directory, as the publisher writes them. Other
+   * photos are picsum.photos URLs.
+   */
+  local?: boolean
 }
 
 interface TripSpec {
@@ -80,7 +88,7 @@ function mulberry32(seed: number): () => number {
 const round6 = (x: number): number => Math.round(x * 1e6) / 1e6
 const iso = (ms: number): string => new Date(ms).toISOString()
 
-/** Photo assets are picsum.photos URLs — seeded, so reruns emit identical URLs. */
+/** A photo hosted by picsum.photos — seeded, so reruns emit identical URLs. */
 function photoAsset(slug: string, n: number): PublishedEvent['asset'] {
   const shapes = [
     { w: 1600, h: 1200, tw: 320, th: 240 },
@@ -95,6 +103,82 @@ function photoAsset(slug: string, n: number): PublishedEvent['asset'] {
     w: s.w,
     h: s.h,
   }
+}
+
+/** Pixel sizes of a local photo: the picture and its thumbnail. */
+const LOCAL_PHOTO = { w: 600, h: 400, tw: 320, th: 213 } as const
+
+/** A photo in the trip's `assets/` folder, at the paths the publisher gives one. */
+function localAsset(eventId: string): NonNullable<PublishedEvent['asset']> {
+  return {
+    src: `assets/${eventId}.jpg`,
+    thumb: `assets/${eventId}.thumb.jpg`,
+    w: LOCAL_PHOTO.w,
+    h: LOCAL_PHOTO.h,
+  }
+}
+
+type Rgb = [number, number, number]
+
+/** A street canyon at golden hour, as raw RGB pixels. */
+function drawStreetCanyon(w: number, h: number): Buffer {
+  const horizon = 0.64
+  const skyTop: Rgb = [38, 52, 96]
+  const skyLow: Rgb = [247, 166, 92]
+  const sun: Rgb = [255, 226, 160]
+  const wallNear: Rgb = [30, 26, 32]
+  const wallFar: Rgb = [120, 82, 70]
+  const street: Rgb = [44, 39, 38]
+  // extra height of each building block, as a fraction of the frame
+  const roofs = [0, 0.1, 0.02, 0.16, 0.06, 0.2, 0.04, 0.12]
+  const mix = (a: Rgb, b: Rgb, t: number): Rgb => [
+    a[0] + (b[0] - a[0]) * t,
+    a[1] + (b[1] - a[1]) * t,
+    a[2] + (b[2] - a[2]) * t,
+  ]
+
+  const pixels = Buffer.alloc(w * h * 3)
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const u = (x + 0.5) / w
+      const v = (y + 0.5) / h
+      // 0 at the vanishing point, 1 at the left and right edges of the frame
+      const d = Math.abs(u - 0.5) * 2
+      const near = Math.max(0, (d - 0.1) / 0.9)
+      const glow = Math.exp(-3 * (((u - 0.5) * 2.4) ** 2 + ((v - horizon) * 3.2) ** 2))
+      const block = Math.min(roofs.length - 1, Math.floor(near * roofs.length))
+      const extra = roofs[(block + (u < 0.5 ? 0 : 3)) % roofs.length]!
+      const roof = horizon - (horizon - 0.03 + extra) * near
+      const base = horizon + (1 - horizon) * near
+      let color: Rgb
+      if (near > 0 && v > roof && v < base) {
+        color = mix(wallFar, wallNear, near)
+        // the edge of each block that faces the sun
+        if (near * roofs.length - block < 0.12) color = mix(color, sun, 0.18 * (1 - near))
+      } else if (v >= horizon) {
+        const depth = (v - horizon) / (1 - horizon)
+        color = mix(mix(street, skyLow, 0.35 * (1 - depth)), sun, 0.5 * glow)
+        // the sun's reflection down the middle of the street
+        if (d < 0.05 + 0.1 * depth) color = mix(color, sun, 0.33 - 0.25 * depth)
+      } else {
+        color = mix(mix(skyTop, skyLow, (v / horizon) ** 1.6), sun, glow)
+      }
+      pixels.set(color.map(Math.round), (y * w + x) * 3)
+    }
+  }
+  return pixels
+}
+
+/** Writes a local photo and its thumbnail under `<tripDir>/assets/`. */
+async function writeLocalPhoto(tripDir: string, eventId: string): Promise<void> {
+  const jpeg = (w: number, h: number): Promise<Buffer> =>
+    sharp(drawStreetCanyon(w, h), { raw: { width: w, height: h, channels: 3 } })
+      .jpeg({ quality: 80 })
+      .toBuffer()
+  const asset = localAsset(eventId)
+  mkdirSync(join(tripDir, 'assets'), { recursive: true })
+  writeFileSync(join(tripDir, asset.src), await jpeg(LOCAL_PHOTO.w, LOCAL_PHOTO.h))
+  writeFileSync(join(tripDir, asset.thumb), await jpeg(LOCAL_PHOTO.tw, LOCAL_PHOTO.th))
 }
 
 interface Track {
@@ -154,7 +238,13 @@ function buildTrack(spec: TripSpec, rng: () => number): Track {
   return { fixes, stays, meters: total }
 }
 
-function generateTrip(spec: TripSpec): { data: unknown; live: unknown; summaryLine: string } {
+function generateTrip(spec: TripSpec): {
+  data: unknown
+  live: unknown
+  /** Events whose photo `writeLocalPhoto` has to write. */
+  localPhotoIds: string[]
+  summaryLine: string
+} {
   const rng = mulberry32(spec.seed)
   const track = buildTrack(spec, rng)
   const idOf = (name: string) => uuidFromSha256(`wos-fixture:${spec.slug}:${name}`)
@@ -174,17 +264,25 @@ function generateTrip(spec: TripSpec): { data: unknown; live: unknown; summaryLi
   })
 
   let photoN = 0
+  const localPhotoIds: string[] = []
   spec.events.forEach((es, i) => {
     const fx = fixAt(es.frac)
     const t = fx.t + 30_000
     const id = idOf(`ev${i}:${es.type}`)
+    let asset: PublishedEvent['asset'] = null
+    if (es.type === 'photo') {
+      // every photo takes a number, so the picsum URLs hold when one photo becomes local
+      const hosted = photoAsset(spec.slug, photoN++)
+      asset = es.local ? localAsset(id) : hosted
+      if (es.local) localPhotoIds.push(id)
+    }
     events.push({
       id,
       type: es.type,
       t: iso(t),
       text: es.text,
       coords: fx.c,
-      asset: es.type === 'photo' ? photoAsset(spec.slug, photoN++) : null,
+      asset,
       replyTo: null,
     })
     if (es.reply) {
@@ -253,7 +351,7 @@ function generateTrip(spec: TripSpec): { data: unknown; live: unknown; summaryLi
     stats,
   }
   const summaryLine = `${spec.slug}: ${track.fixes.length} fixes · ${events.length} events · ${track.stays.length} stays · ${stats.km} km · ${stats.days} day(s)`
-  return { data, live, summaryLine }
+  return { data, live, localPhotoIds, summaryLine }
 }
 
 // ---------------------------------------------------------------------------
@@ -319,7 +417,7 @@ const ARCHIVED: TripSpec = {
     { frac: 0.46, type: 'note', text: 'Ferry Building: paid $9 for a coffee. Zero regrets, would be fleeced again.' },
     { frac: 0.53, type: 'photo', text: 'Pier 7 — wooden deck, old lamps, pelicans running the place.' },
     { frac: 0.62, type: 'note', text: 'Walking Market inbound; every third storefront is a bank or a boba shop.' },
-    { frac: 0.72, type: 'photo', text: 'Market Street canyon at golden hour.' },
+    { frac: 0.72, type: 'photo', text: 'Market Street canyon at golden hour.', local: true },
     { frac: 0.82, type: 'note', text: 'Feet have filed a formal complaint. Overruled.' },
     { frac: 0.9, type: 'photo', text: 'Powell Street detour: one man, forty pigeons, complete authority.' },
     { frac: 0.97, type: 'note', text: 'Yerba Buena grass nap achieved. Ten minutes, life-changing.' },
@@ -376,17 +474,18 @@ const LIVE: TripSpec = {
 
 // ---------------------------------------------------------------------------
 
-function main(): void {
+async function main(): Promise<void> {
   const trips = [ARCHIVED, LIVE]
   const index: { path: string; name: string; status: string }[] = []
   const lines: string[] = []
 
   for (const spec of trips) {
-    const { data, live, summaryLine } = generateTrip(spec)
+    const { data, live, localPhotoIds, summaryLine } = generateTrip(spec)
     const dir = join(OUT_DIR, spec.slug)
     mkdirSync(dir, { recursive: true })
     writeFileSync(join(dir, 'data.json'), JSON.stringify(data, null, 2) + '\n')
     writeFileSync(join(dir, 'live.json'), JSON.stringify(live, null, 2) + '\n')
+    for (const id of localPhotoIds) await writeLocalPhoto(dir, id)
     index.push({ path: `fixtures/${spec.slug}`, name: spec.name, status: spec.status })
     lines.push(summaryLine)
   }
@@ -397,4 +496,4 @@ function main(): void {
   for (const l of lines) console.log(`  ${l}`)
 }
 
-main()
+await main()

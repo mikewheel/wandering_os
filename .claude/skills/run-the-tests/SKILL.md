@@ -27,3 +27,4 @@ When several simulators share a name, use `-destination 'platform=iOS Simulator,
 - `exiftool` (`brew install exiftool`) runs the photo-metadata tests in services/publisher and tools.
 - Coverage thresholds apply only with `--coverage`. Four files need every branch covered: shared/envelope.ts, mcp/scrub.ts, publisher/scrub.ts and graph-writer/labels.ts.
 - The first Docker run downloads images and can take several minutes.
+- Playwright serves the viewer build on port 4173 and reuses a server already listening there. Set `WOS_E2E_PORT` to run the suite from two checkouts at once.

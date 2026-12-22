@@ -8,6 +8,16 @@ import { defineConfig } from '@playwright/test'
 export const TEST_FILES = /\.(spec|test)\.[cm]?[jt]sx?$/
 
 /**
+ * Preview port. Playwright reuses a server already listening on it, so a
+ * second checkout on the same machine sets WOS_E2E_PORT to test its own build.
+ */
+const port = Number(process.env.WOS_E2E_PORT || 4173)
+if (!Number.isInteger(port) || port < 1 || port > 65535) {
+  throw new Error(`WOS_E2E_PORT must be a port number, got "${process.env.WOS_E2E_PORT}"`)
+}
+const origin = `http://127.0.0.1:${port}`
+
+/**
  * E2E against `vite preview` + the committed fixtures (PRD §15, web row).
  * Chromium only; `--enable-unsafe-swiftshader` keeps MapLibre's WebGL alive
  * in headless CI.
@@ -20,13 +30,13 @@ export default defineConfig({
   retries: process.env.CI ? 1 : 0,
   reporter: process.env.CI ? 'line' : 'list',
   use: {
-    baseURL: 'http://127.0.0.1:4173',
+    baseURL: origin,
     launchOptions: { args: ['--enable-unsafe-swiftshader'] },
   },
   projects: [{ name: 'chromium', use: { browserName: 'chromium' } }],
   webServer: {
-    command: 'npm run build && npm run preview -- --host 127.0.0.1 --port 4173 --strictPort',
-    url: 'http://127.0.0.1:4173',
+    command: `npm run build && npm run preview -- --host 127.0.0.1 --port ${port} --strictPort`,
+    url: origin,
     reuseExistingServer: !process.env.CI,
     timeout: 180_000,
   },

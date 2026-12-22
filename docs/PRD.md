@@ -469,7 +469,7 @@ Trigger only via graph-writer; never on `bot_reply`; 30 replies/day (SSM); conte
 
 ## 9. WB-6 — Viewer + live publishing
 
-*Flight-friendly: `tools/fixtures.ts` emits a fake trip `data.json` + `live.json` (200-fix SF walk, 15 content events, picsum images) so the frontend builds fully offline.*
+*Flight-friendly: `tools/fixtures.ts` emits a fake trip `data.json` + `live.json` (200-fix SF walk, 15 content events, picsum images plus one committed photo at a trip-relative path) so the frontend builds fully offline.*
 
 ### 9.1 Stack
 Vite + React + TS in `web/`; **MapLibre GL JS** with the OpenFreeMap `liberty` style (`https://tiles.openfreemap.org/styles/liberty` — no key; style URL config-swappable, OSM raster fallback). The map pane ships visible zoom buttons (`NavigationControl`, compass shown, pitch visualization off) and a small basemap switcher over the keyless OpenFreeMap-hosted styles (liberty · bright · positron · dark · fiord) plus the OSM raster fallback; the choice persists in `localStorage["wos.mapStyle"]`, with an explicit `?style=` / `VITE_MAP_STYLE` override winning over it. The liberty style's `building-3d` fill-extrusion layer is removed on every `style.load` (so the fix survives style swaps) — flat rooftops read better on the dark page. Hosted from `WosWebStack` at `/trips/<slug>/`. Claude Code: apply the frontend-design skill — dark, editorial, map-forward; not a component-library default.
@@ -487,6 +487,8 @@ Pull from the graph (AuraDB by default, D-3; S3+ledger fallback so publishing ne
   "events": [{"id","type":"photo","t","text","coords":[lon,lat],
               "asset":{"src","thumb","w","h"},"replyTo":null}, …] }
 ```
+
+`asset.src` and `asset.thumb` are paths relative to the trip's directory (`assets/<eventId>.jpg`). The viewer resolves them against that directory as it fetches `data.json` (`web/src/lib/media.ts`), so a photo loads at `/trips/<id>/` and at `/?trip=trips/<id>`.
 
 `events` = content events (note/photo/audio/workout/bot_reply/markers, where markers now include `trip_pause`/`trip_resume`); raw Geo ticks, sensor, bluetooth excluded; every content event gets coords from itself or its `AT` Geo. **`llm_exchange` is deliberately excluded** (decision, JULY4 report S7): notes to the on-device LLM are internal deliberation, owner-context only — adding a type to the whitelist retroactively exposes it on every republish, so treat additions as privacy decisions.
 

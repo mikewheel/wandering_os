@@ -11,7 +11,7 @@ From the repo root, after `npm ci`:
 | All TypeScript | `npm test --workspaces --if-present` | Docker and exiftool for full coverage |
 | One workspace | `npm test --workspace services/<name>` (or `infra`, `tools`, `web`) | See [Optional tools](#optional-tools) |
 | Type check | `npm run typecheck` | |
-| Viewer end to end | `npm run test:e2e --workspace web` | Chromium: `cd web && npx playwright install --with-deps chromium` |
+| Viewer end to end | `npm run test:e2e --workspace web` | Chromium: `cd web && npx playwright install --with-deps chromium`. Port 4173, or the port in `WOS_E2E_PORT` |
 | Flink | `flink/gradlew -p flink test` | Java 17 |
 | iOS app | See below | Xcode with the iOS 26 SDK |
 
