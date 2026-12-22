@@ -634,6 +634,43 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('MCP tools against a se
     }
   })
 
+  it('a friend server built without the list of trips friends may see withholds every trip', async () => {
+    // where_at and graph://stats filter trips in their own queries, here with
+    // an empty list. The owner's answers show what the friend's leave out.
+    const friendServer = createWosMcpServer({
+      graph: harness.graph,
+      zones: { load: async () => [ZONE] },
+      hiddenTrips: { load: async () => new Set<string>() },
+      presign: async (s3Key) => `https://assets.test/${s3Key}`,
+      role: 'friend',
+    })
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
+    await friendServer.connect(serverTransport)
+    const friend = new Client({ name: 'int-test-friend-without-list', version: '0.0.0' })
+    await friend.connect(clientTransport)
+    const seeded = new Set<string>(Object.values(E))
+    type WhereAt = { nearestFix: { eventId: string } | null; nearbyEvents: { eventId: string }[] }
+    try {
+      expect(((await call('list_trips', {}, friend)) as { trips: unknown[] }).trips).toEqual([])
+
+      const asOwner = (await call('where_at', { iso_time: at(120) }, ownerClient)) as WhereAt
+      expect(seeded.has(asOwner.nearestFix?.eventId ?? '')).toBe(true)
+      const asFriend = (await call('where_at', { iso_time: at(120) }, friend)) as WhereAt
+      expect(seeded.has(asFriend.nearestFix?.eventId ?? '')).toBe(false)
+      expect(asFriend.nearbyEvents.filter((event) => seeded.has(event.eventId))).toEqual([])
+
+      const ownerStats = await readStats(ownerClient)
+      expect(ownerStats.nodes.map((row) => row.label)).toContain('Trip')
+      expect(ownerStats.edges.map((row) => row.type)).toContain('INCLUDES')
+      const friendStats = await readStats(friend)
+      expect(friendStats.nodes.map((row) => row.label)).not.toContain('Trip')
+      expect(friendStats.edges.map((row) => row.type)).not.toContain('INCLUDES')
+    } finally {
+      await friend.close()
+      await friendServer.close()
+    }
+  })
+
   it.each([
     { trip: 'a held trip', reason: 'held' as const, base: 9220 },
     { trip: 'a held trip the ledger scan has no row for yet', reason: undefined, base: 9230 },

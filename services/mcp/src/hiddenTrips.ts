@@ -20,7 +20,8 @@ export interface HiddenTripSource {
    * Friends and anonymous callers: the only trips they may see, those whose
    * STATE row the cached scan shows as visible. A trip outside the set, such
    * as one whose row the scan does not have yet, is withheld. Absent for the
-   * owner.
+   * owner. `createWosMcpServer` treats it as empty for any other role, an
+   * absent role included, so a source without it withholds every trip.
    */
   visible?(): Promise<Set<string>>
 }
