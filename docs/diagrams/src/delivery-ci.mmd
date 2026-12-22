@@ -1,5 +1,5 @@
 %%{init: {"flowchart": {"defaultRenderer": "elk", "curve": "stepAfter"}} }%%
-%% Twin of Lucid "WOS Delivery Paths" page 1 (delivery-ci) — v2, redrawn for the #48 CI/deploy split.
+%% Twin of Lucid "WOS Delivery Paths (v2)" page 1 (delivery-ci), document e2bc2bfc-ae1f-4fb7-91f2-8f81b3a74485.
 %% Panel 1: automatic CI on every PR/push (tests only). Amber strip = MERGE IS NOT DEPLOY boundary.
 %% Panel 2: manual workflow_dispatch deploys via OIDC role wos-github-deploy to per-workflow AWS targets.
 %% confluent-deploy also plans on a push to main, keeps its Terraform state in S3 through the role,
