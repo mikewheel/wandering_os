@@ -1,18 +1,19 @@
 import Foundation
 import Observation
 
-/// Learns from `GET /v1/trips/{tripId}` what the owner did to the active trip
-/// on the website, and applies it on the phone. It asks when the app becomes
-/// active, when the Blog tab opens and on the tab's pull to refresh.
+/// Learns from `GET /v1/trips/{tripId}` what the owner did to a trip on the
+/// website, and applies it on the phone. It asks about the active trip when
+/// the app becomes active, when the Blog tab opens and on the tab's pull to
+/// refresh, and about past trips when the Outbox opens.
 ///
-/// - **Released** (PRD §9.3): an answer with `holdReleasedAt` releases a trip
-///   held until its end, so the Blog tab opens the trip's page and the badge
-///   reads LIVE. `withheld` alone decides nothing: a held trip that the owner
-///   also hid reads `hidden` and is still held.
-/// - **Deleted** (HTTP 410, PRD §3.2): recording stops as an end on this phone
-///   stops it, without `trip_end` or a summary. The trip's unsent events stay
-///   on the phone, the producer no longer sends them, and the owner is told
-///   once.
+/// - **Released** (PRD §9.3): an answer with `holdReleasedAt` releases an
+///   active trip held until its end, so the Blog tab opens the trip's page and
+///   the badge reads LIVE. `withheld` alone decides nothing: a held trip that
+///   the owner also hid reads `hidden` and is still held.
+/// - **Deleted** (HTTP 410, PRD §3.2): the trip is marked deleted, and the
+///   producer sends none of its unsent events. An active trip also stops
+///   recording as an end on this phone stops it, without `trip_end` or a
+///   summary, and the owner is told once.
 ///
 /// Any other answer, a failure or no network changes nothing.
 @MainActor
@@ -30,6 +31,8 @@ final class TripStateService {
     @ObservationIgnored private let now: () -> Date
     /// The check of the active trip under way, which a second caller waits for.
     @ObservationIgnored private var activeCheck: Task<Void, Never>?
+    /// Past trips asked about since launch.
+    @ObservationIgnored private var askedPastTrips: Set<UUID> = []
 
     init(trips: TripManager, client: any TripStateFetching, tracking: any TripTracking,
          producer: EventProducer, defaults: UserDefaults = .standard, now: @escaping () -> Date = Date.init) {
@@ -52,6 +55,24 @@ final class TripStateService {
         }
         activeCheck = task
         await task.value
+    }
+
+    /// Asks once per launch about each of these trips, except the active
+    /// trip and trips already known to be deleted, and marks the ones the
+    /// server reports deleted. The Outbox calls it with the trips its events
+    /// name.
+    func checkPastTrips(_ tripIds: Set<UUID>) async {
+        let unasked = tripIds.subtracting(askedPastTrips)
+            .filter { $0 != trips.activeTrip?.id && !trips.isDeleted($0) }
+            .sorted { $0.uuidString < $1.uuidString }
+        guard !unasked.isEmpty else { return }
+        askedPastTrips.formUnion(unasked)
+        // A task of its own, so that leaving the Outbox does not cancel the requests.
+        await Task {
+            for tripId in unasked {
+                if case .deleted? = try? await client.state(of: tripId) { tripDeleted(tripId) }
+            }
+        }.value
     }
 
     /// The owner has seen the oldest notice.

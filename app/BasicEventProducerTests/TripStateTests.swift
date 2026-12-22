@@ -362,6 +362,65 @@ final class TripStateServiceTests: XCTestCase {
         XCTAssertEqual(tracking.stops, 0, "the end on this phone handled tracking")
         XCTAssertEqual(service.unannouncedDeletions, [])
     }
+
+    // MARK: Past trips, from the Outbox
+
+    private func pastTrip(named name: String) -> TripRecord {
+        let trip = trips.startTrip(named: name)
+        trips.endTrip()
+        return trip
+    }
+
+    func testEachPastTripIsAskedAboutOncePerLaunch() async {
+        let kyoto = pastTrip(named: "Kyoto")
+        let osaka = pastTrip(named: "Osaka")
+        let fromEventsOnly = UUID()
+        server.answers[kyoto.id] = .success(.deleted)
+        server.answers[osaka.id] = .success(found(withheld: nil, holdReleasedAt: nil, of: osaka))
+        server.answers[fromEventsOnly] = .success(.deleted)
+        let service = makeService()
+
+        await service.checkPastTrips([kyoto.id, osaka.id, fromEventsOnly])
+        await service.checkPastTrips([kyoto.id, osaka.id, fromEventsOnly])
+
+        XCTAssertEqual(server.asked.count, 3)
+        XCTAssertEqual(Set(server.asked), [kyoto.id, osaka.id, fromEventsOnly])
+        XCTAssertEqual(trips.deletedTripIDs, [kyoto.id, fromEventsOnly])
+        XCTAssertEqual(service.unannouncedDeletions, [], "only the active trip's deletion is announced")
+
+        await makeService().checkPastTrips([kyoto.id, osaka.id])
+        XCTAssertEqual(server.asked.suffix(1), [osaka.id], "the next launch asks again, except about deleted trips")
+    }
+
+    func testTheActiveTripIsLeftToItsOwnCheck() async {
+        let trip = trips.startTrip(named: "Kyoto")
+        server.answers[trip.id] = .success(.deleted)
+        await makeService().checkPastTrips([trip.id])
+        XCTAssertTrue(server.asked.isEmpty)
+        XCTAssertEqual(trips.activeTrip?.id, trip.id)
+    }
+
+    func testAFailureOrAnUnknownPastTripChangesNothing() async {
+        let kyoto = pastTrip(named: "Kyoto")
+        let osaka = pastTrip(named: "Osaka")
+        let nara = pastTrip(named: "Nara")
+        server.answers[kyoto.id] = .failure(URLError(.notConnectedToInternet))
+        server.answers[osaka.id] = .success(.unknown)
+        server.answers[nara.id] = .failure(TripStateError.http(401, "missing or invalid bearer token"))
+        await makeService().checkPastTrips([kyoto.id, osaka.id, nara.id])
+        XCTAssertEqual(server.asked.count, 3)
+        XCTAssertEqual(trips.deletedTripIDs, [])
+    }
+
+    func testADeletedPastTripsEventsAreNotSent() async {
+        let trip = pastTrip(named: "Kyoto")
+        let note = store.create(type: .note, text: "Lunch", trip: .fixed(trip.id))
+        server.answers[trip.id] = .success(.deleted)
+        await makeService().checkPastTrips([trip.id])
+        await producer.flushPending()
+        XCTAssertEqual(sentTypes, [])
+        XCTAssertEqual(note.status, .pending)
+    }
 }
 
 /// Answers `TripStateFetching` from a table, and records what it was asked.

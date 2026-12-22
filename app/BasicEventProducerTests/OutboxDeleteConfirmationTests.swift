@@ -93,4 +93,32 @@ final class OutboxDeleteConfirmationTests: XCTestCase {
         XCTAssertEqual(confirm.title, "Discard this change?")
         XCTAssertEqual(confirm.removeLabel, "Discard change")
     }
+
+    // MARK: A trip deleted on another device
+
+    func testADeletedTripsEventsCanOnlyBeRemovedFromThePhone() {
+        let confirm = OutboxDeleteConfirmation(events: [event(.sent, type: .photo), event(.failed, type: .note)],
+                                               tripDeleted: true)
+        XCTAssertEqual(confirm.subject, .deletedTrip)
+        XCTAssertFalse(confirm.offersDeleteEverywhere)
+        XCTAssertEqual(confirm.title, "Delete 2 events?")
+        XCTAssertEqual(confirm.removeLabel, "Remove from this phone")
+        XCTAssertEqual(confirm.message, """
+        This trip was deleted on another device, and its page is gone.
+
+        The server has not confirmed 1 of them, so this phone may hold the only copy.
+        """)
+    }
+
+    func testADeletedTripsMarkersAndChangesAreRemovedLikeItsOtherEvents() {
+        let marker = OutboxDeleteConfirmation(events: [event(.sent, type: .tripStart)], tripDeleted: true)
+        XCTAssertEqual(marker.subject, .deletedTrip)
+        XCTAssertEqual(marker.message, "This trip was deleted on another device, and its page is gone.")
+
+        let change = OutboxDeleteConfirmation(events: [event(.pending, type: .eventEdit, attempted: false)],
+                                              tripDeleted: true)
+        XCTAssertEqual(change.subject, .deletedTrip)
+        XCTAssertEqual(change.title, "Delete unsent event?")
+        XCTAssertEqual(change.removeLabel, "Delete permanently")
+    }
 }

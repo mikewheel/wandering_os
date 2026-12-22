@@ -4,6 +4,7 @@ import MapKit
 
 struct EventDetailView: View {
     @Environment(EventProducer.self) private var producer
+    @Environment(TripManager.self) private var trips
     @Environment(\.dismiss) private var dismiss
     @Bindable var event: Event
 
@@ -50,7 +51,9 @@ struct EventDetailView: View {
             } header: {
                 Text("Event")
             } footer: {
-                if event.isRejected, event.lastError == EventProducer.uploadCancelledMessage {
+                if tripDeleted {
+                    Text("This event's trip was deleted on another device, so the event is not sent and changes to it stay on this phone.")
+                } else if event.isRejected, event.lastError == EventProducer.uploadCancelledMessage {
                     Text("The upload was cancelled and does not restart by itself. Tap Send to send the event again.")
                 } else if event.isRejected {
                     Text("The server refused this event, so it is not resent automatically. Tap Send to try again.")
@@ -88,8 +91,10 @@ struct EventDetailView: View {
                         Label(event.type.editTitle, systemImage: "pencil")
                     }
                 }
-                Button(role: .destructive) { pendingDeletion = PendingDeletion([event]) } label: {
-                    Label(event.type.isRevision ? "Discard change" : "Delete", systemImage: "trash")
+                Button(role: .destructive) {
+                    pendingDeletion = PendingDeletion([event], tripDeleted: tripDeleted)
+                } label: {
+                    Label(event.type.isRevision && !tripDeleted ? "Discard change" : "Delete", systemImage: "trash")
                 }
             }
         }
@@ -102,10 +107,12 @@ struct EventDetailView: View {
                 Button(action: { Task { await producer.send(event) } }) {
                     Label("Send", systemImage: "paperplane")
                 }
-                .disabled(event.status == .sent || event.status == .sending)
+                .disabled(event.status == .sent || event.status == .sending || tripDeleted)
             }
         }
     }
+
+    private var tripDeleted: Bool { trips.isDeleted(event.tripId) }
 
     @ViewBuilder private var attachment: some View {
         if event.isImage,

@@ -66,6 +66,14 @@ final class OutboxSectioningTests: XCTestCase {
         XCTAssertTrue(partition.sent.isEmpty)
     }
 
+    func testADeletedTripsRowsAreAllTucked() {
+        let rows: [OutboxRow] = [.single(event(.pending)), .session(session([.sent, .failed])),
+                                 .single(event(.sent)), .single(event(.sending))]
+        let partition = OutboxSectioning.partition(rows, tripDeleted: true)
+        XCTAssertTrue(partition.active.isEmpty, "none of them is sent any more")
+        XCTAssertEqual(partition.sent.map(\.id), rows.map(\.id))
+    }
+
     // MARK: Delete-offset mapping (offsets index the SAME array a section renders)
 
     func testEventsAtOffsetsResolveSinglesAndExpandSessions() {

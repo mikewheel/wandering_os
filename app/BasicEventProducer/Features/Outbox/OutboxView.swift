@@ -3,10 +3,13 @@ import SwiftData
 
 /// The local outbox: unsent work grouped by trip up top, sent history tucked
 /// into collapsed per-trip "Sent · N" sections, and a way to retry (PRD §4.1).
+/// A trip deleted on another device keeps its events in one collapsed
+/// "Trip deleted · N" section, where none of them is sent.
 struct OutboxView: View {
     @Environment(EventStore.self) private var store
     @Environment(EventProducer.self) private var producer
     @Environment(TripManager.self) private var trips
+    @Environment(TripStateService.self) private var tripState
     @Query(sort: \Event.createdAt, order: .reverse) private var events: [Event]
 
     /// Sent sections the user opened this visit — collapsed by default,
@@ -98,13 +101,19 @@ struct OutboxView: View {
         // pushes within the stack, so opening a session detail keeps the
         // expansion and only a fresh visit starts collapsed (PRD §4.1).
         .onAppear { expandedSent = [] }
+        // Once per launch for each trip, so a trip deleted on another device is marked.
+        .task { await tripState.checkPastTrips(Set(events.compactMap(\.tripId))) }
     }
 
-    /// Everything except edits and deletions.
-    private var captures: [Event] { events.filter { !$0.type.isRevision } }
+    /// Everything except edits and deletions, which a deleted trip lists with its events.
+    private var captures: [Event] {
+        events.filter { !$0.type.isRevision || (trips.isDeleted($0.tripId) && $0.status != .sent) }
+    }
 
     /// Edits and deletions the server does not have yet. Delivered ones are done and not listed.
-    private var changes: [Event] { events.filter { $0.type.isRevision && $0.status != .sent } }
+    private var changes: [Event] {
+        events.filter { $0.type.isRevision && $0.status != .sent && !trips.isDeleted($0.tripId) }
+    }
 
     private var changesSection: some View {
         Section("Edits and deletions") {
@@ -116,44 +125,55 @@ struct OutboxView: View {
     }
 
     private var pendingCount: Int {
-        events.filter { $0.status == .pending || $0.status == .failed }.count
+        events.filter { ($0.status == .pending || $0.status == .failed) && !trips.isDeleted($0.tripId) }.count
     }
 
     private var clearConfirmShown: Binding<Bool> {
         Binding(get: { pendingClear != nil }, set: { if !$0 { pendingClear = nil } })
     }
 
-    @ViewBuilder private func rowLink(_ row: OutboxRow) -> some View {
+    @ViewBuilder private func rowLink(_ row: OutboxRow, tripDeleted: Bool = false) -> some View {
         switch row {
         case .single(let event):
             NavigationLink { EventDetailView(event: event) } label: {
-                EventRow(event: event)
+                EventRow(event: event, tripDeleted: tripDeleted)
             }
         case .session(let session):
             NavigationLink { StreamSessionDetailView(session: session) } label: {
-                StreamSessionRow(session: session)
+                StreamSessionRow(session: session, tripDeleted: tripDeleted)
             }
         }
     }
 
-    /// A trip's sent history: collapsed by default behind a "Sent · N" header
-    /// with a per-section "Clear sent" menu (PRD §4.1), which is local-only.
+    /// A trip's sent history, or every event of a trip deleted on another
+    /// device: collapsed by default behind a "Sent · N" or "Trip deleted · N"
+    /// header with a per-section "Clear sent" menu (PRD §4.1), which is
+    /// local-only.
     @ViewBuilder private func sentSection(for group: TripGroup) -> some View {
         let isExpanded = expandedSent.contains(group.id)
+        let label = group.isDeleted ? "Trip deleted" : "Sent"
         Section {
             if isExpanded {
                 ForEach(group.sent) { row in
-                    rowLink(row)
+                    rowLink(row, tripDeleted: group.isDeleted)
                         .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                            Button("Remove from phone") {
-                                for event in OutboxSectioning.events(of: row) { store.delete(event) }
-                            }
-                            .tint(.gray)
-                            if OutboxSectioning.events(of: row).allSatisfy(\.type.canDelete) {
-                                Button("Delete everywhere") {
-                                    pendingDeletion = PendingDeletion(OutboxSectioning.events(of: row))
+                            if group.isDeleted {
+                                // Its unsent events exist only here, so this asks first.
+                                Button("Remove from phone") {
+                                    pendingDeletion = PendingDeletion(OutboxSectioning.events(of: row), tripDeleted: true)
                                 }
-                                .tint(.red)
+                                .tint(.gray)
+                            } else {
+                                Button("Remove from phone") {
+                                    for event in OutboxSectioning.events(of: row) { store.delete(event) }
+                                }
+                                .tint(.gray)
+                                if OutboxSectioning.events(of: row).allSatisfy(\.type.canDelete) {
+                                    Button("Delete everywhere") {
+                                        pendingDeletion = PendingDeletion(OutboxSectioning.events(of: row))
+                                    }
+                                    .tint(.red)
+                                }
                             }
                         }
                 }
@@ -167,7 +187,7 @@ struct OutboxView: View {
                     }
                 } label: {
                     HStack(spacing: 6) {
-                        Text("\(group.title) · Sent · \(OutboxSectioning.eventCount(of: group.sent))")
+                        Text("\(group.title) · \(label) · \(OutboxSectioning.eventCount(of: group.sent))")
                         Image(systemName: "chevron.right")
                             .font(.caption2.weight(.semibold))
                             .rotationEffect(.degrees(isExpanded ? 90 : 0))
@@ -177,15 +197,22 @@ struct OutboxView: View {
                 Spacer()
                 Menu {
                     Button("Clear sent", systemImage: "trash", role: .destructive) {
-                        pendingClear = group.sent.flatMap(OutboxSectioning.events(of:))
+                        let events = group.sent.flatMap(OutboxSectioning.events(of:))
+                        if group.isDeleted {
+                            pendingDeletion = PendingDeletion(events, tripDeleted: true)
+                        } else {
+                            pendingClear = events
+                        }
                     }
                 } label: {
                     Image(systemName: "ellipsis.circle")
-                        .accessibilityLabel("Sent section actions")
+                        .accessibilityLabel("\(label) section actions")
                 }
             }
         } footer: {
-            if isExpanded {
+            if isExpanded, group.isDeleted {
+                Text("This trip was deleted on another device, so none of these events is sent. “Clear sent” removes them all from this phone.")
+            } else if isExpanded {
                 Text("“Remove from phone” clears only the copy here. “Delete everywhere” also takes the event off the published page.")
             }
         }
@@ -196,6 +223,8 @@ struct OutboxView: View {
     private struct TripGroup: Identifiable {
         let id: String
         let title: String
+        /// The trip was deleted on another device, so every row is in `sent`.
+        let isDeleted: Bool
         /// Rows still in flight (pending/sending/failed), session-collapsed.
         let active: [OutboxRow]
         /// Fully sent rows, tucked into a collapsed section.
@@ -213,9 +242,12 @@ struct OutboxView: View {
             byTrip[event.tripId, default: []].append(event)
         }
         return order.map { tripId in
-            let partition = OutboxSectioning.partition(OutboxGrouping.rows(for: byTrip[tripId] ?? []))
+            let isDeleted = trips.isDeleted(tripId)
+            let partition = OutboxSectioning.partition(OutboxGrouping.rows(for: byTrip[tripId] ?? []),
+                                                       tripDeleted: isDeleted)
             return TripGroup(id: tripId?.uuidString ?? "untripped",
                              title: title(for: tripId),
+                             isDeleted: isDeleted,
                              active: partition.active,
                              sent: partition.sent)
         }
@@ -230,6 +262,8 @@ struct OutboxView: View {
 struct EventRow: View {
     @Environment(EventProducer.self) private var producer
     let event: Event
+    /// The event's trip was deleted on another device.
+    var tripDeleted = false
 
     var body: some View {
         HStack(spacing: 12) {
@@ -241,7 +275,7 @@ struct EventRow: View {
                 Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer(minLength: 8)
-            StatusBadge(status: event.status)
+            if tripDeleted { TripDeletedLabel() } else { StatusBadge(status: event.status) }
         }
     }
 
@@ -257,6 +291,8 @@ struct EventRow: View {
 /// A collapsed location-stream session ("Location stream · 47 fixes · 1:26–1:41 PM").
 struct StreamSessionRow: View {
     let session: StreamSessionGroup
+    /// The session's trip was deleted on another device.
+    var tripDeleted = false
 
     var body: some View {
         HStack(spacing: 12) {
@@ -268,8 +304,18 @@ struct StreamSessionRow: View {
                 Text(session.subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer(minLength: 8)
-            StatusBadge(status: session.aggregateStatus)
+            if tripDeleted { TripDeletedLabel() } else { StatusBadge(status: session.aggregateStatus) }
         }
+    }
+}
+
+/// Shown in place of the delivery status for the events of a trip deleted on
+/// another device, which are not sent.
+struct TripDeletedLabel: View {
+    var body: some View {
+        Text("Trip deleted")
+            .font(.caption)
+            .foregroundStyle(.secondary)
     }
 }
 

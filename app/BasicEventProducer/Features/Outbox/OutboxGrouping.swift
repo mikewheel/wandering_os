@@ -55,8 +55,11 @@ enum OutboxSectioning {
     }
 
     /// Order-preserving split: rows still in flight (pending/sending/failed —
-    /// including partially-sent sessions) vs fully sent history.
-    static func partition(_ rows: [OutboxRow]) -> (active: [OutboxRow], sent: [OutboxRow]) {
+    /// including partially-sent sessions) vs fully sent history. The rows of
+    /// a trip deleted on another device are all history, because none of
+    /// them is sent any more.
+    static func partition(_ rows: [OutboxRow], tripDeleted: Bool = false) -> (active: [OutboxRow], sent: [OutboxRow]) {
+        guard !tripDeleted else { return ([], rows) }
         var active: [OutboxRow] = []
         var sent: [OutboxRow] = []
         for row in rows {
