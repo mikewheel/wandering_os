@@ -1,6 +1,7 @@
 package dev.wanderingos.flink;
 
 import org.apache.flink.configuration.Configuration;
+import org.apache.flink.configuration.PipelineOptions;
 import org.apache.flink.configuration.StateBackendOptions;
 import org.apache.flink.runtime.testutils.MiniClusterResourceConfiguration;
 import org.apache.flink.streaming.api.environment.StreamExecutionEnvironment;
@@ -143,8 +144,8 @@ class ReplayTest {
         List<EventRecord> trip = dayOut("rocks").events();
         Configuration rocksDb = new Configuration();
         rocksDb.set(StateBackendOptions.STATE_BACKEND, "rocksdb");
+        rocksDb.set(PipelineOptions.GENERIC_TYPES, false);
         StreamExecutionEnvironment env = StreamExecutionEnvironment.getExecutionEnvironment(rocksDb);
-        env.getConfig().disableGenericTypes();
 
         List<DerivedRecord> records = TestSupport.collect(
                 StreamIntelligenceJob.buildPipeline(TestSupport.boundedEvents(env, concat(newerTrip(), trip))));
