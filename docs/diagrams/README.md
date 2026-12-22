@@ -6,7 +6,7 @@ Start with the overview, which the root README embeds. It is drawn directly as a
 
 ## Detailed diagrams
 
-Each detailed diagram has a Mermaid copy, and all but one also have a Lucid copy with the same content:
+Each detailed diagram has a Mermaid copy and, where the table links one, a Lucid copy with the same content:
 
 - **Mermaid:** source in [src/](src/), rendered SVG in this folder. The other docs embed the SVGs.
 - **Lucid:** an editable drawing with AWS icons, in the "Wandering OS" folder of the owner's Lucid account.
