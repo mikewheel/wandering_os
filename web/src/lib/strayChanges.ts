@@ -1,11 +1,14 @@
 import type { AtlasStrayEntry } from './atlas'
-import type { OwnerChange } from './ownerChanges'
+import { OVERLAY_TTL_MS, type OwnerChange } from './ownerChanges'
 
 /**
  * The owner's accepted edits and deletes of strays, shown on the homepage
  * before the atlas shows them. The atlas is rebuilt within about two minutes
- * of a change, and the homepage reads it again only while a trip is live, so
- * a change stays on the page until an atlas the page reads shows it.
+ * of a change, and the homepage reads it again only while a trip is live.
+ * Each atlas the page reads drops the changes it shows, and those it has not
+ * shown within `OVERLAY_TTL_MS`, as on a trip page: the atlas then holds what
+ * the API has, a newer edit made on the phone for one. A page that reads no
+ * newer atlas keeps a change until it reloads.
  *
  * The rules mirror how the publisher builds a stray (services/publisher:
  * `reviseRow` in revisions.ts and the stray excerpt in atlas.ts).
@@ -36,13 +39,15 @@ export function applyStrayChanges(
   return shown
 }
 
-/** The changes that the fetched strays do not show yet. */
+/** The changes that the fetched strays do not show yet, accepted less than `OVERLAY_TTL_MS` before `now`. */
 export function pendingStrayChanges(
   fetched: readonly AtlasStrayEntry[],
   changes: readonly OwnerChange[],
+  now: number,
 ): OwnerChange[] {
   return changes.filter((change) => {
     if (change.kind !== 'text' && change.kind !== 'delete') return false
+    if (now - change.acceptedAt >= OVERLAY_TTL_MS) return false
     const stray = fetched.find((s) => s.eventId === change.eventId)
     if (change.kind === 'delete') return stray !== undefined
     // an edit of a stray that has left the atlas has nothing left to show

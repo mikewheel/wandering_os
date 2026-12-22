@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { AtlasStrayEntry } from './atlas'
-import type { OwnerChange } from './ownerChanges'
+import { OVERLAY_TTL_MS, type OwnerChange } from './ownerChanges'
 import { applyStrayChanges, pendingStrayChanges, STRAY_TEXT_MAX, strayExcerpt } from './strayChanges'
 
 const stray = (eventId: string, text: string | null): AtlasStrayEntry => ({
@@ -18,6 +18,8 @@ const STRAYS = [stray('n1', 'Oakland ferry dock'), stray('n2', 'Bridge errand')]
 const LONG = 'The ferry left without me, so I counted pelicans instead. '.repeat(6)
 const edit = (eventId: string, text: string): OwnerChange => ({ kind: 'text', eventId, text, acceptedAt: 1 })
 const removal = (eventId: string): OwnerChange => ({ kind: 'delete', eventId, acceptedAt: 1 })
+/** A moment soon after the changes above were accepted. */
+const SOON = 30_001
 const INSERT: OwnerChange = {
   kind: 'insert',
   event: { id: 'g1', type: 'note', t: '2026-06-14T18:30:00.000Z', text: 'Gap', coords: null, asset: null, replyTo: null },
@@ -62,25 +64,33 @@ describe('applyStrayChanges', () => {
 describe('pendingStrayChanges', () => {
   it('keeps the changes a fetched atlas does not show yet', () => {
     const changes = [edit('n1', LONG), removal('n2')]
-    expect(pendingStrayChanges(STRAYS, changes)).toEqual(changes)
+    expect(pendingStrayChanges(STRAYS, changes, SOON)).toEqual(changes)
   })
 
   it('settles an edit once the atlas shows its excerpt, and a delete once the stray is gone', () => {
     const changes = [edit('n1', LONG), removal('n2')]
     const caughtUp = [stray('n1', LONG.slice(0, 200))]
-    expect(pendingStrayChanges(caughtUp, changes)).toEqual([])
+    expect(pendingStrayChanges(caughtUp, changes, SOON)).toEqual([])
   })
 
   it('settles an edit that cleared the text once the atlas shows none', () => {
-    expect(pendingStrayChanges([stray('n1', null)], [edit('n1', '')])).toEqual([])
-    expect(pendingStrayChanges([stray('n1', 'old')], [edit('n1', '')])).toHaveLength(1)
+    expect(pendingStrayChanges([stray('n1', null)], [edit('n1', '')], SOON)).toEqual([])
+    expect(pendingStrayChanges([stray('n1', 'old')], [edit('n1', '')], SOON)).toHaveLength(1)
   })
 
   it('drops an edit of a stray the atlas no longer has', () => {
-    expect(pendingStrayChanges([stray('n2', 'Bridge errand')], [edit('n1', 'gone meanwhile')])).toEqual([])
+    expect(pendingStrayChanges([stray('n2', 'Bridge errand')], [edit('n1', 'gone meanwhile')], SOON)).toEqual([])
+  })
+
+  it('drops a change the atlas has not shown within OVERLAY_TTL_MS, as a trip page does', () => {
+    // the phone edited the note again, and the atlas shows the phone's text
+    const changes = [edit('n1', 'From the homepage'), removal('n2')]
+    const fetched = [stray('n1', 'From the phone'), stray('n2', 'Bridge errand')]
+    expect(pendingStrayChanges(fetched, changes, 1 + OVERLAY_TTL_MS - 1)).toEqual(changes)
+    expect(pendingStrayChanges(fetched, changes, 1 + OVERLAY_TTL_MS)).toEqual([])
   })
 
   it('drops a gap-fill insert', () => {
-    expect(pendingStrayChanges(STRAYS, [INSERT, removal('n2')])).toEqual([removal('n2')])
+    expect(pendingStrayChanges(STRAYS, [INSERT, removal('n2')], SOON)).toEqual([removal('n2')])
   })
 })

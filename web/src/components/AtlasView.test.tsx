@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ViewerConfig } from '../config'
 import { parseAtlasData, type AtlasStrayEntry } from '../lib/atlas'
+import { OVERLAY_TTL_MS } from '../lib/ownerChanges'
 import { AtlasView, refreshStrayPopup, strayPopupContent } from './AtlasView'
 import { OWNER_TOKEN_KEY } from './OwnerMode'
 import { OWNER_LIST_POLL_MS } from './OwnerTripList'
@@ -421,6 +422,27 @@ describe('AtlasView owner mode: strays', () => {
       expect(fetchMock.mock.calls.filter(([url]) => url === '/atlas/data.json').length).toBeGreaterThan(1)
       expect(rowOf('p1')).toBeNull()
       expect(facts()).toBe('1 trip · 3 stray captures')
+    })
+
+    it("shows a newer edit made elsewhere once the atlas has not shown the homepage's for three minutes", async () => {
+      render(<AtlasView config={OWNER_CONFIG} />)
+      await advance(0)
+      await act(async () => fireEvent.click(within(rowOf('n1')!).getByRole('button', { name: 'Edit note' })))
+      const dialog = screen.getByRole('dialog', { name: 'Edit note' })
+      fireEvent.change(within(dialog).getByRole('textbox', { name: 'Note' }), { target: { value: 'From the homepage.' } })
+      await act(async () => fireEvent.click(within(dialog).getByRole('button', { name: 'Save' })))
+
+      // The phone edits the note again, and the atlas shows the phone's text.
+      atlasBody = {
+        ...LONG_ATLAS,
+        trips: [LIVE_TRIP],
+        strays: LONG_ATLAS.strays.map((s) => (s.eventId === 'n1' ? { ...s, text: 'From the phone.' } : s)),
+      }
+      await advance(OVERLAY_TTL_MS - 30_000)
+      expect(within(rowOf('n1')!).getByText('From the homepage.')).toBeTruthy()
+
+      await advance(30_000)
+      expect(within(rowOf('n1')!).getByText('From the phone.')).toBeTruthy()
     })
   })
 })

@@ -40,7 +40,8 @@ const POLL_MS = 30_000
  * the API rather than the published files, and each stray gets Edit and
  * Delete in its row and its popup (StrayOwnerActions). An accepted change
  * shows at once, and stays on the page until an atlas the page reads shows
- * it: the page reads the atlas again only while a trip is live.
+ * it or, unshown, for `OVERLAY_TTL_MS`: the page reads the atlas again only
+ * while a trip is live.
  */
 
 type StrayOpener = (stray: AtlasStrayEntry) => void
@@ -492,7 +493,7 @@ export function AtlasView({ config }: { config: ViewerConfig }) {
       const result = await loadAtlasData(import.meta.env.BASE_URL, fetch, { poll: true })
       if (!result) return
       setLoaded({ ...result, atlas: retireSilentTrips(result.atlas, Date.now()) })
-      setStrayChanges((changes) => pendingStrayChanges(result.atlas.strays, changes))
+      setStrayChanges((changes) => pendingStrayChanges(result.atlas.strays, changes, Date.now()))
     }, POLL_MS)
     return () => clearInterval(id)
   }, [live])
