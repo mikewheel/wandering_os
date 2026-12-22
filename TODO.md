@@ -104,7 +104,7 @@ Open work in priority order: sections first, then items within each section. Eac
 4. **setup-gradle v6** · Decide. `flink-ci.yml` and `flink-deploy.yml` use `gradle/actions/setup-gradle@v5`, which runs on Node 24 but has had no release since February 2026. Finished when both workflows use the chosen version and `flink-ci` passes.
 
    Background:
-   - **setup-gradle** installs Gradle in a GitHub Actions job and caches its downloads between runs, so the Flink build doesn't fetch its dependencies again each time.
+   - **setup-gradle** caches the Gradle User Home between runs: the dependencies and the Gradle version that `./gradlew` downloads. Without it, each Flink build and deploy downloads them again.
    - **v6's default caching** is a proprietary component under Gradle's Terms of Use, free for public repos. v5, and v6's `basic` cache provider, are MIT licensed.
 
    Options:
@@ -116,9 +116,9 @@ Open work in priority order: sections first, then items within each section. Eac
       - Cons: using it accepts Gradle's Terms of Use, which Gradle can change.
    3. **v6 with `cache-provider: basic`.** It caches `~/.gradle/caches` and `~/.gradle/wrapper` with `actions/cache` in place of the action's own caching.
       - Pros: the maintained version, under the MIT license.
-      - Cons: a plainer cache with no cleanup, so it can grow larger and slower to restore than the default.
+      - Cons: after any change to a build file, such as a dependency bump, the next run downloads every dependency again, and the cache is one larger entry that restores more slowly than the default.
 
-   Recommended: option 3, because it keeps a maintained action without new terms, and the Flink build is one project, where a plainer cache costs little.
+   Recommended: option 3, because it keeps a maintained action without new terms, and the Flink build files rarely change, so the plainer cache costs little.
 
 ## Done recently
 
