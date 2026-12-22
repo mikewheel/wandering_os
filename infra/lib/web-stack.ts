@@ -270,6 +270,14 @@ export class WebStack extends Stack {
     this.blogBucket.grantReadWrite(this.publisherFn)
     this.blogBucket.grantDelete(this.publisherFn)
     props.core.assetsBucket.grantRead(this.publisherFn)
+    // A voice note or video the cleaner refused is recorded in its original's
+    // tags, which the read grant covers, so later publishes skip the download.
+    const tagOriginals = (): iam.PolicyStatement =>
+      new iam.PolicyStatement({
+        actions: ['s3:PutObjectTagging'],
+        resources: [props.core.assetsBucket.arnForObjects('assets/*')],
+      })
+    this.publisherFn.addToRolePolicy(tagOriginals())
     props.core.archiveBucket.grantRead(this.publisherFn)
     props.core.zonesTable.grantReadData(this.publisherFn)
     props.core.ledgerTable.grantReadData(this.publisherFn) // TRIP#<id>/STATE.visibility
@@ -306,6 +314,7 @@ export class WebStack extends Stack {
     this.blogBucket.grantReadWrite(this.livePublisherFn) // read = skipExisting asset HEADs
     this.blogBucket.grantDelete(this.livePublisherFn) // visibility guard residual sweep
     props.core.assetsBucket.grantRead(this.livePublisherFn)
+    this.livePublisherFn.addToRolePolicy(tagOriginals())
     props.core.archiveBucket.grantRead(this.livePublisherFn)
     props.core.zonesTable.grantReadData(this.livePublisherFn)
     props.core.ledgerTable.grantReadWriteData(this.livePublisherFn)
