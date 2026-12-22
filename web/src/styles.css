@@ -753,6 +753,48 @@ button:disabled {
   }
 }
 
+/* ---------- a trip page that failed to load (components/TripLoadError.tsx) ---------- */
+
+.load-error-bar {
+  /* The gear sits where the trip header has it. */
+  display: flex;
+  justify-content: flex-end;
+  max-width: 1400px;
+  margin: 0 auto;
+  padding: 2.2rem clamp(1rem, 4vw, 3rem) 0;
+}
+.load-error-text {
+  display: grid;
+  gap: 0.6rem;
+}
+.load-error-owner {
+  display: grid;
+  gap: 0.6rem;
+  justify-items: center;
+  max-width: 34rem;
+  margin: 0.6rem auto 0;
+  padding: 1.2rem 1rem 0;
+  border-top: 1px solid var(--hairline);
+  color: var(--ink);
+}
+.load-error-owner p {
+  margin: 0;
+}
+.load-error-owner .owner-trip-admin {
+  border-top: none;
+  padding-top: 0;
+  justify-items: center;
+}
+.load-error-status {
+  font-size: 0.9rem;
+  color: var(--ink-dim);
+}
+@media (max-width: 899px), (pointer: coarse) {
+  .load-error-owner button {
+    min-height: 44px;
+  }
+}
+
 /* ---------- footer ---------- */
 
 .site-footer {
