@@ -6,6 +6,8 @@ import Foundation
 @MainActor
 protocol TripTracking: AnyObject {
     var isStreaming: Bool { get }
+    /// True while the phone has not moved since the newest fix.
+    var isHoldingPosition: Bool { get }
     func start()
     /// Stops tracking. The task ends once the fixes still buffered have been
     /// handed to the producer; nil when tracking was already off.
@@ -25,6 +27,13 @@ extension LocationStreamEngine: TripTracking {}
 ///
 /// A pause or an end stops tracking. Its marker goes out after the fixes that
 /// tracking still held, so the server has them first.
+///
+/// A marker carries the phone's place when one can be had (PRD §4.11):
+/// 1. the newest fix in hand, when it is at most `CaptureLocationPolicy.maxFixAge`
+///    old or tracking reports that the phone has not moved since;
+/// 2. otherwise a new fix, requested for up to `CaptureLocationPolicy.markerFixTimeout`
+///    and left out when vaguer than `CaptureLocationPolicy.maxMarkerAccuracyMeters`;
+/// 3. none inside a privacy zone that drops coordinates, the rule captures use.
 @MainActor
 struct TripLifecycle {
     let trips: TripManager
@@ -33,6 +42,8 @@ struct TripLifecycle {
     let tracking: any TripTracking
     /// The newest fix in hand, of any age, without waking the radio.
     let latestFix: () -> CLLocation?
+    /// One new fix, or nil when none arrives in time.
+    let requestFix: () async -> CLLocation?
     let filter: () -> ZoneFilter
     var now: () -> Date = { Date() }
 
@@ -45,20 +56,23 @@ struct TripLifecycle {
     func pause() -> Task<Void, Never>? {
         let at = now()
         guard trips.pauseTrip(trackingWasOn: tracking.isStreaming, at: at) else { return nil }
+        let place = knownPlace()
         let lastFixes = tracking.stop()
         let marker = saveMarker(.tripPause, at: at)
         return producer.startSend("Trip pause") {
-            await send([marker], after: lastFixes, force: false)
+            await send([marker], placing: place, at: at, after: lastFixes, force: false)
         }
     }
 
     @discardableResult
     func resume() -> Task<Void, Never>? {
         guard case .resumed(let restartTracking) = trips.resumeTrip() else { return nil }
-        let marker = saveMarker(.tripResume, at: now())
+        let at = now()
+        let place = knownPlace()
+        let marker = saveMarker(.tripResume, at: at)
         if restartTracking { tracking.start() }
         return producer.startSend("Trip resume") {
-            await send([marker], after: nil, force: false)
+            await send([marker], placing: place, at: at, after: nil, force: false)
         }
     }
 
@@ -69,6 +83,7 @@ struct TripLifecycle {
     func end(summary: String = "") -> Task<Void, Never>? {
         guard trips.hasActiveTrip else { return nil }
         let at = now()
+        let place = knownPlace()
         let lastFixes = tracking.stop()
         // Saved while the trip is active, so both carry its id.
         let text = summary.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -78,8 +93,52 @@ struct TripLifecycle {
         trips.endTrip(at: endedAt)
         let events = [summaryID, marker].compactMap { $0 }
         return producer.startSend("Trip end") {
-            await send(events, after: lastFixes, force: true)
+            await send(events, placing: place, at: endedAt, after: lastFixes, force: true)
         }
+    }
+
+    /// Requests a fix now when a marker made now would have to wait for one,
+    /// so that a tap a moment later finds it in hand.
+    func warmUp() async {
+        if knownPlace().source(at: now()) == .oneShot { _ = await requestFix() }
+    }
+
+    // MARK: Place
+
+    /// What is known about the phone's place at the tap. Read before tracking
+    /// stops, because stopping forgets that the phone was at rest.
+    private struct KnownPlace {
+        let fix: CLLocation?
+        let isHeld: Bool
+
+        func source(at date: Date) -> CaptureLocationPolicy.Source {
+            CaptureLocationPolicy.source(latestFixTimestamp: fix?.timestamp, positionHeld: isHeld, now: date)
+        }
+    }
+
+    private func knownPlace() -> KnownPlace {
+        KnownPlace(fix: latestFix(), isHeld: tracking.isHoldingPosition)
+    }
+
+    /// The fix for a marker made at `date`, or nil.
+    private func fix(for place: KnownPlace, at date: Date) async -> CLLocation? {
+        if place.source(at: date) == .reuse { return place.fix }
+        guard let found = await requestFix(),
+              CaptureLocationPolicy.isAccurateEnoughForMarker(horizontalAccuracy: found.horizontalAccuracy)
+        else { return nil }
+        return found
+    }
+
+    /// Adds the place to a marker that no upload has tried yet. A marker sent
+    /// by hand meanwhile keeps the copy the server may have.
+    private func attach(_ fix: CLLocation, to marker: Event) {
+        guard !marker.mayHaveReachedServer,
+              CaptureLocationPolicy.mayAttach(lat: fix.coordinate.latitude, lon: fix.coordinate.longitude,
+                                              filter: filter())
+        else { return }
+        marker.metadata = CaptureLocationPolicy.merged(formMetadata: marker.metadata,
+                                                       locationMetadata: LocationService.metadata(for: fix))
+        store.save()
     }
 
     // MARK: Sending
@@ -87,18 +146,22 @@ struct TripLifecycle {
     /// Saves a marker and keeps automatic passes away from it until `send`
     /// lets it go. Returns its id.
     private func saveMarker(_ type: EventType, at date: Date) -> UUID {
-        let marker = store.createTripMarker(type, latestFix: latestFix(), filter: filter(), now: date)
+        let marker = store.create(type: type, createdAt: date)
         producer.hold(marker.id)
         return marker.id
     }
 
-    /// Sends the events with these ids in order, the marker last, once the
-    /// fixes tracking still held have been sent. `force` sends them with
-    /// auto-send off too. Events are looked up by id, because the user can
-    /// delete a pause or resume marker meanwhile.
-    private func send(_ ids: [UUID], after lastFixes: Task<Void, Never>?, force: Bool) async {
+    /// Finds the marker's place, waits for the fixes tracking still held, then
+    /// sends the events with these ids in order, the marker last. `force`
+    /// sends them with auto-send off too. Events are looked up by id, because
+    /// the user can delete a pause or resume marker meanwhile.
+    private func send(_ ids: [UUID], placing place: KnownPlace, at date: Date,
+                      after lastFixes: Task<Void, Never>?, force: Bool) async {
+        let found = await fix(for: place, at: date)
         await lastFixes?.value
-        if let marker = ids.last { producer.release(marker) }
+        guard let marker = ids.last else { return }
+        if let found, let event = store.event(withId: marker) { attach(found, to: event) }
+        producer.release(marker)
         for id in ids {
             guard let event = store.event(withId: id) else { continue }
             if force { await producer.send(event) } else { await producer.trySend(event) }
@@ -112,6 +175,7 @@ extension TripLifecycle {
          location: LocationService, engine: LocationStreamEngine, zones: PrivacyZoneStore) {
         self.init(trips: trips, store: store, producer: producer, tracking: engine,
                   latestFix: { CaptureGeotagger.latestFix(location: location, engine: engine) },
+                  requestFix: { try? await location.currentLocation(timeout: CaptureLocationPolicy.markerFixTimeout) },
                   filter: { zones.filter })
     }
 }

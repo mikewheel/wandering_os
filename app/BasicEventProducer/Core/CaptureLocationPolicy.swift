@@ -16,12 +16,22 @@ import Foundation
 ///    client-side; the server relocates them to the decoy.
 /// 3. **Merge** — location metadata never clobbers the form's own keys
 ///    (characterCount, durationSeconds, width/height, model, …).
+///
+/// Pause, resume and end markers (`TripLifecycle`) use the same rules, with a
+/// longer wait for a new fix and an accuracy limit on it.
 enum CaptureLocationPolicy {
     /// A fix this fresh is reused instead of waking the radio.
     static let maxFixAge: TimeInterval = 60
     /// A one-shot acquisition gives up after this long — location never
     /// blocks or fails a capture.
     static let oneShotTimeout: TimeInterval = 5
+    /// How long a trip marker waits for a new fix. No screen waits with it,
+    /// so it can outlast CoreLocation's own search for a precise fix.
+    static let markerFixTimeout: TimeInterval = 15
+    /// A fix requested for a trip marker is left out when it is vaguer than
+    /// this: a marker with coordinates joins the route, and the server does
+    /// not filter by accuracy. A Wi-Fi fix passes, a cell-tower fix does not.
+    static let maxMarkerAccuracyMeters: Double = 100
 
     enum Source: Equatable {
         /// Reuse the fix we already hold — no radio wake.
@@ -32,11 +42,18 @@ enum CaptureLocationPolicy {
 
     /// Where the fix should come from, given the timestamp of the freshest
     /// fix already in hand (`nil` = none). A future timestamp (clock skew) is
-    /// at worst brand new, so it counts as fresh.
-    static func source(latestFixTimestamp: Date?, now: Date = Date()) -> Source {
-        guard let timestamp = latestFixTimestamp,
-              now.timeIntervalSince(timestamp) <= maxFixAge else { return .oneShot }
-        return .reuse
+    /// at worst brand new, so it counts as fresh. `positionHeld` means location
+    /// tracking reports that the phone has not moved since that fix, so its
+    /// age does not matter.
+    static func source(latestFixTimestamp: Date?, positionHeld: Bool = false, now: Date = Date()) -> Source {
+        guard let timestamp = latestFixTimestamp else { return .oneShot }
+        return positionHeld || now.timeIntervalSince(timestamp) <= maxFixAge ? .reuse : .oneShot
+    }
+
+    /// Whether a fix requested for a trip marker is precise enough to send.
+    /// CoreLocation marks an invalid fix with a negative accuracy.
+    static func isAccurateEnoughForMarker(horizontalAccuracy: Double) -> Bool {
+        (0...maxMarkerAccuracyMeters).contains(horizontalAccuracy)
     }
 
     /// Whether a fix may be attached to a content event. `ZoneFilter.excludes`

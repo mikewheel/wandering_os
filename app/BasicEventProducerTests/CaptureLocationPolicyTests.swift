@@ -36,6 +36,33 @@ final class CaptureLocationPolicyTests: XCTestCase {
                        .reuse)
     }
 
+    // MARK: A position that tracking holds (trip markers)
+
+    func testAnOldFixIsReusedWhileTrackingHoldsThePosition() {
+        let anHourAgo = now.addingTimeInterval(-3_600)
+        XCTAssertEqual(CaptureLocationPolicy.source(latestFixTimestamp: anHourAgo, positionHeld: true, now: now),
+                       .reuse)
+        XCTAssertEqual(CaptureLocationPolicy.source(latestFixTimestamp: anHourAgo, positionHeld: false, now: now),
+                       .oneShot)
+    }
+
+    func testAHeldPositionWithoutAFixStillNeedsAOneShot() {
+        XCTAssertEqual(CaptureLocationPolicy.source(latestFixTimestamp: nil, positionHeld: true, now: now),
+                       .oneShot)
+    }
+
+    // MARK: Fixes requested for a trip marker
+
+    func testAVagueOrInvalidFixIsNotGoodEnoughForAMarker() {
+        XCTAssertTrue(CaptureLocationPolicy.isAccurateEnoughForMarker(horizontalAccuracy: 8))
+        XCTAssertTrue(CaptureLocationPolicy.isAccurateEnoughForMarker(
+            horizontalAccuracy: CaptureLocationPolicy.maxMarkerAccuracyMeters))
+        XCTAssertFalse(CaptureLocationPolicy.isAccurateEnoughForMarker(horizontalAccuracy: 1_414),
+                       "a cell-tower fix")
+        XCTAssertFalse(CaptureLocationPolicy.isAccurateEnoughForMarker(horizontalAccuracy: -1),
+                       "CoreLocation marks an invalid fix with a negative accuracy")
+    }
+
     // MARK: Privacy (drop zones omit the coords; the event still sends)
 
     private let dropZone = PrivacyZone(name: "West End flat",

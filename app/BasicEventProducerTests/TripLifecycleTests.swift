@@ -3,7 +3,7 @@ import XCTest
 @testable import BasicEventProducer
 
 /// Pausing, resuming and ending a trip: what each does to location tracking,
-/// and the order its events reach the server in.
+/// the order its events reach the server in, and the place its marker carries.
 @MainActor
 final class TripLifecycleTests: XCTestCase {
     private var now = Date(timeIntervalSince1970: 100_000)
@@ -16,6 +16,15 @@ final class TripLifecycleTests: XCTestCase {
     /// test resumes `fixesAnswer`.
     private var answerFixesLater = false
     private var fixesAnswer: CheckedContinuation<Void, Never>?
+    /// The newest fix in hand.
+    private var known: CLLocation?
+    /// What a request for a new fix returns.
+    private var fresh: CLLocation?
+    private var fixRequests = 0
+    /// While set, a request for a new fix waits until the test resumes `fixAnswer`.
+    private var answerFixRequestsLater = false
+    private var fixAnswer: CheckedContinuation<CLLocation?, Never>?
+    private var zones: [PrivacyZone] = []
 
     private var store: EventStore { fixture.store }
     private var trips: TripManager { fixture.trips }
@@ -35,9 +44,22 @@ final class TripLifecycleTests: XCTestCase {
 
     private var lifecycle: TripLifecycle {
         TripLifecycle(trips: trips, store: store, producer: producer, tracking: tracking,
-                      latestFix: { nil },
-                      filter: { ZoneFilter(zones: []) },
+                      latestFix: { [unowned self] in known },
+                      requestFix: { [unowned self] in await requestFix() },
+                      filter: { [unowned self] in ZoneFilter(zones: zones) },
                       now: { [unowned self] in now })
+    }
+
+    private func requestFix() async -> CLLocation? {
+        fixRequests += 1
+        guard answerFixRequestsLater else { return fresh }
+        return await withCheckedContinuation { fixAnswer = $0 }
+    }
+
+    private func fix(age: TimeInterval, latitude: Double = 35.6586, accuracy: Double = 6) -> CLLocation {
+        CLLocation(coordinate: CLLocationCoordinate2D(latitude: latitude, longitude: 139.7454),
+                   altitude: 40, horizontalAccuracy: accuracy, verticalAccuracy: 3,
+                   timestamp: now.addingTimeInterval(-age))
     }
 
     private func respond(to body: Data) async throws -> (Data, URLResponse) {
@@ -199,13 +221,146 @@ final class TripLifecycleTests: XCTestCase {
         await lifecycle.end(summary: "Done")?.value
         XCTAssertEqual(requests, [["trip_summary"], ["trip_end"]])
     }
+
+    // MARK: The place a marker carries
+
+    func testOnlyRestingTrackingHoldsThePosition() {
+        XCTAssertTrue(LocationStreamEngine.holdsPosition(phase: .camped, stationary: false))
+        XCTAssertTrue(LocationStreamEngine.holdsPosition(phase: .streaming, stationary: true))
+        XCTAssertFalse(LocationStreamEngine.holdsPosition(phase: .streaming, stationary: false))
+        XCTAssertFalse(LocationStreamEngine.holdsPosition(phase: .idle, stationary: true))
+    }
+
+    func testAMarkerReusesARecentFix() async throws {
+        known = fix(age: CaptureLocationPolicy.maxFixAge)
+        await lifecycle.pause()?.value
+
+        let marker = try event(.tripPause)
+        XCTAssertEqual(marker.latitude, 35.6586)
+        XCTAssertEqual(marker.longitude, 139.7454)
+        XCTAssertEqual(marker.horizontalAccuracy, 6)
+        XCTAssertEqual(marker.createdAt, now)
+        XCTAssertEqual(fixRequests, 0, "no radio wake")
+    }
+
+    func testAPauseReusesAnOldFixWhileTrackingHoldsThePosition() async throws {
+        known = fix(age: 2 * 3_600)
+        tracking.isStreaming = true
+        tracking.isHoldingPosition = true   // forgotten when tracking stops, as in the engine
+
+        await lifecycle.pause()?.value
+        XCTAssertEqual(try event(.tripPause).latitude, 35.6586)
+        XCTAssertEqual(fixRequests, 0)
+    }
+
+    func testATripEndReusesAnOldFixWhileTrackingHoldsThePosition() async throws {
+        known = fix(age: 2 * 3_600)
+        tracking.isStreaming = true
+        tracking.isHoldingPosition = true
+
+        await lifecycle.end()?.value
+        XCTAssertEqual(try event(.tripEnd).latitude, 35.6586)
+        XCTAssertEqual(fixRequests, 0)
+    }
+
+    func testAMarkerAsksForAFixWhenTheOneInHandIsOld() async throws {
+        known = fix(age: CaptureLocationPolicy.maxFixAge + 1)
+        fresh = fix(age: -3, latitude: 35.0)
+        await lifecycle.pause()?.value
+        await lifecycle.resume()?.value
+        await lifecycle.end()?.value
+
+        for type in [EventType.tripPause, .tripResume, .tripEnd] {
+            XCTAssertEqual(try event(type).latitude, 35.0, type.rawValue)
+        }
+        XCTAssertEqual(fixRequests, 3)
+    }
+
+    func testAMarkerGoesOutWithoutAPlaceWhenNoFixArrives() async throws {
+        await lifecycle.end()?.value
+        let marker = try event(.tripEnd)
+        XCTAssertNil(marker.coordinate)
+        XCTAssertEqual(marker.status, .sent)
+        XCTAssertEqual(fixRequests, 1)
+    }
+
+    func testAVagueNewFixIsLeftOut() async throws {
+        fresh = fix(age: 0, accuracy: 1_414)
+        await lifecycle.end()?.value
+        XCTAssertNil(try event(.tripEnd).coordinate)
+    }
+
+    func testAMarkerInsideAZoneCarriesNoCoordinates() async throws {
+        zones = [PrivacyZone(name: "Hotel", lat: 35.6586, lon: 139.7454, kind: .lodging)]
+        known = fix(age: 10)
+        await lifecycle.pause()?.value
+        await lifecycle.resume()?.value
+        known = nil
+        fresh = fix(age: 0)
+        await lifecycle.end()?.value
+
+        for type in [EventType.tripPause, .tripResume, .tripEnd] {
+            let marker = try event(type)
+            XCTAssertEqual(marker.status, .sent, "the marker itself still goes out")
+            XCTAssertNil(marker.coordinate, type.rawValue)
+            XCTAssertNil(marker.metadata["altitude"])
+        }
+    }
+
+    func testAMarkerIsSavedAtOnceAndKeptBackUntilItsPlaceArrives() async throws {
+        answerFixRequestsLater = true
+        let ending = lifecycle.end()
+        XCTAssertFalse(trips.hasActiveTrip, "the trip is over before anything is awaited")
+        let marker = try event(.tripEnd)
+
+        await yield { fixAnswer != nil }
+        await producer.resendDue()
+        XCTAssertEqual(marker.status, .pending, "an automatic pass leaves it until its place is known")
+
+        fixAnswer?.resume(returning: fix(age: -4))
+        await ending?.value
+        XCTAssertEqual(marker.status, .sent)
+        XCTAssertNotNil(marker.coordinate)
+    }
+
+    func testAMarkerSentByHandMeanwhileStaysAsItWasSent() async throws {
+        answerFixRequestsLater = true
+        let pausing = lifecycle.pause()
+        let marker = try event(.tripPause)
+
+        await yield { fixAnswer != nil }
+        await producer.flushPending()   // "Send all" does not wait for the place
+        XCTAssertEqual(marker.status, .sent)
+
+        fixAnswer?.resume(returning: fix(age: -4))
+        await pausing?.value
+        XCTAssertNil(marker.coordinate, "the copy on the phone matches what the server has")
+        XCTAssertEqual(requests, [["trip_pause"]])
+    }
+
+    func testWarmUpAsksForAFixOnlyWhenAMarkerWouldWait() async {
+        known = fix(age: 10)
+        await lifecycle.warmUp()
+        XCTAssertEqual(fixRequests, 0)
+
+        known = fix(age: 600)
+        await lifecycle.warmUp()
+        XCTAssertEqual(fixRequests, 1)
+
+        tracking.isStreaming = true
+        tracking.isHoldingPosition = true
+        await lifecycle.warmUp()
+        XCTAssertEqual(fixRequests, 1, "a held position needs no new fix")
+    }
 }
 
 /// Stands in for `LocationStreamEngine`: it holds fixes for the next batch and
-/// sends them in a task of its own when it stops.
+/// sends them in a task of its own when it stops, and it forgets a held
+/// position when it stops.
 @MainActor
 private final class FakeTracking: TripTracking {
     var isStreaming = false
+    var isHoldingPosition = false
     /// Fixes saved and waiting for the next batch.
     var buffer: [Event] = []
     weak var producer: EventProducer?
@@ -221,6 +376,7 @@ private final class FakeTracking: TripTracking {
         guard isStreaming else { return nil }
         stops += 1
         isStreaming = false
+        isHoldingPosition = false
         return Task {
             let batch = buffer
             buffer = []

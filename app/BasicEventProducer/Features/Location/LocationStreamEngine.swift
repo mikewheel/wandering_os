@@ -35,6 +35,21 @@ final class LocationStreamEngine: NSObject, @preconcurrency CLLocationManagerDel
 
     var isStreaming: Bool { phase != .idle }
 
+    /// True while the phone has not moved since `latestFix`, so a trip marker
+    /// can carry that fix whatever its age.
+    var isHoldingPosition: Bool { Self.holdsPosition(phase: phase, stationary: isStationary) }
+
+    /// Camped means no movement since the camp fix. While streaming,
+    /// CoreLocation reports when it holds back updates because the phone is
+    /// at rest.
+    static func holdsPosition(phase: Phase, stationary: Bool) -> Bool {
+        switch phase {
+        case .idle: return false
+        case .streaming: return stationary
+        case .camped: return true
+        }
+    }
+
     let policy = BatchPolicy()
     /// Speed below which you are "not moving", m/s.
     static let campSpeedThreshold = 0.5
@@ -55,6 +70,9 @@ final class LocationStreamEngine: NSObject, @preconcurrency CLLocationManagerDel
     @ObservationIgnored private var lowSpeedSince: Date?
     @ObservationIgnored private var campStartedAt: Date?
     @ObservationIgnored private var campLocation: CLLocation?
+    /// The last live update said CoreLocation holds back updates because the
+    /// phone is at rest.
+    @ObservationIgnored private var isStationary = false
     @ObservationIgnored private let motionManager = CMMotionActivityManager()
     /// Wakes the engine from camp on a significant location change; also carries
     /// the background-location flags the PRD asks for.
@@ -110,6 +128,7 @@ final class LocationStreamEngine: NSObject, @preconcurrency CLLocationManagerDel
         backgroundSession = nil
         wakeManager.allowsBackgroundLocationUpdates = false
         phase = .idle
+        isStationary = false
         return Task { await flush() }
     }
 
@@ -129,10 +148,12 @@ final class LocationStreamEngine: NSObject, @preconcurrency CLLocationManagerDel
     private func startLiveUpdates() {
         let configuration = settings.locationProfile.liveConfiguration
         updatesTask?.cancel()
+        isStationary = false
         updatesTask = Task { [weak self] in
             do {
                 for try await update in CLLocationUpdate.liveUpdates(configuration) {
                     guard let self, self.phase == .streaming, !Task.isCancelled else { break }
+                    self.isStationary = update.stationary
                     guard let fix = update.location else { continue }
                     self.handle(fix)
                 }

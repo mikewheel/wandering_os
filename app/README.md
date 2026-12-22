@@ -112,8 +112,22 @@ the event being changed.
   iOS for background time to finish, because tracking no longer keeps it running.
 - Tracking switched on with no trip active runs until you switch it off.
 - The pause survives a relaunch. Captures made meanwhile still belong to the trip, and tracking stays off until you resume.
-- The pause, resume and end markers carry the last known fix when it is at most 60 s old and outside the privacy zones that drop coordinates. They
-  go out without a place otherwise.
+
+The pause, resume and end markers are saved at the tap with the tap's time, and carry the phone's place when one can be had:
+
+| At the tap | Place on the marker |
+| --- | --- |
+| The newest fix in hand is at most 60 s old | That fix |
+| Tracking is camped, or CoreLocation reports the phone at rest | The newest fix, whatever its age |
+| Anything else: tracking off, a resume, an older fix while moving | A new fix, if one arrives within 15 s and is accurate to 100 m |
+| The fix is inside a privacy zone that drops coordinates | None |
+
+- Automatic sends leave the marker alone until its place is known and the last fixes are sent, with no screen waiting. "Send all" sends it at
+  once, without the place.
+- The End sheet requests a fix as it opens when a marker would need one, so the fix is usually in hand by the tap.
+- The fix's own time is in the marker's `meta.timestamp`. A held fix can be hours older than the marker, and a requested one up to 15 s newer.
+- The marker goes out without a place when location is denied, when no fix arrives within 15 s, when the fix is vaguer than 100 m, and when a
+  capture with "Include Location" takes over the request meanwhile (`LocationService` serves one request at a time).
 
 ### Photos and videos from the library
 
@@ -227,7 +241,7 @@ When several simulators share a name, use `-destination 'platform=iOS Simulator,
 | Sending and resending | `EventProducerTests`, `ResendPolicyTests`, `BackgroundTimeTests` |
 | Edits, deletions | `EventRevisionTests`, `OutboxDeleteConfirmationTests` |
 | Privacy zones | `ZoneFilterTests`, `ZoneSyncTests`, `PolygonZoneTests`, `PrivacyZoneStoreTests`, `PrivacyZoneEditorTests`, `PrivacyZoneMapOverlayTests` |
-| Location | `LocationServiceTests`, `CaptureLocationPolicyTests`, `TripMarkerLocationTests` |
+| Location | `LocationServiceTests`, `CaptureLocationPolicyTests` |
 | Library photos and videos | `MediaOriginTests`, `LibraryCapturePlanTests` |
 | Trips, tabs, live mode | `TripManagerTests`, `TripPauseTests`, `TripLifecycleTests`, `OutboxSectioningTests`, `InboxReadStateTests`, `BlogURLTests`, `LiveModeTests` |
 | AI prompts | `ModelChoiceTests`, `ReasoningEffortTests`, `AppSettingsLLMTests` |

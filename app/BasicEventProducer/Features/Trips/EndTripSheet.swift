@@ -42,6 +42,8 @@ struct EndTripSheet: View {
                     Button("Cancel") { dismiss() }
                 }
             }
+            // Started here, the search for a fix is usually over by the tap.
+            .task { await lifecycle.warmUp() }
         }
     }
 
