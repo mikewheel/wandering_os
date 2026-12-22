@@ -54,6 +54,20 @@ final class VideoOptimizerTests: XCTestCase {
         }
     }
 
+    func testAFailedConversionSaysWhy() {
+        for error: Error in [AVError(.decodeFailed), AVError(.fileFormatNotRecognized), CocoaError(.featureUnsupported)] {
+            XCTAssertEqual(VideoOptimizer.failureMessage(for: error),
+                           "Not sent: this video couldn't be converted to MP4. "
+                           + "Set Media quality to Original in Settings to send it as recorded.")
+        }
+        // Original would not help with these, and it sends the phone's details.
+        for error: Error in [AVError(.diskFull), AVError(.operationInterrupted)] {
+            let message = VideoOptimizer.failureMessage(for: error)
+            XCTAssertFalse(message.contains("Original"), message)
+            XCTAssertTrue(message.contains(error.localizedDescription), message)
+        }
+    }
+
     /// An Original video from the library whose place must not be sent loses only its place.
     func testRemovingThePlaceKeepsTheDeviceDetails() async throws {
         let stripped = try await VideoMetadata.removingPlace(from: try await Self.makeClip())

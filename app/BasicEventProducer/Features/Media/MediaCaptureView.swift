@@ -220,11 +220,14 @@ struct MediaCaptureView: View {
             if !settings.photoUploadOriginal {
                 isPreparingVideo = true
                 defer { isPreparingVideo = false }
+                // With background time, so the conversion can end if the owner leaves the app meanwhile.
+                let source = url
+                let conversion = Task { try await VideoOptimizer.optimized(from: source) }
+                BackgroundTime.cover("Prepare video", Task { _ = await conversion.result })
                 do {
-                    url = try await VideoOptimizer.optimized(from: url)
+                    url = try await conversion.value
                 } catch {
-                    errorText = "Not sent: this video couldn't be converted to MP4. "
-                        + "Set Media quality to Original in Settings to send it as recorded."
+                    errorText = VideoOptimizer.failureMessage(for: error)
                     return
                 }
             } else if plan?.mustRemovePlaceFromFile == true {

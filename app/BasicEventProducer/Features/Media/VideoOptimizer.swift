@@ -31,6 +31,28 @@ enum VideoOptimizer {
         return output
     }
 
+    /// What the capture screen says when `optimized(from:)` fails. Sending the
+    /// clip as recorded helps only when the converter cannot read or encode it;
+    /// a full disk or an interrupted export calls for another try.
+    static func failureMessage(for error: Error) -> String {
+        guard isFormatProblem(error) else {
+            return "Not sent: the video couldn't be prepared. \(error.localizedDescription)"
+        }
+        return "Not sent: this video couldn't be converted to MP4. "
+            + "Set Media quality to Original in Settings to send it as recorded."
+    }
+
+    private static func isFormatProblem(_ error: Error) -> Bool {
+        if let error = error as? AVError {
+            let unreadable: [AVError.Code] = [.decodeFailed, .decoderNotFound, .encoderNotFound,
+                                              .fileFormatNotRecognized, .formatUnsupported, .failedToParse,
+                                              .invalidSourceMedia, .operationNotSupportedForAsset]
+            return unreadable.contains(error.code)
+        }
+        // No export session takes the clip with the 720p preset.
+        return (error as? CocoaError)?.code == .featureUnsupported
+    }
+
     /// One frame as a JPEG `covr` item, upright and at most 1600 px on its long edge.
     static func coverArt(for asset: AVAsset) async throws -> AVMetadataItem? {
         let duration = try await asset.load(.duration).seconds
