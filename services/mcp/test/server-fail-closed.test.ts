@@ -1,7 +1,8 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
+import type { Logger } from '@wos/shared'
 import type { HiddenTripSource } from '../src/hiddenTrips.js'
 import { createWosMcpServer, type WosMcpDeps, type WosRole } from '../src/server.js'
 
@@ -9,7 +10,8 @@ import { createWosMcpServer, type WosMcpDeps, type WosRole } from '../src/server
  * Friends and anonymous callers see only the trips on the list that
  * `hiddenTripsFor` supplies as `visible()`. A server built for them, or for no
  * role, from a trip source without that list withholds every trip: each tool
- * and graph://stats answer as for a graph without the trip. The owner's server
+ * and graph://stats answer as for a graph without the trip, and each read of
+ * the trips logs a warning. The owner's server
  * gets no list and sees every trip that is not hidden.
  */
 
@@ -108,13 +110,21 @@ const TOOLS: Tool[] = [
 /** query_graph answers the owner token only. */
 const QUERY: Tool = { name: 'query_graph', args: { cypher: 'MATCH (t:Trip) RETURN t.name AS name' } }
 
+const silent: Logger = { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} }
+
 /** A client of a server built for one role from the given trip source and graph. */
-async function connect(role: WosRole | undefined, hiddenTrips: HiddenTripSource, graph: Graph) {
+async function connect(
+  role: WosRole | undefined,
+  hiddenTrips: HiddenTripSource,
+  graph: Graph,
+  log: Logger = silent,
+) {
   const server = createWosMcpServer({
     graph,
     zones: { load: async () => [] },
     hiddenTrips,
     presign: async (key) => `https://stub/${key}`,
+    log,
     role,
   })
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
@@ -151,6 +161,21 @@ async function stats(role: WosRole | undefined, hiddenTrips: HiddenTripSource, g
     await close()
   }
 }
+
+/** The warnings the server logs while it answers list_trips and graph://stats. */
+async function warnings(role: WosRole | undefined, hiddenTrips: HiddenTripSource): Promise<unknown[][]> {
+  const warn = vi.fn()
+  const { client, close } = await connect(role, hiddenTrips, tripGraph, { ...silent, warn })
+  try {
+    await client.callTool({ name: 'list_trips', arguments: {} })
+    await client.readResource({ uri: 'graph://stats' })
+  } finally {
+    await close()
+  }
+  return warn.mock.calls
+}
+
+const NO_LIST_WARNING = 'no visible-trip list; every trip withheld'
 
 const OTHER_ROLES = [
   ['the friend tier', 'friend'],
@@ -202,6 +227,11 @@ describe.each(OTHER_ROLES)('a server for %s built without the list', (_, role) =
     // two where_at queries and two count queries
     expect(reads.map((params) => params.visible)).toEqual([[], [], [], []])
   })
+
+  it('logs a warning, with the role, each time it withholds every trip', async () => {
+    const warning = [NO_LIST_WARNING, { role: role ?? 'none' }]
+    expect(await warnings(role, withoutList)).toEqual([warning, warning])
+  })
 })
 
 describe.each(OTHER_ROLES)('a server for %s with the trip on its list', (_, role) => {
@@ -214,6 +244,10 @@ describe.each(OTHER_ROLES)('a server for %s with the trip on its list', (_, role
   it('graph://stats counts the trip', async () => {
     expect(await stats(role, withList, tripGraph)).toEqual({ nodes: NODES, edges: EDGES })
   })
+
+  it('logs no warning', async () => {
+    expect(await warnings(role, withList)).toEqual([])
+  })
 })
 
 describe('the owner server, which gets no list', () => {
@@ -225,6 +259,10 @@ describe('the owner server, which gets no list', () => {
 
   it('graph://stats counts the whole graph', async () => {
     expect(await stats('owner', withoutList, tripGraph)).toEqual({ nodes: NODES, edges: EDGES })
+  })
+
+  it('logs no warning', async () => {
+    expect(await warnings('owner', withoutList)).toEqual([])
   })
 
   it('list_trips leaves out a hidden trip and lists every other', async () => {
