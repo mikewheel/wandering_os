@@ -104,3 +104,65 @@ test('a video shows its poster and plays from the trip folder', async ({ page })
 
   await expectKeysStayInPlayer(page, player, video.id)
 })
+
+test('playing a voice note on a live trip keeps its card through a poll until Jump to live', async ({ page }) => {
+  // sf-live, whose newest event becomes a voice note with a recording
+  const trip = readTrip('sf-live')
+  const note: Ev = {
+    id: 'live-voice-note',
+    type: 'audio',
+    t: '2026-07-02T16:44:41.886Z',
+    text: 'Voice note from the oyster line',
+    coords: [-122.393261, 37.794713],
+    asset: null,
+    replyTo: null,
+    media: { kind: 'audio', src: 'assets/live-voice-note.m4a', durationSec: 3 },
+  }
+  const later: Ev = {
+    id: 'live-later-note',
+    type: 'note',
+    t: '2026-07-02T16:45:30.000Z',
+    text: 'Oysters secured.',
+    coords: [-122.393261, 37.794713],
+    asset: null,
+    replyTo: null,
+  }
+  let events = [...trip.events, note]
+  await page.route('**/fixtures/sf-live/data.json', (route) => route.fulfill({ json: { ...trip, events } }))
+  await page.route('**/fixtures/sf-live/assets/live-voice-note.m4a', (route) =>
+    route.fulfill({ path: join(fixturesDir, 'sf-archived', voiceNote.media.src), contentType: 'audio/mp4' }),
+  )
+  // sf-live counts as live for 6 hours after its last event, so the clock
+  // starts just after it; the fake clock also lets the test run the 30 s poll
+  await page.clock.install({ time: new Date('2026-07-02T16:45:41.886Z') })
+  await page.goto('/?trip=fixtures/sf-live')
+
+  const head = events.length
+  const counter = page.getByTestId('event-counter')
+  const player = page.getByTestId('event-card').locator('audio')
+  await expect(page.getByTestId('live-pill')).toContainText('LIVE · following')
+  await expect(counter).toHaveText(`Event ${head} / ${head}`)
+  await expect(player).toHaveAccessibleName(`Voice note: ${note.text}`)
+
+  // The element fires `play` when playback starts. Whether this browser
+  // decodes AAC depends on its build, so the test sends the event itself.
+  await player.dispatchEvent('play')
+  await expect(page.getByTestId('jump-to-live')).toBeVisible()
+  await expect(page.getByTestId('live-pill')).toHaveCount(0)
+
+  // End, with focus outside the player, lands on the card already shown
+  await page.keyboard.press('End')
+  await expect(page.getByTestId('jump-to-live')).toBeVisible()
+
+  // the next poll brings a newer event, and the card that is playing stays
+  events = [...events, later]
+  await page.clock.fastForward(30_000)
+  await expect(counter).toHaveText(`Event ${head} / ${head + 1}`)
+  await expect(player).toBeVisible()
+  await expect(page).toHaveURL(new RegExp(`#e=${note.id}$`))
+
+  await page.getByTestId('jump-to-live').click()
+  await expect(counter).toHaveText(`Event ${head + 1} / ${head + 1}`)
+  await expect(page.getByTestId('event-card')).toContainText(later.text!)
+  await expect(page.getByTestId('live-pill')).toContainText('following')
+})
