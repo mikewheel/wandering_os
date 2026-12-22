@@ -38,10 +38,12 @@ Open work in priority order: sections first, then items within each section. Eac
    - request tracing: every stage logs the event's id and the API request id. Check it with the event id that the deploy's smoke test prints: `just trace <eventId> --since 1h` shows produce, the archiver, the graph-writer and the live-publisher with one request id;
    - videos: the publisher publishes a video with a cleaned copy and its cover art as the poster, and a failed publish keeps a good copy;
    - trip delete: a `trip_delete` event removes a whole trip from the graph, its page, the homepage, the atlas and MCP. Post one only after the deploy has finished, and run the check in pull request 122 with a `test-` trip;
+   - MCP: `query_graph` answers the owner token only, and friends and anonymous callers no longer see held trips or trips without a ledger row, `graph://stats` included. Run the checks in pull request 126;
+   - observability: a new stack, `WosObservabilityStack`, with the dashboard `wos-overview` and the saved query `WosTrace`; the API's access log, which `just trace` shows as `api-access`; and an alarm on failing live-publisher rebuilds. Run the checks in pull request 129;
    - MapLibre GL 6 on the website, with `web-deploy.yml`: both maps draw on a computer and in the Blog tab, and the deploy log's second sync pass deletes no `assets/maplibre-gl-worker-*` file;
    - the app's zone editor, its "Publish while live" switch, and its uploads of files over 4 MB with videos prepared at 720p, installed with `just flash` after the backend deploy, because an older server publishes a held trip live.
 
-   Finished when `backend-deploy.yml` and `web-deploy.yml` have run after the test, the production checks in pull requests 110, 111, 117, 119, 122, 125 and 128 pass, and the new app is on the phone.
+   Finished when `backend-deploy.yml` and `web-deploy.yml` have run after the test, the production checks in pull requests 110, 111, 117, 119, 122, 125, 126, 128 and 129 pass, and the new app is on the phone.
 3. **Check the new app on the phone** · You. Once it is installed:
    - run the six zone-editor checks in pull request 113: drawing a shape, decoys, the West End ring, a decoy that waits two minutes after its sync, and VoiceOver;
    - turn "Publish while live" off and start a trip: the Blog tab shows the homepage with HELD, and the trip has no page until it ends. The trip publishes when it ends, so name it as you want it shown, or unpublish it afterwards;
@@ -49,8 +51,8 @@ Open work in priority order: sections first, then items within each section. Eac
 
 ## Privacy and security
 
-1. **Keep `query_graph` from reading what the other tools hide** · Claude. The MCP server answers callers without a token, and `query_graph` runs the caller's own Cypher. Its scrub moves or drops a stored coordinate inside a privacy zone and drops rows that carry a stored value of a hidden or held trip, but a value the query computes gets through: `RETURN toString(g.lat), toString(g.lon)` gives positions inside privacy zones exactly, and the same works for hidden and held trips. The other seven tools build their own queries and are not affected. Also, a trip with no ledger row yet counts as visible, so a held trip shows to friends for up to a minute after its `trip_start`. Finished when `query_graph` answers the owner token only, `graph://stats` leaves withheld trips out for the other tiers, a trip without a ledger row is withheld from them, and a test covers each tier.
-2. **A Content-Security-Policy for the site** · Claude. The site sends no `Content-Security-Policy`, so nothing outside the page's own code limits where it can send the owner token. Finished when the CloudFront response headers policy in infra/lib/web-stack.ts limits `connect-src` to the site, the API and the map tile hosts, and maps, photos and owner mode still work in Safari and in the Blog tab.
+1. **A Content-Security-Policy for the site** · Claude. The site sends no `Content-Security-Policy`, so nothing outside the page's own code limits where it can send the owner token. Finished when the CloudFront response headers policy in infra/lib/web-stack.ts limits `connect-src` to the site, the API and the map tile hosts, and maps, photos and owner mode still work in Safari and in the Blog tab.
+2. **Make MCP's trip filter fail closed** · Claude. For friends and anonymous callers, MCP shows only the trips on the list that `hiddenTripsFor` in services/mcp/src/hiddenTrips.ts supplies. When that list is missing, `createWosMcpServer` in services/mcp/src/server.ts shows them every trip that is not hidden, including held trips and trips without a ledger row. Production builds its servers only through `createRoleServerFactory`, which always supplies the list. Finished when `createWosMcpServer` withholds every trip from a caller other than the owner that has no list, with a test.
 
 ## The iPhone app
 
@@ -86,9 +88,8 @@ Open work in priority order: sections first, then items within each section. Eac
 ## Upkeep
 
 1. **Major upgrades** · Claude. Node 22 on Lambda reaches end of life in April 2027. Plan: [MAJOR_UPGRADES_PLAN.md](docs/plans/MAJOR_UPGRADES_PLAN.md). The Flink job's source already builds on 2.3; the switch itself waits until no trip is live, and `flink-ci` should then build the JAR too (`./gradlew test shadowJar`), with the docs that name its command.
-2. **A CloudWatch dashboard and alarms** · Claude. Alarms already email on failures, except for the live-publisher's scheduled rebuilds: a rebuild that keeps failing shows only as a `flush failed` or `Invoke Error` log line. API Gateway keeps no access log, so a request it refuses before the produce function leaves no trace. Finished when a dashboard shows the pipeline, the API writes an access log that `just trace` reads, a saved Logs Insights query follows one event, and failing scheduled rebuilds raise an alarm, as does a held trip's `trip_end` rebuild that times out (its batch then goes to the dead-letter queue, and `POST /v1/trips/{tripId}/publish` is the way back).
-3. **Reproducible diagram renders** · Claude. Each render of a diagram with icons draws new random frame paths and gradient ids, so re-rendering an unchanged `.mmd` file changes its SVG and no check can compare a committed SVG with its source. Finished when two renders of the same source are identical, with the `regenerate-diagrams` skill updated.
-4. **Self-hosted Kafka** (`kafkaMode=selfhost`) · Decide. Specified in the PRD; the code throws an error. The Basic cluster costs $1 to $8 a month, so there is little to save.
+2. **Reproducible diagram renders** · Claude. Each render of a diagram with icons draws new random frame paths and gradient ids, so re-rendering an unchanged `.mmd` file changes its SVG and no check can compare a committed SVG with its source. Finished when two renders of the same source are identical, with the `regenerate-diagrams` skill updated.
+3. **Self-hosted Kafka** (`kafkaMode=selfhost`) · Decide. Specified in the PRD; the code throws an error. The Basic cluster costs $1 to $8 a month, so there is little to save.
 
 ## Look and feel
 
@@ -144,6 +145,8 @@ Open work in priority order: sections first, then items within each section. Eac
 
 ## Done recently
 
+- 2026-12-22 · A CloudWatch dashboard, `wos-overview`, shows the pipeline; the API writes an access log that `just trace` reads; a saved Logs Insights query, `WosTrace`, follows one event; and failing live-publisher rebuilds raise an alarm (merged; deploys after the real-trip test)
+- 2026-12-22 · MCP answers `query_graph` for the owner token only, and withholds held trips and trips without a ledger row from friends and anonymous callers, in `graph://stats` too (merged; deploys after the real-trip test)
 - 2026-12-22 · Backend and web CI run when only the root `package.json` or `package-lock.json` changes
 - 2026-12-22 · A `trip_delete` event removes a whole trip from the graph, its page, the homepage, the atlas and MCP, and keeps it in the archive (merged; deploys after the real-trip test)
 - 2026-12-22 · The website runs MapLibre GL 6, and a web deploy keeps the map worker files of earlier builds, so a page left open across a deploy keeps its map (merged; deploys after the real-trip test)

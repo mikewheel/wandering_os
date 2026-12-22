@@ -31,6 +31,7 @@ export class CoreStack extends Stack {
   readonly tokensParam: ssm.StringParameter
   /** emails alertEmail; budgets and every CloudWatch alarm publish here */
   readonly alertTopic: sns.Topic
+  readonly billingAlarm: cloudwatch.Alarm
 
   constructor(scope: Construct, id: string, props: CoreStackProps) {
     super(scope, id, props)
@@ -158,7 +159,7 @@ export class CoreStack extends Stack {
     })
 
     // Belt-and-suspenders billing alarm at $150 (§16.6 #2).
-    const billingAlarm = new cloudwatch.Alarm(this, 'BillingAlarm', {
+    this.billingAlarm = new cloudwatch.Alarm(this, 'BillingAlarm', {
       metric: new cloudwatch.Metric({
         namespace: 'AWS/Billing',
         metricName: 'EstimatedCharges',
@@ -171,7 +172,7 @@ export class CoreStack extends Stack {
       comparisonOperator: cloudwatch.ComparisonOperator.GREATER_THAN_THRESHOLD,
       treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
     })
-    billingAlarm.addAlarmAction(new cwactions.SnsAction(this.alertTopic))
+    this.billingAlarm.addAlarmAction(new cwactions.SnsAction(this.alertTopic))
 
     new CfnOutput(this, 'ArchiveBucketName', { value: this.archiveBucket.bucketName })
     new CfnOutput(this, 'AssetsBucketName', { value: this.assetsBucket.bucketName })

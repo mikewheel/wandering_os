@@ -1,6 +1,7 @@
 import { describe, expect, it, beforeAll } from 'vitest'
 import { Match, Template } from 'aws-cdk-lib/assertions'
 import { makeApp, type WosApp } from '../lib/app.js'
+import { SAVED_TRACE_QUERY } from '../../tools/src/trace-query.js'
 import { SECURITY_HEADERS } from '../../web/src/securityHeaders.js'
 
 let wos: WosApp
@@ -19,6 +20,7 @@ beforeAll(() => {
     web: Template.fromStack(wos.web),
     flink: Template.fromStack(wos.flink),
     ci: Template.fromStack(wos.ci),
+    observability: Template.fromStack(wos.observability),
   }
 })
 
@@ -80,6 +82,7 @@ describe('FinOps invariants (PRD §16.6, CLAUDE.md)', () => {
       wos.web,
       wos.flink,
       wos.ci,
+      wos.observability,
     ]) {
       const tags = stack.tags.tagValues()
       expect(tags.project).toBe('wandering-os')
@@ -101,6 +104,162 @@ describe('alarms reach a person', () => {
       }
     }
     expect(alarms).toBeGreaterThan(5)
+  })
+})
+
+describe('WosObservabilityStack (PRD §16.6)', () => {
+  interface Widget {
+    type: string
+    properties: {
+      title?: string
+      metrics?: unknown[][]
+      alarms?: string[]
+      annotations?: { horizontal?: { value: number; label?: string }[] }
+      query?: string
+    }
+  }
+
+  /**
+   * The dashboard body as an object. CloudFormation receives it as an
+   * Fn::Join of strings and intrinsics, and each intrinsic becomes `<…>` text
+   * that names what it reads, such as `<WosApiStack:ExportsOutputRefProduceFn…>`.
+   */
+  const dashboardBody = (): { widgets: Widget[] } => {
+    const [dashboard] = Object.values(templates.observability!.findResources('AWS::CloudWatch::Dashboard'))
+    const text = (value: unknown): string => {
+      if (typeof value === 'string') return value
+      const intrinsic = value as Record<string, any>
+      if (intrinsic['Fn::Join']) {
+        const [separator, parts] = intrinsic['Fn::Join'] as [string, unknown[]]
+        return parts.map(text).join(separator)
+      }
+      if (intrinsic['Fn::ImportValue']) return `<${text(intrinsic['Fn::ImportValue'])}>`
+      if (intrinsic['Fn::Select']) return `<item ${intrinsic['Fn::Select'][0]} of ${text(intrinsic['Fn::Select'][1])}>`
+      if (intrinsic['Fn::Split']) return `<split ${text(intrinsic['Fn::Split'][1])}>`
+      if (intrinsic.Ref) return `<${intrinsic.Ref}>`
+      throw new Error(`no text for ${JSON.stringify(value)}`)
+    }
+    return JSON.parse(text(dashboard!.Properties.DashboardBody))
+  }
+
+  /** Logical ids of the project's functions: every stack but the CI stack, whose one function is CDK's OIDC handler. */
+  const projectFunctions = (): [stack: string, id: string, fn: { Properties: Record<string, any> }][] =>
+    Object.entries(templates)
+      .filter(([name]) => name !== 'ci')
+      .flatMap(([name, template]) =>
+        Object.entries(template.findResources('AWS::Lambda::Function')).map(
+          ([id, fn]) => [name, id, fn] as [string, string, { Properties: Record<string, any> }],
+        ),
+      )
+
+  it('is one dashboard, wos-overview, carrying the standard tags', () => {
+    const dashboards = Object.values(templates).flatMap((template) =>
+      Object.values(template.findResources('AWS::CloudWatch::Dashboard')),
+    )
+    expect(dashboards).toHaveLength(1)
+    expect(dashboards[0]!.Properties.DashboardName).toBe('wos-overview')
+    expect(dashboards[0]!.Properties.Tags).toEqual(
+      expect.arrayContaining([
+        { Key: 'project', Value: 'wandering-os' },
+        { Key: 'stack', Value: 'WosObservabilityStack' },
+        { Key: 'env', Value: 'prod' },
+      ]),
+    )
+  })
+
+  it('shows every function of the project', () => {
+    const body = JSON.stringify(dashboardBody())
+    const functions = projectFunctions()
+    expect(functions).toHaveLength(14)
+    const missing = functions
+      .filter(([, id]) => !body.includes(`ExportsOutputRef${id}`))
+      .map(([stack, id]) => `${stack}/${id}`)
+    expect(missing, 'functions the dashboard does not show').toEqual([])
+  })
+
+  it('shows every alarm of the project in its alarm strip', () => {
+    const strips = dashboardBody().widgets.filter((widget) => widget.type === 'alarm')
+    expect(strips).toHaveLength(1)
+    const shown = strips[0]!.properties.alarms!
+    const alarms = Object.entries(templates).flatMap(([stack, template]) =>
+      Object.keys(template.findResources('AWS::CloudWatch::Alarm')).map((id) => [stack, id]),
+    )
+    expect(alarms).toHaveLength(9)
+    expect(shown).toHaveLength(alarms.length)
+    const missing = alarms
+      .filter(([, id]) => !shown.some((arn) => arn.includes(`ExportsOutputFnGetAtt${id}Arn`)))
+      .map(([stack, id]) => `${stack}/${id}`)
+    expect(missing, 'alarms the dashboard does not show').toEqual([])
+  })
+
+  it('stays within the 50 metrics of a free dashboard, counting every metric entry of every widget', () => {
+    const entries = dashboardBody().widgets.reduce(
+      (count, widget) => count + (widget.properties.metrics?.length ?? 0),
+      0,
+    )
+    expect(entries).toBeLessThanOrEqual(50)
+  })
+
+  it('draws the lag of the four Kafka consumers against the threshold of their alarms', () => {
+    const widgets = dashboardBody().widgets.filter((widget) =>
+      widget.properties.metrics?.some((metric) => metric.includes('OffsetLag')),
+    )
+    expect(widgets).toHaveLength(1)
+    expect(widgets[0]!.properties.metrics!.filter((metric) => metric.includes('OffsetLag'))).toHaveLength(4)
+    expect(widgets[0]!.properties.annotations?.horizontal?.map((line) => line.value)).toContain(1000)
+  })
+
+  it('names CloudFront and WAF metrics by the dimensions AWS publishes them under', () => {
+    const metrics = dashboardBody().widgets.flatMap((widget) => widget.properties.metrics ?? [])
+    const cloudFront = metrics.filter((metric) => metric[0] === 'AWS/CloudFront')
+    expect(cloudFront).toHaveLength(2)
+    for (const metric of cloudFront) {
+      // only in us-east-1, and only with Region: Global
+      expect(metric.slice(2, 6)).toEqual(['DistributionId', expect.stringMatching(/Distribution/), 'Region', 'Global'])
+      expect(metric.at(-1)).toMatchObject({ region: 'us-east-1' })
+    }
+    const waf = metrics.filter((metric) => metric[0] === 'AWS/WAFV2')
+    expect(waf).toHaveLength(2)
+    for (const metric of waf) {
+      // the name CloudFormation gave the ACL: the first part of its Ref, name|id|scope
+      expect(metric.slice(2, 6)).toEqual(['Rule', 'ALL', 'WebACL', expect.stringMatching(/^<item 0 of <split <WosWebStack:ExportsOutputRefWebAcl/)])
+    }
+  })
+
+  it('saves the query just trace runs as WosTrace, over every function log group and the access log', () => {
+    const definitions = Object.values(templates).flatMap((template) =>
+      Object.values(template.findResources('AWS::Logs::QueryDefinition')),
+    )
+    expect(definitions).toHaveLength(1)
+    const query = definitions[0]!.Properties
+    expect(query).toMatchObject({
+      Name: 'WosTrace',
+      QueryLanguage: 'CWLI',
+      QueryString: SAVED_TRACE_QUERY,
+      // the console inserts the value as written, so the default carries its own quotes
+      Parameters: [{ Name: 'id', DefaultValue: '"<eventId>"', Description: expect.any(String) }],
+    })
+    expect(query.QueryString).toContain('filter @message like {{id}}')
+
+    const groups = query.LogGroupNames as { 'Fn::ImportValue': string }[]
+    const functionGroups = projectFunctions().map(([, , fn]) => fn.Properties.LoggingConfig.LogGroup.Ref as string)
+    expect(groups).toHaveLength(functionGroups.length + 1)
+    const names = JSON.stringify(groups)
+    for (const id of functionGroups) expect(names).toContain(`ExportsOutputRef${id}`)
+    expect(names).toMatch(/WosApiStack:ExportsOutputRefHttpAccessLogs/)
+  })
+
+  it('reads from the stacks that hold functions and alarms, and nothing reads from it', () => {
+    expect(wos.observability.dependencies.map((stack) => stack.stackName).sort()).toEqual(
+      ['WosApiStack', 'WosBotStack', 'WosBusStack', 'WosCoreStack', 'WosGraphStack', 'WosMcpStack', 'WosWebStack'],
+    )
+    expect(templates.observability!.toJSON().Outputs).toBeUndefined()
+  })
+
+  it('turns on no X-Ray tracing', () => {
+    for (const [, id, fn] of projectFunctions()) {
+      expect(fn.Properties.TracingConfig, id).toBeUndefined()
+    }
   })
 })
 
@@ -435,6 +594,34 @@ describe('WosApiStack (PRD §5.4/§5.6)', () => {
     expect(invalidate).toHaveLength(1)
     expect(JSON.stringify(invalidate[0]!.Resource)).toContain('distribution')
   })
+
+  it('writes one access-log line per request to a month-long log group, without the caller or the query string', () => {
+    const stages = templates.api!.findResources('AWS::ApiGatewayV2::Stage')
+    // the default stage keeps its logical id, so CloudFormation updates it in place
+    expect(Object.keys(stages)).toEqual(['HttpApiDefaultStage3EEB07D6'])
+    const settings = stages.HttpApiDefaultStage3EEB07D6!.Properties.AccessLogSettings
+    const groupId = settings.DestinationArn['Fn::GetAtt'][0] as string
+    expect(groupId).toMatch(/^HttpAccessLogs[0-9A-F]{8}$/)
+    const group = templates.api!.findResources('AWS::Logs::LogGroup')[groupId]
+    expect(group?.Properties.RetentionInDays).toBe(30)
+
+    expect(JSON.parse(settings.Format)).toEqual({
+      requestId: '$context.requestId',
+      time: '$context.requestTime',
+      routeKey: '$context.routeKey',
+      path: '$context.path',
+      status: '$context.status',
+      responseLatency: '$context.responseLatency',
+      integrationLatency: '$context.integrationLatency',
+      integrationStatus: '$context.integrationStatus',
+      lambdaRequestId: '$context.integration.requestId',
+      responseLength: '$context.responseLength',
+      error: '$context.error.message',
+      integrationError: '$context.integrationErrorMessage',
+    })
+    // no source IP or user agent, and no query string: GET /v1/consume takes ?token=
+    expect(settings.Format).not.toMatch(/identity|querystring|\$request/i)
+  })
 })
 
 describe('WosCiStack (PRD §13)', () => {
@@ -644,6 +831,46 @@ describe('WosMcpStack / WosBotStack / WosWebStack / WosFlinkStack (PRD §5.1)', 
       )
       .flatMap((statement) => statement.Action as string[])
     expect(allowedOnIndex).toContain('dynamodb:Query')
+  })
+
+  it('web stack: rebuilds that fail in three of twelve five-minute periods raise an alarm', () => {
+    const web = templates.web!
+    const livePublisher = Object.values(web.findResources('AWS::Lambda::Function')).find(
+      (fn) => fn.Properties.Environment?.Variables?.WOS_DEBOUNCE_SEC !== undefined,
+    )!
+    const logGroup = livePublisher.Properties.LoggingConfig.LogGroup
+
+    // a page whose rebuild threw, a run that used its five minutes, or a run
+    // that threw, such as a tick whose read of the pending pages failed
+    web.resourceCountIs('AWS::Logs::MetricFilter', 1)
+    web.hasResourceProperties('AWS::Logs::MetricFilter', {
+      LogGroupName: logGroup,
+      FilterPattern: '?"flush failed" ?"Task timed out" ?"Invoke Error"',
+      MetricTransformations: [
+        { MetricNamespace: 'Wos/LivePublisher', MetricName: 'RebuildFailures', MetricValue: '1' },
+      ],
+    })
+    // no default value: a period without a failure has no data point
+    const [filter] = Object.values(web.findResources('AWS::Logs::MetricFilter'))
+    expect(filter!.Properties.MetricTransformations[0]).not.toHaveProperty('DefaultValue')
+
+    // A failure the next attempt repairs fills one period. A page that keeps
+    // failing is attempted again after about 5 and 11 minutes, which fills three.
+    const alarms = Object.values(web.findResources('AWS::CloudWatch::Alarm')).filter(
+      (alarm) => alarm.Properties.MetricName === 'RebuildFailures',
+    )
+    expect(alarms).toHaveLength(1)
+    expect(alarms[0]!.Properties).toMatchObject({
+      Namespace: 'Wos/LivePublisher',
+      Statistic: 'Sum',
+      Period: 300,
+      Threshold: 1,
+      ComparisonOperator: 'GreaterThanOrEqualToThreshold',
+      EvaluationPeriods: 12,
+      DatapointsToAlarm: 3,
+      TreatMissingData: 'notBreaching',
+    })
+    expect(JSON.stringify(alarms[0]!.Properties.AlarmActions)).toContain('CostAlerts')
   })
 
   it('trips/index.json rides the mutable 30 s class, ordered before immutable trips/*', () => {

@@ -14,5 +14,6 @@ One page per CloudFormation stack: what it creates, its configuration, its outpu
 | [wos-bot-stack.md](wos-bot-stack.md) | The `@bot` responder |
 | [wos-flink-stack.md](wos-flink-stack.md) | The Managed Flink application |
 | [wos-ci-stack.md](wos-ci-stack.md) | The GitHub Actions deploy role |
+| [wos-observability-stack.md](wos-observability-stack.md) | The dashboard and the saved trace query; adding or removing a function or alarm they show |
 
 The diagrams on these pages come from [docs/diagrams](../../docs/diagrams/README.md), which also links their editable Lucid versions.

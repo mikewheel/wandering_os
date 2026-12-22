@@ -213,8 +213,8 @@ export interface RoleServerDeps {
 
 /**
  * Builds the server for one request in the caller's role: hidden and deleted
- * trips are withheld from every role, and held trips from every role but
- * `owner`.
+ * trips are withheld from every role, and held trips and trips the ledger
+ * scan does not know from every role but `owner`.
  */
 export function createRoleServerFactory(deps: RoleServerDeps): (role: WosRole) => McpServer {
   return (role) =>
@@ -244,9 +244,9 @@ const defaultDeps = async (): Promise<McpHandlerDeps> => {
       createDdbZoneSource(ddb, env.WOS_ZONES_TABLE ?? ''),
     )
     // Takedown overlay (UNPUBLISH plan): hidden and deleted trips filter out
-    // of every tool, and held trips (§9.3) out of every tool for friends and
-    // anonymous callers; ~60 s cache like the zone loader, fails closed like
-    // it too.
+    // of every tool, and held trips (§9.3) and trips the scan does not know
+    // yet out of every tool for friends and anonymous callers; ~60 s cache
+    // like the zone loader, fails closed like it too.
     const withheldTrips = cachedWithheldTripSource(
       createLedgerWithheldTripSource(ddb, env.WOS_LEDGER_TABLE ?? ''),
     )
