@@ -19,14 +19,16 @@ flowchart TB
     cf -- "mcp*: adds x-origin-verify" --> mcpfn
   end
 
-  subgraph panel3["3. Publishers - live (Kafka ESMs) + full pass (manual)"]
+  subgraph panel3["3. Publishers - live (Kafka trigger + one-minute schedule) + full pass (manual)"]
     direction LR
     t1["wos.graphed.v1"]
+    sched@{ icon: "logos:aws-eventbridge", form: "square", label: "every minute", h: 48 }
     livepub@{ icon: "logos:aws-lambda", form: "square", label: "LivePublisherFn", h: 48 }
     manual["just publish --trip {id}"]
     pub@{ icon: "logos:aws-lambda", form: "square", label: "PublisherFn", h: 48 }
     blog2@{ icon: "logos:aws-s3", form: "square", label: "BlogBucket", h: 48 }
     t1 -- "ESM wos-live-publisher-graphed, batch 100" --> livepub
+    sched -- "pending rebuilds" --> livepub
     livepub -- "live.json + data.json" --> blog2
     manual -- "manual invoke" --> pub
     pub -- "trips/{tripId}/ + trips/index.json" --> blog2

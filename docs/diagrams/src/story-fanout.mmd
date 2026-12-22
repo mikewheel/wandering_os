@@ -36,7 +36,7 @@ flowchart TB
   subgraph pD["D. Live-publisher - the live trip page"]
     direction LR
     d_topic1["wos.graphed.v1 - events, stays, live stats"]
-    d_fn@{ icon: "logos:aws-lambda", form: "square", label: "LivePublisherFn - 45 s debounce", h: 48 }
+    d_fn@{ icon: "logos:aws-lambda", form: "square", label: "LivePublisherFn - 45 s debounce, catch-up every minute", h: 48 }
     d_s3@{ icon: "logos:aws-s3", form: "square", label: "blog bucket", h: 48 }
     d_cf@{ icon: "logos:aws-cloudfront", form: "square", label: "travel.michaelwheeler.ai", h: 48 }
     d_friend["Friend's browser - polls live.json"]
