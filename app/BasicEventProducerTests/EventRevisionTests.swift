@@ -20,7 +20,32 @@ final class EventRevisionTests: XCTestCase {
         EnvelopeBuilder.envelope(for: try XCTUnwrap(event))
     }
 
-    // MARK: Types (mirrors canEditText and canDelete in services/shared/src/revisions.ts)
+    /// The JSON object the server receives for an event.
+    private func wireJSON(_ envelope: EnvelopeV1) throws -> [String: Any] {
+        try XCTUnwrap(JSONSerialization.jsonObject(with: EnvelopeBuilder.encode(envelope)) as? [String: Any])
+    }
+
+    /// An event the server has, captured at `createdAt` in the active trip.
+    private func sentEvent(_ type: EventType, at createdAt: Date = Date(), text: String? = nil,
+                           metadata: [String: JSONValue]? = nil, tzOffsetMin: Int? = nil) -> Event {
+        let event = store.create(type: type, createdAt: createdAt, text: text, metadata: metadata,
+                                 tzOffsetMin: tzOffsetMin)
+        event.status = .sent
+        event.lastAttemptAt = Date()
+        store.save()
+        return event
+    }
+
+    private let tripStart = Date(timeIntervalSince1970: 1_782_000_000)
+    private let kyoto = EventChanges.Place.at(latitude: 35.011636, longitude: 135.768029)
+    /// A fix as `LocationService` records it, with a note's own key beside it.
+    private let capturedFix: [String: JSONValue] = [
+        "latitude": 35.003921, "longitude": 135.778442, "horizontalAccuracy": 8.5, "altitude": 41.2,
+        "verticalAccuracy": 3.5, "timestamp": "2026-06-21T00:10:00.000Z", "speed": 1.25, "course": 90.5,
+        "characterCount": 5,
+    ]
+
+    // MARK: Types (mirrors canEditText, canDelete, canMove and canClearPlace in services/shared/src/revisions.ts)
 
     func testEditableTypes() {
         let editable: Set<EventType> = [.note, .location, .photo, .video, .audio, .tripStart, .tripSummary]
@@ -30,6 +55,33 @@ final class EventRevisionTests: XCTestCase {
     func testDeletableTypes() {
         let fixed: Set<EventType> = [.tripStart, .tripEnd, .eventEdit, .eventDelete]
         XCTAssertEqual(Set(EventType.allCases.filter { !$0.canDelete }), fixed)
+    }
+
+    /// Every type, as `canMove` and `canClearPlace` decide on the server.
+    func testWhichTypesMoveAndWhichCanLoseTheirPlace() {
+        let rules: [EventType: (move: Bool, clearPlace: Bool)] = [
+            .note: (true, true),
+            .location: (true, false),
+            .photo: (true, true),
+            .video: (true, true),
+            .audio: (true, true),
+            .locationStream: (false, false),
+            .bluetooth: (false, false),
+            .sensorSnapshot: (false, false),
+            .llm: (false, false),
+            .tripStart: (false, false),
+            .tripEnd: (false, false),
+            .tripSummary: (false, false),
+            .tripPause: (false, false),
+            .tripResume: (false, false),
+            .eventEdit: (false, false),
+            .eventDelete: (false, false),
+        ]
+        XCTAssertEqual(Set(rules.keys), Set(EventType.allCases), "a new type needs its rules here")
+        for (type, rule) in rules {
+            XCTAssertEqual(type.canMove, rule.move, "\(type) canMove")
+            XCTAssertEqual(type.canClearPlace, rule.clearPlace, "\(type) canClearPlace")
+        }
     }
 
     // MARK: Editing
@@ -98,6 +150,147 @@ final class EventRevisionTests: XCTestCase {
         XCTAssertEqual(edit.text, "Kyoto")
         XCTAssertEqual(fixture.trips.name(for: trip.id), "Kyoto")
         XCTAssertEqual(start.metadata["name"], .string("Kyoto"))
+    }
+
+    // MARK: Moving in time and place
+
+    func testMovingASentEventQueuesAnEditWithTheNewTime() throws {
+        let trip = fixture.trips.startTrip(named: "Kyoto", at: tripStart)
+        let note = sentEvent(.note, at: tripStart + 3_600, text: "Lunch", tzOffsetMin: 540)
+        fixture.trips.endTrip(at: tripStart + 7_200)
+        let newTime = tripStart + 1_800.25
+
+        let edit = try envelope(store.revise(note, EventChanges(createdAt: newTime)))
+
+        XCTAssertEqual(edit.type, "event_edit")
+        XCTAssertNil(edit.text, "the text is unchanged")
+        XCTAssertNil(try wireJSON(edit)["text"], "the server reads a missing text as null")
+        XCTAssertEqual(edit.tripId, trip.id.uuidString.lowercased())
+        XCTAssertEqual(edit.meta, ["targetEventId": .string(note.wireID),
+                                   "newCreatedAt": .string(Formatters.iso(newTime))])
+        XCTAssertEqual(note.createdAt, newTime)
+        XCTAssertEqual(note.tzOffsetMin, 540, "the event keeps the zone it was captured in")
+        XCTAssertEqual(note.text, "Lunch")
+    }
+
+    func testMovingAnEventNeverAttemptedStaysLocal() throws {
+        let takenAt = Date() - 3_600
+        let note = store.create(type: .note, createdAt: takenAt, text: "Draft")
+
+        XCTAssertNil(store.revise(note, EventChanges(createdAt: takenAt - 600, place: kyoto)))
+
+        XCTAssertEqual(fixture.allEvents.map(\.id), [note.id], "no edit is queued")
+        XCTAssertEqual(note.createdAt, takenAt - 600)
+        let upload = EnvelopeBuilder.envelope(for: note)
+        XCTAssertEqual(upload.createdAt, Formatters.iso(takenAt - 600), "it goes out with its new time")
+        XCTAssertEqual(upload.meta?["latitude"], .double(35.011636))
+        XCTAssertEqual(upload.meta?["longitude"], .double(135.768029))
+    }
+
+    func testChangingPlaceReplacesCoordinatesAndDropsSensorReadings() throws {
+        let note = sentEvent(.note, text: "Hello", metadata: capturedFix)
+
+        let edit = try envelope(store.revise(note, EventChanges(place: kyoto)))
+
+        XCTAssertNil(edit.text)
+        XCTAssertNil(edit.meta?["newCreatedAt"])
+        XCTAssertEqual(edit.meta?["place"], .object(["lat": .double(35.011636), "lon": .double(135.768029)]))
+        XCTAssertEqual(note.latitude, 35.011636)
+        XCTAssertEqual(note.longitude, 135.768029)
+        for key in ["horizontalAccuracy", "altitude", "verticalAccuracy", "timestamp", "speed", "course"] {
+            XCTAssertNil(note.metadata[key], "\(key) described the old fix")
+        }
+        XCTAssertEqual(note.metadata["characterCount"], .int(5))
+        XCTAssertNotNil(note.metadata["device"])
+    }
+
+    func testRemovingPlaceSendsNull() throws {
+        let photo = sentEvent(.photo, text: "Harbor", metadata: capturedFix)
+
+        let edit = try envelope(store.revise(photo, EventChanges(place: .nowhere)))
+
+        XCTAssertEqual(edit.meta?["place"], .null)
+        let meta = try XCTUnwrap(try wireJSON(edit)["meta"] as? [String: Any])
+        XCTAssertTrue(meta["place"] is NSNull, "sent as null, which removes the place")
+        XCTAssertNil(photo.coordinate)
+        XCTAssertNil(photo.metadata["horizontalAccuracy"])
+        XCTAssertEqual(photo.place, .nowhere)
+    }
+
+    func testALocationCanMoveButKeepsAPlace() throws {
+        let fix = sentEvent(.location, metadata: capturedFix)
+
+        XCTAssertNil(store.revise(fix, EventChanges(place: .nowhere)))
+        XCTAssertNotNil(fix.coordinate)
+        XCTAssertEqual(fixture.allEvents.count, 1)
+
+        let edit = try envelope(store.revise(fix, EventChanges(place: kyoto)))
+        XCTAssertEqual(edit.meta?["place"], .object(["lat": .double(35.011636), "lon": .double(135.768029)]))
+    }
+
+    func testTextTimeAndPlaceTravelInOneEdit() throws {
+        let takenAt = Date() - 3_600
+        let note = sentEvent(.note, at: takenAt, text: "Old")
+
+        let changes = EventChanges.between(note, text: " New ", createdAt: takenAt - 60, place: kyoto)
+        let edit = try envelope(store.revise(note, changes))
+
+        XCTAssertEqual(changes, EventChanges(text: "New", createdAt: takenAt - 60, place: kyoto))
+        XCTAssertEqual(edit.text, "New")
+        XCTAssertEqual(edit.meta?["newCreatedAt"], .string(Formatters.iso(takenAt - 60)))
+        XCTAssertEqual(edit.meta?["place"], .object(["lat": .double(35.011636), "lon": .double(135.768029)]))
+        XCTAssertEqual(fixture.allEvents.filter { $0.type == .eventEdit }.count, 1)
+        XCTAssertEqual(note.text, "New")
+        XCTAssertEqual(note.createdAt, takenAt - 60)
+        XCTAssertEqual(note.place, kyoto)
+    }
+
+    func testUnchangedFieldsQueueNothing() {
+        let note = sentEvent(.note, text: "Same", metadata: capturedFix)
+
+        let unchanged = EventChanges.between(note, text: "Same ", createdAt: note.createdAt, place: note.place)
+        XCTAssertTrue(unchanged.isEmpty)
+        XCTAssertNil(store.revise(note, unchanged))
+        XCTAssertEqual(fixture.allEvents.count, 1)
+
+        let movedOnly = EventChanges.between(note, text: "Same", createdAt: note.createdAt - 60, place: note.place)
+        XCTAssertEqual(movedOnly, EventChanges(createdAt: note.createdAt - 60), "only the time changed")
+    }
+
+    func testATripStartKeepsItsTime() {
+        let trip = fixture.trips.startTrip(named: "Kyoto", at: tripStart)
+        let marker = sentEvent(.tripStart, at: tripStart, text: "Kyoto")
+
+        XCTAssertTrue(EventChanges.between(marker, text: "Kyoto", createdAt: tripStart + 600, place: kyoto).isEmpty)
+        XCTAssertNil(store.revise(marker, EventChanges(createdAt: tripStart + 600)))
+        XCTAssertNil(store.revise(marker, EventChanges(text: "Kyōto", createdAt: tripStart + 600)),
+                     "no part of a refused edit applies")
+
+        XCTAssertEqual(marker.createdAt, tripStart)
+        XCTAssertEqual(marker.text, "Kyoto")
+        XCTAssertEqual(fixture.trips.name(for: trip.id), "Kyoto")
+        XCTAssertEqual(fixture.allEvents.count, 1)
+    }
+
+    func testATimeOutsideItsTripIsRefused() throws {
+        fixture.trips.startTrip(named: "Kyoto", at: tripStart)
+        let note = sentEvent(.note, at: tripStart + 3_600, text: "Lunch")
+        fixture.trips.endTrip(at: tripStart + 7_200)
+
+        XCTAssertNil(store.revise(note, EventChanges(createdAt: tripStart - 60)), "before the trip")
+        XCTAssertNil(store.revise(note, EventChanges(createdAt: tripStart + 7_260)), "after the trip")
+        XCTAssertEqual(note.createdAt, tripStart + 3_600)
+        XCTAssertEqual(fixture.allEvents.count, 1)
+
+        XCTAssertNotNil(store.revise(note, EventChanges(createdAt: tripStart + 7_200)), "its end is inside")
+    }
+
+    func testAnActiveTripOffersNoTimeAfterNow() {
+        fixture.trips.startTrip(named: "Kyoto", at: Date() - 7_200)
+        let note = sentEvent(.note, at: Date() - 600, text: "Tea")
+
+        XCTAssertNil(store.revise(note, EventChanges(createdAt: Date() + 600)))
+        XCTAssertNotNil(store.revise(note, EventChanges(createdAt: Date() - 3_600)))
     }
 
     // MARK: Deleting

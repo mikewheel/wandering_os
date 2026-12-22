@@ -150,14 +150,31 @@ final class EventStore {
     /// nothing changed or the server cannot have the event yet.
     @discardableResult
     func edit(_ event: Event, text: String) -> Event? {
-        let newText = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard event.type.canEditText, newText != event.text ?? "" else { return nil }
-        if event.type == .tripStart {
-            guard !newText.isEmpty else { return nil }
-            if let tripId = event.tripId { trips.renameTrip(tripId, to: newText) }
+        revise(event, .between(event, text: text, createdAt: event.createdAt, place: event.place))
+    }
+
+    /// Change an event's text, time or place, and the trip's name when the
+    /// event is its `trip_start`. An event the server may have gets one
+    /// `event_edit` with the changed fields; one never sent changes on the
+    /// phone only and goes out with its new values. Returns the queued edit,
+    /// or nil when nothing was queued. Empty changes, a field the type does
+    /// not allow, an empty trip name and a time outside the trip change
+    /// nothing (`EventChanges.isAllowed`).
+    @discardableResult
+    func revise(_ event: Event, _ changes: EventChanges) -> Event? {
+        let trip = event.tripId.flatMap(trips.trip(withId:))
+        guard !changes.isEmpty,
+              changes.isAllowed(for: event, timeRange: EventTimeEdit.allowedRange(trip: trip, now: Date()))
+        else { return nil }
+        if event.type == .tripStart, let name = changes.text, let tripId = event.tripId {
+            trips.renameTrip(tripId, to: name)
         }
-        let revision = event.mayHaveReachedServer ? queueRevision(.eventEdit, of: event, text: newText) : nil
-        event.applyText(newText)
+        let revision = event.mayHaveReachedServer
+            ? queueRevision(.eventEdit, of: event, text: changes.text, changing: changes.revisionMetadata)
+            : nil
+        if let text = changes.text { event.applyText(text) }
+        if let createdAt = changes.createdAt { event.createdAt = createdAt }
+        if let place = changes.place { event.applyPlace(place) }
         save()
         return revision
     }
@@ -176,9 +193,11 @@ final class EventStore {
         return queued
     }
 
-    private func queueRevision(_ type: EventType, of target: Event, text: String?) -> Event {
+    /// `changing` holds the `meta` entries of an edit besides `targetEventId`.
+    private func queueRevision(_ type: EventType, of target: Event, text: String?,
+                               changing fields: [String: JSONValue] = [:]) -> Event {
         let revision = insert(type: type, createdAt: Date(), text: text,
-                              metadata: ["targetEventId": .string(target.id.uuidString.lowercased())],
+                              metadata: fields.merging(["targetEventId": .string(target.wireID)]) { _, id in id },
                               trip: .fixed(target.tripId))
         let taken = target.createdAt.formatted(date: .abbreviated, time: .shortened)
         revision.revisionSummary = "\(target.type.label) from \(taken)"
@@ -196,5 +215,27 @@ final class EventStore {
         })
         for event in (try? context.fetch(delivered)) ?? [] { remove(event) }
         save()
+    }
+
+    /// The event of the same trip, or among untripped events, that is
+    /// nearest in time to `event` and has coordinates of its own. The place
+    /// picker starts there for an event without a place. Looks at up to 200
+    /// events on each side.
+    func nearestLocatedEvent(to event: Event) -> Event? {
+        let tripId = event.tripId
+        let id = event.id
+        let at = event.createdAt
+        var before = FetchDescriptor<Event>(
+            predicate: #Predicate { $0.tripId == tripId && $0.id != id && $0.createdAt <= at },
+            sortBy: [SortDescriptor(\.createdAt, order: .reverse)])
+        var after = FetchDescriptor<Event>(
+            predicate: #Predicate { $0.tripId == tripId && $0.id != id && $0.createdAt > at },
+            sortBy: [SortDescriptor(\.createdAt)])
+        before.fetchLimit = 200
+        after.fetchLimit = 200
+        let candidates = [before, after].compactMap { descriptor in
+            ((try? context.fetch(descriptor)) ?? []).first { $0.coordinate != nil }
+        }
+        return candidates.min { abs($0.createdAt.timeIntervalSince(at)) < abs($1.createdAt.timeIntervalSince(at)) }
     }
 }

@@ -9,6 +9,8 @@ final class EventProducerTests: XCTestCase {
     private var network = NetworkStatus(isOnline: true, isExpensive: false)
     /// Status returned for a request, by its envelopes. Throwing means a network error.
     private var reply: ([[String: Any]]) throws -> Int = { _ in 202 }
+    /// Body returned with each status.
+    private var replyBody = "{}"
     /// Envelopes of every request, in order.
     private var requests: [[[String: Any]]] = []
 
@@ -29,7 +31,7 @@ final class EventProducerTests: XCTestCase {
     private func respond(to body: Data) throws -> (Data, URLResponse) {
         let envelopes = try Self.envelopes(in: body)
         requests.append(envelopes)
-        return (Data("{}".utf8), HTTPURLResponse.stub(try reply(envelopes)))
+        return (Data(replyBody.utf8), HTTPURLResponse.stub(try reply(envelopes)))
     }
 
     /// The `event` or `events` part of a multipart body.
@@ -275,6 +277,24 @@ final class EventProducerTests: XCTestCase {
         reply = { _ in 202 }
         await producer.resendDue()
         XCTAssertEqual(queued.map(\.status), [.sent])
+    }
+
+    /// The app checks a new time against the trip first; when the server still
+    /// refuses, the queued edit keeps its reason for the detail screen.
+    func testARefusedMoveKeepsTheServersReason() async throws {
+        let producer = makeProducer()
+        let note = fixture.attempted(.note, text: "Lunch")
+        let edit = try XCTUnwrap(store.revise(note, EventChanges(createdAt: note.createdAt - 60)))
+        let reason = "meta.newCreatedAt is before the trip, which started at 2026-06-21T00:00:00.000Z"
+        reply = { _ in 400 }
+        replyBody = #"{"error":"\#(reason)"}"#
+
+        await producer.resendDue()
+
+        XCTAssertEqual(requests.flatMap { $0 }.compactMap { $0["type"] as? String }, ["event_edit"])
+        XCTAssertEqual(edit.status, .failed)
+        XCTAssertTrue(edit.isRejected, "not resent on its own")
+        XCTAssertEqual(edit.lastError, reason)
     }
 
     func testAnEventAlreadySentIsNotSentAgain() async {
