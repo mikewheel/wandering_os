@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { newSeq, type Envelope, type Logger } from '@wos/shared'
+import { botReplyIdFor, newSeq, type Envelope, type Logger } from '@wos/shared'
 import { writeEnvelope, type WriterPorts } from '../src/writer.js'
 import {
   dockerUp,
@@ -411,6 +411,40 @@ describe.skipIf(!dockerUp && !external)('a bot reply goes with its question', ()
       }
       expect(await writeEnvelope(stamp(reply!), racing)).toBe('ignored')
       expect(await stored([u.question.eventId, reply!.eventId])).toEqual([])
+    })
+
+    it('a reply written before its question, as a replay can, goes with the question', async () => {
+      // A replay sends both, and the reply's partition can run ahead of the
+      // question's, so the reply is stored without an edge.
+      const u = untripped(911_000)
+      const ports = h.makePorts()
+      for (const env of [...u.replies, u.question]) expect(await writeEnvelope(stamp(env), ports)).toBe('graphed')
+      const ids = [u.question, ...u.replies].map((env) => env.eventId)
+      expect(await edges(ids)).toEqual([])
+      const deletion = stamp(u.deletion)
+      expect(await writeEnvelope(deletion, ports)).toBe('graphed')
+      expect(await stored(ids)).toEqual([])
+      expect(await writeEnvelope(deletion, ports)).toBe('duplicate')
+    })
+
+    it('a reply stored without replyTo or an edge, as older versions stored one, goes with the question', async () => {
+      const u = untripped(912_000)
+      // the responder derives the reply's id from the question's
+      const reply = { ...u.replies[0]!, eventId: botReplyIdFor(u.question.eventId) }
+      untrippedIds.push(reply.eventId)
+      const ports = h.makePorts()
+      for (const env of [u.question, reply]) await writeEnvelope(stamp(env), ports)
+      await h.graph.transaction(async (run) => {
+        await run(`MATCH (r:Reply {eventId:$id}) REMOVE r.replyTo`, { id: reply.eventId })
+        await run(`MATCH (r:Reply {eventId:$id})-[e:REPLIES_TO]->() DELETE e`, { id: reply.eventId })
+      })
+      const deletion = stamp(u.deletion)
+      expect(await writeEnvelope(deletion, ports)).toBe('graphed')
+      expect(await stored([u.question.eventId, reply.eventId])).toEqual([])
+      // delivered again after a crash that lost its graphed marker
+      ports.ledger.graphed.delete(deletion.eventId)
+      expect(await writeEnvelope(deletion, ports)).toBe('graphed')
+      expect(await stored([u.question.eventId, reply.eventId])).toEqual([])
     })
   })
 })

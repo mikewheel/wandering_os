@@ -100,7 +100,8 @@ const str = (v: unknown): string | null => (typeof v === 'string' ? v : null)
 /**
  * Reads the projection the graph-writer maintains (PRD §6): route from the
  * trip's :Geo members, km from the writer-computed TRACK edge weights, content
- * events with coords from self or the AT anchor, REPLIES_TO for bot threads.
+ * events with coords from self or the AT anchor, and for a bot reply its
+ * question, from REPLIES_TO or else the `replyTo` the reply node keeps.
  * Queries stay inside the openCypher common subset (aura + neptune).
  */
 export function createGraphTripSource(graph: GraphClient): TripSource {
@@ -142,7 +143,8 @@ export function createGraphTripSource(graph: GraphClient): TripSource {
          RETURN e.eventId AS id, e.type AS type, e.createdAt AS createdAt,
                 e.text AS text, coalesce(e.lat, g.lat) AS lat,
                 coalesce(e.lon, g.lon) AS lon, g.eventId AS anchorId,
-                e.s3Key AS s3Key, q.eventId AS replyTo, e.transcript AS transcript`,
+                e.s3Key AS s3Key, coalesce(q.eventId, e.replyTo) AS replyTo,
+                e.transcript AS transcript`,
         { tripId, types: [...PUBLISHED_EVENT_TYPES] },
       )
       const [count] = await graph.read(
@@ -424,7 +426,7 @@ export function createGraphStraySource(graph: GraphClient): StraySource {
          WITH e, q ORDER BY e.t, e.seq
          RETURN e.eventId AS id, e.type AS type, e.createdAt AS createdAt,
                 e.text AS text, e.lat AS lat, e.lon AS lon, e.s3Key AS s3Key,
-                q.eventId AS replyTo`,
+                coalesce(q.eventId, e.replyTo) AS replyTo`,
         { types: [...PUBLISHED_EVENT_TYPES] },
       )
       return rows.map((row) => {

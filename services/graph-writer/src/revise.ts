@@ -1,4 +1,5 @@
 import {
+  botReplyIdFor,
   canClearPlace,
   canDelete,
   canEditText,
@@ -68,10 +69,13 @@ export async function applyRevision(
 
 /**
  * Remove the bot replies to a deleted question (shared/src/revisions.ts), each
- * as a delete of its own, and log them as `replies removed`. They go before the
- * question, because the question's node holds the `REPLIES_TO` edges that find
- * them: a crash in between leaves both the question and the remaining replies
- * to the redelivery.
+ * as a delete of its own, and log them as `replies removed`. A reply is found
+ * by the question its node names in `replyTo`, by its `REPLIES_TO` edge, or by
+ * its eventId, which the responder derives from the question's
+ * (`botReplyIdFor`). The id finds an untripped reply that older versions
+ * stored with neither of the other two. The replies go before the question: a
+ * crash in between leaves the question and the remaining replies to the
+ * redelivery.
  */
 async function deleteReplies(
   tripId: string | null,
@@ -79,11 +83,14 @@ async function deleteReplies(
   ports: WriterPorts,
 ): Promise<void> {
   const rows = await ports.graph.read(
-    `MATCH (r:Reply)-[:REPLIES_TO]->(:Event {eventId:$questionId})
-     RETURN r.eventId AS eventId ORDER BY eventId`,
-    { questionId },
+    `MATCH (r:Reply) WHERE r.replyTo = $questionId OR r.eventId = $replyId
+     RETURN r.eventId AS eventId
+     UNION
+     MATCH (r:Reply)-[:REPLIES_TO]->(:Event {eventId:$questionId})
+     RETURN r.eventId AS eventId`,
+    { questionId, replyId: botReplyIdFor(questionId) },
   )
-  const replyIds = rows.map((row) => row.eventId as string)
+  const replyIds = rows.map((row) => row.eventId as string).sort()
   if (replyIds.length === 0) return
   for (const replyId of replyIds) await removeEvent(tripId, replyId, ports)
   ports.log?.info('replies removed', { tripId, eventId: questionId, replyIds })

@@ -500,6 +500,49 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('MCP tools against a se
     }
   })
 
+  it('once a question to @bot is deleted, no tool returns its reply, also one stored before the question', async () => {
+    // An untripped reply and its question have different Kafka keys, so a
+    // replay can store the reply first, without its REPLIES_TO edge.
+    const later = (sec: number) => at(30 * 86_400 + sec)
+    const question = makeEnvelope({ eventId: eid(9180), type: 'note', tripId: null, createdAt: later(0), text: '@bot where am I?' })
+    const reply = makeEnvelope({
+      eventId: eid(9181),
+      type: 'bot_reply',
+      tripId: null,
+      createdAt: later(30),
+      text: 'On the pier.',
+      meta: { replyTo: question.eventId },
+    })
+    const deletion = makeEnvelope({
+      eventId: eid(9182),
+      type: 'event_delete',
+      tripId: null,
+      createdAt: later(60),
+      meta: { targetEventId: question.eventId },
+    })
+    const nearby = async (): Promise<unknown[]> => {
+      const result = (await call('where_at', { iso_time: later(30) })) as { nearbyEvents: { eventId: string }[] }
+      return result.nearbyEvents.map((event) => event.eventId)
+    }
+    const ports = harness.makePorts()
+    try {
+      for (const env of [reply, question]) expect(await writeEnvelope(env, ports)).toBe('graphed')
+      expect(await nearby()).toEqual(expect.arrayContaining([question.eventId, reply.eventId]))
+      expect(await writeEnvelope(deletion, ports)).toBe('graphed')
+      const left = await nearby()
+      expect(left).not.toContain(question.eventId)
+      expect(left).not.toContain(reply.eventId)
+      const detail = await callRaw('get_event', { eventId: reply.eventId })
+      expect(detail.isError).toBe(true)
+    } finally {
+      await harness.graph.transaction(async (run) => {
+        await run(`MATCH (e:Event) WHERE e.eventId IN $ids DETACH DELETE e`, {
+          ids: [question.eventId, reply.eventId],
+        })
+      })
+    }
+  })
+
   it('the route query in the schema text leaves stays out', async () => {
     const example = GRAPH_SCHEMA_MD.match(/The track of a trip[\s\S]*?```cypher\n([\s\S]*?)```/)![1]!
     const rows = await harness.graph.read(example, { tripId: TRIP })

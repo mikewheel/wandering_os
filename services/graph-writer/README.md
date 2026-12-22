@@ -35,7 +35,7 @@ ON     e1…e4 ─▶ (:Day 2026-06-03)                       trip-local date
 | `NEXT` | Next event in capture order. `:Day` nodes form their own `NEXT` chain | `dtSec` |
 | `TRACK` | Next located event | `dtSec`, `meters` |
 | `AT` | From an event without coordinates to its nearest located event | `dtSec` |
-| `REPLIES_TO` | From a bot reply to the question, tripped or untripped, when the question is in the graph | |
+| `REPLIES_TO` | From a bot reply to the question, tripped or untripped, when the question is in the graph as the reply is written | |
 
 Labels come from [src/labels.ts](src/labels.ts). Every event is an `:Event` with one modality label (`:Note`, `:Photo`, `:Location` and so on), plus:
 
@@ -44,7 +44,7 @@ Labels come from [src/labels.ts](src/labels.ts). Every event is an `:Event` with
 - `:Derived` for stays and other generated events
 - `:Synthetic` for post-deploy smoke tests, which public queries exclude
 
-Node properties come from the allowlist in `nodePropsFor`. Device metadata is absent from it, so it never enters the graph. Voice notes and videos keep the app's transcript of their sound as `transcript`, beside the caption in `text`. Each node keeps the event's own `tzOffsetMin`, which files an event moved to a new time under its local day; a new place alone leaves the event on its day. A node written before nodes kept their offset takes the trip's offset when its time changes, until a replay writes it again.
+Node properties come from the allowlist in `nodePropsFor`. Device metadata is absent from it, so it never enters the graph. Voice notes and videos keep the app's transcript of their sound as `transcript`, beside the caption in `text`. A bot reply keeps its question's `eventId`, lowercased, as `replyTo`. Each node keeps the event's own `tzOffsetMin`, which files an event moved to a new time under its local day; a new place alone leaves the event on its day. A node written before nodes kept their offset takes the trip's offset when its time changes, until a replay writes it again.
 
 Stays get `INCLUDES` and `ON` edges only. A stay node carries `t` at its start and `endT`, the epoch milliseconds of its exact end; stays written before `endT` existed end at `t` plus `durationMin`, which is rounded to the minute. Events without a trip become standalone nodes. Example queries are in [docs/queries.md](../../docs/queries.md).
 
@@ -80,7 +80,7 @@ A `bot_reply` counts as deleted once the question it answers has a delete ([serv
 
 | Arrives | What the writer does |
 |---|---|
-| The delete of a question | Finds the replies by their `REPLIES_TO` edges and removes each one as a delete of its own, before the question. Logs `replies removed` with the `tripId`, the question's `eventId` and the `replyIds`. The question's node holds the edges, so a crash in between leaves the question and the remaining replies to the redelivery |
+| The delete of a question | Finds the replies by the `replyTo` on their nodes, by their `REPLIES_TO` edges, and by the id the responder derives from the question's (`botReplyIdFor` in [shared/src/ids.ts](../shared/src/ids.ts)); the id finds an untripped reply that older versions stored with neither of the other two. Removes each one as a delete of its own, before the question, and logs `replies removed` with the `tripId`, the question's `eventId` and the `replyIds`. A crash in between leaves the question and the remaining replies to the redelivery |
 | A reply whose question already has a delete | Not written and not counted; returns `ignored`. A node of the reply that an earlier delivery or version stored is removed as a delete removes it |
 | A reply, while its question is deleted | After its write commits, the reply reads its question's revision again. On a delete it removes itself and returns `ignored` |
 
@@ -89,7 +89,7 @@ The second read finds a delete recorded while the reply was written:
 - An untripped reply and the delete of its question can be handled at the same moment. Without a trip the Kafka key falls back to the device and then to the event id (`messageKeyFor` in [shared/src/kafka.ts](../shared/src/kafka.ts)), and a reply carries no device, so the two ride different partitions.
 - A tripped reply shares its trip's partition with the delete, which waits behind it, but the API records the delete in the revision store before it sends it.
 
-A reply whose question is not in the graph when it is written gets no edge.
+A reply whose question is not in the graph when it is written, as when a replay handles the reply's partition first, gets no edge and names its question in `replyTo`.
 
 ### Stays behind a deleted fix
 
@@ -161,7 +161,7 @@ The handler logs a `batch` line with every event id before it writes, `trip_dele
 |---|---|
 | After the graph commit, before `graphedAt` | On redelivery the event is already the head of the chain, so the fast path skips the edge writes and avoids a self-loop |
 | Around the bot job | The job is produced before `graphedAt` is set, so a redelivery repeats the job. The responder deduplicates it |
-| During an edit, move or delete | Every step can be repeated, and the pointers are computed from the graph. A question's replies are removed before the question, whose edges find them. A move unlinks and links the node on every run, so a redelivery ends in the same graph, also after a move that stopped between two statements on Neptune. The events anchored to a moved fix keep that anchor until each has taken the nearest other fix |
+| During an edit, move or delete | Every step can be repeated, and the pointers are computed from the graph. A question's replies are removed before the question. A move unlinks and links the node on every run, so a redelivery ends in the same graph, also after a move that stopped between two statements on Neptune. The events anchored to a moved fix keep that anchor until each has taken the nearest other fix |
 | After a stay is stored, before its second read of the revisions | On redelivery the stay finds the `fixT` before the write and removes its own node |
 | After a reply is stored, before its second read of its question's revision | On redelivery the reply finds the question's delete before the write and removes its own node |
 | After a `trip_delete` is forwarded, before the trip is removed | The redelivery forwards it again, and the live-publisher's takedown finds nothing left |
@@ -219,6 +219,6 @@ npm test --workspace services/graph-writer
 - [test/handler.test.ts](test/handler.test.ts) forwards a `trip_delete` with its tombstone before any record of the batch is written, also on every retry of a batch that a graph refusing every call fails.
 - [test/handler-deployed.test.ts](test/handler-deployed.test.ts) runs the deployed handler with its own dependencies, with a stand-in graph and Kafka producer, and checks that the bot job and the forwarded record keep the `wos-request-id` header, and that a cold start forwards a `trip_delete` before it creates the uniqueness rules.
 - [live-publisher/test/trip-delete-graph-down.test.ts](../live-publisher/test/trip-delete-graph-down.test.ts) feeds what this handler forwards while the graph is unreachable to the live-publisher, which takes the page down with one CloudFront invalidation.
-- [test/replies.int.test.ts](test/replies.int.test.ts) compares a trip whose `@bot` question was deleted with one where it was never asked: the reply before the delete, after it, both after the delete, and late uploads in three shuffles. It also delivers the delete and the reply twice, crashes between removing the reply and the question, replays with `--reset` over a reply an older version left, and races a tripped and an untripped reply against their question's delete.
+- [test/replies.int.test.ts](test/replies.int.test.ts) compares a trip whose `@bot` question was deleted with one where it was never asked: the reply before the delete, after it, both after the delete, and late uploads in three shuffles. It also delivers the delete and the reply twice, crashes between removing the reply and the question, replays with `--reset` over a reply an older version left, and races a tripped and an untripped reply against their question's delete. It deletes the question of an untripped reply stored before its question, as a replay can store it, and of one stored with neither `replyTo` nor an edge.
 - The trip-delete test removes a trip of 2,500 events in batches, crashes between two batches and after the removal, delivers the trip's events and stays after the delete, interleaves the delete with a stay being stored, and replays with the graph kept, lost or restored from before the delete, and with the ledger kept or lost.
 - [src/labels.ts](src/labels.ts) must keep 100% branch coverage.

@@ -186,7 +186,7 @@ This is an ordinary `note`. Because its text starts with `@bot`, the graph-write
 }
 ```
 
-The reply's `eventId` is a hash of the question's id, so a repeated job produces the same event. In the graph, the reply has a `REPLIES_TO` edge to the question. A delete of the question deletes the reply too.
+The reply's `eventId` is a hash of the question's id (`botReplyIdFor` in `services/shared`), so a repeated job produces the same event. In the graph, the reply node keeps the question's id as `replyTo`, and it has a `REPLIES_TO` edge to the question when the question was stored first. A delete of the question deletes the reply too.
 
 The responder also writes an inbox row, which the phone fetches through `GET /v1/consume`. The sort key is the reply's `seq`, and rows expire after 30 days:
 
@@ -313,7 +313,7 @@ Captures stay editable, in the app and on the trip page in owner mode. Edits and
 
 1. The API merges each into a ledger row for its target, then sends it to Kafka. Text, time and place each keep the newest edit that set them. A new time more than five minutes in the future or outside the trip is refused with `400`.
 2. The live-publisher rebuilds the page at once from the graph and those rows. A deleted photo, voice note or video also leaves the blog bucket and the CloudFront cache. The deleted note is the question to `@bot` from 10:14, so its reply leaves the page with it.
-3. The graph-writer changes the caption on the photo's node. It moves the node to 10:09:30 local time and gives it the new coordinates: the photo becomes `:Geo`, joins the route at its new time, and stops borrowing its place through `AT`. It removes the reply that `REPLIES_TO` the note, then the note, each time linking the neighbours to each other. A reply that reaches it after the delete is not written.
+3. The graph-writer changes the caption on the photo's node. It moves the node to 10:09:30 local time and gives it the new coordinates: the photo becomes `:Geo`, joins the route at its new time, and stops borrowing its place through `AT`. It removes the note's reply, then the note, each time linking the neighbours to each other. A reply that reaches it after the delete is not written.
 4. The archiver stores the three events. The original note, its reply and the photo stay in the private archive, and a replay ends with the same result.
 
 Deleting the fix from 12:50 removes the lunch stay as well, because Flink computed the stay from that fix. The graph-writer writes the fix's capture time to its ledger row as `fixT`, taken from the fix's `EV#` row, which keeps the time and whether the event came with coordinates as captured. A stay arriving later, from a running Flink job or a replay, is dropped when it encloses that time, and the publishers apply the same check. Moving an event leaves the stays as Flink computed them.
@@ -374,7 +374,7 @@ Adding a type to the published list exposes it on every existing trip at its nex
 |---|---|
 | `:Trip` | `tripId`, `name`, `startedAt`, `endedAt`, `summary`, `tz`, `status` |
 | `:Day` | `key` (`<tripId>#<date>`), `date`, `tz` |
-| `:Event` | `eventId`, `type`, `createdAt`, `t` (epoch ms), `tzOffsetMin`, `seq`, `text`, `streamSessionId`, `lat`, `lon`, `alt`, `hAcc`, `s3Key`, `mime`, `durationMin`, `endT` (end of a stay, epoch ms), `activityType`, `gapStart`, `gapEnd`, `transcript` (voice notes and videos) |
+| `:Event` | `eventId`, `type`, `createdAt`, `t` (epoch ms), `tzOffsetMin`, `seq`, `text`, `streamSessionId`, `lat`, `lon`, `alt`, `hAcc`, `s3Key`, `mime`, `durationMin`, `endT` (end of a stay, epoch ms), `activityType`, `gapStart`, `gapEnd`, `replyTo` (bot replies), `transcript` (voice notes and videos) |
 
 Every event node has `:Event`, the label from the table above, and any of these:
 
@@ -393,7 +393,7 @@ Every event node has `:Event`, the label from the table above, and any of these:
 | `(:Event)-[:NEXT]->(:Event)`, `(:Day)-[:NEXT]->(:Day)` | `dtSec` between events | Order of capture |
 | `(:Geo)-[:TRACK]->(:Geo)` | `dtSec`, `meters` | Route |
 | `(:Event)-[:AT]->(:Geo)` | `dtSec` | Nearest fix within 15 minutes, for events without coordinates |
-| `(:Reply)-[:REPLIES_TO]->(:Event)` | | Bot answer to its question. A delete of the question finds the replies to remove through it |
+| `(:Reply)-[:REPLIES_TO]->(:Event)` | | Bot answer to its question, when the question was stored before the reply. The reply's `replyTo` names the question either way |
 
 [queries.md](queries.md) has example queries.
 

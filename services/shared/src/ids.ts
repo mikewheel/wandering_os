@@ -17,6 +17,14 @@ export function uuidFromSha256(input: string | Uint8Array): string {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
 }
 
+/**
+ * The eventId of the responder's reply to a question, derived from the
+ * question's eventId: a repeated bot job produces the same reply, and a delete
+ * of the question finds the reply by this id when nothing else links the two.
+ */
+export const botReplyIdFor = (questionEventId: string): string =>
+  uuidFromSha256(`bot-reply:${questionEventId}`)
+
 /** Server-assigned receipt ULID: Inbox cursors + tie-breaking (PRD §3.4). */
 export function newSeq(time?: number): string {
   return time === undefined ? ulid() : ulid(time)
