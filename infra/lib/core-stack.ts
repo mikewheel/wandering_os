@@ -48,6 +48,15 @@ export class CoreStack extends Stack {
       encryption: s3.BucketEncryption.S3_MANAGED,
       enforceSSL: true,
       removalPolicy: RemovalPolicy.RETAIN,
+      lifecycleRules: [
+        // uploads/ holds files on their way in. Produce moves each one to
+        // assets/, which no rule touches, and this removes the ones no event claimed.
+        { id: 'ExpireAbandonedUploads', prefix: 'uploads/', expiration: Duration.days(7) },
+        {
+          id: 'AbortIncompleteMultipartUploads',
+          abortIncompleteMultipartUploadAfter: Duration.days(7),
+        },
+      ],
     })
     this.artifactsBucket = new s3.Bucket(this, 'ArtifactsBucket', {
       blockPublicAccess: s3.BlockPublicAccess.BLOCK_ALL,

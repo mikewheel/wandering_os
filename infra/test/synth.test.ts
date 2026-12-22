@@ -142,6 +142,32 @@ describe('WosCoreStack (PRD §5.1/§5.7)', () => {
       TimeToLiveSpecification: { AttributeName: 'ttl', Enabled: true },
     })
   })
+
+  it('assets bucket expires uploads no event claimed after 7 days, and nothing else', () => {
+    const buckets = Object.entries(templates.core!.findResources('AWS::S3::Bucket'))
+    const assets = buckets.find(([id]) => id.startsWith('AssetsBucket'))
+    expect(assets, 'no AssetsBucket in the core stack').toBeDefined()
+    const rules = assets![1].Properties.LifecycleConfiguration?.Rules as Record<string, unknown>[]
+    expect(rules).toEqual([
+      { Id: 'ExpireAbandonedUploads', Prefix: 'uploads/', ExpirationInDays: 7, Status: 'Enabled' },
+      {
+        Id: 'AbortIncompleteMultipartUploads',
+        AbortIncompleteMultipartUpload: { DaysAfterInitiation: 7 },
+        Status: 'Enabled',
+      },
+    ])
+    // attachments under assets/ and the event archive are permanent: no rule
+    // in the stack may expire or move an object outside uploads/
+    for (const [id, bucket] of buckets) {
+      const all = (bucket.Properties.LifecycleConfiguration?.Rules ?? []) as Record<string, unknown>[]
+      for (const rule of all) {
+        const removesObjects = Object.keys(rule).some(
+          (key) => /Expiration|Transition/.test(key) && key !== 'AbortIncompleteMultipartUpload',
+        )
+        if (removesObjects) expect(rule.Prefix, `${id} rule ${String(rule.Id)}`).toBe('uploads/')
+      }
+    }
+  })
 })
 
 describe('WosBusStack (PRD §5.2/§5.5)', () => {
@@ -163,7 +189,7 @@ describe('WosBusStack (PRD §5.2/§5.5)', () => {
 })
 
 describe('WosApiStack (PRD §5.4/§5.6)', () => {
-  it('exposes exactly the nine v1 routes', () => {
+  it('exposes exactly the ten v1 routes', () => {
     const routes = templates.api!.findResources('AWS::ApiGatewayV2::Route')
     const keys = Object.values(routes).map((r) => r.Properties.RouteKey)
     expect(keys.sort()).toEqual(
@@ -176,6 +202,7 @@ describe('WosApiStack (PRD §5.4/§5.6)', () => {
         'POST /v1/live',
         'POST /v1/produce',
         'POST /v1/trips/{tripId}/publish',
+        'POST /v1/uploads',
         'PUT /v1/privacy-zones',
       ].sort(),
     )
@@ -251,16 +278,72 @@ describe('WosApiStack (PRD §5.4/§5.6)', () => {
     expect(resource).toContain('application/wos-stream-intelligence')
   })
 
+  // The two functions that carry WOS_ASSETS_BUCKET: produce also talks to Kafka.
+  const assetsFn = (kafka: boolean) =>
+    Object.values(templates.api!.findResources('AWS::Lambda::Function')).find((fn) => {
+      const vars = fn.Properties.Environment?.Variables ?? {}
+      return vars.WOS_ASSETS_BUCKET !== undefined && (vars.WOS_KAFKA_BROKERS !== undefined) === kafka
+    })
+
+  /** S3 statements of the policies attached to a function's role. */
+  const s3StatementsOf = (fn: ReturnType<Template['findResources']>[string]) => {
+    const roleId = fn.Properties.Role['Fn::GetAtt'][0] as string
+    return Object.values(templates.api!.findResources('AWS::IAM::Policy'))
+      .filter((policy) => JSON.stringify(policy.Properties.Roles).includes(`"${roleId}"`))
+      .flatMap(
+        (policy) =>
+          policy.Properties.PolicyDocument.Statement as {
+            Action: string | string[]
+            Resource: unknown
+            Effect: string
+          }[],
+      )
+      .filter((s) => [s.Action].flat().some((action) => action.startsWith('s3:')))
+  }
+
   it('produce λ is wired to the assets bucket, ledger, tokens, and kafka', () => {
-    const fns = templates.api!.findResources('AWS::Lambda::Function')
-    const produce = Object.values(fns).find(
-      (fn) => fn.Properties.Environment?.Variables?.WOS_ASSETS_BUCKET !== undefined,
-    )
+    const produce = assetsFn(true)
     expect(produce).toBeDefined()
     const vars = produce!.Properties.Environment.Variables
     expect(vars.WOS_LEDGER_TABLE).toBeDefined()
     expect(vars.WOS_TOKENS_PARAM).toBeDefined()
     expect(vars.WOS_KAFKA_BROKERS).toBeDefined()
+  })
+
+  it('produce λ can read the assets bucket: it checks an upload, then copies it to assets/', () => {
+    const statements = s3StatementsOf(assetsFn(true)!)
+    const actions = statements.flatMap((s) => [s.Action].flat())
+    // HeadObject on both keys and the source of the copy
+    expect(actions).toContain('s3:GetObject*')
+    // without it S3 answers 403 for a missing key, and the handler could not tell it from a denial
+    expect(actions).toContain('s3:List*')
+    // the target of the copy, and the delete of the uploaded copy
+    expect(actions).toContain('s3:PutObject')
+    expect(actions).toContain('s3:DeleteObject*')
+    for (const statement of statements) {
+      expect(statement.Effect).toBe('Allow')
+      expect(JSON.stringify(statement.Resource)).toContain('AssetsBucket')
+    }
+  })
+
+  it('uploads λ signs links with one S3 right: PutObject under uploads/', () => {
+    const uploads = assetsFn(false)
+    expect(uploads, 'no λ carries WOS_ASSETS_BUCKET without WOS_KAFKA_BROKERS').toBeDefined()
+    expect(uploads!.Properties.Timeout).toBe(10)
+    expect(Object.keys(uploads!.Properties.Environment.Variables).sort()).toEqual([
+      'WOS_ASSETS_BUCKET',
+      'WOS_TOKENS_PARAM',
+    ])
+
+    // a presigned link can do what its signer can, so this statement bounds every link
+    const statements = s3StatementsOf(uploads!)
+    expect(statements).toHaveLength(1)
+    expect(statements[0]!.Effect).toBe('Allow')
+    expect([statements[0]!.Action].flat()).toEqual(['s3:PutObject'])
+    const resource = JSON.stringify(statements[0]!.Resource)
+    expect(resource).toContain('AssetsBucket')
+    expect(resource).toContain('/uploads/*')
+    expect([statements[0]!.Resource].flat()).toHaveLength(1)
   })
 
   it('trips λ crosses into WosWebStack: publisher name, blog bucket, distribution', () => {
