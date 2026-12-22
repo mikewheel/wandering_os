@@ -41,8 +41,8 @@ public final class StreamIntelligenceJob {
     }
 
     /**
-     * Builds the job graph: the Kafka source, both operators and the Kafka sink. Nothing connects
-     * to Kafka until the job runs.
+     * Builds the job graph: the Kafka source, both operators and the Kafka sink. The source and sink
+     * are named after their topics. Nothing connects to Kafka until the job runs.
      */
     static void wire(StreamExecutionEnvironment env, JobConfig cfg) {
         KafkaSource<EventRecord> source = KafkaSource.<EventRecord>builder()
@@ -55,7 +55,7 @@ public final class StreamIntelligenceJob {
                 .build();
 
         DataStream<EventRecord> events = env
-                .fromSource(source, WatermarkStrategy.noWatermarks(), "wos.events.v1")
+                .fromSource(source, WatermarkStrategy.noWatermarks(), cfg.sourceTopic)
                 .uid("wos-events-source");
 
         DataStream<DerivedRecord> derived = buildPipeline(events);
@@ -68,7 +68,7 @@ public final class StreamIntelligenceJob {
                 .setKafkaProducerConfig(cfg.kafkaProducerProps())
                 .build();
 
-        derived.sinkTo(sink).name("wos.derived.v1").uid("wos-derived-sink");
+        derived.sinkTo(sink).name(cfg.sinkTopic).uid("wos-derived-sink");
     }
 
     /**

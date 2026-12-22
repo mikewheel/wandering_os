@@ -1,10 +1,16 @@
 package dev.wanderingos.flink;
 
+import org.apache.flink.api.dag.Transformation;
 import org.apache.flink.streaming.api.environment.StreamExecutionEnvironment;
+import org.apache.flink.streaming.api.lineage.LineageDataset;
+import org.apache.flink.streaming.api.lineage.LineageVertexProvider;
+import org.apache.flink.streaming.api.transformations.SinkTransformation;
+import org.apache.flink.streaming.api.transformations.SourceTransformation;
 import org.apache.kafka.clients.producer.ProducerRecord;
 import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
@@ -16,13 +22,21 @@ class JobWiringTest {
 
     @Test
     void theKafkaSourceAndSinkAttachToTheJobGraph() {
-        StreamExecutionEnvironment env = StreamExecutionEnvironment.getExecutionEnvironment();
+        String plan = wired().getExecutionPlan();
 
-        StreamIntelligenceJob.wire(env, JobConfig.resolve(new String[0], Map.of()));
+        for (String operator : List.of("test-in", "stay-point-detector", "live-stats", "test-out")) {
+            assertTrue(plan.contains(operator), plan);
+        }
+    }
 
-        String plan = env.getExecutionPlan();
-        assertTrue(plan.contains("wos.events.v1"), plan);
-        assertTrue(plan.contains("wos.derived.v1"), plan);
+    @Test
+    void theSourceReadsTheSourceTopicAndTheSinkWritesTheSinkTopic() {
+        StreamExecutionEnvironment env = wired();
+
+        SinkTransformation<?, ?> sink = first(env.getTransformations(), SinkTransformation.class);
+        SourceTransformation<?, ?, ?> source = first(sink.getTransitivePredecessors(), SourceTransformation.class);
+        assertEquals(List.of("test-in"), topics(source.getSource()));
+        assertEquals(List.of("test-out"), topics(sink.getSink()));
     }
 
     @Test
@@ -35,5 +49,24 @@ class JobWiringTest {
         assertEquals("test-out", written.topic());
         assertArrayEquals("trip-é".getBytes(StandardCharsets.UTF_8), written.key());
         assertArrayEquals("{\"tripId\":\"trip-é\"}".getBytes(StandardCharsets.UTF_8), written.value());
+    }
+
+    /** An environment holding the job, configured to read {@code test-in} and write {@code test-out}. */
+    private static StreamExecutionEnvironment wired() {
+        StreamExecutionEnvironment env = StreamExecutionEnvironment.getExecutionEnvironment();
+        StreamIntelligenceJob.wire(env, JobConfig.resolve(
+                new String[] {"--source.topic", "test-in", "--sink.topic", "test-out"}, Map.of()));
+        return env;
+    }
+
+    private static <T> T first(List<Transformation<?>> transformations, Class<T> type) {
+        return transformations.stream().filter(type::isInstance).map(type::cast).findFirst().orElseThrow();
+    }
+
+    /** The topics a Kafka source or sink reports to Flink's lineage. */
+    private static List<String> topics(Object kafkaSourceOrSink) {
+        return ((LineageVertexProvider) kafkaSourceOrSink).getLineageVertex().datasets().stream()
+                .map(LineageDataset::name)
+                .toList();
     }
 }
