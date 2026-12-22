@@ -29,7 +29,7 @@ Suites that need a missing tool are skipped, so check the skipped count before t
 | Tool | Suites |
 |---|---|
 | Docker | Neo4j: `services/shared`, `graph-writer`, `mcp`, `publisher`. Redpanda: `services/shared`. DynamoDB Local: `services/api`. The first run pulls images and can take several minutes. |
-| `exiftool` (`brew install exiftool`) | `services/publisher/test/assets.exif.test.ts`, `tools/test/import-photos.exif.test.ts` |
+| `exiftool` (`brew install exiftool`) | `services/publisher/test/assets.exif.test.ts`, `services/publisher/test/media.exif.test.ts`, `tools/test/import-photos.exif.test.ts` |
 
 To run the `graph-writer`, `mcp` and `publisher` suites against your own Neo4j, set `WOS_GRAPH_URI`, `WOS_GRAPH_USER` and `WOS_GRAPH_PASSWORD`. They write trips whose ids start with `test-` and delete them afterwards.
 
@@ -82,6 +82,7 @@ The same suites check that an unparseable record throws, so Lambda retries it an
 | [mcp/test/server-hidden.test.ts](../services/mcp/test/server-hidden.test.ts) | A hidden trip looks the same as one that does not exist |
 | [publisher/test/scrub.test.ts](../services/publisher/test/scrub.test.ts) | Zones apply to routes, stays and events on trip pages |
 | [publisher/test/assets.exif.test.ts](../services/publisher/test/assets.exif.test.ts) | GPS and device tags added to a photo are gone after publishing |
+| [publisher/test/media.exif.test.ts](../services/publisher/test/media.exif.test.ts) | Place, device and date tags added to a voice note or video, and an iPhone clip's timed location track, are gone after publishing, as is the GPS of cover art used as a poster |
 | [responder/test/respond.test.ts](../services/responder/test/respond.test.ts) | Coordinates inside a zone never reach the model |
 | [ZoneFilterTests.swift](../app/BasicEventProducerTests/ZoneFilterTests.swift), [PolygonZoneTests.swift](../app/BasicEventProducerTests/PolygonZoneTests.swift) | Fixes in a zone are discarded on the phone, except in zones with a decoy |
 
@@ -117,7 +118,7 @@ The same suites check that an unparseable record throws, so Lambda retries it an
 | Scope | Minimum |
 |---|---|
 | Every package in `services/` | 80% of lines |
-| `shared/src/envelope.ts`, `graph-writer/src/labels.ts`, `mcp/src/scrub.ts`, `publisher/src/scrub.ts` | 100% of branches |
+| `shared/src/envelope.ts`, `graph-writer/src/labels.ts`, `mcp/src/scrub.ts`, `publisher/src/scrub.ts`, `publisher/src/media.ts` | 100% of branches |
 
 Each workspace sets its thresholds in `vitest.config.ts`. They apply only with the coverage flag, which CI uses:
 
