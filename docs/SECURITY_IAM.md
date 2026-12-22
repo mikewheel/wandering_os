@@ -146,7 +146,7 @@ A token in a URL can end up in request logs and shell history, so use the header
 
 | Endpoint | Protection |
 |---|---|
-| `https://travel.michaelwheeler.ai` | Static files from private S3 buckets, readable only through CloudFront |
+| `https://travel.michaelwheeler.ai` | Static files from private S3 buckets, readable only through CloudFront, sent with the [site's security headers](#the-sites-security-headers) |
 | `https://travel.michaelwheeler.ai/mcp` | Read-only tools, privacy filters, and a WAF limit of 300 requests per 5 minutes per IP |
 | MCP Lambda Function URL | Returns 403 without the `x-origin-verify` header that CloudFront adds |
 | `https://api.travel.michaelwheeler.ai/v1/health` | Returns only the build id and the time |
@@ -162,6 +162,27 @@ Friends and anonymous visitors never receive:
 
 [DATA_MODEL.md](DATA_MODEL.md#privacy) shows where each rule is enforced.
 
+### The site's security headers
+
+CloudFront sends four headers with every page and trip file. [web/README.md](../web/README.md#content-security-policy) lists their values. Owner mode keeps the owner token in `localStorage`, where any script that runs in the page can read it, so the Content-Security-Policy limits what such a script can reach. It binds the page in browsers and in the Blog tab's web view alike.
+
+| The headers stop | With |
+|---|---|
+| Requests from the page to any host but the site, the API, `tiles.openfreemap.org` and `tile.openstreetmap.org` | `connect-src` |
+| Scripts from other hosts, inline scripts, injected ones included, event-handler attributes and `eval` | `script-src 'self'` |
+| Images, recordings, videos, fonts, stylesheets and workers from other hosts | `img-src`, `media-src`, `font-src`, `style-src`, `worker-src` |
+| Another site showing the page in a frame, to trick clicks on owner controls | `frame-ancestors 'none'` |
+| Plugins, and a `<base>` element or a form that points to another site | `object-src 'none'`, `base-uri 'self'`, `form-action 'self'` |
+| A trip file, whose text comes from events, running as a script or stylesheet | `X-Content-Type-Options: nosniff` |
+| The path and query of a page opened with `?token=` reaching other hosts in the `Referer` header | `Referrer-Policy: strict-origin-when-cross-origin` |
+| A plain-HTTP request to the site from a browser that has visited it in the last year | `Strict-Transport-Security` |
+
+They leave these open:
+
+- A script that the site itself serves, such as a compromised package in the viewer build, runs with the page's rights. It can read the token and send it to any host by navigating the page or opening a window there, which the policy does not limit.
+- Browser extensions run outside the policy.
+- `npm run dev` sends no headers, so a page it serves runs without the policy.
+
 ## 4. Threats
 
 | Threat | Protection | Remaining risk |
@@ -172,6 +193,7 @@ Friends and anonymous visitors never receive:
 | Hostile MCP client | Without the owner token the client gets no `query_graph`, so it sends no Cypher of its own. With it, write clauses are rejected by a filter and by the database's read transaction, `LIMIT 200` is added, and queries stop after 10 seconds. Results are filtered at every tier. | The client can read everything public, and use Lambda and AuraDB capacity within the WAF limit |
 | Replayed upload | TLS, and event ids are idempotent, so an exact replay changes nothing | A captured request contains the token, which can be used for new events until it is revoked |
 | Leaked upload link | A link writes one key under `uploads/` for one hour, and S3 refuses a body of another size or type. Files under `assets/` are outside its reach. The API attaches the staged file only when an event posted with the owner token names it, and keeps the first file it attached | Until the event is posted, the holder can replace the staged file with another of the same size and type |
+| Script injected into the site | The Content-Security-Policy runs scripts only from the site, refuses inline script and `eval`, and lets the page send requests only to the site, the API and the two map hosts | A script the site serves itself can read the owner token and leave with it by navigating the page to another host |
 | Compromised repository | Deploys need a dispatch on `main`, and other branches and forks cannot assume the role | Someone who can push to `main` and run workflows controls the account |
 | Misuse of the bot's Anthropic access | Anthropic admits only the responder's role, and only the responder function can request that role's identity tokens. The workspace has a $10 monthly spend limit. | Someone who can change the responder's code or its role's policies can call Claude as the bot up to that limit. A leaked access token works for up to 10 minutes. |
 

@@ -218,11 +218,17 @@ test('owner mode: the page behind the Unpublish dialog does not scroll', async (
   await page.waitForTimeout(500)
   expect(await scrollY()).toBe(0)
 
-  // With the dialog closed, the same wheel scrolls the page.
+  // With the dialog closed, the same wheel scrolls the page. The dialog
+  // unlocks the page in an effect, a moment after it leaves the DOM, so the
+  // wheel turns until the page moves.
   await page.keyboard.press('Escape')
   await expect(dialog).toHaveCount(0)
-  await page.mouse.wheel(0, 800)
-  await expect.poll(scrollY).toBeGreaterThan(0)
+  await expect
+    .poll(async () => {
+      await page.mouse.wheel(0, 800)
+      return scrollY()
+    })
+    .toBeGreaterThan(0)
 })
 
 test('owner mode: the gear and its panel have 44 px controls on a phone', async ({ page }) => {

@@ -165,7 +165,8 @@ An event with a playable file has `media` ([types.ts](types.ts)); `resolveTripAs
 | Event colors and labels | `lib/colors.ts`. `styles.css` repeats the colors as variables, so update both. |
 | Event card contents per type | `CardBody` in `components/EventCard.tsx`; voice notes and videos in `components/MediaPlayer.tsx` |
 | Route and stay drawing | `addTripLayers` in `components/MapView.tsx`, `addAtlasLayers` in `components/AtlasView.tsx` |
-| Map styles on offer | `OPENFREEMAP_STYLES` in `config.ts` and `BASEMAPS` in `lib/basemap.ts` |
+| Map styles on offer | `OPENFREEMAP_STYLES` in `config.ts` and `BASEMAPS` in `lib/basemap.ts`. A style on a new host also needs the host in `securityHeaders.ts`. |
+| Hosts the page may load from or send to, and the other security headers | `DIRECTIVES` and `SECURITY_HEADERS` in `securityHeaders.ts`; [../README.md](../README.md#content-security-policy) has the steps |
 | URL parameters and defaults | `config.ts` |
 | AI prompts in the footer | `PROMPTS` in `components/FooterPrompts.tsx` |
 | Dialog behavior and look | `components/Dialog.tsx`, and the dialogs section of `styles.css` |
