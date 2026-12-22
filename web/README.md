@@ -142,7 +142,11 @@ The types that `canMove` allows in `services/shared/src/revisions.ts` can take a
 | Place | `PlacePicker`: a small map with a pin fixed at its center, and latitude and longitude fields to six decimals. Pan the map, click a spot, type coordinates, or paste "37.8024, -122.4058" into either field. The map shows the route and the event's current place as a ring. Without WebGL the fields work alone. |
 | Remove place | Sends `place: null`. The publisher then places the event at the route's point nearest its time, when there is one within 15 minutes. |
 
-After Save, a moved event takes its new position in the list and stays selected, and the map eases to a new place it does not show. A new time counts as published when `data.json` has the same instant. A new place counts as published when the file's coordinates are within 0.00001° of the pick, or have moved from where they were. The publisher passes every place through the privacy-zone scrub, which shows a mask zone's decoy, or no place inside a drop zone; when the file shows a picked place somewhere else, the status line says "A privacy zone covers that spot, so the public page shows a different place."
+After Save, a moved event takes its new position in the list and stays selected, and the map eases to a new place it does not show. The page counts a change as published when `data.json` shows it:
+
+- A new time: the same instant.
+- A new place: coordinates within 0.00001° of the pick. The publisher passes every place through the privacy-zone scrub, which shows a mask zone's decoy, or no place inside a drop zone. When the file shows the event somewhere other than the pick and the places it had before, the status line says "A privacy zone covers that spot, so the public page shows a different place."
+- A place corrected before the file shows the first pick: the corrected pick. Any other place counts only after three minutes, since it can be the first pick's decoy.
 
 The editor and the card can show different clock times for one event: the card shows the reader's zone. A trip that crosses time zones has one offset, the one its start recorded.
 

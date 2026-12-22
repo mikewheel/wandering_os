@@ -25,9 +25,18 @@ export type OwnerChange =
   | { kind: 'time'; eventId: string; t: string; acceptedAt: number }
   /**
    * A new place, or null to remove the event's own place. `from` is where the
-   * public file showed the event when the change was saved.
+   * public file showed the event when the change was saved. `superseded`
+   * holds the places of the changes it replaced before the file showed them,
+   * oldest first; `recordChange` sets it.
    */
-  | { kind: 'place'; eventId: string; coords: LonLat | null; from: LonLat | null; acceptedAt: number }
+  | {
+      kind: 'place'
+      eventId: string
+      coords: LonLat | null
+      from: LonLat | null
+      superseded?: readonly (LonLat | null)[]
+      acceptedAt: number
+    }
   | { kind: 'delete'; eventId: string; acceptedAt: number }
   /** A gap-fill note, shown at once with no coordinates. */
   | { kind: 'insert'; event: Ev; acceptedAt: number }
@@ -55,7 +64,8 @@ export const changeTarget = (change: OwnerChange): string =>
  * Adds an accepted change. It replaces an older change of the same kind for
  * the same event, and a delete replaces every change for its event. A place
  * change that replaces one the public file does not show yet keeps that one's
- * `from`, the place the file still shows.
+ * `from`, the place the file may still show, and adds that one's place to
+ * `superseded`, as the file may show it next.
  */
 export function recordChange(changes: readonly OwnerChange[], change: OwnerChange): OwnerChange[] {
   const target = changeTarget(change)
@@ -64,7 +74,8 @@ export function recordChange(changes: readonly OwnerChange[], change: OwnerChang
   )
   if (change.kind !== 'place') return [...kept, change]
   const older = changes.find((old) => old.kind === 'place' && old.eventId === change.eventId)
-  return [...kept, older?.kind === 'place' ? { ...change, from: older.from } : change]
+  if (older?.kind !== 'place') return [...kept, change]
+  return [...kept, { ...change, from: older.from, superseded: [...(older.superseded ?? []), older.coords] }]
 }
 
 /** The fetched data with the changes applied, in the order they were accepted. */
@@ -145,39 +156,52 @@ export interface Settlement {
 export function settle(changes: readonly OwnerChange[], fetched: TripData | null, now: number): Settlement {
   const result: Settlement = { pending: [], settled: [], expired: [], elsewhere: [] }
   for (const change of changes) {
-    if (fetched && shows(fetched, change, changes)) {
+    const ending = now - change.acceptedAt >= OVERLAY_TTL_MS
+    const shown = fetched ? shows(fetched, change, changes) : 'not yet'
+    if (shown === 'yes') {
       result.settled.push(change)
-      if (landedElsewhere(fetched, change)) result.elsewhere.push(change)
-    } else if (now - change.acceptedAt >= OVERLAY_TTL_MS) result.expired.push(change)
-    else result.pending.push(change)
+    } else if (shown === 'elsewhere' && (ending || !replacedPlaces(change))) {
+      // Another place than the pick and the earlier ones is a privacy zone's
+      // work, or the route's for a removed place. After a correction it can
+      // also be the replaced pick's, so it counts once the overlay ends.
+      result.settled.push(change)
+      if (change.kind === 'place' && change.coords !== null) result.elsewhere.push(change)
+    } else if (ending) {
+      result.expired.push(change)
+    } else {
+      result.pending.push(change)
+    }
   }
   return result
 }
 
-function shows(fetched: TripData, change: OwnerChange, changes: readonly OwnerChange[]): boolean {
-  if (change.kind === 'insert') return fetched.events.some((e) => e.id === change.event.id)
-  const target = fetched.events.find((e) => e.id === change.eventId)
-  if (change.kind === 'delete') return target === undefined
-  // An edit of an event that has left the page has nothing left to show,
-  // unless the event is a note still waiting to be inserted.
-  if (!target) return !changes.some((c) => c.kind === 'insert' && c.event.id === change.eventId)
-  if (change.kind === 'time') return Date.parse(target.t) === Date.parse(change.t)
-  // The file shows the pick, or has moved the event away from where it was:
-  // a privacy zone can publish a pick as its decoy, or as no place.
-  if (change.kind === 'place') return samePlace(target.coords, change.coords) || !samePlace(target.coords, change.from)
-  if (target.type === 'trip_start') return fetched.trip.name === change.text
-  return (target.text ?? '') === change.text
-}
+const replacedPlaces = (change: OwnerChange): boolean => change.kind === 'place' && (change.superseded?.length ?? 0) > 0
 
 /**
- * Whether the file shows a picked place somewhere else. An event whose own
- * place was removed can take a route fix near its time, so a removal is not
- * counted.
+ * What the fetched file shows of a change: the change itself, or not yet.
+ * For a place change it can also show the event at an earlier place (the
+ * one it had, or a pick the change replaced) or elsewhere.
  */
-function landedElsewhere(fetched: TripData, change: OwnerChange): boolean {
-  if (change.kind !== 'place' || change.coords === null) return false
+function shows(
+  fetched: TripData,
+  change: OwnerChange,
+  changes: readonly OwnerChange[],
+): 'yes' | 'not yet' | 'earlier' | 'elsewhere' {
+  const yes = (shown: boolean) => (shown ? 'yes' : 'not yet')
+  if (change.kind === 'insert') return yes(fetched.events.some((e) => e.id === change.event.id))
   const target = fetched.events.find((e) => e.id === change.eventId)
-  return target !== undefined && !samePlace(target.coords, change.coords)
+  if (change.kind === 'delete') return yes(target === undefined)
+  // An edit of an event that has left the page has nothing left to show,
+  // unless the event is a note still waiting to be inserted.
+  if (!target) return yes(!changes.some((c) => c.kind === 'insert' && c.event.id === change.eventId))
+  if (change.kind === 'time') return yes(Date.parse(target.t) === Date.parse(change.t))
+  if (change.kind === 'place') {
+    if (samePlace(target.coords, change.coords)) return 'yes'
+    const earlier = [change.from, ...(change.superseded ?? [])]
+    return earlier.some((place) => samePlace(target.coords, place)) ? 'earlier' : 'elsewhere'
+  }
+  if (target.type === 'trip_start') return yes(fetched.trip.name === change.text)
+  return yes((target.text ?? '') === change.text)
 }
 
 const ACCEPTED_STATUS: Record<OwnerChange['kind'], string> = {

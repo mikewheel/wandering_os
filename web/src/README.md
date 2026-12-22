@@ -79,7 +79,15 @@ In `styles.css` the list takes the `owner` area of the atlas grid, under the map
 2. The dialog sends the event with `postEvent` ([lib/owner.ts](lib/owner.ts)) and reports the accepted changes: one for an insert or a delete, and one per changed field (`text`, `time`, `place`) for an edit, all with the same `acceptedAt`. `Viewer` adds them with `recordChange` and sets the status line. After an insert or a time change it selects the event at its new index; after a delete or an insert it moves focus to the card; after a place change the map eases to the place if it is off screen.
 3. [hooks/useRefetchSchedule.ts](hooks/useRefetchSchedule.ts) fetches `data.json` at each of `REFETCH_DELAYS_MS` after the newest change. Every fetch, from the schedule or the live poll, replaces `data` and runs `settle`, which drops the changes the file shows and expires those it has not shown within `OVERLAY_TTL_MS`. A fetch that started earlier than the last one applied is ignored when it answers.
 
-A time change settles when the file has the same instant. A place change settles when the file's coordinates are within 0.00001° of the pick, or have moved from `from`, where the file showed the event when the change was saved. `settle` lists the second case in `elsewhere`, since the privacy-zone scrub publishes a pick inside a mask zone as its decoy and one inside a drop zone as no place, and `catchUpStatus` then says so.
+A time change settles when the file has the same instant. A place change carries `from`, where the file showed the event when the change was saved, and `superseded`, the picks of the place changes it replaced before the file showed them, which `recordChange` fills in. `settle` reads the file's coordinates for the event:
+
+| The file shows | Before `OVERLAY_TTL_MS` | Once `OVERLAY_TTL_MS` is up |
+|---|---|---|
+| The pick, within 0.00001° | Settled | Settled |
+| `from` or a superseded pick | Pending | Expired |
+| Another place | Settled, and in `elsewhere` for a pick, since the privacy-zone scrub publishes a pick inside a mask zone as its decoy and one inside a drop zone as no place. Pending when the change superseded another, whose pick the place can stand for. | Settled, and in `elsewhere` for a pick |
+
+`catchUpStatus` says so for `elsewhere`.
 
 ### Time and place in the edit dialog
 

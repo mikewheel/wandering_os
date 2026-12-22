@@ -199,10 +199,20 @@ describe('recordChange', () => {
     expect(recordChange(changes, place('note', PICK, null))).toEqual([...changes, place('note', PICK, null)])
   })
 
-  it('gives a second place change the place the page showed before the first', () => {
+  it('gives a second place change the place the page showed before the first, and the pick it replaced', () => {
     const first = place('photo', PICK, [-122.401, 37.784])
     const second = place('photo', [-122.39, 37.8], PICK, ACCEPTED + 5_000)
-    expect(recordChange([first], second)).toEqual([place('photo', [-122.39, 37.8], [-122.401, 37.784], ACCEPTED + 5_000)])
+    expect(recordChange([first], second)).toEqual([
+      { ...place('photo', [-122.39, 37.8], [-122.401, 37.784], ACCEPTED + 5_000), superseded: [PICK] },
+    ])
+  })
+
+  it('lists every pick a place change replaced, a removal included', () => {
+    const changes = [place('photo', PICK), place('photo', null, PICK, ACCEPTED + 5_000)].reduce(recordChange, [])
+    const third = recordChange(changes, place('photo', [-122.39, 37.8], null, ACCEPTED + 9_000))
+    expect(third).toEqual([
+      { ...place('photo', [-122.39, 37.8], [-122.401, 37.784], ACCEPTED + 9_000), superseded: [PICK, null] },
+    ])
   })
 
   it('leaves the list it was given unchanged', () => {
@@ -323,6 +333,32 @@ describe('settle', () => {
     expect(settle([change], decoy, now)).toEqual(result({ settled: [change], elsewhere: [change] }))
     const dropped = withEvents([START, { ...PHOTO, coords: null }, NOTE, SUMMARY, END])
     expect(settle([change], dropped, now)).toEqual(result({ settled: [change], elsewhere: [change] }))
+  })
+
+  describe('a place corrected before the page shows the first pick', () => {
+    const CORRECTED: [number, number] = [-122.39, 37.8]
+    const DECOY: [number, number] = [-122.42, 37.79]
+    const corrected = recordChange([place('photo', PICK)], place('photo', CORRECTED, PICK, ACCEPTED + 5_000))[0]!
+    const showing = (coords: [number, number] | null) =>
+      withEvents([START, { ...PHOTO, coords }, NOTE, SUMMARY, END])
+
+    it('stays pending while the page shows the place before the first pick, or the first pick', () => {
+      expect(settle([corrected], DATA, now)).toEqual(result({ pending: [corrected] }))
+      expect(settle([corrected], showing(PICK), now)).toEqual(result({ pending: [corrected] }))
+    })
+
+    it('settles when the page shows the corrected pick', () => {
+      expect(settle([corrected], showing(CORRECTED), now)).toEqual(result({ settled: [corrected] }))
+    })
+
+    it('takes another place for a privacy zone at work only when the overlay ends', () => {
+      // A decoy can stand for the first pick as well as the corrected one.
+      expect(settle([corrected], showing(DECOY), now)).toEqual(result({ pending: [corrected] }))
+      const ttl = ACCEPTED + 5_000 + OVERLAY_TTL_MS
+      expect(settle([corrected], showing(DECOY), ttl)).toEqual(
+        result({ settled: [corrected], elsewhere: [corrected] }),
+      )
+    })
   })
 })
 
