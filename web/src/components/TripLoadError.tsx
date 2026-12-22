@@ -124,6 +124,7 @@ function OwnerRepublish({ tripId, apiBase, token, reload }: OwnerRepublishProps)
   }, [wait, round])
 
   const lookAgain = () => {
+    setFailure(null)
     setWait('waiting')
     setRound((r) => r + 1)
   }

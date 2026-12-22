@@ -214,6 +214,18 @@ describe('TripLoadError for the owner, with an API base', () => {
     expect(reload).toHaveBeenCalledTimes(REPUBLISH_LOOK_TIMES_MS.length + 1)
   })
 
+  it('clears a refusal when Try again starts the looks over', async () => {
+    renderScreen({ token: 'owner-secret' })
+    await press(republish())
+    await runLooks(REPUBLISH_LOOK_TIMES_MS.length)
+    fetchMock.mockImplementation(async () => new Response('{"error":"try later"}', { status: 503 }))
+    await press(republish())
+    expect(waitStatus().textContent).toBe('Publish failed: try later')
+
+    await press(screen.getByRole('button', { name: 'Try again' }))
+    expect(waitStatus().textContent).toBe(WAITING)
+  })
+
   it('sends the publish again from Re-publish once the looks have run out', async () => {
     renderScreen({ token: 'owner-secret' })
     await press(republish())
