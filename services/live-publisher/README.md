@@ -1,6 +1,6 @@
 # Live-publisher
 
-A Lambda function that keeps a trip's public page current while the trip is happening. Each batch of events triggers a rebuild of that trip's files, at most once per 45 seconds. It also keeps the homepage map current with events captured outside any trip.
+A Lambda function that keeps a trip's public page current while the trip is happening. Each batch of events triggers a rebuild of that trip's files, at most once per 45 seconds. A change that arrives inside those 45 seconds is marked pending, and a one-minute schedule rebuilds the page once they have passed. The function also keeps the homepage map current with events captured outside any trip.
 
 ![The web stack: publishers, blog bucket, CloudFront, viewer](../../docs/diagrams/stack-web.svg)
 
@@ -8,31 +8,76 @@ A Lambda function that keeps a trip's public page current while the trip is happ
 
 `handler` in [src/handler.ts](src/handler.ts) builds the dependencies. The logic is `createLivePublisherHandler` in [src/live.ts](src/live.ts), which calls `publishTrip` from the [publisher](../publisher/README.md). Scrubbing, photo processing and the file formats all live there.
 
+The function has two triggers, and the handler tells them apart by the shape of the event. Any other event throws.
+
+| Trigger | Event | Work |
+|---|---|---|
+| Kafka | A batch from `wos.graphed.v1`, group `wos-live-publisher-graphed`: each `wos.events.v1` and `wos.derived.v1` record (events, Flink stays and live statistics), forwarded by the [graph-writer](../graph-writer/README.md) once it is stored | Rebuild the pages the batch touches, or mark them pending inside the debounce window |
+| Schedule | `{"wos":"flush-pending"}`, the constant input of the EventBridge rule `PendingRebuildSchedule`, every minute. One such invocation is a tick | Rebuild the pending pages whose window has passed |
+
 | | |
 |---|---|
-| Trigger | `wos.graphed.v1`, group `wos-live-publisher-graphed`: each `wos.events.v1` and `wos.derived.v1` record (events, Flink stays and live statistics), forwarded by the [graph-writer](../graph-writer/README.md) once it is stored |
 | Reads | What the publisher reads, plus debounce markers in the ledger table |
 | Writes | Blog bucket and debounce markers; CloudFront invalidations for deleted photos |
-| On failure | Batch metadata to the SQS queue `wos-events-dlt` |
+| On failure | Kafka: batch metadata to the SQS queue `wos-events-dlt`. Schedule: Lambda drops the failed tick, and the next one starts a minute later |
 
 ## Design
 
 ### Debounce
 
-The ledger row `TRIP#<id>` / `PUBLISH` holds `lastPublishedAt` ([markers.ts](src/markers.ts)).
+The ledger row `TRIP#<id>` / `PUBLISH` is the trip's marker ([markers.ts](src/markers.ts)). `lastPublishedAt` is the start of the last rebuild.
 
 | Situation | Action |
 |---|---|
-| The trip was rebuilt within the last 45 seconds | Skip. The next batch or the final publish picks up the change |
+| The trip was rebuilt within the last 45 seconds | Skip the rebuild and mark the trip pending |
 | The batch has a `trip_start` or `trip_end` | Rebuild now |
 | The batch has a `trip_end` | Publish with status `archived` and the end time from the event. The marker keeps the end time for later rebuilds |
 | The batch has an `event_edit` or `event_delete` | Rebuild now. After a delete, also clear the event's photos and voice note from CloudFront, which caches them for a year |
 | The batch has a `stay` | Rebuild now with that stay added. Flink closes the last one when it sees `trip_end`, so it arrives seconds after the final page |
 | The trip is hidden | `publishTrip` deletes leftover files and writes nothing; the marker is still updated |
 
+### Pending rebuilds
+
+Lambda commits a batch's offsets when the handler returns, so a skipped batch does not come back. These fields on the marker record that the page is behind, and a rebuild clears them:
+
+| Field | Meaning |
+|---|---|
+| `pendingSince` | When the page fell behind: the first skipped batch, or the start of a rebuild whose marker write was lost |
+| `gsi1pk`, `gsi1sk` | `PUBLISH#PENDING` and the row's `pk`. They list the row in the ledger index `gsi1`, where one query finds every pending page |
+| `retryAt` | Earliest time of the next scheduled attempt, set by a tick |
+
+A tick works through the pending pages:
+
+1. Query `gsi1` for `gsi1pk = PUBLISH#PENDING`. With nothing pending the tick ends here: one DynamoDB query, no graph connection and no log line.
+2. Read each marker with a consistent read, because the index can trail the table. Skip the page unless `pendingSince` is set, `lastPublishedAt` is at least 45 seconds old and `retryAt` is absent or past.
+3. Claim the page by setting `retryAt`. Other ticks leave the page alone until then.
+4. Rebuild through the same code as a Kafka batch, with the trip end and the statistics from the marker.
+5. Write the marker without the pending fields.
+
+A skipped change reaches the page after the rest of the window plus one interval of the schedule: within about 1 minute 45 seconds. A rebuild by a tick starts a new window.
+
+### Two writers for one page
+
+A tick and a batch can rebuild the same page at the same time, and so can two batches from different partitions that both carry events outside a trip. The rebuild that loaded its data first can write its files last.
+
+Every write to a marker adds one to its `rev` field. A tick's claim and the marker write that ends a rebuild are conditional on `rev`:
+
+| Write | Condition | When the condition fails |
+|---|---|---|
+| The claim | `rev` is the value the tick read | Another writer changed the row first, and the tick skips the page |
+| The marker write that ends a rebuild, on a tick or a batch | `rev` is the value the rebuild started from | The page is marked pending again and the log says `rebuild left pending`. A tick gives up its claim in the same write, and the next tick after the window rebuilds the page |
+
+### Failed rebuilds
+
+A rebuild that throws on a tick is logged as `flush failed`, and the tick goes on to the next page. The page keeps its claim, so the next attempt waits until `retryAt`.
+
+The claim lasts as long as the page has been pending, between one minute and six hours, and at least as long as the invocation can still run. A page that cannot be rebuilt is attempted about 1, 3, 6, 12, 24 … minutes after the skip, with the wait doubling until it reaches six hours.
+
+A Kafka batch ignores `retryAt`: the next event for the page rebuilds it and clears the mark.
+
 ### Events outside a trip
 
-A note or photo without a trip id belongs on the homepage map. Its debounce marker is `ATLAS` / `PUBLISH`. No `trip_end` will follow to trigger a final rebuild, so a skipped update sets `pendingSince` on the marker, and the next invocation after the window does the work. Edits and deletes are not held back.
+A note or photo without a trip id belongs on the homepage map. Its marker is `ATLAS` / `PUBLISH`, with the same fields. A skipped update marks the homepage pending, and the first tick or batch after the window rebuilds it. Edits and deletes are not held back.
 
 ### Live statistics
 
@@ -48,7 +93,13 @@ Invocations for different partitions can run at the same time, so the marker kee
 
 ### Duplicates and cost
 
-A redelivered batch falls inside the debounce window or rewrites the same files. Photos that are already in the blog bucket are skipped, so a rebuild costs little. To cut cost further, raise `WOS_DEBOUNCE_SEC` to 300.
+| Delivered twice | Effect |
+|---|---|
+| A batch, the second time inside the window | Skipped and marked pending. A tick rewrites the same files once |
+| A batch, the second time after the window, or a batch that bypasses the debounce | Rewrites the same files |
+| A tick, or a tick that starts while a slow one is still running | Finds nothing pending, or finds the page claimed and skips it |
+
+Photos that are already in the blog bucket are skipped, so a rebuild costs little. A skipped batch costs one ledger write. To cut cost further, raise `WOS_DEBOUNCE_SEC` to 300; scheduled rebuilds wait for the same window.
 
 ## Configuration
 
@@ -72,4 +123,15 @@ Set in [infra/lib/web-stack.ts](../../infra/lib/web-stack.ts).
 npm test --workspace services/live-publisher
 ```
 
-All tests run in memory. [test/duplicate.test.ts](test/duplicate.test.ts) covers redelivery, [test/debounce.test.ts](test/debounce.test.ts) the timing rules, [test/hidden.test.ts](test/hidden.test.ts) taken-down trips, [test/revisions.test.ts](test/revisions.test.ts) edits and deletes, and [test/stays.test.ts](test/stays.test.ts) stays.
+[test/markers.int.test.ts](test/markers.int.test.ts) runs the marker store against DynamoDB Local in Docker and is skipped without Docker. The other tests run in memory.
+
+| Test | Covers |
+|---|---|
+| [test/duplicate.test.ts](test/duplicate.test.ts) | Redelivered batches |
+| [test/schedule.test.ts](test/schedule.test.ts) | Ticks: duplicates, a tick and a batch on one page, failed rebuilds, unknown events |
+| [test/debounce.test.ts](test/debounce.test.ts) | The timing rules and the pending mark |
+| [test/conflict.test.ts](test/conflict.test.ts) | A marker that changes while its page is rebuilt |
+| [test/atlas.test.ts](test/atlas.test.ts) | Events outside a trip |
+| [test/hidden.test.ts](test/hidden.test.ts) | Taken-down trips |
+| [test/revisions.test.ts](test/revisions.test.ts) | Edits and deletes |
+| [test/stays.test.ts](test/stays.test.ts) | Stays |

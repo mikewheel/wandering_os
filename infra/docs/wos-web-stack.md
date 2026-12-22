@@ -15,6 +15,7 @@ Serves `https://travel.michaelwheeler.ai`: the web viewer, the published trip fi
 | `BlogAlias` | Route 53 | The domain's alias record, when `domainReady=true` |
 | `PublisherFn` | Lambda, 1536 MB, 5 min | Full publish of one trip |
 | `LivePublisherFn` | Lambda, 1536 MB, 2 min | Updates pages as events arrive |
+| `PendingRebuildSchedule` | EventBridge rule, every minute | Invokes `LivePublisherFn` with `{"wos":"flush-pending"}` to rebuild pages its debounce left pending |
 | `OffsetLagAlarm` | CloudWatch | Live-publisher lag above 1000 for 30 minutes |
 
 ## What is in the bucket
@@ -64,10 +65,22 @@ One rule, `mcp-rate-per-ip`, blocks an IP that sends more than 300 requests in 5
 | | `LivePublisherFn` | `PublisherFn` |
 | --- | --- | --- |
 | Source | [services/live-publisher](../../services/live-publisher/README.md) | [services/publisher](../../services/publisher/README.md) |
-| Started by | Kafka: `wos.graphed.v1` (group `wos-live-publisher-graphed`), where the graph-writer forwards each record once stored | `POST /v1/trips/{tripId}/publish`. `just publish` runs the same code on your machine. |
+| Started by | Kafka: `wos.graphed.v1` (group `wos-live-publisher-graphed`), where the graph-writer forwards each record once stored. `PendingRebuildSchedule`: every minute | `POST /v1/trips/{tripId}/publish`. `just publish` runs the same code on your machine. |
 | Writes | Pages of trips that received events, at most every 45 s per trip | Every file of one trip |
 
 Both read trips from the graph and fall back to the S3 archive. In Neptune mode they read only the archive. `just publish` therefore works while the graph is down, but live updates wait for it, because the graph-writer forwards nothing it could not store.
+
+### The schedule
+
+A batch that arrives within 45 seconds of a page's last rebuild marks the page pending in the ledger, and Kafka does not deliver that batch again. `PendingRebuildSchedule` invokes `LivePublisherFn` every minute to rebuild the pending pages whose 45 seconds have passed.
+
+| Setting | Value | Effect |
+| --- | --- | --- |
+| Input | `{"wos":"flush-pending"}` | The handler recognises a scheduled run by this constant |
+| Retries, on the rule's target and on the function's asynchronous invocations | 0 | A failed run is dropped. The next one starts a minute later and does the same work |
+| Maximum event age, in both places | 1 minute | A run that could not start within a minute is dropped |
+
+The Kafka trigger invokes the function synchronously, so these settings leave its retries and its dead-letter queue as they are. A run with nothing pending makes one query on the ledger index `gsi1`. The schedule costs about $0.15 a month.
 
 ## Configuration
 
@@ -90,4 +103,4 @@ Context keys: `graphMode`, `domainName`, `domainReady` and `confluentBootstrap`.
 
 ## Permissions
 
-Both publishers can read and write the blog bucket and delete from it, read the assets and archive buckets and the zones table, and read the graph secret. `PublisherFn` can read the ledger; `LivePublisherFn` can also write it, invalidate the distribution, read the Confluent secret and send to `wos-events-dlt`.
+Both publishers can read and write the blog bucket and delete from it, read the assets and archive buckets and the zones table, and read the graph secret. `PublisherFn` can read the ledger; `LivePublisherFn` can also write it and query its indexes, invalidate the distribution, read the Confluent secret and send to `wos-events-dlt`. EventBridge can invoke `LivePublisherFn` through `PendingRebuildSchedule`.

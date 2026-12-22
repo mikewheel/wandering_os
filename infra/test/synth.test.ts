@@ -443,6 +443,75 @@ describe('WosMcpStack / WosBotStack / WosWebStack / WosFlinkStack (PRD §5.1)', 
     })
   })
 
+  it('web stack: a one-minute schedule sends the live-publisher its flush tick', () => {
+    const web = templates.web!
+    const functions = web.findResources('AWS::Lambda::Function')
+    const livePublisher = Object.keys(functions).filter(
+      (id) => functions[id]!.Properties.Environment?.Variables?.WOS_DEBOUNCE_SEC !== undefined,
+    )
+    expect(livePublisher).toHaveLength(1)
+    const functionArn = { 'Fn::GetAtt': [livePublisher[0], 'Arn'] }
+
+    web.resourceCountIs('AWS::Events::Rule', 1)
+    const [ruleId, rule] = Object.entries(web.findResources('AWS::Events::Rule'))[0]!
+    expect(rule.Properties).toMatchObject({
+      ScheduleExpression: 'rate(1 minute)',
+      State: 'ENABLED',
+      Targets: [
+        {
+          Arn: functionArn,
+          // the constant the handler tests for before it decodes a Kafka batch
+          Input: '{"wos":"flush-pending"}',
+          RetryPolicy: { MaximumRetryAttempts: 0, MaximumEventAgeInSeconds: 60 },
+        },
+      ],
+    })
+    expect(rule.Properties.Tags).toEqual(
+      expect.arrayContaining([
+        { Key: 'project', Value: 'wandering-os' },
+        { Key: 'stack', Value: 'WosWebStack' },
+        { Key: 'env', Value: 'prod' },
+      ]),
+    )
+    web.hasResourceProperties('AWS::Lambda::Permission', {
+      Action: 'lambda:InvokeFunction',
+      FunctionName: functionArn,
+      Principal: 'events.amazonaws.com',
+      SourceArn: { 'Fn::GetAtt': [ruleId, 'Arn'] },
+    })
+
+    // A failed or late tick is dropped: the next one starts a minute later.
+    web.resourceCountIs('AWS::Lambda::EventInvokeConfig', 1)
+    web.hasResourceProperties('AWS::Lambda::EventInvokeConfig', {
+      FunctionName: { Ref: livePublisher[0] },
+      MaximumRetryAttempts: 0,
+      MaximumEventAgeInSeconds: 60,
+    })
+
+    // The schedule adds no Kafka trigger.
+    web.resourceCountIs('AWS::Lambda::EventSourceMapping', 1)
+  })
+
+  it('web stack: the live-publisher may query the ledger index that lists pending pages', () => {
+    const web = templates.web!
+    const functions = web.findResources('AWS::Lambda::Function')
+    const livePublisher = Object.values(functions).find(
+      (fn) => fn.Properties.Environment?.Variables?.WOS_DEBOUNCE_SEC !== undefined,
+    )!
+    const roleId = livePublisher.Properties.Role['Fn::GetAtt'][0] as string
+    const statements = Object.values(web.findResources('AWS::IAM::Policy'))
+      .filter((policy) => policy.Properties.Roles.some((role: { Ref?: string }) => role.Ref === roleId))
+      .flatMap((policy) => policy.Properties.PolicyDocument.Statement as Record<string, unknown>[])
+    const allowedOnIndex = statements
+      .filter(
+        (statement) =>
+          statement.Effect === 'Allow' &&
+          /LedgerTable.*\/index\/\*/.test(JSON.stringify(statement.Resource)),
+      )
+      .flatMap((statement) => statement.Action as string[])
+    expect(allowedOnIndex).toContain('dynamodb:Query')
+  })
+
   it('trips/index.json rides the mutable 30 s class, ordered before immutable trips/*', () => {
     const dist = Object.values(templates.web!.findResources('AWS::CloudFront::Distribution'))[0]!
     const behaviors = dist.Properties.DistributionConfig.CacheBehaviors as {
