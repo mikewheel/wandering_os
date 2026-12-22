@@ -158,7 +158,7 @@ The URL parameter wins, then the build-time variable, then the default.
 | URL parameter | Build variable | Sets | Default |
 |---|---|---|---|
 | `trip` | | Folder on the site that holds the trip's `data.json`, relative to the site root. A value that could name another site or another folder loads `fixtures/sf-archived`. | none (atlas) |
-| `style` | `VITE_MAP_STYLE` | Map style: `liberty`, `bright`, `positron`, `dark`, `fiord`, `osm`, or a style URL | The last one picked on the map, then `liberty` |
+| `style` | `VITE_MAP_STYLE` | Map style: `liberty`, `bright`, `positron`, `dark`, `fiord`, `osm`, or a style URL on a host that the [Content-Security-Policy](#content-security-policy) allows | The last one picked on the map, then `liberty` |
 | `api` | `VITE_API_BASE` | API used by owner mode. A production build takes the parameter only as a path on the site's own origin, such as `/mock-api`, or as an address on the origin of its own API, since owner requests carry the owner token. Any other value leaves owner mode without an API. | `https://api.travel.michaelwheeler.ai` in builds, empty in `npm run dev` |
 | `mcp` | `VITE_MCP_URL` | MCP address shown in the footer | `<this site>/mcp` |
 
@@ -172,6 +172,36 @@ The id in a `/trips/<id>/` address goes through the same check, `sanitizeTripPat
 With an empty API address, owner actions show an error. Pass `?api=<base URL>` to try them in development. In every build, an address without a scheme counts as a path on the site, so one that names another host, such as `//host`, also gives an error and sends nothing.
 
 The browser's localStorage holds the owner token (`wos.ownerToken`) and the chosen map style (`wos.mapStyle`).
+
+## Content-Security-Policy
+
+CloudFront sends four security headers with every page and trip file, and `npm run preview` sends the same ones, so the browser tests run under them. `npm run dev` sends none, because React's live reload runs an inline script. [src/securityHeaders.ts](src/securityHeaders.ts) holds the values.
+
+| Header | Value |
+|---|---|
+| `Content-Security-Policy` | The policy below |
+| `Strict-Transport-Security` | `max-age=31536000`, one year, for this host alone and with no preload |
+| `X-Content-Type-Options` | `nosniff` |
+| `Referrer-Policy` | `strict-origin-when-cross-origin`, so other hosts see the site's origin and none of a page's path or query, which can hold the owner token |
+
+The policy lets the page load:
+
+| Resource | From |
+|---|---|
+| Scripts, stylesheets, fonts, recordings and videos | The site |
+| Images | The site, and `data:` URLs: the favicon and MapLibre's control icons |
+| Requests (`fetch`) | The site; the owner API, `DEFAULT_API_BASE` in [src/config.ts](src/config.ts); `https://tiles.openfreemap.org`, for the map styles, tiles, sprites and fonts; `https://tile.openstreetmap.org`, for the raster fallback. MapLibre fetches every tile, raster ones included. |
+| Workers | The site, which serves MapLibre 6's worker file, and `blob:` URLs, from which MapLibre 5 starts its workers |
+
+It blocks plugins (`object-src 'none'`), other sites framing the page (`frame-ancestors 'none'`), and a `<base>` element or a form that points to another site.
+
+To let the page load from a new host:
+
+1. Add the host to the matching directive in `DIRECTIVES` in [src/securityHeaders.ts](src/securityHeaders.ts): `connect-src` for anything the page or MapLibre fetches, map styles and tiles included, `img-src` for an `<img>`.
+2. If the host comes from a constant, such as a style in `OPENFREEMAP_STYLES`, add the constant to the checks in [src/securityHeaders.test.ts](src/securityHeaders.test.ts).
+3. Ship the policy with `backend-deploy.yml` before the viewer build that needs the host goes out with `web-deploy.yml`. CloudFront sends the headers, so the viewer's own deploy leaves them as they are.
+
+A style URL in `?style=` on any other host fails to load, and the map falls back to the OpenStreetMap raster.
 
 ## Commands
 
