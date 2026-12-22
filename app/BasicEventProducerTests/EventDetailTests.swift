@@ -4,9 +4,9 @@ import XCTest
 /// The event detail screen.
 @MainActor
 final class EventDetailTests: XCTestCase {
-    /// `just trace <eventId>` follows an event through the server's logs, so
-    /// every event shows the id it was sent with, including a fix that went
-    /// out in a batch and has no remote id.
+    /// The server's logs carry each event's id, so every event shows the id it
+    /// was sent with, including a fix that went out in a batch and has no
+    /// remote id.
     func testTheEventIDRowShowsTheEventsOwnID() throws {
         let fixture = try StoreFixture()
         let fix = fixture.attempted(.locationStream, status: .sent)

@@ -128,7 +128,7 @@ struct EventDetailView: View {
 }
 
 /// The event's id as the server's logs carry it, selectable so it can be
-/// copied, for example for `just trace <eventId>`.
+/// copied into a log search.
 struct EventIDRow: View {
     let event: Event
 
