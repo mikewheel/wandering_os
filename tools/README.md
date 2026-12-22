@@ -88,7 +88,7 @@ just trace <tripId> --json
 
 ```text
 trace 30135593-5f8a-4c51-9d2e-7b6a1c0e4f21 · 2026-12-21 23:44:19.491 to 2026-12-22 09:00:00.000 UTC
-ledger  note · trip sf-ai-week-2026 · produced · received 2026-12-21 23:54:19.491 · archived +1.6 s · graphed +3.3 s
+ledger  note · trip sf-ai-week-2026 · seq 01MADGE2F3B21N2PWX2EA1VENK · produced · received 2026-12-21 23:54:19.491 · archived +1.6 s · graphed +3.3 s
 2026-12-21 23:54:19.480    +0.0 s  produce         request    requestId=Ix2rChLRIAMEZIw= events=1 eventIds=30135593-5f8a-4c51-9d2e-7b6a1c0e4f21  [invocation 210 ms, 98 MB]
 2026-12-21 23:54:19.689    +0.2 s  produce         accepted   requestId=Ix2rChLRIAMEZIw= duplicate=false produced=true
 2026-12-21 23:54:20.854    +1.4 s  archiver        batch      count=1 eventIds=30135593-5f8a-4c51-9d2e-7b6a1c0e4f21 spans=wos.events.v1/3:1339 requestIds=Ix2rChLRIAMEZIw=  [invocation 77 ms, 88 MB]
@@ -104,7 +104,7 @@ ledger  note · trip sf-ai-week-2026 · produced · received 2026-12-21 23:54:19
 | `--json` | Prints the ledger row, the lines and the invocations as JSON |
 
 - The id is an event id, the API Gateway request id of a `/v1/produce` call (the `apigw-requestid` response header, or `requestId` in the produce log), or a trip id.
-- With `WOS_LEDGER_TABLE` set, an event id also reads the event's ledger row: its status and when it was received, archived and graphed. Without it the tool reads the logs only.
+- With `WOS_LEDGER_TABLE` set, an event id also reads the event's ledger row: its `seq`, its status and when it was received, archived and graphed. Without it the tool reads the logs only.
 - It runs two CloudWatch Logs Insights queries over every log group whose name starts with `Wos`: one for the lines that contain the id, and one for the `REPORT` line, timeout or crash of each Lambda invocation that wrote them. The first line of each invocation shows its duration, cold start and memory.
 - It prints at most the first 1,000 lines of the window, and says when it reaches that limit, as a busy trip id can. A shorter `--since` shows later lines.
 - Fields that repeat the id or the ledger line (`type`, `tripId`, `seq`) are left out, and lists of more than three items are shortened.

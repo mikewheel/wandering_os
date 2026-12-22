@@ -67,6 +67,7 @@ const produceRows = (): QueryRow[] => [
     type: 'note',
     duplicate: false,
     produced: true,
+    seq: '01KD0000000000000000000000',
   }),
   row('WosBusStack-ArchiverLogs5F7A1D23-AbCdEf123456', ARCHIVER_RID, '2026-12-21T23:54:21.091Z', {
     level: 'info',
@@ -325,7 +326,7 @@ describe('formatTrace', () => {
     // fields that repeat the traced id or the ledger row are left out
     expect(formatTrace(traced(), NOW)).toEqual([
       `trace ${EVENT_ID} · 2026-12-21 23:44:19.491 to 2026-12-22 09:00:00.000 UTC`,
-      'ledger  note · trip test-trip-1 · produced · received 2026-12-21 23:54:19.491 · archived +1.6 s · graphed +3.3 s',
+      'ledger  note · trip test-trip-1 · seq 01KD0000000000000000000000 · produced · received 2026-12-21 23:54:19.491 · archived +1.6 s · graphed +3.3 s',
       `2026-12-21 23:54:19.480    +0.0 s  produce       request    requestId=${REQUEST_ID} events=1 eventIds=${EVENT_ID}  [invocation 210 ms, cold start 450 ms, 112 MB]`,
       `2026-12-21 23:54:19.689    +0.2 s  produce       accepted   requestId=${REQUEST_ID} duplicate=false produced=true`,
       `2026-12-21 23:54:21.091    +1.6 s  archiver      archived   offset=1339 lagMs=1363 requestId=${REQUEST_ID}`,
@@ -382,7 +383,7 @@ describe('formatTrace', () => {
   it('says what the ledger row lacks', () => {
     const fresh = { eventId: EVENT_ID }
     expect(formatTrace(traced({ ledger: fresh, lines: [] }), NOW)[1]).toBe(
-      'ledger  unknown type · no trip · no status · no receivedAt · not archived · not graphed',
+      'ledger  unknown type · no trip · no seq · no status · no receivedAt · not archived · not graphed',
     )
   })
 })

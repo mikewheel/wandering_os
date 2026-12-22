@@ -305,6 +305,7 @@ function formatLedger(row: LedgerRow): string {
   const parts = [
     row.type ?? 'unknown type',
     row.tripId ? `trip ${row.tripId}` : 'no trip',
+    row.seq ? `seq ${row.seq}` : 'no seq',
     row.status ?? 'no status',
     row.receivedAt ? `received ${display(row.receivedAt)}` : 'no receivedAt',
     row.archivedAt ? `archived ${since(row.receivedAt, row.archivedAt) ?? display(row.archivedAt)}` : 'not archived',
