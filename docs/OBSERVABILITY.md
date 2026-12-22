@@ -30,8 +30,9 @@ CloudFormation adds a random suffix to each log group name, so search by prefix.
 | `responder` | `WosBotStack-ResponderLogs` | `anthropic sign-in confirmed` or `anthropic sign-in failed` from the sign-in check, and `anthropic sign-in failed` from a job that failed on the sign-in; `job processed`, with `outcome` `replied`, `interviewed`, `no_gaps`, `capped` or `skipped_…` |
 | `mcp` | `WosMcpStack-McpLogs` | `mcp request`, `tool failed`, `query_graph rejected` |
 | Flink | `WosFlinkStack-MsfLogs` | Framework messages: job lifecycle, checkpoints, connector errors |
+| `api-access` | `WosApiStack-HttpAccessLogs` | API Gateway's access log: one JSON line per request with `requestId`, `routeKey`, `path`, `status`, the latencies and `lambdaRequestId`, the `@requestId` of the invocation that served it. It holds no IP address, user agent or query string ([fields](../infra/docs/wos-api-stack.md#access-log)) |
 
-Lambda logs are kept for 30 days and Flink logs for 14.
+Lambda logs and the access log are kept for 30 days, and Flink logs for 14.
 
 The archiver, graph-writer, responder and live-publisher also log `batch` before they work on a Kafka batch, and the first three log `record failed` before they rethrow. [Following one event](#following-one-event) lists their fields.
 
@@ -46,7 +47,7 @@ To follow one event through the system, run `just trace <eventId>`.
 
 ## Following one event
 
-[`just trace <eventId>`](../tools/README.md#trace) prints the event's ledger row, then every line in the `Wos` log groups that names the event, in order, with the delay after the API received it and the duration of each Lambda invocation. It also takes the API Gateway request id of a `/v1/produce` call, which every stage logs as `requestId`, or a trip id.
+[`just trace <eventId>`](../tools/README.md#trace) prints the event's ledger row, then every line in the `Wos` log groups that names the event, in order, with the delay after the API received it and the duration of each Lambda invocation. It also takes the API Gateway request id of a `/v1/produce` call, which every stage logs as `requestId`, or a trip id. A request id also finds the request's line in the access log, shown as `api-access` with its route and status, such as `POST /v1/produce 202`.
 
 | Component | Lines | Fields |
 |---|---|---|

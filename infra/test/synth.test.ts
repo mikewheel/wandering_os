@@ -434,6 +434,34 @@ describe('WosApiStack (PRD §5.4/§5.6)', () => {
     expect(invalidate).toHaveLength(1)
     expect(JSON.stringify(invalidate[0]!.Resource)).toContain('distribution')
   })
+
+  it('writes one access-log line per request to a month-long log group, without the caller or the query string', () => {
+    const stages = templates.api!.findResources('AWS::ApiGatewayV2::Stage')
+    // the default stage keeps its logical id, so CloudFormation updates it in place
+    expect(Object.keys(stages)).toEqual(['HttpApiDefaultStage3EEB07D6'])
+    const settings = stages.HttpApiDefaultStage3EEB07D6!.Properties.AccessLogSettings
+    const groupId = settings.DestinationArn['Fn::GetAtt'][0] as string
+    expect(groupId).toMatch(/^HttpAccessLogs[0-9A-F]{8}$/)
+    const group = templates.api!.findResources('AWS::Logs::LogGroup')[groupId]
+    expect(group?.Properties.RetentionInDays).toBe(30)
+
+    expect(JSON.parse(settings.Format)).toEqual({
+      requestId: '$context.requestId',
+      time: '$context.requestTime',
+      routeKey: '$context.routeKey',
+      path: '$context.path',
+      status: '$context.status',
+      responseLatency: '$context.responseLatency',
+      integrationLatency: '$context.integrationLatency',
+      integrationStatus: '$context.integrationStatus',
+      lambdaRequestId: '$context.integration.requestId',
+      responseLength: '$context.responseLength',
+      error: '$context.error.message',
+      integrationError: '$context.integrationErrorMessage',
+    })
+    // no source IP or user agent, and no query string: GET /v1/consume takes ?token=
+    expect(settings.Format).not.toMatch(/identity|querystring|\$request/i)
+  })
 })
 
 describe('WosCiStack (PRD §13)', () => {

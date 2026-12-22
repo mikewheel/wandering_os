@@ -29,6 +29,7 @@ Handlers are in [services/api/src](../../services/api/README.md).
 | Logical name | Service | Details |
 | --- | --- | --- |
 | `HttpApi` | API Gateway HTTP API | Named `wos-api` |
+| `HttpAccessLogs` | CloudWatch Logs | The access log of the `$default` stage, kept 30 days |
 | `ProduceFn` | Lambda | 1024 MB, 29 s |
 | `TripsFn` | Lambda | 128 MB, 29 s |
 | `UploadsFn`, `ConsumeFn`, `ZonesFn`, `LiveFn` | Lambda | 128 MB, 10 s |
@@ -41,6 +42,25 @@ Handlers are in [services/api/src](../../services/api/README.md).
 `DependencyCheckFn` connects to Kafka and the graph and looks for disabled or failing Kafka triggers. Both services are outside AWS, where no AWS metric shows an outage. It stores the result in the ledger for `/v1/health`, and about 1,500 short runs a month stay within the free tier.
 
 API Gateway ends a request after 30 s, which caps the useful Lambda timeout at 29 s.
+
+## Access log
+
+The `$default` stage writes one JSON line per request to `HttpAccessLogs`.
+
+| Field | Value |
+| --- | --- |
+| `requestId` | The API Gateway request id, which the client receives as the `apigw-requestid` header |
+| `time` | When the request arrived |
+| `routeKey`, `path` | The matched route, such as `POST /v1/produce`, and the path without its query string |
+| `status`, `responseLength` | The status code and the size of the response in bytes |
+| `responseLatency`, `integrationLatency` | Milliseconds in API Gateway in total, and in the function |
+| `integrationStatus`, `lambdaRequestId` | The function's status and the request id of the invocation that served the request, which is the `@requestId` of that invocation's log lines |
+| `error`, `integrationError` | The error messages of API Gateway and of the integration |
+
+- A line holds no source IP, user agent or query string. `GET /v1/consume` accepts `?token=`, and `$context.path` leaves the query string out.
+- API Gateway writes `-` for a value it does not have, such as `lambdaRequestId` for a request that matched no route.
+- `just trace <requestId>` shows the line as `api-access`. In Logs Insights, `stats count() by routeKey, status` counts requests by route, so the stage keeps detailed metrics off.
+- `HttpApiProps` has no access-log option, so the stack sets the settings on the `$default` stage that `HttpApi` creates. Its logical id, `HttpApiDefaultStage3EEB07D6`, does not change, and CloudFormation updates the stage in place.
 
 ## Configuration
 
