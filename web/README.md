@@ -45,7 +45,7 @@ Sample data is committed, so no backend or cloud account is needed. Map tiles an
 
 The [publisher](../services/publisher/README.md) writes all of them except `fixtures/`. [src/types.ts](src/types.ts) and [src/lib/atlas.ts](src/lib/atlas.ts) define the shapes the viewer expects.
 
-Photo paths in `data.json` and `atlas/data.json` are relative to the folder that holds the file, such as `assets/<eventId>.jpg`. The viewer resolves them against that folder, so a photo loads at every address of a trip page:
+Photo paths in `data.json` and `atlas/data.json` are relative to the folder that holds the file, such as `assets/<eventId>.jpg`. The page's own address can be in another folder, as with `/?trip=trips/<tripId>`, so the viewer resolves each path against the file's folder:
 
 - trip photos in `resolveTripAssets` ([src/lib/media.ts](src/lib/media.ts)), as `data.json` is fetched
 - stray photos with `atlasAssetBase` ([src/lib/atlas.ts](src/lib/atlas.ts)), as a stray's popup opens
