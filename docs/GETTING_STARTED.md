@@ -618,7 +618,7 @@ The S3 archive holds every event, and `just replay` rebuilds the graph from it.
    just replay --reset
    ```
 
-5. In the Aura console, run `MATCH (e:Event) WHERE NOT e:Stay RETURN count(e)`. Compare the result with the dry-run count, less the edits, deletes, deleted events and `trip_delete` events. The dry run already leaves out the other events of deleted trips. Then run `just bootstrap-smoke`.
+5. In the Aura console, run `MATCH (e:Event) WHERE NOT e:Stay RETURN count(e)`. Compare the result with the dry-run count, less the edits, deletes, deleted events, replies to deleted questions and `trip_delete` events. The dry run already leaves out the other events of deleted trips. Then run `just bootstrap-smoke`.
 
 ### 18.5 Fill gaps in the graph
 
