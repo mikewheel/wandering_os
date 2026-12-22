@@ -93,6 +93,31 @@ export interface AssetStore {
   ): Promise<PublishedMediaFiles | null>
 }
 
+/**
+ * The files of one voice note or video on a page: the store's cleaned copy
+ * for an event with an original. An event without one publishes as text,
+ * with the same warning the store logs for a file it cannot publish.
+ */
+export function publishEventMedia(
+  store: AssetStore,
+  pageDir: string,
+  eventId: string,
+  s3Key: string | null,
+  kind: MediaKind,
+  log?: Logger,
+): Promise<PublishedMediaFiles | null> {
+  if (s3Key === null) {
+    log?.warn('media publish failed — event publishes without its file', {
+      pageDir,
+      eventId,
+      kind,
+      err: 'the event has no file',
+    })
+    return Promise.resolve(null)
+  }
+  return store.publishMedia?.(pageDir, eventId, s3Key, kind) ?? Promise.resolve(null)
+}
+
 export interface S3AssetStoreConfig {
   s3: S3Client
   assetsBucket: string

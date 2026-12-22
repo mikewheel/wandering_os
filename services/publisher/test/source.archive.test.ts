@@ -166,6 +166,23 @@ describe('S3-archive TripSource (PRD §9.2: publishing never requires the graph)
     ])
   })
 
+  it('keeps video events, with the key of their file, now that video is a published type', () => {
+    const trip = 'test-videos-1'
+    const snapshot = buildSnapshotFromEnvelopes(trip, [
+      makeEnvelope({ eventId: eid(40), type: 'trip_start', tripId: trip, text: 'Ferry', createdAt: at(0) }),
+      makeEnvelope({
+        eventId: eid(41), type: 'video', tripId: trip, text: 'Ferry leaving', createdAt: at(10),
+        meta: { s3Key: `assets/${eid(41)}/attachment.mp4`, mime: 'video/mp4' },
+      }),
+      makeEnvelope({ eventId: eid(42), type: 'video', tripId: trip, text: 'no file', createdAt: at(20) }),
+    ])
+    expect(snapshot.events.map((event) => [event.id, event.type, event.s3Key])).toEqual([
+      [eid(40), 'trip_start', null],
+      [eid(41), 'video', `assets/${eid(41)}/attachment.mp4`],
+      [eid(42), 'video', null],
+    ])
+  })
+
   it('buildSnapshotFromEnvelopes derives days across the trip-local calendar', () => {
     const trip = 'test-days-1'
     const overnight = [
