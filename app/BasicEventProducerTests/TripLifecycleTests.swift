@@ -300,13 +300,17 @@ final class TripLifecycleTests: XCTestCase {
         XCTAssertEqual(try event(.tripEnd).createdAt, now)
     }
 
-    func testTheTripEndGoesOutWithAutoSendOffAndAPauseDoesNot() async throws {
+    func testWithAutoSendOffOnlyTheSummaryAndTheEndGoOut() async throws {
         fixture.settings.autoSend = false
+        tracking.isStreaming = true
+        let lastFix = store.create(type: .locationStream)
+        tracking.buffer = [lastFix]
         await lifecycle.pause()?.value
         XCTAssertEqual(try event(.tripPause).status, .pending)
 
         await lifecycle.end(summary: "Done")?.value
         XCTAssertEqual(requests, [["trip_summary"], ["trip_end"]])
+        XCTAssertEqual(lastFix.status, .pending, "kept on the phone, as auto-send off keeps every capture")
     }
 
     // MARK: Sends that fail

@@ -80,8 +80,9 @@ struct TripLifecycle {
     }
 
     /// Ends the trip and stops tracking. A blank summary sends `trip_end`
-    /// alone. Both events go out even with auto-send off: a trip end left on
-    /// the phone keeps the trip page live.
+    /// alone. Both events go out even with auto-send off, because a trip end
+    /// left on the phone keeps the trip page live; the last fixes then stay
+    /// on the phone until they are sent by hand.
     @discardableResult
     func end(summary: String = "") -> Task<Void, Never>? {
         guard trips.hasActiveTrip else { return nil }
