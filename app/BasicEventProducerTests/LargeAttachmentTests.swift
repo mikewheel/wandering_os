@@ -15,6 +15,8 @@ final class LargeAttachmentTests: XCTestCase {
     private var linkReply: (status: Int, body: String)?
     /// Runs while `/v1/uploads` is answering.
     private var duringLinkRequest: (() -> Void)?
+    /// Runs while produce is answering.
+    private var duringProduce: (() -> Void)?
     private var produceStatus = 202
     private var produceBody = "{}"
 
@@ -40,6 +42,7 @@ final class LargeAttachmentTests: XCTestCase {
         sent.append((request, body))
         let url = try XCTUnwrap(request.url)
         guard url.lastPathComponent == "uploads" else {
+            duringProduce?()
             return (Data(produceBody.utf8), HTTPURLResponse.stub(produceStatus, url: url))
         }
         duringLinkRequest?()
@@ -264,6 +267,44 @@ final class LargeAttachmentTests: XCTestCase {
         await finishUpload(of: clip, with: relaunched, .answered(statusCode: 200))
         XCTAssertEqual(clip.status, .sent)
         XCTAssertEqual(uploader.started.count, 1)
+    }
+
+    func testAnEarlierUploadThatEndsWhileALinkIsRequestedStartsNoSecondUpload() async {
+        let clip = video(bytes: limit + 1)
+        await makeProducer().trySend(clip)
+        store.resetInterruptedSends()
+        // The upload from before the relaunch has ended, and its result is still on its way.
+        uploader.running.remove(clip.id)
+
+        let relaunched = makeProducer()
+        var finishing: Task<Void, Never>?
+        duringLinkRequest = { [unowned self] in
+            duringLinkRequest = nil
+            finishing = relaunched.uploadFinished(.init(eventID: clip.id, uploadKey: key(of: clip),
+                                                        outcome: .answered(statusCode: 200)))
+        }
+        await relaunched.resendDue()
+        await finishing?.value
+        XCTAssertEqual(linkRequests.count, 2)
+        XCTAssertEqual(uploader.started.count, 1, "the file is in S3 already")
+        XCTAssertEqual(produceRequests.count, 1)
+        XCTAssertEqual(clip.status, .sent)
+    }
+
+    func testASecondReportOfTheSameUploadSendsTheEventOnce() async {
+        let producer = makeProducer()
+        let clip = video(bytes: limit + 1)
+        await producer.trySend(clip)
+        var duplicate: Task<Void, Never>?
+        duringProduce = { [unowned self] in
+            duringProduce = nil
+            duplicate = producer.uploadFinished(.init(eventID: clip.id, uploadKey: key(of: clip),
+                                                      outcome: .answered(statusCode: 200)))
+        }
+        await finishUpload(of: clip, with: producer, .answered(statusCode: 200))
+        await duplicate?.value
+        XCTAssertEqual(produceRequests.count, 1)
+        XCTAssertEqual(clip.status, .sent)
     }
 
     func testAForceQuitUploadStartsAgain() async {
