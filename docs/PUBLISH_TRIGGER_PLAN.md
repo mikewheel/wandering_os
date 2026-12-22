@@ -2,8 +2,10 @@
 
 **Status: implemented (2026-07-06).** Shipped as designed, with the lean
 options adopted on the open decisions: **202-only status feedback** (no
-`GET /v1/trips/{tripId}` status endpoint — `live.json` already carries
-`lastEventAt`), a **simple per-trip cooldown** (30 s, stamped as
+endpoint reports a publish in progress — `live.json` already carries
+`lastEventAt`; `GET /v1/trips/{tripId}` returns the trip's ledger state, such
+as whether it is hidden or held, and nothing of a publish), a **simple
+per-trip cooldown** (30 s, stamped as
 `publishTriggeredAt` on the ledger `TRIP#<id>/STATE` item — no single-flight
 lock; bypassed when the trip is hidden or held, since publish doubles as the
 un-hide verb and as the release of a held trip, and must always clear the flag

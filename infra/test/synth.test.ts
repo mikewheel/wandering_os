@@ -349,7 +349,7 @@ describe('WosBusStack (PRD §5.2/§5.5)', () => {
 })
 
 describe('WosApiStack (PRD §5.4/§5.6)', () => {
-  it('exposes exactly the ten v1 routes', () => {
+  it('exposes exactly the twelve v1 routes', () => {
     const routes = templates.api!.findResources('AWS::ApiGatewayV2::Route')
     const keys = Object.values(routes).map((r) => r.Properties.RouteKey)
     expect(keys.sort()).toEqual(
@@ -359,6 +359,8 @@ describe('WosApiStack (PRD §5.4/§5.6)', () => {
         'GET /v1/health',
         'GET /v1/live',
         'GET /v1/privacy-zones',
+        'GET /v1/trips',
+        'GET /v1/trips/{tripId}',
         'POST /v1/live',
         'POST /v1/produce',
         'POST /v1/trips/{tripId}/publish',
@@ -386,6 +388,8 @@ describe('WosApiStack (PRD §5.4/§5.6)', () => {
     ['GET /v1/consume', 'ConsumeFn'],
     ['GET /v1/privacy-zones', 'ZonesFn'],
     ['PUT /v1/privacy-zones', 'ZonesFn'],
+    ['GET /v1/trips', 'TripsFn'],
+    ['GET /v1/trips/{tripId}', 'TripsFn'],
     ['POST /v1/trips/{tripId}/publish', 'TripsFn'],
     ['DELETE /v1/trips/{tripId}', 'TripsFn'],
     ['GET /v1/health', 'HealthFn'],
@@ -393,6 +397,84 @@ describe('WosApiStack (PRD §5.4/§5.6)', () => {
     ['POST /v1/live', 'LiveFn'],
   ])('sends %s to %s', (routeKey, fn) => {
     expect(functionBehind(routeKey)).toMatch(new RegExp(`^${fn}[0-9A-F]{8}$`))
+  })
+
+  it('sends the four trips routes through one integration', () => {
+    const routes = Object.values(templates.api!.findResources('AWS::ApiGatewayV2::Route'))
+    const targets = [
+      'GET /v1/trips',
+      'GET /v1/trips/{tripId}',
+      'POST /v1/trips/{tripId}/publish',
+      'DELETE /v1/trips/{tripId}',
+    ].map((key) => JSON.stringify(routes.find((r) => r.Properties.RouteKey === key)?.Properties.Target))
+    expect(new Set(targets).size).toBe(1)
+  })
+
+  // CDK creates a shared integration under the first route that uses it, so
+  // declaring a trips route ahead of the publish route renames the deployed
+  // integration, and CloudFormation replaces it.
+  it('keeps the logical ids of the deployed trips integration, routes and invoke permissions', () => {
+    const ids = (type: string) =>
+      Object.keys(templates.api!.findResources(type)).filter((id) => id.includes('v1trips'))
+    expect(ids('AWS::ApiGatewayV2::Integration')).toEqual(['HttpApiPOSTv1tripstripIdpublishTripsIntegrationF23CB6A7'])
+    expect(ids('AWS::ApiGatewayV2::Route')).toEqual(
+      expect.arrayContaining(['HttpApiPOSTv1tripstripIdpublishC8CF0F19', 'HttpApiDELETEv1tripstripIdACC1322E']),
+    )
+    expect(ids('AWS::Lambda::Permission')).toEqual(
+      expect.arrayContaining([
+        'HttpApiPOSTv1tripstripIdpublishTripsIntegrationPermission57F8DAD1',
+        'HttpApiDELETEv1tripstripIdTripsIntegrationPermission5D3E036E',
+      ]),
+    )
+  })
+
+  it('lists trips with the grants the trips λ already had, and lets API Gateway invoke it on the trips paths only', () => {
+    const fns = templates.api!.findResources('AWS::Lambda::Function')
+    const [tripsId, trips] = Object.entries(fns).find(
+      ([, fn]) => fn.Properties.Environment?.Variables?.WOS_PUBLISHER_FN !== undefined,
+    )!
+    const roleId = trips.Properties.Role['Fn::GetAtt'][0] as string
+    const statements = Object.values(templates.api!.findResources('AWS::IAM::Policy'))
+      .filter((policy) => JSON.stringify(policy.Properties.Roles).includes(`"${roleId}"`))
+      .flatMap((policy) => policy.Properties.PolicyDocument.Statement as { Action: string | string[]; Effect: string }[])
+    // the ledger read-write grant already holds dynamodb:Scan, which the list needs
+    expect(statements.map((s) => [s.Effect, [s.Action].flat().sort()])).toEqual([
+      [
+        'Allow',
+        [
+          'dynamodb:BatchGetItem',
+          'dynamodb:BatchWriteItem',
+          'dynamodb:ConditionCheckItem',
+          'dynamodb:DeleteItem',
+          'dynamodb:DescribeTable',
+          'dynamodb:GetItem',
+          'dynamodb:PutItem',
+          'dynamodb:Query',
+          'dynamodb:Scan',
+          'dynamodb:UpdateItem',
+        ],
+      ],
+      ['Allow', ['dynamodb:GetRecords', 'dynamodb:GetShardIterator']],
+      ['Allow', ['ssm:DescribeParameters', 'ssm:GetParameter', 'ssm:GetParameterHistory', 'ssm:GetParameters']],
+      ['Allow', ['lambda:InvokeFunction']],
+      ['Allow', ['s3:DeleteObject']],
+      ['Allow', ['s3:ListBucket']],
+      ['Allow', ['s3:GetObject', 's3:PutObject']],
+      ['Allow', ['cloudfront:CreateInvalidation']],
+    ])
+
+    const invokePaths = Object.values(templates.api!.findResources('AWS::Lambda::Permission'))
+      .filter((permission) => JSON.stringify(permission.Properties.FunctionName).includes(`"${tripsId}"`))
+      .map((permission) => {
+        const parts = permission.Properties.SourceArn['Fn::Join'][1] as unknown[]
+        return parts[parts.length - 1]
+      })
+    expect(invokePaths.sort()).toEqual([
+      '/*/*/v1/trips',
+      '/*/*/v1/trips/{tripId}',
+      '/*/*/v1/trips/{tripId}',
+      '/*/*/v1/trips/{tripId}/publish',
+    ])
   })
 
   it('lets the site call the API from a browser (owner mode), and no other origin', () => {

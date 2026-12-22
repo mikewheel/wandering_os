@@ -172,8 +172,9 @@ export class ApiStack extends Stack {
     props.core.tokensParam.grantRead(zonesFn)
 
     // Owner-only trips surface (PUBLISH_TRIGGER_PLAN + UNPUBLISH_PLAN):
-    // publish trigger (async invoke of the final-pass publisher) + takedown
-    // (hidden overlay, trips/<id>/* sweep, one wildcard invalidation).
+    // trip list and single-trip read (ledger STATE rows), publish trigger
+    // (async invoke of the final-pass publisher) + takedown (hidden overlay,
+    // trips/<id>/* sweep, one wildcard invalidation).
     const tripsFn = new NodejsFunction(this, 'TripsFn', {
       entry: join(servicesDir, 'api', 'src', 'trips.ts'),
       handler: 'handler',
@@ -189,7 +190,7 @@ export class ApiStack extends Stack {
         WOS_PUBLISHER_FN: props.web.publisherFn.functionName,
       },
     })
-    props.core.ledgerTable.grantReadWriteData(tripsFn) // STATE read + visibility/cooldown writes
+    props.core.ledgerTable.grantReadWriteData(tripsFn) // STATE reads and Scan + visibility/cooldown writes
     props.core.tokensParam.grantRead(tripsFn)
     // Least privilege on exactly the publisher ARN — no wildcard.
     props.web.publisherFn.grantInvoke(tripsFn)
@@ -374,6 +375,8 @@ export class ApiStack extends Stack {
       methods: [apigwv2.HttpMethod.PUT, apigwv2.HttpMethod.GET],
       integration: new HttpLambdaIntegration('ZonesIntegration', zonesFn),
     })
+    // The publish route stays first: CDK creates the shared integration under
+    // the first route that uses it, and its logical id follows that route.
     const tripsIntegration = new HttpLambdaIntegration('TripsIntegration', tripsFn)
     this.httpApi.addRoutes({
       path: '/v1/trips/{tripId}/publish',
@@ -382,7 +385,12 @@ export class ApiStack extends Stack {
     })
     this.httpApi.addRoutes({
       path: '/v1/trips/{tripId}',
-      methods: [apigwv2.HttpMethod.DELETE],
+      methods: [apigwv2.HttpMethod.GET, apigwv2.HttpMethod.DELETE],
+      integration: tripsIntegration,
+    })
+    this.httpApi.addRoutes({
+      path: '/v1/trips',
+      methods: [apigwv2.HttpMethod.GET],
       integration: tripsIntegration,
     })
     this.httpApi.addRoutes({

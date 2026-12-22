@@ -1,0 +1,361 @@
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { formatDateRange } from '../lib/format'
+import type { OwnerTrip } from '../lib/owner'
+import { OWNER_LIST_POLL_MS, OwnerTripList } from './OwnerTripList'
+
+const API = 'https://api.example.com'
+const TOKEN = 'owner-secret'
+const ACCEPTED = 'Re-publish accepted. The trip is being published.'
+
+const HELD: OwnerTrip = {
+  tripId: 'lisbon-dec-2026',
+  name: 'Lisbon',
+  startedAt: '2026-12-18T09:00:00.000Z',
+  endedAt: null,
+  status: 'live',
+  withheld: 'held',
+  holdReleasedAt: null,
+}
+const HIDDEN: OwnerTrip = {
+  tripId: 'sf-jul-2026',
+  name: 'SF · Jul 2026',
+  startedAt: '2026-07-01T16:00:00.000Z',
+  endedAt: '2026-07-03T02:00:00.000Z',
+  status: 'archived',
+  withheld: 'hidden',
+  holdReleasedAt: null,
+}
+const PUBLIC: OwnerTrip = {
+  tripId: 'oakland-jun-2026',
+  name: 'Oakland',
+  startedAt: '2026-06-14T17:00:00.000Z',
+  endedAt: '2026-06-14T23:00:00.000Z',
+  status: 'archived',
+  withheld: null,
+  holdReleasedAt: null,
+}
+
+type FetchArgs = [url: string, init: RequestInit]
+const fetchMock = vi.fn<(...args: FetchArgs) => Promise<Response>>()
+/** What `GET /v1/trips` answers: the trips, or a status and an error. */
+let listAnswer: { trips: OwnerTrip[] } | { status: number; error: string } | 'offline'
+/** What `POST …/publish` answers. */
+let publishAnswer: { status: number; body: object }
+/** While set, `GET /v1/trips` answers only once it resolves. */
+let listGate: Promise<void> | null
+
+beforeEach(() => {
+  vi.useFakeTimers()
+  listAnswer = { trips: [HELD, PUBLIC, HIDDEN] }
+  publishAnswer = { status: 202, body: { status: 'publishing' } }
+  listGate = null
+  fetchMock.mockReset()
+  fetchMock.mockImplementation(async (_url, init) => {
+    if (init.method === 'POST') {
+      return new Response(JSON.stringify(publishAnswer.body), { status: publishAnswer.status })
+    }
+    const answer = listAnswer
+    if (listGate) await listGate
+    if (answer === 'offline') throw new TypeError('fetch failed')
+    if ('trips' in answer) return new Response(JSON.stringify(answer), { status: 200 })
+    return new Response(JSON.stringify({ error: answer.error }), { status: answer.status })
+  })
+  vi.stubGlobal('fetch', fetchMock)
+})
+afterEach(() => {
+  vi.useRealTimers()
+  vi.unstubAllGlobals()
+})
+
+/** Moves the clock on and lets the requests it sets off settle. */
+const advance = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms))
+
+async function renderList(poll = false) {
+  const view = render(<OwnerTripList apiBase={API} token={TOKEN} poll={poll} />)
+  await advance(0)
+  return view
+}
+
+const listCalls = () => fetchMock.mock.calls.filter(([, init]) => init.method === 'GET')
+const publishCalls = () => fetchMock.mock.calls.filter(([, init]) => init.method === 'POST')
+const section = () => screen.getByRole('region', { name: 'Hidden and held trips' })
+const rows = () => within(section()).getAllByRole('listitem')
+const rowOf = (name: string) => screen.getByRole('link', { name }).closest('li')!
+const names = () => rows().map((row) => within(row).getByRole('link').textContent)
+const republishButton = (name: string) => within(rowOf(name)).getByRole('button', { name: 'Re-publish' })
+/** The section's own status line, outside the rows. */
+const sectionStatus = () => within(section()).getAllByRole('status').find((line) => line.closest('li') === null)!
+
+async function republish(name: string) {
+  await act(async () => fireEvent.click(within(rowOf(name)).getByRole('button', { name: 'Re-publish' })))
+}
+
+describe('OwnerTripList', () => {
+  it('asks the API for the trips with the owner token', async () => {
+    await renderList()
+
+    expect(listCalls()).toHaveLength(1)
+    const [url, init] = listCalls()[0]!
+    expect(url).toBe(`${API}/v1/trips`)
+    expect((init.headers as Record<string, string>).Authorization).toBe(`Bearer ${TOKEN}`)
+  })
+
+  it('lists the hidden and held trips in the order the API sends them, each with its dates and state', async () => {
+    await renderList()
+
+    expect(names()).toEqual(['Lisbon', 'SF · Jul 2026'])
+    expect(rowOf('Lisbon').textContent).toContain(`${formatDateRange(HELD.startedAt, null)} · Held until it ends`)
+    expect(rowOf('SF · Jul 2026').textContent).toContain(
+      `${formatDateRange(HIDDEN.startedAt, HIDDEN.endedAt)} · Hidden`,
+    )
+    expect(screen.queryByText('Oakland')).toBeNull()
+  })
+
+  it('links each trip to its page, where owner mode offers Re-publish too', async () => {
+    await renderList()
+
+    expect(screen.getByRole('link', { name: 'Lisbon' }).getAttribute('href')).toBe('?trip=trips/lisbon-dec-2026')
+    expect(screen.getByRole('link', { name: 'SF · Jul 2026' }).getAttribute('href')).toBe('?trip=trips/sf-jul-2026')
+  })
+
+  it('offers Re-publish on each row, and no Unpublish', async () => {
+    await renderList()
+
+    for (const row of rows()) {
+      expect(within(row).getAllByRole('button').map((b) => b.textContent)).toEqual(['Re-publish'])
+      expect(within(row).getByRole('status').textContent).toBe('')
+    }
+  })
+
+  it('describes each Re-publish with the name of its trip', async () => {
+    await renderList()
+
+    for (const name of ['Lisbon', 'SF · Jul 2026']) {
+      const describedBy = republishButton(name).getAttribute('aria-describedby')
+      expect(describedBy).toBeTruthy()
+      expect(document.getElementById(describedBy!)?.textContent).toBe(name)
+    }
+  })
+
+  it('shows nothing while the list loads', () => {
+    const { container } = render(<OwnerTripList apiBase={API} token={TOKEN} />)
+    expect(container.innerHTML).toBe('')
+  })
+
+  it.each([
+    ['no trip is withheld', { trips: [PUBLIC] }],
+    ['the API fails', { status: 500, error: 'internal error' }],
+    ['the API is out of reach', 'offline' as const],
+  ])('shows nothing when %s', async (_case, answer) => {
+    listAnswer = answer
+    const { container } = await renderList()
+
+    expect(listCalls()).toHaveLength(1)
+    expect(container.innerHTML).toBe('')
+  })
+
+  it.each([
+    [401, 'missing or invalid bearer token'],
+    [403, 'trips are owner-only'],
+  ])('says the API refused the token on %i', async (status, error) => {
+    listAnswer = { status, error }
+    await renderList()
+
+    expect(within(section()).getByRole('status').textContent).toBe(
+      `Trip list failed: ${error}. Check the owner token in the gear menu.`,
+    )
+    expect(within(section()).queryAllByRole('listitem')).toEqual([])
+  })
+
+  it('sends Re-publish for its own row with the token, and says the trip is being published', async () => {
+    await renderList()
+    await republish('SF · Jul 2026')
+
+    expect(publishCalls()).toHaveLength(1)
+    const [url, init] = publishCalls()[0]!
+    expect(url).toBe(`${API}/v1/trips/sf-jul-2026/publish`)
+    expect((init.headers as Record<string, string>).Authorization).toBe(`Bearer ${TOKEN}`)
+    expect(within(rowOf('SF · Jul 2026')).getByRole('status').textContent).toBe(ACCEPTED)
+    expect(within(rowOf('Lisbon')).getByRole('status').textContent).toBe('')
+  })
+
+  it('asks for the list again 30 s after an accepted Re-publish, once, and drops the trip it no longer withholds', async () => {
+    await renderList()
+    await republish('SF · Jul 2026')
+    listAnswer = { trips: [HELD, PUBLIC, { ...HIDDEN, withheld: null }] }
+
+    await advance(OWNER_LIST_POLL_MS - 1)
+    expect(listCalls()).toHaveLength(1)
+    await advance(1)
+    expect(listCalls()).toHaveLength(2)
+    expect(names()).toEqual(['Lisbon'])
+
+    await advance(10 * OWNER_LIST_POLL_MS)
+    expect(listCalls()).toHaveLength(2)
+  })
+
+  it('says which trips an answer no longer withholds', async () => {
+    await renderList(true)
+    expect(sectionStatus().textContent).toBe('')
+
+    listAnswer = { trips: [{ ...HELD, withheld: null }, PUBLIC, { ...HIDDEN, withheld: null }] }
+    await advance(OWNER_LIST_POLL_MS)
+    expect(sectionStatus().textContent).toBe('Lisbon is no longer held. SF · Jul 2026 is no longer hidden.')
+
+    // The next answer says what it changed, here nothing.
+    await advance(OWNER_LIST_POLL_MS)
+    expect(sectionStatus().textContent).toBe('')
+  })
+
+  it('says nothing of a trip that leaves the list still withheld, as a deleted one does', async () => {
+    await renderList(true)
+
+    listAnswer = { trips: [HELD, PUBLIC] }
+    await advance(OWNER_LIST_POLL_MS)
+    expect(names()).toEqual(['Lisbon'])
+    expect(sectionStatus().textContent).toBe('')
+  })
+
+  it('stays when its last trip leaves, and says no trip is hidden or held', async () => {
+    listAnswer = { trips: [HIDDEN] }
+    await renderList()
+    await republish('SF · Jul 2026')
+
+    listAnswer = { trips: [{ ...HIDDEN, withheld: null }] }
+    await advance(OWNER_LIST_POLL_MS)
+    expect(within(section()).queryAllByRole('listitem')).toEqual([])
+    expect(within(section()).getByText('No trip is hidden or held.')).toBeTruthy()
+    expect(sectionStatus().textContent).toBe('SF · Jul 2026 is no longer hidden.')
+  })
+
+  it('moves focus to its heading when the row that holds it leaves', async () => {
+    listAnswer = { trips: [HIDDEN] }
+    await renderList()
+    republishButton('SF · Jul 2026').focus()
+    await republish('SF · Jul 2026')
+    expect(document.activeElement).toBe(republishButton('SF · Jul 2026'))
+
+    listAnswer = { trips: [{ ...HIDDEN, withheld: null }] }
+    await advance(OWNER_LIST_POLL_MS)
+    expect(document.activeElement).toBe(within(section()).getByRole('heading', { name: 'Hidden and held trips' }))
+  })
+
+  it('leaves focus alone when the owner has moved on before a row leaves', async () => {
+    render(
+      <>
+        <button type="button">Elsewhere</button>
+        <OwnerTripList apiBase={API} token={TOKEN} />
+      </>,
+    )
+    await advance(0)
+    await republish('SF · Jul 2026')
+    screen.getByRole('button', { name: 'Elsewhere' }).focus()
+
+    listAnswer = { trips: [HELD, PUBLIC, { ...HIDDEN, withheld: null }] }
+    await advance(OWNER_LIST_POLL_MS)
+    expect(names()).toEqual(['Lisbon'])
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Elsewhere' }))
+  })
+
+  it('shows a refused Re-publish in its row, keeps the trip, and does not ask for the list again', async () => {
+    publishAnswer = { status: 410, body: { error: 'this trip was deleted' } }
+    await renderList()
+    await republish('SF · Jul 2026')
+
+    expect(within(rowOf('SF · Jul 2026')).getByRole('status').textContent).toBe(
+      'Publish failed: this trip was deleted',
+    )
+    await advance(3 * OWNER_LIST_POLL_MS)
+    expect(listCalls()).toHaveLength(1)
+    expect(names()).toEqual(['Lisbon', 'SF · Jul 2026'])
+  })
+
+  it('clears the note of a row when its Re-publish is pressed again', async () => {
+    publishAnswer = { status: 500, body: { error: 'internal error' } }
+    await renderList()
+    await republish('Lisbon')
+    expect(within(rowOf('Lisbon')).getByRole('status').textContent).toBe('Publish failed: internal error')
+
+    publishAnswer = { status: 202, body: { status: 'publishing' } }
+    await republish('Lisbon')
+    expect(within(rowOf('Lisbon')).getByRole('status').textContent).toBe(ACCEPTED)
+  })
+
+  it('asks for the list every 30 s while `poll` is set, and keeps the list it has when a request fails', async () => {
+    await renderList(true)
+
+    listAnswer = { status: 500, error: 'internal error' }
+    await advance(OWNER_LIST_POLL_MS)
+    expect(listCalls()).toHaveLength(2)
+    expect(names()).toEqual(['Lisbon', 'SF · Jul 2026'])
+
+    listAnswer = 'offline'
+    await advance(OWNER_LIST_POLL_MS)
+    expect(listCalls()).toHaveLength(3)
+    expect(names()).toEqual(['Lisbon', 'SF · Jul 2026'])
+
+    listAnswer = { trips: [HELD] }
+    await advance(OWNER_LIST_POLL_MS)
+    expect(listCalls()).toHaveLength(4)
+    expect(names()).toEqual(['Lisbon'])
+  })
+
+  it('keeps the note of a Re-publish accepted while the list was out, and asks again', async () => {
+    await renderList(true)
+    let answerList!: () => void
+    listGate = new Promise<void>((resolve) => (answerList = resolve))
+    await advance(OWNER_LIST_POLL_MS)
+    expect(listCalls()).toHaveLength(2)
+
+    // The API accepts the Re-publish before it answers the list asked for earlier.
+    await republish('SF · Jul 2026')
+    await act(async () => answerList())
+    expect(names()).toEqual(['Lisbon', 'SF · Jul 2026'])
+    expect(within(rowOf('SF · Jul 2026')).getByRole('status').textContent).toBe(ACCEPTED)
+
+    listGate = null
+    listAnswer = { trips: [HELD, PUBLIC, { ...HIDDEN, withheld: null }] }
+    await advance(OWNER_LIST_POLL_MS)
+    expect(listCalls()).toHaveLength(3)
+    expect(names()).toEqual(['Lisbon'])
+  })
+
+  it('keeps the newer list when an older request answers last', async () => {
+    await renderList(true)
+    let answerOld!: () => void
+    listGate = new Promise<void>((resolve) => (answerOld = resolve))
+    await advance(OWNER_LIST_POLL_MS)
+
+    listGate = null
+    listAnswer = { trips: [HELD] }
+    await advance(OWNER_LIST_POLL_MS)
+    expect(listCalls()).toHaveLength(3)
+    expect(names()).toEqual(['Lisbon'])
+
+    await act(async () => answerOld())
+    expect(names()).toEqual(['Lisbon'])
+  })
+
+  it('says the token was refused when a later request is refused, and stops asking', async () => {
+    await renderList(true)
+
+    listAnswer = { status: 403, error: 'trips are owner-only' }
+    await advance(OWNER_LIST_POLL_MS)
+    expect(within(section()).getByRole('status').textContent).toBe(
+      'Trip list failed: trips are owner-only. Check the owner token in the gear menu.',
+    )
+    expect(within(section()).queryAllByRole('listitem')).toEqual([])
+
+    await advance(5 * OWNER_LIST_POLL_MS)
+    expect(listCalls()).toHaveLength(2)
+  })
+
+  it('stops asking once it leaves the page', async () => {
+    const { unmount } = await renderList(true)
+    unmount()
+
+    await advance(5 * OWNER_LIST_POLL_MS)
+    expect(listCalls()).toHaveLength(1)
+  })
+})
