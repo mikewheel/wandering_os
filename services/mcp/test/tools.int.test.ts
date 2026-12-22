@@ -11,7 +11,7 @@ import { writeEnvelope } from '@wos/graph-writer/src/writer.js'
 import { dockerUp, eid, makeEnvelope, startHarness, type Harness } from '@wos/graph-writer/test/harness.js'
 import { createMcpHandler } from '../src/handler.js'
 import { hiddenTripsFor } from '../src/hiddenTrips.js'
-import { createWosMcpServer } from '../src/server.js'
+import { createWosMcpServer, type WosRole } from '../src/server.js'
 import { containsZoneCoord } from '../src/scrub.js'
 
 /**
@@ -546,6 +546,67 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('MCP tools against a se
           )
           await run(`MATCH (d:Day) WHERE d.key STARTS WITH $prefix DETACH DELETE d`, { prefix: `${tripId}#` })
         }
+      })
+    }
+  })
+
+  it('a trip the ledger scan does not know reaches the owner and no other tier', async () => {
+    // A trip in the graph whose STATE row is not in the cached scan, as in the
+    // minute after its trip_start. where_at's filter runs in its own query.
+    const newTrip = `test-mcp-new-${randomUUID()}`
+    const newAt = (sec: number): string =>
+      new Date(Date.parse('2026-09-10T17:00:00.000Z') + sec * 1000).toISOString()
+    const fix = eid(9211)
+    const events = [
+      makeEnvelope({ eventId: eid(9210), type: 'trip_start', tripId: newTrip, createdAt: newAt(0), text: 'New MCP trip' }),
+      makeEnvelope({ eventId: fix, type: 'location', tripId: newTrip, createdAt: newAt(60), meta: { lat: 47.6, lon: -122.33 } }),
+    ]
+    const ports = harness.makePorts()
+    for (const envelope of events) expect(await writeEnvelope(envelope, ports)).toBe('graphed')
+    const ledger = { load: async () => new Map([[TRIP, null]]) } // knows TRIP only
+    const connect = async (role: WosRole) => {
+      const tierServer = createWosMcpServer({
+        graph: harness.graph,
+        zones: { load: async () => [ZONE] },
+        hiddenTrips: hiddenTripsFor(role, ledger),
+        presign: async (s3Key) => `https://assets.test/${s3Key}`,
+        role,
+      })
+      const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
+      await tierServer.connect(serverTransport)
+      const tierClient = new Client({ name: `int-test-${role}`, version: '0.0.0' })
+      await tierClient.connect(clientTransport)
+      return { tierClient, tierServer }
+    }
+    const friend = await connect('friend')
+    const owner = await connect('owner')
+    try {
+      const tripIds = async (via: Client) =>
+        ((await call('list_trips', {}, via)) as { trips: { tripId: string }[] }).trips.map((t) => t.tripId)
+      expect(await tripIds(friend.tierClient)).toEqual([TRIP])
+      expect(await tripIds(owner.tierClient)).toContain(newTrip)
+
+      type WhereAt = { nearestFix: { eventId: string } | null; nearbyEvents: { eventId: string }[] }
+      const asFriend = (await call('where_at', { iso_time: newAt(60) }, friend.tierClient)) as WhereAt
+      expect(asFriend.nearestFix?.eventId).not.toBe(fix)
+      expect(asFriend.nearbyEvents.map((e) => e.eventId)).not.toContain(fix)
+      const asOwner = (await call('where_at', { iso_time: newAt(60) }, owner.tierClient)) as WhereAt
+      expect(asOwner.nearestFix?.eventId).toBe(fix)
+
+      expect((await callRaw('get_trip', { tripId: newTrip }, friend.tierClient)).isError).toBe(true)
+      expect((await callRaw('get_trip', { tripId: newTrip }, owner.tierClient)).isError).toBeFalsy()
+    } finally {
+      for (const { tierClient, tierServer } of [friend, owner]) {
+        await tierClient.close()
+        await tierServer.close()
+      }
+      await harness.graph.transaction(async (run) => {
+        await run(
+          `MATCH (t:Trip {tripId:$tripId}) OPTIONAL MATCH (t)-[:INCLUDES]->(e:Event)
+           DETACH DELETE t, e`,
+          { tripId: newTrip },
+        )
+        await run(`MATCH (d:Day) WHERE d.key STARTS WITH $prefix DETACH DELETE d`, { prefix: `${newTrip}#` })
       })
     }
   })

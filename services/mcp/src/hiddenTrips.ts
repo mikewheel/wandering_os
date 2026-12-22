@@ -16,16 +16,24 @@ import type { WosRole } from './server.js'
  */
 export interface HiddenTripSource {
   load(): Promise<Set<string>>
+  /**
+   * Friends and anonymous callers: the only trips they may see, those whose
+   * STATE row the cached scan shows as visible. A trip outside the set, such
+   * as one whose row the scan does not have yet, is withheld. Absent for the
+   * owner.
+   */
+  visible?(): Promise<Set<string>>
 }
 
 /**
- * Every trip the ledger withholds from friends, with the reason: `hidden`
- * (unpublished with `DELETE /v1/trips/{tripId}`) or `held` (started with
- * "Publish while live" off and not yet ended or released, PRD §9.3, or with
- * its `trip_start` not stored yet).
+ * Every trip with a STATE row in the ledger, and why the ledger withholds it
+ * from friends: `hidden` (unpublished with `DELETE /v1/trips/{tripId}`) or
+ * `held` (started with "Publish while live" off and not yet ended or
+ * released, PRD §9.3, or with its `trip_start` not stored yet). `null` means
+ * friends may see it.
  */
 export interface WithheldTripSource {
-  load(): Promise<Map<string, WithheldReason>>
+  load(): Promise<Map<string, WithheldReason | null>>
 }
 
 /** The STATE fields the scan returns: the trip id and every field the shared rule reads. */
@@ -43,7 +51,7 @@ export function mcpWithheldReason(state: TripVisibilityState): WithheldReason | 
 }
 
 /**
- * Scan the ledger's STATE overlay rows for withheld trips. A scan is fine
+ * Scan the ledger's STATE overlay rows and classify each trip. A scan is fine
  * here: trips number in the dozens at personal scale, the projection is the
  * fields the shared rule reads, and the cached wrapper below keeps this off
  * the per-tool hot path. The scan returns every STATE row and
@@ -57,7 +65,7 @@ export function createLedgerWithheldTripSource(
 ): WithheldTripSource {
   return {
     async load() {
-      const withheld = new Map<string, WithheldReason>()
+      const withheld = new Map<string, WithheldReason | null>()
       let key: Record<string, unknown> | undefined
       do {
         const page = await ddb.send(
@@ -74,8 +82,7 @@ export function createLedgerWithheldTripSource(
           }),
         )
         for (const item of page.Items ?? []) {
-          const reason = mcpWithheldReason(item)
-          if (reason && typeof item.tripId === 'string') withheld.set(item.tripId, reason)
+          if (typeof item.tripId === 'string') withheld.set(item.tripId, mcpWithheldReason(item))
         }
         key = page.LastEvaluatedKey
       } while (key)
@@ -90,7 +97,7 @@ export function cachedWithheldTripSource(
   ttlMs = 60_000,
   now: () => number = Date.now,
 ): WithheldTripSource {
-  let cache: { withheld: Map<string, WithheldReason>; at: number } | undefined
+  let cache: { withheld: Map<string, WithheldReason | null>; at: number } | undefined
   return {
     async load() {
       if (cache && now() - cache.at < ttlMs) return cache.withheld
@@ -105,20 +112,33 @@ export function cachedWithheldTripSource(
  * The trips one caller may not see. A held trip is withheld from friends and
  * anonymous callers only, so the owner's own AI client keeps working during
  * the trip. Every other reason, `hidden` and any reason the shared rule gains
- * later, withholds the trip from every tier, the owner included. An absent
- * role counts as the least-privileged tier.
+ * later, withholds the trip from every tier, the owner included. Friends and
+ * anonymous callers see only the trips whose STATE row the scan shows as
+ * visible, so a trip with no row in the cached scan is withheld from them
+ * too. An absent role counts as the least-privileged tier.
  */
 export function hiddenTripsFor(
   role: WosRole | undefined,
   source: WithheldTripSource,
 ): HiddenTripSource {
-  return {
+  const hidden: HiddenTripSource = {
     async load() {
-      const hidden = new Set<string>()
+      const ids = new Set<string>()
       for (const [tripId, reason] of await source.load()) {
-        if (reason !== 'held' || role !== 'owner') hidden.add(tripId)
+        if (reason !== null && (reason !== 'held' || role !== 'owner')) ids.add(tripId)
       }
-      return hidden
+      return ids
+    },
+  }
+  if (role === 'owner') return hidden
+  return {
+    ...hidden,
+    async visible() {
+      const ids = new Set<string>()
+      for (const [tripId, reason] of await source.load()) {
+        if (reason === null) ids.add(tripId)
+      }
+      return ids
     },
   }
 }

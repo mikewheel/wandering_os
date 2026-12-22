@@ -436,11 +436,14 @@ describe('path tolerance (mounted at /mcp behind CloudFront)', () => {
 
 describe('the per-role server the Lambda builds (createRoleServerFactory)', () => {
   const HELD = 'test-held-1'
-  /** A graph whose list_trips answer is one held trip. */
+  /** In the graph, with no STATE row in the ledger scan yet. */
+  const UNKNOWN = 'test-unknown-1'
+  const OPEN = 'test-open-1'
+  /** A graph whose list_trips answer is a held trip, a trip the scan does not know, and an open trip. */
   const graph = {
     read: async (cypher: string) =>
       cypher.includes('AS eventCount')
-        ? [{ tripId: HELD, name: 'Held trip', status: 'live', eventCount: 1, km: 0 }]
+        ? [HELD, UNKNOWN, OPEN].map((tripId) => ({ tripId, name: tripId, status: 'live', eventCount: 1, km: 0 }))
         : [],
   }
   const handler = createMcpHandler(
@@ -448,7 +451,7 @@ describe('the per-role server the Lambda builds (createRoleServerFactory)', () =
       createServer: createRoleServerFactory({
         graph,
         zones: { load: async () => [] },
-        withheldTrips: { load: async () => new Map([[HELD, 'held' as const]]) },
+        withheldTrips: { load: async () => new Map([[HELD, 'held' as const], [OPEN, null]]) },
         presign: async (key) => `https://stub/${key}`,
       }),
       publicAccess: true,
@@ -471,11 +474,11 @@ describe('the per-role server the Lambda builds (createRoleServerFactory)', () =
   it.each([
     ['an anonymous caller', {}],
     ['a friend token', { authorization: `Bearer ${FRIEND_TOKEN}` }],
-  ])('leaves a held trip out for %s', async (_, headers) => {
-    expect(await listedTrips(headers)).toEqual([])
+  ])('leaves out a held trip and one the ledger does not know for %s', async (_, headers) => {
+    expect(await listedTrips(headers)).toEqual([OPEN])
   })
 
-  it('shows a held trip to the owner token', async () => {
-    expect(await listedTrips({ authorization: `Bearer ${OWNER_TOKEN}` })).toEqual([HELD])
+  it('shows the owner token a held trip and one the ledger does not know', async () => {
+    expect(await listedTrips({ authorization: `Bearer ${OWNER_TOKEN}` })).toEqual([HELD, UNKNOWN, OPEN])
   })
 })
