@@ -46,6 +46,7 @@ If creating topics fails with a 403, run it again. A new Confluent key can take 
 | [outputs.tf](outputs.tf) | Broker address, API key and the command that stores the address in SSM |
 | [providers.tf](providers.tf) | The sign-in, and the provider configuration the topics use |
 | [versions.tf](versions.tf) | Terraform and provider versions, S3 state backend |
+| [.terraform.lock.hcl](.terraform.lock.hcl) | Provider checksums for Linux (Actions) and macOS. The workflow won't add any, so after changing a provider version run `terraform providers lock -platform=linux_amd64 -platform=darwin_arm64`. |
 | [backend.hcl.example](backend.hcl.example) | Settings for the S3 state backend, for use on a laptop |
 
 ## Connect the backend to it
