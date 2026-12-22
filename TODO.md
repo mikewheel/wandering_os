@@ -30,7 +30,12 @@ Open work in priority order: sections first, then items within each section. Eac
    - pausing or ending the trip turns location tracking off (Settings shows "Streaming: Idle"), and the pause, resume and end markers carry a place;
    - a trip can be unpublished and republished from the phone and from the website;
    - a note that starts with `@bot` gets a reply in the Inbox tab.
-2. **Deploy what waited for the trip test** · Claude. Two changes are merged but not deployed: a stay goes when a location point inside it is deleted (server), and the zone editor draws shapes and sets decoys (app). Finished when `backend-deploy.yml` has run after the test, deleting a point inside a stay removes the stay from the page and from MCP, and `just flash` has put the zone editor on the phone.
+2. **Deploy what waited for the trip test** · Claude. Merged but not deployed:
+   - stays: deleting a location point inside a stay removes the stay;
+   - voice notes: the publisher copies each recording into a clean file and publishes its transcript. After the deploy, run `just publish --atlas` and republish "Maiden Voyage", the trip with the one voice note;
+   - the app's zone editor, installed with `just flash`.
+
+   Finished when `backend-deploy.yml` has run after the test, the production checks in pull requests 110 and 111 pass, and the zone editor is on the phone.
 3. **Check the zone editor on the phone** · You. Once it is installed, run the six checks in pull request 113: drawing a shape, decoys, the West End ring, a decoy that waits two minutes after its sync, and VoiceOver.
 
 ## Live pages
@@ -56,7 +61,8 @@ Open work in priority order: sections first, then items within each section. Eac
 ## Video and voice
 
 1. **Attachments over 4 MB** · Claude. The server takes files up to 250 MB (50 MB for photos) through an upload link, but the app still sends every file inline, so the API rejects any over 4 MB, which rules out most videos. Finished when the app sends files over 4 MB through the link and prepares videos as 720p H.264 clips of up to a minute.
-2. **Show videos and voice notes on the pages** · Claude. Videos are captured but never shown. Voice notes show their transcript without a player. Videos need attachments over 4 MB first.
+2. **Show videos on the pages** · Claude. Videos are captured but never shown: the publisher leaves them out. Needs attachments over 4 MB first. Finished when a video posted from the app plays on its trip page.
+3. **A failed media publish can delete a good copy** · Claude. `publishMedia` in services/publisher/src/assets.ts deletes the stored file after any failure, so a passing S3 error in one publisher can remove the copy that another publisher of the same version has just written, and the page links a missing file until the next publish. Finished when only a file the cleaner refused is deleted, with a test.
 
 ## Upkeep
 
@@ -117,6 +123,7 @@ Open work in priority order: sections first, then items within each section. Eac
 
 ## Done recently
 
+- 2026-12-22 · Voice notes publish as a cleaned audio file with their transcript (merged; deploys after the real-trip test)
 - 2026-12-22 · The app's zone editor draws shapes of up to 100 points and sets decoys; the phone drops positions in a decoy zone until two minutes after the server has the zone (merged; installed after the real-trip test)
 - 2026-12-22 · Deleting a location point inside a stay removes the stay from the page and from MCP (merged; deploys after the real-trip test)
 - 2026-12-22 · The page of a hidden trip offers the owner Re-publish and shows the trip once it is back
