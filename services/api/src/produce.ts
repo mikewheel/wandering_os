@@ -176,10 +176,11 @@ async function promoteUpload(
       log.info('attachment promoted', { eventId, bytes: staged.bytes })
       return { s3Key, mime: type.contentType, bytes: staged.bytes }
     }
-    // a concurrent request for this event moved the file after the checks above
-    const moved = await describeObject(s3, bucket, s3Key)
-    if (moved) return { s3Key, ...moved }
   }
+
+  // another request for this event may have moved the file since the first check
+  const moved = await describeObject(s3, bucket, s3Key)
+  if (moved) return { s3Key, ...moved }
 
   log.warn('attachment upload missing', { eventId, uploadKey })
   throw new UploadMissingError()

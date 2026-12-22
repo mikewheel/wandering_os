@@ -680,6 +680,29 @@ describe('attachments uploaded ahead through /v1/uploads (`attachment.uploadKey`
     expect(sent[0]![0]!.meta).toMatchObject({ s3Key: FINAL, mime: 'video/mp4', bytes: BYTES })
   })
 
+  it('uses the permanent copy when another request moves the file between the two checks', async () => {
+    // the other request copies and deletes after this one finds no permanent
+    // copy and before it looks for the staged one
+    let finalChecks = 0
+    s3Mock.on(HeadObjectCommand, { Bucket: 'wos-assets', Key: FINAL }).callsFake(() => {
+      finalChecks += 1
+      if (finalChecks === 1) throw missing()
+      return stored
+    })
+    s3Mock.on(HeadObjectCommand, { Bucket: 'wos-assets', Key: STAGED }).rejects(missing())
+    const { deps, sent } = makeDeps()
+    const result = await createProduceHandler(deps)(post(referenced()))
+
+    expect(result.statusCode).toBe(202)
+    expect(s3Mock.calls().map((call) => call.args[0].input)).toEqual([
+      { Bucket: 'wos-assets', Key: FINAL },
+      { Bucket: 'wos-assets', Key: STAGED },
+      { Bucket: 'wos-assets', Key: FINAL },
+    ])
+    expect(sent[0]![0]!.meta).toMatchObject({ s3Key: FINAL, mime: 'video/mp4', bytes: BYTES })
+    expect(eventPuts()[0]).toMatchObject({ s3Key: FINAL })
+  })
+
   it('409s when the staged file vanishes before the copy and no permanent copy exists', async () => {
     s3Mock.on(CopyObjectCommand).rejects(
       new NoSuchKey({
