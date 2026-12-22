@@ -111,7 +111,7 @@ Invocations for different partitions can run at the same time, so the marker kee
 | A tick, or a tick that starts while a slow one is still running | Finds nothing pending, or finds the page claimed and skips it |
 | A `trip_delete` | The takedown finds nothing left. CloudFront answers the invalidation with the one it made for the same reference. While the graph is unreachable, every retry of the graph-writer's batch forwards the `trip_delete` again, with the same result |
 
-Photos that are already in the blog bucket are skipped, and so are voice notes and videos that the current `MEDIA_PIPELINE_VERSION` wrote there, so a rebuild costs little. A file the cleaner refuses, such as an HEVC video, is downloaded and refused again at every rebuild of its page, up to 100 MB read from S3 inside the region each time, until the event is deleted. A skipped batch costs one ledger write. To cut cost further, raise `WOS_DEBOUNCE_SEC` to 300; scheduled rebuilds wait for the same window.
+Photos that are already in the blog bucket are skipped, and so are voice notes and videos that the current `MEDIA_PIPELINE_VERSION` wrote there, so a rebuild costs little. A file the cleaner refused, such as an HEVC video, is downloaded once: its original then carries the refusal in its tags, and later rebuilds read the tags in place of the file ([publisher README](../publisher/README.md#voice-notes-and-videos)). A skipped batch costs one ledger write. To cut cost further, raise `WOS_DEBOUNCE_SEC` to 300; scheduled rebuilds wait for the same window.
 
 ### Logs
 
