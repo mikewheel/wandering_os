@@ -22,7 +22,8 @@ interface DeleteOutcome {
   refused?: boolean
   type?: CanonicalType
   recomputed?: RecomputedTrip
-  staysRemoved?: number
+  fixT?: number
+  staysRemoved?: string[]
 }
 
 interface ChainEnd {
@@ -116,8 +117,7 @@ async function deleteTarget(
     }
     if (tripId === null) {
       if (type !== undefined) await removeNode(run, eventId)
-      if (fixT !== undefined) await removeStaysAround(run, null, fixT)
-      return {}
+      return { fixT, staysRemoved: fixT === undefined ? [] : await removeStaysAround(run, null, fixT) }
     }
     if (target) {
       await rejoinSpines(run, tripId, eventId)
@@ -125,18 +125,39 @@ async function deleteTarget(
       await removeEmptyDay(run, eventId)
       await removeNode(run, eventId)
     }
-    const staysRemoved = fixT === undefined ? 0 : await removeStaysAround(run, tripId, fixT)
+    const staysRemoved = fixT === undefined ? [] : await removeStaysAround(run, tripId, fixT)
     // Recomputed even when the node is already gone: a crash after the graph
     // transaction leaves the ledger pointing to a node that no longer exists.
-    return { recomputed: await recomputeTrip(run, tripId), type, staysRemoved }
+    return { recomputed: await recomputeTrip(run, tripId), type, fixT, staysRemoved }
   })
   if (outcome.refused) return false
   if (tripId !== null) {
     if (outcome.recomputed) await ports.ledger.replaceRecomputed(tripId, outcome.recomputed)
     if (outcome.type) await ports.ledger.incrementTripCount(tripId, labelForType(outcome.type), -1)
-    if (outcome.staysRemoved) await ports.ledger.incrementTripCount(tripId, 'Stay', -outcome.staysRemoved)
   }
+  await recordRemovedStays(ports, { tripId, eventId }, outcome.staysRemoved ?? [], outcome.fixT)
   return true
+}
+
+/**
+ * After the graph transaction: lower the trip's `count_Stay` by the stays
+ * removed, and log their ids with the event whose handling removed them and,
+ * when known, the capture time that matched.
+ */
+export async function recordRemovedStays(
+  ports: WriterPorts,
+  by: Pick<Envelope, 'tripId' | 'eventId'>,
+  stayIds: string[],
+  fixT?: number,
+): Promise<void> {
+  if (stayIds.length === 0) return
+  if (by.tripId !== null) await ports.ledger.incrementTripCount(by.tripId, 'Stay', -stayIds.length)
+  ports.log?.info('stays removed', {
+    tripId: by.tripId,
+    eventId: by.eventId,
+    ...(fixT === undefined ? {} : { fixT }),
+    stayIds,
+  })
 }
 
 /** Where a stay ends: its exact end, or its start plus its rounded duration for a stay stored without one. */
@@ -145,9 +166,9 @@ const STAY_END = 's.t + coalesce(s.durationMin, 0) * 60000'
 /**
  * Remove the stays whose window holds `t`, the capture time of a deleted event
  * that had coordinates: those of the trip, or the untripped ones when tripId
- * is null. Returns how many were removed.
+ * is null. Returns the ids of the stays removed.
  */
-export async function removeStaysAround(run: RunFn, tripId: string | null, t: number): Promise<number> {
+export async function removeStaysAround(run: RunFn, tripId: string | null, t: number): Promise<string[]> {
   const rows = await run(
     tripId === null
       ? `MATCH (s:Stay) WHERE s.t <= $t AND coalesce(s.endT, ${STAY_END}) >= $t
@@ -159,15 +180,19 @@ export async function removeStaysAround(run: RunFn, tripId: string | null, t: nu
          RETURN s.eventId AS eventId`,
     { tripId, t },
   )
-  for (const row of rows) await removeStayNode(run, row.eventId as string)
-  return rows.length
+  return removeStayNodes(run, rows)
 }
 
-/** Remove one stay, and its day when nothing else is on it. Returns how many were removed: 0 or 1. */
-export async function removeStay(run: RunFn, eventId: string): Promise<number> {
+/** Remove one stay, and its day when nothing else is on it. Returns its id when it was in the graph. */
+export async function removeStay(run: RunFn, eventId: string): Promise<string[]> {
   const rows = await run(`MATCH (s:Stay {eventId:$eventId}) RETURN s.eventId AS eventId`, { eventId })
-  for (const row of rows) await removeStayNode(run, row.eventId as string)
-  return rows.length
+  return removeStayNodes(run, rows)
+}
+
+async function removeStayNodes(run: RunFn, rows: Record<string, unknown>[]): Promise<string[]> {
+  const ids = rows.map((row) => row.eventId as string)
+  for (const id of ids) await removeStayNode(run, id)
+  return ids
 }
 
 async function removeStayNode(run: RunFn, eventId: string): Promise<void> {

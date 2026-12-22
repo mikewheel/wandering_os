@@ -12,12 +12,13 @@ import {
   stayWindowOf,
   type Envelope,
   type GraphClient,
+  type Logger,
   type RevisionStore,
   type RunFn,
 } from '@wos/shared'
 import { anchorToNearestFix } from './anchors.js'
 import { labelsFor, nodePropsFor } from './labels.js'
-import { applyRevision, removeStay, removeStaysAround } from './revise.js'
+import { applyRevision, recordRemovedStays, removeStay, removeStaysAround } from './revise.js'
 
 /** Where the trip's chains start and end. */
 export interface TripPointers {
@@ -77,6 +78,8 @@ export interface WriterPorts {
   /** edits and deletes, including those that arrive before their target */
   revisions: RevisionStore
   produceBotJob: (envelope: Envelope) => Promise<void>
+  /** Receives `stays removed`, one line for each event whose handling removed stays. */
+  log?: Logger
 }
 
 export type WriteOutcome = 'graphed' | 'duplicate' | 'ignored'
@@ -298,9 +301,7 @@ async function liesOverDeletedFix(stay: Envelope, ports: WriterPorts): Promise<b
  */
 async function dropStay(stay: Envelope, ports: WriterPorts): Promise<WriteOutcome> {
   const removed = await ports.graph.transaction((run) => removeStay(run, stay.eventId))
-  if (removed > 0 && stay.tripId !== null) {
-    await ports.ledger.incrementTripCount(stay.tripId, 'Stay', -removed)
-  }
+  await recordRemovedStays(ports, stay, removed)
   await ports.ledger.markGraphed(stay.eventId)
   return 'ignored'
 }
@@ -310,9 +311,7 @@ async function removeStaysAroundDeleted(original: Envelope, ports: WriterPorts):
   const t = Date.parse(original.createdAt)
   await ports.revisions.recordDeletedFix(original.tripId, original.eventId, t)
   const removed = await ports.graph.transaction((run) => removeStaysAround(run, original.tripId, t))
-  if (removed > 0 && original.tripId !== null) {
-    await ports.ledger.incrementTripCount(original.tripId, 'Stay', -removed)
-  }
+  await recordRemovedStays(ports, original, removed, t)
 }
 
 async function finish(env: Envelope, ports: WriterPorts): Promise<void> {

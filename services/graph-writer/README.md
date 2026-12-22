@@ -88,6 +88,8 @@ The delete arrives on `wos.events.v1` and the stay on `wos.derived.v1`, through 
 
 Each removed stay lowers `count_Stay` by one. The count is approximate: stays have no `EV#` row, so every redelivery of a stored stay counts again, and `just replay --reset` clears the count of a stay it does not send again.
 
+Every removal is logged as `stays removed` with `stayIds`, the `tripId`, the `eventId` whose handling removed the stays and, when known, the `fixT` that matched. That event is the deleted one, or the stay itself when an earlier delivery stored it and it then finds a `fixT` inside its window. A stay dropped before it was written logs only `processed` with `outcome: ignored`.
+
 Untripped stays follow the same rule among the standalone `:Stay` nodes, with the times under `REV#UNTRIPPED`.
 
 ## One writer per trip

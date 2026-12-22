@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { haversineMeters, newSeq, type Envelope } from '@wos/shared'
+import { haversineMeters, newSeq, type Envelope, type Logger } from '@wos/shared'
 import { writeEnvelope, type TripState, type WriterPorts } from '../src/writer.js'
 import {
   dockerUp,
@@ -781,6 +781,47 @@ describe.skipIf(!dockerUp && !external)('edits and deletes in the graph', () => 
             [...(await ports.revisions.list(tripId))].map(([id, { fixT: _fixT, ...rest }]) => [id, rest]),
           ),
       },
+    })
+
+    it('logs each stay it removes, with the event that removed it', async () => {
+      const removals: unknown[] = []
+      const log: Logger = {
+        debug: () => {},
+        info: (msg, fields) => {
+          if (msg === 'stays removed') removals.push(fields)
+        },
+        warn: () => {},
+        error: () => {},
+      }
+      const removal = (env: Envelope, stays: Envelope[], fixT?: number) => ({
+        tripId: env.tripId,
+        eventId: env.eventId,
+        ...(fixT === undefined ? {} : { fixT }),
+        stayIds: stays.map((stay) => stay.eventId),
+      })
+
+      // the delete of a fix inside a stored stay
+      const s = stop(537_000)
+      const ports = h.makePorts()
+      const logging = { ...ports, log }
+      for (const env of [...s.others, s.deleted, s.stay]) await deliver(stamp(env), ports, logging)
+      expect(removals).toEqual([])
+      await deliver(stamp(s.deletion), ports, logging)
+      expect(removals).toEqual([removal(s.deleted, [s.stay], tOf(s.deleted))])
+      // a stay dropped before it is stored removes nothing
+      expect(await deliver(stamp(s.stay), ports, logging)).toBe('ignored')
+      expect(removals).toHaveLength(1)
+      // a stay stored by a writer that could not see the capture time, then delivered again
+      expect(await deliver(stamp(s.stay), ports, hidingFixTimes(ports))).toBe('graphed')
+      expect(await deliver(stamp(s.stay), ports, logging)).toBe('ignored')
+      expect(removals.slice(1)).toEqual([removal(s.stay, [s.stay])])
+
+      // the deleted fix arriving after its delete
+      const late = stop(538_000)
+      const latePorts = h.makePorts()
+      for (const env of [...late.others, late.stay, late.deletion]) await deliver(stamp(env), latePorts)
+      expect(await deliver(stamp(late.deleted), latePorts, { ...latePorts, log })).toBe('ignored')
+      expect(removals.slice(2)).toEqual([removal(late.deleted, [late.stay], tOf(late.deleted))])
     })
 
     describe('handled at the same moment as the delete, by the other Kafka trigger', () => {
