@@ -166,6 +166,41 @@ describe('node properties (PRD §6.1)', () => {
     }
     expect(nodePropsFor(stay).durationMin).toBe(42)
   })
+
+  it('a stay keeps its exact end as endT, in epoch ms', () => {
+    const stay = {
+      ...base,
+      type: 'stay' as const,
+      createdAt: '2026-07-11T16:50:12.000Z',
+      meta: {
+        lat: 1,
+        lon: 2,
+        start: '2026-07-11T16:50:12.000Z',
+        end: '2026-07-11T17:34:48.000Z',
+        durationMin: 45,
+      },
+    }
+    const props = nodePropsFor(stay)
+    expect(props.endT).toBe(Date.parse('2026-07-11T17:34:48.000Z'))
+    expect(props.t).toBe(Date.parse('2026-07-11T16:50:12.000Z'))
+    expect(props.durationMin).toBe(45)
+  })
+
+  it('a stay without a readable end has no endT', () => {
+    const stay = { ...base, type: 'stay' as const, meta: { lat: 1, lon: 2, durationMin: 42 } }
+    expect('endT' in nodePropsFor(stay)).toBe(false)
+    expect('endT' in nodePropsFor({ ...stay, meta: { ...stay.meta, end: 'y' } })).toBe(false)
+  })
+
+  it('only a stay gets endT', () => {
+    const workout = {
+      ...base,
+      type: 'workout' as const,
+      meta: { activityType: 'run', end: '2026-07-11T17:34:48.000Z', durationMin: 45 },
+    }
+    expect('endT' in nodePropsFor(workout)).toBe(false)
+    expect('endT' in nodePropsFor(base)).toBe(false)
+  })
 })
 
 describe('pause/resume markers + workout (JULY4 report S6/S9)', () => {

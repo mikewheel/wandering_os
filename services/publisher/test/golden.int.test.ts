@@ -10,6 +10,7 @@ import { at, eid, makeEnvelope, memoryWebWriter } from './helpers.js'
 
 const external = process.env.WOS_GRAPH_URI !== undefined
 const TRIP = 'test-wb6-golden'
+const STAYS_TRIP = 'test-wb6-golden-stays'
 
 const fixes = [
   { lat: 37.7833, lon: -122.4021 },
@@ -68,13 +69,15 @@ describe.skipIf(!dockerUp && !external)('publisher golden vs a seeded graph (PRD
   afterAll(async () => {
     // test- prefix + teardown (CLAUDE.md graph rule)
     await h?.graph.transaction(async (run) => {
-      await run(
-        `MATCH (t:Trip {tripId:$tripId})
-         OPTIONAL MATCH (t)-[:INCLUDES]->(e:Event)
-         OPTIONAL MATCH (t)-[:COVERS]->(d:Day)
-         DETACH DELETE e, d, t`,
-        { tripId: TRIP },
-      )
+      for (const tripId of [TRIP, STAYS_TRIP]) {
+        await run(
+          `MATCH (t:Trip {tripId:$tripId})
+           OPTIONAL MATCH (t)-[:INCLUDES]->(e:Event)
+           OPTIONAL MATCH (t)-[:COVERS]->(d:Day)
+           DETACH DELETE e, d, t`,
+          { tripId },
+        )
+      }
     })
     await h?.stop()
   })
@@ -164,5 +167,28 @@ describe.skipIf(!dockerUp && !external)('publisher golden vs a seeded graph (PRD
     })
     expect(writer.puts.filter((p) => p.key === dataKeyFor(TRIP))).toHaveLength(2)
     expect(writer.files.get(dataKeyFor(TRIP))).toEqual(data)
+  })
+
+  it('publishes the exact end of a stay, which its rounded duration misses', async () => {
+    const ports = h.makePorts()
+    const seed = [
+      makeEnvelope({ eventId: eid(41), type: 'trip_start', tripId: STAYS_TRIP, text: 'Stays', createdAt: at(0) }),
+      makeEnvelope({ eventId: eid(42), type: 'location_stream', tripId: STAYS_TRIP, createdAt: at(60), meta: fixes[0]! }),
+      makeEnvelope({
+        eventId: eid(43), type: 'stay', tripId: STAYS_TRIP, createdAt: at(60), tzOffsetMin: null,
+        meta: { ...fixes[0]!, start: at(60), end: at(60 + 19 * 60 + 40), durationMin: 20 },
+      }),
+    ]
+    for (const envelope of seed) await writeEnvelope(envelope, ports)
+    const writer = memoryWebWriter()
+    await publishTrip(STAYS_TRIP, {
+      source: createGraphTripSource(h.graph),
+      loadZones: async () => [],
+      assets: { publishPhoto: async () => null },
+      writer,
+    })
+    expect(dataJsonSchema.parse(writer.files.get(dataKeyFor(STAYS_TRIP))).stays).toEqual([
+      { coords: [fixes[0]!.lon, fixes[0]!.lat], start: at(60), end: at(60 + 19 * 60 + 40), durationMin: 20 },
+    ])
   })
 })

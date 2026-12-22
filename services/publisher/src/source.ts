@@ -1,8 +1,11 @@
 import {
   applyRevisions,
+  deletedFixTimesIn,
   envelopeSchema,
   geoOf,
   haversineMeters,
+  holdsDeletedFix,
+  stayWindowOf,
   type Envelope,
   type GraphClient,
   type Logger,
@@ -61,6 +64,11 @@ export interface TripSnapshot {
   /** full-track meters (TRACK edge sum / haversine chain) — stats.km source */
   trackMeters: number
   stays: SnapshotStay[]
+  /**
+   * Capture times, in epoch ms, of deleted events with coordinates that the
+   * source has already left out of `track`. The archive source fills it.
+   */
+  deletedFixTimes?: number[]
   /** content events in (t, seq) order */
   events: SnapshotEvent[]
   /** every event of the trip, raw ticks included — stats.events source */
@@ -122,7 +130,7 @@ export function createGraphTripSource(graph: GraphClient): TripSource {
         `MATCH (t:Trip {tripId:$tripId})-[:INCLUDES]->(s:Stay)
          WITH s ORDER BY s.t
          RETURN s.lat AS lat, s.lon AS lon, s.createdAt AS createdAt,
-                s.durationMin AS durationMin`,
+                s.durationMin AS durationMin, s.endT AS endT`,
         { tripId },
       )
       const eventRows = await graph.read(
@@ -168,11 +176,13 @@ export function createGraphTripSource(graph: GraphClient): TripSource {
         stays: stayRows.map((row) => {
           const start = row.createdAt as string
           const durationMin = num(row.durationMin) ?? 0
+          // a stay stored before `endT` existed ends at its rounded duration
+          const endT = num(row.endT) ?? Date.parse(start) + durationMin * 60_000
           return {
             lat: row.lat as number,
             lon: row.lon as number,
             start,
-            end: new Date(Date.parse(start) + durationMin * 60_000).toISOString(),
+            end: new Date(endT).toISOString(),
             durationMin,
           }
         }),
@@ -207,7 +217,7 @@ export interface ArchiveReader {
 
 const seqOf = (env: Envelope): string => env.seq ?? ''
 
-/** The stay in a stay event, or null when the event has no position. */
+/** The stay in a stay event, or null when the event has no position. It ends at `meta.end`. */
 export function stayOf(env: Envelope): SnapshotStay | null {
   const geo = geoOf(env)
   if (!geo) return null
@@ -216,7 +226,7 @@ export function stayOf(env: Envelope): SnapshotStay | null {
     lat: geo.lat,
     lon: geo.lon,
     start: env.createdAt,
-    end: new Date(Date.parse(env.createdAt) + durationMin * 60_000).toISOString(),
+    end: new Date(stayWindowOf(env).endT).toISOString(),
     durationMin,
   }
 }
@@ -245,14 +255,18 @@ function transcriptOf(env: Envelope): string | null {
 /**
  * Rebuild the snapshot from raw envelopes — the same projection rules the
  * graph-writer applies (TRACK = Geo events minus stays, AT = nearest fix
- * within 15 min, edits and deletes applied), recomputed here so the S3 archive
- * alone can publish a trip. Exported for the live-publisher's tests.
+ * within 15 min, edits and deletes applied, no stay around a deleted fix),
+ * recomputed here so the S3 archive alone can publish a trip. Exported for the
+ * live-publisher's tests.
  */
 export function buildSnapshotFromEnvelopes(
   tripId: string,
   all: Envelope[],
 ): TripSnapshot {
-  const envelopes = applyRevisions(all.filter((env) => env.tripId === tripId))
+  const inTrip = all.filter((env) => env.tripId === tripId)
+  const fixTimes = deletedFixTimesIn(inTrip)
+  const envelopes = applyRevisions(inTrip)
+    .filter((env) => env.type !== 'stay' || !holdsDeletedFix(stayWindowOf(env), fixTimes))
     .sort((a, b) => {
       const dt = Date.parse(a.createdAt) - Date.parse(b.createdAt)
       return dt !== 0 ? dt : seqOf(a) < seqOf(b) ? -1 : seqOf(a) > seqOf(b) ? 1 : 0
@@ -314,6 +328,7 @@ export function buildSnapshotFromEnvelopes(
     track,
     trackMeters,
     stays,
+    deletedFixTimes: fixTimes,
     events,
     totalEvents: envelopes.length,
   }

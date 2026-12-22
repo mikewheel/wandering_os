@@ -108,6 +108,7 @@ const defaultDeps = async (): Promise<HandlerDeps> => {
           const producer = await getProducer(kafkaConfigFromEnv(env))
           await produceEnvelopes(producer, TOPICS.botJobs, [envelope])
         },
+        log,
       },
       forward: async (records) => {
         const producer = await getProducer(kafkaConfigFromEnv(env))

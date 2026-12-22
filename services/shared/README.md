@@ -15,6 +15,7 @@
 | [tokens.ts](src/tokens.ts) | `mintToken`, `hashToken`, `verifyToken`, `bearerFrom` |
 | [zones.ts](src/zones.ts) | `zoneSchema`, `pointInZone`, `zoneVerdict` |
 | [revisions.ts](src/revisions.ts) | Edits and deletes: `revisionOf`, `reviseEnvelope`, `applyRevisions`, `createDdbRevisionStore` |
+| [stays.ts](src/stays.ts) | The window of a stay and the rule that removes one: `stayWindowOf`, `deletedFixTimes`, `holdsDeletedFix` |
 | [secrets.ts](src/secrets.ts) | `resolveSecretEnv` |
 | [ids.ts](src/ids.ts), [geo.ts](src/geo.ts), [logger.ts](src/logger.ts) | `uuidFromSha256` and `newSeq`; `haversineMeters`; a JSON-lines logger |
 
@@ -94,6 +95,19 @@ A client that sent a file to S3 ahead of its event names the file in one more to
 - Both may arrive before their target, and repeats are harmless.
 - The merged result is one ledger row per target, `REV#<tripId>` / `<eventId>` (`REV#UNTRIPPED` outside a trip). The API writes it before the event goes to Kafka. The publishers and the graph-writer read it, so a delete takes effect even where the graph lags behind.
 - Readers of the archive call `applyRevisions` on what they load.
+
+### Stays and deleted location points
+
+Flink computes a stay from every event with coordinates between the stay's start and its end, and a stay keeps no list of those events. Deleting one of them removes the whole stay:
+
+| Rule | Detail |
+|---|---|
+| A stay is removed | When the capture time of a deleted event that had coordinates lies between the stay's start and its exact end, both included |
+| Exact end | `meta.end` of the `stay` event. A stay without one ends at its start plus `meta.durationMin`, which is rounded to the minute |
+| Where the capture time is kept | `fixT` (epoch ms) on the deleted event's `REV#` row, written once by the graph-writer through `recordDeletedFix` |
+| Events that count | Any type that can be deleted and carries coordinates, such as a located photo. Deleting an event without coordinates leaves the stay in place |
+
+[stays.ts](src/stays.ts) holds the rule: `stayWindowOf` gives a stay's window, `deletedFixTimes` reads the capture times from ledger rows, `deletedFixTimesIn` reads them from archived envelopes, and `holdsDeletedFix` compares the two. The graph-writer and the publishers both call it.
 
 ## The v0.1.0 shape and golden fixtures
 
@@ -222,6 +236,6 @@ Other variables read here:
 npm test --workspace services/shared
 ```
 
-`kafka.int.test.ts` starts Redpanda and `graph.test.ts` starts Neo4j 5; both skip without Docker. [src/envelope.ts](src/envelope.ts) must keep 100% branch coverage.
+`kafka.int.test.ts` starts Redpanda, `graph.test.ts` starts Neo4j 5 and `revision-store.int.test.ts` starts DynamoDB Local; all three skip without Docker. [src/envelope.ts](src/envelope.ts) must keep 100% branch coverage.
 
 To add an event type, follow the [add-an-event-type skill](../../.claude/skills/add-an-event-type/SKILL.md). It lists every consumer that needs a change.

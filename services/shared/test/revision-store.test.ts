@@ -15,6 +15,7 @@ import {
 } from '../src/index.js'
 
 const TARGET = '0197d2a6-aaaa-4bbb-8ccc-ddddeeee0001'
+const FIX_T = Date.parse('2026-07-02T17:04:00.000Z')
 const ddb = mockClient(DynamoDBDocumentClient)
 const store = createDdbRevisionStore(DynamoDBDocumentClient.from(new DynamoDBClient({})), 'ledger')
 
@@ -84,6 +85,34 @@ describe('revision store (DynamoDB)', () => {
       ['b', { deleted: false, text: 'new' }],
     ])
   })
+
+  it('records the capture time of a deleted fix once and keeps it on a repeat', async () => {
+    ddb.on(UpdateCommand).resolves({})
+    await store.recordDeletedFix('trip-1', TARGET.toUpperCase(), FIX_T)
+    await store.recordDeletedFix(null, TARGET, FIX_T)
+    const [tripped, untripped] = ddb.commandCalls(UpdateCommand).map((call) => call.args[0].input)
+    expect(tripped).toMatchObject({
+      Key: { pk: 'REV#trip-1', sk: TARGET },
+      UpdateExpression: 'SET fixT = if_not_exists(fixT, :t)',
+      ExpressionAttributeValues: { ':t': FIX_T },
+    })
+    expect(untripped!.Key).toEqual({ pk: 'REV#UNTRIPPED', sk: TARGET })
+  })
+
+  it('reads the capture time back with the delete', async () => {
+    ddb.on(GetCommand).resolves({ Item: { deletedAt: 'x', fixT: FIX_T } })
+    ddb.on(QueryCommand).resolves({
+      Items: [
+        { sk: 'a', deletedAt: 'x', fixT: FIX_T },
+        { sk: 'b', deletedAt: 'x', fixT: 'not a time' },
+      ],
+    })
+    expect(await store.get('trip-1', TARGET)).toEqual({ deleted: true, fixT: FIX_T })
+    expect([...(await store.list('trip-1'))]).toEqual([
+      ['a', { deleted: true, fixT: FIX_T }],
+      ['b', { deleted: true }],
+    ])
+  })
 })
 
 describe('revision store (memory)', () => {
@@ -97,5 +126,24 @@ describe('revision store (memory)', () => {
     expect(await memory.get('trip-1', TARGET)).toEqual({ deleted: false, text: 'new' })
     expect(await memory.get(null, TARGET)).toBeUndefined()
     expect((await memory.list('trip-1')).size).toBe(1)
+  })
+
+  it('matches the DynamoDB store: the first capture time of a deleted fix is kept', async () => {
+    const memory = createMemoryRevisionStore()
+    await memory.record(revision({}))
+    await memory.recordDeletedFix('trip-1', TARGET.toUpperCase(), FIX_T)
+    await memory.recordDeletedFix('trip-1', TARGET, FIX_T + 60_000)
+    expect(await memory.get('trip-1', TARGET)).toEqual({ deleted: true, fixT: FIX_T })
+    expect([...(await memory.list('trip-1'))]).toEqual([[TARGET, { deleted: true, fixT: FIX_T }]])
+    expect(await memory.get(null, TARGET)).toBeUndefined()
+    expect((await memory.list(null)).size).toBe(0)
+  })
+
+  it('keeps a capture time that arrives before its delete', async () => {
+    const memory = createMemoryRevisionStore()
+    await memory.recordDeletedFix(null, TARGET, FIX_T)
+    expect(await memory.get(null, TARGET)).toEqual({ deleted: false, fixT: FIX_T })
+    await memory.record(revision({ tripId: null }))
+    expect(await memory.get(null, TARGET)).toEqual({ deleted: true, fixT: FIX_T })
   })
 })

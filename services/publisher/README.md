@@ -28,7 +28,7 @@ just publish --atlas                      # rebuild the homepage map from every 
 1. **Check visibility.** For a trip marked hidden in the ledger, delete `trips/<id>/*`, remove it from the trip list and the homepage atlas, and stop.
 2. **Load the trip** from the graph. Any failure falls back to the S3 archive ([source.ts](src/source.ts)).
 3. **Load privacy zones** from DynamoDB, uncached.
-4. **Apply edits and deletes** from the ledger ([revisions.ts](src/revisions.ts)), because the graph may not have them yet.
+4. **Apply edits and deletes** from the ledger ([revisions.ts](src/revisions.ts)), because the graph may not have them yet. A stay goes when a deleted event with coordinates was captured inside it. The capture time comes from the ledger (`fixT`), from the deleted fix still in the graph, or from the delete in the archive when the trip was loaded from there. Stays the live-publisher passes in from the bus pass the same check.
 5. **Scrub, then simplify.** [scrub.ts](src/scrub.ts) removes or masks coordinates inside zones. [route.ts](src/route.ts) then reduces the route to 2,000 points and rounds to six decimals. Scrubbing first keeps hidden points from shaping the line.
 6. **Publish files** ([assets.ts](src/assets.ts)). Photos are re-encoded to 1,600 px and 320 px JPEGs, and voice notes are copied into clean `.m4a` files ([media.ts](src/media.ts)). A photo that fails is published with `asset: null`, and a voice note whose file fails is published without `media`.
 7. **Check again** for edits, deletes and a takedown that arrived during the run. An edit or delete starts over from step 4.
@@ -79,6 +79,7 @@ A trip without publishable events throws. If visibility, zones, edits or deletes
 - `media` and `transcript` are present only when the event has them, so pages published before they existed stay valid. A voice note's caption is `text`, and `transcript` is the transcript the app made of its sound.
 - The trip list and the atlas carry `lastEventAt`, which the viewer uses to stop showing a silent trip as live.
 - `stats.events` counts every event in the trip, including location points. The `events` array holds only published types.
+- A stay's `end` is the exact end Flink gave it; `durationMin` is rounded to the minute. A stay stored before the graph kept the exact end ends at `start` plus `durationMin`.
 
 The page address is `/trips/<id>/`. A CloudFront function sends it to the viewer, which takes the trip id from the path.
 
@@ -118,6 +119,7 @@ The publisher writes the trips half of `atlas/data.json` and the live-publisher 
 | Coordinates inside privacy zones | Dropped or masked by [scrub.ts](src/scrub.ts), using the rules in [shared](../shared/README.md#privacy-zones). The text of the event is kept |
 | Stays within 250 m of a zone | Treated as inside it |
 | Deleted events | Left out, and their photos and voice notes removed from the bucket. The live-publisher also clears them from CloudFront |
+| Stays around a deleted event with coordinates | Left out: the stay's place was computed from that event |
 | Location points, sensor readings, Bluetooth, video, `llm_exchange` | Absent from `PUBLISHED_EVENT_TYPES` |
 | GPS and camera details in photos | Re-encoding discards all metadata, after applying the rotation |
 | Location, device details and dates in voice notes | Copying the sound into a new file leaves them behind |

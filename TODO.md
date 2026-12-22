@@ -30,6 +30,7 @@ Open work in priority order: sections first, then items within each section. Eac
    - pausing or ending the trip turns location tracking off (Settings shows "Streaming: Idle"), and the pause, resume and end markers carry a place;
    - a trip can be unpublished and republished from the phone and from the website;
    - a note that starts with `@bot` gets a reply in the Inbox tab.
+2. **Deploy what waited for the trip test** · Claude. A change to how stays are written is merged but not deployed: a stay goes when a location point inside it is deleted. Finished when `backend-deploy.yml` has run after the test and deleting a point inside a stay removes the stay from the page and from MCP.
 
 ## Live pages
 
@@ -47,11 +48,10 @@ Open work in priority order: sections first, then items within each section. Eac
 
 ## Editing trips
 
-1. **Remove a detected stay when the location points behind it are deleted** · Claude. Today the stay still shows where you were.
-2. **List hidden trips for the owner on the homepage** · Claude. After a trip ends, the app's Blog tab opens the homepage, which lists only published trips, so a hidden trip that has ended cannot be brought back from the phone. Finished when the homepage in owner mode lists hidden trips, each with Re-publish.
-3. **Edit and delete buttons in the website's owner mode** · Claude. Today they are in the app only.
-4. **Change the time or place of an event after posting** · Claude. Edits cover text only.
-5. **Delete a whole trip** · Claude. Today a trip can be unpublished, and its events deleted one at a time.
+1. **List hidden trips for the owner on the homepage** · Claude. After a trip ends, the app's Blog tab opens the homepage, which lists only published trips, so a hidden trip that has ended cannot be brought back from the phone. Finished when the homepage in owner mode lists hidden trips, each with Re-publish.
+2. **Edit and delete buttons in the website's owner mode** · Claude. Today they are in the app only.
+3. **Change the time or place of an event after posting** · Claude. Edits cover text only.
+4. **Delete a whole trip** · Claude. Today a trip can be unpublished, and its events deleted one at a time.
 
 ## Video and voice
 
@@ -117,6 +117,7 @@ Open work in priority order: sections first, then items within each section. Eac
 
 ## Done recently
 
+- 2026-12-22 · Deleting a location point inside a stay removes the stay from the page and from MCP (merged; deploys after the real-trip test)
 - 2026-12-22 · The page of a hidden trip offers the owner Re-publish and shows the trip once it is back
 - 2026-12-22 · The app stops location tracking when a trip is paused or ended, gives pause, resume and end markers a place more often, and closes capture screens at once while offline
 - 2026-12-22 · A batch upload can carry attachments: each item names a file sent ahead through an upload link (`POST /v1/uploads`)

@@ -302,7 +302,8 @@ export function createWosMcpServer(deps: WosMcpDeps): McpServer {
         : await read(
             `MATCH (t:Trip {tripId:$tripId})-[:INCLUDES]->(s:Stay)
              OPTIONAL MATCH (t)-[:INCLUDES]->(e:Event)
-             WHERE NOT e:Stay AND e.t >= s.t AND e.t <= s.t + coalesce(s.durationMin, 0) * 60000
+             WHERE NOT e:Stay AND e.t >= s.t
+               AND e.t <= coalesce(s.endT, s.t + coalesce(s.durationMin, 0) * 60000)
              WITH s, count(e) AS nearbyEvents
              RETURN s.eventId AS eventId, s.lat AS lat, s.lon AS lon,
                     s.createdAt AS startedAt, s.durationMin AS durationMin,

@@ -238,6 +238,43 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('MCP tools against a se
     expect(stays[0]!.nearbyEvents).toBe(2)
   })
 
+  it('get_stays counts events up to the exact end of a stay, which its rounded duration passes', async () => {
+    // 10 min 40 s rounds to 11 min; the second note falls between the two ends.
+    const trip = `test-mcp-stay-end-${randomUUID()}`
+    const events = [
+      makeEnvelope({ eventId: eid(9120), type: 'trip_start', tripId: trip, createdAt: at(0), text: 'Stay end' }),
+      makeEnvelope({ eventId: eid(9121), type: 'location', tripId: trip, createdAt: at(60), meta: { lat: 40.75, lon: -73.99 } }),
+      makeEnvelope({ eventId: eid(9122), type: 'note', tripId: trip, createdAt: at(700), text: 'at the exact end' }),
+      makeEnvelope({ eventId: eid(9123), type: 'note', tripId: trip, createdAt: at(710), text: 'after the exact end' }),
+      makeEnvelope({
+        eventId: eid(9124),
+        type: 'stay',
+        tripId: trip,
+        createdAt: at(60),
+        meta: { lat: 40.75, lon: -73.99, start: at(60), end: at(700), durationMin: 11 },
+      }),
+    ]
+    const ports = harness.makePorts()
+    try {
+      for (const envelope of events) expect(await writeEnvelope(envelope, ports)).toBe('graphed')
+      const { stays } = (await call('get_stays', { tripId: trip })) as {
+        stays: Record<string, unknown>[]
+      }
+      expect(stays).toEqual([expect.objectContaining({ eventId: eid(9124), durationMin: 11, nearbyEvents: 2 })])
+    } finally {
+      await harness.graph.transaction(async (run) => {
+        await run(
+          `MATCH (t:Trip {tripId:$tripId}) OPTIONAL MATCH (t)-[:INCLUDES]->(e:Event)
+           DETACH DELETE t, e`,
+          { tripId: trip },
+        )
+        await run(`MATCH (d:Day) WHERE d.key STARTS WITH $prefix DETACH DELETE d`, {
+          prefix: `${trip}#`,
+        })
+      })
+    }
+  })
+
   it('get_event returns the full node plus a 15-min presigned attachment URL', async () => {
     const detail = (await call('get_event', { eventId: E.photo })) as {
       event: Record<string, unknown>
@@ -397,6 +434,7 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('MCP tools against a se
     const schemaText = (schema.contents[0] as { text: string }).text
     expect(schemaText).toContain('ORDER BY e.t, e.seq')
     expect(schemaText).toContain('TRACK')
+    expect(schemaText).toContain('endT')
 
     const stats = await client.readResource({ uri: 'graph://stats' })
     const parsed = JSON.parse((stats.contents[0] as { text: string }).text) as {
