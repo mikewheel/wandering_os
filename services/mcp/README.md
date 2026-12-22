@@ -88,6 +88,10 @@ Two resources help clients write queries: `graph://schema` describes the labels,
 
 If zones or hidden trips cannot be loaded, the call fails and returns no data.
 
+The app uploads positions inside a zone with a decoy only once the server has had the zone for two minutes (`settleSeconds` in
+[ZoneSync.swift](../../app/BasicEventProducer/Features/PrivacyZones/ZoneSync.swift)). The zone cache's 60 seconds plus the Lambda's 29-second
+timeout must stay below that wait, so lengthen the cache only together with it.
+
 ### Privacy scrub
 
 [src/scrub.ts](src/scrub.ts) applies to every tier, the owner included. Zone rules come from [shared](../shared/README.md#privacy-zones).

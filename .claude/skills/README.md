@@ -20,7 +20,7 @@ the repo root.
 | [live-trip-mode](live-trip-mode/SKILL.md) | Starts and stops the paid Flink job | A trip begins or ends |
 | [publish-a-trip](publish-a-trip/SKILL.md) | Rebuilds a trip's public page | A trip ended, or its privacy zones changed |
 | [import-old-photos](import-old-photos/SKILL.md) | Turns a folder of photos into a past trip | Adding travel from before the app |
-| [manage-privacy-zones](manage-privacy-zones/SKILL.md) | Edits zones, including polygons and decoy points | The app's zone editor can't make the change |
+| [manage-privacy-zones](manage-privacy-zones/SKILL.md) | Writes zones through the API or DynamoDB, and lists the rules the app checks | A boundary comes from a public source, many zones change at once, or a zone needs a repair |
 | [connect-an-ai-client](connect-an-ai-client/SKILL.md) | Connects an AI client to the trip data | Asking questions about trips in Claude or another MCP client |
 
 ## Maintain

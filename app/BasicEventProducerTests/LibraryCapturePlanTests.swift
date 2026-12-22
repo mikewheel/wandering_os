@@ -12,11 +12,13 @@ final class LibraryCapturePlanTests: XCTestCase {
         trips = TripManager(defaults: UserDefaults(suiteName: "LibraryCapturePlanTests-\(UUID().uuidString)")!)
     }
 
+    /// `unconfirmed` lists the zones the server may not have; nil means all of them.
     private func plan(_ origin: MediaOrigin, includeLocation: Bool = true,
-                      zones: [PrivacyZone] = []) -> LibraryCapturePlan {
-        LibraryCapturePlan(origin: origin, includeLocation: includeLocation,
-                           filter: ZoneFilter(zones: zones), trips: trips,
-                           now: now, timeZone: TimeZone(secondsFromGMT: -4 * 3600)!)
+                      zones: [PrivacyZone] = [], unconfirmed: Set<String>? = nil) -> LibraryCapturePlan {
+        let filter = unconfirmed.map { ZoneFilter(zones: zones, unconfirmed: $0) } ?? ZoneFilter(zones: zones)
+        return LibraryCapturePlan(origin: origin, includeLocation: includeLocation,
+                                  filter: filter, trips: trips,
+                                  now: now, timeZone: TimeZone(secondsFromGMT: -4 * 3600)!)
     }
 
     func testUsesTheItemsDateOffsetAndPlace() {
@@ -68,9 +70,11 @@ final class LibraryCapturePlanTests: XCTestCase {
 
         var masked = zone
         masked.maskTo = .init(lat: 35, lon: 139)
-        let decoy = plan(origin, zones: [masked])
+        let decoy = plan(origin, zones: [masked], unconfirmed: [])
         XCTAssertEqual(decoy.place, .recorded(tower), "the server moves it to the decoy")
         XCTAssertFalse(decoy.mustRemovePlaceFromFile)
+        XCTAssertEqual(plan(origin, zones: [masked]).place, .privacyZone,
+                       "until the server has confirmed the zone")
 
         XCTAssertFalse(plan(MediaOrigin(), includeLocation: false).mustRemovePlaceFromFile)
     }
