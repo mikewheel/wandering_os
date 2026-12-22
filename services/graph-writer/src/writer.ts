@@ -56,6 +56,12 @@ export interface RecomputedTrip extends TripPointers {
   summary?: string
 }
 
+/** The capture time in epoch ms, and whether the event came with coordinates; each absent when unknown. */
+export interface Capture {
+  t?: number
+  located?: boolean
+}
+
 /** Chain pointers + trip window kept in the ledger (PRD §5.7) so the live-capture fast path needs no graph reads. */
 export interface TripState extends TripPointers {
   tripId: string
@@ -71,6 +77,8 @@ export interface WriterLedger {
   /** graphedAt marker — a field of our own so the archiver can't clobber it. */
   hasGraphed(eventId: string): Promise<boolean>
   markGraphed(eventId: string): Promise<void>
+  /** The event as the API received it, from its `EV#` row, which edits leave as it was. */
+  captureOf(eventId: string): Promise<Capture>
   getTripState(tripId: string): Promise<TripState | undefined>
   /**
    * SET of the fields given. Pass only what changed: the API writes the same

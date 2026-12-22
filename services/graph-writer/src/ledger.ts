@@ -62,6 +62,21 @@ export function createDdbWriterLedger(ddb: DynamoDBDocumentClient, table: string
       }
     },
 
+    async captureOf(eventId) {
+      const { Item } = await ddb.send(
+        new GetCommand({
+          TableName: table,
+          Key: { pk: `EV#${eventId}`, sk: 'META' },
+          ConsistentRead: true,
+        }),
+      )
+      const t = typeof Item?.createdAt === 'string' ? Date.parse(Item.createdAt) : Number.NaN
+      return {
+        ...(Number.isNaN(t) ? {} : { t }),
+        ...(typeof Item?.located === 'boolean' ? { located: Item.located } : {}),
+      }
+    },
+
     async getTripState(tripId) {
       const result = await ddb.send(
         new GetCommand({ TableName: table, Key: { pk: `TRIP#${tripId}`, sk: 'STATE' } }),
@@ -131,24 +146,31 @@ export function createDdbWriterLedger(ddb: DynamoDBDocumentClient, table: string
   }
 }
 
-/** In-memory ledger for tests and replay dry-runs. */
+/** In-memory ledger for tests and replay dry-runs. `received` stands in for the API's `EV#` rows. */
 export function createMemoryWriterLedger(): WriterLedger & {
   graphed: Set<string>
   trips: Map<string, TripState>
   counts: Map<string, number>
+  received: Map<string, { createdAt: string; located: boolean }>
 } {
   const graphed = new Set<string>()
   const trips = new Map<string, TripState>()
   const counts = new Map<string, number>()
+  const received = new Map<string, { createdAt: string; located: boolean }>()
   return {
     graphed,
     trips,
     counts,
+    received,
     async hasGraphed(eventId) {
       return graphed.has(eventId)
     },
     async markGraphed(eventId) {
       graphed.add(eventId)
+    },
+    async captureOf(eventId) {
+      const row = received.get(eventId)
+      return row ? { t: Date.parse(row.createdAt), located: row.located } : {}
     },
     async getTripState(tripId) {
       const state = trips.get(tripId)

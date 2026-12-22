@@ -107,11 +107,14 @@ async function editTarget(
 }
 
 /**
- * Returns false when the target's type cannot be deleted. A target with
- * coordinates takes the stays around it along (shared/src/stays.ts). Its
+ * Returns false when the target's type cannot be deleted. A target captured
+ * with coordinates takes the stays around it along (shared/src/stays.ts). Its
  * capture time goes to the ledger before any stay is looked for: a stay stored
  * at the same moment by the derived-topic trigger then reads the time after
- * its own commit, so one side or the other removes it.
+ * its own commit, so one side or the other removes it. Time and coordinates
+ * come from the event as the API received it, because Flink computed the
+ * stays from events as captured, and the node holds any later edit; the node
+ * stands in for a row without them.
  */
 async function deleteTarget(
   tripId: string | null,
@@ -119,15 +122,16 @@ async function deleteTarget(
   revision: EventRevision,
   ports: WriterPorts,
 ): Promise<boolean> {
+  const capture = await ports.ledger.captureOf(eventId)
   const outcome = await ports.graph.transaction(async (run): Promise<DeleteOutcome> => {
     const target = await findTarget(run, tripId, eventId)
     const type = target?.type
     if (type !== undefined && !canDelete(type)) return { refused: true }
     // A redelivered delete finds the node gone and the time already stored.
     let fixT = revision.fixT
-    if (target && target.lat !== null && target.lon !== null) {
-      await ports.revisions.recordDeletedFix(tripId, eventId, target.t)
-      fixT = target.t
+    if (target && (capture.located ?? coordinatesOf(target) !== null)) {
+      fixT = capture.t ?? target.t
+      await ports.revisions.recordDeletedFix(tripId, eventId, fixT)
     }
     if (tripId === null) {
       if (type !== undefined) await removeNode(run, eventId)

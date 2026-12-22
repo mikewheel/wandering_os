@@ -1,8 +1,8 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import { mockClient } from 'aws-sdk-client-mock'
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb'
-import { DynamoDBDocumentClient, UpdateCommand } from '@aws-sdk/lib-dynamodb'
-import { createDdbWriterLedger } from '../src/ledger.js'
+import { DynamoDBDocumentClient, GetCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb'
+import { createDdbWriterLedger, createMemoryWriterLedger } from '../src/ledger.js'
 
 const ddbMock = mockClient(DynamoDBDocumentClient)
 
@@ -54,6 +54,42 @@ describe('markGraphed zombie-row guard', () => {
     await expect(
       makeLedger().markGraphed('0197d2a6-0000-4000-8000-000000000001'),
     ).rejects.toThrow('provisioned throughput exceeded')
+  })
+})
+
+describe('the event as captured', () => {
+  const id = '0197d2a6-0000-4000-8000-000000000001'
+
+  it("reads the capture time and whether it had coordinates from the event's EV# row", async () => {
+    ddbMock
+      .on(GetCommand)
+      .resolvesOnce({ Item: { createdAt: '2026-06-07T10:00:00-07:00', located: true } })
+      .resolvesOnce({ Item: { pk: `EV#${id}`, sk: 'META' } })
+      .resolvesOnce({})
+      .resolves({ Item: { createdAt: 'not a time', located: 'yes' } })
+    const ledger = makeLedger()
+    expect(await ledger.captureOf(id)).toEqual({
+      t: Date.parse('2026-06-07T17:00:00.000Z'),
+      located: true,
+    })
+    // a row that a replay recreated without the API's fields, no row, unreadable values
+    expect(await ledger.captureOf(id)).toEqual({})
+    expect(await ledger.captureOf(id)).toEqual({})
+    expect(await ledger.captureOf(id)).toEqual({})
+    expect(ddbMock.commandCalls(GetCommand)[0]!.args[0].input).toMatchObject({
+      Key: { pk: `EV#${id}`, sk: 'META' },
+      ConsistentRead: true,
+    })
+  })
+
+  it('the memory ledger reads what a test records in place of the API', async () => {
+    const ledger = createMemoryWriterLedger()
+    ledger.received.set(id, { createdAt: '2026-06-07T17:00:00.000Z', located: false })
+    expect(await ledger.captureOf(id)).toEqual({
+      t: Date.parse('2026-06-07T17:00:00.000Z'),
+      located: false,
+    })
+    expect(await ledger.captureOf('0197d2a6-0000-4000-8000-000000000002')).toEqual({})
   })
 })
 

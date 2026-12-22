@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import {
   applyRevisions,
+  geoOf,
   haversineMeters,
   newSeq,
   type Envelope,
@@ -781,6 +782,55 @@ describe.skipIf(!dockerUp && !external)('edits and deletes in the graph', () => 
       await deliver(stamp(move(s.idBase + 41, s.tripId, photo.eventId, { place: null }, 501)), ports)
       expect((await readTrip(h, s.tripId)).stays.map((stay) => stay.id)).toEqual([s.stay.eventId])
       expect(await ports.revisions.get(s.tripId, photo.eventId)).not.toHaveProperty('fixT')
+    })
+
+    it('a moved event that is deleted leaves its time and place as captured', async () => {
+      const s = stop(547_000)
+      const ports = h.makePorts()
+      const event = (n: number, type: Envelope['type'], minute: number, meta: Envelope['meta']) =>
+        makeEnvelope({ eventId: eid(s.idBase + n), type, tripId: s.tripId, createdAt: at(minute), meta })
+      const photo = s.others[4]! // located, inside the stay
+      const outside = event(10, 'location', 70, { lat: 44.3, lon: -68.2 })
+      const unlocated = event(11, 'note', 45, {})
+      const placeless = event(12, 'photo', 110, { lat: 44.3, lon: -68.2 })
+      const later = stayAt(s.idBase + 21, s.tripId, 100, 130)
+      for (const env of [...s.others, s.deleted, outside, unlocated, placeless, s.stay, later]) {
+        // the EV# row the API writes on receipt; a stay has none
+        const located = geoOf(env) !== null
+        if (env.type !== 'stay') {
+          ports.ledger.received.set(env.eventId, { createdAt: env.createdAt, located })
+        }
+        await deliver(stamp(env), ports)
+      }
+      const place = { lat: 44.3001, lon: -68.2001 }
+      const changes = [
+        move(s.idBase + 40, s.tripId, photo.eventId, { minute: 200 }),
+        move(s.idBase + 41, s.tripId, outside.eventId, { minute: 35 }),
+        move(s.idBase + 42, s.tripId, unlocated.eventId, { place }),
+        move(s.idBase + 43, s.tripId, placeless.eventId, { place: null }),
+      ]
+      for (const env of changes) await deliver(stamp(env), ports)
+      const stays = async () => (await readTrip(h, s.tripId)).stays.map((stay) => stay.id)
+      expect(await stays()).toEqual([s.stay.eventId, later.eventId])
+      const remove = async (n: number, env: Envelope) => {
+        await deliver(stamp(del(s.idBase + n, s.tripId, env.eventId)), ports)
+        return { fixT: (await ports.revisions.get(s.tripId, env.eventId))?.fixT, stays: await stays() }
+      }
+
+      // moved into the stay, captured outside it
+      expect(await remove(50, outside)).toEqual({
+        fixT: tOf(outside),
+        stays: [s.stay.eventId, later.eventId],
+      })
+      // given a place inside the stay, captured without one
+      expect(await remove(51, unlocated)).toEqual({
+        fixT: undefined,
+        stays: [s.stay.eventId, later.eventId],
+      })
+      // moved out of the stay, captured inside it
+      expect(await remove(52, photo)).toEqual({ fixT: tOf(photo), stays: [later.eventId] })
+      // captured inside the later stay with coordinates, which an edit removed
+      expect(await remove(53, placeless)).toEqual({ fixT: tOf(placeless), stays: [] })
     })
 
     it('the exact end decides, to the second', async () => {
