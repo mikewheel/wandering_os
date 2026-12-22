@@ -170,16 +170,19 @@ describe.each(OTHER_ROLES)('a server for %s built without the list', (_, role) =
     expect(await stats(role, withoutList, tripGraph)).toEqual({ nodes: [], edges: [] })
   })
 
-  it('a visible() that resolves to nothing withholds the trip too', async () => {
-    // outside the type: a source written in JavaScript, or cast
-    const nothing = { ...withoutList, visible: async () => undefined } as unknown as HiddenTripSource
-    for (const tool of TOOLS) {
-      expect(await answer(role, nothing, tripGraph, tool), tool.name).toBe(
-        await answer(role, nothing, emptyGraph, tool),
-      )
-    }
-    expect(await stats(role, nothing, tripGraph)).toEqual({ nodes: [], edges: [] })
-  })
+  it.each([undefined, null, false, 0, ''])(
+    'a visible() that resolves to %j instead of a set withholds the trip too',
+    async (value) => {
+      // outside the type: a source written in JavaScript, or cast
+      const noSet = { ...withoutList, visible: async () => value } as unknown as HiddenTripSource
+      for (const tool of TOOLS) {
+        expect(await answer(role, noSet, tripGraph, tool), tool.name).toBe(
+          await answer(role, noSet, emptyGraph, tool),
+        )
+      }
+      expect(await stats(role, noSet, tripGraph)).toEqual({ nodes: [], edges: [] })
+    },
+  )
 
   it('where_at and graph://stats hand the graph an empty list of trips to keep', async () => {
     const reads: Params[] = []

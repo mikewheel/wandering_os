@@ -128,11 +128,15 @@ export function createWosMcpServer(deps: WosMcpDeps): McpServer {
   /**
    * The only trips the caller may see, or undefined when the caller may see
    * every trip the ledger does not withhold. For every role but `owner`, an
-   * absent role included, a `hiddenTrips` without a list gives an empty one,
-   * which withholds every trip.
+   * absent role included, a `hiddenTrips` without a list, or whose `visible()`
+   * resolves to anything but a Set, gives an empty one, which withholds every
+   * trip.
    */
-  const visibleTrips = async (): Promise<Set<string> | undefined> =>
-    (await deps.hiddenTrips.visible?.()) ?? (isOwner ? undefined : new Set<string>())
+  const visibleTrips = async (): Promise<Set<string> | undefined> => {
+    const list = await deps.hiddenTrips.visible?.()
+    if (list instanceof Set) return list
+    return isOwner ? undefined : new Set<string>()
+  }
 
   /**
    * What the caller may see of the trips: `hidden` holds the ids the ledger
