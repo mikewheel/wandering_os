@@ -11,7 +11,7 @@ import { writeEnvelope } from '@wos/graph-writer/src/writer.js'
 import { dockerUp, eid, makeEnvelope, startHarness, type Harness } from '@wos/graph-writer/test/harness.js'
 import { createMcpHandler } from '../src/handler.js'
 import { hiddenTripsFor, type WithheldTripSource } from '../src/hiddenTrips.js'
-import { createWosMcpServer, type WosRole } from '../src/server.js'
+import { createWosMcpServer, type WosMcpDeps, type WosRole } from '../src/server.js'
 import { containsZoneCoord } from '../src/scrub.js'
 
 /**
@@ -162,9 +162,13 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('MCP tools against a se
   ): Promise<CallToolResult> => (await via.callTool({ name, arguments: args })) as CallToolResult
 
   /** A client of the server for one tier over the seeded graph, with the ledger scan the test gives. */
-  const connectAs = async (role: WosRole, ledger: WithheldTripSource) => {
+  const connectAs = async (
+    role: WosRole,
+    ledger: WithheldTripSource,
+    graph: WosMcpDeps['graph'] = harness.graph,
+  ) => {
     const tierServer = createWosMcpServer({
-      graph: harness.graph,
+      graph,
       zones: { load: async () => [ZONE] },
       hiddenTrips: hiddenTripsFor(role, ledger),
       presign: async (s3Key) => `https://assets.test/${s3Key}`,
@@ -192,6 +196,12 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('MCP tools against a se
       )
       await run(`MATCH (d:Day) WHERE d.key STARTS WITH $prefix DETACH DELETE d`, { prefix: `${tripId}#` })
     })
+
+  type Stats = { nodes: { label: string; count: number }[]; edges: { type: string; count: number }[] }
+  const readStats = async (via: Client): Promise<Stats> => {
+    const { contents } = await via.readResource({ uri: 'graph://stats' })
+    return JSON.parse((contents[0] as { text: string }).text) as Stats
+  }
 
   it('list_trips reports the live trip with counts and km', async () => {
     const { trips } = (await call('list_trips')) as { trips: Record<string, unknown>[] }
@@ -628,11 +638,6 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('MCP tools against a se
     // existed. A stray event, which belongs to no trip, counts throughout.
     // With no reason, the ledger scan has no STATE row for the trip, as in
     // the minute after its trip_start.
-    type Stats = { nodes: { label: string; count: number }[]; edges: { type: string; count: number }[] }
-    const stats = async (via: Client): Promise<Stats> => {
-      const { contents } = await via.readResource({ uri: 'graph://stats' })
-      return JSON.parse((contents[0] as { text: string }).text) as Stats
-    }
     const countOf = (rows: { label: string; count: number }[], label: string): number =>
       rows.find((row) => row.label === label)?.count ?? 0
     const heldTrip = `test-mcp-held-${randomUUID()}`
@@ -648,7 +653,7 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('MCP tools against a se
       text: 'stray note',
     })
     expect(await writeEnvelope(strayNote, ports)).toBe('graphed')
-    const before = await stats(ownerClient)
+    const before = await readStats(ownerClient)
     // every trip in the graph so far is one friends may see
     const known = await harness.graph.read('MATCH (t:Trip) RETURN t.tripId AS tripId')
     const ledger = {
@@ -681,8 +686,8 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('MCP tools against a se
     const owner = await connectAs('owner', ledger)
     try {
       expect(countOf(before.nodes, 'Event')).toBeGreaterThan(0)
-      expect(await stats(friend.client)).toEqual(before)
-      const asOwner = await stats(owner.client)
+      expect(await readStats(friend.client)).toEqual(before)
+      const asOwner = await readStats(owner.client)
       expect(countOf(asOwner.nodes, 'Trip')).toBe(countOf(before.nodes, 'Trip') + 1)
       expect(countOf(asOwner.nodes, 'Event')).toBe(countOf(before.nodes, 'Event') + 3)
     } finally {
@@ -692,6 +697,69 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('MCP tools against a se
       await harness.graph.transaction(async (run) => {
         await run(`MATCH (e:Event {eventId:$id}) DETACH DELETE e`, { id: stray })
       })
+    }
+  })
+
+  it('a friend’s graph://stats holds still while a node of a held trip is deleted during the read', async () => {
+    // The owner deletes a held note while a friend's counts are read: the
+    // graph below deletes it as soon as the first count query answers.
+    const heldTrip = `test-mcp-held-${randomUUID()}`
+    const heldAt = (sec: number): string =>
+      new Date(Date.parse('2026-11-01T17:00:00.000Z') + sec * 1000).toISOString()
+    const note = eid(9243)
+    const known = await harness.graph.read('MATCH (t:Trip) RETURN t.tripId AS tripId')
+    const ledger = {
+      load: async () =>
+        new Map<string, WithheldReason | null>([
+          ...known.map((row) => [row.tripId as string, null] as const),
+          [heldTrip, 'held'],
+        ]),
+    }
+    const ports = harness.makePorts()
+    const events = [
+      makeEnvelope({
+        eventId: eid(9241),
+        type: 'trip_start',
+        tripId: heldTrip,
+        createdAt: heldAt(0),
+        text: 'Held MCP trip',
+        meta: { publishWhileLive: false },
+      }),
+      makeEnvelope({
+        eventId: eid(9242),
+        type: 'location',
+        tripId: heldTrip,
+        createdAt: heldAt(60),
+        meta: { lat: 45.5, lon: -122.68 },
+      }),
+      makeEnvelope({ eventId: note, type: 'note', tripId: heldTrip, createdAt: heldAt(90), text: 'held note' }),
+    ]
+    for (const envelope of events) expect(await writeEnvelope(envelope, ports)).toBe('graphed')
+    let deleteNote: (() => Promise<void>) | undefined
+    const graph: WosMcpDeps['graph'] = {
+      read: async (cypher, params) => {
+        const rows = await harness.graph.read(cypher, params)
+        const remove = cypher.includes('labels(') ? deleteNote : undefined
+        if (remove) {
+          deleteNote = undefined
+          await remove()
+        }
+        return rows
+      },
+    }
+    const friend = await connectAs('friend', ledger, graph)
+    try {
+      const steady = await readStats(friend.client)
+      deleteNote = async () => {
+        await harness.graph.transaction(async (run) => {
+          await run(`MATCH (e:Event {eventId:$id}) DETACH DELETE e`, { id: note })
+        })
+      }
+      expect(await readStats(friend.client)).toEqual(steady)
+      expect(deleteNote, 'the note was deleted during the read').toBeUndefined()
+    } finally {
+      await friend.close()
+      await deleteTrip(heldTrip)
     }
   })
 

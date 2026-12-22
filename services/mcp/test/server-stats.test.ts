@@ -20,16 +20,15 @@ const TOTAL_EDGES = [
   { type: 'INCLUDES', count: 10 },
   { type: 'NEXT', count: 8 },
 ]
-/** The withheld trip's share: one trip, its day, four events, the only video. */
-const WITHHELD_NODES = [
-  { label: 'Day', count: 1 },
-  { label: 'Event', count: 4 },
+/** What the queries that leave out the withheld trip answer: its trip, day, four events and the only video are gone. */
+const SHOWN_NODES = [
+  { label: 'Day', count: 2 },
+  { label: 'Event', count: 6 },
   { label: 'Trip', count: 1 },
-  { label: 'Video', count: 1 },
 ]
-const WITHHELD_EDGES = [
-  { type: 'INCLUDES', count: 4 },
-  { type: 'NEXT', count: 3 },
+const SHOWN_EDGES = [
+  { type: 'INCLUDES', count: 6 },
+  { type: 'NEXT', count: 5 },
 ]
 
 type Read = { cypher: string; params?: Record<string, unknown> }
@@ -42,9 +41,9 @@ function statsGraph(): { graph: WosMcpDeps['graph']; reads: Read[] } {
     graph: {
       async read(cypher, params) {
         reads.push({ cypher, params })
-        const withheld = cypher.includes('$hidden')
-        if (cypher.includes('labels(')) return withheld ? WITHHELD_NODES : TOTAL_NODES
-        return withheld ? WITHHELD_EDGES : TOTAL_EDGES
+        const shown = cypher.includes('$hidden')
+        if (cypher.includes('labels(')) return shown ? SHOWN_NODES : TOTAL_NODES
+        return shown ? SHOWN_EDGES : TOTAL_EDGES
       },
     },
   }
@@ -90,20 +89,12 @@ describe('graph://stats by tier', () => {
   })
 
   it.each(['friend', 'public', undefined] as const)(
-    '%s gets counts without the withheld trips and loses a label they held every node of',
+    '%s gets the counts of one query each that leaves out the withheld trips',
     async (role) => {
-      const { graph } = statsGraph()
-      expect(await readStats(role, friendView, graph)).toEqual({
-        nodes: [
-          { label: 'Day', count: 2 },
-          { label: 'Event', count: 6 },
-          { label: 'Trip', count: 1 },
-        ],
-        edges: [
-          { type: 'INCLUDES', count: 6 },
-          { type: 'NEXT', count: 5 },
-        ],
-      })
+      const { graph, reads } = statsGraph()
+      expect(await readStats(role, friendView, graph)).toEqual({ nodes: SHOWN_NODES, edges: SHOWN_EDGES })
+      // no read of the whole graph, so no count depends on a second read
+      expect(reads.map((read) => read.cypher.includes('$hidden'))).toEqual([true, true])
     },
   )
 

@@ -71,14 +71,6 @@ const userMessage = (text: string): GetPromptResult => ({
   messages: [{ role: 'user', content: { type: 'text', text } }],
 })
 
-/** Count rows `total` less `share`, matched on `key`; a row with nothing left drops out. */
-const minusCounts = (total: Row[], share: Row[], key: string): Row[] => {
-  const less = new Map(share.map((row) => [row[key], Number(row.count)]))
-  return total
-    .map((row) => ({ ...row, count: Number(row.count) - (less.get(row[key]) ?? 0) }))
-    .filter((row) => row.count > 0)
-}
-
 /** Every-nth decimation to ≤ maxPoints, always keeping the last point (turf simplify is the future upgrade). */
 export function decimate<T>(points: T[], maxPoints: number): T[] {
   if (points.length <= maxPoints) return points
@@ -559,49 +551,59 @@ export function createWosMcpServer(deps: WosMcpDeps): McpServer {
       mimeType: 'application/json',
     },
     async () => {
-      // Friends and anonymous callers get the counts of the graph without the
-      // trips withheld from them: each such trip, its events and days, and
-      // every edge that touches one. The ledger is read first and the totals
-      // before the withheld share, so a trip that changes in between is
-      // subtracted rather than counted.
-      const access = isOwner ? undefined : await tripAccess()
-      let nodes = await read(
-        `MATCH (n) UNWIND labels(n) AS label
-         WITH label, count(*) AS count
-         RETURN label, count ORDER BY label`,
-      )
-      let edges = await read(
-        `MATCH ()-[r]->()
-         WITH type(r) AS type, count(*) AS count
-         RETURN type, count ORDER BY type`,
-      )
-      if (access) {
-        const withheld = `MATCH (t:Trip)
-           WHERE t.tripId IN $hidden OR ($visible IS NOT NULL AND NOT t.tripId IN $visible)
-           OPTIONAL MATCH (t)-[:INCLUDES|COVERS]->(n)
-           WITH collect(DISTINCT t) + collect(DISTINCT n) AS members
-           UNWIND members AS m`
+      let nodes: Row[]
+      let edges: Row[]
+      if (isOwner) {
+        nodes = await read(
+          `MATCH (n) UNWIND labels(n) AS label
+           WITH label, count(*) AS count
+           RETURN label, count ORDER BY label`,
+        )
+        edges = await read(
+          `MATCH ()-[r]->()
+           WITH type(r) AS type, count(*) AS count
+           RETURN type, count ORDER BY type`,
+        )
+      } else {
+        // Friends and anonymous callers get the counts of the graph without
+        // the trips withheld from them: each such trip, the nodes it includes
+        // or covers, and every edge that touches one. Each count is one query
+        // that looks up the trip of every node it counts; totals less a second
+        // read of the withheld share would count a withheld node deleted
+        // between the two reads.
+        const access = await tripAccess()
         const params = {
           hidden: [...access.hidden],
           visible: access.visible ? [...access.visible] : null,
         }
-        const withheldNodes = await read(
-          `${withheld}
-           UNWIND labels(m) AS label
-           WITH label, count(*) AS count
-           RETURN label, count`,
-          params,
-        )
-        const withheldEdges = await read(
-          `${withheld}
-           MATCH (m)-[r]-()
-           WITH DISTINCT r
-           WITH type(r) AS type, count(*) AS count
-           RETURN type, count`,
-          params,
-        )
-        nodes = minusCounts(nodes, withheldNodes, 'label')
-        edges = minusCounts(edges, withheldEdges, 'type')
+        /** Cypher: the trip id held in `trip` is one the caller may see, or there is none. */
+        const shown = (trip: string): string =>
+          `(${trip} IS NULL OR (NOT ${trip} IN $hidden AND ($visible IS NULL OR ${trip} IN $visible)))`
+        // A node's trip is the node itself when the node is a Trip, else the
+        // Trip that includes or covers it.
+        ;[nodes, edges] = await Promise.all([
+          read(
+            `MATCH (n)
+             OPTIONAL MATCH (t:Trip)-[:INCLUDES|COVERS]->(n)
+             WITH n, CASE WHEN n:Trip THEN n.tripId ELSE t.tripId END AS trip
+             WHERE ${shown('trip')}
+             UNWIND labels(n) AS label
+             WITH label, count(*) AS count
+             RETURN label, count ORDER BY label`,
+            params,
+          ),
+          read(
+            `MATCH (a)-[r]->(b)
+             OPTIONAL MATCH (ta:Trip)-[:INCLUDES|COVERS]->(a)
+             OPTIONAL MATCH (tb:Trip)-[:INCLUDES|COVERS]->(b)
+             WITH r, CASE WHEN a:Trip THEN a.tripId ELSE ta.tripId END AS tripA,
+                  CASE WHEN b:Trip THEN b.tripId ELSE tb.tripId END AS tripB
+             WHERE ${shown('tripA')} AND ${shown('tripB')}
+             WITH type(r) AS type, count(*) AS count
+             RETURN type, count ORDER BY type`,
+            params,
+          ),
+        ])
       }
       return {
         contents: [
