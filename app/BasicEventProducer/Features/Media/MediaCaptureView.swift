@@ -84,6 +84,9 @@ struct MediaCaptureView: View {
                 }
             }
         }
+        // `send()` has read the caption, the location choice and the selection
+        // before it waits for the place and the video conversion.
+        .disabled(isSending)
         .navigationTitle("Photo / Video")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
