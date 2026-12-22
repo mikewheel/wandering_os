@@ -29,13 +29,14 @@ flowchart TB
     zonestbl@{ icon: "logos:aws-dynamodb", form: "square", label: "zones table (privacy zones)", h: 48 }
   end
 
-  subgraph p3["3. Health + custom domain"]
+  subgraph p3["3. Health, monitoring + custom domain: every request writes an access-log line"]
     direction LR
     r53@{ icon: "logos:aws-route53", form: "square", label: "api.travel.michaelwheeler.ai", h: 48 }
     acm@{ icon: "logos:aws-certificate-manager", form: "square", label: "ACM cert (WosDnsStack)", h: 48 }
     apigw3@{ icon: "logos:aws-api-gateway", form: "square", label: "wos-api", h: 48 }
     health@{ icon: "logos:aws-lambda", form: "square", label: "HealthFn (no auth)", h: 48 }
     alarm@{ icon: "logos:aws-cloudwatch", form: "square", label: "Api5xxAlarm", h: 48 }
+    accesslog@{ icon: "logos:aws-cloudwatch", form: "square", label: "HttpAccessLogs (30 days)", h: 48 }
   end
 
   subgraph p4["4. Live control: the phone's remote on/off for the Flink job (control plane, not data plane)"]
@@ -93,6 +94,7 @@ flowchart TB
   acm -. "TLS cert" .-> apigw3
   apigw3 -- "GET /v1/health" --> health
   apigw3 -- "5xx metric" --> alarm
+  apigw3 -- "access log: route, status, latency,<br>Lambda request id; no IP or query string" --> accesslog
 
   ios4 -- "GET + POST /v1/live (owner bearer)" --> apigw4
   apigw4 -- "invokes" --> livefn

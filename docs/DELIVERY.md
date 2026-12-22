@@ -122,6 +122,12 @@ A revert that narrows the event schema in `services/shared/src/schema.ts` breaks
 
 CloudFormation undoes a stack update by itself when the update fails partway.
 
+A revert that removes a whole stack, such as WosObservabilityStack, needs one more step. `cdk deploy --all` leaves a stack that has left the app in place, and while its imports remain, the stacks it reads from cannot drop their exports, so their deploy fails and rolls back. Delete the stack before dispatching the deploy:
+
+```bash
+aws cloudformation delete-stack --stack-name WosObservabilityStack
+```
+
 ## 6. Deploying from a laptop
 
 Use `just bootstrap-deploy-backend`. It checks the AWS account and reuses the broker address stored in SSM, which a plain `cdk deploy` does not.

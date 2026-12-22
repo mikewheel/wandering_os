@@ -6,7 +6,7 @@ Start with the overview, which the root README embeds. It is drawn directly as a
 
 ## Detailed diagrams
 
-Each detailed diagram has two copies with the same content:
+Each detailed diagram has a Mermaid copy and, where the table links one, a Lucid copy with the same content:
 
 - **Mermaid:** source in [src/](src/), rendered SVG in this folder. The other docs embed the SVGs.
 - **Lucid:** an editable drawing with AWS icons, in the "Wandering OS" folder of the owner's Lucid account.
@@ -25,12 +25,13 @@ Each detailed diagram has two copies with the same content:
 | WosBotStack | The responder, its sign-in to Anthropic, its secrets, and the reply path | [SVG](stack-bot.svg) | [MCP Bot Web DNS](https://lucid.app/lucidchart/3fda6a1c-035a-40d4-8ff1-23e0f6067513/edit), page 2 |
 | WosWebStack | CloudFront behaviors, the blog bucket, WAF, both publishers | [SVG](stack-web.svg) | [MCP Bot Web DNS](https://lucid.app/lucidchart/3fda6a1c-035a-40d4-8ff1-23e0f6067513/edit), page 3 |
 | WosDnsStack | The hosted zone, the certificate, the two-phase domain rollout | [SVG](stack-dns.svg) | [MCP Bot Web DNS](https://lucid.app/lucidchart/3fda6a1c-035a-40d4-8ff1-23e0f6067513/edit), page 4 |
+| WosObservabilityStack | The dashboard, the saved trace query, and what they read from each stack | [SVG](stack-observability.svg) | none |
 | Data story: capture | From a tap on the phone to an event on the bus | [SVG](story-capture.svg) | [Data Story](https://lucid.app/lucidchart/68c93fac-9628-477a-939c-082979bd8fc0/edit), page 1 |
 | Data story: fan-out | One event reaching the archive, the graph, Flink, and the live page | [SVG](story-fanout.svg) | [Data Story](https://lucid.app/lucidchart/68c93fac-9628-477a-939c-082979bd8fc0/edit), page 2 |
 | Data story: graph and published shapes | The graph model and the files friends' browsers read | [SVG](story-graph-shapes.svg) | [Data Story](https://lucid.app/lucidchart/68c93fac-9628-477a-939c-082979bd8fc0/edit), page 3 |
 | Delivery: every merge | What GitHub Actions does when a PR lands on main | [SVG](delivery-ci.svg) | [Delivery Paths](https://lucid.app/lucidchart/e2bc2bfc-ae1f-4fb7-91f2-8f81b3a74485/edit), page 1 |
 | Delivery: first deploy and laptop | The bootstrap sequence and the three local dev islands | [SVG](delivery-ops.svg) | [Delivery Paths](https://lucid.app/lucidchart/e2bc2bfc-ae1f-4fb7-91f2-8f81b3a74485/edit), page 2 |
-| Observability | Logs, alarms and budgets | [SVG](observability.svg) | [Observability](https://lucid.app/lucidchart/fed3932e-4402-4ee5-9444-420acd76f81a/edit) |
+| Observability | Logs, following one event, the dashboard, alarms and budgets | [SVG](observability.svg) | [Observability](https://lucid.app/lucidchart/fed3932e-4402-4ee5-9444-420acd76f81a/edit) |
 | Test map | Every test suite, what it proves, what it needs | [SVG](test-map.svg) | [Test Map](https://lucid.app/lucidchart/261e8539-4180-42b4-bcc3-b76d8a69d346/edit) |
 | Identity: humans and machines | Every credential, where it lives, who reads it, and how the bot signs in to Anthropic | [SVG](iam-identities.svg) | [Identity and Access](https://lucid.app/lucidchart/d5562099-193a-4b65-981f-3bf5a4aea644/edit), page 1 |
 | Identity: bearer tokens | Mint, verify, expire, revoke | [SVG](iam-tokens.svg) | [Identity and Access](https://lucid.app/lucidchart/d5562099-193a-4b65-981f-3bf5a4aea644/edit), page 2 |
