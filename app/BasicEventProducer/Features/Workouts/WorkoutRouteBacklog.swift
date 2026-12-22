@@ -25,8 +25,16 @@ struct WorkoutRouteBacklog: Codable, Equatable {
         entries.append(Entry(sample: sample, tripId: tripId, addedAt: date))
     }
 
+    func contains(_ workout: UUID) -> Bool {
+        entries.contains { $0.sample.uuid == workout }
+    }
+
     mutating func remove(_ workout: UUID) {
         entries.removeAll { $0.sample.uuid == workout }
+    }
+
+    mutating func removeAll() {
+        entries.removeAll()
     }
 
     /// Gives up on the workouts listed more than `patience` before `date`.

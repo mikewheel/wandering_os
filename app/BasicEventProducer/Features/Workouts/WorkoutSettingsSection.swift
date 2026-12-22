@@ -41,7 +41,7 @@ struct WorkoutSettingsSection: View {
         } header: {
             Text("Apple Watch workouts")
         } footer: {
-            Text("A workout the watch records during a trip joins the trip as a card with its kind, duration and distance. With routes on, its route joins the trip's line where the phone has no fixes of its own, with the privacy zones applied as to the phone's fixes. Workouts outside a trip stay on the phone. What the app may read is set in Settings → Privacy & Security → Health → Event Producer.")
+            Text("A workout the watch records during a trip joins the trip as a card with its kind, duration and distance. With routes on, the route of each workout added from then on joins the trip's line where the phone has no fixes of its own, with the privacy zones applied as to the phone's fixes. Routes turned on within a day of the import also cover the workouts it added when it was turned on. Turning either switch off cancels the routes not yet read. Workouts outside a trip stay on the phone. What the app may read is set in Settings → Privacy & Security → Health → Event Producer.")
         }
     }
 }

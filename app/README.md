@@ -234,11 +234,13 @@ foreground, on "Import now", and when Health reports a new workout, which can wa
 | Read | Workouts Health gained since the last read that started after the import's start: the active trip's start when the switch went on, or that moment outside a trip | `HealthKitWorkoutSource` |
 | Keep | Saved by an Apple Watch, started inside a trip, and not on the phone yet. Other workouts are not stored | `WorkoutImportPlan` |
 | Event | Id derived from the workout's HealthKit UUID, created at its start, text such as "Ride · 55 min · 18.4 km", `meta` with `activityType`, `durationMin`, `distanceM`, `endedAt`, `indoor` and `source`. No coordinates and no device block | `WorkoutIdentity`, `WorkoutEnvelope` |
-| Route | Read once, when the watch has saved it. Each import looks for it until 24 hours after the workout was imported, and the first import after that looks once more | `WorkoutRouteBacklog` |
+| Route | Read for an outdoor workout added while routes are on, or by the import that turns the workout switch on. Read once, when the watch has saved it: each import looks for it until 24 hours after the workout was added, and the first import after that looks once more | `WorkoutRouteBacklog` |
 | Route points | Kept inside the workout's trip, outside its pauses, where the privacy zones would keep a fix the phone took, more than 60 s from the phone's own fixes, and at least 50 m apart, up to 300 per route | `WorkoutRoutePlan` |
 
 - Route points follow the phone's zone rule as it stands at the import: a zone with a decoy drops them until the server has had it for two
   minutes.
+- The routes switch shows once the workout switch is on, so the workouts added when the workout switch goes on wait for their routes as if
+  routes were on. Turning either switch off cancels the routes not yet read.
 - A route's fixes share one stream session, so the Outbox shows them as one session, and they go out 20 to a request.
 - A workout can be edited and deleted like a note. Deleting it before its route is read also drops the route.
 - Without access to Health, as in a build without the HealthKit entitlement, the switches turn themselves off and Settings shows the reason. A

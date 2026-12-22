@@ -13,9 +13,11 @@ import Observation
 ///   anchor kept in `UserDefaults` and saved after the new events.
 /// - `WorkoutImportPlan` decides each workout's trip. Workouts outside every
 ///   trip, or saved by a phone app, are never stored.
-/// - An outdoor workout waits in `WorkoutRouteBacklog` until its route is
-///   read. After 24 hours the next import reads it once more and gives it
-///   up. Routes are read while their own switch is on, and only for workouts
+/// - An outdoor workout added while routes are on, or by the import that
+///   turns the workout import on, waits in `WorkoutRouteBacklog` until its
+///   route is read. After 24 hours the next import reads it once more and
+///   gives it up. Turning either switch off drops the routes still to come.
+///   Routes are read while their own switch is on, and only for workouts
 ///   still on the phone. `WorkoutRoutePlan` picks the points, with the
 ///   privacy zones as they are at that moment.
 /// - An import runs when the app becomes active, on "Import now", and when
@@ -59,11 +61,13 @@ final class WorkoutImporter {
 
     /// Turns the import on or off. Turning it on asks for access, sets the
     /// start of the import and imports. Without access to Health the switch
-    /// stays off and `lastSummary` says why.
+    /// stays off and `lastSummary` says why. Turning it off drops the routes
+    /// still to come.
     func setEnabled(_ on: Bool) async {
         guard on else {
             settings.importWorkouts = false
             source.stopObserving()
+            updateBacklog { $0.removeAll() }
             return
         }
         guard !settings.importWorkouts, !isRequestingAccess else { return }
@@ -82,7 +86,9 @@ final class WorkoutImporter {
         defaults.set(trips.activeTrip?.startedAt ?? now(), forKey: Key.since)
         settings.importWorkouts = true
         startObserving()
-        await importNew()
+        // The routes switch shows only once this one is on, so the workouts
+        // this import adds wait for their routes as if routes were on.
+        await importNew(listingEveryRoute: true)
     }
 
     /// Imports each time Health gains a workout, with the app in the
@@ -97,10 +103,12 @@ final class WorkoutImporter {
     }
 
     /// Turns the import of routes on or off. Turning it on, which needs the
-    /// workout import on, asks for access to routes and imports.
+    /// workout import on, asks for access to routes and imports. Turning it
+    /// off drops the routes still to come, so they stay on the phone.
     func setRoutesEnabled(_ on: Bool) async {
         guard on else {
             settings.importWorkoutRoutes = false
+            updateBacklog { $0.removeAll() }
             return
         }
         guard settings.importWorkouts, !settings.importWorkoutRoutes, !isRequestingAccess else { return }
@@ -123,16 +131,22 @@ final class WorkoutImporter {
     /// while the switch is off. A call made during an import waits for it and
     /// then reads again, so a workout saved meanwhile is not missed.
     func importNew() async {
+        await importNew(listingEveryRoute: false)
+    }
+
+    /// `listingEveryRoute` lists the outdoor workouts added for their routes
+    /// with routes off too.
+    private func importNew(listingEveryRoute: Bool) async {
         let previous = lastImport
         let task = Task {
             await previous?.value
-            await runImport()
+            await runImport(listingEveryRoute: listingEveryRoute)
         }
         lastImport = task
         await task.value
     }
 
-    private func runImport() async {
+    private func runImport(listingEveryRoute: Bool) async {
         guard settings.importWorkouts, source.isAvailable else { return }
         isImporting = true
         defer { isImporting = false }
@@ -147,31 +161,33 @@ final class WorkoutImporter {
         }
 
         var result = WorkoutImportResult()
-        var backlog = WorkoutRouteBacklog.load(from: defaults)
         var added: [Event] = []
+        var outdoor: [(sample: WorkoutSample, tripId: UUID)] = []
         for sample in batch.samples.sorted(by: { $0.start < $1.start }) {
             let plan = WorkoutImportPlan(sample, since: since, trips: trips,
                                          isStored: { [store] in store.event(withId: $0) != nil })
             switch plan {
             case .add(let trip):
                 added.append(save(sample, in: trip))
-                // Listed with routes off too, so that turning them on soon after still brings the route.
-                if sample.indoor != true { backlog.add(sample, tripId: trip.id, at: now()) }
+                if sample.indoor != true { outdoor.append((sample, trip.id)) }
             case .skip(let reason):
                 result.skipped[reason, default: 0] += 1
             }
         }
-        backlog.save(to: defaults)
+        if settings.importWorkoutRoutes || listingEveryRoute {
+            updateBacklog { backlog in
+                for workout in outdoor { backlog.add(workout.sample, tripId: workout.tripId, at: now()) }
+            }
+        }
         // After the events, so a read cut short is read again.
         if let anchor = batch.anchor { defaults.set(anchor, forKey: Key.anchor) }
         result.added = added.count
 
         var fixes: [Event] = []
-        if settings.importWorkoutRoutes { fixes = await importRoutes(&backlog, into: &result) }
+        if settings.importWorkoutRoutes { fixes = await importRoutes(into: &result) }
         // After the reads, so a route saved while no import ran is read once more before it is given up.
-        backlog.removeExpired(at: now())
-        backlog.save(to: defaults)
-        if settings.importWorkoutRoutes { result.routesWaiting = backlog.entries.count }
+        updateBacklog { $0.removeExpired(at: now()) }
+        if settings.importWorkoutRoutes { result.routesWaiting = WorkoutRouteBacklog.load(from: defaults).entries.count }
         lastImportAt = now()
         lastSummary = result.summary
 
@@ -201,15 +217,11 @@ final class WorkoutImporter {
     /// Reads the routes still to come and stores the points kept. A workout
     /// deleted from the Outbox takes its route with it. A failed read ends
     /// the reads, and the routes left wait for the next import.
-    private func importRoutes(_ backlog: inout WorkoutRouteBacklog,
-                              into result: inout WorkoutImportResult) async -> [Event] {
+    private func importRoutes(into result: inout WorkoutImportResult) async -> [Event] {
         var fixes: [Event] = []
-        for entry in backlog.entries {
+        for entry in WorkoutRouteBacklog.load(from: defaults).entries {
             let workout = entry.sample.uuid
-            guard store.event(withId: WorkoutIdentity.eventId(forWorkout: workout)) != nil else {
-                backlog.remove(workout)
-                continue
-            }
+            guard isWaitingForRoute(workout) else { continue }
             let route: [CLLocation]?
             do {
                 route = try await source.route(ofWorkout: workout)
@@ -217,12 +229,32 @@ final class WorkoutImporter {
                 result.routeError = Self.describe(error)
                 break
             }
-            guard let route else { continue }
+            // The owner can turn routes off, or delete the workout, during the read.
+            guard let route, isWaitingForRoute(workout) else { continue }
             fixes += save(route, of: entry)
-            backlog.remove(workout)
+            updateBacklog { $0.remove(workout) }
         }
         result.routePoints = fixes.count
         return fixes
+    }
+
+    /// True while routes are on, the workout is listed and its event is on
+    /// the phone. A workout gone from the Outbox leaves the list.
+    private func isWaitingForRoute(_ workout: UUID) -> Bool {
+        guard store.event(withId: WorkoutIdentity.eventId(forWorkout: workout)) != nil else {
+            updateBacklog { $0.remove(workout) }
+            return false
+        }
+        return settings.importWorkoutRoutes && WorkoutRouteBacklog.load(from: defaults).contains(workout)
+    }
+
+    /// Changes the stored list of routes still to come. Read and written
+    /// with no suspension between, so a switch turned off during an import
+    /// is not undone by it.
+    private func updateBacklog(_ change: (inout WorkoutRouteBacklog) -> Void) {
+        var backlog = WorkoutRouteBacklog.load(from: defaults)
+        change(&backlog)
+        backlog.save(to: defaults)
     }
 
     private func save(_ route: [CLLocation], of entry: WorkoutRouteBacklog.Entry) -> [Event] {

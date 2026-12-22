@@ -18,8 +18,19 @@ final class WorkoutRouteBacklogTests: XCTestCase {
         backlog.add(walk, tripId: tripId, at: listedAt)
         XCTAssertEqual(backlog.entries, [WorkoutRouteBacklog.Entry(sample: walk, tripId: tripId, addedAt: listedAt)])
 
+        XCTAssertTrue(backlog.contains(walk.uuid))
+
         backlog.remove(walk.uuid)
         XCTAssertTrue(backlog.entries.isEmpty)
+        XCTAssertFalse(backlog.contains(walk.uuid))
+    }
+
+    func testRemovingAllEmptiesTheList() {
+        var backlog = WorkoutRouteBacklog()
+        backlog.add(workout(), tripId: tripId, at: listedAt)
+        backlog.add(workout(), tripId: tripId, at: listedAt)
+        backlog.removeAll()
+        XCTAssertEqual(backlog, WorkoutRouteBacklog())
     }
 
     func testAWorkoutIsListedOnce() {

@@ -15,6 +15,8 @@ final class FakeWorkoutSource: WorkoutSource {
     var routes: [UUID: [CLLocation]] = [:]
     /// Thrown by every route read while set.
     var routeError: Error?
+    /// Runs in the middle of each route read, as the owner can act while one runs.
+    var duringRouteRead: (@MainActor () async -> Void)?
     /// Whether each access request included routes.
     private(set) var accessRequests: [Bool] = []
     private(set) var reads: [(since: Date, anchor: Data?)] = []
@@ -36,6 +38,7 @@ final class FakeWorkoutSource: WorkoutSource {
     func route(ofWorkout workout: UUID) async throws -> [CLLocation]? {
         routeReads.append(workout)
         await Task.yield()
+        await duringRouteRead?()
         if let routeError { throw routeError }
         return routes[workout]
     }
@@ -485,7 +488,7 @@ final class WorkoutImporterTests: XCTestCase {
         XCTAssertEqual(source.routeReads, [run.uuid, run.uuid])
     }
 
-    func testARouteWaitsForItsSwitch() async {
+    func testTheWorkoutsAddedWhenTheImportIsTurnedOnWaitForTheRoutesSwitch() async {
         trips.startTrip(named: "Kyoto", at: now.addingTimeInterval(-7_200))
         let run = workout(startingAgo: 3_600)
         source.routes[run.uuid] = route(of: run)
@@ -495,7 +498,67 @@ final class WorkoutImporterTests: XCTestCase {
 
         now += 3_600
         await importer.setRoutesEnabled(true)
-        XCTAssertEqual(routeFixes(of: run).count, 5, "a workout read in the last 24 hours still gets its route")
+        XCTAssertEqual(routeFixes(of: run).count, 5, "the routes switch shows only once the import is on")
+    }
+
+    func testAWorkoutAddedWhileRoutesAreOffKeepsItsRouteOnThePhone() async {
+        trips.startTrip(named: "Kyoto", at: now.addingTimeInterval(-7_200))
+        await importer.setEnabled(true)
+        let run = workout(startingAgo: 1_800)
+        source.routes[run.uuid] = route(of: run)
+        queue([run])
+        await importer.importNew()
+
+        now += 3_600
+        await importer.setRoutesEnabled(true)
+
+        XCTAssertEqual(workoutEvents.count, 1)
+        XCTAssertTrue(source.routeReads.isEmpty)
+        XCTAssertTrue(routeFixes(of: run).isEmpty)
+    }
+
+    func testTurningRoutesOffDropsTheRoutesStillToCome() async {
+        trips.startTrip(named: "Kyoto", at: now.addingTimeInterval(-7_200))
+        let run = workout(startingAgo: 3_600)
+        await importWithRoutes([run])
+        XCTAssertEqual(importer.lastSummary, "No new workouts · 1 route still to come")
+
+        await importer.setRoutesEnabled(false)
+        source.routes[run.uuid] = route(of: run)
+        now += 600
+        await importer.setRoutesEnabled(true)
+
+        XCTAssertEqual(source.routeReads, [run.uuid], "not read again")
+        XCTAssertTrue(routeFixes(of: run).isEmpty)
+    }
+
+    func testTurningTheImportOffDropsTheRoutesStillToCome() async {
+        trips.startTrip(named: "Kyoto", at: now.addingTimeInterval(-7_200))
+        let run = workout(startingAgo: 3_600)
+        await importWithRoutes([run])
+
+        await importer.setEnabled(false)
+        source.routes[run.uuid] = route(of: run)
+        now += 600
+        await importer.setEnabled(true)
+
+        XCTAssertTrue(settings.importWorkoutRoutes)
+        XCTAssertEqual(source.routeReads, [run.uuid], "not read again")
+        XCTAssertTrue(routeFixes(of: run).isEmpty)
+    }
+
+    func testARouteBeingReadWhenRoutesAreTurnedOffStaysOnThePhone() async {
+        trips.startTrip(named: "Kyoto", at: now.addingTimeInterval(-7_200))
+        let run = workout(startingAgo: 3_600)
+        source.routes[run.uuid] = route(of: run)
+        source.duringRouteRead = { [unowned self] in await importer.setRoutesEnabled(false) }
+
+        await importWithRoutes([run])
+
+        XCTAssertEqual(source.routeReads, [run.uuid])
+        XCTAssertFalse(settings.importWorkoutRoutes)
+        XCTAssertTrue(routeFixes(of: run).isEmpty)
+        XCTAssertTrue(requests.allSatisfy { $0["type"] as? String != "location_stream" })
     }
 
     func testAWorkoutGoneFromHealthStopsWaitingForItsRoute() async {
