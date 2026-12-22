@@ -11,6 +11,7 @@ import { MAP_STYLE_KEY, readConfig, type ViewerConfig } from './config'
 import { useBrushLink } from './hooks/useBrushLink'
 import { mappedActiveIndex } from './lib/liveFeed'
 import type { MapPort } from './lib/mapPort'
+import { resolveTripAssets } from './lib/media'
 import { isEffectivelyLive, stalenessMessage } from './lib/staleness'
 import type { LiveInfo, TripData } from './types'
 
@@ -20,6 +21,11 @@ async function fetchJson<T>(url: string): Promise<T> {
   const res = await fetch(url, { cache: 'no-cache' })
   if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`)
   return (await res.json()) as T
+}
+
+/** A trip's data.json, with asset paths resolved against the trip's directory `base`. */
+async function fetchTrip(base: string): Promise<TripData> {
+  return resolveTripAssets(await fetchJson<TripData>(`${base}/data.json`), `${base}/`)
 }
 
 /** §4.7: the in-app Blog tab hands the owner token over as ?token= on first load. */
@@ -63,7 +69,7 @@ function Viewer({ initial, initialLive, config }: { initial: TripData; initialLi
       setNow(Date.now())
       try {
         const [data, live] = await Promise.all([
-          fetchJson<TripData>(`${base}/data.json`),
+          fetchTrip(base),
           fetchJson<LiveInfo>(`${base}/live.json`),
         ])
         const prev = eventsRef.current
@@ -180,7 +186,7 @@ export default function App() {
     const base = `${import.meta.env.BASE_URL}${config.tripPath}`
     ;(async () => {
       try {
-        const data = await fetchJson<TripData>(`${base}/data.json`)
+        const data = await fetchTrip(base)
         let live: LiveInfo | null = null
         try {
           live = await fetchJson<LiveInfo>(`${base}/live.json`)

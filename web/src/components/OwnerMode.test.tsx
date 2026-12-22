@@ -1,0 +1,190 @@
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { OwnerGear } from './OwnerMode'
+
+const API = 'https://api.example.com'
+const TRIP = 'sf-jul-2026'
+const UNPUBLISHED = 'Unpublished — hidden from the web and MCP. Re-publish brings it back.'
+
+type FetchArgs = [url: string, init: RequestInit]
+const fetchMock = vi.fn<(...args: FetchArgs) => Promise<Response>>()
+/** The browser's own confirm box, which the Blog tab's web view answers with Cancel. */
+let nativeConfirm: ReturnType<typeof vi.spyOn>
+
+beforeEach(() => {
+  fetchMock.mockReset()
+  fetchMock.mockImplementation(async () => new Response('{"status":"hidden"}', { status: 202 }))
+  vi.stubGlobal('fetch', fetchMock)
+  nativeConfirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+})
+afterEach(() => {
+  vi.unstubAllGlobals()
+  vi.restoreAllMocks()
+})
+
+/** Renders the gear signed in on a trip page and opens its panel. */
+function openGear(token: string | null = 'owner-secret') {
+  const onToken = vi.fn()
+  render(<OwnerGear token={token} onToken={onToken} tripId={TRIP} apiBase={API} />)
+  fireEvent.click(screen.getByRole('button', { name: /^Owner mode/ }))
+  return { onToken }
+}
+
+const unpublishButton = () => screen.getByRole('button', { name: 'Unpublish' })
+const dialog = () => screen.getByRole('alertdialog', { name: 'Unpublish this trip?' })
+
+describe('OwnerGear: Unpublish', () => {
+  it('asks in an in-page dialog and sends nothing until it is confirmed', () => {
+    openGear()
+    fireEvent.click(unpublishButton())
+
+    expect(dialog().textContent).toContain(
+      'Hides the trip from the website and MCP. Re-publish brings it back.',
+    )
+    expect(within(dialog()).getByRole('button', { name: 'Unpublish' })).toBeTruthy()
+    expect(document.activeElement).toBe(within(dialog()).getByRole('button', { name: 'Cancel' }))
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(nativeConfirm).not.toHaveBeenCalled()
+  })
+
+  it('Cancel sends nothing and returns focus to the Unpublish button', () => {
+    openGear()
+    fireEvent.click(unpublishButton())
+    fireEvent.click(within(dialog()).getByRole('button', { name: 'Cancel' }))
+
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(screen.queryByRole('status')).toBeNull()
+    expect(document.activeElement).toBe(unpublishButton())
+  })
+
+  it('Confirm sends DELETE /v1/trips/<id> once, then shows the status note', async () => {
+    let respond!: (res: Response) => void
+    fetchMock.mockImplementation(() => new Promise<Response>((resolve) => (respond = resolve)))
+    openGear()
+    fireEvent.click(unpublishButton())
+    fireEvent.click(within(dialog()).getByRole('button', { name: 'Unpublish' }))
+
+    // In flight: the dialog stays up with the busy label.
+    expect(within(dialog()).getByRole('button', { name: 'Hiding…' })).toBeTruthy()
+    expect(screen.queryByRole('status')).toBeNull()
+
+    await act(async () => respond(new Response('{"status":"hidden"}', { status: 202 })))
+
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    const [url, init] = fetchMock.mock.calls[0]!
+    expect(url).toBe(`${API}/v1/trips/${TRIP}`)
+    expect(init.method).toBe('DELETE')
+    expect((init.headers as Record<string, string>).Authorization).toBe('Bearer owner-secret')
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    expect(screen.getByRole('status').textContent).toBe(UNPUBLISHED)
+    expect(document.activeElement).toBe(unpublishButton())
+    expect(nativeConfirm).not.toHaveBeenCalled()
+  })
+
+  it('shows a refusal in the dialog, which stays open', async () => {
+    fetchMock.mockImplementation(
+      async () => new Response('{"error":"trip publishing is owner-only"}', { status: 403 }),
+    )
+    openGear()
+    fireEvent.click(unpublishButton())
+    await act(async () => {
+      fireEvent.click(within(dialog()).getByRole('button', { name: 'Unpublish' }))
+    })
+
+    expect(within(dialog()).getByRole('alert').textContent).toBe(
+      'Unpublish failed: trip publishing is owner-only',
+    )
+    expect(screen.queryByRole('status')).toBeNull()
+  })
+
+  it('clears an older status note when the request starts', async () => {
+    openGear()
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Re-publish' }))
+    })
+    expect(screen.getByRole('status').textContent).toBe('Publishing… the page refreshes shortly.')
+
+    fetchMock.mockImplementation(() => new Promise<Response>(() => {}))
+    fireEvent.click(unpublishButton())
+    expect(screen.getByRole('status')).toBeTruthy() // still there while the owner decides
+    fireEvent.click(within(dialog()).getByRole('button', { name: 'Unpublish' }))
+    expect(screen.queryByRole('status')).toBeNull()
+  })
+
+  it('keeps the dialog out of the token form, so nothing in it can submit the form', () => {
+    const { onToken } = openGear()
+    const opener = unpublishButton()
+    fireEvent.click(opener)
+
+    expect(dialog().closest('form')).toBeNull()
+    expect(opener.closest('form')).toBeNull()
+    // React delivers events to the ancestors of the component that rendered
+    // the dialog; a submit from inside it must not reach the token form.
+    fireEvent.submit(within(dialog()).getByRole('button', { name: 'Cancel' }))
+    expect(onToken).not.toHaveBeenCalled()
+  })
+})
+
+describe('OwnerGear: panel', () => {
+  it('Re-publish posts at once, without a confirmation', async () => {
+    openGear()
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Re-publish' }))
+    })
+
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    const [url, init] = fetchMock.mock.calls[0]!
+    expect(url).toBe(`${API}/v1/trips/${TRIP}/publish`)
+    expect(init.method).toBe('POST')
+    expect(screen.getByRole('status').textContent).toBe('Publishing… the page refreshes shortly.')
+  })
+
+  it('disables both trip actions while a Re-publish is in flight', async () => {
+    let respond!: (res: Response) => void
+    fetchMock.mockImplementation(() => new Promise<Response>((resolve) => (respond = resolve)))
+    openGear()
+    fireEvent.click(screen.getByRole('button', { name: 'Re-publish' }))
+
+    const publishing = screen.getByRole('button', { name: 'Publishing…' }) as HTMLButtonElement
+    expect(publishing.disabled).toBe(true)
+    expect((unpublishButton() as HTMLButtonElement).disabled).toBe(true)
+
+    await act(async () => respond(new Response('{"status":"publishing"}', { status: 202 })))
+    expect((screen.getByRole('button', { name: 'Re-publish' }) as HTMLButtonElement).disabled).toBe(false)
+    expect((unpublishButton() as HTMLButtonElement).disabled).toBe(false)
+  })
+
+  it('shows a failed Re-publish in the status note', async () => {
+    fetchMock.mockImplementation(async () => new Response('<html>bad</html>', { status: 502 }))
+    openGear()
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Re-publish' }))
+    })
+    expect(screen.getByRole('status').textContent).toBe('Publish failed: HTTP 502')
+  })
+
+  it('Save stores the trimmed token and closes the panel', () => {
+    const { onToken } = openGear(null)
+    fireEvent.change(screen.getByLabelText('Owner token'), { target: { value: '  tok-1  ' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    expect(onToken).toHaveBeenCalledTimes(1)
+    expect(onToken).toHaveBeenCalledWith('tok-1')
+    expect(screen.queryByLabelText('Owner token')).toBeNull()
+  })
+
+  it('Sign out clears the token', () => {
+    const { onToken } = openGear()
+    fireEvent.click(screen.getByRole('button', { name: 'Sign out' }))
+    expect(onToken).toHaveBeenCalledWith(null)
+  })
+
+  it('offers the trip actions only when signed in', () => {
+    openGear(null)
+    expect(screen.queryByRole('button', { name: 'Unpublish' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Re-publish' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Sign out' })).toBeNull()
+  })
+})

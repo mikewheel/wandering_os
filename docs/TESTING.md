@@ -11,7 +11,7 @@ From the repo root, after `npm ci`:
 | All TypeScript | `npm test --workspaces --if-present` | Docker and exiftool for full coverage |
 | One workspace | `npm test --workspace services/<name>` (or `infra`, `tools`, `web`) | See [Optional tools](#optional-tools) |
 | Type check | `npm run typecheck` | |
-| Viewer end to end | `npm run test:e2e --workspace web` | Chromium: `cd web && npx playwright install --with-deps chromium` |
+| Viewer end to end | `npm run test:e2e --workspace web` | Chromium: `cd web && npx playwright install --with-deps chromium`. Port 4173, or the port in `WOS_E2E_PORT` |
 | Flink | `flink/gradlew -p flink test` | Java 17 |
 | iOS app | See below | Xcode with the iOS 26 SDK |
 
@@ -108,8 +108,8 @@ The same suites check that an unparseable record throws, so Lambda retries it an
 | `tools` | Replay, publish, token management, photo import, smoke test |
 | `infra/test/bundling.test.ts` | Deploys from a Mac ship Linux image libraries |
 | `infra/test/bot-stack.test.ts` | The responder's Anthropic IDs and identity-token policy, the role's logical ID that the federation rule depends on, and the bundled STS client |
-| `web` unit tests | Map, timeline and media staying in step, live updates, owner mode |
-| `web/e2e` | Homepage and trip viewer in Chromium, against `web/public/fixtures` |
+| `web` unit tests | Map, timeline and media staying in step, live updates, owner mode, dialog focus |
+| `web/e2e` | Homepage, trip viewer and owner mode in Chromium, against `web/public/fixtures`. A native `alert`, `confirm` or `prompt` fails the test that opened it. |
 | `flink` | Stay detection and live statistics in an in-process Flink cluster, without Docker |
 | `app/BasicEventProducerTests` | Upload format, batching, trips, zones, settings. [app/README.md](../app/README.md) lists the files. |
 

@@ -15,6 +15,11 @@ export type EvType =
   | 'trip_pause'
   | 'trip_resume'
 
+/**
+ * A photo. In data.json `src` and `thumb` are relative to the trip's
+ * directory; `resolveTripAssets` (lib/media.ts) makes them absolute before a
+ * component reads them.
+ */
 export interface Asset {
   src: string
   thumb: string
