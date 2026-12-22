@@ -5,6 +5,7 @@ provider "registry.terraform.io/confluentinc/confluent" {
   version     = "2.81.0"
   constraints = "~> 2.81"
   hashes = [
+    "h1:2GfjLG9cF48kfE009KghI9Q0/2aRYsgxWmVFqOVWDYo=",
     "h1:rUxTUKv38DynVgORY+N+mw2ErgiG3iTExQLwKuMwuvY=",
     "zh:1404cca80628de90777adb37772dad04aa8190167bd6fb8c4bada630c58fc3be",
     "zh:15b1561bd135c52cc06243c1560deb4f990a54ee7e597c737774a9f3ac7d3dca",
@@ -30,6 +31,7 @@ provider "registry.terraform.io/hashicorp/time" {
   constraints = "~> 0.12"
   hashes = [
     "h1:/hlxsUpuN/lvPTNL9+NyVGsOyRsK5NsxwFMsj5CdOp4=",
+    "h1:4EThC3ocCFiFPMZQSUvSGSxoJqBcGWxMcFYmL67uS7Y=",
     "zh:12abfd6b800e4d7fa6db7310dec8ffd440b31993861ef188c7ed5260b3073937",
     "zh:23005521e800bb19e1597bf755c5f70d675d30b685d4255001ed5fa47d9df3f1",
     "zh:2fea249b582ae97cd1cc10385187ea50993bb47c28cc5df0305e57ceaabf0a10",
