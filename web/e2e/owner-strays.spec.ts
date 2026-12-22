@@ -27,6 +27,10 @@ const PHOTO = atlas.strays.find((s) => s.type === 'photo' && s.coords !== null)!
 /** The note's whole text, longer than the atlas keeps. */
 const FULL_TEXT = `${NOTE.text} Later the ferry came back for the bikes, and the gulls went with it, one post at a time.`
 const EXCERPT = FULL_TEXT.slice(0, 200)
+/** A whole caption for the photo, longer than the atlas keeps. */
+const PHOTO_CAPTION =
+  `${PHOTO.text} The tower came out of the fog at four, the ferry to Sausalito ran full both ways, ` +
+  'and the bikes stood three deep at the stern until the light went flat over the water and the bridge.'
 const OWNER_URL = '/?api=/mock-api&token=owner-secret'
 
 interface Sent {
@@ -36,14 +40,20 @@ interface Sent {
 
 /**
  * Serves the fixture atlas with the note cut to its excerpt, as the publisher
- * writes a long note, and answers the API: the owner's trip list (empty), the
- * note's whole text, and `POST /v1/produce` with 202. Returns the envelopes
- * sent to /v1/produce.
+ * writes a long note, and answers the API: the owner's trip list (empty), a
+ * stray's whole text, and `POST /v1/produce` with 202. With `photoCaption`,
+ * the photo has that caption, and the atlas its excerpt. Returns the
+ * envelopes sent to /v1/produce.
  */
-async function mockSiteAndApi(page: Page): Promise<Sent[]> {
+async function mockSiteAndApi(page: Page, { photoCaption }: { photoCaption?: string } = {}): Promise<Sent[]> {
+  const wholeTexts = new Map([[NOTE.eventId, FULL_TEXT]])
+  if (photoCaption !== undefined) wholeTexts.set(PHOTO.eventId, photoCaption)
   const served = {
     ...atlas,
-    strays: atlas.strays.map((s) => (s.eventId === NOTE.eventId ? { ...s, text: EXCERPT } : s)),
+    strays: atlas.strays.map((s) => {
+      const whole = wholeTexts.get(s.eventId)
+      return whole === undefined ? s : { ...s, text: whole.slice(0, 200) }
+    }),
   }
   await page.route('**/atlas/data.json', (route) =>
     route.request().url().includes('/fixtures/')
@@ -60,10 +70,17 @@ async function mockSiteAndApi(page: Page): Promise<Sent[]> {
       sent.push({ authorization: request.headers()['authorization'], envelope: JSON.parse(json) })
       return route.fulfill({ status: 202, contentType: 'application/json', body: '{"duplicate":false}' })
     }
-    const answer =
-      path === `/mock-api/v1/events/${NOTE.eventId}`
-        ? { eventId: NOTE.eventId, tripId: null, type: 'note', text: FULL_TEXT, edited: false, deleted: false }
-        : { trips: [] }
+    const stray = atlas.strays.find((s) => path === `/mock-api/v1/events/${s.eventId}`)
+    const answer = stray
+      ? {
+          eventId: stray.eventId,
+          tripId: null,
+          type: stray.type,
+          text: wholeTexts.get(stray.eventId) ?? stray.text,
+          edited: false,
+          deleted: false,
+        }
+      : { trips: [] }
     return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(answer) })
   })
   return sent
@@ -143,6 +160,45 @@ test('the owner edits a long stray from the homepage, starting from its whole te
       tripId: null,
       text: edited,
       meta: { targetEventId: NOTE.eventId },
+    })
+  }
+})
+
+test('the owner edits a caption from its map popup, which shows the new caption in place', async ({
+  page,
+  browserName,
+}) => {
+  expect(PHOTO_CAPTION.length).toBeGreaterThan(200)
+  const sent = await mockSiteAndApi(page, { photoCaption: PHOTO_CAPTION })
+  await page.goto(OWNER_URL)
+
+  const popup = await openPhotoPopup(page)
+  await expect(popup.locator('.atlas-popup-text')).toHaveText(PHOTO_CAPTION.slice(0, 200))
+  const edit = popup.getByRole('button', { name: 'Edit caption' })
+  await edit.click()
+  const dialog = page.getByRole('dialog', { name: 'Edit caption' })
+  const field = dialog.getByRole('textbox', { name: 'Caption' })
+  await expect(field).toHaveValue(PHOTO_CAPTION)
+
+  const edited = 'Bridge errand. The fog lifted at noon.'
+  await field.fill(edited)
+  await dialog.getByRole('button', { name: 'Save' }).click()
+  await expect(dialog).toHaveCount(0)
+
+  // The open popup takes the new caption, and keeps its buttons, focus and place in the map.
+  await expect(popup.locator('.atlas-popup-text')).toHaveText(edited)
+  await expect(popup.locator('.atlas-popup-thumb')).toHaveAttribute('alt', edited)
+  await expect(popup.getByRole('status')).toHaveText('Saved. The public homepage shows it within two minutes.')
+  await expect(edit).toBeFocused()
+  await expect.poll(() => inMap(page, popup)).toBe(true)
+  await expect(rowOf(page, edited)).toBeVisible()
+  expect(sent).toHaveLength(1)
+  if (readsEnvelopes(browserName)) {
+    expect(sent[0]!.envelope).toMatchObject({
+      type: 'event_edit',
+      tripId: null,
+      text: edited,
+      meta: { targetEventId: PHOTO.eventId },
     })
   }
 })
