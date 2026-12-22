@@ -1,6 +1,7 @@
 import { describe, expect, it, beforeAll } from 'vitest'
 import { Match, Template } from 'aws-cdk-lib/assertions'
 import { makeApp, type WosApp } from '../lib/app.js'
+import { SECURITY_HEADERS } from '../../web/src/securityHeaders.js'
 
 let wos: WosApp
 let templates: Record<string, Template>
@@ -810,6 +811,55 @@ describe('path-style trip deep links (/trips/<id>/ serves the viewer shell)', ()
     expect(fns).toHaveLength(1)
     expect(fns[0]!.Properties.FunctionCode).toContain('/index.html')
     expect(fns[0]!.Properties.FunctionConfig.Runtime).toBe('cloudfront-js-2.0')
+  })
+})
+
+describe('security headers (web/src/securityHeaders.ts)', () => {
+  const policies = () => templates.web!.findResources('AWS::CloudFront::ResponseHeadersPolicy')
+
+  it('CloudFront sends the headers that vite preview sends, and no others', () => {
+    expect(Object.keys(policies())).toHaveLength(1)
+    const config = Object.values(policies())[0]!.Properties.ResponseHeadersPolicyConfig
+    expect(Object.keys(config).sort()).toEqual(['Comment', 'Name', 'SecurityHeadersConfig'])
+    const {
+      ContentSecurityPolicy: csp,
+      StrictTransportSecurity: hsts,
+      ContentTypeOptions: nosniff,
+      ReferrerPolicy: referrer,
+      ...others
+    } = config.SecurityHeadersConfig
+    expect(others).toEqual({})
+    // the policy's value replaces any such header an object in the bucket carries
+    for (const header of [csp, hsts, nosniff, referrer]) expect(header.Override).toBe(true)
+    expect(hsts.IncludeSubdomains).toBeUndefined()
+    expect(hsts.Preload).toBeUndefined()
+    expect({
+      'Content-Security-Policy': csp.ContentSecurityPolicy,
+      'Strict-Transport-Security': `max-age=${hsts.AccessControlMaxAgeSec}`,
+      'X-Content-Type-Options': 'nosniff',
+      'Referrer-Policy': referrer.ReferrerPolicy,
+    }).toEqual(SECURITY_HEADERS)
+  })
+
+  it('every behavior that serves the bucket sends them, and /mcp does not', () => {
+    const dist = Object.values(templates.web!.findResources('AWS::CloudFront::Distribution'))[0]!
+    const config = dist.Properties.DistributionConfig
+    const policy = { Ref: Object.keys(policies())[0] }
+    expect(config.DefaultCacheBehavior.ResponseHeadersPolicyId).toEqual(policy)
+    const byPattern = Object.fromEntries(
+      config.CacheBehaviors.map((b: { PathPattern: string; ResponseHeadersPolicyId?: unknown }) => [
+        b.PathPattern,
+        b.ResponseHeadersPolicyId,
+      ]),
+    )
+    expect(byPattern).toEqual({
+      'mcp*': undefined,
+      '*/live.json': policy,
+      '*/data.json': policy,
+      'trips/index.json': policy,
+      'trips/*/': policy,
+      'trips/*': policy,
+    })
   })
 })
 

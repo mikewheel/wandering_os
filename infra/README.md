@@ -20,7 +20,7 @@ AWS CDK (TypeScript) code for everything Wandering OS runs in AWS: ten CloudForm
 | [WosBusStack](docs/wos-bus-stack.md) | Kafka credentials, dead-letter queue, archiver | Core |
 | [WosGraphStack](docs/wos-graph-stack.md) | Graph credentials (or a Neptune cluster), graph-writer | Core, Bus |
 | [WosMcpStack](docs/wos-mcp-stack.md) | MCP server for AI clients | Core, Graph |
-| [WosWebStack](docs/wos-web-stack.md) | CloudFront, site bucket, WAF, publisher, live-publisher and its one-minute schedule | Dns, Core, Bus, Graph, Mcp |
+| [WosWebStack](docs/wos-web-stack.md) | CloudFront with the site's security headers, site bucket, WAF, publisher, live-publisher and its one-minute schedule | Dns, Core, Bus, Graph, Mcp |
 | [WosApiStack](docs/wos-api-stack.md) | HTTP API the phone calls | Dns, Core, Bus, Web |
 | [WosBotStack](docs/wos-bot-stack.md) | `@bot` responder | Core, Bus, Graph, Api |
 | [WosFlinkStack](docs/wos-flink-stack.md) | Managed Flink application | Core, Bus |
