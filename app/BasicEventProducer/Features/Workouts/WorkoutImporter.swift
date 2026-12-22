@@ -17,6 +17,8 @@ import Observation
 ///   read, for up to 24 hours. Routes are read while their own switch is on,
 ///   and only for workouts still on the phone. `WorkoutRoutePlan` picks the
 ///   points, with the privacy zones as they are at that moment.
+/// - An import runs when the app becomes active, on "Import now", and when
+///   Health reports a new workout, which can wake the app in the background.
 /// - Imports run one at a time, in the order they were asked for.
 @MainActor
 @Observable
@@ -60,6 +62,7 @@ final class WorkoutImporter {
     func setEnabled(_ on: Bool) async {
         guard on else {
             settings.importWorkouts = false
+            source.stopObserving()
             return
         }
         guard !settings.importWorkouts, !isRequestingAccess else { return }
@@ -77,7 +80,19 @@ final class WorkoutImporter {
         }
         defaults.set(trips.activeTrip?.startedAt ?? now(), forKey: Key.since)
         settings.importWorkouts = true
+        startObserving()
         await importNew()
+    }
+
+    /// Imports each time Health gains a workout, with the app in the
+    /// background too. Called at launch; does nothing while the switch is off.
+    func startObserving() {
+        guard settings.importWorkouts, source.isAvailable else { return }
+        source.observe { [weak self] in
+            guard let self else { return }
+            // Background time from iOS, so the new workout can also be sent.
+            await producer.startSend("Workout import") { await self.importNew() }.value
+        }
     }
 
     /// Turns the import of routes on or off. Turning it on, which needs the
@@ -235,6 +250,7 @@ final class WorkoutImporter {
         case .accessUnavailable(let reason):
             settings.importWorkouts = false
             settings.importWorkoutRoutes = false
+            source.stopObserving()
             lastSummary = "Health access is unavailable. \(reason)"
         case .locked:
             lastSummary = "Health data is locked until the phone is unlocked"

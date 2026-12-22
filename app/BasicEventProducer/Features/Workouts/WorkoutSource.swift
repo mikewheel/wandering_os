@@ -18,6 +18,11 @@ protocol WorkoutSource: AnyObject {
     /// The points of a workout's route: nil while Health holds no route for
     /// it, empty when the workout is no longer in Health.
     func route(ofWorkout workout: UUID) async throws -> [CLLocation]?
+    /// Calls `onChange` each time Health gains a workout, with the app in the
+    /// background too, until `stopObserving`. Health waits for `onChange` to
+    /// return before it counts the change as delivered.
+    func observe(_ onChange: @escaping @MainActor @Sendable () async -> Void)
+    func stopObserving()
 }
 
 /// The result of one read.

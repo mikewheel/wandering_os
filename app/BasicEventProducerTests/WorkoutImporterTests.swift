@@ -39,6 +39,23 @@ final class FakeWorkoutSource: WorkoutSource {
         if let routeError { throw routeError }
         return routes[workout]
     }
+
+    private var onChange: (@MainActor @Sendable () async -> Void)?
+    var isObserving: Bool { onChange != nil }
+
+    func observe(_ onChange: @escaping @MainActor @Sendable () async -> Void) {
+        self.onChange = onChange
+    }
+
+    func stopObserving() {
+        onChange = nil
+    }
+
+    /// What HealthKit does when a workout is saved: calls the observer and
+    /// waits for it to finish.
+    func workoutSaved() async {
+        await onChange?()
+    }
 }
 
 /// Importing workouts through a fake source: what is stored and sent, what
@@ -326,6 +343,43 @@ final class WorkoutImporterTests: XCTestCase {
 
         XCTAssertEqual(source.reads.map(\.anchor), [nil, Data("first".utf8), Data("second".utf8)],
                        "the second read starts from where the first ended")
+    }
+
+    // MARK: Background delivery
+
+    func testAWorkoutSavedToHealthIsImportedWithoutOpeningTheApp() async {
+        trips.startTrip(named: "Kyoto", at: now.addingTimeInterval(-7_200))
+        await importer.setEnabled(true)
+        XCTAssertTrue(source.isObserving)
+
+        let run = workout(startingAgo: 1_800)
+        queue([run])
+        await source.workoutSaved()
+
+        XCTAssertEqual(workoutEvents.map(\.id), [WorkoutIdentity.eventId(forWorkout: run.uuid)])
+        XCTAssertEqual(requests.map { $0["type"] as? String }, ["workout"], "sent before the observer returns")
+    }
+
+    func testObservingRunsWhileTheSwitchIsOn() async {
+        importer.startObserving()
+        XCTAssertFalse(source.isObserving, "not at a launch with the switch off")
+
+        await importer.setEnabled(true)
+        XCTAssertTrue(source.isObserving)
+        await importer.setEnabled(false)
+        XCTAssertFalse(source.isObserving)
+
+        settings.importWorkouts = true
+        importer.startObserving()
+        XCTAssertTrue(source.isObserving, "at a launch with the switch on")
+    }
+
+    func testLosingAccessToHealthStopsObserving() async {
+        await importer.setEnabled(true)
+        source.batches = [.failure(WorkoutSourceError.accessUnavailable("Not authorized"))]
+        await source.workoutSaved()
+        XCTAssertFalse(settings.importWorkouts)
+        XCTAssertFalse(source.isObserving)
     }
 
     // MARK: Routes

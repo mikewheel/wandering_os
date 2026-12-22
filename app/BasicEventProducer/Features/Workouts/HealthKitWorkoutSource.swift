@@ -10,6 +10,7 @@ import HealthKit
 @MainActor
 final class HealthKitWorkoutSource: WorkoutSource {
     private lazy var store = HKHealthStore()
+    private var observer: HKObserverQuery?
 
     var isAvailable: Bool { HKHealthStore.isHealthDataAvailable() }
 
@@ -54,6 +55,38 @@ final class HealthKitWorkoutSource: WorkoutSource {
         } catch {
             throw Self.translate(error)
         }
+    }
+
+    // MARK: Background delivery
+
+    /// An observer query on workouts, with background delivery: HealthKit
+    /// wakes the app for a new workout, also from the background, once the
+    /// phone is unlocked. The query has to be running from launch for that.
+    /// After three handlers that do not call their completion HealthKit
+    /// stops waking the app, so each handler calls it, after `onChange`.
+    func observe(_ onChange: @escaping @MainActor @Sendable () async -> Void) {
+        guard observer == nil else { return }
+        let workouts = HKObjectType.workoutType()
+        let query = HKObserverQuery(sampleType: workouts, predicate: nil) { @Sendable _, completion, error in
+            guard error == nil else { return completion() }
+            Task { @MainActor in
+                await onChange()
+                completion()
+            }
+        }
+        store.execute(query)
+        observer = query
+        Task { [store] in
+            // The simulator has no background delivery; the query still runs in the foreground.
+            try? await store.enableBackgroundDelivery(for: workouts, frequency: .immediate)
+        }
+    }
+
+    func stopObserving() {
+        guard let observer else { return }
+        store.stop(observer)
+        self.observer = nil
+        Task { [store] in try? await store.disableBackgroundDelivery(for: HKObjectType.workoutType()) }
     }
 
     // MARK: Plain values

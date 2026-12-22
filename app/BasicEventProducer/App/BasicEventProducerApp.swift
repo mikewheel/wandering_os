@@ -49,6 +49,8 @@ struct BasicEventProducerApp: App {
         }
         let workouts = WorkoutImporter(settings: settings, trips: trips, store: store, producer: producer,
                                        source: HealthKitWorkoutSource(), zones: zones)
+        // HealthKit wakes the app for a new workout only while this runs from launch.
+        workouts.startObserving()
 
         self.container = container
         self.connectivity = connectivity
