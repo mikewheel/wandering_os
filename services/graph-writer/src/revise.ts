@@ -22,6 +22,7 @@ interface DeleteOutcome {
   refused?: boolean
   type?: CanonicalType
   recomputed?: RecomputedTrip
+  staysRemoved?: number
 }
 
 interface ChainEnd {
@@ -42,7 +43,7 @@ export async function applyRevision(
   revision: EventRevision,
   ports: WriterPorts,
 ): Promise<void> {
-  if (revision.deleted && (await deleteTarget(env.tripId, targetEventId, ports))) return
+  if (revision.deleted && (await deleteTarget(env.tripId, targetEventId, revision, ports))) return
   if (revision.text !== undefined) {
     await editTarget(env.tripId, targetEventId, revision.text, ports)
   }
@@ -90,18 +91,32 @@ async function editTarget(
   if (type === 'trip_summary') await ports.ledger.updateTripState({ tripId, summary: text })
 }
 
-/** Returns false when the target's type cannot be deleted. */
+/**
+ * Returns false when the target's type cannot be deleted. A target with
+ * coordinates takes the stays around it along (shared/src/stays.ts). Its
+ * capture time goes to the ledger before any stay is looked for: a stay stored
+ * at the same moment by the derived-topic trigger then reads the time after
+ * its own commit, so one side or the other removes it.
+ */
 async function deleteTarget(
   tripId: string | null,
   eventId: string,
+  revision: EventRevision,
   ports: WriterPorts,
 ): Promise<boolean> {
   const outcome = await ports.graph.transaction(async (run): Promise<DeleteOutcome> => {
     const target = await findTarget(run, tripId, eventId)
     const type = target?.type
     if (type !== undefined && !canDelete(type)) return { refused: true }
+    // A redelivered delete finds the node gone and the time already stored.
+    let fixT = revision.fixT
+    if (target && target.lat !== null && target.lon !== null) {
+      await ports.revisions.recordDeletedFix(tripId, eventId, target.t)
+      fixT = target.t
+    }
     if (tripId === null) {
       if (type !== undefined) await removeNode(run, eventId)
+      if (fixT !== undefined) await removeStaysAround(run, null, fixT)
       return {}
     }
     if (target) {
@@ -110,16 +125,54 @@ async function deleteTarget(
       await removeEmptyDay(run, eventId)
       await removeNode(run, eventId)
     }
+    const staysRemoved = fixT === undefined ? 0 : await removeStaysAround(run, tripId, fixT)
     // Recomputed even when the node is already gone: a crash after the graph
     // transaction leaves the ledger pointing to a node that no longer exists.
-    return { recomputed: await recomputeTrip(run, tripId), type }
+    return { recomputed: await recomputeTrip(run, tripId), type, staysRemoved }
   })
   if (outcome.refused) return false
   if (tripId !== null) {
     if (outcome.recomputed) await ports.ledger.replaceRecomputed(tripId, outcome.recomputed)
     if (outcome.type) await ports.ledger.incrementTripCount(tripId, labelForType(outcome.type), -1)
+    if (outcome.staysRemoved) await ports.ledger.incrementTripCount(tripId, 'Stay', -outcome.staysRemoved)
   }
   return true
+}
+
+/** Where a stay ends: its exact end, or its start plus its rounded duration for a stay stored without one. */
+const STAY_END = 's.t + coalesce(s.durationMin, 0) * 60000'
+
+/**
+ * Remove the stays whose window holds `t`, the capture time of a deleted event
+ * that had coordinates: those of the trip, or the untripped ones when tripId
+ * is null. Returns how many were removed.
+ */
+export async function removeStaysAround(run: RunFn, tripId: string | null, t: number): Promise<number> {
+  const rows = await run(
+    tripId === null
+      ? `MATCH (s:Stay) WHERE s.t <= $t AND coalesce(s.endT, ${STAY_END}) >= $t
+         OPTIONAL MATCH (trip:Trip)-[:INCLUDES]->(s)
+         WITH s, trip WHERE trip IS NULL
+         RETURN s.eventId AS eventId`
+      : `MATCH (:Trip {tripId:$tripId})-[:INCLUDES]->(s:Stay)
+         WHERE s.t <= $t AND coalesce(s.endT, ${STAY_END}) >= $t
+         RETURN s.eventId AS eventId`,
+    { tripId, t },
+  )
+  for (const row of rows) await removeStayNode(run, row.eventId as string)
+  return rows.length
+}
+
+/** Remove one stay, and its day when nothing else is on it. Returns how many were removed: 0 or 1. */
+export async function removeStay(run: RunFn, eventId: string): Promise<number> {
+  const rows = await run(`MATCH (s:Stay {eventId:$eventId}) RETURN s.eventId AS eventId`, { eventId })
+  for (const row of rows) await removeStayNode(run, row.eventId as string)
+  return rows.length
+}
+
+async function removeStayNode(run: RunFn, eventId: string): Promise<void> {
+  await removeEmptyDay(run, eventId)
+  await removeNode(run, eventId)
 }
 
 const removeNode = (run: RunFn, eventId: string) =>
