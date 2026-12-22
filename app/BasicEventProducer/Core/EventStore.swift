@@ -32,6 +32,9 @@ final class EventStore {
     /// stored, it is returned unchanged: inserting it again would make
     /// SwiftData overwrite the stored one, and a sent event would go back to
     /// pending.
+    ///
+    /// `capturedHere` is false for an event another device recorded, which
+    /// then carries no device context.
     @discardableResult
     func create(id: UUID? = nil,
                 type: EventType,
@@ -41,6 +44,7 @@ final class EventStore {
                 streamSessionId: UUID? = nil,
                 tzOffsetMin: Int? = nil,
                 trip: TripStamp = .active,
+                capturedHere: Bool = true,
                 blob: (data: Data, mimeType: String, fileExtension: String)? = nil) -> Event {
         if let id, let stored = event(withId: id) { return stored }
         var blobFilename: String?
@@ -53,6 +57,7 @@ final class EventStore {
         }
         let event = insert(id: id ?? UUID(), type: type, createdAt: createdAt, text: text, metadata: metadata,
                            streamSessionId: streamSessionId, tzOffsetMin: tzOffsetMin, trip: trip,
+                           capturedHere: capturedHere,
                            blobFilename: blobFilename, blobMIME: blobMIME, blobBytes: blobBytes)
         save()
         return event
@@ -83,11 +88,14 @@ final class EventStore {
 
     private func insert(id: UUID = UUID(), type: EventType, createdAt: Date, text: String?,
                         metadata: [String: JSONValue]?, streamSessionId: UUID? = nil,
-                        tzOffsetMin: Int? = nil, trip: TripStamp = .active,
+                        tzOffsetMin: Int? = nil, trip: TripStamp = .active, capturedHere: Bool = true,
                         blobFilename: String? = nil, blobMIME: String? = nil, blobBytes: Int? = nil) -> Event {
         var meta = metadata ?? [:]
-        // An edit or deletion is not a capture, so the phone's state says nothing about it.
-        if settings.attachDeviceContext, !type.isRevision { meta["device"] = .object(DeviceContext.snapshot()) }
+        // The phone's state describes a capture made on it now. An edit or
+        // deletion is not a capture, and another device's record was captured there.
+        if settings.attachDeviceContext, capturedHere, !type.isRevision {
+            meta["device"] = .object(DeviceContext.snapshot())
+        }
         let tripId: UUID? = switch trip {
         case .active: trips.activeTrip?.id
         case .fixed(let id): id

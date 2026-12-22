@@ -2,7 +2,8 @@ import XCTest
 @testable import BasicEventProducer
 
 /// Events made from another source's records: a given id, kept on a second
-/// create with that id.
+/// create with that id, and no phone state for an event another device
+/// recorded.
 @MainActor
 final class EventStoreImportTests: XCTestCase {
     private var fixture: StoreFixture!
@@ -45,5 +46,17 @@ final class EventStoreImportTests: XCTestCase {
         let second = store.create(type: .note, text: "Two")
         XCTAssertNotEqual(first.id, second.id)
         XCTAssertEqual(fixture.allEvents.count, 2)
+    }
+
+    // MARK: Device context
+
+    func testAnEventAnotherDeviceRecordedCarriesNoDeviceBlock() {
+        XCTAssertTrue(fixture.settings.attachDeviceContext)
+        let captured = store.create(type: .locationStream, metadata: ["latitude": .double(35.6)])
+        let recorded = store.create(type: .locationStream, metadata: ["latitude": .double(35.6)],
+                                    capturedHere: false)
+
+        XCTAssertNotNil(captured.metadata["device"])
+        XCTAssertEqual(recorded.metadata, ["latitude": .double(35.6)])
     }
 }
