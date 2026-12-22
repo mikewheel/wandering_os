@@ -112,6 +112,34 @@ describe('trip_delete on the live path', () => {
     expect(left).toEqual([[]])
   })
 
+  it("removes the trip's voice notes and videos with the page, posters included", async () => {
+    const voiceNote = makeEnvelope({
+      eventId: eid(5), type: 'audio', tripId: TRIP, text: 'Sound of rain', createdAt: at(140),
+      meta: { s3Key: 'assets/rain.m4a' },
+    })
+    const video = makeEnvelope({
+      eventId: eid(6), type: 'video', tripId: TRIP, text: 'Ferry leaving', createdAt: at(150),
+      meta: { s3Key: 'assets/ferry.mp4', mime: 'video/mp4' },
+    })
+    const world = fakeWorld({ store: [...seed(), voiceNote, video, ...seed(OTHER, 100)] })
+    const handler = createLivePublisherHandler(world.deps)
+    await handler(esmEvent([{ value: video }, { value: seed(OTHER, 100)[3]! }]))
+    expect(tripFiles(world).filter((key) => key.includes('/assets/')).sort()).toEqual([
+      `trips/${TRIP}/assets/${eid(5)}.m4a`,
+      `trips/${TRIP}/assets/${eid(6)}.jpg`,
+      `trips/${TRIP}/assets/${eid(6)}.mp4`,
+      `trips/${TRIP}/assets/${eid(6)}.thumb.jpg`,
+    ])
+    deleteInLedgerAndGraph(world)
+
+    await handler(esmEvent([{ value: deletion() }]))
+
+    expect(tripFiles(world)).toEqual([])
+    expect(world.writer.files.has(`trips/${OTHER}/data.json`)).toBe(true)
+    // one wildcard path covers every file of the trip
+    expect(world.invalidations).toEqual([wildcard])
+  })
+
   it('later records of the trip write nothing', async () => {
     const world = fakeWorld({ store: [...seed(), ...seed(OTHER, 100)] })
     const handler = await published(world)
