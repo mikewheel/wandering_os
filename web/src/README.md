@@ -37,6 +37,7 @@ The hook reaches the map through the two-method interface in [lib/mapPort.ts](li
 | Component | Use |
 |---|---|
 | [components/Dialog.tsx](components/Dialog.tsx) | The shell of a modal: a backdrop and a titled panel. Give it a `role` (`dialog` or `alertdialog`), a `title` and the content. |
+| [components/ConfirmDialog.tsx](components/ConfirmDialog.tsx) | A confirmation on that shell: one paragraph, a confirm button and Cancel. `onConfirm` returns a promise; the dialog shows a busy label while it is pending and the error if it rejects. |
 
 What the shell does:
 
