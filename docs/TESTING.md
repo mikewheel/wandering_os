@@ -28,7 +28,7 @@ Suites that need a missing tool are skipped, so check the skipped count before t
 
 | Tool | Suites |
 |---|---|
-| Docker | Neo4j: `services/shared`, `graph-writer`, `mcp`, `publisher`. Redpanda: `services/shared`. DynamoDB Local: `services/api`, `services/live-publisher`, `services/shared`. The first run pulls images and can take several minutes. |
+| Docker | Neo4j: `services/shared`, `graph-writer`, `mcp`, `publisher`. Redpanda: `services/shared`. DynamoDB Local: `services/api`, `services/live-publisher`, `services/mcp`, `services/shared`. The first run pulls images and can take several minutes. |
 | `exiftool` (`brew install exiftool`) | `services/publisher/test/assets.exif.test.ts`, `services/publisher/test/media.exif.test.ts`, `tools/test/import-photos.exif.test.ts` |
 
 To run the `graph-writer`, `mcp` and `publisher` suites against your own Neo4j, set `WOS_GRAPH_URI`, `WOS_GRAPH_USER` and `WOS_GRAPH_PASSWORD`. They write trips whose ids start with `test-` and delete them afterwards.
@@ -81,12 +81,21 @@ The same suites check that an unparseable record throws, so Lambda retries it an
 | [mcp/test/scrub.test.ts](../services/mcp/test/scrub.test.ts) | Zones and device metadata are removed from query results, including coordinates returned under another name |
 | [mcp/test/cypher-guard.test.ts](../services/mcp/test/cypher-guard.test.ts) | Custom queries are read-only, with a row limit and a timeout |
 | [mcp/test/server-hidden.test.ts](../services/mcp/test/server-hidden.test.ts) | A hidden trip looks the same as one that does not exist |
+| [mcp/test/server-deleted.test.ts](../services/mcp/test/server-deleted.test.ts) | A deleted trip looks the same as one that does not exist on every tier, while the graph still holds it and after |
 | [publisher/test/scrub.test.ts](../services/publisher/test/scrub.test.ts) | Zones apply to routes, stays and events on trip pages |
 | [publisher/test/assets.exif.test.ts](../services/publisher/test/assets.exif.test.ts) | GPS and device tags added to a photo are gone after publishing |
 | [publisher/test/media.exif.test.ts](../services/publisher/test/media.exif.test.ts) | Place, device and date tags added to a voice note or video, and an iPhone clip's timed location track, are gone after publishing, as is the GPS of cover art used as a poster |
 | [responder/test/respond.test.ts](../services/responder/test/respond.test.ts) | Coordinates inside a zone never reach the model |
 | [ZoneFilterTests.swift](../app/BasicEventProducerTests/ZoneFilterTests.swift), [PolygonZoneTests.swift](../app/BasicEventProducerTests/PolygonZoneTests.swift), [ZoneSyncTests.swift](../app/BasicEventProducerTests/ZoneSyncTests.swift) | Fixes in a zone are discarded on the phone, except in zones with a decoy the server has had for two minutes |
 | [ZoneGeometryTests.swift](../app/BasicEventProducerTests/ZoneGeometryTests.swift), [PrivacyZoneEditorTests.swift](../app/BasicEventProducerTests/PrivacyZoneEditorTests.swift), [shared/test/zones.test.ts](../services/shared/test/zones.test.ts) | The editor saves only shapes and decoys that pass the app's rules, and the server accepts the zone it writes |
+
+### A deleted trip stays deleted
+
+| Test | Checks |
+|---|---|
+| [graph-writer/test/trip-delete.int.test.ts](../services/graph-writer/test/trip-delete.int.test.ts) | The trip leaves the graph in transactions of at most 1,000 nodes, and the redelivery after a crash between them removes the rest. Later events and stays, including a stay that commits during the delete, leave nothing behind. A replay with the graph or the ledger lost ends without the trip |
+| [live-publisher/test/trip-delete.test.ts](../services/live-publisher/test/trip-delete.test.ts) | The page and its CloudFront copies go at once, inside the debounce window too, and neither a later record nor a pending rebuild brings them back |
+| [tools/test/replay.test.ts](../tools/test/replay.test.ts) | A replay writes the tombstone of every archived `trip_delete` before it sends anything and leaves out the other events of deleted trips |
 
 ### Large attachments reach the right event
 

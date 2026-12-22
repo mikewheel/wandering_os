@@ -85,7 +85,7 @@ The handler checks that the target's type allows the change, files the event und
 
 ### Deleting a trip
 
-`trip_delete` removes a whole trip from the graph, the published pages, the homepage atlas and the MCP server. It is an event, so it goes alone or in an `events` batch, waits in the app's outbox like any other, and is archived and replayed:
+`trip_delete` removes a whole trip from the graph, the published pages, the homepage atlas and the MCP server. It is an event, so it goes alone or in an `events` batch and is archived and replayed:
 
 ```json
 { "schema": 1, "eventId": "3f9a…", "type": "trip_delete", "createdAt": "2026-07-09T10:00:00Z", "tzOffsetMin": null,
@@ -97,7 +97,7 @@ Before the event goes to Kafka, the handler sets the tombstone `deletedAt` on th
 | Request | Response |
 |---|---|
 | No `tripId`, any `text`, a non-empty `meta`, or a file | `400` with the reason |
-| A trip the ledger has not seen, or a trip that is still live | `202`. The clients do not offer the action for a live trip |
+| A trip the ledger has not seen, or a trip that is still live | `202`. Keeping a live trip from being deleted is left to the clients |
 | A repeat | `202` with `duplicate: true` |
 
 - Events of the trip that arrive later are accepted and archived, and every consumer ignores them. A late `trip_start` leaves the trip inactive.

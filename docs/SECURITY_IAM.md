@@ -157,7 +157,7 @@ Friends and anonymous visitors never receive:
 - coordinates inside a privacy zone
 - device metadata
 - the original video and audio files, which can carry GPS data. Trip pages play a copy of each voice note without its metadata
-- hidden trips, which look the same as trips that do not exist
+- hidden and deleted trips, which look the same as trips that do not exist
 
 [DATA_MODEL.md](DATA_MODEL.md#privacy) shows where each rule is enforced.
 
@@ -165,7 +165,7 @@ Friends and anonymous visitors never receive:
 
 | Threat | Protection | Remaining risk |
 |---|---|---|
-| Stolen phone | Revoke the token by label; access ends within five minutes | Until then the holder can post events, read the inbox, and read or change privacy zones, including where they are |
+| Stolen phone | Revoke the token by label; access ends within five minutes | Until then the holder can post events, read the inbox, and read or change privacy zones, including where they are. A `trip_delete` from the holder takes a trip off every surface; the archive keeps it, and [UNPUBLISH_PLAN.md](UNPUBLISH_PLAN.md#deleting-and-erasing-a-trip) has the restore |
 | Leaked friend token | Read-only, filtered, revocable, and labelled in logs | None beyond the public tier, which has the same access |
 | Leaked Confluent key | Held in Secrets Manager and readable by few roles | The holder skips token checks: they can write events that every consumer trusts, and read retained ones. Kafka is reached over the public internet, so the key is its only protection. |
 | Hostile MCP client | Write clauses are rejected by a filter and by the database's read transaction. `LIMIT 200` is added, queries stop after 10 seconds, and results are filtered. | The client can read everything public, and use Lambda and AuraDB capacity within the WAF limit |

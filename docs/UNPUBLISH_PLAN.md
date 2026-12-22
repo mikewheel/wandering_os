@@ -21,7 +21,7 @@ first web write, so an unpublish issued mid-publish wins; and MCP's
 identifying values, closing projections that never return the tripId. The
 normative behavior lives in PRD §5.6/§7.3/§9.2–9.3.
 
-## The trap: you cannot "delete" a trip
+## The trap: deleting a trip's data directly
 
 The obvious design — delete the S3 objects, delete the graph node, delete the
 ledger rows — collides head-on with two invariants (see `CLAUDE.md`):
@@ -42,6 +42,15 @@ event and must not live only on a replayable surface. It belongs in a durable
 overlay *outside the event stream* — precisely where privacy zones already live
 (a server-side DynamoDB copy that survives replay and applies retroactively,
 PRD §4.6). Unpublish is "privacy zones, but for the whole trip."
+
+Removing a trip for good goes through the event stream instead, which avoids
+both collisions. The `trip_delete` event (PRD §3.2) is archived like any other
+event. Its tombstone, `deletedAt` on `TRIP#<id>/STATE`, is written with
+`visibility: hidden`, so every guard below applies to a deleted trip too. The
+graph-writer removes the trip from the graph. `just replay` writes the
+tombstone of every archived `trip_delete` before it sends anything and leaves
+out the other events of a deleted trip, so a rebuild cannot recreate it. The
+archive keeps the trip's events and originals.
 
 ## The model
 
@@ -154,14 +163,38 @@ replay` rebuilds the graph from the archive and the hidden trips **stay hidden**
 identical reasoning to privacy zones surviving replay. Nothing about the takedown
 depends on mutating the archive or the graph, so both invariants hold.
 
-## Hard delete is a separate, deliberate thing (out of scope)
+## Deleting and erasing a trip
 
-If the owner ever needs to truly *erase* a trip (a real right-to-be-forgotten
-ask, not "hide it"), that is a break-glass CLI — e.g. `just purge-trip <id>` —
-that scrubs the S3 archive, assets, graph, and ledger together and **knowingly
-breaks replay determinism for that trip**. It stays laptop-only, guarded, and off
-the normal product path. Do not fold destructive erase into the phone button;
-conflating "hide" and "destroy" is how accidents happen.
+`trip_delete` removes a trip from the graph, the pages, the atlas and MCP, and
+the API offers no way back: publishing a deleted trip answers `410 this trip
+was deleted`. The archive, the uploaded originals and the ledger rows stay, so
+the owner can restore a trip by hand:
+
+1. Delete the trip's archived `trip_delete` objects from the archive bucket.
+   The ledger row `EV#<eventId>/META` of each names its key as `s3EventKey`.
+2. Remove `deletedAt` from the ledger row `TRIP#<id>/STATE`.
+3. Run `just replay --trip <id> --reset`, which rebuilds the trip in the graph.
+   As in a graph rebuild, stays come back only if Flink runs during the
+   replay ([GETTING_STARTED.md](GETTING_STARTED.md) §18.4).
+4. Send `POST /v1/trips/<id>/publish`, which clears `visibility: hidden` and
+   publishes the page.
+
+The live-publisher clears a deleted trip from CloudFront with the caller
+reference `trip-delete-<id>`. A second delete of a restored trip reuses that
+reference, and CloudFront answers with the first invalidation instead of
+making a new one. After such a delete, invalidate the trip by hand, with the
+`DistributionId` output of `WosWebStack`:
+
+```bash
+aws cloudfront create-invalidation --distribution-id <DistributionId> --paths '/trips/<id>/*'
+```
+
+Erasing a trip (a real right-to-be-forgotten ask) is a different act: a
+break-glass CLI, sketched here as `just purge-trip <id>`, that scrubs the S3
+archive, assets, graph, and ledger together and **knowingly breaks replay
+determinism for that trip**. It stays laptop-only, guarded, and off the normal
+product path. Do not fold destructive erase into the phone button; conflating
+"hide" and "destroy" is how accidents happen.
 
 ## Tests (TDD — failing test first, per PRD §15)
 

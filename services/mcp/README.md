@@ -144,4 +144,4 @@ Set in [infra/lib/mcp-stack.ts](../../infra/lib/mcp-stack.ts). The rate limit an
 npm test --workspace services/mcp
 ```
 
-[test/tools.int.test.ts](test/tools.int.test.ts) and [test/journey-july4.int.test.ts](test/journey-july4.int.test.ts) run against a Neo4j 5 container and need Docker or `WOS_GRAPH_URI`. [test/hiddenTrips.int.test.ts](test/hiddenTrips.int.test.ts) runs the hidden-trip scan against DynamoDB Local and needs Docker. The second sends events through the real API and graph-writer code, then queries the result with an MCP client. [src/scrub.ts](src/scrub.ts) must keep 100% branch coverage.
+[test/tools.int.test.ts](test/tools.int.test.ts) and [test/journey-july4.int.test.ts](test/journey-july4.int.test.ts) run against a Neo4j 5 container and need Docker or `WOS_GRAPH_URI`. The second sends events through the real API and graph-writer code, then queries the result with an MCP client. [test/hiddenTrips.int.test.ts](test/hiddenTrips.int.test.ts) runs the hidden-trip scan against DynamoDB Local and needs Docker. [src/scrub.ts](src/scrub.ts) must keep 100% branch coverage.

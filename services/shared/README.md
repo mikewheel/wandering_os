@@ -108,7 +108,7 @@ A client that sent a file to S3 ahead of its event names the file in one more to
 ```
 
 - It needs `tripId`. `text` is null and `meta` is empty, so it carries no device details and no file.
-- It never becomes a graph node, cannot be edited or deleted, and is never published.
+- It becomes no graph node, cannot be edited or deleted, and is left out of every page.
 - The tombstone is `deletedAt` on the trip's ledger row `TRIP#<tripId>/STATE`, written with `visibility: hidden` by `createDdbTripTombstoneStore`. The produce function writes it before the event goes to Kafka, `just replay` before it sends anything, and the graph-writer when it handles the event. The first time is kept.
 - Events of the trip that arrive afterwards are accepted and archived, and every consumer ignores them.
 - The S3 archive and the uploaded originals keep the trip. `applyRevisions` drops every event of a trip that has a `trip_delete`, and the `trip_delete` itself, so the archive alone cannot rebuild the trip. `deletedTripIds` names those trips.
@@ -254,6 +254,6 @@ Other variables read here:
 npm test --workspace services/shared
 ```
 
-`kafka.int.test.ts` starts Redpanda, `graph.test.ts` starts Neo4j 5 and `revision-store.int.test.ts` starts DynamoDB Local; all three skip without Docker. [src/envelope.ts](src/envelope.ts) must keep 100% branch coverage.
+`kafka.int.test.ts` starts Redpanda, `graph.test.ts` starts Neo4j 5, and `revision-store.int.test.ts` and `trip-tombstones.int.test.ts` start DynamoDB Local; all four skip without Docker. [src/envelope.ts](src/envelope.ts) must keep 100% branch coverage.
 
 To add an event type, follow the [add-an-event-type skill](../../.claude/skills/add-an-event-type/SKILL.md). It lists every consumer that needs a change.
