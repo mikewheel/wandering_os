@@ -1,9 +1,9 @@
 package dev.wanderingos.flink;
 
+import org.apache.flink.api.common.functions.OpenContext;
 import org.apache.flink.api.common.state.ValueState;
 import org.apache.flink.api.common.state.ValueStateDescriptor;
 import org.apache.flink.api.common.typeinfo.Types;
-import org.apache.flink.configuration.Configuration;
 import org.apache.flink.streaming.api.functions.KeyedProcessFunction;
 import org.apache.flink.util.Collector;
 
@@ -31,7 +31,7 @@ public class StayPointDetector extends KeyedProcessFunction<String, EventRecord,
     private transient ValueState<StayCluster> openCluster;
 
     @Override
-    public void open(Configuration parameters) {
+    public void open(OpenContext openContext) {
         timeline = new TripTimeline(getRuntimeContext());
         openCluster = getRuntimeContext().getState(new ValueStateDescriptor<>(
                 "open-cluster", Types.POJO(StayCluster.class)));
