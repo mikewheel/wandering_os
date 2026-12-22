@@ -12,11 +12,15 @@ import { InvokeCommand, LambdaClient } from '@aws-sdk/client-lambda'
 import { CloudFrontClient, CreateInvalidationCommand } from '@aws-sdk/client-cloudfront'
 import {
   bearerFrom,
+  canDelete,
+  canEditText,
+  createDdbRevisionStore,
   createLogger,
   isHeld,
   readTripStates,
   verifyToken,
   withheldReason,
+  type CanonicalType,
   type TokenEntry,
   type WithheldReason,
 } from '@wos/shared'
@@ -63,7 +67,23 @@ const LIST_ROUTE = 'GET /v1/trips'
 const GET_ROUTE = 'GET /v1/trips/{tripId}'
 const PUBLISH_ROUTE = 'POST /v1/trips/{tripId}/publish'
 const UNPUBLISH_ROUTE = 'DELETE /v1/trips/{tripId}'
+const EVENT_ROUTE = 'GET /v1/events/{eventId}'
 const TRIP_PATHS = new Set(['/v1/trips', '/v1/trips/{tripId}', '/v1/trips/{tripId}/publish'])
+
+/**
+ * One event as `GET /v1/events/{eventId}` gives it to the owner: what the
+ * website's editor starts from. No metadata leaves the archived envelope.
+ */
+export interface OwnerEvent {
+  eventId: string
+  tripId: string | null
+  type: CanonicalType
+  /** The newest edit's text, else the archived envelope's; null for a deleted event. */
+  text: string | null
+  /** True when `text` comes from an edit. */
+  edited: boolean
+  deleted: boolean
+}
 
 /**
  * One trip as `GET /v1/trips` and `GET /v1/trips/{tripId}` give it to the
@@ -128,6 +148,8 @@ export interface TripsDeps {
     webBucket: string
     distributionId: string
     publisherFn: string
+    /** The event archive; the function reads `events/*` only. */
+    archiveBucket: string
   }
 }
 
@@ -154,6 +176,12 @@ export interface TripsDeps {
  *   issue ONE CloudFront invalidation with the single wildcard path (free
  *   tier; per-object paths bill $0.005 each, §16.5). Retries redo the whole
  *   sweep until `takedownCompletedAt` proves it finished once.
+ * - `GET /v1/events/{eventId}` — one event's current text as an `OwnerEvent`:
+ *   the newest edit's text from the ledger's revision row, else the text of
+ *   the archived envelope. The homepage atlas keeps an excerpt of a stray's
+ *   text, so the website's editor starts from this answer. 404 for an event
+ *   without a receipt row, 409 before the archiver has stored it, 410 when
+ *   its trip was deleted.
  *
  * DELETE is a **web-visibility verb, not a trip-lifecycle verb** (owner
  * decision, 2026-07-06): hiding a live trip pulls the page but never emits
@@ -463,16 +491,66 @@ export function createTripsHandler(deps: TripsDeps) {
       .flatMap((row) => ownerTripOf(row.tripId, row) ?? [])
       .sort(newestFirst)
 
+  const revisions = createDdbRevisionStore(deps.ddb, deps.env.ledgerTable)
+
+  /**
+   * The event's receipt row, its trip's STATE row and its merged revision,
+   * all strongly consistent, so an edit saved a moment ago shows. A revision
+   * counts only where `reviseEnvelope` would apply it: a delete of a type that
+   * can be deleted, and a text edit of a type that takes text, other than a
+   * blank trip name. Otherwise the text comes from the archived envelope.
+   */
+  const readEvent = async (eventId: string): Promise<ApiResult> => {
+    const receipt = (
+      await deps.ddb.send(
+        new GetCommand({
+          TableName: deps.env.ledgerTable,
+          Key: { pk: `EV#${eventId}`, sk: 'META' },
+          ConsistentRead: true,
+        }),
+      )
+    ).Item
+    if (!receipt) return error(404, `no event ${eventId}`)
+    const type = receipt.type as CanonicalType
+    const tripId = textOf(receipt.tripId)
+    if (tripId !== null && withheldReason(await getState(tripId)) === 'deleted') {
+      return error(410, 'this trip was deleted')
+    }
+    const answer = (text: string | null, edited: boolean, deleted: boolean): ApiResult =>
+      json(200, { eventId, tripId, type, text, edited, deleted } satisfies OwnerEvent)
+
+    const revision = await revisions.get(tripId, eventId)
+    if (revision?.deleted && canDelete(type)) return answer(null, false, true)
+    const edit = revision?.text
+    if (edit !== undefined && canEditText(type) && !(type === 'trip_start' && edit.trim() === '')) {
+      return answer(edit, true, false)
+    }
+
+    const key = textOf(receipt.s3EventKey)
+    if (key === null) return error(409, 'not archived yet')
+    const stored = await deps.s3.send(
+      new GetObjectCommand({ Bucket: deps.env.archiveBucket, Key: key }),
+    )
+    const envelope = JSON.parse((await stored.Body?.transformToString()) ?? '') as { text?: unknown }
+    return answer(textOf(envelope.text), false, false)
+  }
+
   return async (event: APIGatewayProxyEventV2): Promise<ApiResult> => {
     try {
       const route = event.routeKey
       const token = verifyToken(bearerFrom(event.headers ?? {}), await deps.loadTokens())
       if (!token) return error(401, 'missing or invalid bearer token')
       if (token.role !== 'owner') {
+        if (route === EVENT_ROUTE) return error(403, 'events are owner-only')
         return error(403, route.startsWith('GET ') ? 'trips are owner-only' : 'trip publishing is owner-only')
       }
 
       if (route === LIST_ROUTE) return json(200, { trips: await listTrips() })
+      if (route === EVENT_ROUTE) {
+        const eventId = event.pathParameters?.eventId
+        // ledger keys and revision rows use the lowercase id
+        return eventId ? await readEvent(eventId.toLowerCase()) : error(404, 'no eventId in path')
+      }
       if (route !== GET_ROUTE && route !== PUBLISH_ROUTE && route !== UNPUBLISH_ROUTE) {
         return TRIP_PATHS.has(route.slice(route.indexOf(' ') + 1))
           ? error(405, 'GET to read, POST …/publish to (re)publish, DELETE to unpublish')
@@ -516,6 +594,7 @@ const defaultDeps = (): TripsDeps => {
       webBucket: process.env.WOS_WEB_BUCKET ?? '',
       distributionId: process.env.WOS_DISTRIBUTION_ID ?? '',
       publisherFn: process.env.WOS_PUBLISHER_FN ?? '',
+      archiveBucket: process.env.WOS_ARCHIVE_BUCKET ?? '',
     },
   }
   return defaults
