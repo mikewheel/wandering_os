@@ -200,6 +200,21 @@ final class TripPauseTests: XCTestCase {
         XCTAssertEqual(TripManager(defaults: defaults).activeTrip?.endedPauses, kept, "the pauses survive a relaunch")
     }
 
+    func testAMarkedPauseWithoutAResumeIsLeftToTheRecordWhateverItsStart() throws {
+        // Older builds stamped the pause marker a moment after the trip's pause.
+        let trips = TripManager(defaults: defaults)
+        let trip = trips.startTrip(named: "Kyoto", at: date(1_000))
+        trips.pauseTrip(trackingWasOn: true, at: date(2_000))
+
+        trips.keepMarkedPauses([DateInterval(start: date(2_001), end: .distantFuture)], ofTrip: trip.id)
+        XCTAssertNil(trips.activeTrip?.endedPauses, "the record holds the pause in progress")
+
+        trips.resumeTrip(at: date(3_000))
+        let resumed = try XCTUnwrap(trips.activeTrip)
+        XCTAssertEqual(resumed.endedPauses, [DateInterval(start: date(2_000), end: date(3_000))])
+        XCTAssertFalse(resumed.wasPaused(at: date(3_500)), "the pause ends when the trip resumes")
+    }
+
     // MARK: Renaming
 
     func testRenameReachesActiveAndPastTrips() {

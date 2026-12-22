@@ -301,8 +301,9 @@ that fails to answer three times.
   minutes.
 - The pause rule reads the trip's record and its `trip_pause` and `trip_resume` markers on the phone, which hold the pauses that ended before
   trip records kept them (`TripRecord.endedPauses`). Before such markers leave the phone, through "Clear sent", "Remove from phone" or "Delete
-  everywhere", `EventStore` adds their pauses to the trip's record. A build without the workout import kept no record of the pauses whose
-  markers it removed, so a route can fill those pauses.
+  everywhere", `EventStore` adds the ended pauses they mark to the trip's record. A pause marker without a resume marker is the pause in
+  progress, which the record holds already. A build without the workout import kept no record of the pauses whose markers it removed, so a
+  route can fill those pauses.
 - The routes switch shows once the workout switch is on, so the workouts added when the workout switch goes on wait for their routes as if
   routes were on. Turning either switch off cancels the routes not yet read.
 - A route's fixes share one stream session, so the Outbox shows them as one session, and they go out 20 to a request.

@@ -976,6 +976,23 @@ final class WorkoutImporterTests: XCTestCase {
         XCTAssertEqual(routeFixes(of: run).map(\.createdAt).sorted(), [points[0], points[4]].map(\.timestamp))
     }
 
+    func testRoutePointsAfterAResumeAreKeptWhenAnOlderBuildsPauseMarkerWasClearedDuringThePause() async {
+        let start = now.addingTimeInterval(-7_200)
+        trips.startTrip(named: "Kyoto", at: start)
+        // An older build stamped the pause marker a moment after the trip's pause, and "Clear sent" took it.
+        trips.pauseTrip(trackingWasOn: true, at: start + 600)
+        let marker = store.create(type: .tripPause, createdAt: start + 601)
+        marker.status = .sent
+        store.delete([marker])
+        trips.resumeTrip(at: start + 1_200)
+        let run = workout(startingAgo: 3_600)
+        source.routes[run.uuid] = route(of: run)
+
+        await importWithRoutes([run])
+
+        XCTAssertEqual(routeFixes(of: run).count, 5)
+    }
+
     func testARouteReadAfterThePhonesTrackWasDeletedLeavesThatStretchOut() async {
         trips.startTrip(named: "Kyoto", at: now.addingTimeInterval(-7_200))
         let run = workout(startingAgo: 3_600)

@@ -15,8 +15,8 @@ struct TripRecord: Codable, Equatable, Identifiable {
     /// The pauses that have ended, oldest first. A trip stored by a version
     /// without this list knows only the pause in progress, and its pause and
     /// resume markers on the phone record the rest (`wasPaused(at:marked:)`)
-    /// until they leave the phone, when their pauses join this list
-    /// (`TripManager.keepMarkedPauses`).
+    /// until they leave the phone, when the ended pauses they mark join this
+    /// list (`TripManager.keepMarkedPauses`).
     var endedPauses: [DateInterval]?
     /// The "Publish while live" switch as it stood when the trip started.
     /// Optional so trips stored by older versions still decode; they published live.
@@ -49,11 +49,14 @@ struct TripRecord: Codable, Equatable, Identifiable {
         Set((endedPauses ?? []).map(\.start) + [pausedAt].compactMap { $0 })
     }
 
-    /// Adds to `endedPauses` the pauses of `marked` that the record does not
-    /// hold, by the rule `wasPaused(at:marked:)` follows.
+    /// Adds to `endedPauses` the ended pauses of `marked` that the record
+    /// does not hold, by the rule `wasPaused(at:marked:)` follows. A marked
+    /// pause without a resume is left out whatever its start: it is the
+    /// pause in progress, which `pausedAt` holds also when an older build
+    /// stamped its marker a moment after it.
     fileprivate mutating func keep(markedPauses marked: [DateInterval]) {
         let recorded = recordedPauseStarts
-        let missing = marked.filter { !recorded.contains($0.start) }
+        let missing = marked.filter { $0.end != .distantFuture && !recorded.contains($0.start) }
         guard !missing.isEmpty else { return }
         endedPauses = ((endedPauses ?? []) + missing).sorted { $0.start < $1.start }
     }
