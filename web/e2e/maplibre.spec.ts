@@ -5,18 +5,26 @@ import { expect, test } from './harness'
  * MapLibre on both map pages, in the browser: the atlas at `/` and a trip page.
  */
 
-const PAGES: { name: string; path: string; rest: (page: Page) => Locator }[] = [
+const PAGES: { name: string; path: string; routeLayer: string; rest: (page: Page) => Locator }[] = [
   {
     name: 'atlas',
     path: '/',
+    routeLayer: 'atlas-routes-line',
     rest: (page) => page.locator('section[aria-label="Stray captures"]').getByRole('listitem').first(),
   },
   {
     name: 'trip page',
     path: '/?trip=fixtures/sf-archived',
+    routeLayer: 'wos-route-line',
     rest: (page) => page.getByTestId('event-card'),
   },
 ]
+
+/** The part of the page's MapLibre map, `window.__wos.map`, that the tests read. */
+type MapProbe = {
+  getLayer(id: string): unknown
+  queryRenderedFeatures(options: { layers: string[] }): unknown[]
+}
 
 test.beforeEach(async ({ page }) => {
   // `vite preview` answers a missing atlas/data.json with index.html. The 404
@@ -28,7 +36,24 @@ test.beforeEach(async ({ page }) => {
   )
 })
 
-for (const { name, path, rest } of PAGES) {
+for (const { name, path, routeLayer, rest } of PAGES) {
+  test(`${name}: MapLibre loads its worker file and draws the routes`, async ({ page }) => {
+    const worker = page.waitForResponse((response) =>
+      /^\/assets\/maplibre-gl-worker-[\w-]+\.js$/.test(new URL(response.url()).pathname),
+    )
+    await page.goto(path)
+
+    const answer = await worker
+    expect(answer.status()).toBe(200)
+    expect(answer.headers()['content-type']).toMatch(/javascript/)
+    // The route layer exists once the style has loaded, and it has rendered
+    // features once a worker has cut the route into tiles.
+    await page.waitForFunction((layer) => {
+      const map = (window as never as { __wos?: { map?: MapProbe } }).__wos?.map
+      return map?.getLayer(layer) !== undefined && map.queryRenderedFeatures({ layers: [layer] }).length > 0
+    }, routeLayer)
+  })
+
   test(`${name}: a browser without WebGL 2 gets a message in place of the map`, async ({ page }) => {
     const pageErrors: string[] = []
     page.on('pageerror', (error) => pageErrors.push(error.message))
