@@ -5,9 +5,10 @@
  * Follow one event through the logs. <id> is an event id, the API Gateway
  * request id of a `/v1/produce` call, or a trip id. The tool reads the event's
  * ledger row when WOS_LEDGER_TABLE is set, runs one Logs Insights query for
- * every line that names the id in the `Wos` log groups and a second for the
- * Lambda invocations those lines ran in, then prints the lines in order with
- * the delay since the event was received.
+ * every line that names the id in the `Wos` log groups, a second for the
+ * access-log lines of the API requests those lines name, and a third for the
+ * Lambda invocations they ran in, then prints the lines in order with the
+ * delay since the event was received.
  */
 import {
   CloudWatchLogsClient,
@@ -30,9 +31,11 @@ export interface TraceArgs {
 
 /** The log groups of every stack start with this. */
 export const LOG_GROUP_PREFIX = 'Wos'
+/** The HTTP API's access log group, in WosApiStack, starts with this. */
+export const ACCESS_LOG_GROUP_PREFIX = 'WosApiStack-HttpAccessLogs'
 /** Lambda log groups keep 30 days of lines. */
 export const RETENTION_DAYS = 30
-/** Most Lambda request ids one invocation query names. */
+/** Most Lambda or API request ids one invocation or access-log query names. */
 export const INVOCATIONS_PER_QUERY = 50
 
 const LEAD_MS = 10 * 60_000
@@ -106,6 +109,19 @@ export function invocationQuery(lambdaRequestIds: string[]): string {
     source,
     '| fields @timestamp, @log, @requestId, @type, @duration, @maxMemoryUsed, @initDuration, @message',
     `| filter @message like /${ids.join('|')}/ and (@type = "REPORT" or @message like "Task timed out" or @message like "Invoke Error" or @message like "Runtime exited")`,
+    '| sort @timestamp asc',
+    `| limit ${MAX_LINES}`,
+  ].join('\n')
+}
+
+/** The access-log lines of the named API Gateway requests. */
+export function accessLogQuery(apiRequestIds: string[]): string {
+  const ids = apiRequestIds.filter((id) => ID_RE.test(id))
+  if (ids.length === 0) throw new Error('no API request ids to look up')
+  return [
+    `SOURCE logGroups(namePrefix: ['${ACCESS_LOG_GROUP_PREFIX}'])`,
+    '| fields @timestamp, @log, @requestId, @message',
+    `| filter requestId in [${ids.map((id) => `"${id}"`).join(', ')}]`,
     '| sort @timestamp asc',
     `| limit ${MAX_LINES}`,
   ].join('\n')
@@ -290,6 +306,8 @@ export interface Trace {
   ledger?: LedgerRow
   lines: TraceLine[]
   invocations: Record<string, Invocation>
+  /** The lines that name the id reached the query limit, so later ones are missing. */
+  truncated?: boolean
 }
 
 /** A delay as +1.6 s, +29m02s, +13h46m or +2d05h. */
@@ -380,7 +398,7 @@ export function formatTrace(trace: Trace, nowMs: number): string[] {
     }
     out.push(text)
   }
-  if (trace.lines.length >= MAX_LINES) out.push(`note    the first ${MAX_LINES} lines; narrow the window with --since`)
+  if (trace.truncated) out.push(`note    the first ${MAX_LINES} lines; narrow the window with --since`)
   return out
 }
 
@@ -393,6 +411,41 @@ export interface TracePorts {
   print: (text: string) => void
 }
 
+const chunksOf = (ids: string[]): string[][] =>
+  Array.from({ length: Math.ceil(ids.length / INVOCATIONS_PER_QUERY) }, (_, i) =>
+    ids.slice(i * INVOCATIONS_PER_QUERY, (i + 1) * INVOCATIONS_PER_QUERY),
+  )
+
+/** Lines in time order; Logs Insights writes every time in the same form. */
+const byTime = (a: TraceLine, b: TraceLine): number => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0)
+
+/**
+ * The access-log lines of the API requests the lines name in `requestId` or
+ * `requestIds`, such as the `/v1/produce` call that sent an event. The traced
+ * id, and requests whose access-log line the first search found, are skipped.
+ */
+async function accessLines(
+  tracedId: string,
+  lines: TraceLine[],
+  ports: TracePorts,
+  startSec: number,
+  endSec: number,
+): Promise<TraceLine[]> {
+  const logged = new Set([
+    tracedId,
+    ...lines.flatMap((line) => (line.component === ACCESS_LOG_COMPONENT ? [line.fields.requestId] : [])),
+  ])
+  const named = lines.flatMap((line) => [line.fields.requestId, line.fields.requestIds].flat())
+  const ids = [
+    ...new Set(named.filter((id): id is string => typeof id === 'string' && ID_RE.test(id) && !logged.has(id))),
+  ]
+  const found: TraceLine[] = []
+  for (const chunk of chunksOf(ids)) {
+    found.push(...(await ports.runQuery(accessLogQuery(chunk), startSec, endSec)).map(parseLogRow))
+  }
+  return found
+}
+
 /** Prints the trace and returns the exit code: 1 when neither the ledger nor the logs know the id. */
 export async function trace(args: TraceArgs, ports: TracePorts): Promise<number> {
   const ledger =
@@ -402,13 +455,13 @@ export async function trace(args: TraceArgs, ports: TracePorts): Promise<number>
   const startSec = Math.floor(window.startMs / 1000)
   const endSec = Math.ceil(window.endMs / 1000)
 
-  const lines = (await ports.runQuery(eventQuery(args.id), startSec, endSec)).map(parseLogRow)
+  const named = (await ports.runQuery(eventQuery(args.id), startSec, endSec)).map(parseLogRow)
+  const lines = [...named, ...(await accessLines(args.id, named, ports, startSec, endSec))].sort(byTime)
   const lambdaIds = [
     ...new Set(lines.flatMap((line) => (line.invocation && UUID_RE.test(line.invocation) ? [line.invocation] : []))),
   ]
   const invocationRows: QueryRow[] = []
-  for (let i = 0; i < lambdaIds.length; i += INVOCATIONS_PER_QUERY) {
-    const chunk = lambdaIds.slice(i, i + INVOCATIONS_PER_QUERY)
+  for (const chunk of chunksOf(lambdaIds)) {
     invocationRows.push(...(await ports.runQuery(invocationQuery(chunk), startSec, endSec)))
   }
 
@@ -418,6 +471,7 @@ export async function trace(args: TraceArgs, ports: TracePorts): Promise<number>
     ...(ledger ? { ledger } : {}),
     lines,
     invocations: parseInvocations(invocationRows),
+    ...(named.length >= MAX_LINES ? { truncated: true } : {}),
   }
   ports.print(args.json ? JSON.stringify(result, null, 2) : formatTrace(result, nowMs).join('\n'))
   return ledger || lines.length > 0 ? 0 : 1

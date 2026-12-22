@@ -90,13 +90,14 @@ just trace <tripId> --json
 ```text
 trace 30135593-5f8a-4c51-9d2e-7b6a1c0e4f21 · 2026-12-21 23:44:19.491 to 2026-12-22 09:00:00.000 UTC
 ledger  note · trip sf-ai-week-2026 · seq 01MADGE2F3B21N2PWX2EA1VENK · produced · received 2026-12-21 23:54:19.491 · archived +1.6 s · graphed +3.3 s
-2026-12-21 23:54:19.480    +0.0 s  produce         request    requestId=Ix2rChLRIAMEZIw= events=1 eventIds=30135593-5f8a-4c51-9d2e-7b6a1c0e4f21  [invocation 210 ms, 98 MB]
-2026-12-21 23:54:19.689    +0.2 s  produce         accepted   requestId=Ix2rChLRIAMEZIw= duplicate=false produced=true
-2026-12-21 23:54:20.854    +1.4 s  archiver        batch      count=1 eventIds=30135593-5f8a-4c51-9d2e-7b6a1c0e4f21 spans=wos.events.v1/3:1339 requestIds=Ix2rChLRIAMEZIw=  [invocation 77 ms, 88 MB]
-2026-12-21 23:54:21.091    +1.6 s  archiver        archived   topic=wos.events.v1 partition=3 offset=1339 lagMs=1363 tookMs=237 requestId=Ix2rChLRIAMEZIw= key=events/2026/12/21/30135593-5f8a-4c51-9d2e-7b6a1c0e4f21/event.json
-2026-12-21 23:54:22.452    +3.0 s  graph-writer    batch      count=2 eventIds=30135593-5f8a-4c51-9d2e-7b6a1c0e4f21,0197ec00-0000-4000-8000-000000000044 spans=wos.events.v1/3:1339-1340 requestIds=Ix2rChLRIAMEZIw=  [invocation 402 ms, cold start 812 ms, 140 MB]
-2026-12-21 23:54:22.770    +3.3 s  graph-writer    processed  topic=wos.events.v1 partition=3 offset=1339 lagMs=3091 tookMs=318 requestId=Ix2rChLRIAMEZIw= outcome=graphed
-2026-12-21 23:54:23.100    +3.6 s  live-publisher  batch      count=2 eventIds=30135593-5f8a-4c51-9d2e-7b6a1c0e4f21,0197ec00-0000-4000-8000-000000000044 spans=wos.graphed.v1/1:880-881 requestIds=Ix2rChLRIAMEZIw=  [invocation 1204 ms, 161 MB]
+2026-12-21 23:54:19.480    +0.0 s  produce         request               requestId=Ix2rChLRIAMEZIw= events=1 eventIds=30135593-5f8a-4c51-9d2e-7b6a1c0e4f21  [invocation 210 ms, 98 MB]
+2026-12-21 23:54:19.689    +0.2 s  produce         accepted              requestId=Ix2rChLRIAMEZIw= duplicate=false produced=true
+2026-12-21 23:54:19.721    +0.2 s  api-access      POST /v1/produce 202  requestId=Ix2rChLRIAMEZIw= path=/v1/produce responseLatency=241 integrationLatency=230 integrationStatus=200 lambdaRequestId=0a1b2c3d-1111-4222-8333-444455556666 responseLength=84
+2026-12-21 23:54:20.854    +1.4 s  archiver        batch                 count=1 eventIds=30135593-5f8a-4c51-9d2e-7b6a1c0e4f21 spans=wos.events.v1/3:1339 requestIds=Ix2rChLRIAMEZIw=  [invocation 77 ms, 88 MB]
+2026-12-21 23:54:21.091    +1.6 s  archiver        archived              topic=wos.events.v1 partition=3 offset=1339 lagMs=1363 tookMs=237 requestId=Ix2rChLRIAMEZIw= key=events/2026/12/21/30135593-5f8a-4c51-9d2e-7b6a1c0e4f21/event.json
+2026-12-21 23:54:22.452    +3.0 s  graph-writer    batch                 count=2 eventIds=30135593-5f8a-4c51-9d2e-7b6a1c0e4f21,0197ec00-0000-4000-8000-000000000044 spans=wos.events.v1/3:1339-1340 requestIds=Ix2rChLRIAMEZIw=  [invocation 402 ms, cold start 812 ms, 140 MB]
+2026-12-21 23:54:22.770    +3.3 s  graph-writer    processed             topic=wos.events.v1 partition=3 offset=1339 lagMs=3091 tookMs=318 requestId=Ix2rChLRIAMEZIw= outcome=graphed
+2026-12-21 23:54:23.100    +3.6 s  live-publisher  batch                 count=2 eventIds=30135593-5f8a-4c51-9d2e-7b6a1c0e4f21,0197ec00-0000-4000-8000-000000000044 spans=wos.graphed.v1/1:880-881 requestIds=Ix2rChLRIAMEZIw=  [invocation 1204 ms, 161 MB]
 ```
 
 | Flag | Effect |
@@ -105,9 +106,9 @@ ledger  note · trip sf-ai-week-2026 · seq 01MADGE2F3B21N2PWX2EA1VENK · produc
 | `--json` | Prints the ledger row, the lines and the invocations as JSON |
 
 - The id is an event id, the API Gateway request id of a `/v1/produce` call (the `apigw-requestid` response header, or `requestId` in the produce log), or a trip id.
-- A request id also finds the request's line in the API access log. It is shown as `api-access` with the route and status, such as `POST /v1/produce 202`, and its invocation is the function invocation that served the request. A trip id finds the access-log lines of requests whose path names the trip.
+- Each API request that the lines name in `requestId` or `requestIds`, such as the `/v1/produce` call that sent an event, adds its line from the API access log. It is shown as `api-access` with the route and status, such as `POST /v1/produce 202`, and its invocation is the function invocation that served the request. A request that API Gateway answered without calling a function has only that line. A trip id also finds the access-log lines of requests whose path names the trip.
 - With `WOS_LEDGER_TABLE` set, an event id also reads the event's ledger row: its `seq`, its status and when it was received, archived and graphed. Without it the tool reads the logs only.
-- It runs two CloudWatch Logs Insights queries over every log group whose name starts with `Wos`: one for the lines that contain the id, and one for the `REPORT` line, timeout or crash of each Lambda invocation that wrote them. The first line of each invocation shows its duration, cold start and memory.
+- It runs CloudWatch Logs Insights queries over the log groups whose names start with `Wos`: one for the lines that contain the id, one over the access log for the requests those lines name, and one for the `REPORT` line, timeout or crash of each Lambda invocation that wrote them. The first line of each invocation shows its duration, cold start and memory.
 - The text of the first query is in [src/trace-query.ts](src/trace-query.ts). The saved Logs Insights query `WosTrace` in [WosObservabilityStack](../infra/docs/wos-observability-stack.md#the-saved-query) reads it from there, so the console search and `just trace` match.
 - It prints at most the first 1,000 lines of the window, and says when it reaches that limit, as a busy trip id can. A shorter `--since` shows later lines.
 - Fields that repeat the id or the ledger line (`type`, `tripId`, `seq`) are left out, and lists of more than three items are shortened.

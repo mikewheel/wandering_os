@@ -59,7 +59,7 @@ The `$default` stage writes one JSON line per request to `HttpAccessLogs`.
 
 - A line holds no source IP, user agent or query string. `GET /v1/consume` accepts `?token=`, and `$context.path` leaves the query string out.
 - API Gateway writes `-` for a value it does not have, such as `lambdaRequestId` for a request that matched no route.
-- `just trace <requestId>` shows the line as `api-access`. In Logs Insights, `stats count() by routeKey, status` counts requests by route, so the stage keeps detailed metrics off.
+- `just trace` shows the line as `api-access`, for a request id and for the request that sent a traced event. In Logs Insights, `stats count() by routeKey, status` counts requests by route, so the stage keeps detailed metrics off.
 - `HttpApiProps` has no access-log option, so the stack sets the settings on the `$default` stage that `HttpApi` creates. Its logical id, `HttpApiDefaultStage3EEB07D6`, does not change, and CloudFormation updates the stage in place.
 
 ## Configuration

@@ -63,7 +63,7 @@ To follow one event through the system, run `just trace <eventId>`.
 
 ## Following one event
 
-[`just trace <eventId>`](../tools/README.md#trace) prints the event's ledger row, then every line in the `Wos` log groups that names the event, in order, with the delay after the API received it and the duration of each Lambda invocation. It also takes the API Gateway request id of a `/v1/produce` call, which every stage logs as `requestId`, or a trip id. A request id also finds the request's line in the access log, shown as `api-access` with its route and status, such as `POST /v1/produce 202`.
+[`just trace <eventId>`](../tools/README.md#trace) prints the event's ledger row, then every line in the `Wos` log groups that names the event, in order, with the delay after the API received it and the duration of each Lambda invocation. It also takes the API Gateway request id of a `/v1/produce` call, which every stage logs as `requestId`, or a trip id. Each API request that the lines name, such as the `/v1/produce` call that sent the event, adds its line from the access log, shown as `api-access` with its route and status, such as `POST /v1/produce 202`.
 
 In the console, the saved Logs Insights query `WosTrace` runs the same search over every function's log group and the access log. Open Logs Insights, choose **Queries**, then the **+** beside `WosTrace`, and give the id in double quotes: `$WosTrace(id = "<eventId>")`.
 
