@@ -5,6 +5,7 @@ import {
   haversineMeters,
   newSeq,
   type Envelope,
+  type GraphClient,
   type Logger,
 } from '@wos/shared'
 import { writeEnvelope, type TripState, type WriterPorts } from '../src/writer.js'
@@ -346,6 +347,83 @@ describe.skipIf(!dockerUp && !external)('edits and deletes in the graph', () => 
     const repaired = await build(301_500, 'test-move-crash', crashing)
     expect(repaired).toEqual(await build(301_700, 'test-move-crash-ref'))
     expect(JSON.stringify(repaired)).toContain('"lastEventId","11"')
+  })
+
+  it('a move cut short after any statement, each committed alone, is repaired on redelivery', async () => {
+    // Neptune commits every statement on its own (shared/src/graph.ts), so a
+    // Lambda that dies in the middle of a move leaves it half done.
+    const place = { lat: 44.32, lon: -68.22 }
+    const trip = (idBase: number, tripId: string, fixMinute: number, fixPlace: Place) => {
+      const event = (n: number, type: Envelope['type'], m: number, over: Partial<Envelope> = {}) =>
+        makeEnvelope({ eventId: eid(idBase + n), type, tripId, createdAt: at(m), text: null, ...over })
+      const stream = (n: number, m: number) =>
+        event(n, 'location_stream', m, { meta: { lat: 44.3 + n * 0.001, lon: -68.2 - n * 0.001 } })
+      return [
+        event(0, 'trip_start', 0, { text: 'Maine' }),
+        stream(1, 2),
+        stream(4, 30),
+        event(5, 'note', 32, { text: 'at the fix of minute 30' }),
+        stream(6, 24 * 60 + 30),
+        event(7, 'note', 24 * 60 + 45, { text: 'taken over by the moved fix' }),
+        stream(8, 37 * 60 + 43),
+        event(3, 'note', 37 * 60 + 55, { text: 'handed to the fix of 23:43' }),
+        // alone on its local day, after midnight, and the trip's last event
+        event(2, 'location', fixMinute, { meta: fixPlace }),
+      ]
+    }
+    const captured = { lat: 44.31, lon: -68.21 }
+    const changeOf = (idBase: number, tripId: string) =>
+      stamp(move(idBase + 9, tripId, eid(idBase + 2), { minute: 24 * 60 + 40, place }))
+    const stateOf = async (idBase: number, tripId: string, ports: ReturnType<Harness['makePorts']>) => {
+      const state = await ports.ledger.getTripState(tripId)
+      const pointers = Object.entries(state!).filter(([key]) =>
+        /^(first|last)(Event|Geo)(Id|T|Lat|Lon)$/.test(key),
+      )
+      return relative({ graph: await readTrip(h, tripId), pointers: Object.fromEntries(pointers) }, idBase)
+    }
+    /** A client that commits each statement on its own and throws once `limit` have run. */
+    const statementByStatement = (limit = Infinity) => {
+      let count = 0
+      const graph: GraphClient = {
+        read: h.graph.read,
+        close: () => h.graph.close(),
+        transaction: (fn) =>
+          fn(async (cypher, params) => {
+            const rows = await h.graph.transaction((run) => run(cypher, params))
+            count += 1
+            if (count >= limit) throw new Error('cut short')
+            return rows
+          }),
+      }
+      return { graph, statements: () => count }
+    }
+
+    const refPorts = h.makePorts()
+    for (const env of trip(316_000, 'test-move-cut-ref', 24 * 60 + 40, place)) {
+      await writeEnvelope(stamp(env), refPorts)
+    }
+    const want = await stateOf(316_000, 'test-move-cut-ref', refPorts)
+    expect(JSON.stringify(want)).toContain('{"e":"3","g":"8","dtSec":720}')
+
+    const whole = statementByStatement()
+    const wholePorts = h.makePorts()
+    for (const env of trip(316_100, 'test-move-cut-whole', 38 * 60 + 5, captured)) {
+      await writeEnvelope(stamp(env), wholePorts)
+    }
+    await writeEnvelope(changeOf(316_100, 'test-move-cut-whole'), { ...wholePorts, graph: whole.graph })
+    expect(await stateOf(316_100, 'test-move-cut-whole', wholePorts)).toEqual(want)
+
+    for (let limit = 1; limit <= whole.statements(); limit += 1) {
+      const idBase = 316_100 + limit * 100
+      const tripId = `test-move-cut-${limit}`
+      const ports = h.makePorts()
+      for (const env of trip(idBase, tripId, 38 * 60 + 5, captured)) await writeEnvelope(stamp(env), ports)
+      const change = changeOf(idBase, tripId)
+      const cut = { ...ports, graph: statementByStatement(limit).graph }
+      await expect(writeEnvelope(change, cut)).rejects.toThrow('cut short')
+      expect(await writeEnvelope(change, ports)).toBe('graphed')
+      expect([limit, await stateOf(idBase, tripId, ports)]).toEqual([limit, want])
+    }
   })
 
   it('moves an untripped event, which has no spines', async () => {
