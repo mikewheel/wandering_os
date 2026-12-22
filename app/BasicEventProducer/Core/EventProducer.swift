@@ -45,6 +45,10 @@ final class EventProducer {
     /// (PRD §4.5), catching bot replies without waiting for the timer.
     @ObservationIgnored var onDelivered: (() -> Void)?
 
+    /// Set by the app: asks iOS for time to finish a send that no screen waits
+    /// for, in case the user leaves the app first.
+    @ObservationIgnored var keepAwake: ((_ name: String, _ work: Task<Void, Never>) -> Void)?
+
     /// Most events the app puts in one `events` request.
     static let batchSize = 20
 
@@ -87,6 +91,23 @@ final class EventProducer {
         guard settings.autoSend else { return }        // intentionally left pending
         await deliver(event)
         scheduleNextPass()
+    }
+
+    /// Start delivering a freshly captured event and return at once. The event
+    /// is already saved, so the screen that made it can close while the upload
+    /// runs or waits for the network. Respects the auto-send setting.
+    @discardableResult
+    func submit(_ event: Event) -> Task<Void, Never> {
+        startSend("Send event") { await self.trySend(event) }
+    }
+
+    /// Start a send that no screen waits for. `name` labels the background
+    /// time iOS is asked for.
+    @discardableResult
+    func startSend(_ name: String, _ work: @escaping @MainActor () async -> Void) -> Task<Void, Never> {
+        let task = Task { await work() }
+        keepAwake?(name, task)
+        return task
     }
 
     /// Force a delivery attempt regardless of the auto-send setting (manual "Send").

@@ -108,7 +108,7 @@ struct LocationCaptureView: View {
                 return
             }
             let event = store.create(type: .location, metadata: LocationService.metadata(for: fix))
-            await producer.trySend(event)
+            producer.submit(event)
         } catch {
             location.lastError = error.localizedDescription
         }

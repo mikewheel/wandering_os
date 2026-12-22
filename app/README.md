@@ -35,7 +35,7 @@ resends what is due, syncs privacy zones and polls for replies.
 | --- | --- |
 | `App/` | App entry point, tab bar, capture menu |
 | `Models/` | `Event` (the one SwiftData model), `EventType` and `EventStatus`, which types can be edited or deleted, `JSONValue` for free-form metadata |
-| `Core/` | Storage (`EventStore`, `BlobStore`), upload (`EventProducer`, `BackgroundUploader`, `EnvelopeBuilder`, `BatchPolicy`, `ResendPolicy`, `RetryPolicy`, `ConnectivityMonitor`), settings, trips, live mode, privacy-zone geometry |
+| `Core/` | Storage (`EventStore`, `BlobStore`), upload (`EventProducer`, `BackgroundUploader`, `BackgroundTime`, `EnvelopeBuilder`, `BatchPolicy`, `ResendPolicy`, `RetryPolicy`, `ConnectivityMonitor`), settings, trips, live mode, privacy-zone geometry |
 | `Features/Notes`, `Media`, `Audio`, `Bluetooth`, `Sensors`, `LLM` | One capture screen each, with the service that reads the hardware or model |
 | `Features/Location` | Single fixes, continuous tracking (`LocationStreamEngine`), tracking profiles, the "Include Location" option on other captures |
 | `Features/Trips` | Start, pause, resume, end and "I'm staying here" |
@@ -48,8 +48,10 @@ resends what is due, syncs privacy zones and polls for replies.
 
 1. A capture screen calls `store.create(...)`. [EventStore](BasicEventProducer/Core/EventStore.swift) writes any attachment to disk, adds the trip
    id, timezone offset and device context, and saves an `Event` with status `pending`.
-2. The screen calls `producer.trySend(event)`. With auto-send on, [EventProducer](BasicEventProducer/Core/EventProducer.swift) posts the event at
-   once. Attachments use a background `URLSession`, so an upload continues while the app is suspended.
+2. The screen calls `producer.submit(event)` and closes. With auto-send on, [EventProducer](BasicEventProducer/Core/EventProducer.swift) posts the
+   event in a task of its own and asks iOS for background time to finish it ([BackgroundTime.swift](BasicEventProducer/Core/BackgroundTime.swift)).
+   Attachments use a background `URLSession`, so an upload continues while the app is suspended. An attachment sent offline shows as "Sending…"
+   in the Outbox until the network returns.
 3. Any 2xx response marks the event `sent`. Any other result marks it `failed` and stores the server's message as "Last error" on the event's
    detail screen.
 
@@ -216,7 +218,7 @@ When several simulators share a name, use `-destination 'platform=iOS Simulator,
 | Area | Files in `BasicEventProducerTests/` |
 | --- | --- |
 | Wire format and batching | `EnvelopeBuilderTests`, `BatchPolicyTests` |
-| Sending and resending | `EventProducerTests`, `ResendPolicyTests` |
+| Sending and resending | `EventProducerTests`, `ResendPolicyTests`, `BackgroundTimeTests` |
 | Edits, deletions | `EventRevisionTests`, `OutboxDeleteConfirmationTests` |
 | Privacy zones | `ZoneFilterTests`, `ZoneSyncTests`, `PolygonZoneTests`, `PrivacyZoneStoreTests`, `PrivacyZoneEditorTests`, `PrivacyZoneMapOverlayTests` |
 | Location | `LocationServiceTests`, `CaptureLocationPolicyTests`, `TripMarkerLocationTests` |
@@ -240,7 +242,7 @@ phone keeps its zones.
 
 1. Add a case with a label and icon to `EventType` in [EventKind.swift](BasicEventProducer/Models/EventKind.swift), and its wire name to
    [EnvelopeBuilder.swift](BasicEventProducer/Core/EnvelopeBuilder.swift). Extend `EnvelopeBuilderTests`.
-2. Write a view in `Features/` that calls `store.create(...)` and then `producer.trySend(...)`.
+2. Write a view in `Features/` that calls `store.create(...)` and then `producer.submit(...)`.
    [NoteComposerView.swift](BasicEventProducer/Features/Notes/NoteComposerView.swift) is a short example.
 3. Add a row between the `capture-rows` markers in [CaptureHomeView.swift](BasicEventProducer/App/CaptureHomeView.swift).
 4. Add the permission text the hardware needs to `Info.plist`.

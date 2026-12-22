@@ -9,7 +9,6 @@ struct SensorSnapshotView: View {
 
     @State private var service = SensorSnapshotService()
     @State private var isCapturing = false
-    @State private var isSending = false
     @State private var snapshot: [String: JSONValue] = [:]
 
     var body: some View {
@@ -39,10 +38,8 @@ struct SensorSnapshotView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                Button(action: { Task { await send() } }) {
-                    if isSending { ProgressView() } else { Text("Send") }
-                }
-                .disabled(snapshot.isEmpty || isCapturing || isSending)
+                Button("Send", action: send)
+                    .disabled(snapshot.isEmpty || isCapturing)
             }
         }
     }
@@ -53,11 +50,9 @@ struct SensorSnapshotView: View {
         snapshot = await service.capture()
     }
 
-    private func send() async {
-        isSending = true
-        defer { isSending = false }
+    private func send() {
         let event = store.create(type: .sensorSnapshot, metadata: snapshot)
-        await producer.trySend(event)
+        producer.submit(event)
         dismiss()
     }
 }
