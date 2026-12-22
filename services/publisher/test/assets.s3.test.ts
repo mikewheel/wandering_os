@@ -286,12 +286,20 @@ describe('S3 asset store: voice notes and videos', () => {
     ])
   /**
    * The web bucket in memory, from key to metadata, so that two stores can
-   * take turns. A PUT of a video waits for `upload`, and `onPut` sees every
-   * key once it is stored.
+   * take turns. A PUT of a video waits for `upload`, `onPut` sees every key
+   * once it is stored, and a DELETE throws what `deleteFault` returns.
    */
   const memoryWebBucket = (
     objects: Map<string, Record<string, string>>,
-    { upload = Promise.resolve(), onPut = () => {} }: { upload?: Promise<void>; onPut?: (key: string) => void } = {},
+    {
+      upload = Promise.resolve(),
+      onPut = () => {},
+      deleteFault = () => undefined,
+    }: {
+      upload?: Promise<void>
+      onPut?: (key: string) => void
+      deleteFault?: (key: string) => Error | undefined
+    } = {},
   ): void => {
     s3Mock.on(HeadObjectCommand, { Bucket: 'web' }).callsFake((input: { Key: string }) => {
       const metadata = objects.get(input.Key)
@@ -305,6 +313,8 @@ describe('S3 asset store: voice notes and videos', () => {
       return {}
     })
     s3Mock.on(DeleteObjectCommand, { Bucket: 'web' }).callsFake((input: { Key: string }) => {
+      const fault = deleteFault(input.Key)
+      if (fault) throw fault
       objects.delete(input.Key)
       return {}
     })
@@ -328,13 +338,13 @@ describe('S3 asset store: voice notes and videos', () => {
       }),
     ])
 
-    // a video takes its poster with it
+    // a video takes its poster with it, the video last
     s3Mock.reset()
     published(OLD_VIDEO)
     original(fixture('clip-hevc.mov'))
     s3Mock.on(DeleteObjectCommand).resolves({})
     await expect(storeWithLog().store.publishMedia!('atlas', 'ev-2', 'raw', 'video')).resolves.toBeNull()
-    expect(deletes()).toEqual(['atlas/assets/ev-2.mp4', 'atlas/assets/ev-2.jpg', 'atlas/assets/ev-2.thumb.jpg'])
+    expect(deletes()).toEqual(['atlas/assets/ev-2.jpg', 'atlas/assets/ev-2.thumb.jpg', 'atlas/assets/ev-2.mp4'])
 
     // an original over the limit is refused before it is downloaded
     s3Mock.reset()
@@ -356,7 +366,7 @@ describe('S3 asset store: voice notes and videos', () => {
 
     // the video is read once to find it stale, and again just before the delete
     expect(s3Mock.commandCalls(HeadObjectCommand, { Bucket: 'web', Key: 'trips/t/assets/ev.mp4' })).toHaveLength(2)
-    expect(deletes()).toEqual(['trips/t/assets/ev.mp4', 'trips/t/assets/ev.jpg', 'trips/t/assets/ev.thumb.jpg'])
+    expect(deletes()).toEqual(['trips/t/assets/ev.jpg', 'trips/t/assets/ev.thumb.jpg', 'trips/t/assets/ev.mp4'])
     expect(web.size).toBe(0)
     expect(lines.map((line) => [line.msg, line.err])).toEqual([
       ['media publish failed — event publishes without its file', 'InternalError: We encountered an internal error. Please try again.'],
@@ -419,6 +429,24 @@ describe('S3 asset store: voice notes and videos', () => {
       'trips/t/assets/ev.thumb.jpg',
     ])
     for (const metadata of web.values()) expect(metadata.v).toBe(MEDIA_PIPELINE_VERSION)
+  })
+
+  it('deletes a stale poster before its video, so the next publish finishes a removal cut short', async () => {
+    const web = oldVideoSet()
+    let throttled = true
+    const slowDown = Object.assign(new Error('Please reduce your request rate.'), { name: 'SlowDown' })
+    memoryWebBucket(web, { deleteFault: (key) => (throttled && key.endsWith('/ev.jpg') ? slowDown : undefined) })
+    original(fixture('clip-hevc.mov'))
+
+    await expect(storeWithLog().store.publishMedia!('trips/t', 'ev', 'raw', 'video')).rejects.toThrow(
+      'Please reduce your request rate.',
+    )
+    // the stale video stays, so the copy still reads as stale
+    expect(web.get('trips/t/assets/ev.mp4')).toEqual(OLD_VIDEO)
+
+    throttled = false
+    await expect(storeWithLog().store.publishMedia!('trips/t', 'ev', 'raw', 'video')).resolves.toBeNull()
+    expect([...web.keys()]).toEqual([])
   })
 
   it('removes nothing when the stale copy is gone by the time it is read again', async () => {

@@ -239,29 +239,32 @@ export function createS3AssetStore(config: S3AssetStoreConfig): AssetStore {
   }
 
   /**
-   * Deletes the media object of an event and, for a video, its poster, if
-   * the object is stale when read just before the delete. Another publisher
-   * of this version may have replaced it since this one first read it, and
-   * that copy stays. Each poster JPEG is read as well and stays if this
-   * version put it, because another publisher puts the poster before the
-   * video. A failed read or delete throws, so the publish fails instead of
-   * leaving a stale file public.
+   * Deletes the files another pipeline version stored for an event, each one
+   * only if it is stale when read just before its delete: for a video the
+   * two poster JPEGs, then the media object. Another publisher of this
+   * version may have replaced a file since this one first read it, and that
+   * file stays; it puts the poster before the video. The media object goes
+   * last because its version marks a complete set, so a removal cut short
+   * leaves it stale and the next publish finishes the removal. A failed
+   * read or delete throws, so the publish fails instead of leaving a stale
+   * file public.
    */
-  const removeIfStale = async (pageDir: string, eventId: string, kind: MediaKind): Promise<void> => {
-    if (!(await storedMedia(pageDir, eventId, kind)).stale) return
+  const removeStale = async (pageDir: string, eventId: string, kind: MediaKind): Promise<void> => {
     const removed: string[] = []
     const remove = async (key: string): Promise<void> => {
       await config.s3.send(new DeleteObjectCommand({ Bucket: config.webBucket, Key: key }))
       removed.push(key)
     }
-    await remove(assetKeyFor(pageDir, mediaFor(eventId, kind)))
     if (kind === 'video') {
       for (const key of [srcFor(eventId), thumbFor(eventId)].map((src) => assetKeyFor(pageDir, src))) {
         const metadata = await webMetadata(key)
         if (metadata !== null && metadata.v !== MEDIA_PIPELINE_VERSION) await remove(key)
       }
     }
-    log.warn('stale media removed', { pageDir, eventId, kind, removed })
+    if ((await storedMedia(pageDir, eventId, kind)).stale) {
+      await remove(assetKeyFor(pageDir, mediaFor(eventId, kind)))
+    }
+    if (removed.length > 0) log.warn('stale media removed', { pageDir, eventId, kind, removed })
   }
 
   return {
@@ -370,7 +373,7 @@ export function createS3AssetStore(config: S3AssetStoreConfig): AssetStore {
         // The page stops naming the file. A copy from another version of the
         // cleaner leaves the bucket as well, because a fault in what that
         // version kept may be why the version was raised.
-        if (stored.stale) await removeIfStale(pageDir, eventId, kind)
+        if (stored.stale) await removeStale(pageDir, eventId, kind)
         return null
       }
     },
