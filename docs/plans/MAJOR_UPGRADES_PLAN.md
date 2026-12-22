@@ -84,7 +84,7 @@ Change the synth test first. It fails until the stack changes.
 
 ### Runbook
 
-Run steps 3 to 5 while the application is stopped (`READY`), and leave the live switch in the app alone until step 5 has finished. CloudFormation applies a runtime change to a running application at once, with the JAR the application already has, and a start between steps 3 and 4 runs the 1.20 JAR on the 2.3 runtime.
+Begin each of steps 3 to 5 with the application stopped (`READY`), and leave the live switch in the app alone until step 5 has finished. CloudFormation applies a runtime change to a running application at once, with the JAR the application already has, and a start between steps 3 and 4 runs the 1.20 JAR on the 2.3 runtime.
 
 1. Record the starting point. The newest snapshot is the last one a 1.20 job can read; keep its name.
    ```bash
@@ -96,7 +96,7 @@ Run steps 3 to 5 while the application is stopped (`READY`), and leave the live 
 2. Merge once `flink-ci` and `backend-ci` pass.
 3. `gh workflow run backend-deploy.yml --ref main`. Afterwards the first command of step 1 prints `READY` and `FLINK-2_3`.
 4. `gh workflow run flink-deploy.yml --ref main`. Its log prints the new `CodeMD5`.
-5. `gh workflow run flink-live-smoke.yml --ref main`, about $0.05. It starts the job from the newest snapshot, reads `numRestarts` and stops the job with a snapshot. The log line `numRestarts(recent max)=` should show `0` or `0.0`. `None` means CloudWatch had no datapoint, so the restart check did not run.
+5. `gh workflow run flink-live-smoke.yml --ref main`, about $0.05. It starts the job from the newest snapshot, reads `numRestarts` and stops the job with a snapshot. The log line `numRestarts(recent max)=` should show `0` or `0.0`. `None` means CloudWatch had no datapoint, so the restart check did not run. If the application was not `READY`, the smoke logs `aborting untouched` and passes without starting the job.
 6. The next trip shows whether stays and live statistics appear. To see them sooner: `just live-up`, `just replay --trip <id>` for a short past trip, look at that trip's page, then `just live-down`.
 
 ### Rollback
