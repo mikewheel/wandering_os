@@ -1,3 +1,4 @@
+import AVFoundation
 import XCTest
 @testable import BasicEventProducer
 
@@ -5,8 +6,12 @@ import XCTest
 /// 62 kbit/s, and the recorder shows the limit beside its clock.
 @MainActor
 final class AudioRecorderTests: XCTestCase {
-    func testVoiceNotesStopAtThirtyMinutes() {
-        XCTAssertEqual(AudioRecorder.maximumDuration, 30 * 60)
+    func testVoiceNotesStopAtThirtyMinutes() throws {
+        let url = URL.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).m4a")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let recorder = try RecorderSpy(url: url, settings: [AVFormatIDKey: Int(kAudioFormatMPEG4AAC)])
+        XCTAssertTrue(AudioRecorder.begin(recorder))
+        XCTAssertEqual(recorder.requestedDuration, 30 * 60)
     }
 
     func testTheClockShowsTheLimit() {
@@ -21,5 +26,21 @@ final class AudioRecorderTests: XCTestCase {
         XCTAssertTrue(recorder.reachedLimit)
         recorder.recordedDuration = 600
         XCTAssertFalse(recorder.reachedLimit)
+    }
+}
+
+/// Records how it was asked to record, and records nothing.
+private final class RecorderSpy: AVAudioRecorder {
+    /// Infinite for a recording without a limit.
+    private(set) var requestedDuration: TimeInterval?
+
+    override func record() -> Bool {
+        requestedDuration = .infinity
+        return true
+    }
+
+    override func record(forDuration duration: TimeInterval) -> Bool {
+        requestedDuration = duration
+        return true
     }
 }

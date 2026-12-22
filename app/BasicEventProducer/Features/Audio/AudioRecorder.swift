@@ -44,7 +44,7 @@ final class AudioRecorder: NSObject, AVAudioRecorderDelegate {
             let recorder = try AVAudioRecorder(url: url, settings: settings)
             recorder.delegate = self
             recorder.isMeteringEnabled = true
-            guard recorder.record(forDuration: Self.maximumDuration) else {
+            guard Self.begin(recorder) else {
                 lastError = "Couldn't start recording."
                 try? session.setActive(false, options: .notifyOthersOnDeactivation)
                 return
@@ -119,6 +119,11 @@ extension AudioRecorder {
     /// Recording stops by itself here: about 14 MB at the measured 62 kbit/s,
     /// sent through an upload link like any file over 4 MB.
     nonisolated static let maximumDuration: TimeInterval = 30 * 60
+
+    /// Starts `recorder` for `maximumDuration` at most.
+    static func begin(_ recorder: AVAudioRecorder) -> Bool {
+        recorder.record(forDuration: maximumDuration)
+    }
 
     /// "07:05" for 425 s.
     nonisolated static func clock(_ interval: TimeInterval) -> String {

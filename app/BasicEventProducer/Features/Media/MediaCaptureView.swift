@@ -155,9 +155,9 @@ struct MediaCaptureView: View {
             origin = MediaOrigin(imageData: data)
         } else if let movie = try? await item.loadTransferable(type: PickedMovie.self) {
             let found = await MediaOrigin(videoAt: movie.url)
-            let duration = try? await AVURLAsset(url: movie.url).load(.duration).seconds
+            let refusal = await VideoLength.refusal(forClipAt: movie.url)
             guard photoItem == item else { return }
-            if let refusal = duration.flatMap(VideoLength.refusal(forDuration:)) {
+            if let refusal {
                 errorText = refusal
                 photoItem = nil   // so the same clip, once trimmed, counts as a new pick
                 try? FileManager.default.removeItem(at: movie.url)
