@@ -61,7 +61,7 @@ The map, the event card and the timeline show the same selected event. Selecting
 
 ### Voice notes and videos
 
-A voice note or video whose file was published has `media` in `data.json`: the file's path, its length and a video's size. The card shows the browser's own player, the length in the type badge and the transcript, when there is one, as text under the player. Events without `media` show the caption alone.
+A voice note or video whose file was published has `media` in `data.json`: the file's path, its length and a video's size. The card shows the browser's own player, the length in the type badge and the transcript, when there is one, as text under the player. An event without `media` has no player: a voice note shows its caption and any transcript, and a video its poster and caption.
 
 - While a player has focus, ←, →, Home and End go to the player and the card stays.
 - A swipe that starts on a player leaves the card in place.

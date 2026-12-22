@@ -68,7 +68,7 @@ The card navigation keys do nothing while the page holds an element with `aria-m
 
 ## Voice notes and videos
 
-An event with a playable file has `media` ([types.ts](types.ts)); `resolveTripAssets` and `readMedia` in [lib/media.ts](lib/media.ts) drop a malformed one, and the card then shows the caption alone, as for an event without a file.
+An event with a playable file has `media` ([types.ts](types.ts)); `resolveTripAssets` and `readMedia` in [lib/media.ts](lib/media.ts) drop a malformed one. A card without `media` has no player: a voice note shows its caption and any transcript, and a video its poster and caption.
 
 | Piece | Where |
 |---|---|
