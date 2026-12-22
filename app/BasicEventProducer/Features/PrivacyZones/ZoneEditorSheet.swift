@@ -12,8 +12,11 @@ struct ZoneEditorSheet: View {
     /// The stored zones other than this one, for the decoy rule and the map.
     private let otherZones: [PrivacyZone]
     private let onSave: (PrivacyZone) -> Void
-    /// The draft as the sheet opened, to tell whether anything changed.
-    private let opened: ZoneDraft
+    /// The draft as the sheet opened, to tell whether anything changed. Held
+    /// as state like `draft`: the list makes a new value of this view each
+    /// time it redraws, as during a sync, and a new zone's draft gets a new
+    /// id each time it is made.
+    @State private var opened: ZoneDraft
     @State private var draft: ZoneDraft
     @State private var path: [ZoneMapEditor.Mode] = []
     @State private var confirmDiscard = false
@@ -26,16 +29,18 @@ struct ZoneEditorSheet: View {
     init(center: CLLocationCoordinate2D, otherZones: [PrivacyZone], onSave: @escaping (PrivacyZone) -> Void) {
         self.otherZones = otherZones
         self.onSave = onSave
-        opened = ZoneDraft(newAt: PrivacyZone.Center(center))
-        _draft = State(initialValue: opened)
+        let start = ZoneDraft(newAt: PrivacyZone.Center(center))
+        _opened = State(initialValue: start)
+        _draft = State(initialValue: start)
     }
 
     /// An existing zone. `onSave` receives the edited zone.
     init(zone: PrivacyZone, otherZones: [PrivacyZone], onSave: @escaping (PrivacyZone) -> Void) {
         self.otherZones = otherZones.filter { $0.id != zone.id }
         self.onSave = onSave
-        opened = ZoneDraft(editing: zone)
-        _draft = State(initialValue: opened)
+        let start = ZoneDraft(editing: zone)
+        _opened = State(initialValue: start)
+        _draft = State(initialValue: start)
     }
 
     private var isEdited: Bool { draft != opened }
