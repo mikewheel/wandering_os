@@ -22,6 +22,7 @@ just diagrams --out <folder> [<f> ...]   # writes the SVGs to another folder
 - Mermaid sizes text with the fonts of the machine it runs on, and the diagrams ask for Trebuchet MS, which macOS ships. On Linux, in a cloud session for example, the diagrams come out laid out differently, and those changes come from the fonts. Commit no SVG rendered there.
 - Render with `just diagrams` only. [tools/src/diagrams.ts](../../../tools/src/diagrams.ts) pins mmdc, Mermaid, the ELK layout, Puppeteer and the icon set, seeds the frames behind icons and renames Iconify's random ids. Other versions can fail to load the icons or move the layout, and a hand-run `mmdc` draws new frame paths and ids on every run.
 - A diagram with an icon drawn as a question mark stops the run. Check the icon name, and that unpkg.com can be reached.
+- A table label wider than the diagram's `wrappingWidth` wraps its cells. Safari and the GitHub iOS app (WebKit) share the width out among the columns differently from the Chromium that sized the node, and can push the table's last row out of view. Give the cells of every column but one `white-space:nowrap`, as the workspace and XCTest tables in test-map.mmd do.
 - When a merge conflicts in an SVG, resolve the `.mmd` sources, run `just diagrams` and commit its SVGs, in place of merging SVG text.
 - A renamed source renders to an SVG of the new name, and `just diagrams` leaves the old SVG in place. Delete the old SVG and update the docs that embed it by path.
 - Make the same change in the Lucid original (below).
