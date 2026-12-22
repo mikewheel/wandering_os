@@ -200,8 +200,15 @@ python3 tools/mock_server.py 8080
 
 A Python server with no dependencies, for working on the app without AWS. Set the app's endpoints to `http://<mac-lan-ip>:8080/produce` and `/consume`, with the phone on the same Wi-Fi.
 
-- `POST` prints each event and saves attachments to `received_blobs/`.
-- `GET` returns two sample inbox events.
+| Request | Answer |
+| --- | --- |
+| `POST …/produce` | Prints each event and saves file parts to `received_blobs/` |
+| `POST …/uploads` | An upload link that points back at the mock, after the type and size checks of the real API |
+| `PUT /uploads/<eventId>/attachment.<ext>` | Saves the body to `received_blobs/uploads/`. `403` when its length or content type differs from the link's, as S3 answers |
+| `GET` | Two sample inbox events |
+
+- An event that names its upload in `attachment.uploadKey` gets `409` with `code: "upload_missing"` until the file has been `PUT`.
+- The accepted types and caps are a copy of the list in [services/api/src/attachments.ts](../services/api/src/attachments.ts).
 - It listens on every network interface and prints the `Authorization` header, so keep your real owner token out of the app while using it.
 
 ## Tests
