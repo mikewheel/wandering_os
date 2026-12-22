@@ -16,6 +16,24 @@ export function isProduction(url: URL): boolean {
 }
 
 /**
+ * Chromium's `--host-resolver-rules` switch that leaves `host` and every host
+ * under it unresolved. A rule matches a name only as written, so each name
+ * comes with and without the trailing dot.
+ */
+export function unresolvedHosts(host: string): string {
+  const names = [host, `*.${host}`].flatMap((name) => [name, `${name}.`])
+  return `--host-resolver-rules=${names.map((name) => `MAP ${name} ~NOTFOUND`).join(', ')}`
+}
+
+/**
+ * The switch playwright.config.ts launches Chromium with. A request to the
+ * production site or its API fails in the browser even when a spec's own
+ * page route, which runs before the harness's context route, passes it on
+ * with `route.continue()`.
+ */
+export const UNRESOLVED_PRODUCTION = unresolvedHosts(new URL(PRODUCTION_SITE).hostname)
+
+/**
  * The `test` every spec imports. It fails a test whose page opened a native
  * alert, confirm or prompt box, or sent a request to production. The checks
  * run after the test body.
@@ -26,8 +44,9 @@ export function isProduction(url: URL): boolean {
  *   and records the box.
  * - The preview serves a production build, whose owner mode sends to the
  *   production API unless `?api=` names another base, such as `/mock-api`.
- *   A request to the production site or its API is recorded and aborted in
- *   the browser.
+ *   A request to the production site or its API is recorded, and aborted
+ *   unless a spec's own page route handles it first. Chromium resolves
+ *   neither host (UNRESOLVED_PRODUCTION).
  */
 export const test = base.extend<{ failOnNativeDialog: void; failOnProductionRequest: void }>({
   failOnNativeDialog: [
