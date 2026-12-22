@@ -27,8 +27,9 @@ struct ZoneSync: Codable, Equatable {
     private(set) var unreadableOnServer: Set<String>?
 
     /// How long after a confirmed change a server layer may still answer from
-    /// the list it read before. The MCP server caches the list for 60 s; the
-    /// publishers and the responder read it on every run.
+    /// the list it read before. The MCP server caches the list for 60 s and
+    /// answers within its Lambda's 29-second timeout, so this must exceed
+    /// 89 s; the publishers and the responder read the list on every run.
     static let settleSeconds: TimeInterval = 120
 
     var pendingCount: Int { edits.count + deletions.count }
