@@ -911,7 +911,13 @@
         37.792723
       ],
       "asset": null,
-      "replyTo": null
+      "replyTo": null,
+      "media": {
+        "kind": "audio",
+        "src": "assets/1b33443a-801f-8630-a723-21092004bf37.m4a",
+        "durationSec": 3
+      },
+      "transcript": "Okay, note to self on eval harnesses. Everyone grades the final answer and nobody grades how it got there. That is the whole thought. Also, Howard Street is a wind tunnel."
     },
     {
       "id": "62b89419-f537-8751-be01-8703e9ab151a",

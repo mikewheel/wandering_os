@@ -103,6 +103,61 @@ describe('graph-writer handler (derived-topic contract, PRD §11.1)', () => {
   })
 })
 
+describe('the hold from publish while live (PRD §9.3)', () => {
+  const tripStart = (eventId: string, meta: Envelope['meta']): Envelope => ({
+    ...note(1),
+    eventId,
+    type: 'trip_start',
+    tripId: 'test-held',
+    text: 'Coast',
+    meta,
+  })
+  const tripEnd: Envelope = {
+    ...note(2),
+    eventId: '0197d2a6-0000-4000-8000-000000000203',
+    type: 'trip_end',
+    tripId: 'test-held',
+    text: null,
+  }
+
+  it('stores the hold in STATE before trip_start is forwarded, as a replay needs', async () => {
+    const { ports } = makePorts()
+    const atForward: unknown[] = []
+    const forward = async () => {
+      atForward.push(await ports.ledger.getTripState('test-held'))
+    }
+    const held = tripStart('0197d2a6-0000-4000-8000-000000000201', { publishWhileLive: false })
+    await createGraphWriterHandler({ ports, forward })(
+      kafkaEvent([JSON.stringify(held)], 'wos.events.v1'),
+    )
+    expect(atForward).toEqual([
+      expect.objectContaining({ startedAt: held.createdAt, publishWhileLive: false }),
+    ])
+  })
+
+  it('keeps the flag through trip_end, which adds endedAt', async () => {
+    const { ports } = makePorts()
+    const held = tripStart('0197d2a6-0000-4000-8000-000000000201', { publishWhileLive: false })
+    await createGraphWriterHandler({ ports, forward: async () => {} })(
+      kafkaEvent([JSON.stringify(held), JSON.stringify(tripEnd)], 'wos.events.v1'),
+    )
+    expect(await ports.ledger.getTripState('test-held')).toMatchObject({
+      publishWhileLive: false,
+      endedAt: tripEnd.createdAt,
+      status: 'archived',
+    })
+  })
+
+  it.each<Envelope['meta']>([{}, { publishWhileLive: true }])('stores no flag for a trip_start with meta %o', async (meta) => {
+    const { ports } = makePorts()
+    const start = tripStart('0197d2a6-0000-4000-8000-000000000202', meta)
+    await createGraphWriterHandler({ ports, forward: async () => {} })(
+      kafkaEvent([JSON.stringify(start)], 'wos.events.v1'),
+    )
+    expect(await ports.ledger.getTripState('test-held')).not.toHaveProperty('publishWhileLive')
+  })
+})
+
 describe('graph-writer forwards stored records to wos.graphed.v1', () => {
   it('forwards every record of the batch, in order, after writing them all', async () => {
     const { ports, runs } = makePorts()

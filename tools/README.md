@@ -25,6 +25,7 @@ Each tool is one file with a recipe in the [justfile](../justfile). Flags go aft
 
 - `src/` holds TypeScript CLIs, run with `tsx` and no build step. They import the event schema, Kafka and token code from [services/shared](../services/shared/README.md).
 - `bin/` holds shell scripts around the AWS CLI.
+- [fixture-media/](fixture-media/README.md) holds the recordings that the sample trips play.
 
 ## Credentials and environment
 
@@ -87,12 +88,12 @@ just publish --atlas
 | Flag | Effect |
 | --- | --- |
 | `--trip <id>` | Publishes one trip |
-| `--atlas` | Rebuilds the homepage map from every visible trip and every event outside a trip |
+| `--atlas` | Rebuilds the homepage map from every trip that is neither hidden nor held, and every event outside a trip |
 | `--from-archive` | Reads only the S3 archive |
 
 - It reads from the graph when `WOS_GRAPH_URI` is set and falls back to the archive when `WOS_ARCHIVE_BUCKET` is set. Set at least one.
 - It refuses to run without `WOS_ZONES_TABLE`, so a page never goes out without the privacy zones applied.
-- Set `WOS_LEDGER_TABLE`. Without it the tool cannot tell which trips are hidden and publishes them. A hidden trip is unhidden with `POST /v1/trips/{tripId}/publish`.
+- Set `WOS_LEDGER_TABLE`. Without it the tool cannot tell which trips are hidden or held, and publishes them. `POST /v1/trips/{tripId}/publish` unhides a hidden trip and releases a held one.
 
 ## mint-token, list-tokens, revoke-token
 
@@ -190,7 +191,7 @@ Builds the app with Xcode, installs it on a USB-connected iPhone and launches it
 
 ## Fixtures
 
-`fixtures.ts` writes two sample trips to [web/public/fixtures](../web/public/fixtures), with one photo that it draws. The output is identical on every run. The web viewer and its tests read these files.
+`fixtures.ts` writes three sample trips to [web/public/fixtures](../web/public/fixtures), with a photo and a video poster that it draws and the recordings in [fixture-media](fixture-media/README.md). It also writes the photos and recordings that the hand-written sample atlas names. The output is identical on every run. The web viewer and its tests read these files.
 
 ## Mock server
 
