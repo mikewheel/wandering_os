@@ -71,6 +71,7 @@ test('a photo that arrives on a live poll loads on /?trip=<path>', async ({ page
   const arrived: Ev = {
     ...live.events.at(-1)!,
     id: 'arrived-on-poll',
+    type: 'photo',
     t: '2026-07-02T16:45:00.000Z',
     text: 'Arrived while the page was open.',
     asset: photo.asset,
