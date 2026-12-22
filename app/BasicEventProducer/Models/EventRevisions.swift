@@ -8,7 +8,7 @@ extension EventType {
 
     var canEditText: Bool {
         switch self {
-        case .note, .location, .photo, .video, .audio, .tripStart, .tripSummary: return true
+        case .note, .location, .photo, .video, .audio, .workout, .tripStart, .tripSummary: return true
         case .locationStream, .bluetooth, .sensorSnapshot, .llm, .tripEnd,
              .tripPause, .tripResume, .eventEdit, .eventDelete: return false
         }

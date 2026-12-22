@@ -11,6 +11,7 @@ enum EventType: String, Codable, CaseIterable, Sendable {
     case bluetooth
     case sensorSnapshot
     case llm
+    case workout
     case tripStart
     case tripEnd
     case tripSummary
@@ -30,6 +31,7 @@ enum EventType: String, Codable, CaseIterable, Sendable {
         case .bluetooth: return "Bluetooth"
         case .sensorSnapshot: return "Sensor snapshot"
         case .llm: return "LLM"
+        case .workout: return "Workout"
         case .tripStart: return "Trip start"
         case .tripEnd: return "Trip end"
         case .tripSummary: return "Trip summary"
@@ -51,6 +53,7 @@ enum EventType: String, Codable, CaseIterable, Sendable {
         case .bluetooth: return "dot.radiowaves.right"
         case .sensorSnapshot: return "gauge.with.dots.needle.bottom.50percent"
         case .llm: return "brain"
+        case .workout: return "figure.run"
         case .tripStart: return "flag.fill"
         case .tripEnd: return "flag.pattern.checkered"
         case .tripSummary: return "text.book.closed"

@@ -23,7 +23,7 @@ final class EventRevisionTests: XCTestCase {
     // MARK: Types (mirrors canEditText and canDelete in services/shared/src/revisions.ts)
 
     func testEditableTypes() {
-        let editable: Set<EventType> = [.note, .location, .photo, .video, .audio, .tripStart, .tripSummary]
+        let editable: Set<EventType> = [.note, .location, .photo, .video, .audio, .workout, .tripStart, .tripSummary]
         XCTAssertEqual(Set(EventType.allCases.filter(\.canEditText)), editable)
     }
 

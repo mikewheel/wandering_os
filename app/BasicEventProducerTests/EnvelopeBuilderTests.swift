@@ -24,6 +24,7 @@ final class EnvelopeBuilderTests: XCTestCase {
         XCTAssertEqual(EnvelopeBuilder.canonicalType(for: .tripResume), "trip_resume")
         XCTAssertEqual(EnvelopeBuilder.canonicalType(for: .eventEdit), "event_edit")
         XCTAssertEqual(EnvelopeBuilder.canonicalType(for: .eventDelete), "event_delete")
+        XCTAssertEqual(EnvelopeBuilder.canonicalType(for: .workout), "workout")
     }
 
     // MARK: Golden snapshots: pause, resume, edit, delete
@@ -50,6 +51,18 @@ final class EnvelopeBuilderTests: XCTestCase {
         {"createdAt":"1970-01-01T00:00:00.000Z","eventId":"11111111-1111-1111-1111-111111111111",\
         "meta":{"targetEventId":"33333333-3333-3333-3333-333333333333"},"schema":1,"text":"",\
         "tripId":"22222222-2222-2222-2222-222222222222","type":"event_edit","tzOffsetMin":540}
+        """)
+    }
+
+    func testGoldenWorkout() throws {
+        let meta: [String: JSONValue] = ["activityType": .string("ride"), "distanceM": .int(18_400),
+                                         "durationMin": .int(55), "endedAt": .string("1970-01-01T00:56:00.000Z"),
+                                         "indoor": .bool(false), "source": .string("apple_watch")]
+        XCTAssertEqual(try json(type: .workout, tripId: tripId, text: "Ride · 55 min · 18.4 km", meta: meta), """
+        {"createdAt":"1970-01-01T00:00:00.000Z","eventId":"11111111-1111-1111-1111-111111111111",\
+        "meta":{"activityType":"ride","distanceM":18400,"durationMin":55,"endedAt":"1970-01-01T00:56:00.000Z",\
+        "indoor":false,"source":"apple_watch"},"schema":1,"text":"Ride · 55 min · 18.4 km",\
+        "tripId":"22222222-2222-2222-2222-222222222222","type":"workout","tzOffsetMin":540}
         """)
     }
 
