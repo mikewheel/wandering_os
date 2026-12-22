@@ -1,0 +1,100 @@
+name: confluent · DEPLOY (terraform → Confluent Cloud)
+on:
+  workflow_dispatch:
+    inputs:
+      apply:
+        description: Apply the plan. Without it, the run only plans.
+        type: boolean
+        default: false
+  # A merge that changes the Terraform shows its plan and applies nothing.
+  push:
+    branches: [main]
+    paths: ['infra/confluent/**', '.github/workflows/confluent-deploy.yml']
+permissions:
+  id-token: write
+  contents: read
+concurrency:
+  group: confluent-deploy
+  cancel-in-progress: false
+jobs:
+  terraform:
+    # The project's Confluent identity pool (cloud-account-foundry) accepts only
+    # this repo's push, dispatch and schedule runs on main in the environment
+    # prod. The deploy role reads and writes the Terraform state.
+    if: github.ref == 'refs/heads/main' && vars.WOS_DEPLOY_ROLE != '' && vars.CONFLUENT_IDENTITY_POOL_ID != ''
+    environment: prod
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: infra/confluent
+    env:
+      TF_IN_AUTOMATION: '1'
+      TF_INPUT: '0'
+      TF_VAR_environment_id: ${{ vars.CONFLUENT_ENVIRONMENT_ID }}
+      TF_VAR_confluent_identity_pool_id: ${{ vars.CONFLUENT_IDENTITY_POOL_ID }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.WOS_DEPLOY_ROLE }}
+          aws-region: us-east-1
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: 1.17.3
+          terraform_wrapper: false
+      - name: terraform init
+        run: >-
+          terraform init -lockfile=readonly
+          -backend-config=bucket=wandering-os-terraform-state
+          -backend-config=key=wandering-os/confluent/terraform.tfstate
+          -backend-config=region=us-east-1
+          -backend-config=use_lockfile=true
+      # The GitHub token lasts about 5 minutes, so each command gets a new one,
+      # masked before anything can print it. Terraform keeps it out of the plan
+      # file (an ephemeral variable), so apply needs its own.
+      - name: terraform plan
+        run: |
+          token=$(curl -sS --fail-with-body \
+            -H @<(printf 'Authorization: bearer %s' "$ACTIONS_ID_TOKEN_REQUEST_TOKEN") \
+            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=confluent.cloud" | jq -r '.value // empty')
+          echo "::add-mask::${token}"
+          [ -n "$token" ] || { echo "::error::GitHub gave no OIDC token"; exit 1; }
+          TF_VAR_confluent_oidc_token="$token" terraform plan -out=tfplan
+      # Lists each change by address and action only: the JSON plan holds the
+      # Kafka secret, so it is never printed. Apply stops if the plan deletes
+      # or replaces anything, or if an object in the state is gone or can't be
+      # read: the provider drops an object it gets HTTP 403 for, and the plan
+      # would then create a new one.
+      - name: summarize the plan
+        run: |
+          plan=$(terraform show -json tfplan)
+          changes=$(jq -r '.resource_changes[]?
+            | select(.change.actions != ["no-op"] and .change.actions != ["read"])
+            | "- \(.address): \(.change.actions | join(" and "))"' <<< "$plan")
+          missing=$(jq -r '.resource_drift[]?
+            | select(.change.actions | index("delete"))
+            | "- \(.address): gone, or the identity pool can'"'"'t read it"' <<< "$plan")
+          {
+            echo '### Confluent plan'
+            if [ -n "$changes" ]; then echo "$changes"; else echo 'No changes.'; fi
+            if [ -n "$missing" ]; then printf '\n### Missing from Confluent\n%s\n' "$missing"; fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          if grep -q 'delete' <<< "$changes" || [ -n "$missing" ]; then
+            echo "::warning::The plan deletes or replaces something, or an object is missing; see the run summary"
+            if [ "$APPLY" = true ]; then
+              echo "::error::Not applying it"
+              exit 1
+            fi
+          fi
+        env:
+          APPLY: ${{ inputs.apply }}
+      - name: terraform apply
+        if: inputs.apply
+        run: |
+          token=$(curl -sS --fail-with-body \
+            -H @<(printf 'Authorization: bearer %s' "$ACTIONS_ID_TOKEN_REQUEST_TOKEN") \
+            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=confluent.cloud" | jq -r '.value // empty')
+          echo "::add-mask::${token}"
+          [ -n "$token" ] || { echo "::error::GitHub gave no OIDC token"; exit 1; }
+          TF_VAR_confluent_oidc_token="$token" terraform apply tfplan

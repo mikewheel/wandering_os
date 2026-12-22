@@ -7,40 +7,55 @@
 %% Layout notes (ELK quirks, found empirically - edit with care):
 %%   - disconnected components stack last-declared on top, so the panels
 %%     are declared bottom-up (legend, grants, trust);
-%%   - gSts/gRest are invisible sub-clusters that pin the sts:AssumeRole
-%%     row above the other grant rows; inside gRest the notes node hoists
-%%     its host row (ssm) to the top, then shorter rows sort first, which
-%%     yields the Lucid row order sts, ssm, dynamodb, s3.
+%%   - gSts, gState and gRest are invisible sub-clusters that hold the grant
+%%     rows in blocks. Declared in that order they stack gSts, gRest, gState
+%%     from the top; other orders move the blocks;
+%%   - inside gRest the notes node hoists its host row (ssm) to the top,
+%%     then shorter rows sort first: ssm, dynamodb, s3;
+%%   - inside gState the rows are declared bottom-up, with pad2 hung on the
+%%     bottom row, which yields tfstate, tflock, ListBucket. pad2 widens
+%%     gState to the width of gRest, so its rows start at the same left edge;
+%%   - row order: sts, ssm, dynamodb, s3 as on the Lucid page, then the
+%%     three Confluent Terraform state rows, which the Lucid page lacks.
 %% Render: see docs/diagrams/README.md
 flowchart LR
 
   legend["<b>Legend - WosCiStack (infra/lib/ci-stack.ts)</b><br>purple arrow | IAM permission (policy statement)<br>dark arrow | control flow<br>GitHub logo | github.com - external system<br>repeated role icon | same wos-github-deploy role in each grant row"]
 
   subgraph grantsP["2. Grants - what the role may do (one row per policy statement)"]
-    subgraph gRest[" "]
-      g2a@{ icon: "logos:aws-iam", form: "square", label: "deploy role", h: 48 }
-      g2b@{ icon: "logos:aws-systems-manager", form: "square", label: "/wos/kafka/bootstrap", h: 48 }
-      notes["<b>Notes</b><br>deploys | manual workflow_dispatch only<br>also granted | Flink app control, CloudWatch metrics, smoke-test cleanup<br>OIDC provider | CDK custom resource + helper Lambda<br>Lambda log groups | CDK-owned, 30-day retention (infra/lib/logging.ts)<br>S3 statement | site and artifacts buckets only"]
-      g3a@{ icon: "logos:aws-iam", form: "square", label: "deploy role", h: 48 }
-      g3b@{ icon: "logos:aws-dynamodb", form: "square", label: "LedgerTable (smoke test)", h: 48 }
-      g4a@{ icon: "logos:aws-iam", form: "square", label: "deploy role", h: 48 }
-      g4b@{ icon: "logos:aws-s3", form: "square", label: "blog + artifacts buckets", h: 48 }
-      g4c@{ icon: "logos:aws-cloudfront", form: "square", label: "invalidate distribution", h: 48 }
-    end
     subgraph gSts[" "]
       g1a@{ icon: "logos:aws-iam", form: "square", label: "wos-github-deploy", h: 48 }
       g1b@{ icon: "logos:aws-iam", form: "square", label: "cdk-* bootstrap roles", h: 48 }
       g1c@{ icon: "logos:aws-cloudformation", form: "square", label: "Wos* stacks", h: 48 }
       pad1["&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;"]
     end
+    subgraph gState[" "]
+      g7a@{ icon: "logos:aws-iam", form: "square", label: "deploy role", h: 48 }
+      g7b@{ icon: "logos:aws-s3", form: "square", label: "wandering-os-terraform-state", h: 48 }
+      g6a@{ icon: "logos:aws-iam", form: "square", label: "deploy role", h: 48 }
+      g6b@{ icon: "logos:aws-s3", form: "square", label: "wandering-os/confluent/terraform.tfstate.tflock", h: 48 }
+      g5a@{ icon: "logos:aws-iam", form: "square", label: "deploy role", h: 48 }
+      g5b@{ icon: "logos:aws-s3", form: "square", label: "wandering-os/confluent/terraform.tfstate", h: 48 }
+      pad2["&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;"]
+    end
+    subgraph gRest[" "]
+      g2a@{ icon: "logos:aws-iam", form: "square", label: "deploy role", h: 48 }
+      g2b@{ icon: "logos:aws-systems-manager", form: "square", label: "/wos/kafka/bootstrap", h: 48 }
+      notes["<b>Notes</b><br>deploys | workflow_dispatch only; confluent-deploy also plans on push<br>also granted | Flink app control, CloudWatch metrics, smoke-test cleanup<br>OIDC provider | CDK custom resource + helper Lambda<br>Lambda log groups | CDK-owned, 30-day retention (infra/lib/logging.ts)<br>s3 read / write / list | site and artifacts buckets only<br>state bucket | wandering-os-terraform-state, made by cloud-account-foundry"]
+      g3a@{ icon: "logos:aws-iam", form: "square", label: "deploy role", h: 48 }
+      g3b@{ icon: "logos:aws-dynamodb", form: "square", label: "LedgerTable (smoke test)", h: 48 }
+      g4a@{ icon: "logos:aws-iam", form: "square", label: "deploy role", h: 48 }
+      g4b@{ icon: "logos:aws-s3", form: "square", label: "blog + artifacts buckets", h: 48 }
+      g4c@{ icon: "logos:aws-cloudfront", form: "square", label: "invalidate distribution", h: 48 }
+    end
   end
 
   subgraph trustP["1. Trust - who can become the deploy role"]
-    gh@{ icon: "logos:github-icon", form: "square", label: "GitHub Actions<br>manual workflow_dispatch", h: 48 }
+    gh@{ icon: "logos:github-icon", form: "square", label: "GitHub Actions<br>runs on main", h: 48 }
     oidc@{ icon: "logos:aws-iam", form: "square", label: "GithubOidc provider", h: 48 }
     role@{ icon: "logos:aws-iam", form: "square", label: "wos-github-deploy", h: 48 }
     trustTbl["<b>Trust policy - who may assume</b><br>issuer | token.actions.githubusercontent.com<br>sub | repo:(githubRepo from lib/config.ts) :ref:refs/heads/main<br>sub | repo:(githubRepo from lib/config.ts) :environment:prod<br>aud | sts.amazonaws.com<br>max session | 1 hour"]
-    wfTbl["<b>GitHub workflows (.github/workflows) - CI is automatic, DEPLOY is manual</b><br>workflow | trigger | what runs as the role<br>app-ci / backend-ci / flink-ci / web-ci | PR, push to main (app-ci: PR only) | nothing - CI never touches AWS<br>backend-deploy | workflow_dispatch | cdk deploy --all + smoke test<br>web-deploy | workflow_dispatch | S3 sync + CloudFront invalidation<br>flink-deploy | workflow_dispatch | Flink jar upload + application update<br>all *-deploy jobs | role-to-assume | vars.WOS_DEPLOY_ROLE = DeployRoleArn output"]
+    wfTbl["<b>GitHub workflows (.github/workflows) - CI is automatic, DEPLOY is manual</b><br>workflow | trigger | what runs as the role<br>app-ci / backend-ci / flink-ci / web-ci | PR, push to main (app-ci: PR only) | nothing - CI never touches AWS<br>backend-deploy | workflow_dispatch | cdk deploy --all + smoke test<br>web-deploy | workflow_dispatch | S3 sync + CloudFront invalidation<br>flink-deploy | workflow_dispatch | Flink jar upload + application update<br>confluent-deploy | workflow_dispatch, push to main (plan) | Terraform S3 backend<br>all *-deploy jobs | role-to-assume | vars.WOS_DEPLOY_ROLE = DeployRoleArn output"]
   end
 
   %% Trust panel (dark control flow, gold dashed trust restriction)
@@ -58,15 +73,21 @@ flowchart LR
   g3a -- "dynamodb:GetItem / DeleteItem" --> g3b
   g4a -- "s3 read / write / list" --> g4b
   g4b -- "cloudfront:CreateInvalidation" --> g4c
+  g7a -- "s3:ListBucket" --> g7b
+  g6a -- "s3:GetObject / PutObject / DeleteObject" --> g6b
+  g5a -- "s3:GetObject / PutObject" --> g5b
+  g7b ~~~ pad2
 
   linkStyle 0,1,5 stroke:#24292E,color:#24292E
   linkStyle 2 stroke:#C9A227,color:#C9A227
-  linkStyle 4,7,9,10,11 stroke:#6B46C1,color:#6B46C1
+  linkStyle 4,7,9,10,11,12,13,14 stroke:#6B46C1,color:#6B46C1
 
   style pad1 fill:transparent,stroke:transparent,color:transparent
+  style pad2 fill:transparent,stroke:transparent,color:transparent
   style trustP fill:#F7F9FB,stroke:#232F3E,stroke-width:2px
   style grantsP fill:#F7F9FB,stroke:#232F3E,stroke-width:2px
   style gSts fill:transparent,stroke:none
+  style gState fill:transparent,stroke:none
   style gRest fill:transparent,stroke:none
   style trustTbl fill:#FFFFFF,stroke:#5B6470,stroke-width:1.5px,text-align:left
   style wfTbl fill:#FFFFFF,stroke:#5B6470,stroke-width:1.5px,text-align:left

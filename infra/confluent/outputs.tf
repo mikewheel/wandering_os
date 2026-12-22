@@ -1,6 +1,6 @@
 output "environment_id" {
-  description = "New Confluent environment id."
-  value       = confluent_environment.wos.id
+  description = "Confluent environment id."
+  value       = var.environment_id
 }
 
 output "cluster_id" {
