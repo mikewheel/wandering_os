@@ -12,10 +12,10 @@ final class TripLifecycleTests: XCTestCase {
     private var producer: EventProducer!
     /// Event types of every request the server has answered, in order.
     private var requests: [[String]] = []
-    /// While set, the server holds its answer to a batch of fixes until the
-    /// test resumes `fixesAnswer`.
-    private var answerFixesLater = false
-    private var fixesAnswer: CheckedContinuation<Void, Never>?
+    /// The server holds its answer to a request carrying this event type until
+    /// the test resumes `heldAnswer`.
+    private var answerLater: String?
+    private var heldAnswer: CheckedContinuation<Void, Never>?
     /// The newest fix in hand.
     private var known: CLLocation?
     /// What a request for a new fix returns.
@@ -68,8 +68,8 @@ final class TripLifecycleTests: XCTestCase {
 
     private func respond(to body: Data) async throws -> (Data, URLResponse) {
         let types = try Self.types(in: body)
-        if answerFixesLater, types.contains("location_stream") {
-            await withCheckedContinuation { fixesAnswer = $0 }
+        if let answerLater, types.contains(answerLater) {
+            await withCheckedContinuation { heldAnswer = $0 }
         }
         requests.append(types)
         return (Data("{}".utf8), HTTPURLResponse.stub(202))
@@ -94,11 +94,11 @@ final class TripLifecycleTests: XCTestCase {
     }
 
     /// Tracking is on and holds one fix for its next batch, which the server
-    /// answers only when the test resumes `fixesAnswer`.
+    /// answers only when the test resumes `heldAnswer`.
     private func trackWithASlowLastBatch() {
         tracking.isStreaming = true
         tracking.buffer = [store.create(type: .locationStream)]
-        answerFixesLater = true
+        answerLater = "location_stream"
     }
 
     // MARK: Tracking
@@ -157,11 +157,11 @@ final class TripLifecycleTests: XCTestCase {
     func testTheLastFixesReachTheServerBeforeTheTripEnd() async throws {
         trackWithASlowLastBatch()
         let ending = lifecycle.end(summary: "Good trip")
-        await yield { fixesAnswer != nil }
+        await yield { heldAnswer != nil }
         for _ in 0..<20 { await Task.yield() }
         XCTAssertEqual(try event(.tripEnd).status, .pending, "nothing follows the fixes until the server has them")
 
-        fixesAnswer?.resume()
+        heldAnswer?.resume()
         await ending?.value
         XCTAssertEqual(requests, [["location_stream"], ["trip_summary"], ["trip_end"]])
     }
@@ -169,28 +169,28 @@ final class TripLifecycleTests: XCTestCase {
     func testTheLastFixesReachTheServerBeforeThePause() async throws {
         trackWithASlowLastBatch()
         let pausing = lifecycle.pause()
-        await yield { fixesAnswer != nil }
+        await yield { heldAnswer != nil }
         for _ in 0..<20 { await Task.yield() }
         XCTAssertEqual(try event(.tripPause).status, .pending)
 
-        fixesAnswer?.resume()
+        heldAnswer?.resume()
         await pausing?.value
         XCTAssertEqual(requests, [["location_stream"], ["trip_pause"]])
     }
 
     func testATripEndWaitsForABatchAlreadyOnItsWay() async throws {
         tracking.isStreaming = true
-        answerFixesLater = true
+        answerLater = "location_stream"
         // Flushed a moment before the tap, by the timer: tracking holds nothing more.
         let flushed = store.create(type: .locationStream)
         let timerFlush = Task { await producer.trySendBatch([flushed]) }
-        await yield { fixesAnswer != nil }
+        await yield { heldAnswer != nil }
 
         let ending = lifecycle.end()
         for _ in 0..<20 { await Task.yield() }
         XCTAssertEqual(try event(.tripEnd).status, .pending, "the batch has no answer yet")
 
-        fixesAnswer?.resume()
+        heldAnswer?.resume()
         await timerFlush.value
         await ending?.value
         XCTAssertEqual(requests, [["location_stream"], ["trip_end"]])
@@ -199,11 +199,11 @@ final class TripLifecycleTests: XCTestCase {
     func testAnAutomaticPassLeavesTheTripEndUntilTheLastFixesAreIn() async throws {
         trackWithASlowLastBatch()
         let ending = lifecycle.end()
-        await yield { fixesAnswer != nil }
+        await yield { heldAnswer != nil }
         await producer.resendDue()
         XCTAssertEqual(try event(.tripEnd).status, .pending)
 
-        fixesAnswer?.resume()
+        heldAnswer?.resume()
         await ending?.value
         XCTAssertEqual(requests, [["location_stream"], ["trip_end"]])
     }
@@ -239,6 +239,20 @@ final class TripLifecycleTests: XCTestCase {
                        "sent now, it could still be on its way when the end goes out")
 
         fixAnswer?.resume(returning: nil)
+        await ending?.value
+        XCTAssertEqual(requests, [["trip_summary"], ["trip_end"]])
+    }
+
+    func testAnAutomaticPassLeavesTheEndUntilTheSummaryHasAnAnswer() async throws {
+        answerLater = "trip_summary"
+        let ending = lifecycle.end(summary: "Good trip")
+
+        await yield { heldAnswer != nil }
+        await producer.resendDue()
+        XCTAssertEqual(try event(.tripEnd).status, .pending,
+                       "sent now, it could reach the server before its summary")
+
+        heldAnswer?.resume()
         await ending?.value
         XCTAssertEqual(requests, [["trip_summary"], ["trip_end"]])
     }
