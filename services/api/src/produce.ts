@@ -206,7 +206,7 @@ export function createProduceHandler(deps: ProduceDeps) {
       const verb = revision.kind === 'edit' ? 'edited' : 'deleted'
       throw new EnvelopeError(`a ${target.type} event cannot be ${verb}`)
     }
-    if (target.type === 'trip_start' && revision.kind === 'edit' && revision.text.trim() === '') {
+    if (target.type === 'trip_start' && revision.kind === 'edit' && revision.text?.trim() === '') {
       throw new EnvelopeError('a trip needs a name')
     }
     env.tripId = target.tripId
