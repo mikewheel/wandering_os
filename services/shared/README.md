@@ -203,7 +203,6 @@ Zones live in DynamoDB and are edited through [`/v1/privacy-zones`](../api/READM
 | `WOS_KAFKA_SECRET_ARN` | `{username, password}` | `WOS_KAFKA_API_KEY`, `WOS_KAFKA_API_SECRET` |
 | `WOS_GRAPH_SECRET_ARN` | `{uri, username, password}` | `WOS_GRAPH_URI`, `WOS_GRAPH_USER`, `WOS_GRAPH_PASSWORD` |
 | `WOS_ORIGIN_VERIFY_SECRET_ARN` | String | `WOS_ORIGIN_VERIFY` |
-| `WOS_ANTHROPIC_SECRET_ARN` | String | `ANTHROPIC_API_KEY` |
 | `WOS_OWNER_TOKEN_SECRET_ARN` | String | `WOS_OWNER_TOKEN` |
 
 Other variables read here:

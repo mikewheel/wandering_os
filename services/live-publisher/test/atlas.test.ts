@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { atlasSchema, ATLAS_KEY } from '@wos/publisher'
 import { createLivePublisherHandler } from '../src/live.js'
+import { ATLAS_MARKER } from '../src/markers.js'
 import { at, eid, esmEvent, fakeWorld, makeEnvelope } from './helpers.js'
 
 const TRIP = 'test-atlas-live-1'
@@ -81,7 +82,7 @@ describe('live-publisher atlas stray regeneration (PRD §9.7)', () => {
       ]),
     )
     expect(world.writer.puts).toHaveLength(0)
-    expect(await world.markers.getAtlas()).toBeUndefined()
+    expect(await world.markers.get(ATLAS_MARKER)).toBeUndefined()
   })
 
   it('debounces stray regeneration under the same lever as trips (WOS_DEBOUNCE_SEC)', async () => {
@@ -110,7 +111,7 @@ describe('live-publisher atlas stray regeneration (PRD §9.7)', () => {
     world.store.push(strayNote(2))
     await handler(esmEvent([{ value: strayNote(2) }])) // inside the 45 s window
     expect(world.writer.puts.filter((p) => p.key === ATLAS_KEY)).toHaveLength(1)
-    expect((await world.markers.getAtlas())?.pendingSince).toBeDefined()
+    expect((await world.markers.get(ATLAS_MARKER))?.pendingSince).toBeDefined()
 
     // Offsets are committed — stray 2 will never be redelivered. The deferred
     // touch must flush on the next invocation past the window, even one that
@@ -119,7 +120,7 @@ describe('live-publisher atlas stray regeneration (PRD §9.7)', () => {
     await handler(esmEvent([{ value: unrelated(1) }]))
     const atlas = atlasSchema.parse(world.writer.files.get(ATLAS_KEY))
     expect(atlas.strays.map((s) => s.eventId)).toEqual([eid(101), eid(102)])
-    expect((await world.markers.getAtlas())?.pendingSince).toBeUndefined()
+    expect((await world.markers.get(ATLAS_MARKER))?.pendingSince).toBeUndefined()
   })
 
   it('a pending flush stays deferred while the window is still open', async () => {
@@ -133,7 +134,7 @@ describe('live-publisher atlas stray regeneration (PRD §9.7)', () => {
     world.clock.advanceSec(10) // 20 s — still inside the window
     await handler(esmEvent([{ value: unrelated(1) }]))
     expect(world.writer.puts.filter((p) => p.key === ATLAS_KEY)).toHaveLength(1)
-    expect((await world.markers.getAtlas())?.pendingSince).toBeDefined()
+    expect((await world.markers.get(ATLAS_MARKER))?.pendingSince).toBeDefined()
 
     world.clock.advanceSec(30) // 50 s — window elapsed → flush
     await handler(esmEvent([{ value: unrelated(2) }]))
@@ -172,8 +173,8 @@ describe('live-publisher atlas stray regeneration (PRD §9.7)', () => {
     await handler(esmEvent([{ value: seed[1]! }]))
 
     expect(world.dataWrites(weird)).toHaveLength(1) // its trip page regenerated
-    expect((await world.markers.get(weird))?.headEventId).toBe(eid(51)) // trip marker row
-    expect(await world.markers.getAtlas()).toBeUndefined() // atlas marker untouched
+    expect((await world.markers.get({ tripId: weird }))?.headEventId).toBe(eid(51)) // trip marker row
+    expect(await world.markers.get(ATLAS_MARKER)).toBeUndefined() // atlas marker untouched
     const atlas = atlasSchema.parse(world.writer.files.get(ATLAS_KEY))
     expect(atlas.trips.map((t) => t.id)).toEqual([weird]) // publishTrip's upsert, not strays
   })

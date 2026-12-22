@@ -20,6 +20,7 @@ These steps are manual:
 
 - AWS credentials (§2) and vendor signups (§3)
 - The DNS record (§4.7)
+- The responder's sign-in to Anthropic (§4.8)
 - Your owner token (§5.1)
 - The phone (§6, §7)
 
@@ -88,7 +89,7 @@ Without management-account credentials, reset the password of the project accoun
 
 ## 3. External signups
 
-Keep the credentials from each vendor at hand for §4.6.
+Keep the Confluent and AuraDB credentials at hand for §4.6, and the Anthropic IDs for §4.8.
 
 ### 3.1 Confluent Cloud
 
@@ -139,7 +140,14 @@ Choose a region in the eastern US. Every event takes several queries, so a datab
 
 ### 3.3 Anthropic
 
-At [console.anthropic.com](https://console.anthropic.com), create an API key for the `@bot` responder and set a $10 monthly spend limit on its workspace.
+The `@bot` responder calls Claude as a service account of your Anthropic organization. In the [Claude Console](https://platform.claude.com):
+
+1. Create a workspace for the bot and set a $10 monthly spend limit on it.
+2. Under [Service accounts](https://platform.claude.com/keys/service-accounts), create a service account with the organization role Developer. Its name may contain lowercase letters, digits and hyphens.
+3. Add the service account to the bot's workspace with the role Workspace Developer. Anthropic refuses a sign-in to a workspace the account is not a member of.
+4. Note the organization ID (Organization settings, or `ant auth status`), the workspace ID (`wrkspc_…`) and the service account ID (`svac_…`).
+
+The federation rule that lets the responder act as this service account names the responder's IAM role, which exists after the deploy, so §4.8 creates it. These objects are made in the Console because the Admin API, which the `ant organization:*` commands and the Terraform provider call, refuses an individual Console account.
 
 ## 4. Deploy
 
@@ -199,13 +207,12 @@ gh workflow run web-deploy.yml --ref main         # uploads the trip viewer
 just bootstrap-secrets
 ```
 
-Prompts for the values from §3 with hidden input and writes three secrets:
+Prompts for the values from §3.1 and §3.2 with hidden input and writes two secrets:
 
 | Secret | Stack output | Format |
 |---|---|---|
 | Confluent API key | `WosBusStack.KafkaSecretArn` | `{"username","password"}` |
 | AuraDB connection | `WosGraphStack.GraphSecretArn` | `{"uri","username","password"}` |
-| Anthropic key | `WosBotStack.AnthropicSecretArn` | raw string |
 
 - Lambdas read secrets when a container starts, and the Flink job reads them when it starts. Neither needs a redeploy.
 - Press Return at a prompt to keep the stored value, so the same command changes a single secret later.
@@ -226,6 +233,56 @@ WosDnsStack creates a hosted zone for `travel.michaelwheeler.ai`. The parent zon
 3. The certificate validates within minutes and the deploy continues.
 
 To deploy without the domain, set `domainReady` to `false` in [infra/cdk.json](../infra/cdk.json) and use the fallback URLs.
+
+### 4.8 Connect the responder to Anthropic
+
+The responder signs in to Anthropic as its IAM role. AWS STS issues the role a signed JWT, and Anthropic exchanges the JWT for an access token under a federation rule that names the role's ARN. [WosBotStack](../infra/docs/wos-bot-stack.md#signing-in-to-anthropic) describes the AWS side. Repeat this section in a new AWS account, and whenever the responder's role is replaced.
+
+1. Turn on outbound web identity federation for the AWS account, once: IAM → Account settings in the console, or `aws iam enable-outbound-web-identity-federation` (AWS CLI 2.32.0 or 1.43.0 and later). STS issues tokens about a minute later. The account settings page shows the account's issuer URL, which the CLI prints too:
+
+   ```bash
+   aws iam get-outbound-web-identity-federation-info --query IssuerIdentifier --output text
+   ```
+
+2. Read the responder's role ARN:
+
+   ```bash
+   aws cloudformation describe-stacks --stack-name WosBotStack \
+     --query "Stacks[0].Outputs[?OutputKey=='ResponderRoleArn'].OutputValue" --output text
+   ```
+
+3. In the Claude Console, under [Workload identity](https://platform.claude.com/keys/workload-identity), add an issuer with the issuer URL and JWKS by discovery. Then add a federation rule:
+
+   | Field | Value |
+   |---|---|
+   | Issuer | The issuer just added |
+   | Subject | The role ARN from step 2, exactly, with no trailing `*` |
+   | Audience | `https://api.anthropic.com` |
+   | Service account | The one from §3.3 |
+   | Workspace | The bot's workspace from §3.3 |
+   | Scope | `workspace:inference`, which covers the Messages and Models APIs |
+   | Token lifetime | 600 seconds |
+
+4. Put the IDs in the context of [infra/cdk.json](../infra/cdk.json). They identify the rule and what it names and grant nothing, so they are committed. Synth stops with an error that names any missing key.
+
+   | Context key | Value |
+   |---|---|
+   | `anthropicFederationRuleId` | The rule's ID, `fdrl_…` |
+   | `anthropicOrganizationId` | The organization ID |
+   | `anthropicServiceAccountId` | The service account's ID, `svac_…` |
+   | `anthropicWorkspaceId` | The workspace's ID, `wrkspc_…` |
+
+5. If an ID changed, deploy: `just bootstrap-deploy-backend` during the first deploy, or merge the change and dispatch `backend-deploy.yml`.
+6. Check the sign-in. Invoked with an empty batch, the responder confirms its sign-in and does nothing else, so the check uses none of the day's replies:
+
+   ```bash
+   FN=$(aws lambda list-functions \
+     --query "Functions[?starts_with(FunctionName,'WosBotStack-ResponderFn')].FunctionName" --output text)
+   aws lambda invoke --function-name "$FN" --cli-binary-format raw-in-base64-out \
+     --payload '{"records":{}}' /dev/stdout
+   ```
+
+   AWS CLI v1 takes the payload without `--cli-binary-format raw-in-base64-out`. The responder's log (prefix `WosBotStack-ResponderLogs`) then has `anthropic sign-in confirmed`, or `anthropic sign-in failed` with the failing step and what to check. A container that has passed the check skips it until a job fails on the sign-in, and the first invocation after a deploy starts a new container. Anthropic answers every refused exchange with "Authentication failed" and gives the reason in the Console, under [Workload identity → History](https://platform.claude.com/keys/workload-identity?tab=history).
 
 ## 5. Tokens
 
@@ -503,6 +560,8 @@ rm secret.json
 §4.6 lists each secret's stack output and format. Running Lambda containers keep the old value until AWS recycles them, usually within minutes, so wait before deleting the old credential. If Flink is running, run `just live-down` and `just live-up`.
 
 For your own token, mint a new one (§5.1), update the phone, browser and GitHub secret, then revoke the old one. For the responder, run `just bootstrap-responder-token` and revoke the older `responder` entry.
+
+The responder's access to Anthropic is renewed every 10 minutes from its IAM role. To cut it off, archive the federation rule in the Console. Each warm responder container then spends the reply slot of one more `@bot` job, the one whose model call meets the refusal, and later jobs stop at the sign-in check without a slot. Restoring access takes a new rule and its ID in `infra/cdk.json` (§4.8).
 
 ### 18.3 Replace the Kafka cluster
 

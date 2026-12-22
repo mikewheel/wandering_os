@@ -27,8 +27,8 @@ afterEach(() => {
 
 describe('resolveSecretString — cold-start resolution, cached per container', () => {
   it('fetches the SecretString for an ARN', async () => {
-    const { client } = fakeClient({ [RAW_ARN]: 'sk-ant-test' })
-    await expect(resolveSecretString(RAW_ARN, client)).resolves.toBe('sk-ant-test')
+    const { client } = fakeClient({ [RAW_ARN]: 'raw-value' })
+    await expect(resolveSecretString(RAW_ARN, client)).resolves.toBe('raw-value')
   })
 
   it('caches: a second resolve does not hit Secrets Manager again', async () => {
@@ -86,23 +86,45 @@ describe('resolveSecretEnv — WOS_*_SECRET_ARN vars materialize into value vars
     expect(env.WOS_GRAPH_PASSWORD).toBe('pw')
   })
 
-  it('resolves raw-string secrets (origin verify, Anthropic key, owner token)', async () => {
+  it('resolves raw-string secrets (origin verify, owner token)', async () => {
     const { client } = fakeClient({
       'arn:x:origin': 'shared-header',
-      'arn:x:anthropic': 'sk-ant-live',
       'arn:x:owner': 'owner-bearer',
     })
     const env = await resolveSecretEnv(
       {
         WOS_ORIGIN_VERIFY_SECRET_ARN: 'arn:x:origin',
-        WOS_ANTHROPIC_SECRET_ARN: 'arn:x:anthropic',
         WOS_OWNER_TOKEN_SECRET_ARN: 'arn:x:owner',
       },
       client,
     )
     expect(env.WOS_ORIGIN_VERIFY).toBe('shared-header')
-    expect(env.ANTHROPIC_API_KEY).toBe('sk-ant-live')
     expect(env.WOS_OWNER_TOKEN).toBe('owner-bearer')
+  })
+
+  it('fetches the four secrets the services use and passes every other variable through', async () => {
+    // The responder signs in to Anthropic as its IAM role and reads no key,
+    // so a variable that names an Anthropic secret is like any other one.
+    const secrets = ['KAFKA', 'GRAPH', 'ORIGIN_VERIFY', 'OWNER_TOKEN']
+    const others = ['ANTHROPIC', 'MODEL']
+    const arnVar = (name: string) => `WOS_${name}_SECRET_ARN`
+    const { client, calls } = fakeClient(
+      Object.fromEntries(
+        secrets.map((name) => [
+          `arn:x:${name}`,
+          JSON.stringify({ uri: 'neo4j+s://remote', username: 'user', password: 'pw' }),
+        ]),
+      ),
+    )
+
+    const input = Object.fromEntries([...secrets, ...others].map((name) => [arnVar(name), `arn:x:${name}`]))
+    const env = await resolveSecretEnv(input, client)
+
+    expect([...calls].sort()).toEqual(secrets.map((name) => `arn:x:${name}`).sort())
+    // The other variables come back as they went in and fill no value variable.
+    expect(Object.entries(env).filter(([name]) => /ANTHROPIC|MODEL/.test(name))).toEqual(
+      others.map((name) => [arnVar(name), `arn:x:${name}`]),
+    )
   })
 
   it('inline values win — no Secrets Manager call when the vars are already set', async () => {
@@ -113,14 +135,14 @@ describe('resolveSecretEnv — WOS_*_SECRET_ARN vars materialize into value vars
         WOS_GRAPH_URI: 'bolt://localhost:7687',
         WOS_GRAPH_USER: 'neo4j',
         WOS_GRAPH_PASSWORD: 'local',
-        WOS_ANTHROPIC_SECRET_ARN: 'arn:x:anthropic',
-        ANTHROPIC_API_KEY: 'sk-local',
+        WOS_OWNER_TOKEN_SECRET_ARN: 'arn:x:owner',
+        WOS_OWNER_TOKEN: 'local-bearer',
       },
       client,
     )
     expect(calls).toHaveLength(0)
     expect(env.WOS_GRAPH_URI).toBe('bolt://localhost:7687')
-    expect(env.ANTHROPIC_API_KEY).toBe('sk-local')
+    expect(env.WOS_OWNER_TOKEN).toBe('local-bearer')
   })
 
   it('fills only the missing vars when inline values are partial', async () => {

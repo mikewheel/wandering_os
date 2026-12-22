@@ -8,9 +8,11 @@ flowchart TB
     direction LR
     topic["wos.bot.jobs.v1"]
     responder1@{ icon: "logos:aws-lambda", form: "square", label: "ResponderFn", h: 48 }
+    sts@{ icon: "logos:aws-iam", form: "square", label: "STS - JWT for the role", h: 48 }
     anthropic@{ icon: "logos:anthropic-icon", form: "square", label: "Anthropic API (Claude)", h: 48 }
     topic -- "ESM wos-responder, batch 10" --> responder1
-    responder1 -- "Messages API (vision)" --> anthropic
+    responder1 -- "GetWebIdentityToken" --> sts
+    responder1 -- "JWT for an access token, then Messages API (vision)" --> anthropic
   end
 
   subgraph panel2["2. Reply path - a normal event, plus an inbox card"]
@@ -24,11 +26,10 @@ flowchart TB
 
   subgraph panel3["3. Secrets - ARNs in env, values resolved at cold start"]
     direction LR
-    sec1@{ icon: "logos:aws-secrets-manager", form: "square", label: "AnthropicApiKey", h: 48 }
     sec2@{ icon: "logos:aws-secrets-manager", form: "square", label: "OwnerToken", h: 48 }
     sec3@{ icon: "logos:aws-secrets-manager", form: "square", label: "Confluent Kafka (Bus)", h: 48 }
     sec4@{ icon: "logos:aws-secrets-manager", form: "square", label: "Aura graph (Graph)", h: 48 }
-    sec1 ~~~ sec2 ~~~ sec3 ~~~ sec4
+    sec2 ~~~ sec3 ~~~ sec4
   end
 
   legend["<b>Legend</b><br>AWS 2024 icon = AWS resource (caption: name + owning stack)<br>Logo image = External product / SaaS<br>Dark-border box = Kafka topic (Confluent Cloud)<br>Solid arrow = Request / data flow"]

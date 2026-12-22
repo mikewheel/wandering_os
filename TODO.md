@@ -10,7 +10,7 @@ Open work in priority order: sections first, then items within each section. Eac
 | API (`/v1/health`) | Works. Reports Kafka, graph and triggers as true. |
 | Kafka | New Basic cluster on AWS us-east-1, created with Terraform. |
 | Graph database (AuraDB) | New Free instance, rebuilt from S3. It runs in Belgium, about 90 ms per query from AWS. Free instances pause after 3 days without use and are deleted after 30 days paused. While it is paused, live pages wait for it. |
-| MCP server, `@bot` | Work. |
+| MCP server, `@bot` | Work. `@bot` signs in to Anthropic as its AWS role; no Anthropic key is stored. |
 | Live pages, edits, pauses | Deployed, not yet tried on a real trip. |
 | Flink | Deployed and stopped. Start it for a trip with `just live-up`. |
 | Deploys from GitHub | Work. |
@@ -31,9 +31,7 @@ Open work in priority order: sections first, then items within each section. Eac
 
 ## Live pages
 
-1. **Pages lag after the last event of a burst** · Claude. The live-publisher skips a rebuild within 45 seconds of the previous one. If no event follows, a trip page waits for the next event, or for `trip_end`. Homepage strays mark the rebuild as pending, but the pending rebuild also waits for the next event of any kind.
-   - Likely fix: a schedule that runs the live-publisher every few minutes to finish pending rebuilds, and a pending mark for trips like the one strays have. The schedule needs a row in PRD §16.1.
-2. **A "publish while live" switch** · Claude. The app setting in PRD §9.3 that holds a trip's page until the trip ends. It is not built.
+1. **A "publish while live" switch** · Claude. The app setting in PRD §9.3 that holds a trip's page until the trip ends. It is not built.
 
 ## The iPhone app
 
@@ -42,26 +40,7 @@ Open work in priority order: sections first, then items within each section. Eac
    - A pause or trip end rarely carries a place, because it only reuses a fix from the last 60 s. Tracking gets none after 5 minutes of standing still.
    - Sending a photo or video while offline keeps its capture screen open until the network returns.
 2. **Polygon and decoy privacy zones in the app** · Claude. The API and the `manage-privacy-zones` skill handle them today.
-3. **Apple Watch workouts** · Decide. The server accepts a `workout` event and shows it on trip pages, and the app never sends one. Finished when the app imports the workouts recorded on the watch during a trip, in the form chosen below, or when the item is dropped.
-
-   Background:
-   - **HealthKit** is the store on the iPhone where the Apple Watch saves each workout: its kind, start, end and distance, and for an outdoor workout the GPS route. An app reads it after you allow each kind of data on a system sheet. iOS does not tell an app that you refused, so a refusal looks the same as having no workouts.
-   - **The `workout` event** is the server's record of one workout, and every server part already handles it. On a trip page it is a card with a line such as "Ride · 55 min · 18.4 km", placed where the phone's track was when the workout started. The MCP server lists it with the trip's other events. Heart rate and calories would not be read.
-   - **The watch's route** is the GPS line the watch records during an outdoor workout. The page already draws the phone's own track, so the route adds to the map only where the phone was not tracking, such as a run with the phone left behind. Its points are coordinates from a second device and need the same filtering by privacy zones, the areas around home and lodging whose coordinates never leave the phone.
-   - **Signing.** `just flash` signs the app with a profile that covers every app of your Apple developer team. HealthKit needs a profile for this app alone, which Xcode creates in your developer account during the first `just flash` after the change. That needs the Mac online and Xcode signed in to your Apple ID. If it fails, the build stops and the phone keeps the app it has.
-
-   Options:
-   1. **Import workouts with their routes.** The app adds the workout card and adds the watch's route points to the trip's line where the phone has no fixes of its own. The server does not change.
-      - Pros: a run or ride without the phone is drawn on the map and counted in the trip's distance.
-      - Cons: about twice the work of option 2, and the added half can only be tested by a real workout on the phone. Two Health permissions. Watch coordinates leave the phone through new filtering code. A long route delays other page updates for several minutes. Where both devices tracked, the line can zig-zag and overstate distance.
-   2. **Import workouts without routes.** The app adds the card only: kind, duration and distance at the workout's start time. The server does not change.
-      - Pros: one Health permission. No new coordinates leave the phone. Everything except the read from HealthKit is unit-tested. Routes can be added later without changing what was sent.
-      - Cons: a workout done without the phone has a card with no place and leaves a gap in the line. It still needs the signing change. A workout appears when the app is next opened, which can be minutes or hours after it ended.
-   3. **Leave it.** The app stays as it is.
-      - Pros: nothing to build or keep, no Health permission, signing unchanged.
-      - Cons: a workout reaches a trip only as a note typed by hand, and the server's `workout` handling stays unused.
-
-   Recommended: option 2, flashed after the real-trip test, because it puts the workout on the trip for one permission and no new coordinates, and the route can follow if runs without the phone turn out to matter.
+3. **Apple Watch workouts** · Claude. The server accepts a `workout` event and shows it on trip pages, and the app never sends one. The app imports the workouts the watch records during a trip, each as a card, with its GPS route added to the trip's line where the phone has no fixes of its own. Route points pass the same filters as the phone's fixes (trip span, pauses, privacy zones). Workouts outside a trip are skipped. Finished when the import is merged and the first `just flash` with HealthKit has run with you present: Xcode creates the app's own signing profile, and you allow Health access on the phone.
 
 ## Backfill past places
 
@@ -71,9 +50,10 @@ Open work in priority order: sections first, then items within each section. Eac
 ## Editing trips
 
 1. **Remove a detected stay when the location points behind it are deleted** · Claude. Today the stay still shows where you were.
-2. **Edit and delete buttons in the website's owner mode** · Claude. Today they are in the app only.
-3. **Change the time or place of an event after posting** · Claude. Edits cover text only.
-4. **Delete a whole trip** · Claude. Today a trip can be unpublished, and its events deleted one at a time.
+2. **Re-publish a hidden trip from its own page** · Claude. After Unpublish, a reload of the trip's page shows the load-error screen, which has no owner controls, so only a hand-sent `POST /v1/trips/<id>/publish` brings the trip back. Finished when that screen offers Re-publish to an owner and shows the trip once it is back.
+3. **Edit and delete buttons in the website's owner mode** · Claude. Today they are in the app only.
+4. **Change the time or place of an event after posting** · Claude. Edits cover text only.
+5. **Delete a whole trip** · Claude. Today a trip can be unpublished, and its events deleted one at a time.
 
 ## Video and voice
 
@@ -82,9 +62,10 @@ Open work in priority order: sections first, then items within each section. Eac
 
 ## Upkeep
 
-1. **Major upgrades** · Claude. Node 22 on Lambda reaches end of life in April 2027. Plan: [MAJOR_UPGRADES_PLAN.md](docs/plans/MAJOR_UPGRADES_PLAN.md).
-2. **A CloudWatch dashboard and request tracing** · Claude. Alarms already email on failures.
-3. **Self-hosted Kafka** (`kafkaMode=selfhost`) · Decide. Specified in the PRD; the code throws an error. The Basic cluster costs $1 to $8 a month, so there is little to save.
+1. **Major upgrades** · Claude. Node 22 on Lambda reaches end of life in April 2027. Plan: [MAJOR_UPGRADES_PLAN.md](docs/plans/MAJOR_UPGRADES_PLAN.md). The Flink job's source already builds on 2.3; the switch itself waits until no trip is live, and `flink-ci` should then build the JAR too (`./gradlew test shadowJar`), with the docs that name its command.
+2. **A CloudWatch dashboard and request tracing** · Claude. Alarms already email on failures, except for the live-publisher's scheduled rebuilds: a rebuild that keeps failing shows only as a `flush failed` or `Invoke Error` log line. Finished when a dashboard shows the pipeline, one event can be followed through the logs by its id, and failing scheduled rebuilds raise an alarm.
+3. **Reproducible diagram renders** · Claude. Each render of a diagram with icons draws new random frame paths and gradient ids, so re-rendering an unchanged `.mmd` file changes its SVG and no check can compare a committed SVG with its source. Finished when two renders of the same source are identical, with the `regenerate-diagrams` skill updated.
+4. **Self-hosted Kafka** (`kafkaMode=selfhost`) · Decide. Specified in the PRD; the code throws an error. The Basic cluster costs $1 to $8 a month, so there is little to save.
 
 ## Look and feel
 
@@ -119,9 +100,31 @@ Open work in priority order: sections first, then items within each section. Eac
 
    Recommended: option 3, because it keeps a maintained action without new terms, and the Flink build files rarely change, so the plainer cache costs little.
 
+5. **Merge only pull requests that are current with main** · Decide. `main` has no branch protection or ruleset, and CI on a pull request does not run again when main moves. Two pull requests that pass alone can turn main red together, as pull requests 103 and 105 would have through the Playwright harness check. Finished when the chosen rule is set on GitHub, or the item is dropped.
+
+   Background:
+   - **A ruleset** on `main` can require named CI checks to pass on a branch that is up to date with main before GitHub allows the merge.
+   - **Path filters.** Each CI workflow runs only for the folders it covers, such as `web · CI` for web/. A required check that a pull request does not trigger never reports, and the merge waits for it, so a ruleset needs one job that always runs and reports the result of the others.
+   - **Who merges.** Several Claude sessions merge pull requests into this repository, sometimes on the same day.
+
+   Options:
+   1. **A ruleset with one required check that sums up CI, on branches kept up to date.**
+      - Pros: main stays green; a clash between two pull requests shows on the second one before it merges.
+      - Cons: a small workflow to add and keep; each merge that follows another waits for an update of the branch and a fresh CI run, 1 to 15 minutes.
+   2. **Leave main open.** Before each merge, main is merged into the branch and its CI runs again, by hand.
+      - Pros: nothing to build or keep, and a day of many merges stays fast.
+      - Cons: a missed step breaks main until the next CI run on main shows it.
+
+   Recommended: option 1, because several sessions merge into main and a fresh CI run costs less than a red main.
+
 ## Done recently
 
 - 2026-12-22 · A batch upload can carry attachments: each item names a file sent ahead through an upload link (`POST /v1/uploads`)
+- 2026-12-22 · `@bot` signs in to Anthropic through AWS workload identity federation, with no API key
+- 2026-12-22 · The Flink job's source builds and passes its tests on Flink 1.20, which production runs, and on 2.3. A test pins the operator ids that a snapshot restores by
+- 2026-12-22 · A trip page and the homepage catch up within about two minutes of the last event of a burst: a one-minute schedule finishes the rebuilds that the 45-second limit skipped
+- 2026-12-22 · Unpublish on the website asks in a dialog drawn by the page, so it works in the app's Blog tab
+- 2026-12-22 · Photos load on a trip page opened from the app's Blog tab (`/?trip=trips/<id>`) or from the footer's list of trips
 - 2026-12-22 · Every action in the workflows runs on Node 24: `setup-node` v7, `setup-java` v6, `configure-aws-credentials` v6 and `setup-gradle` v5
 - 2026-12-22 · Every Lucid diagram page matches its Mermaid file, including the Confluent deploy path, the dependency-check panel and the eight alarms. Each `.mmd` file's first comment names its Lucid document by title and id
 - 2026-12-22 · The Kafka cluster's Terraform runs from GitHub Actions (`confluent-deploy.yml`), signed in to Confluent as the project's identity pool from cloud-account-foundry; no Confluent key is stored
