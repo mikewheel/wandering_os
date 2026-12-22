@@ -27,7 +27,9 @@ Open work in priority order: sections first, then items within each section. Eac
    - a note sent outside a trip appears under "Stray Captures" within a minute;
    - an edited caption and a deleted photo on a live trip reach the page within a minute, and the photo's address stops working;
    - a trip can be paused and resumed;
-   - a trip can be unpublished and republished from the phone and from the website.
+   - pausing or ending the trip turns location tracking off (Settings shows "Streaming: Idle"), and the pause, resume and end markers carry a place;
+   - a trip can be unpublished and republished from the phone and from the website;
+   - a note that starts with `@bot` gets a reply in the Inbox tab.
 
 ## Live pages
 
@@ -35,12 +37,8 @@ Open work in priority order: sections first, then items within each section. Eac
 
 ## The iPhone app
 
-1. **Small app issues** · Claude. First because they affect every trip.
-   - Location tracking keeps running after a trip ends, which drains the battery and records where you go afterwards.
-   - A pause or trip end rarely carries a place, because it only reuses a fix from the last 60 s. Tracking gets none after 5 minutes of standing still.
-   - Sending a photo or video while offline keeps its capture screen open until the network returns.
-2. **Polygon and decoy privacy zones in the app** · Claude. The API and the `manage-privacy-zones` skill handle them today.
-3. **Apple Watch workouts** · Claude. The server accepts a `workout` event and shows it on trip pages, and the app never sends one. The app imports the workouts the watch records during a trip, each as a card, with its GPS route added to the trip's line where the phone has no fixes of its own. Route points pass the same filters as the phone's fixes (trip span, pauses, privacy zones). Workouts outside a trip are skipped. Finished when the import is merged and the first `just flash` with HealthKit has run with you present: Xcode creates the app's own signing profile, and you allow Health access on the phone.
+1. **Polygon and decoy privacy zones in the app** · Claude. The API and the `manage-privacy-zones` skill handle them today.
+2. **Apple Watch workouts** · Claude. The server accepts a `workout` event and shows it on trip pages, and the app never sends one. The app imports the workouts the watch records during a trip, each as a card, with its GPS route added to the trip's line where the phone has no fixes of its own. Route points pass the same filters as the phone's fixes (trip span, pauses, privacy zones). Workouts outside a trip are skipped. Finished when the import is merged and the first `just flash` with HealthKit has run with you present: Xcode creates the app's own signing profile, and you allow Health access on the phone.
 
 ## Backfill past places
 
@@ -50,7 +48,7 @@ Open work in priority order: sections first, then items within each section. Eac
 ## Editing trips
 
 1. **Remove a detected stay when the location points behind it are deleted** · Claude. Today the stay still shows where you were.
-2. **Re-publish a hidden trip from its own page** · Claude. After Unpublish, a reload of the trip's page shows the load-error screen, which has no owner controls, so only a hand-sent `POST /v1/trips/<id>/publish` brings the trip back. Finished when that screen offers Re-publish to an owner and shows the trip once it is back.
+2. **List hidden trips for the owner on the homepage** · Claude. After a trip ends, the app's Blog tab opens the homepage, which lists only published trips, so a hidden trip that has ended cannot be brought back from the phone. Finished when the homepage in owner mode lists hidden trips, each with Re-publish.
 3. **Edit and delete buttons in the website's owner mode** · Claude. Today they are in the app only.
 4. **Change the time or place of an event after posting** · Claude. Edits cover text only.
 5. **Delete a whole trip** · Claude. Today a trip can be unpublished, and its events deleted one at a time.
@@ -119,6 +117,8 @@ Open work in priority order: sections first, then items within each section. Eac
 
 ## Done recently
 
+- 2026-12-22 · The page of a hidden trip offers the owner Re-publish and shows the trip once it is back
+- 2026-12-22 · The app stops location tracking when a trip is paused or ended, gives pause, resume and end markers a place more often, and closes capture screens at once while offline
 - 2026-12-22 · A batch upload can carry attachments: each item names a file sent ahead through an upload link (`POST /v1/uploads`)
 - 2026-12-22 · `@bot` signs in to Anthropic through AWS workload identity federation, with no API key
 - 2026-12-22 · The Flink job's source builds and passes its tests on Flink 1.20, which production runs, and on 2.3. A test pins the operator ids that a snapshot restores by

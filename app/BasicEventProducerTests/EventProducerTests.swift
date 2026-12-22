@@ -147,6 +147,50 @@ final class EventProducerTests: XCTestCase {
         XCTAssertEqual(good.status, .sent)
     }
 
+    // MARK: Captures that do not wait for the server
+
+    func testSubmitReturnsBeforeTheServerAnswers() async {
+        // The background session holds an offline attachment like this until the network returns.
+        var answer: CheckedContinuation<Void, Never>?
+        let producer = EventProducer(settings: fixture.settings, store: store,
+                                     network: { [unowned self] in network },
+                                     transport: { _, _, _ in
+                                         await withCheckedContinuation { answer = $0 }
+                                         return (Data("{}".utf8), HTTPURLResponse.stub(202))
+                                     },
+                                     now: { [unowned self] in clock })
+        let photo = store.create(type: .photo)
+
+        let upload = producer.submit(photo)
+        XCTAssertEqual(photo.status, .pending, "saved, and nothing awaited yet")
+        for _ in 0..<1_000 where answer == nil { await Task.yield() }
+        XCTAssertEqual(photo.status, .sending, "the upload is under way and the caller is free")
+
+        answer?.resume()
+        await upload.value
+        XCTAssertEqual(photo.status, .sent)
+    }
+
+    func testSubmitLeavesEventsPendingWithAutoSendOff() async {
+        fixture.settings.autoSend = false
+        let producer = makeProducer()
+        let note = store.create(type: .note, text: "private")
+        await producer.submit(note).value
+        XCTAssertEqual(note.status, .pending)
+        XCTAssertEqual(requests.count, 0)
+    }
+
+    func testSubmitAsksForTimeToFinish() async {
+        let producer = makeProducer()
+        var covered: [(name: String, work: Task<Void, Never>)] = []
+        producer.keepAwake = { covered.append(($0, $1)) }
+
+        let upload = producer.submit(store.create(type: .note, text: "hello"))
+        XCTAssertEqual(covered.map(\.name), ["Send event"])
+        XCTAssertEqual(covered.first?.work, upload, "the time is asked for the send itself")
+        await upload.value
+    }
+
     // MARK: Batches
 
     func testOneBadFixDoesNotHoldBackItsBatch() async {
@@ -172,6 +216,27 @@ final class EventProducerTests: XCTestCase {
         clock += RetryPolicy.maxDelay
         await producer.resendDue()
         XCTAssertEqual(requests.map(\.count), [3, 3])
+    }
+
+    func testAutomaticPassesLeaveHeldEventsAlone() async {
+        let producer = makeProducer()
+        let marker = store.create(type: .tripEnd)
+        producer.hold(marker.id)
+        await producer.resendDue()
+        XCTAssertEqual(requests.count, 0)
+        XCTAssertEqual(marker.status, .pending)
+
+        producer.release(marker.id)
+        await producer.resendDue()
+        XCTAssertEqual(marker.status, .sent)
+    }
+
+    func testSendAllSendsHeldEventsToo() async {
+        let producer = makeProducer()
+        let marker = store.create(type: .tripPause)
+        producer.hold(marker.id)
+        await producer.flushPending()
+        XCTAssertEqual(marker.status, .sent)
     }
 
     func testAutomaticPassesLeaveBufferedFixesAlone() async {

@@ -12,7 +12,6 @@ struct StartTripSheet: View {
     @State private var name = TripManager.defaultName(locality: nil)
     @State private var suggestedName = TripManager.defaultName(locality: nil)
     @State private var isSuggesting = true
-    @State private var isStarting = false
 
     var body: some View {
         NavigationStack {
@@ -35,10 +34,8 @@ struct StartTripSheet: View {
                     Button("Cancel") { dismiss() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(action: { Task { await start() } }) {
-                        if isStarting { ProgressView() } else { Text("Start") }
-                    }
-                    .disabled(trimmedName.isEmpty || isStarting)
+                    Button("Start", action: start)
+                        .disabled(trimmedName.isEmpty)
                 }
             }
             .task { await suggestName() }
@@ -59,14 +56,15 @@ struct StartTripSheet: View {
         }
     }
 
-    private func start() async {
-        isStarting = true
-        defer { isStarting = false }
+    private func start() {
+        // `startTrip` ends an active trip, so a second tap while the sheet
+        // closes would end the trip the first one started.
+        guard !trips.hasActiveTrip else { dismiss(); return }
         let trip = trips.startTrip(named: trimmedName)
         // Created after startTrip so the marker itself carries the new tripId.
         let event = store.create(type: .tripStart, text: trip.name,
                                  metadata: ["name": .string(trip.name)])
-        await producer.trySend(event)
+        producer.submit(event)
         dismiss()
     }
 }

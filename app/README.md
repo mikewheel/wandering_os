@@ -35,10 +35,10 @@ resends what is due, syncs privacy zones and polls for replies.
 | --- | --- |
 | `App/` | App entry point, tab bar, capture menu |
 | `Models/` | `Event` (the one SwiftData model), `EventType` and `EventStatus`, which types can be edited or deleted, `JSONValue` for free-form metadata |
-| `Core/` | Storage (`EventStore`, `BlobStore`), upload (`EventProducer`, `BackgroundUploader`, `EnvelopeBuilder`, `BatchPolicy`, `ResendPolicy`, `RetryPolicy`, `ConnectivityMonitor`), settings, trips, live mode, privacy-zone geometry |
+| `Core/` | Storage (`EventStore`, `BlobStore`), upload (`EventProducer`, `BackgroundUploader`, `BackgroundTime`, `EnvelopeBuilder`, `BatchPolicy`, `ResendPolicy`, `RetryPolicy`, `ConnectivityMonitor`), settings, trips, live mode, privacy-zone geometry |
 | `Features/Notes`, `Media`, `Audio`, `Bluetooth`, `Sensors`, `LLM` | One capture screen each, with the service that reads the hardware or model |
 | `Features/Location` | Single fixes, continuous tracking (`LocationStreamEngine`), tracking profiles, the "Include Location" option on other captures |
-| `Features/Trips` | Start, pause, resume, end and "I'm staying here" |
+| `Features/Trips` | Start, pause, resume and end (`TripLifecycle`), and "I'm staying here" |
 | `Features/PrivacyZones` | Zone map, zone editor, server sync (`PrivacyZoneStore`, and the merge in `ZoneSync`) |
 | `Features/Outbox`, `Inbox`, `Blog`, `Settings` | The remaining tabs |
 
@@ -48,8 +48,10 @@ resends what is due, syncs privacy zones and polls for replies.
 
 1. A capture screen calls `store.create(...)`. [EventStore](BasicEventProducer/Core/EventStore.swift) writes any attachment to disk, adds the trip
    id, timezone offset and device context, and saves an `Event` with status `pending`.
-2. The screen calls `producer.trySend(event)`. With auto-send on, [EventProducer](BasicEventProducer/Core/EventProducer.swift) posts the event at
-   once. Attachments use a background `URLSession`, so an upload continues while the app is suspended.
+2. The screen calls `producer.submit(event)` and closes. With auto-send on, [EventProducer](BasicEventProducer/Core/EventProducer.swift) posts the
+   event in a task of its own and asks iOS for background time to finish it ([BackgroundTime.swift](BasicEventProducer/Core/BackgroundTime.swift)).
+   Attachments use a background `URLSession`, so an upload continues while the app is suspended. An attachment sent offline shows as "Sending…"
+   in the Outbox until the network returns.
 3. Any 2xx response marks the event `sent`. Any other result marks it `failed` and stores the server's message as "Last error" on the event's
    detail screen.
 
@@ -100,12 +102,39 @@ the event being changed.
 [EventRevisions.swift](BasicEventProducer/Models/EventRevisions.swift) holds these rules and mirrors
 [revisions.ts](../services/shared/src/revisions.ts). Change both together.
 
-### Pausing a trip
+### Pausing and ending a trip
+
+[TripLifecycle.swift](BasicEventProducer/Features/Trips/TripLifecycle.swift) pauses, resumes and ends the trip for the Capture tab and the End sheet.
 
 - Pausing sends `trip_pause` and stops location tracking. Resuming sends `trip_resume` and restarts tracking if it was on.
+- Ending sends `trip_summary` when a summary was written, then `trip_end`, and stops tracking. The End sheet closes at once.
+- A pause or an end waits until the server has answered the fixes that tracking still held and any fixes already on their way. The app asks
+  iOS for background time to finish, because tracking no longer keeps it running.
+- The order matters for `trip_end`: the live-publisher rebuilds the page on it and skips rebuilds for the next 45 s, so fixes that arrive in
+  that time show only after a later rebuild or the final "Re-publish". Fixes can still arrive after the marker in two cases:
+  - fixes whose send failed go out again after their backoff;
+  - with auto-send off, the fixes stay `pending` until you send them, while `trip_end` goes out at once.
+- Tracking switched on with no trip active runs until you switch it off.
 - The pause survives a relaunch. Captures made meanwhile still belong to the trip, and tracking stays off until you resume.
-- The pause, resume and end markers carry the last known fix when it is at most 60 s old and outside the privacy zones that drop coordinates. They
-  go out without a place otherwise.
+
+The pause, resume and end markers are saved at the tap with the tap's time, and carry the phone's place when one can be had. Every place a
+marker carries is accurate to 100 m, so a vaguer fix in hand counts as no fix:
+
+| At the tap | Place on the marker |
+| --- | --- |
+| The newest fix in hand is at most 60 s old | That fix |
+| Tracking is camped, or CoreLocation reports the phone at rest | The newest fix, whatever its age |
+| Anything else: tracking off, a resume, an older fix while moving | A new fix, if one arrives within 15 s and is accurate to 100 m |
+| The fix is inside a privacy zone that drops coordinates | None |
+
+- Automatic sends leave the marker alone until its place is known and the last fixes are sent, with no screen waiting. A summary waits with
+  its `trip_end` and goes out just before it. "Send all" sends them at once, without the place.
+- The End sheet requests a fix as it opens when a marker would need one, so the fix is usually in hand by the tap.
+- The fix's own time is in the marker's `meta.timestamp`. A held fix can be hours older than the marker, and a requested one up to 15 s newer.
+- The marker goes out without a place when location is denied, when no fix arrives within 15 s, when the fix is vaguer than 100 m, and when a
+  capture with "Include Location" or "I'm staying here" takes over the request meanwhile (`LocationService` serves one request at a time).
+- "I'm staying here" asks again when a marker or the End sheet takes over its request, so the lodging zone still gets its fix. When it gets
+  none, an alert says that no zone was created.
 
 ### Photos and videos from the library
 
@@ -208,20 +237,21 @@ The unit tests run on a simulator and need no backend. The camera and Bluetooth 
 
 ```bash
 xcodebuild test -project app/BasicEventProducer.xcodeproj -scheme BasicEventProducer \
-  -destination 'platform=iOS Simulator,name=iPhone 17 Pro'
+  -destination 'platform=iOS Simulator,id=<simulator-id>' CODE_SIGNING_ALLOWED=NO
 ```
 
-When several simulators share a name, use `-destination 'platform=iOS Simulator,id=<udid>'` with an id from `xcrun simctl list devices available`.
+`xcrun simctl list devices available` prints simulator ids. An id names one simulator, while a name such as "iPhone 17 Pro" can match several
+runtimes or none.
 
 | Area | Files in `BasicEventProducerTests/` |
 | --- | --- |
 | Wire format and batching | `EnvelopeBuilderTests`, `BatchPolicyTests` |
-| Sending and resending | `EventProducerTests`, `ResendPolicyTests` |
+| Sending and resending | `EventProducerTests`, `ResendPolicyTests`, `BackgroundTimeTests` |
 | Edits, deletions | `EventRevisionTests`, `OutboxDeleteConfirmationTests` |
 | Privacy zones | `ZoneFilterTests`, `ZoneSyncTests`, `PolygonZoneTests`, `PrivacyZoneStoreTests`, `PrivacyZoneEditorTests`, `PrivacyZoneMapOverlayTests` |
-| Location | `LocationServiceTests`, `CaptureLocationPolicyTests`, `TripMarkerLocationTests` |
+| Location | `LocationServiceTests`, `CaptureLocationPolicyTests` |
 | Library photos and videos | `MediaOriginTests`, `LibraryCapturePlanTests` |
-| Trips, tabs, live mode | `TripManagerTests`, `TripPauseTests`, `OutboxSectioningTests`, `InboxReadStateTests`, `BlogURLTests`, `LiveModeTests` |
+| Trips, tabs, live mode | `TripManagerTests`, `TripPauseTests`, `TripLifecycleTests`, `OutboxSectioningTests`, `InboxReadStateTests`, `BlogURLTests`, `LiveModeTests` |
 | AI prompts | `ModelChoiceTests`, `ReasoningEffortTests`, `AppSettingsLLMTests` |
 
 ### Without AWS
@@ -240,7 +270,7 @@ phone keeps its zones.
 
 1. Add a case with a label and icon to `EventType` in [EventKind.swift](BasicEventProducer/Models/EventKind.swift), and its wire name to
    [EnvelopeBuilder.swift](BasicEventProducer/Core/EnvelopeBuilder.swift). Extend `EnvelopeBuilderTests`.
-2. Write a view in `Features/` that calls `store.create(...)` and then `producer.trySend(...)`.
+2. Write a view in `Features/` that calls `store.create(...)` and then `producer.submit(...)`.
    [NoteComposerView.swift](BasicEventProducer/Features/Notes/NoteComposerView.swift) is a short example.
 3. Add a row between the `capture-rows` markers in [CaptureHomeView.swift](BasicEventProducer/App/CaptureHomeView.swift).
 4. Add the permission text the hardware needs to `Info.plist`.
