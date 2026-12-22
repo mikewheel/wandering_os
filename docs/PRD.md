@@ -271,7 +271,7 @@ The script itself — [`tools/flash.sh`](../tools/flash.sh) — is the source of
 - [ ] Ending a trip stops tracking; the `trip_end` arrives after the trip's last fixes and, outside a zone, carries the phone's position
 - [ ] A photo taken offline closes its screen at once and sends when the network returns
 - [ ] An Apple Watch workout recorded during a trip arrives once as a `workout` event of that trip, without coordinates; "Import now" again adds nothing
-- [ ] With routes on, the workout's route arrives as fixes of the trip, without the points in privacy zones, in pauses or within 60 s of the phone's own fixes
+- [ ] With routes on, the workout's route arrives as fixes of the trip, without the points in pauses or within 60 s of the phone's own fixes. Points in a privacy zone stay on the phone, except in a zone whose decoy the server has had for two minutes, where they upload and the server moves them to the decoy
 
 ### 4.10 "Include Location" content geotags
 
