@@ -29,7 +29,7 @@ with the quotes. It shows the lines only, without the ledger row or the invocati
 
 ## Gotchas
 - The request id is the `apigw-requestid` header of the `/v1/produce` response, and `requestId` in the produce log. Events from `just replay` and stays from the Flink job have none.
-- The trace adds the API access-log line of the request that each line names in `requestId`, shown as `api-access` with the route and status, such as `POST /v1/produce 202`. A `batch` line's `requestIds` cover every request in the Kafka batch, so the trace does not follow them. A request that API Gateway answered without calling a function has only that line, so trace it by its request id.
+- The trace adds the API access-log line of the request that each line names in `requestId`, shown as `api-access` with the route and status, such as `POST /v1/produce 202`. A request that API Gateway answered without calling a function has only that line, so trace it by its request id. A `batch` line's `requestIds` cover every request in the Kafka batch, so the trace does not follow them.
 - Without `--since`, the search starts 10 minutes before the ledger's `receivedAt`, or 24 hours ago for a request id, a trip id or an event without a ledger row.
 - Lambda log groups keep 30 days. For an older event the trace shows the ledger row only.
 - The Flink job logs no event ids. A stay is an event of its own, which the graph-writer and the live-publisher log under its id.
