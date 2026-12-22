@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
-import { createWosMcpServer, type WosMcpDeps } from '../src/server.js'
+import { createWosMcpServer, type WosMcpDeps, type WosRole } from '../src/server.js'
 
 /**
  * Synthetic (smoke) events carry the `:Synthetic` label (graph-writer
@@ -34,12 +34,14 @@ function fakeGraph(
 async function withClient(
   graph: FakeGraph,
   run: (call: (name: string, args?: Record<string, unknown>) => Promise<CallToolResult>) => Promise<void>,
+  role?: WosRole,
 ): Promise<void> {
   const deps: WosMcpDeps = {
     graph,
     zones: { load: async () => [] },
     hiddenTrips: { load: async () => new Set<string>() },
     presign: async (key) => `https://stub/${key}`,
+    role,
   }
   const server = createWosMcpServer(deps)
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
@@ -100,11 +102,16 @@ describe('query_graph withholds synthetic events however the caller projects the
         ? [{ event: { eventId: SMOKE_ID, type: 'note', text: SMOKE_TEXT, t: 1783080000000 } }]
         : [smokeRow, realRow],
     )
+  // query_graph answers the owner token only
   const query = async (graph: FakeGraph, cypher: string) => {
     let payload: { rowCount: number; rows: Record<string, unknown>[] } | undefined
-    await withClient(graph, async (call) => {
-      payload = JSON.parse(textOf(await call('query_graph', { cypher })))
-    })
+    await withClient(
+      graph,
+      async (call) => {
+        payload = JSON.parse(textOf(await call('query_graph', { cypher })))
+      },
+      'owner',
+    )
     return payload!
   }
 

@@ -29,12 +29,13 @@ function makeDeps(overrides: Partial<McpHandlerDeps> = {}): McpHandlerDeps {
   const logs: unknown[] = []
   return {
     loadTokens: async () => ENTRIES,
-    createServer: () =>
+    createServer: (role) =>
       createWosMcpServer({
         graph: { read: async () => [] },
         zones: { load: async () => [] },
         hiddenTrips: { load: async () => new Set<string>() },
         presign: async (key) => `https://stub/${key}`,
+        role,
       }),
     log: {
       debug: () => {},
@@ -160,6 +161,24 @@ describe('MCP Lambda handler auth (§7.1)', () => {
       'get_timeline',
       'get_trip',
       'list_trips',
+      'where_at',
+    ])
+  })
+
+  it('lists query_graph to the owner token only', async () => {
+    const handler = createMcpHandler(makeDeps())
+    const result = await handler(
+      makeEvent({ body: TOOLS_LIST, headers: { authorization: `Bearer ${OWNER_TOKEN}` } }),
+    )
+    expect(result.statusCode).toBe(200)
+    const body = bodyOf(result) as { result: { tools: { name: string }[] } }
+    expect(body.result.tools.map((tool) => tool.name).sort()).toEqual([
+      'get_event',
+      'get_route',
+      'get_stays',
+      'get_timeline',
+      'get_trip',
+      'list_trips',
       'query_graph',
       'where_at',
     ])
@@ -230,7 +249,7 @@ describe('public access tier (WOS_MCP_PUBLIC)', () => {
     expect(deps.__logs.some((entry) => entry.fields?.role === 'public')).toBe(true)
   })
 
-  it('lists the full toolset over the wire anonymously', async () => {
+  it('lists the seven tools over the wire anonymously, without query_graph', async () => {
     const handler = createMcpHandler(makeDeps({ publicAccess: true }))
     const result = await handler(makeEvent({ body: TOOLS_LIST }))
     expect(result.statusCode).toBe(200)
@@ -242,7 +261,6 @@ describe('public access tier (WOS_MCP_PUBLIC)', () => {
       'get_timeline',
       'get_trip',
       'list_trips',
-      'query_graph',
       'where_at',
     ])
   })

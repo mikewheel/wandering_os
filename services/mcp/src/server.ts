@@ -17,7 +17,7 @@ import {
   scrubLineStringCoords,
   scrubRows,
 } from './scrub.js'
-import { GRAPH_SCHEMA_MD } from './schema-resource.js'
+import { GRAPH_SCHEMA_MD, QUERY_GRAPH_NOTES_MD } from './schema-resource.js'
 import { PROMPTS } from './prompts.js'
 import type { Presigner } from './presign.js'
 import type { ZoneSource } from './zones.js'
@@ -28,8 +28,8 @@ const QUERY_TIMEOUT_MS = 10_000
 /**
  * Access tiers. `public` (anonymous, behind the WOS_MCP_PUBLIC flag) and
  * `friend` (tokened — the trusted tier) have identical read powers; `owner`
- * additionally gets presigned URLs for non-image attachments. The §7.3
- * privacy scrub applies to every tier alike.
+ * additionally gets `query_graph` and presigned URLs for non-image
+ * attachments. The §7.3 privacy scrub applies to every tier alike.
  */
 export type WosRole = 'owner' | 'friend' | 'public'
 
@@ -93,20 +93,21 @@ const parseCursor = (cursor: string | undefined): { t: number; seq: string } | n
 }
 
 /**
- * Transport-agnostic server factory (PRD §7): all eight tools, the
- * graph://schema + graph://stats resources, and the §12 prompt book. Stateless
- * transports create one of these per request. Every tool output passes through
- * the §7.3 scrub.
+ * Transport-agnostic server factory (PRD §7): the seven tools every tier
+ * gets, `query_graph` for the owner, the graph://schema + graph://stats
+ * resources, and the §12 prompt book. Stateless transports create one of
+ * these per request. Every tool output passes through the §7.3 scrub.
  */
 export function createWosMcpServer(deps: WosMcpDeps): McpServer {
   const log = deps.log ?? createLogger('mcp')
+  const isOwner = deps.role === 'owner'
   const server = new McpServer(
     { name: 'wandering-os', version: '0.1.0' },
     {
       instructions:
         "Mike's field data: trips, GPS track, photos, notes, dwells — a knowledge graph over " +
-        'everything he captures while wandering. Start with list_trips; read graph://schema ' +
-        'before using query_graph.',
+        'everything he captures while wandering. Start with list_trips' +
+        (isOwner ? '; read graph://schema before using query_graph.' : '.'),
     },
   )
 
@@ -429,7 +430,7 @@ export function createWosMcpServer(deps: WosMcpDeps): McpServer {
     }),
   )
 
-  server.registerTool(
+  const queryGraph = server.registerTool(
     'query_graph',
     {
       title: 'Query the graph (read-only)',
@@ -490,6 +491,10 @@ export function createWosMcpServer(deps: WosMcpDeps): McpServer {
       },
     ),
   )
+  // The owner's tool only (§7.1). The scrub compares stored values, and a
+  // value the caller's own query computes, such as toString(g.lat), passes
+  // it. Every other tier gets the SDK's unknown-tool error.
+  if (!isOwner) queryGraph.remove()
 
   // ------------------------------------------------------------ resources
 
@@ -499,12 +504,18 @@ export function createWosMcpServer(deps: WosMcpDeps): McpServer {
     {
       title: 'Graph schema',
       description:
-        'Labels, properties, edge directions, the t/seq ordering idiom, and worked queries — ' +
-        'read this before query_graph.',
+        'Labels, properties, edge directions, the t/seq ordering idiom, and worked queries' +
+        (isOwner ? ' — read this before query_graph.' : '.'),
       mimeType: 'text/markdown',
     },
     async () => ({
-      contents: [{ uri: 'graph://schema', mimeType: 'text/markdown', text: GRAPH_SCHEMA_MD }],
+      contents: [
+        {
+          uri: 'graph://schema',
+          mimeType: 'text/markdown',
+          text: isOwner ? GRAPH_SCHEMA_MD + QUERY_GRAPH_NOTES_MD : GRAPH_SCHEMA_MD,
+        },
+      ],
     }),
   )
 

@@ -87,7 +87,10 @@ const heldGraph: Graph = {
 /** The same graph without the trip: the answers a trip that does not exist gets. */
 const emptyGraph: Graph = { read: async () => [] }
 
-const TOOLS: { name: string; args: Record<string, unknown> }[] = [
+type Tool = { name: string; args: Record<string, unknown> }
+
+/** The tools every tier has. */
+const TOOLS: Tool[] = [
   { name: 'list_trips', args: {} },
   { name: 'get_trip', args: { tripId: HELD } },
   { name: 'get_route', args: { tripId: HELD } },
@@ -95,10 +98,17 @@ const TOOLS: { name: string; args: Record<string, unknown> }[] = [
   { name: 'get_stays', args: { tripId: HELD } },
   { name: 'get_event', args: { eventId: heldNote.eventId } },
   { name: 'where_at', args: { iso_time: heldNote.createdAt } },
+]
+
+/** query_graph answers the owner token only. */
+const QUERIES: Tool[] = [
   { name: 'query_graph', args: { cypher: 'MATCH (t:Trip) RETURN t.name AS name, t.startedAt AS startedAt' } },
   { name: 'query_graph', args: { cypher: 'MATCH (d:Day) RETURN d.key AS key, d.tz AS tz' } },
   { name: 'query_graph', args: { cypher: 'MATCH (t:Trip) RETURN t.status AS status, t.tz AS tz' } },
 ]
+
+/** What one tier can call. */
+const toolsOf = (role: WosRole): Tool[] => (role === 'owner' ? [...TOOLS, ...QUERIES] : TOOLS)
 
 /** A STATE row: the fields the rule reads, and pointers and counts that it ignores. */
 type StateRow = TripVisibilityState & Record<string, unknown>
@@ -111,12 +121,7 @@ const ledgerWith = (state: StateRow): WithheldTripSource => ({
   },
 })
 
-async function answer(
-  role: WosRole,
-  state: StateRow,
-  graph: Graph,
-  tool: { name: string; args: Record<string, unknown> },
-): Promise<string> {
+async function answer(role: WosRole, state: StateRow, graph: Graph, tool: Tool): Promise<string> {
   const server = createWosMcpServer({
     graph,
     zones: { load: async () => [] },
@@ -166,7 +171,7 @@ describe.each([
   ['a held trip', held],
   ['a trip whose trip_start is not stored yet', early],
 ] as const)('asked by the owner token, %s', (_, state) => {
-  it.each(TOOLS)('$name shows the trip', async (tool) => {
+  it.each(toolsOf('owner'))('$name shows the trip', async (tool) => {
     expect(await answer('owner', state, heldGraph, tool)).not.toBe(
       await answer('owner', state, emptyGraph, tool),
     )
@@ -188,7 +193,7 @@ describe.each([
   ['the owner’s release', released],
 ] as const)('after %s, every tier sees the trip', (_, state) => {
   it.each(
-    (['owner', 'friend', 'public'] as const).flatMap((role) => TOOLS.map((tool) => ({ role, ...tool }))),
+    (['owner', 'friend', 'public'] as const).flatMap((role) => toolsOf(role).map((tool) => ({ role, ...tool }))),
   )('$role: $name shows the trip', async ({ role, ...tool }) => {
     expect(await answer(role, state, heldGraph, tool)).not.toBe(
       await answer(role, state, emptyGraph, tool),
