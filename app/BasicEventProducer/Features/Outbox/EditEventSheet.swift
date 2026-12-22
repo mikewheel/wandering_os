@@ -134,11 +134,21 @@ struct EditEventSheet: View {
     }
 
     private var placeNote: String? {
-        if case .nowhere? = changes.place {
-            // A deleted trip has no page to place the event on.
-            return tripDeleted ? nil : PlaceEdit.removalNote(inTrip: event.tripId != nil)
+        Self.placeNote(for: changes.place, effect: placeEffect, inTrip: event.tripId != nil, tripDeleted: tripDeleted)
+    }
+
+    /// The line under the place: where the page puts an event without a
+    /// place, or what the zones do with a new one. `place` is nil while the
+    /// place is unchanged.
+    static func placeNote(for place: EventChanges.Place?, effect: PlaceEdit.ZoneEffect?,
+                          inTrip: Bool, tripDeleted: Bool) -> String? {
+        // A deleted trip has no page, so only the reasons a spot cannot be chosen remain.
+        if tripDeleted {
+            guard let effect, !effect.allowsPick else { return nil }
+            return effect.message
         }
-        return placeEffect?.message
+        if case .nowhere? = place { return PlaceEdit.removalNote(inTrip: inTrip) }
+        return effect?.message
     }
 
     private var canSave: Bool {

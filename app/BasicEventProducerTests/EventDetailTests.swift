@@ -27,4 +27,23 @@ final class EventDetailTests: XCTestCase {
                            "This event's trip was deleted on another device, so the change stays on this phone.")
         }
     }
+
+    /// A deleted trip has no page, so the place note keeps only the reasons a
+    /// spot cannot be chosen.
+    func testThePlaceNoteOfADeletedTripsEventPromisesNoPage() {
+        let spot = EventChanges.Place.at(latitude: 35.0116, longitude: 135.7681)
+        func note(_ place: EventChanges.Place?, _ effect: PlaceEdit.ZoneEffect?, deleted: Bool) -> String? {
+            EditEventSheet.placeNote(for: place, effect: effect, inTrip: true, tripDeleted: deleted)
+        }
+        XCTAssertEqual(note(spot, .decoy, deleted: false), "The page will show this zone's decoy point.")
+        XCTAssertEqual(note(.nowhere, nil, deleted: false), PlaceEdit.removalNote(inTrip: true))
+        XCTAssertNil(note(nil, nil, deleted: false), "the place is unchanged")
+
+        XCTAssertNil(note(spot, .decoy, deleted: true))
+        XCTAssertNil(note(.nowhere, nil, deleted: true))
+        XCTAssertNil(note(spot, .clear, deleted: true))
+        for effect in [PlaceEdit.ZoneEffect.hidden, .decoyNotInUse] {
+            XCTAssertEqual(note(spot, effect, deleted: true), effect.message, "why the spot cannot be chosen")
+        }
+    }
 }
