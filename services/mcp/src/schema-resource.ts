@@ -80,7 +80,10 @@ MATCH (t:Trip {tripId:$tripId})-[:INCLUDES]->(s:Stay)
 RETURN s.lat AS lat, s.lon AS lon, s.durationMin AS durationMin
 ORDER BY s.durationMin DESC
 \`\`\`
+`
 
+/** The end of `graph://schema` for the owner, the one tier with `query_graph`. */
+export const QUERY_GRAPH_NOTES_MD = `
 Notes for \`query_graph\`: read-only (writes are rejected twice), a
 \`LIMIT 200\` is injected when you don't provide one, queries time out after
 10 s, and results are privacy-scrubbed — rows inside the owner's privacy
