@@ -43,10 +43,11 @@ Open work in priority order: sections first, then items within each section. Eac
    - time and place edits: the graph-writer moves an event to the time or place that an `event_edit` gives, on both chains, and the pages and MCP follow. Send such an edit only after the deploy has finished, and run the check in pull request 124 with a `test-` trip;
    - refused media: the publisher tags a voice note or video it refused, skips its download on later publishes, and deletes a stale copy only if it is unchanged. Run the checks in pull request 131;
    - the owner's trip list: `GET /v1/trips` and `GET /v1/trips/{tripId}` answer the owner token only, and the homepage in owner mode lists hidden and held trips, each with Re-publish. Run the checks in pull request 134;
+   - MCP fails closed: a server for friends or anonymous callers that has no list of the trips they may see withholds every trip and logs a warning. Production always supplies the list, so answers stay the same. Run the checks in pull request 135;
    - MapLibre GL 6 on the website, with `web-deploy.yml`: both maps draw on a computer and in the Blog tab, and the deploy log's second sync pass deletes no `assets/maplibre-gl-worker-*` file;
    - the app's zone editor, its "Publish while live" switch, and its uploads of files over 4 MB with videos prepared at 720p, installed with `just flash` after the backend deploy, because an older server publishes a held trip live.
 
-   Finished when `backend-deploy.yml` and `web-deploy.yml` have run after the test, the production checks in pull requests 110, 111, 117, 119, 122, 124, 125, 126, 128, 129, 131 and 134 pass, and the new app is on the phone.
+   Finished when `backend-deploy.yml` and `web-deploy.yml` have run after the test, the production checks in pull requests 110, 111, 117, 119, 122, 124, 125, 126, 128, 129, 131, 134 and 135 pass, and the new app is on the phone.
 3. **Check the new app on the phone** · You. Once it is installed:
    - run the six zone-editor checks in pull request 113: drawing a shape, decoys, the West End ring, a decoy that waits two minutes after its sync, and VoiceOver;
    - turn "Publish while live" off and start a trip: the Blog tab shows the homepage with HELD, and the trip has no page until it ends. The trip publishes when it ends, so name it as you want it shown, or unpublish it afterwards;
@@ -55,8 +56,7 @@ Open work in priority order: sections first, then items within each section. Eac
 ## Privacy and security
 
 1. **A Content-Security-Policy for the site** · Claude. The site sends no `Content-Security-Policy`, so nothing outside the page's own code limits where it can send the owner token. Finished when the CloudFront response headers policy in infra/lib/web-stack.ts limits `connect-src` to the site, the API and the map tile hosts, and maps, photos and owner mode still work in Safari and in the Blog tab.
-2. **Make MCP's trip filter fail closed** · Claude. For friends and anonymous callers, MCP shows only the trips on the list that `hiddenTripsFor` in services/mcp/src/hiddenTrips.ts supplies. When that list is missing, `createWosMcpServer` in services/mcp/src/server.ts shows them every trip that is not hidden, including held trips and trips without a ledger row. Production builds its servers only through `createRoleServerFactory`, which always supplies the list. Finished when `createWosMcpServer` withholds every trip from a caller other than the owner that has no list, with a test.
-3. **Ask before releasing a held trip** · Claude. In owner mode, Re-publish on a held trip publishes it at once, while it is live, from the homepage list and from the held trip's own page. During a held trip the Blog tab opens the homepage with that trip as the first row, so one stray tap puts a trip on the site that you chose to keep off it until it ends. Finished when Re-publish on a held trip asks first in both places, with a test.
+2. **Ask before releasing a held trip** · Claude. In owner mode, Re-publish on a held trip publishes it at once, while it is live, from the homepage list and from the held trip's own page. During a held trip the Blog tab opens the homepage with that trip as the first row, so one stray tap puts a trip on the site that you chose to keep off it until it ends. Finished when Re-publish on a held trip asks first in both places, with a test.
 
 ## The iPhone app
 
@@ -145,6 +145,7 @@ Open work in priority order: sections first, then items within each section. Eac
 
 ## Done recently
 
+- 2026-12-22 · MCP withholds every trip from friends and anonymous callers when the list of trips they may see is missing (merged; deploys after the real-trip test)
 - 2026-12-22 · In owner mode the homepage lists hidden and held trips, each with Re-publish, from a new owner-only `GET /v1/trips` (merged; deploys after the real-trip test)
 - 2026-12-22 · The publisher remembers a voice note or video it refused and skips its download on later publishes, and removes a stale copy only if it is unchanged (merged; deploys after the real-trip test)
 - 2026-12-22 · An `event_edit` can give an event a new time or place, and the graph's chains, the pages and MCP follow (merged; deploys after the real-trip test)
