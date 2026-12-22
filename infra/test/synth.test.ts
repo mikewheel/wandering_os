@@ -225,6 +225,16 @@ describe('WosObservabilityStack (PRD §16.6)', () => {
     }
   })
 
+  it('charts Flink restarts as numRestarts, which Flink 2 publishes in place of fullRestarts', () => {
+    const flink = dashboardBody()
+      .widgets.flatMap((widget) => widget.properties.metrics ?? [])
+      .filter((metric) => metric[0] === 'AWS/KinesisAnalytics')
+    expect(flink.map((metric) => metric.slice(1, 4))).toEqual([
+      ['KPUs', 'Application', 'wos-stream-intelligence'],
+      ['numRestarts', 'Application', 'wos-stream-intelligence'],
+    ])
+  })
+
   it('saves the query just trace runs as WosTrace, over every function log group and the access log', () => {
     const definitions = Object.values(templates).flatMap((template) =>
       Object.values(template.findResources('AWS::Logs::QueryDefinition')),

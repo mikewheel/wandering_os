@@ -55,6 +55,7 @@ Change the synth test first. It fails until the stack changes.
   - Rewrite the comments on the version pins and the Java target: Flink 2.3.0 for `FLINK-2_3`, the connector built for it, `aws-kinesisanalytics-runtime` 1.2.0 as listed for 2.3, and Java 17 on the runtime.
 - [flink/dev/docker-compose.yml](../../flink/dev/docker-compose.yml): `image: flink:2.3.0-scala_2.12-java17` for both Flink services, and the header comment.
 - [tools/bin/live-smoke.sh](../../tools/bin/live-smoke.sh): `fullRestarts` → `numRestarts` in the comment, the CloudWatch query and the log line. Flink 2 has no `fullRestarts`, and the script counts a missing datapoint as healthy, so the old name would never fail the check.
+- [infra/lib/observability-stack.ts](../../infra/lib/observability-stack.ts): the Flink widget of the dashboard charts `numRestarts` in place of `fullRestarts`, which Managed Flink also publishes on 1.20. Change the synth test first. Row 6 in [wos-observability-stack.md](../../infra/docs/wos-observability-stack.md) names the metric.
 - [infra/lib/ci-stack.ts](../../infra/lib/ci-stack.ts): the comment on the `FlinkLiveSmokeMetrics` statement names `fullRestarts`. The grant covers any metric, so only the comment changes.
 - [flink/README.md](../../flink/README.md): delete the gotcha "Main code compiles to Java 11 bytecode", and name Flink 2.3.0 and Java 17 under "Build and test".
 - [infra/docs/wos-flink-stack.md](../../infra/docs/wos-flink-stack.md): runtime `FLINK-2_3`.
