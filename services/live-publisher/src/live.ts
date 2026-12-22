@@ -168,7 +168,8 @@ const iso = (ms: number): string => new Date(ms).toISOString()
  * gets its marker, so its events debounce as usual. A trip with no page yet
  * waits for its trip_start, because that event can hold it: until
  * `tripStarted` reports it stored, the trip's batches are skipped and logged
- * as `waiting for trip_start`.
+ * as `waiting for trip_start`. A batch with a trip_delete never waits, since
+ * the final pass can have built a page the live path has no marker for.
  *
  * Two rebuilds of one page can overlap: a tick and a batch, or batches from
  * different partitions that both rewrite the strays. The one that loaded its
@@ -408,9 +409,11 @@ export function createLivePublisherHandler(deps: LivePublisherDeps) {
       const marker = (await deps.markers.get({ tripId })) ?? {}
       // No first page before trip_start is stored, because it can hold the
       // trip. Its batch bypasses the debounce and builds that page instead.
+      // A trip_delete builds no page and can find one the final pass built.
       if (
         marker.lastPublishedAt === undefined &&
         !entry.hasStart &&
+        !entry.tripDeleted &&
         deps.tripStarted &&
         !(await deps.tripStarted(tripId))
       ) {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Envelope } from '@wos/shared'
-import { ATLAS_KEY, TRIPS_INDEX_KEY, atlasSchema, tripsIndexSchema } from '@wos/publisher'
+import { ATLAS_KEY, TRIPS_INDEX_KEY, atlasSchema, publishTrip, tripsIndexSchema } from '@wos/publisher'
 import { FLUSH_PENDING_EVENT, createLivePublisherHandler } from '../src/live.js'
 import { at, eid, esmEvent, fakeWorld, makeEnvelope, type FakeWorld } from './helpers.js'
 
@@ -213,4 +213,21 @@ describe('trip_delete on the live path', () => {
     expect(world.invalidations).toEqual([wildcard])
   })
 
+  it('takes down a page the final pass built for a trip whose trip_start is not stored', async () => {
+    // With STATE rows, the handler waits for a trip's trip_start before its first page.
+    const world = fakeWorld({ store: seed().slice(1), states: {} })
+    // POST /v1/trips/{tripId}/publish or `just publish` built it, so the live path has no marker
+    await publishTrip(TRIP, world.deps.publish)
+    expect(tripFiles(world)).not.toEqual([])
+    expect(indexIds(world)).toEqual([TRIP])
+    deleteInLedgerAndGraph(world)
+
+    await createLivePublisherHandler(world.deps)(esmEvent([{ value: deletion() }]))
+
+    expect(tripFiles(world)).toEqual([])
+    expect(indexIds(world)).toEqual([])
+    expect(atlasIds(world)).toEqual([])
+    expect(world.invalidations).toEqual([wildcard])
+    expect(world.logs.map((line) => line.msg)).not.toContain('waiting for trip_start')
+  })
 })

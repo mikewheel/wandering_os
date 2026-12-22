@@ -36,7 +36,7 @@ The ledger row `TRIP#<id>` / `PUBLISH` is the trip's marker ([markers.ts](src/ma
 | The batch has a `stay` | Rebuild now with that stay added. Flink closes the last one when it sees `trip_end`, so it arrives seconds after the final page. The graph-writer forwards the stays it drops too, so `publishTrip` leaves out a stay around a deleted event with coordinates |
 | The batch has a `trip_delete` | Rebuild now. The graph-writer has recorded the trip's tombstone, which withholds the trip as `deleted`, so `publishTrip` deletes `trips/<id>/*` and removes the trip from `trips/index.json` and `atlas/data.json`. Then one invalidation of `/trips/<id>/*` with the reference `trip-delete-<tripId>` clears the trip's files from CloudFront |
 | The trip is hidden, held until it ends, or deleted | `publishTrip` deletes leftover files and writes nothing; the marker is still updated. The log line gives the reason, `hidden`, `held` or `deleted` |
-| No rebuild has started for the trip, and its `trip_start` is in neither the batch nor the ledger | Skip the batch without a marker and log `waiting for trip_start`. The `trip_start` batch builds the first page with every event before it |
+| No rebuild has started for the trip, and its `trip_start` is in neither the batch nor the ledger | Skip the batch without a marker and log `waiting for trip_start`. The `trip_start` batch builds the first page with every event before it. A batch with a `trip_delete` is never skipped, because the final-pass publisher can have built a page the function has no marker for |
 
 ### Trips held until they end
 
