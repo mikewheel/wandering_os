@@ -170,7 +170,7 @@ test("a hidden trip: a refused Re-publish shows the API's error until the next p
   expect(calls).toEqual([PUBLISH_CALL])
 })
 
-test('a hidden trip: after two minutes the page says so, and Try again re-publishes and waits again', async ({
+test('a hidden trip: after two minutes the page says so, and Try again looks again without another publish', async ({
   page,
 }) => {
   // The page's own timers run on this clock, so the test moves it on.
@@ -189,16 +189,20 @@ test('a hidden trip: after two minutes the page says so, and Try again re-publis
     await expect(tryAgain).toBeVisible({ timeout: 1_000 })
   }).toPass({ timeout: 60_000 })
   await expect(status).toHaveText(GAVE_UP)
+  await expect(page.getByRole('button', { name: 'Re-publish' })).toBeVisible()
   await expect.poll(() => trip.dataRequests).toBe(1 + REPUBLISH_LOOK_TIMES_MS.length)
 
+  // The publisher finishes after the page has stopped looking.
   trip.published = true
   await tryAgain.click()
   await expect(status).toHaveText(WAITING)
+  await expect(tryAgain).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Re-publish' })).toBeFocused()
   await expect(async () => {
     await page.clock.fastForward(5_000)
     await expect(tripHeading(page)).toBeVisible({ timeout: 1_000 })
   }).toPass({ timeout: 30_000 })
-  expect(calls).toEqual([PUBLISH_CALL, PUBLISH_CALL])
+  expect(calls).toEqual([PUBLISH_CALL])
 })
 
 test.describe('on a phone', () => {

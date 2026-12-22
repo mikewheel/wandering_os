@@ -33,7 +33,7 @@ After Unpublish a trip's files leave the site, and its page shows the load error
 1. A token stored and an API base set: `TripLoadError` renders `TripAdminActions` with `offerUnpublish={false}`.
 2. `TripAdminActions` hands each Re-publish request to `onPublish` and shows no note of its own. `TripLoadError` shows a refusal in its status line until the next press.
 3. `TripLoadError` then calls `reload` at each time in `REPUBLISH_LOOK_TIMES_MS`, counted from the accepted Re-publish, until one call succeeds. A call that has not answered does not hold back the next. The status line (`role="status"`) says what is happening.
-4. When the last call fails, or has not answered by `REPUBLISH_GIVE_UP_MS`, the button's label becomes Try again, and the next accepted Re-publish starts the looks over.
+4. When the last call fails, or has not answered by `REPUBLISH_GIVE_UP_MS`, the screen shows Try again, which starts the looks over without a request. An accepted Re-publish starts them over too.
 
 Signing out in the gear, or a successful `reload`, unmounts the part that waits, and its timers stop.
 

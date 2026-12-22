@@ -166,18 +166,35 @@ describe('TripLoadError for the owner, with an API base', () => {
     expect(reload).toHaveBeenCalledTimes(2)
   })
 
-  it('says so after two minutes and offers Try again, which sends Re-publish again and starts over', async () => {
+  it('says so after two minutes and offers Try again, which looks again without another publish', async () => {
     renderScreen({ token: 'owner-secret' })
     await press(republish())
     await runLooks(REPUBLISH_LOOK_TIMES_MS.length)
 
     expect(reload).toHaveBeenCalledTimes(REPUBLISH_LOOK_TIMES_MS.length)
     expect(waitStatus().textContent).toBe(GAVE_UP)
-    expect(buttonNames()).toEqual(['⚙', 'Try again'])
+    expect(buttonNames()).toEqual(['⚙', 'Re-publish', 'Try again'])
     await advance(10 * 60_000)
     expect(reload).toHaveBeenCalledTimes(REPUBLISH_LOOK_TIMES_MS.length)
 
-    await press(screen.getByRole('button', { name: 'Try again' }))
+    const tryAgain = screen.getByRole('button', { name: 'Try again' })
+    tryAgain.focus()
+    await press(tryAgain)
+    expect(publishCalls()).toHaveLength(1)
+    expect(waitStatus().textContent).toBe(WAITING)
+    expect(buttonNames()).toEqual(['⚙', 'Re-publish'])
+    // Try again leaves the page; focus goes to the control that stays.
+    expect(document.activeElement).toBe(republish())
+    await runLooks(1)
+    expect(reload).toHaveBeenCalledTimes(REPUBLISH_LOOK_TIMES_MS.length + 1)
+  })
+
+  it('sends the publish again from Re-publish once the looks have run out', async () => {
+    renderScreen({ token: 'owner-secret' })
+    await press(republish())
+    await runLooks(REPUBLISH_LOOK_TIMES_MS.length)
+
+    await press(republish())
     expect(publishCalls()).toHaveLength(2)
     expect(waitStatus().textContent).toBe(WAITING)
     expect(buttonNames()).toEqual(['⚙', 'Re-publish'])
@@ -209,7 +226,7 @@ describe('TripLoadError for the owner, with an API base', () => {
     expect(waitStatus().textContent).toBe(WAITING)
     await advance(1)
     expect(waitStatus().textContent).toBe(GAVE_UP)
-    expect(buttonNames()).toEqual(['⚙', 'Try again'])
+    expect(buttonNames()).toEqual(['⚙', 'Re-publish', 'Try again'])
   })
 
   it('starts the looks over when Re-publish is pressed again while it waits', async () => {

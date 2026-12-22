@@ -32,8 +32,10 @@ export interface TripLoadErrorProps {
  * - With a token stored and an API base, the owner also gets Re-publish for
  *   the trip. Once the API accepts it, the screen calls `reload`, which shows
  *   the trip, at each time in `REPUBLISH_LOOK_TIMES_MS`. When the last look
- *   fails, or has not answered by `REPUBLISH_GIVE_UP_MS`, the button becomes
- *   Try again, which sends Re-publish again and starts the looks over. A
+ *   fails, or has not answered by `REPUBLISH_GIVE_UP_MS`, the screen offers
+ *   Try again, which starts the looks over without another publish: a trip
+ *   with many photos can still be publishing, and Lambda retries a failed
+ *   publisher run twice. Re-publish stays, to send the publish again. A
  *   refused Re-publish shows the API's error in the status line until the
  *   next press.
  *
@@ -86,6 +88,7 @@ function OwnerRepublish({ tripId, apiBase, token, reload }: OwnerRepublishProps)
   const [round, setRound] = useState(0)
   // Why the last Re-publish failed, shown until the next press or the end of the looks.
   const [failure, setFailure] = useState<string | null>(null)
+  const ownerRef = useRef<HTMLDivElement>(null)
   const reloadRef = useRef(reload)
   reloadRef.current = reload
 
@@ -118,32 +121,44 @@ function OwnerRepublish({ tripId, apiBase, token, reload }: OwnerRepublishProps)
     return stop
   }, [wait, round])
 
+  const lookAgain = () => {
+    setWait('waiting')
+    setRound((r) => r + 1)
+  }
+
   // A refusal leaves the looks of an earlier accepted Re-publish running.
   const onPublish = (request: Promise<unknown>) => {
     setFailure(null)
-    request.then(
-      () => {
-        setWait('waiting')
-        setRound((r) => r + 1)
-      },
-      (err: unknown) => setFailure(err instanceof Error ? err.message : String(err)),
+    request.then(lookAgain, (err: unknown) =>
+      setFailure(err instanceof Error ? err.message : String(err)),
     )
   }
 
   return (
-    <div className="load-error-owner">
+    <div className="load-error-owner" ref={ownerRef}>
       <p>{OWNER_TEXT}</p>
       <TripAdminActions
         tripId={tripId}
         apiBase={apiBase}
         token={token}
         offerUnpublish={false}
-        publishLabel={wait === 'gaveUp' ? 'Try again' : 'Re-publish'}
         onPublish={onPublish}
       />
       <p className="load-error-status" role="status" data-testid="republish-status">
         {failure ?? (wait === 'waiting' ? WAITING : wait === 'gaveUp' ? GAVE_UP : '')}
       </p>
+      {wait === 'gaveUp' && (
+        <button
+          type="button"
+          onClick={() => {
+            // The button leaves the page; focus goes to Re-publish, which stays.
+            ownerRef.current?.querySelector<HTMLButtonElement>('.owner-trip-admin button')?.focus()
+            lookAgain()
+          }}
+        >
+          Try again
+        </button>
+      )}
     </div>
   )
 }

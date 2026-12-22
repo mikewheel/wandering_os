@@ -144,8 +144,8 @@ for the active trip, so the way back is on the failed page itself. On a
 owner gear and, for an owner with a token stored, Re-publish. After the `202`
 the page loads `data.json` again for up to two minutes and shows the trip as
 soon as the publisher has written it; past that it offers Try again, which
-sends the publish once more. A visitor sees the same error as for a trip that
-does not exist.
+looks for another two minutes, and Re-publish, which sends the publish once
+more. A visitor sees the same error as for a trip that does not exist.
 
 ## Replay-safety (the property that makes this correct)
 

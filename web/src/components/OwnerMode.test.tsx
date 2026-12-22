@@ -255,16 +255,11 @@ describe('TripAdminActions for a page that reports the publish itself', () => {
     expect(screen.getAllByRole('button').map((b) => b.textContent)).toEqual(['Re-publish'])
   })
 
-  it('shows the label it is given', () => {
-    renderActions({ publishLabel: 'Try again' })
-    expect(screen.getAllByRole('button').map((b) => b.textContent)).toEqual(['Try again'])
-  })
-
   it('hands the page each Re-publish request as it is sent, and shows no note of its own', async () => {
     let respond!: (res: Response) => void
     fetchMock.mockImplementation(() => new Promise<Response>((resolve) => (respond = resolve)))
-    const { onPublish } = renderActions({ publishLabel: 'Try again' })
-    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    const { onPublish } = renderActions()
+    fireEvent.click(screen.getByRole('button', { name: 'Re-publish' }))
 
     expect(screen.getByRole('button', { name: 'Publishing…' })).toBeTruthy()
     expect(onPublish).toHaveBeenCalledTimes(1)
@@ -278,7 +273,7 @@ describe('TripAdminActions for a page that reports the publish itself', () => {
     expect(init.method).toBe('POST')
     expect(onPublish).toHaveBeenCalledTimes(1)
     expect(screen.queryByRole('status')).toBeNull()
-    expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Re-publish' })).toBeTruthy()
   })
 
   it('hands the page a refused request, and shows no note of its own', async () => {

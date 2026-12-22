@@ -35,8 +35,6 @@ export interface TripAdminActionsProps {
   token: string
   /** Offer Unpublish beside Re-publish. Defaults to true. */
   offerUnpublish?: boolean
-  /** The Re-publish button's label while no request is in flight. */
-  publishLabel?: string
   /**
    * Gets each Re-publish request as it is sent. The page shows how the
    * request went, and the actions show no note for it.
@@ -61,7 +59,6 @@ export function TripAdminActions({
   apiBase,
   token,
   offerUnpublish = true,
-  publishLabel = 'Re-publish',
   onPublish,
 }: TripAdminActionsProps) {
   const [publishing, setPublishing] = useState(false)
@@ -116,7 +113,7 @@ export function TripAdminActions({
     <div className="owner-trip-admin">
       <div className="owner-panel-row">
         <button type="button" ref={publishRef} disabled={publishing} onClick={publish}>
-          {publishing ? 'Publishing…' : publishLabel}
+          {publishing ? 'Publishing…' : 'Re-publish'}
         </button>
         {offerUnpublish && (
           <button
