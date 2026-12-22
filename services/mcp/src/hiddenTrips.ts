@@ -2,7 +2,8 @@ import { ScanCommand, type DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb'
 
 /**
  * Port for the takedown overlay (UNPUBLISH plan step 4): the set of tripIds
- * whose ledger TRIP#<id>/STATE row carries `visibility: 'hidden'`. Injected —
+ * whose ledger TRIP#<id>/STATE row carries `visibility: 'hidden'`, or the
+ * `deletedAt` tombstone of a deleted trip (shared/src/tripTombstones.ts). Injected —
  * like ZoneSource — so scrub/tool tests never need DDB. The ledger is
  * authoritative on purpose: a graph property would not survive `just replay`.
  */
@@ -29,7 +30,7 @@ export function createLedgerHiddenTripSource(
           new ScanCommand({
             TableName: table,
             FilterExpression:
-              'begins_with(pk, :trip) AND sk = :state AND visibility = :hidden',
+              'begins_with(pk, :trip) AND sk = :state AND (visibility = :hidden OR attribute_exists(deletedAt))',
             ExpressionAttributeValues: {
               ':trip': 'TRIP#',
               ':state': 'STATE',

@@ -82,7 +82,7 @@ Two resources help clients write queries: `graph://schema` describes the labels,
 |---|---|---|
 | Graph database | All tools | No |
 | Zones table | Privacy scrub | 60 seconds |
-| Ledger table | Trips marked hidden | 60 seconds |
+| Ledger table | Trips marked hidden, and deleted trips | 60 seconds |
 | SSM `/wos/tokens` | Tiers | 5 minutes |
 | Assets bucket | Presigned links | No |
 
@@ -109,7 +109,7 @@ timeout must stay below that wait, so lengthen the cache only together with it.
 
 ### Hidden trips
 
-A trip taken down through the API has `visibility: hidden` in the ledger. [src/hiddenTrips.ts](src/hiddenTrips.ts) makes every tool answer for it as if the trip did not exist, and removes its data from `query_graph` results. Smoke-test events, labelled `:Synthetic`, are left out of `get_timeline` and `where_at`, and `query_graph` drops rows that carry their values, as it does for hidden trips.
+A trip taken down through the API has `visibility: hidden` in the ledger, and a trip removed by `trip_delete` has a `deletedAt` tombstone there. [src/hiddenTrips.ts](src/hiddenTrips.ts) collects both into one hidden set, and every tool, on every tier, owner included, answers for such a trip as if it did not exist and removes its data from `query_graph` results. A deleted trip is unknown within 60 seconds of its delete, and then gone from the graph as well. Smoke-test events, labelled `:Synthetic`, are left out of `get_timeline` and `where_at`, and `query_graph` drops rows that carry their values, as it does for hidden trips.
 
 ### Read-only enforcement
 
@@ -130,7 +130,7 @@ Set in [infra/lib/mcp-stack.ts](../../infra/lib/mcp-stack.ts). The rate limit an
 | `WOS_GRAPH_SECRET_ARN` | Secret with the AuraDB address and credentials |
 | `WOS_NEPTUNE_ENDPOINT` | Cluster endpoint, in `neptune` mode |
 | `WOS_ZONES_TABLE` | Privacy zones table |
-| `WOS_LEDGER_TABLE` | Ledger table, for hidden trips |
+| `WOS_LEDGER_TABLE` | Ledger table, for hidden and deleted trips |
 | `WOS_ASSETS_BUCKET` | Bucket that file links point to |
 | `WOS_TOKENS_PARAM` | SSM parameter with token hashes |
 | `WOS_MCP_PUBLIC` | `true` allows anonymous callers. Set by the CDK context value `mcpPublic`, default true |
@@ -144,4 +144,4 @@ Set in [infra/lib/mcp-stack.ts](../../infra/lib/mcp-stack.ts). The rate limit an
 npm test --workspace services/mcp
 ```
 
-[test/tools.int.test.ts](test/tools.int.test.ts) and [test/journey-july4.int.test.ts](test/journey-july4.int.test.ts) run against a Neo4j 5 container and need Docker or `WOS_GRAPH_URI`. The second sends events through the real API and graph-writer code, then queries the result with an MCP client. [src/scrub.ts](src/scrub.ts) must keep 100% branch coverage.
+[test/tools.int.test.ts](test/tools.int.test.ts) and [test/journey-july4.int.test.ts](test/journey-july4.int.test.ts) run against a Neo4j 5 container and need Docker or `WOS_GRAPH_URI`. [test/hiddenTrips.int.test.ts](test/hiddenTrips.int.test.ts) runs the hidden-trip scan against DynamoDB Local and needs Docker. The second sends events through the real API and graph-writer code, then queries the result with an MCP client. [src/scrub.ts](src/scrub.ts) must keep 100% branch coverage.

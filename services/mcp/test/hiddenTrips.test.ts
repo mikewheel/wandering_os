@@ -33,6 +33,19 @@ describe('createLedgerHiddenTripSource (UNPUBLISH plan step 4)', () => {
     expect(ddbMock.commandCalls(ScanCommand)).toHaveLength(2) // paginated
   })
 
+  it('a deleted trip is in the hidden set: rows with a deletedAt tombstone match too', async () => {
+    const ddbMock = mockClient(DynamoDBDocumentClient)
+    ddbMock.on(ScanCommand).resolves({ Items: [{ tripId: 'test-deleted-1' }] })
+    const source = createLedgerHiddenTripSource(
+      DynamoDBDocumentClient.from(new DynamoDBClient({})),
+      'ledger-table',
+    )
+    await expect(source.load()).resolves.toEqual(new Set(['test-deleted-1']))
+    expect(ddbMock.commandCalls(ScanCommand)[0]!.args[0].input.FilterExpression).toBe(
+      'begins_with(pk, :trip) AND sk = :state AND (visibility = :hidden OR attribute_exists(deletedAt))',
+    )
+  })
+
   it('an empty ledger yields an empty set (default: everything visible)', async () => {
     const ddbMock = mockClient(DynamoDBDocumentClient)
     ddbMock.on(ScanCommand).resolves({ Items: [] })
