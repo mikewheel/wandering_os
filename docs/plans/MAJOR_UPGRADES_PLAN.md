@@ -101,7 +101,7 @@ Begin each of steps 3 to 5 with the application stopped (`READY`), and leave the
 5. `gh workflow run flink-live-smoke.yml --ref main`, about $0.05. It starts the job from the newest snapshot, reads `numRestarts` and stops the job with a snapshot. If the application was not `READY`, the smoke logs `aborting untouched` and passes without starting the job. Otherwise check:
    - The smoke's log line `numRestarts(recent max)=` shows `0` or `0.0`. `None` means CloudWatch had no datapoint, so the restart check did not run.
    - In the log group `WosFlinkStack-MsfLogs…`, no line from that start contains `Skipping savepoint state for operator`. The job starts with `AllowNonRestoredState`, so Flink drops snapshot state that matches no operator and logs only that line.
-6. The next trip shows whether stays and live statistics appear. To check stays sooner: `just live-up`, `just replay --trip <id>` for a short past trip that has stays, and `just live-down` once the job has emitted them. Each stay the job emits shows in the log group `WosGraphStack-GraphWriterLogs…` as a `processed` line with `"type":"stay"` and `"topic":"wos.derived.v1"`, logged after the replay began, with `"outcome":"duplicate"` for a stay the graph already holds. The trip's page looks the same either way, because a replayed stay keeps its id.
+6. Check stays before the next trip, so that any rollback happens with no trip in progress: `just live-up`, `just replay --trip <id>` for a short past trip that has stays, and `just live-down` once the job has emitted them. Each stay the job emits shows in the log group `WosGraphStack-GraphWriterLogs…` as a `processed` line with `"type":"stay"` and `"topic":"wos.derived.v1"`, logged after the replay began, with `"outcome":"duplicate"` for a stay the graph already holds. The trip's page looks the same either way, because a replayed stay keeps its id. The next trip shows whether live statistics appear.
 
 ### Rollback
 
@@ -114,13 +114,17 @@ After a downgrade, Managed Flink restores state only from a snapshot taken with 
    aws kinesisanalyticsv2 start-application --application-name wos-stream-intelligence --region us-east-1 \
      --run-configuration '{"FlinkRunConfiguration":{"AllowNonRestoredState":true},"ApplicationRestoreConfiguration":{"ApplicationRestoreType":"RESTORE_FROM_CUSTOM_SNAPSHOT","SnapshotName":"<recorded name>"}}'
    ```
-   The job then reads again every event since that snapshot that `wos.events.v1` still holds, and so rebuilds the state of trips in progress. Stay ids repeat, and the consumers of `wos.derived.v1` accept repeats. To start without state instead:
+   The job then reads again every event since that snapshot that `wos.events.v1` still holds, and raises no error for the events the topic no longer holds. Stay ids repeat, and the consumers of `wos.derived.v1` accept repeats. To start without state instead:
    ```bash
    aws kinesisanalyticsv2 start-application --application-name wos-stream-intelligence --region us-east-1 \
      --run-configuration '{"FlinkRunConfiguration":{"AllowNonRestoredState":true},"ApplicationRestoreConfiguration":{"ApplicationRestoreType":"SKIP_RESTORE_FROM_SNAPSHOT"}}'
    ```
    Either way, `just live-down` afterwards writes a 1.20 snapshot for `live-up` and the switch to start from.
-4. With a trip in progress, start from the recorded snapshot. A start without state resumes from the committed Kafka offsets and leaves that trip without state for the rest of the trip:
+4. Choose the start in step 3 by the age of the recorded snapshot:
+   - Younger than the retention read in step 1 of the runbook: start from the snapshot. It rebuilds the state of trips in progress.
+   - Older: a start from the snapshot begins at the oldest event the topic holds and rebuilds each trip from there. That keeps at least as much of a trip in progress as a start without state, but a finished trip that spans that event gets a second, shorter stay under another id, which `just replay` does not remove. With a trip in progress and no such finished trip, start from the snapshot; otherwise start without state.
+
+   A start without state resumes from the committed Kafka offsets and leaves a trip in progress without state for the rest of the trip:
    - Its live statistics count distance from the restart.
    - A stay open across the restart loses its start. It comes out shorter and under another id, or not at all if the rest lasts under 10 minutes.
    - `just replay` cannot restore the state, because replayed events have state of their own in the job. A replay after the trip adds the full stay to the graph next to the shorter one.
