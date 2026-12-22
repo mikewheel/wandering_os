@@ -218,15 +218,27 @@ function Viewer({ initial, initialLive, config }: { initial: TripData; initialLi
     setDialog(action)
   }
 
-  /** The API accepted an owner change: show it now, and say so. */
-  const accept = (change: OwnerChange) => {
-    const select = change.kind === 'insert' ? change.event.id : undefined
-    commit(dataRef.current, recordChange(changesRef.current, change), brushRef.current.state.live, select)
+  /**
+   * The API accepted owner changes, the ones one Save made: show them now,
+   * and say so. An inserted note is selected, and a moved event stays
+   * selected at its new place in the list. The map eases to a new place it
+   * does not show.
+   */
+  const accept = (accepted: readonly OwnerChange[]) => {
+    const last = accepted.at(-1)
+    if (!last) return
+    const nextChanges = accepted.reduce(recordChange, changesRef.current)
+    const shown = accepted.find((change) => change.kind === 'insert' || change.kind === 'time')
+    commit(dataRef.current, nextChanges, brushRef.current.state.live, shown && changeTarget(shown))
     setDialog(null)
-    setOwnerStatus(acceptedStatus(change))
+    setOwnerStatus(acceptedStatus(last))
     // A deleted card takes its buttons with it, and an inserted note is new.
-    if (change.kind !== 'text') setCardFocus((n) => n + 1)
+    if (accepted.some((change) => change.kind === 'delete' || change.kind === 'insert')) setCardFocus((n) => n + 1)
+    const placed = accepted.find((change) => change.kind === 'place')
+    const port = portRef.current
+    if (placed?.kind === 'place' && placed.coords && port && !port.contains(placed.coords)) port.easeTo(placed.coords)
   }
+  const acceptOne = (change: OwnerChange) => accept([change])
   const closeDialog = () => setDialog(null)
   const target = dialog && dialog.kind !== 'insert' ? events.find((e) => e.id === dialog.eventId) : undefined
 
@@ -291,7 +303,7 @@ function Viewer({ initial, initialLive, config }: { initial: TripData; initialLi
           after={dialog.after}
           apiBase={config.apiBase}
           token={ownerToken}
-          onAccepted={accept}
+          onAccepted={acceptOne}
           onClose={closeDialog}
         />
       )}
@@ -299,6 +311,9 @@ function Viewer({ initial, initialLive, config }: { initial: TripData; initialLi
         <EditEventDialog
           event={target}
           trip={view.trip}
+          events={events}
+          route={data.route}
+          styleUrl={config.styleUrl}
           apiBase={config.apiBase}
           token={ownerToken}
           onAccepted={accept}
@@ -311,7 +326,7 @@ function Viewer({ initial, initialLive, config }: { initial: TripData; initialLi
           tripId={view.trip.id}
           apiBase={config.apiBase}
           token={ownerToken}
-          onAccepted={accept}
+          onAccepted={acceptOne}
           onClose={closeDialog}
         />
       )}

@@ -744,6 +744,7 @@ button:disabled {
 }
 .owner-panel input,
 .composer input[type='text'],
+.composer input[type='datetime-local'],
 .composer textarea {
   font: inherit;
   color: var(--ink);
@@ -752,6 +753,10 @@ button:disabled {
   border-radius: 6px;
   padding: 0.45rem 0.6rem;
   width: 100%;
+}
+.composer input[type='datetime-local'] {
+  /* The browser's own date picker and its icon, drawn for a dark page. */
+  color-scheme: dark;
 }
 .composer input[aria-invalid='true'] {
   border-color: var(--end);
@@ -877,6 +882,17 @@ button:disabled {
   font-size: 0.8rem;
   color: var(--ink-dim);
   margin: 0;
+}
+/* The Place section of the edit dialog: a legend over the picker. */
+.dialog-fieldset {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+.dialog-fieldset > legend {
+  padding: 0;
+  margin-bottom: 0.4rem;
 }
 @media (max-width: 899px), (pointer: coarse) {
   /* Touch targets: the iPhone app's Blog tab shows this page, and on an

@@ -5,7 +5,7 @@ import liveFile from '../public/fixtures/sf-live/data.json'
 import liveInfoFile from '../public/fixtures/sf-live/live.json'
 import App from './App'
 import { OWNER_TOKEN_KEY } from './components/OwnerMode'
-import { OVERLAY_TTL_MS, UP_TO_DATE_STATUS } from './lib/ownerChanges'
+import { OVERLAY_TTL_MS, PRIVACY_ZONE_STATUS, UP_TO_DATE_STATUS } from './lib/ownerChanges'
 import type { Ev, LiveInfo, TripData } from './types'
 
 /**
@@ -28,15 +28,27 @@ vi.mock('./lib/maplibre', () => {
 
 const archived = archivedFile as unknown as TripData
 const OWNER_PAGE = '/?trip=fixtures/sf-archived&api=/mock-api'
-// Card 2 is a photo and card 3 a note.
+// Card 2 is a photo and card 3 a note; card 9 is a note at 11:03:41 trip time.
 const PHOTO = archived.events[1]!
 const NOTE = archived.events[2]!
+const FERRY = archived.events[8]!
 const CAPTION = 'Badge pickup at Moscone, with the lanyard counted twice.'
 const NOTE_TEXT = 'Three people said agentic before the coffee ran out.'
 
 const withText = (trip: TripData, id: string, text: string): TripData => ({
   ...trip,
   events: trip.events.map((e) => (e.id === id ? { ...e, text } : e)),
+})
+
+/** The trip as the publisher writes it once an event has a new time: in time order. */
+const withTime = (trip: TripData, id: string, t: string): TripData => ({
+  ...trip,
+  events: trip.events.map((e) => (e.id === id ? { ...e, t } : e)).sort((a, b) => Date.parse(a.t) - Date.parse(b.t)),
+})
+
+const withCoords = (trip: TripData, id: string, coords: [number, number] | null): TripData => ({
+  ...trip,
+  events: trip.events.map((e) => (e.id === id ? { ...e, coords } : e)),
 })
 
 /** What the site serves for the trip, and how it answers. */
@@ -133,7 +145,18 @@ async function editCard(button: string, field: string, text: string) {
   expect(screen.queryByRole('dialog')).toBeNull()
 }
 
+/** Opens the edit dialog of the card on screen, fills it with `fill`, and saves. */
+async function saveEdit(button: string, fill: (dialog: HTMLElement) => void) {
+  fireEvent.click(screen.getByRole('button', { name: button }))
+  const dialog = screen.getByRole('dialog', { name: button })
+  fill(dialog)
+  await act(async () => fireEvent.click(within(dialog).getByRole('button', { name: 'Save' })))
+  await advance(0)
+  expect(screen.queryByRole('dialog')).toBeNull()
+}
+
 const cardText = () => screen.getByTestId('event-card').textContent
+const counterText = () => screen.getByTestId('event-counter').textContent
 const ownerStatus = () => within(document.querySelector<HTMLElement>('.card-pane')!).getByRole('status').textContent
 const pendingNote = () => screen.queryByText('updating the public page…')
 const navButton = (name: 'Previous event' | 'Next event') =>
@@ -212,6 +235,41 @@ describe('Viewer after an owner change', () => {
     expect(ownerStatus()).toBe(
       'The public page could not be checked for 1 change. Reload to check, or Re-publish from the gear menu.',
     )
+  })
+
+  it('keeps a moved event selected at its new place in the list until the page has it', async () => {
+    await openTrip(`${OWNER_PAGE}#e=${FERRY.id}`)
+    expect(counterText()).toBe('Event 9 / 16')
+    await saveEdit('Edit note', (dialog) =>
+      fireEvent.change(within(dialog).getByLabelText('Time'), { target: { value: '2026-06-26T10:03:41' } }),
+    )
+    expect(counterText()).toBe('Event 5 / 16')
+    expect(cardText()).toContain(FERRY.text!)
+    expect(pendingNote()).not.toBeNull()
+    expect(ownerStatus()).toBe('Saved. The public page updates within a minute.')
+
+    site.published = withTime(archived, FERRY.id, '2026-06-26T17:03:41.469Z')
+    await advance(5_000)
+    expect(pendingNote()).toBeNull()
+    expect(ownerStatus()).toBe(UP_TO_DATE_STATUS)
+    expect(counterText()).toBe('Event 5 / 16')
+    expect(cardText()).toContain(FERRY.text!)
+  })
+
+  it('says a privacy zone moved a new place when the page shows it somewhere else', async () => {
+    await openTrip(`${OWNER_PAGE}#e=${PHOTO.id}`)
+    await saveEdit('Edit caption', (dialog) => {
+      fireEvent.change(within(dialog).getByRole('textbox', { name: 'Latitude' }), { target: { value: '37.8024' } })
+      fireEvent.change(within(dialog).getByRole('textbox', { name: 'Longitude' }), { target: { value: '-122.4058' } })
+    })
+    expect(pendingNote()).not.toBeNull()
+    expect(ownerStatus()).toBe('Saved. The public page updates within a minute.')
+
+    // The spot is inside a mask zone, and the page shows the zone's decoy.
+    site.published = withCoords(archived, PHOTO.id, [-122.41, 37.79])
+    await advance(5_000)
+    expect(pendingNote()).toBeNull()
+    expect(ownerStatus()).toBe(PRIVACY_ZONE_STATUS)
   })
 })
 
