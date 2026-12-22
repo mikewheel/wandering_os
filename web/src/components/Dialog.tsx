@@ -112,6 +112,7 @@ export function Dialog({
   children,
 }: DialogProps) {
   const titleId = useId()
+  const backdropRef = useRef<HTMLDivElement>(null)
   const panelRef = useRef<HTMLDivElement>(null)
   // The control that last had focus, to hand focus back to after `busy`.
   const lastFocusRef = useRef<HTMLElement | null>(null)
@@ -139,6 +140,28 @@ export function Dialog({
   useEffect(() => {
     const panel = panelRef.current
     return panel ? registerOpen(panel) : undefined
+  }, [])
+
+  // The backdrop covers the visible part of the page. On a phone the keyboard
+  // and pinch zoom shrink it, which 100dvh does not follow, so the panel would
+  // reach under the keyboard; fitted, the panel scrolls inside what is visible.
+  useEffect(() => {
+    const backdrop = backdropRef.current
+    const viewport = window.visualViewport
+    if (!backdrop || !viewport) return
+    const fit = () => {
+      backdrop.style.setProperty('--viewport-top', `${viewport.offsetTop}px`)
+      backdrop.style.setProperty('--viewport-left', `${viewport.offsetLeft}px`)
+      backdrop.style.setProperty('--viewport-width', `${viewport.width}px`)
+      backdrop.style.setProperty('--viewport-height', `${viewport.height}px`)
+    }
+    fit()
+    viewport.addEventListener('resize', fit)
+    viewport.addEventListener('scroll', fit)
+    return () => {
+      viewport.removeEventListener('resize', fit)
+      viewport.removeEventListener('scroll', fit)
+    }
   }, [])
 
   // Tab stays inside; Escape closes. Listening on the document covers a press
@@ -182,6 +205,7 @@ export function Dialog({
 
   return createPortal(
     <div
+      ref={backdropRef}
       className="composer-backdrop"
       onMouseDown={(e) => {
         // A press on the backdrop would move focus to <body>.

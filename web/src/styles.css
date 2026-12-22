@@ -712,7 +712,12 @@ button:disabled {
 
 .composer-backdrop {
   position: fixed;
-  inset: 0;
+  /* The visible part of the page, which the dialog shell sets: the phone
+     keyboard and pinch zoom make it smaller than the window. */
+  top: var(--viewport-top, 0);
+  left: var(--viewport-left, 0);
+  width: var(--viewport-width, 100%);
+  height: var(--viewport-height, 100%);
   z-index: 50;
   background: rgba(13, 12, 11, 0.72);
   display: grid;
@@ -762,7 +767,7 @@ button:disabled {
      and a scroll that reaches its end stops there. The shell stops the page
      itself from scrolling while a dialog is open. */
   max-height: calc(100vh - 2rem);
-  max-height: calc(100dvh - 2rem);
+  max-height: calc(var(--viewport-height, 100dvh) - 2rem);
   overflow-y: auto;
   overscroll-behavior: contain;
 }

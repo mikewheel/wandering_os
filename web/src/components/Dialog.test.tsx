@@ -508,6 +508,46 @@ describe('Dialog and the page behind it', () => {
     expect(root.style.getPropertyValue('overscroll-behavior')).toBe('contain')
   })
 
+  it('fits the backdrop to the visual viewport, which the phone keyboard shrinks', () => {
+    // A phone in portrait: the keyboard opens, and later the visible part of
+    // the page pans down under pinch zoom.
+    const viewport = Object.assign(new EventTarget(), {
+      offsetLeft: 0,
+      offsetTop: 0,
+      width: 375,
+      height: 667,
+    })
+    Object.defineProperty(window, 'visualViewport', { configurable: true, value: viewport })
+    const removeListener = vi.spyOn(viewport, 'removeEventListener')
+    try {
+      openDialog()
+      const backdrop = screen.getByRole('dialog').parentElement!
+      const fitted = () =>
+        ['top', 'left', 'width', 'height'].map((side) =>
+          backdrop.style.getPropertyValue(`--viewport-${side}`),
+        )
+      expect(fitted()).toEqual(['0px', '0px', '375px', '667px'])
+
+      viewport.height = 351
+      viewport.dispatchEvent(new Event('resize'))
+      expect(fitted()).toEqual(['0px', '0px', '375px', '351px'])
+
+      Object.assign(viewport, { offsetLeft: 40.5, offsetTop: 120, width: 187.5, height: 175.5 })
+      viewport.dispatchEvent(new Event('scroll'))
+      expect(fitted()).toEqual(['120px', '40.5px', '187.5px', '175.5px'])
+
+      fireEvent.click(cancel())
+      expect(removeListener.mock.calls.map(([type]) => type).sort()).toEqual(['resize', 'scroll'])
+    } finally {
+      Reflect.deleteProperty(window, 'visualViewport')
+    }
+  })
+
+  it('leaves the backdrop to the window where the browser has no visual viewport', () => {
+    openDialog()
+    expect(screen.getByRole('dialog').parentElement!.getAttribute('style')).toBeNull()
+  })
+
   it('locks the page once and restores it once under StrictMode, which runs each effect twice', () => {
     root.style.overflow = 'clip'
     render(
