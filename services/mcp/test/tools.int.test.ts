@@ -313,11 +313,12 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('MCP tools against a se
         meta: { targetEventId: eid(target), ...meta },
       })
     const ports = harness.makePorts()
+    const friend = await connectAs('friend', { load: async () => new Map([[trip, null]]) })
     try {
       // the photo's edit arrives before the photo, the note's after the note
       const arrivals = [edit(9136, 9133, { place: outside }), ...events, edit(9135, 9132, { newCreatedAt: at(200), place: INSIDE })]
       for (const envelope of arrivals) expect(await writeEnvelope(envelope, ports)).toBe('graphed')
-      const { events: timeline } = (await call('get_timeline', { tripId: trip })) as {
+      const { events: timeline } = (await call('get_timeline', { tripId: trip }, friend.client)) as {
         events: Record<string, unknown>[]
       }
       expect(timeline.map(({ eventId, createdAt, lat, lon }) => [eventId, createdAt, lat, lon])).toEqual([
@@ -339,6 +340,7 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('MCP tools against a se
       expect(rows.rows.find((row) => row.eventId === eid(9132))).toMatchObject({ lat: null })
       expect(containsZoneCoord(rows, [ZONE])).toBe(false)
     } finally {
+      await friend.close()
       await harness.graph.transaction(async (run) => {
         await run(
           `MATCH (t:Trip {tripId:$tripId}) OPTIONAL MATCH (t)-[:INCLUDES]->(e:Event)
