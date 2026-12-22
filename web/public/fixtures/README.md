@@ -15,6 +15,8 @@ Made-up trips that let the viewer run and be tested without a backend. Open one 
 
 Each trip folder has a `data.json` (trip details, route, stays, events) and a `live.json` (status, last event, stats).
 
+Every trip's `trip.tzOffsetMin` is `-420`, San Francisco's summer time (UTC−07:00), so the owner's time editor shows the same clock times in any browser.
+
 | Photo | Path in `data.json` | Needs |
 |---|---|---|
 | "Market Street canyon at golden hour" in `sf-archived` | `assets/<eventId>.jpg`, relative to the trip folder as in a published trip | Nothing |
