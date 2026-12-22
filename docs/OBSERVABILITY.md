@@ -148,7 +148,7 @@ aws lambda invoke --function-name "$FN" /dev/stdout
 
 2. Call `/v1/health` and read `dependencies`.
 3. Look for `produce failed` in the `produce` log, or `uploads failed` in the `uploads` log. The `err` field names the failing dependency: Kafka, S3, DynamoDB or SSM.
-4. For an attachment sent through an upload link, follow its event id through both logs: `upload link issued`, then `attachment promoted` once the file is at its permanent key. `attachment upload missing` is the 409 above. `staged upload not deleted` is harmless, because the lifecycle rule removes the leftover copy.
+4. For an attachment sent through an upload link, follow its event id through both logs: `upload link issued`, then `attachment promoted` once the file is at its permanent key. `attachment upload missing` is logged with each 409 `upload_missing`. `staged upload not deleted` is harmless, because the lifecycle rule removes the leftover copy.
 
 ### Events are accepted but go no further
 
