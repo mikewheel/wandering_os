@@ -365,6 +365,31 @@ final class LargeAttachmentTests: XCTestCase {
         XCTAssertEqual(clip.status, .sending)
     }
 
+    func testACancelWhileTheLinkIsRequestedHoldsWhenTheRequestFails() async {
+        let producer = makeProducer()
+        let replies = [(status: 503, body: #"{"error":"service unavailable"}"#),
+                       (status: 200, body: #"{"error":"not a link"}"#)]
+        for reply in replies {
+            let clip = video(bytes: limit + 1)
+            linkReply = reply
+            duringLinkRequest = {
+                XCTAssertTrue(producer.canCancelUpload(clip))
+                producer.cancelUpload(clip)
+            }
+            await producer.trySend(clip)
+            XCTAssertEqual(clip.status, .failed, "HTTP \(reply.status)")
+            XCTAssertTrue(clip.isRejected, "HTTP \(reply.status)")
+            XCTAssertEqual(clip.lastError, EventProducer.uploadCancelledMessage, "HTTP \(reply.status)")
+        }
+
+        linkReply = nil
+        duringLinkRequest = nil
+        clock += RetryPolicy.maxDelay
+        await producer.resendDue()
+        XCTAssertEqual(linkRequests.count, replies.count, "no automatic restart")
+        XCTAssertTrue(uploader.started.isEmpty)
+    }
+
     func testTheEventOfAFinishedUploadCannotBeCancelled() async {
         let producer = makeProducer()
         let clip = video(bytes: limit + 1)

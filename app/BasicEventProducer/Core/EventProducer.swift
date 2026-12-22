@@ -376,8 +376,7 @@ final class EventProducer {
                 guard let link = try? JSONDecoder().decode(UploadLink.self, from: data) else {
                     throw ProducerError.badResponse
                 }
-                // Deleted, cancelled or already uploaded while the link was on its way.
-                guard event.isStored, event.status == .sending, event.attachmentUploadKey == nil else { return .held }
+                guard Self.awaitsLink(event) else { return .held }
                 let allowsCellular = !settings.wifiOnlyLargeAttachments
                 try uploader.start(AttachmentUpload(eventID: event.id, uploadKey: link.uploadKey,
                                                     request: link.request(allowsExpensiveNetworkAccess: allowsCellular),
@@ -390,9 +389,17 @@ final class EventProducer {
         } catch {
             message = error.localizedDescription
         }
-        guard event.isStored else { return .held }
+        // A cancel by the owner stays recorded, so the next pass leaves the event alone.
+        guard Self.awaitsLink(event) else { return .held }
         registerFailure([event], message: message, isRejected: outcome == .rejected)
         return outcome
+    }
+
+    /// Whether the event still waits for the link it asked for. While the request
+    /// was out, the event may have been deleted, its upload cancelled by the
+    /// owner, or its file reported in S3 by an upload from before a relaunch.
+    private static func awaitsLink(_ event: Event) -> Bool {
+        event.isStored && event.status == .sending && event.attachmentUploadKey == nil
     }
 
     /// The uploader's report on a file. A file now in S3 is named in the event,
