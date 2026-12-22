@@ -1,5 +1,5 @@
 import { fireEvent, render, screen } from '@testing-library/react'
-import { StrictMode, useRef, useState } from 'react'
+import { StrictMode, useRef, useState, type FormEvent } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 import { Dialog } from './Dialog'
 
@@ -8,15 +8,40 @@ interface HostProps {
   busy?: boolean
   focusCancel?: boolean
   onClose?: () => void
+  /** The surrounding form's submit handler. */
+  onFormSubmit?: () => void
+  /** The surrounding card pane's swipe handlers. */
+  onPaneTouch?: () => void
 }
 
-/** A page with an opener button and a dialog holding a field and two buttons. */
-function Host({ role = 'dialog', busy = false, focusCancel = false, onClose }: HostProps) {
+/**
+ * A card pane with a form, an opener button in the form, and a dialog holding
+ * a field and two buttons, rendered from inside the form.
+ */
+function Host({
+  role = 'dialog',
+  busy = false,
+  focusCancel = false,
+  onClose,
+  onFormSubmit,
+  onPaneTouch,
+}: HostProps) {
   const [open, setOpen] = useState(false)
   const cancelRef = useRef<HTMLButtonElement>(null)
   return (
-    <div className="card-pane">
-      <form>
+    <div
+      className="card-pane"
+      onTouchStart={onPaneTouch}
+      onTouchMove={onPaneTouch}
+      onTouchEnd={onPaneTouch}
+      onTouchCancel={onPaneTouch}
+    >
+      <form
+        onSubmit={(e) => {
+          e.preventDefault()
+          onFormSubmit?.()
+        }}
+      >
         <button type="button" onClick={() => setOpen(true)}>
           Open
         </button>
@@ -77,13 +102,51 @@ describe('Dialog', () => {
     expect(screen.getByRole('alertdialog', { name: 'Rename trip' })).toBeTruthy()
   })
 
-  it('renders under <body>, outside the form and the card pane that opened it', () => {
+  it('sits under <body> in the DOM, outside the form and the card pane that rendered it', () => {
     openDialog()
     const dialog = screen.getByRole('dialog')
     expect(dialog.closest('form')).toBeNull()
     expect(dialog.closest('.card-pane')).toBeNull()
     expect(dialog.parentElement!.className).toBe('composer-backdrop')
     expect(dialog.parentElement!.parentElement).toBe(document.body)
+  })
+
+  it('keeps submit and touch events from the form and the card pane that rendered it', () => {
+    // React passes a portal's events to the React ancestors of the component
+    // that rendered it, wherever the portal sits in the DOM.
+    const onFormSubmit = vi.fn()
+    const onPaneTouch = vi.fn()
+    openDialog({ onFormSubmit, onPaneTouch })
+    fireEvent.submit(save())
+    fireEvent.touchStart(save())
+    fireEvent.touchMove(save())
+    fireEvent.touchEnd(save())
+    fireEvent.touchCancel(field())
+    expect(onFormSubmit).not.toHaveBeenCalled()
+    expect(onPaneTouch).not.toHaveBeenCalled()
+
+    // The same events from the opener, outside the dialog, still arrive.
+    const opener = screen.getByRole('button', { name: 'Open' })
+    fireEvent.submit(opener)
+    fireEvent.touchStart(opener)
+    expect(onFormSubmit).toHaveBeenCalledTimes(1)
+    expect(onPaneTouch).toHaveBeenCalledTimes(1)
+  })
+
+  it('still delivers submit and touch events to handlers inside the dialog', () => {
+    const onInnerSubmit = vi.fn((e: FormEvent) => e.preventDefault())
+    const onInnerTouch = vi.fn()
+    render(
+      <Dialog role="dialog" title="Edit note" onClose={() => {}}>
+        <form aria-label="Note form" onSubmit={onInnerSubmit} onTouchStart={onInnerTouch}>
+          <button type="submit">Save</button>
+        </form>
+      </Dialog>,
+    )
+    fireEvent.submit(screen.getByRole('form', { name: 'Note form' }))
+    fireEvent.touchStart(screen.getByRole('button', { name: 'Save' }))
+    expect(onInnerSubmit).toHaveBeenCalledTimes(1)
+    expect(onInnerTouch).toHaveBeenCalledTimes(1)
   })
 
   it('moves focus to the first tab stop on open', () => {

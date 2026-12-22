@@ -51,14 +51,14 @@ What the shell does:
 | Tab | Tab and Shift+Tab, with or without Option, move to the next or previous control and wrap at the ends. The shell moves focus on every press, since Safari's own Tab skips buttons and links. [lib/focusTrap.ts](lib/focusTrap.ts) has the rules. |
 | Escape | Calls `onClose`, unless `busy` is set |
 | A request in flight | While `busy` disables the focused control, focus waits on the panel, then returns to the control |
-| Placement | A child of `<body>`, through a portal |
+| Placement | A child of `<body>`, through a portal. Submit and touch events stop at the backdrop, so a form or a swipe area around the component that renders the dialog does not see them. |
 | Page behind | Does not scroll while the dialog is open (`overflow: hidden` on `<html>`). A scrollbar that takes up width keeps its space, so the page does not shift sideways. |
 | Size | At most the viewport height less 2 rem, scrolling inside. Buttons are at least 44 px high below 900 px and on touch screens of any width. |
 
 To add a dialog:
 
 - Render it while it is open, and unmount it to close.
-- Render it from a component whose ancestors have no submit or touch handlers. React delivers a dialog's events to the ancestors of the component that rendered it, wherever the dialog sits in the page. `TripAdminActions` is a sibling of the token form for that reason.
+- Render it where no React ancestor acts on clicks or key presses from inside it. React passes a dialog's events to the ancestors of the component that renders it, wherever the dialog sits in the page, and the backdrop stops only submit and touch events. `TripAdminActions` is a sibling of the token form for that reason.
 - Have the button that opens it call `focus()` on itself first. Safari does not focus a button on click, and the shell returns focus to whatever had it.
 
 The card navigation keys do nothing while the page holds an element with `aria-modal="true"`, wherever focus is.

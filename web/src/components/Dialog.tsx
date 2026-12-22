@@ -1,4 +1,11 @@
-import { useEffect, useId, useRef, type ReactNode, type RefObject } from 'react'
+import {
+  useEffect,
+  useId,
+  useRef,
+  type ReactNode,
+  type RefObject,
+  type SyntheticEvent,
+} from 'react'
 import { createPortal } from 'react-dom'
 import { tabbableIn, tabTrapTarget } from '../lib/focusTrap'
 
@@ -32,9 +39,9 @@ export interface DialogProps {
  * - While `busy` disables the focused control, focus waits on the panel, so
  *   key presses keep reaching the dialog, and returns to the control after.
  * - The backdrop is a child of `<body>`, outside any form or card that opened
- *   it. React still delivers events from the dialog to the ancestors of the
- *   component that rendered it, so render it from a component whose ancestors
- *   have no submit or touch handlers.
+ *   it, and stops submit and touch events from the dialog. Other events, such
+ *   as clicks and key presses, still reach the React ancestors of the
+ *   component that rendered it.
  *
  * A `div` stands in for `<dialog>` because jsdom has no `showModal`.
  */
@@ -130,6 +137,14 @@ export function Dialog({
         // A press on the backdrop would move focus to <body>.
         if (e.target === e.currentTarget) e.preventDefault()
       }}
+      // React passes a portal's events on to the ancestors of the component
+      // that rendered it. These stop here, after the dialog's own handlers,
+      // so a surrounding form does not submit and a card does not swipe.
+      onSubmit={stopHere}
+      onTouchStart={stopHere}
+      onTouchMove={stopHere}
+      onTouchEnd={stopHere}
+      onTouchCancel={stopHere}
     >
       <div
         ref={panelRef}
@@ -152,6 +167,10 @@ export function Dialog({
     </div>,
     document.body,
   )
+}
+
+function stopHere(e: SyntheticEvent): void {
+  e.stopPropagation()
 }
 
 /**
