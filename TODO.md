@@ -57,9 +57,8 @@ Open work in priority order: sections first, then items within each section. Eac
 
 ## Video and voice
 
-1. **Attachments over 4 MB** · Claude. The API rejects them, which rules out most videos.
+1. **Attachments over 4 MB** · Claude. The server takes files up to 250 MB (50 MB for photos) through an upload link, but the app still sends every file inline, so the API rejects any over 4 MB, which rules out most videos. Finished when the app sends files over 4 MB through the link and prepares videos as 720p H.264 clips of up to a minute.
 2. **Show videos and voice notes on the pages** · Claude. Videos are captured but never shown. Voice notes show their transcript without a player. Videos need attachments over 4 MB first.
-3. **Attachments in batch uploads** · Claude. The app sends attachments one at a time, which works.
 
 ## Upkeep
 
@@ -120,6 +119,7 @@ Open work in priority order: sections first, then items within each section. Eac
 
 ## Done recently
 
+- 2026-12-22 · A batch upload can carry attachments: each item names a file sent ahead through an upload link (`POST /v1/uploads`)
 - 2026-12-22 · `@bot` signs in to Anthropic through AWS workload identity federation, with no API key
 - 2026-12-22 · The Flink job's source builds and passes its tests on Flink 1.20, which production runs, and on 2.3. A test pins the operator ids that a snapshot restores by
 - 2026-12-22 · A trip page and the homepage catch up within about two minutes of the last event of a burst: a one-minute schedule finishes the rebuilds that the 45-second limit skipped

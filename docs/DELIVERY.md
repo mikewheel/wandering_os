@@ -60,7 +60,9 @@ Starts the Flink application, checks it for restarts and stops it, for about $0.
 
 1. Waits up to 90 seconds for the archiver and the graph-writer to mark it done in the ledger.
 2. Reads it back with the MCP tool `get_event`.
-3. Deletes the ledger row, the graph node and the archive object.
+3. Asks `/v1/uploads` for a link, `PUT`s 16 bytes to S3 through it, and posts the note again naming the upload. The API copies the file to `assets/` and answers `duplicate: true`, so nothing more reaches Kafka.
+4. Posts an event that names an upload nobody made, and expects `409` with `code: "upload_missing"`.
+5. Deletes the ledger row, the graph node and the archive object. The 16-byte file stays at `assets/<eventId>/attachment.bin`; the deploy role has no access to the assets bucket, and no event refers to the file.
 
 | Needs | Set by |
 |---|---|
@@ -93,7 +95,7 @@ Each component runs on a laptop on its own. The integration tests cover the conn
 
 | Component | Command | Stands in for |
 |---|---|---|
-| iOS app | `python3 tools/mock_server.py` | The API, at `http://<mac-address>:8080/produce` and `/consume`. Attachments are saved to `./received_blobs/`. |
+| iOS app | `python3 tools/mock_server.py` | The API, at `http://<mac-address>:8080/produce`, `/uploads` and `/consume`. Attachments are saved to `./received_blobs/`. |
 | Flink job | [flink/dev/docker-compose.yml](../flink/dev/docker-compose.yml) | Confluent (Redpanda at `localhost:19092`) and managed Flink (dashboard at `localhost:8081`) |
 | Trip viewer | `cd web && npm run dev` | Published trips, from `web/public/fixtures/` |
 

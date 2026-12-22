@@ -1,10 +1,12 @@
-import type { ZodError } from 'zod'
+import { z, type ZodError } from 'zod'
 import {
   envelopeSchema,
   legacyEnvelopeSchema,
+  uploadedAttachmentSchema,
   LEGACY_TYPE_MAP,
   type Envelope,
   type LegacyBlobDescriptor,
+  type UploadedAttachment,
 } from './schema.js'
 import { uuidFromSha256 } from './ids.js'
 import { isRevision } from './revisions.js'
@@ -33,8 +35,13 @@ export interface NormalizedEnvelope {
   envelope: Envelope
   /** Present when a legacy payload declared a binary `blob` part. */
   blob?: LegacyBlobDescriptor
+  /** Present when a canonical payload named an uploaded file in `attachment`. */
+  upload?: UploadedAttachment
   legacy: boolean
 }
+
+/** The `attachment` member of a canonical payload, which `envelopeSchema` drops. */
+const attachmentMemberSchema = z.object({ attachment: uploadedAttachmentSchema.nullish() })
 
 /**
  * Accept either the canonical envelope (PRD §3.2) or the shipped v0.1.0 shape,
@@ -49,7 +56,11 @@ export function normalizeEnvelope(input: unknown, ctx: NormalizeContext): Normal
     if (!parsed.success) {
       throw new EnvelopeError(`invalid envelope: ${summarize(parsed.error)}`)
     }
-    return { envelope: parsed.data, legacy: false }
+    const member = attachmentMemberSchema.safeParse(input)
+    if (!member.success) {
+      throw new EnvelopeError(`invalid envelope: ${summarize(member.error)}`)
+    }
+    return { envelope: parsed.data, upload: member.data.attachment ?? undefined, legacy: false }
   }
 
   const parsed = legacyEnvelopeSchema.safeParse(input)

@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { envelopeSchema, legacyEnvelopeSchema, CANONICAL_TYPES } from '../src/index.js'
+import {
+  envelopeSchema,
+  legacyEnvelopeSchema,
+  uploadedAttachmentSchema,
+  uploadRequestSchema,
+  CANONICAL_TYPES,
+} from '../src/index.js'
 
 const base = {
   schema: 1,
@@ -51,6 +57,43 @@ describe('canonical envelope schema (PRD §3.2)', () => {
     expect(() => envelopeSchema.parse({ ...base, tzOffsetMin: -1000 })).toThrow()
     expect(() => envelopeSchema.parse({ ...base, tzOffsetMin: 3.5 })).toThrow()
     expect(envelopeSchema.parse({ ...base, tzOffsetMin: 840 })).toBeTruthy()
+  })
+})
+
+describe('uploaded attachment reference', () => {
+  it('parses an upload key and drops other members', () => {
+    expect(
+      uploadedAttachmentSchema.parse({ uploadKey: 'uploads/x/attachment.mp4', bytes: 12 }),
+    ).toEqual({ uploadKey: 'uploads/x/attachment.mp4' })
+  })
+
+  it('rejects an empty or missing upload key', () => {
+    expect(() => uploadedAttachmentSchema.parse({ uploadKey: '' })).toThrow()
+    expect(() => uploadedAttachmentSchema.parse({})).toThrow()
+  })
+
+  it('is not part of the envelope: envelopeSchema drops the attachment member', () => {
+    const parsed = envelopeSchema.parse({ ...base, attachment: { uploadKey: 'uploads/x/attachment.mp4' } })
+    expect(parsed).not.toHaveProperty('attachment')
+  })
+})
+
+describe('upload request (the body of POST /v1/uploads)', () => {
+  const request = { eventId: base.eventId, contentType: 'video/mp4', bytes: 48_211_234 }
+
+  it('parses an event id, a content type and a size', () => {
+    expect(uploadRequestSchema.parse(request)).toEqual(request)
+  })
+
+  it.each([
+    ['an eventId that is not a UUID', { ...request, eventId: '../assets/x' }],
+    ['an empty contentType', { ...request, contentType: '' }],
+    ['bytes of 0', { ...request, bytes: 0 }],
+    ['negative bytes', { ...request, bytes: -1 }],
+    ['fractional bytes', { ...request, bytes: 1.5 }],
+    ['bytes as a string', { ...request, bytes: '10' }],
+  ])('rejects %s', (_label, body) => {
+    expect(uploadRequestSchema.safeParse(body).success).toBe(false)
   })
 })
 
