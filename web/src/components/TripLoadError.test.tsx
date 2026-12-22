@@ -226,18 +226,53 @@ describe('TripLoadError for the owner, with an API base', () => {
     expect(reload).toHaveBeenCalledTimes(3)
   })
 
-  it("shows the API's error when Re-publish fails, and waits for nothing", async () => {
+  it("shows the API's error in the status line until the next press, and waits for nothing", async () => {
     fetchMock.mockImplementation(
       async () => new Response(`{"error":"no trip ${TRIP}"}`, { status: 404 }),
     )
     renderScreen({ token: 'owner-secret' })
     await press(republish())
 
-    const note = screen.getAllByRole('status').find((el) => el !== waitStatus())!
-    expect(note.textContent).toBe(`Publish failed: no trip ${TRIP}`)
-    expect(waitStatus().textContent).toBe('')
+    expect(screen.getAllByRole('status')).toEqual([waitStatus()])
+    expect(waitStatus().textContent).toBe(`Publish failed: no trip ${TRIP}`)
     await advance(10 * 60_000)
+    expect(waitStatus().textContent).toBe(`Publish failed: no trip ${TRIP}`)
     expect(reload).not.toHaveBeenCalled()
+  })
+
+  it('clears the error when Re-publish is pressed again, and waits once the API accepts it', async () => {
+    fetchMock.mockImplementationOnce(
+      async () => new Response('{"error":"missing or invalid bearer token"}', { status: 401 }),
+    )
+    renderScreen({ token: 'owner-secret' })
+    await press(republish())
+    expect(waitStatus().textContent).toBe('Publish failed: missing or invalid bearer token')
+
+    let respond!: (res: Response) => void
+    fetchMock.mockImplementationOnce(() => new Promise<Response>((resolve) => (respond = resolve)))
+    await press(republish())
+    expect(screen.getByRole('button', { name: 'Publishing…' })).toBeTruthy()
+    expect(waitStatus().textContent).toBe('')
+
+    await act(async () => respond(new Response('{"status":"publishing"}', { status: 202 })))
+    expect(waitStatus().textContent).toBe(WAITING)
+  })
+
+  it('keeps looking when a later Re-publish is refused, and says so when the looks run out', async () => {
+    renderScreen({ token: 'owner-secret' })
+    await press(republish())
+    const accepted = pressedAt
+    await runLooks(1)
+
+    fetchMock.mockImplementation(async () => new Response('{"error":"try later"}', { status: 503 }))
+    await press(republish())
+    expect(waitStatus().textContent).toBe('Publish failed: try later')
+
+    pressedAt = accepted
+    await runLooks(3)
+    expect(reload).toHaveBeenCalledTimes(3)
+    await runLooks(REPUBLISH_LOOK_TIMES_MS.length)
+    expect(waitStatus().textContent).toBe(GAVE_UP)
   })
 
   it('stops looking when the owner signs out', async () => {

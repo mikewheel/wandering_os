@@ -153,16 +153,20 @@ test('a hidden trip: an owner pastes the token in the gear and re-publishes, all
   expect(calls).toEqual([PUBLISH_CALL])
 })
 
-test("a hidden trip: a refused Re-publish shows the API's error", async ({ page }) => {
+test("a hidden trip: a refused Re-publish shows the API's error until the next press", async ({
+  page,
+}) => {
+  await page.clock.install()
   await hiddenTrip(page)
   const calls = await mockApi(page, 404, { error: `no trip ${TRIP_ID}` })
   await page.goto(OWNER_PAGE)
 
   await page.getByRole('button', { name: 'Re-publish' }).click()
-  await expect(page.locator('.load-error-owner').getByRole('status').first()).toHaveText(
-    `Publish failed: no trip ${TRIP_ID}`,
-  )
-  await expect(page.getByTestId('republish-status')).toHaveText('')
+  const status = page.getByTestId('republish-status')
+  await expect(status).toHaveText(`Publish failed: no trip ${TRIP_ID}`)
+  await expect(page.locator('.load-error-owner').getByRole('status')).toHaveCount(1)
+  await page.clock.fastForward(60_000)
+  await expect(status).toHaveText(`Publish failed: no trip ${TRIP_ID}`)
   expect(calls).toEqual([PUBLISH_CALL])
 })
 

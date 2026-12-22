@@ -38,10 +38,10 @@ export interface TripAdminActionsProps {
   /** The Re-publish button's label while no request is in flight. */
   publishLabel?: string
   /**
-   * Called when the API accepts a Re-publish. The caller says what happens
-   * next, so the actions show no note of their own for it.
+   * Gets each Re-publish request as it is sent. The page shows how the
+   * request went, and the actions show no note for it.
    */
-  onPublished?: () => void
+  onPublish?: (request: Promise<unknown>) => void
 }
 
 /**
@@ -50,7 +50,7 @@ export interface TripAdminActionsProps {
  * trip); Unpublish hides the trip from the web + MCP after a confirmation.
  * Surfaces in the in-app Blog tab automatically (§4.7) — zero Swift. On the
  * load-error screen of a trip page they offer Re-publish alone, and the
- * screen waits for the trip after `onPublished`.
+ * screen reports each request it gets through `onPublish`.
  *
  * The confirmation is an in-page `ConfirmDialog`. The Blog tab's web view
  * answers the browser's own confirm, alert and prompt boxes without showing
@@ -62,7 +62,7 @@ export function TripAdminActions({
   token,
   offerUnpublish = true,
   publishLabel = 'Re-publish',
-  onPublished,
+  onPublish,
 }: TripAdminActionsProps) {
   const [publishing, setPublishing] = useState(false)
   const [confirmingUnpublish, setConfirmingUnpublish] = useState(false)
@@ -93,12 +93,13 @@ export function TripAdminActions({
     hadFocusRef.current = document.activeElement === publishRef.current
     setPublishing(true)
     setNote(null)
+    const request = requestPublish({ apiBase, token, tripId })
+    onPublish?.(request)
     try {
-      await requestPublish({ apiBase, token, tripId })
-      if (onPublished) onPublished()
-      else setNote('Publishing… the page refreshes shortly.')
+      await request
+      if (!onPublish) setNote('Publishing… the page refreshes shortly.')
     } catch (err) {
-      setNote(err instanceof Error ? err.message : String(err))
+      if (!onPublish) setNote(err instanceof Error ? err.message : String(err))
     } finally {
       setPublishing(false)
     }

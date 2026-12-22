@@ -33,7 +33,9 @@ export interface TripLoadErrorProps {
  *   the trip. Once the API accepts it, the screen calls `reload`, which shows
  *   the trip, at each time in `REPUBLISH_LOOK_TIMES_MS`. When the last look
  *   fails, or has not answered by `REPUBLISH_GIVE_UP_MS`, the button becomes
- *   Try again, which sends Re-publish again and starts the looks over.
+ *   Try again, which sends Re-publish again and starts the looks over. A
+ *   refused Re-publish shows the API's error in the status line until the
+ *   next press.
  *
  * The screen reads the same for a hidden trip as for one that does not
  * exist, so it tells a visitor nothing about the trip. Unpublish is left
@@ -82,6 +84,8 @@ function OwnerRepublish({ tripId, apiBase, token, reload }: OwnerRepublishProps)
   const [wait, setWait] = useState<'idle' | 'waiting' | 'gaveUp'>('idle')
   // Counts accepted Re-publishes: each one starts the looks over.
   const [round, setRound] = useState(0)
+  // Why the last Re-publish failed, shown until the next press or the end of the looks.
+  const [failure, setFailure] = useState<string | null>(null)
   const reloadRef = useRef(reload)
   reloadRef.current = reload
 
@@ -96,6 +100,7 @@ function OwnerRepublish({ tripId, apiBase, token, reload }: OwnerRepublishProps)
     const giveUp = () => {
       if (stopped) return
       stop()
+      setFailure(null)
       setWait('gaveUp')
     }
     const last = REPUBLISH_LOOK_TIMES_MS.length - 1
@@ -113,6 +118,18 @@ function OwnerRepublish({ tripId, apiBase, token, reload }: OwnerRepublishProps)
     return stop
   }, [wait, round])
 
+  // A refusal leaves the looks of an earlier accepted Re-publish running.
+  const onPublish = (request: Promise<unknown>) => {
+    setFailure(null)
+    request.then(
+      () => {
+        setWait('waiting')
+        setRound((r) => r + 1)
+      },
+      (err: unknown) => setFailure(err instanceof Error ? err.message : String(err)),
+    )
+  }
+
   return (
     <div className="load-error-owner">
       <p>{OWNER_TEXT}</p>
@@ -122,13 +139,10 @@ function OwnerRepublish({ tripId, apiBase, token, reload }: OwnerRepublishProps)
         token={token}
         offerUnpublish={false}
         publishLabel={wait === 'gaveUp' ? 'Try again' : 'Re-publish'}
-        onPublished={() => {
-          setWait('waiting')
-          setRound((r) => r + 1)
-        }}
+        onPublish={onPublish}
       />
       <p className="load-error-status" role="status" data-testid="republish-status">
-        {wait === 'waiting' ? WAITING : wait === 'gaveUp' ? GAVE_UP : ''}
+        {failure ?? (wait === 'waiting' ? WAITING : wait === 'gaveUp' ? GAVE_UP : '')}
       </p>
     </div>
   )
