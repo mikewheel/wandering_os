@@ -40,7 +40,7 @@ main.tsx
 | Setting | Read from | Kept to |
 |---|---|---|
 | `tripPath`, the folder of the trip's files | `?trip=`, else a `/trips/<id>/` address | A folder on the page's origin. `sanitizeTripPath` gives `fixtures/sf-archived` for any other value. |
-| `apiBase`, the API of owner mode | `?api=`, else `VITE_API_BASE` | In a production build, a path on the page's origin or an address on the origin of the build's own API. `apiBaseOf` gives an empty base for any other value. |
+| `apiBase`, the API of owner mode | `?api=`, else `VITE_API_BASE`, else `DEFAULT_API_BASE` in a production build | In a production build, a path on the page's origin or an address on the origin of the build's own API. `apiBaseOf` gives an empty base for any other value. |
 
 Both resolve a relative value with the URL parser on a placeholder origin (`pathOnPageOrigin`). The parser reads `\` as `/`, drops tabs and line breaks and applies dot segments, so a value that looks like a path can name another host.
 
