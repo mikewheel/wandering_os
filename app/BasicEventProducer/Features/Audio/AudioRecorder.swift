@@ -2,7 +2,8 @@ import Foundation
 import AVFoundation
 import Observation
 
-/// Records a bounded voice memo to an AAC `.m4a` file that can be sent all at once.
+/// Records a voice memo of up to `maximumDuration` to an AAC `.m4a` file that
+/// can be sent all at once.
 @MainActor
 @Observable
 final class AudioRecorder: NSObject, AVAudioRecorderDelegate {
@@ -43,7 +44,7 @@ final class AudioRecorder: NSObject, AVAudioRecorderDelegate {
             let recorder = try AVAudioRecorder(url: url, settings: settings)
             recorder.delegate = self
             recorder.isMeteringEnabled = true
-            guard recorder.record() else {
+            guard recorder.record(forDuration: Self.maximumDuration) else {
                 lastError = "Couldn't start recording."
                 try? session.setActive(false, options: .notifyOthersOnDeactivation)
                 return
@@ -112,4 +113,25 @@ final class AudioRecorder: NSObject, AVAudioRecorderDelegate {
             try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         }
     }
+}
+
+extension AudioRecorder {
+    /// Recording stops by itself here: about 14 MB at the measured 62 kbit/s,
+    /// sent through an upload link like any file over 4 MB.
+    nonisolated static let maximumDuration: TimeInterval = 30 * 60
+
+    /// "07:05" for 425 s.
+    nonisolated static func clock(_ interval: TimeInterval) -> String {
+        let total = Int(interval)
+        return String(format: "%02d:%02d", total / 60, total % 60)
+    }
+
+    /// "07:05 / 30:00": the time recorded beside the limit.
+    nonisolated static func clockWithLimit(_ interval: TimeInterval) -> String {
+        "\(clock(interval)) / \(clock(maximumDuration))"
+    }
+
+    /// The last recording ran until the recorder stopped it. The clock updates
+    /// five times a second, so the recorded time can fall short by a fraction.
+    var reachedLimit: Bool { recordedDuration >= Self.maximumDuration - 1 }
 }
