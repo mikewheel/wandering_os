@@ -768,6 +768,10 @@ button:disabled {
   display: grid;
   gap: 0.55rem;
 }
+/* Re-publish, Unpublish and Delete trip… take two lines in a narrow panel. */
+.owner-trip-admin .owner-panel-row {
+  flex-wrap: wrap;
+}
 /* Delete buttons: on the card, in the edit dialog and in the trip admin row. */
 .owner-btn-danger {
   color: var(--end);

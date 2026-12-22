@@ -43,8 +43,8 @@ interface ApiCall {
 }
 
 /**
- * Answers `GET /v1/trips` with the three trips and a publish with 202, and
- * returns the list of calls.
+ * Answers `GET /v1/trips` with the three trips, and a publish or a
+ * `POST /v1/produce` with 202, and returns the list of calls.
  */
 async function mockApi(page: Page): Promise<ApiCall[]> {
   const calls: ApiCall[] = []
@@ -55,7 +55,9 @@ async function mockApi(page: Page): Promise<ApiCall[]> {
     const body =
       request.method() === 'GET' && path === '/mock-api/v1/trips'
         ? { trips: [HELD, PUBLIC, HIDDEN] }
-        : { tripId: HIDDEN.tripId, status: 'publishing' }
+        : path === '/mock-api/v1/produce'
+          ? { duplicate: false }
+          : { tripId: HIDDEN.tripId, status: 'publishing' }
     await route.fulfill({
       status: request.method() === 'GET' ? 200 : 202,
       contentType: 'application/json',
@@ -105,10 +107,55 @@ test('the owner sees the hidden and held trips under the map, and re-publishes o
   ])
 })
 
+test('Re-publish of a held trip asks first, and Cancel sends nothing', async ({ page }) => {
+  const calls = await mockApi(page)
+  await page.goto('/?api=/mock-api&token=owner-secret')
+  const held = page.getByRole('region', { name: 'Hidden and held trips' }).getByRole('listitem').filter({
+    hasText: HELD.name,
+  })
+  await expect(held.getByRole('button')).toHaveText(['Re-publish'])
+
+  await held.getByRole('button', { name: 'Re-publish' }).click()
+  const dialog = page.getByRole('alertdialog', { name: `Publish ${HELD.name} now?` })
+  await expect(dialog).toContainText('It will show on the site while it is live.')
+  await dialog.getByRole('button', { name: 'Cancel' }).click()
+  await expect(dialog).toHaveCount(0)
+  expect(calls.filter((call) => call.method !== 'GET')).toEqual([])
+
+  await held.getByRole('button', { name: 'Re-publish' }).click()
+  await dialog.getByRole('button', { name: 'Publish now' }).click()
+  await expect(held.getByRole('status')).toHaveText('Re-publish accepted. The trip is being published.')
+  expect(calls.filter((call) => call.method !== 'GET')).toEqual([
+    { method: 'POST', path: `/mock-api/v1/trips/${HELD.tripId}/publish`, authorization: 'Bearer owner-secret' },
+  ])
+})
+
+test('the owner deletes a hidden trip from the list, after a confirmation that names it', async ({ page }) => {
+  const calls = await mockApi(page)
+  await page.goto('/?api=/mock-api&token=owner-secret')
+  const list = page.getByRole('region', { name: 'Hidden and held trips' })
+  const hidden = list.getByRole('listitem').filter({ hasText: HIDDEN.name })
+  await expect(hidden.getByRole('button')).toHaveText(['Re-publish', 'Delete…'])
+
+  await hidden.getByRole('button', { name: 'Delete…' }).click()
+  const dialog = page.getByRole('alertdialog', { name: `Delete ${HIDDEN.name}?` })
+  await expect(dialog).toContainText('This cannot be undone.')
+  await dialog.getByRole('button', { name: 'Delete trip' }).click()
+
+  await expect(dialog).toHaveCount(0)
+  await expect(list.getByRole('listitem')).toHaveCount(1)
+  await expect(list.getByRole('listitem')).toContainText(HELD.name)
+  await expect(list.getByText(`${HIDDEN.name} is deleted. Its page goes within a minute.`)).toBeVisible()
+  await expect(list.getByRole('heading', { name: 'Hidden and held trips' })).toBeFocused()
+  expect(calls.filter((call) => call.method !== 'GET')).toEqual([
+    { method: 'POST', path: '/mock-api/v1/produce', authorization: 'Bearer owner-secret' },
+  ])
+})
+
 test.describe('on a phone', () => {
   test.use({ viewport: { width: 375, height: 667 } })
 
-  test('the list sits between the map and the published trips, and its links and Re-publish are 44 px high', async ({
+  test('the list sits between the map and the published trips, and its links and buttons are 44 px high', async ({
     page,
   }) => {
     await mockApi(page)
@@ -127,6 +174,7 @@ test.describe('on a phone', () => {
       list.getByRole('link', { name: HELD.name }),
       list.getByRole('link', { name: HIDDEN.name }),
       ...(await list.getByRole('button', { name: 'Re-publish' }).all()),
+      list.getByRole('button', { name: 'Delete…' }),
     ]) {
       const box = (await control.boundingBox())!
       expect(box.height).toBeGreaterThanOrEqual(44)

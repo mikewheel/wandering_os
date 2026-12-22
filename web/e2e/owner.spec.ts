@@ -84,6 +84,42 @@ test('owner mode: Unpublish asks in the page; Cancel sends nothing, Confirm send
   ])
 })
 
+test('owner mode: Delete trip… asks first, sends one trip_delete, and links to the homepage', async ({ page }) => {
+  const calls = await mockApi(page)
+  // The homepage the link leads to shows the committed fixture atlas.
+  await page.route('**/atlas/data.json', (route) =>
+    route.request().url().includes('/fixtures/')
+      ? route.continue()
+      : route.fulfill({ status: 404, contentType: 'text/plain', body: 'Not Found' }),
+  )
+  await page.goto(OWNER_URL)
+  await page.getByRole('button', { name: 'Owner mode (on)' }).click()
+  const panel = page.locator('.owner-panel')
+  const remove = panel.getByRole('button', { name: 'Delete trip…' })
+
+  await remove.click()
+  const dialog = page.getByRole('alertdialog', { name: `Delete ${archived.trip.name}?` })
+  await expect(dialog).toContainText('Its page, its homepage entry and its answers in MCP go.')
+  await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeFocused()
+  await dialog.getByRole('button', { name: 'Cancel' }).click()
+  await expect(dialog).toHaveCount(0)
+  await expect(remove).toBeFocused()
+  expect(calls).toEqual([])
+
+  await remove.click()
+  await dialog.getByRole('button', { name: 'Delete trip' }).click()
+  const deleted = panel.getByRole('status')
+  await expect(deleted).toHaveText(
+    "Deleted. The trip's page and its homepage entry go within a minute. Go to the homepage",
+  )
+  await expect(panel.getByRole('button', { name: 'Re-publish' })).toHaveCount(0)
+  expect(calls).toEqual([{ method: 'POST', path: '/mock-api/v1/produce', authorization: 'Bearer owner-secret' }])
+
+  await deleted.getByRole('link', { name: 'Go to the homepage' }).click()
+  await expect(page).toHaveURL(/\/\?api=%2Fmock-api$/)
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('The Atlas')
+})
+
 test('owner mode: the Unpublish dialog keeps the keyboard, and fits a phone', async ({ page }) => {
   const calls = await mockApi(page)
   await page.setViewportSize({ width: 375, height: 667 })
@@ -206,6 +242,7 @@ test('owner mode: the gear and its panel have 44 px controls on a phone', async 
     panel.getByRole('button', { name: 'Sign out' }),
     panel.getByRole('button', { name: 'Re-publish' }),
     panel.getByRole('button', { name: 'Unpublish' }),
+    panel.getByRole('button', { name: 'Delete trip…' }),
   ]) {
     const box = (await control.boundingBox())!
     expect(box.height).toBeGreaterThanOrEqual(44)
