@@ -27,6 +27,8 @@ struct EventDetailView: View {
                     }
                     .frame(height: 240)
                     .listRowInsets(EdgeInsets())
+                    // A new place after an edit starts a new map around it.
+                    .id(coordinate.id)
                 }
             }
 
@@ -83,7 +85,7 @@ struct EventDetailView: View {
                         Label("Cancel upload", systemImage: "xmark.circle")
                     }
                 }
-                if event.type.canEditText {
+                if event.type.canEditText || event.type.canMove {
                     Button { isEditing = true } label: {
                         Label(event.type.editTitle, systemImage: "pencil")
                     }

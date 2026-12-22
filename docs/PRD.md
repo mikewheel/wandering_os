@@ -217,6 +217,7 @@ Client `eventId` = UUIDv4 (dedupe only). Server assigns a **ULID** `seq` at rece
    server-side (a per-section "Clear sent" action batches the same with one
    confirm). Deleting an **unsent** event destroys the only copy, so it sits
    behind a destructive confirmation.
+7. **Editing after posting**: the detail screen's edit sheet changes what the type allows (§3.2): the text of notes, locations, photos, videos, voice memos, trip names and trip summaries, and the time and place of notes, locations, photos, videos and voice memos. All of these but a location can also lose their place. The time picker works in the zone the event was captured in, within the trip's dates or up to now, and keeps the original seconds. The map picker refuses a spot inside a privacy zone without a decoy, or with one the server may not have yet, by the capture rule (§4.6 layer a), and accepts one inside a zone with a decoy, which the page then shows. Save sends one `event_edit` with only the changed fields, so a move carries no text; an event never sent changes in place and goes out with its new values. An edit the API refuses stays in the Outbox with its reason.
 
 ### 4.2 Maps instead of JSON
 1. `location` detail: MapKit `Map` with marker; raw metadata collapses behind a disclosure.

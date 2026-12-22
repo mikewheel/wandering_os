@@ -25,7 +25,7 @@ Each detailed diagram has a Mermaid copy and, where the table links one, a Lucid
 | WosBotStack | The responder, its sign-in to Anthropic, its secrets, and the reply path | [SVG](stack-bot.svg) | [MCP Bot Web DNS](https://lucid.app/lucidchart/3fda6a1c-035a-40d4-8ff1-23e0f6067513/edit), page 2 |
 | WosWebStack | CloudFront behaviors and their security headers, the blog bucket, WAF, both publishers | [SVG](stack-web.svg) | [MCP Bot Web DNS](https://lucid.app/lucidchart/3fda6a1c-035a-40d4-8ff1-23e0f6067513/edit), page 3 |
 | WosDnsStack | The hosted zone, the certificate, the two-phase domain rollout | [SVG](stack-dns.svg) | [MCP Bot Web DNS](https://lucid.app/lucidchart/3fda6a1c-035a-40d4-8ff1-23e0f6067513/edit), page 4 |
-| WosObservabilityStack | The dashboard, the saved trace query, and what they read from each stack | [SVG](stack-observability.svg) | none |
+| WosObservabilityStack | The dashboard, the saved trace query, and what they read from each stack | [SVG](stack-observability.svg) | [Core and CI](https://lucid.app/lucidchart/cb335955-49f0-48f7-9fc0-c55ce5c1f303/edit), page 3 |
 | Data story: capture | From a tap on the phone to an event on the bus | [SVG](story-capture.svg) | [Data Story](https://lucid.app/lucidchart/68c93fac-9628-477a-939c-082979bd8fc0/edit), page 1 |
 | Data story: fan-out | One event reaching the archive, the graph, Flink, and the live page | [SVG](story-fanout.svg) | [Data Story](https://lucid.app/lucidchart/68c93fac-9628-477a-939c-082979bd8fc0/edit), page 2 |
 | Data story: graph and published shapes | The graph model and the files friends' browsers read | [SVG](story-graph-shapes.svg) | [Data Story](https://lucid.app/lucidchart/68c93fac-9628-477a-939c-082979bd8fc0/edit), page 3 |
