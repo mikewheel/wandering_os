@@ -94,7 +94,7 @@ final class PolygonZoneTests: XCTestCase {
 
     func testAnUnconfirmedMaskZoneCaptureDrops() {
         // The server moves a fix to the decoy only once it holds the zone as
-        // the phone does. Until then the fix stays on the phone.
+        // the phone does. Until then the fix is dropped.
         let northStation = PrivacyZone.MaskPoint(lat: 42.36664, lon: -71.06196, name: "North Station")
         let masked = zone(polygon: ring, maskTo: northStation)
         let waiting = ZoneFilter(zones: [masked], unconfirmed: [masked.id])
@@ -127,7 +127,7 @@ final class PolygonZoneTests: XCTestCase {
     }
 
     func testADropZoneHoldsNothingBack() {
-        // "Held back" describes a decoy zone that will upload later.
+        // "Held back" describes a decoy zone waiting for the server.
         let dropper = zone(polygon: ring)
         XCTAssertFalse(ZoneFilter(zones: [dropper], unconfirmed: [dropper.id]).holdsBack(dropper))
     }

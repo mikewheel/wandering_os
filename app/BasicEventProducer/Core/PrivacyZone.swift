@@ -132,7 +132,8 @@ struct ZoneFilter: Equatable {
         zones.contains { Self.pointInZone(lat: lat, lon: lon, zone: $0) }
     }
 
-    /// True for a zone with a decoy whose fixes stay on the phone for now.
+    /// True for a zone with a decoy that drops fixes until the server has
+    /// confirmed it.
     func holdsBack(_ zone: PrivacyZone) -> Bool {
         zone.maskTo != nil && unconfirmed.contains(zone.id)
     }

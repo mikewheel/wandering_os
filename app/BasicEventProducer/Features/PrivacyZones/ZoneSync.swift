@@ -40,8 +40,8 @@ struct ZoneSync: Codable, Equatable {
 
     /// Zones the server may not hold as the phone does: changed here and not
     /// uploaded, confirmed less than `settleSeconds` ago, or stored on the
-    /// server in a form this app version cannot read. `ZoneFilter` keeps
-    /// positions inside them on the phone even when they have a decoy.
+    /// server in a form this app version cannot read. `ZoneFilter` drops
+    /// positions inside them even when they have a decoy.
     func unconfirmedIDs(now: Date = Date()) -> Set<String> {
         Set(edits.keys)
             .union((settledAt ?? [:]).filter { $0.value > now }.keys)

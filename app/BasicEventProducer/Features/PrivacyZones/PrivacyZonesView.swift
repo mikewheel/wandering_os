@@ -78,7 +78,7 @@ struct PrivacyZonesView: View {
                 .font(.caption)
                 .foregroundStyle(.red)
         } else if zoneStore.filter.holdsBack(zone) {
-            Text("Positions stay on this phone until the decoy has synced")
+            Text("Positions here are not recorded until two minutes after the decoy has synced")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         } else if let decoy = zone.maskTo {

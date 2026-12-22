@@ -118,5 +118,5 @@ PY
 ## Gotchas
 - Zone coordinates must stay off every friend-facing surface: MCP answers, published pages and `live.json`.
 - Republish a trip after adding a zone that covers it (`just publish --trip <tripId>`).
-- After a decoy zone changes, in the app or here, the phone keeps positions inside it until two minutes after the phone has synced
+- After a decoy zone changes, in the app or here, the phone drops positions inside it until two minutes after the phone has synced
   the change. The MCP server caches the zone list for up to 60 seconds, and the wait covers that.

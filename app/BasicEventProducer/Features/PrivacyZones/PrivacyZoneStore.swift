@@ -65,8 +65,8 @@ final class PrivacyZoneStore {
     /// Zones added, changed or deleted here that the server has not confirmed.
     var pendingChangeCount: Int { pending.pendingCount }
 
-    /// The capture filter: the zones, and those among them whose positions
-    /// stay on the phone even with a decoy.
+    /// The capture filter: the zones, and those among them that drop
+    /// positions even with a decoy.
     var filter: ZoneFilter { ZoneFilter(zones: zones, unconfirmed: unconfirmedIDs) }
 
     private var unconfirmedIDs: Set<String> {

@@ -152,7 +152,7 @@ struct ZoneEditorSheet: View {
         } footer: {
             footer(for: .decoy, otherwise: draft.decoy == nil
                    ? "Positions inside this zone never leave the phone, which leaves a gap in the route."
-                   : "Positions inside this zone are uploaded, and pages and AI answers show the decoy, which is public, in their place. The decoy starts working about two minutes after the change has synced. Until then positions stay on the phone.")
+                   : "Positions inside this zone are uploaded, and pages and AI answers show the decoy, which is public, in their place. The decoy starts working about two minutes after the change has synced. Until then positions inside the zone are not recorded.")
         }
     }
 
