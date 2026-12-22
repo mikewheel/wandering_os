@@ -79,6 +79,7 @@ The same suites check that an unparseable record throws, so Lambda retries it an
 
 | Test | Checks |
 |---|---|
+| [api/test/produce.test.ts](../services/api/test/produce.test.ts) | The produce log lines hold ids, counts and the request id, and no token, request body, coordinates, device metadata, IP address or user agent |
 | [mcp/test/scrub.test.ts](../services/mcp/test/scrub.test.ts) | Zones and device metadata are removed from query results, including coordinates returned under another name |
 | [mcp/test/cypher-guard.test.ts](../services/mcp/test/cypher-guard.test.ts) | Custom queries are read-only, with a row limit and a timeout |
 | [mcp/test/server-hidden.test.ts](../services/mcp/test/server-hidden.test.ts) | A hidden trip looks the same as one that does not exist |
@@ -121,7 +122,7 @@ These suites sign links offline and mock S3. The deployed functions take the AWS
 | `services/publisher` | Page schema, photos, homepage map, publishing from the S3 archive when the graph is down |
 | `services/live-publisher` | 45-second debounce, scheduled rebuilds of pending pages, a tick and a batch rebuilding one page, live statistics, hidden trips, trips held until they end |
 | `services/responder` | Triggers, context, interview mode, the daily cap, the sign-in to Anthropic and the check that runs before a reply slot is reserved. Anthropic is a stub of the SDK or a stand-in for `api.anthropic.com`, and STS and DynamoDB are mocked. |
-| `tools` | Replay, publish, token management, photo import, smoke test |
+| `tools` | Replay, publish, trace, token management, photo import, smoke test |
 | `infra/test/bundling.test.ts` | Deploys from a Mac ship Linux image libraries |
 | `infra/test/bot-stack.test.ts` | The responder's Anthropic IDs and identity-token policy, the role's logical ID that the federation rule depends on, and the bundled STS client |
 | `web` unit tests | Map, timeline and media staying in step, live updates, voice note and video players, owner mode, dialog focus, the owner's edit and delete rules against `services/shared`, owner changes shown before the public page has them |

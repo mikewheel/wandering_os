@@ -2,18 +2,22 @@ import { PutObjectCommand, S3Client } from '@aws-sdk/client-s3'
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb'
 import { DynamoDBDocumentClient, UpdateCommand } from '@aws-sdk/lib-dynamodb'
 import {
+  batchFields,
   createLogger,
   decodeKafkaEvent,
   parseEnvelopeRecord,
+  recordFields,
   type Envelope,
+  type Logger,
 } from '@wos/shared'
 
-const log = createLogger('archiver')
+const defaultLog = createLogger('archiver')
 
 export interface ArchiverDeps {
   s3: S3Client
   ddb: DynamoDBDocumentClient
   env: { archiveBucket: string; ledgerTable: string }
+  log?: Logger
 }
 
 /** events/{yyyy}/{mm}/{dd}/{eventId}/event.json, bucketed by capture date (tenet 6). */
@@ -29,45 +33,66 @@ export function archiveKeyFor(envelope: Envelope): string {
  * poison records throw so the ESM retries and eventually routes to the DLT.
  */
 export function createArchiverHandler(deps: ArchiverDeps) {
-  return async (event: { records: Record<string, never[]> } | unknown): Promise<void> => {
-    const records = decodeKafkaEvent(event as Parameters<typeof decodeKafkaEvent>[0])
-    // Parse everything first: a poison record fails the batch before any partial writes.
-    const envelopes = records.map(parseEnvelopeRecord)
-    for (const envelope of envelopes) {
-      const key = archiveKeyFor(envelope)
-      await deps.s3.send(
-        new PutObjectCommand({
-          Bucket: deps.env.archiveBucket,
-          Key: key,
-          Body: JSON.stringify(envelope),
-          ContentType: 'application/json',
+  const log = deps.log ?? defaultLog
+
+  const archive = async (envelope: Envelope, key: string): Promise<void> => {
+    await deps.s3.send(
+      new PutObjectCommand({
+        Bucket: deps.env.archiveBucket,
+        Key: key,
+        Body: JSON.stringify(envelope),
+        ContentType: 'application/json',
+      }),
+    )
+    // Own field only: `status` belongs to the produce pipeline and
+    // `graphedAt` to the graph-writer — independent consumers must never
+    // clobber each other's idempotency markers. Conditioned on the row
+    // still existing: an unconditioned update would re-create a deleted
+    // row as a partial "zombie" (e.g. the smoke test deletes its fixture
+    // row while the archiver is still in flight), so late stamps of
+    // deleted rows are dropped.
+    try {
+      await deps.ddb.send(
+        new UpdateCommand({
+          TableName: deps.env.ledgerTable,
+          Key: { pk: `EV#${envelope.eventId}`, sk: 'META' },
+          UpdateExpression: 'SET archivedAt = :at, s3EventKey = :key',
+          ConditionExpression: 'attribute_exists(pk)',
+          ExpressionAttributeValues: { ':at': new Date().toISOString(), ':key': key },
         }),
       )
-      // Own field only: `status` belongs to the produce pipeline and
-      // `graphedAt` to the graph-writer — independent consumers must never
-      // clobber each other's idempotency markers. Conditioned on the row
-      // still existing: an unconditioned update would re-create a deleted
-      // row as a partial "zombie" (e.g. the smoke test deletes its fixture
-      // row while the archiver is still in flight), so late stamps of
-      // deleted rows are dropped.
+    } catch (err) {
+      if (!(err instanceof Error && err.name === 'ConditionalCheckFailedException')) throw err
+      log.info('ledger row already deleted; dropped archive stamp', {
+        eventId: envelope.eventId,
+        key,
+      })
+    }
+  }
+
+  return async (event: { records: Record<string, never[]> } | unknown): Promise<void> => {
+    const records = decodeKafkaEvent(event as Parameters<typeof decodeKafkaEvent>[0])
+    log.info('batch', batchFields(records))
+    // Parse everything first: a poison record fails the batch before any partial writes.
+    const envelopes = records.map((record) => {
       try {
-        await deps.ddb.send(
-          new UpdateCommand({
-            TableName: deps.env.ledgerTable,
-            Key: { pk: `EV#${envelope.eventId}`, sk: 'META' },
-            UpdateExpression: 'SET archivedAt = :at, s3EventKey = :key',
-            ConditionExpression: 'attribute_exists(pk)',
-            ExpressionAttributeValues: { ':at': new Date().toISOString(), ':key': key },
-          }),
-        )
+        return parseEnvelopeRecord(record)
       } catch (err) {
-        if (!(err instanceof Error && err.name === 'ConditionalCheckFailedException')) throw err
-        log.info('ledger row already deleted; dropped archive stamp', {
-          eventId: envelope.eventId,
-          key,
-        })
+        log.error('record failed', { ...recordFields(record), err })
+        throw err
       }
-      log.info('archived', { eventId: envelope.eventId, key })
+    })
+    for (const [i, envelope] of envelopes.entries()) {
+      const record = records[i]!
+      const startedAt = Date.now()
+      const key = archiveKeyFor(envelope)
+      try {
+        await archive(envelope, key)
+      } catch (err) {
+        log.error('record failed', { ...recordFields(record, envelope, { startedAt }), err })
+        throw err
+      }
+      log.info('archived', { ...recordFields(record, envelope, { startedAt }), key })
     }
   }
 }

@@ -343,6 +343,8 @@ CDK context flag `kafkaMode: confluent | selfhost` selects wiring; both use Lamb
 
 Messages are the §3.2 envelope as JSON (attachments never ride the bus — S3 keys do). Producer config: idempotent, `acks=all` (**teaching note #2:** this is the exactly-once-ish producer story — dedupe on retry at the broker; consumers still must be idempotent because delivery is at-least-once). Retention on `wos.events.v1`: 7–30 days per tier — irrelevant to durability because of the archiver. Schema Registry + Avro is a stretch goal (§14).
 
+Record headers (constants in `services/shared/src/kafka.ts`): `wos-request-id`, the API Gateway request id of the `/v1/produce` call that accepted the event, which the graph-writer carries onto `wos.graphed.v1` and `wos.bot.jobs.v1`; `wos-replay` on records from `just replay` (§6.3); `wos-source-topic` on `wos.graphed.v1`. Consumers log each record's event id, request id and replay mark (§16.6).
+
 ### 5.4 `POST /v1/produce`
 1. Bearer check (constant-time hash compare vs SSM `/wos/tokens`; roles owner|friend — only owner produces).
 2. Parse multipart; zod-validate (`services/shared/schema.ts`); apply §3.2 back-compat synthesis; assign ULID `seq`.
@@ -896,6 +898,7 @@ CloudFront invalidations: trip takedown (§5.6 `DELETE /v1/trips/{tripId}`) issu
 5. **`just cost-report`:** Cost Explorer API → last 30 days by stack, plus vendor line items pasted from consoles, plus the two **unit-economics KPIs: $/live-trip-day and $/published-trip**. If the platform can't publish a trip for single-digit dollars, something regressed.
 6. **Monthly ritual (first Friday, 15 min):** run cost-report; check DLT depth is zero (poison-message loops silently burn λ + Confluent reads); delete `test-` graph data and CI leftovers; eyeball the presigned-bytes metric; kill any §14 experiments left running.
 7. **Alarms (existing, restated):** DLT depth ≥ 1, consumer `OffsetLag` sustained, API 5xx rate, budget thresholds.
+8. **Tracing one event:** `/v1/produce` logs each event it accepts with the request id and stamps that id on the Kafka record. Each consumer logs every batch (event ids, partition spans), and the archiver, graph-writer and responder every record (ids, topic/partition/offset, lag, duration, request id). `just trace <eventId>` prints the ledger row and the lines that name the event, found by a Logs Insights query over the `Wos` log groups at $0.005 per GB scanned. The event id, the request id and the ledger join the stages, so the system uses no X-Ray, Powertools or OpenTelemetry. An event writes about 4 KB of log lines over all its stages when it is posted alone and about 1.4 KB when it comes in a batch, Lambda's own lines included. A 5,000-event day writes about 7 MB and a three-week trip about 0.15 GB, inside the 5 GB monthly CloudWatch Logs free tier. Lambda log groups keep 30 days.
 
 ### 16.7 Kill-switch runbook (ordered; if a bill spikes or virality bites)
 
@@ -908,7 +911,7 @@ CloudFront invalidations: trip takedown (§5.6 `DELETE /v1/trips/{tripId}`) issu
 
 ### 16.8 Security
 
-32-byte random tokens stored as SHA-256 hashes in SSM; owner vs friend roles; friends reach only the MCP λ; graph creds (Aura) or IAM auth (Neptune) per D-3; buckets private behind CloudFront OAC; Confluent + Aura credentials in Secrets Manager; the responder reaches Anthropic as its IAM role through workload identity federation (the rule, organization, service account and workspace IDs are CDK context and grant nothing); no secrets in repo or CDK context; GitHub deploys via OIDC only (routine deploys are a manual `workflow_dispatch` of the `*-deploy.yml` workflow against main — CI on merge only runs tests, not deploys; first deploy / break-glass is the `just bootstrap-*` recipes). Ops commands: `just live-up | live-down | replay | publish --trip | mint-token | cost-report | flash`. One structured JSON logger in `services/shared`.
+32-byte random tokens stored as SHA-256 hashes in SSM; owner vs friend roles; friends reach only the MCP λ; graph creds (Aura) or IAM auth (Neptune) per D-3; buckets private behind CloudFront OAC; Confluent + Aura credentials in Secrets Manager; the responder reaches Anthropic as its IAM role through workload identity federation (the rule, organization, service account and workspace IDs are CDK context and grant nothing); no secrets in repo or CDK context; GitHub deploys via OIDC only (routine deploys are a manual `workflow_dispatch` of the `*-deploy.yml` workflow against main — CI on merge only runs tests, not deploys; first deploy / break-glass is the `just bootstrap-*` recipes). Ops commands: `just live-up | live-down | replay | trace | publish --trip | mint-token | cost-report | flash`. One structured JSON logger in `services/shared`.
 
 ---
 

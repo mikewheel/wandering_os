@@ -35,9 +35,10 @@ Open work in priority order: sections first, then items within each section. Eac
    - stays: deleting a location point inside a stay removes the stay;
    - voice notes: the publisher copies each recording into a clean file and publishes its transcript. After the deploy, run `just publish --atlas` and republish "Maiden Voyage", the trip with the one voice note;
    - publish while live, server half: a trip whose `trip_start` carries `publishWhileLive: false` stays off the site, and off MCP for friends, until it ends. Run the held-trip check in pull request 117 while no real trip is active;
+   - request tracing: every stage logs the event's id and the API request id. Check it with the event id that the deploy's smoke test prints: `just trace <eventId> --since 1h` shows produce, the archiver, the graph-writer and the live-publisher with one request id;
    - the app's zone editor and its "Publish while live" switch, installed with `just flash` after the backend deploy, because an older server publishes a held trip live.
 
-   Finished when `backend-deploy.yml` has run after the test, the production checks in pull requests 110, 111 and 117 pass, and the new app is on the phone.
+   Finished when `backend-deploy.yml` has run after the test, the production checks in pull requests 110, 111, 117 and 119 pass, and the new app is on the phone.
 3. **Check the new app on the phone** · You. Once it is installed:
    - run the six zone-editor checks in pull request 113: drawing a shape, decoys, the West End ring, a decoy that waits two minutes after its sync, and VoiceOver;
    - turn "Publish while live" off and start a trip: the Blog tab shows the homepage with HELD, and the trip has no page until it ends. The trip publishes when it ends, so name it as you want it shown, or unpublish it afterwards.
@@ -76,7 +77,7 @@ Open work in priority order: sections first, then items within each section. Eac
 ## Upkeep
 
 1. **Major upgrades** · Claude. Node 22 on Lambda reaches end of life in April 2027. Plan: [MAJOR_UPGRADES_PLAN.md](docs/plans/MAJOR_UPGRADES_PLAN.md). The Flink job's source already builds on 2.3; the switch itself waits until no trip is live, and `flink-ci` should then build the JAR too (`./gradlew test shadowJar`), with the docs that name its command.
-2. **A CloudWatch dashboard and request tracing** · Claude. Alarms already email on failures, except for the live-publisher's scheduled rebuilds: a rebuild that keeps failing shows only as a `flush failed` or `Invoke Error` log line. Finished when a dashboard shows the pipeline, one event can be followed through the logs by its id, and failing scheduled rebuilds raise an alarm, as does a held trip's `trip_end` rebuild that times out (its batch then goes to the dead-letter queue, and `POST /v1/trips/{tripId}/publish` is the way back).
+2. **A CloudWatch dashboard and alarms** · Claude. Alarms already email on failures, except for the live-publisher's scheduled rebuilds: a rebuild that keeps failing shows only as a `flush failed` or `Invoke Error` log line. API Gateway keeps no access log, so a request it refuses before the produce function leaves no trace. Finished when a dashboard shows the pipeline, the API writes an access log that `just trace` reads, a saved Logs Insights query follows one event, and failing scheduled rebuilds raise an alarm, as does a held trip's `trip_end` rebuild that times out (its batch then goes to the dead-letter queue, and `POST /v1/trips/{tripId}/publish` is the way back).
 3. **Reproducible diagram renders** · Claude. Each render of a diagram with icons draws new random frame paths and gradient ids, so re-rendering an unchanged `.mmd` file changes its SVG and no check can compare a committed SVG with its source. Finished when two renders of the same source are identical, with the `regenerate-diagrams` skill updated.
 4. **Self-hosted Kafka** (`kafkaMode=selfhost`) · Decide. Specified in the PRD; the code throws an error. The Basic cluster costs $1 to $8 a month, so there is little to save.
 
@@ -132,6 +133,7 @@ Open work in priority order: sections first, then items within each section. Eac
 
 ## Done recently
 
+- 2026-12-22 · `just trace <eventId>` follows one event through the logs of every stage, joined by the API request id (merged; deploys after the real-trip test)
 - 2026-12-22 · The website's owner mode edits text and deletes events on trip pages; a change shows at once, and the page says when the public copy has caught up
 - 2026-12-22 · The app's Settings has a "Publish while live" switch: a trip started with it off sends `publishWhileLive: false`, and the Blog tab shows the homepage with HELD until the trip ends (merged; installed after the real-trip test)
 - 2026-12-22 · A trip whose `trip_start` carries `publishWhileLive: false` has no page and no homepage or atlas entry until it ends or the owner re-publishes it, and MCP withholds it from friends (merged; deploys after the real-trip test)

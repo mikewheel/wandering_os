@@ -3,7 +3,7 @@ import { mockClient } from 'aws-sdk-client-mock'
 import { PutObjectCommand, S3Client } from '@aws-sdk/client-s3'
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb'
 import { DynamoDBDocumentClient, UpdateCommand } from '@aws-sdk/lib-dynamodb'
-import type { Envelope } from '@wos/shared'
+import { createLogger, type Envelope } from '@wos/shared'
 import { createArchiverHandler, archiveKeyFor, type ArchiverDeps } from '../src/handler.js'
 
 const s3Mock = mockClient(S3Client)
@@ -23,17 +23,22 @@ const envelope: Envelope = {
   receivedAt: '2026-07-02T09:00:00.000Z',
 }
 
-const kafkaEvent = (envelopes: Envelope[], values?: string[]) => ({
+const kafkaEvent = (
+  envelopes: Envelope[],
+  values?: string[],
+  headers: Record<string, string> = {},
+  timestamp = 1751500000000,
+) => ({
   records: {
     'wos.events.v1-0': envelopes.map((env, i) => ({
       topic: 'wos.events.v1',
       partition: 0,
       offset: 100 + i,
-      timestamp: 1751500000000,
+      timestamp,
       timestampType: 'CREATE_TIME',
       key: Buffer.from('trip-1').toString('base64'),
       value: Buffer.from(values?.[i] ?? JSON.stringify(env)).toString('base64'),
-      headers: [],
+      headers: Object.entries(headers).map(([name, value]) => ({ [name]: [...Buffer.from(value)] })),
     })),
   },
 })
@@ -133,5 +138,112 @@ describe('late stamps of deleted ledger rows (zombie-row guard)', () => {
     ddbMock.on(UpdateCommand).rejects(new Error('provisioned throughput exceeded'))
     const handler = createArchiverHandler(makeDeps())
     await expect(handler(kafkaEvent([envelope]))).rejects.toThrow('provisioned throughput exceeded')
+  })
+})
+
+describe('log lines (docs/OBSERVABILITY.md)', () => {
+  const second = { ...envelope, eventId: '0197d2a6-aaaa-4bbb-8ccc-000000000002' }
+  type Line = Record<string, unknown>
+  const capture = (onLine?: () => void) => {
+    const lines: Line[] = []
+    const log = createLogger('archiver', (line) => {
+      onLine?.()
+      lines.push(JSON.parse(line) as Line)
+    })
+    return { lines, log }
+  }
+
+  it('names every record of the batch before it writes anything', async () => {
+    const writesWhenLogged: number[] = []
+    const { lines, log } = capture(() => writesWhenLogged.push(s3Mock.calls().length))
+    await createArchiverHandler({ ...makeDeps(), log })(kafkaEvent([envelope, second]))
+
+    expect(lines[0]).toMatchObject({
+      level: 'info',
+      component: 'archiver',
+      msg: 'batch',
+      count: 2,
+      eventIds: [envelope.eventId, second.eventId],
+      spans: ['wos.events.v1/0:100-101'],
+    })
+    expect(writesWhenLogged[0]).toBe(0)
+  })
+
+  it('logs archived per record with its ids, its place in Kafka, lagMs, tookMs and the key', async () => {
+    const { lines, log } = capture()
+    await createArchiverHandler({ ...makeDeps(), log })(
+      kafkaEvent([envelope], undefined, {}, Date.now() - 1500),
+    )
+
+    const archived = lines.find((line) => line.msg === 'archived')
+    expect(archived).toMatchObject({
+      eventId: envelope.eventId,
+      seq: envelope.seq,
+      type: 'note',
+      tripId: 'trip-1',
+      topic: 'wos.events.v1',
+      partition: 0,
+      offset: 100,
+      key: archiveKeyFor(envelope),
+    })
+    expect(archived!.lagMs).toBeGreaterThanOrEqual(1500)
+    expect(archived!.tookMs).toBeGreaterThanOrEqual(0)
+    expect(archived).not.toHaveProperty('text')
+  })
+
+  it('carries the request id and the replay mark of the record headers', async () => {
+    const { lines, log } = capture()
+    await createArchiverHandler({ ...makeDeps(), log })(
+      kafkaEvent([envelope], undefined, { 'wos-request-id': 'Ix2rChLRIAMEZIw=', 'wos-replay': 'true' }),
+    )
+    expect(lines.find((line) => line.msg === 'batch')).toMatchObject({
+      requestIds: ['Ix2rChLRIAMEZIw='],
+      replay: true,
+    })
+    expect(lines.find((line) => line.msg === 'archived')).toMatchObject({
+      requestId: 'Ix2rChLRIAMEZIw=',
+      replay: true,
+    })
+  })
+
+  it('logs record failed with the poison record before it rethrows', async () => {
+    const { lines, log } = capture()
+    const handler = createArchiverHandler({ ...makeDeps(), log })
+    await expect(
+      handler(kafkaEvent([envelope, second], [JSON.stringify(envelope), '{"not":"an envelope"}'])),
+    ).rejects.toThrow()
+
+    expect(lines.map((line) => line.msg)).toEqual(['batch', 'record failed'])
+    expect(lines[1]).toMatchObject({
+      level: 'error',
+      topic: 'wos.events.v1',
+      partition: 0,
+      offset: 101,
+      err: expect.stringMatching(/^ZodError/),
+    })
+    expect(s3Mock.commandCalls(PutObjectCommand)).toHaveLength(0)
+  })
+
+  it('logs record failed with the event id when a write fails', async () => {
+    s3Mock.on(PutObjectCommand).rejects(new Error('SlowDown'))
+    const { lines, log } = capture()
+    await expect(
+      createArchiverHandler({ ...makeDeps(), log })(kafkaEvent([envelope])),
+    ).rejects.toThrow('SlowDown')
+    expect(lines.at(-1)).toMatchObject({
+      level: 'error',
+      msg: 'record failed',
+      eventId: envelope.eventId,
+      offset: 100,
+      err: 'Error: SlowDown',
+    })
+  })
+
+  it('archives as usual when the log sink throws', async () => {
+    const log = createLogger('archiver', () => {
+      throw new Error('EPIPE')
+    })
+    await createArchiverHandler({ ...makeDeps(), log })(kafkaEvent([envelope, second]))
+    expect(s3Mock.commandCalls(PutObjectCommand)).toHaveLength(2)
   })
 })
