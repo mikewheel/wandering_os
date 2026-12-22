@@ -58,6 +58,8 @@ For each event the handler:
 6. updates the trip's ledger row for `trip_start`, `trip_end` and `trip_summary`. A repeated `trip_start` changes nothing that is already set
 7. produces to `wos.events.v1`, keyed by trip id, and marks the row `produced`
 
+Each record produced in step 7 carries the API Gateway request id in the `wos-request-id` header, which API Gateway also returns to the app in the `apigw-requestid` response header. The handler logs a `request` line with every event id of the request before step 2, then one `accepted` line per event, or `rejected` with the status and the message the app shows. Every line carries `requestId`. [OBSERVABILITY.md](../../docs/OBSERVABILITY.md#following-one-event) lists the fields.
+
 ### Retries and duplicates
 
 The app keeps an event in its outbox until it gets a `202`, so retries are normal.
