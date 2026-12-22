@@ -666,6 +666,7 @@ button:disabled {
   color: var(--ink-dim);
 }
 .owner-panel input,
+.composer input[type='text'],
 .composer textarea {
   font: inherit;
   color: var(--ink);
@@ -689,6 +690,11 @@ button:disabled {
   padding-top: 0.55rem;
   display: grid;
   gap: 0.55rem;
+}
+/* Delete buttons, on the card and in the edit dialog. */
+.owner-btn-danger {
+  color: var(--end);
+  border-color: rgba(224, 92, 92, 0.4);
 }
 @media (max-width: 899px), (pointer: coarse) {
   /* Touch targets, as for dialog buttons: the iPhone app's Blog tab shows
@@ -781,10 +787,26 @@ button:disabled {
   font-weight: 500;
   font-size: 1.17rem;
 }
+.dialog-form {
+  display: grid;
+  gap: 0.7rem;
+}
+.dialog-label {
+  font-family: var(--mono);
+  font-size: 0.7rem;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--ink-dim);
+}
+/* Delete sits apart from Save and Cancel, at the start of the row. */
+.dialog-delete {
+  margin-right: auto;
+}
 @media (max-width: 899px), (pointer: coarse) {
   /* Touch targets: the iPhone app's Blog tab shows this page, and on an
      iPad in landscape the page is wider than the phone layout. */
-  .dialog button {
+  .dialog button,
+  .dialog input {
     min-height: 44px;
   }
 }
