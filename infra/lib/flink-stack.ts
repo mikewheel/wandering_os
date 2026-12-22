@@ -53,7 +53,7 @@ export class FlinkStack extends Stack {
 
     this.application = new kda.CfnApplication(this, 'App', {
       applicationName: MSF_APP_NAME,
-      runtimeEnvironment: 'FLINK-1_20',
+      runtimeEnvironment: 'FLINK-2_3',
       serviceExecutionRole: executionRole.roleArn,
       applicationConfiguration: {
         applicationCodeConfiguration: {

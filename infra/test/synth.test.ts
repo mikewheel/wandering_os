@@ -663,9 +663,9 @@ describe('WosMcpStack / WosBotStack / WosWebStack / WosFlinkStack (PRD §5.1)', 
     expect(behaviors[index]!.CachePolicyId).not.toEqual(behaviors[wildcard]!.CachePolicyId)
   })
 
-  it('MSF app is defined (FLINK-1_20, snapshots on) but never auto-started', () => {
+  it('MSF app is defined (FLINK-2_3, snapshots on) but never auto-started', () => {
     templates.flink!.hasResourceProperties('AWS::KinesisAnalyticsV2::Application', {
-      RuntimeEnvironment: 'FLINK-1_20',
+      RuntimeEnvironment: 'FLINK-2_3',
       ApplicationConfiguration: {
         ApplicationSnapshotConfiguration: { SnapshotsEnabled: true },
       },

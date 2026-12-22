@@ -22,7 +22,7 @@ Managed Flink pins the JAR by version. Uploading a file under the same S3 key ch
 
 | Logical name | Service | Details |
 | --- | --- | --- |
-| `App` | Managed Flink | Runtime `FLINK-1_20`, parallelism 2, autoscaling off, snapshots on. Code at `flink/wos-stream-intelligence-all.jar` in the artifacts bucket. |
+| `App` | Managed Flink | Runtime `FLINK-2_3` (Flink 2.3.0 on Java 17), parallelism 2, autoscaling off, snapshots on. Code at `flink/wos-stream-intelligence-all.jar` in the artifacts bucket. |
 | `MsfExecutionRole` | IAM | The role the job runs as |
 | `MsfLogs`, `MsfStream`, `AppLogging` | CloudWatch Logs | Kept 14 days |
 
