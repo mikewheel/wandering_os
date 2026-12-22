@@ -319,6 +319,26 @@ describe('a trip_delete goes to the live-publisher before the graph is touched',
     expect(ledger.graphed.has(tripDelete.eventId)).toBe(false)
   })
 
+  it('duplicate delivery of a trip_delete already graphed forwards it and leaves a restored trip restored', async () => {
+    const ledger = createMemoryWriterLedger()
+    const { ports, runs } = makePorts()
+    const { batches, forward } = recordForwards(runs)
+    const handler = createGraphWriterHandler({ ports: { ...ports, ledger }, forward })
+    const batch = kafkaEvent([JSON.stringify(tripDelete)], 'wos.events.v1')
+    await handler(batch)
+    expect(ledger.graphed.has(tripDelete.eventId)).toBe(true)
+    // the owner restores the trip by hand (docs/UNPUBLISH_PLAN.md), then Kafka delivers the old record again
+    ledger.trips.set(TRIP, { tripId: TRIP })
+    await handler(batch)
+    expect(ledger.trips.get(TRIP)?.deletedAt).toBeUndefined()
+    expect(batches.map((b) => b.records.map((r) => r.value))).toEqual([
+      [JSON.stringify(tripDelete)],
+      [],
+      [JSON.stringify(tripDelete)],
+      [],
+    ])
+  })
+
   it('forwards nothing while the tombstone cannot be stored, so the retry starts over', async () => {
     const { ports, runs } = makePorts()
     const { batches, forward } = recordForwards(runs)

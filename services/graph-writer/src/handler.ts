@@ -92,7 +92,10 @@ export function createGraphWriterHandler(deps: HandlerDeps) {
 /**
  * Store the tombstone of each trip_delete in the batch and forward them, in
  * batch order, before the batch is written. Returns the records forwarded. A
- * record that cannot be read is passed over here and fails in the write.
+ * record that cannot be read is passed over here and fails in the write. A
+ * trip_delete already graphed is forwarded as a duplicate and leaves the
+ * ledger as it is, so a trip the owner restored by hand stays restored
+ * (docs/UNPUBLISH_PLAN.md).
  */
 async function forwardTripDeletes(
   records: KafkaRecord[],
@@ -106,6 +109,7 @@ async function forwardTripDeletes(
   if (tripDeletes.length === 0) return new Set()
   for (const { record, envelope } of tripDeletes) {
     try {
+      if (await deps.ports.ledger.hasGraphed(envelope.eventId)) continue
       await deps.ports.ledger.recordTripDeleted(envelope.tripId!, envelope.createdAt)
     } catch (err) {
       logger.error('record failed', { ...recordFields(record, envelope), err })

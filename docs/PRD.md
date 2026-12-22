@@ -434,7 +434,7 @@ graph LR
 
 ### 6.2 Writer algorithm — append fast path + **splice**
 
-Per message: load envelope → read `TRIP#` state → one openCypher transaction → update state → mark `graphed` → if `@bot`, produce to `wos.bot.jobs.v1`. After the batch, every record handled (duplicates and `live_stats.v1` included) is forwarded unchanged to `wos.graphed.v1`. If a record fails, the ones before it are forwarded and the batch is retried. A `trip_delete` is forwarded before the batch touches the graph, after its tombstone is written to the ledger again, and is left out of the forward after the batch; a retried batch forwards it again, and the live-publisher's takedown repeats without effect (§9.3).
+Per message: load envelope → read `TRIP#` state → one openCypher transaction → update state → mark `graphed` → if `@bot`, produce to `wos.bot.jobs.v1`. After the batch, every record handled (duplicates and `live_stats.v1` included) is forwarded unchanged to `wos.graphed.v1`. If a record fails, the ones before it are forwarded and the batch is retried. A `trip_delete` is forwarded before the batch touches the graph, after its tombstone is written to the ledger again unless the `trip_delete` is already graphed, and is left out of the forward after the batch; a retried batch forwards it again, and the live-publisher's takedown repeats without effect (§9.3).
 
 - **Fast path** (`createdAt ≥ trip.lastEventAt`, the live-capture common case): chain from the ledger's `lastEventId` / `lastGeoEventId` pointers. No graph reads.
 - **Splice path** (retro import into an existing trip, backdated gap-fill notes, stragglers from batched uploads — including self-located content events (§4.10), which are `TRACK` members like any `:Geo`): find temporal neighbors —

@@ -180,6 +180,11 @@ the owner can restore a trip by hand:
 4. Send `POST /v1/trips/<id>/publish`, which clears `visibility: hidden` and
    publishes the page.
 
+The `trip_delete` stays in Kafka until the topic's retention ends. If it is
+delivered to the graph-writer again, it is already graphed: the graph-writer
+forwards it without writing the tombstone again, and the restored trip keeps
+its page.
+
 The page comes down when the live-publisher receives the `trip_delete` from
 `wos.graphed.v1`. The graph-writer forwards it before it writes its batch,
 after writing the tombstone to the ledger again, and the takedown reads only
