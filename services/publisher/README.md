@@ -87,7 +87,7 @@ The page address is `/trips/<id>/`. A CloudFront function sends it to the viewer
 [media.ts](src/media.ts) copies the sound of a voice note into a new MP4 with [mediabunny](https://mediabunny.dev/), pinned to one version. The copy holds the AAC track and nothing else: no tags, no timed metadata tracks, and header dates of zero. Every file it writes must pass an allowlist of MP4 boxes before it is stored.
 
 - The S3 object carries `v`, the pipeline version, and `d`, the duration. When `v` equals `MEDIA_PIPELINE_VERSION`, a publish reuses the file without downloading the original. Raise the version after a change to the cleaner to publish every file again.
-- A voice note is published without `media` when its original is missing, over 100 MB, unreadable or not AAC. The warning `media publish failed` gives the reason.
+- A voice note is published without `media` when its original is missing, over 100 MB, unreadable or not AAC, or when its track has a name, which mediabunny would copy into the new file. The warning `media publish failed` gives the reason.
 - The cleaner and the store also handle H.264 video, with its cover art published as a two-JPEG poster beside the `.mp4`. The publishers call them for audio events only, and `video` is absent from `PUBLISHED_EVENT_TYPES`.
 
 ### Concurrent writes to the atlas

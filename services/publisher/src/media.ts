@@ -84,7 +84,7 @@ export function boxesOutsideAllowlist(bytes: Uint8Array): string[] {
   return outside
 }
 
-/** An upload the cleaner cannot publish: unreadable, the wrong codec, or nothing to play. */
+/** An upload the cleaner cannot publish: unreadable, the wrong codec, a named track, or nothing to play. */
 export class MediaRejected extends Error {
   override name = 'MediaRejected'
 }
@@ -141,6 +141,10 @@ export async function cleanMedia(original: Uint8Array, kind: MediaKind): Promise
     }
     const tracks = conversion.utilizedTracks
     if (!tracks.some((track) => track.type === kind)) throw new MediaRejected(`no ${kind} track`)
+    // The library copies a track's name into the new file and has no option to leave it out.
+    for (const track of tracks) {
+      if ((await track.getName()) !== null) throw new MediaRejected(`the ${track.type} track carries a name`)
+    }
     const durationSec = await input.computeDuration(tracks)
     if (durationSec <= 0) throw new MediaRejected('no samples to copy')
     const poster = kind === 'video' ? await coverArt(input) : null

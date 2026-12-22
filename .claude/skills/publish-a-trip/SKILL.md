@@ -32,4 +32,4 @@ The bucket names are outputs of WosCoreStack and WosWebStack. The page appears a
 ## Gotchas
 - Published types are `note`, `photo`, `audio`, `workout`, `bot_reply` and the trip markers. Location fixes appear only as the route. Video and AI prompts are never published.
 - A trip with no publishable events fails with an error and leaves the existing page in place.
-- A voice note whose recording cannot be cleaned (missing, over 100 MB, unreadable or not AAC) is published with its caption and transcript and no player. The warning `media publish failed` gives the reason.
+- A voice note whose recording cannot be cleaned (missing, over 100 MB, unreadable, not AAC, or with a named track) is published with its caption and transcript and no player. The warning `media publish failed` gives the reason.

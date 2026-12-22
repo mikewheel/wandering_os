@@ -8,6 +8,8 @@ import {
   BufferSource,
   BufferTarget,
   Conversion,
+  EncodedAudioPacketSource,
+  EncodedPacketSink,
   Input,
   MP4,
   MovOutputFormat,
@@ -74,6 +76,24 @@ function headerDates(file: Uint8Array): { box: string; created: bigint; modified
   }
   walk(0, file.byteLength)
   return dates
+}
+
+/** A copy of a voice note whose sound track carries a name, as some recorders write. */
+async function withTrackName(bytes: Uint8Array, name: string): Promise<Uint8Array> {
+  const track = (await new Input({ source: new BufferSource(bytes), formats: [MP4] }).getPrimaryAudioTrack())!
+  const output = new Output({ format: new Mp4OutputFormat(), target: new BufferTarget() })
+  const source = new EncodedAudioPacketSource('aac')
+  output.addAudioTrack(source, { name })
+  await output.start()
+  const decoderConfig = (await track.getDecoderConfig())!
+  let first = true
+  for await (const packet of new EncodedPacketSink(track).packets()) {
+    await source.add(packet, first ? { decoderConfig } : undefined)
+    first = false
+  }
+  source.close()
+  await output.finalize()
+  return new Uint8Array(output.target.buffer!)
 }
 
 /** One second of a voice note recorded as uncompressed PCM in a QuickTime file. */
@@ -176,6 +196,16 @@ describe('cleanMedia refuses what it cannot publish', () => {
     const refusal = cleanMedia(await pcmVoiceNote(), 'audio')
     await expect(refusal).rejects.toBeInstanceOf(MediaRejected)
     await expect(refusal).rejects.toThrow('cannot copy the audio track (sowt, cannot_copy)')
+  })
+
+  it('a track with a name, which the library would copy into the new file', async () => {
+    const named = await withTrackName(fixture('tone.m4a'), 'Field recorder 7')
+    expect(await (await new Input({ source: new BufferSource(named), formats: [MP4] }).getPrimaryAudioTrack())!.getName()).toBe(
+      'Field recorder 7',
+    )
+    const refusal = cleanMedia(named, 'audio')
+    await expect(refusal).rejects.toBeInstanceOf(MediaRejected)
+    await expect(refusal).rejects.toThrow('the audio track carries a name')
   })
 
   it('an audio file asked for as video, and a silent video asked for as audio', async () => {
