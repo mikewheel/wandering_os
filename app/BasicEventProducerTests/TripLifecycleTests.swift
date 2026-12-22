@@ -174,6 +174,24 @@ final class TripLifecycleTests: XCTestCase {
         XCTAssertEqual(requests, [["location_stream"], ["trip_pause"]])
     }
 
+    func testATripEndWaitsForABatchAlreadyOnItsWay() async throws {
+        tracking.isStreaming = true
+        answerFixesLater = true
+        // Flushed a moment before the tap, by the timer: tracking holds nothing more.
+        let flushed = store.create(type: .locationStream)
+        let timerFlush = Task { await producer.trySendBatch([flushed]) }
+        await yield { fixesAnswer != nil }
+
+        let ending = lifecycle.end()
+        for _ in 0..<20 { await Task.yield() }
+        XCTAssertEqual(try event(.tripEnd).status, .pending, "the batch has no answer yet")
+
+        fixesAnswer?.resume()
+        await timerFlush.value
+        await ending?.value
+        XCTAssertEqual(requests, [["location_stream"], ["trip_end"]])
+    }
+
     func testAnAutomaticPassLeavesTheTripEndUntilTheLastFixesAreIn() async throws {
         trackWithASlowLastBatch()
         let ending = lifecycle.end()

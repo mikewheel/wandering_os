@@ -61,6 +61,8 @@ final class EventProducer {
     @ObservationIgnored private var nextPass: Task<Void, Never>?
     /// Events that automatic passes leave alone until they are released.
     @ObservationIgnored private var heldIDs: Set<UUID> = []
+    /// Batches from `trySendBatch` that have no answer yet.
+    @ObservationIgnored private var batchesOnTheirWay: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored private let network: () -> NetworkStatus
     @ObservationIgnored private let transport: Transport
     @ObservationIgnored private let now: () -> Date
@@ -130,8 +132,18 @@ final class EventProducer {
     /// (off / no endpoint leaves them pending in the Outbox, as with singles).
     func trySendBatch(_ events: [Event]) async {
         guard settings.autoSend else { return }
-        await deliverBatch(events)
+        let id = UUID()
+        let batch = Task { _ = await self.deliverBatch(events) }
+        batchesOnTheirWay[id] = batch
+        await batch.value
+        batchesOnTheirWay[id] = nil
         scheduleNextPass()
+    }
+
+    /// Returns once every batch handed to `trySendBatch` so far has an answer,
+    /// so that an event sent next reaches the server after those fixes.
+    func batchesAnswered() async {
+        for batch in batchesOnTheirWay.values { await batch.value }
     }
 
     // MARK: Sending what is waiting

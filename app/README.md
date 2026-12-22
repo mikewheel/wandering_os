@@ -108,8 +108,9 @@ the event being changed.
 
 - Pausing sends `trip_pause` and stops location tracking. Resuming sends `trip_resume` and restarts tracking if it was on.
 - Ending sends `trip_summary` when a summary was written, then `trip_end`, and stops tracking. The End sheet closes at once.
-- A pause or an end goes out after the fixes that tracking still held, so the server has the whole route when the trip is archived. The app asks
-  iOS for background time to finish, because tracking no longer keeps it running.
+- A pause or an end waits until the server has answered the batch of fixes that tracking still held and any batch already on its way. Fixes
+  that arrive after `trip_end` miss the page rebuilt for it. The app asks iOS for background time to finish, because tracking no longer keeps
+  it running.
 - Tracking switched on with no trip active runs until you switch it off.
 - The pause survives a relaunch. Captures made meanwhile still belong to the trip, and tracking stays off until you resume.
 
