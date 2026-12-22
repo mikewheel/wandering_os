@@ -137,6 +137,10 @@ final class TripManagerTests: XCTestCase {
         XCTAssertEqual(manager.deletedTripIDs, [past.id, unknown])
         XCTAssertFalse(manager.isDeleted(active.id))
         XCTAssertFalse(manager.isDeleted(nil))
+
+        let relaunched = TripManager(defaults: defaults)
+        XCTAssertEqual(relaunched.deletedTripIDs, [past.id, unknown], "the marks outlive a relaunch")
+        XCTAssertEqual(relaunched.activeTrip?.id, active.id)
     }
 
     /// A library item from a deleted trip's dates joins that trip, so it stays
