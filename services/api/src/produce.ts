@@ -175,6 +175,7 @@ async function deleteStaged(
   bucket: string,
   eventId: string,
   uploadKey: string,
+  log: Logger,
 ): Promise<void> {
   try {
     await s3.send(new DeleteObjectCommand({ Bucket: bucket, Key: uploadKey }))
@@ -195,6 +196,7 @@ async function promoteUpload(
   bucket: string,
   eventId: string,
   uploadKey: string,
+  log: Logger,
 ): Promise<StoredFile & { s3Key: string }> {
   const s3Key = finalKeyFor(eventId, uploadKey)
   if (!s3Key) throw new EnvelopeError('attachment.uploadKey does not belong to this event')
@@ -202,7 +204,7 @@ async function promoteUpload(
   const attached = await describeObject(s3, bucket, s3Key)
   if (attached) {
     // a retry after the copy, or a file uploaded again after the event had one
-    await deleteStaged(s3, bucket, eventId, uploadKey)
+    await deleteStaged(s3, bucket, eventId, uploadKey, log)
     return { s3Key, ...attached }
   }
 
@@ -219,7 +221,7 @@ async function promoteUpload(
       )
     }
     if (await copyObject(s3, bucket, uploadKey, s3Key)) {
-      await deleteStaged(s3, bucket, eventId, uploadKey)
+      await deleteStaged(s3, bucket, eventId, uploadKey, log)
       log.info('attachment promoted', { eventId, bytes: staged.bytes })
       return { s3Key, mime: type.contentType, bytes: staged.bytes }
     }
@@ -261,6 +263,7 @@ export function createProduceHandler(deps: ProduceDeps) {
   }
 
   const stampAndStore = async (
+    requestLog: Logger,
     input: unknown,
     rawJson: string,
     file?: ParsedFile,
@@ -309,6 +312,7 @@ export function createProduceHandler(deps: ProduceDeps) {
         deps.env.assetsBucket,
         envelope.eventId,
         upload.uploadKey,
+        requestLog,
       )
       s3Key = stored.s3Key
       envelope.meta = { ...envelope.meta, s3Key, mime: stored.mime, bytes: stored.bytes }
@@ -399,7 +403,7 @@ export function createProduceHandler(deps: ProduceDeps) {
         requestLog.info('request', { events: parsed.length, eventIds })
         const results: { envelope: Envelope; duplicate: boolean; mustProduce: boolean }[] = []
         for (const item of parsed) {
-          results.push(await stampAndStore(item, JSON.stringify(item)))
+          results.push(await stampAndStore(requestLog, item, JSON.stringify(item)))
         }
         const toProduce = results.filter((r) => r.mustProduce)
         if (toProduce.length > 0) {
@@ -424,7 +428,12 @@ export function createProduceHandler(deps: ProduceDeps) {
       }
       eventIds = [claimedEventId(parsed)].filter((id) => id !== undefined)
       requestLog.info('request', { events: 1, eventIds })
-      const { envelope, duplicate, mustProduce } = await stampAndStore(parsed, fields.event, file)
+      const { envelope, duplicate, mustProduce } = await stampAndStore(
+        requestLog,
+        parsed,
+        fields.event,
+        file,
+      )
       if (mustProduce) {
         await deps.sendEnvelopes([envelope], kafkaHeaders)
         await ledger.markProduced(envelope.eventId)

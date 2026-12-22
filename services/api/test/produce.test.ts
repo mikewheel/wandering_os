@@ -1389,6 +1389,30 @@ describe('log lines and the request id (docs/OBSERVABILITY.md)', () => {
     ])
   })
 
+  it('writes the lines about an uploaded attachment with the request id', async () => {
+    const staged = `uploads/${item(1).eventId}/attachment.mp4`
+    const missing = () => new NotFound({ message: 'UnknownError', $metadata: { httpStatusCode: 404 } })
+    const video = single({ ...item(1, { type: 'video', meta: {} }), attachment: { uploadKey: staged } })
+    s3Mock.on(HeadObjectCommand).rejects(missing())
+    s3Mock
+      .on(HeadObjectCommand, { Bucket: 'wos-assets', Key: staged })
+      .resolvesOnce({ ContentLength: 2048, ContentType: 'video/mp4' })
+      .rejects(missing())
+    s3Mock.on(CopyObjectCommand).resolves({})
+    s3Mock.on(DeleteObjectCommand).rejects(new Error('AccessDenied'))
+    const { lines, log } = capture()
+    const handler = createProduceHandler({ ...makeDeps().deps, log })
+
+    expect((await handler(traced(video))).statusCode).toBe(202)
+    expect((await handler(traced(video))).statusCode).toBe(409)
+    const attachmentLines = lines.filter((line) => /^(attachment|staged)/.test(String(line.msg)))
+    expect(attachmentLines).toMatchObject([
+      { level: 'warn', msg: 'staged upload not deleted', uploadKey: staged, requestId: REQUEST_ID },
+      { level: 'info', msg: 'attachment promoted', bytes: 2048, requestId: REQUEST_ID },
+      { level: 'warn', msg: 'attachment upload missing', uploadKey: staged, requestId: REQUEST_ID },
+    ])
+  })
+
   it('writes no line for a request without a valid owner token', async () => {
     const { lines, log } = capture()
     const handler = createProduceHandler({ ...makeDeps().deps, log })
