@@ -318,4 +318,9 @@ describe('mediaLabel', () => {
     expect(label.endsWith('…')).toBe(true)
     expect(caption.startsWith(label.slice('Voice note: '.length, -1))).toBe(true)
   })
+
+  it('counts and cuts a caption by characters, so an emoji stays whole', () => {
+    expect(mediaLabel('audio', `${'a'.repeat(78)}🌅${'b'.repeat(10)}`, T)).toBe(`Voice note: ${'a'.repeat(78)}🌅…`)
+    expect(mediaLabel('audio', `${'a'.repeat(79)}🌅`, T)).toBe(`Voice note: ${'a'.repeat(79)}🌅`)
+  })
 })

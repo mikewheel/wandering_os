@@ -86,11 +86,14 @@ const LABEL_CAPTION_MAX = 80
 
 /**
  * The accessible name of a player: "Voice note" or "Video" and the caption,
- * or the time when there is no caption.
+ * or the time when there is no caption. A long caption is cut by code point,
+ * so each emoji stays whole.
  */
 export function mediaLabel(kind: Media['kind'], text: string | null, t: string): string {
   const name = kind === 'audio' ? 'Voice note' : 'Video'
   if (!text) return `${name}, ${formatDayTime(t)}`
-  const caption = text.length > LABEL_CAPTION_MAX ? `${text.slice(0, LABEL_CAPTION_MAX - 1).trimEnd()}…` : text
+  const chars = Array.from(text)
+  const caption =
+    chars.length > LABEL_CAPTION_MAX ? `${chars.slice(0, LABEL_CAPTION_MAX - 1).join('').trimEnd()}…` : text
   return `${name}: ${caption}`
 }
