@@ -14,4 +14,17 @@ final class EventDetailTests: XCTestCase {
         XCTAssertEqual(EventIDRow(event: fix).value, fix.id.uuidString.lowercased())
         XCTAssertEqual(EventIDRow(event: fix).value, EnvelopeBuilder.envelope(for: fix).eventId)
     }
+
+    /// A change to an event of a trip deleted on another device stays on the
+    /// phone, so the edit sheet promises neither the page nor a send.
+    func testTheEditSheetSaysWhereAChangeGoes() {
+        XCTAssertEqual(EditEventSheet.outcome(mayHaveReachedServer: true, tripDeleted: false),
+                       "The published page and the AI tools will show the change. The private archive keeps the original.")
+        XCTAssertEqual(EditEventSheet.outcome(mayHaveReachedServer: false, tripDeleted: false),
+                       "This event has not been sent yet. It goes out with the change.")
+        for sent in [true, false] {
+            XCTAssertEqual(EditEventSheet.outcome(mayHaveReachedServer: sent, tripDeleted: true),
+                           "This event's trip was deleted on another device, so the change stays on this phone.")
+        }
+    }
 }

@@ -406,6 +406,8 @@ final class EventRevisionTests: XCTestCase {
 
         XCTAssertNil(store.edit(note, text: "New"))
         XCTAssertEqual(note.text, "New")
+        XCTAssertNil(store.revise(note, EventChanges(place: kyoto), zones: noZones))
+        XCTAssertEqual(note.place, kyoto)
         XCTAssertTrue(store.deleteEverywhere([photo]).isEmpty)
         XCTAssertEqual(fixture.allEvents.map(\.id), [note.id], "nothing is queued for a trip the server deleted")
     }

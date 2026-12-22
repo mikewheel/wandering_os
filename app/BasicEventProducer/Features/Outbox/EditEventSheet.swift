@@ -134,7 +134,10 @@ struct EditEventSheet: View {
     }
 
     private var placeNote: String? {
-        if case .nowhere? = changes.place { return PlaceEdit.removalNote(inTrip: event.tripId != nil) }
+        if case .nowhere? = changes.place {
+            // A deleted trip has no page to place the event on.
+            return tripDeleted ? nil : PlaceEdit.removalNote(inTrip: event.tripId != nil)
+        }
         return placeEffect?.message
     }
 
@@ -142,8 +145,18 @@ struct EditEventSheet: View {
         !changes.isEmpty && changes.isAllowed(for: event, timeRange: timeRange, zones: zoneStore.filter)
     }
 
+    private var tripDeleted: Bool { trips.isDeleted(event.tripId) }
+
     private var outcome: String {
-        event.mayHaveReachedServer
+        Self.outcome(mayHaveReachedServer: event.mayHaveReachedServer, tripDeleted: tripDeleted)
+    }
+
+    /// Where a saved change goes.
+    static func outcome(mayHaveReachedServer: Bool, tripDeleted: Bool) -> String {
+        if tripDeleted {
+            return "This event's trip was deleted on another device, so the change stays on this phone."
+        }
+        return mayHaveReachedServer
             ? "The published page and the AI tools will show the change. The private archive keeps the original."
             : "This event has not been sent yet. It goes out with the change."
     }
