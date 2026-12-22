@@ -36,12 +36,13 @@ Open work in priority order: sections first, then items within each section. Eac
    - voice notes: the publisher copies each recording into a clean file and publishes its transcript. After the deploy, run `just publish --atlas` and republish "Maiden Voyage", the trip with the one voice note;
    - publish while live, server half: a trip whose `trip_start` carries `publishWhileLive: false` stays off the site, and off MCP for friends, until it ends. Run the held-trip check in pull request 117 while no real trip is active;
    - request tracing: every stage logs the event's id and the API request id. Check it with the event id that the deploy's smoke test prints: `just trace <eventId> --since 1h` shows produce, the archiver, the graph-writer and the live-publisher with one request id;
-   - the app's zone editor and its "Publish while live" switch, installed with `just flash` after the backend deploy, because an older server publishes a held trip live.
+   - the app's zone editor, its "Publish while live" switch, and its uploads of files over 4 MB with videos prepared at 720p, installed with `just flash` after the backend deploy, because an older server publishes a held trip live.
 
    Finished when `backend-deploy.yml` has run after the test, the production checks in pull requests 110, 111, 117 and 119 pass, and the new app is on the phone.
 3. **Check the new app on the phone** · You. Once it is installed:
    - run the six zone-editor checks in pull request 113: drawing a shape, decoys, the West End ring, a decoy that waits two minutes after its sync, and VoiceOver;
-   - turn "Publish while live" off and start a trip: the Blog tab shows the homepage with HELD, and the trip has no page until it ends. The trip publishes when it ends, so name it as you want it shown, or unpublish it afterwards.
+   - turn "Publish while live" off and start a trip: the Blog tab shows the homepage with HELD, and the trip has no page until it ends. The trip publishes when it ends, so name it as you want it shown, or unpublish it afterwards;
+   - record a 20-second video and send it: the capture screen shows "Preparing video…", and the Outbox shows the upload and then sent. Pull request 123 lists the other upload checks, such as leaving the app or locking the phone during an upload.
 
 ## Privacy and security
 
@@ -53,6 +54,7 @@ Open work in priority order: sections first, then items within each section. Eac
 
 1. **Apple Watch workouts** · Claude. The server accepts a `workout` event and shows it on trip pages, and the app never sends one. The app imports the workouts the watch records during a trip, each as a card, with its GPS route added to the trip's line where the phone has no fixes of its own. Route points pass the same filters as the phone's fixes (trip span, pauses, privacy zones). Workouts outside a trip are skipped. Finished when the import is merged and the first `just flash` with HealthKit has run with you present: Xcode creates the app's own signing profile, and you allow Health access on the phone.
 2. **The Blog tab keeps HELD after a release** · Claude. Re-publishing a held trip from the website releases it, but the app does not learn of it, and the Blog tab keeps opening the homepage with HELD until the trip ends. Finished when the Blog tab opens a released trip's own page.
+3. **Prepare videos after the capture screen closes** · Claude. "Preparing video…" holds the capture screen until the 720p conversion ends, which may take several seconds for a minute of 4K. Finished when the phone's timings are known and, if the wait is long, the screen closes at Send while the Outbox shows the conversion.
 
 ## Backfill past places
 
@@ -70,9 +72,8 @@ Open work in priority order: sections first, then items within each section. Eac
 
 ## Video and voice
 
-1. **Attachments over 4 MB** · Claude. The server takes files up to 250 MB (50 MB for photos) through an upload link, but the app still sends every file inline, so the API rejects any over 4 MB, which rules out most videos. Finished when the app sends files over 4 MB through the link and prepares videos as 720p H.264 clips of up to a minute.
-2. **Show videos on the pages** · Claude. Videos are captured but never shown: the publisher leaves them out. Needs attachments over 4 MB first. Finished when a video posted from the app plays on its trip page.
-3. **A failed media publish can delete a good copy** · Claude. `publishMedia` in services/publisher/src/assets.ts deletes the stored file after any failure, so a passing S3 error in one publisher can remove the copy that another publisher of the same version has just written, and the page links a missing file until the next publish. Finished when only a file the cleaner refused is deleted, with a test.
+1. **Show videos on the pages** · Claude. Videos are captured but never shown: the publisher leaves them out. Finished when a video posted from the app plays on its trip page.
+2. **A failed media publish can delete a good copy** · Claude. `publishMedia` in services/publisher/src/assets.ts deletes the stored file after any failure, so a passing S3 error in one publisher can remove the copy that another publisher of the same version has just written, and the page links a missing file until the next publish. Finished when only a file the cleaner refused is deleted, with a test.
 
 ## Upkeep
 
@@ -133,6 +134,7 @@ Open work in priority order: sections first, then items within each section. Eac
 
 ## Done recently
 
+- 2026-12-22 · The app sends files over 4 MB through an upload link that keeps going in the background, and prepares videos as 720p H.264 clips of up to a minute (merged; installed after the real-trip test)
 - 2026-12-22 · `just trace <eventId>` follows one event through the logs of every stage, joined by the API request id (merged; deploys after the real-trip test)
 - 2026-12-22 · The website's owner mode edits text and deletes events on trip pages; a change shows at once, and the page says when the public copy has caught up
 - 2026-12-22 · The app's Settings has a "Publish while live" switch: a trip started with it off sends `publishWhileLive: false`, and the Blog tab shows the homepage with HELD until the trip ends (merged; installed after the real-trip test)
