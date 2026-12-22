@@ -47,6 +47,18 @@ describe('AWS adapters', () => {
     ['a released trip', null, { publishWhileLive: false, holdReleasedAt: '2026-07-05T00:00:00Z' }],
     ['a trip both held and hidden', 'hidden', { visibility: 'hidden', publishWhileLive: false }],
     ['a row without either field', null, {}],
+    ['a deleted trip', 'deleted', { visibility: 'hidden', deletedAt: '2026-08-13T15:00:00Z' }],
+    ['a deleted trip with no visibility', 'deleted', { deletedAt: '2026-08-13T15:00:00Z' }],
+    [
+      'a deleted trip set visible by hand',
+      'deleted',
+      { visibility: 'visible', deletedAt: '2026-08-13T15:00:00Z' },
+    ],
+    [
+      'a deleted trip that was held',
+      'deleted',
+      { visibility: 'hidden', publishWhileLive: false, deletedAt: '2026-08-13T15:00:00Z' },
+    ],
   ])('visibility loader: %s → %s', async (_, reason, fields) => {
     ddbMock.on(GetCommand).resolves({ Item: { pk: 'TRIP#t1', sk: 'STATE', ...fields } })
     await expect(createDdbVisibilityLoader(ddb, 'ledger')('t1')).resolves.toBe(reason)

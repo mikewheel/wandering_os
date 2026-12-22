@@ -8,6 +8,11 @@
  * reprocess-after-schema-change tool. `--reset` clears `graphed` status for
  * the scope first so the writer reprocesses, and the chain positions of its
  * trips, which may name nodes of a lost graph.
+ *
+ * A trip with an archived `trip_delete` stays deleted: the tombstone of every
+ * archived `trip_delete` goes into the ledger before anything is sent, the
+ * `trip_delete` events in scope are sent, and the other events of those trips
+ * are left out.
  */
 import { GetObjectCommand, ListObjectsV2Command, S3Client } from '@aws-sdk/client-s3'
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb'
@@ -16,13 +21,16 @@ import {
   REPLAY_HEADER,
   TOPICS,
   createDdbRevisionStore,
+  createDdbTripTombstoneStore,
   createKafka,
+  deletedTripIds,
   envelopeSchema,
   isRevision,
   kafkaConfigFromEnv,
   produceEnvelopes,
   type Envelope,
   type RevisionStore,
+  type TripTombstoneStore,
 } from '@wos/shared'
 
 export interface ReplayScope {
@@ -35,6 +43,22 @@ export function inScope(envelope: Envelope, scope: ReplayScope): boolean {
   if (scope.trip !== undefined && envelope.tripId !== scope.trip) return false
   if (scope.since !== undefined && envelope.createdAt < scope.since) return false
   return true
+}
+
+/**
+ * What a replay sends of the envelopes in scope: all but the events of a trip
+ * that has a `trip_delete` anywhere in the archive. The `trip_delete` events
+ * in scope are sent, so the graph-writer removes what the graph still holds.
+ */
+export function withoutDeletedTrips(
+  scoped: Envelope[],
+  tripDeletes: Envelope[],
+): { send: Envelope[]; leftOut: number } {
+  const deleted = deletedTripIds(tripDeletes)
+  const send = scoped.filter(
+    (env) => env.type === 'trip_delete' || env.tripId === null || !deleted.has(env.tripId),
+  )
+  return { send, leftOut: scoped.length - send.length }
 }
 
 /** Replay order is receipt order (seq), the same order the bus saw (PRD §6.3). */
@@ -80,6 +104,12 @@ export async function clearTripPositions(
   )
 }
 
+/** Records the tombstone of each `trip_delete`. Returns how many trips are deleted. */
+export async function recordTombstones(store: TripTombstoneStore, tripDeletes: Envelope[]): Promise<number> {
+  for (const env of tripDeletes) await store.record(env.tripId!, env.createdAt)
+  return deletedTripIds(tripDeletes).size
+}
+
 /** Returns how many edits and deletes were recorded. */
 export async function recordRevisions(store: RevisionStore, envelopes: Envelope[]): Promise<number> {
   const revisions = envelopes.filter(isRevision)
@@ -88,20 +118,26 @@ export async function recordRevisions(store: RevisionStore, envelopes: Envelope[
 }
 
 /**
- * Bring the ledger up to date before anything is sent. Edits and deletes go in
- * first: if the ledger was lost, a deleted event would otherwise be public
- * again until the replay reaches its delete.
+ * Bring the ledger up to date before anything is sent. The tombstones of
+ * deleted trips go in first, from every archived `trip_delete`, then edits and
+ * deletes: if the ledger was lost, a deleted trip or event would otherwise be
+ * public again until the replay reaches its delete.
  */
 export async function prepareLedger(
   ddb: DynamoDBDocumentClient,
   table: string | undefined,
   envelopes: Envelope[],
   args: ReplayArgs,
+  tripDeletes: Envelope[] = [],
 ): Promise<void> {
-  if (!args.reset && !envelopes.some(isRevision)) return
+  if (!args.reset && !envelopes.some(isRevision) && tripDeletes.length === 0) return
   if (!table) {
-    throw new Error('WOS_LEDGER_TABLE is not set (needed for --reset, and to replay edits and deletes)')
+    throw new Error(
+      'WOS_LEDGER_TABLE is not set (needed for --reset, to replay edits and deletes, and when the archive holds a trip_delete)',
+    )
   }
+  const deletedTrips = await recordTombstones(createDdbTripTombstoneStore(ddb, table), tripDeletes)
+  if (deletedTrips > 0) console.log(`recorded the tombstones of ${deletedTrips} deleted trips in the ledger`)
   const recorded = await recordRevisions(createDdbRevisionStore(ddb, table), envelopes)
   if (recorded > 0) console.log(`recorded ${recorded} edits and deletes in the ledger`)
   if (!args.reset) return
@@ -147,11 +183,15 @@ export async function replay(argv: string[]): Promise<void> {
   const s3 = new S3Client({})
 
   const scoped: Envelope[] = []
+  const tripDeletes: Envelope[] = []
   for await (const envelope of listArchivedEnvelopes(s3, bucket)) {
+    if (envelope.type === 'trip_delete') tripDeletes.push(envelope)
     if (inScope(envelope, args)) scoped.push(envelope)
   }
-  const ordered = sortForReplay(scoped)
+  const { send, leftOut } = withoutDeletedTrips(scoped, tripDeletes)
+  const ordered = sortForReplay(send)
   console.log(`replay scope: ${ordered.length} envelopes${args.trip ? ` (trip ${args.trip})` : ''}`)
+  if (leftOut > 0) console.log(`left out ${leftOut} envelopes of deleted trips`)
   if (args.dryRun) {
     for (const env of ordered.slice(0, 10)) {
       console.log(`  ${env.seq} ${env.createdAt} ${env.type} ${env.eventId}`)
@@ -161,7 +201,7 @@ export async function replay(argv: string[]): Promise<void> {
   }
 
   const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}))
-  await prepareLedger(ddb, process.env.WOS_LEDGER_TABLE, ordered, args)
+  await prepareLedger(ddb, process.env.WOS_LEDGER_TABLE, ordered, args, tripDeletes)
 
   const kafka = createKafka(kafkaConfigFromEnv())
   const producer = kafka.producer({ idempotent: true, maxInFlightRequests: 5 })
