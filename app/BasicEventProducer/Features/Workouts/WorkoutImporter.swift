@@ -192,14 +192,15 @@ final class WorkoutImporter {
         guard settings.importWorkouts else { return Stored() }
 
         var result = WorkoutImportResult()
-        var added: [Event] = []
+        // Ids, as the owner can delete a workout during the route reads.
+        var added: [UUID] = []
         var outdoor: [(sample: WorkoutSample, tripId: UUID)] = []
         for sample in batch.samples.sorted(by: { $0.start < $1.start }) {
             let plan = WorkoutImportPlan(sample, since: since, trips: trips,
                                          isStored: { [store] in store.event(withId: $0) != nil })
             switch plan {
             case .add(let trip):
-                added.append(save(sample, in: trip))
+                added.append(save(sample, in: trip).id)
                 if sample.indoor != true { outdoor.append((sample, trip.id)) }
             case .skip(let reason):
                 result.skipped[reason, default: 0] += 1
@@ -221,7 +222,7 @@ final class WorkoutImporter {
         if settings.importWorkoutRoutes { result.routesWaiting = WorkoutRouteBacklog.load(from: defaults).entries.count }
         lastImportAt = now()
         lastSummary = result.summary
-        return Stored(workoutIds: added.map(\.id), hasFixes: !fixes.isEmpty)
+        return Stored(workoutIds: added, hasFixes: !fixes.isEmpty)
     }
 
     /// Where an import turned on now starts: the active trip's start, so the
