@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  createLogger,
   createMemoryRevisionStore,
   type Envelope,
   type GraphClient,
@@ -114,6 +115,32 @@ describe('stray sources (untripped events, PUBLISHED_EVENT_TYPES only)', () => {
     expect(queries[0]!.cypher).toContain('NOT e:Synthetic')
     expect(queries[0]!.params).toMatchObject({ types: expect.arrayContaining(['note', 'photo']) })
     expect((queries[0]!.params as { types: string[] }).types).not.toContain('llm_exchange')
+  })
+
+  it('both sources keep untripped videos now that video is a published type', async () => {
+    const rows = strayEventsFromEnvelopes([
+      makeEnvelope({
+        eventId: eid(7), type: 'video', tripId: null, text: 'Ferry leaving', createdAt: at(60),
+        meta: { s3Key: 'assets/ferry.mp4', lat: 37.7955, lon: -122.3937 },
+      }),
+    ])
+    expect(rows).toEqual([
+      { id: eid(7), type: 'video', t: at(60), text: 'Ferry leaving', lat: 37.7955, lon: -122.3937, s3Key: 'assets/ferry.mp4' },
+    ])
+
+    let params: unknown
+    const graph: GraphClient = {
+      read: async (_cypher, p) => {
+        params = p
+        return []
+      },
+      transaction: async () => {
+        throw new Error('read-only')
+      },
+      close: async () => {},
+    }
+    await createGraphStraySource(graph).loadStrays()
+    expect((params as { types: string[] }).types).toContain('video')
   })
 
   it('falls back to the archive when the graph fails', async () => {
@@ -269,6 +296,68 @@ describe('publishAtlasStrays (PRD §9.7)', () => {
       media: { kind: 'audio', src: `assets/${eid(7)}.m4a`, durationSec: 3.1 },
     })
     expect(atlas.strays[1]).not.toHaveProperty('media')
+  })
+
+  it('publishes stray videos under atlas/assets/ with their file and poster', async () => {
+    const calls: string[][] = []
+    const lines: Record<string, unknown>[] = []
+    const video = (n: number, text: string, s3Key?: string) =>
+      makeEnvelope({
+        eventId: eid(n), type: 'video', tripId: null, text, createdAt: at(n * 60),
+        meta: s3Key ? { s3Key } : {},
+      })
+    const ports = strayPorts(
+      [
+        video(7, 'Ferry leaving', 'assets/ferry.mp4'),
+        video(8, 'No cover art', 'assets/fog.mp4'),
+        video(9, 'Refused by the cleaner', 'assets/hevc.mov'),
+        video(10, 'No file'),
+      ],
+      {
+        log: createLogger('publisher', (line) => lines.push(JSON.parse(line) as Record<string, unknown>)),
+        assets: {
+          publishPhoto: async () => null,
+          async publishMedia(dir, eventId, s3Key, kind) {
+            calls.push([dir, eventId, s3Key, kind])
+            if (eventId === eid(9)) return null
+            return {
+              media: { kind: 'video', src: `assets/${eventId}.mp4`, durationSec: 42.5, w: 1280, h: 720 },
+              poster:
+                eventId === eid(7)
+                  ? { src: `assets/${eventId}.jpg`, thumb: `assets/${eventId}.thumb.jpg`, w: 1280, h: 720 }
+                  : null,
+            }
+          },
+        },
+      },
+    )
+    await publishAtlasStrays(ports)
+
+    expect(calls).toEqual([
+      [ATLAS_ASSET_DIR, eid(7), 'assets/ferry.mp4', 'video'],
+      [ATLAS_ASSET_DIR, eid(8), 'assets/fog.mp4', 'video'],
+      [ATLAS_ASSET_DIR, eid(9), 'assets/hevc.mov', 'video'],
+    ])
+    const media = (id: string) => ({ kind: 'video', src: `assets/${id}.mp4`, durationSec: 42.5, w: 1280, h: 720 })
+    const atlas = atlasSchema.parse(ports.writer.files.get(ATLAS_KEY))
+    expect(atlas.strays.map(({ eventId, text, asset, thumb, media }) => ({ eventId, text, asset, thumb, media }))).toEqual([
+      { eventId: eid(7), text: 'Ferry leaving', asset: `assets/${eid(7)}.jpg`, thumb: `assets/${eid(7)}.thumb.jpg`, media: media(eid(7)) },
+      { eventId: eid(8), text: 'No cover art', asset: null, thumb: null, media: media(eid(8)) },
+      { eventId: eid(9), text: 'Refused by the cleaner', asset: null, thumb: null, media: undefined },
+      { eventId: eid(10), text: 'No file', asset: null, thumb: null, media: undefined },
+    ])
+    // the store logs why it refused a file; a video without one is logged here
+    expect(lines).toEqual([
+      expect.objectContaining({
+        level: 'warn',
+        msg: 'media publish failed — event publishes without its file',
+        pageDir: ATLAS_ASSET_DIR,
+        eventId: eid(10),
+        kind: 'video',
+        err: 'the event has no file',
+      }),
+      expect.objectContaining({ msg: 'atlas strays regenerated' }),
+    ])
   })
 
   it('cleans each stray voice note once, however often the strays are rebuilt', async () => {

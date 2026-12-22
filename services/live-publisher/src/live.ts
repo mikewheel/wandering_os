@@ -81,9 +81,9 @@ export interface LivePublisherDeps {
   strays: StraySource
   markers: MarkerStore
   /**
-   * Drop a deleted event's files (photos, voice notes), or a deleted trip's
-   * files, from the CDN, which caches them for a year. The same reference
-   * must not start a second invalidation.
+   * Drop a deleted event's files (photos, voice notes, videos), or a deleted
+   * trip's files, from the CDN, which caches them for a year. The same
+   * reference must not start a second invalidation.
    */
   invalidate: (path: string, reference: string) => Promise<void>
   debounceSec: number

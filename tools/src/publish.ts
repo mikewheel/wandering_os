@@ -224,7 +224,7 @@ export async function publish(argv: string[]): Promise<void> {
       `published ${result.tripId} (${result.status}): ` +
         `${result.stats.km} km · ${result.stats.days} day(s) · ${result.stats.events} events · ` +
         `${result.routePoints} route pts · ${result.assetsPublished} assets · ` +
-        `${result.mediaPublished} voice notes`,
+        `${result.mediaPublished} voice notes and videos`,
     )
     console.log(`→ ${tripUrl(result.tripId, env)}`)
   } finally {
