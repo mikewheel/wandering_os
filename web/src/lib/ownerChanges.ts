@@ -143,7 +143,7 @@ export interface Settlement {
   /** Changes the public file has not shown within `OVERLAY_TTL_MS`. They leave the page. */
   expired: OwnerChange[]
   /**
-   * Settled place changes that the public file shows at another place than
+   * Settled place changes that the public file shows at a place other than
    * the one picked: a privacy zone published its decoy, or no place.
    */
   elsewhere: OwnerChange[]
@@ -169,9 +169,9 @@ export function settle(changes: readonly OwnerChange[], fetched: TripData | null
     if (shown === 'yes') {
       result.settled.push(change)
     } else if (shown === 'elsewhere' && (ending || !replacedPlaces(change))) {
-      // Another place than the pick and the earlier ones is a privacy zone's
+      // A place other than the pick and the earlier ones is a privacy zone's
       // work, or the route's for a removed place. After a correction it can
-      // also be the replaced pick's, so it counts once the overlay ends.
+      // also stand for the replaced pick, so it counts once the overlay ends.
       result.settled.push(change)
       if (change.kind === 'place' && change.coords !== null) result.elsewhere.push(change)
     } else if (!ending) {
