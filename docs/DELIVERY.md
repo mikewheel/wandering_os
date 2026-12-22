@@ -50,6 +50,8 @@ Builds the viewer, syncs `web/dist` to the site bucket and invalidates CloudFron
 
 The next `just live-up` runs the new code.
 
+A Flink version upgrade also changes the runtime in [flink-stack.ts](../infra/lib/flink-stack.ts), and the JAR has to match the runtime's Flink version. Once the upgrade is on `main`, the next `backend-deploy`, whatever it was dispatched for, changes the runtime, and CloudFormation applies that to a running application at once, with the JAR it already has. Dispatch that `backend-deploy` with the application stopped, follow it with `flink-deploy`, and start the application only after both.
+
 ### flink-live-smoke.yml
 
 Starts the Flink application, checks it for restarts and stops it, for about $0.05. It exits without changes if the application is already running. `just live-smoke` does the same from a laptop.
