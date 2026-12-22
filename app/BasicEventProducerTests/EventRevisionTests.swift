@@ -44,6 +44,11 @@ final class EventRevisionTests: XCTestCase {
         "verticalAccuracy": 3.5, "timestamp": "2026-06-21T00:10:00.000Z", "speed": 1.25, "course": 90.5,
         "characterCount": 5,
     ]
+    private let noZones = ZoneFilter(zones: [])
+    /// About 400 m around a flat, and around a hotel with a decoy at a station.
+    private let home = PrivacyZone(id: "home", name: "Flat", lat: 49.29, lon: -123.133, radiusM: 400, kind: .home)
+    private let hotel = PrivacyZone(id: "hotel", name: "Hotel", lat: 35.0116, lon: 135.7681, radiusM: 400,
+                                    kind: .lodging, maskTo: .init(lat: 35.0135, lon: 135.7707, name: "Station"))
 
     // MARK: Types (mirrors canEditText, canDelete, canMove and canClearPlace in services/shared/src/revisions.ts)
 
@@ -160,7 +165,7 @@ final class EventRevisionTests: XCTestCase {
         fixture.trips.endTrip(at: tripStart + 7_200)
         let newTime = tripStart + 1_800.25
 
-        let edit = try envelope(store.revise(note, EventChanges(createdAt: newTime)))
+        let edit = try envelope(store.revise(note, EventChanges(createdAt: newTime), zones: noZones))
 
         XCTAssertEqual(edit.type, "event_edit")
         XCTAssertNil(edit.text, "the text is unchanged")
@@ -177,7 +182,7 @@ final class EventRevisionTests: XCTestCase {
         let takenAt = Date() - 3_600
         let note = store.create(type: .note, createdAt: takenAt, text: "Draft")
 
-        XCTAssertNil(store.revise(note, EventChanges(createdAt: takenAt - 600, place: kyoto)))
+        XCTAssertNil(store.revise(note, EventChanges(createdAt: takenAt - 600, place: kyoto), zones: noZones))
 
         XCTAssertEqual(fixture.allEvents.map(\.id), [note.id], "no edit is queued")
         XCTAssertEqual(note.createdAt, takenAt - 600)
@@ -190,7 +195,7 @@ final class EventRevisionTests: XCTestCase {
     func testChangingPlaceReplacesCoordinatesAndDropsSensorReadings() throws {
         let note = sentEvent(.note, text: "Hello", metadata: capturedFix)
 
-        let edit = try envelope(store.revise(note, EventChanges(place: kyoto)))
+        let edit = try envelope(store.revise(note, EventChanges(place: kyoto), zones: noZones))
 
         XCTAssertNil(edit.text)
         XCTAssertNil(edit.meta?["newCreatedAt"])
@@ -207,7 +212,7 @@ final class EventRevisionTests: XCTestCase {
     func testRemovingPlaceSendsNull() throws {
         let photo = sentEvent(.photo, text: "Harbor", metadata: capturedFix)
 
-        let edit = try envelope(store.revise(photo, EventChanges(place: .nowhere)))
+        let edit = try envelope(store.revise(photo, EventChanges(place: .nowhere), zones: noZones))
 
         XCTAssertEqual(edit.meta?["place"], .null)
         let meta = try XCTUnwrap(try wireJSON(edit)["meta"] as? [String: Any])
@@ -220,11 +225,11 @@ final class EventRevisionTests: XCTestCase {
     func testALocationCanMoveButKeepsAPlace() throws {
         let fix = sentEvent(.location, metadata: capturedFix)
 
-        XCTAssertNil(store.revise(fix, EventChanges(place: .nowhere)))
+        XCTAssertNil(store.revise(fix, EventChanges(place: .nowhere), zones: noZones))
         XCTAssertNotNil(fix.coordinate)
         XCTAssertEqual(fixture.allEvents.count, 1)
 
-        let edit = try envelope(store.revise(fix, EventChanges(place: kyoto)))
+        let edit = try envelope(store.revise(fix, EventChanges(place: kyoto), zones: noZones))
         XCTAssertEqual(edit.meta?["place"], .object(["lat": .double(35.011636), "lon": .double(135.768029)]))
     }
 
@@ -233,7 +238,7 @@ final class EventRevisionTests: XCTestCase {
         let note = sentEvent(.note, at: takenAt, text: "Old")
 
         let changes = EventChanges.between(note, text: " New ", createdAt: takenAt - 60, place: kyoto)
-        let edit = try envelope(store.revise(note, changes))
+        let edit = try envelope(store.revise(note, changes, zones: noZones))
 
         XCTAssertEqual(changes, EventChanges(text: "New", createdAt: takenAt - 60, place: kyoto))
         XCTAssertEqual(edit.text, "New")
@@ -250,7 +255,7 @@ final class EventRevisionTests: XCTestCase {
 
         let unchanged = EventChanges.between(note, text: "Same ", createdAt: note.createdAt, place: note.place)
         XCTAssertTrue(unchanged.isEmpty)
-        XCTAssertNil(store.revise(note, unchanged))
+        XCTAssertNil(store.revise(note, unchanged, zones: noZones))
         XCTAssertEqual(fixture.allEvents.count, 1)
 
         let movedOnly = EventChanges.between(note, text: "Same", createdAt: note.createdAt - 60, place: note.place)
@@ -273,8 +278,8 @@ final class EventRevisionTests: XCTestCase {
         let marker = sentEvent(.tripStart, at: tripStart, text: "Kyoto")
 
         XCTAssertTrue(EventChanges.between(marker, text: "Kyoto", createdAt: tripStart + 600, place: kyoto).isEmpty)
-        XCTAssertNil(store.revise(marker, EventChanges(createdAt: tripStart + 600)))
-        XCTAssertNil(store.revise(marker, EventChanges(text: "Kyōto", createdAt: tripStart + 600)),
+        XCTAssertNil(store.revise(marker, EventChanges(createdAt: tripStart + 600), zones: noZones))
+        XCTAssertNil(store.revise(marker, EventChanges(text: "Kyōto", createdAt: tripStart + 600), zones: noZones),
                      "no part of a refused edit applies")
 
         XCTAssertEqual(marker.createdAt, tripStart)
@@ -288,22 +293,57 @@ final class EventRevisionTests: XCTestCase {
         let note = sentEvent(.note, at: tripStart + 3_600, text: "Lunch")
         fixture.trips.endTrip(at: tripStart + 7_200)
 
-        XCTAssertNil(store.revise(note, EventChanges(createdAt: tripStart - 60)), "before the trip")
-        XCTAssertNil(store.revise(note, EventChanges(createdAt: tripStart + 7_260)), "after the trip")
-        XCTAssertNil(store.revise(note, EventChanges(createdAt: tripStart + 7_200)),
+        XCTAssertNil(store.revise(note, EventChanges(createdAt: tripStart - 60), zones: noZones), "before the trip")
+        XCTAssertNil(store.revise(note, EventChanges(createdAt: tripStart + 7_260), zones: noZones), "after the trip")
+        XCTAssertNil(store.revise(note, EventChanges(createdAt: tripStart + 7_200), zones: noZones),
                      "the end the phone recorded, which can be later than the trip_end the server has")
         XCTAssertEqual(note.createdAt, tripStart + 3_600)
         XCTAssertEqual(fixture.allEvents.count, 1)
 
-        XCTAssertNotNil(store.revise(note, EventChanges(createdAt: tripStart + 7_199)), "a second before its end")
+        XCTAssertNotNil(store.revise(note, EventChanges(createdAt: tripStart + 7_199), zones: noZones), "a second before its end")
     }
 
     func testAnActiveTripOffersNoTimeAfterNow() {
         fixture.trips.startTrip(named: "Kyoto", at: Date() - 7_200)
         let note = sentEvent(.note, at: Date() - 600, text: "Tea")
 
-        XCTAssertNil(store.revise(note, EventChanges(createdAt: Date() + 600)))
-        XCTAssertNotNil(store.revise(note, EventChanges(createdAt: Date() - 3_600)))
+        XCTAssertNil(store.revise(note, EventChanges(createdAt: Date() + 600), zones: noZones))
+        XCTAssertNotNil(store.revise(note, EventChanges(createdAt: Date() - 3_600), zones: noZones))
+    }
+
+    // MARK: Privacy zones
+
+    /// A capture inside a zone without a decoy keeps no coordinates, and an
+    /// edit cannot put them there.
+    func testAPlaceInsideAZoneThatHidesLocationsIsRefused() {
+        let zones = ZoneFilter(zones: [home], unconfirmed: [])
+        let flat = EventChanges.Place.at(latitude: 49.291, longitude: -123.133)
+        let draft = store.create(type: .note, text: "Draft")
+        let photo = sentEvent(.photo, text: "Harbor", metadata: capturedFix)
+
+        XCTAssertNil(store.revise(draft, EventChanges(place: flat), zones: zones))
+        XCTAssertNil(store.revise(photo, EventChanges(text: "Home", place: flat), zones: zones))
+
+        XCTAssertEqual(draft.place, .nowhere, "the unsent note goes out without a place")
+        XCTAssertEqual(photo.place, .at(latitude: 35.003921, longitude: 135.778442))
+        XCTAssertEqual(photo.text, "Harbor", "no part of a refused edit applies")
+        XCTAssertEqual(fixture.allEvents.count, 2, "no edit is queued")
+    }
+
+    /// The server moves a place inside a zone with a decoy to the decoy once
+    /// it has had the zone for two minutes, as for captures.
+    func testAPlaceInsideAZoneWithADecoyWaitsForTheServerToHaveTheZone() throws {
+        let nearTheHotel = EventChanges.Place.at(latitude: 35.0118, longitude: 135.7683)
+        let photo = sentEvent(.photo, text: "Harbor", metadata: capturedFix)
+
+        XCTAssertNil(store.revise(photo, EventChanges(place: nearTheHotel),
+                                  zones: ZoneFilter(zones: [hotel], unconfirmed: [hotel.id])))
+        XCTAssertEqual(fixture.allEvents.count, 1)
+
+        let edit = try envelope(store.revise(photo, EventChanges(place: nearTheHotel),
+                                             zones: ZoneFilter(zones: [hotel], unconfirmed: [])))
+        XCTAssertEqual(edit.meta?["place"], .object(["lat": .double(35.0118), "lon": .double(135.7683)]),
+                       "the server puts the decoy in its place")
     }
 
     // MARK: Deleting

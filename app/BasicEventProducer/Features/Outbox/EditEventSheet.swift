@@ -141,7 +141,7 @@ struct EditEventSheet: View {
     }
 
     private var canSave: Bool {
-        !changes.isEmpty && changes.isAllowed(for: event, timeRange: timeRange) && placeEffect?.allowsPick != false
+        !changes.isEmpty && changes.isAllowed(for: event, timeRange: timeRange, zones: zoneStore.filter)
     }
 
     private var outcome: String {
@@ -158,7 +158,7 @@ struct EditEventSheet: View {
     }
 
     private func save() {
-        if store.revise(event, changes) != nil {
+        if store.revise(event, changes, zones: zoneStore.filter) != nil {
             Task { await producer.resendDue() }
         }
         dismiss()

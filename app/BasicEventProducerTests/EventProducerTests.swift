@@ -284,7 +284,7 @@ final class EventProducerTests: XCTestCase {
     func testARefusedMoveKeepsTheServersReason() async throws {
         let producer = makeProducer()
         let note = fixture.attempted(.note, text: "Lunch")
-        let edit = try XCTUnwrap(store.revise(note, EventChanges(createdAt: note.createdAt - 60)))
+        let edit = try XCTUnwrap(store.revise(note, EventChanges(createdAt: note.createdAt - 60), zones: ZoneFilter(zones: [])))
         let reason = "meta.newCreatedAt is before the trip, which started at 2026-06-21T00:00:00.000Z"
         reply = { _ in 400 }
         replyBody = #"{"error":"\#(reason)"}"#

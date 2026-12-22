@@ -41,13 +41,19 @@ struct EventChanges: Equatable {
         return changes
     }
 
-    /// Whether the event's type allows every field, a trip keeps a name, and
-    /// a new time lies in `timeRange` (`EventTimeEdit.allowedRange`).
-    func isAllowed(for event: Event, timeRange: ClosedRange<Date>) -> Bool {
+    /// Whether the event's type allows every field, a trip keeps a name, a
+    /// new time lies in `timeRange` (`EventTimeEdit.allowedRange`), and a new
+    /// place lies where a capture would keep its coordinates
+    /// (`PlaceEdit.zoneEffect`).
+    func isAllowed(for event: Event, timeRange: ClosedRange<Date>, zones: ZoneFilter) -> Bool {
         if let text, !event.type.canEditText || (event.type == .tripStart && text.isEmpty) { return false }
         if createdAt != nil || place != nil, !event.type.canMove { return false }
         if case .nowhere? = place, !event.type.canClearPlace { return false }
         if let createdAt, !timeRange.contains(createdAt) { return false }
+        if case .at(let latitude, let longitude)? = place,
+           !PlaceEdit.zoneEffect(latitude: latitude, longitude: longitude, filter: zones).allowsPick {
+            return false
+        }
         return true
     }
 

@@ -150,7 +150,9 @@ final class EventStore {
     /// nothing changed or the server cannot have the event yet.
     @discardableResult
     func edit(_ event: Event, text: String) -> Event? {
-        revise(event, .between(event, text: text, createdAt: event.createdAt, place: event.place))
+        // The place stays as it is, so no privacy zone applies.
+        revise(event, .between(event, text: text, createdAt: event.createdAt, place: event.place),
+               zones: ZoneFilter(zones: []))
     }
 
     /// Change an event's text, time or place, and the trip's name when the
@@ -158,14 +160,14 @@ final class EventStore {
     /// `event_edit` with the changed fields; one never sent changes on the
     /// phone only and goes out with its new values. Returns the queued edit,
     /// or nil when nothing was queued. Empty changes, a field the type does
-    /// not allow, an empty trip name and a time outside the trip change
-    /// nothing (`EventChanges.isAllowed`).
+    /// not allow, an empty trip name, a time outside the trip and a place
+    /// where `zones` would drop a capture's coordinates change nothing
+    /// (`EventChanges.isAllowed`).
     @discardableResult
-    func revise(_ event: Event, _ changes: EventChanges) -> Event? {
+    func revise(_ event: Event, _ changes: EventChanges, zones: ZoneFilter) -> Event? {
         let trip = event.tripId.flatMap(trips.trip(withId:))
-        guard !changes.isEmpty,
-              changes.isAllowed(for: event, timeRange: EventTimeEdit.allowedRange(trip: trip, now: Date()))
-        else { return nil }
+        let timeRange = EventTimeEdit.allowedRange(trip: trip, now: Date())
+        guard !changes.isEmpty, changes.isAllowed(for: event, timeRange: timeRange, zones: zones) else { return nil }
         if event.type == .tripStart, let name = changes.text, let tripId = event.tripId {
             trips.renameTrip(tripId, to: name)
         }
