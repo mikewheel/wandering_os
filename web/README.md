@@ -78,9 +78,11 @@ Click the gear on a trip page and paste an owner token, created with `just mint-
 |---|---|---|
 | Insert a note between two events | **+ insert here** on the card | `POST /v1/produce`. The note's time is halfway between its neighbors, and `meta.recalledAt` records when it was written. |
 | Re-publish, or bring back a hidden trip | Gear panel | `POST /v1/trips/<id>/publish` |
-| Unpublish | Gear panel | `DELETE /v1/trips/<id>`. Hides the trip from the website and MCP and keeps the archived events. |
+| Unpublish | Gear panel, then **Unpublish** in the confirmation | `DELETE /v1/trips/<id>`. Hides the trip from the website and MCP and keeps the archived events. |
 
-The requests are in [src/lib/owner.ts](src/lib/owner.ts). The API is on a different origin, so it has to allow the website through CORS.
+The requests are in [src/lib/owner.ts](src/lib/owner.ts). The API is on a different origin, so it has to allow the website through CORS. Re-publish and Unpublish stop waiting after 35 seconds (`TRIP_ADMIN_TIMEOUT_MS`), a little longer than the API's own 30-second limit, and then say the request may still have gone through. Both requests are safe to repeat.
+
+The confirmation is a dialog drawn by the page. The Blog tab's web view answers the browser's own `alert`, `confirm` and `prompt` without showing them, and a confirm comes back as Cancel, so the site calls none of them. [src/README.md](src/README.md#dialogs) describes the dialog components.
 
 ## Configuration
 
@@ -108,6 +110,8 @@ Run these in `web/`.
 | `npm run test:e2e` | Browser tests (Playwright). Builds the site and serves it on port 4173, or on the port in `WOS_E2E_PORT`. Run `npx playwright install chromium` once first. |
 | `npm run build` | Type-checks and writes the site to `dist/` |
 | `npm run preview` | Serves `dist/` |
+
+Browser test specs import `test` and `expect` from [e2e/harness.ts](e2e/harness.ts). Its `test` fails any test whose page opens a native `alert`, `confirm` or `prompt`. [e2e/harness.spec.ts](e2e/harness.spec.ts) checks that every file Playwright runs, in subfolders of `e2e/` too, takes `test` from the harness; both read the file pattern `TEST_FILES` in `playwright.config.ts`.
 
 ## Deploy
 

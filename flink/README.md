@@ -11,7 +11,7 @@ In production it runs on Amazon Managed Service for Apache Flink, started for a 
 
 ## Entry points
 
-Execution starts at `main` in [StreamIntelligenceJob.java](src/main/java/dev/wanderingos/flink/StreamIntelligenceJob.java). All classes are in [src/main/java/dev/wanderingos/flink/](src/main/java/dev/wanderingos/flink).
+Execution starts at `main` in [StreamIntelligenceJob.java](src/main/java/dev/wanderingos/flink/StreamIntelligenceJob.java), which builds the job graph with `wire` and runs it. All classes are in [src/main/java/dev/wanderingos/flink/](src/main/java/dev/wanderingos/flink).
 
 | Step | Class | Does |
 |---|---|---|
@@ -21,7 +21,7 @@ Execution starts at `main` in [StreamIntelligenceJob.java](src/main/java/dev/wan
 | 4 | `TripTimeline` | Puts a trip's events into capture order. Each operator has its own. |
 | 5a | `StayPointDetector`, `StayCluster` | Finds stays |
 | 5b | `LiveStatsFunction` | Computes stats per minute |
-| 6 | Kafka sink in `main` | Writes to `wos.derived.v1`, keyed by trip |
+| 6 | Kafka sink in `StreamIntelligenceJob.wire` | Writes to `wos.derived.v1`, keyed by trip |
 
 Both operators leave out:
 
@@ -129,6 +129,7 @@ Gradle downloads JDK 17 if it is missing. The tests run an embedded Flink cluste
 | `ReplayTest` | Live runs and replays of the same events give the same output |
 | `StayPointDetectorTest`, `LiveStatsTest` | Each operator alone |
 | `PipelineTest` | Both operators together |
+| `JobWiringTest` | The job `main` runs, built without a broker: the Kafka source and sink on the configured topics, both operators between them, the operator ids snapshots are matched by, and no checkpoint interval. Separately, the record serializer `wire` gives the sink: the trip as key and the JSON as value of each record |
 
 To run the job against a local Kafka, see [dev/README.md](dev/README.md).
 
@@ -193,5 +194,6 @@ Trips can be replayed in any order. Replay whole trips: with `--since`, a stay t
 - **An offline phone looks like a resting one.** If its fixes arrive after the 5 minutes, the job may have reported a stay for that time.
 - **Keep the stream keyed straight from the source.** A step in between with another parallelism would shuffle a trip's events.
 - **Main code compiles to Java 11 bytecode.** Managed Flink runs Flink 1.20 on Java 11. Tests and the toolchain use Java 17.
+- **The cluster sets the checkpoint interval.** Managed Flink checkpoints every 60 seconds under the default checkpoint configuration that [flink-stack.ts](../infra/lib/flink-stack.ts) selects. On Flink 2.2 and later it fails a job that sets the interval in code. The local stack sets it in [dev/docker-compose.yml](dev/docker-compose.yml).
 - **Delivery is at least once.** Consumers of `wos.derived.v1` have to tolerate duplicates.
 - **Failures raise no alarm.** Check the application's log group in CloudWatch, created as `MsfLogs` in `WosFlinkStack`.

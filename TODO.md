@@ -31,9 +31,7 @@ Open work in priority order: sections first, then items within each section. Eac
 
 ## Live pages
 
-1. **Pages lag after the last event of a burst** · Claude. The live-publisher skips a rebuild within 45 seconds of the previous one. If no event follows, a trip page waits for the next event, or for `trip_end`. Homepage strays mark the rebuild as pending, but the pending rebuild also waits for the next event of any kind.
-   - Likely fix: a schedule that runs the live-publisher every few minutes to finish pending rebuilds, and a pending mark for trips like the one strays have. The schedule needs a row in PRD §16.1.
-2. **A "publish while live" switch** · Claude. The app setting in PRD §9.3 that holds a trip's page until the trip ends. It is not built.
+1. **A "publish while live" switch** · Claude. The app setting in PRD §9.3 that holds a trip's page until the trip ends. It is not built.
 
 ## The iPhone app
 
@@ -52,9 +50,10 @@ Open work in priority order: sections first, then items within each section. Eac
 ## Editing trips
 
 1. **Remove a detected stay when the location points behind it are deleted** · Claude. Today the stay still shows where you were.
-2. **Edit and delete buttons in the website's owner mode** · Claude. Today they are in the app only.
-3. **Change the time or place of an event after posting** · Claude. Edits cover text only.
-4. **Delete a whole trip** · Claude. Today a trip can be unpublished, and its events deleted one at a time.
+2. **Re-publish a hidden trip from its own page** · Claude. After Unpublish, a reload of the trip's page shows the load-error screen, which has no owner controls, so only a hand-sent `POST /v1/trips/<id>/publish` brings the trip back. Finished when that screen offers Re-publish to an owner and shows the trip once it is back.
+3. **Edit and delete buttons in the website's owner mode** · Claude. Today they are in the app only.
+4. **Change the time or place of an event after posting** · Claude. Edits cover text only.
+5. **Delete a whole trip** · Claude. Today a trip can be unpublished, and its events deleted one at a time.
 
 ## Video and voice
 
@@ -64,9 +63,10 @@ Open work in priority order: sections first, then items within each section. Eac
 
 ## Upkeep
 
-1. **Major upgrades** · Claude. Node 22 on Lambda reaches end of life in April 2027. Plan: [MAJOR_UPGRADES_PLAN.md](docs/plans/MAJOR_UPGRADES_PLAN.md).
-2. **A CloudWatch dashboard and request tracing** · Claude. Alarms already email on failures.
-3. **Self-hosted Kafka** (`kafkaMode=selfhost`) · Decide. Specified in the PRD; the code throws an error. The Basic cluster costs $1 to $8 a month, so there is little to save.
+1. **Major upgrades** · Claude. Node 22 on Lambda reaches end of life in April 2027. Plan: [MAJOR_UPGRADES_PLAN.md](docs/plans/MAJOR_UPGRADES_PLAN.md). The Flink job's source already builds on 2.3; the switch itself waits until no trip is live, and `flink-ci` should then build the JAR too (`./gradlew test shadowJar`), with the docs that name its command.
+2. **A CloudWatch dashboard and request tracing** · Claude. Alarms already email on failures, except for the live-publisher's scheduled rebuilds: a rebuild that keeps failing shows only as a `flush failed` or `Invoke Error` log line. Finished when a dashboard shows the pipeline, one event can be followed through the logs by its id, and failing scheduled rebuilds raise an alarm.
+3. **Reproducible diagram renders** · Claude. Each render of a diagram with icons draws new random frame paths and gradient ids, so re-rendering an unchanged `.mmd` file changes its SVG and no check can compare a committed SVG with its source. Finished when two renders of the same source are identical, with the `regenerate-diagrams` skill updated.
+4. **Self-hosted Kafka** (`kafkaMode=selfhost`) · Decide. Specified in the PRD; the code throws an error. The Basic cluster costs $1 to $8 a month, so there is little to save.
 
 ## Look and feel
 
@@ -120,6 +120,9 @@ Open work in priority order: sections first, then items within each section. Eac
 
 ## Done recently
 
+- 2026-12-22 · The Flink job's source builds and passes its tests on Flink 1.20, which production runs, and on 2.3. A test pins the operator ids that a snapshot restores by
+- 2026-12-22 · A trip page and the homepage catch up within about two minutes of the last event of a burst: a one-minute schedule finishes the rebuilds that the 45-second limit skipped
+- 2026-12-22 · Unpublish on the website asks in a dialog drawn by the page, so it works in the app's Blog tab
 - 2026-12-22 · Photos load on a trip page opened from the app's Blog tab (`/?trip=trips/<id>`) or from the footer's list of trips
 - 2026-12-22 · Every action in the workflows runs on Node 24: `setup-node` v7, `setup-java` v6, `configure-aws-credentials` v6 and `setup-gradle` v5
 - 2026-12-22 · Every Lucid diagram page matches its Mermaid file, including the Confluent deploy path, the dependency-check panel and the eight alarms. Each `.mmd` file's first comment names its Lucid document by title and id

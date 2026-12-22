@@ -86,7 +86,7 @@ The trip id is the Kafka message key, so a trip's events stay in order on one pa
      -[:COVERS]---> (:Day {date:"2026-07-11"}) <-[:ON]- (the event)
   ```
 
-- **Live-publisher:** writes the trip page. `trip_start` and `trip_end` skip its 45-second debounce.
+- **Live-publisher:** writes the trip page. `trip_start` and `trip_end` skip its 45-second debounce. Another event that arrives inside the 45 seconds marks the trip pending, and a one-minute schedule rebuilds the page.
 
 The event's ledger row afterwards:
 
@@ -376,10 +376,10 @@ Every event node has `:Event`, the label from the table above, and any of these:
 |---|---|
 | `EV#<eventId>` / `META` | One event's progress |
 | `TRIP#<tripId>` / `STATE` | Name, dates, `status`, `visibility`, the last and first event of each chain, and counts per label |
-| `TRIP#<tripId>` / `PUBLISH` | Last publish time, latest Flink statistics, and the end time once `trip_end` was seen |
+| `TRIP#<tripId>` / `PUBLISH` | The live-publisher's marker for the trip page: last publish time, latest Flink statistics, the end time once `trip_end` was seen, and the pending mark |
 | `REV#<tripId>` / `<eventId>` | The merged edits and deletes of one event: `text`, `editedAt`, `deletedAt`. `REV#UNTRIPPED` for events outside a trip |
 | `ACTIVE` / `TRIP` | The trip given to v0.1.0 uploads, which carry no trip id |
-| `ATLAS` / `PUBLISH` | Last homepage map update, and whether another is due |
+| `ATLAS` / `PUBLISH` | The live-publisher's marker for the homepage map: last update and the pending mark |
 | `HEALTH` / `DEPENDENCIES` | Result of the last check of Kafka, the graph and the Kafka triggers |
 
 Each service writes its own fields on the event row:
@@ -397,6 +397,24 @@ Duplicates are resolved from this row:
 - A repeated upload of a `received` event is sent to Kafka again with its original `seq` and `receivedAt`.
 - The graph-writer skips events that have `graphedAt`. The archiver rewrites the same object.
 - The archiver and graph-writer update only existing rows, so a deleted row stays deleted.
+
+The live-publisher writes the two `PUBLISH` rows:
+
+| Field | Meaning |
+|---|---|
+| `lastPublishedAt` | Start of the last rebuild. The next 45 seconds are the debounce window |
+| `headEventId`, `stats`, `endedAt` | Trip marker only: newest event on the page, latest Flink statistics, and the end time once `trip_end` was seen |
+| `pendingSince` | When the page fell behind: the first batch the debounce skipped, or the start of a rebuild that found `rev` changed when it wrote the row. Present while a rebuild is due |
+| `gsi1pk`, `gsi1sk` | `PUBLISH#PENDING` and the row's `pk`. Present together with `pendingSince` |
+| `retryAt` | Earliest time of the next rebuild attempt by the schedule. Set before each attempt and removed by a rebuild |
+| `rev` | Counter that every write to the row raises. A rebuild records its page as current only if `rev` is unchanged since it read the row |
+
+The index `gsi1` has two uses:
+
+| `gsi1pk` | `gsi1sk` | Rows |
+|---|---|---|
+| `TRIP#<tripId>`, or `TRIP#UNTRIPPED` | `seq` | Every event row |
+| `PUBLISH#PENDING` | The row's `pk` | The `PUBLISH` rows with a rebuild due, which the live-publisher's schedule queries every minute |
 
 ### Published files
 

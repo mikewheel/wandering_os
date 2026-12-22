@@ -1,0 +1,173 @@
+import { act, fireEvent, render, screen } from '@testing-library/react'
+import { StrictMode } from 'react'
+import { describe, expect, it, vi } from 'vitest'
+import { ConfirmDialog } from './ConfirmDialog'
+
+/** A promise the test settles by hand, standing in for a request in flight. */
+function deferred() {
+  let resolve!: () => void
+  let reject!: (reason: unknown) => void
+  const promise = new Promise<void>((res, rej) => {
+    resolve = res
+    reject = rej
+  })
+  return { promise, resolve, reject }
+}
+
+function renderConfirm(onConfirm: () => Promise<void> = async () => {}) {
+  const onClose = vi.fn()
+  const utils = render(
+    <ConfirmDialog
+      title="Unpublish this trip?"
+      body="Hides the trip from the website and MCP. Re-publish brings it back."
+      confirmLabel="Unpublish"
+      busyLabel="Hiding…"
+      onConfirm={onConfirm}
+      onClose={onClose}
+    />,
+  )
+  return { onClose, ...utils }
+}
+
+const dialog = () => screen.getByRole('alertdialog', { name: 'Unpublish this trip?' })
+const confirmButton = () => screen.getByRole('button', { name: 'Unpublish' })
+const cancelButton = () => screen.getByRole('button', { name: 'Cancel' })
+
+describe('ConfirmDialog', () => {
+  it('is an alertdialog with a title, one describing paragraph and two buttons', () => {
+    renderConfirm()
+    const describedBy = document.getElementById(dialog().getAttribute('aria-describedby')!)!
+    expect(describedBy.tagName).toBe('P')
+    expect(describedBy.textContent).toBe(
+      'Hides the trip from the website and MCP. Re-publish brings it back.',
+    )
+    expect(dialog().querySelectorAll('p')).toHaveLength(1)
+    expect(screen.getAllByRole('button').map((b) => b.textContent)).toEqual(['Unpublish', 'Cancel'])
+    expect(screen.getAllByRole('button').every((b) => b.getAttribute('type') === 'button')).toBe(true)
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('focuses Cancel on open', () => {
+    renderConfirm()
+    expect(document.activeElement).toBe(cancelButton())
+  })
+
+  it('Cancel closes without confirming', () => {
+    const onConfirm = vi.fn(async () => {})
+    const { onClose } = renderConfirm(onConfirm)
+    fireEvent.click(cancelButton())
+    expect(onClose).toHaveBeenCalledTimes(1)
+    expect(onConfirm).not.toHaveBeenCalled()
+  })
+
+  it('Escape closes without confirming', () => {
+    const onConfirm = vi.fn(async () => {})
+    const { onClose } = renderConfirm(onConfirm)
+    fireEvent.keyDown(cancelButton(), { key: 'Escape' })
+    expect(onClose).toHaveBeenCalledTimes(1)
+    expect(onConfirm).not.toHaveBeenCalled()
+  })
+
+  it('shows the busy label with both buttons disabled while onConfirm is pending', async () => {
+    const request = deferred()
+    const { onClose } = renderConfirm(() => request.promise)
+    fireEvent.click(confirmButton())
+
+    const busy = screen.getByRole('button', { name: 'Hiding…' })
+    expect((busy as HTMLButtonElement).disabled).toBe(true)
+    expect((cancelButton() as HTMLButtonElement).disabled).toBe(true)
+    expect(screen.queryByRole('button', { name: 'Unpublish' })).toBeNull()
+    expect(dialog().getAttribute('aria-busy')).toBe('true')
+
+    // Nothing closes the dialog until the request settles.
+    fireEvent.keyDown(dialog(), { key: 'Escape' })
+    fireEvent.click(cancelButton())
+    expect(onClose).not.toHaveBeenCalled()
+
+    await act(async () => request.resolve())
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('runs onConfirm once however many times the button is pressed', async () => {
+    const request = deferred()
+    const onConfirm = vi.fn(() => request.promise)
+    renderConfirm(onConfirm)
+    const button = confirmButton()
+    // Both presses land before React re-renders the button as disabled.
+    act(() => {
+      button.click()
+      button.click()
+    })
+    expect(onConfirm).toHaveBeenCalledTimes(1)
+    await act(async () => request.resolve())
+  })
+
+  it('shows a rejection in an alert and stays open for another try', async () => {
+    const first = deferred()
+    const second = deferred()
+    const onConfirm = vi.fn().mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+    const { onClose } = renderConfirm(onConfirm)
+    confirmButton().focus()
+    fireEvent.click(confirmButton())
+
+    await act(async () => first.reject(new Error('Unpublish failed: trip publishing is owner-only')))
+    const error = screen.getByRole('alert')
+    expect(error.tagName).toBe('P')
+    expect(error.textContent).toBe('Unpublish failed: trip publishing is owner-only')
+    expect(onClose).not.toHaveBeenCalled()
+    expect((confirmButton() as HTMLButtonElement).disabled).toBe(false)
+    expect((cancelButton() as HTMLButtonElement).disabled).toBe(false)
+    expect(dialog().hasAttribute('aria-busy')).toBe(false)
+    expect(document.activeElement).toBe(confirmButton())
+
+    // The retry clears the old error and can succeed.
+    fireEvent.click(confirmButton())
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(onConfirm).toHaveBeenCalledTimes(2)
+    await act(async () => second.resolve())
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows a rejection that is not an Error as text', async () => {
+    renderConfirm(() => Promise.reject('offline'))
+    await act(async () => fireEvent.click(confirmButton()))
+    expect(screen.getByRole('alert').textContent).toBe('offline')
+  })
+
+  it('shows an error thrown before onConfirm returns a promise', async () => {
+    renderConfirm(() => {
+      throw new Error('No API endpoint configured')
+    })
+    await act(async () => fireEvent.click(confirmButton()))
+    expect(screen.getByRole('alert').textContent).toBe('No API endpoint configured')
+    expect((confirmButton() as HTMLButtonElement).disabled).toBe(false)
+  })
+
+  it('closes after a confirmed action under StrictMode, which runs each effect twice', async () => {
+    const onClose = vi.fn()
+    render(
+      <StrictMode>
+        <ConfirmDialog
+          title="Unpublish this trip?"
+          body="Hides the trip."
+          confirmLabel="Unpublish"
+          busyLabel="Hiding…"
+          onConfirm={async () => {}}
+          onClose={onClose}
+        />
+      </StrictMode>,
+    )
+    expect(document.activeElement).toBe(cancelButton())
+    await act(async () => fireEvent.click(confirmButton()))
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('does nothing after it is unmounted mid-request', async () => {
+    const request = deferred()
+    const { onClose, unmount } = renderConfirm(() => request.promise)
+    fireEvent.click(confirmButton())
+    unmount()
+    await act(async () => request.resolve())
+    expect(onClose).not.toHaveBeenCalled()
+  })
+})
