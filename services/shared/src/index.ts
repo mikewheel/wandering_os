@@ -39,6 +39,14 @@ export {
   type Revision,
   type RevisionStore,
 } from './revisions.js'
+export {
+  deletedFixTimes,
+  deletedFixTimesIn,
+  holdsDeletedFix,
+  stayEndOf,
+  stayWindowOf,
+  type StayWindow,
+} from './stays.js'
 export { uuidFromSha256, newSeq, isSeq } from './ids.js'
 export {
   TOPICS,
