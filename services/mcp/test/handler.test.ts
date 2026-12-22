@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { APIGatewayProxyEventV2, APIGatewayProxyStructuredResultV2 } from 'aws-lambda'
 import { hashToken, type TokenEntry } from '@wos/shared'
 import { createMcpHandler, createRoleServerFactory, type McpHandlerDeps } from '../src/handler.js'
+import { cachedWithheldTripSource } from '../src/hiddenTrips.js'
 import { createWosMcpServer } from '../src/server.js'
 import { createRateLimiter } from '../src/rate-limit.js'
 
@@ -480,5 +481,32 @@ describe('the per-role server the Lambda builds (createRoleServerFactory)', () =
 
   it('shows the owner token a held trip and one the ledger does not know', async () => {
     expect(await listedTrips({ authorization: `Bearer ${OWNER_TOKEN}` })).toEqual([HELD, UNKNOWN, OPEN])
+  })
+
+  it.each([
+    ['an anonymous caller', {}],
+    ['a friend token', { authorization: `Bearer ${FRIEND_TOKEN}` }],
+    ['the owner token', { authorization: `Bearer ${OWNER_TOKEN}` }],
+  ])('scans the ledger once for a request from %s when the cache is cold', async (_, headers) => {
+    let scans = 0
+    const coldHandler = createMcpHandler(
+      makeDeps({
+        createServer: createRoleServerFactory({
+          graph,
+          zones: { load: async () => [] },
+          withheldTrips: cachedWithheldTripSource({
+            load: async () => {
+              scans += 1
+              return new Map([[HELD, 'held' as const], [OPEN, null]])
+            },
+          }),
+          presign: async (key) => `https://stub/${key}`,
+        }),
+        publicAccess: true,
+      }),
+    )
+    const result = await coldHandler(makeEvent({ body: LIST_TRIPS, headers }))
+    expect(result.statusCode).toBe(200)
+    expect(scans).toBe(1)
   })
 })

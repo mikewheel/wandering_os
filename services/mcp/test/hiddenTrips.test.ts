@@ -189,4 +189,28 @@ describe('cachedWithheldTripSource', () => {
     await source.load()
     expect(load).toHaveBeenCalledTimes(2)
   })
+
+  it('loads that overlap on a cold cache share one scan', async () => {
+    const pending: ((withheld: Map<string, WithheldReason | null>) => void)[] = []
+    const load = vi.fn(
+      () => new Promise<Map<string, WithheldReason | null>>((resolve) => pending.push(resolve)),
+    )
+    const source = cachedWithheldTripSource({ load }, 60_000, () => 0)
+    const first = source.load()
+    const second = source.load()
+    for (const resolve of pending) resolve(new Map([['test-held-1', 'held']]))
+    expect(await second).toBe(await first)
+    expect(load).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps no failed scan: the next load scans again', async () => {
+    const load = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('throttled'))
+      .mockResolvedValue(new Map([['test-held-1', 'held']]))
+    const source = cachedWithheldTripSource({ load }, 60_000, () => 0)
+    await expect(source.load()).rejects.toThrow('throttled')
+    await expect(source.load()).resolves.toEqual(new Map([['test-held-1', 'held']]))
+    expect(load).toHaveBeenCalledTimes(2)
+  })
 })

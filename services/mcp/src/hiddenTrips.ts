@@ -91,19 +91,31 @@ export function createLedgerWithheldTripSource(
   }
 }
 
-/** ~60 s cache per container — a takedown or a hold propagates within a minute (§7.3). */
+/**
+ * ~60 s cache per container — a takedown or a hold propagates within a minute
+ * (§7.3). Loads that overlap on a cold cache share one scan, and a failed scan
+ * is not kept, so the next load scans again.
+ */
 export function cachedWithheldTripSource(
   source: WithheldTripSource,
   ttlMs = 60_000,
   now: () => number = Date.now,
 ): WithheldTripSource {
   let cache: { withheld: Map<string, WithheldReason | null>; at: number } | undefined
+  let scan: Promise<Map<string, WithheldReason | null>> | undefined
   return {
     async load() {
       if (cache && now() - cache.at < ttlMs) return cache.withheld
-      const withheld = await source.load()
-      cache = { withheld, at: now() }
-      return withheld
+      scan ??= source
+        .load()
+        .then((withheld) => {
+          cache = { withheld, at: now() }
+          return withheld
+        })
+        .finally(() => {
+          scan = undefined
+        })
+      return scan
     },
   }
 }
