@@ -326,9 +326,15 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('MCP tools against a se
         [eid(9134), at(300), 40.752, -73.992],
       ])
       expect(containsZoneCoord(timeline, [ZONE])).toBe(false)
-      const rows = await call('query_graph', {
-        cypher: `MATCH (:Trip {tripId:'${trip}'})-[:INCLUDES]->(e:Geo) RETURN e.eventId AS eventId, e.lat AS lat, e.lon AS lon`,
-      })
+      const rows = await call(
+        'query_graph',
+        {
+          cypher: `MATCH (:Trip {tripId:'${trip}'})-[:INCLUDES]->(e:Geo) RETURN e.eventId AS eventId, e.lat AS lat, e.lon AS lon`,
+        },
+        ownerClient,
+      ) as { rows: { eventId: string; lat: number | null }[] }
+      // the note moved into the zone is there, without its coordinates
+      expect(rows.rows.find((row) => row.eventId === eid(9132))).toMatchObject({ lat: null })
       expect(containsZoneCoord(rows, [ZONE])).toBe(false)
     } finally {
       await harness.graph.transaction(async (run) => {
