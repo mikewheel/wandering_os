@@ -203,7 +203,7 @@ aws lambda invoke --function-name "$FN" /dev/stdout
      --payload '{"records":{}}' /dev/stdout
    ```
 
-   A container that has passed the check skips it until a job fails on the sign-in, and logs nothing. The first invocation after a deploy starts a new container. AWS CLI v1 takes the payload without `--cli-binary-format raw-in-base64-out`.
+   A container that has passed the check skips it until a job fails on the sign-in, and logs only the `batch` line. The first invocation after a deploy starts a new container. AWS CLI v1 takes the payload without `--cli-binary-format raw-in-base64-out`.
 3. With neither, run `just trace <eventId>` for the `@bot` note. A graph-writer `processed` line with `outcome: "graphed"` means the job went to `wos.bot.jobs.v1`, and a responder `batch` line naming the note means the job arrived.
 4. Check that `just list-tokens` shows a `responder` entry.
 
