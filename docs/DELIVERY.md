@@ -126,7 +126,28 @@ A revert that removes a whole stack, such as WosObservabilityStack, needs one mo
 aws cloudformation delete-stack --stack-name WosObservabilityStack
 ```
 
-Reverting a Flink version upgrade, the runtime in [flink-stack.ts](../infra/lib/flink-stack.ts) together with the JAR, also changes the first start. Managed Flink cannot restore a snapshot that a newer Flink version wrote, and `just live-up` and the app's switch start from the newest snapshot. Start the application once with `aws kinesisanalyticsv2 start-application`, from a snapshot taken before the upgrade or without state; [MAJOR_UPGRADES_PLAN.md](plans/MAJOR_UPGRADES_PLAN.md#rollback) covers the choice.
+### Reverting a Flink version upgrade
+
+A Flink version upgrade changes the runtime in [flink-stack.ts](../infra/lib/flink-stack.ts) and the JAR. Managed Flink restores a snapshot only into the Flink version that wrote it or a newer one, and `just live-up` and the app's switch start from the newest snapshot. Once the application has run on the newer version, start it once by hand after the revert:
+
+1. Stop the application: `just live-down`, or, if the job is failing, `aws kinesisanalyticsv2 stop-application --application-name wos-stream-intelligence --region us-east-1 --force`.
+2. Merge the revert, then dispatch `backend-deploy` and then `flink-deploy`.
+3. List the snapshots, oldest first, with the runtime that wrote each:
+   ```bash
+   aws kinesisanalyticsv2 list-application-snapshots --application-name wos-stream-intelligence --region us-east-1 \
+     --query 'sort_by(SnapshotSummaries,&SnapshotCreationTimestamp)[].[SnapshotCreationTimestamp,SnapshotName,RuntimeEnvironment]' --output text
+   ```
+4. If `wos.events.v1` still holds every event since the newest snapshot of the older runtime, start from that snapshot. The job reads those events again and emits their stays again under the same ids. The topic keeps events for 7 days, Confluent's default, unless its `retention.ms` was changed.
+   ```bash
+   aws kinesisanalyticsv2 start-application --application-name wos-stream-intelligence --region us-east-1 \
+     --run-configuration '{"FlinkRunConfiguration":{"AllowNonRestoredState":true},"ApplicationRestoreConfiguration":{"ApplicationRestoreType":"RESTORE_FROM_CUSTOM_SNAPSHOT","SnapshotName":"<name>"}}'
+   ```
+   Otherwise start without state. The job then resumes from the offsets it committed to Kafka, and a trip in progress starts over: its live statistics count from the restart, and a stay open across it loses its start.
+   ```bash
+   aws kinesisanalyticsv2 start-application --application-name wos-stream-intelligence --region us-east-1 \
+     --run-configuration '{"FlinkRunConfiguration":{"AllowNonRestoredState":true},"ApplicationRestoreConfiguration":{"ApplicationRestoreType":"SKIP_RESTORE_FROM_SNAPSHOT"}}'
+   ```
+5. The next `just live-down` writes a snapshot of the older version, and `just live-up` and the switch start from it.
 
 ## 6. Deploying from a laptop
 
