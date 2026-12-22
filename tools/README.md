@@ -25,6 +25,7 @@ Each tool is one file with a recipe in the [justfile](../justfile). Flags go aft
 
 - `src/` holds TypeScript CLIs, run with `tsx` and no build step. They import the event schema, Kafka and token code from [services/shared](../services/shared/README.md).
 - `bin/` holds shell scripts around the AWS CLI.
+- [fixture-media/](fixture-media/README.md) holds the recordings that the sample trips play.
 
 ## Credentials and environment
 
@@ -190,7 +191,7 @@ Builds the app with Xcode, installs it on a USB-connected iPhone and launches it
 
 ## Fixtures
 
-`fixtures.ts` writes two sample trips to [web/public/fixtures](../web/public/fixtures), with one photo that it draws. The output is identical on every run. The web viewer and its tests read these files.
+`fixtures.ts` writes three sample trips to [web/public/fixtures](../web/public/fixtures), with a photo and a video poster that it draws and the recordings in [fixture-media](fixture-media/README.md). It also writes the photos and recordings that the hand-written sample atlas names. The output is identical on every run. The web viewer and its tests read these files.
 
 ## Mock server
 

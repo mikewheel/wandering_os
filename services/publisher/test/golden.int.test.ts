@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { haversineMeters } from '@wos/shared'
 import { writeEnvelope } from '../../graph-writer/src/writer.js'
 import { startHarness, dockerUp, type Harness } from '../../graph-writer/test/harness.js'
+import type { AssetStore } from '../src/assets.js'
 import { createGraphTripSource } from '../src/source.js'
 import { dataJsonSchema, liveJsonSchema } from '../src/schema.js'
 import { publishTrip, dataKeyFor, liveKeyFor } from '../src/core.js'
@@ -52,6 +53,11 @@ describe.skipIf(!dockerUp && !external)('publisher golden vs a seeded graph (PRD
       makeEnvelope({ eventId: eid(9), type: 'note', tripId: TRIP, text: '@bot what is this?', createdAt: at(360) }),
       makeEnvelope({ eventId: eid(10), type: 'bot_reply', tripId: TRIP, text: 'The Ferry Building.', createdAt: at(420), meta: { replyTo: eid(9) } }),
       makeEnvelope({ eventId: eid(11), type: 'stay', tripId: TRIP, createdAt: at(180), meta: { lat: 37.785, lon: -122.4, durationMin: 20 } }),
+      // a voice note: the caption in text, the app's transcript in meta
+      makeEnvelope({
+        eventId: eid(14), type: 'audio', tripId: TRIP, createdAt: at(480), text: 'Sound of rain',
+        meta: { s3Key: `assets/${eid(14)}/attachment.m4a`, mime: 'audio/mp4', transcript: 'rain on the tent' },
+      }),
       makeEnvelope({ eventId: eid(12), type: 'trip_summary', tripId: TRIP, text: 'One golden loop.', createdAt: at(660) }),
       makeEnvelope({ eventId: eid(13), type: 'trip_end', tripId: TRIP, createdAt: at(720) }),
     ]
@@ -76,16 +82,21 @@ describe.skipIf(!dockerUp && !external)('publisher golden vs a seeded graph (PRD
     await h?.stop()
   })
 
+  const assets: AssetStore = {
+    async publishPhoto(_tripId, eventId) {
+      return { src: `assets/${eventId}.jpg`, thumb: `assets/${eventId}.thumb.jpg`, w: 1600, h: 1067 }
+    },
+    async publishMedia(_tripId, eventId) {
+      return { media: { kind: 'audio', src: `assets/${eventId}.m4a`, durationSec: 10.7 }, poster: null }
+    },
+  }
+
   it('publishes a schema-valid data.json + live.json with graph-derived values', async () => {
     const writer = memoryWebWriter()
     const result = await publishTrip(TRIP, {
       source: createGraphTripSource(h.graph),
       loadZones: async () => [],
-      assets: {
-        async publishPhoto(_tripId, eventId) {
-          return { src: `assets/${eventId}.jpg`, thumb: `assets/${eventId}.thumb.jpg`, w: 1600, h: 1067 }
-        },
-      },
+      assets,
       writer,
     })
 
@@ -115,11 +126,11 @@ describe.skipIf(!dockerUp && !external)('publisher golden vs a seeded graph (PRD
     }
     expect(data.trip.stats.km).toBe(Math.round(meters / 100) / 10)
     expect(data.trip.stats.days).toBe(1)
-    expect(data.trip.stats.events).toBe(13) // every INCLUDES event, raw ticks included
+    expect(data.trip.stats.events).toBe(14) // every INCLUDES event, raw ticks included
 
     // content events in t order — raw Geo ticks, sensor, stay excluded (§9.2)
     expect(data.events.map((e) => e.id)).toEqual(
-      [eid(1), eid(7), eid(9), eid(10), eid(8), eid(12), eid(13)],
+      [eid(1), eid(7), eid(9), eid(10), eid(14), eid(8), eid(12), eid(13)],
     )
     const byId = new Map(data.events.map((e) => [e.id, e]))
     // the photo inherited its coords from the AT-anchored 120 s fix
@@ -127,6 +138,13 @@ describe.skipIf(!dockerUp && !external)('publisher golden vs a seeded graph (PRD
     expect(byId.get(eid(7))?.asset).toMatchObject({ src: `assets/${eid(7)}.jpg`, w: 1600, h: 1067 })
     expect(byId.get(eid(10))?.replyTo).toBe(eid(9))
     expect(byId.get(eid(8))?.coords).toEqual([-122.3905, 37.7925])
+    // the voice note's transcript comes from its node; the file from the store
+    expect(byId.get(eid(14))).toMatchObject({
+      text: 'Sound of rain',
+      transcript: 'rain on the tent',
+      media: { kind: 'audio', src: `assets/${eid(14)}.m4a`, durationSec: 10.7 },
+    })
+    expect(byId.get(eid(9))).not.toHaveProperty('transcript')
 
     expect(data.stays).toEqual([
       { coords: [-122.4, 37.785], start: at(180), end: at(180 + 20 * 60), durationMin: 20 },
@@ -144,11 +162,7 @@ describe.skipIf(!dockerUp && !external)('publisher golden vs a seeded graph (PRD
     await publishTrip(TRIP, {
       source: createGraphTripSource(h.graph),
       loadZones: async () => [],
-      assets: {
-        async publishPhoto(_tripId, eventId) {
-          return { src: `assets/${eventId}.jpg`, thumb: `assets/${eventId}.thumb.jpg`, w: 1600, h: 1067 }
-        },
-      },
+      assets,
       writer,
     })
     expect(writer.puts.filter((p) => p.key === dataKeyFor(TRIP))).toHaveLength(2)

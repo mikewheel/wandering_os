@@ -17,7 +17,7 @@ struct PrivacyZonesView: View {
                     .frame(height: 320)
                     .listRowInsets(EdgeInsets())
             } footer: {
-                Text("Long-press the map to create a zone. Location events inside it are never saved, which leaves a gap in the route. Other captures are saved without a location.")
+                Text("Long-press the map to create a zone, and tap a zone below to change its boundary or decoy. Inside a zone without a decoy, positions are never saved, which leaves a gap in the route, and other captures are saved without a location. A zone with a decoy uploads them once the server has had the zone for two minutes, and pages and AI answers show the decoy in their place.")
             }
 
             Section("Zones") {
@@ -33,11 +33,13 @@ struct PrivacyZonesView: View {
                                     .frame(width: 26)
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(zone.name).foregroundStyle(.primary)
-                                    Text(zone.polygonCoordinates == nil
-                                         ? "\(zone.kind.label) · \(Int(zone.radiusM)) m radius"
-                                         : "\(zone.kind.label) · custom boundary")
+                                    Text("\(zone.kind.label) · \(ZoneDraft(editing: zone).boundarySummary)")
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
+                                    // Redrawn every 15 s, so the wait for a decoy clears without a tap.
+                                    TimelineView(.periodic(from: .now, by: 15)) { _ in
+                                        statusLine(for: zone)
+                                    }
                                 }
                             }
                         }
@@ -59,10 +61,30 @@ struct PrivacyZonesView: View {
         .navigationTitle("Privacy zones")
         .navigationBarTitleDisplayMode(.inline)
         .sheet(item: $draftCenter) { center in
-            ZoneEditorSheet(center: center) { zone in zoneStore.add(zone) }
+            ZoneEditorSheet(center: center, otherZones: zoneStore.zones) { zone in zoneStore.add(zone) }
         }
         .sheet(item: $editingZone) { zone in
-            ZoneEditorSheet(zone: zone) { updated in zoneStore.update(updated) }
+            ZoneEditorSheet(zone: zone, otherZones: zoneStore.zones) { edited in
+                zoneStore.update(edited, openedWith: zone)
+            }
+        }
+    }
+
+    /// A second line under a zone: the first problem the app's rules find,
+    /// the wait before a decoy works, or the decoy.
+    @ViewBuilder private func statusLine(for zone: PrivacyZone) -> some View {
+        if let issue = zone.issues(among: zoneStore.zones).first {
+            Text(issue.message)
+                .font(.caption)
+                .foregroundStyle(.red)
+        } else if zoneStore.filter.holdsBack(zone) {
+            Text("Positions here are not recorded until two minutes after the decoy has synced")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        } else if let decoy = zone.maskTo {
+            Text(decoy.name.map { "Decoy: \($0)" } ?? String(format: "Decoy at %.5f, %.5f", decoy.lat, decoy.lon))
+                .font(.caption)
+                .foregroundStyle(.secondary)
         }
     }
 

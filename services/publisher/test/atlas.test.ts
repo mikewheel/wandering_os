@@ -143,6 +143,14 @@ describe('atlas contract (atlas.v1, friend-facing, CLAUDE.md privacy invariant)'
     expect(atlasStraySchema.safeParse(stray({ type: 'photo' })).success).toBe(true)
   })
 
+  it('a stray voice note may carry its playable file', () => {
+    const media = { kind: 'audio', src: `assets/e-stray-1.m4a`, durationSec: 3 }
+    expect(atlasStraySchema.safeParse(stray({ type: 'audio', media })).success).toBe(true)
+    expect(
+      atlasStraySchema.safeParse(stray({ type: 'audio', media: { ...media, make: 'Apple' } })).success,
+    ).toBe(false)
+  })
+
   it('location-less strays are valid (coords null) and text is capped', () => {
     expect(atlasStraySchema.safeParse(stray({ coords: null })).success).toBe(true)
     expect(
@@ -253,6 +261,18 @@ describe('upsertAtlasTrip', () => {
     const { atlas } = upsertAtlasTrip(withStrays, 'test-trip-1', tripEntry(), GEN_LATER)
     expect(atlas.trips.map((t) => t.id)).toEqual(['test-trip-1', 'test-older'])
     expect(atlas.strays).toEqual([stray()])
+  })
+
+  it('keeps stored strays with and without a playable file', () => {
+    const voiceNote = stray({
+      eventId: 'e-stray-2',
+      type: 'audio',
+      t: at(20),
+      media: { kind: 'audio', src: 'assets/e-stray-2.m4a', durationSec: 10.7 },
+    })
+    const stored = { schema: 'atlas.v1', generatedAt: GEN, trips: [], strays: [stray(), voiceNote] }
+    const { atlas } = upsertAtlasTrip(stored, 'test-trip-1', tripEntry(), GEN_LATER)
+    expect(atlas.strays).toEqual([stray(), voiceNote])
   })
 
   it('salvages valid entries from a corrupt or foreign object', () => {

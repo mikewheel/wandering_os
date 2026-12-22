@@ -9,7 +9,8 @@ main.tsx
     │   ├── OwnerGear           token entry
     │   └── TripAdminActions    Re-publish alone
     ├── AtlasView           homepage: world map, trip list, strays
-    │   └── BasemapSwitcher
+    │   ├── BasemapSwitcher
+    │   └── MediaPlayer     a stray voice note's or video's player
     └── Viewer              trip page: live polling, owner token, selected event
         ├── HeaderIntro     name, dates, stats, summary
         │   └── OwnerGear       token entry, re-publish, unpublish
@@ -18,13 +19,15 @@ main.tsx
         │   └── BasemapSwitcher
         ├── StalenessBanner "Last heard from Mike 2h 14m ago"
         ├── EventCard       one event, previous/next, swipe
+        │   ├── VoiceNoteBody, VideoBody    player, caption, transcript
+        │   │   └── MediaPlayer
         │   └── InsertComposer  owner's backdated note
         ├── TimelineScrubber    event dots, true-time strip, clock readouts
         ├── LivePill        "LIVE · following" or "Jump to live"
         └── FooterPrompts   AI prompts, MCP command, trip list
 ```
 
-`OwnerGear` and `InsertComposer` are in `components/OwnerMode.tsx`; `StalenessBanner` and `LivePill` are in `components/LiveStatus.tsx`. The other components have a file each. `ConfirmDialog` is built on `Dialog`, the shell for [modal dialogs](#dialogs).
+`OwnerGear` and `InsertComposer` are in `components/OwnerMode.tsx`; `StalenessBanner` and `LivePill` are in `components/LiveStatus.tsx`; `VoiceNoteBody`, `VideoBody` and `MediaPlayer` are in `components/MediaPlayer.tsx`. The other components have a file each. `ConfirmDialog` is built on `Dialog`, the shell for [modal dialogs](#dialogs).
 
 ## When a trip page fails to load
 
@@ -41,7 +44,7 @@ Signing out in the gear, or a successful `reload`, unmounts the part that waits,
 
 The index of the selected event is the only selection state. [lib/brushLink.ts](lib/brushLink.ts) is a reducer that owns it, along with whether the viewer is following a live trip.
 
-1. Marker clicks, the card, the timeline, the keyboard and `#e=` links call `nav(index, source)`. A live poll calls `sync`.
+1. Marker clicks, the card, the timeline, the keyboard and `#e=` links call `nav(index, source)`. A live poll calls `sync`. Playing a voice note or video calls `hold`, which stops following a live trip so that new events do not replace the card that is playing.
 2. [hooks/useBrushLink.ts](hooks/useBrushLink.ts) runs the reducer. When the selected event changes, it updates the URL, pans the map if the event is off screen, and preloads the neighboring photos.
 3. `Viewer` passes the new index to the map, card and timeline.
 
@@ -77,13 +80,34 @@ To add a dialog:
 
 The card navigation keys do nothing while the page holds an element with `aria-modal="true"`, wherever focus is.
 
+## Voice notes and videos
+
+An event with a playable file has `media` ([types.ts](types.ts)); `resolveTripAssets` and `readMedia` in [lib/media.ts](lib/media.ts) drop a malformed one. A card without `media` has no player: a voice note shows its caption and any transcript, and a video its poster and caption.
+
+| Piece | Where |
+|---|---|
+| `<audio>` or `<video>` with native controls, its label and `preload` | `MediaPlayer` in [components/MediaPlayer.tsx](components/MediaPlayer.tsx), with `playerSource` and `mediaLabel` in `lib/media.ts` |
+| Card body: player, caption and transcript | `VoiceNoteBody` and `VideoBody` in the same file |
+| Length in the type badge, swipes that start on a player | `components/EventCard.tsx` |
+| Arrow keys, Home and End inside a player | Left to the player by the key handler in [hooks/useBrushLink.ts](hooks/useBrushLink.ts) |
+| Stray players in the list and the popup | `components/AtlasView.tsx`. The popup is built through the DOM, so `strayPlayer` sets the same attributes as `MediaPlayer`. |
+
+`preload` decides how much of the file loads before the visitor presses play:
+
+| Player | `preload` |
+|---|---|
+| Voice note | `metadata`, so the player shows the length |
+| Video with a poster | `none`; the poster shows until it plays |
+| Video without a poster | `metadata`, with `#t=0.001` added to the address so the browser draws the first frame |
+| Atlas stray list | `none`, since the list can hold many |
+
 ## Where to make a change
 
 | To change | Edit |
 |---|---|
 | Layout, spacing, type, colors | `styles.css` |
 | Event colors and labels | `lib/colors.ts`. `styles.css` repeats the colors as variables, so update both. |
-| Event card contents per type | `CardBody` in `components/EventCard.tsx` |
+| Event card contents per type | `CardBody` in `components/EventCard.tsx`; voice notes and videos in `components/MediaPlayer.tsx` |
 | Route and stay drawing | `addTripLayers` in `components/MapView.tsx`, `addAtlasLayers` in `components/AtlasView.tsx` |
 | Map styles on offer | `OPENFREEMAP_STYLES` in `config.ts` and `BASEMAPS` in `lib/basemap.ts` |
 | URL parameters and defaults | `config.ts` |
@@ -106,10 +130,10 @@ Everything in `lib/` is plain TypeScript with no React. Most files have a unit t
 | `brushLink.ts` | Selection and live-follow rules |
 | `colors.ts` | Event colors and labels |
 | `focusTrap.ts` | The controls Tab stops on inside a dialog, and where each Tab press moves focus |
-| `format.ts` | Dates and times |
+| `format.ts` | Dates, times and lengths |
 | `liveFeed.ts` | Finds the selected event again after a poll replaces the list |
 | `mapPort.ts` | Interface between the selection hook and the map |
-| `media.ts` | Resolves the photo paths in a trip's `data.json` against the trip's folder |
+| `media.ts` | Resolves the photo, poster and recording paths in a trip's `data.json` against the trip's folder; reads `media` and `transcript`; the players' source, `preload` and label |
 | `owner.ts` | Owner requests: insert, publish, unpublish |
 | `pointer.ts` | Mouse or touch, so a tap on a trip opens it directly |
 | `republish.ts` | The trip a `trips/<id>` path names, and when the page looks for a re-published trip |

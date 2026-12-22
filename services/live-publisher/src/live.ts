@@ -79,8 +79,9 @@ export interface LivePublisherDeps {
   strays: StraySource
   markers: MarkerStore
   /**
-   * Drop a deleted event's photos from the CDN, which caches them for a year.
-   * The same reference must not start a second invalidation.
+   * Drop a deleted event's files (photos, voice notes) from the CDN, which
+   * caches them for a year. The same reference must not start a second
+   * invalidation.
    */
   invalidate: (path: string, reference: string) => Promise<void>
   debounceSec: number
@@ -111,7 +112,7 @@ interface Rebuild {
   rev: number
   /** start of the rebuild, which becomes `lastPublishedAt` */
   nowMs: number
-  /** deleted events whose photos leave the CDN */
+  /** deleted events whose files leave the CDN */
   deleted?: string[]
 }
 
@@ -178,7 +179,7 @@ const iso = (ms: number): string => new Date(ms).toISOString()
 export function createLivePublisherHandler(deps: LivePublisherDeps) {
   const log = deps.log ?? defaultLog
   const now = deps.now ?? (() => new Date())
-  const invalidatePhotos = async (pageDir: string, eventIds: string[]): Promise<void> => {
+  const invalidateAssets = async (pageDir: string, eventIds: string[]): Promise<void> => {
     for (const id of new Set(eventIds)) {
       await deps.invalidate(`/${pageDir}/assets/${id}*`, `delete-${id}`)
     }
@@ -214,7 +215,7 @@ export function createLivePublisherHandler(deps: LivePublisherDeps) {
         : {}),
     }
     const result = await publishTrip(tripId, deps.publish, opts)
-    await invalidatePhotos(tripAssetDir(tripId), job.deleted ?? [])
+    await invalidateAssets(tripAssetDir(tripId), job.deleted ?? [])
 
     // A hidden trip gets its marker too. Capture continues while a trip is
     // hidden, and the fresh marker keeps a burst of events from repeating the
@@ -267,7 +268,7 @@ export function createLivePublisherHandler(deps: LivePublisherDeps) {
       loadRevisions: deps.publish.loadRevisions,
       log,
     })
-    await invalidatePhotos(ATLAS_ASSET_DIR, job.deleted ?? [])
+    await invalidateAssets(ATLAS_ASSET_DIR, job.deleted ?? [])
     const at = iso(job.nowMs)
     if (!(await deps.markers.putIfUnchanged(ATLAS_MARKER, { lastPublishedAt: at }, job.rev))) {
       await deps.markers.markPending(ATLAS_MARKER, at, { releaseClaim: holdsClaim(job) })
