@@ -121,7 +121,7 @@ describe('zone scrub through the publisher core (route + stays + events)', () =>
     // Route: interior fix dropped — the gap is the feature. The in-zone note
     // (a :Geo) is dropped from the track as well.
     const routeLats = data.route.coordinates.map(([, lat]) => lat)
-    expect(routeLats).not.toContain(inside.lat)
+    expect(routeLats).not.toContain(round6(inside.lat))
     expect(data.route.coordinates).toHaveLength(3) // outsideA, outsideB, note eid(6)
 
     const byId = new Map(data.events.map((e) => [e.id, e]))
@@ -133,9 +133,10 @@ describe('zone scrub through the publisher core (route + stays + events)', () =>
     expect(data.stays[0]?.coords[1]).toBeCloseTo(outsideA.lat, 6)
     expect(data.stays[0]?.durationMin).toBe(15)
 
-    // No in-zone coordinate anywhere in the published document (belt and braces)
+    // No in-zone latitude anywhere in the published document, at the six
+    // decimals the document is written with (belt and braces)
     const text = JSON.stringify({ data, live })
-    expect(text).not.toContain(String(inside.lat).slice(0, 12))
+    expect(text).not.toContain(String(round6(inside.lat)))
   })
 
   it('trip_start/trip_end that anchor to an in-zone fix publish with null coords', async () => {
@@ -186,8 +187,8 @@ describe('geotagged content events through the scrub ("Include Location" capture
 
     // the in-zone geotag never reaches the route either
     const routeLats = data.route.coordinates.map(([, lat]) => lat)
-    expect(routeLats).not.toContain(inside.lat)
-    expect(JSON.stringify({ data, live })).not.toContain(String(inside.lat).slice(0, 12))
+    expect(routeLats).not.toContain(round6(inside.lat))
+    expect(JSON.stringify({ data, live })).not.toContain(String(round6(inside.lat)))
   })
 
   it('mask zone: the in-zone note publishes with coords relocated to the decoy', async () => {
@@ -197,7 +198,7 @@ describe('geotagged content events through the scrub ("Include Location" capture
     const note = data.events.find((e) => e.id === eid(22))
     expect(note?.text).toBe('in the flat')
     expect(note?.coords).toEqual([MASK.lon, MASK.lat])
-    expect(JSON.stringify(data)).not.toContain(String(inside.lat).slice(0, 12))
+    expect(JSON.stringify(data)).not.toContain(String(round6(inside.lat)))
   })
 })
 
@@ -275,7 +276,7 @@ describe('a place set by an edit, through the scrub', () => {
       (await buildPublishedTrip(buildSnapshotFromEnvelopes(trip, all), [z], async () => null)).data
     const fromEdits = await page(edited)
     expect(fromEdits).toEqual(await page(captured({ note: inside, photo: inside, fix: inside })))
-    expect(JSON.stringify(fromEdits)).not.toContain(String(inside.lat).slice(0, 12))
+    expect(JSON.stringify(fromEdits)).not.toContain(String(round6(inside.lat)))
     const coords = fromEdits.events.filter((e) => [eid(43), eid(44)].includes(e.id)).map((e) => e.coords)
     expect(coords).toEqual(z.maskTo ? [[MASK.lon, MASK.lat], [MASK.lon, MASK.lat]] : [null, null])
     const far = [round6(farOutside.lon), round6(farOutside.lat)]
