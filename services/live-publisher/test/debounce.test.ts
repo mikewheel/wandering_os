@@ -38,6 +38,63 @@ describe('live-publisher debounce (PRD §9.3: 45 s, §16.7 lever)', () => {
     expect(latest.events.some((e) => e.id === eid(4))).toBe(true)
   })
 
+  it('a debounced batch marks the trip pending, and the next rebuild clears the mark', async () => {
+    const world = fakeWorld({ store: seed() })
+    const handler = createLivePublisherHandler(world.deps)
+    const marker = () => world.markers.get({ tripId: TRIP })
+    const batch = esmEvent([{ value: seed()[2]! }])
+
+    await handler(batch)
+    expect((await marker())?.pendingSince).toBeUndefined()
+
+    world.clock.advanceSec(10)
+    await handler(batch) // skipped
+    const skippedAt = new Date(world.clock.now).toISOString()
+    expect((await marker())?.pendingSince).toBe(skippedAt)
+    expect(await world.markers.listPending()).toEqual([{ tripId: TRIP }])
+
+    world.clock.advanceSec(10)
+    await handler(batch) // skipped again: the mark keeps the time of the first skip
+    expect((await marker())?.pendingSince).toBe(skippedAt)
+
+    world.clock.advanceSec(30) // 50 s after the rebuild
+    await handler(batch)
+    expect(world.dataWrites(TRIP)).toHaveLength(2)
+    expect((await marker())?.pendingSince).toBeUndefined()
+    expect(await world.markers.listPending()).toEqual([])
+  })
+
+  it('a rebuild that bypasses the debounce clears the mark too', async () => {
+    const world = fakeWorld({ store: seed() })
+    const handler = createLivePublisherHandler(world.deps)
+    await handler(esmEvent([{ value: seed()[2]! }]))
+    world.clock.advanceSec(10)
+    await handler(esmEvent([{ value: seed()[2]! }])) // skipped
+    expect(await world.markers.listPending()).toEqual([{ tripId: TRIP }])
+
+    world.clock.advanceSec(5)
+    const end = makeEnvelope({ eventId: eid(9), type: 'trip_end', tripId: TRIP, createdAt: at(150) })
+    world.store.push(end)
+    await handler(esmEvent([{ value: end }]))
+    expect(await world.markers.listPending()).toEqual([])
+  })
+
+  it('takes over a marker row written before rev existed', async () => {
+    const world = fakeWorld({ store: seed() })
+    world.markers.rows.set(`TRIP#${TRIP}`, {
+      lastPublishedAt: new Date(world.clock.now - 60_000).toISOString(),
+      headEventId: eid(2),
+    })
+    const handler = createLivePublisherHandler(world.deps)
+    await handler(esmEvent([{ value: seed()[2]! }]))
+
+    expect(await world.markers.get({ tripId: TRIP })).toEqual({
+      lastPublishedAt: new Date(world.clock.now).toISOString(),
+      headEventId: eid(3),
+      rev: 1,
+    })
+  })
+
   it('trip_end bypasses the debounce and archives the page', async () => {
     const world = fakeWorld({ store: seed() })
     const handler = createLivePublisherHandler(world.deps)

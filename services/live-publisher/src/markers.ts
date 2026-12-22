@@ -79,8 +79,6 @@ export interface MarkerStore {
   putIfUnchanged(key: MarkerKey, state: PublishedState, readRev: number): Promise<boolean>
   /** Rows marked pending, from the index. It can trail the table by a moment. */
   listPending(): Promise<MarkerKey[]>
-  /** Replaces the row whatever it holds. */
-  put(key: MarkerKey, marker: PublishMarker): Promise<void>
 }
 
 const pkOf = (key: MarkerKey): string =>
@@ -227,10 +225,6 @@ export function createDdbMarkerStore(
       } while (startKey)
       return keys
     },
-
-    async put(key, marker) {
-      await ddb.send(new PutCommand({ TableName: table, Item: { ...rowKey(key), ...marker } }))
-    },
   }
 }
 
@@ -289,9 +283,6 @@ export function createMemoryMarkerStore(): MarkerStore & { rows: Map<string, Mar
         .map(([pk]) => pk)
         .sort()
         .flatMap((pk) => keyOf(pk) ?? [])
-    },
-    async put(key, marker) {
-      rows.set(pkOf(key), structuredClone(marker))
     },
   }
 }
