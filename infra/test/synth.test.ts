@@ -208,6 +208,33 @@ describe('WosApiStack (PRD §5.4/§5.6)', () => {
     )
   })
 
+  /** Logical id of the λ a route's integration invokes. */
+  const functionBehind = (routeKey: string): string | undefined => {
+    const route = Object.values(templates.api!.findResources('AWS::ApiGatewayV2::Route')).find(
+      (r) => r.Properties.RouteKey === routeKey,
+    )
+    const target = JSON.stringify(route?.Properties.Target ?? null)
+    const integration = Object.entries(
+      templates.api!.findResources('AWS::ApiGatewayV2::Integration'),
+    ).find(([id]) => target.includes(`"${id}"`))?.[1]
+    return integration?.Properties.IntegrationUri?.['Fn::GetAtt']?.[0]
+  }
+
+  it.each([
+    ['POST /v1/produce', 'ProduceFn'],
+    ['POST /v1/uploads', 'UploadsFn'],
+    ['GET /v1/consume', 'ConsumeFn'],
+    ['GET /v1/privacy-zones', 'ZonesFn'],
+    ['PUT /v1/privacy-zones', 'ZonesFn'],
+    ['POST /v1/trips/{tripId}/publish', 'TripsFn'],
+    ['DELETE /v1/trips/{tripId}', 'TripsFn'],
+    ['GET /v1/health', 'HealthFn'],
+    ['GET /v1/live', 'LiveFn'],
+    ['POST /v1/live', 'LiveFn'],
+  ])('sends %s to %s', (routeKey, fn) => {
+    expect(functionBehind(routeKey)).toMatch(new RegExp(`^${fn}[0-9A-F]{8}$`))
+  })
+
   it('lets the site call the API from a browser (owner mode), and no other origin', () => {
     templates.api!.hasResourceProperties('AWS::ApiGatewayV2::Api', {
       CorsConfiguration: {
