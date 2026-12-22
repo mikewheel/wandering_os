@@ -17,7 +17,7 @@
 | [revisions.ts](src/revisions.ts) | Edits and deletes: `revisionOf`, `reviseEnvelope`, `applyRevisions`, `createDdbRevisionStore` |
 | [stays.ts](src/stays.ts) | The window of a stay and the rule that removes one: `stayWindowOf`, `deletedFixTimes`, `holdsDeletedFix` |
 | [secrets.ts](src/secrets.ts) | `resolveSecretEnv` |
-| [ids.ts](src/ids.ts), [geo.ts](src/geo.ts), [logger.ts](src/logger.ts) | `uuidFromSha256` and `newSeq`; `haversineMeters`; a JSON-lines logger |
+| [ids.ts](src/ids.ts), [geo.ts](src/geo.ts), [logger.ts](src/logger.ts) | `uuidFromSha256` and `newSeq`; `haversineMeters`; [`createLogger`](#logging), a JSON-lines logger, and `childLogger` |
 
 ## The canonical envelope
 
@@ -150,6 +150,21 @@ Invalid input throws `EnvelopeError`. The app shows its message to the user, so 
 - The producer is a singleton per Lambda container, idempotent, and waits for all in-sync replicas.
 - With an API key set it connects over SASL/PLAIN and TLS. Without one it connects in plaintext, for local brokers.
 - `parseEnvelopeRecord` throws on a malformed record, which sends the batch to the dead-letter queue after Lambda's retries.
+
+## Logging
+
+`createLogger(component)` writes one JSON object per line to standard output, which Lambda sends to the function's log group:
+
+```json
+{"level":"info","component":"graph-writer","msg":"processed","time":"2026-12-21T23:54:23.945Z","eventId":"30135593-…","outcome":"graphed"}
+```
+
+- `childLogger(log, fields)` returns a logger that adds `fields` to every line it writes through `log`, such as the request id of an API request. A field passed to a call wins over a bound one, and a field whose value is `undefined` leaves no key.
+- An `Error` value is written as `name: message`.
+- A log call never throws. A line whose fields cannot be serialized is written with `logError` in place of them, and a sink that throws is ignored.
+- Log ids, types, counts, sizes, Kafka positions and timings. Tokens, request bodies, coordinates, device metadata, IP addresses and user agents stay out of the logs.
+
+[docs/OBSERVABILITY.md](../../docs/OBSERVABILITY.md) lists the lines each service writes.
 
 ## Graph client
 
