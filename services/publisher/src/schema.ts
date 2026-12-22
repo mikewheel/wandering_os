@@ -60,6 +60,27 @@ export const publishedAssetSchema = z.strictObject({
 })
 export type PublishedAsset = z.infer<typeof publishedAssetSchema>
 
+/**
+ * A playable file: the cleaned copy of a voice note or video (media.ts).
+ * `src` is relative to the page's directory, like `asset.src`; `w` and `h`
+ * are a video's display size after rotation.
+ */
+export const publishedMediaSchema = z.discriminatedUnion('kind', [
+  z.strictObject({
+    kind: z.literal('audio'),
+    src: z.string().min(1),
+    durationSec: z.number().positive(),
+  }),
+  z.strictObject({
+    kind: z.literal('video'),
+    src: z.string().min(1),
+    durationSec: z.number().positive(),
+    w: z.number().int().positive(),
+    h: z.number().int().positive(),
+  }),
+])
+export type PublishedMedia = z.infer<typeof publishedMediaSchema>
+
 export const publishedEventSchema = z.strictObject({
   id: z.string().min(1),
   type: z.enum(PUBLISHED_EVENT_TYPES),
@@ -68,6 +89,10 @@ export const publishedEventSchema = z.strictObject({
   coords: lonLatSchema.nullable(),
   asset: publishedAssetSchema.nullable(),
   replyTo: z.string().nullable(),
+  /** written only when the event has a playable file */
+  media: publishedMediaSchema.optional(),
+  /** a voice note's transcript, written only when there is one */
+  transcript: z.string().min(1).optional(),
 })
 export type PublishedEvent = z.infer<typeof publishedEventSchema>
 
@@ -179,6 +204,12 @@ export const atlasStraySchema = z.strictObject({
   /** `assets/<eventId>.jpg` relative to `atlas/` — mirrors the trip pages. */
   asset: z.string().min(1).nullable(),
   thumb: z.string().min(1).nullable(),
+  /**
+   * Written only when the stray has a playable file. Optional so that strays
+   * stored before the key existed stay valid: parseAtlas drops any stray that
+   * fails this schema.
+   */
+  media: publishedMediaSchema.optional(),
 })
 export type AtlasStray = z.infer<typeof atlasStraySchema>
 
