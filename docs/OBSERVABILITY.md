@@ -24,7 +24,7 @@ CloudFormation adds a random suffix to each log group name, so search by prefix.
 | `dependencies` | `WosApiStack-DependencyCheckLogs` | `dependencies ok`, or an error naming what failed |
 | `archiver` | `WosBusStack-ArchiverLogs` | `archived` |
 | `graph-writer` | `WosGraphStack-GraphWriterLogs` | `processed`, with `outcome` `graphed`, `duplicate`, or `ignored` for an event that was deleted |
-| `live-publisher` | `WosWebStack-LivePublisherLogs` | `regenerated`, `debounced`, `hidden` |
+| `live-publisher` | `WosWebStack-LivePublisherLogs` | `regenerated`, `debounced`, `hidden`, `rebuild left pending`, `flush failed`. `trigger` is `kafka` for a rebuild started by events and `schedule` for one started by the one-minute schedule |
 | `publisher` | `WosWebStack-PublisherLogs` | `asset publish failed` |
 | `responder` | `WosBotStack-ResponderLogs` | `job processed`, with `outcome` `replied`, `interviewed`, `no_gaps`, `capped` or `skipped_…` |
 | `mcp` | `WosMcpStack-McpLogs` | `mcp request`, `tool failed`, `query_graph rejected` |
@@ -163,11 +163,45 @@ aws lambda invoke --function-name "$FN" /dev/stdout
 
 ### A trip page is out of date
 
-1. Read the `live-publisher` log. `debounced` means the last rebuild was under 45 seconds ago, and `hidden` means the trip was unpublished.
+1. Read the `live-publisher` log.
+
+   | Message | Meaning |
+   |---|---|
+   | `debounced` | The last rebuild was under 45 seconds ago. The trip is marked pending, and `regenerated` with `trigger: "schedule"` follows within about two minutes |
+   | `hidden` | The trip was unpublished |
+   | `rebuild left pending` | Two rebuilds of the page overlapped. The schedule rebuilds it again within about two minutes |
+   | `flush failed` | A scheduled rebuild threw; see [Scheduled rebuilds keep failing](#scheduled-rebuilds-keep-failing) |
+
 2. With no such lines, check that the graph-writer logged `processed` for the event. The live-publisher sees an event only after the graph-writer has stored it.
-3. Check `lastPublishedAt` in the ledger row `pk=TRIP#<tripId>`, `sk=PUBLISH`.
+3. Read the ledger row `pk=TRIP#<tripId>`, `sk=PUBLISH`. `lastPublishedAt` is the last rebuild, `pendingSince` is set while a rebuild is due, and `retryAt` is the earliest time of the next scheduled attempt.
 4. Allow for caching: CloudFront keeps `data.json` for 30 seconds and images for up to a year.
 5. Rebuild the page with `just publish --trip <tripId>`.
+
+### Scheduled rebuilds keep failing
+
+Every minute the schedule invokes the live-publisher, which rebuilds the pages marked pending. A run with nothing to do logs only Lambda's `REPORT` line. A rebuild that throws logs `flush failed` with `tripId`, or `page: "atlas"` for the homepage map, and the schedule tries again at doubling intervals, up to six hours apart. The published page stays as it was.
+
+1. Read `err` in the `flush failed` line. A run that ends in `Task timed out` logs no such line; the usual cause is a rebuild from the S3 archive while the graph does not answer.
+2. Read the marker: the ledger row `pk=TRIP#<tripId>` or `pk=ATLAS`, with `sk=PUBLISH`. `pendingSince` is when the page fell behind, and `retryAt` is the earliest next attempt.
+3. Fix the cause. `/v1/health` shows whether the graph is reachable.
+4. Rebuild the page now with `just publish --trip <tripId>`, or `just publish --atlas` for the homepage map. The next scheduled attempt rewrites the same files and clears the mark.
+
+To have the schedule try again within a minute, remove `retryAt` from the marker. To give up on a page that cannot be rebuilt, remove the mark:
+
+```bash
+aws dynamodb update-item --table-name "$WOS_LEDGER_TABLE" \
+  --key '{"pk":{"S":"TRIP#<tripId>"},"sk":{"S":"PUBLISH"}}' \
+  --update-expression 'REMOVE pendingSince, retryAt, gsi1pk, gsi1sk'
+```
+
+To run the schedule's work by hand:
+
+```bash
+FN=$(aws lambda list-functions \
+  --query "Functions[?starts_with(FunctionName,'WosWebStack-LivePublisherFn')].FunctionName" --output text)
+aws lambda invoke --function-name "$FN" --cli-binary-format raw-in-base64-out \
+  --payload '{"wos":"flush-pending"}' /dev/stdout
+```
 
 ### Stays or live statistics are missing
 
