@@ -15,8 +15,8 @@
  *
  * Env: WOS_WEB_BUCKET, WOS_ASSETS_BUCKET, WOS_ZONES_TABLE (required);
  * WOS_GRAPH_URI/USER/PASSWORD or WOS_NEPTUNE_ENDPOINT (graph source);
- * WOS_ARCHIVE_BUCKET (fallback source); WOS_LEDGER_TABLE (hidden trips,
- * edits and deletes; optional); WOS_WEB_URL (pretty URL printing).
+ * WOS_ARCHIVE_BUCKET (fallback source); WOS_LEDGER_TABLE (hidden and held
+ * trips, edits and deletes; optional); WOS_WEB_URL (pretty URL printing).
  */
 import { S3Client } from '@aws-sdk/client-s3'
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb'
@@ -46,6 +46,7 @@ import {
   publishTrip,
   rebuildAtlas,
   tripPathFor,
+  type HiddenTripResult,
   type StraySource,
   type TripLister,
   type TripSource,
@@ -79,6 +80,25 @@ export function tripUrl(tripId: string, env: Record<string, string | undefined>)
   return base
     ? `${base}/${tripPathFor(tripId)}`
     : `s3://${env.WOS_WEB_BUCKET}/${tripPathFor(tripId)} (set WOS_WEB_URL for the public URL)`
+}
+
+/** What the CLI prints when the ledger withholds the trip (UNPUBLISH plan, PRD §9.3). */
+export function withheldMessage(
+  result: Pick<HiddenTripResult, 'tripId' | 'reason' | 'deletedObjects'>,
+): string {
+  const { tripId, deletedObjects } = result
+  const removed = `Removed ${deletedObjects} residual object(s).`
+  if (result.reason === 'held') {
+    return (
+      `NOT published: ${tripId} is held until it ends, because it started with ` +
+      `"Publish while live" off. ${removed} trip_end publishes it; ` +
+      `POST /v1/trips/${tripId}/publish releases it now and it then publishes live.`
+    )
+  }
+  return (
+    `NOT published: ${tripId} is hidden (unpublished). ${removed} ` +
+    `Re-publish from the phone (POST /v1/trips/${tripId}/publish) to un-hide.`
+  )
 }
 
 /** The atlas homepage URL — the site root renders it (PRD §9.7). */
@@ -184,11 +204,7 @@ export async function publish(argv: string[]): Promise<void> {
       log,
     })
     if (result.status === 'hidden') {
-      console.log(
-        `NOT published: ${result.tripId} is hidden (unpublished). ` +
-          `Removed ${result.deletedObjects} residual object(s). ` +
-          `Re-publish from the phone (POST /v1/trips/${result.tripId}/publish) to un-hide.`,
-      )
+      console.log(withheldMessage(result))
       return
     }
     console.log(
