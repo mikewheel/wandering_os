@@ -1,11 +1,14 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DynamoDBDocumentClient, PutCommand } from '@aws-sdk/lib-dynamodb'
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb'
+import { GetWebIdentityTokenCommand, STSClient } from '@aws-sdk/client-sts'
+import { WorkloadIdentityError } from '@anthropic-ai/sdk/lib/credentials/types'
 import { mockClient } from 'aws-sdk-client-mock'
 import { newSeq, type Envelope } from '@wos/shared'
 import { createReplyEmitter } from '../src/emit.js'
-import { createResponderHandler } from '../src/handler.js'
+import { createResponderHandler, handler } from '../src/handler.js'
 import type { ResponderPorts } from '../src/respond.js'
+import { fakeAnthropic, type FakeAnthropic } from './fake-anthropic.js'
 
 const kafkaEvent = (values: string[]) => ({
   records: {
@@ -33,6 +36,9 @@ const job: Envelope = {
   meta: {},
 }
 
+/** A container whose sign-in to Anthropic is already confirmed. */
+const signedIn = () => ({ confirm: vi.fn(async () => {}), jobFailed: vi.fn() })
+
 const makePorts = () => {
   const emitted: Envelope[] = []
   const ports: ResponderPorts = {
@@ -53,22 +59,35 @@ const makePorts = () => {
 describe('responder handler (ESM consumer on wos.bot.jobs.v1)', () => {
   it('decodes the job topic envelope and emits a reply', async () => {
     const { ports, emitted } = makePorts()
-    await createResponderHandler(ports)(kafkaEvent([JSON.stringify(job)]))
+    const signIn = signedIn()
+    await createResponderHandler(ports, signIn)(kafkaEvent([JSON.stringify(job)]))
     expect(emitted).toHaveLength(1)
     expect(emitted[0]!.type).toBe('bot_reply')
     expect(emitted[0]!.meta.replyTo).toBe(job.eventId)
+    expect(signIn.jobFailed).not.toHaveBeenCalled()
   })
 
   it('throws on poison records so the ESM retries → DLT (§8.3)', async () => {
     const { ports } = makePorts()
     await expect(
-      createResponderHandler(ports)(kafkaEvent(['{"schema":9,"nope":true}'])),
+      createResponderHandler(ports, signedIn())(kafkaEvent(['{"schema":9,"nope":true}'])),
     ).rejects.toThrow()
+  })
+
+  it('hands the error of a failed job to the sign-in gate, then throws it', async () => {
+    const { ports, emitted } = makePorts()
+    const failure = new Error('token renewal refused')
+    vi.mocked(ports.provider.reply).mockRejectedValueOnce(failure)
+    const signIn = signedIn()
+
+    await expect(createResponderHandler(ports, signIn)(kafkaEvent([JSON.stringify(job)]))).rejects.toBe(failure)
+    expect(signIn.jobFailed).toHaveBeenCalledExactlyOnceWith(failure)
+    expect(emitted).toHaveLength(0)
   })
 
   it('duplicate delivery yields byte-identical reply envelopes modulo createdAt (produce dedupes on eventId)', async () => {
     const { ports, emitted } = makePorts()
-    const handler = createResponderHandler(ports)
+    const handler = createResponderHandler(ports, signedIn())
     await handler(kafkaEvent([JSON.stringify(job)]))
     await handler(kafkaEvent([JSON.stringify(job)]))
     expect(emitted).toHaveLength(2)
@@ -102,7 +121,7 @@ describe('responder handler (ESM consumer on wos.bot.jobs.v1)', () => {
       { produceUrl: 'https://api.example/v1/produce', ownerToken: 't', inboxTable: 'wos-inbox' },
       fetchFn as unknown as typeof fetch,
     )
-    const handler = createResponderHandler(ports)
+    const handler = createResponderHandler(ports, signedIn())
     await handler(kafkaEvent([JSON.stringify(job)]))
     await handler(kafkaEvent([JSON.stringify(job)]))
 
@@ -114,13 +133,121 @@ describe('responder handler (ESM consumer on wos.bot.jobs.v1)', () => {
     ddbMock.restore()
   })
 
+  it('confirms the sign-in before it reads the batch, and stops there when it fails', async () => {
+    const { ports, emitted } = makePorts()
+    const refused = new Error('sign-in refused')
+    const signIn = signedIn()
+    signIn.confirm.mockRejectedValue(refused)
+    const handle = createResponderHandler(ports, signIn)
+
+    await expect(handle(kafkaEvent([JSON.stringify(job)]))).rejects.toBe(refused)
+    // A record that cannot be parsed would throw a different error if it were read.
+    await expect(handle(kafkaEvent(['not an envelope']))).rejects.toBe(refused)
+    expect(ports.reserveDailySlot).not.toHaveBeenCalled()
+    expect(ports.provider.reply).not.toHaveBeenCalled()
+    expect(emitted).toHaveLength(0)
+  })
+
   it('a bot_reply job on the topic is skipped without touching any port (loop guard end-to-end)', async () => {
     const { ports, emitted } = makePorts()
-    await createResponderHandler(ports)(
+    await createResponderHandler(ports, signedIn())(
       kafkaEvent([JSON.stringify({ ...job, type: 'bot_reply', meta: { replyTo: 'x' } })]),
     )
     expect(emitted).toHaveLength(0)
     expect(ports.provider.reply).not.toHaveBeenCalled()
     expect(ports.reserveDailySlot).not.toHaveBeenCalled()
+  })
+})
+
+const SECRET_ARNS = [
+  'WOS_KAFKA_SECRET_ARN',
+  'WOS_GRAPH_SECRET_ARN',
+  'WOS_ORIGIN_VERIFY_SECRET_ARN',
+  'WOS_OWNER_TOKEN_SECRET_ARN',
+]
+
+/**
+ * The exported `handler` in a new container: the module is loaded again, so
+ * nothing is cached. STS, DynamoDB and api.anthropic.com are stand-ins.
+ */
+const coldStart = async (anthropic: FakeAnthropic) => {
+  for (const name of SECRET_ARNS) vi.stubEnv(name, '')
+  vi.stubEnv('AWS_REGION', 'us-east-1')
+  vi.stubEnv('ANTHROPIC_FEDERATION_RULE_ID', 'fdrl_test')
+  vi.stubEnv('ANTHROPIC_ORGANIZATION_ID', '00000000-0000-4000-8000-000000000000')
+  vi.stubEnv('ANTHROPIC_SERVICE_ACCOUNT_ID', 'svac_test')
+  vi.stubEnv('ANTHROPIC_WORKSPACE_ID', 'wrkspc_test')
+  vi.stubEnv('WOS_GRAPH_MODE', 'aura')
+  vi.stubEnv('WOS_GRAPH_URI', 'bolt://localhost:7687')
+  vi.stubEnv('WOS_INBOX_TABLE', 'wos-inbox')
+  vi.stubEnv('WOS_ZONES_TABLE', 'wos-zones')
+  vi.stubGlobal('fetch', anthropic.fetch)
+  const lines: string[] = []
+  vi.spyOn(console, 'log').mockImplementation((line: unknown) => {
+    lines.push(String(line))
+  })
+  vi.resetModules()
+  const { handler: coldHandler } = await import('../src/handler.js')
+  const named = (msg: string) =>
+    lines
+      .filter((line) => line.startsWith('{'))
+      .map((line) => JSON.parse(line) as Record<string, unknown>)
+      .filter((line) => line.msg === msg)
+  return { handler: coldHandler, named }
+}
+
+describe('the deployed entry point', () => {
+  const stsMock = mockClient(STSClient)
+  const ddbMock = mockClient(DynamoDBDocumentClient)
+
+  afterEach(() => {
+    vi.unstubAllEnvs()
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+    stsMock.reset()
+    ddbMock.reset()
+  })
+
+  it('fails at startup, before it reads a job, when the federation IDs are missing', async () => {
+    for (const name of [...SECRET_ARNS, 'ANTHROPIC_FEDERATION_RULE_ID', 'ANTHROPIC_ORGANIZATION_ID']) {
+      vi.stubEnv(name, '')
+    }
+    // A record that cannot be parsed would throw a different error if it were read.
+    await expect(handler(kafkaEvent(['not an envelope']))).rejects.toThrow(
+      /ANTHROPIC_FEDERATION_RULE_ID and ANTHROPIC_ORGANIZATION_ID must be set/,
+    )
+  })
+
+  it('confirms the sign-in on an empty batch, and touches nothing else', async () => {
+    stsMock.on(GetWebIdentityTokenCommand).resolves({ WebIdentityToken: 'jwt-1' })
+    const anthropic = fakeAnthropic()
+    const { handler: coldHandler, named } = await coldStart(anthropic)
+
+    await coldHandler({ records: {} })
+
+    expect(anthropic.requests.map((request) => `${request.method} ${request.path}`)).toEqual([
+      'POST /v1/oauth/token',
+      'GET /v1/models',
+    ])
+    expect(stsMock.commandCalls(GetWebIdentityTokenCommand)).toHaveLength(1)
+    expect(named('anthropic sign-in confirmed')).toEqual([
+      expect.objectContaining({ federationRuleId: 'fdrl_test', workspaceId: 'wrkspc_test' }),
+    ])
+    expect(ddbMock.calls()).toHaveLength(0)
+  })
+
+  it('stops a @bot job at the sign-in check, before the daily counter, when Anthropic refuses the exchange', async () => {
+    stsMock.on(GetWebIdentityTokenCommand).resolves({ WebIdentityToken: 'jwt-1' })
+    ddbMock.resolves({})
+    const anthropic = fakeAnthropic({ exchangeStatus: 401 })
+    const { handler: coldHandler, named } = await coldStart(anthropic)
+
+    await expect(coldHandler(kafkaEvent([JSON.stringify(job)]))).rejects.toBeInstanceOf(WorkloadIdentityError)
+
+    expect(named('anthropic sign-in failed')).toEqual([
+      expect.objectContaining({ step: 'token-exchange', status: 401 }),
+    ])
+    expect(ddbMock.calls()).toHaveLength(0)
+    expect(anthropic.to('/v1/messages')).toHaveLength(0)
   })
 })
