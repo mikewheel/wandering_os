@@ -101,6 +101,15 @@ describe('TripLoadError for a visitor without a token', () => {
     expect(screen.queryByRole('status')).toBeNull()
   })
 
+  it('shows nothing of owner mode but the gear on a page with no API address', () => {
+    renderScreen({ apiBase: '' })
+
+    expect(screen.getByRole('alert').textContent).toContain(FAILURE)
+    expect(buttonNames()).toEqual(['⚙'])
+    expect(screen.queryByText(/Re-publish|unpublished|API address/)).toBeNull()
+    expect(screen.queryByRole('status')).toBeNull()
+  })
+
   it('takes a token in the gear, and then offers Re-publish', () => {
     renderScreen()
     fireEvent.click(screen.getByRole('button', { name: 'Owner mode' }))
