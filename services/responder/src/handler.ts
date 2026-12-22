@@ -44,12 +44,15 @@ export function createResponderHandler(ports: ResponderPorts) {
 
 let cached: ResponderPorts | undefined
 
-// Cold-start seam: the graph/Anthropic/owner-token secret ARNs resolve here,
-// not at deploy time (resolveSecretEnv). A failed resolve leaves `cached`
-// unset so the next invocation retries instead of caching a broken container.
+// Cold-start seam: the graph and owner-token secret ARNs resolve here, not at
+// deploy time (resolveSecretEnv). A failed resolve leaves `cached` unset so the
+// next invocation retries instead of caching a broken container. The provider
+// is built first because it throws when a federation ID is missing, and
+// nothing that holds a connection exists yet at that point.
 const defaultPorts = async (): Promise<ResponderPorts> => {
   if (!cached) {
     const env = await resolveSecretEnv()
+    const provider = createAnthropicProvider(env)
     const graph = createGraphClient(graphConfigFromEnv(env))
     const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}), {
       marshallOptions: { removeUndefinedValues: true },
@@ -58,7 +61,7 @@ const defaultPorts = async (): Promise<ResponderPorts> => {
     const cap = Number(env.WOS_BOT_DAILY_CAP ?? DEFAULT_DAILY_CAP)
     cached = {
       graphRead: graph.read,
-      provider: createAnthropicProvider(env),
+      provider,
       fetchImage: createS3ImageFetcher(new S3Client({}), env.WOS_ASSETS_BUCKET ?? ''),
       reserveDailySlot: createDdbDailyCap(ddb, inboxTable, cap),
       claimCapNotice: createDdbCapNotice(ddb, inboxTable),

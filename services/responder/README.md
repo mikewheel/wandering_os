@@ -12,7 +12,7 @@ A Lambda function that answers messages starting with `@bot`. It collects the re
 |---|---|
 | Trigger | `wos.bot.jobs.v1`, consumer group `wos-responder`. The [graph-writer](../graph-writer/README.md) puts jobs there |
 | Reads | Graph database, zones table, assets bucket (the photo) |
-| Calls | Anthropic Messages API |
+| Calls | Anthropic Messages API. AWS STS, for the token it [signs in](#signing-in-to-anthropic) with |
 | Writes | `bot_reply` event through `POST /v1/produce`; inbox table |
 | On failure | The batch is retried, then its metadata goes to the SQS queue `wos-events-dlt` |
 
@@ -59,6 +59,22 @@ The reply goes to two places:
 - **`POST /v1/produce`**, with the responder's own owner token. The reply is archived, graphed and published like any other event. `meta.replyTo` holds the id of the question.
 - **The inbox table**, as an `INBOX` row that expires after 30 days. The app reads it through `GET /v1/consume`.
 
+## Signing in to Anthropic
+
+The function has no Anthropic API key. It signs in as its own IAM role through [workload identity federation](https://platform.claude.com/docs/en/manage-claude/workload-identity-federation), which the SDK runs whenever it needs an access token:
+
+1. [federation.ts](src/federation.ts) calls `sts:GetWebIdentityToken` on the STS endpoint of the function's region. AWS returns a JWT signed by the account's issuer, with the role's ARN as its subject.
+2. The SDK posts the JWT to `https://api.anthropic.com/v1/oauth/token`, with the IDs of the federation rule, the organization, the service account and the workspace.
+3. Anthropic checks the JWT against the rule and returns an access token for the service account. The rule limits the token to model requests in one workspace.
+4. The SDK sends the access token as `Authorization: Bearer` and keeps it in memory until it is about to expire.
+
+| | |
+|---|---|
+| Identity token | Audience `https://api.anthropic.com`, RS256, valid for 300 seconds. Anthropic accepts each one once, so every exchange asks STS for a new one |
+| Access token | Valid for 600 seconds, which the rule sets. A cold start or an expired token adds one STS call and one exchange to the next request |
+| Timeouts | 10 seconds for the STS call and 10 seconds for the exchange |
+| Refused exchange | Anthropic answers 401 "Authentication failed" whatever the cause. The Console lists the cause of each attempt under [Workload identity → History](https://platform.claude.com/keys/workload-identity?tab=history) |
+
 ## Duplicates and spend
 
 | Concern | Handling |
@@ -89,7 +105,10 @@ Set in [infra/lib/bot-stack.ts](../../infra/lib/bot-stack.ts).
 
 | Variable | Meaning |
 |---|---|
-| `WOS_ANTHROPIC_SECRET_ARN` | Secret with the Anthropic API key |
+| `ANTHROPIC_FEDERATION_RULE_ID` | Anthropic federation rule that admits the function's role. Required |
+| `ANTHROPIC_ORGANIZATION_ID` | Anthropic organization that owns the rule. Required |
+| `ANTHROPIC_SERVICE_ACCOUNT_ID` | Service account the rule signs the role in as |
+| `ANTHROPIC_WORKSPACE_ID` | Workspace the requests are billed to |
 | `WOS_MODEL` | Model id. Defaults to `claude-sonnet-5`; the stack leaves it unset |
 | `WOS_BOT_DAILY_CAP` | Jobs per UTC day, default 30 |
 | `WOS_PRODUCE_URL` | Full URL of `/v1/produce` |
@@ -107,4 +126,11 @@ Set in [infra/lib/bot-stack.ts](../../infra/lib/bot-stack.ts).
 npm test --workspace services/responder
 ```
 
-Everything external is mocked, including the Anthropic SDK, so the tests need no API key, AWS account or Docker. [test/provider.test.ts](test/provider.test.ts) checks the exact model request, and [test/handler.test.ts](test/handler.test.ts) checks that a repeated job leaves one inbox row.
+Everything external is replaced, so the tests need no Anthropic credential, AWS account or Docker.
+
+| Test | Checks |
+|---|---|
+| [test/provider.test.ts](test/provider.test.ts) | The exact model request and the options the client is built with, against a stub of the SDK |
+| [test/provider.wire.test.ts](test/provider.wire.test.ts) | The HTTP requests the real SDK sends for the token exchange and the model call, against the stand-in for `api.anthropic.com` in [test/fake-anthropic.ts](test/fake-anthropic.ts) |
+| [test/federation.test.ts](test/federation.test.ts) | The STS request and the timeouts |
+| [test/handler.test.ts](test/handler.test.ts) | A repeated job leaves one inbox row |

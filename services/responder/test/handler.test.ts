@@ -1,10 +1,10 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DynamoDBDocumentClient, PutCommand } from '@aws-sdk/lib-dynamodb'
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb'
 import { mockClient } from 'aws-sdk-client-mock'
 import { newSeq, type Envelope } from '@wos/shared'
 import { createReplyEmitter } from '../src/emit.js'
-import { createResponderHandler } from '../src/handler.js'
+import { createResponderHandler, handler } from '../src/handler.js'
 import type { ResponderPorts } from '../src/respond.js'
 
 const kafkaEvent = (values: string[]) => ({
@@ -122,5 +122,26 @@ describe('responder handler (ESM consumer on wos.bot.jobs.v1)', () => {
     expect(emitted).toHaveLength(0)
     expect(ports.provider.reply).not.toHaveBeenCalled()
     expect(ports.reserveDailySlot).not.toHaveBeenCalled()
+  })
+})
+
+describe('the deployed entry point', () => {
+  afterEach(() => vi.unstubAllEnvs())
+
+  it('fails at startup, before it reads a job, when the federation IDs are missing', async () => {
+    for (const name of [
+      'WOS_KAFKA_SECRET_ARN',
+      'WOS_GRAPH_SECRET_ARN',
+      'WOS_ORIGIN_VERIFY_SECRET_ARN',
+      'WOS_OWNER_TOKEN_SECRET_ARN',
+      'ANTHROPIC_FEDERATION_RULE_ID',
+      'ANTHROPIC_ORGANIZATION_ID',
+    ]) {
+      vi.stubEnv(name, '')
+    }
+    // A record that cannot be parsed would throw a different error if it were read.
+    await expect(handler(kafkaEvent(['not an envelope']))).rejects.toThrow(
+      /ANTHROPIC_FEDERATION_RULE_ID and ANTHROPIC_ORGANIZATION_ID must be set/,
+    )
   })
 })

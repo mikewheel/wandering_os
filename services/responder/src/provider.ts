@@ -1,4 +1,13 @@
 import Anthropic from '@anthropic-ai/sdk'
+import { oidcFederationProvider } from '@anthropic-ai/sdk/lib/credentials/oidc-federation'
+import { STSClient } from '@aws-sdk/client-sts'
+import {
+  ANTHROPIC_API_URL,
+  TOKEN_EXCHANGE_TIMEOUT_MS,
+  createIdentityTokenProvider,
+  federationSettingsFromEnv,
+  fetchWithTimeout,
+} from './federation.js'
 import type { ReplyImage } from './images.js'
 
 /**
@@ -21,10 +30,40 @@ export interface ReplyProvider {
   reply(request: ReplyRequest): Promise<string>
 }
 
+/** What the provider reaches the outside world through. Tests replace both. */
+export interface AnthropicProviderDeps {
+  /** Issues the AWS identity token. Defaults to an STS client in the function's region. */
+  sts?: STSClient
+  /** Carries the token exchange and the API requests. Defaults to the global `fetch`. */
+  fetch?: typeof fetch
+}
+
+/**
+ * The provider signs in through workload identity federation and holds no API
+ * key. Before the first request, and again whenever its access token has
+ * expired, the SDK asks AWS STS for a JWT that names the function's role and
+ * exchanges it at Anthropic for an access token.
+ *
+ * Throws when a required ID is missing from `env`.
+ */
 export function createAnthropicProvider(
   env: Record<string, string | undefined> = process.env,
+  deps: AnthropicProviderDeps = {},
 ): ReplyProvider {
-  const client = new Anthropic({ apiKey: env.ANTHROPIC_API_KEY })
+  const settings = federationSettingsFromEnv(env)
+  const sts = deps.sts ?? new STSClient({ region: env.AWS_REGION })
+  const client = new Anthropic({
+    // Named here so that an ANTHROPIC_BASE_URL in the environment cannot send
+    // the access token to another host than the one that issued it.
+    baseURL: ANTHROPIC_API_URL,
+    credentials: oidcFederationProvider({
+      ...settings,
+      identityTokenProvider: createIdentityTokenProvider(sts),
+      baseURL: ANTHROPIC_API_URL,
+      fetch: fetchWithTimeout(TOKEN_EXCHANGE_TIMEOUT_MS, deps.fetch),
+    }),
+    ...(deps.fetch ? { fetch: deps.fetch } : {}),
+  })
   const model = env.WOS_MODEL ?? DEFAULT_MODEL
   return {
     async reply({ system, context, image }) {
