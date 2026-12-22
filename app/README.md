@@ -24,12 +24,12 @@ each service, and every view reads them through SwiftUI's `@Environment`. During
 it to `AttachmentUploader`.
 
 [App/RootView.swift](BasicEventProducer/App/RootView.swift) then shows five tabs. Each time the app comes to the foreground, it
-resends what is due, syncs privacy zones and polls for replies.
+resends what is due, syncs privacy zones, polls for replies and asks the server about the active trip.
 
 | Tab | View | Purpose |
 | --- | --- | --- |
 | Capture | `CaptureHomeView` | Start, pause, resume or end a trip, and open a capture screen. Captures made during a trip carry its id. |
-| Outbox | `OutboxView` | Every event with its delivery status, grouped by trip, with "Send all". Edit or delete an event from its detail screen. |
+| Outbox | `OutboxView` | Every event with its delivery status, grouped by trip, with "Send all". Edit or delete an event from its detail screen. A trip deleted on another device keeps its events in one collapsed section. |
 | Inbox | `InboxView` | Replies from the trip bot |
 | Blog | `BlogView` | The published trip page in a web view, with videos playing inside the page |
 | Settings | `SettingsView` | Endpoints, token, upload and tracking options, live mode, privacy zones |
@@ -43,7 +43,7 @@ resends what is due, syncs privacy zones and polls for replies.
 | `Core/` | Storage (`EventStore`, `BlobStore`), upload (`EventProducer`, `BackgroundUploader`, `AttachmentUploader`, `BackgroundTime`, `EnvelopeBuilder`, `BatchPolicy`, `ResendPolicy`, `RetryPolicy`, `ConnectivityMonitor`), settings, trips, live mode, privacy-zone geometry |
 | `Features/Notes`, `Media`, `Audio`, `Bluetooth`, `Sensors`, `LLM` | One capture screen each, with the service that reads the hardware or model. `Media` also prepares videos (`VideoOptimizer`, `VideoLength`) |
 | `Features/Location` | Single fixes, continuous tracking (`LocationStreamEngine`), tracking profiles, the "Include Location" option on other captures |
-| `Features/Trips` | Start, pause, resume and end (`TripLifecycle`), and "I'm staying here" |
+| `Features/Trips` | Start, pause, resume and end (`TripLifecycle`), "I'm staying here", and the server's answer on whether a trip was released or deleted (`TripStateService`, `TripStateClient`) |
 | `Features/PrivacyZones` | Zone map, zone editor, server sync (`PrivacyZoneStore`, and the merge in `ZoneSync`) |
 | `Features/Outbox`, `Inbox`, `Blog`, `Settings` | The remaining tabs |
 
@@ -86,8 +86,8 @@ lowercase form the server and its logs use.
   | 409 `upload_missing` from produce: the uploaded file is gone | Yes, after the delay; the file is uploaded again first |
   | Any other error, or no answer | Yes, after the delay |
 
-- "Send all" sends every `pending` and `failed` event at once, including those waiting out a delay and those the server refused. The Send button
-  on an event's detail screen sends that one.
+- "Send all" sends every `pending` and `failed` event at once, including those waiting out a delay and those the server refused, but none of
+  a trip deleted on another device. The Send button on an event's detail screen sends that one.
 - A file upload continues while the app is suspended, and after iOS ends the app; iOS wakes the app when it finishes, and the event goes out.
   At launch the app marks every event that was sending as failed, and an event whose upload is still running shows as sending again at the
   upload's next progress report. Force-quitting the app cancels the upload, and the next launch starts it again from the first byte. A failed
@@ -120,7 +120,8 @@ the event being changed.
 - Text can be edited on notes, locations, photos, videos, voice memos, trip names and trip summaries.
 - Every type can be deleted except a trip's start and end.
 - Edits and deletions change the published page and the AI tools. The S3 archive keeps the original.
-- Unsent ones are listed under "Edits and deletions" at the top of the Outbox. Discarding one there cancels it.
+- Unsent ones are listed under "Edits and deletions" at the top of the Outbox, except those of a trip deleted on another device, which
+  sit with its events. Discarding one there cancels it.
 - Deleting a tracking session sends one `event_delete` per fix, in batches of 20.
 
 [EventRevisions.swift](BasicEventProducer/Models/EventRevisions.swift) holds these rules and mirrors
@@ -160,6 +161,35 @@ marker carries is accurate to 100 m, so a vaguer fix in hand counts as no fix:
   capture with "Include Location" or "I'm staying here" takes over the request meanwhile (`LocationService` serves one request at a time).
 - "I'm staying here" asks again when a marker or the End sheet takes over its request, so the lodging zone still gets its fix. When it gets
   none, an alert says that no zone was created.
+
+### A trip released or deleted on the website
+
+[TripStateService.swift](BasicEventProducer/Features/Trips/TripStateService.swift) learns from `GET …/v1/trips/<tripId>` whether the
+owner released or deleted a trip on the website.
+
+| Trip | Asked |
+| --- | --- |
+| The active trip | When the app comes to the foreground, when the Blog tab opens, and on the Blog tab's pull to refresh |
+| Each other trip with events on the phone | When the Outbox opens, once per launch |
+
+| Answer | On the phone |
+| --- | --- |
+| 200 with `holdReleasedAt` | A held active trip is released: the Blog tab opens the trip's own page, and the badge reads LIVE |
+| 200 without `holdReleasedAt` | Nothing. A held trip that the owner also hid reads `withheld: "hidden"` and stays held |
+| 410 | The trip is marked deleted, as below |
+| 404, any other answer, or no network | Nothing |
+
+For a trip marked deleted:
+
+- An active trip ends and tracking stops, as with End, but neither `trip_end` nor `trip_summary` is sent. An alert says once that the trip
+  was deleted on another device, and shows at the next launch if the app closed before it could.
+- The mark is stored with the trips in `UserDefaults` (`trips.deleted`), so it outlives a relaunch.
+- The producer sends none of the trip's unsent events, its last fixes included, and stops the uploads of its files. What went out before
+  the phone learned of the deletion is archived by the server and ignored everywhere else.
+- Edits and deletions of the trip's events change the phone only.
+- The Outbox lists the trip's events, with its unsent edits and deletions, in one collapsed "Trip deleted · N" section whose rows read
+  "Trip deleted". "Clear sent" removes all of them after a confirmation, and the event screen's Send button is off.
+- A library photo or video taken during the trip joins no trip.
 
 ### Photos and videos from the library
 
@@ -211,10 +241,11 @@ Settings → Media quality decides what a photo or video becomes before it is st
 | `POST <produce URL>`, multipart part `events` (JSON array), no file parts | During tracking, and when unsent events go out | Deliver up to 20 location fixes, edits or deletions |
 | `GET <consume URL>?cursor=<id>&limit=50` | On foreground, when the Inbox opens, 2 s after a successful send, every 120 s during a trip | Fetch bot replies |
 | `GET`, `PUT …/v1/privacy-zones` | At launch, on foreground, when the network returns, and after each zone edit | Sync privacy zones |
+| `GET …/v1/trips/<tripId>` | On foreground, when the Blog tab opens or refreshes, and once per launch for each other trip in the Outbox | Learn whether the owner released or deleted the trip on the website |
 | `GET`, `POST …/v1/live` | When Settings opens, and when the switch changes | Read, start or stop the [Flink job](../flink/README.md) |
 | `GET <blog URL>/?trip=trips/<tripId>` | Blog tab | Show the active trip, or the site home page when no trip is active or the server holds the trip's page |
 
-The privacy-zones, uploads and live URLs replace the last path segment of the produce URL; Settings has an override for the live one. Requests send
+The privacy-zones, uploads, trips and live URLs replace the last path segment of the produce URL; Settings has an override for the live one. Requests send
 the token as `Authorization: Bearer <token>`, except the PUT to S3, which the link's signature authorizes, and the Blog page, which receives it as
 `?token=` and opens in owner mode.
 
@@ -288,8 +319,8 @@ server, and while no server is set, every decoy zone counts as one the server ma
 | Publish while live | on | Read when a trip starts, so a change applies to the next trip. Off, the trip's `trip_start` carries `meta.publishWhileLive: false`, and the server keeps the trip's page, its homepage entry and its place in the trip list off the site until the trip ends |
 | Tracking profile | Stroll | Minimum spacing between fixes: Stroll 12 m, Transit 100 m, Precision 5 m |
 
-During a trip started with Publish while live off, the Blog tab opens the home page and its badge reads HELD. The app does not learn of a
-release through `POST /v1/trips/{tripId}/publish`, so the tab stays on the home page until the trip ends.
+During a trip started with Publish while live off, the Blog tab opens the home page and its badge reads HELD, until the trip ends or the
+server reports that the owner released it on the website.
 
 Events live in SwiftData. Attachments are files in `Application Support/Blobs`, and the latest 500 bot replies are in
 `Application Support/inbox.json`. Settings, trips and zones are in `UserDefaults`.
@@ -337,6 +368,7 @@ runtimes or none.
 | Library photos and videos | `MediaOriginTests`, `LibraryCapturePlanTests` |
 | Video preparation and length, voice-note length | `VideoOptimizerTests` (re-encodes a clip it writes with an iPhone's metadata), `VideoLengthTests`, `AudioRecorderTests` |
 | Trips, tabs, live mode | `TripManagerTests`, `TripPauseTests`, `TripLifecycleTests`, `PublishWhileLiveTests`, `OutboxSectioningTests`, `EventDetailTests`, `InboxReadStateTests`, `BlogURLTests`, `BlogWebViewTests`, `LiveModeTests` |
+| Trips released or deleted on the website | `TripStateTests` (`TripStateClientTests`, `TripStateServiceTests`) |
 | AI prompts | `ModelChoiceTests`, `ReasoningEffortTests`, `AppSettingsLLMTests` |
 
 ### Without AWS
@@ -350,8 +382,8 @@ ipconfig getifaddr en0         # the Mac's address
 
 Set the produce URL to `http://<address>:8080/produce`. The app derives `/uploads` from it, and the mock hands out links that point back at
 itself, stores PUT files under `./received_blobs/uploads/`, and answers 409 `upload_missing` to an event that names a file it never received
-([tools/README.md](../tools/README.md#mock-server)). The mock handles uploads only: privacy-zone syncs fail against it, and the phone keeps its
-zones.
+([tools/README.md](../tools/README.md#mock-server)). The mock handles uploads only: privacy-zone syncs and trip checks fail against it, and
+the phone keeps its zones and trips as they are.
 
 ## Adding a new capture type
 
