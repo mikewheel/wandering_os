@@ -81,6 +81,33 @@ describe('WosBotStack: the Anthropic IDs', () => {
   })
 })
 
+describe('WosBotStack: no stored Anthropic credential', () => {
+  it('has one secret, the owner token, and no secret for Anthropic', () => {
+    const secrets = Object.keys(bot.findResources('AWS::SecretsManager::Secret'))
+    expect(secrets).toHaveLength(1)
+    expect(secrets[0]).toMatch(/^OwnerToken/)
+  })
+
+  it('gives the responder the four IDs and nothing else about Anthropic', () => {
+    expect(
+      Object.keys(responderEnv())
+        .filter((name) => /anthropic/i.test(name))
+        .sort(),
+    ).toEqual([
+      'ANTHROPIC_FEDERATION_RULE_ID',
+      'ANTHROPIC_ORGANIZATION_ID',
+      'ANTHROPIC_SERVICE_ACCOUNT_ID',
+      'ANTHROPIC_WORKSPACE_ID',
+    ])
+  })
+
+  it('outputs no Anthropic secret', () => {
+    const outputs = Object.keys(bot.toJSON().Outputs as Record<string, unknown>)
+    expect(outputs.filter((name) => /anthropic/i.test(name))).toEqual([])
+    expect(outputs).toContain('OwnerTokenSecretArn')
+  })
+})
+
 describe('WosBotStack: the role may request an identity token for Anthropic', () => {
   it('allows sts:GetWebIdentityToken for the Anthropic audience, RS256, 300 seconds at most, from this function', () => {
     bot.hasResourceProperties('AWS::IAM::Policy', {

@@ -35,24 +35,17 @@ export interface BotStackProps extends StackProps {
  * WosBotStack (PRD §5.1) — permanent, ~zero idle: one ESM consumer on
  * wos.bot.jobs.v1 (group wos-responder, §5.3) that assembles trip context
  * from the graph, calls Anthropic, and emits the bot_reply back through
- * POST /v1/produce (tenet 2) plus an inbox item. The AnthropicApiKey and
- * OwnerToken secrets created here are filled after deploy; sharp is staged
+ * POST /v1/produce (tenet 2) plus an inbox item. The responder signs in to
+ * Anthropic as its IAM role, so the stack stores no Anthropic credential.
+ * The OwnerToken secret created here is filled after deploy; sharp is staged
  * for linux-x64 by sharpLinuxBundling on any deploy host — no Docker.
  * Details: infra/docs/wos-bot-stack.md.
  */
 export class BotStack extends Stack {
-  readonly anthropicSecret: secretsmanager.Secret
   readonly ownerTokenSecret: secretsmanager.Secret
 
   constructor(scope: Construct, id: string, props: BotStackProps) {
     super(scope, id, props)
-
-    // Placeholder value — overwrite with the real key after deploy (§16.8:
-    // Anthropic credentials live in Secrets Manager, never in repo/context).
-    this.anthropicSecret = new secretsmanager.Secret(this, 'AnthropicApiKey', {
-      description: 'Anthropic API key for the bot responder (fill after deploy)',
-      generateSecretString: { excludePunctuation: true },
-    })
 
     // The responder's own owner-role bearer token for POST /v1/produce —
     // events are the only write path (tenet 2). Mint via `just mint-token`,
@@ -73,15 +66,14 @@ export class BotStack extends Stack {
       WOS_INBOX_TABLE: props.core.inboxTable.tableName,
       // photo asks must SEE the image (§8.1 step 2)
       WOS_ASSETS_BUCKET: props.core.assetsBucket.bucketName,
-      // model call (§8.1 step 3) — WOS_MODEL overrides the code default
-      WOS_ANTHROPIC_SECRET_ARN: this.anthropicSecret.secretArn,
       // guards (§8.2): 30 replies/day
       WOS_BOT_DAILY_CAP: '30',
       // §7.3 applies to the prompt too: in-zone coords never reach the model
       WOS_ZONES_TABLE: props.core.zonesTable.tableName,
     }
-    // sign-in to Anthropic (§8.1 step 3): the federation rule and what it
-    // names. These are identifiers, which grant nothing.
+    // model call (§8.1 step 3) — WOS_MODEL overrides the code default. The
+    // sign-in takes the federation rule and what it names; these are
+    // identifiers, which grant nothing.
     const missingIds: string[] = []
     for (const [contextKey, variable] of ANTHROPIC_IDS) {
       const id = props.config[contextKey]
@@ -128,7 +120,6 @@ export class BotStack extends Stack {
     props.core.inboxTable.grantReadWriteData(responder.fn)
     props.core.zonesTable.grantReadData(responder.fn)
     props.core.assetsBucket.grantRead(responder.fn)
-    this.anthropicSecret.grantRead(responder.fn)
     this.ownerTokenSecret.grantRead(responder.fn)
     props.graph.graphSecret?.grantRead(responder.fn)
     if (props.config.graphMode === 'neptune') {
@@ -169,7 +160,6 @@ export class BotStack extends Stack {
     // the role, and the rule then refuses the new one until its subject is
     // updated. infra/test/bot-stack.test.ts pins the logical ID.
     new CfnOutput(this, 'ResponderRoleArn', { value: responder.fn.role!.roleArn })
-    new CfnOutput(this, 'AnthropicSecretArn', { value: this.anthropicSecret.secretArn })
     new CfnOutput(this, 'OwnerTokenSecretArn', { value: this.ownerTokenSecret.secretArn })
 
     applyStandardTags(this)

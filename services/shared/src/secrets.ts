@@ -39,14 +39,13 @@ const JSON_SECRET_ENV: Record<string, Record<string, string>> = {
 /** Raw-string secrets: ARN env var → the value var it fills. */
 const STRING_SECRET_ENV: Record<string, string> = {
   WOS_ORIGIN_VERIFY_SECRET_ARN: 'WOS_ORIGIN_VERIFY',
-  WOS_ANTHROPIC_SECRET_ARN: 'ANTHROPIC_API_KEY',
   WOS_OWNER_TOKEN_SECRET_ARN: 'WOS_OWNER_TOKEN',
 }
 
 /**
  * Materialize every WOS_*_SECRET_ARN env var into the plain value vars the
  * config-from-env readers already understand (WOS_GRAPH_URI, WOS_KAFKA_API_KEY,
- * ANTHROPIC_API_KEY, …). Inline values win — local dev and tests keep setting
+ * WOS_OWNER_TOKEN, …). Inline values win — local dev and tests keep setting
  * the value vars directly, mirroring the WOS_TOKENS override in auth. Returns
  * a copy; the input env is never mutated.
  */

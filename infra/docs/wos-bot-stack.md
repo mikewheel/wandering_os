@@ -19,13 +19,12 @@ A job delivered twice produces the same reply event id and overwrites the same i
 | Logical name | Service | Details |
 | --- | --- | --- |
 | `Responder` | [`KafkaConsumer`](wos-bus-stack.md#kafkaconsumer) | 1024 MB, 2 min, batch size 10, group `wos-responder` |
-| `AnthropicApiKey` | Secrets Manager | Created with a placeholder; `just bootstrap-secrets` fills it |
 | `OwnerToken` | Secrets Manager | The responder's own bearer token for `/v1/produce`; `just bootstrap-responder-token` fills it |
 | `MintAnthropicIdentityToken` | IAM policy on the responder's role | Lets the role request the token it signs in to Anthropic with |
 
 ## Signing in to Anthropic
 
-The responder holds no Anthropic API key. It asks AWS STS for a signed JWT that names its role, and Anthropic exchanges that JWT for a short-lived access token ([workload identity federation](https://platform.claude.com/docs/en/manage-claude/workload-identity-federation)). [services/responder](../../services/responder/README.md#signing-in-to-anthropic) describes the requests. Three things outside the function make the exchange work:
+The responder signs in as its IAM role. It asks AWS STS for a signed JWT that names the role, and Anthropic exchanges that JWT for a short-lived access token ([workload identity federation](https://platform.claude.com/docs/en/manage-claude/workload-identity-federation)). [services/responder](../../services/responder/README.md#signing-in-to-anthropic) describes the requests. Three things outside the function make the exchange work:
 
 | Where | What | Set up |
 | --- | --- | --- |
@@ -54,16 +53,15 @@ The policy is a resource of its own. The function waits for its role's default p
 | `WOS_BOT_DAILY_CAP` (`30`) | Maximum replies per day, counted in the inbox table |
 | `WOS_MODEL` | Optional. Overrides the model in [provider.ts](../../services/responder/src/provider.ts), `claude-sonnet-5`. |
 | `ANTHROPIC_FEDERATION_RULE_ID`, `ANTHROPIC_ORGANIZATION_ID`, `ANTHROPIC_SERVICE_ACCOUNT_ID`, `ANTHROPIC_WORKSPACE_ID` | The federation rule, and the organization, service account and workspace it names. They come from the `anthropic*` context keys in [cdk.json](../cdk.json) and are identifiers, which grant nothing |
-| `WOS_ANTHROPIC_SECRET_ARN`, `WOS_OWNER_TOKEN_SECRET_ARN` | ARNs of the two secrets |
+| `WOS_OWNER_TOKEN_SECRET_ARN` | ARN of the owner token secret |
 | `WOS_GRAPH_MODE`, `WOS_GRAPH_SECRET_ARN` or `WOS_NEPTUNE_ENDPOINT` | Graph connection |
 | `WOS_INBOX_TABLE`, `WOS_ASSETS_BUCKET`, `WOS_ZONES_TABLE` | Storage |
 
 ## Outputs
 
-- `AnthropicSecretArn`
 - `OwnerTokenSecretArn`
 - `ResponderRoleArn`: the role ARN that the Anthropic federation rule admits
 
 ## Permissions
 
-The responder can read and write the inbox table, read the zones table and the assets bucket, read its two secrets and the graph and Confluent secrets, send to `wos-events-dlt`, and request an identity token for Anthropic. In Neptune mode it can connect to the cluster and read.
+The responder can read and write the inbox table, read the zones table and the assets bucket, read its owner token secret and the graph and Confluent secrets, send to `wos-events-dlt`, and request an identity token for Anthropic. In Neptune mode it can connect to the cluster and read.
