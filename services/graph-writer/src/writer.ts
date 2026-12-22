@@ -35,6 +35,7 @@ import {
   recordRemovedStays,
   removeStay,
   removeStaysAround,
+  removeTrip,
 } from './revise.js'
 
 /** Where the trip's chains start and end. */
@@ -74,6 +75,8 @@ export interface TripState extends TripPointers {
   status?: 'live' | 'archived'
   /** written from a `trip_start` that holds the trip's page (PRD §9.3) */
   publishWhileLive?: false
+  /** Set by a trip_delete (shared/src/tripTombstones.ts): every later event of the trip is ignored. */
+  deletedAt?: string
 }
 
 export interface WriterLedger {
@@ -87,7 +90,10 @@ export interface WriterLedger {
    * the flag; a row that has it, and a missing row, are left as they are.
    */
   recordLocated(eventId: string, located: boolean): Promise<void>
+  /** Strongly consistent, so a trip deleted a moment ago reads as deleted. */
   getTripState(tripId: string): Promise<TripState | undefined>
+  /** The trip's tombstone: `deletedAt`, of which a repeat keeps the first, and `visibility: hidden`. */
+  recordTripDeleted(tripId: string, at: string): Promise<void>
   /**
    * SET of the fields given. Pass only what changed: the API writes the same
    * row (hide, rename, publish stamps) and must not be overwritten with a
@@ -133,10 +139,23 @@ const seqOf = (env: Envelope): string => env.seq ?? ''
  * topics in either order, so each side writes its own fact and then looks for
  * the other's: a stay is checked against the ledger's deleted fixes before it
  * is written and again after it commits.
+ *
+ * A trip_delete removes its whole trip, and every event of a deleted trip that
+ * arrives afterwards is ignored. A stay is checked against the trip's
+ * tombstone again after it commits, for the same reason, and a stay of a
+ * deleted trip removes what an earlier delivery of it stored.
  */
 export async function writeEnvelope(original: Envelope, ports: WriterPorts): Promise<WriteOutcome> {
   if (await ports.ledger.hasGraphed(original.eventId)) {
     return 'duplicate'
+  }
+
+  if (original.type === 'trip_delete') return deleteTrip(original, ports)
+  const saved = original.tripId === null ? undefined : await ports.ledger.getTripState(original.tripId)
+  if (saved?.deletedAt !== undefined) {
+    return original.type === 'stay'
+      ? dropStayOfDeletedTrip(original, original.tripId!, ports)
+      : ignore(original, ports)
   }
 
   if (isRevision(original)) {
@@ -186,7 +205,7 @@ export async function writeEnvelope(original: Envelope, ports: WriterPorts): Pro
   }
 
   const tripId = env.tripId
-  const state: TripState = (await ports.ledger.getTripState(tripId)) ?? { tripId }
+  const state: TripState = saved ?? { tripId }
   const day = localDayOf(env.createdAt, env.tzOffsetMin, state.tz)
   const fastPath =
     state.lastEventT === undefined ||
@@ -276,6 +295,10 @@ export async function writeEnvelope(original: Envelope, ports: WriterPorts): Pro
       ...tripFieldsFrom(env, state),
     })
   }
+  // A stay rides another topic, so its trip can be deleted while it is stored.
+  if (isStay && (await ports.ledger.getTripState(tripId))?.deletedAt !== undefined) {
+    return dropStayOfDeletedTrip(env, tripId, ports)
+  }
   await ports.ledger.incrementTripCount(tripId, labels[1]!)
   // Counted first, so the count stays right when a delete removes the stay in between.
   if (isStay && (await liesOverDeletedFix(env, ports))) return dropStay(env, ports)
@@ -300,6 +323,43 @@ async function dropStay(stay: Envelope, ports: WriterPorts): Promise<WriteOutcom
   await recordRemovedStays(ports, stay, removed)
   await ports.ledger.markGraphed(stay.eventId)
   return 'ignored'
+}
+
+/** An event of a deleted trip is marked graphed and left out of the graph. */
+async function ignore(env: Envelope, ports: WriterPorts): Promise<WriteOutcome> {
+  await ports.ledger.markGraphed(env.eventId)
+  return 'ignored'
+}
+
+/**
+ * Remove a whole trip (shared/src/tripTombstones.ts). The tombstone comes
+ * first, so an event of the trip handled from then on is ignored, and a crash
+ * part way leaves the rest of the removal to the redelivery.
+ */
+async function deleteTrip(env: Envelope, ports: WriterPorts): Promise<WriteOutcome> {
+  const tripId = env.tripId! // the schema requires it
+  await ports.ledger.recordTripDeleted(tripId, env.createdAt)
+  const nodes = await removeTrip(ports.graph, tripId)
+  await ports.ledger.replaceRecomputed(tripId, {})
+  ports.log?.info('trip removed', { tripId, eventId: env.eventId, nodes })
+  await ports.ledger.markGraphed(env.eventId)
+  return 'graphed'
+}
+
+/**
+ * A stay stored while its trip was being deleted. Its transaction can bring
+ * the `:Trip` node back, or keep the stay after the node is gone, so both are
+ * removed. Every later delivery of the stay runs this again, in case an
+ * earlier one stored the stay and stopped before the removal finished.
+ */
+async function dropStayOfDeletedTrip(
+  stay: Envelope,
+  tripId: string,
+  ports: WriterPorts,
+): Promise<WriteOutcome> {
+  await ports.graph.transaction((run) => removeStay(run, stay.eventId))
+  await removeTrip(ports.graph, tripId)
+  return ignore(stay, ports)
 }
 
 /** Record the capture time of a deleted event that had coordinates, then remove the stays around it. */

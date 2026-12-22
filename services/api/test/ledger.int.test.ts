@@ -10,6 +10,7 @@ import {
   envelopeSchema,
   hashToken,
   isHeld,
+  withheldReason,
   type Envelope,
 } from '@wos/shared'
 import { createProduceHandler } from '../src/produce.js'
@@ -70,12 +71,17 @@ describe.skipIf(!dockerUp)('produce ledger (DynamoDB Local)', () => {
     await container?.stop()
   })
 
+  /** Runs as the handler sends, to read what the ledger held before Kafka saw the event. */
+  let atSend: (() => Promise<void>) | undefined
   const post = async (over: Partial<Envelope> & { eventId: string }) => {
     sent = []
     const handler = createProduceHandler({
       s3: new S3Client({}),
       ddb,
-      sendEnvelopes: async (envelopes) => void sent.push(...envelopes),
+      sendEnvelopes: async (envelopes) => {
+        await atSend?.()
+        sent.push(...envelopes)
+      },
       loadTokens: async () => [{ hash: hashToken('owner'), role: 'owner' }],
       env: { assetsBucket: 'assets', ledgerTable: TABLE },
       now: () => new Date((clock += 1000)),
@@ -350,5 +356,81 @@ describe.skipIf(!dockerUp)('produce ledger (DynamoDB Local)', () => {
     await ddb.send(new PutCommand({ TableName: TABLE, Item: { pk: 'ATLAS', sk: 'PUBLISH', x: 1 } }))
     await start('t-other', 80)
     expect(await row('ATLAS', 'PUBLISH')).toMatchObject({ x: 1 })
+  })
+
+  describe('trip_delete', () => {
+    const tripDelete = (tripId: string, n: number, over: Partial<Envelope> = {}) =>
+      post({ eventId: uuid(n), type: 'trip_delete', tripId, createdAt: '2026-12-01T00:00:00.000Z', ...over })
+
+    it('hides the trip with its tombstone and clears the active pointer before Kafka', async () => {
+      await start('t-del', 110, { createdAt: '2026-11-01T00:00:00.000Z' })
+      expect(await active()).toBe('t-del')
+      let before: { state?: Record<string, unknown>; active?: unknown } = {}
+      atSend = async () => {
+        before = { state: await state('t-del'), active: await active() }
+      }
+      try {
+        expect((await tripDelete('t-del', 111)).statusCode).toBe(202)
+      } finally {
+        atSend = undefined
+      }
+      expect(before.state).toMatchObject({
+        tripId: 't-del',
+        name: 'Maine',
+        status: 'live',
+        visibility: 'hidden',
+        deletedAt: '2026-12-01T00:00:00.000Z',
+      })
+      expect(before.active).toBeUndefined()
+      expect(sent).toEqual([expect.objectContaining({ type: 'trip_delete', tripId: 't-del' })])
+    })
+
+    it('keeps the first time through a repeated post and a second trip_delete', async () => {
+      await tripDelete('t-del-twice', 112)
+      expect(parseBody(await tripDelete('t-del-twice', 112)).duplicate).toBe(true)
+      const second = await tripDelete('t-del-twice', 113, { createdAt: '2026-12-05T00:00:00.000Z' })
+      expect(parseBody(second).duplicate).toBe(false)
+      expect((await state('t-del-twice'))?.deletedAt).toBe('2026-12-01T00:00:00.000Z')
+    })
+
+    it('leaves the active pointer of another trip in place', async () => {
+      await start('t-still-active', 114, { createdAt: '2026-11-10T00:00:00.000Z' })
+      await tripDelete('t-del-other', 115)
+      expect(await active()).toBe('t-still-active')
+      await end('t-still-active', 116, { createdAt: '2026-11-11T00:00:00.000Z' })
+    })
+
+    it('accepts a trip the ledger has not seen, and a late trip_start leaves it inactive and deleted', async () => {
+      expect((await tripDelete('t-del-unseen', 117)).statusCode).toBe(202)
+      expect(await state('t-del-unseen')).toEqual({
+        pk: 'TRIP#t-del-unseen',
+        sk: 'STATE',
+        tripId: 't-del-unseen',
+        visibility: 'hidden',
+        deletedAt: '2026-12-01T00:00:00.000Z',
+      })
+      // sent with "Publish while live" off, so the produce function stores its hold too
+      const late = await start('t-del-unseen', 118, {
+        createdAt: '2026-11-20T00:00:00.000Z',
+        meta: { publishWhileLive: false },
+      })
+      expect(late.statusCode).toBe(202)
+      expect(await active()).toBeUndefined()
+      const after = await state('t-del-unseen')
+      expect(after).toMatchObject({
+        name: 'Maine',
+        publishWhileLive: false,
+        visibility: 'hidden',
+        deletedAt: '2026-12-01T00:00:00.000Z',
+      })
+      expect(withheldReason(after)).toBe('deleted')
+    })
+
+    it('still accepts and produces the events of a deleted trip', async () => {
+      await tripDelete('t-del-late', 119)
+      const result = await post({ eventId: uuid(120), tripId: 't-del-late', text: 'still capturing' })
+      expect(result.statusCode).toBe(202)
+      expect(sent).toEqual([expect.objectContaining({ eventId: uuid(120), tripId: 't-del-late' })])
+    })
   })
 })

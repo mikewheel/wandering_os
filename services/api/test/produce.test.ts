@@ -17,7 +17,14 @@ import {
   DeleteCommand,
 } from '@aws-sdk/lib-dynamodb'
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb'
-import { hashToken, isSeq, type CanonicalType, type Envelope, type TokenEntry } from '@wos/shared'
+import {
+  hashToken,
+  isSeq,
+  messageKeyFor,
+  type CanonicalType,
+  type Envelope,
+  type TokenEntry,
+} from '@wos/shared'
 import { createProduceHandler, type ProduceDeps } from '../src/produce.js'
 import { apiEvent, multipartBody, parseBody, readFixture } from './helpers.js'
 import { REQUEST_ID_HEADER, childLogger, createLogger, mintToken } from '@wos/shared'
@@ -1189,6 +1196,212 @@ describe('event_edit with a new time or place', () => {
     target('location_stream')
     const result = await send(move({}, { text: 'hello' }))
     expect(result).toMatchObject({ status: 400, error: 'a location_stream event cannot be edited' })
+  })
+})
+
+describe('trip_delete', () => {
+  const tripDelete: Envelope = {
+    schema: 1,
+    eventId: '0197d2a6-1111-4bbb-8ccc-ddddeeee0099',
+    type: 'trip_delete',
+    createdAt: '2026-07-09T10:00:00.000Z',
+    tzOffsetMin: null,
+    tripId: 'trip-9',
+    streamSessionId: null,
+    text: null,
+    meta: {},
+  }
+  const note: Envelope = {
+    ...tripDelete,
+    eventId: '0197d2a6-1111-4bbb-8ccc-ddddeeee0098',
+    type: 'note',
+    text: 'still capturing',
+  }
+  const single = (env: unknown) => multipartBody(boundary, [{ name: 'event', data: JSON.stringify(env) }])
+  const isTombstone = (input: { Key?: Record<string, unknown>; UpdateExpression?: string }) =>
+    input.Key?.pk === 'TRIP#trip-9' && (input.UpdateExpression ?? '').includes('deletedAt')
+  const tombstoneWrites = () =>
+    ddbMock.commandCalls(UpdateCommand).filter((c) => isTombstone(c.args[0].input))
+  const activeDeletes = () =>
+    ddbMock.commandCalls(DeleteCommand).filter((c) => c.args[0].input.Key?.pk === 'ACTIVE')
+
+  it('writes the tombstone with visibility hidden and clears the active trip before it reaches Kafka', async () => {
+    const { deps, sent } = makeDeps()
+    const atSend: { tombstones: number; activeDeletes: number }[] = []
+    deps.sendEnvelopes = vi.fn(async (envelopes: Envelope[]) => {
+      atSend.push({ tombstones: tombstoneWrites().length, activeDeletes: activeDeletes().length })
+      sent.push(envelopes)
+    })
+    const result = await createProduceHandler(deps)(post(single(tripDelete)))
+
+    expect(result.statusCode).toBe(202)
+    expect(parseBody(result)).toMatchObject({ eventId: tripDelete.eventId, duplicate: false })
+    expect(atSend).toEqual([{ tombstones: 1, activeDeletes: 1 }])
+    expect(tombstoneWrites()[0]!.args[0].input).toMatchObject({
+      UpdateExpression:
+        'SET tripId = :tripId, deletedAt = if_not_exists(deletedAt, :at), visibility = :hidden',
+      ExpressionAttributeValues: { ':at': '2026-07-09T10:00:00.000Z', ':hidden': 'hidden' },
+    })
+    // the pointer goes only when it names this trip
+    expect(activeDeletes()[0]!.args[0].input).toMatchObject({
+      Key: { pk: 'ACTIVE', sk: 'TRIP' },
+      ConditionExpression: 'tripId = :tripId',
+      ExpressionAttributeValues: { ':tripId': 'trip-9' },
+    })
+    // produced with the trip id as its key, on the trip's partition
+    expect(sent).toHaveLength(1)
+    expect(messageKeyFor(sent[0]![0]!)).toBe('trip-9')
+    expect(sent[0]![0]).toMatchObject({ type: 'trip_delete', tripId: 'trip-9', meta: {} })
+  })
+
+  it('leaves the active pointer of another trip in place', async () => {
+    ddbMock
+      .on(DeleteCommand, { Key: { pk: 'ACTIVE', sk: 'TRIP' } })
+      .rejects(Object.assign(new Error('The conditional request failed'), { name: 'ConditionalCheckFailedException' }))
+    const { deps, sent } = makeDeps()
+    const result = await createProduceHandler(deps)(post(single(tripDelete)))
+    expect(result.statusCode).toBe(202)
+    expect(sent).toHaveLength(1)
+  })
+
+  it('answers a repeated post as a duplicate and records the tombstone again, keeping its first time', async () => {
+    ddbMock
+      .on(PutCommand)
+      .rejects(Object.assign(new Error('The conditional request failed'), { name: 'ConditionalCheckFailedException' }))
+    ddbMock
+      .on(GetCommand, { Key: { pk: `EV#${tripDelete.eventId}`, sk: 'META' } })
+      .resolves({ Item: { status: 'produced', seq: '01J0000000000000000000000A' } })
+    const { deps, sent } = makeDeps()
+    const result = await createProduceHandler(deps)(post(single(tripDelete)))
+    expect(parseBody(result)).toMatchObject({ duplicate: true, seq: '01J0000000000000000000000A' })
+    expect(sent).toHaveLength(0)
+    expect(tombstoneWrites()).toHaveLength(1) // if_not_exists keeps the first deletedAt
+  })
+
+  it('accepts a trip_delete beside edits and deletes in a batch', async () => {
+    const edit: Envelope = {
+      ...note,
+      eventId: '0197d2a6-1111-4bbb-8ccc-ddddeeee0097',
+      type: 'event_edit',
+      text: 'fixed',
+      meta: { targetEventId: note.eventId },
+    }
+    const { deps, sent } = makeDeps()
+    const body = multipartBody(boundary, [{ name: 'events', data: JSON.stringify([edit, tripDelete]) }])
+    const result = await createProduceHandler(deps)(post(body))
+    expect(parseBody(result)).toEqual({ accepted: 2, duplicates: 0 })
+    expect(sent[0]!.map((env) => env.type)).toEqual(['event_edit', 'trip_delete'])
+    expect(tombstoneWrites()).toHaveLength(1)
+  })
+
+  it('accepts a trip the ledger has not seen', async () => {
+    const { deps, sent } = makeDeps()
+    const result = await createProduceHandler(deps)(post(single({ ...tripDelete, tripId: 'never-seen' })))
+    expect(result.statusCode).toBe(202)
+    expect(sent[0]![0]!.tripId).toBe('never-seen')
+  })
+
+  it('still accepts and produces an event that arrives for the trip afterwards', async () => {
+    ddbMock
+      .on(GetCommand, { Key: { pk: 'TRIP#trip-9', sk: 'STATE' } })
+      .resolves({ Item: { tripId: 'trip-9', deletedAt: '2026-07-09T10:00:00.000Z', visibility: 'hidden' } })
+    const { deps, sent } = makeDeps()
+    const result = await createProduceHandler(deps)(post(single(note)))
+    expect(result.statusCode).toBe(202)
+    expect(sent[0]![0]!.eventId).toBe(note.eventId)
+  })
+
+  describe('a late trip_start', () => {
+    const tripStart: Envelope = {
+      ...tripDelete,
+      eventId: '0197d2a6-1111-4bbb-8ccc-ddddeeee0001',
+      type: 'trip_start',
+      createdAt: '2026-07-04T16:00:00.000Z',
+      text: 'SF · Jul 2026',
+    }
+    const activePuts = () => ddbMock.commandCalls(PutCommand).filter((c) => c.args[0].input.Item?.pk === 'ACTIVE')
+
+    it('does not make a deleted trip active', async () => {
+      ddbMock
+        .on(UpdateCommand, { Key: { pk: 'TRIP#trip-9', sk: 'STATE' } })
+        .resolves({ Attributes: { tripId: 'trip-9', deletedAt: '2026-07-09T10:00:00.000Z' } })
+      const { deps, sent } = makeDeps()
+      const result = await createProduceHandler(deps)(post(single(tripStart)))
+      expect(result.statusCode).toBe(202)
+      expect(activePuts()).toHaveLength(0)
+      expect(sent).toHaveLength(1)
+    })
+
+    it('takes the pointer back when the trip was deleted between its two writes', async () => {
+      // the trip row had no tombstone when trip_start updated it, and has one right after
+      ddbMock.on(UpdateCommand, { Key: { pk: 'TRIP#trip-9', sk: 'STATE' } }).resolves({ Attributes: { tripId: 'trip-9' } })
+      ddbMock
+        .on(GetCommand, { Key: { pk: 'TRIP#trip-9', sk: 'STATE' } })
+        .resolves({ Item: { deletedAt: '2026-07-09T10:00:00.000Z' } })
+      const { deps } = makeDeps()
+      await createProduceHandler(deps)(post(single(tripStart)))
+      expect(activePuts()).toHaveLength(1)
+      expect(activeDeletes()[0]!.args[0].input).toMatchObject({
+        ConditionExpression: 'tripId = :tripId',
+        ExpressionAttributeValues: { ':tripId': 'trip-9' },
+      })
+    })
+
+    it('keeps the pointer of a trip that is not deleted', async () => {
+      const { deps } = makeDeps()
+      await createProduceHandler(deps)(post(single(tripStart)))
+      expect(activePuts()).toHaveLength(1)
+      expect(activeDeletes()).toHaveLength(0)
+    })
+
+    it('reads no tombstone when a newer trip holds the pointer', async () => {
+      ddbMock.on(PutCommand).callsFake((input) => {
+        if (input.Item?.pk === 'ACTIVE') {
+          throw Object.assign(new Error('The conditional request failed'), { name: 'ConditionalCheckFailedException' })
+        }
+        return {}
+      })
+      const { deps } = makeDeps()
+      expect((await createProduceHandler(deps)(post(single(tripStart)))).statusCode).toBe(202)
+      const stateReads = ddbMock.commandCalls(GetCommand).filter((c) => c.args[0].input.Key?.pk === 'TRIP#trip-9')
+      expect(stateReads).toHaveLength(0)
+      expect(activeDeletes()).toHaveLength(0)
+    })
+  })
+
+  it.each([
+    ['without a trip', { tripId: null }, /trip_delete needs tripId/],
+    ['with text', { text: 'gone' }, /trip_delete carries no text/],
+    ['with device details', { meta: { device: { model: 'iPhone' } } }, /trip_delete carries an empty meta/],
+  ])('400s a trip_delete %s and records nothing', async (_label, over, message) => {
+    const { deps, sent } = makeDeps()
+    const result = await createProduceHandler(deps)(post(single({ ...tripDelete, ...over })))
+    expect(result.statusCode).toBe(400)
+    expect(parseBody(result).error).toMatch(message)
+    expect(sent).toHaveLength(0)
+    expect(ddbMock.commandCalls(PutCommand)).toHaveLength(0)
+    expect(tombstoneWrites()).toHaveLength(0)
+  })
+
+  it('400s a trip_delete that carries a file, as a part or as an uploaded reference', async () => {
+    const { deps, sent } = makeDeps()
+    const handler = createProduceHandler(deps)
+    const withPart = multipartBody(boundary, [
+      { name: 'event', data: JSON.stringify(tripDelete) },
+      { name: 'attachment', data: Buffer.alloc(8, 1), filename: 'x.jpg', contentType: 'image/jpeg' },
+    ])
+    const withReference = single({
+      ...tripDelete,
+      attachment: { uploadKey: `uploads/${tripDelete.eventId}/attachment.jpg` },
+    })
+    for (const body of [withPart, withReference]) {
+      const result = await handler(post(body))
+      expect(result.statusCode).toBe(400)
+      expect(parseBody(result).error).toBe('trip_delete carries no attachment')
+    }
+    expect(sent).toHaveLength(0)
+    expect(s3Mock.commandCalls(PutObjectCommand)).toHaveLength(0)
+    expect(tombstoneWrites()).toHaveLength(0)
   })
 })
 

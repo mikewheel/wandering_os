@@ -155,7 +155,7 @@ describe('isRevision / revisionOf', () => {
 
 describe('which types can change', () => {
   it('protects the trip window and derived or system records from deletion', () => {
-    for (const type of ['trip_start', 'trip_end', 'stay', 'event_edit', 'event_delete'] as const) {
+    for (const type of ['trip_start', 'trip_end', 'stay', 'event_edit', 'event_delete', 'trip_delete'] as const) {
       expect(canDelete(type)).toBe(false)
     }
     for (const type of ['note', 'photo', 'location_stream', 'bot_reply', 'trip_pause'] as const) {
@@ -167,9 +167,15 @@ describe('which types can change', () => {
     for (const type of ['note', 'photo', 'audio', 'trip_start', 'trip_summary'] as const) {
       expect(canEditText(type)).toBe(true)
     }
-    for (const type of ['bot_reply', 'stay', 'trip_end', 'location_stream', 'event_edit'] as const) {
+    for (const type of ['bot_reply', 'stay', 'trip_end', 'location_stream', 'event_edit', 'trip_delete'] as const) {
       expect(canEditText(type)).toBe(false)
     }
+  })
+
+  it('treats trip_delete as its own event, not as a change to another', () => {
+    const tripDelete = event({ type: 'trip_delete', text: null })
+    expect(isRevision(tripDelete)).toBe(false)
+    expect(revisionOf(tripDelete)).toBeNull()
   })
 })
 
@@ -226,6 +232,33 @@ describe('applyRevisions (rebuilding from the archive)', () => {
     const e = edit('fixed')
     expect(applyRevisions([target, e, e])[0]!.text).toBe('fixed')
     expect(target.text).toBe('tpyo')
+  })
+
+  describe('a deleted trip', () => {
+    const tripDelete = (tripId: string) => event({ type: 'trip_delete', tripId, text: null })
+    const trip1 = [
+      event({ type: 'trip_start', text: 'Maine' }),
+      target,
+      event({ type: 'location', meta: { lat: 44.3, lon: -68.2 } }),
+      event({ type: 'trip_end', text: null }),
+    ]
+    const elsewhere = [event({ tripId: 'trip-2' }), event({ tripId: null, text: 'stray' })]
+
+    it('leaves no event of the trip and drops the trip_delete itself', () => {
+      const kept = applyRevisions([...trip1, tripDelete('trip-1'), ...elsewhere])
+      expect(kept).toEqual(elsewhere)
+    })
+
+    it('drops the trip whatever the order, including events that arrived after the delete', () => {
+      const late = event({ type: 'note', text: 'still capturing' })
+      expect(applyRevisions([tripDelete('trip-1'), ...trip1, late, ...elsewhere])).toEqual(elsewhere)
+    })
+
+    it('drops the edits and deletes of the trip and a repeated trip_delete', () => {
+      expect(
+        applyRevisions([...trip1, edit('fixed'), del(), tripDelete('trip-1'), tripDelete('trip-1')]),
+      ).toEqual([])
+    })
   })
 })
 

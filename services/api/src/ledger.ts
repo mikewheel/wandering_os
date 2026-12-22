@@ -5,13 +5,21 @@ import {
   UpdateCommand,
   type DynamoDBDocumentClient,
 } from '@aws-sdk/lib-dynamodb'
-import { geoOf, holdsPage, isImported, type CanonicalType, type Envelope } from '@wos/shared'
+import {
+  createDdbTripTombstoneStore,
+  geoOf,
+  holdsPage,
+  isImported,
+  type CanonicalType,
+  type Envelope,
+} from '@wos/shared'
 
 /**
  * DynamoDB single-table ledger (PRD §5.7):
  * - `EV#<eventId>` / `META` — idempotency + status (`received → archived/graphed → failed`),
  *   and the capture time and whether the event came with coordinates
- * - `TRIP#<tripId>` / `STATE` — trip window + writer chain pointers
+ * - `TRIP#<tripId>` / `STATE` — trip window + writer chain pointers, and the
+ *   tombstone `deletedAt` of a deleted trip (shared `createDdbTripTombstoneStore`)
  * - `ACTIVE` / `TRIP` — the active-trip pointer for legacy stamping
  * - `REV#<tripId>` / `<eventId>` — edits and deletes (shared `createDdbRevisionStore`)
  * GSI1 (gsi1pk = TRIP#…, gsi1sk = seq) orders a trip's events by receipt.
@@ -42,8 +50,9 @@ export interface Ledger {
   /** A trip's start and end as its row holds them; undefined when there is no row. */
   getTripWindow(tripId: string): Promise<TripWindow | undefined>
   /**
-   * Trip rows for trip_start, trip_end and trip_summary. Runs again on every
-   * retry, so repeats must leave whatever happened since in place.
+   * Trip rows for trip_start, trip_end, trip_summary and trip_delete. Runs
+   * again on every retry, so repeats must leave whatever happened since in
+   * place.
    */
   applyTripLifecycle(env: Envelope): Promise<void>
   /** A new trip name or summary, from an edit of the event that set it. */
@@ -62,6 +71,24 @@ export interface TripWindow {
 }
 
 export function createLedger(ddb: DynamoDBDocumentClient, table: string): Ledger {
+  const tombstones = createDdbTripTombstoneStore(ddb, table)
+
+  /** Remove the active-trip pointer when it names this trip. */
+  const clearActiveTrip = async (tripId: string): Promise<void> => {
+    try {
+      await ddb.send(
+        new DeleteCommand({
+          TableName: table,
+          Key: { pk: 'ACTIVE', sk: 'TRIP' },
+          ConditionExpression: 'tripId = :tripId',
+          ExpressionAttributeValues: { ':tripId': tripId },
+        }),
+      )
+    } catch (err) {
+      if (!(err instanceof Error && err.name === 'ConditionalCheckFailedException')) throw err
+    }
+  }
+
   return {
     async putEventIfAbsent(env, extra) {
       try {
@@ -179,7 +206,10 @@ export function createLedger(ddb: DynamoDBDocumentClient, table: string): Ledger
             ReturnValues: 'ALL_NEW',
           }),
         )
-        if (isImported(env) || Attributes?.endedAt !== undefined) return
+        // a deleted trip never becomes the active one again
+        if (isImported(env) || Attributes?.endedAt !== undefined || Attributes?.deletedAt !== undefined) {
+          return
+        }
         try {
           await ddb.send(
             new PutCommand({
@@ -197,7 +227,14 @@ export function createLedger(ddb: DynamoDBDocumentClient, table: string): Ledger
           )
         } catch (err) {
           if (!(err instanceof Error && err.name === 'ConditionalCheckFailedException')) throw err
+          return
         }
+        // A trip_delete handled between the two writes found no pointer to clear.
+        if (await tombstones.isDeleted(env.tripId)) await clearActiveTrip(env.tripId)
+      } else if (env.type === 'trip_delete') {
+        // The tombstone hides the trip from every reader before the event reaches Kafka.
+        await tombstones.record(env.tripId, env.createdAt)
+        await clearActiveTrip(env.tripId)
       } else if (env.type === 'trip_end') {
         await ddb.send(
           new UpdateCommand({

@@ -31,6 +31,8 @@ export const CANONICAL_TYPES = [
   // archived like any event, so a replay applies them again (revisions.ts).
   'event_edit',
   'event_delete',
+  // Removes a whole trip from the graph, the pages and MCP (tripTombstones.ts).
+  'trip_delete',
 ] as const
 export type CanonicalType = (typeof CANONICAL_TYPES)[number]
 
@@ -94,6 +96,19 @@ export const envelopeSchema = z.object({
   seq: z.string().regex(SEQ_RE).optional(),
   receivedAt: isoDateTime.optional(),
 }).superRefine((env, ctx) => {
+  if (env.type === 'trip_delete') {
+    // It names its trip and carries nothing else: no device context, no file.
+    if (env.tripId === null) {
+      ctx.addIssue({ code: 'custom', path: ['tripId'], message: 'trip_delete needs tripId, the trip it deletes' })
+    }
+    if (env.text !== null) {
+      ctx.addIssue({ code: 'custom', path: ['text'], message: 'trip_delete carries no text' })
+    }
+    if (Object.keys(env.meta).length > 0) {
+      ctx.addIssue({ code: 'custom', path: ['meta'], message: 'trip_delete carries an empty meta' })
+    }
+    return
+  }
   if (env.type !== 'event_edit' && env.type !== 'event_delete') return
   if (!targetEventIdSchema.safeParse(env.meta.targetEventId).success) {
     ctx.addIssue({

@@ -1,5 +1,5 @@
 import { GetCommand, UpdateCommand, type DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb'
-import { createLogger } from '@wos/shared'
+import { createDdbTripTombstoneStore, createLogger } from '@wos/shared'
 import type { RecomputedTrip, TripState, WriterLedger } from './writer.js'
 
 const log = createLogger('graph-writer')
@@ -31,6 +31,7 @@ const RECOMPUTED: readonly (keyof RecomputedTrip)[] = [
  * ADDs, so derived-topic stays can't race the events-topic pointer writes.
  */
 export function createDdbWriterLedger(ddb: DynamoDBDocumentClient, table: string): WriterLedger {
+  const tombstones = createDdbTripTombstoneStore(ddb, table)
   return {
     async hasGraphed(eventId) {
       const result = await ddb.send(
@@ -95,12 +96,18 @@ export function createDdbWriterLedger(ddb: DynamoDBDocumentClient, table: string
 
     async getTripState(tripId) {
       const result = await ddb.send(
-        new GetCommand({ TableName: table, Key: { pk: `TRIP#${tripId}`, sk: 'STATE' } }),
+        new GetCommand({
+          TableName: table,
+          Key: { pk: `TRIP#${tripId}`, sk: 'STATE' },
+          ConsistentRead: true,
+        }),
       )
       if (!result.Item) return undefined
       const { pk: _pk, sk: _sk, ...state } = result.Item
       return state as TripState
     },
+
+    recordTripDeleted: (tripId, at) => tombstones.record(tripId, at),
 
     async updateTripState(changes) {
       const { tripId, ...fields } = changes
@@ -199,6 +206,10 @@ export function createMemoryWriterLedger(): WriterLedger & {
     async getTripState(tripId) {
       const state = trips.get(tripId)
       return state ? structuredClone(state) : undefined
+    },
+    async recordTripDeleted(tripId, at) {
+      const state = trips.get(tripId) ?? { tripId }
+      trips.set(tripId, { ...state, deletedAt: state.deletedAt ?? new Date(at).toISOString() })
     },
     async updateTripState(changes) {
       const existing = trips.get(changes.tripId) ?? { tripId: changes.tripId }

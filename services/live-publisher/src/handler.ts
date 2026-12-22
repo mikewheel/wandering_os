@@ -117,10 +117,10 @@ export function depsFromEnv(
       loadZones: createDdbZoneLoader(ddb, zonesTable),
       assets: createS3AssetStore({ s3, assetsBucket, webBucket, skipExisting: true, log }),
       writer: createS3WebWriter(s3, webBucket),
-      // Takedown overlay (UNPUBLISH plan): hidden and held trips must never
-      // regenerate (even from replayed/duplicate Kafka batches) and leave the
-      // atlas — absent fields/table = visible; a failing read throws (fail
-      // closed).
+      // Takedown overlay (UNPUBLISH plan): hidden, held and deleted trips
+      // must never regenerate (even from replayed/duplicate Kafka batches) and
+      // leave the atlas — absent fields/table = visible; a failing read throws
+      // (fail closed).
       withheldReason: createDdbVisibilityLoader(ddb, ledgerTable),
       loadRevisions: createDdbRevisionStore(ddb, ledgerTable).list,
       log,

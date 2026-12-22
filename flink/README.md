@@ -30,6 +30,8 @@ Both operators leave out:
 
 Other events without a trip are grouped by device id. They can form stays and produce no stats.
 
+A `trip_delete` counts as an event without coordinates. The graph-writer ignores the stays the operators emit afterwards for the deleted trip, the live-publisher writes nothing for it, and the trip's operator state stays, as the state of every trip does.
+
 ## Output
 
 ### Stays

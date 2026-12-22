@@ -8,6 +8,7 @@ import {
   type CanonicalType,
   type Envelope,
   type EventRevision,
+  type GraphClient,
   type Place,
   type RunFn,
 } from '@wos/shared'
@@ -340,6 +341,56 @@ async function removeStayNode(run: RunFn, eventId: string): Promise<void> {
 
 const removeNode = (run: RunFn, eventId: string) =>
   run(`MATCH (e:Event {eventId:$eventId}) DETACH DELETE e`, { eventId })
+
+/**
+ * Nodes removed per transaction when a trip is deleted. Neo4j holds a
+ * transaction's changes in memory until it commits, and a long trip has tens
+ * of thousands of nodes.
+ */
+export const TRIP_REMOVAL_BATCH = 1000
+
+/**
+ * Remove a deleted trip: its events, stays and days in batches, then the
+ * `:Trip` node together with anything a concurrent write attached to it since
+ * the last batch. The node goes last, so a crash part way leaves no event
+ * without its trip, where it would read as an untripped capture. Returns the
+ * number of nodes removed.
+ */
+export async function removeTrip(graph: GraphClient, tripId: string): Promise<number> {
+  const removedBy = (rows: Record<string, unknown>[]) => Number(rows[0]?.removed ?? 0)
+  let removed = 0
+  for (;;) {
+    const batch = await graph.transaction(async (run) =>
+      removedBy(
+        await run(
+          `MATCH (:Trip {tripId:$tripId})-[:INCLUDES|COVERS]->(n)
+           WITH DISTINCT n LIMIT ${TRIP_REMOVAL_BATCH}
+           DETACH DELETE n
+           RETURN count(*) AS removed`,
+          { tripId },
+        ),
+      ),
+    )
+    removed += batch
+    if (batch < TRIP_REMOVAL_BATCH) break
+  }
+  return (
+    removed +
+    (await graph.transaction(async (run) => {
+      const attached = await run(
+        `MATCH (:Trip {tripId:$tripId})-[:INCLUDES|COVERS]->(n)
+         WITH DISTINCT n DETACH DELETE n
+         RETURN count(*) AS removed`,
+        { tripId },
+      )
+      const trip = await run(
+        `MATCH (t:Trip {tripId:$tripId}) DETACH DELETE t RETURN count(*) AS removed`,
+        { tripId },
+      )
+      return removedBy(attached) + removedBy(trip)
+    }))
+  )
+}
 
 async function rejoinSpines(run: RunFn, tripId: string, eventId: string): Promise<void> {
   for (const edge of ['NEXT', 'TRACK'] as const) {

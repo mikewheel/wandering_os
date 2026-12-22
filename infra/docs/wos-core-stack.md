@@ -11,7 +11,7 @@ Storage shared by every other stack (three S3 buckets, three DynamoDB tables, th
 | `ArchiveBucket` | S3, versioned | Every event as JSON at `events/YYYY/MM/DD/<eventId>/event.json`. `just replay` rebuilds the graph from it. | kept |
 | `AssetsBucket` | S3 | Photos, video and audio. `assets/<eventId>/attachment.<ext>` holds the attachment of an accepted event. `uploads/<eventId>/attachment.<ext>` holds a file sent through a `/v1/uploads` link until its event arrives. | kept |
 | `ArtifactsBucket` | S3 | The Flink job JAR | deleted; empty it first |
-| `LedgerTable` | DynamoDB | One row per event with its produced, archived and graphed timestamps; per-trip visibility and publish state; edits and deletes; the last dependency check | kept |
+| `LedgerTable` | DynamoDB | One row per event with its produced, archived and graphed timestamps; per-trip visibility, deletion and publish state; edits and deletes; the last dependency check | kept |
 | `InboxTable` | DynamoDB | Bot replies waiting for the phone. Rows expire after 30 days through the `ttl` attribute. | deleted |
 | `ZonesTable` | DynamoDB | Privacy zones | kept |
 | `TokensParam` | SSM parameter `/wos/tokens` | JSON list of SHA-256 token hashes with role, label and expiry | deleted |
