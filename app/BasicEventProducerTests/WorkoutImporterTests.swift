@@ -824,6 +824,22 @@ final class WorkoutImporterTests: XCTestCase {
                        "a pause of another trip leaves the first point alone")
     }
 
+    func testRoutePointsInAPauseAnOlderBuildRecordedAreDroppedAfterItsMarkersAreCleared() async {
+        trips.startTrip(named: "Kyoto", at: now.addingTimeInterval(-7_200))
+        let run = workout(startingAgo: 3_600)
+        let points = route(of: run)
+        source.routes[run.uuid] = points
+        // The trip record of an older build kept only the pause in progress; "Clear sent" then took the markers.
+        let markers = [store.create(type: .tripPause, createdAt: points[1].timestamp),
+                       store.create(type: .tripResume, createdAt: points[3].timestamp)]
+        for marker in markers { marker.status = .sent }
+        store.delete(markers)
+
+        await importWithRoutes([run])
+
+        XCTAssertEqual(routeFixes(of: run).map(\.createdAt).sorted(), [points[0], points[4]].map(\.timestamp))
+    }
+
     func testARouteReadAfterThePhonesTrackWasDeletedLeavesThatStretchOut() async {
         trips.startTrip(named: "Kyoto", at: now.addingTimeInterval(-7_200))
         let run = workout(startingAgo: 3_600)

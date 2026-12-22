@@ -101,6 +101,35 @@ final class EventStoreImportTests: XCTestCase {
                                                           DateInterval(start: start + 120, end: .distantFuture)])
     }
 
+    func testThePausesATripsMarkersRecordOutliveTheMarkers() throws {
+        let trips = fixture.trips
+        let start = Date(timeIntervalSince1970: 50_000)
+        // Markers of pauses the trip records do not hold, as an older build left them.
+        trips.startTrip(named: "Kyoto", at: start)
+        let kyotoPause = store.create(type: .tripPause, createdAt: start + 100)
+        store.create(type: .tripResume, createdAt: start + 200)
+        trips.endTrip(at: start + 1_000)
+        trips.startTrip(named: "Osaka", at: start + 2_000)
+        let osakaMarkers = [store.create(type: .tripPause, createdAt: start + 2_100),
+                            store.create(type: .tripResume, createdAt: start + 2_200)]
+        // A pause this build recorded, with its markers.
+        trips.pauseTrip(trackingWasOn: true, at: start + 2_300)
+        trips.resumeTrip(at: start + 2_400)
+        let recordedMarkers = [store.create(type: .tripPause, createdAt: start + 2_300),
+                               store.create(type: .tripResume, createdAt: start + 2_400)]
+
+        store.delete([kyotoPause])
+        store.deleteEverywhere(osakaMarkers + recordedMarkers)
+
+        let kyoto = [DateInterval(start: start + 100, end: start + 200)]
+        let osaka = [DateInterval(start: start + 2_100, end: start + 2_200), DateInterval(start: start + 2_300, end: start + 2_400)]
+        XCTAssertEqual(trips.pastTrips.first?.endedPauses, kyoto, "removed from the phone")
+        XCTAssertEqual(trips.activeTrip?.endedPauses, osaka, "deleted everywhere, the recorded pause once")
+        let relaunched = TripManager(defaults: fixture.defaults)
+        XCTAssertEqual(relaunched.pastTrips.first?.endedPauses, kyoto)
+        XCTAssertEqual(relaunched.activeTrip?.endedPauses, osaka)
+    }
+
     // MARK: The phone's own fixes
 
     func testPhoneFixTimesLeaveOutFixesAnotherDeviceRecorded() {

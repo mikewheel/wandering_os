@@ -14,7 +14,9 @@ struct TripRecord: Codable, Equatable, Identifiable {
     var resumeTracking: Bool?
     /// The pauses that have ended, oldest first. A trip stored by a version
     /// without this list knows only the pause in progress, and its pause and
-    /// resume markers on the phone record the rest (`wasPaused(at:marked:)`).
+    /// resume markers on the phone record the rest (`wasPaused(at:marked:)`)
+    /// until they leave the phone, when their pauses join this list
+    /// (`TripManager.keepMarkedPauses`).
     var endedPauses: [DateInterval]?
     /// The "Publish while live" switch as it stood when the trip started.
     /// Optional so trips stored by older versions still decode; they published live.
@@ -38,8 +40,22 @@ struct TripRecord: Codable, Equatable, Identifiable {
     /// says when it ended, also after the clock has stepped back.
     func wasPaused(at date: Date, marked: [DateInterval]) -> Bool {
         if wasPaused(at: date) { return true }
-        let recorded = Set((endedPauses ?? []).map(\.start) + [pausedAt].compactMap { $0 })
+        let recorded = recordedPauseStarts
         return marked.contains { !recorded.contains($0.start) && $0.contains(date) }
+    }
+
+    /// The starts of the pauses the record holds, the one in progress included.
+    private var recordedPauseStarts: Set<Date> {
+        Set((endedPauses ?? []).map(\.start) + [pausedAt].compactMap { $0 })
+    }
+
+    /// Adds to `endedPauses` the pauses of `marked` that the record does not
+    /// hold, by the rule `wasPaused(at:marked:)` follows.
+    fileprivate mutating func keep(markedPauses marked: [DateInterval]) {
+        let recorded = recordedPauseStarts
+        let missing = marked.filter { !recorded.contains($0.start) }
+        guard !missing.isEmpty else { return }
+        endedPauses = ((endedPauses ?? []) + missing).sorted { $0.start < $1.start }
     }
 
     /// The pauses that a trip's `trip_pause` and `trip_resume` markers
@@ -142,6 +158,17 @@ final class TripManager {
         activeTrip?.resumeTracking = nil
         persist()
         return .resumed(restartTracking: restartTracking)
+    }
+
+    /// Adds to a trip's record the pauses that `marked`, the pauses its
+    /// markers on the phone record, hold and the record lacks. `EventStore`
+    /// calls it before such markers leave the phone, so the pauses outlive them.
+    func keepMarkedPauses(_ marked: [DateInterval], ofTrip tripId: UUID) {
+        if activeTrip?.id == tripId { activeTrip?.keep(markedPauses: marked) }
+        for index in pastTrips.indices where pastTrips[index].id == tripId {
+            pastTrips[index].keep(markedPauses: marked)
+        }
+        persist()
     }
 
     // MARK: Lookup and renaming

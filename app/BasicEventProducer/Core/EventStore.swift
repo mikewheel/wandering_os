@@ -222,6 +222,16 @@ final class EventStore {
 
     private static let removedPhoneTrackKey = "events.removedPhoneTrack"
 
+    /// Writes into the trip records the pauses that the trip markers among
+    /// `events` take part in, so that the pauses outlive the markers. Runs
+    /// before they are removed.
+    private func keepPauses(of events: [Event]) {
+        let markers = events.filter { $0.type == .tripPause || $0.type == .tripResume }
+        for tripId in Set(markers.compactMap(\.tripId)) {
+            trips.keepMarkedPauses(markedPauses(ofTrip: tripId), ofTrip: tripId)
+        }
+    }
+
     /// The pauses that a trip's `trip_pause` and `trip_resume` markers on
     /// this phone record (`TripRecord.pauses(markedBy:)`).
     func markedPauses(ofTrip tripId: UUID) -> [DateInterval] {
@@ -243,6 +253,7 @@ final class EventStore {
     /// Remove the copies on this phone.
     func delete(_ events: [Event]) {
         keepPhoneTrack(of: events)
+        keepPauses(of: events)
         for event in events { remove(event) }
         save()
     }
@@ -279,6 +290,7 @@ final class EventStore {
     func deleteEverywhere(_ events: [Event]) -> [Event] {
         let deleted = events.filter(\.type.canDelete)
         keepPhoneTrack(of: deleted)
+        keepPauses(of: deleted)
         var queued: [Event] = []
         for event in deleted {
             if event.mayHaveReachedServer { queued.append(queueRevision(.eventDelete, of: event, text: nil)) }
