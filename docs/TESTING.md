@@ -139,8 +139,8 @@ The TypeScript suites sign links offline and mock S3, and the app's suite uses a
 | `tools` | Replay, publish, trace, token management, photo import, smoke test |
 | `infra/test/bundling.test.ts` | Deploys from a Mac ship Linux image libraries |
 | `infra/test/bot-stack.test.ts` | The responder's Anthropic IDs and identity-token policy, the role's logical ID that the federation rule depends on, and the bundled STS client |
-| `web` unit tests | Map, timeline and media staying in step, live updates, voice note and video players, owner mode, dialog focus, the owner's edit and delete rules against `services/shared`, owner changes shown before the public page has them |
-| `web/e2e` | Homepage, trip viewer, voice note and video players, and owner mode in Chromium, against `web/public/fixtures`: edits, deletes and inserts with a mocked API, and the page catching up with a `data.json` the test publishes. A native `alert`, `confirm` or `prompt` fails the test that opened it, and so does a request to the production site or its API, which the test browser cannot reach. |
+| `web` unit tests | Map, timeline and media staying in step, live updates, voice note and video players, owner mode, dialog focus, the owner's edit, move and delete rules against `services/shared`, trip time at the trip's UTC offset, the place picker, owner changes shown before the public page has them |
+| `web/e2e` | Homepage, trip viewer, voice note and video players, and owner mode in Chromium, against `web/public/fixtures`: edits, deletes and inserts with a mocked API, a note moved in time and a photo given a new place, and the page catching up with a `data.json` the test publishes. A native `alert`, `confirm` or `prompt` fails the test that opened it, and so does a request to the production site or its API, which the test browser cannot reach. |
 | `flink` | Stay detection and live statistics in an in-process Flink cluster, without Docker |
 | `app/BasicEventProducerTests` | Upload format, batching, uploads by link, video preparation, trips, zones, settings. [app/README.md](../app/README.md) lists the files. |
 
