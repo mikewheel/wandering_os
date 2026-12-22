@@ -27,6 +27,7 @@ struct MediaCaptureView: View {
     @State private var cameraAllowsMovies = false
     @State private var isLoading = false
     @State private var isSending = false
+    @State private var isPreparingVideo = false
     @State private var errorText: String?
 
     var body: some View {
@@ -72,15 +73,20 @@ struct MediaCaptureView: View {
                                        footer: "Attaches the place stored in this photo or video.")
             }
 
-            if settings.photoUploadOriginal, pendingImage != nil {
+            if settings.photoUploadOriginal, hasSelection {
                 Section {
-                    Label("Uploading at original quality — the server rejects attachments over 4 MB. Switch to Optimized in Settings if the send fails.",
-                          systemImage: "exclamationmark.triangle")
+                    Label(pendingImage != nil
+                          ? "Original quality: the photo is sent at full resolution, up to 50 MB."
+                          : "Original quality: the video is sent as recorded, up to 250 MB.",
+                          systemImage: "info.circle")
                         .font(.caption)
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(.secondary)
                 }
             }
         }
+        // `send()` reads the caption, the location choice and the selection
+        // before it waits for the place and the video conversion, so later edits would be lost.
+        .disabled(isSending)
         .navigationTitle("Photo / Video")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -117,7 +123,15 @@ struct MediaCaptureView: View {
                 .scaledToFit()
                 .frame(maxWidth: .infinity, maxHeight: 280)
         } else if pendingVideoURL != nil {
-            Label("Video selected", systemImage: "video.fill").foregroundStyle(.secondary)
+            if isPreparingVideo {
+                HStack(spacing: 8) {
+                    ProgressView()
+                    Text("Preparing video…")
+                }
+                .foregroundStyle(.secondary)
+            } else {
+                Label("Video selected", systemImage: "video.fill").foregroundStyle(.secondary)
+            }
         }
     }
 
@@ -141,7 +155,14 @@ struct MediaCaptureView: View {
             origin = MediaOrigin(imageData: data)
         } else if let movie = try? await item.loadTransferable(type: PickedMovie.self) {
             let found = await MediaOrigin(videoAt: movie.url)
+            let refusal = await VideoLength.refusal(forClipAt: movie.url)
             guard photoItem == item else { return }
+            if let refusal {
+                errorText = refusal
+                photoItem = nil   // so the same clip, once trimmed, counts as a new pick
+                try? FileManager.default.removeItem(at: movie.url)
+                return
+            }
             pendingVideoURL = movie.url
             pendingImage = nil
             origin = found
@@ -153,6 +174,10 @@ struct MediaCaptureView: View {
     private func send() async {
         isSending = true
         defer { isSending = false }
+        // Read before the first wait: a library pick that finishes loading
+        // meanwhile must not change what is sent.
+        let selectedImage = pendingImage
+        let selectedVideo = pendingVideoURL
         let text = caption.trimmingCharacters(in: .whitespacesAndNewlines)
         let captionOrNil = text.isEmpty ? nil : text
         let plan = libraryPlan()
@@ -166,7 +191,7 @@ struct MediaCaptureView: View {
         let createdAt = plan?.createdAt ?? Date()
         let trip: EventStore.TripStamp = plan.map { .fixed($0.trip?.id) } ?? .active
 
-        if let image = pendingImage, let jpeg = encodedJPEG(from: image) {
+        if let image = selectedImage, let jpeg = encodedJPEG(from: image) {
             var metadata: [String: JSONValue] = [
                 "width": .int(jpeg.pixelWidth),
                 "height": .int(jpeg.pixelHeight),
@@ -185,7 +210,8 @@ struct MediaCaptureView: View {
             )
             producer.submit(event)
             dismiss()
-        } else if var url = pendingVideoURL {
+        } else if let recorded = selectedVideo {
+            var url = recorded
             var metadata: [String: JSONValue] = [:]
             if let seconds = try? await AVURLAsset(url: url).load(.duration) {
                 metadata["durationSeconds"] = .double(CMTimeGetSeconds(seconds))
@@ -193,8 +219,22 @@ struct MediaCaptureView: View {
             if let geotag {
                 metadata = CaptureLocationPolicy.merged(formMetadata: metadata, locationMetadata: geotag)
             }
-            // Photos lose their metadata when they are re-encoded; videos upload as files.
-            if plan?.mustRemovePlaceFromFile == true {
+            // Photos lose their metadata when they are re-encoded. An Optimized video is
+            // re-encoded without it; an Original one loses only its place, when that must not be sent.
+            if !settings.photoUploadOriginal {
+                isPreparingVideo = true
+                defer { isPreparingVideo = false }
+                // With background time, so the conversion can end if the owner leaves the app meanwhile.
+                let source = url
+                let conversion = Task { try await VideoOptimizer.optimized(from: source) }
+                BackgroundTime.cover("Prepare video", Task { _ = await conversion.result })
+                do {
+                    url = try await conversion.value
+                } catch {
+                    errorText = VideoOptimizer.failureMessage(for: error)
+                    return
+                }
+            } else if plan?.mustRemovePlaceFromFile == true {
                 do {
                     url = try await VideoMetadata.removingPlace(from: url)
                 } catch {
@@ -202,6 +242,7 @@ struct MediaCaptureView: View {
                     return
                 }
             }
+            defer { if url != recorded { try? FileManager.default.removeItem(at: url) } }
             let event = store.create(
                 type: .video,
                 fileURL: url,

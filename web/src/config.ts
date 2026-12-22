@@ -7,7 +7,10 @@
  *                                  atlas homepage instead (PRD §9.7)
  *   ?style=<url> | ?style=osm    — map style override (default: OpenFreeMap liberty);
  *                                  also accepts an OpenFreeMap style name (?style=dark)
- *   ?api=<base>                  — produce API base for owner mode
+ *   ?api=<base>                  — produce API base for owner mode; a production
+ *                                  build takes only a path on the page's
+ *                                  origin or an address on its own API's
+ *                                  origin (see apiBaseOf)
  *   ?mcp=<url>                   — MCP endpoint shown in the footer
  *
  * plus VITE_MAP_STYLE / VITE_API_BASE / VITE_MCP_URL at build time. A
@@ -96,6 +99,47 @@ function resolveStyle(nameOrUrl: string): string {
   return nameOrUrl
 }
 
+/**
+ * Stands in for the page's origin when a relative `?api=` is resolved. The
+ * `.invalid` domain is reserved and never resolves.
+ */
+const PLACEHOLDER_ORIGIN = 'https://page.invalid'
+
+/** The origin of an absolute URL, or null for a relative one. */
+function originOf(value: string): string | null {
+  try {
+    return new URL(value).origin
+  } catch {
+    return null
+  }
+}
+
+/**
+ * The owner-mode API base: `?api=`, else the build's own. Owner requests
+ * carry the owner token, so a production build takes `?api=` only when it
+ * names a path on the page's origin, such as the end-to-end tests'
+ * `/mock-api`, or an address on the origin of the build's own API. Any other
+ * value gives an empty base, and owner requests then fail before they are
+ * sent. A development build takes any value.
+ */
+function apiBaseOf(param: string | null, env: ConfigEnv): string {
+  const buildBase = env.VITE_API_BASE ?? (env.PROD ? DEFAULT_API_BASE : '')
+  if (param === null) return buildBase
+  if (!env.PROD || param === '') return param
+  const origin = originOf(param)
+  if (origin !== null) return origin === originOf(buildBase) ? param : ''
+  try {
+    // The URL parser drops tabs and reads `\` as `/`, so a value such as
+    // `/\host` names another origin; resolving it shows which. Dot segments
+    // can also leave a path that starts with `//`, as `/.//host` does, and a
+    // request reads that path as another host.
+    const url = new URL(param, PLACEHOLDER_ORIGIN)
+    return url.origin === PLACEHOLDER_ORIGIN && !url.pathname.startsWith('//') ? url.pathname : ''
+  } catch {
+    return ''
+  }
+}
+
 export function readConfig(
   search: string,
   env: ConfigEnv = import.meta.env,
@@ -109,7 +153,7 @@ export function readConfig(
   return {
     mode: tripSelector === null ? 'atlas' : 'trip',
     styleUrl: resolveStyle(styleParam),
-    apiBase: q.get('api') ?? env.VITE_API_BASE ?? (env.PROD ? DEFAULT_API_BASE : ''),
+    apiBase: apiBaseOf(q.get('api'), env),
     mcpUrl: q.get('mcp') ?? env.VITE_MCP_URL ?? '',
     tripPath: sanitizeTripPath(tripSelector),
   }

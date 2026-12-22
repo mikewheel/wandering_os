@@ -1,17 +1,7 @@
 import { fireEvent, render, screen } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
-import type { Ev, TripMeta } from '../types'
+import type { Ev } from '../types'
 import { EventCard } from './EventCard'
-
-const TRIP: TripMeta = {
-  id: 't1',
-  name: 'Maiden Voyage',
-  startedAt: '2026-07-08T00:00:00.000Z',
-  endedAt: null,
-  summary: '',
-  status: 'live',
-  stats: { km: 1, days: 1, events: 3 },
-}
 
 const ev = (id: string, over: Partial<Ev> = {}): Ev => ({
   id,
@@ -44,9 +34,6 @@ function renderCard(activeIndex: number, events: Ev[] = EVENTS) {
       activeIndex={activeIndex}
       onNav={onNav}
       onHold={onHold}
-      trip={TRIP}
-      apiBase=""
-      ownerToken={null}
     />,
   )
   return { onNav, onHold, card: screen.getByTestId('event-card') }

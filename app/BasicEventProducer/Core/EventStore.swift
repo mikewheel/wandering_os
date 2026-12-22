@@ -18,6 +18,9 @@ final class EventStore {
     let context: ModelContext
     @ObservationIgnored private let settings: AppSettings
     @ObservationIgnored private let trips: TripManager
+    /// Called with the id of each event removed from the phone, before its
+    /// file goes. The app stops the event's upload here.
+    @ObservationIgnored var onRemove: ((UUID) -> Void)?
 
     init(context: ModelContext, settings: AppSettings, trips: TripManager) {
         self.context = context
@@ -100,7 +103,9 @@ final class EventStore {
     }
 
     /// Events stuck in `sending` from a previous process (e.g. killed mid-upload)
-    /// go back to `failed` so they retry. Safe: `eventId` is the dedupe key.
+    /// go back to `failed` so they retry. Safe: `eventId` is the dedupe key. An
+    /// event whose file is still uploading through a link turns `sending` again
+    /// at the upload's next progress report or the next attempt.
     func resetInterruptedSends() {
         let stuck = events(matching: [.sending])
         guard !stuck.isEmpty else { return }
@@ -133,6 +138,7 @@ final class EventStore {
     }
 
     private func remove(_ event: Event) {
+        onRemove?(event.id)
         if let filename = event.blobFilename { BlobStore.shared.delete(filename) }
         context.delete(event)
     }

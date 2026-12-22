@@ -1,0 +1,30 @@
+import { useEffect, useRef } from 'react'
+import { REFETCH_DELAYS_MS, type OwnerChange } from '../lib/ownerChanges'
+
+/**
+ * Fetches data.json again while owner changes wait for the public page: once
+ * at each of `REFETCH_DELAYS_MS` after the newest accepted change. A newer
+ * change starts the schedule over, and an empty list stops it. On an archived
+ * trip these are the only fetches after the first.
+ *
+ * `refetch` gets the time the fetch was planned for. Judging expiry by the
+ * later of that time and the clock makes the last fetch settle or expire
+ * every change, even when the clock lags the timer.
+ */
+export function useRefetchSchedule(
+  changes: readonly OwnerChange[],
+  refetch: (scheduledAt: number) => void,
+): void {
+  const refetchRef = useRef(refetch)
+  refetchRef.current = refetch
+  const newest = changes.reduce((latest, change) => Math.max(latest, change.acceptedAt), Number.NEGATIVE_INFINITY)
+
+  useEffect(() => {
+    if (newest === Number.NEGATIVE_INFINITY) return
+    const now = Date.now()
+    const timers = REFETCH_DELAYS_MS.map((delay) => newest + delay)
+      .filter((at) => at > now)
+      .map((at) => setTimeout(() => refetchRef.current(at), at - now))
+    return () => timers.forEach((timer) => clearTimeout(timer))
+  }, [newest])
+}

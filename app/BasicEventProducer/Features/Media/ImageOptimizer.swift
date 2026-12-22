@@ -1,7 +1,8 @@
 import UIKit
 
 /// Photo upload compression (PRD §4.4, decision D-1): long-edge 2048 px JPEG at
-/// q≈0.8 lands around 1–2 MB, comfortably under the 4 MB attachment cap.
+/// q≈0.8 lands around 1–2 MB, under the 4 MB limit for a file sent inside the
+/// produce request, so a photo goes out in one request.
 enum ImageOptimizer {
     static let maxLongEdgePixels: CGFloat = 2048
     static let jpegQuality: CGFloat = 0.8
