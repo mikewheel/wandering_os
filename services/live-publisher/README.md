@@ -151,7 +151,7 @@ npm test --workspace services/live-publisher
 | [test/atlas.test.ts](test/atlas.test.ts) | Events outside a trip |
 | [test/hidden.test.ts](test/hidden.test.ts) | Taken-down trips |
 | [test/held.test.ts](test/held.test.ts) | Trips held until they end, and batches that arrive before `trip_start` |
-| [test/revisions.test.ts](test/revisions.test.ts) | Edits and deletes, and the replies to a deleted question on a trip page and the atlas |
+| [test/revisions.test.ts](test/revisions.test.ts) | Edits and deletes, and the replies to a deleted question on a trip page and the atlas, with the delete delivered twice |
 | [test/trip-delete.test.ts](test/trip-delete.test.ts) | Deleted trips: duplicates, the takedown inside the window with the trip's voice notes and videos, later records and a pending page on a tick |
 | [test/trip-delete-graph-down.test.ts](test/trip-delete-graph-down.test.ts) | A `trip_delete` that the graph-writer forwards from a batch the graph refuses, on every retry, takes the page down. Every takedown sends CloudFront the same request, which makes one invalidation |
 | [test/stays.test.ts](test/stays.test.ts) | Stays |

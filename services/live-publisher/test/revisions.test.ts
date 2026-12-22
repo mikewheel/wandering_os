@@ -189,6 +189,22 @@ describe('edits and deletes on the live path', () => {
       expect(textsOf(world.dataWrites(TRIP).at(-1))).toEqual(['Maine', 'keep', 'gone'])
     })
 
+    it('writes identical bytes when the delete is delivered again', async () => {
+      const [question, reply] = asking(TRIP)
+      const world = fakeWorld({ store: [...seed(), question!, reply!] })
+      const handler = createLivePublisherHandler(world.deps)
+      const removal = revision(34, 'event_delete', eid(30), TRIP)
+      await world.revisions.record(removal)
+      const batch = esmEvent([{ value: removal }])
+
+      await handler(batch)
+      await handler(batch) // a delete bypasses the debounce both times
+      const writes = world.dataWrites(TRIP)
+      expect(writes).toHaveLength(2)
+      expect(textsOf(writes[0])).toEqual(['Maine', 'keep', 'gone'])
+      expect(JSON.stringify(writes[1])).toBe(JSON.stringify(writes[0]))
+    })
+
     it('takes an untripped reply off the atlas with it', async () => {
       const [question, reply] = asking(null)
       const world = fakeWorld({ store: [...seed(), question!, reply!] })
