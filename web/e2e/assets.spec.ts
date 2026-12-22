@@ -30,10 +30,17 @@ const photoResponse = (page: Page): Promise<Response> =>
 async function expectPhotoLoaded(page: Page, response: Response, path: string): Promise<void> {
   expect(new URL(response.url()).pathname).toBe(path)
   expect(response.status()).toBe(200)
-  const img = page.getByTestId('event-card').getByRole('img')
-  await expect
-    .poll(() => img.evaluate((el: HTMLImageElement) => el.naturalWidth))
-    .toBeGreaterThan(0)
+  // decode() settles once the photo has loaded and decoded, and rejects when it
+  // cannot be decoded. The test timeout bounds the wait: the map's software
+  // WebGL can hold up the page for longer than expect.poll's 5 seconds.
+  const naturalWidth = await page
+    .getByTestId('event-card')
+    .getByRole('img')
+    .evaluate(async (el: HTMLImageElement) => {
+      await el.decode()
+      return el.naturalWidth
+    })
+  expect(naturalWidth).toBeGreaterThan(0)
 }
 
 // A `?trip=` address leaves the page in a directory other than the trip's.
