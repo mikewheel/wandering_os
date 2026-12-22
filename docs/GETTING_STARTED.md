@@ -350,9 +350,9 @@ To remove the note from the graph as well, load the environment from §18.1 firs
 
 ## 11. Privacy zones
 
-A privacy zone hides a place, such as home or a hotel, from everything published. Location fixes inside one are discarded on the phone, and trip pages, MCP and `live.json` leave a gap there.
+A privacy zone hides a place, such as home or a hotel, from everything published. Location fixes inside a zone are discarded on the phone, and trip pages, MCP and `live.json` leave a gap there. A zone with a decoy point uploads its fixes once the server has had the zone for two minutes, and those surfaces show the decoy in their place.
 
-- To create a zone, open Settings → Privacy → Privacy zones and long-press the map. Tap a zone to edit its name, kind and radius.
+- To create a zone, open Settings → Privacy → Privacy zones and long-press the map. Tap a zone to edit its name, kind, boundary and decoy.
 - During a trip, "I'm staying here" creates a 400 m lodging zone around your current position.
 - Edits upload on their own. "Sync now" retries.
 

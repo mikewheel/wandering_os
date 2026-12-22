@@ -100,7 +100,7 @@ Pass `nextCursor` back to get newer items. With nothing new, `items` is empty an
 2. `PUT {"zones": [...]}` with the header `If-Match: <version>`. Quotes around the number are accepted.
 3. On `409`, the list has changed. Fetch it, merge, and try again.
 
-A `PUT` without `If-Match` always writes. Use a UUID for each zone `id`, because older app builds require one. The zone format is in [shared](../shared/README.md#privacy-zones).
+A `PUT` without `If-Match` always writes. Use a UUID for each zone `id`, because older app builds require one. The zone format is in [shared](../shared/README.md#privacy-zones). The schema checks types and ranges, and a refused list gets a `400` whose `error` names the field. The app's editor applies stricter geometry rules before it saves; the [manage-privacy-zones skill](../../.claude/skills/manage-privacy-zones/SKILL.md) lists them.
 
 ```bash
 curl -sS -X PUT https://api.travel.michaelwheeler.ai/v1/privacy-zones \

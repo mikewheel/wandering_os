@@ -423,11 +423,11 @@ A zone is a circle, an optional polygon that replaces the circle, and an optiona
 |---|---|---|---|
 | `clear` | Outside every zone | Uploaded | Shown |
 | `drop` | In a zone without `maskTo` | Location fixes are discarded. Other captures are sent without coordinates | Coordinates removed |
-| `mask` | In a zone with `maskTo` | Uploaded as captured | Moved to the decoy |
+| `mask` | In a zone with `maskTo` | Uploaded as captured once the server has had the zone for two minutes. Before then, handled as `drop` | Moved to the decoy |
 
 - `drop` wins where zones overlap, and a point on the boundary counts as inside.
 - Public surfaces use the server's current list, so a new zone also covers past trips once they are published again.
-- For a stay, public surfaces widen every zone by 250 m. The phone sends nothing from inside a zone, so a night at a hotel there would otherwise appear as a stay at its edge.
+- For a stay, public surfaces widen every zone by 250 m. The phone sends no fixes from inside a zone without a decoy, so a night at a hotel there would otherwise appear as a stay at its edge.
 
 ### Where each rule is enforced
 
