@@ -230,10 +230,11 @@ The unit tests run on a simulator and need no backend. The camera and Bluetooth 
 
 ```bash
 xcodebuild test -project app/BasicEventProducer.xcodeproj -scheme BasicEventProducer \
-  -destination 'platform=iOS Simulator,name=iPhone 17 Pro'
+  -destination 'platform=iOS Simulator,id=<simulator-id>' CODE_SIGNING_ALLOWED=NO
 ```
 
-When several simulators share a name, use `-destination 'platform=iOS Simulator,id=<udid>'` with an id from `xcrun simctl list devices available`.
+`xcrun simctl list devices available` prints simulator ids. An id names one simulator, while a name such as "iPhone 17 Pro" can match several
+runtimes or none.
 
 | Area | Files in `BasicEventProducerTests/` |
 | --- | --- |
