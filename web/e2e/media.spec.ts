@@ -38,16 +38,18 @@ function expectFile(answer: Response, path: string, contentType: string): void {
   expect(answer.headers()['content-type']).toBe(contentType)
 }
 
-/** While a player has focus, the arrow keys are the player's: the card and the link stay. */
+/** While a player has focus, the arrow keys are the player's: after each key the card, the link and the focus stay. */
 async function expectKeysStayInPlayer(page: Page, player: Locator, eventId: string): Promise<void> {
   const counter = page.getByTestId('event-counter')
   const shown = await counter.textContent()
   await player.focus()
   await expect(player).toBeFocused()
-  await page.keyboard.press('ArrowRight')
-  await page.keyboard.press('ArrowLeft')
-  await expect(counter).toHaveText(shown!)
-  await expect(page).toHaveURL(new RegExp(`#e=${eventId}$`))
+  for (const key of ['ArrowRight', 'ArrowLeft']) {
+    await page.keyboard.press(key)
+    await expect(counter, `after ${key}`).toHaveText(shown!)
+    await expect(page, `after ${key}`).toHaveURL(new RegExp(`#e=${eventId}$`))
+    await expect(player, `after ${key}`).toBeFocused()
+  }
 }
 
 test('a voice note plays from the trip folder, with its transcript', async ({ page }) => {
