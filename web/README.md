@@ -101,7 +101,7 @@ The requests are in [src/lib/owner.ts](src/lib/owner.ts). The API is on a differ
 
 The confirmations and forms are dialogs drawn by the page. The Blog tab's web view answers the browser's own `alert`, `confirm` and `prompt` without showing them, and a confirm comes back as Cancel, so the site calls none of them. [src/README.md](src/README.md#dialogs) describes the dialog components.
 
-Below 900 px and on touch screens, the gear, the controls in its panel, the buttons on the card and Re-publish on the homepage are at least 44 px high, as the dialog buttons are.
+Below 900 px and on touch screens, the gear, the controls in its panel, the buttons on the card, and the trip names and Re-publish in the homepage's list are at least 44 px high, as the dialog buttons are.
 
 ### Edits and deletes
 

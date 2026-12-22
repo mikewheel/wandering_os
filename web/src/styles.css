@@ -1166,6 +1166,21 @@ button:disabled {
   .atlas-owner button {
     min-height: 44px;
   }
+  /* The name is the row's way to the trip's page. Its underline is drawn
+     under the text, where a link's bottom border would follow the taller box. */
+  .atlas-owner-name a {
+    display: flex;
+    align-items: center;
+    min-height: 44px;
+    border-bottom: none;
+    text-decoration-line: underline;
+    text-decoration-color: rgba(62, 184, 165, 0.35);
+    text-decoration-thickness: 1px;
+    text-underline-offset: 3px;
+  }
+  .atlas-owner-name a:hover {
+    text-decoration-color: var(--start);
+  }
 }
 
 .atlas-panel-section {

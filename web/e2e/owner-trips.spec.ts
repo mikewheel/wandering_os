@@ -105,6 +105,37 @@ test('the owner sees the hidden and held trips under the map, and re-publishes o
   ])
 })
 
+test.describe('on a phone', () => {
+  test.use({ viewport: { width: 375, height: 667 } })
+
+  test('the list sits between the map and the published trips, and its links and Re-publish are 44 px high', async ({
+    page,
+  }) => {
+    await mockApi(page)
+    await page.goto('/?api=/mock-api&token=owner-secret')
+
+    const list = page.getByRole('region', { name: 'Hidden and held trips' })
+    await expect(list.getByRole('listitem')).toHaveCount(2)
+    const map = (await page.getByRole('region', { name: 'World map' }).boundingBox())!
+    const listBox = (await list.boundingBox())!
+    const panel = (await page.getByRole('complementary').boundingBox())!
+    // Boxes can end on a fraction of a pixel.
+    expect(listBox.y).toBeGreaterThanOrEqual(map.y + map.height - 1)
+    expect(panel.y).toBeGreaterThanOrEqual(listBox.y + listBox.height - 1)
+
+    for (const control of [
+      list.getByRole('link', { name: HELD.name }),
+      list.getByRole('link', { name: HIDDEN.name }),
+      ...(await list.getByRole('button', { name: 'Re-publish' }).all()),
+    ]) {
+      const box = (await control.boundingBox())!
+      expect(box.height).toBeGreaterThanOrEqual(44)
+      expect(box.x).toBeGreaterThanOrEqual(0)
+      expect(box.x + box.width).toBeLessThanOrEqual(375)
+    }
+  })
+})
+
 test('a visitor sees the owner gear, and the homepage sends the API nothing', async ({ page }) => {
   const calls = await mockApi(page)
   await page.goto('/?api=/mock-api')
