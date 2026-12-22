@@ -1,4 +1,4 @@
-import type { Logger, PrivacyZone } from '@wos/shared'
+import type { Logger, PrivacyZone, WithheldReason } from '@wos/shared'
 import {
   ATLAS_ROUTE_POINTS,
   ATLAS_STRAY_TEXT_MAX,
@@ -15,7 +15,7 @@ import { decimate, round6 } from './route.js'
 import { scrubEventCoords } from './scrub.js'
 import { TRIPS_INDEX_KEY, parseTripsIndex } from './tripsIndex.js'
 import { buildPublishedTrip, type WebWriter } from './core.js'
-import type { AssetStore } from './assets.js'
+import type { AssetStore, PublishedMediaFiles } from './assets.js'
 import {
   buildWithRevisions,
   deletedAssetKeys,
@@ -247,8 +247,8 @@ export interface AtlasStrayPorts {
 /**
  * Regenerate the strays half of atlas/data.json from the untripped events
  * (already whitelisted by the StraySource): zone-scrub every coordinate,
- * publish photo variants under atlas/assets/, keep location-less strays
- * (coords null — they surface temporally). An EMPTY strays set is a valid
+ * publish photo variants and voice notes under atlas/assets/, keep
+ * location-less strays (coords null — they surface temporally). An EMPTY strays set is a valid
  * result — unlike publishTrip, zero events is not an error here. When no
  * atlas object exists yet the create seeds the trips half from
  * trips/index.json (seedTripsFromIndex) so a first stray never publishes an
@@ -264,6 +264,15 @@ export async function publishAtlasStrays(
     encoded.set(id, asset)
     return asset
   }
+  const cleaned = new Map<string, Promise<PublishedMediaFiles | null>>()
+  const publishVoiceNote = (id: string, s3Key: string): Promise<PublishedMediaFiles | null> => {
+    const files =
+      cleaned.get(id) ??
+      ports.assets.publishMedia?.(ATLAS_ASSET_DIR, id, s3Key, 'audio') ??
+      Promise.resolve(null)
+    cleaned.set(id, files)
+    return files
+  }
   const { result: strays, revisions } = await buildWithRevisions(
     async () => (ports.loadRevisions ? ports.loadRevisions(null) : new Map()),
     async (current) => {
@@ -272,6 +281,10 @@ export async function publishAtlasStrays(
         const coords = scrubEventCoords(row.lat, row.lon, zones)
         const published =
           row.type === 'photo' && row.s3Key !== null ? await publishAsset(row.id, row.s3Key) : null
+        const files =
+          row.type === 'audio' && row.s3Key !== null
+            ? await publishVoiceNote(row.id, row.s3Key)
+            : null
         built.push({
           eventId: row.id,
           type: row.type,
@@ -280,6 +293,7 @@ export async function publishAtlasStrays(
           text: row.text === null ? null : row.text.slice(0, ATLAS_STRAY_TEXT_MAX),
           asset: published?.src ?? null,
           thumb: published?.thumb ?? null,
+          ...(files ? { media: files.media } : {}),
         })
       }
       return built
@@ -322,10 +336,11 @@ export interface AtlasRebuildPorts extends AtlasStrayPorts {
   trips: TripLister
   source: TripSource
   /**
-   * ledger TRIP#<id>/STATE visibility overlay — absent port/field = visible;
-   * a failing read throws and fails the rebuild (fail closed, see aws.ts)
+   * ledger TRIP#<id>/STATE visibility (hidden or held) — absent port/fields =
+   * visible; a failing read throws and fails the rebuild (fail closed, see
+   * aws.ts)
    */
-  isTripHidden?: (tripId: string) => Promise<boolean>
+  withheldReason?: (tripId: string) => Promise<WithheldReason | null>
 }
 
 /**
@@ -341,8 +356,8 @@ export async function rebuildAtlas(
   const zones = await ports.loadZones()
   const entries: AtlasTrip[] = []
   for (const tripId of [...new Set(await ports.trips.listTripIds())]) {
-    const hidden = ports.isTripHidden ? await ports.isTripHidden(tripId) : false
-    if (hidden) continue
+    const withheld = ports.withheldReason ? await ports.withheldReason(tripId) : null
+    if (withheld) continue
     try {
       const snapshot = reviseSnapshot(
         await ports.source.load(tripId),

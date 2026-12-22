@@ -28,8 +28,8 @@ Suites that need a missing tool are skipped, so check the skipped count before t
 
 | Tool | Suites |
 |---|---|
-| Docker | Neo4j: `services/shared`, `graph-writer`, `mcp`, `publisher`. Redpanda: `services/shared`. DynamoDB Local: `services/api`, `services/live-publisher`, `services/shared`. The first run pulls images and can take several minutes. |
-| `exiftool` (`brew install exiftool`) | `services/publisher/test/assets.exif.test.ts`, `tools/test/import-photos.exif.test.ts` |
+| Docker | Neo4j: `services/shared`, `graph-writer`, `mcp`, `publisher`. Redpanda: `services/shared`. DynamoDB Local: `services/api`, `services/live-publisher`, `services/mcp`, `services/shared`. The first run pulls images and can take several minutes. |
+| `exiftool` (`brew install exiftool`) | `services/publisher/test/assets.exif.test.ts`, `services/publisher/test/media.exif.test.ts`, `tools/test/import-photos.exif.test.ts` |
 
 To run the `graph-writer`, `mcp` and `publisher` suites against your own Neo4j, set `WOS_GRAPH_URI`, `WOS_GRAPH_USER` and `WOS_GRAPH_PASSWORD`. They write trips whose ids start with `test-` and delete them afterwards.
 
@@ -64,6 +64,7 @@ Kafka can deliver a message more than once, and EventBridge can do the same with
 | graph-writer | [handler.test.ts](../services/graph-writer/test/handler.test.ts) | Changes nothing |
 | live-publisher, Kafka batch | [duplicate.test.ts](../services/live-publisher/test/duplicate.test.ts) | Writes identical files |
 | live-publisher, scheduled tick | [schedule.test.ts](../services/live-publisher/test/schedule.test.ts) | Finds the page rebuilt, or claimed by the first delivery, and skips it |
+| live-publisher, a held trip | [held.test.ts](../services/live-publisher/test/held.test.ts) | Writes nothing while the trip is held, and identical files for `trip_end` |
 | responder | [handler.test.ts](../services/responder/test/handler.test.ts) | Sends the same reply id, which the API drops, and rewrites the same inbox row |
 | API | [produce.test.ts](../services/api/test/produce.test.ts) | Answers 202 with `duplicate: true` and sends nothing to Kafka |
 
@@ -82,8 +83,11 @@ The same suites check that an unparseable record throws, so Lambda retries it an
 | [mcp/test/scrub.test.ts](../services/mcp/test/scrub.test.ts) | Zones and device metadata are removed from query results, including coordinates returned under another name |
 | [mcp/test/cypher-guard.test.ts](../services/mcp/test/cypher-guard.test.ts) | Custom queries are read-only, with a row limit and a timeout |
 | [mcp/test/server-hidden.test.ts](../services/mcp/test/server-hidden.test.ts) | A hidden trip looks the same as one that does not exist |
+| [mcp/test/server-held.test.ts](../services/mcp/test/server-held.test.ts) | To friends and anonymous callers, a trip held until it ends looks the same as one that does not exist. The owner sees it |
+| [live-publisher/test/held.test.ts](../services/live-publisher/test/held.test.ts) | A held trip has no files and no entry in the trip list or on the homepage map until `trip_end` or a release |
 | [publisher/test/scrub.test.ts](../services/publisher/test/scrub.test.ts) | Zones apply to routes, stays and events on trip pages |
 | [publisher/test/assets.exif.test.ts](../services/publisher/test/assets.exif.test.ts) | GPS and device tags added to a photo are gone after publishing |
+| [publisher/test/media.exif.test.ts](../services/publisher/test/media.exif.test.ts) | Place, device and date tags added to a voice note or video, and an iPhone clip's timed location track, are gone after publishing, as is the GPS of cover art used as a poster |
 | [responder/test/respond.test.ts](../services/responder/test/respond.test.ts) | Coordinates inside a zone never reach the model |
 | [ZoneFilterTests.swift](../app/BasicEventProducerTests/ZoneFilterTests.swift), [PolygonZoneTests.swift](../app/BasicEventProducerTests/PolygonZoneTests.swift), [ZoneSyncTests.swift](../app/BasicEventProducerTests/ZoneSyncTests.swift) | Fixes in a zone are discarded on the phone, except in zones with a decoy the server has had for two minutes |
 | [ZoneGeometryTests.swift](../app/BasicEventProducerTests/ZoneGeometryTests.swift), [PrivacyZoneEditorTests.swift](../app/BasicEventProducerTests/PrivacyZoneEditorTests.swift), [shared/test/zones.test.ts](../services/shared/test/zones.test.ts) | The editor saves only shapes and decoys that pass the app's rules, and the server accepts the zone it writes |
@@ -114,15 +118,15 @@ These suites sign links offline and mock S3. The deployed functions take the AWS
 | Suite | Covers |
 |---|---|
 | `services/api` | Every route: `produce`, `uploads`, `consume`, `zones`, `trips`, `live` |
-| `services/mcp` | Tools, prompts, roles, rate limiting, presigned links, hidden trips |
+| `services/mcp` | Tools, prompts, roles, rate limiting, presigned links, hidden and held trips |
 | `services/publisher` | Page schema, photos, homepage map, publishing from the S3 archive when the graph is down |
-| `services/live-publisher` | 45-second debounce, scheduled rebuilds of pending pages, a tick and a batch rebuilding one page, live statistics, hidden trips |
+| `services/live-publisher` | 45-second debounce, scheduled rebuilds of pending pages, a tick and a batch rebuilding one page, live statistics, hidden trips, trips held until they end |
 | `services/responder` | Triggers, context, interview mode, the daily cap, the sign-in to Anthropic and the check that runs before a reply slot is reserved. Anthropic is a stub of the SDK or a stand-in for `api.anthropic.com`, and STS and DynamoDB are mocked. |
 | `tools` | Replay, publish, trace, token management, photo import, smoke test |
 | `infra/test/bundling.test.ts` | Deploys from a Mac ship Linux image libraries |
 | `infra/test/bot-stack.test.ts` | The responder's Anthropic IDs and identity-token policy, the role's logical ID that the federation rule depends on, and the bundled STS client |
-| `web` unit tests | Map, timeline and media staying in step, live updates, owner mode, dialog focus |
-| `web/e2e` | Homepage, trip viewer and owner mode in Chromium, against `web/public/fixtures`. A native `alert`, `confirm` or `prompt` fails the test that opened it. |
+| `web` unit tests | Map, timeline and media staying in step, live updates, voice note and video players, owner mode, dialog focus, the owner's edit and delete rules against `services/shared`, owner changes shown before the public page has them |
+| `web/e2e` | Homepage, trip viewer, voice note and video players, and owner mode in Chromium, against `web/public/fixtures`: edits, deletes and inserts with a mocked API, and the page catching up with a `data.json` the test publishes. A native `alert`, `confirm` or `prompt` fails the test that opened it. |
 | `flink` | Stay detection and live statistics in an in-process Flink cluster, without Docker |
 | `app/BasicEventProducerTests` | Upload format, batching, trips, zones, settings. [app/README.md](../app/README.md) lists the files. |
 
@@ -131,7 +135,7 @@ These suites sign links offline and mock S3. The deployed functions take the AWS
 | Scope | Minimum |
 |---|---|
 | Every package in `services/` | 80% of lines |
-| `shared/src/envelope.ts`, `graph-writer/src/labels.ts`, `mcp/src/scrub.ts`, `publisher/src/scrub.ts` | 100% of branches |
+| `shared/src/envelope.ts`, `graph-writer/src/labels.ts`, `mcp/src/scrub.ts`, `publisher/src/scrub.ts`, `publisher/src/media.ts` | 100% of branches |
 
 Each workspace sets its thresholds in `vitest.config.ts`. They apply only with the coverage flag, which CI uses:
 

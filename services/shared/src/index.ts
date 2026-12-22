@@ -25,9 +25,16 @@ export {
   isBotEvent,
   isImported,
   localDayOf,
+  holdsPage,
+  isHeld,
+  withheldReason,
+  tripStartStored,
+  TRIP_VISIBILITY_FIELDS,
   type NormalizeContext,
   type NormalizedEnvelope,
   type GeoPoint,
+  type TripVisibilityState,
+  type WithheldReason,
 } from './envelope.js'
 export {
   applyRevisions,

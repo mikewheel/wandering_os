@@ -70,7 +70,37 @@ describe('parseAtlasData (defensive — a broken atlas must never take the page 
       text: 'a stray thought',
       asset: null,
       thumb: null,
+      media: null,
     })
+  })
+
+  it('keeps the playable file of a stray voice note or video', () => {
+    const voiceNote = { kind: 'audio', src: 'assets/e-2.m4a', durationSec: 10.7 }
+    const video = { kind: 'video', src: 'assets/e-3.mp4', durationSec: 42, w: 1280, h: 720 }
+    const atlas = parseAtlasData(
+      wire({
+        strays: [
+          wireStray({ eventId: 'e-2', type: 'audio', media: voiceNote }),
+          wireStray({
+            eventId: 'e-3',
+            type: 'video',
+            asset: 'assets/e-3.jpg',
+            thumb: 'assets/e-3.thumb.jpg',
+            media: video,
+          }),
+        ],
+      }),
+    )
+    expect(atlas.strays.map((s) => s.media)).toEqual([voiceNote, video])
+    expect(atlas.strays[1]).toMatchObject({ type: 'video', thumb: 'assets/e-3.thumb.jpg' })
+  })
+
+  it('drops a malformed media and keeps the stray', () => {
+    const atlas = parseAtlasData(
+      wire({ strays: [wireStray({ type: 'audio', media: { kind: 'audio', src: 'assets/e-1.m4a' } })] }),
+    )
+    expect(atlas.strays).toHaveLength(1)
+    expect(atlas.strays[0]!.media).toBeNull()
   })
 
   it('drops malformed rows and unknown stray types, keeps the rest', () => {

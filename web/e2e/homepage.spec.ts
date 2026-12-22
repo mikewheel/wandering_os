@@ -12,11 +12,20 @@ import { expect, test } from './harness'
 const fixturesDir = join(dirname(fileURLToPath(import.meta.url)), '..', 'public', 'fixtures')
 const atlas = JSON.parse(readFileSync(join(fixturesDir, 'atlas', 'data.json'), 'utf8')) as {
   trips: { id: string; name: string; status: string }[]
-  strays: { eventId: string; type: string; coords: [number, number] | null; text: string | null }[]
+  strays: {
+    eventId: string
+    type: string
+    coords: [number, number] | null
+    text: string | null
+    thumb: string | null
+    media?: { kind: string; src: string; durationSec: number }
+  }[]
 }
 const archivedTrip = atlas.trips.find((t) => t.status === 'archived')!
 const locatedStray = atlas.strays.find((s) => s.coords !== null && s.type === 'note')!
 const locationlessStray = atlas.strays.find((s) => s.coords === null)!
+const photoStray = atlas.strays.find((s) => s.coords !== null && s.thumb !== null)!
+const voiceStray = atlas.strays.find((s) => s.media?.kind === 'audio')!
 
 test.beforeEach(async ({ page }) => {
   // The sample live trip has fixed dates; a trip silent for 6 h is not live.
@@ -109,6 +118,49 @@ test('clicking a stray opens its popup with excerpt and timestamp', async ({ pag
   await page.locator(`.atlas-stray-marker[data-type="note"]`).first().click()
   await expect(page.locator('.atlas-popup')).toBeVisible()
   await expect(page.locator('.atlas-popup')).toContainText(locatedStray.text!)
+})
+
+test("a stray photo's popup shows its thumbnail from the atlas folder", async ({ page }) => {
+  const thumbPath = `/fixtures/atlas/${photoStray.thumb}`
+  const thumb = page.waitForResponse((r) => new URL(r.url()).pathname === thumbPath)
+  await page.goto('/')
+
+  await page
+    .locator('section[aria-label="Stray captures"]')
+    .getByRole('button', { name: new RegExp(photoStray.text!.slice(0, 13)) })
+    .click()
+
+  const img = page.locator('.atlas-popup .atlas-popup-thumb')
+  await expect(img).toBeVisible()
+  const answer = await thumb
+  expect(answer.status()).toBe(200)
+  expect(answer.headers()['content-type']).toBe('image/jpeg')
+  await expect.poll(() => img.evaluate((el: HTMLImageElement) => el.naturalWidth)).toBeGreaterThan(0)
+})
+
+test('a stray voice note plays from the atlas folder', async ({ page }) => {
+  await page.goto('/')
+
+  const row = page
+    .locator('section[aria-label="Stray captures"] li')
+    .filter({ hasText: voiceStray.text! })
+  const player = row.locator('audio')
+  await expect(player).toHaveAttribute('controls', '')
+  await expect(player).toHaveAttribute('preload', 'none')
+  await expect(player).toHaveAccessibleName(/^Voice note: Voice memo from a parking garage/)
+  await expect(row).toContainText('Audio · 0:03')
+  const src = await player.evaluate((el: HTMLAudioElement) => el.src)
+  const filePath = `/fixtures/atlas/${voiceStray.media!.src}`
+  expect(new URL(src).pathname).toBe(filePath)
+
+  const file = page.waitForResponse((r) => new URL(r.url()).pathname === filePath)
+  await player.evaluate((el: HTMLAudioElement) => {
+    el.muted = true
+    void el.play().catch(() => {})
+  })
+  const answer = await file
+  expect([200, 206]).toContain(answer.status())
+  expect(answer.headers()['content-type']).toBe('audio/mp4')
 })
 
 test('hovering a trip row raises the trip card with a link through', async ({ page }) => {

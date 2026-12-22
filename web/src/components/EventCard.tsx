@@ -1,11 +1,13 @@
-import { useRef, useState, type TouchEvent } from 'react'
+import { useRef, type MouseEvent, type Ref, type TouchEvent } from 'react'
 import { typeColor, typeLabel } from '../lib/colors'
-import { formatDayTime } from '../lib/format'
+import { formatDayTime, formatDuration } from '../lib/format'
 import type { NavSource } from '../lib/brushLink'
-import type { Ev, TripMeta } from '../types'
-import { InsertComposer } from './OwnerMode'
+import { playableMedia } from '../lib/media'
+import { deleteLabel, editLabel } from '../lib/ownerRules'
+import type { Ev } from '../types'
+import { VideoBody, VoiceNoteBody } from './MediaPlayer'
 
-function CardBody({ e, events }: { e: Ev; events: readonly Ev[] }) {
+function CardBody({ e, events, onPlay }: { e: Ev; events: readonly Ev[]; onPlay?: () => void }) {
   switch (e.type) {
     case 'photo':
       return (
@@ -23,14 +25,9 @@ function CardBody({ e, events }: { e: Ev; events: readonly Ev[] }) {
     case 'note':
       return <blockquote className="card-note">{e.text}</blockquote>
     case 'audio':
-      return (
-        <div className="card-audio">
-          <span className="audio-glyph" aria-hidden="true">
-            ◉◡◠◡◠◡◉
-          </span>
-          <p className="audio-transcript">{e.text}</p>
-        </div>
-      )
+      return <VoiceNoteBody e={e} onPlay={onPlay} />
+    case 'video':
+      return <VideoBody e={e} onPlay={onPlay} />
     case 'bot_reply': {
       const asked = e.replyTo ? events.find((x) => x.id === e.replyTo) : undefined
       return (
@@ -49,29 +46,55 @@ function CardBody({ e, events }: { e: Ev; events: readonly Ev[] }) {
   }
 }
 
+/** An owner button on the card. The Viewer opens the dialog for it. */
+export type OwnerAction =
+  | { kind: 'insert'; before: Ev; after: Ev }
+  | { kind: 'edit'; eventId: string }
+  | { kind: 'delete'; eventId: string }
+
 export interface EventCardProps {
   events: readonly Ev[]
   activeIndex: number
   onNav: (index: number, source: NavSource) => void
-  trip: TripMeta
-  apiBase: string
-  ownerToken: string | null
+  /** A voice note or video on the card started playing. */
+  onHold?: () => void
+  /** Owner mode: the insert, edit and delete buttons. */
+  owner?: boolean
+  onOwnerAction?: (action: OwnerAction) => void
+  /** Events with an accepted owner change that the public page does not show yet. */
+  pendingIds?: ReadonlySet<string>
+  /** The card, which takes focus after a delete or an insert. */
+  cardRef?: Ref<HTMLElement>
+  /** The owner status line: what became of the last change. */
+  status?: string
 }
 
 /**
  * The event card pane (right / below the map): one event at a time, ‹ › nav,
  * swipe, and — in owner mode — "+ insert here" gap-fill affordances between
- * adjacent cards (PRD §9.4).
+ * adjacent cards (PRD §9.4) and the edit and delete buttons the card's type
+ * allows.
  */
-export function EventCard({ events, activeIndex, onNav, trip, apiBase, ownerToken }: EventCardProps) {
+export function EventCard({
+  events,
+  activeIndex,
+  onNav,
+  onHold,
+  owner = false,
+  onOwnerAction,
+  pendingIds,
+  cardRef,
+  status = '',
+}: EventCardProps) {
   const e = events[activeIndex]
   const touchX = useRef<number | null>(null)
-  const [insertBetween, setInsertBetween] = useState<[number, number] | null>(null)
 
   if (!e) return null
 
   const onTouchStart = (ev: TouchEvent) => {
-    touchX.current = ev.touches[0]?.clientX ?? null
+    // a drag along a player's seek bar belongs to the player
+    const onPlayer = ev.target instanceof Element && ev.target.closest('audio, video') !== null
+    touchX.current = onPlayer ? null : (ev.touches[0]?.clientX ?? null)
   }
   const onTouchEnd = (ev: TouchEvent) => {
     const startX = touchX.current
@@ -83,8 +106,16 @@ export function EventCard({ events, activeIndex, onNav, trip, apiBase, ownerToke
     onNav(activeIndex + (dx < 0 ? 1 : -1), 'card')
   }
 
-  const before = insertBetween ? events[insertBetween[0]] : undefined
-  const after = insertBetween ? events[insertBetween[1]] : undefined
+  const media = playableMedia(e.type, e.media)
+  // Safari does not focus a clicked button; the dialog returns focus to it.
+  const report = (action: OwnerAction) => (click: MouseEvent<HTMLButtonElement>) => {
+    click.currentTarget.focus()
+    onOwnerAction?.(action)
+  }
+  const previous = events[activeIndex - 1]
+  const next = events[activeIndex + 1]
+  const editText = owner ? editLabel(e.type) : null
+  const deleteText = owner ? deleteLabel(e.type) : null
 
   return (
     <div className="card-pane" onTouchStart={onTouchStart} onTouchEnd={onTouchEnd}>
@@ -112,49 +143,65 @@ export function EventCard({ events, activeIndex, onNav, trip, apiBase, ownerToke
         </button>
       </div>
 
-      {ownerToken && activeIndex > 0 && (
-        <button
-          type="button"
-          className="insert-btn"
-          onClick={() => setInsertBetween([activeIndex - 1, activeIndex])}
-        >
+      {owner && previous && (
+        <button type="button" className="insert-btn" onClick={report({ kind: 'insert', before: previous, after: e })}>
           + insert here (before this card)
         </button>
       )}
 
-      <article className="card" data-testid="event-card" data-type={e.type}>
+      <article ref={cardRef} className="card" data-testid="event-card" data-type={e.type} tabIndex={-1}>
         <header className="card-head">
           <span className="type-badge" style={{ color: typeColor(e.type) }}>
             {typeLabel(e.type)}
+            {media && <span className="card-duration"> · {formatDuration(media.durationSec)}</span>}
           </span>
           <time className="card-time" dateTime={e.t}>
             {formatDayTime(e.t)}
           </time>
         </header>
-        <CardBody e={e} events={events} />
+        <CardBody e={e} events={events} onPlay={onHold} />
         {/* card-footer slot reserved for comments (PRD §14) */}
         <footer className="card-foot" />
       </article>
 
-      {ownerToken && activeIndex < events.length - 1 && (
-        <button
-          type="button"
-          className="insert-btn"
-          onClick={() => setInsertBetween([activeIndex, activeIndex + 1])}
-        >
+      {(editText || deleteText) && (
+        // Keyed by event: a new card gets new buttons, so the focus a dialog
+        // hands back after a delete does not land on the next card's button.
+        <div key={e.id} className="owner-actions" role="group" aria-label="Owner actions">
+          {editText && (
+            <button type="button" className="owner-btn" onClick={report({ kind: 'edit', eventId: e.id })}>
+              {editText}
+            </button>
+          )}
+          {deleteText && (
+            <button
+              type="button"
+              className="owner-btn owner-btn-danger"
+              onClick={report({ kind: 'delete', eventId: e.id })}
+            >
+              {deleteText}
+            </button>
+          )}
+          {pendingIds?.has(e.id) && (
+            // The status line says this to screen readers.
+            <span className="owner-pending" aria-hidden="true">
+              updating the public page…
+            </span>
+          )}
+        </div>
+      )}
+
+      {owner && next && (
+        <button type="button" className="insert-btn" onClick={report({ kind: 'insert', before: e, after: next })}>
           + insert here (after this card)
         </button>
       )}
 
-      {insertBetween && before && after && ownerToken && (
-        <InsertComposer
-          trip={trip}
-          before={before}
-          after={after}
-          apiBase={apiBase}
-          token={ownerToken}
-          onClose={() => setInsertBetween(null)}
-        />
+      {owner && (
+        // One polite live region for the whole owner session, mounted while owner mode is on.
+        <p className="owner-status" role="status">
+          {status}
+        </p>
       )}
     </div>
   )

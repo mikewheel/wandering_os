@@ -7,6 +7,7 @@ export type EvType =
   | 'photo'
   | 'note'
   | 'audio'
+  | 'video'
   | 'workout'
   | 'bot_reply'
   | 'trip_start'
@@ -16,9 +17,9 @@ export type EvType =
   | 'trip_resume'
 
 /**
- * A photo. In data.json `src` and `thumb` are relative to the trip's
- * directory; `resolveTripAssets` (lib/media.ts) makes them absolute before a
- * component reads them.
+ * A photo, or the poster of a video. In data.json `src` and `thumb` are
+ * relative to the trip's directory; `resolveTripAssets` (lib/media.ts) makes
+ * them absolute before a component reads them.
  */
 export interface Asset {
   src: string
@@ -26,6 +27,15 @@ export interface Asset {
   w: number
   h: number
 }
+
+/**
+ * The playable file of a voice note or video. `src` is relative to the
+ * trip's directory, like `Asset.src`, until `resolveTripAssets` resolves it;
+ * `w` and `h` are a video's display size.
+ */
+export type Media =
+  | { kind: 'audio'; src: string; durationSec: number }
+  | { kind: 'video'; src: string; durationSec: number; w: number; h: number }
 
 export interface Ev {
   id: string
@@ -35,6 +45,10 @@ export interface Ev {
   coords: [number, number] | null
   asset: Asset | null
   replyTo: string | null
+  /** absent on events without a playable file, and on pages published before the key existed */
+  media?: Media
+  /** a voice note's transcript; absent when there is none */
+  transcript?: string
 }
 
 export interface Stay {
@@ -55,7 +69,7 @@ export interface TripMeta {
   name: string
   startedAt: string
   endedAt: string | null
-  summary: string
+  summary: string | null
   status: 'live' | 'archived'
   stats: TripStats
 }

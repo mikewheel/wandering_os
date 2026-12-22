@@ -156,7 +156,7 @@ Friends and anonymous visitors never receive:
 
 - coordinates inside a privacy zone
 - device metadata
-- video and audio files, which can carry GPS data
+- the original video and audio files, which can carry GPS data. Trip pages play a copy of each voice note without its metadata
 - hidden trips, which look the same as trips that do not exist
 
 [DATA_MODEL.md](DATA_MODEL.md#privacy) shows where each rule is enforced.

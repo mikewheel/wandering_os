@@ -1,7 +1,14 @@
-import { fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { StrictMode, useRef, useState, type FormEvent } from 'react'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Dialog } from './Dialog'
+
+// Tests set styles on <html> as a page would. Unmount first, so that a dialog
+// a failed test left open restores its styles before they are cleared.
+afterEach(() => {
+  cleanup()
+  document.documentElement.removeAttribute('style')
+})
 
 interface HostProps {
   role?: 'dialog' | 'alertdialog'
@@ -70,6 +77,69 @@ function Host({
       </form>
     </div>
   )
+}
+
+/**
+ * An edit dialog whose Delete button opens a confirmation over it. Delete in
+ * the confirmation closes both dialogs in one update.
+ */
+function NestedHost() {
+  const [editing, setEditing] = useState(false)
+  const [confirming, setConfirming] = useState(false)
+  return (
+    <>
+      <button type="button" onClick={() => setEditing(true)}>
+        Edit note
+      </button>
+      {editing && (
+        <Dialog role="dialog" title="Edit note" onClose={() => setEditing(false)}>
+          <textarea aria-label="Note" />
+          <button
+            type="button"
+            onClick={(e) => {
+              e.currentTarget.focus()
+              setConfirming(true)
+            }}
+          >
+            Delete note…
+          </button>
+          <button type="button" onClick={() => setEditing(false)}>
+            Close
+          </button>
+          {confirming && (
+            <Dialog role="alertdialog" title="Delete this note?" onClose={() => setConfirming(false)}>
+              <button
+                type="button"
+                onClick={() => {
+                  setConfirming(false)
+                  setEditing(false)
+                }}
+              >
+                Delete
+              </button>
+              <button type="button" onClick={() => setConfirming(false)}>
+                Cancel
+              </button>
+            </Dialog>
+          )}
+        </Dialog>
+      )}
+    </>
+  )
+}
+
+/** Renders the nested host and opens both dialogs, the confirmation last. */
+function openNested() {
+  render(<NestedHost />)
+  const opener = screen.getByRole('button', { name: 'Edit note' })
+  opener.focus()
+  fireEvent.click(opener)
+  fireEvent.click(screen.getByRole('button', { name: 'Delete note…' }))
+  return {
+    opener,
+    edit: () => screen.queryByRole('dialog', { name: 'Edit note' }),
+    confirm: () => screen.queryByRole('alertdialog', { name: 'Delete this note?' }),
+  }
 }
 
 /** Renders the host and opens its dialog from the focused opener. */
@@ -363,5 +433,133 @@ describe('Dialog', () => {
       </Dialog>,
     )
     expect(document.activeElement).toBe(screen.getByRole('dialog'))
+  })
+})
+
+describe('Dialog opened from another dialog', () => {
+  const root = document.documentElement
+
+  it('gives Escape to the dialog on top, and focus back to its opener', () => {
+    const { edit, confirm } = openNested()
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Delete' }))
+
+    expect(fireEvent.keyDown(document.activeElement!, { key: 'Escape' })).toBe(false)
+    expect(confirm()).toBeNull()
+    expect(edit()).not.toBeNull()
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Delete note…' }))
+
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+    expect(edit()).toBeNull()
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Edit note' }))
+  })
+
+  it('keeps Tab and Shift+Tab inside the dialog on top', () => {
+    openNested()
+    const deleteButton = screen.getByRole('button', { name: 'Delete' })
+    const cancelButton = screen.getByRole('button', { name: 'Cancel' })
+
+    expect(fireEvent.keyDown(deleteButton, { key: 'Tab' })).toBe(false)
+    expect(document.activeElement).toBe(cancelButton)
+    fireEvent.keyDown(cancelButton, { key: 'Tab' })
+    expect(document.activeElement).toBe(deleteButton)
+    fireEvent.keyDown(deleteButton, { key: 'Tab', shiftKey: true })
+    expect(document.activeElement).toBe(cancelButton)
+  })
+
+  it('keeps the page locked until the last dialog closes', () => {
+    root.style.overflow = 'clip' // a value the page set before, which the last close restores
+    const { edit } = openNested()
+    expect(root.style.overflow).toBe('hidden')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(root.style.overflow).toBe('hidden')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+    expect(edit()).toBeNull()
+    expect(root.style.overflow).toBe('clip')
+  })
+
+  it('restores the page when both dialogs close in the same update', () => {
+    root.style.overflow = 'clip'
+    root.style.setProperty('overscroll-behavior', 'contain')
+    const { edit, confirm } = openNested()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
+    expect(confirm()).toBeNull()
+    expect(edit()).toBeNull()
+    expect(root.style.overflow).toBe('clip')
+    expect(root.style.getPropertyValue('overscroll-behavior')).toBe('contain')
+    expect(root.style.getPropertyValue('scrollbar-gutter')).toBe('')
+  })
+})
+
+describe('Dialog and the page behind it', () => {
+  const root = document.documentElement
+
+  it('turns off overscroll on the page while it is open, and restores the old value', () => {
+    // WebKit takes the root's overscroll-behavior for the bounce of the web
+    // view's scroll view. While the page is pinch-zoomed the view scrolls
+    // despite overflow: hidden, and a pull at the top would otherwise reach
+    // the app's pull-to-refresh.
+    root.style.setProperty('overscroll-behavior', 'contain')
+    openDialog()
+    expect(root.style.getPropertyValue('overscroll-behavior')).toBe('none')
+    fireEvent.click(cancel())
+    expect(root.style.getPropertyValue('overscroll-behavior')).toBe('contain')
+  })
+
+  it('fits the backdrop to the visual viewport, which the phone keyboard shrinks', () => {
+    // A phone in portrait: the keyboard opens, and later the visible part of
+    // the page pans down under pinch zoom.
+    const viewport = Object.assign(new EventTarget(), {
+      offsetLeft: 0,
+      offsetTop: 0,
+      width: 375,
+      height: 667,
+    })
+    Object.defineProperty(window, 'visualViewport', { configurable: true, value: viewport })
+    const removeListener = vi.spyOn(viewport, 'removeEventListener')
+    try {
+      openDialog()
+      const backdrop = screen.getByRole('dialog').parentElement!
+      const fitted = () =>
+        ['top', 'left', 'width', 'height'].map((side) =>
+          backdrop.style.getPropertyValue(`--viewport-${side}`),
+        )
+      expect(fitted()).toEqual(['0px', '0px', '375px', '667px'])
+
+      viewport.height = 351
+      viewport.dispatchEvent(new Event('resize'))
+      expect(fitted()).toEqual(['0px', '0px', '375px', '351px'])
+
+      Object.assign(viewport, { offsetLeft: 40.5, offsetTop: 120, width: 187.5, height: 175.5 })
+      viewport.dispatchEvent(new Event('scroll'))
+      expect(fitted()).toEqual(['120px', '40.5px', '187.5px', '175.5px'])
+
+      fireEvent.click(cancel())
+      expect(removeListener.mock.calls.map(([type]) => type).sort()).toEqual(['resize', 'scroll'])
+    } finally {
+      Reflect.deleteProperty(window, 'visualViewport')
+    }
+  })
+
+  it('leaves the backdrop to the window where the browser has no visual viewport', () => {
+    openDialog()
+    expect(screen.getByRole('dialog').parentElement!.getAttribute('style')).toBeNull()
+  })
+
+  it('locks the page once and restores it once under StrictMode, which runs each effect twice', () => {
+    root.style.overflow = 'clip'
+    render(
+      <StrictMode>
+        <Host />
+      </StrictMode>,
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Open' }))
+    expect(root.style.overflow).toBe('hidden')
+    expect(root.style.getPropertyValue('overscroll-behavior')).toBe('none')
+    fireEvent.click(cancel())
+    expect(root.style.overflow).toBe('clip')
+    expect(root.style.getPropertyValue('overscroll-behavior')).toBe('')
   })
 })

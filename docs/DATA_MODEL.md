@@ -86,7 +86,7 @@ The trip id is the Kafka message key, so a trip's events stay in order on one pa
      -[:COVERS]---> (:Day {date:"2026-07-11"}) <-[:ON]- (the event)
   ```
 
-- **Live-publisher:** writes the trip page. `trip_start` and `trip_end` skip its 45-second debounce. Another event that arrives inside the 45 seconds marks the trip pending, and a one-minute schedule rebuilds the page.
+- **Live-publisher:** writes the trip page. `trip_start` and `trip_end` skip its 45-second debounce. Another event that arrives inside the 45 seconds marks the trip pending, and a one-minute schedule rebuilds the page. Had the trip started with "Publish while live" off, the page would wait for `trip_end`.
 
 The event's ledger row afterwards:
 
@@ -297,7 +297,7 @@ Publishing the trip again rebuilds `data.json` with the current privacy zones:
 
 ### The next day: fixing a caption and deleting a note
 
-Captures stay editable. An edit and a delete are new events that name the old one:
+Captures stay editable, in the app and on the trip page in owner mode. An edit and a delete are new events that name the old one:
 
 ```json
 { "type": "event_edit", "eventId": "c81d…", "tripId": "9c2f4a71-…", "createdAt": "2026-07-12T14:20:11.402Z",
@@ -307,7 +307,7 @@ Captures stay editable. An edit and a delete are new events that name the old on
 ```
 
 1. The API merges each into a ledger row for its target, then sends it to Kafka.
-2. The live-publisher rebuilds the page at once from the graph and those rows. A deleted photo also leaves the blog bucket and the CloudFront cache.
+2. The live-publisher rebuilds the page at once from the graph and those rows. A deleted photo or voice note also leaves the blog bucket and the CloudFront cache.
 3. The graph-writer changes the caption on the photo's node. It removes the note's node and links its neighbours to each other.
 4. The archiver stores both events. The original note and photo stay in the private archive, and a replay ends with the same result.
 
@@ -326,16 +326,16 @@ Unless noted, the producer is the iOS app, and the archiver, graph-writer and li
 | `location_stream` | `:Location` | no | A fix from continuous tracking. Main input of the Flink job |
 | `photo` | `:Photo` | yes | Published as re-encoded JPEGs |
 | `video` | `:Video` | no | Up to 250 MB. A file over 4 MB arrives through an upload link |
-| `audio` | `:Audio` | yes, text only | Voice memo, with an optional transcript in `text` |
+| `audio` | `:Audio` | yes | Voice note. The caption is in `text` and the app's transcript in `meta.transcript`, which the graph keeps as `transcript`. Published with both and a cleaned copy of the recording |
 | `sensor_snapshot` | `:Sensor` | no | |
 | `bluetooth` | `:Bluetooth` | no | |
 | `llm_exchange` | `:Llm` | no | On-device AI chat. Kept off pages because it is private thinking; readable through MCP |
-| `trip_start` | `:Marker` | yes | Creates the trip |
+| `trip_start` | `:Marker` | yes | Creates the trip. `meta.publishWhileLive: false` holds the trip's page until `trip_end` |
 | `trip_end` | `:Marker` | yes | Archives the trip. The app stops location tracking and sends the last fixes before it |
 | `trip_summary` | `:Marker` | yes | Sets the trip's summary |
 | `trip_pause`, `trip_resume` | `:Marker` | yes | Location tracking stops in between. The bot treats a paused span as intentional silence, and Flink ends a stay at the pause |
-| `event_edit` | none | no | New text for an earlier event, named in `meta.targetEventId` |
-| `event_delete` | none | no | Removes an earlier event everywhere except the archive |
+| `event_edit` | none | no | New text for an earlier event, named in `meta.targetEventId`. Sent by the app and by the website's owner mode |
+| `event_delete` | none | no | Removes an earlier event everywhere except the archive. Sent by the app and by the website's owner mode |
 | `workout` | `:Workout` | yes | Reserved. Consumers handle it and the app does not send it |
 | `bot_reply` | `:Reply` | yes | Sent by the responder. Also written to the inbox |
 | `stay` | `:Stay` | in `stays` | Sent by Flink on `wos.derived.v1`. Not archived |
@@ -352,7 +352,7 @@ Adding a type to the published list exposes it on every existing trip at its nex
 |---|---|
 | `:Trip` | `tripId`, `name`, `startedAt`, `endedAt`, `summary`, `tz`, `status` |
 | `:Day` | `key` (`<tripId>#<date>`), `date`, `tz` |
-| `:Event` | `eventId`, `type`, `createdAt`, `t` (epoch ms), `seq`, `text`, `streamSessionId`, `lat`, `lon`, `alt`, `hAcc`, `s3Key`, `mime`, `durationMin`, `endT` (end of a stay, epoch ms), `activityType`, `gapStart`, `gapEnd` |
+| `:Event` | `eventId`, `type`, `createdAt`, `t` (epoch ms), `seq`, `text`, `streamSessionId`, `lat`, `lon`, `alt`, `hAcc`, `s3Key`, `mime`, `durationMin`, `endT` (end of a stay, epoch ms), `activityType`, `gapStart`, `gapEnd`, `transcript` (voice notes and videos) |
 
 Every event node has `:Event`, the label from the table above, and any of these:
 
@@ -380,7 +380,7 @@ Every event node has `:Event`, the label from the table above, and any of these:
 | Key (`pk` / `sk`) | Contents |
 |---|---|
 | `EV#<eventId>` / `META` | One event's progress |
-| `TRIP#<tripId>` / `STATE` | Name, dates, `status`, `visibility`, the last and first event of each chain, and counts per label |
+| `TRIP#<tripId>` / `STATE` | Name, dates, `status`, `visibility`, the last and first event of each chain, and counts per label. `publishWhileLive: false` from a `trip_start` sent with the switch off, and `holdReleasedAt` once the owner released that hold |
 | `TRIP#<tripId>` / `PUBLISH` | The live-publisher's marker for the trip page: last publish time, latest Flink statistics, the end time once `trip_end` was seen, and the pending mark |
 | `REV#<tripId>` / `<eventId>` | The merged edits and deletes of one event: `text`, `editedAt`, `deletedAt`, and `fixT`, the capture time of a deleted event with coordinates. `REV#UNTRIPPED` for events outside a trip |
 | `ACTIVE` / `TRIP` | The trip given to v0.1.0 uploads, which carry no trip id |
@@ -428,9 +428,10 @@ The index `gsi1` has two uses:
 | `trips/<tripId>/data.json` | Trip, route, stays, events | 30 seconds |
 | `trips/<tripId>/live.json` | Status, latest event, statistics | not cached |
 | `trips/<tripId>/assets/<eventId>.jpg`, `.thumb.jpg` | Photos | 1 year |
+| `trips/<tripId>/assets/<eventId>.m4a` | Voice notes | 1 year |
 | `trips/index.json` | Id, name, dates, status and latest event time of every visible trip | 30 seconds |
 | `atlas/data.json` | The homepage map: each trip's route in at most 100 points, plus events outside any trip | 30 seconds |
-| `atlas/assets/` | Photos of events outside any trip | 1 year |
+| `atlas/assets/` | Photos and voice notes of events outside any trip | 1 year |
 
 - Coordinates are `[longitude, latitude]`, rounded to six decimals.
 - A trip that never ended keeps the status `live`. The viewer stops showing it as live six hours after `lastEventAt`.
@@ -460,8 +461,10 @@ A zone is a circle, an optional polygon that replaces the circle, and an optiona
 |---|---|
 | Coordinates in zones | The phone at capture, the publishers before simplifying the route, every MCP result, and the bot's context |
 | Photo metadata | Removed by re-encoding on publish |
-| Video and audio files | Keep their embedded metadata, so MCP links to them only for the owner |
+| Voice note metadata | Removed on publish by copying the recording into a new file without tags, timed metadata or dates |
+| Original video and audio files | Keep their embedded metadata, so MCP links to them only for the owner |
 | Device metadata (`meta.device`) | Kept in Kafka and S3 only. Graph properties come from an allowlist, and page schemas reject unknown keys |
 | Deleted events | The ledger's `REV#` rows, read on every publish, and removal from the graph, which MCP reads. Stays around a deleted event with coordinates go with it |
-| Hidden trips | `visibility: "hidden"` on the trip's ledger row. Publishers refuse to write the trip, and MCP behaves as if it did not exist |
+| Hidden trips | `visibility: "hidden"` on the trip's ledger row. Publishers refuse to write the trip, and MCP answers as if it did not exist, except to a `query_graph` query that computes values, such as `toString(g.lat)`, which reads the trip's track, times, name and text (PRD §7.3) |
+| Held trips | `publishWhileLive: false` on the trip's ledger row, with no `endedAt` and no `holdReleasedAt`. Publishers refuse to write the trip until it ends or is released, and MCP answers every caller but the owner as if it did not exist, with the same exception. Until a trip's `trip_start` is stored (`startedAt` on the row), the live-publisher builds no page for it and MCP treats it as held |
 | Bot replies | Zone coordinates are removed from the prompt, and the bot is told not to repeat raw coordinates |

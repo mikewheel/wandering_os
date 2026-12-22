@@ -1,11 +1,12 @@
 ---
 name: publish-a-trip
-description: Publish or republish a trip's public web page with just publish — the final-pass render of data.json, live.json, and privacy-safe photos to the blog bucket.
+description: Publish or republish a trip's public web page with just publish — the final-pass render of data.json, live.json, and privacy-safe photos and voice notes to the blog bucket.
 ---
 # Publish a trip
 
 `just publish` rebuilds one trip's page: it loads the trip from the graph, or from the S3 archive if the graph fails, applies the current privacy
-zones, re-encodes photos without EXIF, and overwrites `trips/<tripId>/` in the blog bucket. Run it again after adding a privacy zone.
+zones, re-encodes photos without EXIF, copies voice notes without their metadata, and overwrites `trips/<tripId>/` in the blog bucket. Run it
+again after adding a privacy zone.
 
 ## Read first
 - services/publisher/README.md: the steps, the output files and what is removed for privacy.
@@ -23,7 +24,7 @@ It needs AWS credentials and these variables:
 | `WOS_WEB_BUCKET`, `WOS_ASSETS_BUCKET`, `WOS_ZONES_TABLE` | Required |
 | `WOS_GRAPH_URI`, `WOS_GRAPH_USER`, `WOS_GRAPH_PASSWORD` | To read from the graph |
 | `WOS_ARCHIVE_BUCKET` | To read from the S3 archive. Set the graph, the archive or both |
-| `WOS_LEDGER_TABLE` | To respect hidden trips. Without it, hidden trips count as visible |
+| `WOS_LEDGER_TABLE` | To respect hidden and held trips. Without it, both count as visible |
 | `WOS_WEB_URL` | To print the public URL |
 
 The bucket names are outputs of WosCoreStack and WosWebStack. The page appears at `https://travel.michaelwheeler.ai/trips/<tripId>/`.
@@ -31,3 +32,5 @@ The bucket names are outputs of WosCoreStack and WosWebStack. The page appears a
 ## Gotchas
 - Published types are `note`, `photo`, `audio`, `workout`, `bot_reply` and the trip markers. Location fixes appear only as the route. Video and AI prompts are never published.
 - A trip with no publishable events fails with an error and leaves the existing page in place.
+- A trip started with "Publish while live" off is held until its `trip_end`, and `just publish` refuses it with `NOT published: <tripId> is held until it ends`. To publish it before then, release the hold: `curl -X POST https://api.travel.michaelwheeler.ai/v1/trips/<tripId>/publish -H "Authorization: Bearer $WOS_TOKEN"` with an owner token. The trip then publishes, and updates live like any other.
+- A voice note whose recording cannot be cleaned (missing, over 100 MB, unreadable, not AAC, or with a named track) is published with its caption and transcript and no player. The warning `media publish failed` gives the reason.

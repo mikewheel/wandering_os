@@ -1,13 +1,14 @@
 import { S3Client } from '@aws-sdk/client-s3'
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb'
 import { CloudFrontClient, CreateInvalidationCommand } from '@aws-sdk/client-cloudfront'
-import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb'
+import { DynamoDBDocumentClient, GetCommand } from '@aws-sdk/lib-dynamodb'
 import {
   createDdbRevisionStore,
   createGraphClient,
   createLogger,
   graphConfigFromEnv,
   resolveSecretEnv,
+  tripStartStored,
 } from '@wos/shared'
 import {
   createArchiveStraySource,
@@ -35,6 +36,35 @@ import {
 const log = createLogger('live-publisher')
 
 /**
+ * Whether a trip's `trip_start` is stored, by the shared `tripStartStored`
+ * rule over its `TRIP#<id>/STATE` row. The produce function writes
+ * `startedAt` before `trip_start` reaches Kafka, and a replay rebuilds it in
+ * the graph-writer. A missing table counts as started, as in the visibility
+ * loader; any other read failure throws.
+ */
+export function createDdbTripStartedLoader(
+  ddb: DynamoDBDocumentClient,
+  table: string,
+): (tripId: string) => Promise<boolean> {
+  return async (tripId) => {
+    try {
+      const { Item } = await ddb.send(
+        new GetCommand({
+          TableName: table,
+          Key: { pk: `TRIP#${tripId}`, sk: 'STATE' },
+          ConsistentRead: true,
+          ProjectionExpression: 'startedAt',
+        }),
+      )
+      return tripStartStored(Item)
+    } catch (error) {
+      if ((error as Error).name === 'ResourceNotFoundException') return true
+      throw error
+    }
+  }
+}
+
+/**
  * ESM wiring (PRD §5.5/§9.3): same source composition as the final-pass
  * publisher — graph primary, S3 archive fallback — with `skipExisting` assets
  * (a live page re-renders every 45 s; re-encoding every photo every time
@@ -53,7 +83,7 @@ export function depsFromEnv(
   if (!zonesTable) throw new Error('WOS_ZONES_TABLE is not set (zone scrub is mandatory, PRD §4.6)')
   if (!ledgerTable) throw new Error('WOS_LEDGER_TABLE is not set (debounce marker)')
   const distributionId = env.WOS_DISTRIBUTION_ID
-  if (!distributionId) throw new Error('WOS_DISTRIBUTION_ID is not set (removing deleted photos from the CDN)')
+  if (!distributionId) throw new Error('WOS_DISTRIBUTION_ID is not set (removing the files of deleted events from the CDN)')
 
   const s3 = new S3Client({})
   const cloudFront = new CloudFrontClient({})
@@ -87,10 +117,11 @@ export function depsFromEnv(
       loadZones: createDdbZoneLoader(ddb, zonesTable),
       assets: createS3AssetStore({ s3, assetsBucket, webBucket, skipExisting: true, log }),
       writer: createS3WebWriter(s3, webBucket),
-      // Takedown overlay (UNPUBLISH plan): hidden trips must never regenerate
-      // (even from replayed/duplicate Kafka batches) and leave the atlas —
-      // absent field/table = visible; a failing read throws (fail closed).
-      isTripHidden: createDdbVisibilityLoader(ddb, ledgerTable),
+      // Takedown overlay (UNPUBLISH plan): hidden and held trips must never
+      // regenerate (even from replayed/duplicate Kafka batches) and leave the
+      // atlas — absent fields/table = visible; a failing read throws (fail
+      // closed).
+      withheldReason: createDdbVisibilityLoader(ddb, ledgerTable),
       loadRevisions: createDdbRevisionStore(ddb, ledgerTable).list,
       log,
     },
@@ -109,6 +140,7 @@ export function depsFromEnv(
     },
     debounceSec: debounceSecFromEnv(env),
     log,
+    tripStarted: createDdbTripStartedLoader(ddb, ledgerTable),
   }
 }
 
