@@ -873,6 +873,38 @@ describe('WosMcpStack / WosBotStack / WosWebStack / WosFlinkStack (PRD §5.1)', 
     expect(JSON.stringify(alarms[0]!.Properties.AlarmActions)).toContain('CostAlerts')
   })
 
+  it('web stack: both publishers may read and write the tags of originals under assets/, and no other tag in the assets bucket', () => {
+    // A voice note or video the cleaner refused is recorded in its original's tags.
+    const web = templates.web!
+    const publishers = Object.values(web.findResources('AWS::Lambda::Function')).filter(
+      (fn) => fn.Properties.Environment?.Variables?.WOS_ASSETS_BUCKET !== undefined,
+    )
+    expect(publishers).toHaveLength(2)
+    for (const fn of publishers) {
+      const roleId = fn.Properties.Role['Fn::GetAtt'][0] as string
+      const onAssets = Object.values(web.findResources('AWS::IAM::Policy'))
+        .filter((policy) => policy.Properties.Roles.some((role: { Ref?: string }) => role.Ref === roleId))
+        .flatMap(
+          (policy) =>
+            policy.Properties.PolicyDocument.Statement as {
+              Effect: string
+              Action: string | string[]
+              Resource: unknown
+            }[],
+        )
+        .filter((statement) => JSON.stringify(statement.Resource).includes('AssetsBucket'))
+      // GetObjectTagging comes with the read grant
+      expect(onAssets.flatMap((statement) => [statement.Action].flat())).toContain('s3:GetObject*')
+      const tagging = onAssets.filter((statement) =>
+        [statement.Action].flat().some((action) => action.includes('Tagging')),
+      )
+      expect(tagging).toHaveLength(1)
+      expect(tagging[0]).toMatchObject({ Effect: 'Allow', Action: 's3:PutObjectTagging' })
+      expect([tagging[0]!.Resource].flat()).toHaveLength(1)
+      expect(JSON.stringify(tagging[0]!.Resource)).toMatch(/AssetsBucket.*"\/assets\/\*"/)
+    }
+  })
+
   it('trips/index.json rides the mutable 30 s class, ordered before immutable trips/*', () => {
     const dist = Object.values(templates.web!.findResources('AWS::CloudFront::Distribution'))[0]!
     const behaviors = dist.Properties.DistributionConfig.CacheBehaviors as {

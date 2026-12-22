@@ -41,10 +41,11 @@ Open work in priority order: sections first, then items within each section. Eac
    - MCP: `query_graph` answers the owner token only, and friends and anonymous callers no longer see held trips or trips without a ledger row, `graph://stats` included. Run the checks in pull request 126;
    - observability: a new stack, `WosObservabilityStack`, with the dashboard `wos-overview` and the saved query `WosTrace`; the API's access log, which `just trace` shows as `api-access`; and an alarm on failing live-publisher rebuilds. Run the checks in pull request 129;
    - time and place edits: the graph-writer moves an event to the time or place that an `event_edit` gives, on both chains, and the pages and MCP follow. Send such an edit only after the deploy has finished, and run the check in pull request 124 with a `test-` trip;
+   - refused media: the publisher tags a voice note or video it refused, skips its download on later publishes, and deletes a stale copy only if it is unchanged. Run the checks in pull request 131;
    - MapLibre GL 6 on the website, with `web-deploy.yml`: both maps draw on a computer and in the Blog tab, and the deploy log's second sync pass deletes no `assets/maplibre-gl-worker-*` file;
    - the app's zone editor, its "Publish while live" switch, and its uploads of files over 4 MB with videos prepared at 720p, installed with `just flash` after the backend deploy, because an older server publishes a held trip live.
 
-   Finished when `backend-deploy.yml` and `web-deploy.yml` have run after the test, the production checks in pull requests 110, 111, 117, 119, 122, 124, 125, 126, 128 and 129 pass, and the new app is on the phone.
+   Finished when `backend-deploy.yml` and `web-deploy.yml` have run after the test, the production checks in pull requests 110, 111, 117, 119, 122, 124, 125, 126, 128, 129 and 131 pass, and the new app is on the phone.
 3. **Check the new app on the phone** · You. Once it is installed:
    - run the six zone-editor checks in pull request 113: drawing a shape, decoys, the West End ring, a decoy that waits two minutes after its sync, and VoiceOver;
    - turn "Publish while live" off and start a trip: the Blog tab shows the homepage with HELD, and the trip has no page until it ends. The trip publishes when it ends, so name it as you want it shown, or unpublish it afterwards;
@@ -69,11 +70,7 @@ Open work in priority order: sections first, then items within each section. Eac
 ## Editing trips
 
 1. **List hidden and held trips for the owner on the homepage** · Claude. The app's Blog tab opens the homepage after a trip ends and during a held trip, and the homepage lists only published trips, so the phone can neither bring back a hidden trip nor release a held one early. Finished when the homepage in owner mode lists hidden and held trips, each with Re-publish.
-2. **Change the time or place of an event after posting** · Claude. The server half is merged (an `event_edit` with `newCreatedAt` or `place`, pull request 124) and deploys after the real-trip test. Left:
-   - a time and place editor in the app and in the website's owner mode, offering only what `canMove` and `canClearPlace` in services/shared/src/revisions.ts allow, released after the backend deploy;
-   - Flink ignores moves, so the stays and the live.json distance keep an event's captured time and place.
-
-   Finished when the owner can move an event from the phone and from the website, and the stays and the distance follow.
+2. **Change the time or place of an event after posting** · Claude. The server half is merged (an `event_edit` with `newCreatedAt` or `place`, pull request 124) and deploys after the real-trip test. Left: a time and place editor in the app and in the website's owner mode, offering only what `canMove` and `canClearPlace` in services/shared/src/revisions.ts allow, released after the backend deploy. Finished when the owner can move an event from the phone and from the website.
 3. **Delete a whole trip** · Claude. The server half is merged (`trip_delete`, pull request 122) and deploys after the real-trip test. Left:
    - a Delete action on the website and in the app, refused for a live trip, and the trip's local copy on the phone;
    - a phone whose live trip was deleted from another device stops capturing for it;
@@ -84,11 +81,6 @@ Open work in priority order: sections first, then items within each section. Eac
 4. **Edit and delete strays from the homepage** · Claude. Owner mode edits and deletes on trip pages only. The homepage's stray captures have no buttons, and the atlas cuts their text to 200 characters, so an edit there needs the full text first.
 5. **The phone does not learn of edits made on the website** · Claude. The Outbox keeps the text the phone sent. A later edit on the phone starts from that text and wins, because revisions are ordered by the editing device's clock. Finished when an edit on the phone starts from the published text.
 6. **Deleting a question to `@bot` leaves its reply** · Claude. The reply is a separate event, so it stays on the page until it is deleted by hand. Finished when deleting a note also deletes the bot's reply to it, or the reply says its question is gone.
-
-## Video and voice
-
-1. **Remember a media file the cleaner refused** · Claude. A refused voice note or video (an HEVC clip, or a file over 100 MB) is downloaded again, up to 100 MB, and refused at every publish and live rebuild, and its warning repeats. The app's Optimized setting no longer produces such files, but Original does. Finished when a refusal is recorded privately for the event, its file and `MEDIA_PIPELINE_VERSION`, and a later publish skips the download, with a test.
-2. **Delete a stale media file only if it is unchanged** · Claude. The media and poster removal in services/publisher/src/assets.ts reads a file, then deletes it without a condition, so a current copy that another publisher stores between the two requests is deleted, and the page names a missing poster until the next publish. Finished when each delete is conditional on the ETag of its read (S3 `If-Match`), with a test.
 
 ## Upkeep
 
@@ -147,9 +139,11 @@ Open work in priority order: sections first, then items within each section. Eac
    Recommended: option 1, because several sessions merge into main and a fresh CI run costs less than a red main.
 6. **Write `trips/index.json` with a condition** · Claude. The publishers' upsert and takedown in services/publisher/src/core.ts, and `removeFromTripsIndex` in services/api/src/trips.ts, read the trips index and write it back with no condition, so a publish of one trip that reads it just before another trip's takedown can write the hidden or deleted trip back. The atlas is already written with `If-Match`. Finished when every write of the index is conditional on the ETag it read and retries on a 412, with a test.
 7. **Check a whole batch before any ledger write** · Claude. `POST /v1/produce` writes each event's ledger rows as it goes, so a batch refused at a later event leaves the earlier events' rows behind. A `trip_delete` among them leaves its tombstone, which hides the trip before the delete is accepted. The app then sends the batch's events one at a time, and the ledger tracks which events reached Kafka, so nothing is lost. Finished when services/api/src/produce.ts validates every event of a batch before it writes anything, with a test.
+8. **`just publish --atlas` can list a trip before its `trip_start`** · Claude. `rebuildAtlas` in services/publisher/src/atlas.ts lists every trip in the graph and skips only withheld ones. A trip whose note reached the graph before its `trip_start` has no withheld reason yet, so a rebuild in that moment puts it on the atlas under its id, even when its `trip_start` holds it until it ends. The live-publisher waits for the `trip_start` instead. Finished when the rebuild leaves out a trip that has neither a stored `trip_start` nor a final-pass publish, with a test.
 
 ## Done recently
 
+- 2026-12-22 · The publisher remembers a voice note or video it refused and skips its download on later publishes, and removes a stale copy only if it is unchanged (merged; deploys after the real-trip test)
 - 2026-12-22 · An `event_edit` can give an event a new time or place, and the graph's chains, the pages and MCP follow (merged; deploys after the real-trip test)
 - 2026-12-22 · A CloudWatch dashboard, `wos-overview`, shows the pipeline; the API writes an access log that `just trace` reads; a saved Logs Insights query, `WosTrace`, follows one event; and failing live-publisher rebuilds raise an alarm (merged; deploys after the real-trip test)
 - 2026-12-22 · MCP answers `query_graph` for the owner token only, and withholds held trips and trips without a ledger row from friends and anonymous callers, in `graph://stats` too (merged; deploys after the real-trip test)
