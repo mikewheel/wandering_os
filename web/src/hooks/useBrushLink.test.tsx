@@ -143,6 +143,27 @@ describe('useBrushLink writers', () => {
     expect(result.current.state).toMatchObject({ activeIndex: 13, following: true })
     expect(window.location.hash).toBe('#e=ev-13')
   })
+
+  it('hold: a card whose player started stays when a poll appends events', () => {
+    let events = makeEvents(10)
+    const { result, rerender } = renderHook(
+      ({ evs }: { evs: Ev[] }) => useBrushLink(evs, true, portRef(null)),
+      { initialProps: { evs: events } },
+    )
+    expect(result.current.state).toMatchObject({ activeIndex: 9, following: true })
+
+    act(() => result.current.hold())
+    expect(result.current.state).toMatchObject({ activeIndex: 9, following: false })
+
+    events = makeEvents(12)
+    rerender({ evs: events })
+    act(() => result.current.sync(12, 9, true))
+    expect(result.current.state).toMatchObject({ activeIndex: 9, following: false })
+    expect(window.location.hash).toBe('#e=ev-9')
+
+    act(() => result.current.jumpToLive())
+    expect(result.current.state).toMatchObject({ activeIndex: 11, following: true })
+  })
 })
 
 describe('brush-link invariant: five writers, 120 random interactions, zero drift', () => {

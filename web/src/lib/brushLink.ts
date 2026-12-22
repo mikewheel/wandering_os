@@ -6,8 +6,9 @@
  * scrubber cursor, URL hash, camera) renders from its state. Live-follow
  * semantics (PRD §9.3): while `following`, the head event is active and
  * appended events advance it; any manual nav away from the head detaches
- * (time-traveling); `jumpToLive` — or navigating back onto the head —
- * reattaches.
+ * (time-traveling), and so does `hold`, which a voice note or video sends
+ * when it starts playing so that the next poll does not replace its card;
+ * `jumpToLive` — or navigating back onto the head — reattaches.
  */
 
 export type NavSource = 'card' | 'marker' | 'scrubber' | 'hash' | 'live'
@@ -26,6 +27,8 @@ export type BrushAction =
   | { kind: 'sync'; count: number; mappedIndex: number | null; live: boolean }
   /** The "◉ Jump to live" chip. */
   | { kind: 'jumpToLive' }
+  /** A player on the active card started: stop following and keep the card. */
+  | { kind: 'hold' }
 
 const clamp = (i: number, count: number): number => Math.max(0, Math.min(count - 1, i))
 
@@ -53,5 +56,7 @@ export function brushReducer(s: BrushState, a: BrushAction): BrushState {
     }
     case 'jumpToLive':
       return { ...s, activeIndex: Math.max(0, s.count - 1), following: s.live }
+    case 'hold':
+      return s.following ? { ...s, following: false } : s
   }
 }

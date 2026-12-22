@@ -24,6 +24,8 @@ export interface BrushLink {
   /** Writers: card nav, marker clicks, scrubber — all funnel through here. */
   nav: (index: number, source: NavSource) => void
   jumpToLive: () => void
+  /** A voice note or video on the active card started playing: stop following, keep the card. */
+  hold: () => void
   /** Live poll landed: new event count, where the active event went, live?. */
   sync: (count: number, mappedIndex: number | null, live: boolean) => void
 }
@@ -53,6 +55,7 @@ export function useBrushLink(
     [],
   )
   const jumpToLive = useCallback(() => dispatch({ kind: 'jumpToLive' }), [])
+  const hold = useCallback(() => dispatch({ kind: 'hold' }), [])
   const sync = useCallback(
     (count: number, mappedIndex: number | null, isLive: boolean) =>
       dispatch({ kind: 'sync', count, mappedIndex, live: isLive }),
@@ -126,5 +129,5 @@ export function useBrushLink(
     }
   }, [state.activeIndex, events, mapPort])
 
-  return { state, nav, jumpToLive, sync }
+  return { state, nav, jumpToLive, hold, sync }
 }

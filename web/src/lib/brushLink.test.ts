@@ -107,6 +107,41 @@ describe('brushReducer jumpToLive', () => {
   })
 })
 
+describe('brushReducer hold (a player started on the active card)', () => {
+  const following: BrushState = { activeIndex: 9, count: 10, live: true, following: true }
+
+  it('stops following and keeps the card', () => {
+    expect(brushReducer(following, { kind: 'hold' })).toEqual({
+      activeIndex: 9,
+      count: 10,
+      live: true,
+      following: false,
+    })
+  })
+
+  it('keeps the card when a later poll appends events', () => {
+    const held = brushReducer(following, { kind: 'hold' })
+    expect(brushReducer(held, { kind: 'sync', count: 12, mappedIndex: 9, live: true })).toMatchObject({
+      activeIndex: 9,
+      count: 12,
+      following: false,
+    })
+  })
+
+  it('"Jump to live" resumes following', () => {
+    const held = brushReducer(following, { kind: 'hold' })
+    const polled = brushReducer(held, { kind: 'sync', count: 12, mappedIndex: 9, live: true })
+    expect(brushReducer(polled, { kind: 'jumpToLive' })).toMatchObject({ activeIndex: 11, following: true })
+  })
+
+  it('returns the same state object when the viewer was not following', () => {
+    const detached: BrushState = { activeIndex: 4, count: 10, live: true, following: false }
+    const archived: BrushState = { activeIndex: 4, count: 10, live: false, following: false }
+    expect(brushReducer(detached, { kind: 'hold' })).toBe(detached)
+    expect(brushReducer(archived, { kind: 'hold' })).toBe(archived)
+  })
+})
+
 describe('brush-link invariant — 100+ random actions, zero drift', () => {
   // A minimal independent model of what §9.5 promises. If reducer and model
   // ever disagree, some writer drifted from the single source of truth.
@@ -135,6 +170,8 @@ describe('brush-link invariant — 100+ random actions, zero drift', () => {
       }
       case 'jumpToLive':
         return { ...m, idx: m.count - 1, following: m.live }
+      case 'hold':
+        return { ...m, following: false }
     }
   }
 
@@ -153,10 +190,13 @@ describe('brush-link invariant — 100+ random actions, zero drift', () => {
           const source = sources[Math.floor(rng() * sources.length)]!
           const index = Math.floor(rng() * (state.count + 4)) - 2
           action = { kind: 'nav', index, source }
-        } else if (roll < 0.9 && live) {
+        } else if (roll < 0.85 && live) {
           // the fifth writer: live-follow via poll sync (append 0–3 events)
           const count = state.count + Math.floor(rng() * 4)
           action = { kind: 'sync', count, mappedIndex: state.activeIndex, live: true }
+        } else if (roll < 0.92) {
+          // a voice note or video started playing on the active card
+          action = { kind: 'hold' }
         } else {
           action = { kind: 'jumpToLive' }
         }
