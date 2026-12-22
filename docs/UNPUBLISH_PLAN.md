@@ -57,7 +57,9 @@ PRD §4.6). Unpublish is "privacy zones, but for the whole trip."
    app:  Blog-tab "Unpublish" button (same page, zero Swift)
 
    re-publish (un-hide): POST /v1/trips/<id>/publish clears the flag,
-   invokes the final pass, page returns.
+   invokes the final pass, page returns. The owner sends it from the
+   gear on the trip page, or from the hidden trip's own page, whose
+   load error offers Re-publish and then waits for the trip.
 ```
 
 The events stay in the archive, the graph still rebuilds from them, but the
@@ -134,6 +136,16 @@ ${apiBase}/v1/trips/${tripId}` with the owner bearer, behind an in-page confirm
 dialog ("Unpublish this trip?"; the Blog tab's web view answers a native
 `window.confirm` with Cancel). It surfaces in the in-app Blog tab automatically
 (§4.7), like every other owner control.
+
+Once hidden, the trip's URL fails to load, and the Blog tab opens that URL
+for the active trip, so the way back is on the failed page itself. On a
+`trips/<id>` path the load-error screen
+([`TripLoadError.tsx`](../web/src/components/TripLoadError.tsx)) carries the
+owner gear and, for an owner with a token stored, Re-publish. After the `202`
+the page loads `data.json` again for up to two minutes and shows the trip as
+soon as the publisher has written it; past that it offers Try again, which
+sends the publish once more. A visitor sees the same error as for a trip that
+does not exist.
 
 ## Replay-safety (the property that makes this correct)
 
