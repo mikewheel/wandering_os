@@ -1,6 +1,7 @@
 import { TYPE_COLORS } from './colors'
+import { readMedia } from './media'
 import { isEffectivelyLive } from './staleness'
-import type { EvType } from '../types'
+import type { EvType, Media } from '../types'
 
 /**
  * atlas/data.json — the homepage's data source (PRD §9.7): every visible
@@ -35,6 +36,8 @@ export interface AtlasStrayEntry {
   text: string | null
   asset: string | null
   thumb: string | null
+  /** a voice note's or video's playable file; `src` is relative to the atlas directory */
+  media: Media | null
 }
 
 export interface AtlasData {
@@ -84,7 +87,7 @@ function parseTrip(row: unknown): AtlasTripEntry | null {
 }
 
 function parseStray(row: unknown): AtlasStrayEntry | null {
-  const { eventId, type, t, coords, text, asset, thumb } = (row ?? {}) as Record<string, unknown>
+  const { eventId, type, t, coords, text, asset, thumb, media } = (row ?? {}) as Record<string, unknown>
   const id = str(eventId)
   const at = str(t)
   if (!id || !at || !isEvType(type)) return null
@@ -96,6 +99,7 @@ function parseStray(row: unknown): AtlasStrayEntry | null {
     text: str(text),
     asset: str(asset),
     thumb: str(thumb),
+    media: readMedia(media),
   }
 }
 
@@ -171,7 +175,7 @@ export function tripHref(id: string, source: AtlasSource): string {
     : `?trip=fixtures/${encodeURIComponent(id)}`
 }
 
-/** Stray asset/thumb paths are relative to the atlas directory that served them. */
+/** Stray asset, thumb and media paths are relative to the atlas directory that served them. */
 export function atlasAssetBase(source: AtlasSource, baseUrl: string): string {
   return source === 'published' ? `${baseUrl}atlas/` : `${baseUrl}fixtures/atlas/`
 }

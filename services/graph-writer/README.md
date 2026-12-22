@@ -44,7 +44,7 @@ Labels come from [src/labels.ts](src/labels.ts). Every event is an `:Event` with
 - `:Derived` for stays and other generated events
 - `:Synthetic` for post-deploy smoke tests, which public queries exclude
 
-Node properties come from the allowlist in `nodePropsFor`. Device metadata is absent from it, so it never enters the graph. Each node keeps the event's own `tzOffsetMin`, which files a moved event under its local day.
+Node properties come from the allowlist in `nodePropsFor`. Device metadata is absent from it, so it never enters the graph. Voice notes and videos keep the app's transcript of their sound as `transcript`, beside the caption in `text`. Each node keeps the event's own `tzOffsetMin`, which files a moved event under its local day.
 
 Stays get `INCLUDES` and `ON` edges only. A stay node carries `t` at its start and `endT`, the epoch milliseconds of its exact end; stays written before `endT` existed end at `t` plus `durationMin`, which is rounded to the minute. Events without a trip become standalone nodes. Example queries are in [docs/queries.md](../../docs/queries.md).
 

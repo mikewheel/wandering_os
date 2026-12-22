@@ -115,4 +115,26 @@ describe('edits and deletes on the live path', () => {
       { path: `/atlas/assets/${eid(4)}*`, reference: `delete-${eid(4)}` },
     ])
   })
+
+  it('a deleted voice note leaves the page, the bucket and the CDN', async () => {
+    const voiceNote = makeEnvelope({
+      eventId: eid(5), type: 'audio', tripId: TRIP, text: 'Sound of rain', createdAt: at(40),
+      meta: { s3Key: 'assets/rain.m4a', transcript: 'rain on the tent' },
+    })
+    const world = fakeWorld({ store: [...seed(), voiceNote] })
+    const handler = createLivePublisherHandler(world.deps)
+    await handler(esmEvent([{ value: voiceNote }]))
+    expect(world.writer.files.has(`trips/${TRIP}/assets/${eid(5)}.m4a`)).toBe(true)
+    world.clock.advanceSec(1)
+
+    const removal = revision(14, 'event_delete', eid(5), TRIP)
+    await world.revisions.record(removal)
+    await handler(esmEvent([{ value: removal }]))
+
+    expect(textsOf(world.dataWrites(TRIP).at(-1))).toEqual(['Maine', 'keep', 'gone'])
+    expect(world.writer.files.has(`trips/${TRIP}/assets/${eid(5)}.m4a`)).toBe(false)
+    expect(world.invalidations).toEqual([
+      { path: `/trips/${TRIP}/assets/${eid(5)}*`, reference: `delete-${eid(5)}` },
+    ])
+  })
 })

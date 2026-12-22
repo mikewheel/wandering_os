@@ -23,4 +23,10 @@ describe('published-type presentation coverage', () => {
     expect(typeLabel('trip_resume')).toBe('Resumed')
     expect(typeLabel('workout')).toBe('Workout')
   })
+
+  it('a video has its own color, apart from photos', () => {
+    expect(typeColor('video')).toBe('#B8C94A')
+    expect(typeColor('video')).not.toBe(typeColor('photo'))
+    expect(typeLabel('video')).toBe('Video')
+  })
 })

@@ -180,6 +180,11 @@ export function fakeWorld(options: {
       async publishPhoto(_tripId, eventId): Promise<PublishedAsset> {
         return { src: `assets/${eventId}.jpg`, thumb: `assets/${eventId}.thumb.jpg`, w: 1600, h: 1067 }
       },
+      // writes the voice note's file, so a test can see a delete remove it
+      async publishMedia(pageDir, eventId) {
+        files.set(`${pageDir}/assets/${eventId}.m4a`, 'audio')
+        return { media: { kind: 'audio', src: `assets/${eventId}.m4a`, durationSec: 3.1 }, poster: null }
+      },
     },
     writer,
     isTripHidden: async (tripId) => hidden.has(tripId),

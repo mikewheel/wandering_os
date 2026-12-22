@@ -134,6 +134,24 @@ describe('live-publisher page regeneration (PRD §9.3)', () => {
     expect(JSON.stringify(index)).not.toContain('37.78')
   })
 
+  it('a voice note on a live trip publishes its file and transcript (PRD §9.2)', async () => {
+    const voiceNote = makeEnvelope({
+      eventId: eid(5), type: 'audio', tripId: TRIP, text: 'Sound of rain', createdAt: at(140),
+      meta: { s3Key: 'assets/rain.m4a', transcript: 'rain on the tent' },
+    })
+    const world = fakeWorld({ store: [...seed(), voiceNote] })
+    const handler = createLivePublisherHandler(world.deps)
+    await handler(esmEvent([{ value: voiceNote }]))
+
+    const data = dataJsonSchema.parse(world.writer.files.get(`trips/${TRIP}/data.json`))
+    expect(data.events.find((event) => event.id === eid(5))).toMatchObject({
+      text: 'Sound of rain',
+      media: { kind: 'audio', src: `assets/${eid(5)}.m4a` },
+      transcript: 'rain on the tent',
+    })
+    expect(world.writer.files.has(`trips/${TRIP}/assets/${eid(5)}.m4a`)).toBe(true)
+  })
+
   it('a poison record throws so the ESM retries → DLT (PRD §5.5)', async () => {
     const world = fakeWorld({ store: seed() })
     const handler = createLivePublisherHandler(world.deps)

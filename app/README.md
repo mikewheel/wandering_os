@@ -146,7 +146,7 @@ you send.
 | Date | The current time |
 | Timezone offset | The phone's timezone on that date |
 | GPS position | No location |
-| Position inside a privacy zone without a decoy, or "Include Location" off | No location, and the position is removed from the uploaded file |
+| Position inside a privacy zone without a decoy the server has had for two minutes, or "Include Location" off | No location, and the position is removed from the uploaded file |
 
 The trip is the one that was under way on that date, or none. Captures made with the camera use the current time, place and trip.
 [MediaOrigin.swift](BasicEventProducer/Features/Media/MediaOrigin.swift) reads the file, and
@@ -184,18 +184,37 @@ Settings → Privacy zones, with "I'm staying here" during a trip, or by accepti
 | Zone | Location events inside it | Notes, photos, videos, audio and AI prompts inside it |
 | --- | --- | --- |
 | Without a decoy | Discarded before they are saved, leaving a gap in the route | Saved and sent without coordinates |
-| With a decoy point (`maskTo`) | Sent as captured; the server moves them to the decoy wherever they are shown | Same |
+| With a decoy point (`maskTo`) the server has had for two minutes | Sent as captured; the server moves them to the decoy wherever they are shown | Same |
+| With a decoy point the server may not have yet | As without a decoy | As without a decoy |
+
+The two minutes start when the upload of a change made on the phone succeeds, or when a sync brings a change made elsewhere, and they cover
+the MCP server's 60-second cache of the zone list. Until two minutes after the first sync that follows an update of the app or a change of
+server, and while no server is set, every decoy zone counts as one the server may not have.
 
 - A zone is a circle, or a polygon that takes precedence over the circle. Points on the boundary count as inside.
 - The geometry in [PrivacyZone.swift](BasicEventProducer/Core/PrivacyZone.swift) mirrors [zones.ts](../services/shared/src/zones.ts). Change both
   together.
-- The app edits names, kinds and radii. Polygons and decoys are written through the API; see the
-  [manage-privacy-zones skill](../.claude/skills/manage-privacy-zones/SKILL.md).
+- The editor ([ZoneEditorSheet.swift](BasicEventProducer/Features/PrivacyZones/ZoneEditorSheet.swift)) sets the name, kind, boundary and
+  decoy. On its map screen ([ZoneMapEditor.swift](BasicEventProducer/Features/PrivacyZones/ZoneMapEditor.swift)) the map moves under a fixed
+  crosshair, and buttons add, move or delete the points of a shape, move the pin, or set the decoy at the crosshair or at a labelled place.
+- [ZoneDraft.swift](BasicEventProducer/Core/ZoneDraft.swift) holds the zone being edited and the rules a save must pass:
+  - a name;
+  - a shape of 3 to 100 points that crosses neither itself nor the 180° meridian, contains the pin, and keeps every edge at least 100 m from it;
+  - a boundary that contains no other zone's decoy;
+  - a decoy inside the zone, at least 50 m from the pin and outside every other zone.
+
+  A drawn shape is saved as an open ring with `radiusM` reaching its farthest vertex, and every coordinate the editor sets has 6 decimals. A
+  ring of more than 100 points, such as a boundary from a public source, is shown and saved back unchanged until the owner replaces it. Such
+  boundaries are written through the API; see the [manage-privacy-zones skill](../.claude/skills/manage-privacy-zones/SKILL.md).
 - Zone edits take effect on the phone at once and are stored until the server confirms them. The Privacy zones screen shows how many are waiting,
   and "Sync now" tries again.
 - A sync fetches the server's list, applies the waiting edits to it, and uploads the result with the version it was based on. If another device
   changed the list in between, the server answers 409 and the sync starts over.
-- When two devices change the same zone, the fields changed on this phone win and the rest come from the server.
+- When two devices change the same zone, each part changed on this phone wins and the other parts come from the server. The parts are the
+  name, the kind, the boundary (pin, radius and polygon together) and the decoy. Saving from the editor applies the same rule against the
+  phone's current copy, so a change that synced while the editor was open is kept.
+- When the server refuses the list (HTTP 400), the screen shows the server's reason. The editor saves no zone that the server's schema would
+  refuse.
 - A zone leaves the phone when you delete it there, or when the server deletes a zone this phone had already synced. Zones the server has never had
   are uploaded, which also covers a change of server or an emptied list.
 
@@ -248,7 +267,7 @@ runtimes or none.
 | Wire format and batching | `EnvelopeBuilderTests`, `BatchPolicyTests` |
 | Sending and resending | `EventProducerTests`, `ResendPolicyTests`, `BackgroundTimeTests` |
 | Edits, deletions | `EventRevisionTests`, `OutboxDeleteConfirmationTests` |
-| Privacy zones | `ZoneFilterTests`, `ZoneSyncTests`, `PolygonZoneTests`, `PrivacyZoneStoreTests`, `PrivacyZoneEditorTests`, `PrivacyZoneMapOverlayTests` |
+| Privacy zones | `ZoneFilterTests`, `ZoneSyncTests`, `PolygonZoneTests`, `ZoneGeometryTests`, `PrivacyZoneStoreTests`, `PrivacyZoneEditorTests`, `PrivacyZoneMapOverlayTests` |
 | Location | `LocationServiceTests`, `CaptureLocationPolicyTests` |
 | Library photos and videos | `MediaOriginTests`, `LibraryCapturePlanTests` |
 | Trips, tabs, live mode | `TripManagerTests`, `TripPauseTests`, `TripLifecycleTests`, `OutboxSectioningTests`, `InboxReadStateTests`, `BlogURLTests`, `LiveModeTests` |

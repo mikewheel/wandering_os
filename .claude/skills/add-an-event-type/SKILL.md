@@ -16,7 +16,7 @@ the web viewer, the iOS app and their tests, plus the publish whitelist if frien
 ## Checklist
 1. Add the type to `CANONICAL_TYPES` in services/shared/src/schema.ts and extend services/shared/test/schema.test.ts.
 2. Add its graph label to `MODALITY` in services/graph-writer/src/labels.ts. To store a new property on the graph node, add it to `nodePropsFor` in the same file. Extend labels.test.ts, which must cover every branch.
-3. Decide whether to publish it. A type in `PUBLISHED_EVENT_TYPES` (services/publisher/src/schema.ts) becomes visible on every existing trip page at its next republish, so treat this as a privacy decision.
+3. Decide whether to publish it. A type in `PUBLISHED_EVENT_TYPES` (services/publisher/src/schema.ts) becomes visible on every existing trip page at its next republish, so treat this as a privacy decision. A type that carries a file is published as text until `buildPublishedTrip` (services/publisher/src/core.ts) and `publishAtlasStrays` (atlas.ts) have a branch that publishes its file, as photos and voice notes do.
 4. If published, add it to web/src/types.ts and web/src/lib/colors.ts, and to the fixtures in web/public/fixtures.
 5. Decide whether its text can be edited, whether it can be moved to a new time and place, and whether it can be deleted: `canEditText`, `canMove`, `canClearPlace` and `canDelete` in services/shared/src/revisions.ts. The app mirrors the rules it uses in app/BasicEventProducer/Models/EventRevisions.swift.
 6. If the app emits it, follow the four steps in app/README.md.
