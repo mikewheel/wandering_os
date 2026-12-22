@@ -192,10 +192,10 @@ Settings → Media quality decides what a photo or video becomes before it is st
   `.forSharing()`, and sets the cover art as the file's only metadata. A clip with no frame to show gets an encoding-tool tag naming the app
   in its place, because an export given no item at all writes the source's creation date. It writes through AVFoundation's M4V writer: an
   MP4 marked `M4V ` and compatible with `isom` and `mp42`, named `.mp4` and sent as `video/mp4`. On iOS only that writer stores cover art as
-  an iTunes `covr` item, the form the [publisher's media cleaner](../services/publisher/README.md#voice-notes) reads as a poster; the plain
+  an iTunes `covr` item, the form the [publisher's media cleaner](../services/publisher/README.md#voice-notes-and-videos) reads as a poster; the plain
   MP4 writer stores a `udta/thmb` box.
 - The publisher's media cleaner copies H.264 video and refuses HEVC, so an Optimized clip is in the form it accepts and an HEVC original is
-  not. The publishers leave `video` events off the pages.
+  not. A refused clip shows on its page as a text card with its caption.
 - Clips run up to a minute ([VideoLength.swift](BasicEventProducer/Features/Media/VideoLength.swift)). The camera stops recording at 60 s.
 - Videos recorded in the app are not saved to Photos, so with Optimized the 720p upload is the only copy.
 - Voice notes stop at 30 minutes, about 14 MB at 62 kbit/s, and the recorder shows the limit beside its clock.
