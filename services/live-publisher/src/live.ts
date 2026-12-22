@@ -18,7 +18,7 @@ import {
   type StraySource,
 } from '@wos/publisher'
 import { isLiveStatsRecord, liveStatsRecordSchema, newestStats, type LiveStatsRecord } from './stats.js'
-import type { MarkerStore } from './markers.js'
+import { ATLAS_MARKER, type MarkerStore } from './markers.js'
 
 const defaultLog = createLogger('live-publisher')
 
@@ -160,7 +160,7 @@ export function createLivePublisherHandler(deps: LivePublisherDeps) {
     }
 
     for (const [tripId, entry] of touched) {
-      const marker = (await deps.markers.get(tripId)) ?? {}
+      const marker = (await deps.markers.get({ tripId })) ?? {}
       const mergedStats = newestStats(marker.stats, entry.stats)
       const endedAt = entry.endedAt ?? marker.endedAt
       const bypass = entry.hasStart || entry.hasEnd || entry.revised || entry.stays.length > 0
@@ -205,7 +205,7 @@ export function createLivePublisherHandler(deps: LivePublisherDeps) {
         // while hidden — DELETE is a web-visibility verb, not a trip-lifecycle
         // verb — so keep the debounce marker fresh to avoid re-running the
         // sweep on every live event burst.
-        await deps.markers.put(tripId, {
+        await deps.markers.put({ tripId }, {
           lastPublishedAt: new Date(nowMs).toISOString(),
           ...(endedAt ? { endedAt } : {}),
           ...(mergedStats ? { stats: mergedStats } : {}),
@@ -216,7 +216,7 @@ export function createLivePublisherHandler(deps: LivePublisherDeps) {
         })
         continue
       }
-      await deps.markers.put(tripId, {
+      await deps.markers.put({ tripId }, {
         lastPublishedAt: new Date(nowMs).toISOString(),
         headEventId: result.headEventId,
         ...(endedAt ? { endedAt } : {}),
@@ -240,7 +240,7 @@ export function createLivePublisherHandler(deps: LivePublisherDeps) {
     // persists `pendingSince` instead (defer, never drop), and EVERY
     // invocation — any topic, any records — flushes it once the window has
     // elapsed.
-    const atlasMarker = (await deps.markers.getAtlas()) ?? {}
+    const atlasMarker = (await deps.markers.get(ATLAS_MARKER)) ?? {}
     const pending = atlasMarker.pendingSince !== undefined
     if (atlas.touched || atlas.revised || pending) {
       const nowMs = now().getTime()
@@ -250,7 +250,7 @@ export function createLivePublisherHandler(deps: LivePublisherDeps) {
           : undefined
       if (!atlas.revised && lastMs !== undefined && nowMs - lastMs < deps.debounceSec * 1000) {
         if (!pending) {
-          await deps.markers.putAtlas({
+          await deps.markers.put(ATLAS_MARKER, {
             ...atlasMarker,
             pendingSince: new Date(nowMs).toISOString(),
           })
@@ -274,7 +274,7 @@ export function createLivePublisherHandler(deps: LivePublisherDeps) {
         await invalidatePhotos(ATLAS_ASSET_DIR, atlas.deleted)
         // The full-item put deliberately drops pendingSince — the flush
         // happened, so the trailing-edge flag is spent.
-        await deps.markers.putAtlas({ lastPublishedAt: new Date(nowMs).toISOString() })
+        await deps.markers.put(ATLAS_MARKER, { lastPublishedAt: new Date(nowMs).toISOString() })
         log.info('atlas strays regenerated', result)
       }
     }
