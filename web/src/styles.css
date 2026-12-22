@@ -745,8 +745,9 @@ button:disabled {
   font-weight: 500;
   font-size: 1.17rem;
 }
-@media (max-width: 899px) {
-  /* Touch targets: the iPhone app's Blog tab shows this page. */
+@media (max-width: 899px), (pointer: coarse) {
+  /* Touch targets: the iPhone app's Blog tab shows this page, and on an
+     iPad in landscape the page is wider than the phone layout. */
   .dialog button {
     min-height: 44px;
   }

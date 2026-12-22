@@ -145,6 +145,24 @@ test('owner mode: the Unpublish dialog keeps the keyboard, and fits a phone', as
   expect(calls).toEqual([])
 })
 
+test.describe('on a touch screen as wide as an iPad in landscape', () => {
+  test.use({ hasTouch: true, viewport: { width: 1180, height: 820 } })
+
+  test('owner mode: the Unpublish dialog has 44 px buttons', async ({ page }) => {
+    await mockApi(page)
+    await page.goto(OWNER_URL)
+    expect(await page.evaluate(() => matchMedia('(pointer: coarse)').matches)).toBe(true)
+
+    const unpublish = await openGearPanel(page)
+    await unpublish.tap()
+    const dialog = page.getByRole('alertdialog', { name: 'Unpublish this trip?' })
+    for (const name of ['Unpublish', 'Cancel']) {
+      const box = (await dialog.getByRole('button', { name }).boundingBox())!
+      expect(box.height, name).toBeGreaterThanOrEqual(44)
+    }
+  })
+})
+
 test('owner mode: the page behind the Unpublish dialog does not scroll', async ({ page }) => {
   await mockApi(page)
   await page.setViewportSize({ width: 375, height: 667 })
