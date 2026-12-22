@@ -55,7 +55,7 @@ For each event the handler:
 3. stamps `seq` (a ULID) and `receivedAt`
 4. stores the [attachment](#attachments) at `assets/<eventId>/attachment.<ext>` and records `s3Key`, `mime` and `bytes` in `meta`
 5. inserts the ledger row `EV#<eventId>` with status `received`, only if it is absent
-6. updates the trip's ledger row for `trip_start`, `trip_end` and `trip_summary`. A repeated `trip_start` changes nothing that is already set
+6. updates the trip's ledger row for `trip_start`, `trip_end`, `trip_summary` and [`trip_delete`](#deleting-a-trip). A repeated `trip_start` changes nothing that is already set
 7. produces to `wos.events.v1`, keyed by trip id, and marks the row `produced`
 
 ### Retries and duplicates
@@ -82,6 +82,26 @@ The handler checks that the target's type allows the change, files the event und
 |---|---|
 | The target's type does not allow it, or a trip's name is cleared | `400` with the reason |
 | The target has not arrived yet | `202`. The change applies when it does |
+
+### Deleting a trip
+
+`trip_delete` removes a whole trip from the graph, the published pages, the homepage atlas and the MCP server. It is an event, so it goes alone or in an `events` batch, waits in the app's outbox like any other, and is archived and replayed:
+
+```json
+{ "schema": 1, "eventId": "3f9a…", "type": "trip_delete", "createdAt": "2026-07-09T10:00:00Z", "tzOffsetMin": null,
+  "tripId": "sf-ai-week-2026", "streamSessionId": null, "text": null, "meta": {} }
+```
+
+Before the event goes to Kafka, the handler sets the tombstone `deletedAt` on the trip's ledger row together with `visibility: hidden`, and removes `ACTIVE/TRIP` when it names the trip. A repeat keeps the first `deletedAt`.
+
+| Request | Response |
+|---|---|
+| No `tripId`, any `text`, a non-empty `meta`, or a file | `400` with the reason |
+| A trip the ledger has not seen, or a trip that is still live | `202`. The clients do not offer the action for a live trip |
+| A repeat | `202` with `duplicate: true` |
+
+- Events of the trip that arrive later are accepted and archived, and every consumer ignores them. A late `trip_start` leaves the trip inactive.
+- The archive and the uploaded originals keep the trip, and no route undoes the delete.
 
 ### Attachments
 
