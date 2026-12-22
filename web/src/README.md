@@ -64,10 +64,11 @@ What the shell does:
 | Focus | Moves to `initialFocus`, or the first control, on open. Returns to the element that had focus when the dialog closes. |
 | Tab | Tab and Shift+Tab, with or without Option, move to the next or previous control and wrap at the ends. The shell moves focus on every press, since Safari's own Tab skips buttons and links. [lib/focusTrap.ts](lib/focusTrap.ts) has the rules. |
 | Escape | Calls `onClose`, unless `busy` is set |
+| A dialog over a dialog | A dialog can open another, such as a confirmation over a form. Tab and Escape act on the one that opened last. |
 | A request in flight | While `busy` disables the focused control, focus waits on the panel, then returns to the control |
 | Placement | A child of `<body>`, through a portal. Submit and touch events stop at the backdrop, so a form or a swipe area around the component that renders the dialog does not see them. |
-| Page behind | Does not scroll while the dialog is open (`overflow: hidden` on `<html>`). A scrollbar that takes up width keeps its space, so the page does not shift sideways. |
-| Size | At most the viewport height less 2 rem, scrolling inside. Buttons are at least 44 px high below 900 px and on touch screens of any width. |
+| Page behind | Does not scroll while any dialog is open (`overflow: hidden` on `<html>`). A scrollbar that takes up width keeps its space, so the page does not shift sideways. `overscroll-behavior: none` on `<html>` stops the bounce that WebKit allows on a pinch-zoomed page, so a pull at the top cannot reach the Blog tab's pull-to-refresh. The first dialog to open sets these, and the last to close puts back the page's own values. |
+| Size | The backdrop covers the visual viewport, which the phone keyboard and pinch zoom make smaller than the window. The panel is at most that height less 2 rem and scrolls inside, so its buttons stay above the keyboard. Buttons are at least 44 px high below 900 px and on touch screens of any width. |
 
 To add a dialog:
 
