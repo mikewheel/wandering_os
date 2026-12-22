@@ -10,6 +10,8 @@
  *   change; the archive keeps the original event.
  * - Re-publish and Unpublish: `POST /v1/trips/<id>/publish` and
  *   `DELETE /v1/trips/<id>`.
+ * - The trip list: `GET /v1/trips`, every trip with whether friends see it,
+ *   for the homepage's list of hidden and held trips.
  *
  * Events go to `<apiBase>/v1/produce` as the multipart `event` part.
  */
@@ -149,6 +151,17 @@ interface OwnerRequestOptions {
   fetchImpl?: typeof fetch
 }
 
+/** An answer to an owner request that is not 2xx. `status` is its HTTP status. */
+export class OwnerRequestError extends Error {
+  readonly status: number
+
+  constructor(message: string, status: number) {
+    super(message)
+    this.name = 'OwnerRequestError'
+    this.status = status
+  }
+}
+
 /** The origin of a full URL, or null for a path. */
 function originOf(value: string): string | null {
   try {
@@ -177,12 +190,12 @@ function requestUrl(apiBase: string, path: string): string | null {
  * Sends one request with the owner token, to the origin `apiBase` names, and
  * returns the JSON body of the answer. A failure throws an Error with a
  * message for the page; `failure` words the one for an answer that is not
- * 2xx. No message carries the token.
+ * 2xx, which is an `OwnerRequestError`. No message carries the token.
  */
 async function ownerRequest(
   opts: OwnerRequestOptions,
   path: string,
-  init: { method: 'POST' | 'DELETE'; body?: FormData },
+  init: { method: 'GET' | 'POST' | 'DELETE'; body?: FormData; cache?: RequestCache },
   failure: (status: number, reason: string) => string,
 ): Promise<Record<string, unknown>> {
   const fetchImpl = opts.fetchImpl ?? fetch
@@ -221,7 +234,7 @@ async function ownerRequest(
       } catch {
         // non-JSON error body — keep the status line
       }
-      throw new Error(failure(res.status, reason))
+      throw new OwnerRequestError(failure(res.status, reason), res.status)
     }
     try {
       const body: unknown = await res.json()
@@ -325,4 +338,61 @@ export async function requestPublish(opts: TripAdminOptions): Promise<TripAdminR
  */
 export async function requestUnpublish(opts: TripAdminOptions): Promise<TripAdminResult> {
   return tripAdmin(opts, 'DELETE', `/v1/trips/${encodeURIComponent(opts.tripId)}`, 'Unpublish')
+}
+
+// ---------------------------------------------------------------------------
+// The trip list: GET /v1/trips
+// ---------------------------------------------------------------------------
+
+/** One trip of `GET /v1/trips`, as services/api sends it. */
+export interface OwnerTrip {
+  tripId: string
+  name: string
+  startedAt: string
+  endedAt: string | null
+  status: 'live' | 'archived'
+  /** Why friends do not see the trip, or null when they do. */
+  withheld: 'hidden' | 'held' | null
+  /** When a Re-publish released the trip's hold. */
+  holdReleasedAt: string | null
+}
+
+export interface RequestTripsOptions {
+  apiBase: string
+  token: string
+  fetchImpl?: typeof fetch
+}
+
+const textOrNull = (value: unknown): string | null => (typeof value === 'string' ? value : null)
+
+/** A row of the list, or null for one without an id or a start. */
+function ownerTripOf(row: unknown): OwnerTrip | null {
+  if (row === null || typeof row !== 'object') return null
+  const { tripId, name, startedAt, endedAt, status, withheld, holdReleasedAt } = row as Record<string, unknown>
+  if (typeof tripId !== 'string' || typeof startedAt !== 'string') return null
+  return {
+    tripId,
+    name: typeof name === 'string' ? name : tripId,
+    startedAt,
+    endedAt: textOrNull(endedAt),
+    status: status === 'live' ? 'live' : 'archived',
+    withheld: withheld === 'hidden' || withheld === 'held' ? withheld : null,
+    holdReleasedAt: textOrNull(holdReleasedAt),
+  }
+}
+
+/**
+ * Every trip the ledger holds, newest first, with whether friends see it.
+ * The browser cache is skipped, so a list asked for again shows the API's
+ * answer of the moment. A refused token rejects with an `OwnerRequestError`
+ * whose status is 401 or 403.
+ */
+export async function requestTrips(opts: RequestTripsOptions): Promise<OwnerTrip[]> {
+  const body = await ownerRequest(opts, '/v1/trips', { method: 'GET', cache: 'no-store' }, (status, reason) =>
+    status === 401 || status === 403
+      ? `Trip list failed: ${reason}. Check the owner token in the gear menu.`
+      : `Trip list failed: ${reason}`,
+  )
+  if (!Array.isArray(body.trips)) throw new Error('Trip list failed: the API sent no list of trips')
+  return body.trips.flatMap((row: unknown) => ownerTripOf(row) ?? [])
 }
