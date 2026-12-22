@@ -31,9 +31,7 @@ Open work in priority order: sections first, then items within each section. Eac
 
 ## Live pages
 
-1. **Pages lag after the last event of a burst** · Claude. The live-publisher skips a rebuild within 45 seconds of the previous one. If no event follows, a trip page waits for the next event, or for `trip_end`. Homepage strays mark the rebuild as pending, but the pending rebuild also waits for the next event of any kind.
-   - Likely fix: a schedule that runs the live-publisher every few minutes to finish pending rebuilds, and a pending mark for trips like the one strays have. The schedule needs a row in PRD §16.1.
-2. **A "publish while live" switch** · Claude. The app setting in PRD §9.3 that holds a trip's page until the trip ends. It is not built.
+1. **A "publish while live" switch** · Claude. The app setting in PRD §9.3 that holds a trip's page until the trip ends. It is not built.
 
 ## The iPhone app
 
@@ -121,6 +119,7 @@ Open work in priority order: sections first, then items within each section. Eac
 
 ## Done recently
 
+- 2026-12-22 · A trip page and the homepage catch up within about two minutes of the last event of a burst: a one-minute schedule finishes the rebuilds that the 45-second limit skipped
 - 2026-12-22 · Unpublish on the website asks in a dialog drawn by the page, so it works in the app's Blog tab
 - 2026-12-22 · Photos load on a trip page opened from the app's Blog tab (`/?trip=trips/<id>`) or from the footer's list of trips
 - 2026-12-22 · Every action in the workflows runs on Node 24: `setup-node` v7, `setup-java` v6, `configure-aws-credentials` v6 and `setup-gradle` v5
