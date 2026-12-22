@@ -23,7 +23,7 @@ just diagrams --out <folder> [<f> ...]   # writes the SVGs to another folder
 - Render with `just diagrams` only. [tools/src/diagrams.ts](../../../tools/src/diagrams.ts) pins mmdc, Mermaid, the ELK layout, Puppeteer and the icon set, seeds the frames behind icons and renames Iconify's random ids. Other versions can fail to load the icons or move the layout, and a hand-run `mmdc` draws new frame paths and ids on every run.
 - A diagram with an icon drawn as a question mark stops the run. Check the icon name, and that unpkg.com can be reached.
 - When a merge conflicts in an SVG, resolve the `.mmd` sources, run `just diagrams` and commit its SVGs, in place of merging SVG text.
-- Renaming a source renames its SVG, and other docs embed the SVGs by path.
+- A renamed source renders to an SVG of the new name, and `just diagrams` leaves the old SVG in place. Delete the old SVG and update the docs that embed it by path.
 - Make the same change in the Lucid original (below).
 - The first run downloads the packages and a headless Chromium, which takes several minutes. CI does not render diagrams.
 
