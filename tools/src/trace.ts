@@ -130,11 +130,15 @@ export interface TraceLine {
   invocation?: string
 }
 
+/** The component of the lines in WosApiStack's access log group, `HttpAccessLogs`. */
+export const ACCESS_LOG_COMPONENT = 'api-access'
+
 /** Service name from a log group name, such as `WosGraphStack-GraphWriterLogs5F7A1D23-…` → `graph-writer`. */
 export function componentOf(logGroup: string): string {
   const name = logGroup.slice(logGroup.indexOf(':') + 1)
   const match = /^Wos[A-Za-z]*Stack-([A-Za-z]+?)Logs/.exec(name)
   if (!match) return name
+  if (match[1] === 'HttpAccess') return ACCESS_LOG_COMPONENT
   return match[1]!.replace(/([a-z0-9])([A-Z])/g, '$1-$2').toLowerCase()
 }
 
@@ -151,10 +155,35 @@ const LAMBDA_PREFIX =
 const HIDDEN_FIELDS = new Set(['level', 'component', 'msg', 'time', 'stack'])
 
 /**
+ * An access-log line reads as its route and status, such as `POST /v1/produce 202`,
+ * with the path in place of a route that matched none. API Gateway writes `-`
+ * for a value it does not have, and those fields are left out.
+ */
+function accessLine(at: string, record: Record<string, unknown>): TraceLine {
+  const text = (key: string): string | undefined =>
+    typeof record[key] === 'string' && record[key] !== '-' ? record[key] : undefined
+  const status = Number(text('status'))
+  const fields: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(record)) {
+    if (value !== '-' && !['routeKey', 'status', 'time'].includes(key)) fields[key] = value
+  }
+  const lambdaRequestId = text('lambdaRequestId')
+  return {
+    at,
+    component: ACCESS_LOG_COMPONENT,
+    level: status >= 500 ? 'error' : status >= 400 ? 'warn' : 'info',
+    msg: [text('routeKey') ?? text('path'), text('status')].filter(Boolean).join(' ') || '-',
+    fields,
+    // the function invocation that served the request
+    invocation: lambdaRequestId && UUID_RE.test(lambdaRequestId) ? lambdaRequestId : undefined,
+  }
+}
+
+/**
  * A query row as a trace line. A JSON line from the shared logger gives its
- * component, level, message and fields; any other line, such as an access log
- * entry or a runtime error, is shown as written, under the component its log
- * group names.
+ * component, level, message and fields, and a line of the API access log its
+ * route and status. Any other line, such as a runtime error, is shown as
+ * written, under the component its log group names.
  */
 export function parseLogRow(row: QueryRow): TraceLine {
   const message = (row['@message'] ?? '').trim()
@@ -175,6 +204,7 @@ export function parseLogRow(row: QueryRow): TraceLine {
     return { at, component: componentOf(group), level: 'info', msg: message.replace(LAMBDA_PREFIX, ''), fields: {}, invocation }
   }
   const record = parsed as Record<string, unknown>
+  if (componentOf(group) === ACCESS_LOG_COMPONENT) return accessLine(at, record)
   const fields: Record<string, unknown> = {}
   for (const [key, value] of Object.entries(record)) {
     if (!HIDDEN_FIELDS.has(key)) fields[key] = value

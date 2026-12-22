@@ -89,6 +89,29 @@ const produceRows = (): QueryRow[] => [
   }),
 ]
 
+const ACCESS_LOG_GROUP = '123456789012:WosApiStack-HttpAccessLogs5E1A2B3C-AbCdEf123456'
+
+/** A line of the HTTP API access log, in the format WosApiStack sets on its stage. */
+const accessRow = (over: Record<string, string> = {}): QueryRow => ({
+  '@timestamp': '2026-12-21 23:54:19.721',
+  '@log': ACCESS_LOG_GROUP,
+  '@message': JSON.stringify({
+    requestId: REQUEST_ID,
+    time: '21/Dec/2026:23:54:19 +0000',
+    routeKey: 'POST /v1/produce',
+    path: '/v1/produce',
+    status: '202',
+    responseLatency: '241',
+    integrationLatency: '230',
+    integrationStatus: '200',
+    lambdaRequestId: PRODUCE_RID,
+    responseLength: '84',
+    error: '-',
+    integrationError: '-',
+    ...over,
+  }),
+})
+
 const reportRow = (rid: string, duration: string, init?: string): QueryRow => ({
   '@timestamp': '2026-12-21 23:54:22.900',
   '@log': '123456789012:WosGraphStack-GraphWriterLogs9C8B7A65-AbCdEf123456',
@@ -197,6 +220,11 @@ describe('componentOf', () => {
     expect(componentOf('WosFlinkStack-MsfLogs0F1E2D3C-AbCdEf123456')).toBe('msf')
     expect(componentOf('/aws/lambda/other')).toBe('/aws/lambda/other')
   })
+
+  it('names the HTTP API access log api-access', () => {
+    expect(componentOf(ACCESS_LOG_GROUP)).toBe('api-access')
+    expect(componentOf('WosApiStack-HttpAccessLogs5E1A2B3C-AbCdEf123456')).toBe('api-access')
+  })
 })
 
 describe('parseLogRow', () => {
@@ -259,6 +287,43 @@ describe('parseLogRow', () => {
       fields: { errorType: 'ZodError', errorMessage: `invalid envelope ${EVENT_ID}` },
     })
     expect(parseLogRow(invokeError).fields).not.toHaveProperty('stack')
+  })
+
+  it('reads an access-log line as its route and status, without the fields API Gateway left empty', () => {
+    expect(parseLogRow(accessRow())).toEqual({
+      at: '2026-12-21T23:54:19.721Z',
+      component: 'api-access',
+      level: 'info',
+      msg: 'POST /v1/produce 202',
+      fields: {
+        requestId: REQUEST_ID,
+        path: '/v1/produce',
+        responseLatency: '241',
+        integrationLatency: '230',
+        integrationStatus: '200',
+        lambdaRequestId: PRODUCE_RID,
+        responseLength: '84',
+      },
+      // the function invocation that served the request
+      invocation: PRODUCE_RID,
+    })
+  })
+
+  it('marks a 4xx access-log line as a warning and a 5xx as an error', () => {
+    expect(parseLogRow(accessRow({ status: '413' }))).toMatchObject({ level: 'warn', msg: 'POST /v1/produce 413' })
+    const failed = parseLogRow(
+      accessRow({ status: '500', integrationError: 'The Lambda function returned an error.' }),
+    )
+    expect(failed).toMatchObject({ level: 'error', msg: 'POST /v1/produce 500' })
+    expect(failed.fields.integrationError).toBe('The Lambda function returned an error.')
+  })
+
+  it('names a request that matched no route by its path, and one that reached no function by no invocation', () => {
+    const unmatched = parseLogRow(
+      accessRow({ routeKey: '-', path: '/v1/nothing', status: '404', lambdaRequestId: '-', integrationStatus: '-' }),
+    )
+    expect(unmatched).toMatchObject({ level: 'warn', msg: '/v1/nothing 404', invocation: undefined })
+    expect(unmatched.fields).not.toHaveProperty('lambdaRequestId')
   })
 })
 
@@ -436,6 +501,20 @@ describe('trace', () => {
     expect(await trace(parseArgs([EVENT_ID]), ports)).toBe(0)
     expect(queries[0]!.startSec).toBe((NOW - DAY) / 1000)
     expect(printed.join('\n')).not.toContain('ledger')
+  })
+
+  it('shows the API access log line of a request id, with the invocation that served it', async () => {
+    const { ports, printed, queries } = fakePorts({
+      lines: [...produceRows().slice(0, 2), accessRow()],
+      reports: [reportRow(PRODUCE_RID, '210.4')],
+    })
+    expect(await trace(parseArgs([REQUEST_ID]), ports)).toBe(0)
+    expect(queries[1]!.query).toBe(invocationQuery([PRODUCE_RID]))
+    const lines = printed.join('\n').split('\n')
+    expect(lines.at(-1)).toMatch(
+      /^2026-12-21 23:54:19\.721 {4}\+0\.2 s {2}api-access {2}POST \/v1\/produce 202 {2}path=\/v1\/produce responseLatency=241 /,
+    )
+    expect(lines.at(-1)).not.toContain('requestId=')
   })
 
   it('looks up no ledger row for a request id or a trip id', async () => {

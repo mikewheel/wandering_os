@@ -105,6 +105,7 @@ ledger  note · trip sf-ai-week-2026 · seq 01MADGE2F3B21N2PWX2EA1VENK · produc
 | `--json` | Prints the ledger row, the lines and the invocations as JSON |
 
 - The id is an event id, the API Gateway request id of a `/v1/produce` call (the `apigw-requestid` response header, or `requestId` in the produce log), or a trip id.
+- A request id also finds the request's line in the API access log. It is shown as `api-access` with the route and status, such as `POST /v1/produce 202`, and its invocation is the function invocation that served the request. A trip id finds the access-log lines of requests whose path names the trip.
 - With `WOS_LEDGER_TABLE` set, an event id also reads the event's ledger row: its `seq`, its status and when it was received, archived and graphed. Without it the tool reads the logs only.
 - It runs two CloudWatch Logs Insights queries over every log group whose name starts with `Wos`: one for the lines that contain the id, and one for the `REPORT` line, timeout or crash of each Lambda invocation that wrote them. The first line of each invocation shows its duration, cold start and memory.
 - It prints at most the first 1,000 lines of the window, and says when it reaches that limit, as a busy trip id can. A shorter `--since` shows later lines.
