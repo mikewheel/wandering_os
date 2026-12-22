@@ -108,7 +108,7 @@ The same suites check that an unparseable record throws, so Lambda retries it an
 | `tools` | Replay, publish, token management, photo import, smoke test |
 | `infra/test/bundling.test.ts` | Deploys from a Mac ship Linux image libraries |
 | `web` unit tests | Map, timeline and media staying in step, live updates, owner mode, dialog focus |
-| `web/e2e` | Homepage and trip viewer in Chromium, against `web/public/fixtures` |
+| `web/e2e` | Homepage and trip viewer in Chromium, against `web/public/fixtures`. A native `alert`, `confirm` or `prompt` fails the test that opened it. |
 | `flink` | Stay detection and live statistics in an in-process Flink cluster, without Docker |
 | `app/BasicEventProducerTests` | Upload format, batching, trips, zones, settings. [app/README.md](../app/README.md) lists the files. |
 

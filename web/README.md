@@ -104,6 +104,8 @@ Run these in `web/`.
 | `npm run build` | Type-checks and writes the site to `dist/` |
 | `npm run preview` | Serves `dist/` |
 
+Browser test specs import `test` and `expect` from [e2e/harness.ts](e2e/harness.ts). Its `test` fails any test whose page opens a native `alert`, `confirm` or `prompt`.
+
 ## Deploy
 
 ```bash
