@@ -51,7 +51,7 @@ Outputs you'll use next: `kafka_api_key`, `kafka_api_secret`, `bootstrap_servers
 just bootstrap-secrets
 #   API key:    <- terraform output -raw kafka_api_key
 #   API secret: <- terraform output -raw kafka_api_secret
-# Press Return at the AuraDB and Anthropic prompts to keep their values.
+# Press Return at the AuraDB prompts to keep their values.
 ```
 
 **Bootstrap address** (baked into ESMs + producer env at deploy — needs redeploy):

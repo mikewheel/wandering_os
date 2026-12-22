@@ -6,11 +6,15 @@ export {
   envelopeSchema,
   legacyEnvelopeSchema,
   legacyBlobSchema,
+  uploadedAttachmentSchema,
+  uploadRequestSchema,
   jsonValueSchema,
   type CanonicalType,
   type Envelope,
   type LegacyEnvelope,
   type LegacyBlobDescriptor,
+  type UploadedAttachment,
+  type UploadRequest,
   type JsonValue,
 } from './schema.js'
 export {

@@ -11,6 +11,7 @@ Handlers are in [services/api/src](../../services/api/README.md).
 | Route | Lambda | What it does |
 | --- | --- | --- |
 | `POST /v1/produce` | `ProduceFn` | Validates one event or a batch, stores the attachment in S3, writes the ledger row, publishes to `wos.events.v1` |
+| `POST /v1/uploads` | `UploadsFn` | Returns a one-hour presigned S3 `PUT` link for one attachment, under `uploads/` in the assets bucket |
 | `GET /v1/consume` | `ConsumeFn` | Returns bot replies from the inbox table |
 | `GET`, `PUT /v1/privacy-zones` | `ZonesFn` | Reads or replaces the privacy zones |
 | `GET`, `POST /v1/live` | `LiveFn` | Reports, starts or stops the Flink application |
@@ -20,7 +21,7 @@ Handlers are in [services/api/src](../../services/api/README.md).
 
 - Every route except `/v1/health` needs a bearer token with the `owner` role. The handlers check it against the hashes in `/wos/tokens` and cache that list for five minutes.
 - Browsers may call the API from `https://<domainName>`, for owner mode on the site.
-- Attachments are limited to 4 MB.
+- A file part of a produce request is limited to 4 MB. A larger attachment, up to 250 MB (50 MB for an image), goes to S3 through a link from `/v1/uploads`, and `ProduceFn` copies it from `uploads/` to `assets/` when its event arrives.
 - `/v1/live` returns immediately. Flink takes minutes to start or stop, so poll `GET /v1/live` until the status settles.
 
 ## Resources
@@ -30,7 +31,7 @@ Handlers are in [services/api/src](../../services/api/README.md).
 | `HttpApi` | API Gateway HTTP API | Named `wos-api` |
 | `ProduceFn` | Lambda | 1024 MB, 29 s |
 | `TripsFn` | Lambda | 128 MB, 29 s |
-| `ConsumeFn`, `ZonesFn`, `LiveFn` | Lambda | 128 MB, 10 s |
+| `UploadsFn`, `ConsumeFn`, `ZonesFn`, `LiveFn` | Lambda | 128 MB, 10 s |
 | `HealthFn` | Lambda | 128 MB, 5 s |
 | `DependencyCheckFn`, `DependencyCheckSchedule` | Lambda and EventBridge | 128 MB, 60 s, every 30 minutes |
 | `DependencyAlarm` | CloudWatch | The check failed twice in an hour, or did not run |
@@ -48,6 +49,7 @@ Context keys: `confluentBootstrap`, `graphMode`, `domainName` and `domainReady`.
 | Function | Environment variables |
 | --- | --- |
 | `ProduceFn` | `WOS_ASSETS_BUCKET`, `WOS_LEDGER_TABLE`, `WOS_TOKENS_PARAM`, `WOS_KAFKA_BROKERS`, `WOS_KAFKA_SECRET_ARN` |
+| `UploadsFn` | `WOS_ASSETS_BUCKET`, `WOS_TOKENS_PARAM` |
 | `ConsumeFn` | `WOS_INBOX_TABLE`, `WOS_TOKENS_PARAM` |
 | `ZonesFn` | `WOS_ZONES_TABLE`, `WOS_TOKENS_PARAM` |
 | `LiveFn` | `WOS_TOKENS_PARAM`, `WOS_MSF_APP` |
@@ -68,7 +70,8 @@ Every function except `HealthFn` and `DependencyCheckFn` can read `/wos/tokens`.
 
 | Function | Can |
 | --- | --- |
-| `ProduceFn` | Write the assets bucket, read and write the ledger, read the Confluent secret |
+| `ProduceFn` | Read and write the assets bucket, read and write the ledger, read the Confluent secret |
+| `UploadsFn` | Put objects under `uploads/` in the assets bucket. A link it signs carries the same right and no other. |
 | `ConsumeFn` | Read the inbox table |
 | `ZonesFn` | Read and write the zones table |
 | `LiveFn` | Describe, start and stop the one Flink application, and list its snapshots |

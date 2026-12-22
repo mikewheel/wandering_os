@@ -22,7 +22,7 @@ Each detailed diagram has two copies with the same content:
 | WosGraphStack | The graph-writer, its two Kafka sources, AuraDB | [SVG](stack-graph.svg) | [Bus API Graph Flink](https://lucid.app/lucidchart/69e080f4-2a6e-4cf2-bd0f-838216f4ec28/edit), page 3 |
 | WosFlinkStack | The Managed Flink app, its JAR path, its runtime properties | [SVG](stack-flink.svg) | [Bus API Graph Flink](https://lucid.app/lucidchart/69e080f4-2a6e-4cf2-bd0f-838216f4ec28/edit), page 4 |
 | WosMcpStack | The MCP Lambda and the origin-verify lock behind CloudFront | [SVG](stack-mcp.svg) | [MCP Bot Web DNS](https://lucid.app/lucidchart/3fda6a1c-035a-40d4-8ff1-23e0f6067513/edit), page 1 |
-| WosBotStack | The responder, its secrets, and the reply path | [SVG](stack-bot.svg) | [MCP Bot Web DNS](https://lucid.app/lucidchart/3fda6a1c-035a-40d4-8ff1-23e0f6067513/edit), page 2 |
+| WosBotStack | The responder, its sign-in to Anthropic, its secrets, and the reply path | [SVG](stack-bot.svg) | [MCP Bot Web DNS](https://lucid.app/lucidchart/3fda6a1c-035a-40d4-8ff1-23e0f6067513/edit), page 2 |
 | WosWebStack | CloudFront behaviors, the blog bucket, WAF, both publishers | [SVG](stack-web.svg) | [MCP Bot Web DNS](https://lucid.app/lucidchart/3fda6a1c-035a-40d4-8ff1-23e0f6067513/edit), page 3 |
 | WosDnsStack | The hosted zone, the certificate, the two-phase domain rollout | [SVG](stack-dns.svg) | [MCP Bot Web DNS](https://lucid.app/lucidchart/3fda6a1c-035a-40d4-8ff1-23e0f6067513/edit), page 4 |
 | Data story: capture | From a tap on the phone to an event on the bus | [SVG](story-capture.svg) | [Data Story](https://lucid.app/lucidchart/68c93fac-9628-477a-939c-082979bd8fc0/edit), page 1 |
@@ -32,10 +32,10 @@ Each detailed diagram has two copies with the same content:
 | Delivery: first deploy and laptop | The bootstrap sequence and the three local dev islands | [SVG](delivery-ops.svg) | [Delivery Paths](https://lucid.app/lucidchart/e2bc2bfc-ae1f-4fb7-91f2-8f81b3a74485/edit), page 2 |
 | Observability | Logs, alarms and budgets | [SVG](observability.svg) | [Observability](https://lucid.app/lucidchart/fed3932e-4402-4ee5-9444-420acd76f81a/edit) |
 | Test map | Every test suite, what it proves, what it needs | [SVG](test-map.svg) | [Test Map](https://lucid.app/lucidchart/261e8539-4180-42b4-bcc3-b76d8a69d346/edit) |
-| Identity: humans and machines | Every credential, where it lives, who reads it | [SVG](iam-identities.svg) | [Identity and Access](https://lucid.app/lucidchart/d5562099-193a-4b65-981f-3bf5a4aea644/edit), page 1 |
+| Identity: humans and machines | Every credential, where it lives, who reads it, and how the bot signs in to Anthropic | [SVG](iam-identities.svg) | [Identity and Access](https://lucid.app/lucidchart/d5562099-193a-4b65-981f-3bf5a4aea644/edit), page 1 |
 | Identity: bearer tokens | Mint, verify, expire, revoke | [SVG](iam-tokens.svg) | [Identity and Access](https://lucid.app/lucidchart/d5562099-193a-4b65-981f-3bf5a4aea644/edit), page 2 |
 | AI surfaces: MCP | How a friend's AI client queries trips | [SVG](ai-mcp.svg) | [AI Surfaces](https://lucid.app/lucidchart/dd51a2d7-d3e7-4587-b90c-9e52ca19f6f9/edit), page 1 |
-| AI surfaces: @bot | The fifteen steps from an @bot note to a reply in the Inbox | [SVG](ai-bot-llm.svg) | [AI Surfaces](https://lucid.app/lucidchart/dd51a2d7-d3e7-4587-b90c-9e52ca19f6f9/edit), page 2 |
+| AI surfaces: @bot | The fifteen steps from an @bot note to a reply in the Inbox, and the sign-in check before them | [SVG](ai-bot-llm.svg) | [AI Surfaces](https://lucid.app/lucidchart/dd51a2d7-d3e7-4587-b90c-9e52ca19f6f9/edit), page 2 |
 
 ## Re-rendering a Mermaid diagram
 
