@@ -1,6 +1,6 @@
 import react from '@vitejs/plugin-react'
 import { defineConfig } from 'vite'
-import { SECURITY_HEADERS } from './src/securityHeaders'
+import { SECURITY_HEADERS } from './src/securityHeaders.ts'
 
 export default defineConfig({
   // Absolute base: the shell deploys only at the bucket root, but CloudFront
