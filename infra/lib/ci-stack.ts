@@ -81,6 +81,34 @@ export class CiStack extends Stack {
         resources: [`arn:aws:ssm:${this.region}:${this.account}:parameter/wos/kafka/bootstrap`],
       }),
     )
+    // confluent-deploy runs infra/confluent's Terraform AS this role. Its state
+    // is one object in the bucket that cloud-account-foundry made, locked with
+    // a .tflock object beside it (use_lockfile).
+    const stateBucket = 'arn:aws:s3:::wandering-os-terraform-state'
+    const confluentState = `${stateBucket}/wandering-os/confluent/terraform.tfstate`
+    deployRole.addToPolicy(
+      new iam.PolicyStatement({
+        sid: 'ConfluentTerraformState',
+        actions: ['s3:GetObject', 's3:PutObject'],
+        resources: [confluentState],
+      }),
+    )
+    deployRole.addToPolicy(
+      new iam.PolicyStatement({
+        sid: 'ConfluentTerraformLock',
+        actions: ['s3:GetObject', 's3:PutObject', 's3:DeleteObject'],
+        resources: [`${confluentState}.tflock`],
+      }),
+    )
+    deployRole.addToPolicy(
+      new iam.PolicyStatement({
+        // Without it S3 answers 403 instead of 404 for a missing object, which
+        // Terraform doesn't read as "no state yet". It shows key names only.
+        sid: 'ConfluentTerraformStateList',
+        actions: ['s3:ListBucket'],
+        resources: [stateBucket],
+      }),
+    )
     deployRole.addToPolicy(
       new iam.PolicyStatement({
         // The post-deploy smoke (PRD §15) posts a fixture event, polls the
