@@ -110,6 +110,21 @@ final class PublishWhileLiveTests: XCTestCase {
         XCTAssertTrue(wire.contains(#""meta":{"name":"Kyoto","publishWhileLive":false}"#), wire)
     }
 
+    /// A trip started with no signal keeps its `trip_start` in the Outbox, where
+    /// a rename rewrites the event's own metadata.
+    func testRenamingAHeldTripStartBeforeItIsSentKeepsTheFlag() throws {
+        let fixture = try StoreFixture()
+        fixture.settings.attachDeviceContext = false
+        let event = try startTrip("Kyto", switchOn: false, in: fixture)
+
+        XCTAssertNil(fixture.store.edit(event, text: "Kyoto"), "the server has nothing to edit yet")
+        XCTAssertEqual(event.metadata, ["name": "Kyoto", "publishWhileLive": false])
+        XCTAssertEqual(fixture.trips.activeTrip?.name, "Kyoto")
+        XCTAssertEqual(fixture.trips.activeTrip?.isHeld, true)
+        let wire = String(decoding: try EnvelopeBuilder.encode(EnvelopeBuilder.envelope(for: event)), as: UTF8.self)
+        XCTAssertTrue(wire.contains(#""meta":{"name":"Kyoto","publishWhileLive":false}"#), wire)
+    }
+
     // MARK: The Blog tab
 
     private let blog = URL(string: "https://blog.example.com")!
