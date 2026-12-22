@@ -17,6 +17,8 @@ One Lambda function that copies every event from Kafka to S3. The archive bucket
 
 For each batch the handler parses every record, then writes each envelope to S3 and stamps its ledger row. Parsing first means a malformed record fails the batch before anything is written.
 
+It logs a `batch` line with every event id before it starts, an `archived` line per record, and `record failed` with the record's event id and offset before it rethrows. [OBSERVABILITY.md](../../docs/OBSERVABILITY.md#following-one-event) lists the fields.
+
 ## Design
 
 - The date in the key comes from the device's `createdAt`, so an event captured offline on June 3 and uploaded on June 5 is filed under June 3.
