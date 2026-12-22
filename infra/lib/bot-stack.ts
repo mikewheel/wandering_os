@@ -1,4 +1,4 @@
-import { CfnOutput, Duration, Stack, type StackProps } from 'aws-cdk-lib'
+import { Annotations, CfnOutput, Duration, Stack, type StackProps } from 'aws-cdk-lib'
 import type { Construct } from 'constructs'
 import { join } from 'node:path'
 import * as iam from 'aws-cdk-lib/aws-iam'
@@ -11,6 +11,17 @@ import type { CoreStack } from './core-stack.js'
 import type { BusStack } from './bus-stack.js'
 import type { GraphStack } from './graph-stack.js'
 import type { ApiStack } from './api-stack.js'
+
+/** The Anthropic API origin, and the only audience the responder may request a token for. */
+const ANTHROPIC_AUDIENCE = 'https://api.anthropic.com'
+
+/** Context key of each Anthropic ID, and the responder variable that carries it. */
+const ANTHROPIC_IDS = [
+  ['anthropicFederationRuleId', 'ANTHROPIC_FEDERATION_RULE_ID'],
+  ['anthropicOrganizationId', 'ANTHROPIC_ORGANIZATION_ID'],
+  ['anthropicServiceAccountId', 'ANTHROPIC_SERVICE_ACCOUNT_ID'],
+  ['anthropicWorkspaceId', 'ANTHROPIC_WORKSPACE_ID'],
+] as const
 
 export interface BotStackProps extends StackProps {
   config: WosConfig
@@ -69,6 +80,20 @@ export class BotStack extends Stack {
       // §7.3 applies to the prompt too: in-zone coords never reach the model
       WOS_ZONES_TABLE: props.core.zonesTable.tableName,
     }
+    // sign-in to Anthropic (§8.1 step 3): the federation rule and what it
+    // names. These are identifiers, which grant nothing.
+    const missingIds: string[] = []
+    for (const [contextKey, variable] of ANTHROPIC_IDS) {
+      const id = props.config[contextKey]
+      if (id) environment[variable] = id
+      else missingIds.push(contextKey)
+    }
+    if (missingIds.length > 0) {
+      Annotations.of(this).addError(
+        `context ${missingIds.join(', ')} is not set, and the responder cannot sign in to Anthropic ` +
+          'without it. infra/cdk.json holds the values.',
+      )
+    }
     if (props.config.graphMode === 'aura' && props.graph.graphSecret) {
       environment.WOS_GRAPH_SECRET_ARN = props.graph.graphSecret.secretArn
     }
@@ -91,6 +116,9 @@ export class BotStack extends Stack {
       batchSize: 10,
       // sharp ships native binaries — installed, not bundled (§8.1 step 2)
       nodeModules: ['sharp'],
+      // the sign-in needs sts:GetWebIdentityToken, which the SDK has from
+      // 3.935.0; the bundle carries the locked version
+      bundleAwsSdk: true,
       ...(props.config.graphMode === 'neptune' && props.graph.vpc
         ? { vpc: props.graph.vpc }
         : {}),
@@ -113,6 +141,34 @@ export class BotStack extends Stack {
       )
     }
 
+    // The responder signs in to Anthropic with a JWT that STS issues for its
+    // role. The grant covers the one request the responder makes: Anthropic
+    // as the only audience, RS256, a lifetime of 300 seconds at most, sent
+    // from this function. It is a policy of its own because the function
+    // waits for the role's default policy, and a statement there that names
+    // the function's ARN would be a dependency cycle.
+    new iam.Policy(this, 'MintAnthropicIdentityToken', {
+      roles: [responder.fn.role!],
+      statements: [
+        new iam.PolicyStatement({
+          actions: ['sts:GetWebIdentityToken'],
+          resources: ['*'],
+          conditions: {
+            'ForAllValues:StringEquals': { 'sts:IdentityTokenAudience': ANTHROPIC_AUDIENCE },
+            Null: { 'sts:IdentityTokenAudience': 'false' },
+            StringEquals: { 'sts:SigningAlgorithm': 'RS256' },
+            NumericLessThanEquals: { 'sts:DurationSeconds': '300' },
+            ArnEquals: { 'lambda:SourceFunctionArn': responder.fn.functionArn },
+          },
+        }),
+      ],
+    })
+
+    // The Anthropic federation rule admits this ARN and no other. Do not name
+    // the role or move the function in the construct tree: either replaces
+    // the role, and the rule then refuses the new one until its subject is
+    // updated. infra/test/bot-stack.test.ts pins the logical ID.
+    new CfnOutput(this, 'ResponderRoleArn', { value: responder.fn.role!.roleArn })
     new CfnOutput(this, 'AnthropicSecretArn', { value: this.anthropicSecret.secretArn })
     new CfnOutput(this, 'OwnerTokenSecretArn', { value: this.ownerTokenSecret.secretArn })
 
