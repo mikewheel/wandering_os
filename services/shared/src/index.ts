@@ -44,6 +44,12 @@ export {
   type RevisionStore,
 } from './revisions.js'
 export {
+  createDdbTripTombstoneStore,
+  createMemoryTripTombstoneStore,
+  deletedTripIds,
+  type TripTombstoneStore,
+} from './tripTombstones.js'
+export {
   deletedFixTimes,
   deletedFixTimesIn,
   holdsDeletedFix,

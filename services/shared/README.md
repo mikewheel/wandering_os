@@ -15,6 +15,7 @@
 | [tokens.ts](src/tokens.ts) | `mintToken`, `hashToken`, `verifyToken`, `bearerFrom` |
 | [zones.ts](src/zones.ts) | `zoneSchema`, `pointInZone`, `zoneVerdict` |
 | [revisions.ts](src/revisions.ts) | Edits and deletes: `revisionOf`, `reviseEnvelope`, `applyRevisions`, `createDdbRevisionStore` |
+| [tripTombstones.ts](src/tripTombstones.ts) | Deleted trips: `createDdbTripTombstoneStore`, `createMemoryTripTombstoneStore`, `deletedTripIds` |
 | [stays.ts](src/stays.ts) | The window of a stay and the rule that removes one: `stayWindowOf`, `deletedFixTimes`, `holdsDeletedFix` |
 | [secrets.ts](src/secrets.ts) | `resolveSecretEnv` |
 | [ids.ts](src/ids.ts), [geo.ts](src/geo.ts), [logger.ts](src/logger.ts) | `uuidFromSha256` and `newSeq`; `haversineMeters`; a JSON-lines logger |
@@ -43,7 +44,7 @@ Every event on the bus and in the archive has this shape, checked by `envelopeSc
 |---|---|---|
 | `schema` | Client | Always `1` |
 | `eventId` | Client | UUID, and the idempotency key everywhere |
-| `type` | Client | One of the 19 event types |
+| `type` | Client | One of the 20 event types |
 | `createdAt` | Client | ISO 8601 with offset. The device clock decides event order |
 | `tzOffsetMin` | Client | Minutes from UTC, −840 to 840, or null |
 | `tripId` | Client | Null for events outside a trip |
@@ -69,13 +70,14 @@ A client that sent a file to S3 ahead of its event names the file in one more to
 - It is read from canonical payloads. In a v0.1.0 payload an `attachment` member is ignored.
 - `uploadRequestSchema` checks the request for an upload link: `{eventId, contentType, bytes}`.
 
-### The 19 event types
+### The 20 event types
 
 | Group | Types |
 |---|---|
 | Captures | `note`, `location`, `location_stream`, `photo`, `video`, `audio`, `sensor_snapshot`, `bluetooth`, `llm_exchange`, `workout` |
 | Trip lifecycle | `trip_start`, `trip_end`, `trip_summary`, `trip_pause`, `trip_resume` |
 | Changes to an earlier event | `event_edit`, `event_delete` |
+| Removal of a whole trip | `trip_delete` |
 | Created by the server | `stay` (a detected stop, from Flink), `bot_reply` (the answer to an `@bot` message) |
 
 `workout` is reserved. Every consumer handles it, and no client sends it. Emitting it needs a client change only, starting in [EventKind.swift](../../app/BasicEventProducer/Models/EventKind.swift).
@@ -88,13 +90,28 @@ A client that sent a file to S3 ahead of its event names the file in one more to
 |---|---|---|
 | `note`, `location`, `photo`, `video`, `audio`, `workout`, `trip_summary` | Yes | Yes |
 | `trip_start` (its text is the trip's name, which cannot be empty) | Yes | No |
-| `trip_end`, `stay`, `event_edit`, `event_delete` | No | No |
+| `trip_end`, `stay`, `event_edit`, `event_delete`, `trip_delete` | No | No |
 | All others | No | Yes |
 
 - The edit with the newest `createdAt` wins, then the highest `seq`. A delete is final.
 - Both may arrive before their target, and repeats are harmless.
 - The merged result is one ledger row per target, `REV#<tripId>` / `<eventId>` (`REV#UNTRIPPED` outside a trip). The API writes it before the event goes to Kafka. The publishers and the graph-writer read it, so a delete takes effect even where the graph lags behind.
 - Readers of the archive call `applyRevisions` on what they load.
+
+### Deleted trips
+
+`trip_delete` removes a whole trip from the graph, the published pages, the homepage atlas and the MCP server:
+
+```json
+{ "schema": 1, "eventId": "<uuid>", "type": "trip_delete", "createdAt": "2026-07-09T10:00:00Z",
+  "tzOffsetMin": null, "tripId": "sf-ai-week-2026", "streamSessionId": null, "text": null, "meta": {} }
+```
+
+- It needs `tripId`. `text` is null and `meta` is empty, so it carries no device details and no file.
+- It never becomes a graph node, cannot be edited or deleted, and is never published.
+- The tombstone is `deletedAt` on the trip's ledger row `TRIP#<tripId>/STATE`, written with `visibility: hidden` by `createDdbTripTombstoneStore`. The produce function writes it before the event goes to Kafka, `just replay` before it sends anything, and the graph-writer when it handles the event. The first time is kept.
+- Events of the trip that arrive afterwards are accepted and archived, and every consumer ignores them.
+- The S3 archive and the uploaded originals keep the trip. `applyRevisions` drops every event of a trip that has a `trip_delete`, and the `trip_delete` itself, so the archive alone cannot rebuild the trip. `deletedTripIds` names those trips.
 
 ### Stays and deleted location points
 

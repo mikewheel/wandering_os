@@ -97,6 +97,21 @@ describe('archiver consumer', () => {
     expect(s3Mock.commandCalls(PutObjectCommand)).toHaveLength(0)
   })
 
+  it('archives a trip_delete verbatim like any other event, which a replay needs', async () => {
+    const tripDelete: Envelope = {
+      ...envelope,
+      eventId: '0197d2a6-aaaa-4bbb-8ccc-000000000009',
+      type: 'trip_delete',
+      createdAt: '2026-07-04T10:00:00.000Z',
+      text: null,
+    }
+    const handler = createArchiverHandler(makeDeps())
+    await handler(kafkaEvent([tripDelete]))
+    const [put] = s3Mock.commandCalls(PutObjectCommand)
+    expect(put!.args[0].input.Key).toBe(archiveKeyFor(tripDelete))
+    expect(JSON.parse(put!.args[0].input.Body as string)).toEqual(tripDelete)
+  })
+
   it('processes multi-record batches in order', async () => {
     const second = { ...envelope, eventId: '0197d2a6-aaaa-4bbb-8ccc-000000000002' }
     const handler = createArchiverHandler(makeDeps())
