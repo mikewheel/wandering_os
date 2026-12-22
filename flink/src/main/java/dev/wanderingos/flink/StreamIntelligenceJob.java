@@ -14,6 +14,7 @@ import org.apache.flink.streaming.api.environment.StreamExecutionEnvironment;
 import org.apache.kafka.clients.consumer.OffsetResetStrategy;
 
 import java.nio.charset.StandardCharsets;
+import java.util.Map;
 
 /**
  * The stream job: two operators over {@code wos.events.v1}, both writing to {@code wos.derived.v1}.
@@ -30,14 +31,19 @@ public final class StreamIntelligenceJob {
 
     private StreamIntelligenceJob() {}
 
-    /**
-     * Runs the job. The cluster sets the checkpoint interval: on Flink 2.2 and later, Managed Flink
-     * fails a job that sets it in code.
-     */
+    /** Runs the job {@link #environment} builds. */
     public static void main(String[] args) throws Exception {
+        environment(args, System.getenv()).execute("wos-stream-intelligence");
+    }
+
+    /**
+     * The environment {@link #main} runs, built here so that a test can check it. The cluster sets
+     * the checkpoint interval: on Flink 2.2 and later, Managed Flink fails a job that sets it in code.
+     */
+    static StreamExecutionEnvironment environment(String[] args, Map<String, String> envVars) {
         StreamExecutionEnvironment env = StreamExecutionEnvironment.getExecutionEnvironment();
-        wire(env, JobConfig.resolve(args, System.getenv()));
-        env.execute("wos-stream-intelligence");
+        wire(env, JobConfig.resolve(args, envVars));
+        return env;
     }
 
     /**

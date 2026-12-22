@@ -58,12 +58,10 @@ class JobWiringTest {
         assertFalse(wired().getCheckpointConfig().isCheckpointingEnabled());
     }
 
-    /** An environment holding the job, configured to read {@code test-in} and write {@code test-out}. */
+    /** The environment {@code main} runs, configured to read {@code test-in} and write {@code test-out}. */
     private static StreamExecutionEnvironment wired() {
-        StreamExecutionEnvironment env = StreamExecutionEnvironment.getExecutionEnvironment();
-        StreamIntelligenceJob.wire(env, JobConfig.resolve(
-                new String[] {"--source.topic", "test-in", "--sink.topic", "test-out"}, Map.of()));
-        return env;
+        return StreamIntelligenceJob.environment(
+                new String[] {"--source.topic", "test-in", "--sink.topic", "test-out"}, Map.of());
     }
 
     private static <T> T first(List<Transformation<?>> transformations, Class<T> type) {
