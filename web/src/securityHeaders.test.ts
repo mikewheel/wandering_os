@@ -21,22 +21,47 @@ function sourcesOf(directive: string): string[] {
 const directives = CONTENT_SECURITY_POLICY.split(';').map((part) => part.trim().split(/\s+/)[0])
 
 describe('the Content-Security-Policy', () => {
-  it('names each directive once', () => {
+  it('names each directive once, and no others', () => {
     expect(new Set(directives).size).toBe(directives.length)
+    // A new directive can let in a host for one kind of resource, as
+    // script-src-elem can for scripts.
+    expect(directives.toSorted()).toEqual(
+      [
+        'default-src',
+        'script-src',
+        'style-src',
+        'img-src',
+        'font-src',
+        'connect-src',
+        'media-src',
+        'worker-src',
+        'child-src',
+        'object-src',
+        'base-uri',
+        'form-action',
+        'frame-ancestors',
+      ].toSorted(),
+    )
   })
 
-  it("lets owner mode reach the build's own API", () => {
-    expect(sourcesOf('connect-src')).toContain(new URL(DEFAULT_API_BASE).origin)
-  })
-
-  it('lets the map load every style on offer and the OpenStreetMap fallback', () => {
+  it("sends requests only to the site, the build's own API and the map hosts", () => {
+    // Owner mode keeps its token in localStorage, so each host here is one
+    // a script in the page could send the token to.
     const fallbackTiles = Object.values(OSM_RASTER_STYLE.sources).flatMap((source) =>
       'tiles' in source ? (source.tiles ?? []) : [],
     )
     expect(fallbackTiles.length).toBeGreaterThan(0)
-    for (const url of [...Object.values(OPENFREEMAP_STYLES), ...fallbackTiles]) {
-      expect(sourcesOf('connect-src'), url).toContain(new URL(url).origin)
-    }
+    const hosts = [DEFAULT_API_BASE, ...Object.values(OPENFREEMAP_STYLES), ...fallbackTiles].map(
+      (url) => new URL(url).origin,
+    )
+    expect(sourcesOf('connect-src').toSorted()).toEqual(["'self'", ...new Set(hosts)].toSorted())
+  })
+
+  it('loads images, recordings, videos and fonts from the site, and images from data: URLs too', () => {
+    expect(sourcesOf('default-src')).toEqual(["'self'"])
+    expect(sourcesOf('img-src')).toEqual(["'self'", 'data:'])
+    expect(sourcesOf('media-src')).toEqual(["'self'"])
+    expect(sourcesOf('font-src')).toEqual(["'self'"])
   })
 
   it('runs only scripts and styles from the site: no inline code, eval or wildcard', () => {

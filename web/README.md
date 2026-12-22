@@ -198,7 +198,7 @@ It blocks plugins (`object-src 'none'`), other sites framing the page (`frame-an
 To let the page load from a new host:
 
 1. Add the host to the matching directive in `DIRECTIVES` in [src/securityHeaders.ts](src/securityHeaders.ts): `connect-src` for anything the page or MapLibre fetches, map styles and tiles included, `img-src` for an `<img>`.
-2. If the host comes from a constant, such as a style in `OPENFREEMAP_STYLES`, add the constant to the checks in [src/securityHeaders.test.ts](src/securityHeaders.test.ts).
+2. Add the host to the expected sources in [src/securityHeaders.test.ts](src/securityHeaders.test.ts), which lists every source of every directive. The test reads the `connect-src` hosts from `DEFAULT_API_BASE`, `OPENFREEMAP_STYLES` and `OSM_RASTER_STYLE`, so a host that one of those constants names needs no change there.
 3. Ship the policy with `backend-deploy.yml` before the viewer build that needs the host goes out with `web-deploy.yml`. CloudFront sends the headers, so the viewer's own deploy leaves them as they are.
 
 A style URL in `?style=` on any other host fails to load, and the map falls back to the OpenStreetMap raster.
