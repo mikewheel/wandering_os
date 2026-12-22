@@ -20,6 +20,7 @@ import {
   buildWithRevisions,
   deletedAssetKeys,
   reviseSnapshot,
+  reviseStays,
   type RevisionLoader,
 } from './revisions.js'
 import type { SnapshotEvent, SnapshotStay, TripSnapshot, TripSource } from './source.js'
@@ -262,7 +263,8 @@ export type PublishOutcome = PublishResult | HiddenTripResult
  *
  * Edits and deletes are read from the ledger the same way, before and after
  * the build. The photos of deleted events leave the web bucket once the new
- * data.json no longer names them.
+ * data.json no longer names them, and a stay leaves the page when a deleted
+ * event with coordinates was captured inside it.
  */
 export async function publishTrip(
   tripId: string,
@@ -320,7 +322,12 @@ export async function publishTrip(
     revisions,
   } = await buildWithRevisions(
     async () => (ports.loadRevisions ? ports.loadRevisions(tripId) : new Map()),
-    (current) => buildPublishedTrip(reviseSnapshot(snapshot, current), zones, publishAsset, opts),
+    // The graph-writer forwards the stays it drops, so a stay from the bus passes the same check.
+    (current) =>
+      buildPublishedTrip(reviseSnapshot(snapshot, current), zones, publishAsset, {
+        ...opts,
+        newStays: reviseStays(opts.newStays ?? [], snapshot, current),
+      }),
   )
   const assetsPublished = data.events.filter((event) => event.asset !== null).length
 
