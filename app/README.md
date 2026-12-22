@@ -214,7 +214,8 @@ For a trip marked deleted:
 - Edits and deletions of the trip's events change the phone only.
 - The Outbox lists the trip's events, with its unsent edits and deletions, in one collapsed "Trip deleted · N" section whose rows read
   "Trip deleted". "Clear sent" removes all of them after a confirmation, and the event screen's Send button is off.
-- A library photo or video taken during the trip joins no trip.
+- A library photo or video from the trip's dates joins the trip and stays on the phone with its other events. The capture screen says
+  that the trip was deleted.
 
 ### Photos and videos from the library
 

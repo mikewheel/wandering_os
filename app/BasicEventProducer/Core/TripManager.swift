@@ -143,13 +143,14 @@ final class TripManager {
     }
 
     /// The trip a moment belongs to: the active trip from its start onwards,
-    /// else the latest past trip whose start and end enclose it. A deleted
-    /// trip takes no new events.
+    /// else the latest past trip whose start and end enclose it. A trip
+    /// deleted on another device counts, so a library item from its dates
+    /// stays on the phone with the trip's other events.
     func trip(on date: Date) -> TripRecord? {
         if let activeTrip, date >= activeTrip.startedAt { return activeTrip }
         return pastTrips
             .filter { trip in
-                guard let endedAt = trip.endedAt, !deletedTripIDs.contains(trip.id) else { return false }
+                guard let endedAt = trip.endedAt else { return false }
                 return trip.startedAt <= date && date <= endedAt
             }
             .max { $0.startedAt < $1.startedAt }

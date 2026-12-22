@@ -139,13 +139,15 @@ final class TripManagerTests: XCTestCase {
         XCTAssertFalse(manager.isDeleted(nil))
     }
 
-    func testADateInADeletedTripBelongsToNoTrip() {
+    /// A library item from a deleted trip's dates joins that trip, so it stays
+    /// on the phone with the trip's other events.
+    func testADateInADeletedTripStillBelongsToIt() {
         let manager = TripManager(defaults: defaults)
         let trip = manager.startTrip(named: "Kyoto", at: Date(timeIntervalSince1970: 1_000))
         manager.endTrip(at: Date(timeIntervalSince1970: 3_000))
-        XCTAssertEqual(manager.trip(on: Date(timeIntervalSince1970: 2_000))?.id, trip.id)
 
         manager.markDeleted(trip.id)
-        XCTAssertNil(manager.trip(on: Date(timeIntervalSince1970: 2_000)))
+        XCTAssertEqual(manager.trip(on: Date(timeIntervalSince1970: 2_000))?.id, trip.id)
+        XCTAssertNil(manager.trip(on: Date(timeIntervalSince1970: 4_000)))
     }
 }
