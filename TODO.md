@@ -48,7 +48,7 @@ Open work in priority order: sections first, then items within each section. Eac
 
 ## Editing trips
 
-1. **Re-publish a hidden trip from its own page** · Claude. After Unpublish, a reload of the trip's page shows the load-error screen, which has no owner controls, so only a hand-sent `POST /v1/trips/<id>/publish` brings the trip back. Finished when that screen offers Re-publish to an owner and shows the trip once it is back.
+1. **List hidden trips for the owner on the homepage** · Claude. After a trip ends, the app's Blog tab opens the homepage, which lists only published trips, so a hidden trip that has ended cannot be brought back from the phone. Finished when the homepage in owner mode lists hidden trips, each with Re-publish.
 2. **Edit and delete buttons in the website's owner mode** · Claude. Today they are in the app only.
 3. **Change the time or place of an event after posting** · Claude. Edits cover text only.
 4. **Delete a whole trip** · Claude. Today a trip can be unpublished, and its events deleted one at a time.
@@ -118,6 +118,7 @@ Open work in priority order: sections first, then items within each section. Eac
 ## Done recently
 
 - 2026-12-22 · Deleting a location point inside a stay removes the stay from the page and from MCP (merged; deploys after the real-trip test)
+- 2026-12-22 · The page of a hidden trip offers the owner Re-publish and shows the trip once it is back
 - 2026-12-22 · The app stops location tracking when a trip is paused or ended, gives pause, resume and end markers a place more often, and closes capture screens at once while offline
 - 2026-12-22 · A batch upload can carry attachments: each item names a file sent ahead through an upload link (`POST /v1/uploads`)
 - 2026-12-22 · `@bot` signs in to Anthropic through AWS workload identity federation, with no API key
