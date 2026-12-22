@@ -1,6 +1,6 @@
 # Operator tools
 
-Command-line tools for running Wandering OS from a laptop: rebuild the graph, follow an event through the logs, publish trips, manage access tokens, import old photos, control the Flink job, check costs, and install the app on a phone.
+Command-line tools for running Wandering OS from a laptop: rebuild the graph, follow an event through the logs, publish trips, manage access tokens, import old photos, control the Flink job, check costs, render the diagrams, and install the app on a phone.
 
 ## Entry points
 
@@ -19,6 +19,7 @@ Each tool is one file with a recipe in the [justfile](../justfile). Flags go aft
 | [`just live-down`](#live-up-and-live-down) | [bin/live-down.sh](bin/live-down.sh) | Stops the Flink job |
 | [`just live-smoke`](#live-up-and-live-down) | [bin/live-smoke.sh](bin/live-smoke.sh) | Starts the job, checks it, stops it |
 | [`just cost-report`](#cost-report) | [bin/cost-report.sh](bin/cost-report.sh) | Prints 30 days of AWS cost |
+| [`just diagrams`](#diagrams) | [src/diagrams.ts](src/diagrams.ts) | Renders the Mermaid diagrams to SVG |
 | [`just flash`](#flash) | [flash.sh](flash.sh) | Installs the iOS app on a connected iPhone |
 | [`just bootstrap-smoke`](#smoke-test) | [src/smoke.ts](src/smoke.ts) | Tests a deployed backend |
 | [`npx tsx tools/src/fixtures.ts`](#fixtures) | [src/fixtures.ts](src/fixtures.ts) | Regenerates the web viewer's sample trips |
@@ -30,7 +31,7 @@ Each tool is one file with a recipe in the [justfile](../justfile). Flags go aft
 
 ## Credentials and environment
 
-Export `AWS_PROFILE=wandering_os` and `AWS_REGION=us-east-1` first. `import-photos`, `flash`, `fixtures` and the mock server do not use AWS.
+Export `AWS_PROFILE=wandering_os` and `AWS_REGION=us-east-1` first. `import-photos`, `diagrams`, `flash`, `fixtures` and the mock server do not use AWS.
 
 | Variable | Used by | Where to find the value |
 | --- | --- | --- |
@@ -203,6 +204,27 @@ All three can be run again safely.
 
 Prints the last 30 days of AWS cost by stack, the account total, links to the Confluent, Neo4j and Anthropic billing pages, and a monthly checklist.
 
+## diagrams
+
+Renders the Mermaid sources in [docs/diagrams/src](../docs/diagrams/src) to SVGs of the same name in [docs/diagrams](../docs/diagrams/README.md), where other docs embed them by path. An unchanged source renders to the same bytes, so `git status` after a render lists only the SVGs whose sources changed.
+
+```sh
+just diagrams                        # every diagram
+just diagrams stack-bus test-map     # the diagrams named
+just diagrams --out /tmp/renders     # writes the SVGs to another folder
+```
+
+| Flag | Effect |
+| --- | --- |
+| `--out <folder>` | Writes the SVGs to this folder, creating it, in place of `docs/diagrams` |
+
+- It runs mmdc through `npx` with every package that shapes the output at a fixed version: `@mermaid-js/mermaid-cli`, `@mermaid-js/layout-elk`, `mermaid`, and `puppeteer`, which picks the Chromium build. The first run downloads them and a headless Chromium, which takes several minutes.
+- The icons come from a fixed version of the Iconify `logos` set, which each render fetches from unpkg.com. A diagram with an icon that did not load, which Mermaid draws as a question mark, stops the run.
+- Mermaid draws a frame behind each icon with rough.js, which places the frame's curve points at random unless it has a seed. The Mermaid config sets one, `handDrawnSeed`. A diagram's own `%%{init}%%` line adds to that config.
+- Iconify names the ids inside each icon, such as its gradients, after the clock and a random number. The tool renames them `icon-1`, `icon-2` and so on, in order of first appearance, together with every reference to them.
+- Mermaid measures text with the fonts installed on the machine, so a render on another operating system can lay a diagram out differently.
+- To move to newer versions, change `RENDERER` and `ICON_SET` in [src/diagrams.ts](src/diagrams.ts), render every diagram, and commit the SVGs with the change.
+
 ## flash
 
 ```sh
@@ -264,4 +286,4 @@ npm test --workspace tools
 npm run typecheck --workspace tools
 ```
 
-The tests mock AWS and need no account.
+The tests mock AWS and mmdc, and need no account or browser.
