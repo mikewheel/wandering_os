@@ -45,6 +45,10 @@ final class EventProducer {
     /// (PRD §4.5), catching bot replies without waiting for the timer.
     @ObservationIgnored var onDelivered: (() -> Void)?
 
+    /// Set by the app: asks iOS for time to finish a send that no screen waits
+    /// for, in case the user leaves the app first.
+    @ObservationIgnored var keepAwake: ((_ name: String, _ work: Task<Void, Never>) -> Void)?
+
     /// Most events the app puts in one `events` request.
     static let batchSize = 20
 
@@ -55,6 +59,12 @@ final class EventProducer {
     @ObservationIgnored private var stoppedPasses = 0
     @ObservationIgnored private var pausedUntil: Date?
     @ObservationIgnored private var nextPass: Task<Void, Never>?
+    /// Events that automatic passes leave alone until they are released.
+    @ObservationIgnored private var heldIDs: Set<UUID> = []
+    /// Requests carrying fixes that have no answer yet, and the callers of
+    /// `fixesAnswered` waiting for them.
+    @ObservationIgnored private var fixRequestsInFlight = 0
+    @ObservationIgnored private var waitingForFixes: [CheckedContinuation<Void, Never>] = []
     @ObservationIgnored private let network: () -> NetworkStatus
     @ObservationIgnored private let transport: Transport
     @ObservationIgnored private let now: () -> Date
@@ -89,6 +99,30 @@ final class EventProducer {
         scheduleNextPass()
     }
 
+    /// Start delivering a freshly captured event and return at once. The event
+    /// is already saved, so the screen that made it can close while the upload
+    /// runs or waits for the network. Respects the auto-send setting.
+    @discardableResult
+    func submit(_ event: Event) -> Task<Void, Never> {
+        startSend("Send event") { await self.trySend(event) }
+    }
+
+    /// Start a send that no screen waits for. `name` labels the background
+    /// time iOS is asked for.
+    @discardableResult
+    func startSend(_ name: String, _ work: @escaping @MainActor () async -> Void) -> Task<Void, Never> {
+        let task = Task { await work() }
+        keepAwake?(name, task)
+        return task
+    }
+
+    /// Keeps automatic passes away from an event until `release`, while its
+    /// maker still has work to do before it goes out. "Send all" and the Send
+    /// button still send it. Held in memory, so a relaunch lets it go.
+    func hold(_ id: UUID) { heldIDs.insert(id) }
+
+    func release(_ id: UUID) { heldIDs.remove(id) }
+
     /// Force a delivery attempt regardless of the auto-send setting (manual "Send").
     func send(_ event: Event) async {
         if event.type != .locationStream { await flushBufferedFixes?() }
@@ -100,8 +134,19 @@ final class EventProducer {
     /// (off / no endpoint leaves them pending in the Outbox, as with singles).
     func trySendBatch(_ events: [Event]) async {
         guard settings.autoSend else { return }
+        // Delivered in this call, so the fixes are marked as sending before
+        // an automatic pass can pick them up.
         await deliverBatch(events)
         scheduleNextPass()
+    }
+
+    /// Returns once no request carrying fixes is waiting for an answer,
+    /// whether a batch, an automatic pass or a tap sent it, so that an event
+    /// sent next reaches the server after those fixes.
+    func fixesAnswered() async {
+        while fixRequestsInFlight > 0 {
+            await withCheckedContinuation { waitingForFixes.append($0) }
+        }
     }
 
     // MARK: Sending what is waiting
@@ -182,9 +227,9 @@ final class EventProducer {
     }
 
     private func resendItems() -> [ResendPolicy.Item] {
-        let buffered = bufferedFixIDs?() ?? []
+        let skipped = (bufferedFixIDs?() ?? []).union(heldIDs)
         return store.events(matching: [.pending, .failed])
-            .filter { !buffered.contains($0.id) }
+            .filter { !skipped.contains($0.id) }
             .map {
                 ResendPolicy.Item(id: $0.id, createdAt: $0.createdAt, attemptCount: $0.attemptCount,
                                   isRejected: $0.isRejected, attachmentBytes: $0.blobByteCount,
@@ -235,9 +280,8 @@ final class EventProducer {
         if policy.waitsForWiFi(attachmentBytes: event.blobByteCount) {
             return hold([event], reason: "Waiting for Wi-Fi (attachment over 2 MB)")
         }
-        return await exchange([event]) {
-            let (request, body) = try makeRequest(for: event, endpoint: endpoint)
-            return try await transport(request, body, event.hasBlob)
+        return await exchange([event], hasAttachment: event.hasBlob) {
+            try makeRequest(for: event, endpoint: endpoint)
         }
     }
 
@@ -249,9 +293,8 @@ final class EventProducer {
         guard let endpoint = settings.produceURL else {
             return hold(events, reason: ProducerError.noEndpoint.localizedDescription)
         }
-        let outcome = await exchange(events) {
-            let (request, body) = try makeBatchRequest(for: events, endpoint: endpoint)
-            return try await transport(request, body, false)
+        let outcome = await exchange(events, hasAttachment: false) {
+            try makeBatchRequest(for: events, endpoint: endpoint)
         }
         guard outcome == .rejected, events.count > 1 else { return outcome }
 
@@ -272,8 +315,14 @@ final class EventProducer {
     }
 
     /// Run one request for `events` and record the result on all of them.
-    private func exchange(_ events: [Event],
-                          _ send: () async throws -> (Data, URLResponse)) async -> Outcome {
+    /// The request runs in a task of its own, so cancelling the caller does
+    /// not cancel it: stopping tracking cancels the engine's flush timer, and
+    /// a pause or an end waits for the answer to the batch that timer sent.
+    private func exchange(_ events: [Event], hasAttachment: Bool,
+                          _ buildRequest: () throws -> (URLRequest, Data)) async -> Outcome {
+        let carriesFixes = events.contains { $0.type == .locationStream }
+        if carriesFixes { fixRequestsInFlight += 1 }
+        defer { if carriesFixes { fixRequestAnswered() } }
         for event in events {
             event.status = .sending
             event.lastAttemptAt = now()
@@ -285,7 +334,10 @@ final class EventProducer {
         var message: String
         var remoteID: String?
         do {
-            let (data, response) = try await send()
+            let (request, body) = try buildRequest()
+            let (data, response) = try await Task { [transport] in
+                try await transport(request, body, hasAttachment)
+            }.value
             guard let http = response as? HTTPURLResponse else { throw ProducerError.badResponse }
             message = Self.errorMessage(from: data, statusCode: http.statusCode)
             if (200..<300).contains(http.statusCode) {
@@ -305,6 +357,17 @@ final class EventProducer {
             registerFailure(remaining, message: message, isRejected: outcome == .rejected)
         }
         return outcome
+    }
+
+    /// Lets `fixesAnswered` callers go on once the last request carrying fixes
+    /// has its answer. Each checks again, since a pass can start the next
+    /// batch before they run.
+    private func fixRequestAnswered() {
+        fixRequestsInFlight -= 1
+        guard fixRequestsInFlight == 0 else { return }
+        let waiting = waitingForFixes
+        waitingForFixes = []
+        for continuation in waiting { continuation.resume() }
     }
 
     private func markSent(_ events: [Event], remoteID: String?) {

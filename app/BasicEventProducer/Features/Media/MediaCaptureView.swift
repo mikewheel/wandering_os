@@ -183,7 +183,7 @@ struct MediaCaptureView: View {
                 trip: trip,
                 blob: (jpeg.data, "image/jpeg", "jpg")
             )
-            await producer.trySend(event)
+            producer.submit(event)
             dismiss()
         } else if var url = pendingVideoURL {
             var metadata: [String: JSONValue] = [:]
@@ -212,7 +212,7 @@ struct MediaCaptureView: View {
                 tzOffsetMin: plan?.tzOffsetMin,
                 trip: trip
             )
-            await producer.trySend(event)
+            producer.submit(event)
             dismiss()
         }
     }

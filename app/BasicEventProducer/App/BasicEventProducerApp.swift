@@ -37,6 +37,7 @@ struct BasicEventProducerApp: App {
             await streamEngine?.flushOnCapture()
         }
         producer.bufferedFixIDs = { [weak streamEngine] in streamEngine?.bufferedFixIDs ?? [] }
+        producer.keepAwake = { name, work in BackgroundTime.cover(name, work) }
         connectivity.onImprovement = { [weak producer, weak zones] in
             Task { await producer?.resendDue() }
             Task { await zones?.sync() }

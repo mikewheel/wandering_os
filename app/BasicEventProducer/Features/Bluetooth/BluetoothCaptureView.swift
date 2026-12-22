@@ -8,7 +8,6 @@ struct BluetoothCaptureView: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var bluetooth = BluetoothService()
-    @State private var isSending = false
 
     var body: some View {
         Form {
@@ -50,10 +49,10 @@ struct BluetoothCaptureView: View {
                 }
 
                 Section {
-                    Button(action: { Task { await send() } }) {
-                        if isSending { ProgressView() } else { Label("Send captured bytes", systemImage: "paperplane") }
+                    Button(action: send) {
+                        Label("Send captured bytes", systemImage: "paperplane")
                     }
-                    .disabled(bluetooth.capturedByteCount == 0 || isSending)
+                    .disabled(bluetooth.capturedByteCount == 0)
                 }
             }
 
@@ -82,9 +81,7 @@ struct BluetoothCaptureView: View {
         )
     }
 
-    private func send() async {
-        isSending = true
-        defer { isSending = false }
+    private func send() {
         let data = bluetooth.capturedData()
         let event = store.create(
             type: .bluetooth,
@@ -96,7 +93,7 @@ struct BluetoothCaptureView: View {
             ],
             blob: (data, "application/octet-stream", "bin")
         )
-        await producer.trySend(event)
+        producer.submit(event)
         bluetooth.resetCapture()
         dismiss()
     }

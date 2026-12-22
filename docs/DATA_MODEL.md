@@ -255,7 +255,7 @@ Every minute the job also writes live statistics to the same topic, which the li
 
 ### 18:02 End Trip
 
-The app sends a `trip_summary` with the optional recap, then a `trip_end`:
+The app stops location tracking and sends the fixes it still held. Then it sends a `trip_summary` with the optional recap, and a `trip_end` 2 ms later. The `trip_end` carries the phone's position when the app can get one, so Flink runs the last stay up to it. When the `trip_end` arrives:
 
 - The ledger and the graph mark the trip `archived` and set `endedAt`.
 - `live.json` changes to `"status": "archived"` at once.
@@ -328,7 +328,7 @@ Unless noted, the producer is the iOS app, and the archiver, graph-writer and li
 | `bluetooth` | `:Bluetooth` | no | |
 | `llm_exchange` | `:Llm` | no | On-device AI chat. Kept off pages because it is private thinking; readable through MCP |
 | `trip_start` | `:Marker` | yes | Creates the trip |
-| `trip_end` | `:Marker` | yes | Archives the trip |
+| `trip_end` | `:Marker` | yes | Archives the trip. The app stops location tracking and sends the last fixes before it |
 | `trip_summary` | `:Marker` | yes | Sets the trip's summary |
 | `trip_pause`, `trip_resume` | `:Marker` | yes | Location tracking stops in between. The bot treats a paused span as intentional silence, and Flink ends a stay at the pause |
 | `event_edit` | none | no | New text for an earlier event, named in `meta.targetEventId` |
@@ -336,6 +336,8 @@ Unless noted, the producer is the iOS app, and the archiver, graph-writer and li
 | `workout` | `:Workout` | yes | Reserved. Consumers handle it and the app does not send it |
 | `bot_reply` | `:Reply` | yes | Sent by the responder. Also written to the inbox |
 | `stay` | `:Stay` | in `stays` | Sent by Flink on `wos.derived.v1`. Not archived |
+
+`trip_pause`, `trip_resume` and `trip_end` carry the phone's position in `meta` when the app can get one, with the fix's own time in `meta.timestamp`. [app/README.md](../app/README.md#pausing-and-ending-a-trip) has the rule.
 
 Adding a type to the published list exposes it on every existing trip at its next publish. [services/shared](../services/shared/README.md#edits-and-deletes) lists which types can be edited or deleted.
 
