@@ -282,6 +282,28 @@ test.describe('time and place', () => {
     await expect(card(page)).toContainText(FERRY.text!)
   })
 
+  test('owner mode: a time at :00 seconds is sent at :00, though the field leaves them out', async ({ page }) => {
+    const sent = await mockProduce(page)
+    await openCard(page, 9)
+
+    await page.getByRole('button', { name: 'Edit note' }).click()
+    const dialog = page.getByRole('dialog', { name: 'Edit note' })
+    const time = dialog.getByLabel('Time', { exact: true })
+    await time.fill('2026-06-26T10:30:00')
+    // Chromium holds a time at :00 without its seconds, as the HTML spec writes it.
+    await expect(time).toHaveValue('2026-06-26T10:30')
+    await dialog.getByRole('button', { name: 'Save' }).click()
+
+    await expect(dialog).toHaveCount(0)
+    expect(sent.map((s) => s.envelope)).toEqual([
+      expect.objectContaining({
+        type: 'event_edit',
+        text: null,
+        meta: { targetEventId: FERRY.id, newCreatedAt: '2026-06-26T17:30:00.469Z' },
+      }),
+    ])
+  })
+
   test('owner mode: a photo given a new place moves its marker', async ({ page }) => {
     const sent = await mockProduce(page)
     await openCard(page, 2)

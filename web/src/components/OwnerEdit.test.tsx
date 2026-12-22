@@ -368,6 +368,19 @@ describe('EditEventDialog: time and place', () => {
     expect(save().disabled).toBe(true)
   })
 
+  it('sends :00 seconds for a value without seconds, as Chromium writes a time at :00', async () => {
+    const { onAccepted } = renderEdit(PLACED)
+    // The owner sets the seconds of 09:41:05 to 00.
+    setTime('2026-06-26T09:41')
+    expect(save().disabled).toBe(false)
+    await act(async () => fireEvent.click(save()))
+
+    expect((await sent()).meta).toEqual({ targetEventId: PLACED.id, newCreatedAt: '2026-06-26T16:41:00.250Z' })
+    expect(onAccepted).toHaveBeenCalledWith([
+      { kind: 'time', eventId: PLACED.id, t: '2026-06-26T16:41:00.250Z', acceptedAt: expect.any(Number) },
+    ])
+  })
+
   it('saves a new caption on a photo whose time lies outside the trip, and leaves its time alone', async () => {
     // A photo taken before the trip started, at 8:58 trip time.
     const early: Ev = { ...PLACED, t: '2026-06-26T15:58:12.000Z' }

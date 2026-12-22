@@ -137,7 +137,7 @@ The types that `canMove` allows in `services/shared/src/revisions.ts` can take a
 
 | Field | Behavior |
 |---|---|
-| Time | Shows and reads the clock at the trip's UTC offset, `trip.tzOffsetMin` in `data.json`, under the label "Trip time (UTC−07:00)". When the reader's zone differs, the line beneath gives the time as the card shows it. A page published without the offset uses the browser's zone and says "Your time zone". A value without seconds keeps the event's own seconds and milliseconds. |
+| Time | Shows and reads the clock at the trip's UTC offset, `trip.tzOffsetMin` in `data.json`, under the label "Trip time (UTC−07:00)". When the reader's zone differs, the line beneath gives the time as the card shows it. A page published without the offset uses the browser's zone and says "Your time zone". The field works to the second. A value without seconds, which Chromium holds for a time at :00, names :00, and the event keeps its own milliseconds. |
 | Time limits | The trip's start, and its end or now for a trip still under way. The dialog refuses a new time outside them, as the API does, and shows the API's reason when it still refuses. An event whose own time lies outside them can still take a new text or place. |
 | Place | `PlacePicker`: a small map with a pin fixed at its center, and latitude and longitude fields to six decimals. Pan the map, click a spot, type coordinates, or paste "37.8024, -122.4058" into either field. The map shows the route and the event's current place as a ring. Without WebGL the fields work alone. |
 | Remove place | Sends `place: null`. The publisher then places the event at the route's point nearest its time, when there is one within 15 minutes. |

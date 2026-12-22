@@ -71,9 +71,14 @@ describe('toLocalInputValue', () => {
 })
 
 describe('fromLocalInputValue', () => {
-  it('reads a time without seconds at the offset, keeping the seconds and milliseconds of the original', () => {
-    expect(fromLocalInputValue('2026-06-26T12:03', -420, NOTE_T)).toBe('2026-06-26T19:03:41.469Z')
-    expect(fromLocalInputValue('2026-06-27T00:03', 330, NOTE_T)).toBe('2026-06-26T18:33:41.469Z')
+  it('reads a time without seconds as :00 at the offset, keeping the milliseconds of the original', () => {
+    expect(fromLocalInputValue('2026-06-26T12:03', -420, NOTE_T)).toBe('2026-06-26T19:03:00.469Z')
+    expect(fromLocalInputValue('2026-06-27T00:03', 330, NOTE_T)).toBe('2026-06-26T18:33:00.469Z')
+  })
+
+  it('reads the value Chromium writes for :00 seconds as a new time', () => {
+    // The field shows 11:03:00, and the value leaves out ":00".
+    expect(fromLocalInputValue('2026-06-26T11:03', -420, NOTE_T)).toBe('2026-06-26T18:03:00.469Z')
   })
 
   it('reads a time with seconds, keeping the milliseconds of the original', () => {
@@ -85,7 +90,7 @@ describe('fromLocalInputValue', () => {
 
   it("reads a time in the browser's zone for a null offset, summer time included", () => {
     setBrowserZone('America/New_York')
-    expect(fromLocalInputValue('2026-06-26T12:03', null, NOTE_T)).toBe('2026-06-26T16:03:41.469Z')
+    expect(fromLocalInputValue('2026-06-26T12:03', null, NOTE_T)).toBe('2026-06-26T16:03:00.469Z')
     expect(fromLocalInputValue('2026-12-01T12:03:00', null, NOTE_T)).toBe('2026-12-01T17:03:00.469Z')
   })
 
@@ -109,7 +114,7 @@ describe('fromLocalInputValue', () => {
   })
 
   it('accepts February 29 in a leap year', () => {
-    expect(fromLocalInputValue('2028-02-29T10:00', 0, NOTE_T)).toBe('2028-02-29T10:00:41.469Z')
+    expect(fromLocalInputValue('2028-02-29T10:00', 0, NOTE_T)).toBe('2028-02-29T10:00:00.469Z')
   })
 
   it('gives back the instant it showed, for any instant at any offset', () => {

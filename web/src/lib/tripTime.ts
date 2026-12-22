@@ -41,18 +41,17 @@ const LOCAL_VALUE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d+
  * The instant, as an ISO string, that a datetime-local value names at a UTC
  * offset; null for a value that names no time.
  *
- * The field works to the second, and some pickers to the minute. A value
- * without seconds keeps the seconds and milliseconds of `original`, the
- * event's own time, so changing the hour does not reorder events captured in
- * the same minute. A value with seconds keeps its milliseconds.
+ * A value without seconds names :00, as the HTML spec writes a time on the
+ * minute: Chromium's field shows 11:03:00 and holds `2026-06-26T11:03`. The
+ * field does not show milliseconds, so the instant keeps those of
+ * `original`, the event's own time, and an untouched field names that time.
  */
 export function fromLocalInputValue(value: string, offsetMin: number | null, original: string): string | null {
   const match = LOCAL_VALUE.exec(value.trim())
   if (!match) return null
   const [year, month, day, hour, minute] = match.slice(1, 6).map(Number) as [number, number, number, number, number]
-  const kept = new Date(original)
-  const second = match[6] === undefined ? kept.getUTCSeconds() : Number(match[6])
-  const ms = kept.getUTCMilliseconds()
+  const second = match[6] === undefined ? 0 : Number(match[6])
+  const ms = new Date(original).getUTCMilliseconds()
   if (hour > 23 || minute > 59 || second > 59) return null
   const wall = new Date(Date.UTC(year, month - 1, day, hour, minute, second, ms))
   // Date.UTC rolls February 30 over into March, and reads a year below 100 as 19xx.
