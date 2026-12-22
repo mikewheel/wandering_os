@@ -1115,6 +1115,11 @@ describe('log lines and the request id (docs/OBSERVABILITY.md)', () => {
     ...[OWNER, FRIEND, 'bearer', IP, AGENT, 'D1A2B3C4-E5F6', 'Moscone', '37.78', '-122.40'],
     ...DEVICE_VALUES,
   ]
+  /**
+   * The logger's timestamp on every line. Its digits can spell a secret value:
+   * 14:30:26.540 holds the fixtures' OS version, 26.5.
+   */
+  const STAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/
 
   /** Every way a line can carry something the logs must not hold. */
   const leaks = (value: unknown, path = ''): string[] => {
@@ -1122,6 +1127,7 @@ describe('log lines and the request id (docs/OBSERVABILITY.md)', () => {
       return Number.isInteger(value) ? [] : [`${path}: fractional number, coordinate-shaped`]
     }
     if (typeof value === 'string') {
+      if (path === 'time' && STAMP.test(value)) return []
       const found = SECRET_VALUES.filter((secret) => value.toLowerCase().includes(secret.toLowerCase()))
       if (/^[A-Za-z0-9_-]{40,}$/.test(value)) found.push('token-shaped')
       return found.map((secret) => `${path}: ${secret}`)
@@ -1145,8 +1151,24 @@ describe('log lines and the request id (docs/OBSERVABILITY.md)', () => {
     log.info('request', { model: 'iPhone13,3' })
     log.info('request', { appVersion: '0.1.0 (7)' })
     log.info('request', { extra: { idfv: 'x' } })
-    expect(lines).toHaveLength(6)
+    log.info('request', { time: 'iPhone13,3' })
+    expect(lines).toHaveLength(7)
     for (const line of lines) expect(leaks(line)).not.toEqual([])
+  })
+
+  it('the privacy check passes a clean line whose timestamp contains a secret value', () => {
+    const { lines, log } = capture()
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      for (const instant of ['2026-12-22T14:30:26.540Z', '2026-12-22T14:30:37.781Z']) {
+        vi.setSystemTime(new Date(instant))
+        childLogger(log, { requestId: REQUEST_ID }).info('accepted', { eventId: item(1).eventId, type: 'location' })
+      }
+    } finally {
+      vi.useRealTimers()
+    }
+    expect(lines.map((line) => line.time)).toEqual(['2026-12-22T14:30:26.540Z', '2026-12-22T14:30:37.781Z'])
+    expect(lines.flatMap((line) => leaks(line))).toEqual([])
   })
 
   it('writes no token, body, coordinate, device metadata, IP address or user agent', async () => {
