@@ -17,13 +17,13 @@ npm test --workspace web                           # viewer unit tests
 npm run test:e2e --workspace web                   # Playwright (first: cd web && npx playwright install --with-deps chromium)
 flink/gradlew -p flink test                        # Flink job (Java 17)
 xcodebuild test -project app/BasicEventProducer.xcodeproj -scheme BasicEventProducer \
-  -destination 'platform=iOS Simulator,name=iPhone 17 Pro'   # iOS app (Mac with Xcode)
+  -destination 'platform=iOS Simulator,id=<simulator-id>' CODE_SIGNING_ALLOWED=NO   # iOS app (Mac with Xcode)
 ```
-When several simulators share a name, use `-destination 'platform=iOS Simulator,id=<udid>'` with an id from `xcrun simctl list devices available`.
+`xcrun simctl list devices available` prints simulator ids. An id names one simulator, while a name such as "iPhone 17 Pro" can match several runtimes or none.
 
 ## Gotchas
 - Tests that need a missing tool are skipped, so a passing run may not have covered everything. Check the skipped count.
-- Docker runs the Neo4j and Redpanda tests in services/shared, graph-writer, mcp and publisher. To use your own Neo4j for the last three, set `WOS_GRAPH_URI`, `WOS_GRAPH_USER` and `WOS_GRAPH_PASSWORD`.
+- Docker runs the Neo4j and Redpanda tests in services/shared, graph-writer, mcp and publisher, and the DynamoDB Local tests in services/api and live-publisher. To use your own Neo4j for graph-writer, mcp and publisher, set `WOS_GRAPH_URI`, `WOS_GRAPH_USER` and `WOS_GRAPH_PASSWORD`.
 - `exiftool` (`brew install exiftool`) runs the photo-metadata tests in services/publisher and tools.
 - Coverage thresholds apply only with `--coverage`. Four files need every branch covered: shared/envelope.ts, mcp/scrub.ts, publisher/scrub.ts and graph-writer/labels.ts.
 - The first Docker run downloads images and can take several minutes.

@@ -9,7 +9,7 @@ AWS CDK (TypeScript) code for everything Wandering OS runs in AWS: ten CloudForm
 1. `npm run synth` runs `cdk synth`, which runs [bin/wos.ts](bin/wos.ts) (set in [cdk.json](cdk.json)).
 2. [bin/wos.ts](bin/wos.ts) calls `makeApp()` in [lib/app.ts](lib/app.ts) with the account and region from the environment.
 3. `makeApp()` reads the context keys through `configFrom()` in [lib/config.ts](lib/config.ts) and constructs the stacks in dependency order. Later stacks receive earlier ones as typed props.
-4. [test/synth.test.ts](test/synth.test.ts) calls the same `makeApp()` and asserts on the templates.
+4. [test/synth.test.ts](test/synth.test.ts) and [test/bot-stack.test.ts](test/bot-stack.test.ts) call the same `makeApp()` and assert on the templates.
 
 ## Stacks
 
@@ -20,7 +20,7 @@ AWS CDK (TypeScript) code for everything Wandering OS runs in AWS: ten CloudForm
 | [WosBusStack](docs/wos-bus-stack.md) | Kafka credentials, dead-letter queue, archiver | Core |
 | [WosGraphStack](docs/wos-graph-stack.md) | Graph credentials (or a Neptune cluster), graph-writer | Core, Bus |
 | [WosMcpStack](docs/wos-mcp-stack.md) | MCP server for AI clients | Core, Graph |
-| [WosWebStack](docs/wos-web-stack.md) | CloudFront, site bucket, WAF, publisher and live-publisher | Dns, Core, Bus, Graph, Mcp |
+| [WosWebStack](docs/wos-web-stack.md) | CloudFront, site bucket, WAF, publisher, live-publisher and its one-minute schedule | Dns, Core, Bus, Graph, Mcp |
 | [WosApiStack](docs/wos-api-stack.md) | HTTP API the phone calls | Dns, Core, Bus, Web |
 | [WosBotStack](docs/wos-bot-stack.md) | `@bot` responder | Core, Bus, Graph, Api |
 | [WosFlinkStack](docs/wos-flink-stack.md) | Managed Flink application | Core, Bus |
@@ -52,6 +52,7 @@ CDK context keys, from [cdk.json](cdk.json) or `-c key=value`:
 | `githubRepo` | set in [config.ts](lib/config.ts) | | Repository the deploy role trusts |
 | `alertEmail` | `mbw@mbw.dev` | | Receives budget, anomaly and billing alerts |
 | `budgetUsd` | `60` | | Monthly AWS budget |
+| `anthropicFederationRuleId`, `anthropicOrganizationId`, `anthropicServiceAccountId`, `anthropicWorkspaceId` | none | set | The IDs the responder [signs in to Anthropic](docs/wos-bot-stack.md#signing-in-to-anthropic) with. Synth fails when one is missing |
 
 **Every `cdk deploy` must pass `-c confluentBootstrap=<server>`.** Context is not stored in AWS, so a deploy without it points every consumer at the placeholder. The value lives in the SSM parameter `/wos/kafka/bootstrap`. `backend-deploy.yml` and `kafka_bootstrap_ctx` in [bootstrap/_common.sh](../bootstrap/_common.sh) read it and pass it on.
 
@@ -87,7 +88,7 @@ Step 3 deploys `WosCiStack` alone, so the stacks it reads from must already exis
 
 ## Cost guardrails
 
-Idle AWS cost is about $9 a month: WAF $6, Secrets Manager $2, Route 53 $0.50. Outside AWS, AuraDB Professional is about $66 a month and Confluent Basic a few dollars. Flink adds about $5.30 a day while it runs.
+Idle AWS cost is about $8 a month: WAF $6, Secrets Manager $1.60 for four secrets, Route 53 $0.50. Outside AWS, AuraDB Professional is about $66 a month and Confluent Basic a few dollars. Flink adds about $5.30 a day while it runs.
 
 | Guardrail | Enforced by |
 | --- | --- |
@@ -100,7 +101,10 @@ A new always-on resource needs a row in the cost table in [PRD §16.1](../docs/P
 
 ## Lambda bundling
 
-`NodejsFunction` bundles each handler with esbuild, which runs locally without Docker. `sharp` ships a native binary per platform, so `sharpLinuxBundling()` installs the linux-x64 build into the bundle on any host and fails the build if that binary is missing. Pass `nodeModules: ['sharp']` to `KafkaConsumer`, or wrap the bundling options of a `NodejsFunction`.
+`NodejsFunction` bundles each handler with esbuild, which runs locally without Docker.
+
+- **`sharp`** ships a native binary per platform, so `sharpLinuxBundling()` installs the linux-x64 build into the bundle on any host and fails the build if that binary is missing. Pass `nodeModules: ['sharp']` to `KafkaConsumer`, or wrap the bundling options of a `NodejsFunction`.
+- **The AWS SDK** comes from the Lambda runtime, at a version AWS chooses. `bundleAwsSdk: true` on a `KafkaConsumer` bundles the version in `package-lock.json`. The responder sets it, because its sign-in to Anthropic needs an STS operation that older SDK versions lack.
 
 ## Adding a stack
 

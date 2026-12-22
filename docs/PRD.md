@@ -65,6 +65,7 @@ flowchart LR
 
   OB -->|"POST /v1/produce (multipart)"| PAPI["API GW + produce λ"]
   PAPI -->|attachments| S3[("S3<br/>archive + assets")]
+  OB -->|"files over 4 MB: PUT through a link<br/>from POST /v1/uploads"| S3
   PAPI --> LED[("DynamoDB ledger<br/>idempotency + trip state")]
   PAPI -->|"envelope, key=tripId"| K[["Kafka<br/>wos.events.v1"]]
 
@@ -119,7 +120,16 @@ wandering-os/
 
 ### 3.1 Transport
 
-`POST /v1/produce` as `multipart/form-data` — parts: `event` (JSON envelope) **or** `events` (JSON array, batch, no attachments), plus optional `attachment` (binary, content-type + filename). Auth: `Authorization: Bearer <owner-token>`. Responses: `202 {"eventId","duplicate","seq"}` (`seq` = the receipt ULID, the ORIGINAL one on duplicates, so idempotent consumers can key follow-up writes on it) or `4xx {"error":"short actionable reason"}` (rendered verbatim in the app's "Last error"). **Attachment hard cap 4 MB** (API GW→Lambda ~6 MB sync payload minus base64 inflation); the app compresses photos to ≤ ~2 MB by default (D-1, §4.4).
+`POST /v1/produce` as `multipart/form-data` — parts: `event` (JSON envelope) **or** `events` (JSON array, batch, no file parts), plus optional `attachment` (binary, content-type + filename). Auth: `Authorization: Bearer <owner-token>`. Responses: `202 {"eventId","duplicate","seq"}` (`seq` = the receipt ULID, the ORIGINAL one on duplicates, so idempotent consumers can key follow-up writes on it) or `4xx {"error":"short actionable reason"}` (rendered verbatim in the app's "Last error"). The app compresses photos to ≤ ~2 MB by default (D-1, §4.4).
+
+**Attachments** reach S3 in one of two ways, by size:
+
+| Size | Transport | Cap |
+|---|---|---|
+| ≤ 4 MB | The `attachment` file part of a single-event post | **4 MB** (API GW→Lambda ~6 MB sync payload minus base64 inflation) |
+| > 4 MB | `POST /v1/uploads` returns a one-hour presigned S3 PUT link (§5.4a); the client PUTs the file to S3, then posts the event with `"attachment": {"uploadKey": "uploads/<eventId>/attachment.<ext>"}` in the envelope JSON and no file part | **250 MB**; 50 MB for images |
+
+`attachment.uploadKey` is read from canonical envelopes, single or as items of an `events` batch, and is dropped before the ledger, Kafka and the archive. Consumers see `meta.s3Key`, `meta.mime` and `meta.bytes` for either transport. A referenced upload that is absent from the bucket answers `409 {"error","code":"upload_missing"}`.
 
 ### 3.2 Envelope
 
@@ -183,7 +193,7 @@ Client `eventId` = UUIDv4 (dedupe only). Server assigns a **ULID** `seq` at rece
 ### 4.1 Trips
 1. `TripManager` (`@Observable`, persisted): active trip `{id, name, startedAt}`.
 2. **Start Trip** (Capture header): sheet, name pre-filled `"<Locality> · <Mon YYYY>"` from reverse-geocode → `trip_start`. Active-trip banner on Capture/Outbox.
-3. **End Trip**: optional summary sheet ("Skip" allowed) → `trip_summary` (if written) + `trip_end`.
+3. **End Trip**: optional summary sheet ("Skip" allowed) → `trip_summary` (if written) + `trip_end` 2 ms later, so the pair keeps its order on the wire, where timestamps are rounded to the millisecond. The sheet closes at once, and ending stops location tracking (§4.3).
 4. Every event stamped with `tripId`, `tzOffsetMin`, fresh `eventId`; streams stamp `streamSessionId`.
 5. Outbox grouped by trip; "Untripped" section for the rest. Unsent work
    (pending/sending/failed) stays prominent at the top; sent history tucks
@@ -214,15 +224,17 @@ Replace the fixed 2 s timer — at 2 s the cellular radio never sleeps, and radi
 
 - Auto-camp: speed < 0.5 m/s for 5 min → significant-change monitoring; `CMMotionActivityManager` resumes the profile. Camped = emit nothing (the graph infers dwell from the gap; Flink names it, §11).
 - **Batched flush:** buffer fixes; flush as one `events` batch every 60 s OR 20 fixes OR immediately when any other event is captured. One radio wake per minute instead of thirty.
+- **Trips switch tracking off:** pausing or ending a trip stops tracking and flushes the buffer, and the `trip_pause` or `trip_end` goes out once that batch, and any other request carrying fixes that is already on its way, has an answer. The order matters at the end: the live-publisher rebuilds the page on `trip_end` and skips rebuilds for the next 45 s. Fixes whose send failed wait out their backoff and can arrive after the marker. With auto-send off the fixes wait on the phone for "Send all", and the `trip_end` goes out without them. Resuming restarts tracking when the pause stopped it. Tracking switched on with no active trip runs until it is switched off.
 - Background: `allowsBackgroundLocationUpdates = true`, `showsBackgroundLocationIndicator = true`, `CLBackgroundActivitySession`; handle auto-pause explicitly.
 - Settings: profile picker + live stats row replaces the interval stepper.
 - Garmin GLO 2 is MFi — when paired, CoreLocation fixes just get better system-wide; no code path needed.
 
 ### 4.4 Upload robustness
-1. **Compression default ON** (D-1): long-edge 2048 px JPEG q≈0.8 (~1–2 MB). Toggle `Optimized / Original`; Original warns of the 4 MB cap until presigned uploads ship (§14). Originals stay in Photos regardless.
+1. **Compression default ON** (D-1): long-edge 2048 px JPEG q≈0.8 (~1–2 MB). Toggle `Optimized / Original`; Original warns of the 4 MB cap on file parts (§3.1). Originals stay in Photos regardless.
 2. Exponential backoff + jitter per event; `URLSession` background configuration for attachment sends.
 3. Wi-Fi-only toggle for attachments > 2 MB.
 4. Drain oldest-first within a trip (writer's fast path benefits; not required).
+5. **Screens don't wait for uploads:** a capture screen saves the event, hands it to `EventProducer.submit` and closes. The send runs in a task of its own under `beginBackgroundTask`, so it can finish after the user leaves the app. An attachment sent offline waits in the background `URLSession`, shown as "Sending…", until the network returns.
 
 ### 4.5 Inbox
 Poll `GET /v1/consume?cursor=<ulid>` on foreground, after each successful send, and every 2 min while a trip is active. Render `bot_reply` as chat-style cards (question excerpt above reply); tap opens the source event; unread badge; persist cursor.
@@ -256,6 +268,8 @@ The script itself — [`tools/flash.sh`](../tools/flash.sh) — is the source of
 - [ ] Inbox shows a bot reply end-to-end; leaving the Inbox tab tucks read items into "Earlier"; Blog tab renders the live trip
 - [ ] "I'm staying here" creates a synced zone; a walk through any zone yields zero queued fixes
 - [ ] Note captured with **Include Location** inside a privacy zone sends without coordinates; outside a zone it carries them and lands on the map
+- [ ] Ending a trip stops tracking; the `trip_end` arrives after the trip's last fixes and, outside a zone, carries the phone's position
+- [ ] A photo taken offline closes its screen at once and sends when the network returns
 
 ### 4.10 "Include Location" content geotags
 
@@ -264,6 +278,23 @@ Every content-capture form (note, photo/video, audio, LLM) gets an **Include Loc
 1. **Fix acquisition — battery first (§4.9 budget):** reuse the freshest fix already in hand (stream engine's last fix or the one-shot service's `latest`) when ≤ 60 s old — no radio wake. Only otherwise request a one-shot, raced against a 5 s timeout. On denial/timeout/error the capture proceeds **without** coordinates — location never blocks or fails a capture. One-shots are single-slot: a newer request supersedes a pending one, which resumes with an error instead of stranding its caller (a stranded await would silently lose the capture behind it).
 2. **Privacy (§4.6 layer a):** the fix is checked against the zone filter at attach time. Inside a drop zone the coordinates are omitted but the event still sends (unlike location events, where the whole fix is dropped). Mask zones don't drop client-side — their coords upload for server-side relocation, mirroring `zoneVerdict`.
 3. **Wire shape:** `LocationService.metadata` keys (`latitude`/`longitude`/`horizontalAccuracy`/…) merge into the event's `meta` without clobbering the form's own keys (characterCount, durationSeconds, width/height, model, …). Downstream the event becomes `:Geo` and joins `TRACK` (§3.3, §6.1) — no schema change; `geoOf()` already reads both meta spellings for any type.
+
+### 4.11 Trip marker places
+
+`trip_pause`, `trip_resume` and `trip_end` carry the phone's position when the app can get one, so Flink runs the stay before a pause or an end up to the marker (§11) and the page places the marker by its own position. Every position a marker carries has ≤ 100 m horizontal accuracy, so a vaguer fix in hand counts as none. Decisions in `CaptureLocationPolicy`, composition in `TripLifecycle`:
+
+| At the tap | Place on the marker |
+|---|---|
+| Freshest fix in hand ≤ 60 s old | That fix, no radio wake |
+| Tracking camped, or streaming while `CLLocationUpdate.stationary` | The freshest fix, whatever its age |
+| Otherwise: tracking off, a resume, an older fix while moving | A one-shot, waited for up to 15 s and kept only at ≤ 100 m horizontal accuracy |
+| Inside a drop zone (§4.6) | None; the marker still sends |
+
+1. **Saved at the tap:** the marker keeps the tap's time, and its place is attached once known. Automatic sends leave it alone meanwhile, and leave a `trip_summary` alone until it goes out just before its `trip_end`. "Send all" sends them at once without a place, and a place found later is not attached to a marker that an upload has tried. The hold lives in memory, so after a relaunch the marker goes out without a place.
+2. **No screen waits:** the lookup and the send run under `beginBackgroundTask`. The End sheet starts the one-shot as it opens when the marker would need one.
+3. **Limits:** the server stores a marker's position as a `:Geo` on the track and never filters by accuracy, so a vague fix would draw a spike in the route and end the stay it was meant to extend. 100 m admits a typical Wi-Fi fix and rejects a cell-tower fix. The limit covers the fix in hand as well as the one-shot, because a one-shot's fix of any accuracy, the End sheet's included, becomes the fix in hand (`LocationService.latest`). 15 s gives CoreLocation's own search time to end. Content captures (§4.10) keep their 5 s limit, because a screen waits for them, and take a fix of any accuracy.
+4. **Time:** `meta.timestamp` is the fix's own time, hours older than `createdAt` for a held fix and up to 15 s newer for a one-shot.
+5. **One request at a time:** `LocationService` serves one one-shot, and a newer request supersedes a pending one. A capture with Include Location or "I'm staying here" that asks meanwhile takes the slot, and the marker goes without a place. "I'm staying here" asks again when a marker or the End sheet takes the slot from it, so a lodging zone (§4.6) is still created; when no fix comes, an alert says so.
 
 ---
 
@@ -278,11 +309,11 @@ Every content-capture form (note, photo/video, audio, LLM) gets an **Include Loc
 | `WosDnsStack` | Route 53 hosted zone (delegated subdomain) + ACM certificate (once `domainReady`) | permanent |
 | `WosCoreStack` | S3 archive+assets buckets, DynamoDB ledger/inbox/zones, SSM params, secrets | permanent |
 | `WosBusStack` | Kafka wiring (per D-2 mode): secrets, ESM configs, DLT | permanent |
-| `WosApiStack` | HTTP API + produce/consume/zones/trips λ | permanent. Cross-stack note: TripsFn invokes `WosWebStack.publisherFn`, sweeps the blog bucket's `trips/<id>/*`, and invalidates the distribution — an acyclic Api → Web dependency (Web never depends on Api; `bin/` constructs Web before Api) |
+| `WosApiStack` | HTTP API + produce/uploads/consume/zones/trips λ | permanent. Cross-stack note: TripsFn invokes `WosWebStack.publisherFn`, sweeps the blog bucket's `trips/<id>/*`, and invalidates the distribution — an acyclic Api → Web dependency (Web never depends on Api; `bin/` constructs Web before Api) |
 | `WosGraphStack` | graph-writer λ + graph connection secret. `graphMode=aura` (default): **no VPC at all**. `graphMode=neptune`: VPC (2 AZ), Neptune Serverless 1–4 NCU IAM-auth, S3+DDB gateway endpoints | **permanent — always-on (tenet 3)** |
 | `WosMcpStack` | MCP λ + Function URL — no VPC in the default `aura` mode; joins the graph VPC only when `graphMode=neptune` | permanent |
 | `WosBotStack` | responder λ | permanent, ~zero idle |
-| `WosWebStack` | blog bucket + CloudFront, live-publisher + publisher λ | permanent |
+| `WosWebStack` | blog bucket + CloudFront, live-publisher + publisher λ, one-minute EventBridge schedule for the live-publisher's pending rebuilds | permanent |
 | `WosFlinkStack` | MSF application (JAR from artifacts bucket) | app **started only while a trip is live** (§11) |
 | `WosCiStack` | GitHub OIDC provider + deploy role (trust-scoped to repo/branch) | permanent |
 
@@ -314,15 +345,27 @@ Messages are the §3.2 envelope as JSON (attachments never ride the bus — S3 k
 ### 5.4 `POST /v1/produce`
 1. Bearer check (constant-time hash compare vs SSM `/wos/tokens`; roles owner|friend — only owner produces).
 2. Parse multipart; zod-validate (`services/shared/schema.ts`); apply §3.2 back-compat synthesis; assign ULID `seq`.
-3. If attachment: put `assets/{eventId}/attachment.<ext>` to S3; set `meta.s3Key`.
+3. If attachment: store it at `assets/{eventId}/attachment.<ext>`; set `meta.s3Key`, `meta.mime`, `meta.bytes`.
+   - **File part** (≤ 4 MB, else `413`): put the bytes.
+   - **`attachment.uploadKey`**: the key must be `uploads/{eventId}/attachment.<ext>` (else `400`, with no S3 call). A file already at the final key is used as it is and any staged copy is deleted, so a retry after the copy ends as the first attempt would have, and a still-valid link cannot replace an attachment. Otherwise `HeadObject` the upload, re-check its size and type against the §5.4a list (`413`/`415`), copy it to the final key, delete the staged copy. Neither key present → `409 {code:"upload_missing"}` before the ledger put.
 4. Ledger conditional put (`attribute_not_exists`) — duplicate → `202 {duplicate:true}`, stop.
 5. Produce envelope to `wos.events.v1` (key per §5.3, `acks=all`).
-6. `202`. Batch mode: steps 2–5 per envelope → `{accepted, duplicates}`. p50 < 400 ms excl. upload.
+6. `202`. Batch mode: steps 2–5 per envelope → `{accepted, duplicates}`; a batch carries no file parts, and an item may carry `attachment.uploadKey`. p50 < 400 ms excl. upload.
+
+### 5.4a `POST /v1/uploads` — links for attachments over 4 MB
+Owner only; served by its own λ (`UploadsFn`), whose one right in the bucket is `s3:PutObject` on `uploads/*`, which bounds what a link can do. `{eventId, contentType, bytes}` → `200 {uploadKey, url, method:"PUT", headers, expiresAt}`: a presigned S3 PUT link for `uploads/{eventId}/attachment.<ext>` in the assets bucket, valid one hour and signed for that exact length and content type, so S3 refuses any other body. The client sends `headers` verbatim on the PUT. The route keeps no state: asking again returns a new link for the same key.
+
+| Content type | Cap |
+|---|---|
+| `image/jpeg`, `image/png`, `image/heic` | 50 MB (the publisher and the responder decode a whole photo in memory) |
+| `video/mp4`, `video/quicktime`, `video/x-m4v`, `audio/mp4`, `audio/m4a`, `audio/x-m4a`, `application/octet-stream` | 250 MB (the copy in §5.4 step 3 has to finish inside the 29 s request) |
+
+Refusals: `400` malformed request, `413` over the cap, `415` type outside the list. A lifecycle rule deletes whatever stays under `uploads/` for 7 days; nothing under `assets/` expires.
 
 ### 5.5 Consumers (thin ESM handlers)
 - **archiver:** envelope → `events/{yyyy}/{mm}/{dd}/{eventId}/event.json`. Idempotent by key overwrite.
 - **graph-writer:** §6.2. Per-partition sequential delivery = per-trip ordering (**teaching note #3:** one consumer invocation per partition at a time — this is where partition-count = max parallelism becomes visceral).
-- **live-publisher:** §9.3. Reads `wos.graphed.v1` only, so it renders events the graph already holds.
+- **live-publisher:** §9.3. Reads `wos.graphed.v1` only, so it renders events the graph already holds. A one-minute EventBridge schedule is its second trigger and rebuilds the pages its debounce left pending.
 All consumers: idempotency check first (ledger status / content hash) — write the duplicate-delivery test before the handler (§15). Failures → retry → `wos.events.dlt` + CloudWatch alarm on DLT depth and consumer lag (`OffsetLag`).
 
 ### 5.6 `GET /v1/consume`, `PUT /v1/privacy-zones`, and the trips surface
@@ -341,7 +384,8 @@ The phone's remote on/off switch for the MSF Flink job (§11.2), so live mode no
 ### 5.8 Acceptance
 - [ ] Clean-account deploy; `/v1/health` returns build info; Confluent topics visible
 - [ ] Real v0.1.0 payload (golden fixture) ingests; duplicate POST → `duplicate:true`, one Kafka record (idempotent producer verified via offsets)
-- [ ] Archiver lands event.json for every produced envelope; 5 MB attachment → 413 with actionable message
+- [ ] Archiver lands event.json for every produced envelope; 5 MB file part → 413 with actionable message
+- [ ] A file over 4 MB, PUT through a `/v1/uploads` link and named by its event, lands at `assets/{eventId}/attachment.<ext>` with `meta.s3Key` set, and nothing stays under `uploads/`
 - [ ] Kill graph-writer ESM for 10 min mid-drain → no loss, lag drains on re-enable (Outbox→bus→consumer resilience demonstrated)
 - [ ] Phone drains the SF outbox (~170 events), zero stuck rows
 
@@ -451,14 +495,14 @@ Every tool output: device metadata absent (never graphed); privacy-zone Geo rows
 Consume `wos.bot.jobs.v1` →
 1. Assemble context: trip header + last 20 events compact-rendered (`[13:26 photo] "Tiny shop with a long line…" @ 37.762,-122.435`) + the asking event.
 2. Photo asks: fetch from S3, downscale ≤ 1568 px, attach as an image block — `@bot what do you think of this?` must *see* it.
-3. `@anthropic-ai/sdk` (key in Secrets Manager), `model: env.WOS_MODEL ?? "claude-sonnet-5"`, `max_tokens: 600`, `thinking: {type: "disabled"}` — Sonnet 5 runs adaptive thinking by default and thinking tokens count toward `max_tokens`, so a 600-token cap without the explicit disable can yield zero visible text (empty reply → retry → burned daily-cap slot); keep the explicit disable even though it's a no-op on pre-5 models. Provider behind a 20-line interface (Bedrock swappable). Verify current model IDs via https://docs.claude.com/en/docs_site_map.md.
+3. `@anthropic-ai/sdk` 1.x (API version `2026-10-21`), signed in as the λ's IAM role through workload identity federation: STS `GetWebIdentityToken` issues a JWT for the role, and Anthropic exchanges it under a federation rule for a short-lived access token. `model: env.WOS_MODEL ?? "claude-sonnet-5"`, `max_tokens: 600`, `thinking: {type: "disabled"}` — Sonnet 5 runs adaptive thinking by default and thinking tokens count toward `max_tokens`, so a 600-token cap without the explicit disable can yield zero visible text (empty reply → retry → burned daily-cap slot); keep the explicit disable even though it's a no-op on pre-5 models. Provider behind a 20-line interface (Bedrock swappable). Verify current model IDs via https://docs.claude.com/en/docs_site_map.md.
 4. System prompt (starter): *"You are the traveling companion riding along in Mike's field-logging app. You see his recent trail of captures. Reply to his latest message in 2–5 sentences: concrete, curious, grounded ONLY in the provided events and image. Never invent facts about the location. No headers, no bullets."*
 5. Emit the reply as a `bot_reply` **through `/v1/produce`** (internal owner token, `meta.replyTo`) + inbox item.
 
 **Interview mode:** on `@bot interview`, instead of a normal reply: query the trip for gaps (temporal Δ > 90 min, or TRACK jump > 2 km with no content events), pick the largest, and ask one concrete question about it in the Inbox reply ("You went quiet between the ferry photo at 11:04 and the ramen note at 13:40 — where did those two and a half hours go?"), including the gap timestamps so an owner-mode insert (§9.4) drops the answer in the right place. Repeat invocations walk down the gap list. (Auto-inserting conversational answers as backdated notes = P2.)
 
 ### 8.2 Guards & cost
-Trigger only via graph-writer; never on `bot_reply`; 30 replies/day (SSM); context ≤ ~4k tokens. Fractions of a cent per ask at Sonnet pricing; `claude-haiku-4-5-20251001` via env if it ever matters.
+Trigger only via graph-writer; never on `bot_reply`; 30 replies/day (SSM); context ≤ ~4k tokens. Each λ container confirms its Anthropic sign-in with a free `models.list` before it reserves a reply, and again after a job fails on the sign-in, so a refused check fails the batch without spending the cap. A token renewal refused during a model call spends that job's slot, and its retries go through the check first. Fractions of a cent per ask at Sonnet pricing; `claude-haiku-4-5-20251001` via env if it ever matters.
 
 ### 8.3 Acceptance
 - [ ] Photo + `@bot` caption → reply referencing visible image content < 60 s; `REPLIES_TO` edge exists; replies never cascade
@@ -495,7 +539,15 @@ Pull from the graph (AuraDB by default, D-3; S3+ledger fallback so publishing ne
 Every publish (both cadences — the final pass here and the live path in §9.3) also **emits the trip's atlas entry**: `publishTrip` upserts `atlas/data.json` (§9.7) right beside `trips/index.json`, summarizing the trip from the *already-scrubbed* `data.json` content it just produced (route decimated to ≤ 100 pts, bbox, event/photo counts) — never from pre-scrub snapshots. Trips hidden via the ledger visibility overlay (docs/UNPUBLISH_PLAN.md) leave the atlas on their next publish.
 
 ### 9.3 Live mode
-A trip is **live** from `trip_start` until `trip_end`. The **live-publisher** ESM consumer reads `wos.graphed.v1`, debounces (45 s) and regenerates `data.json` + `live.json {status, lastEventAt, headEventId, stats}` (stats merged from Flink's `live_stats.v1` records while Flink runs — km so far, current pace). CloudFront TTLs: `live.json` no-cache, `data.json` 30 s, `atlas/data.json` 30 s (it deliberately matches the existing `*/data.json` behavior — no extra CloudFront rule), assets immutable. App Settings toggle **"Publish while live"** (default ON; OFF = final-pass publish at trip end only).
+A trip is **live** from `trip_start` until `trip_end`. The **live-publisher** ESM consumer reads `wos.graphed.v1`, debounces (45 s) and regenerates `data.json` + `live.json {status, lastEventAt, headEventId, stats}` (stats merged from Flink's `live_stats.v1` records while Flink runs — km so far, current pace). A batch that arrives inside the debounce window marks the trip pending on its ledger marker `TRIP#<id>/PUBLISH`, and a one-minute EventBridge schedule rebuilds the page once the window has passed, so a change is published within about 1 min 45 s with no further event. CloudFront TTLs: `live.json` no-cache, `data.json` 30 s, `atlas/data.json` 30 s (it deliberately matches the existing `*/data.json` behavior — no extra CloudFront rule), assets immutable. App Settings toggle **"Publish while live"** (default ON; OFF = final-pass publish at trip end only).
+
+**Pending rebuilds.** Lambda commits the offsets of a skipped batch, so the mark is the only record that the page is behind.
+
+- **Mark.** A skip sets `pendingSince` on the marker, with `gsi1pk = PUBLISH#PENDING` and `gsi1sk = <pk>`. A marker carries these index keys only while it is pending, so one query on the ledger index `gsi1` returns every pending page.
+- **Tick.** The schedule invokes the live-publisher with the constant input `{"wos":"flush-pending"}`. The tick queries the index, and with nothing pending it ends after that one query, without a graph connection. For each pending page whose window has passed it claims the marker by setting `retryAt`, rebuilds through the same code as a Kafka batch, and writes the marker without the pending fields.
+- **Two writers.** A tick and a batch can rebuild one page at the same time, and the one that loaded its data first can write last. Every marker write raises a `rev` counter, and a rebuild records its page as current only if `rev` is unchanged since it read the marker. A lost write leaves the page pending, and a tick that loses its write also gives up its claim, so the next tick after the window rebuilds the page.
+- **Failures.** A rebuild that throws keeps its claim, and ticks skip the page until `retryAt`. The claim lasts as long as the page has been pending, between 1 min and 6 h, and at least as long as the invocation can still run, so a page that cannot be rebuilt is attempted at doubling intervals and then every 6 h. A Kafka batch ignores `retryAt`.
+- **Duplicates.** A tick delivered twice finds the page rebuilt or claimed. The rule's target and the function's asynchronous invocations have 0 retries, because the next tick does the same work.
 
 **Visibility semantics (takedown overlay, implemented 2026-07-06):** every trip carries `visibility: visible|hidden` on its ledger `TRIP#<id>/STATE` row (absent = visible; survives `just replay` — it is an overlay like privacy zones, never an event). Both publishers check it before writing — twice: at entry and again after the slow build, immediately before the first web write, so a takedown issued during an in-flight publish is never overwritten. A hidden trip regenerates nothing, its residual `trips/<id>/*` objects are swept, and it leaves `trips/index.json` — replayed/duplicate Kafka batches stay no-ops. Hiding a **live** trip hides the page only: the live-publisher keeps consuming (debounce marker stays fresh), capture continues, and no `trip_end` is emitted — un-hide via the publish endpoint brings the page straight back.
 
@@ -544,6 +596,7 @@ Timeline (redesigned 2026-07, owner-approved): a **dot rail** — one SVG circle
 - [ ] Live fixture: follow → scrub back → detach → "Jump to live" reattaches; staleness banner at 15 min
 - [ ] Published SF trip < 2 s on 4G; exiftool finds zero GPS EXIF in published assets; no zone points in route/events
 - [ ] Owner-mode insert appears in place on refresh; deep link `#e=…` restores event + map position
+- [ ] An event that arrives inside the debounce window is on its page within the window plus one schedule interval (1 min 45 s), with no further event
 - [ ] Homepage atlas (§9.7): every visible trip + every untripped whitelisted stray renders (location-less strays list temporally); `atlas/data.json` contains no `llm_exchange`, no zone-interior coordinates, no device metadata; a trip card clicks through to `/trips/<id>/`
 
 ### 9.7 Atlas / homepage (added 2026-07)
@@ -551,11 +604,11 @@ Timeline (redesigned 2026-07, owner-approved): a **dot rail** — one SVG circle
 **Surface.** `/` — with no `?trip=` and no `/trips/<id>/` path — renders the **Atlas**: one zoomable world map of every published-type data point. Two halves, one file (`atlas/data.json`, schema `atlas.v1`, strict zod in `services/publisher/src/schema.ts`):
 
 - **Trips** (live + archived): id, name, dates, status, a decimated route silhouette (≤ 100 pts), bbox, event/photo counts. Maintained incrementally — every `publishTrip` (final pass §9.2 *and* live path §9.3) upserts its own entry, tripsIndex-style read-modify-write with a changed gate.
-- **Strays** (untripped events): the envelope's `tripId` is nullable (§3.2) and untripped events previously had no web destination. Now the live-publisher turns each untripped *whitelisted* envelope into a debounced regeneration of the strays half (dedicated ledger marker `ATLAS/PUBLISH` — its own pk, so no tripId can collide with it — default 45 s, `WOS_DEBOUNCE_SEC` still the §16.7 lever): load untripped events (graph standalone-Event query primary, S3-archive `tripId===null` scan fallback), whitelist-filter, zone-scrub, publish photo variants under `atlas/assets/<eventId>.jpg` (+`.thumb.jpg`, EXIF-stripped like every asset), write text as ≤ 200-char excerpts. Strays without coordinates still publish (`coords: null`) — they surface temporally in the homepage's list, just without a map dot. An empty strays set is valid (no publishTrip-style zero-events throw). Unlike trips — which get a `trip_end` bypass and a §9.2 final pass — strays have no terminal event, so their debounce **defers instead of skipping**: a touch inside the window persists a `pendingSince` flag on the atlas marker, and every consumer invocation (any topic, any record) flushes a pending regeneration once the window has elapsed. A debounced stray is therefore visible after at most one window plus the next arrival of *any* event, not the next stray.
+- **Strays** (untripped events): the envelope's `tripId` is nullable (§3.2) and untripped events previously had no web destination. Now the live-publisher turns each untripped *whitelisted* envelope into a debounced regeneration of the strays half (dedicated ledger marker `ATLAS/PUBLISH` — its own pk, so no tripId can collide with it — default 45 s, `WOS_DEBOUNCE_SEC` still the §16.7 lever): load untripped events (graph standalone-Event query primary, S3-archive `tripId===null` scan fallback), whitelist-filter, zone-scrub, publish photo variants under `atlas/assets/<eventId>.jpg` (+`.thumb.jpg`, EXIF-stripped like every asset), write text as ≤ 200-char excerpts. Strays without coordinates still publish (`coords: null`) — they surface temporally in the homepage's list, just without a map dot. An empty strays set is valid (no publishTrip-style zero-events throw). A touch inside the window marks the atlas marker pending, as a skipped batch does for a trip (§9.3), and the first schedule tick or consumer invocation after the window regenerates the strays. A debounced stray is therefore visible after at most one window plus one schedule interval.
 
 **Decision: fully public.** The atlas is the blog's front door — it is not access-controlled. Privacy holds because every layer it inherits already holds: (a) the `PUBLISHED_EVENT_TYPES` whitelist governs types — **`llm_exchange` stays excluded**, and the §9.2 rule stands doubly here: adding a type to the whitelist now also exposes its *strays* retroactively, so whitelist additions remain privacy decisions; (b) the zone scrub applies to every coordinate (trip entries derive from already-scrubbed `data.json` content; strays run `scrubEventCoords` against the server DDB zone copy); (c) the strict `atlas.v1` schema structurally rejects device metadata — and matters most here, since this is now the widest file (every trip *and* every stray); (d) hidden trips (ledger `TRIP#<id>/STATE` visibility overlay, docs/UNPUBLISH_PLAN.md) are excluded — absent item/field/table = visible, but a *failing* read fails the publish (fail closed): a transient DDB error must never silently re-expose an owner-hidden trip.
 
-**Cadence.** Trip half: on every publish, both cadences. Strays half: debounced live-publisher regeneration on untripped arrivals, with the trailing-edge `pendingSince` flush so a debounced stray is never silently dropped. Backfill/repair: `just publish --atlas` force-rebuilds the whole file (all trips from graph/archive + all strays) — needed exactly once for data published before the atlas existed. Deploy ordering is not load-bearing: if a live stray beats that backfill, creating the atlas from nothing seeds its trips half from `trips/index.json` (bbox/route null — each trip's next publish self-heals its entry), so a fresh atlas can never shadow already-published trips behind an empty homepage. `atlas/data.json` rides the existing CloudFront `*/data.json` 30 s behavior and the viewer polls it every 30 s while any trip is live (§9.3 pattern), so a live trip's head wiggles on the homepage too.
+**Cadence.** Trip half: on every publish, both cadences. Strays half: debounced live-publisher regeneration on untripped arrivals; a stray inside the window is marked pending and published by the one-minute schedule (§9.3). Backfill/repair: `just publish --atlas` force-rebuilds the whole file (all trips from graph/archive + all strays) — needed exactly once for data published before the atlas existed. Deploy ordering is not load-bearing: if a live stray beats that backfill, creating the atlas from nothing seeds its trips half from `trips/index.json` (bbox/route null — each trip's next publish self-heals its entry), so a fresh atlas can never shadow already-published trips behind an empty homepage. `atlas/data.json` rides the existing CloudFront `*/data.json` 30 s behavior and the viewer polls it every 30 s while any trip is live (§9.3 pattern), so a live trip's head wiggles on the homepage too.
 
 **Viewer.** The SPA shell branches on config: atlas mode (no trip selector) vs trip mode — zero infra change ('/' already serves the shell; `/trips/<id>/` deep links and `?trip=` behave exactly as before, and `DEFAULT_TRIP` survives as the `?trip=` sanitize fallback). Map: per-trip route hues (golden-angle rotation), hover/click highlights a route and raises a trip card that links through to `/trips/<id>/`; strays are type-colored dots with a text/thumb/timestamp popup. Side panel (collapses under the 900 px breakpoint): trips newest-first + a temporal "Stray captures" list that includes the location-less ones. The committed fixture atlas (`web/public/fixtures/atlas/`) backs local dev and the Playwright homepage spec.
 
@@ -711,12 +764,11 @@ jobs:
 ## 14. Out of scope — backlog (do not build now)
 
 1. Comments (tiny API → DynamoDB, moderation flag, read-only render; footer slot reserved).
-2. Presigned two-phase upload — originals + video > 4 MB.
-3. Auto-insert of conversational interview answers as backdated notes.
-4. inReach MapShare KML poller (the off-grid Maine answer; Starlink at camp already just drains the Outbox).
-5. Landmark/POI enrichment (`:Place` nodes) — deferred to keep v1 spartan.
-6. Schema Registry + Avro on the bus (a fine second Kafka lesson).
-7. GPX export MCP tool; offline map tiles; multi-user auth beyond bearer tokens; cheaper graph deployment (revisit when the Neptune line item annoys you).
+2. Auto-insert of conversational interview answers as backdated notes.
+3. inReach MapShare KML poller (the off-grid Maine answer; Starlink at camp already just drains the Outbox).
+4. Landmark/POI enrichment (`:Place` nodes) — deferred to keep v1 spartan.
+5. Schema Registry + Avro on the bus (a fine second Kafka lesson).
+6. GPX export MCP tool; offline map tiles; multi-user auth beyond bearer tokens; cheaper graph deployment (revisit when the Neptune line item annoys you).
 
 ---
 
@@ -728,15 +780,16 @@ jobs:
 |---|---|---|
 | Event contract | vitest + zod | **Golden fixtures**: real captured v0.1.0 payloads (location, stream, photo, note) parse forever; synthesized eventId is stable |
 | Produce/consume λ | vitest + `aws-sdk-client-mock` | multipart golden files; 4 MB boundary → 413 wording; duplicate → single Kafka record; token roles |
+| Uploads λ + produce by reference | vitest; links signed offline with the real presigner | link signed for one key, exact length and content type, with no checksum parameter; caps per type; staged upload copied then deleted; a file at the final key is kept and any staged copy deleted, for a retry after the copy and against a later upload; `409 upload_missing` before the ledger put; a key for another event → 400 with no S3 call |
 | Kafka path | **testcontainers (Redpanda)** | produce→consume round-trip; **duplicate-delivery test for every consumer** (at-least-once is a promise the tests must cash); DLT routing on poison message |
 | graph-writer | integration vs an ephemeral Neo4j testcontainer (`WOS_GRAPH_URI` optionally points a run at an external graph — `test-` tripId prefix + teardown) | fast path; **property-based splice test**: N events, random insertion order → NEXT and TRACK chains ≡ sorted order, FIRST correct, AT re-anchored; Day bucketing across tz boundaries; Neptune openCypher dialect assertions |
 | Scrubbing | vitest + `exiftool` in CI | zone interior/boundary/exterior points; retroactive zone applies to pre-zone fixes; published asset has zero GPS EXIF (shell out to exiftool and assert) |
-| Bot | vitest, mocked Anthropic | trigger parsing; loop guard; image downscale path; interview gap-finder on a fixture trip |
+| Bot | vitest, mocked Anthropic | trigger parsing; loop guard; image downscale path; interview gap-finder on a fixture trip; a failed sign-in check reserves no reply slot, nor do the retries of a job whose token renewal was refused |
 | MCP | integration | read-only denylist + IAM rejection; LIMIT injection; privacy filter inside `query_graph` rows |
 | Flink | JUnit + MiniCluster harness | late-batch stay correctness within watermark bound; window boundaries; savepoint→restore idempotency |
 | Web | vitest + testing-library; Playwright vs fixtures | **brush-link invariant**: all five `activeIndex` writers converge, no drift after 100 random interactions; live follow→detach→rejoin; deep-link restore |
-| Swift | XCTest (logic extracted into pure types) | batch flush policy (60 s / 20 fixes / on-capture); zone filter; envelope builder; TripManager lifecycle; capture-location policy (reuse ≤ 60 s fix / 5 s one-shot bound / zone-omit / no-clobber merge, §4.10) |
-| E2E smoke | `npm run smoke` post-deploy in Actions | POST fixture event → poll ledger until BOTH `archived` AND `graphed` (asserts the archive path end-to-end) → assert node via MCP `get_event` → clean up **all** of its writes: ledger row + graph node + S3 archive object |
+| Swift | XCTest (logic extracted into pure types) | batch flush policy (60 s / 20 fixes / on-capture); zone filter; envelope builder; TripManager lifecycle; trip lifecycle (ending stops tracking, markers follow the last fixes, marker places, §4.11); capture-location policy (reuse ≤ 60 s fix / 5 s one-shot bound / zone-omit / no-clobber merge, §4.10) |
+| E2E smoke | `npm run smoke` post-deploy in Actions | POST fixture event → poll ledger until BOTH `archived` AND `graphed` (asserts the archive path end-to-end) → assert node via MCP `get_event` → PUT 16 bytes to S3 through a `/v1/uploads` link → re-POST the event naming the upload (`duplicate:true`, file copied to `assets/`) → `409 upload_missing` for an upload nobody made → clean up the ledger row + graph node + S3 archive object. The only test of the presigned link and the copy against real S3; each run leaves the 16-byte file under `assets/` |
 
 ---
 
@@ -754,6 +807,7 @@ Steady-month scenarios, default lean config (**Aura Pro 1 GB + Confluent Basic +
 | Confluent Basic (no base price; throughput ~$0.014–0.05/GB + storage ~$0.08/GB-mo post-3× replication) | ~$1–5 | ~$2–8 (three consumer groups re-read everything; the graph-writer writes each record again to `wos.graphed.v1`) |
 | Flink (MSF): $0.11/KPU-hr × 2-KPU min, per-second billing | ~$5.30/live-day | same |
 | API GW + λ + DynamoDB + S3 (includes the 30-minute dependency check) | < $4 | ~$5–10 (MCP invocations, ledger reads) |
+| Pending-rebuild schedule (WosWebStack): EventBridge rule → live-publisher every minute, ~43,800 runs/month, one ledger query each when nothing is pending | ~$0.15 (~$0.01 inside the Lambda free tier) | ~$0.15 — set by the clock, independent of viewers |
 | CloudFront + AWS egress | ~$0 (inside free tiers) | ~$1–5 (presigned S3 image pulls by agents — see 16.5) |
 | Route 53 hosted zone (WosDnsStack; ACM certs free) | ~$0.50 | ~$0.50 |
 | WAF web ACL + `/mcp` rate rule (WosWebStack) | ~$6 | ~$6 (+$0.60/M req) |
@@ -793,6 +847,7 @@ Snowflake is neither a graph nor a bus, so it can't replace Aura or Kafka here. 
 | Flow | Rate | Monthly reality |
 |---|---|---|
 | Phone → API GW (ingest) | inbound to AWS: free | $0 |
+| Phone → S3 (presigned uploads, files over 4 MB) | inbound to AWS: free; PUT and COPY requests $0.005 per 1,000 | $0 |
 | produce λ → Confluent (~1–2 GB/mo active) | AWS DTO $0.09/GB worst case (public path; less if same-region AWS-hosted) + Confluent's per-GB write | well under $1 |
 | Confluent → λ ESMs (3 groups, ~3–6 GB/mo) | inbound to AWS free; Confluent bills its own per-GB egress | ~$0.10–0.30 |
 | λ ↔ Aura (KB-scale queries; transfer bundled in Aura's price; instance on AWS us-east-1) | ~free | ~$0 |
@@ -800,7 +855,7 @@ Snowflake is neither a graph nor a bus, so it can't replace Aura or Kafka here. 
 | **S3 presigned → agents (MCP `get_event` images)** | standard DTO $0.09/GB after the account's free 100 GB | **the one real leak at viral scale** (~1,000 agents × 10 images × 1.5 MB ≈ 15 GB ≈ $1.35). FinOps action: switch attachment links to **CloudFront signed URLs** so this rides the free tier — promoted from backlog to do-when-convenient. |
 | OpenFreeMap tiles → browsers | their bill | $0 (be a good citizen — donate) |
 
-Rule of thumb: at KB envelopes and ≤ 2 MB compressed photos, transfer is noise. The design only springs a leak if full-resolution video enters the pipeline — which D-1 keeps out of scope.
+Rule of thumb: at KB envelopes and ≤ 2 MB compressed photos, transfer is noise. Video arrives through upload links at up to 250 MB a file. Inbound transfer is free and the stored bytes cost $0.023/GB-month, kept for good, so 10 GB of clips is about $0.23 a month. A stored video leaves AWS through one path, the owner-only presigned link from MCP `get_event`: about 2 cents for a 200 MB file once the month's free 100 GB is spent.
 
 CloudFront invalidations: trip takedown (§5.6 `DELETE /v1/trips/{tripId}`) issues **one wildcard path** (`/trips/<id>/*`) per takedown — the first 1,000 invalidation paths/month are free and a wildcard counts as one path, so this is $0 at personal scale; per-object paths would bill $0.005 each, which is why the handler never enumerates keys into the invalidation.
 
@@ -817,7 +872,7 @@ CloudFront invalidations: trip takedown (§5.6 `DELETE /v1/trips/{tripId}`) issu
 ### 16.7 Kill-switch runbook (ordered; if a bill spikes or virality bites)
 
 1. `just live-down` — Flink to $0 immediately.
-2. Raise live-publisher debounce 45 s → 5 min (cuts page regeneration and Confluent re-reads).
+2. Raise live-publisher debounce 45 s → 5 min (cuts page regeneration and Confluent re-reads). Scheduled rebuilds of pending pages wait for the same window.
 3. Flip MCP attachment links to CloudFront signed URLs (zeroes S3 DTO).
 4. Rate-limit friend tokens at the MCP λ (env var, e.g. 60 req/hr/token).
 5. Pause the Aura instance — **the published pages keep serving**, because data.json is static and publishing never requires the graph to be up (§9.2). Only MCP and owner-mode inserts pause with it.
@@ -825,7 +880,7 @@ CloudFront invalidations: trip takedown (§5.6 `DELETE /v1/trips/{tripId}`) issu
 
 ### 16.8 Security
 
-32-byte random tokens stored as SHA-256 hashes in SSM; owner vs friend roles; friends reach only the MCP λ; graph creds (Aura) or IAM auth (Neptune) per D-3; buckets private behind CloudFront OAC; Anthropic + Confluent + Aura credentials in Secrets Manager; no secrets in repo or CDK context; GitHub deploys via OIDC only (routine deploys are a manual `workflow_dispatch` of the `*-deploy.yml` workflow against main — CI on merge only runs tests, not deploys; first deploy / break-glass is the `just bootstrap-*` recipes). Ops commands: `just live-up | live-down | replay | publish --trip | mint-token | cost-report | flash`. One structured JSON logger in `services/shared`.
+32-byte random tokens stored as SHA-256 hashes in SSM; owner vs friend roles; friends reach only the MCP λ; graph creds (Aura) or IAM auth (Neptune) per D-3; buckets private behind CloudFront OAC; Confluent + Aura credentials in Secrets Manager; the responder reaches Anthropic as its IAM role through workload identity federation (the rule, organization, service account and workspace IDs are CDK context and grant nothing); no secrets in repo or CDK context; GitHub deploys via OIDC only (routine deploys are a manual `workflow_dispatch` of the `*-deploy.yml` workflow against main — CI on merge only runs tests, not deploys; first deploy / break-glass is the `just bootstrap-*` recipes). Ops commands: `just live-up | live-down | replay | publish --trip | mint-token | cost-report | flash`. One structured JSON logger in `services/shared`.
 
 ---
 

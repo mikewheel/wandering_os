@@ -8,7 +8,7 @@
 
 | Module | What it provides |
 |---|---|
-| [schema.ts](src/schema.ts) | `envelopeSchema`, `CANONICAL_TYPES`, `LEGACY_TYPE_MAP` |
+| [schema.ts](src/schema.ts) | `envelopeSchema`, `uploadedAttachmentSchema`, `uploadRequestSchema`, `CANONICAL_TYPES`, `LEGACY_TYPE_MAP` |
 | [envelope.ts](src/envelope.ts) | `normalizeEnvelope`, `geoOf`, `isBotTrigger`, `isBotEvent`, `localDayOf` |
 | [kafka.ts](src/kafka.ts) | `TOPICS`, the producer, `messageKeyFor`, `forwardRecords`, `decodeKafkaEvent`, `parseEnvelopeRecord` |
 | [graph.ts](src/graph.ts) | `createGraphClient` for AuraDB, Neo4j and Neptune |
@@ -53,6 +53,20 @@ Every event on the bus and in the archive has this shape, checked by `envelopeSc
 | `receivedAt` | API | Server receipt time |
 
 `geoOf` reads coordinates from `meta` as `lat`, `lon`, `alt` and `hAcc`, or as `latitude`, `longitude`, `altitude` and `horizontalAccuracy`.
+
+### Uploaded attachments
+
+A client that sent a file to S3 ahead of its event names the file in one more top-level member of the event it posts:
+
+```json
+{ "schema": 1, "eventId": "7c1d2e3f-4a5b-4c6d-8e9f-0a1b2c3d4e5f", "type": "video", "…": "…",
+  "attachment": { "uploadKey": "uploads/7c1d2e3f-4a5b-4c6d-8e9f-0a1b2c3d4e5f/attachment.mp4" } }
+```
+
+- `normalizeEnvelope` checks the member with `uploadedAttachmentSchema` and returns it as `upload`, beside the envelope. A malformed one throws `EnvelopeError`.
+- `envelopeSchema` drops it, which keeps it off the bus and out of the archive. The [API](../api/README.md#attachments) turns it into `meta.s3Key`, `meta.mime` and `meta.bytes`, the fields a file sent inside the request gets.
+- It is read from canonical payloads. In a v0.1.0 payload an `attachment` member is ignored.
+- `uploadRequestSchema` checks the request for an upload link: `{eventId, contentType, bytes}`.
 
 ### The 19 event types
 
@@ -189,7 +203,6 @@ Zones live in DynamoDB and are edited through [`/v1/privacy-zones`](../api/READM
 | `WOS_KAFKA_SECRET_ARN` | `{username, password}` | `WOS_KAFKA_API_KEY`, `WOS_KAFKA_API_SECRET` |
 | `WOS_GRAPH_SECRET_ARN` | `{uri, username, password}` | `WOS_GRAPH_URI`, `WOS_GRAPH_USER`, `WOS_GRAPH_PASSWORD` |
 | `WOS_ORIGIN_VERIFY_SECRET_ARN` | String | `WOS_ORIGIN_VERIFY` |
-| `WOS_ANTHROPIC_SECRET_ARN` | String | `ANTHROPIC_API_KEY` |
 | `WOS_OWNER_TOKEN_SECRET_ARN` | String | `WOS_OWNER_TOKEN` |
 
 Other variables read here:

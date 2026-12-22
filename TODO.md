@@ -10,7 +10,7 @@ Open work in priority order: sections first, then items within each section. Eac
 | API (`/v1/health`) | Works. Reports Kafka, graph and triggers as true. |
 | Kafka | New Basic cluster on AWS us-east-1, created with Terraform. |
 | Graph database (AuraDB) | New Free instance, rebuilt from S3. It runs in Belgium, about 90 ms per query from AWS. Free instances pause after 3 days without use and are deleted after 30 days paused. While it is paused, live pages wait for it. |
-| MCP server, `@bot` | Work. |
+| MCP server, `@bot` | Work. `@bot` signs in to Anthropic as its AWS role; no Anthropic key is stored. |
 | Live pages, edits, pauses | Deployed, not yet tried on a real trip. |
 | Flink | Deployed and stopped. Start it for a trip with `just live-up`. |
 | Deploys from GitHub | Work. |
@@ -27,22 +27,18 @@ Open work in priority order: sections first, then items within each section. Eac
    - a note sent outside a trip appears under "Stray Captures" within a minute;
    - an edited caption and a deleted photo on a live trip reach the page within a minute, and the photo's address stops working;
    - a trip can be paused and resumed;
-   - a trip can be unpublished and republished from the phone and from the website.
+   - pausing or ending the trip turns location tracking off (Settings shows "Streaming: Idle"), and the pause, resume and end markers carry a place;
+   - a trip can be unpublished and republished from the phone and from the website;
+   - a note that starts with `@bot` gets a reply in the Inbox tab.
 
 ## Live pages
 
-1. **Pages lag after the last event of a burst** · Claude. The live-publisher skips a rebuild within 45 seconds of the previous one. If no event follows, a trip page waits for the next event, or for `trip_end`. Homepage strays mark the rebuild as pending, but the pending rebuild also waits for the next event of any kind.
-   - Likely fix: a schedule that runs the live-publisher every few minutes to finish pending rebuilds, and a pending mark for trips like the one strays have. The schedule needs a row in PRD §16.1.
-2. **A "publish while live" switch** · Claude. The app setting in PRD §9.3 that holds a trip's page until the trip ends. It is not built.
+1. **A "publish while live" switch** · Claude. The app setting in PRD §9.3 that holds a trip's page until the trip ends. It is not built.
 
 ## The iPhone app
 
-1. **Small app issues** · Claude. First because they affect every trip.
-   - Location tracking keeps running after a trip ends, which drains the battery and records where you go afterwards.
-   - A pause or trip end rarely carries a place, because it only reuses a fix from the last 60 s. Tracking gets none after 5 minutes of standing still.
-   - Sending a photo or video while offline keeps its capture screen open until the network returns.
-2. **Polygon and decoy privacy zones in the app** · Claude. The API and the `manage-privacy-zones` skill handle them today.
-3. **Apple Watch workouts** · Claude. The server accepts a `workout` event and shows it on trip pages, and the app never sends one. The app imports the workouts the watch records during a trip, each as a card, with its GPS route added to the trip's line where the phone has no fixes of its own. Route points pass the same filters as the phone's fixes (trip span, pauses, privacy zones). Workouts outside a trip are skipped. Finished when the import is merged and the first `just flash` with HealthKit has run with you present: Xcode creates the app's own signing profile, and you allow Health access on the phone.
+1. **Polygon and decoy privacy zones in the app** · Claude. The API and the `manage-privacy-zones` skill handle them today.
+2. **Apple Watch workouts** · Claude. The server accepts a `workout` event and shows it on trip pages, and the app never sends one. The app imports the workouts the watch records during a trip, each as a card, with its GPS route added to the trip's line where the phone has no fixes of its own. Route points pass the same filters as the phone's fixes (trip span, pauses, privacy zones). Workouts outside a trip are skipped. Finished when the import is merged and the first `just flash` with HealthKit has run with you present: Xcode creates the app's own signing profile, and you allow Health access on the phone.
 
 ## Backfill past places
 
@@ -59,15 +55,15 @@ Open work in priority order: sections first, then items within each section. Eac
 
 ## Video and voice
 
-1. **Attachments over 4 MB** · Claude. The API rejects them, which rules out most videos.
+1. **Attachments over 4 MB** · Claude. The server takes files up to 250 MB (50 MB for photos) through an upload link, but the app still sends every file inline, so the API rejects any over 4 MB, which rules out most videos. Finished when the app sends files over 4 MB through the link and prepares videos as 720p H.264 clips of up to a minute.
 2. **Show videos and voice notes on the pages** · Claude. Videos are captured but never shown. Voice notes show their transcript without a player. Videos need attachments over 4 MB first.
-3. **Attachments in batch uploads** · Claude. The app sends attachments one at a time, which works.
 
 ## Upkeep
 
-1. **Major upgrades** · Claude. Node 22 on Lambda reaches end of life in April 2027. Plan: [MAJOR_UPGRADES_PLAN.md](docs/plans/MAJOR_UPGRADES_PLAN.md).
-2. **A CloudWatch dashboard and request tracing** · Claude. Alarms already email on failures.
-3. **Self-hosted Kafka** (`kafkaMode=selfhost`) · Decide. Specified in the PRD; the code throws an error. The Basic cluster costs $1 to $8 a month, so there is little to save.
+1. **Major upgrades** · Claude. Node 22 on Lambda reaches end of life in April 2027. Plan: [MAJOR_UPGRADES_PLAN.md](docs/plans/MAJOR_UPGRADES_PLAN.md). The Flink job's source already builds on 2.3; the switch itself waits until no trip is live, and `flink-ci` should then build the JAR too (`./gradlew test shadowJar`), with the docs that name its command.
+2. **A CloudWatch dashboard and request tracing** · Claude. Alarms already email on failures, except for the live-publisher's scheduled rebuilds: a rebuild that keeps failing shows only as a `flush failed` or `Invoke Error` log line. Finished when a dashboard shows the pipeline, one event can be followed through the logs by its id, and failing scheduled rebuilds raise an alarm.
+3. **Reproducible diagram renders** · Claude. Each render of a diagram with icons draws new random frame paths and gradient ids, so re-rendering an unchanged `.mmd` file changes its SVG and no check can compare a committed SVG with its source. Finished when two renders of the same source are identical, with the `regenerate-diagrams` skill updated.
+4. **Self-hosted Kafka** (`kafkaMode=selfhost`) · Decide. Specified in the PRD; the code throws an error. The Basic cluster costs $1 to $8 a month, so there is little to save.
 
 ## Look and feel
 
@@ -121,6 +117,11 @@ Open work in priority order: sections first, then items within each section. Eac
 
 ## Done recently
 
+- 2026-12-22 · The app stops location tracking when a trip is paused or ended, gives pause, resume and end markers a place more often, and closes capture screens at once while offline
+- 2026-12-22 · A batch upload can carry attachments: each item names a file sent ahead through an upload link (`POST /v1/uploads`)
+- 2026-12-22 · `@bot` signs in to Anthropic through AWS workload identity federation, with no API key
+- 2026-12-22 · The Flink job's source builds and passes its tests on Flink 1.20, which production runs, and on 2.3. A test pins the operator ids that a snapshot restores by
+- 2026-12-22 · A trip page and the homepage catch up within about two minutes of the last event of a burst: a one-minute schedule finishes the rebuilds that the 45-second limit skipped
 - 2026-12-22 · Unpublish on the website asks in a dialog drawn by the page, so it works in the app's Blog tab
 - 2026-12-22 · Photos load on a trip page opened from the app's Blog tab (`/?trip=trips/<id>`) or from the footer's list of trips
 - 2026-12-22 · Every action in the workflows runs on Node 24: `setup-node` v7, `setup-java` v6, `configure-aws-credentials` v6 and `setup-gradle` v5

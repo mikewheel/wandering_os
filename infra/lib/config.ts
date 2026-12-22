@@ -28,6 +28,16 @@ export interface WosConfig {
    * account limit is raised. The WAF rate rule is the front-line control.
    */
   mcpReservedConcurrency?: number
+  /**
+   * The Anthropic federation rule the responder signs in through, and the
+   * organization, service account and workspace that rule names. The IDs
+   * identify resources and grant nothing, so cdk.json holds them. A synth
+   * without them reports an error on WosBotStack.
+   */
+  anthropicFederationRuleId?: string
+  anthropicOrganizationId?: string
+  anthropicServiceAccountId?: string
+  anthropicWorkspaceId?: string
 }
 
 export function configFrom(app: App): WosConfig {
@@ -61,5 +71,9 @@ export function configFrom(app: App): WosConfig {
     mcpReservedConcurrency: app.node.tryGetContext('mcpReservedConcurrency') !== undefined
       ? Number(app.node.tryGetContext('mcpReservedConcurrency'))
       : undefined,
+    anthropicFederationRuleId: app.node.tryGetContext('anthropicFederationRuleId') as string | undefined,
+    anthropicOrganizationId: app.node.tryGetContext('anthropicOrganizationId') as string | undefined,
+    anthropicServiceAccountId: app.node.tryGetContext('anthropicServiceAccountId') as string | undefined,
+    anthropicWorkspaceId: app.node.tryGetContext('anthropicWorkspaceId') as string | undefined,
   }
 }

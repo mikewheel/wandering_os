@@ -1,9 +1,10 @@
 %%{init: {"flowchart": {"defaultRenderer": "elk", "curve": "stepAfter"}} }%%
 %% Twin of Lucid "WOS Identity and Access (v2)" page 1 (iam-identities), document d5562099-193a-4b65-981f-3bf5a4aea644.
-%% Three stacked left-to-right panels -> subgraphs:
+%% Four stacked left-to-right panels -> subgraphs:
 %%   1. human identity (Mike -> profile -> OrganizationAccountAccessRole -> account),
 %%   2. CI identity (GitHub OIDC -> STS -> wos-github-deploy -> cdk-* roles; deploys are manual),
-%%   3. secrets/params stores + the 7-row who-reads-what table (Lucid table -> HTML-table node label).
+%%   3. secrets/params stores + the 6-row who-reads-what table (Lucid table -> HTML-table node label),
+%%   4. bot identity (ResponderFn role -> STS JWT -> Anthropic federation rule -> Claude API).
 %% ARN-not-value note in panel 3. AWS nodes use logos:* icons. Legend table at bottom.
 %% Table labels end in a sacrificial ";" — mermaid's encodeEntities chops the last
 %% semicolon on any line whose style has ":#" (regex style.*:\S*#.*;), so without it
@@ -30,13 +31,22 @@ flowchart TB
 
   subgraph p3["3. Secrets and parameters - who reads what"]
     direction TB
-    sm@{ icon: "logos:aws-secrets-manager", form: "square", label: "Secrets Manager - 5 secrets", pos: "b", h: 60 }
+    sm@{ icon: "logos:aws-secrets-manager", form: "square", label: "Secrets Manager - 4 secrets", pos: "b", h: 60 }
     ssm@{ icon: "logos:aws-systems-manager", form: "square", label: "SSM Parameter Store - 2 String params", pos: "b", h: 60 }
     arnNote["Lambda env vars carry ARNs, never values.<br/>Resolved at cold start, cached 5 min - rotation is one<br/>secret write, no redeploy."]
-    secTable["<table style='border-collapse:collapse;font-size:13px;text-align:left'><tr><th style='background:#35;2D3E50;color:#35;FFFFFF;border:1px solid #35;2D3E50;padding:3px 8px'>Credential</th><th style='background:#35;2D3E50;color:#35;FFFFFF;border:1px solid #35;2D3E50;padding:3px 8px'>Store</th><th style='background:#35;2D3E50;color:#35;FFFFFF;border:1px solid #35;2D3E50;padding:3px 8px'>Read by</th></tr><tr><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>ConfluentSecret - Kafka API key</td><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>Secrets Manager (WosBusStack)</td><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>ProduceFn (cold start); Kafka ESMs (BASIC_AUTH); Flink job at startup</td></tr><tr><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>AuraSecret - Neo4j uri / user / password</td><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>Secrets Manager (WosGraphStack)</td><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>McpFn, GraphWriterFn, PublisherFn, LivePublisherFn, ResponderFn</td></tr><tr><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>AnthropicApiKey</td><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>Secrets Manager (WosBotStack)</td><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>ResponderFn only</td></tr><tr><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>OwnerToken - raw bearer token</td><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>Secrets Manager (WosBotStack)</td><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>ResponderFn only (bot calls POST /v1/produce)</td></tr><tr><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>OriginVerify - 48-char header value</td><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>Secrets Manager (WosMcpStack)</td><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>McpFn; baked into CloudFront config at deploy</td></tr><tr><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>/wos/tokens - SHA-256 hash allowlist</td><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>SSM String parameter</td><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>ProduceFn, ConsumeFn, ZonesFn, McpFn (5-min cache); CLI writes</td></tr><tr><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>/wos/kafka/bootstrap - broker address</td><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>SSM String parameter</td><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>Deploy role (re-passed as CDK context); not secret</td></tr></table>;"]
+    secTable["<table style='border-collapse:collapse;font-size:13px;text-align:left'><tr><th style='background:#35;2D3E50;color:#35;FFFFFF;border:1px solid #35;2D3E50;padding:3px 8px'>Credential</th><th style='background:#35;2D3E50;color:#35;FFFFFF;border:1px solid #35;2D3E50;padding:3px 8px'>Store</th><th style='background:#35;2D3E50;color:#35;FFFFFF;border:1px solid #35;2D3E50;padding:3px 8px'>Read by</th></tr><tr><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>ConfluentSecret - Kafka API key</td><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>Secrets Manager (WosBusStack)</td><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>ProduceFn (cold start); Kafka ESMs (BASIC_AUTH); Flink job at startup</td></tr><tr><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>AuraSecret - Neo4j uri / user / password</td><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>Secrets Manager (WosGraphStack)</td><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>McpFn, GraphWriterFn, PublisherFn, LivePublisherFn, ResponderFn</td></tr><tr><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>OwnerToken - raw bearer token</td><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>Secrets Manager (WosBotStack)</td><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>ResponderFn only (bot calls POST /v1/produce)</td></tr><tr><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>OriginVerify - 48-char header value</td><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>Secrets Manager (WosMcpStack)</td><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>McpFn; baked into CloudFront config at deploy</td></tr><tr><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>/wos/tokens - SHA-256 hash allowlist</td><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>SSM String parameter</td><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>ProduceFn, UploadsFn, ConsumeFn, ZonesFn, TripsFn, LiveFn, McpFn (5-min cache); CLI writes</td></tr><tr><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>/wos/kafka/bootstrap - broker address</td><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>SSM String parameter</td><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>Deploy role (re-passed as CDK context); not secret</td></tr></table>;"]
   end
 
-  legendTable["<table style='border-collapse:collapse;font-size:13px;text-align:left'><tr><th style='background:#35;2D3E50;color:#35;FFFFFF;border:1px solid #35;2D3E50;padding:3px 8px'>Symbol</th><th style='background:#35;2D3E50;color:#35;FFFFFF;border:1px solid #35;2D3E50;padding:3px 8px'>Meaning</th></tr><tr><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>AWS icon</td><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>AWS resource - caption names the exact resource</td></tr><tr><td style='background:#35;1168BD;color:#35;FFFFFF;border:1px solid #35;CBD5E1;padding:3px 8px'>Blue box</td><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>Person - the operator</td></tr><tr><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>Logo image</td><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>External product (GitHub)</td></tr><tr><td style='background:#35;FFFBE6;border:1px solid #35;CBD5E1;padding:3px 8px'>Yellow box</td><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>Note / design decision</td></tr></table>;"]
+  subgraph p4["4. Bot identity - ResponderFn role to Anthropic (workload identity federation)"]
+    direction LR
+    respRole@{ icon: "logos:aws-iam", form: "square", label: "ResponderFn role<br/>sts:GetWebIdentityToken - only from ResponderFn", pos: "b", h: 60 }
+    sts2@{ icon: "logos:aws-iam", form: "square", label: "STS<br/>account's outbound token issuer", pos: "b", h: 60 }
+    antRule@{ icon: "logos:anthropic-icon", form: "square", label: "Anthropic federation rule<br/>subject = ResponderFn role ARN", pos: "b", h: 60 }
+    claude@{ icon: "logos:anthropic-icon", form: "square", label: "Claude API<br/>bot workspace, $10 a month limit", pos: "b", h: 60 }
+    antNote["Anthropic access comes from the role's identity.<br/>Each exchange takes a new JWT, and the access<br/>token lives 10 minutes in the container."]
+  end
+
+  legendTable["<table style='border-collapse:collapse;font-size:13px;text-align:left'><tr><th style='background:#35;2D3E50;color:#35;FFFFFF;border:1px solid #35;2D3E50;padding:3px 8px'>Symbol</th><th style='background:#35;2D3E50;color:#35;FFFFFF;border:1px solid #35;2D3E50;padding:3px 8px'>Meaning</th></tr><tr><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>AWS icon</td><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>AWS resource - caption names the exact resource</td></tr><tr><td style='background:#35;1168BD;color:#35;FFFFFF;border:1px solid #35;CBD5E1;padding:3px 8px'>Blue box</td><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>Person - the operator</td></tr><tr><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>Logo image</td><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>External product (GitHub, Anthropic)</td></tr><tr><td style='background:#35;FFFBE6;border:1px solid #35;CBD5E1;padding:3px 8px'>Yellow box</td><td style='border:1px solid #35;CBD5E1;padding:3px 8px'>Note / design decision</td></tr></table>;"]
 
   %% panel 1 edges
   mike --> prof
@@ -56,10 +66,17 @@ flowchart TB
   ssm ~~~ secTable
   sm ~~~ secTable
 
-  %% stack the three panels top-to-bottom, legend last
+  %% panel 4 edges
+  respRole -- "JWT request: aud api.anthropic.com, RS256, 300 s" --> sts2
+  sts2 -- "JWT, sub = role ARN" --> antRule
+  antRule -- "access token, workspace:inference, 10 min" --> claude
+  claude ~~~ antNote
+
+  %% stack the four panels top-to-bottom, legend last
   p1 ~~~ p2
   p2 ~~~ p3
-  p3 ~~~ legendTable
+  p3 ~~~ p4
+  p4 ~~~ legendTable
 
   classDef person fill:#1168BD,stroke:#0B4884,color:#FFFFFF
   classDef profile fill:#FFF2CC,stroke:#B7A64B,color:#333333
@@ -70,9 +87,10 @@ flowchart TB
   class mike person
   class prof profile
   class acct account
-  class ciNote,arnNote note
+  class ciNote,arnNote,antNote note
   class secTable,legendTable tbl
 
   style p1 fill:#FFFFFF,stroke:#475569,stroke-width:2px
   style p2 fill:#FFFFFF,stroke:#475569,stroke-width:2px
   style p3 fill:#FFFFFF,stroke:#475569,stroke-width:2px
+  style p4 fill:#FFFFFF,stroke:#475569,stroke-width:2px

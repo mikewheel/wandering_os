@@ -123,7 +123,7 @@ struct AudioCaptureView: View {
             text: text.isEmpty ? nil : text,
             metadata: metadata
         )
-        await producer.trySend(event)
+        producer.submit(event)
         dismiss()
     }
 

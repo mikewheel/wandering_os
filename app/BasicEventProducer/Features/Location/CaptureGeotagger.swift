@@ -43,20 +43,3 @@ enum CaptureGeotagger {
         return a.timestamp >= b.timestamp ? a : b
     }
 }
-
-extension EventStore {
-    /// Create a pause, resume or end marker. It carries `latestFix` when a note
-    /// could reuse that fix: recent enough and outside the zones that drop
-    /// coordinates. It never requests a new one, so a marker is not delayed.
-    func createTripMarker(_ type: EventType, latestFix: CLLocation?, filter: ZoneFilter,
-                          now: Date = Date()) -> Event {
-        var metadata: [String: JSONValue]?
-        if let latestFix,
-           CaptureLocationPolicy.source(latestFixTimestamp: latestFix.timestamp, now: now) == .reuse,
-           CaptureLocationPolicy.mayAttach(lat: latestFix.coordinate.latitude,
-                                           lon: latestFix.coordinate.longitude, filter: filter) {
-            metadata = LocationService.metadata(for: latestFix)
-        }
-        return create(type: type, createdAt: now, metadata: metadata)
-    }
-}

@@ -51,7 +51,7 @@ struct NoteComposerView: View {
             metadata = CaptureLocationPolicy.merged(formMetadata: metadata, locationMetadata: geotag)
         }
         let event = store.create(type: .note, text: trimmed, metadata: metadata)
-        await producer.trySend(event)
+        producer.submit(event)
         isBusy = false
         dismiss()
     }

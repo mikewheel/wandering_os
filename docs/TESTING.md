@@ -28,7 +28,7 @@ Suites that need a missing tool are skipped, so check the skipped count before t
 
 | Tool | Suites |
 |---|---|
-| Docker | Neo4j: `services/shared`, `graph-writer`, `mcp`, `publisher`. Redpanda: `services/shared`. DynamoDB Local: `services/api`. The first run pulls images and can take several minutes. |
+| Docker | Neo4j: `services/shared`, `graph-writer`, `mcp`, `publisher`. Redpanda: `services/shared`. DynamoDB Local: `services/api`, `services/live-publisher`. The first run pulls images and can take several minutes. |
 | `exiftool` (`brew install exiftool`) | `services/publisher/test/assets.exif.test.ts`, `tools/test/import-photos.exif.test.ts` |
 
 To run the `graph-writer`, `mcp` and `publisher` suites against your own Neo4j, set `WOS_GRAPH_URI`, `WOS_GRAPH_USER` and `WOS_GRAPH_PASSWORD`. They write trips whose ids start with `test-` and delete them afterwards.
@@ -56,13 +56,14 @@ The fixtures are real v0.1.0 payloads: a note, a location, a location stream and
 
 ### Duplicate deliveries are harmless
 
-Kafka can deliver a message more than once. Each consumer has a test that delivers the same event twice:
+Kafka can deliver a message more than once, and EventBridge can do the same with a scheduled invocation. Each consumer has a test that delivers the same event twice:
 
 | Consumer | Test | Second delivery |
 |---|---|---|
 | archiver | [handler.test.ts](../services/archiver/test/handler.test.ts) | Overwrites the same S3 key |
 | graph-writer | [handler.test.ts](../services/graph-writer/test/handler.test.ts) | Changes nothing |
-| live-publisher | [duplicate.test.ts](../services/live-publisher/test/duplicate.test.ts) | Writes identical files |
+| live-publisher, Kafka batch | [duplicate.test.ts](../services/live-publisher/test/duplicate.test.ts) | Writes identical files |
+| live-publisher, scheduled tick | [schedule.test.ts](../services/live-publisher/test/schedule.test.ts) | Finds the page rebuilt, or claimed by the first delivery, and skips it |
 | responder | [handler.test.ts](../services/responder/test/handler.test.ts) | Sends the same reply id, which the API drops, and rewrites the same inbox row |
 | API | [produce.test.ts](../services/api/test/produce.test.ts) | Answers 202 with `duplicate: true` and sends nothing to Kafka |
 
@@ -85,6 +86,16 @@ The same suites check that an unparseable record throws, so Lambda retries it an
 | [responder/test/respond.test.ts](../services/responder/test/respond.test.ts) | Coordinates inside a zone never reach the model |
 | [ZoneFilterTests.swift](../app/BasicEventProducerTests/ZoneFilterTests.swift), [PolygonZoneTests.swift](../app/BasicEventProducerTests/PolygonZoneTests.swift) | Fixes in a zone are discarded on the phone, except in zones with a decoy |
 
+### Large attachments reach the right event
+
+| Test | Checks |
+|---|---|
+| [api/test/uploads.test.ts](../services/api/test/uploads.test.ts) | An upload link is signed for one key, the exact length and the content type, carries no checksum parameter, and is refused over the cap for its type |
+| [api/test/produce.test.ts](../services/api/test/produce.test.ts) | An uploaded file is copied to its permanent key and the staged copy deleted. A retry after the copy continues and deletes any staged copy, and a later upload leaves an attached file as it is. A missing upload answers 409 before anything is stored, and a key that belongs to another event is refused without a call to S3 |
+| [tools/test/smoke.test.ts](../tools/test/smoke.test.ts) | The smoke test's upload steps send the headers the API returned and fail on an unexpected status |
+
+These suites sign links offline and mock S3. The deployed functions take the AWS SDK from the Lambda runtime, so the [smoke test](DELIVERY.md#smoke-test) is the proof that S3 accepts a link and that the copy works: after each deploy it uploads a file through a link and has the API attach it.
+
 ### Infrastructure stays cheap and safe
 
 [infra/test/synth.test.ts](../infra/test/synth.test.ts) builds the CloudFormation templates and checks for:
@@ -100,13 +111,14 @@ The same suites check that an unparseable record throws, so Lambda retries it an
 
 | Suite | Covers |
 |---|---|
-| `services/api` | Every route: `produce`, `consume`, `zones`, `trips`, `live` |
+| `services/api` | Every route: `produce`, `uploads`, `consume`, `zones`, `trips`, `live` |
 | `services/mcp` | Tools, prompts, roles, rate limiting, presigned links, hidden trips |
 | `services/publisher` | Page schema, photos, homepage map, publishing from the S3 archive when the graph is down |
-| `services/live-publisher` | 45-second debounce, live statistics, hidden trips |
-| `services/responder` | Triggers, context, interview mode, the daily cap. The Anthropic client is mocked. |
+| `services/live-publisher` | 45-second debounce, scheduled rebuilds of pending pages, a tick and a batch rebuilding one page, live statistics, hidden trips |
+| `services/responder` | Triggers, context, interview mode, the daily cap, the sign-in to Anthropic and the check that runs before a reply slot is reserved. Anthropic is a stub of the SDK or a stand-in for `api.anthropic.com`, and STS and DynamoDB are mocked. |
 | `tools` | Replay, publish, token management, photo import, smoke test |
 | `infra/test/bundling.test.ts` | Deploys from a Mac ship Linux image libraries |
+| `infra/test/bot-stack.test.ts` | The responder's Anthropic IDs and identity-token policy, the role's logical ID that the federation rule depends on, and the bundled STS client |
 | `web` unit tests | Map, timeline and media staying in step, live updates, owner mode, dialog focus |
 | `web/e2e` | Homepage, trip viewer and owner mode in Chromium, against `web/public/fixtures`. A native `alert`, `confirm` or `prompt` fails the test that opened it. |
 | `flink` | Stay detection and live statistics in an in-process Flink cluster, without Docker |
