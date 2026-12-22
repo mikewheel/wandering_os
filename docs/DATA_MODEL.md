@@ -402,7 +402,7 @@ The live-publisher writes the two `PUBLISH` rows:
 |---|---|
 | `lastPublishedAt` | Start of the last rebuild. The next 45 seconds are the debounce window |
 | `headEventId`, `stats`, `endedAt` | Trip marker only: newest event on the page, latest Flink statistics, and the end time once `trip_end` was seen |
-| `pendingSince` | Time of the first batch the debounce skipped since the last rebuild. Present while a rebuild is due |
+| `pendingSince` | When the page fell behind: the first batch the debounce skipped, or the start of a rebuild that found `rev` changed when it wrote the row. Present while a rebuild is due |
 | `gsi1pk`, `gsi1sk` | `PUBLISH#PENDING` and the row's `pk`. Present together with `pendingSince` |
 | `retryAt` | Earliest time of the next rebuild attempt by the schedule. Set before each attempt and removed by a rebuild |
 | `rev` | Counter that every write to the row raises. A rebuild records its page as current only if `rev` is unchanged since it read the row |

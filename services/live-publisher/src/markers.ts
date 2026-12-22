@@ -14,7 +14,10 @@ import type { LiveStatsRecord } from './stats.js'
  * is `ATLAS/PUBLISH`.
  */
 export interface PublishMarker extends PublishedState {
-  /** Time of the first change the debounce held back since the last rebuild. */
+  /**
+   * When the page fell behind: the first batch the debounce skipped, or the
+   * start of a rebuild whose marker write was lost.
+   */
   pendingSince?: string
   /** Earliest time of the next scheduled rebuild attempt. */
   retryAt?: string

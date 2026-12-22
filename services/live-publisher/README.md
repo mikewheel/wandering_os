@@ -38,11 +38,11 @@ The ledger row `TRIP#<id>` / `PUBLISH` is the trip's marker ([markers.ts](src/ma
 
 ### Pending rebuilds
 
-Lambda commits a batch's offsets when the handler returns, so a skipped batch does not come back. The skip sets these fields on the marker, and a rebuild clears them:
+Lambda commits a batch's offsets when the handler returns, so a skipped batch does not come back. These fields on the marker record that the page is behind, and a rebuild clears them:
 
 | Field | Meaning |
 |---|---|
-| `pendingSince` | Time of the first skipped batch since the last rebuild |
+| `pendingSince` | When the page fell behind: the first skipped batch, or the start of a rebuild whose marker write was lost |
 | `gsi1pk`, `gsi1sk` | `PUBLISH#PENDING` and the row's `pk`. They list the row in the ledger index `gsi1`, where one query finds every pending page |
 | `retryAt` | Earliest time of the next scheduled attempt, set by a tick |
 
