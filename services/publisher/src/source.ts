@@ -44,6 +44,8 @@ export interface SnapshotEvent {
   anchorId?: string | null
   s3Key: string | null
   replyTo: string | null
+  /** the app's transcript of a voice note (graph-writer labels.ts) */
+  transcript?: string | null
 }
 
 export interface TripSnapshot {
@@ -132,7 +134,7 @@ export function createGraphTripSource(graph: GraphClient): TripSource {
          RETURN e.eventId AS id, e.type AS type, e.createdAt AS createdAt,
                 e.text AS text, coalesce(e.lat, g.lat) AS lat,
                 coalesce(e.lon, g.lon) AS lon, g.eventId AS anchorId,
-                e.s3Key AS s3Key, q.eventId AS replyTo`,
+                e.s3Key AS s3Key, q.eventId AS replyTo, e.transcript AS transcript`,
         { tripId, types: [...PUBLISHED_EVENT_TYPES] },
       )
       const [count] = await graph.read(
@@ -184,6 +186,7 @@ export function createGraphTripSource(graph: GraphClient): TripSource {
           anchorId: str(row.anchorId),
           s3Key: str(row.s3Key),
           replyTo: str(row.replyTo),
+          transcript: str(row.transcript),
         })),
         totalEvents: (count?.n as number | undefined) ?? 0,
       }
@@ -227,6 +230,16 @@ export function nearestFix(track: TrackFix[], t: number): TrackFix | undefined {
     if (!best || dt < Math.abs(best.t - t)) best = fix
   }
   return best
+}
+
+/** The app's transcript of a voice note or video, kept as the graph-writer keeps it. */
+function transcriptOf(env: Envelope): string | null {
+  const transcript = env.meta.transcript
+  return (env.type === 'audio' || env.type === 'video') &&
+    typeof transcript === 'string' &&
+    transcript !== ''
+    ? transcript
+    : null
 }
 
 /**
@@ -282,6 +295,7 @@ export function buildSnapshotFromEnvelopes(
           env.type === 'bot_reply' && typeof env.meta.replyTo === 'string'
             ? env.meta.replyTo
             : null,
+        transcript: transcriptOf(env),
       }
     })
 

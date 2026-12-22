@@ -15,7 +15,8 @@ import {
   upsertTripsIndex,
 } from './tripsIndex.js'
 import { atlasTripEntryFrom, parseAtlas, updateAtlas, upsertAtlasTrip } from './atlas.js'
-import { tripAssetDir, type AssetStore } from './assets.js'
+import { tripAssetDir, type AssetStore, type PublishedMediaFiles } from './assets.js'
+import type { MediaKind } from './media.js'
 import {
   buildWithRevisions,
   deletedAssetKeys,
@@ -47,6 +48,11 @@ export interface BuildOptions {
   /** stays seen on the bus, which the graph may not have yet */
   newStays?: SnapshotStay[]
   liveStats?: LiveStatsInput
+  /**
+   * Publishes the cleaned file of a voice note that carries an original;
+   * `null` publishes the event without it. Absent, no media is published.
+   */
+  publishMedia?: (event: SnapshotEvent, kind: MediaKind) => Promise<PublishedMediaFiles | null>
 }
 
 export interface PublishedTripFiles {
@@ -57,7 +63,8 @@ export interface PublishedTripFiles {
 /**
  * The pure center of both publishers (final pass §9.2 and live §9.3):
  * snapshot + zones → scrubbed, simplified, schema-exact data.json/live.json.
- * `publishAsset` is called for each photo that carries an original.
+ * `publishAsset` is called for each photo that carries an original, and
+ * `opts.publishMedia` for each voice note that does.
  */
 export async function buildPublishedTrip(
   snapshot: TripSnapshot,
@@ -93,6 +100,10 @@ export async function buildPublishedTrip(
     const coords = scrubEventCoords(event.lat, event.lon, zones)
     const asset =
       event.type === 'photo' && event.s3Key !== null ? await publishAsset(event) : null
+    const files =
+      event.type === 'audio' && event.s3Key !== null && opts.publishMedia
+        ? await opts.publishMedia(event, 'audio')
+        : null
     events.push({
       id: event.id,
       type: event.type,
@@ -101,6 +112,9 @@ export async function buildPublishedTrip(
       coords: coords ? [round6(coords.lon), round6(coords.lat)] : null,
       asset,
       replyTo: event.replyTo,
+      // written only with a value, so pages published before stay valid
+      ...(files ? { media: files.media } : {}),
+      ...(event.transcript ? { transcript: event.transcript } : {}),
     })
   }
   if (events.length === 0) {
@@ -224,6 +238,8 @@ export interface PublishResult {
   routePoints: number
   events: number
   assetsPublished: number
+  /** voice notes published with their file */
+  mediaPublished: number
 }
 
 /** The takedown outcome: nothing was written; residual objects were removed. */
@@ -261,8 +277,8 @@ export type PublishOutcome = PublishResult | HiddenTripResult
  * re-expose an owner-hidden trip.
  *
  * Edits and deletes are read from the ledger the same way, before and after
- * the build. The photos of deleted events leave the web bucket once the new
- * data.json no longer names them.
+ * the build. The photos and voice notes of deleted events leave the web
+ * bucket once the new data.json no longer names them.
  */
 export async function publishTrip(
   tripId: string,
@@ -315,14 +331,32 @@ export async function publishTrip(
     encoded.set(event.id, asset)
     return asset
   }
+  // and each voice note cleaned once
+  const cleaned = new Map<string, Promise<PublishedMediaFiles | null>>()
+  const publishMedia = (
+    event: SnapshotEvent,
+    kind: MediaKind,
+  ): Promise<PublishedMediaFiles | null> => {
+    const files =
+      cleaned.get(event.id) ??
+      ports.assets.publishMedia?.(assetDir, event.id, event.s3Key!, kind) ??
+      Promise.resolve(null)
+    cleaned.set(event.id, files)
+    return files
+  }
   const {
     result: { data, live },
     revisions,
   } = await buildWithRevisions(
     async () => (ports.loadRevisions ? ports.loadRevisions(tripId) : new Map()),
-    (current) => buildPublishedTrip(reviseSnapshot(snapshot, current), zones, publishAsset, opts),
+    (current) =>
+      buildPublishedTrip(reviseSnapshot(snapshot, current), zones, publishAsset, {
+        ...opts,
+        publishMedia,
+      }),
   )
   const assetsPublished = data.events.filter((event) => event.asset !== null).length
+  const mediaPublished = data.events.filter((event) => event.media !== undefined).length
 
   // Re-check before writing: an unpublish issued during the minutes-long
   // build above must win — otherwise this publish would silently resurrect
@@ -379,6 +413,7 @@ export async function publishTrip(
     routePoints: data.route.coordinates.length,
     events: data.events.length,
     assetsPublished,
+    mediaPublished,
     indexUpdated,
     atlasUpdated,
   })
@@ -394,5 +429,6 @@ export async function publishTrip(
     routePoints: data.route.coordinates.length,
     events: data.events.length,
     assetsPublished,
+    mediaPublished,
   }
 }

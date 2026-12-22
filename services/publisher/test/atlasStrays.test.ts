@@ -218,6 +218,42 @@ describe('publishAtlasStrays (PRD §9.7)', () => {
     expect(atlas.strays[0]!.thumb).toBe(`assets/${eid(7)}.thumb.jpg`)
   })
 
+  it('publishes stray voice notes under atlas/assets/ with their file', async () => {
+    const calls: string[][] = []
+    const ports = strayPorts(
+      [
+        makeEnvelope({
+          eventId: eid(7), type: 'audio', tripId: null, text: 'Sound of rain', createdAt: at(60),
+          meta: { s3Key: 'assets/rain.m4a', transcript: 'rain on the tent' },
+        }),
+        makeEnvelope({ eventId: eid(8), type: 'audio', tripId: null, createdAt: at(120), meta: { s3Key: 'assets/bad.m4a' } }),
+      ],
+      {
+        assets: {
+          publishPhoto: async () => null,
+          async publishMedia(dir, eventId, s3Key, kind) {
+            calls.push([dir, eventId, s3Key, kind])
+            if (eventId !== eid(7)) return null // a file that cannot be cleaned
+            return { media: { kind: 'audio', src: `assets/${eventId}.m4a`, durationSec: 3.1 }, poster: null }
+          },
+        },
+      },
+    )
+    await publishAtlasStrays(ports)
+    expect(calls).toEqual([
+      [ATLAS_ASSET_DIR, eid(7), 'assets/rain.m4a', 'audio'],
+      [ATLAS_ASSET_DIR, eid(8), 'assets/bad.m4a', 'audio'],
+    ])
+    const atlas = atlasSchema.parse(ports.writer.files.get(ATLAS_KEY))
+    expect(atlas.strays[0]).toMatchObject({
+      text: 'Sound of rain',
+      asset: null,
+      thumb: null,
+      media: { kind: 'audio', src: `assets/${eid(7)}.m4a`, durationSec: 3.1 },
+    })
+    expect(atlas.strays[1]).not.toHaveProperty('media')
+  })
+
   it('truncates stray text to the excerpt budget', async () => {
     const ports = strayPorts([strayNote(1, { text: 'y'.repeat(500) })])
     await publishAtlasStrays(ports)
