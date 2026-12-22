@@ -38,9 +38,11 @@ export interface WosMcpDeps {
   graph: Pick<GraphClient, 'read'>
   zones: ZoneSource
   /**
-   * Takedown overlay (UNPUBLISH plan): tripIds hidden via
-   * `DELETE /v1/trips/{tripId}`. Hidden trips must be indistinguishable from
-   * trips that never existed, on every tool, for every tier.
+   * Takedown overlay (UNPUBLISH plan): the tripIds this caller may not see —
+   * trips hidden via `DELETE /v1/trips/{tripId}` for every tier, and trips
+   * held until they end (§9.3) for every tier but the owner
+   * (`hiddenTripsFor`). They must be indistinguishable from trips that never
+   * existed, on every tool.
    */
   hiddenTrips: HiddenTripSource
   presign: Presigner

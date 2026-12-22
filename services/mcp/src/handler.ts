@@ -17,7 +17,11 @@ import {
   type TokenEntry,
 } from '@wos/shared'
 import { loadTokensFromSsm } from './auth.js'
-import { cachedHiddenTripSource, createLedgerHiddenTripSource } from './hiddenTrips.js'
+import {
+  cachedWithheldTripSource,
+  createLedgerWithheldTripSource,
+  hiddenTripsFor,
+} from './hiddenTrips.js'
 import { createS3Presigner } from './presign.js'
 import { createRateLimiter, type RateLimiter } from './rate-limit.js'
 import { createWosMcpServer, type WosRole } from './server.js'
@@ -213,16 +217,25 @@ const defaultDeps = async (): Promise<McpHandlerDeps> => {
       createDdbZoneSource(ddb, env.WOS_ZONES_TABLE ?? ''),
     )
     // Takedown overlay (UNPUBLISH plan): hidden trips filter out of every
-    // tool; ~60 s cache like the zone loader, fails closed like it too.
-    const hiddenTrips = cachedHiddenTripSource(
-      createLedgerHiddenTripSource(ddb, env.WOS_LEDGER_TABLE ?? ''),
+    // tool, and held trips (§9.3) out of every tool for friends and
+    // anonymous callers; ~60 s cache like the zone loader, fails closed like
+    // it too.
+    const withheldTrips = cachedWithheldTripSource(
+      createLedgerWithheldTripSource(ddb, env.WOS_LEDGER_TABLE ?? ''),
     )
     const presign = createS3Presigner(new S3Client({}), env.WOS_ASSETS_BUCKET ?? '')
     const limit = Number(env.WOS_RATE_LIMIT_PER_HOUR)
     cached = {
       loadTokens: () => loadTokensFromSsm(),
       createServer: (role) =>
-        createWosMcpServer({ graph, zones, hiddenTrips, presign, log, role }),
+        createWosMcpServer({
+          graph,
+          zones,
+          hiddenTrips: hiddenTripsFor(role, withheldTrips),
+          presign,
+          log,
+          role,
+        }),
       // §16.7 kill switch #4: unset (the default) = no limiting.
       rateLimiter: Number.isFinite(limit) && limit > 0 ? createRateLimiter(limit) : undefined,
       // Public tier: tokenless requests are served as 'public' when set.

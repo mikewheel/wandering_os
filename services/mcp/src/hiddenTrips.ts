@@ -1,66 +1,104 @@
 import { ScanCommand, type DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb'
+import { withheldReason, type WithheldReason } from '@wos/shared'
+import type { WosRole } from './server.js'
 
 /**
  * Port for the takedown overlay (UNPUBLISH plan step 4): the set of tripIds
- * whose ledger TRIP#<id>/STATE row carries `visibility: 'hidden'`. Injected —
- * like ZoneSource — so scrub/tool tests never need DDB. The ledger is
- * authoritative on purpose: a graph property would not survive `just replay`.
+ * this caller may not see. Injected — like ZoneSource — so scrub/tool tests
+ * never need DDB. The ledger is authoritative on purpose: a graph property
+ * would not survive `just replay`.
  */
 export interface HiddenTripSource {
   load(): Promise<Set<string>>
 }
 
 /**
- * Scan the ledger's STATE overlay rows for hidden trips. A scan is fine here:
- * trips number in the dozens at personal scale, the filter projects only
- * tripId, and the cached wrapper below keeps this off the per-tool hot path.
- * Failures throw — the filter fails closed, privacy over availability.
+ * Every trip the ledger withholds from friends, with the reason: `hidden`
+ * (unpublished with `DELETE /v1/trips/{tripId}`) or `held` (started with
+ * "Publish while live" off and not yet ended or released, PRD §9.3).
  */
-export function createLedgerHiddenTripSource(
+export interface WithheldTripSource {
+  load(): Promise<Map<string, WithheldReason>>
+}
+
+/**
+ * Scan the ledger's STATE overlay rows for withheld trips. A scan is fine
+ * here: trips number in the dozens at personal scale, the filter projects
+ * only the fields the shared `withheldReason` rule reads, and the cached
+ * wrapper below keeps this off the per-tool hot path. The filter keeps every
+ * row that started held; the rule drops the ones that have since ended or
+ * been released. Failures throw — the filter fails closed, privacy over
+ * availability.
+ */
+export function createLedgerWithheldTripSource(
   ddb: DynamoDBDocumentClient,
   table: string,
-): HiddenTripSource {
+): WithheldTripSource {
   return {
     async load() {
-      const hidden = new Set<string>()
+      const withheld = new Map<string, WithheldReason>()
       let key: Record<string, unknown> | undefined
       do {
         const page = await ddb.send(
           new ScanCommand({
             TableName: table,
             FilterExpression:
-              'begins_with(pk, :trip) AND sk = :state AND visibility = :hidden',
+              'begins_with(pk, :trip) AND sk = :state AND ' +
+              '(visibility = :hidden OR publishWhileLive = :off)',
             ExpressionAttributeValues: {
               ':trip': 'TRIP#',
               ':state': 'STATE',
               ':hidden': 'hidden',
+              ':off': false,
             },
-            ProjectionExpression: 'tripId',
+            ProjectionExpression: 'tripId, visibility, publishWhileLive, endedAt, holdReleasedAt',
             ExclusiveStartKey: key,
           }),
         )
         for (const item of page.Items ?? []) {
-          if (typeof item.tripId === 'string') hidden.add(item.tripId)
+          const reason = withheldReason(item)
+          if (reason && typeof item.tripId === 'string') withheld.set(item.tripId, reason)
         }
         key = page.LastEvaluatedKey
       } while (key)
-      return hidden
+      return withheld
     },
   }
 }
 
-/** ~60 s cache per container — a takedown propagates within a minute (§7.3). */
-export function cachedHiddenTripSource(
-  source: HiddenTripSource,
+/** ~60 s cache per container — a takedown or a hold propagates within a minute (§7.3). */
+export function cachedWithheldTripSource(
+  source: WithheldTripSource,
   ttlMs = 60_000,
   now: () => number = Date.now,
-): HiddenTripSource {
-  let cache: { hidden: Set<string>; at: number } | undefined
+): WithheldTripSource {
+  let cache: { withheld: Map<string, WithheldReason>; at: number } | undefined
   return {
     async load() {
-      if (cache && now() - cache.at < ttlMs) return cache.hidden
-      const hidden = await source.load()
-      cache = { hidden, at: now() }
+      if (cache && now() - cache.at < ttlMs) return cache.withheld
+      const withheld = await source.load()
+      cache = { withheld, at: now() }
+      return withheld
+    },
+  }
+}
+
+/**
+ * The trips one caller may not see. A hidden trip is withheld from every
+ * tier, the owner included. A held trip is withheld from friends and
+ * anonymous callers only, so the owner's own AI client keeps working during
+ * the trip. An absent role counts as the least-privileged tier.
+ */
+export function hiddenTripsFor(
+  role: WosRole | undefined,
+  source: WithheldTripSource,
+): HiddenTripSource {
+  return {
+    async load() {
+      const hidden = new Set<string>()
+      for (const [tripId, reason] of await source.load()) {
+        if (reason === 'hidden' || role !== 'owner') hidden.add(tripId)
+      }
       return hidden
     },
   }
