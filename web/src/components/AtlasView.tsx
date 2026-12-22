@@ -22,6 +22,8 @@ import { isMousePointer, prefersDirectTap } from '../lib/pointer'
 import type { Media } from '../types'
 import { BasemapSwitcher } from './BasemapSwitcher'
 import { MediaPlayer } from './MediaPlayer'
+import { loadOwnerToken, OwnerGear, storeOwnerToken } from './OwnerMode'
+import { OwnerTripList } from './OwnerTripList'
 
 const POLL_MS = 30_000
 
@@ -29,7 +31,9 @@ const POLL_MS = 30_000
  * The homepage (PRD §9.7): one world map of everything published — every
  * visible trip's route silhouette plus the untripped stray captures. Privacy
  * is enforced upstream (whitelist, zone scrub, strict schema); this view only
- * ever sees what services/publisher let through.
+ * ever sees what services/publisher let through. With the owner token stored,
+ * the owner's hidden and held trips list under the map (OwnerTripList), from
+ * the API rather than the published files.
  */
 
 type StrayOpener = (stray: AtlasStrayEntry) => void
@@ -331,6 +335,11 @@ export function AtlasView({ config }: { config: ViewerConfig }) {
   const [hoverTripId, setHoverTripId] = useState<string | null>(null)
   const [selectedTripId, setSelectedTripId] = useState<string | null>(null)
   const openStrayRef = useRef<StrayOpener | null>(null)
+  const [ownerToken, setOwnerToken] = useState<string | null>(() => loadOwnerToken())
+  const onToken = (token: string | null) => {
+    storeOwnerToken(token)
+    setOwnerToken(token)
+  }
 
   useEffect(() => {
     let cancelled = false
@@ -401,9 +410,16 @@ export function AtlasView({ config }: { config: ViewerConfig }) {
   return (
     <div className="viewer atlas">
       <header className="intro atlas-intro">
-        <p className="kicker">
-          Wandering OS{live && <span className="kicker-live"> · ● live now</span>}
-        </p>
+        <div className="intro-top">
+          <p className="kicker">
+            Wandering OS{live && <span className="kicker-live"> · ● live now</span>}
+          </p>
+          <OwnerGear
+            token={ownerToken}
+            onToken={onToken}
+            hint="Lists the hidden and held trips on this page, with Re-publish."
+          />
+        </div>
         <h1 className="trip-name">The Atlas</h1>
         <p className="trip-facts">
           {atlas.trips.length} trip{atlas.trips.length === 1 ? '' : 's'} ·{' '}
@@ -444,6 +460,9 @@ export function AtlasView({ config }: { config: ViewerConfig }) {
             </a>
           )}
         </section>
+        {ownerToken && config.apiBase ? (
+          <OwnerTripList key={ownerToken} apiBase={config.apiBase} token={ownerToken} poll={live} />
+        ) : null}
         <aside className="atlas-panel">
           <section className="atlas-panel-section" aria-label="Trips">
             <h2 className="atlas-panel-heading">Trips</h2>
