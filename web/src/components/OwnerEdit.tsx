@@ -186,7 +186,10 @@ function EditForm({
 
   return (
     <Dialog role="dialog" title={title} describedBy={noteId} busy={busy} onClose={onClose}>
-      <form ref={formRef} className="dialog-form" onSubmit={submit}>
+      {/* The dialog checks the time itself. The browser's own check of the time
+          field's min and max would block a caption edit on an event whose
+          time lies outside the trip. */}
+      <form ref={formRef} className="dialog-form" noValidate onSubmit={submit}>
         <p id={noteId} className="composer-context">
           {movable ? MOVE_NOTE : EDIT_NOTE}
         </p>

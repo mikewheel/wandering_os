@@ -368,6 +368,20 @@ describe('EditEventDialog: time and place', () => {
     expect(save().disabled).toBe(true)
   })
 
+  it('saves a new caption on a photo whose time lies outside the trip, and leaves its time alone', async () => {
+    // A photo taken before the trip started, at 8:58 trip time.
+    const early: Ev = { ...PLACED, t: '2026-06-26T15:58:12.000Z' }
+    renderEdit(early)
+    expect(time().min).toBe('2026-06-26T09:30:00')
+    type('Corrected caption')
+    expect(save().disabled).toBe(false)
+    await act(async () => fireEvent.click(save()))
+
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(await sent()).toMatchObject({ text: 'Corrected caption', meta: { targetEventId: early.id } })
+    expect((await sent()).meta).not.toHaveProperty('newCreatedAt')
+  })
+
   it.each([
     ['2026-06-26T09:29', 'That is before the trip started.'],
     ['2026-06-26T12:10', 'That is after the trip ended.'],
