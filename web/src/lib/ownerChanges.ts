@@ -147,6 +147,14 @@ export interface Settlement {
    * the one picked: a privacy zone published its decoy, or no place.
    */
   elsewhere: OwnerChange[]
+  /**
+   * Place changes for which the public file still shows an earlier place
+   * once `OVERLAY_TTL_MS` is up. They leave the page. A privacy zone can
+   * publish a pick as the place the event showed before, and an event
+   * without a place of its own takes the route's point nearest its time,
+   * which can be the place it showed before.
+   */
+  unmoved: OwnerChange[]
 }
 
 /**
@@ -154,7 +162,7 @@ export interface Settlement {
  * fetch failed: then no change settles, and old ones still expire.
  */
 export function settle(changes: readonly OwnerChange[], fetched: TripData | null, now: number): Settlement {
-  const result: Settlement = { pending: [], settled: [], expired: [], elsewhere: [] }
+  const result: Settlement = { pending: [], settled: [], expired: [], elsewhere: [], unmoved: [] }
   for (const change of changes) {
     const ending = now - change.acceptedAt >= OVERLAY_TTL_MS
     const shown = fetched ? shows(fetched, change, changes) : 'not yet'
@@ -166,10 +174,12 @@ export function settle(changes: readonly OwnerChange[], fetched: TripData | null
       // also be the replaced pick's, so it counts once the overlay ends.
       result.settled.push(change)
       if (change.kind === 'place' && change.coords !== null) result.elsewhere.push(change)
-    } else if (ending) {
-      result.expired.push(change)
-    } else {
+    } else if (!ending) {
       result.pending.push(change)
+    } else if (shown === 'earlier') {
+      result.unmoved.push(change)
+    } else {
+      result.expired.push(change)
     }
   }
   return result
@@ -218,6 +228,14 @@ export const UP_TO_DATE_STATUS = 'The public page is up to date.'
 /** What the status line says when the public file shows a picked place somewhere else. */
 export const PRIVACY_ZONE_STATUS = 'A privacy zone covers that spot, so the public page shows a different place.'
 
+/** What the status line says when the public file still shows an earlier place for a pick once the overlay ends. */
+export const PLACE_NOT_SHOWN_STATUS =
+  'The public page does not show the new place. A privacy zone may cover it; if not, Re-publish from the gear menu.'
+
+/** What the status line says when the public file still shows a removed place once the overlay ends. */
+export const ROUTE_PLACE_STATUS =
+  'The public page still shows a place for the event: without one of its own, it sits on the route at the point nearest its time.'
+
 /** What the status line says when the API accepts a change. */
 export const acceptedStatus = (change: OwnerChange): string => ACCEPTED_STATUS[change.kind]
 
@@ -234,6 +252,8 @@ export function catchUpStatus(result: Settlement, checked: boolean): string | nu
       : `The public page could not be checked for ${changes}.`
     return `${lead} Reload to check, or Re-publish from the gear menu.`
   }
+  const unmoved = result.unmoved[0]
+  if (unmoved?.kind === 'place') return unmoved.coords === null ? ROUTE_PLACE_STATUS : PLACE_NOT_SHOWN_STATUS
   // Said as soon as the place settles, as the change then leaves the overlay.
   if (result.elsewhere.length > 0) return PRIVACY_ZONE_STATUS
   if (result.settled.length > 0 && result.pending.length === 0) return UP_TO_DATE_STATUS

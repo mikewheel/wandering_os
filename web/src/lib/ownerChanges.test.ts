@@ -71,6 +71,7 @@ const result = (parts: Partial<Settlement>): Settlement => ({
   settled: [],
   expired: [],
   elsewhere: [],
+  unmoved: [],
   ...parts,
 })
 const withEvents = (events: Ev[], trip: Partial<TripData['trip']> = {}): TripData => ({
@@ -335,6 +336,41 @@ describe('settle', () => {
     expect(settle([change], dropped, now)).toEqual(result({ settled: [change], elsewhere: [change] }))
   })
 
+  describe('a place the page does not show', () => {
+    const ttl = ACCEPTED + OVERLAY_TTL_MS
+    const LENT: [number, number] = [-122.393, 37.795]
+    const DECOY: [number, number] = [-122.42, 37.79]
+    const showing = (coords: [number, number] | null, base: Ev = PHOTO) =>
+      withEvents(DATA.events.map((e) => (e.id === base.id ? { ...base, coords } : e)))
+
+    it('leaves a removed place the route lends the event when the overlay ends', () => {
+      // A note with no place of its own shows the route's point nearest its time.
+      const change = place('note', null, LENT)
+      const file = showing(LENT, NOTE)
+      expect(settle([change], file, now)).toEqual(result({ pending: [change] }))
+      expect(settle([change], file, ttl)).toEqual(result({ unmoved: [change] }))
+    })
+
+    it('leaves a pick inside a drop zone, for an event the page shows with no place, when the overlay ends', () => {
+      const change = place('note', PICK, null)
+      const file = showing(null, NOTE)
+      expect(settle([change], file, now)).toEqual(result({ pending: [change] }))
+      expect(settle([change], file, ttl)).toEqual(result({ unmoved: [change] }))
+    })
+
+    it('leaves a pick inside the mask zone the event is in when the overlay ends', () => {
+      const change = place('photo', PICK, DECOY)
+      const file = showing(DECOY)
+      expect(settle([change], file, now)).toEqual(result({ pending: [change] }))
+      expect(settle([change], file, ttl)).toEqual(result({ unmoved: [change] }))
+    })
+
+    it('expires a place change with the others when the page could not be loaded', () => {
+      const change = place('photo', PICK)
+      expect(settle([change], null, ttl)).toEqual(result({ expired: [change] }))
+    })
+  })
+
   describe('a place corrected before the page shows the first pick', () => {
     const CORRECTED: [number, number] = [-122.39, 37.8]
     const DECOY: [number, number] = [-122.42, 37.79]
@@ -358,6 +394,11 @@ describe('settle', () => {
       expect(settle([corrected], showing(DECOY), ttl)).toEqual(
         result({ settled: [corrected], elsewhere: [corrected] }),
       )
+    })
+
+    it('leaves the page at the end of the overlay when the page still shows the first pick', () => {
+      const ttl = ACCEPTED + 5_000 + OVERLAY_TTL_MS
+      expect(settle([corrected], showing(PICK), ttl)).toEqual(result({ unmoved: [corrected] }))
     })
   })
 })
@@ -419,6 +460,26 @@ describe('status lines', () => {
     const moved = place('photo', PICK)
     expect(catchUpStatus(result({ settled: [moved], elsewhere: [moved], expired: [remove('note')] }), true)).toBe(
       'The public page does not show 1 change yet. Reload to check, or Re-publish from the gear menu.',
+    )
+  })
+
+  it('says why the page can keep an earlier place: a privacy zone over the pick, or the route', () => {
+    expect(catchUpStatus(result({ unmoved: [place('photo', PICK)] }), true)).toBe(
+      'The public page does not show the new place. A privacy zone may cover it; if not, Re-publish from the gear menu.',
+    )
+    expect(catchUpStatus(result({ unmoved: [place('note', null)] }), true)).toBe(
+      'The public page still shows a place for the event: without one of its own, it sits on the route at the point nearest its time.',
+    )
+  })
+
+  it('puts changes the page does not show ahead of an earlier place it keeps, and that ahead of a privacy zone', () => {
+    const kept = place('note', null)
+    const moved = place('photo', PICK)
+    expect(catchUpStatus(result({ unmoved: [kept], expired: [remove('summary')] }), true)).toBe(
+      'The public page does not show 1 change yet. Reload to check, or Re-publish from the gear menu.',
+    )
+    expect(catchUpStatus(result({ unmoved: [kept], settled: [moved], elsewhere: [moved] }), true)).toBe(
+      'The public page still shows a place for the event: without one of its own, it sits on the route at the point nearest its time.',
     )
   })
 })

@@ -140,13 +140,15 @@ The types that `canMove` allows in `services/shared/src/revisions.ts` can take a
 | Time | Shows and reads the clock at the trip's UTC offset, `trip.tzOffsetMin` in `data.json`, under the label "Trip time (UTC−07:00)". When the reader's zone differs, the line beneath gives the time as the card shows it. A page published without the offset uses the browser's zone and says "Your time zone". The field works to the second. A value without seconds, which Chromium holds for a time at :00, names :00, and the event keeps its own milliseconds. |
 | Time limits | The trip's start, and its end or now for a trip still under way. The dialog refuses a new time outside them, as the API does, and shows the API's reason when it still refuses. An event whose own time lies outside them can still take a new text or place. |
 | Place | `PlacePicker`: a small map with a pin fixed at its center, and latitude and longitude fields to six decimals. Pan the map, click a spot, type coordinates, or paste "37.8024, -122.4058" into either field. The map shows the route and the event's current place as a ring. Without WebGL the fields work alone. |
-| Remove place | Sends `place: null`. The publisher then places the event at the route's point nearest its time, when there is one within 15 minutes. |
+| Remove place | Sends `place: null`. The publisher then places the event at the route's point nearest its time, when there is one within 15 minutes. `data.json` does not say whether a place is the event's own or one the route lends it, so the button shows for both, and removing a lent place leaves the public page as it was. |
 
 After Save, a moved event takes its new position in the list and stays selected, and the map eases to a new place it does not show. The page counts a change as published when `data.json` shows it:
 
 - A new time: the same instant.
 - A new place: coordinates within 0.00001° of the pick. The publisher passes every place through the privacy-zone scrub, which shows a mask zone's decoy, or no place inside a drop zone. When the file shows the event somewhere other than the pick and the places it had before, the status line says "A privacy zone covers that spot, so the public page shows a different place."
 - A place corrected before the file shows the first pick: the corrected pick. Any other place counts only after three minutes, since it can be the first pick's decoy.
+
+A new place that the file has not shown after three minutes, while it still shows an earlier place, leaves the page with a status line of its own. For a pick it says a privacy zone may cover the spot and points to Re-publish. For Remove place it says the event sits on the route at the point nearest its time, which is where a lent place comes from.
 
 The editor and the card can show different clock times for one event: the card shows the reader's zone. A trip that crosses time zones has one offset, the one its start recorded.
 

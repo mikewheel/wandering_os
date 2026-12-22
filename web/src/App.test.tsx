@@ -5,7 +5,7 @@ import liveFile from '../public/fixtures/sf-live/data.json'
 import liveInfoFile from '../public/fixtures/sf-live/live.json'
 import App from './App'
 import { OWNER_TOKEN_KEY } from './components/OwnerMode'
-import { OVERLAY_TTL_MS, PRIVACY_ZONE_STATUS, UP_TO_DATE_STATUS } from './lib/ownerChanges'
+import { OVERLAY_TTL_MS, PRIVACY_ZONE_STATUS, ROUTE_PLACE_STATUS, UP_TO_DATE_STATUS } from './lib/ownerChanges'
 import type { Ev, LiveInfo, TripData } from './types'
 
 /**
@@ -270,6 +270,19 @@ describe('Viewer after an owner change', () => {
     await advance(5_000)
     expect(pendingNote()).toBeNull()
     expect(ownerStatus()).toBe(PRIVACY_ZONE_STATUS)
+  })
+
+  it('says the route lends a place when the page keeps showing a removed one after 3 minutes', async () => {
+    await openTrip(`${OWNER_PAGE}#e=${NOTE.id}`)
+    await saveEdit('Edit note', (dialog) => fireEvent.click(within(dialog).getByRole('button', { name: 'Remove place' })))
+    expect(pendingNote()).not.toBeNull()
+
+    // The note has no place of its own: the page keeps the route's point nearest its time.
+    await advance(150_000)
+    expect(pendingNote()).not.toBeNull()
+    await advance(OVERLAY_TTL_MS - 150_000)
+    expect(pendingNote()).toBeNull()
+    expect(ownerStatus()).toBe(ROUTE_PLACE_STATUS)
   })
 })
 
