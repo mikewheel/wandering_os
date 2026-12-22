@@ -5,6 +5,7 @@ import {
   type DynamoDBDocumentClient,
 } from '@aws-sdk/lib-dynamodb'
 import type { CanonicalType, Envelope } from './schema.js'
+import { deletedTripIds } from './tripTombstones.js'
 
 /**
  * Changes to events already posted. `event_edit` replaces the target's text and
@@ -46,6 +47,7 @@ const UNDELETABLE: ReadonlySet<CanonicalType> = new Set<CanonicalType>([
   'stay',
   'event_edit',
   'event_delete',
+  'trip_delete',
 ])
 
 export const canEditText = (type: CanonicalType): boolean => EDITABLE.has(type)
@@ -102,11 +104,17 @@ export function collectRevisions(all: Envelope[]): Map<string, EventRevision> {
   return merged
 }
 
-/** Archived envelopes as a reader should see them: edits applied, deleted events and revision records gone. */
+/**
+ * Archived envelopes as a reader should see them: edits applied, deleted
+ * events and revision records gone, and nothing left of a trip that has a
+ * `trip_delete`.
+ */
 export function applyRevisions(all: Envelope[]): Envelope[] {
   const revisions = collectRevisions(all)
+  const deletedTrips = deletedTripIds(all)
   return all.flatMap((env) => {
     if (isRevision(env)) return []
+    if (env.tripId !== null && deletedTrips.has(env.tripId)) return []
     const revised = reviseEnvelope(env, revisions.get(env.eventId.toLowerCase()))
     return revised ? [revised] : []
   })

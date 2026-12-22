@@ -72,7 +72,7 @@ In the `AWS/WAFV2` metrics, the `WebACL` dimension is the name CloudFormation gi
 | Started by | Kafka: `wos.graphed.v1` (group `wos-live-publisher-graphed`), where the graph-writer forwards each record once stored. `PendingRebuildSchedule`: every minute | `POST /v1/trips/{tripId}/publish`. `just publish` runs the same code on your machine. |
 | Writes | Pages of trips that received events, at most every 45 s per trip. A trip held until it ends gets its first page from its `trip_end` batch | Every file of one trip |
 
-Both read trips from the graph and fall back to the S3 archive. In Neptune mode they read only the archive. `just publish` therefore works while the graph is down, but live updates wait for it, because the graph-writer forwards nothing it could not store.
+Both read trips from the graph and fall back to the S3 archive. In Neptune mode they read only the archive. `just publish` therefore works while the graph is down. Live updates stop: the graph-writer forwards nothing it could not store, Lambda sends its failed batches to the dead-letter queue after 10 retries, and those events reach the pages only after `just replay`.
 
 ### The schedule
 

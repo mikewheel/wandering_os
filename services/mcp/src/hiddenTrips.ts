@@ -19,10 +19,11 @@ export interface HiddenTripSource {
 }
 
 /**
- * Every trip the ledger withholds from friends, with the reason: `hidden`
- * (unpublished with `DELETE /v1/trips/{tripId}`) or `held` (started with
- * "Publish while live" off and not yet ended or released, PRD §9.3, or with
- * its `trip_start` not stored yet).
+ * Every trip the ledger withholds from friends, with the reason: `deleted`
+ * (removed by a `trip_delete`), `hidden` (unpublished with
+ * `DELETE /v1/trips/{tripId}`) or `held` (started with "Publish while live"
+ * off and not yet ended or released, PRD §9.3, or with its `trip_start` not
+ * stored yet).
  */
 export interface WithheldTripSource {
   load(): Promise<Map<string, WithheldReason>>
@@ -104,9 +105,9 @@ export function cachedWithheldTripSource(
 /**
  * The trips one caller may not see. A held trip is withheld from friends and
  * anonymous callers only, so the owner's own AI client keeps working during
- * the trip. Every other reason, `hidden` and any reason the shared rule gains
- * later, withholds the trip from every tier, the owner included. An absent
- * role counts as the least-privileged tier.
+ * the trip. Every other reason, `deleted`, `hidden` and any reason the shared
+ * rule gains later, withholds the trip from every tier, the owner included.
+ * An absent role counts as the least-privileged tier.
  */
 export function hiddenTripsFor(
   role: WosRole | undefined,

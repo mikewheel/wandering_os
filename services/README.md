@@ -36,8 +36,8 @@ The services coordinate through one DynamoDB table. Each consumer updates only i
 | `EV#<eventId>` / `META` | API | `status` (`received`, then `produced`), `seq`, `receivedAt`, `s3Key` |
 | | archiver | `archivedAt`, `s3EventKey` |
 | | graph-writer | `graphedAt` |
-| `TRIP#<tripId>` / `STATE` | API | name, start and end, `status`, `visibility`, publish and takedown timestamps |
-| | graph-writer | Pointers to the first, last and last-located events; `count_<Label>` |
+| `TRIP#<tripId>` / `STATE` | API | name, start and end, `status`, `visibility`, publish and takedown timestamps, and for a `trip_delete` the tombstone `deletedAt` with `visibility: hidden` |
+| | graph-writer | Pointers to the first, last and last-located events; `count_<Label>`; the tombstone again when it handles a `trip_delete`, as `just replay` does before it sends anything |
 | `TRIP#<tripId>` / `PUBLISH` | live-publisher | Debounce timestamp, the latest Flink statistics, and the mark for a pending rebuild |
 | `ATLAS` / `PUBLISH` | live-publisher | Debounce timestamp and pending mark for the homepage atlas |
 | `ACTIVE` / `TRIP` | API | The current trip, used to fill `tripId` on v0.1.0 events |

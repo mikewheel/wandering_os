@@ -1,5 +1,4 @@
-import maplibregl, { type Map as MLMap } from 'maplibre-gl'
-import 'maplibre-gl/dist/maplibre-gl.css'
+import { maplibregl, type MLMap } from '../lib/maplibre'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { MAP_STYLE_KEY, type ViewerConfig } from '../config'
 import {

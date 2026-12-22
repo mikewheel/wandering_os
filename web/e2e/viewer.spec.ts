@@ -79,6 +79,25 @@ test('deep link #e=<eventId> restores the event card and map position', async ({
   await expect(page.locator('.wos-marker.is-active')).toHaveCount(1)
 })
 
+// The URL parser reads `\` as `/` and drops tabs, so `/<value>/data.json`
+// names the host evil.example.
+for (const trip of ['\\evil.example', '/\t/evil.example']) {
+  test(`a ?trip= that names another site opens the archived fixture: ${JSON.stringify(trip)}`, async ({ page }) => {
+    const elsewhere: string[] = []
+    await page.route(
+      (url) => url.hostname === 'evil.example',
+      (route) => {
+        elsewhere.push(route.request().url())
+        return route.abort()
+      },
+    )
+    await page.goto(`/?trip=${encodeURIComponent(trip)}`)
+
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText(archived.trip.name)
+    expect(elsewhere).toEqual([])
+  })
+}
+
 test('staleness banner renders for a stale live fixture', async ({ page }) => {
   // Pin ~30 min after sf-live's fixed lastEventAt: past the 15-min staleness
   // caption threshold but within the live-retire ceiling (LIVE_MAX_AGE_MS) —
