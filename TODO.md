@@ -44,19 +44,21 @@ Open work in priority order: sections first, then items within each section. Eac
    - refused media: the publisher tags a voice note or video it refused, skips its download on later publishes, and deletes a stale copy only if it is unchanged. Run the checks in pull request 131;
    - the owner's trip list: `GET /v1/trips` and `GET /v1/trips/{tripId}` answer the owner token only, and the homepage in owner mode lists hidden and held trips, each with Re-publish. Run the checks in pull request 134;
    - MCP fails closed: a server for friends or anonymous callers that has no list of the trips they may see withholds every trip and logs a warning. Production always supplies the list, so answers stay the same. Run the checks in pull request 135;
+   - security headers: CloudFront sends a Content-Security-Policy, HSTS, nosniff and a referrer policy with every page and trip file. Dispatch `web-deploy.yml` right after `backend-deploy.yml`, because the policy blocks the old fixture trips' photos until the web deploy replaces them. Run the checks in pull request 136;
    - MapLibre GL 6 on the website, with `web-deploy.yml`: both maps draw on a computer and in the Blog tab, and the deploy log's second sync pass deletes no `assets/maplibre-gl-worker-*` file;
-   - the app's zone editor, its "Publish while live" switch, and its uploads of files over 4 MB with videos prepared at 720p, installed with `just flash` after the backend deploy, because an older server publishes a held trip live.
+   - the app's zone editor, its "Publish while live" switch, its uploads of files over 4 MB with videos prepared at 720p, and its time and place editor, installed with `just flash` after the backend deploy, because an older server publishes a held trip live and refuses or drops an edit's new time or place.
 
-   Finished when `backend-deploy.yml` and `web-deploy.yml` have run after the test, the production checks in pull requests 110, 111, 117, 119, 122, 124, 125, 126, 128, 129, 131, 134 and 135 pass, and the new app is on the phone.
+   Finished when `backend-deploy.yml` and `web-deploy.yml` have run after the test, the production checks in pull requests 110, 111, 117, 119, 122, 124, 125, 126, 128, 129, 131, 134, 135 and 136 pass, and the new app is on the phone.
 3. **Check the new app on the phone** · You. Once it is installed:
    - run the six zone-editor checks in pull request 113: drawing a shape, decoys, the West End ring, a decoy that waits two minutes after its sync, and VoiceOver;
    - turn "Publish while live" off and start a trip: the Blog tab shows the homepage with HELD, and the trip has no page until it ends. The trip publishes when it ends, so name it as you want it shown, or unpublish it afterwards;
-   - record a 20-second video and send it: the capture screen shows "Preparing video…", the Outbox shows the upload and then sent, and the clip plays on its trip page. Pull request 123 lists the other upload checks, such as leaving the app or locking the phone during an upload.
+   - record a 20-second video and send it: the capture screen shows "Preparing video…", the Outbox shows the upload and then sent, and the clip plays on its trip page. Pull request 123 lists the other upload checks, such as leaving the app or locking the phone during an upload;
+   - on a `test-` trip, move a note to another time and a photo to another place, and try a spot inside a privacy zone, as pull request 137 lists.
 
 ## Privacy and security
 
-1. **A Content-Security-Policy for the site** · Claude. The site sends no `Content-Security-Policy`, so nothing outside the page's own code limits where it can send the owner token. Finished when the CloudFront response headers policy in infra/lib/web-stack.ts limits `connect-src` to the site, the API and the map tile hosts, and maps, photos and owner mode still work in Safari and in the Blog tab.
-2. **Ask before releasing a held trip** · Claude. In owner mode, Re-publish on a held trip publishes it at once, while it is live, from the homepage list and from the held trip's own page. During a held trip the Blog tab opens the homepage with that trip as the first row, so one stray tap puts a trip on the site that you chose to keep off it until it ends. Finished when Re-publish on a held trip asks first in both places, with a test.
+1. **Ask before releasing a held trip** · Claude. In owner mode, Re-publish on a held trip publishes it at once, while it is live, from the homepage list and from the held trip's own page. During a held trip the Blog tab opens the homepage with that trip as the first row, so one stray tap puts a trip on the site that you chose to keep off it until it ends. Finished when Re-publish on a held trip asks first in both places, with a test.
+2. **Drop `blob:` workers from the Content-Security-Policy** · Claude. `worker-src` and `child-src` in web/src/securityHeaders.ts allow `blob:` because MapLibre GL 5, which production serves until the web deploy after the real-trip test, starts its map workers from blob: URLs. MapLibre GL 6 loads its worker from a file on the site. Finished when production serves MapLibre 6 and both directives are `'self'` alone, with securityHeaders.test.ts and the blob: worker test in web/e2e/csp.spec.ts changed to match.
 
 ## The iPhone app
 
@@ -71,7 +73,7 @@ Open work in priority order: sections first, then items within each section. Eac
 
 ## Editing trips
 
-1. **Change the time or place of an event after posting** · Claude. The server half is merged (an `event_edit` with `newCreatedAt` or `place`, pull request 124) and deploys after the real-trip test. Left: a time and place editor in the app and in the website's owner mode, offering only what `canMove` and `canClearPlace` in services/shared/src/revisions.ts allow, released after the backend deploy. Finished when the owner can move an event from the phone and from the website.
+1. **Change the time or place of an event after posting** · Claude. The server half (an `event_edit` with `newCreatedAt` or `place`, pull request 124) and the app's editor (pull request 137) are merged and ship after the real-trip test. Left: the editor in the website's owner mode, offering only what `canMove` and `canClearPlace` in services/shared/src/revisions.ts allow, released after the backend deploy. Finished when the owner can move an event from the phone and from the website.
 2. **Delete a whole trip** · Claude. The server half is merged (`trip_delete`, pull request 122) and deploys after the real-trip test. Left:
    - a Delete action on the website and in the app, refused for a live trip, and the trip's local copy on the phone;
    - a phone whose live trip was deleted from another device stops capturing for it;
@@ -82,6 +84,7 @@ Open work in priority order: sections first, then items within each section. Eac
 3. **Edit and delete strays from the homepage** · Claude. Owner mode edits and deletes on trip pages only. The homepage's stray captures have no buttons, and the atlas cuts their text to 200 characters, so an edit there needs the full text first.
 4. **The phone does not learn of edits made on the website** · Claude. The Outbox keeps the text the phone sent. A later edit on the phone starts from that text and wins, because revisions are ordered by the editing device's clock. Finished when an edit on the phone starts from the published text.
 5. **Deleting a question to `@bot` leaves its reply** · Claude. The reply is a separate event, so it stays on the page until it is deleted by hand. Finished when deleting a note also deletes the bot's reply to it, or the reply says its question is gone.
+6. **A refused edit stays on the phone** · Claude. When the server refuses an `event_edit`, the app shows its reason under "Edits and deletions" and keeps the new text, time or place, so the phone's copy no longer matches the page. Finished when a refused edit puts the phone's copy back, or offers to, with a test.
 
 ## Upkeep
 
@@ -145,6 +148,8 @@ Open work in priority order: sections first, then items within each section. Eac
 
 ## Done recently
 
+- 2026-12-22 · The site sends a Content-Security-Policy and three other security headers from CloudFront, and a browser test fails on any violation of the policy, in Chromium and WebKit (merged; deploys after the real-trip test)
+- 2026-12-22 · The app can move an event to another time or place, offering only what the server allows and refusing a spot inside a privacy zone that hides locations (merged; installed after the backend deploy)
 - 2026-12-22 · MCP withholds every trip from friends and anonymous callers when the list of trips they may see is missing (merged; deploys after the real-trip test)
 - 2026-12-22 · In owner mode the homepage lists hidden and held trips, each with Re-publish, from a new owner-only `GET /v1/trips` (merged; deploys after the real-trip test)
 - 2026-12-22 · The publisher remembers a voice note or video it refused and skips its download on later publishes, and removes a stale copy only if it is unchanged (merged; deploys after the real-trip test)
@@ -175,7 +180,7 @@ Open work in priority order: sections first, then items within each section. Eac
 - 2026-12-22 · Unpublish on the website asks in a dialog drawn by the page, so it works in the app's Blog tab
 - 2026-12-22 · Photos load on a trip page opened from the app's Blog tab (`/?trip=trips/<id>`) or from the footer's list of trips
 - 2026-12-22 · Every action in the workflows runs on Node 24: `setup-node` v7, `setup-java` v6, `configure-aws-credentials` v6 and `setup-gradle` v5
-- 2026-12-22 · Every Lucid diagram page matches its Mermaid file, including the Confluent deploy path, the dependency-check panel and the eight alarms. Each `.mmd` file's first comment names its Lucid document by title and id
+- 2026-12-22 · Every Lucid diagram page matches its Mermaid file, including the Confluent deploy path, the dependency-check panel, the eight alarms and a new page for the observability stack. Each `.mmd` file's first comment names its Lucid document by title and id
 - 2026-12-22 · The Kafka cluster's Terraform runs from GitHub Actions (`confluent-deploy.yml`), signed in to Confluent as the project's identity pool from cloud-account-foundry; no Confluent key is stored
 - 2026-12-21 · Pages and the homepage no longer miss the newest event: the live-publisher reads `wos.graphed.v1`, which the graph-writer fills after each write, and a replay needs no republish
 - 2026-12-21 · Packages updated, including sharp 0.35 for its security fixes

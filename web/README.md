@@ -17,7 +17,7 @@ cd web
 npm run dev         # http://localhost:5173
 ```
 
-Sample data is committed, so no backend or cloud account is needed. Map tiles and most of the sample photos load from the internet.
+Sample data is committed, so no backend or cloud account is needed. Map tiles load from the internet.
 
 | Open | Shows |
 |---|---|
@@ -199,7 +199,7 @@ The URL parameter wins, then the build-time variable, then the default.
 | URL parameter | Build variable | Sets | Default |
 |---|---|---|---|
 | `trip` | | Folder on the site that holds the trip's `data.json`, relative to the site root. A value that could name another site or another folder loads `fixtures/sf-archived`. | none (atlas) |
-| `style` | `VITE_MAP_STYLE` | Map style: `liberty`, `bright`, `positron`, `dark`, `fiord`, `osm`, or a style URL | The last one picked on the map, then `liberty` |
+| `style` | `VITE_MAP_STYLE` | Map style: `liberty`, `bright`, `positron`, `dark`, `fiord`, `osm`, or a style URL on a host that the [Content-Security-Policy](#content-security-policy) allows | The last one picked on the map, then `liberty` |
 | `api` | `VITE_API_BASE` | API used by owner mode. A production build takes the parameter only as a path on the site's own origin, such as `/mock-api`, or as an address on the origin of its own API, since owner requests carry the owner token. Any other value leaves owner mode without an API. | `https://api.travel.michaelwheeler.ai` in builds, empty in `npm run dev` |
 | `mcp` | `VITE_MCP_URL` | MCP address shown in the footer | `<this site>/mcp` |
 
@@ -214,6 +214,36 @@ With an empty API address, owner actions show an error. Pass `?api=<base URL>` t
 
 The browser's localStorage holds the owner token (`wos.ownerToken`) and the chosen map style (`wos.mapStyle`).
 
+## Content-Security-Policy
+
+CloudFront sends four security headers with every page and trip file, and `npm run preview` sends the same ones, so the browser tests run under them. `npm run dev` sends none, because React's live reload runs an inline script. [src/securityHeaders.ts](src/securityHeaders.ts) holds the values.
+
+| Header | Value |
+|---|---|
+| `Content-Security-Policy` | The policy below |
+| `Strict-Transport-Security` | `max-age=31536000`, one year, for this host alone and with no preload |
+| `X-Content-Type-Options` | `nosniff` |
+| `Referrer-Policy` | `strict-origin-when-cross-origin`, so other hosts see the site's origin and none of a page's path or query, which can hold the owner token |
+
+The policy lets the page load:
+
+| Resource | From |
+|---|---|
+| Scripts, stylesheets, fonts, recordings and videos | The site |
+| Images | The site, and `data:` URLs: the favicon and MapLibre's control icons |
+| Requests (`fetch`) | The site; the owner API, `DEFAULT_API_BASE` in [src/config.ts](src/config.ts); `https://tiles.openfreemap.org`, for the map styles, tiles, sprites and fonts; `https://tile.openstreetmap.org`, for the raster fallback. MapLibre fetches every tile, raster ones included. |
+| Workers | The site, which serves MapLibre 6's worker file, and `blob:` URLs, from which MapLibre 5 starts its workers |
+
+It blocks plugins (`object-src 'none'`), other sites framing the page (`frame-ancestors 'none'`), and a `<base>` element or a form that points to another site.
+
+To let the page load from a new host:
+
+1. Add the host to the matching directive in `DIRECTIVES` in [src/securityHeaders.ts](src/securityHeaders.ts): `connect-src` for anything the page or MapLibre fetches, map styles and tiles included, `img-src` for an `<img>`.
+2. Add the host to the expected sources in [src/securityHeaders.test.ts](src/securityHeaders.test.ts), which lists every source of every directive. The test reads the `connect-src` hosts from `DEFAULT_API_BASE`, `OPENFREEMAP_STYLES` and `OSM_RASTER_STYLE`, so a host that one of those constants names needs no change there.
+3. Ship the policy with `backend-deploy.yml` before the viewer build that needs the host goes out with `web-deploy.yml`. CloudFront sends the headers, so the viewer's own deploy leaves them as they are.
+
+A style URL in `?style=` on any other host fails to load, and the map falls back to the OpenStreetMap raster.
+
 ## Commands
 
 Run these in `web/`.
@@ -222,23 +252,33 @@ Run these in `web/`.
 |---|---|
 | `npm run dev` | Development server with live reload |
 | `npm test` | Unit tests (Vitest with jsdom) |
-| `npm run test:e2e` | Browser tests (Playwright). Builds the site and serves it on port 4173, or on the port in `WOS_E2E_PORT`. Run `npx playwright install chromium` once first. |
+| `npm run test:e2e` | Browser tests (Playwright) in Chromium and WebKit. Builds the site and serves it on port 4173, or on the port in `WOS_E2E_PORT`. Run `npx playwright install chromium webkit` once first. |
 | `npm run build` | Type-checks and writes the site to `dist/` |
 | `npm run preview` | Serves `dist/` |
+
+Each spec runs in Chromium and in WebKit, the engine of Safari and of the iPhone app's Blog tab. WebKit leaves out:
+
+- `harness.spec.ts`, which tests Chromium's switches (`playwright.config.ts`)
+- `owner-edit.spec.ts`, whose mock API reads the multipart body that Playwright's WebKit does not hand to a route (`playwright.config.ts`)
+- the keyboard test in `republish.spec.ts`: WebKit's Tab key skips buttons, as Safari's does by default
+- on Linux, which CI runs, the voice note and video tests in `media.spec.ts`. WebKit there plays media through GStreamer, which requests the files differently.
 
 Browser test specs import `test` and `expect` from [e2e/harness.ts](e2e/harness.ts). Its `test` fails a test whose page:
 
 - opens a native `alert`, `confirm` or `prompt`
 - sends a request to the production site or its API. The preview serves a production build, whose owner mode sends to the production API unless `?api=` names another base, so a spec that uses owner mode opens the page with `?api=/mock-api` and answers that path with `page.route`.
+- breaks the [Content-Security-Policy](#content-security-policy). `watchContentSecurityPolicy` records each `securitypolicyviolation` event of a page and each console message that names the policy, which in WebKit covers workers too. In Chromium it also reads each page's DevTools log, where the page's workers write their violations from their first line on.
 
 A request to production also fails before it leaves the browser:
 
-- `guardProduction` in the harness aborts it with a route on the test's context. A spec's own `page.route` runs first, and one that calls `route.continue()` passes the request on.
+- `guardProduction` in the harness aborts it with a route on the test's context. A spec's own `page.route` runs first, and one that calls `route.continue()` sends the request on without reaching the harness's route.
 - Chromium resolves neither the production site nor any host under it: `playwright.config.ts` launches it with `UNRESOLVED_PRODUCTION`, a `--host-resolver-rules` switch from `e2e/harness.ts`. A request that a spec's route passes on fails there.
 
-A route handler that calls `route.fetch()` sends the request again from Node, outside both; the harness still fails the test.
+WebKit has no such switch. There a request that a spec's route passes on with `route.continue()` reaches production, and the harness fails the test after the request has gone out, so a spec's route passes on only requests to the preview server.
 
-[e2e/harness.spec.ts](e2e/harness.spec.ts) checks the two rules, the abort and the resolver rules. It also checks that every file Playwright runs, in subfolders of `e2e/` too, takes `test` from the harness, using Playwright's own file pattern, `TEST_FILES` in `playwright.config.ts`.
+A route handler that calls `route.fetch()` sends the request again from Node, outside both guards; the harness still fails the test.
+
+[e2e/harness.spec.ts](e2e/harness.spec.ts) checks the dialog and production rules, the abort and the resolver rules. It also checks that every file Playwright runs, in subfolders of `e2e/` too, takes `test` from the harness, using Playwright's own file pattern, `TEST_FILES` in `playwright.config.ts`. [e2e/csp.spec.ts](e2e/csp.spec.ts) checks the policy rule, in a page and at a worker's first line, in both browsers, and that a worker starts from a `blob:` URL, as MapLibre 5 starts its workers.
 
 ## Deploy
 
