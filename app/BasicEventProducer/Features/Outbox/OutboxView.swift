@@ -85,7 +85,7 @@ struct OutboxView: View {
                 presenting: pendingClear
             ) { cleared in
                 Button("Remove \(cleared.count) from phone", role: .destructive) {
-                    for event in cleared { store.delete(event) }
+                    store.delete(cleared)
                 }
                 Button("Cancel", role: .cancel) {}
             } message: { _ in
@@ -146,7 +146,7 @@ struct OutboxView: View {
                     rowLink(row)
                         .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                             Button("Remove from phone") {
-                                for event in OutboxSectioning.events(of: row) { store.delete(event) }
+                                store.delete(OutboxSectioning.events(of: row))
                             }
                             .tint(.gray)
                             if OutboxSectioning.events(of: row).allSatisfy(\.type.canDelete) {

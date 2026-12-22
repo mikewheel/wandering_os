@@ -18,7 +18,7 @@ struct StoreFixture {
         trips = TripManager(defaults: defaults)
         container = try ModelContainer(for: Event.self,
                                        configurations: ModelConfiguration(isStoredInMemoryOnly: true))
-        store = EventStore(context: container.mainContext, settings: settings, trips: trips)
+        store = EventStore(context: container.mainContext, settings: settings, trips: trips, defaults: defaults)
     }
 
     var allEvents: [Event] { store.events(matching: [.pending, .sending, .sent, .failed]) }

@@ -764,6 +764,26 @@ final class WorkoutImporterTests: XCTestCase {
                        "a pause of another trip leaves the first point alone")
     }
 
+    func testARouteReadAfterThePhonesTrackWasDeletedLeavesThatStretchOut() async {
+        trips.startTrip(named: "Kyoto", at: now.addingTimeInterval(-7_200))
+        let run = workout(startingAgo: 3_600)
+        let points = route(of: run, points: 30)
+        // The phone tracked the first 50 s of the run.
+        let session = UUID()
+        let phoneFixes = points[...5].map {
+            store.create(type: .locationStream, createdAt: $0.timestamp, metadata: LocationService.metadata(for: $0),
+                         streamSessionId: session)
+        }
+        await importWithRoutes([run])
+        store.deleteEverywhere(phoneFixes)
+
+        source.routes[run.uuid] = points
+        await importer.importNew()
+
+        XCTAssertEqual(routeFixes(of: run).map(\.createdAt).sorted(), points[12...].map(\.timestamp),
+                       "more than 60 s after the deleted stretch")
+    }
+
     func testRoutePointsWithinAMinuteOfThePhonesOwnFixesAreDropped() async {
         trips.startTrip(named: "Kyoto", at: now.addingTimeInterval(-7_200))
         let run = workout(startingAgo: 3_600)

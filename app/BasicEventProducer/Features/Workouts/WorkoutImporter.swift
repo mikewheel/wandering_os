@@ -301,7 +301,9 @@ final class WorkoutImporter {
         let plan = WorkoutRoutePlan(route: route, of: entry.sample, tripId: entry.tripId, trips: trips,
                                     zones: zones.filter,
                                     phoneFixTimes: store.phoneFixTimes(from: first - window, to: last + window),
-                                    markedPauses: store.markedPauses(ofTrip: entry.tripId))
+                                    markedPauses: store.markedPauses(ofTrip: entry.tripId),
+                                    removedPhoneTrack: store.removedPhoneTrack(from: first - window,
+                                                                               to: last + window))
         return store.savingOnce {
             plan.fixes.map { fix in
                 store.create(id: fix.id, type: .locationStream, createdAt: fix.createdAt, metadata: fix.metadata,

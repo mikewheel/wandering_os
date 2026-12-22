@@ -51,6 +51,6 @@ private struct DeleteConfirmationDialog: ViewModifier {
 
     private func remove(_ events: [Event]) {
         onDelete()
-        for event in events { store.delete(event) }
+        store.delete(events)
     }
 }

@@ -4,11 +4,13 @@ import XCTest
 
 /// Events made from another source's records: a given id, kept on a second
 /// create with that id, and no phone state for an event another device
-/// recorded.
+/// recorded. Also what the store tells such an import about the phone's own
+/// fixes and the trip's pauses.
 @MainActor
 final class EventStoreImportTests: XCTestCase {
     private var fixture: StoreFixture!
     private var store: EventStore { fixture.store }
+    private let place: [String: JSONValue] = ["latitude": .double(35.6), "longitude": .double(135.7)]
 
     override func setUp() async throws {
         fixture = try StoreFixture()
@@ -111,6 +113,51 @@ final class EventStoreImportTests: XCTestCase {
         store.create(type: .locationStream, createdAt: start + 200)
 
         XCTAssertEqual(store.phoneFixTimes(from: start, to: start + 120), [start, start + 60])
+    }
+
+    func testTheStretchesOfThePhonesTrackDeletedEverywhereAreKept() {
+        let start = Date(timeIntervalSince1970: 50_000)
+        let session = UUID()
+        let fixes = (0..<4).map {
+            store.create(type: .locationStream, createdAt: start + Double($0) * 30, metadata: place,
+                         streamSessionId: session)
+        }
+        let loose = store.create(type: .locationStream, createdAt: start + 600, metadata: place)
+        let pin = store.create(type: .location, createdAt: start + 700, metadata: place)
+        var watchPlace = place
+        watchPlace["source"] = .string("apple_watch")
+        let watch = store.create(type: .locationStream, createdAt: start + 900, metadata: watchPlace,
+                                 capturedHere: false)
+        let note = store.create(type: .note, createdAt: start + 1_200, text: "Tea")
+
+        store.deleteEverywhere(Array(fixes[1...2]) + [loose, pin, watch, note])
+
+        let removed = [DateInterval(start: start + 30, end: start + 60), DateInterval(start: start + 600, duration: 0)]
+        XCTAssertEqual(store.removedPhoneTrack(from: start, to: start + 2_000), removed,
+                       "from the first to the last fix of each recording; none for a pin, the watch's fix or a note")
+        XCTAssertEqual(store.removedPhoneTrack(from: start + 60, to: start + 600), removed, "both ends included")
+        XCTAssertEqual(store.removedPhoneTrack(from: start + 61, to: start + 599), [])
+        let relaunched = EventStore(context: store.context, settings: fixture.settings, trips: fixture.trips,
+                                    defaults: fixture.defaults)
+        XCTAssertEqual(relaunched.removedPhoneTrack(from: start, to: start + 2_000), removed)
+    }
+
+    func testTheStretchesOfThePhonesTrackRemovedFromThePhoneOnlyAreKept() {
+        let start = Date(timeIntervalSince1970: 50_000)
+        let unsent = store.create(type: .locationStream, createdAt: start, metadata: place)
+        let sent = store.create(type: .locationStream, createdAt: start + 300, metadata: place)
+        sent.status = .sent
+        let cleared = store.create(type: .locationStream, createdAt: start + 600, metadata: place)
+        cleared.status = .sent
+        store.save()
+
+        store.delete([unsent, sent])
+        store.delete(cleared)
+
+        XCTAssertTrue(fixture.allEvents.isEmpty)
+        XCTAssertEqual(store.removedPhoneTrack(from: start, to: start + 600),
+                       [start, start + 300, start + 600].map { DateInterval(start: $0, duration: 0) },
+                       "deleted before it was sent, or left on the published page")
     }
 }
 

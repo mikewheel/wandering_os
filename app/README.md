@@ -237,7 +237,7 @@ that fails to answer three times.
 | Keep | Saved by an Apple Watch, started inside a trip, and not on the phone yet. Other workouts are not stored | `WorkoutImportPlan` |
 | Event | Id derived from the workout's HealthKit UUID, created at its start, text such as "Ride · 55 min · 18.4 km", `meta` with `activityType`, `durationMin`, `distanceM`, `endedAt`, `indoor` and `source`. No coordinates and no device block | `WorkoutIdentity`, `WorkoutEnvelope` |
 | Route | Read for an outdoor workout added while routes are on, or by the import that turns the workout switch on. Read once, when the watch has saved it: each import looks for it until 24 hours after the workout was added, and the first import after that looks once more | `WorkoutRouteBacklog` |
-| Route points | Kept inside the workout's trip, outside its pauses, where the privacy zones would keep a fix the phone took, more than 60 s from the phone's own fixes, and at least 50 m apart, up to 300 per route | `WorkoutRoutePlan` |
+| Route points | Kept inside the workout's trip, outside its pauses, where the privacy zones would keep a fix the phone took, more than 60 s from the phone's own fixes, removed ones included, and at least 50 m apart, up to 300 per route | `WorkoutRoutePlan` |
 
 - Route points follow the phone's zone rule as it stands at the import: a zone with a decoy drops them until the server has had it for two
   minutes.
@@ -250,7 +250,9 @@ that fails to answer three times.
 - Without access to Health, as in a build without the HealthKit entitlement, the switches turn themselves off and Settings shows the reason. A
   refusal on the permission sheet looks like no workouts, and the status line says "No workouts found". Settings → Privacy & Security → Health
   → Event Producer changes the answer.
-- The overlap rule compares route points with the fixes still on the phone, so fixes removed from the Outbox count as a gap.
+- The overlap rule also counts the phone's fixes that have left it: deleted everywhere, deleted before they were sent, or removed from the
+  phone only. `EventStore` keeps the stretch of each recording removed, from its first to its last fix, so a route does not redraw a stretch
+  the owner deleted. A build without the workout import kept no such record, so a route can fill the stretches its removed fixes left.
 
 ## Settings and local data
 
@@ -263,7 +265,8 @@ that fails to answer three times.
 | Import Apple Watch workouts, Include routes | off | Turning one on asks for Health access |
 
 Events live in SwiftData. Attachments are files in `Application Support/Blobs`, and the latest 500 bot replies are in
-`Application Support/inbox.json`. Settings, trips, zones, and the workout import's start, anchor and routes still to come are in `UserDefaults`.
+`Application Support/inbox.json`. Settings, trips, zones, the workout import's start, anchor and routes still to come, and the stretches of the
+phone's track whose fixes were removed are in `UserDefaults`.
 
 When you add a property to `Event`, make it optional or give it a default, so existing stores still open. `EventType` raw values are stored with
 each event and must stay the same.

@@ -318,12 +318,12 @@ Two switches in Settings, both off by default, import what an Apple Watch record
 4. **Routes:** the watch saves a route shortly after its workout, so each outdoor workout imported while routes are on is listed in a backlog for 24 h, and each import with routes on reads the routes still to come; the first import after the 24 h reads a route once more before giving it up. The routes switch shows once the workout switch is on, so the import that turns the workout switch on lists its outdoor workouts with routes off too. Turning either switch off empties the backlog. A route is read once. A point becomes a fix when:
    - the trip at the point's time is the workout's trip and was not paused then, by the trip's record of its pauses or by its `trip_pause` and `trip_resume` markers on the phone, which hold the pauses that ended before trip records kept them;
    - its position is valid and the zone filter at import time would keep a phone fix there (§4.6 layer a), so a decoy zone drops it until the server has had the zone for two minutes;
-   - the phone stored no fix of its own within 60 s of it, so two tracks do not interleave;
+   - the phone took no fix of its own within 60 s of it, so two tracks do not interleave. A fix that has left the phone (deleted everywhere, deleted before it was sent, or removed from the phone only) counts by the stretch of its recording removed with it, which the phone keeps, so a route does not redraw a stretch the owner deleted;
    - it lies ≥ 50 m from the point kept before it; a route keeps at most 300 points, spread evenly.
 
    Each fix has the id `uuidFromSha256("wos.workout.v1:<uuid>:fix:<epoch ms>")`, the stream session `uuidFromSha256("wos.workout.v1:<uuid>:route")`, the point's time as `createdAt`, the `LocationService.metadata` keys plus `source`, no device block, and the workout's trip. Fixes go out 20 to a request and reach the graph through the splice path (§6.2). A workout deleted from the Outbox takes its waiting route with it.
 5. **Failures:** without any access to Health (no entitlement, restricted, never asked) both switches turn off and Settings shows the reason. A refusal on the Health sheet looks like an empty Health store, reported as "No workouts found". Health cannot be read while the phone is locked, and the next import reads from the same anchor.
-6. **Limits:** the overlap rule sees only the fixes still on the phone, so fixes removed from the Outbox count as a gap. Flink drops events that arrive after later ones (§11), so stays and live statistics leave route points out.
+6. **Limits:** a build without the workout import kept no record of the fixes it removed, so a route can fill the stretches they left. Flink drops events that arrive after later ones (§11), so stays and live statistics leave route points out.
 
 ---
 

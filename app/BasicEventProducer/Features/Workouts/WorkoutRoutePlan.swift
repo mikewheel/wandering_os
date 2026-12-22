@@ -10,8 +10,10 @@ import Foundation
 ///    or by its pause and resume markers on the phone.
 /// 3. **Privacy zones.** The position is valid, and the zone filter read at
 ///    import time keeps it, as it would keep a fix the phone took there.
-/// 4. **Overlap.** The phone stored no fix of its own within 60 s of it, so
-///    two tracks do not interleave on the map.
+/// 4. **Overlap.** No fix the phone took lies within 60 s of it, so two
+///    tracks do not interleave on the map. A fix no longer on the phone
+///    counts by the stretch of its recording removed with it, so a route
+///    does not redraw a stretch the owner deleted.
 /// 5. **Thinning.** It lies at least 50 m from the point kept before it. A
 ///    route then keeps at most 300 points, spread evenly along it.
 struct WorkoutRoutePlan {
@@ -38,12 +40,14 @@ struct WorkoutRoutePlan {
     let fixes: [Fix]
 
     /// `zones` is the filter at import time, `phoneFixTimes` are the times
-    /// of the phone's own fixes around the route, and `markedPauses` are the
-    /// pauses the trip's markers on the phone record.
+    /// of the phone's own fixes around the route, `markedPauses` are the
+    /// pauses the trip's markers on the phone record, and `removedPhoneTrack`
+    /// holds the stretches of the phone's track whose fixes have left the
+    /// phone (`EventStore.removedPhoneTrack`).
     @MainActor
     init(route: [CLLocation], of sample: WorkoutSample, tripId: UUID, trips: TripManager,
          zones: ZoneFilter, phoneFixTimes: [Date], markedPauses: [DateInterval] = [],
-         phoneTimeZone: TimeZone = .current) {
+         removedPhoneTrack: [DateInterval] = [], phoneTimeZone: TimeZone = .current) {
         let phoneTimes = phoneFixTimes.sorted()
         let candidates = route
             .sorted { $0.timestamp < $1.timestamp }
@@ -54,6 +58,7 @@ struct WorkoutRoutePlan {
                       !zones.excludes(lat: point.coordinate.latitude, lon: point.coordinate.longitude)
                 else { return false }
                 return !Self.contains(phoneTimes, near: point.timestamp)
+                    && !removedPhoneTrack.contains { Self.overlaps($0, point.timestamp) }
             }
 
         let timeZone = WorkoutEnvelope.timeZone(of: sample, phoneTimeZone: phoneTimeZone)
@@ -81,6 +86,12 @@ struct WorkoutRoutePlan {
             if sorted[middle] < earliest { low = middle + 1 } else { high = middle }
         }
         return low < sorted.count && sorted[low] <= date.addingTimeInterval(overlapWindow)
+    }
+
+    /// True when `date` lies within `overlapWindow` of `stretch`.
+    private static func overlaps(_ stretch: DateInterval, _ date: Date) -> Bool {
+        date >= stretch.start.addingTimeInterval(-overlapWindow)
+            && date <= stretch.end.addingTimeInterval(overlapWindow)
     }
 
     /// Points at least `minSpacingMeters` apart, then at most `maxPoints` of

@@ -46,10 +46,11 @@ final class WorkoutRoutePlanTests: XCTestCase {
     }
 
     private func plan(_ route: [CLLocation], zones: ZoneFilter = ZoneFilter(zones: []),
-                      phoneFixes: [TimeInterval] = [], markedPauses: [DateInterval] = []) -> WorkoutRoutePlan {
+                      phoneFixes: [TimeInterval] = [], markedPauses: [DateInterval] = [],
+                      removedPhoneTrack: [DateInterval] = []) -> WorkoutRoutePlan {
         WorkoutRoutePlan(route: route, of: sample, tripId: trip.id, trips: trips, zones: zones,
                          phoneFixTimes: phoneFixes.map(date), markedPauses: markedPauses,
-                         phoneTimeZone: TimeZone(identifier: "UTC")!)
+                         removedPhoneTrack: removedPhoneTrack, phoneTimeZone: TimeZone(identifier: "UTC")!)
     }
 
     /// Seconds after the start of each fix kept.
@@ -129,6 +130,12 @@ final class WorkoutRoutePlanTests: XCTestCase {
         XCTAssertEqual(kept(plan(route, phoneFixes: [100])), [0, 10, 20, 30, 170, 180, 190],
                        "60 s on either side, both ends included")
         XCTAssertEqual(kept(plan(route, phoneFixes: [-61, 251])).count, 20)
+    }
+
+    func testPointsWithinAMinuteOfAStretchOfThePhonesTrackRemovedFromThePhoneAreDropped() {
+        let removed = [DateInterval(start: date(100), end: date(110))]
+        XCTAssertEqual(kept(plan(walk(20), removedPhoneTrack: removed)), [0, 10, 20, 30, 180, 190],
+                       "60 s on either side, both ends included")
     }
 
     func testPointsCloserThan50MetersToTheLastPointKeptAreDropped() {

@@ -18,13 +18,15 @@ final class EventStore {
     let context: ModelContext
     @ObservationIgnored private let settings: AppSettings
     @ObservationIgnored private let trips: TripManager
+    @ObservationIgnored private let defaults: UserDefaults
     /// Above zero while `savingOnce` runs, which saves at its end.
     @ObservationIgnored private var heldSaves = 0
 
-    init(context: ModelContext, settings: AppSettings, trips: TripManager) {
+    init(context: ModelContext, settings: AppSettings, trips: TripManager, defaults: UserDefaults = .standard) {
         self.context = context
         self.settings = settings
         self.trips = trips
+        self.defaults = defaults
     }
 
     /// Create an event from in-memory bytes (or no blob at all).
@@ -166,9 +168,49 @@ final class EventStore {
             $0.typeRaw == fix && $0.createdAt >= start && $0.createdAt <= end
         }, sortBy: [SortDescriptor(\.createdAt)])
         return ((try? context.fetch(descriptor)) ?? [])
-            .filter { $0.metadata["source"] == nil }
+            .filter(Self.isPhoneFix)
             .map(\.createdAt)
     }
+
+    /// The stretches of the phone's track from `start` to `end` whose fixes
+    /// have left the phone: deleted everywhere, deleted before they were
+    /// sent, or removed from the phone only. Each runs from the first to the
+    /// last fix of one recording that were removed together. Kept in
+    /// `UserDefaults` for good, so that a workout route read later stays off
+    /// them as it does off the fixes still stored.
+    func removedPhoneTrack(from start: Date, to end: Date) -> [DateInterval] {
+        Self.removedPhoneTrack(in: defaults).filter { $0.end >= start && $0.start <= end }
+    }
+
+    /// A `location_stream` fix this phone took. Fixes another device
+    /// recorded carry `source` in their metadata.
+    private static func isPhoneFix(_ event: Event) -> Bool {
+        event.type == .locationStream && event.metadata["source"] == nil
+    }
+
+    /// Records the stretches of the phone's track that `events` hold. Runs
+    /// before they are removed, while their properties can still be read.
+    private func keepPhoneTrack(of events: [Event]) {
+        let fixes = events.filter(Self.isPhoneFix)
+        guard !fixes.isEmpty else { return }
+        // A fix with no recording is a stretch of its own.
+        let recordings = Dictionary(grouping: fixes) { $0.streamSessionId ?? $0.id }
+        let stretches = recordings.values.compactMap { fixes -> DateInterval? in
+            let times = fixes.map(\.createdAt)
+            guard let first = times.min(), let last = times.max() else { return nil }
+            return DateInterval(start: first, end: last)
+        }
+        let kept = (Self.removedPhoneTrack(in: defaults) + stretches).sorted { $0.start < $1.start }
+        guard let data = try? JSONEncoder().encode(kept) else { return }
+        defaults.set(data, forKey: Self.removedPhoneTrackKey)
+    }
+
+    private static func removedPhoneTrack(in defaults: UserDefaults) -> [DateInterval] {
+        guard let data = defaults.data(forKey: removedPhoneTrackKey) else { return [] }
+        return (try? JSONDecoder().decode([DateInterval].self, from: data)) ?? []
+    }
+
+    private static let removedPhoneTrackKey = "events.removedPhoneTrack"
 
     /// The pauses that a trip's `trip_pause` and `trip_resume` markers on
     /// this phone record (`TripRecord.pauses(markedBy:)`).
@@ -185,7 +227,13 @@ final class EventStore {
 
     /// Remove the copy on this phone.
     func delete(_ event: Event) {
-        remove(event)
+        delete([event])
+    }
+
+    /// Remove the copies on this phone.
+    func delete(_ events: [Event]) {
+        keepPhoneTrack(of: events)
+        for event in events { remove(event) }
         save()
     }
 
@@ -218,8 +266,10 @@ final class EventStore {
     /// ends are left alone. Returns what was queued.
     @discardableResult
     func deleteEverywhere(_ events: [Event]) -> [Event] {
+        let deleted = events.filter(\.type.canDelete)
+        keepPhoneTrack(of: deleted)
         var queued: [Event] = []
-        for event in events where event.type.canDelete {
+        for event in deleted {
             if event.mayHaveReachedServer { queued.append(queueRevision(.eventDelete, of: event, text: nil)) }
             remove(event)
         }
