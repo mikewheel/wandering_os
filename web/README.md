@@ -263,6 +263,7 @@ Each spec runs in Chromium and in WebKit, the engine of Safari and of the iPhone
 
 - `harness.spec.ts`, which tests Chromium's switches (`playwright.config.ts`)
 - `owner-edit.spec.ts`, whose mock API reads the multipart body that Playwright's WebKit does not hand to a route (`playwright.config.ts`)
+- for the same reason, the envelope checks in `owner-strays.spec.ts`. WebKit runs the rest of its tests.
 - the keyboard test in `republish.spec.ts`: WebKit's Tab key skips buttons, as Safari's does by default
 - on Linux, which CI runs, the voice note and video tests in `media.spec.ts`. WebKit there plays media through GStreamer, which requests the files differently.
 

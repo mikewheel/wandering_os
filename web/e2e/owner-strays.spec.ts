@@ -77,7 +77,16 @@ test.beforeEach(async ({ page }) => {
 const straysPanel = (page: Page) => page.locator('section[aria-label="Stray captures"]')
 const rowOf = (page: Page, text: string) => straysPanel(page).getByRole('listitem').filter({ hasText: text })
 
-test('the owner edits a long stray from the homepage, starting from its whole text', async ({ page }) => {
+/**
+ * Playwright's WebKit hands a route no multipart request body
+ * (playwright.config.ts), so the tests read the envelopes in Chromium only.
+ */
+const readsEnvelopes = (browserName: string) => browserName === 'chromium'
+
+test('the owner edits a long stray from the homepage, starting from its whole text', async ({
+  page,
+  browserName,
+}) => {
   const sent = await mockSiteAndApi(page)
   await page.goto(OWNER_URL)
 
@@ -102,15 +111,17 @@ test('the owner edits a long stray from the homepage, starting from its whole te
   )
   expect(sent).toHaveLength(1)
   expect(sent[0]!.authorization).toBe('Bearer owner-secret')
-  expect(sent[0]!.envelope).toMatchObject({
-    type: 'event_edit',
-    tripId: null,
-    text: edited,
-    meta: { targetEventId: NOTE.eventId },
-  })
+  if (readsEnvelopes(browserName)) {
+    expect(sent[0]!.envelope).toMatchObject({
+      type: 'event_edit',
+      tripId: null,
+      text: edited,
+      meta: { targetEventId: NOTE.eventId },
+    })
+  }
 })
 
-test('the owner deletes a stray from its map popup, after a confirmation', async ({ page }) => {
+test('the owner deletes a stray from its map popup, after a confirmation', async ({ page, browserName }) => {
   const sent = await mockSiteAndApi(page)
   await page.goto(OWNER_URL)
   const markers = page.locator('.atlas-stray-marker')
@@ -136,9 +147,12 @@ test('the owner deletes a stray from its map popup, after a confirmation', async
   await expect(straysPanel(page).getByText('Deleted. The public homepage drops it within two minutes.')).toBeVisible()
   await expect(straysPanel(page).getByRole('heading', { name: 'Stray captures' })).toBeFocused()
   await expect(page.locator('.trip-facts')).toContainText(`${atlas.strays.length - 1} stray captures`)
-  expect(sent.map((s) => s.envelope)).toEqual([
-    expect.objectContaining({ type: 'event_delete', tripId: null, meta: { targetEventId: PHOTO.eventId } }),
-  ])
+  expect(sent).toHaveLength(1)
+  if (readsEnvelopes(browserName)) {
+    expect(sent[0]!.envelope).toEqual(
+      expect.objectContaining({ type: 'event_delete', tripId: null, meta: { targetEventId: PHOTO.eventId } }),
+    )
+  }
 })
 
 test('a visitor gets no Edit or Delete on the strays', async ({ page }) => {
