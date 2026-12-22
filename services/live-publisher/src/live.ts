@@ -12,6 +12,7 @@ import {
   publishTrip,
   stayOf,
   tripAssetDir,
+  tripPathFor,
   type BuildOptions,
   type PublishPorts,
   type SnapshotStay,
@@ -79,8 +80,9 @@ export interface LivePublisherDeps {
   strays: StraySource
   markers: MarkerStore
   /**
-   * Drop a deleted event's photos from the CDN, which caches them for a year.
-   * The same reference must not start a second invalidation.
+   * Drop a deleted event's photos, or a deleted trip's files, from the CDN,
+   * which caches photos for a year. The same reference must not start a
+   * second invalidation.
    */
   invalidate: (path: string, reference: string) => Promise<void>
   debounceSec: number
@@ -97,6 +99,8 @@ interface TouchedTrip {
   revised: boolean
   /** targets of the event_delete records in this batch */
   deleted: string[]
+  /** a trip_delete is in this batch */
+  tripDeleted: boolean
 }
 
 interface Rebuild {
@@ -116,6 +120,8 @@ interface TripRebuild extends Rebuild {
   /** true when `stats` arrived with this batch, so the marker does not hold them yet */
   statsAreNew?: boolean
   stays?: SnapshotStay[]
+  /** the whole trip leaves the CDN */
+  tripDeleted?: boolean
 }
 
 const iso = (ms: number): string => new Date(ms).toISOString()
@@ -143,6 +149,9 @@ const iso = (ms: number): string => new Date(ms).toISOString()
  *   leaves the page at once.
  * - a stay, which is added to the page directly; the last one of a trip
  *   arrives seconds after trip_end.
+ * - trip_delete. The graph-writer has recorded the trip's tombstone, which
+ *   hides it, so `publishTrip` takes the page down; then one wildcard
+ *   invalidation, `trip-delete-<tripId>`, drops the trip's files from the CDN.
  *
  * Two rebuilds of one page can overlap: a tick and a batch, or batches from
  * different partitions that both rewrite the strays. The one that loaded its
@@ -201,6 +210,7 @@ export function createLivePublisherHandler(deps: LivePublisherDeps) {
     }
     const result = await publishTrip(tripId, deps.publish, opts)
     await invalidatePhotos(tripAssetDir(tripId), job.deleted ?? [])
+    if (job.tripDeleted) await deps.invalidate(`/${tripPathFor(tripId)}*`, `trip-delete-${tripId}`)
 
     // A hidden trip gets its marker too. Capture continues while a trip is
     // hidden, and the fresh marker keeps a burst of events from repeating the
@@ -323,7 +333,7 @@ export function createLivePublisherHandler(deps: LivePublisherDeps) {
     const touch = (tripId: string): TouchedTrip => {
       let entry = touched.get(tripId)
       if (!entry) {
-        entry = { hasStart: false, hasEnd: false, stays: [], revised: false, deleted: [] }
+        entry = { hasStart: false, hasEnd: false, stays: [], revised: false, deleted: [], tripDeleted: false }
         touched.set(tripId, entry)
       }
       return entry
@@ -372,12 +382,14 @@ export function createLivePublisherHandler(deps: LivePublisherDeps) {
         const stay = stayOf(envelope)
         if (stay) entry.stays.push(stay)
       }
+      if (envelope.type === 'trip_delete') entry.tripDeleted = true
     }
 
     for (const [tripId, entry] of touched) {
       const marker = (await deps.markers.get({ tripId })) ?? {}
       const stats = newestStats(marker.stats, entry.stats)
-      const bypass = entry.hasStart || entry.hasEnd || entry.revised || entry.stays.length > 0
+      const bypass =
+        entry.hasStart || entry.hasEnd || entry.revised || entry.stays.length > 0 || entry.tripDeleted
       const nowMs = now().getTime()
       const ageSec = ageInsideWindow(marker, nowMs)
 
@@ -400,6 +412,7 @@ export function createLivePublisherHandler(deps: LivePublisherDeps) {
         statsAreNew: entry.stats !== undefined,
         stays: entry.stays,
         deleted: entry.deleted,
+        tripDeleted: entry.tripDeleted,
       })
     }
 

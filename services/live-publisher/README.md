@@ -18,7 +18,7 @@ The function has two triggers, and the handler tells them apart by the shape of 
 | | |
 |---|---|
 | Reads | What the publisher reads, plus debounce markers in the ledger table |
-| Writes | Blog bucket and debounce markers; CloudFront invalidations for deleted photos |
+| Writes | Blog bucket and debounce markers; CloudFront invalidations for deleted photos and deleted trips |
 | On failure | Kafka: batch metadata to the SQS queue `wos-events-dlt`. Schedule: Lambda drops the failed tick, and the next one starts a minute later |
 
 ## Design
@@ -34,7 +34,8 @@ The ledger row `TRIP#<id>` / `PUBLISH` is the trip's marker ([markers.ts](src/ma
 | The batch has a `trip_end` | Publish with status `archived` and the end time from the event. The marker keeps the end time for later rebuilds |
 | The batch has an `event_edit` or `event_delete` | Rebuild now. After a delete, also clear the event's photos from CloudFront, which caches them for a year |
 | The batch has a `stay` | Rebuild now with that stay added. Flink closes the last one when it sees `trip_end`, so it arrives seconds after the final page. The graph-writer forwards the stays it drops too, so `publishTrip` leaves out a stay around a deleted event with coordinates |
-| The trip is hidden | `publishTrip` deletes leftover files and writes nothing; the marker is still updated |
+| The batch has a `trip_delete` | Rebuild now. The graph-writer has recorded the trip's tombstone, which hides the trip, so `publishTrip` deletes `trips/<id>/*` and removes the trip from `trips/index.json` and `atlas/data.json`. Then one invalidation of `/trips/<id>/*` with the reference `trip-delete-<tripId>` clears the trip's files from CloudFront |
+| The trip is hidden or deleted | `publishTrip` deletes leftover files and writes nothing; the marker is still updated |
 
 ### Pending rebuilds
 
@@ -98,6 +99,7 @@ Invocations for different partitions can run at the same time, so the marker kee
 | A batch, the second time inside the window | Skipped and marked pending. A tick rewrites the same files once |
 | A batch, the second time after the window, or a batch that bypasses the debounce | Rewrites the same files |
 | A tick, or a tick that starts while a slow one is still running | Finds nothing pending, or finds the page claimed and skips it |
+| A `trip_delete` | The takedown finds nothing left. CloudFront answers the invalidation with the one it made for the same reference |
 
 Photos that are already in the blog bucket are skipped, so a rebuild costs little. A skipped batch costs one ledger write. To cut cost further, raise `WOS_DEBOUNCE_SEC` to 300; scheduled rebuilds wait for the same window.
 
@@ -111,7 +113,7 @@ Set in [infra/lib/web-stack.ts](../../infra/lib/web-stack.ts).
 | `WOS_ASSETS_BUCKET` | Yes | Original photos |
 | `WOS_ZONES_TABLE` | Yes | Privacy zones table |
 | `WOS_LEDGER_TABLE` | Yes | Debounce markers, trip visibility, edits and deletes |
-| `WOS_DISTRIBUTION_ID` | Yes | CloudFront distribution to clear deleted photos from |
+| `WOS_DISTRIBUTION_ID` | Yes | CloudFront distribution to clear deleted photos and trips from |
 | `WOS_ARCHIVE_BUCKET` | This or the graph | Event archive |
 | `WOS_GRAPH_SECRET_ARN` | This or the archive | Secret with the AuraDB address and credentials |
 | `WOS_GRAPH_MODE` | No | `aura` (default) or `neptune` |
@@ -134,4 +136,5 @@ npm test --workspace services/live-publisher
 | [test/atlas.test.ts](test/atlas.test.ts) | Events outside a trip |
 | [test/hidden.test.ts](test/hidden.test.ts) | Taken-down trips |
 | [test/revisions.test.ts](test/revisions.test.ts) | Edits and deletes |
+| [test/trip-delete.test.ts](test/trip-delete.test.ts) | Deleted trips: duplicates, the takedown inside the window, later records and a pending page on a tick |
 | [test/stays.test.ts](test/stays.test.ts) | Stays |
