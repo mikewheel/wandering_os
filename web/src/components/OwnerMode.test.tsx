@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { OwnerGear } from './OwnerMode'
+import { OwnerGear, TripAdminActions } from './OwnerMode'
 
 const API = 'https://api.example.com'
 const TRIP = 'sf-jul-2026'
@@ -186,5 +186,76 @@ describe('OwnerGear: panel', () => {
     expect(screen.queryByRole('button', { name: 'Unpublish' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Re-publish' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Sign out' })).toBeNull()
+  })
+})
+
+describe('OwnerGear: hint', () => {
+  it('says what the token unlocks on a trip page', () => {
+    openGear(null)
+    expect(screen.getByText('Unlocks “+ insert here” gap-fill between cards.')).toBeTruthy()
+  })
+
+  it('takes the hint of the page it is on', () => {
+    render(<OwnerGear token={null} onToken={vi.fn()} hint="Unlocks Re-publish for this trip." />)
+    fireEvent.click(screen.getByRole('button', { name: 'Owner mode' }))
+    expect(screen.getByText('Unlocks Re-publish for this trip.')).toBeTruthy()
+    expect(screen.queryByText(/insert here/)).toBeNull()
+  })
+})
+
+describe('TripAdminActions for a page that reports the publish itself', () => {
+  function renderActions(props: Partial<Parameters<typeof TripAdminActions>[0]> = {}) {
+    const onPublished = vi.fn()
+    render(
+      <TripAdminActions
+        tripId={TRIP}
+        apiBase={API}
+        token="owner-secret"
+        offerUnpublish={false}
+        onPublished={onPublished}
+        {...props}
+      />,
+    )
+    return { onPublished }
+  }
+
+  it('offers Re-publish alone', () => {
+    renderActions()
+    expect(screen.getAllByRole('button').map((b) => b.textContent)).toEqual(['Re-publish'])
+  })
+
+  it('shows the label it is given', () => {
+    renderActions({ publishLabel: 'Try again' })
+    expect(screen.getAllByRole('button').map((b) => b.textContent)).toEqual(['Try again'])
+  })
+
+  it('reports an accepted Re-publish once, and shows no note of its own', async () => {
+    let respond!: (res: Response) => void
+    fetchMock.mockImplementation(() => new Promise<Response>((resolve) => (respond = resolve)))
+    const { onPublished } = renderActions({ publishLabel: 'Try again' })
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+
+    expect(screen.getByRole('button', { name: 'Publishing…' })).toBeTruthy()
+    expect(onPublished).not.toHaveBeenCalled()
+
+    await act(async () => respond(new Response('{"status":"publishing"}', { status: 202 })))
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    const [url, init] = fetchMock.mock.calls[0]!
+    expect(url).toBe(`${API}/v1/trips/${TRIP}/publish`)
+    expect(init.method).toBe('POST')
+    expect(onPublished).toHaveBeenCalledTimes(1)
+    expect(screen.queryByRole('status')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy()
+  })
+
+  it('shows a refusal in its note and reports nothing', async () => {
+    fetchMock.mockImplementation(async () => new Response(`{"error":"no trip ${TRIP}"}`, { status: 404 }))
+    const { onPublished } = renderActions()
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Re-publish' }))
+    })
+
+    expect(screen.getByRole('status').textContent).toBe(`Publish failed: no trip ${TRIP}`)
+    expect(onPublished).not.toHaveBeenCalled()
   })
 })

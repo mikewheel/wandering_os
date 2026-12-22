@@ -33,19 +33,37 @@ export interface TripAdminActionsProps {
   tripId: string
   apiBase: string
   token: string
+  /** Offer Unpublish beside Re-publish. Defaults to true. */
+  offerUnpublish?: boolean
+  /** The Re-publish button's label while no request is in flight. */
+  publishLabel?: string
+  /**
+   * Called when the API accepts a Re-publish. The caller says what happens
+   * next, so the actions show no note of their own for it.
+   */
+  onPublished?: () => void
 }
 
 /**
  * Owner trip admin (PUBLISH_TRIGGER_PLAN step 3 + UNPUBLISH_PLAN step 5):
  * Re-publish fires the final pass from the page (and un-hides a taken-down
  * trip); Unpublish hides the trip from the web + MCP after a confirmation.
- * Surfaces in the in-app Blog tab automatically (§4.7) — zero Swift.
+ * Surfaces in the in-app Blog tab automatically (§4.7) — zero Swift. On the
+ * load-error screen of a trip page they offer Re-publish alone, and the
+ * screen waits for the trip after `onPublished`.
  *
  * The confirmation is an in-page `ConfirmDialog`. The Blog tab's web view
  * answers the browser's own confirm, alert and prompt boxes without showing
  * them, so a native confirm there always means Cancel.
  */
-export function TripAdminActions({ tripId, apiBase, token }: TripAdminActionsProps) {
+export function TripAdminActions({
+  tripId,
+  apiBase,
+  token,
+  offerUnpublish = true,
+  publishLabel = 'Re-publish',
+  onPublished,
+}: TripAdminActionsProps) {
   const [publishing, setPublishing] = useState(false)
   const [confirmingUnpublish, setConfirmingUnpublish] = useState(false)
   const [note, setNote] = useState<string | null>(null)
@@ -63,7 +81,8 @@ export function TripAdminActions({ tripId, apiBase, token }: TripAdminActionsPro
     setNote(null)
     try {
       await requestPublish({ apiBase, token, tripId })
-      setNote('Publishing… the page refreshes shortly.')
+      if (onPublished) onPublished()
+      else setNote('Publishing… the page refreshes shortly.')
     } catch (err) {
       setNote(err instanceof Error ? err.message : String(err))
     } finally {
@@ -82,19 +101,21 @@ export function TripAdminActions({ tripId, apiBase, token }: TripAdminActionsPro
     <div className="owner-trip-admin">
       <div className="owner-panel-row">
         <button type="button" disabled={publishing} onClick={publish}>
-          {publishing ? 'Publishing…' : 'Re-publish'}
+          {publishing ? 'Publishing…' : publishLabel}
         </button>
-        <button
-          type="button"
-          disabled={publishing}
-          onClick={(e) => {
-            // Safari does not focus a clicked button; the dialog returns focus here.
-            e.currentTarget.focus()
-            setConfirmingUnpublish(true)
-          }}
-        >
-          Unpublish
-        </button>
+        {offerUnpublish && (
+          <button
+            type="button"
+            disabled={publishing}
+            onClick={(e) => {
+              // Safari does not focus a clicked button; the dialog returns focus here.
+              e.currentTarget.focus()
+              setConfirmingUnpublish(true)
+            }}
+          >
+            Unpublish
+          </button>
+        )}
       </div>
       {note && (
         <p className="owner-hint" role="status">
@@ -121,12 +142,15 @@ export function OwnerGear({
   onToken,
   tripId,
   apiBase,
+  hint = 'Unlocks “+ insert here” gap-fill between cards.',
 }: {
   token: string | null
   onToken: (t: string | null) => void
   /** current trip — enables the Re-publish/Unpublish admin row when set */
   tripId?: string
   apiBase?: string
+  /** What the token unlocks on the page, under the token field. */
+  hint?: string
 }) {
   const [open, setOpen] = useState(false)
   const [draft, setDraft] = useState('')
@@ -178,7 +202,7 @@ export function OwnerGear({
                 </button>
               )}
             </div>
-            <p className="owner-hint">Unlocks “+ insert here” gap-fill between cards.</p>
+            <p className="owner-hint">{hint}</p>
           </form>
           {/* A sibling of the token form: a dialog opened from here sends the form no events. */}
           {token && tripId && apiBase !== undefined && (
