@@ -128,7 +128,7 @@ The TypeScript suites sign links offline and mock S3, and the app's suite uses a
 | `infra/test/bundling.test.ts` | Deploys from a Mac ship Linux image libraries |
 | `infra/test/bot-stack.test.ts` | The responder's Anthropic IDs and identity-token policy, the role's logical ID that the federation rule depends on, and the bundled STS client |
 | `web` unit tests | Map, timeline and media staying in step, live updates, voice note and video players, owner mode, dialog focus, the owner's edit and delete rules against `services/shared`, owner changes shown before the public page has them |
-| `web/e2e` | Homepage, trip viewer, voice note and video players, and owner mode in Chromium, against `web/public/fixtures`: edits, deletes and inserts with a mocked API, and the page catching up with a `data.json` the test publishes. A native `alert`, `confirm` or `prompt` fails the test that opened it. A request to the production site or its API fails the test that sent it, and the harness stops it in the browser. |
+| `web/e2e` | Homepage, trip viewer, voice note and video players, and owner mode in Chromium, against `web/public/fixtures`: edits, deletes and inserts with a mocked API, and the page catching up with a `data.json` the test publishes. A native `alert`, `confirm` or `prompt` fails the test that opened it. |
 | `flink` | Stay detection and live statistics in an in-process Flink cluster, without Docker |
 | `app/BasicEventProducerTests` | Upload format, batching, uploads by link, video preparation, trips, zones, settings. [app/README.md](../app/README.md) lists the files. |
 
