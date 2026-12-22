@@ -296,7 +296,7 @@ Publishing the trip again rebuilds `data.json` with the current privacy zones:
 
 ### The next day: fixing a caption and deleting a note
 
-Captures stay editable. An edit and a delete are new events that name the old one:
+Captures stay editable, in the app and on the trip page in owner mode. An edit and a delete are new events that name the old one:
 
 ```json
 { "type": "event_edit", "eventId": "c81d…", "tripId": "9c2f4a71-…", "createdAt": "2026-07-12T14:20:11.402Z",
@@ -331,8 +331,8 @@ Unless noted, the producer is the iOS app, and the archiver, graph-writer and li
 | `trip_end` | `:Marker` | yes | Archives the trip. The app stops location tracking and sends the last fixes before it |
 | `trip_summary` | `:Marker` | yes | Sets the trip's summary |
 | `trip_pause`, `trip_resume` | `:Marker` | yes | Location tracking stops in between. The bot treats a paused span as intentional silence, and Flink ends a stay at the pause |
-| `event_edit` | none | no | New text for an earlier event, named in `meta.targetEventId` |
-| `event_delete` | none | no | Removes an earlier event everywhere except the archive |
+| `event_edit` | none | no | New text for an earlier event, named in `meta.targetEventId`. Sent by the app and by the website's owner mode |
+| `event_delete` | none | no | Removes an earlier event everywhere except the archive. Sent by the app and by the website's owner mode |
 | `workout` | `:Workout` | yes | Reserved. Consumers handle it and the app does not send it |
 | `bot_reply` | `:Reply` | yes | Sent by the responder. Also written to the inbox |
 | `stay` | `:Stay` | in `stays` | Sent by Flink on `wos.derived.v1`. Not archived |
