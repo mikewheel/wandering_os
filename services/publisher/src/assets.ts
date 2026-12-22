@@ -159,10 +159,12 @@ const IMMUTABLE = 'public, max-age=31536000, immutable'
 export function createS3AssetStore(config: S3AssetStoreConfig): AssetStore {
   const log = config.log ?? createLogger('publisher')
 
+  /** `metadata` is added to each JPEG's own size, such as a poster's pipeline version. */
   const putJpegs = async (
     pageDir: string,
     eventId: string,
     variants: AssetVariants,
+    metadata: Record<string, string> = {},
   ): Promise<void> => {
     await config.s3.send(
       new PutObjectCommand({
@@ -171,7 +173,7 @@ export function createS3AssetStore(config: S3AssetStoreConfig): AssetStore {
         Body: variants.web,
         ContentType: 'image/jpeg',
         CacheControl: IMMUTABLE,
-        Metadata: { w: String(variants.w), h: String(variants.h) },
+        Metadata: { ...metadata, w: String(variants.w), h: String(variants.h) },
       }),
     )
     await config.s3.send(
@@ -181,7 +183,7 @@ export function createS3AssetStore(config: S3AssetStoreConfig): AssetStore {
         Body: variants.thumb,
         ContentType: 'image/jpeg',
         CacheControl: IMMUTABLE,
-        Metadata: { w: String(variants.thumbW), h: String(variants.thumbH) },
+        Metadata: { ...metadata, w: String(variants.thumbW), h: String(variants.thumbH) },
       }),
     )
   }
@@ -192,6 +194,18 @@ export function createS3AssetStore(config: S3AssetStoreConfig): AssetStore {
     w,
     h,
   })
+
+  /** The metadata of an object in the web bucket, `null` when there is none. Any other failed read rejects. */
+  const webMetadata = async (key: string): Promise<Record<string, string> | null> => {
+    try {
+      const head = await config.s3.send(new HeadObjectCommand({ Bucket: config.webBucket, Key: key }))
+      return head.Metadata ?? {}
+    } catch (err) {
+      // the name the SDK gives a 404 on a HEAD
+      if ((err as Error).name === 'NotFound') return null
+      throw err
+    }
+  }
 
   /**
    * What an earlier publish stored for an event, read from the media object's
@@ -208,17 +222,8 @@ export function createS3AssetStore(config: S3AssetStoreConfig): AssetStore {
     kind: MediaKind,
   ): Promise<StoredMedia> => {
     const src = mediaFor(eventId, kind)
-    let metadata: Record<string, string>
-    try {
-      const head = await config.s3.send(
-        new HeadObjectCommand({ Bucket: config.webBucket, Key: assetKeyFor(pageDir, src) }),
-      )
-      metadata = head.Metadata ?? {}
-    } catch (err) {
-      // the name the SDK gives a 404 on a HEAD
-      if ((err as Error).name === 'NotFound') return { files: null, stale: false }
-      throw err
-    }
+    const metadata = await webMetadata(assetKeyFor(pageDir, src))
+    if (metadata === null) return { files: null, stale: false }
     if (metadata.v !== MEDIA_PIPELINE_VERSION) return { files: null, stale: true }
     const media = publishedMediaSchema.safeParse({
       kind,
@@ -237,19 +242,24 @@ export function createS3AssetStore(config: S3AssetStoreConfig): AssetStore {
    * Deletes the media object of an event and, for a video, its poster, if
    * the object is stale when read just before the delete. Another publisher
    * of this version may have replaced it since this one first read it, and
-   * that copy stays. A failed read or delete throws, so the publish fails
-   * instead of leaving a stale file public.
+   * that copy stays. Each poster JPEG is read as well and stays if this
+   * version put it, because another publisher puts the poster before the
+   * video. A failed read or delete throws, so the publish fails instead of
+   * leaving a stale file public.
    */
   const removeIfStale = async (pageDir: string, eventId: string, kind: MediaKind): Promise<void> => {
     if (!(await storedMedia(pageDir, eventId, kind)).stale) return
-    const removed = [
-      assetKeyFor(pageDir, mediaFor(eventId, kind)),
-      ...(kind === 'video'
-        ? [assetKeyFor(pageDir, srcFor(eventId)), assetKeyFor(pageDir, thumbFor(eventId))]
-        : []),
-    ]
-    for (const key of removed) {
+    const removed: string[] = []
+    const remove = async (key: string): Promise<void> => {
       await config.s3.send(new DeleteObjectCommand({ Bucket: config.webBucket, Key: key }))
+      removed.push(key)
+    }
+    await remove(assetKeyFor(pageDir, mediaFor(eventId, kind)))
+    if (kind === 'video') {
+      for (const key of [srcFor(eventId), thumbFor(eventId)].map((src) => assetKeyFor(pageDir, src))) {
+        const metadata = await webMetadata(key)
+        if (metadata !== null && metadata.v !== MEDIA_PIPELINE_VERSION) await remove(key)
+      }
     }
     log.warn('stale media removed', { pageDir, eventId, kind, removed })
   }
@@ -322,7 +332,7 @@ export function createS3AssetStore(config: S3AssetStoreConfig): AssetStore {
         let poster: PublishedAsset | null = null
         if (clean.poster) {
           const variants = await renderAssetVariants(clean.poster)
-          await putJpegs(pageDir, eventId, variants)
+          await putJpegs(pageDir, eventId, variants, { v: MEDIA_PIPELINE_VERSION })
           poster = posterFor(eventId, variants.w, variants.h)
         }
 
