@@ -70,47 +70,78 @@ struct PrivacyZone: Codable, Equatable, Identifiable {
 }
 
 extension PrivacyZone {
-    /// What happens to a location capture inside this zone, mirroring the
-    /// server `zoneVerdict` (services/shared/src/zones.ts): a `maskTo` zone
-    /// relocates in-zone captures to its public decoy point; otherwise the
-    /// capture is dropped. Drives what the editor shows under the boundary.
-    enum InZoneBehavior: Equatable {
-        case dropped
-        case resolvesTo(MaskPoint)
-    }
-
-    var inZoneBehavior: InZoneBehavior {
-        if let maskTo { return .resolvesTo(maskTo) }
-        return .dropped
+    /// The polygon when it replaces the circle as the boundary: 3 or more
+    /// `[lon, lat]` pairs, the shape the server's schema accepts. Any other
+    /// polygon leaves the circle as the boundary. `GET /v1/privacy-zones`
+    /// returns the stored list unchecked, so a malformed ring can reach the
+    /// phone.
+    var boundaryRing: [[Double]]? {
+        guard let polygon, polygon.count >= 3, polygon.allSatisfy({ $0.count == 2 }) else { return nil }
+        return polygon
     }
 }
 
-/// Client capture-drop enforcement (PRD §4.6, layer a): fixes inside a DROP
-/// zone are never queued — what never leaves the phone can't leak.
-/// S2 rule (JULY4, docs/DATA_MODEL.md): `maskTo` zones do NOT capture-drop —
-/// their fixes upload so the server can relocate them to the decoy; dropping
-/// on-device would leave nothing to mask. A zone's own mask target is always
-/// capturable, mirroring the server's `zoneVerdict`.
+/// Client capture-drop enforcement (PRD §4.6, layer a): a fix that must stay
+/// off the record is never queued, because what never leaves the phone cannot
+/// leak.
+///
+/// - A zone without `maskTo` drops every fix inside it.
+/// - A zone with `maskTo` uploads its fixes, and the server moves them to the
+///   decoy wherever they are shown. The server can do that only once it holds
+///   the zone as the phone does, so a zone listed in `unconfirmed` drops like a
+///   zone without a decoy.
+/// - The decoy of a zone that uploads is always capturable, mirroring the
+///   server's `zoneVerdict`.
 struct ZoneFilter: Equatable {
     let zones: [PrivacyZone]
+    /// Ids of zones the server may not hold as the phone does: changed here and
+    /// not yet uploaded, or confirmed too recently for every server layer to
+    /// have read the change (`ZoneSync.unconfirmedIDs`).
+    let unconfirmed: Set<String>
 
-    /// True when the fix must be capture-dropped: inside a maskless zone
-    /// (polygon when present, else the circle; boundary counts as inside —
-    /// when in doubt, drop), and not exactly a mask target.
+    init(zones: [PrivacyZone], unconfirmed: Set<String>) {
+        self.zones = zones
+        self.unconfirmed = unconfirmed
+    }
+
+    /// A filter for which the server has confirmed no zone, so every zone
+    /// drops, decoy or not. `PrivacyZoneStore.filter` knows the confirmed ones.
+    init(zones: [PrivacyZone]) {
+        self.init(zones: zones, unconfirmed: Set(zones.map(\.id)))
+    }
+
+    /// True when fixes inside the zone are uploaded for the server to move.
+    private func masks(_ zone: PrivacyZone) -> Bool {
+        zone.maskTo != nil && !unconfirmed.contains(zone.id)
+    }
+
+    /// True when the fix must be capture-dropped: inside a zone that does not
+    /// upload (polygon when present, else the circle; boundary counts as inside —
+    /// when in doubt, drop), and not exactly the decoy of a zone that does.
     func excludes(lat: Double, lon: Double) -> Bool {
-        // Mask targets are publicly claimed decoys — never drop one.
-        if zones.contains(where: { $0.maskTo?.lat == lat && $0.maskTo?.lon == lon }) {
+        if zones.contains(where: { masks($0) && $0.maskTo?.lat == lat && $0.maskTo?.lon == lon }) {
             return false
         }
         return zones.contains { zone in
-            zone.maskTo == nil && Self.pointInZone(lat: lat, lon: lon, zone: zone)
+            !masks(zone) && Self.pointInZone(lat: lat, lon: lon, zone: zone)
         }
+    }
+
+    /// True inside any zone, whatever the zone does with the fix.
+    func covers(lat: Double, lon: Double) -> Bool {
+        zones.contains { Self.pointInZone(lat: lat, lon: lon, zone: $0) }
+    }
+
+    /// True for a zone with a decoy that drops fixes until the server has
+    /// confirmed it.
+    func holdsBack(_ zone: PrivacyZone) -> Bool {
+        zone.maskTo != nil && unconfirmed.contains(zone.id)
     }
 
     /// Geometry mirror of services/shared/src/zones.ts `pointInZone`: the
     /// polygon REPLACES the circle test when present.
     static func pointInZone(lat: Double, lon: Double, zone: PrivacyZone) -> Bool {
-        if let ring = zone.polygon, ring.count >= 3 {
+        if let ring = zone.boundaryRing {
             return pointInRing(lat: lat, lon: lon, ring: ring)
         }
         return GeoMath.haversineMeters(lat1: lat, lon1: lon,

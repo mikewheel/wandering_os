@@ -44,9 +44,9 @@ Labels come from [src/labels.ts](src/labels.ts). Every event is an `:Event` with
 - `:Derived` for stays and other generated events
 - `:Synthetic` for post-deploy smoke tests, which public queries exclude
 
-Node properties come from the allowlist in `nodePropsFor`. Device metadata is absent from it, so it never enters the graph.
+Node properties come from the allowlist in `nodePropsFor`. Device metadata is absent from it, so it never enters the graph. Voice notes and videos keep the app's transcript of their sound as `transcript`, beside the caption in `text`.
 
-Stays get `INCLUDES` and `ON` edges only. Events without a trip become standalone nodes. Example queries are in [docs/queries.md](../../docs/queries.md).
+Stays get `INCLUDES` and `ON` edges only. A stay node carries `t` at its start and `endT`, the epoch milliseconds of its exact end; stays written before `endT` existed end at `t` plus `durationMin`, which is rounded to the minute. Events without a trip become standalone nodes. Example queries are in [docs/queries.md](../../docs/queries.md).
 
 ## Ordering and the splice
 
@@ -69,9 +69,28 @@ It does this for `NEXT`, then for `TRACK` among located events. `FIRST` moves wh
 | Event | Effect |
 |---|---|
 | Edit | Sets `text` on the target's node. For a `trip_start` or `trip_summary`, also the name or summary of the trip |
-| Delete | Removes the node, links its neighbours in `NEXT` and `TRACK`, moves `AT` anchors to the next nearest fix, removes a day left empty, and recomputes the trip's pointers and summary |
+| Delete | Removes the node, links its neighbours in `NEXT` and `TRACK`, moves `AT` anchors to the next nearest fix, removes a day left empty, and recomputes the trip's pointers, `FIRST` edge and summary. A target with coordinates also removes the stays around it |
 
 When a target arrives after its edit or delete, `writeEnvelope` finds the stored change in the ledger: the event is written with its new text, or not at all. The result is the same in any order of arrival. [services/shared](../shared/README.md#edits-and-deletes) lists which types can change.
+
+### Stays behind a deleted fix
+
+A stay is removed when the capture time of a deleted event with coordinates lies between the stay's start and its exact end ([shared/src/stays.ts](../shared/src/stays.ts)). That capture time is kept as `fixT` on the event's `REV#` row, so the rule holds in any order of arrival and after a replay.
+
+| Arrives | What the writer does |
+|---|---|
+| A delete of a node with coordinates | Records `fixT` from the node's `t`, then removes the node and, in the same transaction, the trip's stays around it |
+| A delete whose node is already gone, as on a redelivery | Removes the stays around the `fixT` the row already holds |
+| A deleted event with coordinates, after its delete | Records `fixT` from its `createdAt` and removes the stays around it. The event itself is not written |
+| A stay | Reads the trip's revisions before the write. A stay around a `fixT` is not written, is not counted and returns `ignored`; a node that an earlier delivery stored is removed. After the write commits, the writer reads the revisions again and removes the stay if a `fixT` appeared meanwhile |
+
+The delete arrives on `wos.events.v1` and the stay on `wos.derived.v1`, through two triggers that can run at once. Each side writes its own fact before it looks for the other's: the delete records `fixT` before it queries stays, and the stay commits and is counted before its second read. One of them sees both.
+
+Each removed stay lowers `count_Stay` by one. The count is approximate: stays have no `EV#` row, so every redelivery of a stored stay counts again, and `just replay --reset` clears the count of a stay it does not send again.
+
+Every removal is logged as `stays removed` with `stayIds`, the `tripId`, the `eventId` whose handling removed the stays and, when known, the `fixT` that matched. That event is the deleted one, or the stay itself when an earlier delivery stored it and it then finds a `fixT` inside its window. A stay dropped before it was written logs only `processed` with `outcome: ignored`.
+
+Untripped stays follow the same rule among the standalone `:Stay` nodes, with the times under `REV#UNTRIPPED`.
 
 ## One writer per trip
 
@@ -95,6 +114,7 @@ After a batch, the handler produces every record it handled to `wos.graphed.v1` 
 | After the graph commit, before `graphedAt` | On redelivery the event is already the head of the chain, so the fast path skips the edge writes and avoids a self-loop |
 | Around the bot job | The job is produced before `graphedAt` is set, so a redelivery repeats the job. The responder deduplicates it |
 | During an edit or delete | Every step can be repeated, and the pointers are computed from the graph |
+| After a stay is stored, before its second read of the revisions | On redelivery the stay finds the `fixT` before the write and removes its own node |
 
 On AuraDB, [src/schema.ts](src/schema.ts) creates a uniqueness rule for events, trips and days when the Lambda starts. Overlapping runs then can't store a node twice, and lookups by id use an index. If the log says `uniqueness rule not created`, the graph already holds duplicates: clear it and replay.
 
@@ -113,6 +133,7 @@ just replay --trip <id> --reset
 - The result is the same whether the database is empty or still holds the trip.
 - Every consumer sees the replayed events. The archiver and live-publisher rewrite identical files. With `--reset`, `@bot` events queue their jobs again and the responder converges on the same reply.
 - Stays come from Flink and are absent from the archive. Run the Flink job during the replay to regenerate them.
+- A stay behind a deleted fix does not come back. Flink emits it again, because it skips deletes, and the writer drops it. When the ledger was lost, the replay records the archived deletes first, and each deleted fix records its `fixT` again when it is sent. A replay with `--reset` also removes a stay that a version without this rule left in the graph. Without `--reset` the deleted fix is a duplicate and its stay remains.
 
 ## Configuration
 
@@ -138,5 +159,5 @@ npm test --workspace services/graph-writer
 - [test/writer.int.test.ts](test/writer.int.test.ts), [test/splice.property.int.test.ts](test/splice.property.int.test.ts) and [test/revisions.int.test.ts](test/revisions.int.test.ts) need Docker for a Neo4j 5 container, or `WOS_GRAPH_URI`.
 - [test/schema.int.test.ts](test/schema.int.test.ts) writes the same events from six overlapping runs. It needs Docker too.
 - The property test inserts the same trip in order, reversed and in three shuffles, and checks that the `NEXT`, `TRACK` and `AT` edges match each time. Run it after any change to the splice.
-- The revisions test compares a trip with edits and deletes to one that never needed them, in several orders of arrival, and checks that a replay gives the same trip.
+- The revisions test compares a trip with edits and deletes to one that never needed them, in several orders of arrival, and checks that a replay gives the same trip. For stays it delivers the fix, its delete and the stay in all six orders, interleaves the delete with a stay being stored, and replays with Flink stopped and running, with the graph kept or lost, and after the ledger was lost.
 - [src/labels.ts](src/labels.ts) must keep 100% branch coverage.

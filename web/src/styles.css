@@ -12,6 +12,7 @@
   --photo: #4a90d9;
   --note: #e8a33d;
   --audio: #9b6dd6;
+  --video: #b8c94a;
   --bot: #6bcb77;
   --start: #3eb8a5;
   --end: #e05c5c;
@@ -370,10 +371,13 @@ button:disabled {
   white-space: nowrap;
 }
 
-.card-photo {
+.card-photo,
+.card-video {
   margin: 0;
 }
-.card-photo img {
+.card-photo img,
+.card-video img,
+.card-video .media-player {
   width: 100%;
   height: auto;
   max-height: 52vh;
@@ -381,7 +385,8 @@ button:disabled {
   border-radius: 6px;
   background: #0d0c0b;
 }
-.card-photo figcaption {
+.card-photo figcaption,
+.card-video figcaption {
   font-family: var(--serif);
   font-size: 1.02rem;
   line-height: 1.55;
@@ -409,11 +414,47 @@ button:disabled {
   color: var(--audio);
   margin-bottom: 0.6rem;
 }
-.audio-transcript {
+.audio-caption {
   font-family: var(--serif);
   font-style: italic;
   font-size: 1.05rem;
   color: var(--ink-dim);
+}
+.card-duration {
+  color: var(--ink-dim);
+}
+
+/* voice note and video players: the browser's own controls */
+.media-player {
+  display: block;
+  width: 100%;
+  color-scheme: dark;
+}
+.card-audio .media-player {
+  margin-bottom: 0.6rem;
+}
+.transcript {
+  margin-top: 1rem;
+}
+.transcript-label {
+  font-family: var(--mono);
+  font-size: 0.66rem;
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+  color: var(--ink-faint);
+  margin: 0 0 0.35rem;
+}
+.transcript-text {
+  margin: 0;
+  padding-left: 0.9rem;
+  border-left: 3px solid var(--audio);
+  font-family: var(--serif);
+  font-size: 1rem;
+  line-height: 1.6;
+  white-space: pre-line;
+}
+.card-video + .transcript .transcript-text {
+  border-left-color: var(--video);
 }
 
 .card-bot .bot-quote {
@@ -1166,6 +1207,16 @@ button:disabled {
   letter-spacing: 0.03em;
   color: var(--ink-faint);
 }
+/* a stray's player sits under its row, lined up with the row's text */
+.atlas-stray-media {
+  width: calc(100% - 1.15rem - 9px);
+  margin: 0.1rem 0 0.35rem calc(1.15rem + 9px);
+  border-radius: 6px;
+}
+video.atlas-stray-media {
+  height: auto;
+  background: #0d0c0b;
+}
 
 .atlas-live-badge {
   font-family: var(--mono);
@@ -1243,6 +1294,13 @@ button:disabled {
   max-width: 100%;
   border-radius: 6px;
   display: block;
+}
+.atlas-popup-media {
+  border-radius: 6px;
+}
+video.atlas-popup-media {
+  height: auto;
+  background: #0d0c0b;
 }
 .atlas-popup-text {
   margin: 0;

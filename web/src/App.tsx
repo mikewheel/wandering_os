@@ -252,6 +252,7 @@ function Viewer({ initial, initialLive, config }: { initial: TripData; initialLi
             events={events}
             activeIndex={brush.state.activeIndex}
             onNav={brush.nav}
+            onHold={brush.hold}
             owner={ownerToken !== null}
             onOwnerAction={setDialog}
             pendingIds={pendingIds}

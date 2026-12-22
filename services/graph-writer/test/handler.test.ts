@@ -155,6 +155,25 @@ describe('graph-writer forwards stored records to wos.graphed.v1', () => {
     ).rejects.toThrow(/schema|invalid|expected/i)
   })
 
+  it('forwards a stay it dropped behind a deleted fix', async () => {
+    // The live-publisher reads every forwarded record, so it applies the same rule to stays.
+    const { ports, runs } = makePorts()
+    const fixId = '0197d2a6-0000-4000-8000-000000000778'
+    await ports.revisions.record({
+      ...note(1),
+      eventId: '0197d2a6-0000-4000-8000-000000000779',
+      type: 'event_delete',
+      text: null,
+      meta: { targetEventId: fixId },
+    })
+    await ports.revisions.recordDeletedFix(null, fixId, Date.parse(stay.createdAt) + 60_000)
+    const { batches, forward } = recordForwards(runs)
+    const value = JSON.stringify(stay)
+    await createGraphWriterHandler({ ports, forward })(kafkaEvent([value]))
+    expect(runs.some((cypher) => cypher.includes('MERGE (e:Event'))).toBe(false)
+    expect(batches.flatMap((b) => b.records.map((r) => r.value))).toEqual([value])
+  })
+
   it('forwards a redelivered record again without writing it twice', async () => {
     // A forward lost to a failed produce comes back as a duplicate on retry.
     const { ports, runs } = makePorts()

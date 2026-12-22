@@ -1,11 +1,13 @@
 import { useRef, type MouseEvent, type Ref, type TouchEvent } from 'react'
 import { typeColor, typeLabel } from '../lib/colors'
-import { formatDayTime } from '../lib/format'
+import { formatDayTime, formatDuration } from '../lib/format'
 import type { NavSource } from '../lib/brushLink'
+import { playableMedia } from '../lib/media'
 import { deleteLabel, editLabel } from '../lib/ownerRules'
 import type { Ev } from '../types'
+import { VideoBody, VoiceNoteBody } from './MediaPlayer'
 
-function CardBody({ e, events }: { e: Ev; events: readonly Ev[] }) {
+function CardBody({ e, events, onPlay }: { e: Ev; events: readonly Ev[]; onPlay?: () => void }) {
   switch (e.type) {
     case 'photo':
       return (
@@ -23,14 +25,9 @@ function CardBody({ e, events }: { e: Ev; events: readonly Ev[] }) {
     case 'note':
       return <blockquote className="card-note">{e.text}</blockquote>
     case 'audio':
-      return (
-        <div className="card-audio">
-          <span className="audio-glyph" aria-hidden="true">
-            ◉◡◠◡◠◡◉
-          </span>
-          <p className="audio-transcript">{e.text}</p>
-        </div>
-      )
+      return <VoiceNoteBody e={e} onPlay={onPlay} />
+    case 'video':
+      return <VideoBody e={e} onPlay={onPlay} />
     case 'bot_reply': {
       const asked = e.replyTo ? events.find((x) => x.id === e.replyTo) : undefined
       return (
@@ -59,6 +56,8 @@ export interface EventCardProps {
   events: readonly Ev[]
   activeIndex: number
   onNav: (index: number, source: NavSource) => void
+  /** A voice note or video on the card started playing. */
+  onHold?: () => void
   /** Owner mode: the insert, edit and delete buttons. */
   owner?: boolean
   onOwnerAction?: (action: OwnerAction) => void
@@ -80,6 +79,7 @@ export function EventCard({
   events,
   activeIndex,
   onNav,
+  onHold,
   owner = false,
   onOwnerAction,
   pendingIds,
@@ -92,7 +92,9 @@ export function EventCard({
   if (!e) return null
 
   const onTouchStart = (ev: TouchEvent) => {
-    touchX.current = ev.touches[0]?.clientX ?? null
+    // a drag along a player's seek bar belongs to the player
+    const onPlayer = ev.target instanceof Element && ev.target.closest('audio, video') !== null
+    touchX.current = onPlayer ? null : (ev.touches[0]?.clientX ?? null)
   }
   const onTouchEnd = (ev: TouchEvent) => {
     const startX = touchX.current
@@ -104,6 +106,7 @@ export function EventCard({
     onNav(activeIndex + (dx < 0 ? 1 : -1), 'card')
   }
 
+  const media = playableMedia(e.type, e.media)
   // Safari does not focus a clicked button; the dialog returns focus to it.
   const report = (action: OwnerAction) => (click: MouseEvent<HTMLButtonElement>) => {
     click.currentTarget.focus()
@@ -150,12 +153,13 @@ export function EventCard({
         <header className="card-head">
           <span className="type-badge" style={{ color: typeColor(e.type) }}>
             {typeLabel(e.type)}
+            {media && <span className="card-duration"> · {formatDuration(media.durationSec)}</span>}
           </span>
           <time className="card-time" dateTime={e.t}>
             {formatDayTime(e.t)}
           </time>
         </header>
-        <CardBody e={e} events={events} />
+        <CardBody e={e} events={events} onPlay={onHold} />
         {/* card-footer slot reserved for comments (PRD §14) */}
         <footer className="card-foot" />
       </article>

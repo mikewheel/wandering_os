@@ -30,6 +30,13 @@ Open work in priority order: sections first, then items within each section. Eac
    - pausing or ending the trip turns location tracking off (Settings shows "Streaming: Idle"), and the pause, resume and end markers carry a place;
    - a trip can be unpublished and republished from the phone and from the website;
    - a note that starts with `@bot` gets a reply in the Inbox tab.
+2. **Deploy what waited for the trip test** · Claude. Merged but not deployed:
+   - stays: deleting a location point inside a stay removes the stay;
+   - voice notes: the publisher copies each recording into a clean file and publishes its transcript. After the deploy, run `just publish --atlas` and republish "Maiden Voyage", the trip with the one voice note;
+   - the app's zone editor, installed with `just flash`.
+
+   Finished when `backend-deploy.yml` has run after the test, the production checks in pull requests 110 and 111 pass, and the zone editor is on the phone.
+3. **Check the zone editor on the phone** · You. Once it is installed, run the six checks in pull request 113: drawing a shape, decoys, the West End ring, a decoy that waits two minutes after its sync, and VoiceOver.
 
 ## Live pages
 
@@ -37,8 +44,7 @@ Open work in priority order: sections first, then items within each section. Eac
 
 ## The iPhone app
 
-1. **Polygon and decoy privacy zones in the app** · Claude. The API and the `manage-privacy-zones` skill handle them today.
-2. **Apple Watch workouts** · Claude. The server accepts a `workout` event and shows it on trip pages, and the app never sends one. The app imports the workouts the watch records during a trip, each as a card, with its GPS route added to the trip's line where the phone has no fixes of its own. Route points pass the same filters as the phone's fixes (trip span, pauses, privacy zones). Workouts outside a trip are skipped. Finished when the import is merged and the first `just flash` with HealthKit has run with you present: Xcode creates the app's own signing profile, and you allow Health access on the phone.
+1. **Apple Watch workouts** · Claude. The server accepts a `workout` event and shows it on trip pages, and the app never sends one. The app imports the workouts the watch records during a trip, each as a card, with its GPS route added to the trip's line where the phone has no fixes of its own. Route points pass the same filters as the phone's fixes (trip span, pauses, privacy zones). Workouts outside a trip are skipped. Finished when the import is merged and the first `just flash` with HealthKit has run with you present: Xcode creates the app's own signing profile, and you allow Health access on the phone.
 
 ## Backfill past places
 
@@ -47,16 +53,16 @@ Open work in priority order: sections first, then items within each section. Eac
 
 ## Editing trips
 
-1. **Remove a detected stay when the location points behind it are deleted** · Claude. Today the stay still shows where you were.
-2. **List hidden trips for the owner on the homepage** · Claude. After a trip ends, the app's Blog tab opens the homepage, which lists only published trips, so a hidden trip that has ended cannot be brought back from the phone. Finished when the homepage in owner mode lists hidden trips, each with Re-publish.
-3. **Edit and delete buttons in the website's owner mode** · Claude. Today they are in the app only.
-4. **Change the time or place of an event after posting** · Claude. Edits cover text only.
-5. **Delete a whole trip** · Claude. Today a trip can be unpublished, and its events deleted one at a time.
+1. **List hidden trips for the owner on the homepage** · Claude. After a trip ends, the app's Blog tab opens the homepage, which lists only published trips, so a hidden trip that has ended cannot be brought back from the phone. Finished when the homepage in owner mode lists hidden trips, each with Re-publish.
+2. **Edit and delete buttons in the website's owner mode** · Claude. Today they are in the app only.
+3. **Change the time or place of an event after posting** · Claude. Edits cover text only.
+4. **Delete a whole trip** · Claude. Today a trip can be unpublished, and its events deleted one at a time.
 
 ## Video and voice
 
 1. **Attachments over 4 MB** · Claude. The server takes files up to 250 MB (50 MB for photos) through an upload link, but the app still sends every file inline, so the API rejects any over 4 MB, which rules out most videos. Finished when the app sends files over 4 MB through the link and prepares videos as 720p H.264 clips of up to a minute.
-2. **Show videos and voice notes on the pages** · Claude. Videos are captured but never shown. Voice notes show their transcript without a player. Videos need attachments over 4 MB first.
+2. **Show videos on the pages** · Claude. Videos are captured but never shown: the publisher leaves them out. Needs attachments over 4 MB first. Finished when a video posted from the app plays on its trip page.
+3. **A failed media publish can delete a good copy** · Claude. `publishMedia` in services/publisher/src/assets.ts deletes the stored file after any failure, so a passing S3 error in one publisher can remove the copy that another publisher of the same version has just written, and the page links a missing file until the next publish. Finished when only a file the cleaner refused is deleted, with a test.
 
 ## Upkeep
 
@@ -117,6 +123,10 @@ Open work in priority order: sections first, then items within each section. Eac
 
 ## Done recently
 
+- 2026-12-22 · Trip pages play voice notes and videos that have a published file, and show a voice note's transcript
+- 2026-12-22 · Voice notes publish as a cleaned audio file with their transcript (merged; deploys after the real-trip test)
+- 2026-12-22 · The app's zone editor draws shapes of up to 100 points and sets decoys; the phone drops positions in a decoy zone until two minutes after the server has the zone (merged; installed after the real-trip test)
+- 2026-12-22 · Deleting a location point inside a stay removes the stay from the page and from MCP (merged; deploys after the real-trip test)
 - 2026-12-22 · The page of a hidden trip offers the owner Re-publish and shows the trip once it is back
 - 2026-12-22 · The app stops location tracking when a trip is paused or ended, gives pause, resume and end markers a place more often, and closes capture screens at once while offline
 - 2026-12-22 · A batch upload can carry attachments: each item names a file sent ahead through an upload link (`POST /v1/uploads`)

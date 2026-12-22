@@ -26,7 +26,7 @@ CloudFormation adds a random suffix to each log group name, so search by prefix.
 | `archiver` | `WosBusStack-ArchiverLogs` | `archived` |
 | `graph-writer` | `WosGraphStack-GraphWriterLogs` | `processed`, with `outcome` `graphed`, `duplicate`, or `ignored` for an event that was deleted |
 | `live-publisher` | `WosWebStack-LivePublisherLogs` | `regenerated`, `debounced`, `hidden`, `rebuild left pending`, `flush failed`. `trigger` is `kafka` for a rebuild started by events and `schedule` for one started by the one-minute schedule |
-| `publisher` | `WosWebStack-PublisherLogs` | `asset publish failed` |
+| `publisher` | `WosWebStack-PublisherLogs` | `published`, `asset publish failed`, `media publish failed`, `stale media removed`. The live-publisher writes the same lines to its own log group |
 | `responder` | `WosBotStack-ResponderLogs` | `anthropic sign-in confirmed` or `anthropic sign-in failed` from the sign-in check, and `anthropic sign-in failed` from a job that failed on the sign-in; `job processed`, with `outcome` `replied`, `interviewed`, `no_gaps`, `capped` or `skipped_…` |
 | `mcp` | `WosMcpStack-McpLogs` | `mcp request`, `tool failed`, `query_graph rejected` |
 | Flink | `WosFlinkStack-MsfLogs` | Framework messages: job lifecycle, checkpoints, connector errors |
@@ -253,6 +253,7 @@ aws lambda invoke --function-name "$FN" --cli-binary-format raw-in-base64-out \
 
 2. Look for connector errors in `WosFlinkStack-MsfLogs`.
 3. With the application stopped, run `just live-smoke`. It starts the application, checks it for restarts and stops it.
+4. A stay also goes when an event with coordinates captured during it is deleted. The deleted event's ledger row, `pk=REV#<tripId>`, `sk=<eventId>`, then holds its capture time as `fixT`. The graph-writer logs each removal as `stays removed`, with the ids of the stays (`stayIds`), the event that removed them (`eventId`) and the matching `fixT`, and logs a stay that arrives after the delete as `processed` with `outcome: ignored`.
 
 ### A deploy passed but the pipeline is broken
 

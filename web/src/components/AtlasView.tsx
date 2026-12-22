@@ -17,9 +17,12 @@ import {
 } from '../lib/atlas'
 import { OSM_RASTER_STYLE, basemapNameOf, flattenBuildings, styleOf } from '../lib/basemap'
 import { typeColor, typeLabel } from '../lib/colors'
-import { formatDateRange, formatDayTime } from '../lib/format'
+import { formatDateRange, formatDayTime, formatDuration } from '../lib/format'
+import { assetUrl, mediaLabel, playableMedia, playerSource } from '../lib/media'
 import { isMousePointer, prefersDirectTap } from '../lib/pointer'
+import type { Media } from '../types'
 import { BasemapSwitcher } from './BasemapSwitcher'
+import { MediaPlayer } from './MediaPlayer'
 
 const POLL_MS = 30_000
 
@@ -77,12 +80,41 @@ function addAtlasLayers(map: MLMap, trips: AtlasTripEntry[]): void {
   })
 }
 
+/** The popup's player: the attributes of `MediaPlayer`, set through the DOM like the rest of the popup. */
+function strayPlayer(stray: AtlasStrayEntry, media: Media, assetBase: string): HTMLMediaElement {
+  const poster = stray.thumb ? assetUrl(assetBase, stray.thumb) : null
+  const { src, preload } = playerSource(
+    { ...media, src: assetUrl(assetBase, media.src) },
+    { poster: poster !== null, eager: true },
+  )
+  let player: HTMLMediaElement
+  if (media.kind === 'video') {
+    const video = document.createElement('video')
+    video.setAttribute('playsinline', '')
+    video.width = media.w
+    video.height = media.h
+    if (poster) video.poster = poster
+    player = video
+  } else {
+    player = document.createElement('audio')
+  }
+  player.className = 'media-player atlas-popup-media'
+  player.controls = true
+  player.preload = preload
+  player.src = src
+  player.setAttribute('aria-label', mediaLabel(media.kind, stray.text, stray.t))
+  return player
+}
+
 /** Popup body built with textContent only — stray text can never inject markup. */
-function strayPopupContent(stray: AtlasStrayEntry, assetBase: string): HTMLElement {
+export function strayPopupContent(stray: AtlasStrayEntry, assetBase: string): HTMLElement {
   const root = document.createElement('div')
   root.className = 'atlas-popup-body'
   root.dataset.eventId = stray.eventId
-  if (stray.thumb) {
+  const media = playableMedia(stray.type, stray.media)
+  if (media) {
+    root.appendChild(strayPlayer(stray, media, assetBase))
+  } else if (stray.thumb) {
     const img = document.createElement('img')
     img.src = `${assetBase}${stray.thumb}`
     img.alt = stray.text ?? typeLabel(stray.type)
@@ -363,6 +395,7 @@ export function AtlasView({ config }: { config: ViewerConfig }) {
   }
 
   const { atlas, source } = loaded
+  const assetBase = atlasAssetBase(source, import.meta.env.BASE_URL)
   const colorOf = (tripId: string) =>
     tripStrokeColor(atlas.trips.findIndex((t) => t.id === tripId))
 
@@ -457,6 +490,7 @@ export function AtlasView({ config }: { config: ViewerConfig }) {
             )}
             <ul className="atlas-list">
               {straysNewestFirst.map((stray) => {
+                const media = playableMedia(stray.type, stray.media)
                 const body = (
                   <>
                     <span
@@ -468,7 +502,8 @@ export function AtlasView({ config }: { config: ViewerConfig }) {
                         {stray.text ?? typeLabel(stray.type)}
                       </span>
                       <span className="atlas-row-facts">
-                        {typeLabel(stray.type)} · {formatDayTime(stray.t)}
+                        {typeLabel(stray.type)}
+                        {media && ` · ${formatDuration(media.durationSec)}`} · {formatDayTime(stray.t)}
                         {!stray.coords && ' · no location'}
                       </span>
                     </span>
@@ -489,6 +524,15 @@ export function AtlasView({ config }: { config: ViewerConfig }) {
                       <div className="atlas-stray-row atlas-stray-row-static" data-type={stray.type}>
                         {body}
                       </div>
+                    )}
+                    {media && (
+                      <MediaPlayer
+                        media={{ ...media, src: assetUrl(assetBase, media.src) }}
+                        label={mediaLabel(media.kind, stray.text, stray.t)}
+                        poster={stray.thumb ? assetUrl(assetBase, stray.thumb) : null}
+                        eager={false}
+                        className="media-player atlas-stray-media"
+                      />
                     )}
                   </li>
                 )

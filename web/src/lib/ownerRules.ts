@@ -21,6 +21,7 @@ const RULES: Record<EvType, OwnerRule> = {
   note: { edit: { button: 'Edit note', field: 'Note' }, deletes: 'note' },
   photo: { edit: { button: 'Edit caption', field: 'Caption' }, deletes: 'photo' },
   audio: { edit: { button: 'Edit caption', field: 'Caption' }, deletes: 'voice note' },
+  video: { edit: { button: 'Edit caption', field: 'Caption' }, deletes: 'video' },
   workout: { edit: { button: 'Edit text', field: 'Text' }, deletes: 'workout' },
   trip_summary: { edit: { button: 'Edit summary', field: 'Summary' }, deletes: 'summary' },
   // Its text is the trip's name, which cannot be empty. A trip keeps its start.

@@ -12,6 +12,8 @@ export default defineConfig({
         lines: 80,
         // PRD §15: 100% branch coverage on the zone/device-metadata scrub
         'src/scrub.ts': { branches: 100 },
+        // and on the cleaner that removes metadata from voice notes and videos
+        'src/media.ts': { branches: 100 },
       },
     },
   },
