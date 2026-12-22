@@ -83,6 +83,20 @@ const claimedEventId = (payload: unknown): string | undefined => {
   return typeof id === 'string' && UUID_RE.test(id.trim()) ? id.trim().toLowerCase() : undefined
 }
 
+/** The event ids in the `events` or `event` part, for a request refused before the part is read. */
+const claimedEventIds = (fields: Record<string, string | undefined>): string[] => {
+  const part = fields.events ?? fields.event
+  if (part === undefined) return []
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(part)
+  } catch {
+    return []
+  }
+  const items = Array.isArray(parsed) ? parsed : [parsed]
+  return items.map(claimedEventId).filter((id) => id !== undefined)
+}
+
 /** What the `accepted` line says about one event: its ids and what happened, never its content. */
 const acceptedFields = (stored: { envelope: Envelope; duplicate: boolean; mustProduce: boolean }) => {
   const { eventId, type, tripId, seq, meta } = stored.envelope
@@ -357,6 +371,7 @@ export function createProduceHandler(deps: ProduceDeps) {
         MAX_ATTACHMENT_BYTES,
       )
       if (file?.truncated) {
+        eventIds = claimedEventIds(fields)
         return rejected(
           413,
           'attachment exceeds the 4 MB cap for inline uploads — send larger files through ' +
@@ -366,6 +381,7 @@ export function createProduceHandler(deps: ProduceDeps) {
 
       if (fields.events !== undefined) {
         if (file) {
+          eventIds = claimedEventIds(fields)
           return rejected(
             400,
             'batch `events` posts cannot carry file parts — upload through /v1/uploads and ' +

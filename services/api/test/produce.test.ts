@@ -1362,7 +1362,30 @@ describe('log lines and the request id (docs/OBSERVABILITY.md)', () => {
     expect(lines.filter((line) => line.msg === 'rejected')).toMatchObject([
       { level: 'warn', status: 400, reason: 'events part is not valid JSON', requestId: REQUEST_ID },
       { level: 'warn', status: 409, eventIds: [item(1).eventId], requestId: REQUEST_ID },
-      { level: 'warn', status: 413, requestId: REQUEST_ID },
+      { level: 'warn', status: 413, eventIds: [item(2).eventId], requestId: REQUEST_ID },
+    ])
+  })
+
+  it('names the events of a batch it refuses for carrying a file part', async () => {
+    const { lines, log } = capture()
+    const result = await createProduceHandler({ ...makeDeps().deps, log })(
+      traced(
+        multipartBody(boundary, [
+          { name: 'events', data: JSON.stringify([item(1), item(2)]) },
+          { name: 'attachment', data: Buffer.alloc(64), filename: 'p.jpg', contentType: 'image/jpeg' },
+        ]),
+      ),
+    )
+
+    expect(result.statusCode).toBe(400)
+    expect(lines).toMatchObject([
+      {
+        level: 'warn',
+        msg: 'rejected',
+        status: 400,
+        eventIds: [item(1).eventId, item(2).eventId],
+        requestId: REQUEST_ID,
+      },
     ])
   })
 
