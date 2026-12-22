@@ -220,6 +220,47 @@ describe('OwnerGear: panel', () => {
   })
 })
 
+describe('OwnerGear: keyboard', () => {
+  const gear = () => screen.getByRole('button', { name: /^Owner mode/ })
+
+  it('closes the panel on Escape and gives focus back to the gear', () => {
+    openGear()
+    const field = screen.getByLabelText('Owner token')
+    field.focus()
+    fireEvent.keyDown(field, { key: 'Escape' })
+
+    expect(screen.queryByLabelText('Owner token')).toBeNull()
+    expect(document.activeElement).toBe(gear())
+  })
+
+  it('leaves Escape in the Unpublish dialog to the dialog', () => {
+    openGear()
+    fireEvent.click(unpublishButton())
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    expect(screen.getByLabelText('Owner token')).toBeTruthy()
+    expect(document.activeElement).toBe(unpublishButton())
+  })
+
+  it('gives focus back to the gear after Save', () => {
+    openGear(null)
+    fireEvent.change(screen.getByLabelText('Owner token'), { target: { value: 'tok-1' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    expect(screen.queryByLabelText('Owner token')).toBeNull()
+    expect(document.activeElement).toBe(gear())
+  })
+
+  it('gives focus back to the gear after Sign out', () => {
+    openGear()
+    fireEvent.click(screen.getByRole('button', { name: 'Sign out' }))
+
+    expect(screen.queryByLabelText('Owner token')).toBeNull()
+    expect(document.activeElement).toBe(gear())
+  })
+})
+
 describe('OwnerGear: hint', () => {
   it('says what the token unlocks on a trip page', () => {
     openGear(null)

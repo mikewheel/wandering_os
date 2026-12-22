@@ -166,10 +166,17 @@ export function OwnerGear({
 }) {
   const [open, setOpen] = useState(false)
   const [draft, setDraft] = useState('')
+  const gearRef = useRef<HTMLButtonElement>(null)
+  // The control that had focus leaves with the panel; focus goes back to the gear.
+  const close = () => {
+    setOpen(false)
+    gearRef.current?.focus()
+  }
 
   return (
     <div className="owner-gear">
       <button
+        ref={gearRef}
         type="button"
         className="gear-btn"
         aria-label={token ? 'Owner mode (on)' : 'Owner mode'}
@@ -180,7 +187,14 @@ export function OwnerGear({
         ⚙{token && <span className="gear-dot" aria-hidden="true" />}
       </button>
       {open && (
-        <div className="owner-panel">
+        <div
+          className="owner-panel"
+          onKeyDown={(e) => {
+            // React also delivers the keys of a dialog opened from the panel
+            // here; Escape in the dialog closes only the dialog.
+            if (e.key === 'Escape' && e.currentTarget.contains(e.target as Node)) close()
+          }}
+        >
           <form
             className="owner-token-form"
             onSubmit={(e: FormEvent) => {
@@ -188,7 +202,7 @@ export function OwnerGear({
               const t = draft.trim()
               onToken(t === '' ? null : t)
               setDraft('')
-              setOpen(false)
+              close()
             }}
           >
             <label htmlFor="owner-token">Owner token</label>
@@ -207,7 +221,7 @@ export function OwnerGear({
                   type="button"
                   onClick={() => {
                     onToken(null)
-                    setOpen(false)
+                    close()
                   }}
                 >
                   Sign out

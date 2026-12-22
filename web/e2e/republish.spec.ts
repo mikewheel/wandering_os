@@ -141,9 +141,16 @@ test('a hidden trip: an owner pastes the token in the gear and re-publishes, all
   await page.keyboard.press('Enter')
   const field = page.getByLabel('Owner token')
   await tabTo(page, field)
+  // Escape closes the panel, and focus goes back to the gear.
+  await page.keyboard.press('Escape')
+  await expect(field).toHaveCount(0)
+  await expect(gear).toBeFocused()
+  await page.keyboard.press('Enter')
+  await tabTo(page, field)
   await page.keyboard.type('owner-secret')
   await page.keyboard.press('Enter')
   await expect(field).toHaveCount(0)
+  await expect(gear).toBeFocused()
 
   const republish = page.getByRole('button', { name: 'Re-publish' })
   await tabTo(page, republish)
