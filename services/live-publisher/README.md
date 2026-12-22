@@ -75,6 +75,8 @@ Every write to a marker adds one to its `rev` field. A tick's claim and the mark
 | The claim | `rev` is the value the tick read | Another writer changed the row first, and the tick skips the page |
 | The marker write that ends a rebuild, on a tick or a batch | `rev` is the value the rebuild started from | The page is marked pending again and the log says `rebuild left pending`. A tick gives up its claim in the same write, and the next tick after the window rebuilds the page |
 
+A batch rebuilds without claiming the page, so a tick that finds the page pending can run the same rebuild alongside it. This costs most at the `trip_end` of a held trip whose last fixes were debounced: the batch and the tick both encode every photo of the trip, one of their marker writes is lost, and the next tick rebuilds the trip a third time.
+
 ### Failed rebuilds
 
 A rebuild that throws on a tick is logged as `flush failed`, and the tick goes on to the next page. The page keeps its claim, so the next attempt waits until `retryAt`.
