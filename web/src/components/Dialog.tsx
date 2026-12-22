@@ -29,7 +29,7 @@ export interface DialogProps {
 const openPanels: HTMLElement[] = []
 
 /** The inline styles of `<html>` from before the first open dialog locked the page. */
-let unlockedPage: { overflow: string; gutter: string } | null = null
+let unlockedPage: { overflow: string; gutter: string; overscroll: string } | null = null
 
 /**
  * Registers an open dialog and returns the function that unregisters it.
@@ -58,11 +58,17 @@ function lockPage(): void {
   unlockedPage = {
     overflow: root.style.overflow,
     gutter: root.style.getPropertyValue('scrollbar-gutter'),
+    overscroll: root.style.getPropertyValue('overscroll-behavior'),
   }
   // A scrollbar that takes up width keeps its space, so the page does not
   // shift sideways when the scrollbar goes.
   if (window.innerWidth > root.clientWidth) root.style.setProperty('scrollbar-gutter', 'stable')
   root.style.overflow = 'hidden'
+  // While the page is pinch-zoomed, WebKit lets the web view scroll despite
+  // overflow: hidden, and a pull at the top would reach the app's
+  // pull-to-refresh. WebKit takes the root's overscroll-behavior for the
+  // bounce of that scroll view.
+  root.style.setProperty('overscroll-behavior', 'none')
 }
 
 function unlockPage(): void {
@@ -70,6 +76,7 @@ function unlockPage(): void {
   const root = document.documentElement
   root.style.overflow = unlockedPage.overflow
   root.style.setProperty('scrollbar-gutter', unlockedPage.gutter)
+  root.style.setProperty('overscroll-behavior', unlockedPage.overscroll)
   unlockedPage = null
 }
 
@@ -85,7 +92,7 @@ function unlockPage(): void {
  * - Escape calls `onClose`, unless `busy` is set.
  * - A dialog can open another, such as a confirmation over a form. Tab and
  *   Escape act on the one that opened last.
- * - The page behind does not scroll while any dialog is open.
+ * - The page behind does not scroll or bounce while any dialog is open.
  * - While `busy` disables the focused control, focus waits on the panel, so
  *   key presses keep reaching the dialog, and returns to the control after.
  * - The backdrop is a child of `<body>`, outside any form or card that opened

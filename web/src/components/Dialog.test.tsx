@@ -481,18 +481,32 @@ describe('Dialog opened from another dialog', () => {
 
   it('restores the page when both dialogs close in the same update', () => {
     root.style.overflow = 'clip'
+    root.style.setProperty('overscroll-behavior', 'contain')
     const { edit, confirm } = openNested()
 
     fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
     expect(confirm()).toBeNull()
     expect(edit()).toBeNull()
     expect(root.style.overflow).toBe('clip')
+    expect(root.style.getPropertyValue('overscroll-behavior')).toBe('contain')
     expect(root.style.getPropertyValue('scrollbar-gutter')).toBe('')
   })
 })
 
 describe('Dialog and the page behind it', () => {
   const root = document.documentElement
+
+  it('turns off overscroll on the page while it is open, and restores the old value', () => {
+    // WebKit takes the root's overscroll-behavior for the bounce of the web
+    // view's scroll view. While the page is pinch-zoomed the view scrolls
+    // despite overflow: hidden, and a pull at the top would otherwise reach
+    // the app's pull-to-refresh.
+    root.style.setProperty('overscroll-behavior', 'contain')
+    openDialog()
+    expect(root.style.getPropertyValue('overscroll-behavior')).toBe('none')
+    fireEvent.click(cancel())
+    expect(root.style.getPropertyValue('overscroll-behavior')).toBe('contain')
+  })
 
   it('locks the page once and restores it once under StrictMode, which runs each effect twice', () => {
     root.style.overflow = 'clip'
@@ -503,7 +517,9 @@ describe('Dialog and the page behind it', () => {
     )
     fireEvent.click(screen.getByRole('button', { name: 'Open' }))
     expect(root.style.overflow).toBe('hidden')
+    expect(root.style.getPropertyValue('overscroll-behavior')).toBe('none')
     fireEvent.click(cancel())
     expect(root.style.overflow).toBe('clip')
+    expect(root.style.getPropertyValue('overscroll-behavior')).toBe('')
   })
 })
