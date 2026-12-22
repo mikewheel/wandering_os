@@ -673,6 +673,45 @@ describe('WosMcpStack / WosBotStack / WosWebStack / WosFlinkStack (PRD §5.1)', 
     expect(allowedOnIndex).toContain('dynamodb:Query')
   })
 
+  it('web stack: rebuilds that fail in three of twelve five-minute periods raise an alarm', () => {
+    const web = templates.web!
+    const livePublisher = Object.values(web.findResources('AWS::Lambda::Function')).find(
+      (fn) => fn.Properties.Environment?.Variables?.WOS_DEBOUNCE_SEC !== undefined,
+    )!
+    const logGroup = livePublisher.Properties.LoggingConfig.LogGroup
+
+    // a page whose rebuild threw, or a run that used its five minutes
+    web.resourceCountIs('AWS::Logs::MetricFilter', 1)
+    web.hasResourceProperties('AWS::Logs::MetricFilter', {
+      LogGroupName: logGroup,
+      FilterPattern: '?"flush failed" ?"Task timed out"',
+      MetricTransformations: [
+        { MetricNamespace: 'Wos/LivePublisher', MetricName: 'RebuildFailures', MetricValue: '1' },
+      ],
+    })
+    // no default value: a period without a failure has no data point
+    const [filter] = Object.values(web.findResources('AWS::Logs::MetricFilter'))
+    expect(filter!.Properties.MetricTransformations[0]).not.toHaveProperty('DefaultValue')
+
+    // A failure the next attempt repairs fills one period. A page that keeps
+    // failing is attempted again after about 5 and 11 minutes, which fills three.
+    const alarms = Object.values(web.findResources('AWS::CloudWatch::Alarm')).filter(
+      (alarm) => alarm.Properties.MetricName === 'RebuildFailures',
+    )
+    expect(alarms).toHaveLength(1)
+    expect(alarms[0]!.Properties).toMatchObject({
+      Namespace: 'Wos/LivePublisher',
+      Statistic: 'Sum',
+      Period: 300,
+      Threshold: 1,
+      ComparisonOperator: 'GreaterThanOrEqualToThreshold',
+      EvaluationPeriods: 12,
+      DatapointsToAlarm: 3,
+      TreatMissingData: 'notBreaching',
+    })
+    expect(JSON.stringify(alarms[0]!.Properties.AlarmActions)).toContain('CostAlerts')
+  })
+
   it('trips/index.json rides the mutable 30 s class, ordered before immutable trips/*', () => {
     const dist = Object.values(templates.web!.findResources('AWS::CloudFront::Distribution'))[0]!
     const behaviors = dist.Properties.DistributionConfig.CacheBehaviors as {

@@ -17,6 +17,8 @@ Serves `https://travel.michaelwheeler.ai`: the web viewer, the published trip fi
 | `LivePublisherFn` | Lambda, 1536 MB, 5 min | Updates pages as events arrive. Five minutes covers the `trip_end` run of a trip held until it ends, which encodes all of its photos |
 | `PendingRebuildSchedule` | EventBridge rule, every minute | Invokes `LivePublisherFn` with `{"wos":"flush-pending"}` to rebuild pages its debounce left pending |
 | `OffsetLagAlarm` | CloudWatch | Live-publisher lag above 1000 for 30 minutes |
+| `RebuildFailureFilter` | CloudWatch Logs metric filter | Counts the live-publisher's `flush failed` and `Task timed out` lines as the metric `Wos/LivePublisher` `RebuildFailures` |
+| `RebuildFailureAlarm` | CloudWatch | A failure in 3 of the last 12 five-minute periods. See [Failed rebuilds](#failed-rebuilds) |
 
 ## What is in the bucket
 
@@ -58,7 +60,9 @@ CloudFront adds the `x-origin-verify` header to `/mcp` requests. It cannot read 
 
 ## WAF
 
-One rule, `mcp-rate-per-ip`, blocks an IP that sends more than 300 requests in 5 minutes to paths starting with `/mcp`. Other paths have no limit. Metrics are `wos-web` for the ACL and `wos-mcp-rate` for the rule.
+One rule, `mcp-rate-per-ip`, blocks an IP that sends more than 300 requests in 5 minutes to paths starting with `/mcp`. Other paths have no limit.
+
+In the `AWS/WAFV2` metrics, the `WebACL` dimension is the name CloudFormation gives the ACL, `WebAcl-` and a suffix. The `Rule` dimension is `wos-web` for requests the default action allows, `wos-mcp-rate` for the rule, and `ALL` for both. The stack exposes the name as `webAclName`, taken from the first part of the ACL's `Ref`, `name|id|scope`.
 
 ## Publishers
 
@@ -81,6 +85,18 @@ A batch that arrives within 45 seconds of a page's last rebuild marks the page p
 | Maximum event age, in both places | 1 minute | A run that could not start within a minute is dropped |
 
 The Kafka trigger invokes the function synchronously, so these settings leave its retries and its dead-letter queue as they are. A run with nothing pending makes one query on the ledger index `gsi1`. The schedule costs about $0.15 a month.
+
+### Failed rebuilds
+
+A tick that cannot rebuild a page logs `flush failed` and attempts the page again after about 5, 11, 23 and 47 minutes, then at doubling intervals up to six hours. A run that uses its five minutes, whether a tick or a Kafka batch, ends in Lambda's `Task timed out` line. `RebuildFailureFilter` counts both lines, and `RebuildFailureAlarm` emails through `CostAlerts`.
+
+| Setting | Value | Reason |
+| --- | --- | --- |
+| Statistic and period | Sum over 5 minutes | The attempts of a failing page, and the runs of a batch that times out, come about 5 minutes or more apart, so each lands in its own period |
+| Threshold | 1 or more failures in 3 of the last 12 periods | One failure that the next attempt repairs, or many pages failing in one tick, fills one period and sends nothing. A page that keeps failing fills three periods about 15 minutes after its first failure, and so does a Kafka batch that keeps timing out |
+| Missing data | Not breaching | The filter has no default value, so a period without failures has no data |
+
+The alarm returns to OK about an hour after the failures become sparse, which happens while a failing page's attempts are hours apart. The page's ledger marker shows whether it is still pending. A Kafka batch that keeps failing also reaches `wos-events-dlt` after 10 retries, where `DltDepthAlarm` reports it.
 
 ## Configuration
 
