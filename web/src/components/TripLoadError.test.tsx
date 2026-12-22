@@ -407,6 +407,9 @@ describe('TripLoadError for the owner, with an API base', () => {
 })
 
 describe('TripLoadError: what the API says about the trip', () => {
+  const HELD_TRIP = { ...HIDDEN_TRIP, name: 'Lisbon', endedAt: null, status: 'live', withheld: 'held' }
+  const publishDialog = (name: string) => screen.getByRole('alertdialog', { name: `Publish ${name} now?` })
+
   it('asks the API for the trip with the owner token, past the browser cache', async () => {
     await renderOwnerScreen()
 
@@ -417,9 +420,41 @@ describe('TripLoadError: what the API says about the trip', () => {
     expect((init.headers as Record<string, string>).Authorization).toBe('Bearer owner-secret')
   })
 
-  it('offers Delete trip… for a trip that has ended', async () => {
+  it('re-publishes a hidden trip that has ended with one press, and offers Delete trip…', async () => {
     await renderOwnerScreen()
     expect(buttonNames()).toEqual(['⚙', 'Re-publish', 'Delete trip…'])
+
+    await press(republish())
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    expect(publishCalls()).toHaveLength(1)
+  })
+
+  it('asks before Re-publish of a held trip, naming it, and Cancel sends nothing', async () => {
+    tripLookup.mockImplementation(tripAnswer(HELD_TRIP))
+    await renderOwnerScreen()
+    fireEvent.click(republish())
+
+    expect(publishDialog('Lisbon').textContent).toContain('It will show on the site while it is live.')
+    fireEvent.click(within(publishDialog('Lisbon')).getByRole('button', { name: 'Cancel' }))
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(waitStatus().textContent).toBe('')
+    await advance(10 * 60_000)
+    expect(reload).not.toHaveBeenCalled()
+  })
+
+  it('publishes a held trip once the owner confirms, then looks for it', async () => {
+    tripLookup.mockImplementation(tripAnswer(HELD_TRIP))
+    await renderOwnerScreen()
+    fireEvent.click(republish())
+    await act(async () => fireEvent.click(within(publishDialog('Lisbon')).getByRole('button', { name: 'Publish now' })))
+    pressedAt = Date.now()
+
+    expect(publishCalls()).toHaveLength(1)
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    expect(waitStatus().textContent).toBe(WAITING)
+    await runLooks(1)
+    expect(reload).toHaveBeenCalledTimes(1)
   })
 
   it.each([
@@ -427,10 +462,14 @@ describe('TripLoadError: what the API says about the trip', () => {
     ['failed', async () => new Response('{"error":"internal error"}', { status: 500 })],
     ['could not be sent', async () => Promise.reject(new TypeError('Failed to fetch'))],
     ['is not a trip', async () => new Response('{"tripId":"sf-jul-2026"}', { status: 200 })],
-  ])('offers no Delete while the answer %s', async (_case, answer) => {
+  ])('asks before Re-publish while the answer %s, and offers no Delete', async (_case, answer) => {
     tripLookup.mockImplementation(answer)
     await renderOwnerScreen()
     expect(buttonNames()).toEqual(['⚙', 'Re-publish'])
+
+    fireEvent.click(republish())
+    expect(screen.getByRole('alertdialog', { name: 'Publish this trip now?' })).toBeTruthy()
+    expect(fetchMock).not.toHaveBeenCalled()
   })
 
   it('says to end a trip that is still live on the phone before deleting it', async () => {

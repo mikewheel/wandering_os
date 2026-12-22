@@ -455,6 +455,15 @@ export async function requestTrips(opts: RequestTripsOptions): Promise<OwnerTrip
 export const tripHasEnded = (trip: OwnerTrip): boolean => trip.status === 'archived' && trip.withheld !== 'held'
 
 /**
+ * Whether Re-publish asks first, because it may put the trip on the site
+ * while it is live: true unless the trip is hidden and has ended. The API
+ * reads a trip that is both hidden and held as hidden, and a trip without an
+ * answer (undefined, or null for a failed one) may be held.
+ */
+export const publishNeedsConfirm = (trip: OwnerTrip | null | undefined): boolean =>
+  !(trip?.withheld === 'hidden' && tripHasEnded(trip))
+
+/**
  * One trip as `GET /v1/trips/<id>` gives it, past the browser cache. A refusal
  * rejects with an `OwnerRequestError` that carries its status: 404 for a trip
  * the ledger does not have, 410 for a deleted one.

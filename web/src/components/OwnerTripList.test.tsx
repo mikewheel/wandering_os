@@ -371,6 +371,49 @@ describe('OwnerTripList', () => {
   })
 })
 
+describe('OwnerTripList: a held trip', () => {
+  const publishDialog = (name: string) => screen.getByRole('alertdialog', { name: `Publish ${name} now?` })
+
+  it('asks before Re-publish, and Cancel sends nothing', async () => {
+    await renderList()
+    fireEvent.click(republishButton('Lisbon'))
+
+    expect(publishDialog('Lisbon').textContent).toContain('It will show on the site while it is live.')
+    fireEvent.click(within(publishDialog('Lisbon')).getByRole('button', { name: 'Cancel' }))
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    expect(publishCalls()).toEqual([])
+    expect(within(rowOf('Lisbon')).getByRole('status').textContent).toBe('')
+    expect(document.activeElement).toBe(republishButton('Lisbon'))
+  })
+
+  it('publishes once the owner confirms, and says the trip is being published', async () => {
+    await renderList()
+    fireEvent.click(republishButton('Lisbon'))
+    await act(async () => fireEvent.click(within(publishDialog('Lisbon')).getByRole('button', { name: 'Publish now' })))
+
+    expect(publishCalls().map(([url]) => url)).toEqual([`${API}/v1/trips/lisbon-dec-2026/publish`])
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    expect(within(rowOf('Lisbon')).getByRole('status').textContent).toBe(ACCEPTED)
+  })
+
+  it('asks before Re-publish of a hidden trip that is still live, which can be held as well', async () => {
+    listAnswer = { trips: [{ ...HIDDEN, status: 'live', endedAt: null }] }
+    await renderList()
+    fireEvent.click(republishButton('SF · Jul 2026'))
+
+    expect(publishDialog('SF · Jul 2026')).toBeTruthy()
+    expect(publishCalls()).toEqual([])
+    expect(within(rowOf('SF · Jul 2026')).queryByRole('button', { name: 'Delete…' })).toBeNull()
+  })
+
+  it('re-publishes a hidden trip that has ended with one press', async () => {
+    await renderList()
+    await republish('SF · Jul 2026')
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    expect(publishCalls()).toHaveLength(1)
+  })
+})
+
 describe('OwnerTripList: Delete…', () => {
   const deleteDialog = () => screen.getByRole('alertdialog', { name: 'Delete SF · Jul 2026?' })
   const heading = () => within(section()).getByRole('heading', { name: 'Hidden and held trips' })

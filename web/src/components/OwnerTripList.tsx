@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import { formatDateRange } from '../lib/format'
-import { OwnerRequestError, requestTrips, tripHasEnded, type OwnerTrip } from '../lib/owner'
+import { OwnerRequestError, publishNeedsConfirm, requestTrips, tripHasEnded, type OwnerTrip } from '../lib/owner'
 import { TripAdminActions } from './OwnerMode'
 
 /** How often the list is asked for again while it polls, as the atlas does. */
@@ -56,6 +56,10 @@ function noLongerWithheld(before: readonly OwnerTrip[], after: readonly OwnerTri
  *   trip. The note stays until an answer to a request sent after the
  *   acceptance. A refused Re-publish shows the API's error in the row until
  *   the next press.
+ * - Re-publish of a trip that may be held until it ends asks first, because
+ *   the trip then shows on the site while it is live. Only a hidden trip that
+ *   has ended publishes with one press: the API reads a trip that is both
+ *   hidden and held as hidden.
  * - A hidden trip that has ended also offers Delete…. Once the API accepts
  *   the `trip_delete`, the row leaves at once, and later answers that still
  *   list the trip do not bring it back.
@@ -208,6 +212,7 @@ export function OwnerTripList({ apiBase, token, poll = false }: OwnerTripListPro
                     // Held trips have not ended; a list row says nothing about ending one.
                     ended={trip.withheld === 'hidden' && tripHasEnded(trip) ? true : undefined}
                     deleteLabel="Delete…"
+                    confirmPublish={publishNeedsConfirm(trip)}
                     onPublish={onPublish(trip.tripId)}
                     onDeleted={onDeleted(trip)}
                     describedBy={nameId}

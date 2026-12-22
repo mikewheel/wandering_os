@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { requestTrip, tripHasEnded, type OwnerTrip } from '../lib/owner'
+import { publishNeedsConfirm, requestTrip, tripHasEnded, type OwnerTrip } from '../lib/owner'
 import { REPUBLISH_GIVE_UP_MS, REPUBLISH_LOOK_TIMES_MS, REPUBLISH_WAIT_MS } from '../lib/republish'
 import { loadOwnerToken, OwnerGear, storeOwnerToken, TripAdminActions } from './OwnerMode'
 
@@ -39,9 +39,12 @@ export interface TripLoadErrorProps {
  *   publisher run twice. Re-publish stays, to send the publish again. A
  *   refused Re-publish shows the API's error in the status line until the
  *   next press, or until the wait from an earlier accepted Re-publish ends.
- * - The owner's screen asks `GET /v1/trips/<id>` about the trip. A trip
- *   that has ended gets Delete trip…; one still live gets a line saying to
- *   end it on the phone first. After a delete the screen says so in place of
+ * - The owner's screen asks `GET /v1/trips/<id>` about the trip. Re-publish
+ *   asks first unless the answer says the trip is hidden and has ended:
+ *   publishing a held trip puts it on the site while it is live, and while
+ *   the answer is out or has failed the trip may be held. A trip that has
+ *   ended also gets Delete trip…; one still live gets a line saying to end
+ *   it on the phone first. After a delete the screen says so in place of
  *   Re-publish, and stops looking for the trip.
  *
  * The screen reads the same for a hidden trip as for one that does not
@@ -178,6 +181,7 @@ function OwnerRepublish({ tripId, apiBase, token, reload }: OwnerRepublishProps)
         token={token}
         offerUnpublish={false}
         ended={trip ? tripHasEnded(trip) : undefined}
+        confirmPublish={publishNeedsConfirm(trip)}
         onPublish={onPublish}
         onDeleted={onDeleted}
       />

@@ -10,6 +10,7 @@ import {
   OwnerRequestError,
   postEvent,
   postInsert,
+  publishNeedsConfirm,
   requestEvent,
   requestPublish,
   requestTrip,
@@ -828,6 +829,17 @@ describe('what the owner may do with a trip of the list', () => {
     expect(tripHasEnded(trip({ withheld: 'held' }))).toBe(false)
     // an imported trip is archived from its start; a hold still keeps it
     expect(tripHasEnded(trip({ status: 'archived', withheld: 'held' }))).toBe(false)
+  })
+
+  it('asks before a Re-publish unless the trip is hidden and has ended', () => {
+    expect(publishNeedsConfirm(trip({ ...ENDED, withheld: 'hidden' }))).toBe(false)
+    expect(publishNeedsConfirm(trip({ withheld: 'held' }))).toBe(true)
+    // the API reads a trip that is both hidden and held as hidden
+    expect(publishNeedsConfirm(trip({ withheld: 'hidden' }))).toBe(true)
+    expect(publishNeedsConfirm(trip({ withheld: null }))).toBe(true)
+    // no answer, or a failed one
+    expect(publishNeedsConfirm(undefined)).toBe(true)
+    expect(publishNeedsConfirm(null)).toBe(true)
   })
 })
 

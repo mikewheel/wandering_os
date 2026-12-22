@@ -52,6 +52,8 @@ export interface TripAdminActionsProps {
   ended?: boolean
   /** The Delete button's text. Defaults to "Delete trip…". */
   deleteLabel?: string
+  /** Re-publish asks first, because it may put the trip on the site while it is live. */
+  confirmPublish?: boolean
   /**
    * Gets each Re-publish request as it is sent. The page shows how the
    * request went, and the actions show no note for it.
@@ -76,6 +78,8 @@ const DELETED_NOTE = "Deleted. The trip's page and its homepage entry go within 
  * load-error screen of a trip page they offer Re-publish alone, and the
  * screen reports each request it gets through `onPublish`.
  *
+ * - Re-publish of a trip that may be held until it ends asks first
+ *   (`confirmPublish`): publishing releases the hold.
  * - Delete, for a trip that has ended, sends a `trip_delete` after a
  *   confirmation. The envelope is built once, so a retry reaches the API as
  *   a duplicate. Once the API accepts it, the row says so and links to the
@@ -93,12 +97,13 @@ export function TripAdminActions({
   offerUnpublish = true,
   ended,
   deleteLabel = 'Delete trip…',
+  confirmPublish = false,
   onPublish,
   onDeleted,
   describedBy,
 }: TripAdminActionsProps) {
   const [publishing, setPublishing] = useState(false)
-  const [confirming, setConfirming] = useState<'unpublish' | 'delete' | null>(null)
+  const [confirming, setConfirming] = useState<'publish' | 'unpublish' | 'delete' | null>(null)
   const [deleted, setDeleted] = useState(false)
   const [note, setNote] = useState<string | null>(null)
   const publishRef = useRef<HTMLButtonElement>(null)
@@ -148,6 +153,14 @@ export function TripAdminActions({
   }, [deleted])
 
   // In the dialogs below, a rejection is the dialog's to show; it stays open for another try.
+  const publishConfirmed = async () => {
+    setNote(null)
+    const request = requestPublish({ apiBase, token, tripId })
+    onPublish?.(request)
+    await request
+    if (!onPublish) setNote('Publishing… the page refreshes shortly.')
+  }
+
   const unpublish = async () => {
     setNote(null)
     await requestUnpublish({ apiBase, token, tripId })
@@ -163,7 +176,7 @@ export function TripAdminActions({
   }
 
   /** Opens a confirmation. Safari does not focus a clicked button; the dialog returns focus to it. */
-  const ask = (which: 'unpublish' | 'delete') => (e: { currentTarget: HTMLButtonElement }) => {
+  const ask = (which: 'publish' | 'unpublish' | 'delete') => (e: { currentTarget: HTMLButtonElement }) => {
     e.currentTarget.focus()
     setConfirming(which)
   }
@@ -186,7 +199,7 @@ export function TripAdminActions({
               type="button"
               ref={publishRef}
               disabled={publishing}
-              onClick={publish}
+              onClick={confirmPublish ? ask('publish') : publish}
               aria-describedby={describedBy}
             >
               {publishing ? 'Publishing…' : 'Re-publish'}
@@ -215,6 +228,16 @@ export function TripAdminActions({
             </p>
           )}
         </>
+      )}
+      {confirming === 'publish' && (
+        <ConfirmDialog
+          title={`Publish ${name} now?`}
+          body="It will show on the site while it is live."
+          confirmLabel="Publish now"
+          busyLabel="Publishing…"
+          onConfirm={publishConfirmed}
+          onClose={close}
+        />
       )}
       {confirming === 'unpublish' && (
         <ConfirmDialog
