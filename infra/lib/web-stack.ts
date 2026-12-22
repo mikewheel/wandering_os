@@ -280,7 +280,8 @@ export class WebStack extends Stack {
       entry: join(servicesDir, 'live-publisher', 'src', 'handler.ts'),
       handler: 'handler',
       runtime: lambda.Runtime.NODEJS_22_X,
-      timeout: Duration.minutes(2),
+      // the trip_end batch of a held trip (§9.3) encodes all of its photos
+      timeout: Duration.minutes(5),
       memorySize: 1536,
       // Asynchronous invocations are the schedule's ticks. A tick that fails
       // or waits longer than a minute is dropped, because the next one does

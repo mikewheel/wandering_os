@@ -2,54 +2,169 @@ import { describe, expect, it, vi } from 'vitest'
 import { DynamoDBDocumentClient, ScanCommand } from '@aws-sdk/lib-dynamodb'
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb'
 import { mockClient } from 'aws-sdk-client-mock'
-import { cachedHiddenTripSource, createLedgerHiddenTripSource } from '../src/hiddenTrips.js'
+import { TRIP_VISIBILITY_FIELDS, type WithheldReason } from '@wos/shared'
+import {
+  cachedWithheldTripSource,
+  createLedgerWithheldTripSource,
+  hiddenTripsFor,
+  mcpWithheldReason,
+} from '../src/hiddenTrips.js'
 
-describe('createLedgerHiddenTripSource (UNPUBLISH plan step 4)', () => {
-  it('scans TRIP#…/STATE rows with visibility=hidden into a set, across pages', async () => {
+const started = { startedAt: '2026-07-04T09:00:00.000Z' }
+const ended = { endedAt: '2026-07-08T16:00:00.000Z' }
+const released = { holdReleasedAt: '2026-07-05T00:00:00.000Z' }
+
+describe('createLedgerWithheldTripSource (UNPUBLISH plan step 4, PRD §9.3)', () => {
+  it('scans hidden and held TRIP#…/STATE rows and classifies them with the shared rule, across pages', async () => {
     const ddbMock = mockClient(DynamoDBDocumentClient)
     ddbMock
       .on(ScanCommand)
       .resolvesOnce({
-        Items: [{ tripId: 'test-hidden-1' }],
-        LastEvaluatedKey: { pk: 'TRIP#test-hidden-1', sk: 'STATE' },
+        Items: [
+          { tripId: 'test-hidden-1', visibility: 'hidden', ...started },
+          { tripId: 'test-held-1', publishWhileLive: false, ...started },
+        ],
+        LastEvaluatedKey: { pk: 'TRIP#test-held-1', sk: 'STATE' },
       })
-      .resolvesOnce({ Items: [{ tripId: 'test-hidden-2' }, { junk: true }] })
+      .resolvesOnce({
+        Items: [
+          { tripId: 'test-ended-1', publishWhileLive: false, ...started, ...ended },
+          { tripId: 'test-released-1', publishWhileLive: false, ...started, ...released },
+          { tripId: 'test-both-1', visibility: 'hidden', publishWhileLive: false, ...started },
+          {
+            tripId: 'test-hidden-ended-1',
+            visibility: 'hidden',
+            publishWhileLive: false,
+            ...started,
+            ...ended,
+          },
+          { tripId: 'test-open-1', visibility: 'visible', ...started },
+          { junk: true, visibility: 'hidden' },
+        ],
+      })
 
-    const source = createLedgerHiddenTripSource(
+    const source = createLedgerWithheldTripSource(
       DynamoDBDocumentClient.from(new DynamoDBClient({})),
       'ledger-table',
     )
-    await expect(source.load()).resolves.toEqual(new Set(['test-hidden-1', 'test-hidden-2']))
+    await expect(source.load()).resolves.toEqual(
+      new Map<string, WithheldReason>([
+        ['test-hidden-1', 'hidden'],
+        ['test-held-1', 'held'],
+        ['test-both-1', 'hidden'],
+        ['test-hidden-ended-1', 'hidden'],
+      ]),
+    )
 
     const first = ddbMock.commandCalls(ScanCommand)[0]!.args[0].input
     expect(first.TableName).toBe('ledger-table')
-    // the filter keys off the STATE overlay rows only, never EV# items
-    expect(first.FilterExpression).toContain('visibility')
-    expect(first.ExpressionAttributeValues).toMatchObject({
-      ':trip': 'TRIP#',
-      ':state': 'STATE',
-      ':hidden': 'hidden',
-    })
+    // every STATE overlay row and never an EV# item; the shared rule picks the withheld ones
+    expect(first.FilterExpression).toBe('begins_with(pk, :trip) AND sk = :state')
+    expect(first.ExpressionAttributeValues).toEqual({ ':trip': 'TRIP#', ':state': 'STATE' })
+    // the trip id and every field the shared rule reads, so a field it gains reaches the scan
+    const projected = first.ProjectionExpression!.split(', ').map(
+      (name) => first.ExpressionAttributeNames![name],
+    )
+    expect(projected).toEqual(['tripId', ...TRIP_VISIBILITY_FIELDS])
     expect(ddbMock.commandCalls(ScanCommand)).toHaveLength(2) // paginated
   })
 
-  it('an empty ledger yields an empty set (default: everything visible)', async () => {
+  it('counts a trip whose trip_start is not stored yet as held, because that event can hold it', async () => {
+    // Fixes sent from the outbox before the trip_start: the graph-writer has
+    // stored them and left pointers and counts on STATE, and no startedAt.
     const ddbMock = mockClient(DynamoDBDocumentClient)
-    ddbMock.on(ScanCommand).resolves({ Items: [] })
-    const source = createLedgerHiddenTripSource(
+    ddbMock.on(ScanCommand).resolves({
+      Items: [
+        { tripId: 'test-early-1', lastEventId: 'e1', lastGeoEventId: 'e1', count_Geo: 12 },
+        { tripId: 'test-early-hidden-1', visibility: 'hidden' },
+      ],
+    })
+    const source = createLedgerWithheldTripSource(
       DynamoDBDocumentClient.from(new DynamoDBClient({})),
       'ledger-table',
     )
-    await expect(source.load()).resolves.toEqual(new Set())
+    await expect(source.load()).resolves.toEqual(
+      new Map<string, WithheldReason>([
+        ['test-early-1', 'held'],
+        ['test-early-hidden-1', 'hidden'],
+      ]),
+    )
+  })
+
+  // STATE rows as the scan returns them, other attributes included
+  it.each<[Record<string, unknown>, WithheldReason | null]>([
+    [{ ...started }, null],
+    [{}, 'held'],
+    [{ lastEventId: 'e1', count_Note: 1 }, 'held'],
+    [{ publishWhileLive: false, ...started }, 'held'],
+    [{ publishWhileLive: false, ...started, ...ended }, null],
+    [{ visibility: 'hidden' }, 'hidden'],
+    [{ visibility: 'hidden', ...started }, 'hidden'],
+  ])('mcpWithheldReason(%o) is %s', (state, expected) => {
+    expect(mcpWithheldReason(state)).toBe(expected)
+  })
+
+  it('an empty ledger yields an empty map (default: everything visible)', async () => {
+    const ddbMock = mockClient(DynamoDBDocumentClient)
+    ddbMock.on(ScanCommand).resolves({ Items: [] })
+    const source = createLedgerWithheldTripSource(
+      DynamoDBDocumentClient.from(new DynamoDBClient({})),
+      'ledger-table',
+    )
+    await expect(source.load()).resolves.toEqual(new Map())
+  })
+
+  it('a failing scan throws, so every tool fails closed', async () => {
+    const ddbMock = mockClient(DynamoDBDocumentClient)
+    ddbMock.on(ScanCommand).rejects(new Error('throttled'))
+    const source = createLedgerWithheldTripSource(
+      DynamoDBDocumentClient.from(new DynamoDBClient({})),
+      'ledger-table',
+    )
+    await expect(source.load()).rejects.toThrow('throttled')
   })
 })
 
-describe('cachedHiddenTripSource', () => {
+describe('hiddenTripsFor: who may see a withheld trip', () => {
+  const withheld = {
+    load: async () =>
+      new Map<string, WithheldReason>([
+        ['test-hidden-1', 'hidden'],
+        ['test-held-1', 'held'],
+      ]),
+  }
+
+  it('the owner sees a held trip; a hidden trip stays hidden from the owner too', async () => {
+    await expect(hiddenTripsFor('owner', withheld).load()).resolves.toEqual(
+      new Set(['test-hidden-1']),
+    )
+  })
+
+  it.each(['friend', 'public', undefined] as const)(
+    'role %s gets both hidden and held trips withheld',
+    async (role) => {
+      await expect(hiddenTripsFor(role, withheld).load()).resolves.toEqual(
+        new Set(['test-hidden-1', 'test-held-1']),
+      )
+    },
+  )
+
+  it.each(['owner', 'friend', 'public'] as const)(
+    'role %s gets a reason added to the shared rule later withheld',
+    async (role) => {
+      // a reason this module does not know yet, such as a deleted trip
+      const later = { load: async () => new Map([['test-later-1', 'deleted' as WithheldReason]]) }
+      await expect(hiddenTripsFor(role, later).load()).resolves.toEqual(new Set(['test-later-1']))
+    },
+  )
+})
+
+describe('cachedWithheldTripSource', () => {
   it('caches for the TTL and reloads after — same shape as the zone loader', async () => {
-    const load = vi.fn().mockResolvedValue(new Set(['test-hidden-1']))
+    const load = vi.fn().mockResolvedValue(new Map([['test-hidden-1', 'hidden']]))
     let t = 0
-    const source = cachedHiddenTripSource({ load }, 60_000, () => t)
-    await expect(source.load()).resolves.toEqual(new Set(['test-hidden-1']))
+    const source = cachedWithheldTripSource({ load }, 60_000, () => t)
+    await expect(source.load()).resolves.toEqual(new Map([['test-hidden-1', 'hidden']]))
     t = 59_999
     await source.load()
     expect(load).toHaveBeenCalledTimes(1)

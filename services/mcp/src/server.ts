@@ -38,9 +38,11 @@ export interface WosMcpDeps {
   graph: Pick<GraphClient, 'read'>
   zones: ZoneSource
   /**
-   * Takedown overlay (UNPUBLISH plan): tripIds hidden via
-   * `DELETE /v1/trips/{tripId}`. Hidden trips must be indistinguishable from
-   * trips that never existed, on every tool, for every tier.
+   * Takedown overlay (UNPUBLISH plan): the tripIds this caller may not see —
+   * trips hidden via `DELETE /v1/trips/{tripId}` for every tier, and trips
+   * held until they end (§9.3) for every tier but the owner
+   * (`hiddenTripsFor`). They must be indistinguishable from trips that never
+   * existed, on every tool.
    */
   hiddenTrips: HiddenTripSource
   presign: Presigner
@@ -463,8 +465,9 @@ export function createWosMcpServer(deps: WosMcpDeps): McpServer {
         // tool's caller controls the projection, and `MATCH (t:Trip) RETURN
         // t.name` never returns the tripId. When any trip is hidden, harvest
         // the identifying values of the hidden subgraph (trip props, event/
-        // geo/stay props, covered days) and drop rows carrying one. A harvest
-        // failure fails the call — closed, like the hidden-set loader (§7.3).
+        // geo/stay props, covered days' props) and drop rows carrying one. A
+        // harvest failure fails the call — closed, like the hidden-set loader
+        // (§7.3).
         const hidden = await deps.hiddenTrips.load()
         if (hidden.size > 0) {
           const subgraph = await read(
@@ -472,7 +475,7 @@ export function createWosMcpServer(deps: WosMcpDeps): McpServer {
              OPTIONAL MATCH (t)-[:INCLUDES]->(n)
              WITH t, collect(properties(n)) AS nodes
              OPTIONAL MATCH (t)-[:COVERS]->(d:Day)
-             RETURN properties(t) AS trip, nodes, collect(d.date) AS dates`,
+             RETURN properties(t) AS trip, nodes, collect(properties(d)) AS days`,
             { hidden: [...hidden] },
           )
           out = dropRowsWithHiddenValues(out, collectHiddenTripValues(subgraph))

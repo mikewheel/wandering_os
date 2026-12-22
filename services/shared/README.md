@@ -9,7 +9,7 @@
 | Module | What it provides |
 |---|---|
 | [schema.ts](src/schema.ts) | `envelopeSchema`, `uploadedAttachmentSchema`, `uploadRequestSchema`, `CANONICAL_TYPES`, `LEGACY_TYPE_MAP` |
-| [envelope.ts](src/envelope.ts) | `normalizeEnvelope`, `geoOf`, `isBotTrigger`, `isBotEvent`, `localDayOf` |
+| [envelope.ts](src/envelope.ts) | `normalizeEnvelope`, `geoOf`, `isBotTrigger`, `isBotEvent`, `localDayOf`; `holdsPage`, `isHeld`, `withheldReason` and `TRIP_VISIBILITY_FIELDS` for trips held until they end |
 | [kafka.ts](src/kafka.ts) | `TOPICS`, the producer, `messageKeyFor`, `forwardRecords`, `decodeKafkaEvent`, `parseEnvelopeRecord` |
 | [graph.ts](src/graph.ts) | `createGraphClient` for AuraDB, Neo4j and Neptune |
 | [tokens.ts](src/tokens.ts) | `mintToken`, `hashToken`, `verifyToken`, `bearerFrom` |
@@ -109,6 +109,18 @@ Flink computes a stay from every event with coordinates between the stay's start
 | Events that count | Any type that can be deleted and carries coordinates, such as a located photo. Deleting an event without coordinates leaves the stay in place |
 
 [stays.ts](src/stays.ts) holds the rule: `stayWindowOf` gives a stay's window, `deletedFixTimes` reads the capture times from ledger rows, `deletedFixTimesIn` reads them from archived envelopes, and `holdsDeletedFix` compares the two. The graph-writer and the publishers both call it.
+
+### Trips held until they end
+
+A `trip_start` with `meta.publishWhileLive: false` holds the trip's public page until the trip ends (PRD §9.3). Without the key, or with `true`, the page publishes while the trip is live.
+
+| Helper | Answers |
+|---|---|
+| `holdsPage(envelope)` | Whether this `trip_start` holds its trip. From it the API and the graph-writer store `publishWhileLive: false` on the trip's `STATE` row in the ledger |
+| `isHeld(state)` | Whether that row holds the trip now: `publishWhileLive` is `false`, and neither `endedAt` nor `holdReleasedAt` is set. `POST /v1/trips/{tripId}/publish` sets `holdReleasedAt` |
+| `withheldReason(state)` | `'hidden'`, `'held'` or `null`, for the publishers and the MCP server |
+| `tripStartStored(state)` | Whether the row has `startedAt`, which the API and the graph-writer write with the hold. Before it, the live-publisher builds no first page and the MCP server treats the trip as held. The publishers' rule leaves this case out |
+| `TRIP_VISIBILITY_FIELDS` | The `STATE` fields the rule reads. `TripVisibilityState` is derived from the list, and a reader that projects the row, such as the MCP server's scan, projects these |
 
 ## The v0.1.0 shape and golden fixtures
 
