@@ -7,7 +7,5 @@ bucket = "wandering-os-terraform-state"
 key    = "wandering-os/confluent/terraform.tfstate"
 region = "us-east-1"
 
-# Locking: Terraform 1.10+ supports native S3 lockfiles (no DynamoDB needed):
+# Locking: a lock file beside the state (Terraform 1.10+).
 use_lockfile = true
-# ...or, if you use the foundry's lock table, swap the line above for:
-# dynamodb_table = "wandering_os-terraform-state-locks"

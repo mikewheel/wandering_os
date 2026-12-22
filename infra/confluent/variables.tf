@@ -1,7 +1,25 @@
-variable "environment_display_name" {
-  description = "Confluent environment that holds the event bus."
+variable "environment_id" {
+  description = "Confluent environment that holds the event bus. cloud-account-foundry manages it; confluent-deploy.yml passes the repo variable CONFLUENT_ENVIRONMENT_ID."
   type        = string
-  default     = "wandering-os-prod"
+
+  # Not sensitive: a sensitive value would show the cluster and the API key as
+  # changed in every plan.
+  validation {
+    condition     = can(regex("^env-[A-Za-z0-9]+$", var.environment_id))
+    error_message = "environment_id must be an environment ID, env-..."
+  }
+}
+
+variable "confluent_identity_pool_id" {
+  description = "The project's Confluent identity pool. confluent-deploy.yml passes the repo variable CONFLUENT_IDENTITY_POOL_ID."
+  type        = string
+}
+
+variable "confluent_oidc_token" {
+  description = "A GitHub Actions OIDC token with the audience confluent.cloud. It expires after about 5 minutes, so confluent-deploy.yml mints one for each command."
+  type        = string
+  sensitive   = true
+  ephemeral   = true
 }
 
 variable "cluster_display_name" {

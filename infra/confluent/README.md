@@ -6,48 +6,51 @@ Terraform for the event bus: a **Basic** Confluent Cloud cluster on AWS us-east-
 
 | Resource | Value |
 |---|---|
-| Environment | `wandering-os-prod` |
+| Environment | `wandering-os-prod`. cloud-account-foundry manages it; this Terraform takes its ID from `CONFLUENT_ENVIRONMENT_ID`. |
 | Cluster | `wos-events-bus`: Basic, AWS, us-east-1, single zone |
 | Service account and role | `wos-app-manager`, `CloudClusterAdmin` on this cluster only |
 | API key | One key. It creates the topics here, and every producer and consumer uses it. |
 | Topics | `wos.events.v1` (6 partitions), `wos.derived.v1` (3), `wos.bot.jobs.v1` (3), `wos.graphed.v1` (6) |
+
+The cluster, the service account and the API key have `prevent_destroy`.
+
+## Sign-in
+
+[confluent-deploy.yml](../../.github/workflows/confluent-deploy.yml) runs this Terraform with no stored Confluent key.
+
+- It signs in to Confluent as the project's identity pool, `CONFLUENT_IDENTITY_POOL_ID`, which cloud-account-foundry made. The pool accepts only this repo's runs on `main` in the GitHub environment `prod`, started by a push or a dispatch.
+- The pool is EnvironmentAdmin of the environment and owns `wos-app-manager`.
+- The topics use the Kafka API key instead, since Basic clusters don't accept OAuth ([providers.tf](providers.tf)).
+- The deploy role `wos-github-deploy` reads and writes the state, in the bucket `wandering-os-terraform-state` that cloud-account-foundry made.
+
+## Changing it
+
+1. Change the Terraform in a pull request. Pull requests can't sign in to Confluent, so they get no plan.
+2. Merge it. The push runs `confluent-deploy.yml`, which lists the planned changes in the run summary and applies nothing.
+3. Apply:
+
+   ```bash
+   gh workflow run confluent-deploy.yml --ref main -f apply=true
+   ```
+
+   The run plans again and applies that plan. It stops before applying a plan that deletes or replaces anything, or that finds an object gone from Confluent or unreadable by the identity pool.
+
+If creating topics fails with a 403, run it again. A new Confluent key can take more than a minute to become active.
 
 ## Files
 
 | File | Contents |
 |---|---|
 | [main.tf](main.tf) | All resources |
-| [variables.tf](variables.tf) | Names, cloud and region, with defaults |
+| [variables.tf](variables.tf) | The environment and the sign-in, then names, cloud and region with defaults |
 | [outputs.tf](outputs.tf) | Broker address, API key and the command that stores the address in SSM |
-| [versions.tf](versions.tf), [providers.tf](providers.tf) | Provider versions, S3 state backend, credentials |
-| [backend.hcl.example](backend.hcl.example) | Settings for the S3 state backend |
-
-## Before the first run
-
-1. Install Terraform 1.10 or later.
-2. Create a Confluent **Cloud** API key with the OrganizationAdmin role, under "Cloud API keys" in the Confluent console. A key for a single Kafka cluster does not work here.
-
-   ```bash
-   export CONFLUENT_CLOUD_API_KEY=...
-   export CONFLUENT_CLOUD_API_SECRET=...
-   ```
-
-3. Copy `backend.hcl.example` to `backend.hcl`. The state bucket is `wandering-os-terraform-state`, created by `cloud-account-foundry`. The state contains the Kafka API secret, so keep it in that bucket.
-
-## Create the cluster
-
-```bash
-export AWS_PROFILE=wandering_os
-terraform init -backend-config=backend.hcl
-terraform plan
-terraform apply
-```
-
-If creating the topics fails with a 403, run `terraform apply` again. A new Confluent key can take more than a minute to become active.
+| [providers.tf](providers.tf) | The sign-in, and the provider configuration the topics use |
+| [versions.tf](versions.tf) | Terraform and provider versions, S3 state backend |
+| [backend.hcl.example](backend.hcl.example) | Settings for the S3 state backend, for use on a laptop |
 
 ## Connect the backend to it
 
-[GETTING_STARTED §18.3](../../docs/GETTING_STARTED.md#183-replace-the-kafka-cluster) has the full procedure. The values come from these outputs:
+[GETTING_STARTED §18.3](../../docs/GETTING_STARTED.md#183-replace-the-kafka-cluster) has the full procedure. The values come from these outputs, which need only AWS access to the state:
 
 | Output | Used for |
 |---|---|
@@ -55,8 +58,9 @@ If creating the topics fails with a 403, run `terraform apply` again. A new Conf
 | `ssm_put_command` | Writes the broker address to `/wos/kafka/bootstrap`. A backend deploy then applies it. |
 
 ```bash
+cp backend.hcl.example backend.hcl
+export AWS_PROFILE=wandering_os
+terraform init -backend-config=backend.hcl
 terraform output -raw kafka_api_key
 terraform output -raw ssm_put_command | bash
 ```
-
-Once the cluster is in use, enable `prevent_destroy` in [main.tf](main.tf).

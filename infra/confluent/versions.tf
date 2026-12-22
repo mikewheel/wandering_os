@@ -1,5 +1,6 @@
 terraform {
-  required_version = ">= 1.6"
+  # 1.10 for the ephemeral OIDC token variable, 1.11 for use_lockfile.
+  required_version = ">= 1.11"
 
   required_providers {
     confluent = {
@@ -12,12 +13,8 @@ terraform {
     }
   }
 
-  # Remote state. Partial config — supply bucket/key/region/lock settings at
-  # init time so nothing environment-specific is committed:
-  #
-  #   terraform init -backend-config=backend.hcl
-  #
-  # See backend.hcl.example. For a throwaway first apply you may comment this
-  # block out to use local state (never commit the resulting *.tfstate).
+  # Remote state, in the bucket that cloud-account-foundry made.
+  # confluent-deploy.yml passes the settings at init; on a laptop, use
+  # backend.hcl.example. Nothing environment-specific is committed.
   backend "s3" {}
 }

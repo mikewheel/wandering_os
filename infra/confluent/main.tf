@@ -4,8 +4,15 @@
 # fee — not data — drove the July invoice. A Basic cluster can only ever be
 # *upgraded* to Standard, so the tier is a deliberate, reviewable one-liner.
 
-resource "confluent_environment" "wos" {
-  display_name = var.environment_display_name
+# cloud-account-foundry owns the environment and hands it to this repo
+# (projects/wandering_os.yaml there). This takes it out of this state without
+# deleting it.
+removed {
+  from = confluent_environment.wos
+
+  lifecycle {
+    destroy = false
+  }
 }
 
 resource "confluent_kafka_cluster" "events_bus" {
@@ -17,14 +24,13 @@ resource "confluent_kafka_cluster" "events_bus" {
   basic {} # The whole point. Standard/Dedicated would reintroduce a flat base fee.
 
   environment {
-    id = confluent_environment.wos.id
+    id = var.environment_id
   }
 
-  # After cutover is verified, protect the live bus from an accidental destroy.
-  # Left off during bring-up so the first apply stays easy to iterate.
-  # lifecycle {
-  #   prevent_destroy = true
-  # }
+  # The live bus. Replacing it would lose every message on it.
+  lifecycle {
+    prevent_destroy = true
+  }
 }
 
 # One service account + one Kafka API key, matching the existing single-secret
@@ -32,9 +38,19 @@ resource "confluent_kafka_cluster" "events_bus" {
 # both creates the topics below via Terraform and is handed to the app for
 # produce/consume through `just bootstrap-secrets`. CloudClusterAdmin is scoped
 # to *this cluster only* via rbac_crn — not org-wide.
+#
+# The project's identity pool owns this account (ResourceOwner), which an
+# organization admin granted; cloud-account-foundry records it in
+# confluent/account_changes/. Leave assigned_resource_owner unset: it applies
+# only when an account is created, and setting it replaces the account.
 resource "confluent_service_account" "app_manager" {
   display_name = "wos-app-manager"
   description  = "Wandering OS: topic manager + produce/consume principal"
+
+  # Deleting it would also delete its API key, which the app uses.
+  lifecycle {
+    prevent_destroy = true
+  }
 }
 
 resource "confluent_role_binding" "app_manager_cluster_admin" {
@@ -59,12 +75,18 @@ resource "confluent_api_key" "app_manager_kafka" {
     kind        = confluent_kafka_cluster.events_bus.kind
 
     environment {
-      id = confluent_environment.wos.id
+      id = var.environment_id
     }
   }
 
   # The role binding must land before the key can manage the cluster.
   depends_on = [confluent_role_binding.app_manager_cluster_admin]
+
+  # A new key has a new secret, which every producer and consumer would need
+  # first (`just bootstrap-secrets`).
+  lifecycle {
+    prevent_destroy = true
+  }
 }
 
 # Confluent RBAC / API-key propagation is eventually consistent: a brand-new key
@@ -88,6 +110,7 @@ locals {
 
 resource "confluent_kafka_topic" "wos" {
   for_each = local.topics
+  provider = confluent.kafka # the Kafka key, not OAuth; see providers.tf
 
   kafka_cluster {
     id = confluent_kafka_cluster.events_bus.id

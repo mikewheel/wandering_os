@@ -92,7 +92,7 @@ Keep the credentials from each vendor at hand for §4.6.
 
 ### 3.1 Confluent Cloud
 
-Terraform in [infra/confluent/](../infra/confluent/README.md) creates the cluster, its topics and an API key. It needs a Confluent Cloud API key and a bucket for its state. Use local state if the foundry's bucket does not exist yet.
+Terraform in [infra/confluent/](../infra/confluent/README.md) creates the cluster, its topics and an API key. cloud-account-foundry gives the repo its Confluent environment and a sign-in for GitHub Actions, and `confluent-deploy.yml` runs the Terraform with it.
 
 To create them in the Confluent console:
 

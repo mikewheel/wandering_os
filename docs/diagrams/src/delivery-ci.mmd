@@ -2,6 +2,8 @@
 %% Twin of Lucid "WOS Delivery Paths" page 1 (delivery-ci) — v2, redrawn for the #48 CI/deploy split.
 %% Panel 1: automatic CI on every PR/push (tests only). Amber strip = MERGE IS NOT DEPLOY boundary.
 %% Panel 2: manual workflow_dispatch deploys via OIDC role wos-github-deploy to per-workflow AWS targets.
+%% confluent-deploy also plans on a push to main, keeps its Terraform state in S3 through the role,
+%% and signs in to Confluent Cloud as the project's identity pool.
 %% Render: see docs/diagrams/README.md
 flowchart TB
 
@@ -23,6 +25,7 @@ flowchart TB
     dBackend["backend-deploy: cdk deploy --all + smoke"]
     dWeb["web-deploy: S3 sync + CloudFront invalidation"]
     dFlink["flink-deploy: build + upload shadow JAR"]
+    dConfluent["confluent-deploy: terraform plan<br/>+ apply if apply=true"]
     role@{ icon: "logos:aws-iam", form: "square", label: "wos-github-deploy", pos: "b", h: 50 }
     ssm@{ icon: "logos:aws-systems-manager", form: "square", label: "/wos/kafka/bootstrap", pos: "b", h: 50 }
     cfn@{ icon: "logos:aws-cloudformation", form: "square", label: "all Wos* stacks", pos: "b", h: 50 }
@@ -32,10 +35,14 @@ flowchart TB
     cfront@{ icon: "logos:aws-cloudfront", form: "square", label: "web distribution", pos: "b", h: 50 }
     s3art@{ icon: "logos:aws-s3", form: "square", label: "artifacts bucket", pos: "b", h: 50 }
     jarNote["JAR loads at next just live-up"]
+    tfstate@{ icon: "logos:aws-s3", form: "square", label: "Terraform state bucket", pos: "b", h: 50 }
+    pool@{ icon: "logos:kafka-icon", form: "square", label: "Confluent identity pool", pos: "b", h: 50 }
+    ccloud@{ icon: "logos:kafka-icon", form: "square", label: "Basic cluster, topics,<br/>wos-app-manager<br/>+ its Kafka API key", pos: "b", h: 50 }
+    topicNote["Topics: Kafka API key;<br/>Basic clusters reject OAuth"]
   end
 
   subgraph legend["Legend - delivery-ci"]
-    legOIDC["OIDC: no AWS keys in GitHub -<br/>role trusts refs/heads/main + environment: prod tokens"]
+    legOIDC["OIDC: no AWS or Confluent keys in GitHub -<br/>role trusts refs/heads/main + environment: prod tokens;<br/>identity pool trusts environment: prod on main"]
     legGuard["Deploy guard: deploy jobs run only on main with<br/>vars.WOS_DEPLOY_ROLE set; they never re-run tests"]
     legSmoke["Smoke: needs WOS_API_URL + WOS_LEDGER_TABLE +<br/>WOS_OWNER_TOKEN, else prints SMOKE SKIPPED"]
     legOIDC ~~~ legGuard ~~~ legSmoke
@@ -58,9 +65,12 @@ flowchart TB
   gha --> dBackend
   gha --> dWeb
   gha --> dFlink
+  gha --> dConfluent
+  mainBox -- "push to infra/confluent/**: plan only" --> dConfluent
   dBackend -- "assume via OIDC" --> role
   dWeb --> role
   dFlink --> role
+  dConfluent --> role
   role -- "read broker" --> ssm
   ssm -- "deploy" --> cfn
   cfn -- "smoke" --> api
@@ -69,6 +79,10 @@ flowchart TB
   s3web -- "invalidate /*" --> cfront
   role -- "upload JAR" --> s3art
   s3art -.- jarNote
+  role -- "read / write state" --> tfstate
+  dConfluent -- "GitHub OIDC token" --> pool
+  pool -- "plan / apply" --> ccloud
+  ccloud -.- topicNote
 
   ddb ~~~ legOIDC
 
@@ -78,9 +92,9 @@ flowchart TB
   classDef amber fill:#FFE9C7,stroke:#8A6D3B,stroke-width:3px
   classDef amberOp fill:#FFE9C7,stroke:#8A6D3B,stroke-width:2px
   classDef grayNote fill:#F5F5F5,stroke:#777777,stroke-width:1px,stroke-dasharray:4 3
-  class wfApp,wfBackend,wfFlink,wfWeb,dBackend,dWeb,dFlink wf
+  class wfApp,wfBackend,wfFlink,wfWeb,dBackend,dWeb,dFlink,dConfluent wf
   class mergeGate gate
   class mainBox mainY
   class boundary amber
   class operator amberOp
-  class jarNote,legOIDC,legGuard,legSmoke grayNote
+  class jarNote,topicNote,legOIDC,legGuard,legSmoke grayNote
