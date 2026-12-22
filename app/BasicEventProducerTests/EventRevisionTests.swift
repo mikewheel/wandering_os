@@ -157,6 +157,21 @@ final class EventRevisionTests: XCTestCase {
         XCTAssertEqual(start.metadata["name"], .string("Kyoto"))
     }
 
+    /// `revise` checks changes built by hand, besides those from `between`.
+    func testReviseRefusesTextTheEventCannotTake() {
+        let trip = fixture.trips.startTrip(named: "Kyoto")
+        let start = sentEvent(.tripStart, text: "Kyoto")
+        let fix = sentEvent(.locationStream, metadata: capturedFix)
+
+        XCTAssertNil(store.revise(start, EventChanges(text: ""), zones: noZones), "a trip keeps a name")
+        XCTAssertNil(store.revise(fix, EventChanges(text: "Text"), zones: noZones))
+
+        XCTAssertEqual(start.text, "Kyoto")
+        XCTAssertEqual(fixture.trips.name(for: trip.id), "Kyoto")
+        XCTAssertNil(fix.text)
+        XCTAssertEqual(fixture.allEvents.count, 2, "no edit is queued")
+    }
+
     // MARK: Moving in time and place
 
     func testMovingASentEventQueuesAnEditWithTheNewTime() throws {
@@ -231,6 +246,11 @@ final class EventRevisionTests: XCTestCase {
 
         let edit = try envelope(store.revise(fix, EventChanges(place: kyoto), zones: noZones))
         XCTAssertEqual(edit.meta?["place"], .object(["lat": .double(35.011636), "lon": .double(135.768029)]))
+    }
+
+    func testBetweenLeavesOutTheRemovalOfALocationsPlace() {
+        let fix = sentEvent(.location, metadata: capturedFix)
+        XCTAssertTrue(EventChanges.between(fix, text: "", createdAt: fix.createdAt, place: .nowhere).isEmpty)
     }
 
     func testTextTimeAndPlaceTravelInOneEdit() throws {
