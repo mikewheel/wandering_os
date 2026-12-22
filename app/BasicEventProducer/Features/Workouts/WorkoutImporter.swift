@@ -62,6 +62,7 @@ final class WorkoutImporter {
         self.now = now
     }
 
+    /// False on a device without Health data, where Settings disables the switch.
     var isAvailable: Bool { source.isAvailable }
 
     // MARK: The switches

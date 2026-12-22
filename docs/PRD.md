@@ -322,7 +322,7 @@ Two switches in Settings, both off by default, import what an Apple Watch record
    - it lies ≥ 50 m from the point kept before it; a route keeps at most 300 points, spread evenly.
 
    Each fix has the id `uuidFromSha256("wos.workout.v1:<uuid>:fix:<epoch ms>")`, the stream session `uuidFromSha256("wos.workout.v1:<uuid>:route")`, the point's time as `createdAt`, the `LocationService.metadata` keys plus `source`, no device block, and the workout's trip. Fixes go out 20 to a request and reach the graph through the splice path (§6.2). A workout deleted from the Outbox takes its waiting route with it.
-5. **Failures:** without any access to Health (no entitlement, restricted, never asked) both switches turn off and Settings shows the reason. A refusal on the Health sheet looks like an empty Health store, reported as "No workouts found". Health cannot be read while the phone is locked, and the next import reads from the same anchor.
+5. **Failures:** without any access to Health (no entitlement, restricted, never asked) both switches turn off and Settings shows the reason. On a device without Health data the workout switch is disabled, with the reason beneath it. A refusal on the Health sheet looks like an empty Health store, reported as "No workouts found". Health cannot be read while the phone is locked, and the next import reads from the same anchor.
 6. **Limits:** a build without the workout import kept no record of the fixes it removed, so a route can fill the stretches they left. Flink drops events that arrive after later ones (§11), so stays and live statistics leave route points out.
 
 ---

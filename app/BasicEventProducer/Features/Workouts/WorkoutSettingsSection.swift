@@ -12,7 +12,12 @@ struct WorkoutSettingsSection: View {
                 get: { settings.importWorkouts },
                 set: { on in Task { await workouts.setEnabled(on) } }
             ))
-            .disabled(workouts.isRequestingAccess)
+            .disabled(!workouts.isAvailable || workouts.isRequestingAccess)
+
+            if !workouts.isAvailable {
+                Text("Health data is not available on this device.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
 
             if settings.importWorkouts {
                 Toggle("Include routes", isOn: Binding(

@@ -249,7 +249,7 @@ that fails to answer three times.
 - A workout can be edited and deleted like a note. Deleting it before its route is read also drops the route.
 - Without access to Health, as in a build without the HealthKit entitlement, the switches turn themselves off and Settings shows the reason. A
   refusal on the permission sheet looks like no workouts, and the status line says "No workouts found". Settings → Privacy & Security → Health
-  → Event Producer changes the answer.
+  → Event Producer changes the answer. On a device without Health data the workout switch is disabled, with the reason beneath it.
 - The overlap rule also counts the phone's fixes that have left it: deleted everywhere, deleted before they were sent, or removed from the
   phone only. `EventStore` keeps the stretch of each recording removed, from its first to its last fix, so a route does not redraw a stretch
   the owner deleted. A build without the workout import kept no such record, so a route can fill the stretches its removed fixes left.
