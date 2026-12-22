@@ -5,13 +5,12 @@ import Foundation
 ///
 /// The event carries no coordinates: the page places the card by the fix
 /// nearest in time, which has already passed the privacy zones. It carries no
-/// health metrics either, because the app reads none.
+/// health metrics either, because the app reads none. Of its metadata, the
+/// server stores `activityType` and `durationMin` on the graph node, and the
+/// archive keeps the rest.
 struct WorkoutEnvelope: Equatable {
     /// `meta.source` of a workout and of its route's fixes.
     static let source = "apple_watch"
-    /// Every key the metadata can have. The server stores `activityType` and
-    /// `durationMin` on the graph node, and the archive keeps the rest.
-    static let metadataKeys: Set<String> = ["activityType", "durationMin", "distanceM", "endedAt", "indoor", "source"]
 
     /// Such as "Ride · 55 min · 18.4 km".
     let text: String

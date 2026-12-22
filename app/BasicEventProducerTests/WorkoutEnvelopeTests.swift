@@ -34,7 +34,6 @@ final class WorkoutEnvelopeTests: XCTestCase {
 
     func testTheMetadataStaysWithinTheAllowedKeys() {
         let allowed: Set<String> = ["activityType", "durationMin", "distanceM", "endedAt", "indoor", "source"]
-        XCTAssertEqual(WorkoutEnvelope.metadataKeys, allowed)
         for sample in [sample(), sample(.yoga, distance: nil, indoor: nil, zone: nil), sample(.swim, indoor: true)] {
             let keys = Set(envelope(sample).metadata.keys)
             XCTAssertTrue(keys.isSubset(of: allowed), "\(keys)")
