@@ -177,7 +177,7 @@ Builds the app with Xcode, installs it on a USB-connected iPhone and launches it
 
 ## Fixtures
 
-`fixtures.ts` writes two sample trips to [web/public/fixtures](../web/public/fixtures). The output is identical on every run. The web viewer and its tests read these files.
+`fixtures.ts` writes two sample trips to [web/public/fixtures](../web/public/fixtures), with one photo that it draws. The output is identical on every run. The web viewer and its tests read these files.
 
 ## Mock server
 
