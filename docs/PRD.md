@@ -748,9 +748,9 @@ Bootstrap once: deploy `WosCiStack` (GitHub OIDC provider + a deploy role trust-
 
 | Workflow file | Trigger | Jobs |
 |---|---|---|
-| `backend-ci.yml` | PR + push `main` (`services/**`, `infra/**`, `tools/**`, `package.json`) | workspace tests + coverage gates, `cdk synth` |
+| `backend-ci.yml` | PR + push `main` (`services/**`, `infra/**`, `tools/**`, `package.json`, `package-lock.json`) | workspace tests + coverage gates, `cdk synth` |
 | `backend-deploy.yml` | `workflow_dispatch` (manual, dispatched against `main`) | OIDC assume → preserve stored Confluent bootstrap → `cdk deploy --all --require-approval never` → post-deploy smoke (§15) |
-| `web-ci.yml` | PR + push `main` (`web/**`) | vitest + Playwright vs fixtures, build |
+| `web-ci.yml` | PR + push `main` (`web/**`, `package.json`, `package-lock.json`) | vitest + Playwright vs fixtures, build |
 | `web-deploy.yml` | `workflow_dispatch` (manual) | build → `aws s3 sync` → CloudFront invalidation |
 | `flink-ci.yml` | PR + push `main` (`flink/**`) | `gradle test` (MiniCluster) |
 | `flink-deploy.yml` | `workflow_dispatch` (manual) | `gradle shadowJar` → upload to artifacts bucket (MSF picks up on next `live-up`) |
