@@ -174,7 +174,7 @@ On AuraDB, [src/schema.ts](src/schema.ts) creates a uniqueness rule for events, 
 | Error | Meaning |
 |---|---|
 | A constraint violation | The graph already holds duplicates: clear it and replay |
-| A connection error, such as `ServiceUnavailable` | The graph could not be reached, as while AuraDB is paused. Rules created earlier stay in place, and the next Lambda container tries again |
+| An error that says the driver could not reach the server | The graph could not be reached, as while AuraDB is paused. Rules created earlier stay in place, and the next Lambda container tries again |
 
 Setting `graphedAt` requires the row to exist. If the row has been deleted, the stamp is dropped and logged.
 

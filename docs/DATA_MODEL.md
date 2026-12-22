@@ -186,7 +186,7 @@ This is an ordinary `note`. Because its text starts with `@bot`, the graph-write
 }
 ```
 
-The reply's `eventId` is a hash of the question's id (`botReplyIdFor` in `services/shared`), so a repeated job produces the same event. In the graph, the reply node keeps the question's id as `replyTo`, and it has a `REPLIES_TO` edge to the question when the question was stored first. A delete of the question deletes the reply too.
+The reply's `eventId` is a hash of the question's id (`botReplyIdFor` in `services/shared`), so a repeated job produces the same event. In the graph, the reply node keeps the question's id as `replyTo` (a node stored before that property was added may lack it), and it has a `REPLIES_TO` edge to the question when the question was stored first. A delete of the question deletes the reply too.
 
 The responder also writes an inbox row, which the phone fetches through `GET /v1/consume`. The sort key is the reply's `seq`, and rows expire after 30 days:
 
@@ -393,7 +393,7 @@ Every event node has `:Event`, the label from the table above, and any of these:
 | `(:Event)-[:NEXT]->(:Event)`, `(:Day)-[:NEXT]->(:Day)` | `dtSec` between events | Order of capture |
 | `(:Geo)-[:TRACK]->(:Geo)` | `dtSec`, `meters` | Route |
 | `(:Event)-[:AT]->(:Geo)` | `dtSec` | Nearest fix within 15 minutes, for events without coordinates |
-| `(:Reply)-[:REPLIES_TO]->(:Event)` | | Bot answer to its question, when the question was stored before the reply. The reply's `replyTo` names the question either way |
+| `(:Reply)-[:REPLIES_TO]->(:Event)` | | Bot answer to its question, when the question was stored before the reply. The reply's `replyTo` names the question whichever came first, on nodes stored since that property was added |
 
 [queries.md](queries.md) has example queries.
 
