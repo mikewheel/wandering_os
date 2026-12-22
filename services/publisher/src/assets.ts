@@ -64,6 +64,12 @@ export interface PublishedMediaFiles {
   poster: PublishedAsset | null
 }
 
+/** What the web bucket holds under an event's media key (`storedMedia` below). */
+interface StoredMedia {
+  files: PublishedMediaFiles | null
+  stale: boolean
+}
+
 /** Publishes one photo's web+thumb variants; `null` means "no asset" (degrade, don't fail). */
 export interface AssetStore {
   /**
@@ -75,9 +81,9 @@ export interface AssetStore {
   /**
    * Publishes a cleaned copy of a voice note or video (media.ts) beside the
    * photos, with a video's cover art as its poster. `null` means the event
-   * publishes without its file, and any copy another pipeline version stored
-   * is deleted; a failed delete rejects. A store without this method
-   * publishes no media.
+   * publishes without its file, and a copy another pipeline version stored
+   * is deleted if it is still there; a failed read or delete of that copy
+   * rejects. A store without this method publishes no media.
    */
   publishMedia?(
     pageDir: string,
@@ -168,13 +174,14 @@ export function createS3AssetStore(config: S3AssetStoreConfig): AssetStore {
    * original and one version give the same bytes, so both publishers reuse
    * them, and raising `MEDIA_PIPELINE_VERSION` or deleting the object
    * publishes the file again. `stale` marks an object from another version,
-   * or one whose metadata cannot be read.
+   * or one whose metadata cannot be parsed. A missing object is neither, and
+   * a read that fails for another reason rejects.
    */
   const storedMedia = async (
     pageDir: string,
     eventId: string,
     kind: MediaKind,
-  ): Promise<{ files: PublishedMediaFiles | null; stale: boolean }> => {
+  ): Promise<StoredMedia> => {
     const src = mediaFor(eventId, kind)
     let metadata: Record<string, string>
     try {
@@ -182,8 +189,10 @@ export function createS3AssetStore(config: S3AssetStoreConfig): AssetStore {
         new HeadObjectCommand({ Bucket: config.webBucket, Key: assetKeyFor(pageDir, src) }),
       )
       metadata = head.Metadata ?? {}
-    } catch {
-      return { files: null, stale: false } // not published yet
+    } catch (err) {
+      // the name the SDK gives a 404 on a HEAD
+      if ((err as Error).name === 'NotFound') return { files: null, stale: false }
+      throw err
     }
     if (metadata.v !== MEDIA_PIPELINE_VERSION) return { files: null, stale: true }
     const media = publishedMediaSchema.safeParse({
@@ -200,10 +209,14 @@ export function createS3AssetStore(config: S3AssetStoreConfig): AssetStore {
   }
 
   /**
-   * Deletes a stale media object and, for a video, its poster. A failed
-   * delete throws, so the publish fails instead of leaving the file public.
+   * Deletes the media object of an event and, for a video, its poster, if
+   * the object is stale when read just before the delete. Another publisher
+   * of this version may have replaced it since this one first read it, and
+   * that copy stays. A failed read or delete throws, so the publish fails
+   * instead of leaving a stale file public.
    */
-  const removeStale = async (pageDir: string, eventId: string, kind: MediaKind): Promise<string[]> => {
+  const removeIfStale = async (pageDir: string, eventId: string, kind: MediaKind): Promise<void> => {
+    if (!(await storedMedia(pageDir, eventId, kind)).stale) return
     const removed = [
       assetKeyFor(pageDir, mediaFor(eventId, kind)),
       ...(kind === 'video'
@@ -213,7 +226,7 @@ export function createS3AssetStore(config: S3AssetStoreConfig): AssetStore {
     for (const key of removed) {
       await config.s3.send(new DeleteObjectCommand({ Bucket: config.webBucket, Key: key }))
     }
-    return removed
+    log.warn('stale media removed', { pageDir, eventId, kind, removed })
   }
 
   return {
@@ -258,12 +271,12 @@ export function createS3AssetStore(config: S3AssetStoreConfig): AssetStore {
     },
 
     async publishMedia(pageDir, eventId, s3Key, kind) {
-      let stale = false
+      // A copy whose metadata cannot be read counts as stale.
+      const stored = await storedMedia(pageDir, eventId, kind).catch(
+        (): StoredMedia => ({ files: null, stale: true }),
+      )
+      if (stored.files) return stored.files
       try {
-        const stored = await storedMedia(pageDir, eventId, kind)
-        if (stored.files) return stored.files
-        stale = stored.stale
-
         // The copy is made in memory, so the size is checked before the download.
         const head = await config.s3.send(
           new HeadObjectCommand({ Bucket: config.assetsBucket, Key: s3Key }),
@@ -322,10 +335,7 @@ export function createS3AssetStore(config: S3AssetStoreConfig): AssetStore {
         // The page stops naming the file. A copy from another version of the
         // cleaner leaves the bucket as well, because a fault in what that
         // version kept may be why the version was raised.
-        if (stale) {
-          const removed = await removeStale(pageDir, eventId, kind)
-          log.warn('stale media removed', { pageDir, eventId, kind, removed })
-        }
+        if (stored.stale) await removeIfStale(pageDir, eventId, kind)
         return null
       }
     },

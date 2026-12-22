@@ -89,7 +89,7 @@ The page address is `/trips/<id>/`. A CloudFront function sends it to the viewer
 
 - The S3 object carries `v`, the pipeline version, and `d`, the duration. When `v` equals `MEDIA_PIPELINE_VERSION`, a publish reuses the file without downloading the original.
 - A voice note is published without `media` when its original is missing, over 100 MB, unreadable or not AAC, or when its track has a name, which mediabunny would copy into the new file. The warning `media publish failed` gives the reason.
-- When that happens to a file the bucket holds from another pipeline version, the old copy is deleted, with a video's poster, and the warning `stale media removed` lists the keys. A delete that fails fails the publish.
+- When that happens to a file the bucket holds from another pipeline version, or one whose metadata could not be read, the publisher reads the file's metadata again. If it is still not from the current version, the file is deleted, with a video's poster, and the warning `stale media removed` lists the keys. A copy that another publish of the current version stored in the meantime stays. A read or delete that fails fails the publish.
 - The cleaner and the store also handle H.264 video, with its cover art published as a two-JPEG poster beside the `.mp4`. The publishers call them for audio events only, and `video` is absent from `PUBLISHED_EVENT_TYPES`.
 
 #### After a change to the cleaner

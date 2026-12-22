@@ -260,9 +260,21 @@ describe('S3 asset store: voice notes and videos', () => {
 
   /** Keys deleted from the web bucket. */
   const deletes = () => s3Mock.commandCalls(DeleteObjectCommand).map((call) => call.args[0].input.Key)
+  /** Reads of the media object in the web bucket. */
+  const reads = () => s3Mock.commandCalls(HeadObjectCommand, { Bucket: 'web' }).length
+  /** An S3 error that a retry would clear, such as a 500 the SDK stopped retrying. */
+  const passingFault = () =>
+    Object.assign(new Error('We encountered an internal error. Please try again.'), { name: 'InternalError' })
+  /** An upload that cannot be read this time. */
+  const unreachableOriginal = (): void => {
+    s3Mock.on(HeadObjectCommand, { Bucket: 'assets' }).resolves({ ContentLength: 100 })
+    s3Mock.on(GetObjectCommand, { Bucket: 'assets' }).rejects(passingFault())
+  }
+  const OLD_AUDIO = { v: '0', d: '3' }
+  const OLD_VIDEO = { v: '0', d: '3', w: '320', h: '240', pw: '320', ph: '240' }
 
-  it('removes the copy another version published when the original cannot be cleaned again', async () => {
-    published({ v: '0', d: '3' })
+  it('removes the copy another version published when the cleaner refuses the file or it is too large', async () => {
+    published(OLD_AUDIO)
     original(Buffer.from('not a recording'))
     s3Mock.on(DeleteObjectCommand).resolves({})
     const audio = storeWithLog()
@@ -281,17 +293,121 @@ describe('S3 asset store: voice notes and videos', () => {
 
     // a video takes its poster with it
     s3Mock.reset()
-    published({ v: '0', d: '3', w: '320', h: '240', pw: '320', ph: '240' })
+    published(OLD_VIDEO)
     original(fixture('clip-hevc.mov'))
     s3Mock.on(DeleteObjectCommand).resolves({})
     await expect(storeWithLog().store.publishMedia!('atlas', 'ev-2', 'raw', 'video')).resolves.toBeNull()
     expect(deletes()).toEqual(['atlas/assets/ev-2.mp4', 'atlas/assets/ev-2.jpg', 'atlas/assets/ev-2.thumb.jpg'])
+
+    // an original over the limit is refused before it is downloaded
+    s3Mock.reset()
+    published(OLD_AUDIO)
+    original(fixture('tone.m4a'), MAX_MEDIA_BYTES + 1)
+    s3Mock.on(DeleteObjectCommand).resolves({})
+    await expect(storeWithLog().store.publishMedia!('trips/trip-1', 'ev-3', 'raw', 'audio')).resolves.toBeNull()
+    expect(deletes()).toEqual(['trips/trip-1/assets/ev-3.m4a'])
+    expect(s3Mock.commandCalls(GetObjectCommand)).toHaveLength(0)
+  })
+
+  it('removes a copy that is still stale when it is read again after a passing S3 error', async () => {
+    published(OLD_VIDEO)
+    unreachableOriginal()
+    s3Mock.on(DeleteObjectCommand).resolves({})
+    const { store, lines } = storeWithLog()
+
+    await expect(store.publishMedia!('trips/trip-1', 'ev-2', 'raw', 'video')).resolves.toBeNull()
+
+    expect(reads()).toBe(2)
+    expect(deletes()).toEqual([
+      'trips/trip-1/assets/ev-2.mp4',
+      'trips/trip-1/assets/ev-2.jpg',
+      'trips/trip-1/assets/ev-2.thumb.jpg',
+    ])
+    expect(lines.map((line) => [line.msg, line.err])).toEqual([
+      ['media publish failed — event publishes without its file', 'InternalError: We encountered an internal error. Please try again.'],
+      ['stale media removed', undefined],
+    ])
+  })
+
+  it('keeps the copy that another publish of this version stored after this one read the bucket', async () => {
+    // This publish finds the old copy; another publisher replaces it before this one fails.
+    s3Mock
+      .on(HeadObjectCommand, { Bucket: 'web' })
+      .resolvesOnce({ Metadata: OLD_AUDIO })
+      .resolves({ Metadata: { v: MEDIA_PIPELINE_VERSION, d: '3' } })
+    unreachableOriginal()
+    s3Mock.on(DeleteObjectCommand).resolves({})
+    const audio = storeWithLog()
+    await expect(audio.store.publishMedia!('trips/trip-1', 'ev-1', 'raw', 'audio')).resolves.toBeNull()
+    expect(deletes()).toEqual([])
+    expect(audio.lines.map((line) => line.msg)).toEqual(['media publish failed — event publishes without its file'])
+
+    // a video keeps its poster as well
+    s3Mock.reset()
+    s3Mock
+      .on(HeadObjectCommand, { Bucket: 'web' })
+      .resolvesOnce({ Metadata: OLD_VIDEO })
+      .resolves({ Metadata: { ...OLD_VIDEO, v: MEDIA_PIPELINE_VERSION } })
+    unreachableOriginal()
+    s3Mock.on(DeleteObjectCommand).resolves({})
+    await expect(storeWithLog().store.publishMedia!('atlas', 'ev-2', 'raw', 'video')).resolves.toBeNull()
+    expect(deletes()).toEqual([])
+  })
+
+  it('removes nothing when the stale copy is gone by the time it is read again', async () => {
+    s3Mock
+      .on(HeadObjectCommand, { Bucket: 'web' })
+      .resolvesOnce({ Metadata: OLD_AUDIO })
+      .rejects(Object.assign(new Error('NotFound'), { name: 'NotFound' }))
+    unreachableOriginal()
+    s3Mock.on(DeleteObjectCommand).resolves({})
+
+    await expect(storeWithLog().store.publishMedia!('trips/trip-1', 'ev-1', 'raw', 'audio')).resolves.toBeNull()
+    expect(reads()).toBe(2)
+    expect(deletes()).toEqual([])
+  })
+
+  it('fails the publish when the stale copy cannot be read again', async () => {
+    s3Mock
+      .on(HeadObjectCommand, { Bucket: 'web' })
+      .resolvesOnce({ Metadata: OLD_AUDIO })
+      .rejects(Object.assign(new Error('Access Denied'), { name: 'AccessDenied' }))
+    original(Buffer.from('not a recording'))
+    s3Mock.on(DeleteObjectCommand).resolves({})
+
+    await expect(storeWithLog().store.publishMedia!('trips/trip-1', 'ev-1', 'raw', 'audio')).rejects.toThrow(
+      'Access Denied',
+    )
+    expect(deletes()).toEqual([])
+  })
+
+  it('counts a copy whose first read failed as stale', async () => {
+    // the read fails, the copy is made all the same
+    s3Mock.on(HeadObjectCommand, { Bucket: 'web' }).rejects(passingFault())
+    original(fixture('tone.m4a'))
+    s3Mock.on(PutObjectCommand).resolves({})
+    await expect(storeWithLog().store.publishMedia!('trips/trip-1', 'ev-1', 'raw', 'audio')).resolves.toMatchObject({
+      media: { kind: 'audio', durationSec: 3 },
+    })
+    expect(puts().map((put) => put.Key)).toEqual(['trips/trip-1/assets/ev-1.m4a'])
+
+    // the read fails, the copy fails, and a second read finds an old copy
+    s3Mock.reset()
+    s3Mock
+      .on(HeadObjectCommand, { Bucket: 'web' })
+      .rejectsOnce(passingFault())
+      .resolves({ Metadata: OLD_AUDIO })
+    original(Buffer.from('not a recording'))
+    s3Mock.on(DeleteObjectCommand).resolves({})
+    await expect(storeWithLog().store.publishMedia!('trips/trip-1', 'ev-1', 'raw', 'audio')).resolves.toBeNull()
+    expect(deletes()).toEqual(['trips/trip-1/assets/ev-1.m4a'])
   })
 
   it('removes nothing that no earlier publish stored, and fails when a stale copy stays', async () => {
     published()
     original(Buffer.from('not a recording'))
     await expect(storeWithLog().store.publishMedia!('trips/trip-1', 'ev-1', 'raw', 'audio')).resolves.toBeNull()
+    expect(reads()).toBe(1)
     expect(deletes()).toEqual([])
 
     s3Mock.reset()
