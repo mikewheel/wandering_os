@@ -15,6 +15,8 @@ final class FakeWorkoutSource: WorkoutSource {
     var routes: [UUID: [CLLocation]] = [:]
     /// Thrown by every route read while set.
     var routeError: Error?
+    /// Runs in the middle of each workout read, as the owner can act while one runs.
+    var duringRead: (@MainActor () async -> Void)?
     /// Runs in the middle of each route read, as the owner can act while one runs.
     var duringRouteRead: (@MainActor () async -> Void)?
     /// Whether each access request included routes.
@@ -31,6 +33,7 @@ final class FakeWorkoutSource: WorkoutSource {
         reads.append((since, anchor))
         // Lets other work run, as a real read does.
         await Task.yield()
+        await duringRead?()
         guard !batches.isEmpty else { return WorkoutBatch(samples: [], anchor: nil) }
         return try batches.removeFirst().get()
     }
@@ -214,6 +217,29 @@ final class WorkoutImporterTests: XCTestCase {
         XCTAssertTrue(source.reads.isEmpty)
         XCTAssertEqual(importer.lastSummary,
                        "Health access is unavailable. Missing com.apple.developer.healthkit entitlement.")
+    }
+
+    func testTheSwitchesAreFreeOnceHealthHasAnswered() async {
+        var requestingDuringReads: [Bool] = []
+        source.duringRead = { [unowned self] in requestingDuringReads.append(importer.isRequestingAccess) }
+        await importer.setEnabled(true)
+        await importer.setRoutesEnabled(true)
+        XCTAssertEqual(requestingDuringReads, [false, false], "the imports after the Health sheet leave the switches free")
+    }
+
+    func testAnImportTurnedOffDuringItsReadStoresNothing() async {
+        trips.startTrip(named: "Kyoto", at: now.addingTimeInterval(-7_200))
+        queue([workout(startingAgo: 3_600)], anchor: "first")
+        source.duringRead = { [unowned self] in await importer.setEnabled(false) }
+        await importer.setEnabled(true)
+
+        XCTAssertFalse(settings.importWorkouts)
+        XCTAssertTrue(fixture.allEvents.isEmpty)
+        XCTAssertTrue(requests.isEmpty)
+
+        source.duringRead = nil
+        await importer.setEnabled(true)
+        XCTAssertEqual(source.reads.map(\.anchor), [nil, nil], "the anchor of the read cut short is not kept")
     }
 
     func testAReadRefusedForGoodTurnsTheSwitchOff() async {

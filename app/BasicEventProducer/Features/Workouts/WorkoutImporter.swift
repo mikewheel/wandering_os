@@ -31,6 +31,8 @@ import Observation
 @Observable
 final class WorkoutImporter {
     private(set) var isImporting = false
+    /// True while Health is asked for access. The switches wait for its
+    /// answer, and are free again during the import that follows.
     private(set) var isRequestingAccess = false
     private(set) var lastImportAt: Date?
     /// What the last import did, or why it failed.
@@ -79,14 +81,7 @@ final class WorkoutImporter {
             lastSummary = "Health data is not available on this device"
             return
         }
-        isRequestingAccess = true
-        defer { isRequestingAccess = false }
-        do {
-            try await source.requestAccess(includingRoutes: settings.importWorkoutRoutes)
-        } catch {
-            report(error)
-            return
-        }
+        guard await requestAccess(includingRoutes: settings.importWorkoutRoutes) else { return }
         defaults.set(trips.activeTrip?.startedAt ?? now(), forKey: Key.since)
         settings.importWorkouts = true
         startObserving()
@@ -118,16 +113,23 @@ final class WorkoutImporter {
             return
         }
         guard settings.importWorkouts, !settings.importWorkoutRoutes, !isRequestingAccess else { return }
+        guard await requestAccess(includingRoutes: true) else { return }
+        settings.importWorkoutRoutes = true
+        await importNew()
+    }
+
+    /// Asks Health for access, with both switches held until it answers.
+    /// False when Health cannot be read, with the reason in `lastSummary`.
+    private func requestAccess(includingRoutes: Bool) async -> Bool {
         isRequestingAccess = true
         defer { isRequestingAccess = false }
         do {
-            try await source.requestAccess(includingRoutes: true)
+            try await source.requestAccess(includingRoutes: includingRoutes)
+            return true
         } catch {
             report(error)
-            return
+            return false
         }
-        settings.importWorkoutRoutes = true
-        await importNew()
     }
 
     // MARK: Importing
@@ -183,6 +185,8 @@ final class WorkoutImporter {
             report(error)
             return Stored()
         }
+        // The owner can turn the import off during the read.
+        guard settings.importWorkouts else { return Stored() }
 
         var result = WorkoutImportResult()
         var added: [Event] = []
