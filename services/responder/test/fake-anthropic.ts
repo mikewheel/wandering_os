@@ -16,6 +16,8 @@ export interface FakeAnthropic {
   state: {
     /** Status of the token exchange. Anthropic refuses an exchange with 401, whatever the reason. */
     exchangeStatus: number
+    /** Status of the model list. 403 is an access token whose scope does not cover it. */
+    modelsStatus: number
     /** Lifetime in seconds of the access tokens the exchange mints. */
     expiresIn: number
   }
@@ -39,7 +41,7 @@ const json = (body: unknown, status: number, requestId: string): Response =>
  */
 export function fakeAnthropic(initial: Partial<FakeAnthropic['state']> = {}): FakeAnthropic {
   const requests: SentRequest[] = []
-  const state = { exchangeStatus: 200, expiresIn: 600, ...initial }
+  const state = { exchangeStatus: 200, modelsStatus: 200, expiresIn: 600, ...initial }
   let minted = 0
 
   const fetchFn = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
@@ -69,6 +71,13 @@ export function fakeAnthropic(initial: Partial<FakeAnthropic['state']> = {}): Fa
           'req_exchange',
         )
       case '/v1/models':
+        if (state.modelsStatus !== 200) {
+          return json(
+            { type: 'error', error: { type: 'permission_error', message: 'not allowed' } },
+            state.modelsStatus,
+            'req_models',
+          )
+        }
         return json(
           {
             data: [

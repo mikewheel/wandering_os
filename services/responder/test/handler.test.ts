@@ -33,6 +33,9 @@ const job: Envelope = {
   meta: {},
 }
 
+/** A container whose sign-in to Anthropic is already confirmed. */
+const signedIn = async (): Promise<void> => {}
+
 const makePorts = () => {
   const emitted: Envelope[] = []
   const ports: ResponderPorts = {
@@ -53,7 +56,7 @@ const makePorts = () => {
 describe('responder handler (ESM consumer on wos.bot.jobs.v1)', () => {
   it('decodes the job topic envelope and emits a reply', async () => {
     const { ports, emitted } = makePorts()
-    await createResponderHandler(ports)(kafkaEvent([JSON.stringify(job)]))
+    await createResponderHandler(ports, signedIn)(kafkaEvent([JSON.stringify(job)]))
     expect(emitted).toHaveLength(1)
     expect(emitted[0]!.type).toBe('bot_reply')
     expect(emitted[0]!.meta.replyTo).toBe(job.eventId)
@@ -62,13 +65,13 @@ describe('responder handler (ESM consumer on wos.bot.jobs.v1)', () => {
   it('throws on poison records so the ESM retries → DLT (§8.3)', async () => {
     const { ports } = makePorts()
     await expect(
-      createResponderHandler(ports)(kafkaEvent(['{"schema":9,"nope":true}'])),
+      createResponderHandler(ports, signedIn)(kafkaEvent(['{"schema":9,"nope":true}'])),
     ).rejects.toThrow()
   })
 
   it('duplicate delivery yields byte-identical reply envelopes modulo createdAt (produce dedupes on eventId)', async () => {
     const { ports, emitted } = makePorts()
-    const handler = createResponderHandler(ports)
+    const handler = createResponderHandler(ports, signedIn)
     await handler(kafkaEvent([JSON.stringify(job)]))
     await handler(kafkaEvent([JSON.stringify(job)]))
     expect(emitted).toHaveLength(2)
@@ -102,7 +105,7 @@ describe('responder handler (ESM consumer on wos.bot.jobs.v1)', () => {
       { produceUrl: 'https://api.example/v1/produce', ownerToken: 't', inboxTable: 'wos-inbox' },
       fetchFn as unknown as typeof fetch,
     )
-    const handler = createResponderHandler(ports)
+    const handler = createResponderHandler(ports, signedIn)
     await handler(kafkaEvent([JSON.stringify(job)]))
     await handler(kafkaEvent([JSON.stringify(job)]))
 
@@ -114,9 +117,24 @@ describe('responder handler (ESM consumer on wos.bot.jobs.v1)', () => {
     ddbMock.restore()
   })
 
+  it('confirms the sign-in before it reads the batch, and stops there when it fails', async () => {
+    const { ports, emitted } = makePorts()
+    const refused = new Error('sign-in refused')
+    const handle = createResponderHandler(ports, async () => {
+      throw refused
+    })
+
+    await expect(handle(kafkaEvent([JSON.stringify(job)]))).rejects.toBe(refused)
+    // A record that cannot be parsed would throw a different error if it were read.
+    await expect(handle(kafkaEvent(['not an envelope']))).rejects.toBe(refused)
+    expect(ports.reserveDailySlot).not.toHaveBeenCalled()
+    expect(ports.provider.reply).not.toHaveBeenCalled()
+    expect(emitted).toHaveLength(0)
+  })
+
   it('a bot_reply job on the topic is skipped without touching any port (loop guard end-to-end)', async () => {
     const { ports, emitted } = makePorts()
-    await createResponderHandler(ports)(
+    await createResponderHandler(ports, signedIn)(
       kafkaEvent([JSON.stringify({ ...job, type: 'bot_reply', meta: { replyTo: 'x' } })]),
     )
     expect(emitted).toHaveLength(0)

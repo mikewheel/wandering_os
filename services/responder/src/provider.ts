@@ -7,6 +7,7 @@ import {
   createIdentityTokenProvider,
   federationSettingsFromEnv,
   fetchWithTimeout,
+  type FederationSettings,
 } from './federation.js'
 import type { ReplyImage } from './images.js'
 
@@ -30,6 +31,31 @@ export interface ReplyProvider {
   reply(request: ReplyRequest): Promise<string>
 }
 
+/** Longest wait for each attempt of the request that confirms the sign-in. */
+export const SIGN_IN_CHECK_TIMEOUT_MS = 10_000
+
+/** Who answered the request that confirmed the sign-in. */
+export interface SignIn {
+  federationRuleId: string
+  serviceAccountId: string | null
+  /** The organization and workspace that served the request, from its response headers. */
+  organizationId: string | null
+  workspaceId: string | null
+  requestId: string | null
+}
+
+export interface AnthropicProvider extends ReplyProvider {
+  /** The IDs the provider signs in with. */
+  readonly settings: FederationSettings
+  /**
+   * Lists one model, which costs nothing, through the client that makes the
+   * model calls. An answer proves the whole sign-in: AWS issued an identity
+   * token, Anthropic exchanged it, and the API accepts the access token. The
+   * access token stays in the client for the requests that follow.
+   */
+  confirmSignIn(): Promise<SignIn>
+}
+
 /** What the provider reaches the outside world through. Tests replace both. */
 export interface AnthropicProviderDeps {
   /** Issues the AWS identity token. Defaults to an STS client in the function's region. */
@@ -49,7 +75,7 @@ export interface AnthropicProviderDeps {
 export function createAnthropicProvider(
   env: Record<string, string | undefined> = process.env,
   deps: AnthropicProviderDeps = {},
-): ReplyProvider {
+): AnthropicProvider {
   const settings = federationSettingsFromEnv(env)
   const sts = deps.sts ?? new STSClient({ region: env.AWS_REGION })
   const client = new Anthropic({
@@ -66,6 +92,19 @@ export function createAnthropicProvider(
   })
   const model = env.WOS_MODEL ?? DEFAULT_MODEL
   return {
+    settings,
+    async confirmSignIn() {
+      const { response, request_id } = await client.models
+        .list({ limit: 1 }, { timeout: SIGN_IN_CHECK_TIMEOUT_MS })
+        .withResponse()
+      return {
+        federationRuleId: settings.federationRuleId,
+        serviceAccountId: settings.serviceAccountId ?? null,
+        organizationId: response.headers.get('anthropic-organization-id'),
+        workspaceId: response.headers.get('anthropic-workspace-id'),
+        requestId: request_id ?? null,
+      }
+    },
     async reply({ system, context, image }) {
       const content: Anthropic.ContentBlockParam[] = []
       if (image) {

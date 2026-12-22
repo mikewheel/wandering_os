@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest'
+import Anthropic from '@anthropic-ai/sdk'
 import { GetWebIdentityTokenCommand, STSClient } from '@aws-sdk/client-sts'
 import { WorkloadIdentityError } from '@anthropic-ai/sdk/lib/credentials/types'
 import { mockClient } from 'aws-sdk-client-mock'
@@ -131,5 +132,71 @@ describe('createAnthropicProvider over the real SDK', () => {
 
     await expect(provider.reply({ system: 's', context: 'c' })).rejects.toThrow(IdentityTokenError)
     expect(anthropic.requests).toHaveLength(0)
+  })
+})
+
+describe('confirmSignIn over the real SDK', () => {
+  beforeEach(() => {
+    stsMock.reset()
+    issueIdentityTokens()
+  })
+
+  it('lists one model with a new access token and reports who answered', async () => {
+    const anthropic = fakeAnthropic()
+    const provider = createAnthropicProvider(IDS, { sts, fetch: anthropic.fetch })
+
+    await expect(provider.confirmSignIn()).resolves.toEqual({
+      federationRuleId: 'fdrl_test',
+      serviceAccountId: 'svac_test',
+      organizationId: '00000000-0000-4000-8000-000000000000',
+      workspaceId: 'wrkspc_test',
+      requestId: 'req_models',
+    })
+
+    expect(anthropic.requests.map((request) => `${request.method} ${request.path}${request.query}`)).toEqual([
+      'POST /v1/oauth/token',
+      'GET /v1/models?limit=1',
+    ])
+    const [models] = anthropic.to('/v1/models')
+    expect(models!.headers.get('authorization')).toBe('Bearer access-token-1')
+    expect(models!.headers.has('x-api-key')).toBe(false)
+    expect(models!.headers.get('anthropic-version')).toBe('2026-10-21')
+  })
+
+  it('leaves the access token in the client, so the reply that follows makes no exchange', async () => {
+    const anthropic = fakeAnthropic()
+    const provider = createAnthropicProvider(IDS, { sts, fetch: anthropic.fetch })
+
+    await provider.confirmSignIn()
+    await provider.reply({ system: 's', context: 'c' })
+
+    expect(anthropic.to('/v1/oauth/token')).toHaveLength(1)
+    expect(stsCalls()).toHaveLength(1)
+    expect(anthropic.to('/v1/messages')[0]!.headers.get('authorization')).toBe('Bearer access-token-1')
+  })
+
+  it('rejects with the refusal when Anthropic refuses the exchange', async () => {
+    const anthropic = fakeAnthropic({ exchangeStatus: 401 })
+    const provider = createAnthropicProvider(IDS, { sts, fetch: anthropic.fetch })
+
+    await expect(provider.confirmSignIn()).rejects.toBeInstanceOf(WorkloadIdentityError)
+    expect(anthropic.to('/v1/models')).toHaveLength(0)
+  })
+
+  it('rejects when the access token is issued and the API will not serve it', async () => {
+    const anthropic = fakeAnthropic({ modelsStatus: 403 })
+    const provider = createAnthropicProvider(IDS, { sts, fetch: anthropic.fetch })
+
+    await expect(provider.confirmSignIn()).rejects.toBeInstanceOf(Anthropic.PermissionDeniedError)
+  })
+
+  it('exposes the IDs it signs in with, for the failure log', () => {
+    const provider = createAnthropicProvider(IDS, { sts, fetch: fakeAnthropic().fetch })
+    expect(provider.settings).toEqual({
+      federationRuleId: 'fdrl_test',
+      organizationId: '00000000-0000-4000-8000-000000000000',
+      serviceAccountId: 'svac_test',
+      workspaceId: 'wrkspc_test',
+    })
   })
 })
