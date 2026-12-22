@@ -208,6 +208,32 @@ describe('S3 asset store: voice notes and videos', () => {
     })
   })
 
+  it('publishes a video without cover art with no poster, and reuses it from its metadata', async () => {
+    original(fixture('clip-h264.mov'))
+    published()
+    s3Mock.on(PutObjectCommand).resolves({})
+    const { store, lines } = storeWithLog()
+
+    const files = await store.publishMedia!('trips/trip-1', 'ev-2', 'raw', 'video')
+
+    expect(files).toEqual({
+      media: { kind: 'video', src: 'assets/ev-2.mp4', durationSec: 3, w: 320, h: 240 },
+      poster: null,
+    })
+    expect(puts().map((put) => [put.Key, put.ContentType, put.Metadata])).toEqual([
+      ['trips/trip-1/assets/ev-2.mp4', 'video/mp4', { v: MEDIA_PIPELINE_VERSION, d: '3', w: '320', h: '240' }],
+    ])
+    expect(lines).toEqual([])
+
+    // the next publish answers from that metadata, without reading the original
+    const stored = puts()[0]!.Metadata
+    s3Mock.reset()
+    published(stored)
+    await expect(store.publishMedia!('trips/trip-1', 'ev-2', 'raw', 'video')).resolves.toEqual(files)
+    expect(s3Mock.commandCalls(GetObjectCommand)).toHaveLength(0)
+    expect(puts()).toHaveLength(0)
+  })
+
   it('answers from the metadata of a file this version published, without reading the original', async () => {
     const { store } = storeWithLog()
     published({ v: MEDIA_PIPELINE_VERSION, d: '10.7' })
