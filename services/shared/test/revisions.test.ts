@@ -348,7 +348,10 @@ describe('applyRevisions with a new time or place', () => {
 
   it('leaves types that cannot move where they were', () => {
     const change = move({ newCreatedAt: '2026-07-02T11:00:00.000Z', place: { lat: 5, lon: 6 } })
-    const fixed = CANONICAL_TYPES.filter((type) => !canMove(type) && !type.startsWith('event_'))
+    // edits, deletes and trip_delete never reach a reader as events
+    const fixed = CANONICAL_TYPES.filter(
+      (type) => !canMove(type) && !type.startsWith('event_') && type !== 'trip_delete',
+    )
     expect(fixed).toContain('trip_end')
     for (const type of fixed) {
       const target = event({ eventId: TARGET, type, meta: { lat: 1, lon: 2 } })
