@@ -58,6 +58,11 @@ describe.skipIf(!dockerUp && !external)('publisher golden vs a seeded graph (PRD
         eventId: eid(14), type: 'audio', tripId: TRIP, createdAt: at(480), text: 'Sound of rain',
         meta: { s3Key: `assets/${eid(14)}/attachment.m4a`, mime: 'audio/mp4', transcript: 'rain on the tent' },
       }),
+      // a video: the caption in text, the file and its cover art from the store
+      makeEnvelope({
+        eventId: eid(15), type: 'video', tripId: TRIP, createdAt: at(540), text: 'Ferry leaving',
+        meta: { s3Key: `assets/${eid(15)}/attachment.mp4`, mime: 'video/mp4' },
+      }),
       makeEnvelope({ eventId: eid(12), type: 'trip_summary', tripId: TRIP, text: 'One golden loop.', createdAt: at(660) }),
       makeEnvelope({ eventId: eid(13), type: 'trip_end', tripId: TRIP, createdAt: at(720) }),
     ]
@@ -86,8 +91,14 @@ describe.skipIf(!dockerUp && !external)('publisher golden vs a seeded graph (PRD
     async publishPhoto(_tripId, eventId) {
       return { src: `assets/${eventId}.jpg`, thumb: `assets/${eventId}.thumb.jpg`, w: 1600, h: 1067 }
     },
-    async publishMedia(_tripId, eventId) {
-      return { media: { kind: 'audio', src: `assets/${eventId}.m4a`, durationSec: 10.7 }, poster: null }
+    async publishMedia(_tripId, eventId, _s3Key, kind) {
+      if (kind === 'audio') {
+        return { media: { kind, src: `assets/${eventId}.m4a`, durationSec: 10.7 }, poster: null }
+      }
+      return {
+        media: { kind, src: `assets/${eventId}.mp4`, durationSec: 3, w: 320, h: 240 },
+        poster: { src: `assets/${eventId}.jpg`, thumb: `assets/${eventId}.thumb.jpg`, w: 320, h: 240 },
+      }
     },
   }
 
@@ -126,11 +137,11 @@ describe.skipIf(!dockerUp && !external)('publisher golden vs a seeded graph (PRD
     }
     expect(data.trip.stats.km).toBe(Math.round(meters / 100) / 10)
     expect(data.trip.stats.days).toBe(1)
-    expect(data.trip.stats.events).toBe(14) // every INCLUDES event, raw ticks included
+    expect(data.trip.stats.events).toBe(15) // every INCLUDES event, raw ticks included
 
     // content events in t order — raw Geo ticks, sensor, stay excluded (§9.2)
     expect(data.events.map((e) => e.id)).toEqual(
-      [eid(1), eid(7), eid(9), eid(10), eid(14), eid(8), eid(12), eid(13)],
+      [eid(1), eid(7), eid(9), eid(10), eid(14), eid(15), eid(8), eid(12), eid(13)],
     )
     const byId = new Map(data.events.map((e) => [e.id, e]))
     // the photo inherited its coords from the AT-anchored 120 s fix
@@ -145,6 +156,17 @@ describe.skipIf(!dockerUp && !external)('publisher golden vs a seeded graph (PRD
       media: { kind: 'audio', src: `assets/${eid(14)}.m4a`, durationSec: 10.7 },
     })
     expect(byId.get(eid(9))).not.toHaveProperty('transcript')
+    // the video is read from its :Video node, with its file and poster from the store
+    expect(byId.get(eid(15))).toEqual({
+      id: eid(15),
+      type: 'video',
+      t: at(540),
+      text: 'Ferry leaving',
+      coords: [-122.3905, 37.7925], // AT-anchored to the geo note 60 s later
+      asset: { src: `assets/${eid(15)}.jpg`, thumb: `assets/${eid(15)}.thumb.jpg`, w: 320, h: 240 },
+      replyTo: null,
+      media: { kind: 'video', src: `assets/${eid(15)}.mp4`, durationSec: 3, w: 320, h: 240 },
+    })
 
     expect(data.stays).toEqual([
       { coords: [-122.4, 37.785], start: at(180), end: at(180 + 20 * 60), durationMin: 20 },

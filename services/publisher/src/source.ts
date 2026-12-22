@@ -47,7 +47,7 @@ export interface SnapshotEvent {
   anchorId?: string | null
   s3Key: string | null
   replyTo: string | null
-  /** the app's transcript of a voice note (graph-writer labels.ts) */
+  /** the app's transcript of a voice note or video (graph-writer labels.ts) */
   transcript?: string | null
 }
 
