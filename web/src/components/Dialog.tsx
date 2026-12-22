@@ -25,6 +25,54 @@ export interface DialogProps {
   children: ReactNode
 }
 
+/** The panels of the open dialogs, in the order they opened. */
+const openPanels: HTMLElement[] = []
+
+/** The inline styles of `<html>` from before the first open dialog locked the page. */
+let unlockedPage: { overflow: string; gutter: string } | null = null
+
+/**
+ * Registers an open dialog and returns the function that unregisters it.
+ * The first dialog to open locks the page behind, and the last to close
+ * restores it, whatever order they close in: an edit dialog and the
+ * confirmation opened from it can close in one update, the edit dialog's
+ * cleanup first.
+ */
+function registerOpen(panel: HTMLElement): () => void {
+  if (openPanels.length === 0) lockPage()
+  openPanels.push(panel)
+  return () => {
+    const at = openPanels.lastIndexOf(panel)
+    if (at !== -1) openPanels.splice(at, 1)
+    if (openPanels.length === 0) unlockPage()
+  }
+}
+
+/** The dialog that opened last, which is drawn on top, gets the keys. */
+const isOnTop = (panel: HTMLElement): boolean => openPanels[openPanels.length - 1] === panel
+
+// The page behind stays still: wheel, touch and keys move nothing behind the
+// backdrop, and the app's web view has no page to pull down and reload.
+function lockPage(): void {
+  const root = document.documentElement
+  unlockedPage = {
+    overflow: root.style.overflow,
+    gutter: root.style.getPropertyValue('scrollbar-gutter'),
+  }
+  // A scrollbar that takes up width keeps its space, so the page does not
+  // shift sideways when the scrollbar goes.
+  if (window.innerWidth > root.clientWidth) root.style.setProperty('scrollbar-gutter', 'stable')
+  root.style.overflow = 'hidden'
+}
+
+function unlockPage(): void {
+  if (!unlockedPage) return
+  const root = document.documentElement
+  root.style.overflow = unlockedPage.overflow
+  root.style.setProperty('scrollbar-gutter', unlockedPage.gutter)
+  unlockedPage = null
+}
+
 /**
  * The shell of a modal dialog: a backdrop and a titled panel that keeps
  * keyboard focus inside while it is mounted.
@@ -35,7 +83,9 @@ export interface DialogProps {
  * - Tab and Shift+Tab, with or without Option, cycle through the panel's
  *   controls. The panel moves focus on every press.
  * - Escape calls `onClose`, unless `busy` is set.
- * - The page behind does not scroll while the dialog is open.
+ * - A dialog can open another, such as a confirmation over a form. Tab and
+ *   Escape act on the one that opened last.
+ * - The page behind does not scroll while any dialog is open.
  * - While `busy` disables the focused control, focus waits on the panel, so
  *   key presses keep reaching the dialog, and returns to the control after.
  * - The backdrop is a child of `<body>`, outside any form or card that opened
@@ -77,29 +127,22 @@ export function Dialog({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  // The page behind stays still: wheel, touch and keys move nothing behind the
-  // backdrop, and the app's web view has no page to pull down and reload.
+  // Locks the page while any dialog is open, and tells the key handler below
+  // which dialog is on top.
   useEffect(() => {
-    const root = document.documentElement
-    const { overflow } = root.style
-    const gutter = root.style.getPropertyValue('scrollbar-gutter')
-    // A scrollbar that takes up width keeps its space, so the page does not
-    // shift sideways when the scrollbar goes.
-    if (window.innerWidth > root.clientWidth) root.style.setProperty('scrollbar-gutter', 'stable')
-    root.style.overflow = 'hidden'
-    return () => {
-      root.style.overflow = overflow
-      root.style.setProperty('scrollbar-gutter', gutter)
-    }
+    const panel = panelRef.current
+    return panel ? registerOpen(panel) : undefined
   }, [])
 
   // Tab stays inside; Escape closes. Listening on the document covers a press
   // made while focus is on <body>. Option+Tab is Safari's Tab to buttons and
-  // links; Ctrl+Tab and Cmd+Tab belong to the browser and the system.
+  // links; Ctrl+Tab and Cmd+Tab belong to the browser and the system. A
+  // dialog under another leaves the keys to the one on top, whose listener
+  // runs later.
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const panel = panelRef.current
-      if (!panel || e.defaultPrevented || e.isComposing) return
+      if (!panel || !isOnTop(panel) || e.defaultPrevented || e.isComposing) return
       if (e.key === 'Tab' && !e.ctrlKey && !e.metaKey) {
         e.preventDefault()
         moveFocus(panel, e.shiftKey)
