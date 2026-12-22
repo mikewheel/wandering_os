@@ -77,7 +77,7 @@ A voice note or video whose file was published has `media` in `data.json`: the f
 A trip counts as live when its status is `live` and its last event is less than 6 hours old.
 
 - The page fetches `data.json` and `live.json` every 30 seconds and shows what they hold: the events, the route, the stays and the header.
-- A viewer on the newest event follows along as events arrive. Moving back or playing a recording stops that, and **Jump to live** resumes it.
+- A viewer on the newest event follows along as events arrive. Moving back, playing a recording or opening an owner dialog from the card stops that, and **Jump to live** resumes it.
 - After 15 quiet minutes a banner says when the last event arrived.
 
 The atlas and the trip list follow the same 6-hour rule, so a trip that never ended stops showing as live. The atlas refetches every 30 seconds while any trip on it has status `live`.

@@ -208,6 +208,16 @@ function Viewer({ initial, initialLive, config }: { initial: TripData; initialLi
     if (!t) setDialog(null)
   }
 
+  /**
+   * Opens the dialog for a card's owner button. A live page stops following,
+   * as it does when a recording plays, so a poll does not replace the card
+   * the dialog was opened from.
+   */
+  const openOwnerDialog = (action: OwnerAction) => {
+    brush.hold()
+    setDialog(action)
+  }
+
   /** The API accepted an owner change: show it now, and say so. */
   const accept = (change: OwnerChange) => {
     const select = change.kind === 'insert' ? change.event.id : undefined
@@ -254,7 +264,7 @@ function Viewer({ initial, initialLive, config }: { initial: TripData; initialLi
             onNav={brush.nav}
             onHold={brush.hold}
             owner={ownerToken !== null}
-            onOwnerAction={setDialog}
+            onOwnerAction={openOwnerDialog}
             pendingIds={pendingIds}
             cardRef={cardRef}
             status={ownerStatus}

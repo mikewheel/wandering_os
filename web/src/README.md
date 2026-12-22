@@ -58,7 +58,7 @@ The map follows the list it is given: [lib/markerDiff.ts](lib/markerDiff.ts) tur
 
 The index of the selected event is the only selection state. [lib/brushLink.ts](lib/brushLink.ts) is a reducer that owns it, along with whether the viewer is following a live trip.
 
-1. Marker clicks, the card, the timeline, the keyboard and `#e=` links call `nav(index, source)`. A live poll calls `sync`. Playing a voice note or video calls `hold`, which stops following a live trip so that new events do not replace the card that is playing.
+1. Marker clicks, the card, the timeline, the keyboard and `#e=` links call `nav(index, source)`. A live poll calls `sync`. Playing a voice note or video, or opening an owner dialog from the card, calls `hold`, which stops following a live trip so that new events do not replace the card that is playing or being edited.
 2. [hooks/useBrushLink.ts](hooks/useBrushLink.ts) runs the reducer. When the selected event changes, it updates the URL, pans the map if the event is off screen, and preloads the neighboring photos.
 3. `Viewer` passes the new index to the map, card and timeline.
 

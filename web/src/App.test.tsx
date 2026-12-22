@@ -1,10 +1,12 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import archivedFile from '../public/fixtures/sf-archived/data.json'
+import liveFile from '../public/fixtures/sf-live/data.json'
+import liveInfoFile from '../public/fixtures/sf-live/live.json'
 import App from './App'
 import { OWNER_TOKEN_KEY } from './components/OwnerMode'
 import { OVERLAY_TTL_MS, UP_TO_DATE_STATUS } from './lib/ownerChanges'
-import type { TripData } from './types'
+import type { Ev, LiveInfo, TripData } from './types'
 
 /**
  * The trip page as the owner uses it after an edit: the page draws the change
@@ -37,9 +39,13 @@ const withText = (trip: TripData, id: string, text: string): TripData => ({
   events: trip.events.map((e) => (e.id === id ? { ...e, text } : e)),
 })
 
-/** What the site serves as data.json, and how it answers. */
+/** What the site serves for the trip, and how it answers. */
 const site = {
+  /** The folder of the trip's files. */
+  folder: '/fixtures/sf-archived',
   published: archived,
+  /** live.json, which an archived trip does not have. */
+  live: null as LiveInfo | null,
   /** data.json answers 500. */
   failing: false,
   /** The next load of data.json waits for the test to answer it. */
@@ -50,12 +56,13 @@ const json = (status: number, body: unknown) =>
   new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
 
 const fetchMock = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>(async (url) => {
-  if (url === '/fixtures/sf-archived/data.json') {
+  if (url === `${site.folder}/data.json`) {
     const held = site.held
     site.held = null
     if (held) return json(200, await held)
     return site.failing ? json(500, { error: 'internal error' }) : json(200, site.published)
   }
+  if (url === `${site.folder}/live.json` && site.live) return json(200, site.live)
   if (url === '/mock-api/v1/produce') return json(202, { duplicate: false })
   return json(404, { error: 'not found' })
 })
@@ -83,7 +90,9 @@ beforeEach(() => {
   vi.stubGlobal('localStorage', memoryStorage())
   vi.stubGlobal('fetch', fetchMock)
   localStorage.setItem(OWNER_TOKEN_KEY, 'owner-secret')
+  site.folder = '/fixtures/sf-archived'
   site.published = archived
+  site.live = null
   site.failing = false
   site.held = null
 })
@@ -203,5 +212,57 @@ describe('Viewer after an owner change', () => {
     expect(ownerStatus()).toBe(
       'The public page could not be checked for 1 change. Reload to check, or Re-publish from the gear menu.',
     )
+  })
+})
+
+describe('Viewer on a live trip', () => {
+  const live = liveFile as unknown as TripData
+  // The newest card, a photo, is the one a live page follows.
+  const HEAD = live.events[live.events.length - 1]!
+  const LATER: Ev = {
+    id: 'live-later-note',
+    type: 'note',
+    t: '2026-07-02T16:45:30.000Z',
+    text: 'Oysters secured.',
+    coords: [-122.393261, 37.794713],
+    asset: null,
+    replyTo: null,
+  }
+  const counter = () => screen.getByTestId('event-counter').textContent
+
+  beforeEach(() => {
+    // sf-live counts as live for 6 hours after its last event.
+    vi.setSystemTime(Date.parse('2026-07-02T16:45:41.886Z'))
+    site.folder = '/fixtures/sf-live'
+    site.published = live
+    site.live = liveInfoFile as LiveInfo
+  })
+
+  it('keeps the card an owner dialog is open for when a poll brings a newer event', async () => {
+    await openTrip('/?trip=fixtures/sf-live&api=/mock-api')
+    const count = live.events.length
+    expect(counter()).toBe(`Event ${count} / ${count}`)
+    expect(screen.getByTestId('live-pill').textContent).toContain('following')
+
+    const edit = screen.getByRole('button', { name: 'Edit caption' })
+    fireEvent.click(edit)
+    const dialog = screen.getByRole('dialog', { name: 'Edit caption' })
+
+    // The next poll brings a newer event while the dialog is open.
+    site.published = { ...live, events: [...live.events, LATER] }
+    await advance(30_000)
+    expect(counter()).toBe(`Event ${count} / ${count + 1}`)
+    expect(cardText()).toContain(HEAD.text!)
+
+    fireEvent.change(within(dialog).getByRole('textbox', { name: 'Caption' }), { target: { value: CAPTION } })
+    await act(async () => fireEvent.click(within(dialog).getByRole('button', { name: 'Save' })))
+    await advance(0)
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(counter()).toBe(`Event ${count} / ${count + 1}`)
+    expect(cardText()).toContain(CAPTION)
+    expect(document.activeElement).toBe(edit)
+    // Jump to live goes on to the newer event.
+    fireEvent.click(screen.getByTestId('jump-to-live'))
+    expect(counter()).toBe(`Event ${count + 1} / ${count + 1}`)
   })
 })
