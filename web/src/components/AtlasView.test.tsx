@@ -1,8 +1,10 @@
-import { render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ViewerConfig } from '../config'
 import { parseAtlasData, type AtlasStrayEntry } from '../lib/atlas'
 import { AtlasView, strayPopupContent } from './AtlasView'
+import { OWNER_TOKEN_KEY } from './OwnerMode'
+import { OWNER_LIST_POLL_MS } from './OwnerTripList'
 
 // jsdom has no WebGL: the map fails to start, as it does in such a browser,
 // and the side panel renders on its own.
@@ -122,6 +124,156 @@ describe('AtlasView stray list', () => {
     expect((await screen.findByText(/^Audio · 0:11 · /)).textContent).toMatch(/no location$/)
     expect(screen.getByText(/^Video · 0:42 · /)).toBeTruthy()
     expect(screen.getByText(/^Note · /)).toBeTruthy()
+  })
+})
+
+/**
+ * The browser storage the owner token is kept in. Node 25 and later define
+ * their own `localStorage`, which hides jsdom's, so each test gets this one.
+ */
+function memoryStorage(): Storage {
+  const items = new Map<string, string>()
+  return {
+    get length() {
+      return items.size
+    },
+    clear: () => items.clear(),
+    getItem: (key) => items.get(key) ?? null,
+    key: (index) => [...items.keys()][index] ?? null,
+    removeItem: (key) => void items.delete(key),
+    setItem: (key, value) => void items.set(key, String(value)),
+  }
+}
+
+describe('AtlasView owner mode', () => {
+  const API = 'https://api.example.com'
+  const OWNER_CONFIG: ViewerConfig = { ...CONFIG, apiBase: API }
+  const HELD = {
+    tripId: 'lisbon-dec-2026',
+    name: 'Lisbon',
+    startedAt: '2026-12-18T09:00:00.000Z',
+    endedAt: null,
+    status: 'live',
+    withheld: 'held',
+    holdReleasedAt: null,
+  }
+  /** What `atlas/data.json` holds. */
+  let atlasBody: object
+  const fetchMock = vi.fn(async (url: string) => {
+    if (url === '/atlas/data.json') return { ok: true, status: 200, json: async () => atlasBody } as unknown as Response
+    if (url === `${API}/v1/trips`) return new Response(JSON.stringify({ trips: [HELD] }), { status: 200 })
+    return { ok: false, status: 404 } as unknown as Response
+  })
+  const apiCalls = () => fetchMock.mock.calls.filter(([url]) => url.startsWith(API))
+  const ownerList = () => screen.queryByRole('region', { name: 'Hidden and held trips' })
+
+  beforeEach(() => {
+    vi.stubGlobal('localStorage', memoryStorage())
+    atlasBody = ATLAS
+    fetchMock.mockClear()
+    vi.stubGlobal('fetch', fetchMock)
+  })
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('shows a visitor the owner gear, and asks the API for nothing', async () => {
+    render(<AtlasView config={OWNER_CONFIG} />)
+    await screen.findByText('Oakland ferry dock')
+
+    expect(screen.getByRole('button', { name: 'Owner mode' })).toBeTruthy()
+    expect(ownerList()).toBeNull()
+    expect(apiCalls()).toEqual([])
+  })
+
+  it('lists the hidden and held trips for the owner under the map, ahead of the side panel', async () => {
+    localStorage.setItem(OWNER_TOKEN_KEY, 'owner-secret')
+    render(<AtlasView config={OWNER_CONFIG} />)
+
+    const owner = await screen.findByRole('region', { name: 'Hidden and held trips' })
+    expect(within(owner).getByRole('link', { name: 'Lisbon' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Owner mode (on)' })).toBeTruthy()
+    const map = screen.getByRole('region', { name: 'World map' })
+    expect(map.compareDocumentPosition(owner) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(owner.compareDocumentPosition(screen.getByRole('complementary')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(apiCalls()).toHaveLength(1)
+  })
+
+  it('asks for the list once the owner saves a token in the gear, and drops it on Sign out', async () => {
+    render(<AtlasView config={OWNER_CONFIG} />)
+    await screen.findByText('Oakland ferry dock')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Owner mode' }))
+    expect(screen.getByText('Lists the hidden and held trips on this page, with Re-publish.')).toBeTruthy()
+    fireEvent.change(screen.getByLabelText('Owner token'), { target: { value: 'owner-secret' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    expect(await screen.findByRole('region', { name: 'Hidden and held trips' })).toBeTruthy()
+    expect(localStorage.getItem(OWNER_TOKEN_KEY)).toBe('owner-secret')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Owner mode (on)' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Sign out' }))
+    expect(ownerList()).toBeNull()
+    expect(localStorage.getItem(OWNER_TOKEN_KEY)).toBeNull()
+    expect(apiCalls()).toHaveLength(1)
+  })
+
+  it('asks for no list on a page without an API address', async () => {
+    localStorage.setItem(OWNER_TOKEN_KEY, 'owner-secret')
+    render(<AtlasView config={CONFIG} />)
+    await screen.findByText('Oakland ferry dock')
+
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(['/atlas/data.json'])
+    expect(ownerList()).toBeNull()
+  })
+
+  describe('as time passes', () => {
+    const LIVE_TRIP = {
+      id: 'lisbon-dec-2026',
+      name: 'Lisbon',
+      status: 'live',
+      startedAt: '2026-12-18T09:00:00.000Z',
+      endedAt: null,
+      lastEventAt: '2026-12-20T11:58:00.000Z',
+      bbox: null,
+      route: null,
+      counts: { events: 12, photos: 3 },
+    }
+    /** Moves the clock on and lets the requests it sets off settle. */
+    const advance = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms))
+    const listCalls = () => apiCalls().filter(([url]) => url === `${API}/v1/trips`)
+
+    beforeEach(() => {
+      vi.useFakeTimers()
+      vi.setSystemTime(new Date('2026-12-20T12:00:00.000Z'))
+      localStorage.setItem(OWNER_TOKEN_KEY, 'owner-secret')
+    })
+    afterEach(() => {
+      vi.useRealTimers()
+    })
+
+    it('asks for the list again every 30 s while a trip on the atlas is live', async () => {
+      atlasBody = { ...ATLAS, trips: [LIVE_TRIP] }
+      render(<AtlasView config={OWNER_CONFIG} />)
+      await advance(0)
+      await advance(0)
+      expect(ownerList()).not.toBeNull()
+      expect(listCalls()).toHaveLength(1)
+
+      await advance(OWNER_LIST_POLL_MS)
+      expect(listCalls()).toHaveLength(2)
+      await advance(OWNER_LIST_POLL_MS)
+      expect(listCalls()).toHaveLength(3)
+    })
+
+    it('asks for the list once while no trip on the atlas is live', async () => {
+      render(<AtlasView config={OWNER_CONFIG} />)
+      await advance(0)
+      await advance(0)
+      expect(ownerList()).not.toBeNull()
+
+      await advance(3 * OWNER_LIST_POLL_MS)
+      expect(listCalls()).toHaveLength(1)
+    })
   })
 })
 

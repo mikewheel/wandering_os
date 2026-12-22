@@ -68,8 +68,9 @@ archive keeps the trip's events and originals.
 
    re-publish (un-hide): POST /v1/trips/<id>/publish clears the flag,
    invokes the final pass, page returns. The owner sends it from the
-   gear on the trip page, or from the hidden trip's own page, whose
-   load error offers Re-publish and then waits for the trip.
+   gear on the trip page, from the hidden trip's own page, whose load
+   error offers Re-publish and then waits for the trip, or from the
+   homepage, which lists the hidden and held trips for the owner.
 ```
 
 The events stay in the archive, the graph still rebuilds from them, but the
@@ -156,6 +157,11 @@ the page loads `data.json` again for up to two minutes and shows the trip as
 soon as the publisher has written it; past that it offers Try again, which
 looks for another two minutes, and Re-publish, which sends the publish once
 more. A visitor sees the same error as for a trip that does not exist.
+
+The homepage, where the Blog tab lands once a trip has ended, offers the same
+way back without the trip's address. With a token stored it asks
+`GET /v1/trips` and lists the hidden and held trips under the map, each with
+Re-publish ([`OwnerTripList.tsx`](../web/src/components/OwnerTripList.tsx)).
 
 ## Replay-safety (the property that makes this correct)
 

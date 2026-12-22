@@ -108,9 +108,11 @@ describe('graph://stats by tier', () => {
     }
   })
 
-  it('fails closed: when the withheld trips cannot be loaded, no counts leave', async () => {
+  it.each([
+    ['the withheld trips', { ...friendView, load: async () => Promise.reject(new Error('ledger unavailable')) }],
+    ['the visible trips', { ...friendView, visible: async () => Promise.reject(new Error('ledger unavailable')) }],
+  ])('fails closed: when %s cannot be loaded, no counts leave', async (_, failing) => {
     const { graph } = statsGraph()
-    const failing = { load: async () => Promise.reject(new Error('ledger unavailable')) }
     await expect(readStats('friend', failing, graph)).rejects.toThrow()
   })
 })

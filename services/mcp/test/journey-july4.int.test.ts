@@ -32,6 +32,7 @@ import { createGraphTripSource } from '../../publisher/src/source.js'
 import { dataJsonSchema, liveJsonSchema } from '../../publisher/src/schema.js'
 import { publishTrip } from '../../publisher/src/core.js'
 import { memoryWebWriter } from '../../publisher/test/helpers.js'
+import { hiddenTripsFor } from '../src/hiddenTrips.js'
 import { createWosMcpServer } from '../src/server.js'
 
 /**
@@ -588,11 +589,12 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('July 4th journey e2e',
     const dinerEnvelope = bus.find((e) => e.eventId === E.dinerPhoto.eventId)!
     expect(await writeEnvelope(dinerEnvelope, ports)).toBe('duplicate')
 
-    // ---- Stage 3: the friend-facing MCP server, zones enforced
+    // ---- Stage 3: the friend-facing MCP server, zones enforced. The ledger
+    // shows the trip, which has ended, to friends.
     server = createWosMcpServer({
       graph: harness.graph,
       zones: { load: async () => ZONES },
-      hiddenTrips: { load: async () => new Set<string>() },
+      hiddenTrips: hiddenTripsFor(undefined, { load: async () => new Map([[TRIP, null]]) }),
       presign: async (s3Key) => `https://assets.test/${s3Key}?X-Amz-Expires=900`,
     })
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()

@@ -16,6 +16,7 @@
 | [zones.ts](src/zones.ts) | `zoneSchema`, `pointInZone`, `zoneVerdict` |
 | [revisions.ts](src/revisions.ts) | Edits and deletes: `revisionOf`, `reviseEnvelope`, `applyRevisions`, `createDdbRevisionStore`, and which types allow which change (`canEditText`, `canMove`, `canClearPlace`, `canDelete`) |
 | [tripTombstones.ts](src/tripTombstones.ts) | Deleted trips: `createDdbTripTombstoneStore`, `createMemoryTripTombstoneStore`, `deletedTripIds` |
+| [tripStates.ts](src/tripStates.ts) | `readTripStates`, every trip's `STATE` row in the ledger, for the owner's trip list ([Reading every trip](#reading-every-trip)) |
 | [stays.ts](src/stays.ts) | The window of a stay and the rule that removes one: `stayWindowOf`, `deletedFixTimes`, `holdsDeletedFix` |
 | [secrets.ts](src/secrets.ts) | `resolveSecretEnv` |
 | [ids.ts](src/ids.ts), [geo.ts](src/geo.ts), [logger.ts](src/logger.ts) | `uuidFromSha256` and `newSeq`; `haversineMeters`; [`createLogger`](#logging), a JSON-lines logger, and `childLogger` |
@@ -149,6 +150,14 @@ A `trip_start` with `meta.publishWhileLive: false` holds the trip's public page 
 | `withheldReason(state)` | `'deleted'` when the row has `deletedAt`, else `'hidden'`, `'held'` or `null`, for the publishers and the MCP server |
 | `tripStartStored(state)` | Whether the row has `startedAt`, which the API and the graph-writer write with the hold. Before it, the live-publisher builds no first page and the MCP server treats the trip as held. The publishers' rule leaves this case out |
 | `TRIP_VISIBILITY_FIELDS` | The `STATE` fields the rule reads. `TripVisibilityState` is derived from the list, and a reader that projects the row, such as the MCP server's scan, projects these |
+
+### Reading every trip
+
+`readTripStates(ddb, table)` returns the `TRIP#<tripId>/STATE` row of every trip in the ledger, in no particular order. The API's `GET /v1/trips` reads it.
+
+- Each row carries the fields in `TRIP_STATE_FIELDS`: `tripId`, `name`, `status` and `TRIP_VISIBILITY_FIELDS`. A field the visibility rule gains reaches every caller.
+- A row without a string `tripId` is left out. A failing read throws.
+- It is a paginated `Scan` filtered on the key. DynamoDB reads, and bills, the whole table before the filter, so a call costs more as the ledger gains events. [services/api/README.md](../api/README.md#trips) has the cost and the index that would replace the scan.
 
 ## The v0.1.0 shape and golden fixtures
 
@@ -312,6 +321,6 @@ Other variables read here:
 npm test --workspace services/shared
 ```
 
-`kafka.int.test.ts` starts Redpanda, `graph.test.ts` starts Neo4j 5, and `revision-store.int.test.ts` and `trip-tombstones.int.test.ts` start DynamoDB Local; all four skip without Docker. [src/envelope.ts](src/envelope.ts) must keep 100% branch coverage.
+`kafka.int.test.ts` starts Redpanda, `graph.test.ts` starts Neo4j 5, and `revision-store.int.test.ts`, `trip-tombstones.int.test.ts` and `trip-states.int.test.ts` start DynamoDB Local; all five skip without Docker. [src/envelope.ts](src/envelope.ts) must keep 100% branch coverage.
 
 To add an event type, follow the [add-an-event-type skill](../../.claude/skills/add-an-event-type/SKILL.md). It lists every consumer that needs a change.

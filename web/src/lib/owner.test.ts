@@ -5,12 +5,15 @@ import {
   buildEditEnvelope,
   buildInsertEnvelope,
   midpointIso,
+  OwnerRequestError,
   postEvent,
   postInsert,
   requestPublish,
+  requestTrips,
   requestUnpublish,
   type InsertEnvelope,
   type OwnerEnvelope,
+  type OwnerTrip,
 } from './owner'
 
 const NOW = new Date('2026-07-02T20:00:00.000Z')
@@ -550,5 +553,150 @@ describe('trip admin: requestPublish / requestUnpublish (owner-only trips surfac
     } finally {
       vi.useRealTimers()
     }
+  })
+})
+
+describe('requestTrips (the owner trip list)', () => {
+  const opts = { apiBase: 'https://api.example.com/', token: 'tok-1' }
+  const HELD: OwnerTrip = {
+    tripId: 'lisbon-dec-2026',
+    name: 'Lisbon',
+    startedAt: '2026-12-18T09:00:00.000Z',
+    endedAt: null,
+    status: 'live',
+    withheld: 'held',
+    holdReleasedAt: null,
+  }
+  const HIDDEN: OwnerTrip = {
+    tripId: 'sf-jul-2026',
+    name: 'SF · Jul 2026',
+    startedAt: '2026-07-01T16:00:00.000Z',
+    endedAt: '2026-07-03T02:00:00.000Z',
+    status: 'archived',
+    withheld: 'hidden',
+    holdReleasedAt: null,
+  }
+  const PUBLIC: OwnerTrip = {
+    tripId: 'oakland-jun-2026',
+    name: 'Oakland',
+    startedAt: '2026-06-14T17:00:00.000Z',
+    endedAt: '2026-06-14T23:00:00.000Z',
+    status: 'archived',
+    withheld: null,
+    holdReleasedAt: '2026-06-14T18:00:00.000Z',
+  }
+  const answer = (body: unknown, status = 200) =>
+    vi.fn(async () => new Response(JSON.stringify(body), { status }))
+
+  it('GETs /v1/trips with the bearer, past the browser cache, and returns the trips in order', async () => {
+    const fetchImpl = answer({ trips: [HELD, HIDDEN, PUBLIC] })
+    expect(await requestTrips({ ...opts, fetchImpl })).toEqual([HELD, HIDDEN, PUBLIC])
+
+    expect(fetchImpl).toHaveBeenCalledTimes(1)
+    const [url, init] = fetchImpl.mock.calls[0] as unknown as [string, RequestInit]
+    expect(url).toBe('https://api.example.com/v1/trips')
+    expect(init.method).toBe('GET')
+    expect(init.cache).toBe('no-store')
+    expect(init.body).toBeUndefined()
+    expect((init.headers as Record<string, string>).Authorization).toBe('Bearer tok-1')
+  })
+
+  it('keeps the fields of the list alone, and skips a row without an id or a start', async () => {
+    const fetchImpl = answer({
+      trips: [
+        { ...HIDDEN, tz: 'America/Los_Angeles', summary: 'Fog.' },
+        { ...HELD, tripId: undefined },
+        { ...HELD, startedAt: 7 },
+        'not a trip',
+        null,
+      ],
+    })
+    expect(await requestTrips({ ...opts, fetchImpl })).toEqual([HIDDEN])
+  })
+
+  it('reads an unknown status as archived, an unknown reason as not withheld, and a missing name as the id', async () => {
+    const fetchImpl = answer({
+      trips: [{ tripId: 't-1', startedAt: HIDDEN.startedAt, status: 'paused', withheld: 'deleted' }],
+    })
+    expect(await requestTrips({ ...opts, fetchImpl })).toEqual([
+      {
+        tripId: 't-1',
+        name: 't-1',
+        startedAt: HIDDEN.startedAt,
+        endedAt: null,
+        status: 'archived',
+        withheld: null,
+        holdReleasedAt: null,
+      },
+    ])
+  })
+
+  it('fails when the answer holds no list of trips', async () => {
+    await expect(requestTrips({ ...opts, fetchImpl: answer({ trips: 'none' }) })).rejects.toThrow(
+      'Trip list failed: the API sent no list of trips',
+    )
+    await expect(requestTrips({ ...opts, fetchImpl: answer(null) })).rejects.toThrow(
+      'Trip list failed: the API sent no list of trips',
+    )
+  })
+
+  it('says to check the token when the API refuses it, and carries the status', async () => {
+    const forbidden = await requestTrips({
+      ...opts,
+      fetchImpl: answer({ error: 'trips are owner-only' }, 403),
+    }).catch((err: unknown) => err)
+    expect(forbidden).toBeInstanceOf(OwnerRequestError)
+    expect((forbidden as OwnerRequestError).status).toBe(403)
+    expect((forbidden as Error).message).toBe(
+      'Trip list failed: trips are owner-only. Check the owner token in the gear menu.',
+    )
+
+    const missing = await requestTrips({
+      ...opts,
+      fetchImpl: answer({ error: 'missing or invalid bearer token' }, 401),
+    }).catch((err: unknown) => err)
+    expect((missing as OwnerRequestError).status).toBe(401)
+    expect((missing as Error).message).toBe(
+      'Trip list failed: missing or invalid bearer token. Check the owner token in the gear menu.',
+    )
+  })
+
+  it('carries the status of any other answer that is not 2xx', async () => {
+    const failure = await requestTrips({
+      ...opts,
+      fetchImpl: answer({ error: 'internal error' }, 500),
+    }).catch((err: unknown) => err)
+    expect(failure).toBeInstanceOf(OwnerRequestError)
+    expect((failure as OwnerRequestError).status).toBe(500)
+    expect((failure as Error).message).toBe('Trip list failed: internal error')
+  })
+
+  it('fails without a request when no apiBase is configured, and on a network failure without a status', async () => {
+    const fetchImpl = vi.fn(async () => {
+      throw new TypeError('fetch failed')
+    })
+    await expect(requestTrips({ ...opts, apiBase: '', fetchImpl })).rejects.toThrow(/No API endpoint/)
+    expect(fetchImpl).not.toHaveBeenCalled()
+    const offline = await requestTrips({ ...opts, fetchImpl }).catch((err: unknown) => err)
+    expect((offline as Error).message).toMatch(/Couldn't reach the API/)
+    expect(offline).not.toBeInstanceOf(OwnerRequestError)
+  })
+})
+
+describe('OwnerRequestError', () => {
+  it('is the Error a refused trip admin request rejects with, with its status', async () => {
+    const fetchImpl = vi.fn(
+      async () => new Response('{"error":"this trip was deleted"}', { status: 410 }),
+    )
+    const gone = await requestPublish({
+      apiBase: 'https://api.example.com',
+      token: 'tok-1',
+      tripId: 'sf-jul-2026',
+      fetchImpl,
+    }).catch((err: unknown) => err)
+    expect(gone).toBeInstanceOf(OwnerRequestError)
+    expect(gone).toBeInstanceOf(Error)
+    expect((gone as OwnerRequestError).status).toBe(410)
+    expect((gone as Error).message).toBe('Publish failed: this trip was deleted')
   })
 })

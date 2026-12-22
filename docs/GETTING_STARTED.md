@@ -374,11 +374,12 @@ Then open the Outbox and tap "Send all" to upload anything captured earlier. Eve
 
 ## 8. Log in on the browser
 
-On any trip page, open the gear menu (Owner mode), paste your owner token and save. The token stays in that browser's local storage and adds:
+On the homepage or any trip page, open the gear menu (Owner mode), paste your owner token and save. The token stays in that browser's local storage and adds:
 
 - "+ insert here" between cards, for backdated notes
 - buttons under each card to edit its text, time or place, rename the trip, or delete the event
 - "Re-publish" and "Unpublish" for the trip
+- on the homepage, a list of the hidden and held trips, each with "Re-publish"
 
 The phone's Blog tab signs in by itself.
 
@@ -473,6 +474,7 @@ Confirm the alert email subscription too. AWS sends the confirmation link to `al
 | Surface | No token | Friend token | Owner token |
 |---|---|---|---|
 | Trip pages, `live.json` | read | read | read, insert notes, re-publish, unpublish |
+| Homepage | read | read | read, plus the hidden and held trips, with re-publish |
 | MCP (`/mcp`) | read | read | read, plus links to video and audio files |
 | `GET /v1/health` | yes | yes | yes |
 | `POST /v1/produce` | 401 | 403 | yes |
@@ -480,6 +482,7 @@ Confirm the alert email subscription too. AWS sends the confirmation link to `al
 | `GET /v1/consume` | 401 | 403 | yes |
 | `GET`, `PUT /v1/privacy-zones` | 401 | 403 | yes |
 | `GET`, `POST /v1/live` | 401 | 403 | yes |
+| `GET /v1/trips`, `GET /v1/trips/{tripId}` | 401 | 403 | yes |
 | `POST /v1/trips/{tripId}/publish` | 401 | 403 | yes |
 | `DELETE /v1/trips/{tripId}` | 401 | 403 | yes; hides the trip and erases nothing |
 

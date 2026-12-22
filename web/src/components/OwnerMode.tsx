@@ -43,6 +43,8 @@ export interface TripAdminActionsProps {
    * request went, and the actions show no note for it.
    */
   onPublish?: (request: Promise<unknown>) => void
+  /** Id of the element that names the trip, for a page that lists several. */
+  describedBy?: string
 }
 
 /**
@@ -63,6 +65,7 @@ export function TripAdminActions({
   token,
   offerUnpublish = true,
   onPublish,
+  describedBy,
 }: TripAdminActionsProps) {
   const [publishing, setPublishing] = useState(false)
   const [confirmingUnpublish, setConfirmingUnpublish] = useState(false)
@@ -115,13 +118,20 @@ export function TripAdminActions({
   return (
     <div className="owner-trip-admin">
       <div className="owner-panel-row">
-        <button type="button" ref={publishRef} disabled={publishing} onClick={publish}>
+        <button
+          type="button"
+          ref={publishRef}
+          disabled={publishing}
+          onClick={publish}
+          aria-describedby={describedBy}
+        >
           {publishing ? 'Publishing…' : 'Re-publish'}
         </button>
         {offerUnpublish && (
           <button
             type="button"
             disabled={publishing}
+            aria-describedby={describedBy}
             onClick={(e) => {
               // Safari does not focus a clicked button; the dialog returns focus here.
               e.currentTarget.focus()

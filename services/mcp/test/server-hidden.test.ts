@@ -66,7 +66,14 @@ const textOf = (result: CallToolResult): string => {
   return first.text
 }
 
-const hiddenTrips = { load: async () => new Set([HIDDEN_TRIP]) }
+/**
+ * The takedown overlay withholds HIDDEN_TRIP. Both trips are on the list of
+ * trips the caller may see, so the overlay alone withholds the hidden one.
+ */
+const hiddenTrips = {
+  load: async () => new Set([HIDDEN_TRIP]),
+  visible: async () => new Set([HIDDEN_TRIP, VISIBLE_TRIP]),
+}
 
 describe('list_trips excludes hidden trips', () => {
   it('a hidden trip vanishes from the listing', async () => {
