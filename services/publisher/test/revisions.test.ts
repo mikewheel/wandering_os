@@ -11,7 +11,9 @@ import { publishTrip, type PublishPorts } from '../src/core.js'
 import {
   buildSnapshotFromEnvelopes,
   createArchiveTripSource,
+  stayOf,
   strayEventsFromEnvelopes,
+  type SnapshotStay,
   type TripSnapshot,
 } from '../src/source.js'
 import { atlasSchema, dataJsonSchema } from '../src/schema.js'
@@ -160,6 +162,129 @@ describe('edits and deletes on a published trip', () => {
       [eid(7), 'Good trip'],
     ])
     expect(snapshot.totalEvents).toBe(seed().length - 1)
+  })
+})
+
+describe('a stay behind a deleted fix', () => {
+  const STAYS_TRIP = 'test-revised-stays'
+  const fix = (n: number, sec: number, lat: number) =>
+    makeEnvelope({ eventId: eid(n), type: 'location', tripId: STAYS_TRIP, createdAt: at(sec), meta: { lat, lon: -68.2 } })
+  // Flink's stay runs from the fix at 200 s to 300 s; the fix at 330 s, far off, closed it.
+  const events = (): Envelope[] => [
+    makeEnvelope({ eventId: eid(31), type: 'trip_start', tripId: STAYS_TRIP, text: 'Harbor', createdAt: at(0) }),
+    fix(32, 200, 44.3),
+    fix(33, 240, 44.3001),
+    makeEnvelope({ eventId: eid(34), type: 'note', tripId: STAYS_TRIP, text: 'coffee', createdAt: at(260) }),
+    fix(35, 300, 44.3002),
+    fix(36, 330, 44.31),
+  ]
+  const stay = makeEnvelope({
+    eventId: eid(39),
+    type: 'stay',
+    tripId: STAYS_TRIP,
+    createdAt: at(200),
+    tzOffsetMin: null,
+    meta: { lat: 44.3001, lon: -68.2, start: at(200), end: at(300), durationMin: 2 },
+  })
+  const without = (id: string) => events().filter((env) => env.eventId !== id)
+  const stayPage = (writer: MemoryWebWriter) =>
+    dataJsonSchema.parse(writer.files.get(`trips/${STAYS_TRIP}/data.json`))
+  const publish = async (snapshot: TripSnapshot, revisions: RevisionStore, newStays: SnapshotStay[] = []) => {
+    const writer = memoryWebWriter()
+    await publishTrip(STAYS_TRIP, portsFor(writer, snapshot, revisions), { newStays })
+    return stayPage(writer)
+  }
+
+  it('is published with its exact end', async () => {
+    const page = await publish(buildSnapshotFromEnvelopes(STAYS_TRIP, [...events(), stay]), createMemoryRevisionStore())
+    expect(page.stays).toEqual([{ coords: [-68.2, 44.3001], start: at(200), end: at(300), durationMin: 2 }])
+    expect(page.trip.stats.events).toBe(7)
+  })
+
+  it('leaves the page while the graph still has the fix and the stay', async () => {
+    const revisions = createMemoryRevisionStore()
+    await revisions.record(del(eid(33), STAYS_TRIP))
+    const page = await publish(buildSnapshotFromEnvelopes(STAYS_TRIP, [...events(), stay]), revisions)
+    expect(page.stays).toEqual([])
+    expect(page.trip.stats.events).toBe(5)
+  })
+
+  it('leaves the page by the capture time in the ledger once the graph has lost the fix', async () => {
+    const revisions = createMemoryRevisionStore()
+    await revisions.record(del(eid(33), STAYS_TRIP))
+    await revisions.recordDeletedFix(STAYS_TRIP, eid(33), Date.parse(at(240)))
+    const page = await publish(buildSnapshotFromEnvelopes(STAYS_TRIP, [...without(eid(33)), stay]), revisions)
+    expect(page.stays).toEqual([])
+    expect(page.trip.stats.events).toBe(5)
+  })
+
+  it('is not added back from the bus', async () => {
+    // The graph-writer forwards the stays it drops, and the live-publisher passes them on.
+    const recorded = createMemoryRevisionStore()
+    await recorded.record(del(eid(33), STAYS_TRIP))
+    await recorded.recordDeletedFix(STAYS_TRIP, eid(33), Date.parse(at(240)))
+    const fromLedger = await publish(buildSnapshotFromEnvelopes(STAYS_TRIP, without(eid(33))), recorded, [stayOf(stay)!])
+    expect(fromLedger.stays).toEqual([])
+
+    // the delete is in the ledger and not yet in the graph
+    const pending = createMemoryRevisionStore()
+    await pending.record(del(eid(33), STAYS_TRIP))
+    const fromGraph = await publish(buildSnapshotFromEnvelopes(STAYS_TRIP, events()), pending, [stayOf(stay)!])
+    expect(fromGraph.stays).toEqual([])
+  })
+
+  it('is not added back from the bus when the trip is loaded from the archive', async () => {
+    // The graph could not be read, and the graph-writer has not recorded the capture time yet.
+    const pending = createMemoryRevisionStore()
+    await pending.record(del(eid(33), STAYS_TRIP))
+    const archived = buildSnapshotFromEnvelopes(STAYS_TRIP, [...events(), del(eid(33), STAYS_TRIP)])
+    const page = await publish(archived, pending, [stayOf(stay)!])
+    expect(page.stays).toEqual([])
+  })
+
+  it('stays when the deleted event is outside it or has no coordinates', async () => {
+    const revisions = createMemoryRevisionStore()
+    await revisions.record(del(eid(36), STAYS_TRIP)) // the fix that closed it
+    await revisions.record(del(eid(34), STAYS_TRIP)) // a note inside it
+    const page = await publish(buildSnapshotFromEnvelopes(STAYS_TRIP, [...events(), stay]), revisions, [stayOf(stay)!])
+    expect(page.stays.map((s) => s.end)).toEqual([at(300)])
+  })
+
+  it('counts a fix at its exact end', async () => {
+    const revisions = createMemoryRevisionStore()
+    await revisions.record(del(eid(35), STAYS_TRIP))
+    const page = await publish(buildSnapshotFromEnvelopes(STAYS_TRIP, [...events(), stay]), revisions)
+    expect(page.stays).toEqual([])
+  })
+
+  it('a capture time recorded during a slow build starts it over', async () => {
+    // The fix reached the graph-writer after its delete, so the graph never had it.
+    const revisions = createMemoryRevisionStore()
+    await revisions.record(del(eid(33), STAYS_TRIP))
+    const writer = memoryWebWriter()
+    const ports = portsFor(writer, buildSnapshotFromEnvelopes(STAYS_TRIP, without(eid(33))), revisions)
+    let loads = 0
+    await publishTrip(
+      STAYS_TRIP,
+      {
+        ...ports,
+        loadRevisions: async (tripId) => {
+          // the graph-writer records the time while the first build runs
+          if ((loads += 1) === 2) await revisions.recordDeletedFix(STAYS_TRIP, eid(33), Date.parse(at(240)))
+          return revisions.list(tripId)
+        },
+      },
+      { newStays: [stayOf(stay)!] },
+    )
+    expect(loads).toBe(3)
+    expect(stayPage(writer).stays).toEqual([])
+  })
+
+  it('the archive alone gives the same page', async () => {
+    const snapshotOf = (all: Envelope[]) => buildSnapshotFromEnvelopes(STAYS_TRIP, all)
+    expect(snapshotOf([...events(), stay, del(eid(33), STAYS_TRIP)]).stays).toEqual([])
+    expect(snapshotOf([...events(), stay, del(eid(33), STAYS_TRIP)]).totalEvents).toBe(5)
+    expect(snapshotOf([...events(), stay, del(eid(36), STAYS_TRIP)]).stays).toEqual([stayOf(stay)])
   })
 })
 

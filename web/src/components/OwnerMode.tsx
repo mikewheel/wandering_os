@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { formatTime } from '../lib/format'
 import {
   buildInsertEnvelope,
@@ -33,22 +33,40 @@ export interface TripAdminActionsProps {
   tripId: string
   apiBase: string
   token: string
+  /** Offer Unpublish beside Re-publish. Defaults to true. */
+  offerUnpublish?: boolean
+  /**
+   * Gets each Re-publish request as it is sent. The page shows how the
+   * request went, and the actions show no note for it.
+   */
+  onPublish?: (request: Promise<unknown>) => void
 }
 
 /**
  * Owner trip admin (PUBLISH_TRIGGER_PLAN step 3 + UNPUBLISH_PLAN step 5):
  * Re-publish fires the final pass from the page (and un-hides a taken-down
  * trip); Unpublish hides the trip from the web + MCP after a confirmation.
- * Surfaces in the in-app Blog tab automatically (§4.7) — zero Swift.
+ * Surfaces in the in-app Blog tab automatically (§4.7) — zero Swift. On the
+ * load-error screen of a trip page they offer Re-publish alone, and the
+ * screen reports each request it gets through `onPublish`.
  *
  * The confirmation is an in-page `ConfirmDialog`. The Blog tab's web view
  * answers the browser's own confirm, alert and prompt boxes without showing
  * them, so a native confirm there always means Cancel.
  */
-export function TripAdminActions({ tripId, apiBase, token }: TripAdminActionsProps) {
+export function TripAdminActions({
+  tripId,
+  apiBase,
+  token,
+  offerUnpublish = true,
+  onPublish,
+}: TripAdminActionsProps) {
   const [publishing, setPublishing] = useState(false)
   const [confirmingUnpublish, setConfirmingUnpublish] = useState(false)
   const [note, setNote] = useState<string | null>(null)
+  const publishRef = useRef<HTMLButtonElement>(null)
+  // Re-publish had focus when its request started.
+  const hadFocusRef = useRef(false)
 
   // Transient status: linger long enough to read, then get out of the way.
   useEffect(() => {
@@ -57,15 +75,28 @@ export function TripAdminActions({ tripId, apiBase, token }: TripAdminActionsPro
     return () => clearTimeout(id)
   }, [note])
 
+  // A button loses focus while it is disabled, and browsers leave focus on
+  // <body> after. Put it back once the request settles, unless the owner
+  // has moved on.
+  useEffect(() => {
+    if (publishing || !hadFocusRef.current) return
+    hadFocusRef.current = false
+    const active = document.activeElement
+    if (active === null || active === document.body) publishRef.current?.focus()
+  }, [publishing])
+
   const publish = async () => {
     if (publishing) return
+    hadFocusRef.current = document.activeElement === publishRef.current
     setPublishing(true)
     setNote(null)
+    const request = requestPublish({ apiBase, token, tripId })
+    onPublish?.(request)
     try {
-      await requestPublish({ apiBase, token, tripId })
-      setNote('Publishing… the page refreshes shortly.')
+      await request
+      if (!onPublish) setNote('Publishing… the page refreshes shortly.')
     } catch (err) {
-      setNote(err instanceof Error ? err.message : String(err))
+      if (!onPublish) setNote(err instanceof Error ? err.message : String(err))
     } finally {
       setPublishing(false)
     }
@@ -81,20 +112,22 @@ export function TripAdminActions({ tripId, apiBase, token }: TripAdminActionsPro
   return (
     <div className="owner-trip-admin">
       <div className="owner-panel-row">
-        <button type="button" disabled={publishing} onClick={publish}>
+        <button type="button" ref={publishRef} disabled={publishing} onClick={publish}>
           {publishing ? 'Publishing…' : 'Re-publish'}
         </button>
-        <button
-          type="button"
-          disabled={publishing}
-          onClick={(e) => {
-            // Safari does not focus a clicked button; the dialog returns focus here.
-            e.currentTarget.focus()
-            setConfirmingUnpublish(true)
-          }}
-        >
-          Unpublish
-        </button>
+        {offerUnpublish && (
+          <button
+            type="button"
+            disabled={publishing}
+            onClick={(e) => {
+              // Safari does not focus a clicked button; the dialog returns focus here.
+              e.currentTarget.focus()
+              setConfirmingUnpublish(true)
+            }}
+          >
+            Unpublish
+          </button>
+        )}
       </div>
       {note && (
         <p className="owner-hint" role="status">
@@ -121,19 +154,29 @@ export function OwnerGear({
   onToken,
   tripId,
   apiBase,
+  hint = 'Unlocks “+ insert here” gap-fill between cards.',
 }: {
   token: string | null
   onToken: (t: string | null) => void
   /** current trip — enables the Re-publish/Unpublish admin row when set */
   tripId?: string
   apiBase?: string
+  /** What the token unlocks on the page, under the token field. */
+  hint?: string
 }) {
   const [open, setOpen] = useState(false)
   const [draft, setDraft] = useState('')
+  const gearRef = useRef<HTMLButtonElement>(null)
+  // The control that had focus leaves with the panel; focus goes back to the gear.
+  const close = () => {
+    setOpen(false)
+    gearRef.current?.focus()
+  }
 
   return (
     <div className="owner-gear">
       <button
+        ref={gearRef}
         type="button"
         className="gear-btn"
         aria-label={token ? 'Owner mode (on)' : 'Owner mode'}
@@ -144,7 +187,14 @@ export function OwnerGear({
         ⚙{token && <span className="gear-dot" aria-hidden="true" />}
       </button>
       {open && (
-        <div className="owner-panel">
+        <div
+          className="owner-panel"
+          onKeyDown={(e) => {
+            // React also delivers the keys of a dialog opened from the panel
+            // here; Escape in the dialog closes only the dialog.
+            if (e.key === 'Escape' && e.currentTarget.contains(e.target as Node)) close()
+          }}
+        >
           <form
             className="owner-token-form"
             onSubmit={(e: FormEvent) => {
@@ -152,7 +202,7 @@ export function OwnerGear({
               const t = draft.trim()
               onToken(t === '' ? null : t)
               setDraft('')
-              setOpen(false)
+              close()
             }}
           >
             <label htmlFor="owner-token">Owner token</label>
@@ -171,14 +221,14 @@ export function OwnerGear({
                   type="button"
                   onClick={() => {
                     onToken(null)
-                    setOpen(false)
+                    close()
                   }}
                 >
                   Sign out
                 </button>
               )}
             </div>
-            <p className="owner-hint">Unlocks “+ insert here” gap-fill between cards.</p>
+            <p className="owner-hint">{hint}</p>
           </form>
           {/* A sibling of the token form: a dialog opened from here sends the form no events. */}
           {token && tripId && apiBase !== undefined && (

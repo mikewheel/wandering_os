@@ -407,9 +407,9 @@ To remove the note from the graph as well, load the environment from §18.1 firs
 
 ## 11. Privacy zones
 
-A privacy zone hides a place, such as home or a hotel, from everything published. Location fixes inside one are discarded on the phone, and trip pages, MCP and `live.json` leave a gap there.
+A privacy zone hides a place, such as home or a hotel, from everything published. Location fixes inside a zone are discarded on the phone, and trip pages, MCP and `live.json` leave a gap there. A zone with a decoy point uploads its fixes once the server has had the zone for two minutes, and those surfaces show the decoy in their place.
 
-- To create a zone, open Settings → Privacy → Privacy zones and long-press the map. Tap a zone to edit its name, kind and radius.
+- To create a zone, open Settings → Privacy → Privacy zones and long-press the map. Tap a zone to edit its name, kind, boundary and decoy.
 - During a trip, "I'm staying here" creates a 400 m lodging zone around your current position.
 - Edits upload on their own. "Sync now" retries.
 
@@ -421,7 +421,7 @@ After adding a zone, re-publish trips that pass through it so their pages are sc
 2. On the phone, tap "Start Trip", name it, and start location tracking with a profile.
 3. Take a photo and caption it `@bot what am I looking at?`. The reply appears in the Inbox tab.
 4. The trip page updates while you travel. It is at `https://travel.michaelwheeler.ai/trips/<tripId>/` and in the app's Blog tab.
-5. Tap "End", with an optional summary.
+5. Tap "End", with an optional summary. Location tracking stops.
 6. `just live-down` if you started Flink.
 7. Make the final pass over the page with "Re-publish" in Owner mode (§8), or from the laptop with the environment from §18.1:
 

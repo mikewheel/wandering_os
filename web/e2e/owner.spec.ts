@@ -188,3 +188,28 @@ test('owner mode: the page behind the Unpublish dialog does not scroll', async (
   await page.mouse.wheel(0, 800)
   await expect.poll(scrollY).toBeGreaterThan(0)
 })
+
+test('owner mode: the gear and its panel have 44 px controls on a phone', async ({ page }) => {
+  await mockApi(page)
+  await page.setViewportSize({ width: 375, height: 667 })
+  await page.goto(OWNER_URL)
+
+  const gear = page.getByRole('button', { name: 'Owner mode (on)' })
+  await gear.click()
+  const panel = page.locator('.owner-panel')
+  const gearBox = (await gear.boundingBox())!
+  expect((await panel.boundingBox())!.y).toBeGreaterThanOrEqual(gearBox.y + gearBox.height)
+  for (const control of [
+    gear,
+    panel.getByLabel('Owner token'),
+    panel.getByRole('button', { name: 'Save' }),
+    panel.getByRole('button', { name: 'Sign out' }),
+    panel.getByRole('button', { name: 'Re-publish' }),
+    panel.getByRole('button', { name: 'Unpublish' }),
+  ]) {
+    const box = (await control.boundingBox())!
+    expect(box.height).toBeGreaterThanOrEqual(44)
+    expect(box.x).toBeGreaterThanOrEqual(0)
+    expect(box.x + box.width).toBeLessThanOrEqual(375)
+  }
+})

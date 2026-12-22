@@ -1,0 +1,21 @@
+{
+  "_provenance": {
+    "note": "A zone as the app's editor writes it: a four-point shape drawn around the pin, radiusM reaching the farthest vertex (476.8 m, rounded up), and a decoy with its name. The coordinates are made up and lie near 40, -74.",
+    "readers": "services/shared/test/zones.test.ts checks that the schema accepts it unchanged and that the zone masks to its decoy. app/BasicEventProducerTests/PrivacyZoneEditorTests.swift holds a copy of the zone and checks that a ZoneDraft writes exactly that JSON. Change the copy together with this file.",
+    "crs": "EPSG:4326, GeoJSON [lon, lat] vertex order"
+  },
+  "zone": {
+    "id": "0b8f6d52-3c1e-4a7b-9d20-5e6f7a8b9c0d",
+    "name": "Example home",
+    "kind": "home",
+    "center": { "lat": 40, "lon": -74 },
+    "radiusM": 477,
+    "polygon": [
+      [-74.004, 39.997],
+      [-73.996, 39.997],
+      [-73.996, 40.003],
+      [-74.004, 40.003]
+    ],
+    "maskTo": { "lat": 40.0015, "lon": -74.002, "name": "City library" }
+  }
+}

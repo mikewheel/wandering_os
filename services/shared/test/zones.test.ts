@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import {
   zoneSchema,
@@ -117,6 +120,29 @@ describe('polygon zones (geofence)', () => {
     expect(pointInZone(42.3663, -71.0571, westEnd)).toBe(false)
     // vertex sits on the boundary — errs private
     expect(pointInZone(42.3697, -71.063, westEnd)).toBe(true)
+  })
+})
+
+describe('a zone drawn in the app (fixtures/zone-app-drawn.json)', () => {
+  // The app's PrivacyZoneEditorTests holds a copy of this zone and checks
+  // that a draft writes exactly that JSON. Change the copy with this file.
+  const fixturesDir = join(dirname(fileURLToPath(import.meta.url)), '..', 'fixtures')
+  const raw = JSON.parse(readFileSync(join(fixturesDir, 'zone-app-drawn.json'), 'utf8')).zone
+  const drawn = zoneSchema.parse(raw)
+
+  it('parses to an equal value', () => {
+    expect(drawn).toEqual(raw)
+  })
+  it('contains its pin', () => {
+    expect(pointInZone(drawn.center.lat, drawn.center.lon, drawn)).toBe(true)
+  })
+  it('publishes its decoy and moves an interior point to it', () => {
+    expect(zoneVerdict(drawn.maskTo!.lat, drawn.maskTo!.lon, [drawn])).toEqual({ kind: 'clear' })
+    expect(zoneVerdict(40.002, -73.998, [drawn])).toMatchObject({
+      kind: 'mask',
+      lat: drawn.maskTo!.lat,
+      lon: drawn.maskTo!.lon,
+    })
   })
 })
 

@@ -1,10 +1,13 @@
 # Viewer source
 
-`main.tsx` renders `App` in `App.tsx`. `App` shows `AtlasView` when the URL names no trip, and `Viewer` (same file) when it does.
+`main.tsx` renders `App` in `App.tsx`. `App` shows `AtlasView` when the URL names no trip, and `Viewer` (same file) when it does. When a trip's `data.json` fails to load on a `trips/<id>` path, `App` shows `TripLoadError`, the error screen with owner mode.
 
 ```text
 main.tsx
 └── App                     settings, page choice, first fetch
+    ├── TripLoadError       a trip page that failed to load: the error, the wait after Re-publish
+    │   ├── OwnerGear           token entry
+    │   └── TripAdminActions    Re-publish alone
     ├── AtlasView           homepage: world map, trip list, strays
     │   ├── BasemapSwitcher
     │   └── MediaPlayer     a stray voice note's or video's player
@@ -25,6 +28,17 @@ main.tsx
 ```
 
 `OwnerGear` and `InsertComposer` are in `components/OwnerMode.tsx`; `StalenessBanner` and `LivePill` are in `components/LiveStatus.tsx`; `VoiceNoteBody`, `VideoBody` and `MediaPlayer` are in `components/MediaPlayer.tsx`. The other components have a file each. `ConfirmDialog` is built on `Dialog`, the shell for [modal dialogs](#dialogs).
+
+## When a trip page fails to load
+
+After Unpublish a trip's files leave the site, and its page shows the load error. `App` renders the error inside `TripLoadError` when the path names a trip (`tripIdFromPath` in [lib/republish.ts](lib/republish.ts)), and passes it `reload`, which loads the trip and replaces the screen with `Viewer`. `reload` also sets the text of a visually hidden live region (`trip-announcer`) that `App` renders first on both screens, so the same element announces the trip.
+
+1. A token stored and an API base set: `TripLoadError` renders `TripAdminActions`, which is also in `components/OwnerMode.tsx`, with `offerUnpublish={false}`.
+2. `TripAdminActions` hands each Re-publish request to `onPublish` and shows no note of its own. `TripLoadError` shows a refusal in its status line until the next press, or until the wait from an earlier accepted Re-publish ends.
+3. Once the API accepts a Re-publish, `TripLoadError` calls `reload` at each time in `REPUBLISH_LOOK_TIMES_MS`, counted from the acceptance, until one call succeeds. A call that has not answered does not hold back the next. The status line (`role="status"`) says what is happening.
+4. When the last call fails, or has not answered by `REPUBLISH_GIVE_UP_MS`, the screen shows Try again, which starts the looks over without a request. An accepted Re-publish starts them over too.
+
+Signing out in the gear, or a successful `reload`, unmounts the part that waits, and its timers stop.
 
 ## How the map, card and timeline stay linked
 
@@ -100,6 +114,8 @@ An event with a playable file has `media` ([types.ts](types.ts)); `resolveTripAs
 | AI prompts in the footer | `PROMPTS` in `components/FooterPrompts.tsx` |
 | Dialog behavior and look | `components/Dialog.tsx`, and the dialogs section of `styles.css` |
 | Unpublish confirmation text | `TripAdminActions` in `components/OwnerMode.tsx` |
+| Error screen of a trip page, and its owner text | `components/TripLoadError.tsx` |
+| How long the page waits for a re-published trip | `REPUBLISH_LOOK_TIMES_MS` and `REPUBLISH_GIVE_UP_MS` in `lib/republish.ts` |
 
 `styles.css` is the only stylesheet. Its variables are at the top, followed by one commented section per area of the page. The layout switches to a single column below 900 px.
 
@@ -120,6 +136,7 @@ Everything in `lib/` is plain TypeScript with no React. Most files have a unit t
 | `media.ts` | Resolves the photo, poster and recording paths in a trip's `data.json` against the trip's folder; reads `media` and `transcript`; the players' source, `preload` and label |
 | `owner.ts` | Owner requests: insert, publish, unpublish |
 | `pointer.ts` | Mouse or touch, so a tap on a trip opens it directly |
+| `republish.ts` | The trip a `trips/<id>` path names, and when the page looks for a re-published trip |
 | `staleness.ts` | Whether a trip still counts as live, and the banner text |
 | `timeline.ts` | Timeline layout, hit testing and clock formats |
 | `tripIndex.ts` | Loads the footer's trip list |

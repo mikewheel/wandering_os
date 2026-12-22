@@ -174,7 +174,7 @@ struct LLMChatView: View {
         }
 
         let event = store.create(type: .llm, text: prompt.trimmed, metadata: metadata)
-        await producer.trySend(event)
+        producer.submit(event)
         dismiss()
     }
 }

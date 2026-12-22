@@ -1,4 +1,4 @@
-import { geoOf, isImported, type CanonicalType, type Envelope } from '@wos/shared'
+import { geoOf, isImported, stayEndOf, type CanonicalType, type Envelope } from '@wos/shared'
 
 /** Edits and deletes change another node and never become one. */
 type NodeType = Exclude<CanonicalType, 'event_edit' | 'event_delete'>
@@ -70,6 +70,10 @@ export function nodePropsFor(env: Envelope): NodeProps {
   if (typeof env.meta.s3Key === 'string') props.s3Key = env.meta.s3Key
   if (typeof env.meta.mime === 'string') props.mime = env.meta.mime
   if (typeof env.meta.durationMin === 'number') props.durationMin = env.meta.durationMin
+  // A stay's exact end. `durationMin` is rounded to the minute, which is too
+  // coarse to tell whether a deleted fix lies inside the stay.
+  const endT = env.type === 'stay' ? stayEndOf(env) : undefined
+  if (endT !== undefined) props.endT = endT
   // Workouts carry their activity kind; health metrics (heart rate, kcal…)
   // stay in meta and never become node properties (§6.1 allowlist).
   if (typeof env.meta.activityType === 'string') props.activityType = env.meta.activityType
@@ -77,5 +81,15 @@ export function nodePropsFor(env: Envelope): NodeProps {
   // invocations can discover already-asked gaps from Reply nodes.
   if (typeof env.meta.gapStart === 'string') props.gapStart = env.meta.gapStart
   if (typeof env.meta.gapEnd === 'string') props.gapEnd = env.meta.gapEnd
+  // Voice notes and videos carry the app's transcript of their sound; the
+  // caption stays in `text` (§9.2).
+  const transcript = env.meta.transcript
+  if (
+    (env.type === 'audio' || env.type === 'video') &&
+    typeof transcript === 'string' &&
+    transcript !== ''
+  ) {
+    props.transcript = transcript
+  }
   return props
 }

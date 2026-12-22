@@ -15,6 +15,7 @@
 | [tokens.ts](src/tokens.ts) | `mintToken`, `hashToken`, `verifyToken`, `bearerFrom` |
 | [zones.ts](src/zones.ts) | `zoneSchema`, `pointInZone`, `zoneVerdict` |
 | [revisions.ts](src/revisions.ts) | Edits and deletes: `revisionOf`, `reviseEnvelope`, `applyRevisions`, `createDdbRevisionStore` |
+| [stays.ts](src/stays.ts) | The window of a stay and the rule that removes one: `stayWindowOf`, `deletedFixTimes`, `holdsDeletedFix` |
 | [secrets.ts](src/secrets.ts) | `resolveSecretEnv` |
 | [ids.ts](src/ids.ts), [geo.ts](src/geo.ts), [logger.ts](src/logger.ts) | `uuidFromSha256` and `newSeq`; `haversineMeters`; a JSON-lines logger |
 
@@ -95,6 +96,19 @@ A client that sent a file to S3 ahead of its event names the file in one more to
 - The merged result is one ledger row per target, `REV#<tripId>` / `<eventId>` (`REV#UNTRIPPED` outside a trip). The API writes it before the event goes to Kafka. The publishers and the graph-writer read it, so a delete takes effect even where the graph lags behind.
 - Readers of the archive call `applyRevisions` on what they load.
 
+### Stays and deleted location points
+
+Flink computes a stay from every event with coordinates between the stay's start and its end, and a stay keeps no list of those events. Deleting one of them removes the whole stay:
+
+| Rule | Detail |
+|---|---|
+| A stay is removed | When the capture time of a deleted event that had coordinates lies between the stay's start and its exact end, both included |
+| Exact end | `meta.end` of the `stay` event. A stay without one ends at its start plus `meta.durationMin`, which is rounded to the minute |
+| Where the capture time is kept | `fixT` (epoch ms) on the deleted event's `REV#` row, written once by the graph-writer through `recordDeletedFix` |
+| Events that count | Any type that can be deleted and carries coordinates, such as a located photo. Deleting an event without coordinates leaves the stay in place |
+
+[stays.ts](src/stays.ts) holds the rule: `stayWindowOf` gives a stay's window, `deletedFixTimes` reads the capture times from ledger rows, `deletedFixTimesIn` reads them from archived envelopes, and `holdsDeletedFix` compares the two. The graph-writer and the publishers both call it.
+
 ## The v0.1.0 shape and golden fixtures
 
 `/v1/produce` must accept what version 0.1.0 of the app sent, permanently. That shape is:
@@ -165,17 +179,18 @@ Tokens are 32 random bytes in base64url. Only their SHA-256 hashes are stored, a
 
 ## Privacy zones
 
-A zone is an area whose coordinates must never be published.
+A zone is an area whose coordinates must never be published. This one, in [fixtures/zone-app-drawn.json](fixtures/zone-app-drawn.json), is
+what the app's editor writes for a four-point shape with a decoy:
 
 ```json
 {
   "id": "0b8f6d52-3c1e-4a7b-9d20-5e6f7a8b9c0d",
   "name": "Example home",
-  "center": { "lat": 40.0, "lon": -74.0 },
-  "radiusM": 500,
+  "center": { "lat": 40, "lon": -74 },
+  "radiusM": 477,
   "kind": "home",
   "polygon": [[-74.004, 39.997], [-73.996, 39.997], [-73.996, 40.003], [-74.004, 40.003]],
-  "maskTo": { "lat": 40.01, "lon": -74.01, "name": "City center" }
+  "maskTo": { "lat": 40.0015, "lon": -74.002, "name": "City library" }
 }
 ```
 
@@ -188,9 +203,9 @@ A zone is an area whose coordinates must never be published.
 | `mask` | Inside zones that all have `maskTo` | Replace it with the first matching zone's `maskTo` point |
 
 - The boundary counts as inside, and `drop` wins when zones overlap.
-- When `polygon` is present the server uses it and ignores the circle. Clients that only know circles use `center` and `radiusM`, so make the circle cover the polygon.
+- When `polygon` is present the server uses it and ignores the circle. Clients that only know circles use `center` and `radiusM`, so make the circle cover the polygon. The app sets `radiusM` to reach the farthest vertex.
 - Polygon vertices are `[lon, lat]`, as in GeoJSON.
-- For stays, pass `STAY_ZONE_MARGIN_M` (250 m) as the fourth argument, which widens every zone. The phone sends nothing from inside a zone, so time spent there can appear as a stay at the last fix outside it.
+- For stays, pass `STAY_ZONE_MARGIN_M` (250 m) as the fourth argument, which widens every zone. The phone sends no fixes from inside a zone without a decoy, so time spent there can appear as a stay at the last fix outside it.
 
 Zones live in DynamoDB and are edited through [`/v1/privacy-zones`](../api/README.md).
 
@@ -222,6 +237,6 @@ Other variables read here:
 npm test --workspace services/shared
 ```
 
-`kafka.int.test.ts` starts Redpanda and `graph.test.ts` starts Neo4j 5; both skip without Docker. [src/envelope.ts](src/envelope.ts) must keep 100% branch coverage.
+`kafka.int.test.ts` starts Redpanda, `graph.test.ts` starts Neo4j 5 and `revision-store.int.test.ts` starts DynamoDB Local; all three skip without Docker. [src/envelope.ts](src/envelope.ts) must keep 100% branch coverage.
 
 To add an event type, follow the [add-an-event-type skill](../../.claude/skills/add-an-event-type/SKILL.md). It lists every consumer that needs a change.
