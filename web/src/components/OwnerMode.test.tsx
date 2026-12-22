@@ -156,6 +156,37 @@ describe('OwnerGear: panel', () => {
     expect((unpublishButton() as HTMLButtonElement).disabled).toBe(false)
   })
 
+  it('gives focus back to Re-publish when disabling it dropped focus', async () => {
+    let respond!: (res: Response) => void
+    fetchMock.mockImplementation(() => new Promise<Response>((resolve) => (respond = resolve)))
+    openGear()
+    const republish = screen.getByRole('button', { name: 'Re-publish' })
+    republish.focus()
+    fireEvent.click(republish)
+    // Browsers drop focus to <body> from a control that becomes disabled;
+    // jsdom does that only for a focused element that leaves the page.
+    const stand = document.body.appendChild(document.createElement('button'))
+    stand.focus()
+    stand.remove()
+    expect(document.activeElement).toBe(document.body)
+
+    await act(async () => respond(new Response('{"status":"publishing"}', { status: 202 })))
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Re-publish' }))
+  })
+
+  it('leaves focus where the owner moved it during the request', async () => {
+    let respond!: (res: Response) => void
+    fetchMock.mockImplementation(() => new Promise<Response>((resolve) => (respond = resolve)))
+    openGear()
+    const republish = screen.getByRole('button', { name: 'Re-publish' })
+    republish.focus()
+    fireEvent.click(republish)
+    screen.getByLabelText('Owner token').focus()
+
+    await act(async () => respond(new Response('{"status":"publishing"}', { status: 202 })))
+    expect(document.activeElement).toBe(screen.getByLabelText('Owner token'))
+  })
+
   it('shows a failed Re-publish in the status note', async () => {
     fetchMock.mockImplementation(async () => new Response('<html>bad</html>', { status: 502 }))
     openGear()

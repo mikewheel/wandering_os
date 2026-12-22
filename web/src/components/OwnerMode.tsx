@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { formatTime } from '../lib/format'
 import {
   buildInsertEnvelope,
@@ -67,6 +67,9 @@ export function TripAdminActions({
   const [publishing, setPublishing] = useState(false)
   const [confirmingUnpublish, setConfirmingUnpublish] = useState(false)
   const [note, setNote] = useState<string | null>(null)
+  const publishRef = useRef<HTMLButtonElement>(null)
+  // Re-publish had focus when its request started.
+  const hadFocusRef = useRef(false)
 
   // Transient status: linger long enough to read, then get out of the way.
   useEffect(() => {
@@ -75,8 +78,19 @@ export function TripAdminActions({
     return () => clearTimeout(id)
   }, [note])
 
+  // A button loses focus while it is disabled, and browsers leave focus on
+  // <body> after. Put it back once the request settles, unless the owner
+  // has moved on.
+  useEffect(() => {
+    if (publishing || !hadFocusRef.current) return
+    hadFocusRef.current = false
+    const active = document.activeElement
+    if (active === null || active === document.body) publishRef.current?.focus()
+  }, [publishing])
+
   const publish = async () => {
     if (publishing) return
+    hadFocusRef.current = document.activeElement === publishRef.current
     setPublishing(true)
     setNote(null)
     try {
@@ -100,7 +114,7 @@ export function TripAdminActions({
   return (
     <div className="owner-trip-admin">
       <div className="owner-panel-row">
-        <button type="button" disabled={publishing} onClick={publish}>
+        <button type="button" ref={publishRef} disabled={publishing} onClick={publish}>
           {publishing ? 'Publishing…' : publishLabel}
         </button>
         {offerUnpublish && (
