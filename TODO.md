@@ -27,7 +27,9 @@ Open work in priority order: sections first, then items within each section. Eac
    - a note sent outside a trip appears under "Stray Captures" within a minute;
    - an edited caption and a deleted photo on a live trip reach the page within a minute, and the photo's address stops working;
    - a trip can be paused and resumed;
-   - a trip can be unpublished and republished from the phone and from the website.
+   - pausing or ending the trip turns location tracking off (Settings shows "Streaming: Idle"), and the pause, resume and end markers carry a place;
+   - a trip can be unpublished and republished from the phone and from the website;
+   - a note that starts with `@bot` gets a reply in the Inbox tab.
 
 ## Live pages
 
