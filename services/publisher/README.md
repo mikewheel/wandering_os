@@ -106,11 +106,13 @@ The page address is `/trips/<id>/`. A CloudFront function sends it to the viewer
 | `err` | Cause | What to do |
 |---|---|---|
 | `the event has no file` | The event arrived without an attachment | Nothing on the server can add one. To publish the recording, send it again as a new event and delete this one |
-| `MediaRejected: the original is … bytes, over the limit of …` | The original is over `MAX_MEDIA_BYTES`, 100 MB | Trim the clip or lower its resolution, send it again from the library and delete this event |
-| `MediaRejected: cannot copy the video track (hvc1, …)` | The picture is HEVC, which iPhones record under Settings → Camera → Formats → High Efficiency | Choose Most Compatible there for later clips. For this one, convert it to H.264, send it again from the library and delete this event |
+| `MediaRejected: the original is … bytes, over the limit of …` | The original is over `MAX_MEDIA_BYTES`, 100 MB. A clip the app sends with Media quality set to Optimized stays under it | Set Media quality to Optimized, send the clip again and delete this event |
+| `MediaRejected: cannot copy the video track (hvc1, …)` | The picture is HEVC. With Media quality set to Original the app sends a clip as recorded, and iPhones record HEVC under Settings → Camera → Formats → High Efficiency | Set Media quality to Optimized, which converts each clip to H.264, send the clip again and delete this event |
 | Another `MediaRejected` message, such as `unreadable file`, `no video track`, `cannot copy the audio track` or `the audio track carries a name` | The cleaner cannot copy the file: an unknown container, a sound other than AAC, or a named track | Download the original through MCP `get_event` with an owner token and check it with `exiftool` |
 | `NotFound` or another S3 error | The original named in `s3Key` is missing from the assets bucket, or S3 failed | Check that the key exists. After an S3 failure, publish the trip again |
 | `Error: cleaned file holds boxes outside the allowlist: …` | mediabunny wrote a box the allowlist does not name, usually after an upgrade | Keep the pinned version, or review the box and add it to the allowlist in media.ts with a test |
+
+To send a clip again, pick it from the library in the app. Photos does not keep a clip recorded in the app, so save its original to Photos first: MCP `get_event` gives an owner token a link to it.
 
 #### After a change to the cleaner
 
