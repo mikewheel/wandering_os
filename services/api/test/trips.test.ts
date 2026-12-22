@@ -205,6 +205,43 @@ describe('POST /v1/trips/{tripId}/publish (PUBLISH_TRIGGER_PLAN)', () => {
     expect(update.ExpressionAttributeValues).toMatchObject({ ':visible': 'visible' })
     expect(lambdaMock.commandCalls(InvokeCommand)).toHaveLength(1)
   })
+
+  describe('a deleted trip (trip_delete)', () => {
+    const deleted = stateItem({ visibility: 'hidden', deletedAt: '2026-07-06T17:00:00.000Z' })
+
+    it('410s with no ledger write and no invoke', async () => {
+      ddbMock.on(GetCommand).resolves({ Item: deleted })
+      const result = await createTripsHandler(makeDeps())(publishEvent(OWNER))
+      expect(result.statusCode).toBe(410)
+      expect(parseBody(result)).toEqual({ error: 'this trip was deleted' })
+      expect(ddbMock.commandCalls(UpdateCommand)).toHaveLength(0)
+      expect(lambdaMock.commandCalls(InvokeCommand)).toHaveLength(0)
+    })
+
+    it('410s inside the cooldown too', async () => {
+      const recent = new Date(NOW.getTime() - 10 * 1000).toISOString()
+      ddbMock.on(GetCommand).resolves({ Item: { ...deleted, visibility: 'visible', publishTriggeredAt: recent } })
+      expect((await createTripsHandler(makeDeps())(publishEvent(OWNER))).statusCode).toBe(410)
+    })
+
+    it('un-hides only a trip without a tombstone, so a delete that lands after the read still wins', async () => {
+      ddbMock
+        .on(UpdateCommand)
+        .rejects(Object.assign(new Error('The conditional request failed'), { name: 'ConditionalCheckFailedException' }))
+      const result = await createTripsHandler(makeDeps())(publishEvent(OWNER))
+      expect(result.statusCode).toBe(410)
+      expect(parseBody(result)).toEqual({ error: 'this trip was deleted' })
+      expect(ddbMock.commandCalls(UpdateCommand)[0]!.args[0].input.ConditionExpression).toBe(
+        'attribute_not_exists(deletedAt)',
+      )
+      expect(lambdaMock.commandCalls(InvokeCommand)).toHaveLength(0)
+    })
+
+    it('a failing un-hide write is a 500, not a 410', async () => {
+      ddbMock.on(UpdateCommand).rejects(new Error('throttled'))
+      expect((await createTripsHandler(makeDeps())(publishEvent(OWNER))).statusCode).toBe(500)
+    })
+  })
 })
 
 describe('DELETE /v1/trips/{tripId} (UNPUBLISH_PLAN — hide, don’t delete)', () => {
@@ -466,6 +503,30 @@ describe('DELETE /v1/trips/{tripId} (UNPUBLISH_PLAN — hide, don’t delete)', 
     expect(update.UpdateExpression).not.toContain('#st')
     expect(JSON.stringify(update.ExpressionAttributeValues)).not.toContain('archived')
     expect(lambdaMock.commandCalls(InvokeCommand)).toHaveLength(0)
+  })
+
+  it('still sweeps a deleted trip: the page, one wildcard invalidation, the listings', async () => {
+    // the tombstone hid the trip; no takedown has completed for it yet
+    ddbMock.on(GetCommand).resolves({
+      Item: stateItem({ visibility: 'hidden', deletedAt: '2026-07-06T17:00:00.000Z' }),
+    })
+    s3Mock.on(GetObjectCommand, { Bucket: 'wos-blog', Key: ATLAS_KEY }).resolves({ Body: atlasBody(), ETag: '"a1"' })
+    const handler = createTripsHandler(makeDeps())
+    const result = await handler(deleteEvent(OWNER))
+    expect(result.statusCode).toBe(202)
+    expect(parseBody(result)).toMatchObject({ tripId: TRIP, status: 'hidden', alreadyHidden: true })
+    expect(s3Mock.commandCalls(DeleteObjectsCommand)).toHaveLength(1)
+    expect(cloudFrontMock.commandCalls(CreateInvalidationCommand)[0]!.args[0].input.InvalidationBatch?.Paths).toEqual({
+      Quantity: 1,
+      Items: [`/trips/${TRIP}/*`],
+    })
+    const atlasPut = s3Mock.commandCalls(PutObjectCommand).find((c) => c.args[0].input.Key === ATLAS_KEY)
+    expect(JSON.parse(atlasPut!.args[0].input.Body as string).trips.map((t: { id: string }) => t.id)).toEqual([
+      'other-trip',
+    ])
+    // the tombstone stays; only the completion stamp is written
+    const updates = ddbMock.commandCalls(UpdateCommand).map((c) => c.args[0].input.UpdateExpression)
+    expect(updates).toEqual(['SET takedownCompletedAt = :now'])
   })
 })
 

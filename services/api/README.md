@@ -101,6 +101,7 @@ Before the event goes to Kafka, the handler sets the tombstone `deletedAt` on th
 | A repeat | `202` with `duplicate: true` |
 
 - Events of the trip that arrive later are accepted and archived, and every consumer ignores them. A late `trip_start` leaves the trip inactive.
+- `POST /v1/trips/{tripId}/publish` answers `410` from then on.
 - The archive and the uploaded originals keep the trip, and no route undoes the delete.
 
 ### Attachments
@@ -222,7 +223,7 @@ The publishers and the MCP server read this list every time they render or answe
 
 Both routes return `404` when the ledger has no `TRIP#<id>` row.
 
-**`POST /v1/trips/{tripId}/publish`** marks the trip visible and invokes the [publisher](../publisher/README.md) asynchronously, so `202` means started. A second request within 30 seconds returns `debounced: true`, unless the trip is hidden.
+**`POST /v1/trips/{tripId}/publish`** marks the trip visible and invokes the [publisher](../publisher/README.md) asynchronously, so `202` means started. A second request within 30 seconds returns `debounced: true`, unless the trip is hidden. A trip removed with [`trip_delete`](#deleting-a-trip) answers `410 this trip was deleted` and nothing is invoked.
 
 **`DELETE /v1/trips/{tripId}`** takes the trip off the web:
 
@@ -232,7 +233,7 @@ Both routes return `404` when the ledger has no `TRIP#<id>` row.
 4. removes the trip from `trips/index.json` and `atlas/data.json`
 5. sets `takedownCompletedAt`
 
-Repeat the request after a failure; it runs the whole sweep again. The archive and the graph keep the trip, capture continues if it is live, and publishing it brings the page back.
+Repeat the request after a failure; it runs the whole sweep again. The archive and the graph keep the trip, capture continues if it is live, and publishing it brings the page back. On a deleted trip the request still runs the sweep, and the trip stays deleted.
 
 ## Health
 
