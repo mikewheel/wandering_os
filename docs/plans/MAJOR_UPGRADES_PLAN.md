@@ -107,7 +107,7 @@ Begin each of steps 3 to 5 with the application stopped (`READY`), and leave the
 
 After a downgrade, Managed Flink restores state only from a snapshot taken with the older version or an earlier one ([downgrade precautions](https://docs.aws.amazon.com/managed-flink/latest/java/precautions.html#downgrading-precautions)). In a local trial, Flink 1.20 failed on a 2.3 savepoint with `Unrecognized checkpoint version number: 6`. `just live-up` and the app's switch always start from the newest snapshot.
 
-1. If the job is stuck starting or restarting: `aws kinesisanalyticsv2 stop-application --application-name wos-stream-intelligence --region us-east-1 --force`.
+1. Stop the application: `just live-down` if it is running, or `aws kinesisanalyticsv2 stop-application --application-name wos-stream-intelligence --region us-east-1 --force` if it is stuck starting or restarting. Step 3 does not use the 2.3 snapshot that `live-down` writes.
 2. Merge a revert, then dispatch `backend-deploy` and `flink-deploy`.
 3. Once a stop on 2.3 has written a snapshot, as step 5 of the runbook does, start once by hand from the snapshot recorded in step 1 of the runbook:
    ```bash
