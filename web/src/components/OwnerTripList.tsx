@@ -45,9 +45,9 @@ function noLongerWithheld(before: readonly OwnerTrip[], after: readonly OwnerTri
  * comes from `GET /v1/trips` with the owner token, so it exists only in the
  * owner's browser.
  *
- * - It shows nothing while the list loads, when no trip is withheld, and when
- *   the first request fails. A later request that fails leaves the list as it
- *   was, and only the newest request's answer counts.
+ * - It shows nothing while the list loads, when the first request fails, and
+ *   until an answer lists a withheld trip. A later request that fails leaves
+ *   the list as it was, and only the newest request's answer counts.
  * - A 401 or 403 replaces the list with the API's refusal, and the list stops
  *   asking.
  * - Each row links to the trip's page and offers Re-publish, which the trip's
