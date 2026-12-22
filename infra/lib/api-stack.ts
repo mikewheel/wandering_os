@@ -39,7 +39,7 @@ export interface ApiStackProps extends StackProps {
   web: WebStack
 }
 
-/** WosApiStack (PRD §5.1): HTTP API + produce/consume/zones/health λs. */
+/** WosApiStack (PRD §5.1): HTTP API + produce/uploads/consume/zones/health λs. */
 export class ApiStack extends Stack {
   readonly httpApi: apigwv2.HttpApi
 
@@ -75,8 +75,34 @@ export class ApiStack extends Stack {
     })
     props.bus.kafkaSecret.grantRead(produceFn)
     props.core.assetsBucket.grantWrite(produceFn)
+    // An attachment uploaded through /v1/uploads is checked, then copied from
+    // uploads/ to assets/. The list right makes S3 answer 404 for a missing key.
+    props.core.assetsBucket.grantRead(produceFn)
     props.core.ledgerTable.grantReadWriteData(produceFn)
     props.core.tokensParam.grantRead(produceFn)
+
+    // Signs presigned PUT links for attachments too large for a produce
+    // request. A link can do what this role can do, so the one S3 statement
+    // keeps every link inside uploads/.
+    const uploadsFn = new NodejsFunction(this, 'UploadsFn', {
+      entry: join(servicesDir, 'api', 'src', 'uploads.ts'),
+      handler: 'handler',
+      runtime: lambda.Runtime.NODEJS_22_X,
+      timeout: Duration.seconds(10),
+      bundling,
+      logGroup: lambdaLogGroup(this, 'UploadsLogs'),
+      environment: {
+        WOS_ASSETS_BUCKET: props.core.assetsBucket.bucketName,
+        WOS_TOKENS_PARAM: props.core.tokensParam.parameterName,
+      },
+    })
+    props.core.tokensParam.grantRead(uploadsFn)
+    uploadsFn.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ['s3:PutObject'],
+        resources: [props.core.assetsBucket.arnForObjects('uploads/*')],
+      }),
+    )
 
     const consumeFn = new NodejsFunction(this, 'ConsumeFn', {
       entry: join(servicesDir, 'api', 'src', 'consume.ts'),
@@ -283,6 +309,11 @@ export class ApiStack extends Stack {
       path: '/v1/produce',
       methods: [apigwv2.HttpMethod.POST],
       integration: new HttpLambdaIntegration('ProduceIntegration', produceFn),
+    })
+    this.httpApi.addRoutes({
+      path: '/v1/uploads',
+      methods: [apigwv2.HttpMethod.POST],
+      integration: new HttpLambdaIntegration('UploadsIntegration', uploadsFn),
     })
     this.httpApi.addRoutes({
       path: '/v1/consume',
