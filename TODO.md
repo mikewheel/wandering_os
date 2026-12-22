@@ -101,6 +101,23 @@ Open work in priority order: sections first, then items within each section. Eac
 
    Recommended: option 3, because it keeps a maintained action without new terms, and the Flink build files rarely change, so the plainer cache costs little.
 
+5. **Merge only pull requests that are current with main** · Decide. `main` has no branch protection or ruleset, and CI on a pull request does not run again when main moves. Two pull requests that pass alone can turn main red together, as pull requests 103 and 105 would have through the Playwright harness check. Finished when the chosen rule is set on GitHub, or the item is dropped.
+
+   Background:
+   - **A ruleset** on `main` can require named CI checks to pass on a branch that is up to date with main before GitHub allows the merge.
+   - **Path filters.** Each CI workflow runs only for the folders it covers, such as `web · CI` for web/. A required check that a pull request does not trigger never reports, and the merge waits for it, so a ruleset needs one job that always runs and reports the result of the others.
+   - **Who merges.** Several Claude sessions merge pull requests into this repository, sometimes on the same day.
+
+   Options:
+   1. **A ruleset with one required check that sums up CI, on branches kept up to date.**
+      - Pros: main stays green; a clash between two pull requests shows on the second one before it merges.
+      - Cons: a small workflow to add and keep; each merge that follows another waits for an update of the branch and a fresh CI run, 1 to 15 minutes.
+   2. **Leave main open.** Before each merge, main is merged into the branch and its CI runs again, by hand.
+      - Pros: nothing to build or keep, and a day of many merges stays fast.
+      - Cons: a missed step breaks main until the next CI run on main shows it.
+
+   Recommended: option 1, because several sessions merge into main and a fresh CI run costs less than a red main.
+
 ## Done recently
 
 - 2026-12-22 · Photos load on a trip page opened from the app's Blog tab (`/?trip=trips/<id>`) or from the footer's list of trips
