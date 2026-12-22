@@ -5,7 +5,6 @@
 %%   2. CI identity (GitHub OIDC -> STS -> wos-github-deploy -> cdk-* roles; deploys are manual),
 %%   3. secrets/params stores + the 7-row who-reads-what table (Lucid table -> HTML-table node label).
 %% ARN-not-value note in panel 3. AWS nodes use logos:* icons. Legend table at bottom.
-%% The /wos/tokens row names UploadsFn, TripsFn and LiveFn, which the Lucid table does not yet.
 %% Table labels end in a sacrificial ";" — mermaid's encodeEntities chops the last
 %% semicolon on any line whose style has ":#" (regex style.*:\S*#.*;), so without it
 %% the last real semicolon in the label text or style gets eaten.
