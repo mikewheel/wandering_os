@@ -96,6 +96,20 @@ async function cutAt(bytes: Buffer, seconds: number): Promise<Buffer> {
   return Buffer.from(output.target.buffer!)
 }
 
+/** A copy of a video whose cover art is `cover`, labeled as a JPEG. */
+async function withCoverArt(bytes: Buffer, cover: Buffer): Promise<Buffer> {
+  const output = new Output({ format: new Mp4OutputFormat(), target: new BufferTarget() })
+  const conversion = await Conversion.init({
+    input: new Input({ source: new BufferSource(bytes), formats: [MP4] }),
+    output,
+    copy: { mode: 'forced' },
+    tags: { images: [{ data: new Uint8Array(cover), mimeType: 'image/jpeg', kind: 'coverFront' }] },
+    showWarnings: false,
+  })
+  await conversion.execute()
+  return Buffer.from(output.target.buffer!)
+}
+
 const IMMUTABLE = 'public, max-age=31536000, immutable'
 
 describe('S3 asset store: voice notes and videos', () => {
@@ -523,5 +537,50 @@ describe('S3 asset store: voice notes and videos', () => {
     await expect(storeWithLog().store.publishMedia!('trips/trip-1', 'ev-1', 'raw', 'audio')).rejects.toThrow(
       'Access Denied',
     )
+  })
+
+  it('publishes a video whose cover art cannot be decoded without a poster, and says why', async () => {
+    // a JPEG header followed by bytes no decoder reads
+    const broken = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(2000, 7)])
+    original(await withCoverArt(fixture('clip-cover.mp4'), broken))
+    published()
+    s3Mock.on(PutObjectCommand).resolves({})
+    const { store, lines } = storeWithLog()
+
+    await expect(store.publishMedia!('trips/trip-1', 'ev-2', 'raw', 'video')).resolves.toEqual({
+      media: { kind: 'video', src: 'assets/ev-2.mp4', durationSec: 3, w: 320, h: 240 },
+      poster: null,
+    })
+    expect(puts().map((put) => [put.Key, put.Metadata])).toEqual([
+      ['trips/trip-1/assets/ev-2.mp4', { v: MEDIA_PIPELINE_VERSION, d: '3', w: '320', h: '240' }],
+    ])
+    expect(lines).toEqual([
+      expect.objectContaining({
+        level: 'warn',
+        msg: 'video poster failed — video publishes without a poster',
+        pageDir: 'trips/trip-1',
+        eventId: 'ev-2',
+        s3Key: 'raw',
+        err: expect.stringContaining('corrupt header'),
+      }),
+    ])
+  })
+
+  it('removes the poster another version stored when the new copy has none', async () => {
+    const web = oldVideoSet()
+    memoryWebBucket(web)
+    original(fixture('clip-h264.mov'))
+    const { store, lines } = storeWithLog()
+
+    await expect(store.publishMedia!('trips/t', 'ev', 'raw', 'video')).resolves.toMatchObject({ poster: null })
+    expect([...web.entries()]).toEqual([
+      ['trips/t/assets/ev.mp4', { v: MEDIA_PIPELINE_VERSION, d: '3', w: '320', h: '240' }],
+    ])
+    expect(lines).toEqual([
+      expect.objectContaining({
+        msg: 'stale media removed',
+        removed: ['trips/t/assets/ev.jpg', 'trips/t/assets/ev.thumb.jpg'],
+      }),
+    ])
   })
 })

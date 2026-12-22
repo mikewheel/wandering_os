@@ -84,7 +84,7 @@ A trip without publishable events throws. If visibility, zones, edits or deletes
 - Coordinates are `[longitude, latitude]`.
 - `asset` and `media` paths are relative to `trips/<id>/`.
 - `media` and `transcript` are present only when the event has them, so pages published before they existed stay valid. The caption of a voice note or video is `text`, and `transcript` is the transcript the app made of its sound.
-- A video's `asset` is its poster, or `null` when the clip has no cover art. Its `media.w` and `media.h` are the display size, after rotation.
+- A video's `asset` is its poster, or `null` when the clip has no cover art or its cover art cannot be decoded. Its `media.w` and `media.h` are the display size, after rotation.
 - The trip list and the atlas carry `lastEventAt`, which the viewer uses to stop showing a silent trip as live.
 - `stats.events` counts every event in the trip, including location points. The `events` array holds only published types.
 - A stay's `end` is the exact end Flink gave it; `durationMin` is rounded to the minute. A stay stored before the graph kept the exact end ends at `start` plus `durationMin`.
@@ -95,7 +95,7 @@ The page address is `/trips/<id>/`. A CloudFront function sends it to the viewer
 
 [media.ts](src/media.ts) copies a voice note or video into a new MP4 with [mediabunny](https://mediabunny.dev/), pinned to one version. A voice note's copy holds its AAC track, and a video's holds its H.264 picture and AAC sound. Neither holds tags or timed metadata tracks, and their header dates are zero. Every file it writes must pass an allowlist of MP4 boxes before it is stored.
 
-- A video's cover art keeps its own EXIF inside the upload, so it is re-encoded like a photo into `assets/<eventId>.jpg` and `.thumb.jpg`, and the event's `asset` points at it.
+- A video's cover art keeps its own EXIF inside the upload, so it is re-encoded like a photo into `assets/<eventId>.jpg` and `.thumb.jpg`, and the event's `asset` points at it. When the cover art cannot be decoded, the video publishes without a poster, and the warning `video poster failed — video publishes without a poster` gives the reason in `err`. A poster that another pipeline version stored for the video is then deleted.
 - The S3 object carries `v`, the pipeline version, and `d`, the duration. A video's object also carries `w` and `h`, and `pw` and `ph` when it has a poster, whose two JPEGs carry `v` as well. When the object's `v` equals `MEDIA_PIPELINE_VERSION`, a publish reuses the file and its poster without downloading the original.
 - A voice note or video whose file cannot be published keeps its caption and any transcript on the page, without `media`. The warning `media publish failed — event publishes without its file` names the event, the original's key and the reason in `err`. It repeats at every publish of the page until the event is deleted.
 - When that happens to a file the bucket holds from another pipeline version, or one whose metadata could not be read, the publisher removes the old copy:

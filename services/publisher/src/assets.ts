@@ -238,36 +238,50 @@ export function createS3AssetStore(config: S3AssetStoreConfig): AssetStore {
     return { files: { media: media.data, poster }, stale: false }
   }
 
+  const deleteWebObject = async (key: string): Promise<void> => {
+    await config.s3.send(new DeleteObjectCommand({ Bucket: config.webBucket, Key: key }))
+  }
+
   /**
-   * Deletes the files another pipeline version stored for an event, each one
-   * only if it is stale when read just before its delete: for a video the
-   * two poster JPEGs, then the media object. Another publisher of this
-   * version may have replaced a file since this one first read it, and that
-   * file stays; it puts the poster before the video. The media object goes
-   * last because its version marks a complete set, so a removal cut short
-   * leaves it stale and the next publish finishes the removal. Returns the
-   * files of a media object that this version wrote. A failed read or
-   * delete throws, so the publish fails instead of leaving a stale file
-   * public.
+   * Deletes each poster JPEG of a video that another pipeline version put,
+   * read just before its delete, and returns the keys it deleted. A JPEG this
+   * version put stays: another publisher of this version puts the poster
+   * before its video. A failed read or delete throws.
+   */
+  const removeStalePoster = async (pageDir: string, eventId: string): Promise<string[]> => {
+    const removed: string[] = []
+    for (const key of [srcFor(eventId), thumbFor(eventId)].map((src) => assetKeyFor(pageDir, src))) {
+      const metadata = await webMetadata(key)
+      if (metadata === null || metadata.v === MEDIA_PIPELINE_VERSION) continue
+      await deleteWebObject(key)
+      removed.push(key)
+    }
+    return removed
+  }
+
+  /**
+   * Deletes the files another pipeline version stored for an event: a
+   * video's poster (`removeStalePoster`), then the media object if it is
+   * still stale when read just before its delete. Another publisher of this
+   * version may have replaced it since this one first read it, and that copy
+   * stays. The media object goes last because its version marks a complete
+   * set, so a removal cut short leaves it stale and the next publish
+   * finishes the removal. Returns the files of a media object that this
+   * version wrote. A failed read or delete throws, so the publish fails
+   * instead of leaving a stale file public.
    */
   const removeStale = async (
     pageDir: string,
     eventId: string,
     kind: MediaKind,
   ): Promise<PublishedMediaFiles | null> => {
-    const removed: string[] = []
-    const remove = async (key: string): Promise<void> => {
-      await config.s3.send(new DeleteObjectCommand({ Bucket: config.webBucket, Key: key }))
+    const removed = kind === 'video' ? await removeStalePoster(pageDir, eventId) : []
+    const stored = await storedMedia(pageDir, eventId, kind)
+    if (stored.stale) {
+      const key = assetKeyFor(pageDir, mediaFor(eventId, kind))
+      await deleteWebObject(key)
       removed.push(key)
     }
-    if (kind === 'video') {
-      for (const key of [srcFor(eventId), thumbFor(eventId)].map((src) => assetKeyFor(pageDir, src))) {
-        const metadata = await webMetadata(key)
-        if (metadata !== null && metadata.v !== MEDIA_PIPELINE_VERSION) await remove(key)
-      }
-    }
-    const stored = await storedMedia(pageDir, eventId, kind)
-    if (stored.stale) await remove(assetKeyFor(pageDir, mediaFor(eventId, kind)))
     if (removed.length > 0) log.warn('stale media removed', { pageDir, eventId, kind, removed })
     return stored.files
   }
@@ -336,12 +350,24 @@ export function createS3AssetStore(config: S3AssetStoreConfig): AssetStore {
         const clean = await cleanMedia(await original.Body!.transformToByteArray(), kind)
         const durationSec = Math.max(0.1, Math.round(clean.durationSec * 10) / 10)
 
-        // Cover art keeps its own EXIF until it is re-encoded like a photo.
+        // Cover art keeps its own EXIF until it is re-encoded like a photo. A
+        // video whose cover art cannot be decoded publishes without a poster.
         let poster: PublishedAsset | null = null
         if (clean.poster) {
-          const variants = await renderAssetVariants(clean.poster)
-          await putJpegs(pageDir, eventId, variants, { v: MEDIA_PIPELINE_VERSION })
-          poster = posterFor(eventId, variants.w, variants.h)
+          const variants = await renderAssetVariants(clean.poster).catch((err: unknown) => {
+            log.warn('video poster failed — video publishes without a poster', { pageDir, eventId, s3Key, err })
+            return null
+          })
+          if (variants) {
+            await putJpegs(pageDir, eventId, variants, { v: MEDIA_PIPELINE_VERSION })
+            poster = posterFor(eventId, variants.w, variants.h)
+          }
+        }
+        // A poster from another version leaves the bucket when this copy has
+        // none, before the video, whose version would mark the set complete.
+        if (kind === 'video' && !poster && stored.stale) {
+          const removed = await removeStalePoster(pageDir, eventId)
+          if (removed.length > 0) log.warn('stale media removed', { pageDir, eventId, kind, removed })
         }
 
         const src = mediaFor(eventId, kind)
