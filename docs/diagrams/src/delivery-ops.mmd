@@ -12,13 +12,13 @@ flowchart TD
         r4["4 - bootstrap-flink-jar<br/>dispatch flink-deploy.yml - JAR must exist before WosFlinkStack"]
         r5["5 - bootstrap-deploy-backend<br/>cdk deploy --all -c confluentBootstrap=&lt;broker&gt;"]
         r6["6 - bootstrap-ci-vars (again)<br/>pick up outputs from the new stacks"]
-        r7["7 - bootstrap-secrets<br/>fill Confluent / AuraDB / Anthropic secrets"]
+        r7["7 - bootstrap-secrets<br/>fill Confluent / AuraDB secrets"]
         r8["8 - bootstrap-responder-token<br/>mint the bot's bearer token, fill its secret"]
         r9["9 - bootstrap-smoke<br/>POST fixture event, poll ledger until graphedAt, clean up"]
         end
         gh3@{ icon: "logos:github-icon", form: "square", label: "GitHub - repo variables + workflow dispatch", pos: "b", h: 60 }
         cfn3@{ icon: "logos:aws-cloudformation", form: "square", label: "all Wos* stacks", pos: "b", h: 60 }
-        sec3@{ icon: "logos:aws-secrets-manager", form: "square", label: "Confluent / AuraDB / Anthropic / bot token", pos: "b", h: 60 }
+        sec3@{ icon: "logos:aws-secrets-manager", form: "square", label: "Confluent / AuraDB / bot token", pos: "b", h: 60 }
         api3@{ icon: "logos:aws-api-gateway", form: "square", label: "/v1/produce", pos: "b", h: 60 }
         ddb3@{ icon: "logos:aws-dynamodb", form: "square", label: "ledger table", pos: "b", h: 60 }
     end

@@ -809,8 +809,7 @@ describe('runtime secret resolution (no deploy-time secret embedding)', () => {
     }
     // both publishers read the graph
     expect(envsWith(templates.web!, 'WOS_GRAPH_SECRET_ARN')).toHaveLength(2)
-    for (const vars of envsWith(templates.bot!, 'WOS_ANTHROPIC_SECRET_ARN')) {
-      expect(vars.WOS_OWNER_TOKEN_SECRET_ARN).toBeDefined()
+    for (const vars of envsWith(templates.bot!, 'WOS_OWNER_TOKEN_SECRET_ARN')) {
       expect(vars.WOS_GRAPH_SECRET_ARN).toBeDefined()
     }
   })
