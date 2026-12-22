@@ -196,6 +196,37 @@ final class TripLifecycleTests: XCTestCase {
         XCTAssertEqual(requests, [["location_stream"], ["trip_end"]])
     }
 
+    func testTheLastFixesComeFirstWhenAnAutomaticPassStartsAsTrackingStops() async throws {
+        trackWithASlowLastBatch()
+        let ending = lifecycle.end()
+        // Queued behind tracking's flush, as when the app becomes active or a backoff ends.
+        let pass = Task { await producer.resendDue() }
+        await yield { heldAnswer != nil }
+        for _ in 0..<20 { await Task.yield() }
+        XCTAssertEqual(try event(.tripEnd).status, .pending, "the fixes have no answer yet")
+
+        heldAnswer?.resume()
+        await pass.value
+        await ending?.value
+        XCTAssertEqual(requests, [["location_stream"], ["trip_end"]])
+    }
+
+    func testATripEndWaitsForFixesAnAutomaticPassIsSending() async throws {
+        answerLater = "location_stream"
+        store.create(type: .locationStream)   // left over from a batch that failed earlier
+        let pass = Task { await producer.resendDue() }
+        await yield { heldAnswer != nil }
+
+        let ending = lifecycle.end()
+        for _ in 0..<20 { await Task.yield() }
+        XCTAssertEqual(try event(.tripEnd).status, .pending, "the fixes have no answer yet")
+
+        heldAnswer?.resume()
+        await pass.value
+        await ending?.value
+        XCTAssertEqual(requests, [["location_stream"], ["trip_end"]])
+    }
+
     func testAnAutomaticPassLeavesTheTripEndUntilTheLastFixesAreIn() async throws {
         trackWithASlowLastBatch()
         let ending = lifecycle.end()

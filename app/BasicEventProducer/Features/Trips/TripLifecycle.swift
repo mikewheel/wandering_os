@@ -26,8 +26,9 @@ extension LocationStreamEngine: TripTracking {}
 /// no longer keeps the app running.
 ///
 /// A pause or an end stops tracking. Its marker goes out once the fixes that
-/// tracking still held, and any batch of fixes already on its way, have an
-/// answer, so the server has them first.
+/// tracking still held, and any fixes already on their way, have an answer,
+/// so the server has them first. Fixes whose send failed are retried after
+/// their backoff and can reach the server after the marker.
 ///
 /// A marker carries the phone's place when one can be had (PRD §4.11):
 /// 1. the newest fix in hand, when it is at most `CaptureLocationPolicy.maxFixAge`
@@ -168,8 +169,8 @@ struct TripLifecycle {
                       after lastFixes: Task<Void, Never>?, force: Bool) async {
         let found = await fix(for: place, at: date)
         await lastFixes?.value
-        // A batch flushed just before the tap, by the timer or a capture, can still be on its way.
-        await producer.batchesAnswered()
+        // Fixes sent just before the tap, by the timer, a capture or an automatic pass, can still be on their way.
+        await producer.fixesAnswered()
         guard let marker = ids.last else { return }
         if let found, let event = store.event(withId: marker) { attach(found, to: event) }
         for id in ids {

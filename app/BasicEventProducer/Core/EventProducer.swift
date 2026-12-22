@@ -61,8 +61,10 @@ final class EventProducer {
     @ObservationIgnored private var nextPass: Task<Void, Never>?
     /// Events that automatic passes leave alone until they are released.
     @ObservationIgnored private var heldIDs: Set<UUID> = []
-    /// Batches from `trySendBatch` that have no answer yet.
-    @ObservationIgnored private var batchesOnTheirWay: [UUID: Task<Void, Never>] = [:]
+    /// Requests carrying fixes that have no answer yet, and the callers of
+    /// `fixesAnswered` waiting for them.
+    @ObservationIgnored private var fixRequestsInFlight = 0
+    @ObservationIgnored private var waitingForFixes: [CheckedContinuation<Void, Never>] = []
     @ObservationIgnored private let network: () -> NetworkStatus
     @ObservationIgnored private let transport: Transport
     @ObservationIgnored private let now: () -> Date
@@ -132,18 +134,19 @@ final class EventProducer {
     /// (off / no endpoint leaves them pending in the Outbox, as with singles).
     func trySendBatch(_ events: [Event]) async {
         guard settings.autoSend else { return }
-        let id = UUID()
-        let batch = Task { _ = await self.deliverBatch(events) }
-        batchesOnTheirWay[id] = batch
-        await batch.value
-        batchesOnTheirWay[id] = nil
+        // Delivered in this call, so the fixes are marked as sending before
+        // an automatic pass can pick them up.
+        await deliverBatch(events)
         scheduleNextPass()
     }
 
-    /// Returns once every batch handed to `trySendBatch` so far has an answer,
-    /// so that an event sent next reaches the server after those fixes.
-    func batchesAnswered() async {
-        for batch in batchesOnTheirWay.values { await batch.value }
+    /// Returns once no request carrying fixes is waiting for an answer,
+    /// whether a batch, an automatic pass or a tap sent it, so that an event
+    /// sent next reaches the server after those fixes.
+    func fixesAnswered() async {
+        while fixRequestsInFlight > 0 {
+            await withCheckedContinuation { waitingForFixes.append($0) }
+        }
     }
 
     // MARK: Sending what is waiting
@@ -316,6 +319,9 @@ final class EventProducer {
     /// Run one request for `events` and record the result on all of them.
     private func exchange(_ events: [Event],
                           _ send: () async throws -> (Data, URLResponse)) async -> Outcome {
+        let carriesFixes = events.contains { $0.type == .locationStream }
+        if carriesFixes { fixRequestsInFlight += 1 }
+        defer { if carriesFixes { fixRequestAnswered() } }
         for event in events {
             event.status = .sending
             event.lastAttemptAt = now()
@@ -347,6 +353,17 @@ final class EventProducer {
             registerFailure(remaining, message: message, isRejected: outcome == .rejected)
         }
         return outcome
+    }
+
+    /// Lets `fixesAnswered` callers go on once the last request carrying fixes
+    /// has its answer. Each checks again, since a pass can start the next
+    /// batch before they run.
+    private func fixRequestAnswered() {
+        fixRequestsInFlight -= 1
+        guard fixRequestsInFlight == 0 else { return }
+        let waiting = waitingForFixes
+        waitingForFixes = []
+        for continuation in waiting { continuation.resume() }
     }
 
     private func markSent(_ events: [Event], remoteID: String?) {
