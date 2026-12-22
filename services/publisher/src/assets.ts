@@ -175,8 +175,9 @@ const IMMUTABLE = 'public, max-age=31536000, immutable'
 /**
  * The tag on an original in the assets bucket that records a refusal by the
  * cleaner. Its value is the `MEDIA_PIPELINE_VERSION` that refused the file,
- * so a raised version reads the file again. A new upload of the file
- * replaces the object and its tags.
+ * so a raised version reads the file again. A multipart re-send of the
+ * event replaces the object and its tags; a file attached through an upload
+ * link keeps both.
  */
 const REFUSED_TAG = 'wos-media-refused'
 

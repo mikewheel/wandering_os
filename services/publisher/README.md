@@ -108,7 +108,7 @@ The page address is `/trips/<id>/`. A CloudFront function sends it to the viewer
   - A publish reads the original's tags before the original. For a file this version refused, it reads nothing more and logs `media refused earlier — event publishes without its file` at info level, so the warning appears once for each file and version.
   - The tag is added to the original's other tags. When it cannot be written, the warning `media refusal not recorded — the next publish reads the file again` gives the reason in `err`, and the publish goes on as before.
   - A failure that is not a refusal, such as an S3 error or a box outside the allowlist, records nothing.
-  - A new upload of the file replaces the object and its tags, and a raised `MEDIA_PIPELINE_VERSION` reads every refused file again. To read one file again, for example after raising `MAX_MEDIA_BYTES`, or to see a reason whose warning has left the logs, delete its tags and publish the trip: `aws s3api delete-object-tagging --bucket <assets bucket> --key <s3Key>`. The bucket name is the `AssetsBucketName` output of WosCoreStack.
+  - A raised `MEDIA_PIPELINE_VERSION` reads every refused file again. `/v1/produce` replaces the original and its tags when the event is sent again with the file as a multipart part, and keeps a file already attached through an upload link, tag included. To read one file again, for example after raising `MAX_MEDIA_BYTES`, or to see a reason whose warning has left the logs, delete its tags and publish the trip: `aws s3api delete-object-tagging --bucket <assets bucket> --key <s3Key>`. The bucket name is the `AssetsBucketName` output of WosCoreStack.
 
 | `err` | Cause | What to do |
 |---|---|---|
