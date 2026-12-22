@@ -23,6 +23,8 @@ docker compose exec jobmanager flink run -d \
 
 `flink/build/libs` is mounted at `/opt/wos`. To try a code change, rebuild the JAR, cancel the job in the dashboard and run the last command again.
 
+Both Flink services set a checkpoint interval of 60 seconds in `FLINK_PROPERTIES`, the interval Managed Flink uses. The job sets none of its own.
+
 ## Send events
 
 This sends a 12-minute stop and the end of the trip:

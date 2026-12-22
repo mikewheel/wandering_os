@@ -194,5 +194,6 @@ Trips can be replayed in any order. Replay whole trips: with `--since`, a stay t
 - **An offline phone looks like a resting one.** If its fixes arrive after the 5 minutes, the job may have reported a stay for that time.
 - **Keep the stream keyed straight from the source.** A step in between with another parallelism would shuffle a trip's events.
 - **Main code compiles to Java 11 bytecode.** Managed Flink runs Flink 1.20 on Java 11. Tests and the toolchain use Java 17.
+- **The cluster sets the checkpoint interval.** Managed Flink checkpoints every 60 seconds under the default checkpoint configuration that [flink-stack.ts](../infra/lib/flink-stack.ts) selects. On Flink 2.2 and later it fails a job that sets the interval in code. The local stack sets it in [dev/docker-compose.yml](dev/docker-compose.yml).
 - **Delivery is at least once.** Consumers of `wos.derived.v1` have to tolerate duplicates.
 - **Failures raise no alarm.** Check the application's log group in CloudWatch, created as `MsfLogs` in `WosFlinkStack`.

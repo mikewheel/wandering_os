@@ -30,10 +30,12 @@ public final class StreamIntelligenceJob {
 
     private StreamIntelligenceJob() {}
 
+    /**
+     * Runs the job. The cluster sets the checkpoint interval: on Flink 2.2 and later, Managed Flink
+     * fails a job that sets it in code.
+     */
     public static void main(String[] args) throws Exception {
         StreamExecutionEnvironment env = StreamExecutionEnvironment.getExecutionEnvironment();
-        // Local/dev checkpointing; on MSF the service-managed checkpoint config wins.
-        env.enableCheckpointing(60_000L);
         wire(env, JobConfig.resolve(args, System.getenv()));
         env.execute("wos-stream-intelligence");
     }
