@@ -148,6 +148,15 @@ aws lambda invoke --function-name "$FN" /dev/stdout
    | 415 | An upload of a content type the API does not accept |
    | 409 with `upload_missing` | The event names an upload that is not in the bucket. The upload never finished, or it waited under `uploads/` for more than 7 days. Uploading the file again through a new link clears it |
 
+   The upload of a file over 4 MiB goes from the phone straight to S3, so no API log records how it ends. The app records it instead:
+
+   | Last error | Meaning |
+   |---|---|
+   | `Upload link expired — will retry` | S3 refused the PUT with 403: the link is more than an hour old, or the credentials that signed it expired. The next attempt asks for a new link |
+   | `Upload failed with HTTP <status> — will retry` | S3 answered the PUT with another status |
+   | `Upload cancelled` | The owner tapped "Cancel upload". Send uploads the file again |
+   | A network error, such as `The Internet connection appears to be offline.` | The upload stopped on the phone's side and starts again after the backoff |
+
 2. Call `/v1/health` and read `dependencies`.
 3. Look for `produce failed` in the `produce` log, or `uploads failed` in the `uploads` log. The `err` field names the failing dependency: Kafka, S3, DynamoDB or SSM.
 4. For an attachment sent through an upload link, follow its event id through both logs: `upload link issued`, then `attachment promoted` once the file is at its permanent key. `attachment upload missing` is logged with each 409 `upload_missing`. `staged upload not deleted` is harmless, because the lifecycle rule removes the leftover copy.
