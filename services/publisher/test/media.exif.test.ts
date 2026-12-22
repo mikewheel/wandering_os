@@ -145,11 +145,11 @@ describe.skipIf(!exiftool)('published voice notes and videos carry no metadata (
   }
 })
 
-describe.skipIf(!exiftool)('a published poster carries no metadata (PRD §9.2)', () => {
+describe.skipIf(!exiftool)('a published video and its poster carry no metadata (PRD §9.2)', () => {
   const dir = mkdtempSync(join(tmpdir(), 'wos-poster-exif-'))
   afterAll(() => rmSync(dir, { recursive: true, force: true }))
 
-  it('cover art stamped with a place and a camera is re-encoded before it is stored', async () => {
+  it('a video with cover art stamped with a place and a camera: the stored copy and both JPEGs carry neither', async () => {
     const cover = join(dir, 'cover.jpg')
     writeFileSync(
       cover,
@@ -179,7 +179,10 @@ describe.skipIf(!exiftool)('a published poster carries no metadata (PRD §9.2)',
 
     const s3Mock = mockClient(S3Client)
     try {
-      s3Mock.on(HeadObjectCommand, { Bucket: 'web' }).rejects(new Error('NotFound'))
+      // nothing published yet: the 404 a HEAD gets
+      s3Mock
+        .on(HeadObjectCommand, { Bucket: 'web' })
+        .rejects(Object.assign(new Error('Not Found'), { name: 'NotFound' }))
       s3Mock.on(HeadObjectCommand, { Bucket: 'assets' }).resolves({ ContentLength: 1 })
       s3Mock.on(GetObjectCommand).resolves({
         Body: { transformToByteArray: async () => new Uint8Array(readFileSync(clip)) } as never,
@@ -200,6 +203,24 @@ describe.skipIf(!exiftool)('a published poster carries no metadata (PRD §9.2)',
         writeFileSync(file, put.Body as Buffer)
         const keys = Object.keys(readTags(file))
         expect(keys.filter((key) => /GPS|Make|Model/i.test(key)), put.Key).toEqual([])
+      }
+
+      // the copy friends play keeps neither the cover art nor the camera its EXIF names
+      const videos = s3Mock
+        .commandCalls(PutObjectCommand)
+        .map((call) => call.args[0].input)
+        .filter((put) => put.ContentType === 'video/mp4')
+      expect(videos.map((put) => put.Key)).toEqual(['trips/t/assets/ev.mp4'])
+      expect(videos[0]!.Metadata).toMatchObject({ pw: '640', ph: '480' })
+      const copy = join(dir, 'ev.mp4')
+      const bytes = Buffer.from(videos[0]!.Body as Uint8Array)
+      writeFileSync(copy, bytes)
+      const keys = Object.keys(readTags(copy))
+      expect(keys.filter((key) => !ALLOWED_GROUPS.has(key.split(':')[0]!))).toEqual([])
+      expect(keys.filter((key) => /GPS|Make|Model|Cover/i.test(key))).toEqual([])
+      expect(bytes.includes(readFileSync(cover))).toBe(false)
+      for (const value of [MAKE, MODEL]) {
+        expect(bytes.includes(value), `${value} in the stored copy`).toBe(false)
       }
     } finally {
       s3Mock.restore()
