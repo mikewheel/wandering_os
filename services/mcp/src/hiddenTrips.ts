@@ -84,10 +84,11 @@ export function cachedWithheldTripSource(
 }
 
 /**
- * The trips one caller may not see. A hidden trip is withheld from every
- * tier, the owner included. A held trip is withheld from friends and
+ * The trips one caller may not see. A held trip is withheld from friends and
  * anonymous callers only, so the owner's own AI client keeps working during
- * the trip. An absent role counts as the least-privileged tier.
+ * the trip. Every other reason, `hidden` and any reason the shared rule gains
+ * later, withholds the trip from every tier, the owner included. An absent
+ * role counts as the least-privileged tier.
  */
 export function hiddenTripsFor(
   role: WosRole | undefined,
@@ -97,7 +98,7 @@ export function hiddenTripsFor(
     async load() {
       const hidden = new Set<string>()
       for (const [tripId, reason] of await source.load()) {
-        if (reason === 'hidden' || role !== 'owner') hidden.add(tripId)
+        if (reason !== 'held' || role !== 'owner') hidden.add(tripId)
       }
       return hidden
     },

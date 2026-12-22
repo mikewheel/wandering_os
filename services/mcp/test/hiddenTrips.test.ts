@@ -109,6 +109,15 @@ describe('hiddenTripsFor: who may see a withheld trip', () => {
       )
     },
   )
+
+  it.each(['owner', 'friend', 'public'] as const)(
+    'role %s gets a reason added to the shared rule later withheld',
+    async (role) => {
+      // a reason this module does not know yet, such as a deleted trip
+      const later = { load: async () => new Map([['test-later-1', 'deleted' as WithheldReason]]) }
+      await expect(hiddenTripsFor(role, later).load()).resolves.toEqual(new Set(['test-later-1']))
+    },
+  )
 })
 
 describe('cachedWithheldTripSource', () => {

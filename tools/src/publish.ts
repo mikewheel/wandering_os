@@ -88,17 +88,25 @@ export function withheldMessage(
 ): string {
   const { tripId, deletedObjects } = result
   const removed = `Removed ${deletedObjects} residual object(s).`
-  if (result.reason === 'held') {
-    return (
-      `NOT published: ${tripId} is held until it ends, because it started with ` +
-      `"Publish while live" off. ${removed} trip_end publishes it; ` +
-      `POST /v1/trips/${tripId}/publish releases it now and it then publishes live.`
-    )
+  switch (result.reason) {
+    case 'held':
+      return (
+        `NOT published: ${tripId} is held until it ends, because it started with ` +
+        `"Publish while live" off. ${removed} trip_end publishes it; ` +
+        `POST /v1/trips/${tripId}/publish releases it now and it then publishes live.`
+      )
+    case 'hidden':
+      return (
+        `NOT published: ${tripId} is hidden (unpublished). ${removed} ` +
+        `Re-publish from the phone (POST /v1/trips/${tripId}/publish) to un-hide.`
+      )
+    default: {
+      // A reason added to the shared rule fails to compile here until it has
+      // its own message.
+      const reason: never = result.reason
+      return `NOT published: ${tripId} is withheld (${String(reason)}). ${removed}`
+    }
   }
-  return (
-    `NOT published: ${tripId} is hidden (unpublished). ${removed} ` +
-    `Re-publish from the phone (POST /v1/trips/${tripId}/publish) to un-hide.`
-  )
 }
 
 /** The atlas homepage URL — the site root renders it (PRD §9.7). */

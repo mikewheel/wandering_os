@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import type { HiddenTripResult } from '@wos/publisher'
 import { parseArgs, tripUrl, withheldMessage } from '../src/publish.js'
 
 describe('publish CLI plumbing (PRD §9.2)', () => {
@@ -31,6 +32,13 @@ describe('publish CLI plumbing (PRD §9.2)', () => {
     expect(withheldMessage({ tripId: 't1', reason: 'hidden', deletedObjects: 2 })).toBe(
       'NOT published: t1 is hidden (unpublished). Removed 2 residual object(s). ' +
         'Re-publish from the phone (POST /v1/trips/t1/publish) to un-hide.',
+    )
+  })
+
+  it('names a reason added to the shared rule later, without the advice for a hidden trip', () => {
+    const reason = 'deleted' as HiddenTripResult['reason']
+    expect(withheldMessage({ tripId: 't1', reason, deletedObjects: 1 })).toBe(
+      'NOT published: t1 is withheld (deleted). Removed 1 residual object(s).',
     )
   })
 
