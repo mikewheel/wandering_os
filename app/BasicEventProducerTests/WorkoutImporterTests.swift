@@ -632,6 +632,24 @@ final class WorkoutImporterTests: XCTestCase {
         XCTAssertEqual(source.routeReads, [run.uuid, run.uuid])
     }
 
+    func testARouteReadThatFailsAfter24HoursGivesNoRouteUp() async {
+        trips.startTrip(named: "Kyoto", at: now.addingTimeInterval(-7_200))
+        let first = workout(startingAgo: 3_600), second = workout(startingAgo: 3_000)
+        await importWithRoutes([first, second])
+
+        now += WorkoutRouteBacklog.patience + 1
+        source.routeError = WorkoutSourceError.locked
+        await importer.importNew()
+        XCTAssertEqual(source.routeReads, [first.uuid, second.uuid, first.uuid], "the reads end at the failure")
+
+        source.routeError = nil
+        source.routes[first.uuid] = route(of: first)
+        source.routes[second.uuid] = route(of: second)
+        await importer.importNew()
+        XCTAssertEqual(routeFixes(of: first).count, 5, "the route whose read failed")
+        XCTAssertEqual(routeFixes(of: second).count, 5, "the route the failed import did not reach")
+    }
+
     func testTheWorkoutsAddedWhenTheImportIsTurnedOnWaitForTheRoutesSwitch() async {
         trips.startTrip(named: "Kyoto", at: now.addingTimeInterval(-7_200))
         let run = workout(startingAgo: 3_600)

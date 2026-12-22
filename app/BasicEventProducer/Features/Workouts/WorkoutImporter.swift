@@ -19,7 +19,8 @@ import Observation
 /// - An outdoor workout added while routes are on, or by the import that
 ///   turns the workout import on, waits in `WorkoutRouteBacklog` until its
 ///   route is read. After 24 hours the next import reads it once more and
-///   gives it up. Turning either switch off drops the routes still to come.
+///   gives it up, unless a route read fails in that import. Turning either
+///   switch off drops the routes still to come.
 ///   Routes are read while their own switch is on, and only for workouts
 ///   still on the phone. `WorkoutRoutePlan` picks the points, with the
 ///   privacy zones as they are at that moment.
@@ -222,7 +223,8 @@ final class WorkoutImporter {
         var fixes: [Event] = []
         if settings.importWorkoutRoutes { fixes = await importRoutes(into: &result) }
         // After the reads, so a route saved while no import ran is read once more before it is given up.
-        updateBacklog { $0.removeExpired(at: now()) }
+        // A failed read ends the reads and leaves the routes after it unread, so none is given up then.
+        if result.routeError == nil { updateBacklog { $0.removeExpired(at: now()) } }
         if settings.importWorkoutRoutes { result.routesWaiting = WorkoutRouteBacklog.load(from: defaults).entries.count }
         lastImportAt = now()
         lastSummary = result.summary
