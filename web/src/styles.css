@@ -817,11 +817,6 @@ button:disabled {
   display: grid;
   gap: 0.7rem;
 }
-.composer h3 {
-  margin: 0;
-  font-family: var(--serif);
-  font-weight: 500;
-}
 .composer-context {
   font-size: 0.88rem;
   color: var(--ink-dim);
@@ -829,11 +824,6 @@ button:disabled {
 }
 .composer-error {
   color: var(--end);
-  font-size: 0.88rem;
-  margin: 0;
-}
-.composer-done {
-  color: var(--bot);
   font-size: 0.88rem;
   margin: 0;
 }
