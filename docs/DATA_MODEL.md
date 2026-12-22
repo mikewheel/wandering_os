@@ -155,6 +155,8 @@ The app scales the photo to 2048 px and sends it in a second multipart part, nam
           "mime": "image/jpeg", "bytes": 1382211 }
 ```
 
+A file over 4 MB is uploaded to S3 through a link from `POST /v1/uploads` and named in the event as `attachment.uploadKey`. The API moves it to the same `assets/<eventId>/` key and sets the same three fields; [services/api](../services/api/README.md#attachments) has the requests.
+
 The photo has no coordinates, so the graph-writer links it to the nearest fix within 15 minutes:
 
 ```text
@@ -320,7 +322,7 @@ Unless noted, the producer is the iOS app, and the archiver, graph-writer and li
 | `location` | `:Location` | no | A single fix. Feeds the route |
 | `location_stream` | `:Location` | no | A fix from continuous tracking. Main input of the Flink job |
 | `photo` | `:Photo` | yes | Published as re-encoded JPEGs |
-| `video` | `:Video` | no | Limited by the 4 MB attachment cap |
+| `video` | `:Video` | no | Up to 250 MB. A file over 4 MB arrives through an upload link |
 | `audio` | `:Audio` | yes | Voice note. The caption is in `text` and the app's transcript in `meta.transcript`, which the graph keeps as `transcript`. Published with both and a cleaned copy of the recording |
 | `sensor_snapshot` | `:Sensor` | no | |
 | `bluetooth` | `:Bluetooth` | no | |

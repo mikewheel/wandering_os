@@ -3,6 +3,7 @@ import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import {
+  EnvelopeError,
   normalizeEnvelope,
   geoOf,
   isBotTrigger,
@@ -214,6 +215,80 @@ describe('canonical envelopes pass through untouched', () => {
     }
     const { envelope } = normalizeEnvelope(note, { rawEventJson: '', receivedAt })
     expect(geoOf(envelope)).toEqual({ lat: 37.7, lon: -122.4, alt: 16.2, hAcc: 5 })
+  })
+})
+
+describe('attachment.uploadKey: a file already uploaded through POST /v1/uploads', () => {
+  const video: Envelope = {
+    schema: 1,
+    eventId: '7c1d2e3f-4a5b-4c6d-8e9f-0a1b2c3d4e5f',
+    type: 'video',
+    createdAt: '2026-12-22T08:10:00.000Z',
+    tzOffsetMin: -300,
+    tripId: '0197d2a6-1111-7222-8333-444455556666',
+    streamSessionId: null,
+    text: 'Harbor at dusk',
+    meta: { durationSeconds: 21.4 },
+  }
+  const uploadKey = `uploads/${video.eventId}/attachment.mp4`
+
+  it('returns the reference beside the envelope and keeps it out of the envelope', () => {
+    const { envelope, upload, legacy } = normalizeEnvelope(
+      { ...video, attachment: { uploadKey } },
+      { rawEventJson: '', receivedAt },
+    )
+    expect(legacy).toBe(false)
+    expect(upload).toEqual({ uploadKey })
+    // what reaches Kafka and the archive is the envelope alone
+    expect(envelope).toEqual(video)
+    expect(envelope).not.toHaveProperty('attachment')
+  })
+
+  it('returns no reference when the envelope has none', () => {
+    const { upload } = normalizeEnvelope(video, { rawEventJson: '', receivedAt })
+    expect(upload).toBeUndefined()
+  })
+
+  it('reads a null attachment as no reference', () => {
+    const { envelope, upload } = normalizeEnvelope(
+      { ...video, attachment: null },
+      { rawEventJson: '', receivedAt },
+    )
+    expect(upload).toBeUndefined()
+    expect(envelope).toEqual(video)
+  })
+
+  it.each([
+    ['a string', 'uploads/x/attachment.mp4'],
+    ['an object without uploadKey', {}],
+    ['an empty uploadKey', { uploadKey: '' }],
+    ['a non-string uploadKey', { uploadKey: 42 }],
+    ['an uploadKey over 256 characters', { uploadKey: `uploads/${'a'.repeat(260)}` }],
+  ])('rejects %s', (_label, attachment) => {
+    const attempt = () =>
+      normalizeEnvelope({ ...video, attachment }, { rawEventJson: '', receivedAt })
+    expect(attempt).toThrow(EnvelopeError)
+    expect(attempt).toThrow(/^invalid envelope: attachment/)
+  })
+
+  it('reports an invalid envelope before its attachment', () => {
+    expect(() =>
+      normalizeEnvelope(
+        { ...video, eventId: 'not-a-uuid', attachment: {} },
+        { rawEventJson: '', receivedAt },
+      ),
+    ).toThrow(/^invalid envelope: eventId/)
+  })
+
+  it('ignores an attachment member on a v0.1.0 payload', () => {
+    const { raw, json } = fixture('legacy-photo.json')
+    const before = normalizeEnvelope(json, { rawEventJson: raw, receivedAt })
+    const after = normalizeEnvelope(
+      { ...(json as Record<string, unknown>), attachment: { uploadKey } },
+      { rawEventJson: raw, receivedAt },
+    )
+    expect(after.upload).toBeUndefined()
+    expect(after).toEqual(before)
   })
 })
 

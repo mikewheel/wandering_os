@@ -1,8 +1,8 @@
 # API
 
-The HTTP API the iPhone app talks to. Six Lambda functions behind one API Gateway accept captured events, serve bot replies, store privacy zones, start and stop the Flink job, and publish or take down trip pages. A seventh checks Kafka and the graph on a schedule.
+The HTTP API the iPhone app talks to. Seven Lambda functions behind one API Gateway accept captured events, sign upload links for large attachments, serve bot replies, store privacy zones, start and stop the Flink job, and publish or take down trip pages. An eighth checks Kafka and the graph on a schedule.
 
-![The API stack: API Gateway, six Lambda functions, and the stores they use](../../docs/diagrams/stack-api.svg)
+![The API stack: API Gateway, seven Lambda functions, and the stores they use](../../docs/diagrams/stack-api.svg)
 
 ## Entry points
 
@@ -10,7 +10,8 @@ Each file in [src/](src/) exports `handler`, plus a `create…Handler(deps)` fac
 
 | Route | File | Reads and writes |
 |---|---|---|
-| `POST /v1/produce` | [produce.ts](src/produce.ts) | Writes the assets bucket, ledger table and `wos.events.v1` |
+| `POST /v1/produce` | [produce.ts](src/produce.ts) | Reads and writes the assets bucket, writes the ledger table and `wos.events.v1` |
+| `POST /v1/uploads` | [uploads.ts](src/uploads.ts) | Signs a link that writes one object under `uploads/` in the assets bucket |
 | `GET /v1/consume` | [consume.ts](src/consume.ts) | Reads the inbox table |
 | `GET`, `PUT /v1/privacy-zones` | [zones.ts](src/zones.ts) | Reads and writes the zones table |
 | `GET`, `POST /v1/live` | [live.ts](src/live.ts) | Reads, starts and stops the Flink application |
@@ -38,7 +39,7 @@ Browsers may call the API from the site's own domain, which owner mode on a trip
 | Part | Content | Response |
 |---|---|---|
 | `event` | One JSON event, plus at most one file part under any name | `202 {eventId, duplicate, seq}` |
-| `events` | A JSON array, without files | `202 {accepted, duplicates}` |
+| `events` | A JSON array, without file parts | `202 {accepted, duplicates}` |
 
 ```bash
 curl -sS https://api.travel.michaelwheeler.ai/v1/produce \
@@ -49,10 +50,10 @@ curl -sS https://api.travel.michaelwheeler.ai/v1/produce \
 
 For each event the handler:
 
-1. parses the body and rejects files over 4 MB with `413`, which keeps the request under API Gateway's and Lambda's payload limits
+1. parses the body and rejects a file part over 4 MB with `413`, which keeps the request under API Gateway's and Lambda's payload limits
 2. converts it to the [canonical envelope](../shared/README.md#the-canonical-envelope) with `normalizeEnvelope`, which also accepts the v0.1.0 app's shape
 3. stamps `seq` (a ULID) and `receivedAt`
-4. stores the file at `assets/<eventId>/attachment.<ext>` and records `s3Key`, `mime` and `bytes` in `meta`
+4. stores the [attachment](#attachments) at `assets/<eventId>/attachment.<ext>` and records `s3Key`, `mime` and `bytes` in `meta`
 5. inserts the ledger row `EV#<eventId>` with status `received`, only if it is absent
 6. updates the trip's ledger row for `trip_start`, `trip_end` and `trip_summary`. A repeated `trip_start` changes nothing that is already set
 7. produces to `wos.events.v1`, keyed by trip id, and marks the row `produced`
@@ -84,7 +85,78 @@ The handler checks that the target's type allows the change, files the event und
 
 ### Attachments
 
+An event carries at most one file, sent in one of two ways. Both leave the file at `assets/<eventId>/attachment.<ext>` with `s3Key`, `mime` and `bytes` in `meta`.
+
+| Way | Size | Request |
+|---|---|---|
+| File part | Up to 4 MB | A second part of the produce request, under any name |
+| Upload reference | Up to the cap for its type | `PUT` the file to an [upload link](#upload-links), then post the event with `"attachment": {"uploadKey": "uploads/<eventId>/attachment.<ext>"}` and no file part |
+
+```bash
+curl -sS https://api.travel.michaelwheeler.ai/v1/produce \
+  -H "Authorization: Bearer $WOS_TOKEN" \
+  -F 'event={"schema":1,"eventId":"7c1d2e3f-4a5b-4c6d-8e9f-0a1b2c3d4e5f","type":"video","createdAt":"2026-12-22T08:10:00.000Z","tzOffsetMin":-300,"tripId":"sf-ai-week-2026","text":"Harbor at dusk","meta":{"durationSeconds":21.4},"attachment":{"uploadKey":"uploads/7c1d2e3f-4a5b-4c6d-8e9f-0a1b2c3d4e5f/attachment.mp4"}}'
+```
+
+For a reference the handler:
+
+1. checks that `uploadKey` is the key `/v1/uploads` gives for this `eventId`, before any call to S3
+2. uses the file at the permanent key when one is already there, and deletes any copy still at `uploadKey`
+3. otherwise reads the size and type of the uploaded object and checks them against the [accepted list](#upload-links)
+4. copies the object to the permanent key and deletes the uploaded copy
+
+| Response | When |
+|---|---|
+| `400` | `uploadKey` belongs to another event, or the request carries both a file part and a reference |
+| `409 {"error": "…", "code": "upload_missing"}` | Neither key holds a file. Ask for a new link and upload again |
+| `413`, `415` | The uploaded object is over the cap for its type, or its type does not match the list or the key |
+
+- **Retries.** A request repeated after the copy, or one that overlaps an earlier request for the same event that copies first, finds the file at the permanent key, deletes any uploaded copy still under `uploads/`, and continues, so it leaves the bucket as the first request would have. A file at the permanent key stays as it is, so a link that is still valid cannot replace an attachment.
+- **Leftovers.** Anything that stays under `uploads/`, such as an upload no event claims or a copy whose delete failed, expires after 7 days.
+- **Batches.** An item of an `events` array may carry `attachment.uploadKey`. The copies run one after another inside the request, which API Gateway ends after 30 seconds, so keep large files to a few per batch. A missing file refuses the whole batch like any invalid item.
+- **Stored events.** `attachment` is read from the canonical envelope only and is left out of the ledger, Kafka and the archive.
+
 Attachments should have GPS and device metadata removed before upload. The MCP server hands out links to the stored image, and the API stores it unchanged.
+
+## Upload links
+
+`POST /v1/uploads` returns a link that takes one attachment straight to S3. API Gateway hands a whole request to Lambda, which accepts 6 MB per call, so a file over 4 MB cannot travel inside a produce request.
+
+```bash
+curl -sS https://api.travel.michaelwheeler.ai/v1/uploads \
+  -H "Authorization: Bearer $WOS_TOKEN" -H "Content-Type: application/json" \
+  -d '{"eventId":"7c1d2e3f-4a5b-4c6d-8e9f-0a1b2c3d4e5f","contentType":"video/mp4","bytes":48211234}'
+```
+
+```json
+{
+  "uploadKey": "uploads/7c1d2e3f-4a5b-4c6d-8e9f-0a1b2c3d4e5f/attachment.mp4",
+  "url": "https://<assets bucket>.s3.us-east-1.amazonaws.com/uploads/7c1d2e3f-…/attachment.mp4?X-Amz-Algorithm=…",
+  "method": "PUT",
+  "headers": { "content-type": "video/mp4" },
+  "expiresAt": "2026-12-22T09:15:00.000Z"
+}
+```
+
+- `PUT` the file to `url` with every header in `headers`. S3 answers `200`.
+- The link is signed for exactly `bytes` and the content type. S3 answers `403` to a body of another size or type, and to a request that starts after `expiresAt`, one hour on.
+- A link can stop working before `expiresAt`, when the function's own credentials expire. After any refusal from S3, ask for a new link. The route keeps no state, and a second upload overwrites the first.
+- `eventId` is used as given, so the event posted afterwards must carry the same string.
+
+| Status | When |
+|---|---|
+| `400` | The body is not JSON, `eventId` is not a UUID, or `bytes` is not a positive integer |
+| `413` | `bytes` is over the cap for its type |
+| `415` | The content type is outside the list |
+
+| Content type | Key extension | Cap |
+|---|---|---|
+| `image/jpeg`, `image/png`, `image/heic` | `jpg`, `png`, `heic` | 50 MB |
+| `video/mp4`, `video/quicktime`, `video/x-m4v` | `mp4`, `mov`, `m4v` | 250 MB |
+| `audio/mp4`, `audio/m4a`, `audio/x-m4a` | `m4a` | 250 MB |
+| `application/octet-stream` | `bin` | 250 MB |
+
+[attachments.ts](src/attachments.ts) holds the list. A megabyte is 1024 × 1024 bytes in every cap. Images have the lower cap because the publishers and the responder read a whole photo into memory.
 
 ## The bot inbox
 
@@ -158,7 +230,7 @@ Repeat the request after a failure; it runs the whole sweep again. The archive a
 | Variable | Function | Meaning |
 |---|---|---|
 | `WOS_TOKENS_PARAM` | All except health | SSM parameter with token hashes. Defaults to `/wos/tokens` |
-| `WOS_ASSETS_BUCKET` | produce | Attachments bucket |
+| `WOS_ASSETS_BUCKET` | produce, uploads | Attachments bucket |
 | `WOS_LEDGER_TABLE` | produce, trips, health, dependencies | Ledger table |
 | `WOS_KAFKA_BROKERS` | produce, dependencies | Comma-separated bootstrap servers |
 | `WOS_KAFKA_SECRET_ARN` | produce, dependencies | Secret with the Confluent API key |

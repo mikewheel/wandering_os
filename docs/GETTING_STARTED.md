@@ -387,7 +387,7 @@ The phone's Blog tab signs in by itself.
 just bootstrap-smoke
 ```
 
-Posts a test note, waits up to 90 seconds for it to reach the S3 archive and the graph, reads it back through MCP, and cleans up. It prompts for the owner token unless `WOS_OWNER_TOKEN` is exported. `backend-deploy.yml` runs the same test after every deploy.
+Posts a test note, waits up to 90 seconds for it to reach the S3 archive and the graph, reads it back through MCP, sends a 16-byte file through an upload link, and cleans up. The file stays in the assets bucket. It prompts for the owner token unless `WOS_OWNER_TOKEN` is exported. `backend-deploy.yml` runs the same test after every deploy.
 
 To remove the note from the graph as well, load the environment from §18.1 first. Public queries exclude smoke-test notes either way.
 
@@ -475,6 +475,7 @@ Confirm the alert email subscription too. AWS sends the confirmation link to `al
 | MCP (`/mcp`) | read | read | read, plus links to video and audio files |
 | `GET /v1/health` | yes | yes | yes |
 | `POST /v1/produce` | 401 | 403 | yes |
+| `POST /v1/uploads` | 401 | 403 | yes |
 | `GET /v1/consume` | 401 | 403 | yes |
 | `GET`, `PUT /v1/privacy-zones` | 401 | 403 | yes |
 | `GET`, `POST /v1/live` | 401 | 403 | yes |
