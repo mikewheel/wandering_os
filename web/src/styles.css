@@ -678,6 +678,25 @@ button:disabled {
   display: grid;
   gap: 0.55rem;
 }
+@media (max-width: 899px), (pointer: coarse) {
+  /* Touch targets, as for dialog buttons: the iPhone app's Blog tab shows
+     these pages. */
+  .gear-btn {
+    min-width: 44px;
+    min-height: 44px;
+  }
+  .gear-dot {
+    top: 8px;
+    right: 6px;
+  }
+  .owner-panel {
+    top: calc(100% + 0.3rem);
+  }
+  .owner-panel button,
+  .owner-panel input {
+    min-height: 44px;
+  }
+}
 
 .composer-backdrop {
   position: fixed;

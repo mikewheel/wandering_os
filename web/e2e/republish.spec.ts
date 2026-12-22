@@ -197,6 +197,38 @@ test('a hidden trip: after two minutes the page says so, and Try again re-publis
   expect(calls).toEqual([PUBLISH_CALL, PUBLISH_CALL])
 })
 
+test.describe('on a phone', () => {
+  test.use({ viewport: { width: 375, height: 667 } })
+
+  test('a hidden trip: the gear, its panel and Re-publish are 44 px high and on screen', async ({
+    page,
+  }) => {
+    await hiddenTrip(page)
+    await mockApi(page)
+    await page.goto(OWNER_PAGE)
+
+    const gear = page.getByRole('button', { name: 'Owner mode (on)' })
+    const republish = page.getByRole('button', { name: 'Re-publish' })
+    await expect(republish).toBeVisible()
+    await gear.click()
+    const panel = page.locator('.owner-panel')
+    const gearBox = (await gear.boundingBox())!
+    expect((await panel.boundingBox())!.y).toBeGreaterThanOrEqual(gearBox.y + gearBox.height)
+    for (const control of [
+      gear,
+      republish,
+      panel.getByLabel('Owner token'),
+      panel.getByRole('button', { name: 'Save' }),
+      panel.getByRole('button', { name: 'Sign out' }),
+    ]) {
+      const box = (await control.boundingBox())!
+      expect(box.height).toBeGreaterThanOrEqual(44)
+      expect(box.x).toBeGreaterThanOrEqual(0)
+      expect(box.x + box.width).toBeLessThanOrEqual(375)
+    }
+  })
+})
+
 test('a fixture that fails to load keeps the plain error, without owner mode', async ({ page }) => {
   await page.route('**/fixtures/no-such-trip/**', (route) => route.fulfill({ status: 404 }))
   await page.goto('/?trip=fixtures/no-such-trip&api=/mock-api&token=owner-secret')
