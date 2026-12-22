@@ -10,6 +10,8 @@ import { sharpLinuxBundling } from './bundling.js'
 import * as iam from 'aws-cdk-lib/aws-iam'
 import * as cloudwatch from 'aws-cdk-lib/aws-cloudwatch'
 import * as cwactions from 'aws-cdk-lib/aws-cloudwatch-actions'
+import * as events from 'aws-cdk-lib/aws-events'
+import * as eventTargets from 'aws-cdk-lib/aws-events-targets'
 import { applyStandardTags } from './tags.js'
 import { lambdaLogGroup } from './logging.js'
 import { servicesDir } from './bus-stack.js'
@@ -35,7 +37,8 @@ export interface WebStackProps extends StackProps {
 /**
  * WosWebStack (PRD §5.1/§9): the private blog bucket behind CloudFront (OAC),
  * TTLs per §9.3 (live.json no-cache · data.json 30 s · assets immutable), the
- * live-publisher consumer (group `wos-live-publisher`, both topics) and the
+ * live-publisher (consumer group `wos-live-publisher-graphed` on
+ * `wos.graphed.v1`, plus a one-minute schedule for pending rebuilds) and the
  * final-pass publisher λ (manual invoke; `just publish` runs the same core
  * from the CLI). Permanent, ~zero idle: CloudFront rides the always-free
  * tier and both λs bill per invocation (§16.1).
@@ -272,13 +275,19 @@ export class WebStack extends Stack {
     props.core.ledgerTable.grantReadData(this.publisherFn) // TRIP#<id>/STATE.visibility
     props.graph.graphSecret?.grantRead(this.publisherFn)
 
-    // ---- live-publisher (PRD §9.3) — group wos-live-publisher, both topics ----
+    // ---- live-publisher (PRD §9.3): one Kafka trigger and one schedule ----
     this.livePublisherFn = new NodejsFunction(this, 'LivePublisherFn', {
       entry: join(servicesDir, 'live-publisher', 'src', 'handler.ts'),
       handler: 'handler',
       runtime: lambda.Runtime.NODEJS_22_X,
       timeout: Duration.minutes(2),
       memorySize: 1536,
+      // Asynchronous invocations are the schedule's ticks. A tick that fails
+      // or waits longer than a minute is dropped, because the next one does
+      // the same work. The Kafka trigger invokes synchronously and keeps its
+      // own retries.
+      retryAttempts: 0,
+      maxEventAge: Duration.minutes(1),
       bundling,
       logGroup: lambdaLogGroup(this, 'LivePublisherLogs'),
       environment: {
@@ -343,6 +352,22 @@ export class WebStack extends Stack {
       comparisonOperator: cloudwatch.ComparisonOperator.GREATER_THAN_THRESHOLD,
       treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
     }).addAlarmAction(new cwactions.SnsAction(props.core.alertTopic))
+
+    // Pending rebuilds (PRD §9.3): a batch that arrives inside the debounce
+    // window marks its page pending instead of rebuilding it, and Kafka does
+    // not deliver the batch again. Each tick rebuilds the pending pages whose
+    // window has passed. The handler recognises a tick by this constant input.
+    new events.Rule(this, 'PendingRebuildSchedule', {
+      description: 'Every minute: the live-publisher rebuilds pages marked pending by its debounce',
+      schedule: events.Schedule.rate(Duration.minutes(1)),
+      targets: [
+        new eventTargets.LambdaFunction(this.livePublisherFn, {
+          event: events.RuleTargetInput.fromObject({ wos: 'flush-pending' }),
+          retryAttempts: 0,
+          maxEventAge: Duration.minutes(1),
+        }),
+      ],
+    })
 
     // CI vars: the viewer build syncs to the bucket + invalidates the distribution.
     new CfnOutput(this, 'BlogBucketName', { value: this.blogBucket.bucketName })

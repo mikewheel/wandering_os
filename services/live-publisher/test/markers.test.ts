@@ -1,69 +1,267 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import { mockClient } from 'aws-sdk-client-mock'
-import { DynamoDBClient } from '@aws-sdk/client-dynamodb'
-import { DynamoDBDocumentClient, GetCommand, PutCommand } from '@aws-sdk/lib-dynamodb'
-import { createDdbMarkerStore } from '../src/markers.js'
+import { ConditionalCheckFailedException, DynamoDBClient } from '@aws-sdk/client-dynamodb'
+import {
+  DynamoDBDocumentClient,
+  GetCommand,
+  PutCommand,
+  QueryCommand,
+  ScanCommand,
+  UpdateCommand,
+} from '@aws-sdk/lib-dynamodb'
+import { ATLAS_MARKER, createDdbMarkerStore, createMemoryMarkerStore } from '../src/markers.js'
 import { depsFromEnv } from '../src/handler.js'
+import { describeMarkerStore } from './markerContract.js'
 
 const ddbMock = mockClient(DynamoDBDocumentClient)
 const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}))
 
+const conditionFailed = () =>
+  new ConditionalCheckFailedException({ message: 'The conditional request failed', $metadata: {} })
+
 beforeEach(() => ddbMock.reset())
 
-describe('DDB publish marker (TRIP#<id>/PUBLISH in the §5.7 ledger table)', () => {
-  it('round-trips the marker without leaking pk/sk', async () => {
-    const store = createDdbMarkerStore(ddb, 'ledger')
+describeMarkerStore('in memory', async () => {
+  const store = createMemoryMarkerStore()
+  return {
+    store,
+    seed: async (pk, fields) => {
+      store.rows.set(pk, structuredClone(fields))
+    },
+  }
+})
+
+describe('DynamoDB marker store: what each function sends', () => {
+  const store = createDdbMarkerStore(ddb, 'ledger')
+  const TRIP = { tripId: 't1' }
+
+  it('get reads the row consistently and returns it without its keys', async () => {
     ddbMock.on(GetCommand).resolves({
       Item: {
         pk: 'TRIP#t1',
         sk: 'PUBLISH',
+        gsi1pk: 'PUBLISH#PENDING',
+        gsi1sk: 'TRIP#t1',
         lastPublishedAt: '2026-07-02T16:00:00.000Z',
         headEventId: 'e9',
         pendingSince: '2026-07-02T16:00:30.000Z',
+        retryAt: '2026-07-02T16:02:00.000Z',
+        rev: 7,
       },
     })
-    await expect(store.get('t1')).resolves.toEqual({
+    await expect(store.get(TRIP)).resolves.toEqual({
       lastPublishedAt: '2026-07-02T16:00:00.000Z',
       headEventId: 'e9',
       pendingSince: '2026-07-02T16:00:30.000Z',
+      retryAt: '2026-07-02T16:02:00.000Z',
+      rev: 7,
+    })
+    expect(ddbMock.commandCalls(GetCommand)[0]!.args[0].input).toEqual({
+      TableName: 'ledger',
+      Key: { pk: 'TRIP#t1', sk: 'PUBLISH' },
+      ConsistentRead: true,
     })
 
     ddbMock.on(GetCommand).resolves({})
-    await expect(store.get('t2')).resolves.toBeUndefined()
+    await expect(store.get({ tripId: 't2' })).resolves.toBeUndefined()
+  })
 
-    await store.put('t1', { lastPublishedAt: '2026-07-02T16:01:00.000Z' })
-    expect(ddbMock.commandCalls(PutCommand)[0]!.args[0].input).toMatchObject({
-      TableName: 'ledger',
-      Item: { pk: 'TRIP#t1', sk: 'PUBLISH', lastPublishedAt: '2026-07-02T16:01:00.000Z' },
+  it('the homepage marker has its own partition key, outside TRIP#<id>', async () => {
+    ddbMock.on(GetCommand).resolves({})
+    await store.get(ATLAS_MARKER)
+    expect(ddbMock.commandCalls(GetCommand)[0]!.args[0].input.Key).toEqual({
+      pk: 'ATLAS',
+      sk: 'PUBLISH',
     })
   })
 
-  it('the atlas marker lives on its own pk (ATLAS/PUBLISH) — outside TRIP#<id>', async () => {
-    // A trip literally named '__atlas__' therefore cannot collide with the
-    // homepage-atlas debounce sentinel (PRD §9.7).
-    const store = createDdbMarkerStore(ddb, 'ledger')
-    ddbMock.on(GetCommand).resolves({
-      Item: {
-        pk: 'ATLAS',
-        sk: 'PUBLISH',
-        lastPublishedAt: '2026-07-02T16:00:00.000Z',
-        pendingSince: '2026-07-02T16:00:30.000Z',
-      },
-    })
-    await expect(store.getAtlas()).resolves.toEqual({
-      lastPublishedAt: '2026-07-02T16:00:00.000Z',
-      pendingSince: '2026-07-02T16:00:30.000Z',
-    })
-    expect(ddbMock.commandCalls(GetCommand)[0]!.args[0].input).toMatchObject({
-      TableName: 'ledger',
-      Key: { pk: 'ATLAS', sk: 'PUBLISH' },
+  it('markPending sets the mark and its index keys in one unconditional update', async () => {
+    ddbMock.on(UpdateCommand).resolves({})
+    await store.markPending(TRIP, '2026-07-02T16:00:30.000Z')
+    await store.markPending(ATLAS_MARKER, '2026-07-02T16:00:40.000Z', {
+      endedAt: '2026-07-02T15:59:00.000Z',
     })
 
-    await store.putAtlas({ lastPublishedAt: '2026-07-02T16:01:00.000Z' })
-    expect(ddbMock.commandCalls(PutCommand)[0]!.args[0].input).toMatchObject({
+    const [trip, atlas] = ddbMock.commandCalls(UpdateCommand).map((call) => call.args[0].input)
+    expect(trip).toEqual({
       TableName: 'ledger',
-      Item: { pk: 'ATLAS', sk: 'PUBLISH', lastPublishedAt: '2026-07-02T16:01:00.000Z' },
+      Key: { pk: 'TRIP#t1', sk: 'PUBLISH' },
+      UpdateExpression:
+        'SET pendingSince = if_not_exists(pendingSince, :at), gsi1pk = :pending, gsi1sk = :pk ADD rev :one',
+      ExpressionAttributeValues: {
+        ':at': '2026-07-02T16:00:30.000Z',
+        ':pending': 'PUBLISH#PENDING',
+        ':pk': 'TRIP#t1',
+        ':one': 1,
+      },
     })
+    expect(atlas).toEqual({
+      TableName: 'ledger',
+      Key: { pk: 'ATLAS', sk: 'PUBLISH' },
+      UpdateExpression:
+        'SET pendingSince = if_not_exists(pendingSince, :at), gsi1pk = :pending, gsi1sk = :pk, endedAt = :endedAt ADD rev :one',
+      ExpressionAttributeValues: {
+        ':at': '2026-07-02T16:00:40.000Z',
+        ':pending': 'PUBLISH#PENDING',
+        ':pk': 'ATLAS',
+        ':one': 1,
+        ':endedAt': '2026-07-02T15:59:00.000Z',
+      },
+    })
+  })
+
+  it('markPending that gives up a claim removes retryAt in the same update', async () => {
+    ddbMock.on(UpdateCommand).resolves({})
+    await store.markPending(TRIP, '2026-07-02T16:00:30.000Z', {
+      endedAt: '2026-07-02T15:59:00.000Z',
+      releaseClaim: true,
+    })
+
+    expect(ddbMock.commandCalls(UpdateCommand)[0]!.args[0].input).toEqual({
+      TableName: 'ledger',
+      Key: { pk: 'TRIP#t1', sk: 'PUBLISH' },
+      UpdateExpression:
+        'SET pendingSince = if_not_exists(pendingSince, :at), gsi1pk = :pending, gsi1sk = :pk, endedAt = :endedAt REMOVE retryAt ADD rev :one',
+      ExpressionAttributeValues: {
+        ':at': '2026-07-02T16:00:30.000Z',
+        ':pending': 'PUBLISH#PENDING',
+        ':pk': 'TRIP#t1',
+        ':one': 1,
+        ':endedAt': '2026-07-02T15:59:00.000Z',
+      },
+    })
+  })
+
+  it('putIfUnchanged puts the whole row, one rev on, if rev is still the one read', async () => {
+    ddbMock.on(PutCommand).resolves({})
+    await expect(
+      store.putIfUnchanged(
+        TRIP,
+        {
+          lastPublishedAt: '2026-07-02T16:01:00.000Z',
+          headEventId: 'e9',
+          // fields of a marker as read; the row must not keep them
+          ...{ pendingSince: 'x', retryAt: 'y', rev: 99, gsi1pk: 'PUBLISH#PENDING' },
+        },
+        4,
+      ),
+    ).resolves.toBe(true)
+
+    expect(ddbMock.commandCalls(PutCommand)[0]!.args[0].input).toEqual({
+      TableName: 'ledger',
+      Item: {
+        pk: 'TRIP#t1',
+        sk: 'PUBLISH',
+        lastPublishedAt: '2026-07-02T16:01:00.000Z',
+        headEventId: 'e9',
+        rev: 5,
+      },
+      ConditionExpression: 'rev = :readRev',
+      ExpressionAttributeValues: { ':readRev': 4 },
+    })
+  })
+
+  it('putIfUnchanged on a row without rev requires that it still has none', async () => {
+    ddbMock.on(PutCommand).resolves({})
+    await store.putIfUnchanged(ATLAS_MARKER, { lastPublishedAt: '2026-07-02T16:01:00.000Z' }, 0)
+    expect(ddbMock.commandCalls(PutCommand)[0]!.args[0].input).toEqual({
+      TableName: 'ledger',
+      Item: { pk: 'ATLAS', sk: 'PUBLISH', lastPublishedAt: '2026-07-02T16:01:00.000Z', rev: 1 },
+      ConditionExpression: 'attribute_not_exists(rev)',
+    })
+  })
+
+  it('putIfUnchanged answers false when the condition fails, and throws any other error', async () => {
+    ddbMock.on(PutCommand).rejectsOnce(conditionFailed()).rejects(new Error('throttled'))
+    await expect(store.putIfUnchanged(TRIP, { lastPublishedAt: 'x' }, 4)).resolves.toBe(false)
+    await expect(store.putIfUnchanged(TRIP, { lastPublishedAt: 'x' }, 4)).rejects.toThrow('throttled')
+  })
+
+  it('claimFlush sets retryAt under the same condition and returns the new rev', async () => {
+    ddbMock.on(UpdateCommand).resolves({})
+    await expect(store.claimFlush(TRIP, '2026-07-02T16:02:00.000Z', 4)).resolves.toBe(5)
+    expect(ddbMock.commandCalls(UpdateCommand)[0]!.args[0].input).toEqual({
+      TableName: 'ledger',
+      Key: { pk: 'TRIP#t1', sk: 'PUBLISH' },
+      UpdateExpression: 'SET retryAt = :retryAt ADD rev :one',
+      ConditionExpression: 'rev = :readRev',
+      ExpressionAttributeValues: {
+        ':retryAt': '2026-07-02T16:02:00.000Z',
+        ':one': 1,
+        ':readRev': 4,
+      },
+    })
+  })
+
+  it('claimFlush answers false when the condition fails, and throws any other error', async () => {
+    ddbMock.on(UpdateCommand).rejectsOnce(conditionFailed()).rejects(new Error('throttled'))
+    await expect(store.claimFlush(TRIP, '2026-07-02T16:02:00.000Z', 4)).resolves.toBe(false)
+    await expect(store.claimFlush(TRIP, '2026-07-02T16:02:00.000Z', 4)).rejects.toThrow('throttled')
+  })
+
+  const stats = {
+    schema: 'live_stats.v1' as const,
+    tripId: 't1',
+    windowEnd: '2026-07-02T16:01:00.000Z',
+    km: 3.2,
+  }
+
+  it('mergeStats stores the record and raises rev, if the stored window is older', async () => {
+    ddbMock.on(UpdateCommand).resolves({})
+    await store.mergeStats('t1', stats)
+    expect(ddbMock.commandCalls(UpdateCommand)[0]!.args[0].input).toEqual({
+      TableName: 'ledger',
+      Key: { pk: 'TRIP#t1', sk: 'PUBLISH' },
+      UpdateExpression: 'SET stats = :stats ADD rev :one',
+      ConditionExpression: 'attribute_not_exists(stats) OR stats.windowEnd < :windowEnd',
+      ExpressionAttributeValues: {
+        ':stats': stats,
+        ':windowEnd': '2026-07-02T16:01:00.000Z',
+        ':one': 1,
+      },
+    })
+  })
+
+  it('mergeStats leaves a newer stored window alone, and throws any other error', async () => {
+    ddbMock.on(UpdateCommand).rejectsOnce(conditionFailed()).rejects(new Error('throttled'))
+    await expect(store.mergeStats('t1', stats)).resolves.toBeUndefined()
+    await expect(store.mergeStats('t1', stats)).rejects.toThrow('throttled')
+  })
+
+  it('listPending queries the pending partition of gsi1, page by page, without a scan', async () => {
+    ddbMock
+      .on(QueryCommand)
+      .resolvesOnce({
+        Items: [{ pk: 'ATLAS' }, { pk: 'TRIP#t1' }],
+        LastEvaluatedKey: { pk: 'TRIP#t1', sk: 'PUBLISH' },
+      })
+      .resolvesOnce({ Items: [{ pk: 'TRIP#t2' }, { pk: 'EV#stray-row' }] })
+
+    await expect(store.listPending()).resolves.toEqual([
+      ATLAS_MARKER,
+      { tripId: 't1' },
+      { tripId: 't2' },
+    ])
+
+    const queries = ddbMock.commandCalls(QueryCommand).map((call) => call.args[0].input)
+    expect(queries).toEqual([
+      {
+        TableName: 'ledger',
+        IndexName: 'gsi1',
+        KeyConditionExpression: 'gsi1pk = :pending',
+        ExpressionAttributeValues: { ':pending': 'PUBLISH#PENDING' },
+        ProjectionExpression: 'pk',
+      },
+      {
+        TableName: 'ledger',
+        IndexName: 'gsi1',
+        KeyConditionExpression: 'gsi1pk = :pending',
+        ExpressionAttributeValues: { ':pending': 'PUBLISH#PENDING' },
+        ProjectionExpression: 'pk',
+        ExclusiveStartKey: { pk: 'TRIP#t1', sk: 'PUBLISH' },
+      },
+    ])
+    expect(ddbMock.commandCalls(ScanCommand)).toHaveLength(0)
   })
 })
 
