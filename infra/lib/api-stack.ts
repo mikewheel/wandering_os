@@ -174,7 +174,8 @@ export class ApiStack extends Stack {
     // Owner-only trips surface (PUBLISH_TRIGGER_PLAN + UNPUBLISH_PLAN):
     // trip list and single-trip read (ledger STATE rows), publish trigger
     // (async invoke of the final-pass publisher) + takedown (hidden overlay,
-    // trips/<id>/* sweep, one wildcard invalidation).
+    // trips/<id>/* sweep, one wildcard invalidation), and the read of one
+    // event's current text for the website's editor.
     const tripsFn = new NodejsFunction(this, 'TripsFn', {
       entry: join(servicesDir, 'api', 'src', 'trips.ts'),
       handler: 'handler',
@@ -188,6 +189,7 @@ export class ApiStack extends Stack {
         WOS_WEB_BUCKET: props.web.blogBucket.bucketName,
         WOS_DISTRIBUTION_ID: props.web.distribution.distributionId,
         WOS_PUBLISHER_FN: props.web.publisherFn.functionName,
+        WOS_ARCHIVE_BUCKET: props.core.archiveBucket.bucketName,
       },
     })
     props.core.ledgerTable.grantReadWriteData(tripsFn) // STATE reads and Scan + visibility/cooldown writes
@@ -224,6 +226,14 @@ export class ApiStack extends Stack {
       new iam.PolicyStatement({
         actions: ['cloudfront:CreateInvalidation'],
         resources: [props.web.distribution.distributionArn],
+      }),
+    )
+    // GET /v1/events/{eventId} reads an archived envelope's text. The bucket
+    // is S3-managed encrypted, so no key grant goes with it.
+    tripsFn.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ['s3:GetObject'],
+        resources: [props.core.archiveBucket.arnForObjects('events/*')],
       }),
     )
 
@@ -390,6 +400,11 @@ export class ApiStack extends Stack {
     })
     this.httpApi.addRoutes({
       path: '/v1/trips',
+      methods: [apigwv2.HttpMethod.GET],
+      integration: tripsIntegration,
+    })
+    this.httpApi.addRoutes({
+      path: '/v1/events/{eventId}',
       methods: [apigwv2.HttpMethod.GET],
       integration: tripsIntegration,
     })
