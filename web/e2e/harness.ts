@@ -1,4 +1,4 @@
-import { type BrowserContext, expect, type Page, test as base, type Worker } from '@playwright/test'
+import { type BrowserContext, type CDPSession, expect, type Page, test as base } from '@playwright/test'
 import { DEFAULT_API_BASE } from '../src/config'
 
 /**
@@ -51,16 +51,24 @@ export async function guardProduction(context: BrowserContext): Promise<string[]
 /** The page function that `watchContentSecurityPolicy` exposes to every page. */
 const REPORT_VIOLATION = '__wosReportCspViolation'
 
+/** Matches a console message or a log entry about the Content Security Policy. */
+const NAMES_POLICY = /content.security.policy/i
+
+/** The DevTools sessions that read the logs of a Chromium context's pages. */
+const pageLogs = new WeakMap<BrowserContext, Promise<CDPSession | undefined>[]>()
+
 /**
  * Records each Content-Security-Policy violation in a page of `context`,
  * popups included, and in the workers those pages start. Returns the records:
  *
  * - `<directive> <blocked address> on <page address>`, from the page's
  *   `securitypolicyviolation` event;
- * - `console: <text>`, for each console message, of a page or a worker, that
- *   names the Content Security Policy. WebKit logs every violation, Chromium
- *   those of pages, and each worker logs its own events, which the function
- *   listens for from a moment after the worker starts.
+ * - `console: <text>`, for each console message that names the Content
+ *   Security Policy. WebKit logs each violation there, a worker's included,
+ *   and Chromium those of pages;
+ * - `worker: <text>`, in Chromium, for each entry that names the policy and
+ *   that a worker writes to its page's DevTools log, which Playwright turns
+ *   into no console message.
  */
 export async function watchContentSecurityPolicy(context: BrowserContext): Promise<string[]> {
   const violations: string[] = []
@@ -74,39 +82,62 @@ export async function watchContentSecurityPolicy(context: BrowserContext): Promi
     })
   }, REPORT_VIOLATION)
   context.on('console', (message) => {
-    if (/content.security.policy/i.test(message.text())) violations.push(`console: ${message.text()}`)
+    if (NAMES_POLICY.test(message.text())) violations.push(`console: ${message.text()}`)
   })
-  const watchWorker = (worker: Worker) =>
-    void worker
-      .evaluate(() => {
-        addEventListener('securitypolicyviolation', (event) => {
-          console.error(
-            `Content Security Policy violation in worker ${location.href}: ${event.effectiveDirective} ${event.blockedURI}`,
-          )
-        })
-      })
-      .catch(() => {})
-  const watchPage = (page: Page) => {
-    page.workers().forEach(watchWorker)
-    page.on('worker', watchWorker)
+  if (context.browser()?.browserType().name() === 'chromium') {
+    const logs: Promise<CDPSession | undefined>[] = []
+    pageLogs.set(context, logs)
+    const readLog = (page: Page) => {
+      logs.push(readWorkerEntries(page, (text) => violations.push(`worker: ${text}`)))
+    }
+    context.pages().forEach(readLog)
+    context.on('page', readLog)
   }
-  context.pages().forEach(watchPage)
-  context.on('page', watchPage)
   return violations
 }
 
 /**
- * Waits until each page and worker of `context` has run the tasks it had
- * queued, such as reporting a violation, or for a second at most.
+ * Opens a DevTools session on a Chromium `page` and passes `record` the text
+ * of each entry that a worker of the page writes to its log and that names
+ * the policy. Turning the log on sends the entries written before, so a
+ * violation at a worker's first line is recorded however late the session
+ * opens. Resolves to the session, or to nothing if the page closed first.
+ */
+async function readWorkerEntries(page: Page, record: (text: string) => void): Promise<CDPSession | undefined> {
+  try {
+    const session = await page.context().newCDPSession(page)
+    session.on('Log.entryAdded', ({ entry }) => {
+      if (entry.source === 'worker' && NAMES_POLICY.test(entry.text)) record(entry.text)
+    })
+    await session.send('Log.enable')
+    return session
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Waits until each worker and then each page of `context` has run the tasks
+ * it had queued, such as reporting a violation, and each page log has sent
+ * the entries written before, or for a second at most.
  */
 async function settle(context: BrowserContext): Promise<void> {
   const nextTask = () => new Promise((resolve) => setTimeout(resolve))
-  const settled = context.pages().flatMap((page) => [
-    page.evaluate(nextTask).catch(() => undefined),
-    ...page.workers().map((worker) => worker.evaluate(nextTask).catch(() => undefined)),
-  ])
+  const settled = (async () => {
+    const pages = context.pages()
+    await Promise.all(
+      pages.flatMap((page) => page.workers().map((worker) => worker.evaluate(nextTask).catch(() => undefined))),
+    )
+    await Promise.all([
+      ...pages.map((page) => page.evaluate(nextTask).catch(() => undefined)),
+      // A session answers a command after the entries it sent before it.
+      ...(pageLogs.get(context) ?? []).map(async (log) =>
+        (await log)?.send('Runtime.evaluate', { expression: '0' }).catch(() => undefined),
+      ),
+    ])
+  })()
   let timer: ReturnType<typeof setTimeout> | undefined
-  await Promise.race([Promise.all(settled), new Promise((resolve) => (timer = setTimeout(resolve, 1_000)))])
+  await Promise.race([settled, new Promise((resolve) => (timer = setTimeout(resolve, 1_000)))])
   clearTimeout(timer)
 }
 

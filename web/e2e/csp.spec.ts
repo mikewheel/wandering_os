@@ -15,15 +15,15 @@ const ELSEWHERE = 'https://csp-test.invalid'
 
 /**
  * A worker file on the site, served with the site's headers as MapLibre's is.
- * When the page asks, it fetches from another host and answers once the
- * fetch has failed.
+ * Its first line fetches from another host, before anything outside the
+ * worker can listen in it, and it answers once the fetch has failed.
  */
 const WORKER = '/csp-test-worker.js'
 const serveWorker = (route: Route) =>
   route.fulfill({
     contentType: 'text/javascript',
     headers: SECURITY_HEADERS,
-    body: `onmessage = () => fetch('${ELSEWHERE}/').then(() => postMessage('sent'), () => postMessage('failed'))`,
+    body: `fetch('${ELSEWHERE}/').then(() => postMessage('sent'), () => postMessage('failed'))`,
   })
 
 /** Adds an inline script to the page, which the policy refuses to run. */
@@ -34,25 +34,17 @@ const injectScript = (page: Page) =>
     document.body.append(script)
   })
 
-/** Starts the test worker, asks it to fetch and waits for its answer. */
-async function fetchInWorker(page: Page): Promise<void> {
-  const started = page.waitForEvent('worker', (worker) => new URL(worker.url()).pathname === WORKER)
-  await page.evaluate((url) => {
-    ;(window as unknown as { cspTestWorker: Worker }).cspTestWorker = new Worker(url)
-  }, WORKER)
-  // The harness listens in a worker from a moment after it starts. This round
-  // trip follows the harness's own, and MapLibre's workers, too, fetch only
-  // when the page asks them to.
-  await (await started).evaluate(() => undefined)
-  await page.evaluate(
-    () =>
-      new Promise((resolve) => {
-        const worker = (window as unknown as { cspTestWorker: Worker }).cspTestWorker
-        worker.onmessage = resolve
-        worker.postMessage('fetch')
+/** Starts the test worker and waits for its answer. */
+const runWorker = (page: Page) =>
+  page.evaluate(
+    (url) =>
+      new Promise<void>((resolve) => {
+        const worker = new Worker(url)
+        ;(window as unknown as { cspTestWorker: Worker }).cspTestWorker = worker
+        worker.onmessage = () => resolve()
       }),
+    WORKER,
   )
-}
 
 test('a worker starts from a blob: URL, as MapLibre 5 starts its workers', async ({ page }) => {
   await page.goto(PAGE)
@@ -78,11 +70,11 @@ test('expected failure: an inline script the policy blocks fails the test', asyn
   await injectScript(page)
 })
 
-test('expected failure: a fetch the policy blocks in a worker fails the test', async ({ page }) => {
+test('expected failure: a fetch the policy blocks at the start of a worker fails the test', async ({ page }) => {
   test.fail()
   await page.route(`**${WORKER}`, serveWorker)
   await page.goto(PAGE)
-  await fetchInWorker(page)
+  await runWorker(page)
 })
 
 test('the harness records each violation of a page and of its workers', async ({ browser, baseURL }) => {
@@ -100,7 +92,7 @@ test('the harness records each violation of a page and of its workers', async ({
       image.src = src
       document.body.append(image)
     }, `${ELSEWHERE}/photo.jpg`)
-    await fetchInWorker(page)
+    await runWorker(page)
 
     await expect
       .poll(() => violations)
@@ -108,7 +100,8 @@ test('the harness records each violation of a page and of its workers', async ({
         expect.arrayContaining([
           expect.stringMatching(/^script-src(-elem)? inline on /),
           expect.stringMatching(/^img-src https:\/\/csp-test\.invalid\b/),
-          expect.stringMatching(/worker.*: connect-src https:\/\/csp-test\.invalid\b/),
+          // the worker's fetch, from Chromium's log of the page or WebKit's console
+          expect.stringMatching(/^(?:worker|console): (?=.*\bconnect-src\b)(?=.*https:\/\/csp-test\.invalid\b)/),
         ]),
       )
   } finally {
