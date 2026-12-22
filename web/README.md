@@ -40,7 +40,7 @@ Sample data is committed, so no backend or cloud account is needed. Map tiles an
 
 | File | Used for |
 |---|---|
-| `<trip>/data.json` | Trip name, summary, stats, route, stays and events |
+| `<trip>/data.json` | Trip name, summary, stats, UTC offset, route, stays and events |
 | `<trip>/live.json` | Live or archived, and the time of the last event. Optional: `trip.status` in `data.json` is the fallback. |
 | `atlas/data.json` | The atlas: a simplified route and counts per trip, and the strays |
 | `trips/index.json`, `fixtures/index.json` | The trip list in the footer |
@@ -92,6 +92,7 @@ Click the gear on a trip page and paste an owner token, created with `just mint-
 |---|---|---|
 | Insert a note between two events | **+ insert here** on the card | `POST /v1/produce`. The note's time is halfway between its neighbors, and `meta.recalledAt` records when it was written. |
 | Edit a note, caption, summary or workout text, or rename the trip | **Edit …** or **Rename trip** under the card | `POST /v1/produce` with an `event_edit` that names the event in `meta.targetEventId`. An empty caption or note clears it; a trip name cannot be empty. |
+| Change an event's time or place | **Time** and **Place** in the edit dialog of a note, photo, voice note, video or workout | The same `event_edit`, with `meta.newCreatedAt` for a new time and `meta.place` (`{lat, lon}`, or `null` to remove the event's own place). One Save sends one event with the fields that changed, and `text: null` when the text stays. |
 | Delete an event | **Delete …** under the card, or in its edit dialog, then **Delete** in the confirmation | `POST /v1/produce` with an `event_delete`. The event leaves the page, the map and the MCP tools; the archive keeps it. |
 | Re-publish, or bring back a hidden trip | Gear panel, or the page of the hidden trip | `POST /v1/trips/<id>/publish` |
 | Unpublish | Gear panel, then **Unpublish** in the confirmation | `DELETE /v1/trips/<id>`. Hides the trip from the website and MCP and keeps the archived events. |
@@ -116,16 +117,33 @@ The buttons under each card follow the type, by the rules in [src/lib/ownerRules
 | Bot reply, pause, resume | Delete reply, Delete pause marker, Delete resume marker |
 | Trip end | none |
 
+The edit dialogs of notes, photos, voice notes, videos and workouts also have [Time and Place](#time-and-place).
+
 The publisher writes a change into `data.json` within a minute or two, and the page shows it before then:
 
-1. On the API's `202`, the page draws the change over the last `data.json` it fetched: the new text, the event gone, or the inserted note, selected. The card says "updating the public page…", and the status line under it says when the public page should catch up.
+1. On the API's `202`, the page draws the change over the last `data.json` it fetched: the new text, time or place, the event gone, or the inserted note, selected. The card says "updating the public page…", and the status line under it says when the public page should catch up.
 2. The page fetches `data.json` again 5, 12, 25, 40, 60, 90, 120, 150 and 180 seconds after the newest change (`REFETCH_DELAYS_MS` in [src/lib/ownerChanges.ts](src/lib/ownerChanges.ts)). On an archived trip, which does not poll, these are the only fetches after the first.
 3. Each fetch drops the changes that the file shows. Once none is left, the status line says "The public page is up to date."
 4. A change the file has not shown three minutes after the API accepted it (`OVERLAY_TTL_MS`) leaves the page, and the status line says so. **Re-publish** in the gear panel runs the full publisher, which applies every edit and delete the API holds.
 
 A refused change keeps its dialog open with the API's reason. A `401` or `403` adds "Check the owner token in the gear menu." A `5xx` says trying again is safe, since the server may have stored the change before it failed. A request that cannot reach the API says the same, since the connection may have dropped after the API stored the change.
 
-Readers see a change once the publisher has written it and CloudFront's copy of `data.json` has expired, which takes up to 30 seconds more. The app's Outbox keeps its own copy of an event, so an edit made on the website does not change the text shown there.
+Readers see a change once the publisher has written it and CloudFront's copy of `data.json` has expired, which takes up to 30 seconds more. The app's Outbox keeps its own copy of an event, so an edit made on the website does not change the text, time or place shown there.
+
+### Time and place
+
+The types that `canMove` allows in `services/shared/src/revisions.ts` can take a new time and place: notes, photos, voice notes, videos and workouts. [src/lib/ownerRules.ts](src/lib/ownerRules.ts) mirrors the rule, so trip start and end, summaries, pauses, resumes and bot replies keep theirs.
+
+| Field | Behavior |
+|---|---|
+| Time | Shows and reads the clock at the trip's UTC offset, `trip.tzOffsetMin` in `data.json`, under the label "Trip time (UTC−07:00)". When the reader's zone differs, the line beneath gives the time as the card shows it. A page published without the offset uses the browser's zone and says "Your time zone". A value without seconds keeps the event's own seconds and milliseconds. |
+| Time limits | The trip's start, and its end or now for a trip still under way. The dialog refuses a time outside them, as the API does, and shows the API's reason when it still refuses. |
+| Place | `PlacePicker`: a small map with a pin fixed at its center, and latitude and longitude fields to six decimals. Pan the map, click a spot, type coordinates, or paste "37.8024, -122.4058" into either field. The map shows the route and the event's current place as a ring. Without WebGL the fields work alone. |
+| Remove place | Sends `place: null`. The publisher then places the event at the route's point nearest its time, when there is one within 15 minutes. |
+
+After Save, a moved event takes its new position in the list and stays selected, and the map eases to a new place it does not show. A new time counts as published when `data.json` has the same instant. A new place counts as published when the file's coordinates are within 0.00001° of the pick, or have moved from where they were. The publisher passes every place through the privacy-zone scrub, which shows a mask zone's decoy, or no place inside a drop zone; when the file shows a picked place somewhere else, the status line says "A privacy zone covers that spot, so the public page shows a different place."
+
+The editor and the card can show different clock times for one event: the card shows the reader's zone. A trip that crosses time zones has one offset, the one its start recorded.
 
 ### Bring back a hidden trip
 
