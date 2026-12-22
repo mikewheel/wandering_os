@@ -84,10 +84,11 @@ final class PolygonZoneTests: XCTestCase {
     // MARK: maskTo capture rule (S2)
 
     func testMaskZoneDoesNotCaptureDrop() {
-        // In-zone fix, but the zone masks → upload; the server relocates it
-        // at every exit. Capture-dropping here would defeat mask-to-point.
+        // In-zone fix, but the zone masks and the server has confirmed it →
+        // upload; the server relocates it at every exit. Capture-dropping here
+        // would defeat mask-to-point.
         let northStation = PrivacyZone.MaskPoint(lat: 42.36664, lon: -71.06196, name: "North Station")
-        let filter = ZoneFilter(zones: [zone(polygon: ring, maskTo: northStation)])
+        let filter = ZoneFilter(zones: [zone(polygon: ring, maskTo: northStation)], unconfirmed: [])
         XCTAssertFalse(filter.excludes(lat: interior.lat, lon: interior.lon))
     }
 
@@ -106,11 +107,21 @@ final class PolygonZoneTests: XCTestCase {
         XCTAssertFalse(confirmed.holdsBack(masked))
     }
 
+    func testAFilterMadeWithoutTheServersConfirmationsDropsInsideADecoyZone() {
+        // Only the zone store knows which zones the server has confirmed. A
+        // filter made without that list treats every decoy zone as waiting.
+        let northStation = PrivacyZone.MaskPoint(lat: 42.36664, lon: -71.06196, name: "North Station")
+        let masked = zone(polygon: ring, maskTo: northStation)
+        let filter = ZoneFilter(zones: [masked])
+        XCTAssertTrue(filter.excludes(lat: interior.lat, lon: interior.lon))
+        XCTAssertTrue(filter.holdsBack(masked))
+    }
+
     func testTheDecoyOfAnUnconfirmedZoneIsNotExempt() {
         // The decoy lies inside its own zone, which drops everything for now.
         let target = PrivacyZone.MaskPoint(lat: interior.lat, lon: interior.lon, name: "decoy")
         let masked = zone(polygon: ring, maskTo: target)
-        XCTAssertFalse(ZoneFilter(zones: [masked]).excludes(lat: target.lat, lon: target.lon))
+        XCTAssertFalse(ZoneFilter(zones: [masked], unconfirmed: []).excludes(lat: target.lat, lon: target.lon))
         XCTAssertTrue(ZoneFilter(zones: [masked], unconfirmed: [masked.id])
             .excludes(lat: target.lat, lon: target.lon))
     }
@@ -123,7 +134,7 @@ final class PolygonZoneTests: XCTestCase {
 
     func testCoversIsTrueInsideAnyZone() {
         let masked = zone(polygon: ring, maskTo: .init(lat: 42.36664, lon: -71.06196, name: nil))
-        let filter = ZoneFilter(zones: [masked])
+        let filter = ZoneFilter(zones: [masked], unconfirmed: [])
         XCTAssertFalse(filter.excludes(lat: interior.lat, lon: interior.lon))
         XCTAssertTrue(filter.covers(lat: interior.lat, lon: interior.lon))
         XCTAssertFalse(filter.covers(lat: 42.40, lon: -71.10))
@@ -140,7 +151,7 @@ final class PolygonZoneTests: XCTestCase {
         // Same footprint twice: one masks, one drops → drop wins (errs private).
         let masked = zone(polygon: ring, maskTo: .init(lat: 42.36664, lon: -71.06196, name: nil))
         let dropper = zone(polygon: ring)
-        let filter = ZoneFilter(zones: [masked, dropper])
+        let filter = ZoneFilter(zones: [masked, dropper], unconfirmed: [])
         XCTAssertTrue(filter.excludes(lat: interior.lat, lon: interior.lon))
     }
 
@@ -150,7 +161,7 @@ final class PolygonZoneTests: XCTestCase {
         let target = PrivacyZone.MaskPoint(lat: interior.lat, lon: interior.lon, name: "decoy")
         let masked = zone(polygon: nil, maskTo: target)
         let dropper = zone(polygon: ring)
-        let filter = ZoneFilter(zones: [masked, dropper])
+        let filter = ZoneFilter(zones: [masked, dropper], unconfirmed: [])
         XCTAssertFalse(filter.excludes(lat: interior.lat, lon: interior.lon))
     }
 

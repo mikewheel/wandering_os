@@ -53,13 +53,16 @@ final class CaptureLocationPolicyTests: XCTestCase {
     }
 
     func testInsideMaskZoneMayAttach() {
-        // Mask zones don't drop client-side — coords upload so the server can
-        // relocate them to the decoy (mirrors ZoneFilter/zoneVerdict semantics).
+        // A mask zone the server has confirmed doesn't drop client-side —
+        // coords upload so the server can relocate them to the decoy (mirrors
+        // ZoneFilter/zoneVerdict semantics). Until then the coords are left off.
         let masked = PrivacyZone(name: "Hotel", lat: 49.2900, lon: -123.1330,
                                  radiusM: 400, kind: .lodging,
                                  maskTo: .init(lat: 49.2800, lon: -123.1200, name: "North Station"))
         XCTAssertTrue(CaptureLocationPolicy.mayAttach(lat: 49.2905, lon: -123.1330,
-                                                      filter: ZoneFilter(zones: [masked])))
+                                                      filter: ZoneFilter(zones: [masked], unconfirmed: [])))
+        XCTAssertFalse(CaptureLocationPolicy.mayAttach(lat: 49.2905, lon: -123.1330,
+                                                       filter: ZoneFilter(zones: [masked], unconfirmed: [masked.id])))
     }
 
     func testNoZonesMayAttach() {

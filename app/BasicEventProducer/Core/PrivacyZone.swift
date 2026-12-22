@@ -97,7 +97,18 @@ struct ZoneFilter: Equatable {
     /// Ids of zones the server may not hold as the phone does: changed here and
     /// not yet uploaded, or confirmed too recently for every server layer to
     /// have read the change (`ZoneSync.unconfirmedIDs`).
-    var unconfirmed: Set<String> = []
+    let unconfirmed: Set<String>
+
+    init(zones: [PrivacyZone], unconfirmed: Set<String>) {
+        self.zones = zones
+        self.unconfirmed = unconfirmed
+    }
+
+    /// A filter for which the server has confirmed no zone, so every zone
+    /// drops, decoy or not. `PrivacyZoneStore.filter` knows the confirmed ones.
+    init(zones: [PrivacyZone]) {
+        self.init(zones: zones, unconfirmed: Set(zones.map(\.id)))
+    }
 
     /// True when fixes inside the zone are uploaded for the server to move.
     private func masks(_ zone: PrivacyZone) -> Bool {
