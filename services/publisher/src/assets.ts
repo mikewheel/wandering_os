@@ -245,11 +245,16 @@ export function createS3AssetStore(config: S3AssetStoreConfig): AssetStore {
    * version may have replaced a file since this one first read it, and that
    * file stays; it puts the poster before the video. The media object goes
    * last because its version marks a complete set, so a removal cut short
-   * leaves it stale and the next publish finishes the removal. A failed
-   * read or delete throws, so the publish fails instead of leaving a stale
-   * file public.
+   * leaves it stale and the next publish finishes the removal. Returns the
+   * files of a media object that this version wrote. A failed read or
+   * delete throws, so the publish fails instead of leaving a stale file
+   * public.
    */
-  const removeStale = async (pageDir: string, eventId: string, kind: MediaKind): Promise<void> => {
+  const removeStale = async (
+    pageDir: string,
+    eventId: string,
+    kind: MediaKind,
+  ): Promise<PublishedMediaFiles | null> => {
     const removed: string[] = []
     const remove = async (key: string): Promise<void> => {
       await config.s3.send(new DeleteObjectCommand({ Bucket: config.webBucket, Key: key }))
@@ -261,10 +266,10 @@ export function createS3AssetStore(config: S3AssetStoreConfig): AssetStore {
         if (metadata !== null && metadata.v !== MEDIA_PIPELINE_VERSION) await remove(key)
       }
     }
-    if ((await storedMedia(pageDir, eventId, kind)).stale) {
-      await remove(assetKeyFor(pageDir, mediaFor(eventId, kind)))
-    }
+    const stored = await storedMedia(pageDir, eventId, kind)
+    if (stored.stale) await remove(assetKeyFor(pageDir, mediaFor(eventId, kind)))
     if (removed.length > 0) log.warn('stale media removed', { pageDir, eventId, kind, removed })
+    return stored.files
   }
 
   return {
@@ -362,19 +367,23 @@ export function createS3AssetStore(config: S3AssetStoreConfig): AssetStore {
         )
         return { media, poster }
       } catch (err) {
-        // A file that cannot be cleaned leaves its event on the page without a player.
-        log.warn('media publish failed — event publishes without its file', {
-          pageDir,
-          eventId,
-          s3Key,
-          kind,
-          err,
-        })
-        // The page stops naming the file. A copy from another version of the
-        // cleaner leaves the bucket as well, because a fault in what that
-        // version kept may be why the version was raised.
-        if (stored.stale) await removeStale(pageDir, eventId, kind)
-        return null
+        // A file that cannot be cleaned leaves its event on the page without a
+        // player. A copy from another version of the cleaner leaves the bucket
+        // as well, because a fault in what that version kept may be why the
+        // version was raised. A copy that another publish of this version
+        // stored in the meantime is published instead.
+        let files: PublishedMediaFiles | null = null
+        try {
+          if (stored.stale) files = await removeStale(pageDir, eventId, kind)
+        } finally {
+          log.warn(
+            files
+              ? 'media publish failed — event publishes the copy another publish stored'
+              : 'media publish failed — event publishes without its file',
+            { pageDir, eventId, s3Key, kind, err },
+          )
+        }
+        return files
       }
     },
   }

@@ -328,7 +328,6 @@ describe('S3 asset store: voice notes and videos', () => {
     await expect(audio.store.publishMedia!('trips/trip-1', 'ev-1', 'raw', 'audio')).resolves.toBeNull()
     expect(deletes()).toEqual(['trips/trip-1/assets/ev-1.m4a'])
     expect(audio.lines).toEqual([
-      expect.objectContaining({ level: 'warn', msg: 'media publish failed — event publishes without its file' }),
       expect.objectContaining({
         level: 'warn',
         msg: 'stale media removed',
@@ -336,6 +335,7 @@ describe('S3 asset store: voice notes and videos', () => {
         eventId: 'ev-1',
         removed: ['trips/trip-1/assets/ev-1.m4a'],
       }),
+      expect.objectContaining({ level: 'warn', msg: 'media publish failed — event publishes without its file' }),
     ])
 
     // a video takes its poster with it, the video last
@@ -369,12 +369,12 @@ describe('S3 asset store: voice notes and videos', () => {
     expect(deletes()).toEqual(['trips/t/assets/ev.jpg', 'trips/t/assets/ev.thumb.jpg', 'trips/t/assets/ev.mp4'])
     expect(web.size).toBe(0)
     expect(lines.map((line) => [line.msg, line.err])).toEqual([
-      ['media publish failed — event publishes without its file', 'InternalError: We encountered an internal error. Please try again.'],
       ['stale media removed', undefined],
+      ['media publish failed — event publishes without its file', 'InternalError: We encountered an internal error. Please try again.'],
     ])
   })
 
-  it('keeps the copy that another publish of this version stored after this one read the bucket', async () => {
+  it('keeps and publishes the copy that another publish of this version stored after this one read the bucket', async () => {
     // This publish finds the old copy; another publisher replaces it before this one fails.
     s3Mock
       .on(HeadObjectCommand, { Bucket: 'web' })
@@ -383,9 +383,17 @@ describe('S3 asset store: voice notes and videos', () => {
     unreachableOriginal()
     s3Mock.on(DeleteObjectCommand).resolves({})
     const audio = storeWithLog()
-    await expect(audio.store.publishMedia!('trips/trip-1', 'ev-1', 'raw', 'audio')).resolves.toBeNull()
+    await expect(audio.store.publishMedia!('trips/trip-1', 'ev-1', 'raw', 'audio')).resolves.toEqual({
+      media: { kind: 'audio', src: 'assets/ev-1.m4a', durationSec: 3 },
+      poster: null,
+    })
     expect(deletes()).toEqual([])
-    expect(audio.lines.map((line) => line.msg)).toEqual(['media publish failed — event publishes without its file'])
+    expect(audio.lines.map((line) => [line.msg, line.err])).toEqual([
+      [
+        'media publish failed — event publishes the copy another publish stored',
+        'InternalError: We encountered an internal error. Please try again.',
+      ],
+    ])
 
     // a video keeps its poster as well
     s3Mock.reset()
@@ -395,7 +403,10 @@ describe('S3 asset store: voice notes and videos', () => {
       .resolves({ Metadata: { ...OLD_VIDEO, v: MEDIA_PIPELINE_VERSION } })
     unreachableOriginal()
     s3Mock.on(DeleteObjectCommand).resolves({})
-    await expect(storeWithLog().store.publishMedia!('atlas', 'ev-2', 'raw', 'video')).resolves.toBeNull()
+    await expect(storeWithLog().store.publishMedia!('atlas', 'ev-2', 'raw', 'video')).resolves.toEqual({
+      media: { kind: 'video', src: 'assets/ev-2.mp4', durationSec: 3, w: 320, h: 240 },
+      poster: { src: 'assets/ev-2.jpg', thumb: 'assets/ev-2.thumb.jpg', w: 320, h: 240 },
+    })
     expect(deletes()).toEqual([])
   })
 

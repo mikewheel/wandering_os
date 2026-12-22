@@ -98,7 +98,10 @@ The page address is `/trips/<id>/`. A CloudFront function sends it to the viewer
 - A video's cover art keeps its own EXIF inside the upload, so it is re-encoded like a photo into `assets/<eventId>.jpg` and `.thumb.jpg`, and the event's `asset` points at it.
 - The S3 object carries `v`, the pipeline version, and `d`, the duration. A video's object also carries `w` and `h`, and `pw` and `ph` when it has a poster, whose two JPEGs carry `v` as well. When the object's `v` equals `MEDIA_PIPELINE_VERSION`, a publish reuses the file and its poster without downloading the original.
 - A voice note or video whose file cannot be published keeps its caption and any transcript on the page, without `media`. The warning `media publish failed — event publishes without its file` names the event, the original's key and the reason in `err`. It repeats at every publish of the page until the event is deleted.
-- When that happens to a file the bucket holds from another pipeline version, or one whose metadata could not be read, the publisher deletes each poster JPEG whose own `v` is not current, then reads the file's metadata again and deletes the file if it is still not from the current version. The warning `stale media removed` lists the keys. A copy that another publish of the current version stored in the meantime stays, and so does a poster it has put before its video. The file goes last, so a removal cut short leaves it stale and the next publish finishes the removal. A read or delete that fails fails the publish.
+- When that happens to a file the bucket holds from another pipeline version, or one whose metadata could not be read, the publisher removes the old copy:
+  - It deletes each poster JPEG whose own `v` is not current, then reads the file's metadata again and deletes the file if it is still not from the current version. The file goes last, so a removal cut short leaves it stale and the next publish finishes the removal. The warning `stale media removed` lists the keys.
+  - A copy that another publish of the current version stored in the meantime stays, with the poster that publish put before its video, and the event publishes with it. The warning then reads `media publish failed — event publishes the copy another publish stored`.
+  - A read or delete that fails fails the publish.
 
 | `err` | Cause | What to do |
 |---|---|---|
