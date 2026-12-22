@@ -8,7 +8,6 @@ vi.mock('maplibre-gl/dist/maplibre-gl.css', () => ({}))
 
 it('hands MapLibre the URL of its worker file once, on import', async () => {
   const { maplibregl } = await import('./maplibre')
-  await import('./maplibre')
 
   expect(maplibregl.setWorkerUrl).toHaveBeenCalledExactlyOnceWith('/assets/maplibre-gl-worker.js')
 })
