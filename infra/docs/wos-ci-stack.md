@@ -23,6 +23,8 @@ The repository name comes from the `githubRepo` context key. It must match the n
 | --- | --- | --- |
 | `AssumeCdkBootstrapRoles` | Assume `cdk-*` roles | `cdk deploy`. CloudFormation changes resources through these roles. |
 | `ReadKafkaBootstrapParam` | Read `/wos/kafka/bootstrap` | Passing the broker address to `cdk deploy` |
+| `ConfluentTerraformState`, `ConfluentTerraformLock` | Read and write `wandering-os/confluent/terraform.tfstate` and its `.tflock` in the state bucket | Running [infra/confluent](../confluent/README.md)'s Terraform |
+| `ConfluentTerraformStateList` | List the state bucket | The same. Without it S3 answers 403 for a missing object. |
 | `WebAndArtifactSync` | Read, write, delete and list objects in the site and artifact buckets | Uploading the site and the Flink JAR |
 | `WebInvalidate` | Create CloudFront invalidations | Clearing the old site from the cache |
 | `FlinkAppControl` | Describe, update, start and stop the Flink application | `flink-deploy.yml`, `flink-live-smoke.yml` |

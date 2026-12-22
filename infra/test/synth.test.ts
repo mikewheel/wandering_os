@@ -362,6 +362,26 @@ describe('WosCiStack (PRD §13)', () => {
     expect(resources).not.toContain('ArchiveBucket')
     expect(resources).not.toContain('AssetsBucket')
   })
+
+  it('reaches only the Confluent Terraform state and its lock in the state bucket', () => {
+    const statements = Object.values(templates.ci!.findResources('AWS::IAM::Policy')).flatMap(
+      (p) =>
+        p.Properties.PolicyDocument.Statement as {
+          Sid?: string
+          Action: string | string[]
+          Resource: unknown
+        }[],
+    )
+    const state = 'arn:aws:s3:::wandering-os-terraform-state/wandering-os/confluent/terraform.tfstate'
+    const onBucket = statements.filter((s) =>
+      JSON.stringify(s.Resource).includes('wandering-os-terraform-state'),
+    )
+    expect(onBucket.map((s) => [s.Sid, s.Resource])).toEqual([
+      ['ConfluentTerraformState', state],
+      ['ConfluentTerraformLock', `${state}.tflock`],
+      ['ConfluentTerraformStateList', 'arn:aws:s3:::wandering-os-terraform-state'],
+    ])
+  })
 })
 
 describe('WosGraphStack (PRD §5.1, D-3)', () => {
