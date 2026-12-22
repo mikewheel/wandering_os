@@ -178,7 +178,7 @@ Friends and anonymous visitors never receive:
 ## 5. Limits
 
 - The per-caller MCP limit, `WOS_RATE_LIMIT_PER_HOUR`, is off by default. Its counters are kept in each Lambda container, so the effective limit grows with concurrency.
-- MCP logs the role and label of each request, and rejected queries, for 30 days. There is no other audit trail.
+- MCP logs the role and label of each request, and rejected queries, for 30 days. The API's [access log](../infra/docs/wos-api-stack.md#access-log) keeps one line per request for 30 days, with the route, path, status and time, and no token, IP address or user agent. There is no other audit trail.
 - Events are not signed. Consumers trust whatever is on the Kafka topics.
 
 [AUTH_IDP_PLAN.md](plans/AUTH_IDP_PLAN.md) describes an alternative with user accounts and MFA.

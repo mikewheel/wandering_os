@@ -1,6 +1,6 @@
 ---
 name: trace-an-event
-description: Follow one event, one /v1/produce request or one trip through the ledger and the logs of every stage with just trace (where did my note go, an event missing from the graph or the trip page, did the bot get the job, request id, Logs Insights).
+description: Follow one event, one /v1/produce request or one trip through the ledger and the logs of every stage with just trace or the saved Logs Insights query WosTrace (where did my note go, an event missing from the graph or the trip page, did the bot get the job, request id, access log, Logs Insights).
 ---
 # Trace an event
 
@@ -23,8 +23,13 @@ just trace <eventId> --json         # the ledger row, lines and invocations as J
 It needs AWS credentials for account 458443189947 (`AWS_PROFILE=wandering_os AWS_REGION=us-east-1`). For the ledger row, set
 `WOS_LEDGER_TABLE` as GETTING_STARTED §18.1 does; without it the tool reads the logs only.
 
+In the console, the saved Logs Insights query `WosTrace` runs the same search over every function's log group and the API
+access log. Open Logs Insights, choose **Queries**, then the **+** beside `WosTrace`, and run `$WosTrace(id = "<eventId>")`
+with the quotes. It shows the lines only, without the ledger row or the invocation durations.
+
 ## Gotchas
 - The request id is the `apigw-requestid` header of the `/v1/produce` response, and `requestId` in the produce log. Events from `just replay` and stays from the Flink job have none.
+- The trace adds the API access-log line of the request that each line names in `requestId`, shown as `api-access` with the route and status, such as `POST /v1/produce 202`. A request that API Gateway answered without calling a function has only that line, so trace it by its request id. A `batch` line's `requestIds` cover every request in the Kafka batch, so the trace does not follow them.
 - Without `--since`, the search starts 10 minutes before the ledger's `receivedAt`, or 24 hours ago for a request id, a trip id or an event without a ledger row.
 - Lambda log groups keep 30 days. For an older event the trace shows the ledger row only.
 - The Flink job logs no event ids. A stay is an event of its own, which the graph-writer and the live-publisher log under its id.
