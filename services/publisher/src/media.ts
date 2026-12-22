@@ -24,8 +24,10 @@ import {
  */
 
 /**
- * Stored on every published media file. Raise it after a change here to
- * publish every file again.
+ * Stored on every published media file; a publish cleans a file again when
+ * the stored version differs. After a change here, raise it, publish every
+ * trip and the atlas, and invalidate `/trips/*` and `/atlas/assets/*` in
+ * CloudFront, which caches each file for a year (publisher README).
  */
 export const MEDIA_PIPELINE_VERSION = '1'
 
