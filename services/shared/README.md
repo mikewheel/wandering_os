@@ -151,6 +151,16 @@ Invalid input throws `EnvelopeError`. The app shows its message to the user, so 
 - With an API key set it connects over SASL/PLAIN and TLS. Without one it connects in plaintext, for local brokers.
 - `parseEnvelopeRecord` throws on a malformed record, which sends the batch to the dead-letter queue after Lambda's retries.
 
+Record headers:
+
+| Header | Constant | Set by | Meaning |
+|---|---|---|---|
+| `wos-request-id` | `REQUEST_ID_HEADER` | `/v1/produce`; the graph-writer copies it to `wos.graphed.v1` and `wos.bot.jobs.v1` | API Gateway request id of the call that accepted the event |
+| `wos-replay` | `REPLAY_HEADER` | `just replay` | The record was re-produced from the archive. Its presence is the mark. |
+| `wos-source-topic` | `SOURCE_TOPIC_HEADER` | the graph-writer, on `wos.graphed.v1` | Topic the record was first consumed from |
+
+Replayed records and the Flink job's output carry no request id.
+
 ## Logging
 
 `createLogger(component)` writes one JSON object per line to standard output, which Lambda sends to the function's log group:
@@ -163,6 +173,15 @@ Invalid input throws `EnvelopeError`. The app shows its message to the user, so 
 - An `Error` value is written as `name: message`.
 - A log call never throws. A line whose fields cannot be serialized is written with `logError` in place of them, and a sink that throws is ignored.
 - Log ids, types, counts, sizes, Kafka positions and timings. Tokens, request bodies, coordinates, device metadata, IP addresses and user agents stay out of the logs.
+
+Consumers build their fields with two helpers from [kafka.ts](src/kafka.ts), so every service names a record the same way:
+
+| Helper | Fields |
+|---|---|
+| `batchFields(records)` | `count`, `eventIds`, `spans` (one `topic/partition:first-last` per topic-partition), and `requestIds` and `replay` when a record carries those headers |
+| `recordFields(record, envelope?, { startedAt })` | `eventId`, `seq`, `type`, `tripId`, `topic`, `partition`, `offset`, `lagMs` (time since the record was written to Kafka), `tookMs` (time since `startedAt`), `requestId`, `replay` |
+
+Without an envelope, `recordFields` reads the four ids from the record value, so a record that fails validation is still named. Neither helper reads anything else from the value.
 
 [docs/OBSERVABILITY.md](../../docs/OBSERVABILITY.md) lists the lines each service writes.
 

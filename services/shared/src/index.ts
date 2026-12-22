@@ -61,10 +61,15 @@ export {
   produceEnvelopes,
   forwardRecords,
   SOURCE_TOPIC_HEADER,
+  REQUEST_ID_HEADER,
+  REPLAY_HEADER,
   decodeKafkaEvent,
   parseEnvelopeRecord,
+  recordFields,
+  batchFields,
   type KafkaConfig,
   type KafkaRecord,
+  type RecordTiming,
 } from './kafka.js'
 export { mintToken, hashToken, verifyToken, isExpired, bearerFrom, type TokenEntry } from './tokens.js'
 export {
