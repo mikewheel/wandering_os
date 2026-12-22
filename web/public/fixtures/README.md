@@ -16,7 +16,7 @@ Made-up trips that let the viewer run and be tested without a backend. Open one 
 
 Each trip folder has a `data.json` (trip details, route, stays, events) and a `live.json` (status, last event, stats).
 
-Every photo is a committed file, as in a published trip: `assets/<eventId>.jpg` with its thumbnail at `assets/<eventId>.thumb.jpg`, relative to the folder of the `data.json` that names it. The script draws one picture, a street canyon, at 4:3, 3:4 and 3:2, and the trips' photos take the three shapes in turn.
+Every photo is a committed file, as in a published trip: `assets/<eventId>.jpg` with its thumbnail at `assets/<eventId>.thumb.jpg`, relative to the folder of the `data.json` that names it. The site's Content-Security-Policy loads images from the site alone, so a photo on another host would not show. The script draws one picture, a street canyon, at 4:3, 3:4 and 3:2, and the trips' photos take the three shapes in turn.
 
 The voice note "Voice memo — sidewalk thoughts on eval harnesses" in `sf-archived` has a recording at `assets/<eventId>.m4a`, its length in `media.durationSec` and a `transcript`. The voice note in `sf-live` has none of these and shows its caption alone, as voice notes on older published pages do.
 
