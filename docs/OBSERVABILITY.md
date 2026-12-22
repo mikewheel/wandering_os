@@ -180,6 +180,7 @@ aws lambda invoke --function-name "$FN" /dev/stdout
 
 2. Look for connector errors in `WosFlinkStack-MsfLogs`.
 3. With the application stopped, run `just live-smoke`. It starts the application, checks it for restarts and stops it.
+4. A stay also goes when an event with coordinates captured during it is deleted. The deleted event's ledger row, `pk=REV#<tripId>`, `sk=<eventId>`, then holds its capture time as `fixT`, and the graph-writer logs a stay that arrives after the delete as `processed` with `outcome: ignored`.
 
 ### A deploy passed but the pipeline is broken
 
