@@ -53,7 +53,7 @@ export function depsFromEnv(
   if (!zonesTable) throw new Error('WOS_ZONES_TABLE is not set (zone scrub is mandatory, PRD §4.6)')
   if (!ledgerTable) throw new Error('WOS_LEDGER_TABLE is not set (debounce marker)')
   const distributionId = env.WOS_DISTRIBUTION_ID
-  if (!distributionId) throw new Error('WOS_DISTRIBUTION_ID is not set (removing deleted photos from the CDN)')
+  if (!distributionId) throw new Error('WOS_DISTRIBUTION_ID is not set (removing the files of deleted events from the CDN)')
 
   const s3 = new S3Client({})
   const cloudFront = new CloudFrontClient({})

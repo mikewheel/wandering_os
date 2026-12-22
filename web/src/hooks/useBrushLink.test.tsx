@@ -177,6 +177,72 @@ describe('useBrushLink writers', () => {
     expect(result.current.state).toMatchObject({ activeIndex: 13, following: true })
     expect(window.location.hash).toBe('#e=ev-13')
   })
+
+  it('hold: a card whose player started stays when a poll appends events', () => {
+    let events = makeEvents(10)
+    const { result, rerender } = renderHook(
+      ({ evs }: { evs: Ev[] }) => useBrushLink(evs, true, portRef(null)),
+      { initialProps: { evs: events } },
+    )
+    expect(result.current.state).toMatchObject({ activeIndex: 9, following: true })
+
+    act(() => result.current.hold())
+    expect(result.current.state).toMatchObject({ activeIndex: 9, following: false })
+
+    events = makeEvents(12)
+    rerender({ evs: events })
+    act(() => result.current.sync(12, 9, true))
+    expect(result.current.state).toMatchObject({ activeIndex: 9, following: false })
+    expect(window.location.hash).toBe('#e=ev-9')
+
+    act(() => result.current.jumpToLive())
+    expect(result.current.state).toMatchObject({ activeIndex: 11, following: true })
+  })
+
+  it('hold: End, → and a click on the held card keep it through a poll', () => {
+    let events = makeEvents(10)
+    const { result, rerender } = renderHook(
+      ({ evs }: { evs: Ev[] }) => useBrushLink(evs, true, portRef(null)),
+      { initialProps: { evs: events } },
+    )
+    act(() => result.current.hold())
+
+    // focus outside the player, on the last card
+    fireEvent.keyDown(document.body, { key: 'End' })
+    fireEvent.keyDown(document.body, { key: 'ArrowRight' })
+    act(() => result.current.nav(9, 'marker'))
+    expect(result.current.state).toMatchObject({ activeIndex: 9, following: false })
+
+    events = makeEvents(12)
+    rerender({ evs: events })
+    act(() => result.current.sync(12, 9, true))
+    expect(result.current.state).toMatchObject({ activeIndex: 9, following: false })
+    expect(window.location.hash).toBe('#e=ev-9')
+  })
+
+  it('keyboard nav leaves the keys inside a voice note or video player to the player', () => {
+    const events = makeEvents(5)
+    const { result } = renderHook(() => useBrushLink(events, false, portRef(null)))
+    act(() => result.current.nav(2, 'card'))
+
+    for (const tag of ['audio', 'video'] as const) {
+      const player = document.createElement(tag)
+      player.controls = true
+      document.body.appendChild(player)
+      for (const key of ['ArrowRight', 'ArrowLeft', 'Home', 'End']) {
+        // fireEvent returns false when a listener called preventDefault, which
+        // would stop the player from seeking
+        expect(fireEvent.keyDown(player, { key }), `${key} in <${tag}>`).toBe(true)
+      }
+      player.remove()
+    }
+    expect(result.current.state.activeIndex).toBe(2)
+    expect(window.location.hash).toBe('#e=ev-2')
+
+    // outside a player the keys still move the card
+    fireEvent.keyDown(document.body, { key: 'ArrowRight' })
+    expect(result.current.state.activeIndex).toBe(3)
+  })
 })
 
 describe('brush-link invariant: five writers, 120 random interactions, zero drift', () => {
@@ -193,11 +259,14 @@ describe('brush-link invariant: five writers, 120 random interactions, zero drif
     let model = { idx: events.length - 1, count: events.length, following: true }
     const clamp = (i: number, c: number) => Math.max(0, Math.min(c - 1, i))
     const manualNav = (idx: number) => {
-      model = { ...model, idx: clamp(idx, model.count), following: clamp(idx, model.count) === model.count - 1 }
+      const to = clamp(idx, model.count)
+      // a nav onto the card already shown changes nothing, so a hold stays
+      if (to === model.idx) return
+      model = { ...model, idx: to, following: to === model.count - 1 }
     }
 
     for (let step = 0; step < 120; step++) {
-      const writer = Math.floor(rng() * 6)
+      const writer = Math.floor(rng() * 7)
       port.inView = rng() < 0.5
       switch (writer) {
         case 0: {
@@ -251,6 +320,12 @@ describe('brush-link invariant: five writers, 120 random interactions, zero drif
             count,
             following: model.following,
           }
+          break
+        }
+        case 5: {
+          // a voice note or video on the active card started playing
+          act(() => result.current.hold())
+          model = { ...model, following: false }
           break
         }
         default: {
