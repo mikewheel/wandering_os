@@ -130,9 +130,11 @@ function apiBaseOf(param: string | null, env: ConfigEnv): string {
   if (origin !== null) return origin === originOf(buildBase) ? param : ''
   try {
     // The URL parser drops tabs and reads `\` as `/`, so a value such as
-    // `/\host` names another origin; resolving it shows which.
+    // `/\host` names another origin; resolving it shows which. Dot segments
+    // can also leave a path that starts with `//`, as `/.//host` does, and a
+    // request reads that path as another host.
     const url = new URL(param, PLACEHOLDER_ORIGIN)
-    return url.origin === PLACEHOLDER_ORIGIN ? url.pathname : ''
+    return url.origin === PLACEHOLDER_ORIGIN && !url.pathname.startsWith('//') ? url.pathname : ''
   } catch {
     return ''
   }
