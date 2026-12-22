@@ -4,6 +4,7 @@
     "name": "SF · Jul 2026",
     "startedAt": "2026-07-02T15:05:00.000Z",
     "endedAt": null,
+    "tzOffsetMin": -420,
     "summary": "Live from the second lap of SoMa: cable cars, keynote bingo, an elevated park on top of a bus station, and a slow walk to the Ferry Building for oysters.",
     "status": "live",
     "stats": {
@@ -868,10 +869,10 @@
         37.786004
       ],
       "asset": {
-        "src": "https://picsum.photos/seed/wos-sf-live-0/1600/1200",
-        "thumb": "https://picsum.photos/seed/wos-sf-live-0/320/240",
-        "w": 1600,
-        "h": 1200
+        "src": "assets/b133d4a5-e76c-8cfa-a3d5-92e6efbe59f6.jpg",
+        "thumb": "assets/b133d4a5-e76c-8cfa-a3d5-92e6efbe59f6.thumb.jpg",
+        "w": 600,
+        "h": 450
       },
       "replyTo": null
     },
@@ -885,10 +886,10 @@
         37.786317
       ],
       "asset": {
-        "src": "https://picsum.photos/seed/wos-sf-live-1/1200/1600",
-        "thumb": "https://picsum.photos/seed/wos-sf-live-1/240/320",
-        "w": 1200,
-        "h": 1600
+        "src": "assets/40c5cf3b-1e81-82ee-961f-1b8ec8e9c155.jpg",
+        "thumb": "assets/40c5cf3b-1e81-82ee-961f-1b8ec8e9c155.thumb.jpg",
+        "w": 450,
+        "h": 600
       },
       "replyTo": null
     },
@@ -902,10 +903,10 @@
         37.784904
       ],
       "asset": {
-        "src": "https://picsum.photos/seed/wos-sf-live-2/1600/1067",
-        "thumb": "https://picsum.photos/seed/wos-sf-live-2/320/213",
-        "w": 1600,
-        "h": 1067
+        "src": "assets/fb436288-1088-8579-ab79-b8b296fa6a78.jpg",
+        "thumb": "assets/fb436288-1088-8579-ab79-b8b296fa6a78.thumb.jpg",
+        "w": 600,
+        "h": 400
       },
       "replyTo": null
     },
@@ -943,10 +944,10 @@
         37.78709
       ],
       "asset": {
-        "src": "https://picsum.photos/seed/wos-sf-live-3/1600/1200",
-        "thumb": "https://picsum.photos/seed/wos-sf-live-3/320/240",
-        "w": 1600,
-        "h": 1200
+        "src": "assets/e4a65c7e-8daa-8653-a475-53742fb3cba0.jpg",
+        "thumb": "assets/e4a65c7e-8daa-8653-a475-53742fb3cba0.thumb.jpg",
+        "w": 600,
+        "h": 450
       },
       "replyTo": null
     },
@@ -984,10 +985,10 @@
         37.791144
       ],
       "asset": {
-        "src": "https://picsum.photos/seed/wos-sf-live-4/1200/1600",
-        "thumb": "https://picsum.photos/seed/wos-sf-live-4/240/320",
-        "w": 1200,
-        "h": 1600
+        "src": "assets/2035ecd0-e742-83c1-b1e9-92c38216d489.jpg",
+        "thumb": "assets/2035ecd0-e742-83c1-b1e9-92c38216d489.thumb.jpg",
+        "w": 450,
+        "h": 600
       },
       "replyTo": null
     },
@@ -1013,10 +1014,10 @@
         37.794713
       ],
       "asset": {
-        "src": "https://picsum.photos/seed/wos-sf-live-5/1600/1067",
-        "thumb": "https://picsum.photos/seed/wos-sf-live-5/320/213",
-        "w": 1600,
-        "h": 1067
+        "src": "assets/59ff3c68-eb7b-86e9-8b4f-e2e49a0bd3de.jpg",
+        "thumb": "assets/59ff3c68-eb7b-86e9-8b4f-e2e49a0bd3de.thumb.jpg",
+        "w": 600,
+        "h": 400
       },
       "replyTo": null
     }

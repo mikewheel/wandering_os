@@ -14,7 +14,7 @@ npm run typecheck                                  # CI also runs this
 npm test --workspace services/<name>               # one service
 npm test --workspace infra                         # CDK assertions on tags, cost rules and secrets
 npm test --workspace web                           # viewer unit tests
-npm run test:e2e --workspace web                   # Playwright (first: cd web && npx playwright install --with-deps chromium)
+npm run test:e2e --workspace web                   # Playwright, Chromium and WebKit (first: cd web && npx playwright install --with-deps chromium webkit)
 flink/gradlew -p flink test                        # Flink job (Java 17)
 xcodebuild test -project app/BasicEventProducer.xcodeproj -scheme BasicEventProducer \
   -destination 'platform=iOS Simulator,id=<simulator-id>' CODE_SIGNING_ALLOWED=NO   # iOS app (Mac with Xcode)

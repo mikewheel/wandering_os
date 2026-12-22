@@ -110,7 +110,7 @@ The schema refuses an edit that changes none of the three.
 - A place set by an edit counts as the event's own coordinates: the event joins the route, and every public surface applies the privacy zones to it. A new place drops the altitude and accuracy of the old one.
 - The merged result is one ledger row per target, `REV#<tripId>` / `<eventId>` (`REV#UNTRIPPED` outside a trip), where text, time and place each keep the stamp of the edit that set them and each is written with its own conditional update. The API writes it before the event goes to Kafka. The publishers and the graph-writer read it, so a delete or a new text takes effect even where the graph lags behind; a new time or place reaches the pages through the graph.
 - Readers of the archive call `applyRevisions` on what they load.
-- Two clients keep a copy of the table's rules for editing and deleting, to offer only the edits and deletes the API accepts: the app in [EventRevisions.swift](../../app/BasicEventProducer/Models/EventRevisions.swift), and the website's owner mode in [ownerRules.ts](../../web/src/lib/ownerRules.ts), whose test compares it with this package. Change all three together.
+- Two clients keep a copy of the table's rules, to offer only the changes the API accepts: the app in [EventRevisions.swift](../../app/BasicEventProducer/Models/EventRevisions.swift), for editing and deleting, and the website's owner mode in [ownerRules.ts](../../web/src/lib/ownerRules.ts), for editing, moving and deleting, whose test compares it with this package. Change all three together.
 
 ### Deleted trips
 

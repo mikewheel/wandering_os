@@ -25,6 +25,7 @@ import type { DnsStack } from './dns-stack.js'
 import * as wafv2 from 'aws-cdk-lib/aws-wafv2'
 import * as route53 from 'aws-cdk-lib/aws-route53'
 import * as targets from 'aws-cdk-lib/aws-route53-targets'
+import { CONTENT_SECURITY_POLICY, HSTS_MAX_AGE_SECONDS } from '../../web/src/securityHeaders.js'
 
 export interface WebStackProps extends StackProps {
   config: WosConfig
@@ -36,8 +37,8 @@ export interface WebStackProps extends StackProps {
 }
 
 /**
- * WosWebStack (PRD §5.1/§9): the private blog bucket behind CloudFront (OAC),
- * TTLs per §9.3 (live.json no-cache · data.json 30 s · assets immutable), the
+ * WosWebStack (PRD §5.1/§9): the private blog bucket behind CloudFront (OAC)
+ * with the site's security headers, TTLs per §9.3 (live.json no-cache · data.json 30 s · assets immutable), the
  * live-publisher (consumer group `wos-live-publisher-graphed` on
  * `wos.graphed.v1`, plus a one-minute schedule for pending rebuilds) and the
  * final-pass publisher λ (manual invoke; `just publish` runs the same core
@@ -85,10 +86,29 @@ export class WebStack extends Stack {
       enableAcceptEncodingGzip: true,
       enableAcceptEncodingBrotli: true,
     })
+    // The headers `vite preview` sends in the browser tests, from one module.
+    // Override: the policy's value replaces any such header an S3 object
+    // carries. /mcp answers clients other than browsers and goes without.
+    const securityHeaders = new cloudfront.ResponseHeadersPolicy(this, 'SecurityHeaders', {
+      comment: 'CSP, HSTS, nosniff and referrer policy for the site (web/src/securityHeaders.ts)',
+      securityHeadersBehavior: {
+        contentSecurityPolicy: { contentSecurityPolicy: CONTENT_SECURITY_POLICY, override: true },
+        strictTransportSecurity: {
+          accessControlMaxAge: Duration.seconds(HSTS_MAX_AGE_SECONDS),
+          override: true,
+        },
+        contentTypeOptions: { override: true },
+        referrerPolicy: {
+          referrerPolicy: cloudfront.HeadersReferrerPolicy.STRICT_ORIGIN_WHEN_CROSS_ORIGIN,
+          override: true,
+        },
+      },
+    })
     const behavior = (cachePolicy: cloudfront.ICachePolicy): cloudfront.BehaviorOptions => ({
       origin,
       viewerProtocolPolicy: cloudfront.ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
       cachePolicy,
+      responseHeadersPolicy: securityHeaders,
     })
 
     // Path-style deep links: /trips/<id>/ is a viewer *page*, not an S3 key —

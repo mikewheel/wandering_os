@@ -17,7 +17,7 @@ cd web
 npm run dev         # http://localhost:5173
 ```
 
-Sample data is committed, so no backend or cloud account is needed. Map tiles and most of the sample photos load from the internet.
+Sample data is committed, so no backend or cloud account is needed. Map tiles load from the internet.
 
 | Open | Shows |
 |---|---|
@@ -40,7 +40,7 @@ Sample data is committed, so no backend or cloud account is needed. Map tiles an
 
 | File | Used for |
 |---|---|
-| `<trip>/data.json` | Trip name, summary, stats, route, stays and events |
+| `<trip>/data.json` | Trip name, summary, stats, UTC offset, route, stays and events |
 | `<trip>/live.json` | Live or archived, and the time of the last event. Optional: `trip.status` in `data.json` is the fallback. |
 | `atlas/data.json` | The atlas: a simplified route and counts per trip, and the strays |
 | `trips/index.json`, `fixtures/index.json` | The trip list in the footer |
@@ -92,6 +92,7 @@ Click the gear on the homepage or a trip page and paste an owner token, created 
 |---|---|---|
 | Insert a note between two events | **+ insert here** on the card | `POST /v1/produce`. The note's time is halfway between its neighbors, and `meta.recalledAt` records when it was written. |
 | Edit a note, caption, summary or workout text, or rename the trip | **Edit …** or **Rename trip** under the card | `POST /v1/produce` with an `event_edit` that names the event in `meta.targetEventId`. An empty caption or note clears it; a trip name cannot be empty. |
+| Change an event's time or place | **Time** and **Place** in the edit dialog of a note, photo, voice note, video or workout | The same `event_edit`, with `meta.newCreatedAt` for a new time and `meta.place` (`{lat, lon}`, or `null` to remove the event's own place). One Save sends one event with the fields that changed, and `text: null` when the text stays. |
 | Delete an event | **Delete …** under the card, or in its edit dialog, then **Delete** in the confirmation | `POST /v1/produce` with an `event_delete`. The event leaves the page, the map and the MCP tools; the archive keeps it. |
 | List the hidden and held trips | The homepage, under the map | `GET /v1/trips` |
 | Re-publish, or bring back a hidden trip | Gear panel, the page of the hidden trip, or the homepage's list | `POST /v1/trips/<id>/publish` |
@@ -117,16 +118,46 @@ The buttons under each card follow the type, by the rules in [src/lib/ownerRules
 | Bot reply, pause, resume | Delete reply, Delete pause marker, Delete resume marker |
 | Trip end | none |
 
+The edit dialogs of notes, photos, voice notes, videos and workouts also have [Time and Place](#time-and-place).
+
 The publisher writes a change into `data.json` within a minute or two, and the page shows it before then:
 
-1. On the API's `202`, the page draws the change over the last `data.json` it fetched: the new text, the event gone, or the inserted note, selected. The card says "updating the public page…", and the status line under it says when the public page should catch up.
+1. On the API's `202`, the page draws the change over the last `data.json` it fetched: the new text, time or place, the event gone, or the inserted note, selected. The card says "updating the public page…", and the status line under it says when the public page should catch up.
 2. The page fetches `data.json` again 5, 12, 25, 40, 60, 90, 120, 150 and 180 seconds after the newest change (`REFETCH_DELAYS_MS` in [src/lib/ownerChanges.ts](src/lib/ownerChanges.ts)). On an archived trip, which does not poll, these are the only fetches after the first.
 3. Each fetch drops the changes that the file shows. Once none is left, the status line says "The public page is up to date."
 4. A change the file has not shown three minutes after the API accepted it (`OVERLAY_TTL_MS`) leaves the page, and the status line says so. **Re-publish** in the gear panel runs the full publisher, which applies every edit and delete the API holds.
 
 A refused change keeps its dialog open with the API's reason. A `401` or `403` adds "Check the owner token in the gear menu." A `5xx` says trying again is safe, since the server may have stored the change before it failed. A request that cannot reach the API says the same, since the connection may have dropped after the API stored the change.
 
-Readers see a change once the publisher has written it and CloudFront's copy of `data.json` has expired, which takes up to 30 seconds more. The app's Outbox keeps its own copy of an event, so an edit made on the website does not change the text shown there.
+Readers see a change once the publisher has written it and CloudFront's copy of `data.json` has expired, which takes up to 30 seconds more. The app's Outbox keeps its own copy of an event, so an edit made on the website does not change the text, time or place shown there.
+
+### Time and place
+
+The types that `canMove` allows in `services/shared/src/revisions.ts` can take a new time and place: notes, photos, voice notes, videos and workouts. [src/lib/ownerRules.ts](src/lib/ownerRules.ts) mirrors the rule, so trip start and end, summaries, pauses, resumes and bot replies keep theirs.
+
+| Field | Behavior |
+|---|---|
+| Time | Shows and reads the clock at the trip's UTC offset, `trip.tzOffsetMin` in `data.json`, under the label "Trip time (UTC−07:00)". When the reader's zone differs, the line beneath gives the time as the card shows it. A page published without the offset uses the browser's zone and says "Your time zone". The field works to the second. A value without seconds, which Chromium holds for a time at :00, names :00, and the event keeps its own milliseconds. |
+| Time limits | The trip's start, and its end or now for a trip still under way. The dialog refuses a new time outside them, as the API does, and shows the API's reason when it still refuses. An event whose own time lies outside them can still take a new text or place. |
+| Place | `PlacePicker`: a small map with a pin fixed at its center, and latitude and longitude fields to six decimals. Pan the map, click a spot, type coordinates, or paste "37.8024, -122.4058" into either field. The map takes the trip map's basemap, and shows the route and the event's current place as a ring. Without WebGL the fields work alone. |
+| Remove place | Sends `place: null`. The publisher then places the event at the route's point nearest its time, when there is one within 15 minutes. `data.json` does not say whether a place is the event's own or one the route lends it, so the button shows for both, and removing a lent place leaves the public page as it was. |
+
+After Save, a moved event takes its new position in the list and stays selected, and the map eases to a new place it does not show. The page counts a change as published when `data.json` shows it:
+
+- A new time: the same instant.
+- A new place: coordinates within 0.00001° of the pick. The publisher passes every place through the privacy-zone scrub, which shows a mask zone's decoy, or no place inside a drop zone. When the file shows the event somewhere other than the pick and the places it had before, the status line says "A privacy zone covers that spot, so the public page shows a different place."
+- A place corrected before the file shows the first pick: the corrected pick. Any other place counts only after three minutes, since it can be the first pick's decoy.
+
+A new place that the file has not shown after three minutes leaves the page. While the file still shows an earlier place, the status line says why it can, and points to Re-publish for a change that has not reached the file:
+
+| Change | The file still shows | The status line says |
+|---|---|---|
+| A pick | The place the event had, or a pick the change replaced | A privacy zone may cover the spot; if not, Re-publish |
+| Remove place | The place the event had | An event without a place of its own sits on the route at the point nearest its time, which is where a lent place comes from; if the event had its own place, Re-publish |
+
+When Remove place follows a pick that the file did not show yet, and the file shows that pick after three minutes, the status line says "The public page does not show 1 change yet. Reload to check, or Re-publish from the gear menu.", since the pick is the event's own place.
+
+The editor and the card can show different clock times for one event: the card shows the reader's zone. A trip that crosses time zones has one offset, the one its start recorded.
 
 ### Hidden and held trips on the homepage
 
@@ -175,7 +206,7 @@ The URL parameter wins, then the build-time variable, then the default.
 | URL parameter | Build variable | Sets | Default |
 |---|---|---|---|
 | `trip` | | Folder on the site that holds the trip's `data.json`, relative to the site root. A value that could name another site or another folder loads `fixtures/sf-archived`. | none (atlas) |
-| `style` | `VITE_MAP_STYLE` | Map style: `liberty`, `bright`, `positron`, `dark`, `fiord`, `osm`, or a style URL | The last one picked on the map, then `liberty` |
+| `style` | `VITE_MAP_STYLE` | Map style: `liberty`, `bright`, `positron`, `dark`, `fiord`, `osm`, or a style URL on a host that the [Content-Security-Policy](#content-security-policy) allows | The last one picked on the map, then `liberty` |
 | `api` | `VITE_API_BASE` | API used by owner mode. A production build takes the parameter only as a path on the site's own origin, such as `/mock-api`, or as an address on the origin of its own API, since owner requests carry the owner token. Any other value leaves owner mode without an API. | `https://api.travel.michaelwheeler.ai` in builds, empty in `npm run dev` |
 | `mcp` | `VITE_MCP_URL` | MCP address shown in the footer | `<this site>/mcp` |
 
@@ -190,6 +221,36 @@ With an empty API address, owner actions show an error. Pass `?api=<base URL>` t
 
 The browser's localStorage holds the owner token (`wos.ownerToken`) and the chosen map style (`wos.mapStyle`).
 
+## Content-Security-Policy
+
+CloudFront sends four security headers with every page and trip file, and `npm run preview` sends the same ones, so the browser tests run under them. `npm run dev` sends none, because React's live reload runs an inline script. [src/securityHeaders.ts](src/securityHeaders.ts) holds the values.
+
+| Header | Value |
+|---|---|
+| `Content-Security-Policy` | The policy below |
+| `Strict-Transport-Security` | `max-age=31536000`, one year, for this host alone and with no preload |
+| `X-Content-Type-Options` | `nosniff` |
+| `Referrer-Policy` | `strict-origin-when-cross-origin`, so other hosts see the site's origin and none of a page's path or query, which can hold the owner token |
+
+The policy lets the page load:
+
+| Resource | From |
+|---|---|
+| Scripts, stylesheets, fonts, recordings and videos | The site |
+| Images | The site, and `data:` URLs: the favicon and MapLibre's control icons |
+| Requests (`fetch`) | The site; the owner API, `DEFAULT_API_BASE` in [src/config.ts](src/config.ts); `https://tiles.openfreemap.org`, for the map styles, tiles, sprites and fonts; `https://tile.openstreetmap.org`, for the raster fallback. MapLibre fetches every tile, raster ones included. |
+| Workers | The site, which serves MapLibre 6's worker file, and `blob:` URLs, from which MapLibre 5 starts its workers |
+
+It blocks plugins (`object-src 'none'`), other sites framing the page (`frame-ancestors 'none'`), and a `<base>` element or a form that points to another site.
+
+To let the page load from a new host:
+
+1. Add the host to the matching directive in `DIRECTIVES` in [src/securityHeaders.ts](src/securityHeaders.ts): `connect-src` for anything the page or MapLibre fetches, map styles and tiles included, `img-src` for an `<img>`.
+2. Add the host to the expected sources in [src/securityHeaders.test.ts](src/securityHeaders.test.ts), which lists every source of every directive. The test reads the `connect-src` hosts from `DEFAULT_API_BASE`, `OPENFREEMAP_STYLES` and `OSM_RASTER_STYLE`, so a host that one of those constants names needs no change there.
+3. Ship the policy with `backend-deploy.yml` before the viewer build that needs the host goes out with `web-deploy.yml`. CloudFront sends the headers, so the viewer's own deploy leaves them as they are.
+
+A style URL in `?style=` on any other host fails to load, and the map falls back to the OpenStreetMap raster.
+
 ## Commands
 
 Run these in `web/`.
@@ -198,23 +259,33 @@ Run these in `web/`.
 |---|---|
 | `npm run dev` | Development server with live reload |
 | `npm test` | Unit tests (Vitest with jsdom) |
-| `npm run test:e2e` | Browser tests (Playwright). Builds the site and serves it on port 4173, or on the port in `WOS_E2E_PORT`. Run `npx playwright install chromium` once first. |
+| `npm run test:e2e` | Browser tests (Playwright) in Chromium and WebKit. Builds the site and serves it on port 4173, or on the port in `WOS_E2E_PORT`. Run `npx playwright install chromium webkit` once first. |
 | `npm run build` | Type-checks and writes the site to `dist/` |
 | `npm run preview` | Serves `dist/` |
+
+Each spec runs in Chromium and in WebKit, the engine of Safari and of the iPhone app's Blog tab. WebKit leaves out:
+
+- `harness.spec.ts`, which tests Chromium's switches (`playwright.config.ts`)
+- `owner-edit.spec.ts`, whose mock API reads the multipart body that Playwright's WebKit does not hand to a route (`playwright.config.ts`)
+- the keyboard test in `republish.spec.ts`: WebKit's Tab key skips buttons, as Safari's does by default
+- on Linux, which CI runs, the voice note and video tests in `media.spec.ts`. WebKit there plays media through GStreamer, which requests the files differently.
 
 Browser test specs import `test` and `expect` from [e2e/harness.ts](e2e/harness.ts). Its `test` fails a test whose page:
 
 - opens a native `alert`, `confirm` or `prompt`
 - sends a request to the production site or its API. The preview serves a production build, whose owner mode sends to the production API unless `?api=` names another base, so a spec that uses owner mode opens the page with `?api=/mock-api` and answers that path with `page.route`.
+- breaks the [Content-Security-Policy](#content-security-policy). `watchContentSecurityPolicy` records each `securitypolicyviolation` event of a page and each console message that names the policy, which in WebKit covers workers too. In Chromium it also reads each page's DevTools log, where the page's workers write their violations from their first line on.
 
 A request to production also fails before it leaves the browser:
 
-- `guardProduction` in the harness aborts it with a route on the test's context. A spec's own `page.route` runs first, and one that calls `route.continue()` passes the request on.
+- `guardProduction` in the harness aborts it with a route on the test's context. A spec's own `page.route` runs first, and one that calls `route.continue()` sends the request on without reaching the harness's route.
 - Chromium resolves neither the production site nor any host under it: `playwright.config.ts` launches it with `UNRESOLVED_PRODUCTION`, a `--host-resolver-rules` switch from `e2e/harness.ts`. A request that a spec's route passes on fails there.
 
-A route handler that calls `route.fetch()` sends the request again from Node, outside both; the harness still fails the test.
+WebKit has no such switch. There a request that a spec's route passes on with `route.continue()` reaches production, and the harness fails the test after the request has gone out, so a spec's route passes on only requests to the preview server.
 
-[e2e/harness.spec.ts](e2e/harness.spec.ts) checks the two rules, the abort and the resolver rules. It also checks that every file Playwright runs, in subfolders of `e2e/` too, takes `test` from the harness, using Playwright's own file pattern, `TEST_FILES` in `playwright.config.ts`.
+A route handler that calls `route.fetch()` sends the request again from Node, outside both guards; the harness still fails the test.
+
+[e2e/harness.spec.ts](e2e/harness.spec.ts) checks the dialog and production rules, the abort and the resolver rules. It also checks that every file Playwright runs, in subfolders of `e2e/` too, takes `test` from the harness, using Playwright's own file pattern, `TEST_FILES` in `playwright.config.ts`. [e2e/csp.spec.ts](e2e/csp.spec.ts) checks the policy rule, in a page and at a worker's first line, in both browsers, and that a worker starts from a `blob:` URL, as MapLibre 5 starts its workers.
 
 ## Deploy
 

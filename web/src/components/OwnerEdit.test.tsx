@@ -1,8 +1,19 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { OwnerChange } from '../lib/ownerChanges'
-import type { Ev, TripMeta } from '../types'
+import type { Ev, LineString, TripMeta } from '../types'
 import { DeleteEventDialog, EditEventDialog } from './OwnerEdit'
+
+// jsdom has no WebGL: the place picker's map fails to start, as it does in
+// such a browser, and its coordinate fields work alone.
+vi.mock('../lib/maplibre', () => {
+  class NoWebGl {
+    constructor() {
+      throw new Error('WebGL is not available')
+    }
+  }
+  return { maplibregl: { Map: NoWebGl } }
+})
 
 const API = 'https://api.example.com'
 const TOKEN = 'owner-secret'
@@ -12,9 +23,17 @@ const TRIP: TripMeta = {
   name: 'SF · Jun 2026',
   startedAt: '2026-06-26T16:30:00.000Z',
   endedAt: '2026-06-26T19:09:14.931Z',
+  tzOffsetMin: -420,
   summary: 'One long day on foot.',
   status: 'archived',
   stats: { km: 5.4, days: 1, events: 215 },
+}
+const ROUTE: LineString = {
+  type: 'LineString',
+  coordinates: [
+    [-122.401, 37.784],
+    [-122.393, 37.795],
+  ],
 }
 
 const ev = (id: string, type: Ev['type'], text: string | null): Ev => ({
@@ -29,6 +48,10 @@ const ev = (id: string, type: Ev['type'], text: string | null): Ev => ({
 
 const PHOTO = ev('53fcfa39-1c55-8849-962c-2ccb499c5009', 'photo', 'Badge pickup at Moscone')
 const START = ev('7c1facac-6669-8141-8c85-f63be14b15bb', 'trip_start', null)
+/** A photo with a place, taken at 9:41:05 trip time (UTC−07:00). */
+const PLACED: Ev = { ...PHOTO, t: '2026-06-26T16:41:05.250Z', coords: [-122.399972, 37.785035] }
+const EDIT_NOTE = 'The page and the AI tools show the new text. The private archive keeps the original.'
+const MOVE_NOTE = 'The page and the AI tools show the new text, time and place. The private archive keeps the original.'
 
 type FetchArgs = [url: string, init: RequestInit]
 const fetchMock = vi.fn<(...args: FetchArgs) => Promise<Response>>()
@@ -57,23 +80,43 @@ function respondLater() {
   return (res: Response) => act(async () => respond(res))
 }
 
-function renderEdit(event: Ev | undefined = PHOTO) {
-  const onAccepted = vi.fn<(change: OwnerChange) => void>()
+function renderEdit(event: Ev | undefined = PHOTO, trip: TripMeta = TRIP) {
+  const onAccepted = vi.fn<(changes: OwnerChange[]) => void>()
   const onClose = vi.fn()
-  const utils = render(
-    <EditEventDialog event={event} trip={TRIP} apiBase={API} token={TOKEN} onAccepted={onAccepted} onClose={onClose} />,
+  const dialogFor = (shown: Ev | undefined) => (
+    <EditEventDialog
+      event={shown}
+      trip={trip}
+      events={[START, PLACED]}
+      route={ROUTE}
+      styleUrl="osm"
+      apiBase={API}
+      token={TOKEN}
+      onAccepted={onAccepted}
+      onClose={onClose}
+    />
   )
-  const rerender = (next: Ev | undefined) =>
-    utils.rerender(
-      <EditEventDialog event={next} trip={TRIP} apiBase={API} token={TOKEN} onAccepted={onAccepted} onClose={onClose} />,
-    )
-  return { onAccepted, onClose, rerender }
+  const utils = render(dialogFor(event))
+  return { onAccepted, onClose, rerender: (next: Ev | undefined) => utils.rerender(dialogFor(next)) }
 }
 
 const editDialog = (name = 'Edit caption') => screen.getByRole('dialog', { name })
 const field = (name = 'Caption') => screen.getByRole('textbox', { name }) as HTMLTextAreaElement | HTMLInputElement
 const save = () => screen.getByRole('button', { name: /^Sav/ }) as HTMLButtonElement
 const type = (text: string, name?: string) => fireEvent.change(field(name), { target: { value: text } })
+const description = (name?: string) =>
+  document.getElementById(editDialog(name).getAttribute('aria-describedby')!)?.textContent
+const time = () => screen.getByLabelText('Time') as HTMLInputElement
+const setTime = (value: string) => fireEvent.change(time(), { target: { value } })
+const latitude = () => screen.getByRole('textbox', { name: 'Latitude' }) as HTMLInputElement
+const longitude = () => screen.getByRole('textbox', { name: 'Longitude' }) as HTMLInputElement
+/** The text of the elements that describe `element`. */
+const described = (element: Element) =>
+  (element.getAttribute('aria-describedby') ?? '')
+    .split(' ')
+    .map((id) => document.getElementById(id)?.textContent ?? '')
+    .join(' ')
+    .trim()
 
 describe('EditEventDialog', () => {
   it('opens on a field holding the text, titled by what the text is', () => {
@@ -82,10 +125,7 @@ describe('EditEventDialog', () => {
     expect(field().tagName).toBe('TEXTAREA')
     expect(field().value).toBe('Badge pickup at Moscone')
     expect(document.activeElement).toBe(field())
-    const description = document.getElementById(editDialog().getAttribute('aria-describedby')!)
-    expect(description?.textContent).toBe(
-      'The page and the AI tools show the new text. The private archive keeps the original.',
-    )
+    expect(description()).toBe(MOVE_NOTE)
   })
 
   it('keeps Save off until the text changes', () => {
@@ -138,12 +178,14 @@ describe('EditEventDialog', () => {
       meta: { targetEventId: PHOTO.id },
     })
     expect(onAccepted).toHaveBeenCalledTimes(1)
-    expect(onAccepted.mock.calls[0]?.[0]).toEqual({
-      kind: 'text',
-      eventId: PHOTO.id,
-      text: 'Corrected caption',
-      acceptedAt: expect.any(Number),
-    })
+    expect(onAccepted.mock.calls[0]?.[0]).toEqual([
+      {
+        kind: 'text',
+        eventId: PHOTO.id,
+        text: 'Corrected caption',
+        acceptedAt: expect.any(Number),
+      },
+    ])
     expect(onClose).toHaveBeenCalledTimes(1)
   })
 
@@ -152,7 +194,7 @@ describe('EditEventDialog', () => {
     type('San Francisco, one day', 'Trip name')
     await act(async () => fireEvent.click(save()))
     expect(await sent()).toMatchObject({ text: 'San Francisco, one day', meta: { targetEventId: START.id } })
-    expect(onAccepted.mock.calls[0]?.[0]).toMatchObject({ kind: 'text', eventId: START.id })
+    expect(onAccepted.mock.calls[0]?.[0]).toMatchObject([{ kind: 'text', eventId: START.id }])
   })
 
   it('shows a refusal in an alert, keeps the text, and turns Save back on', async () => {
@@ -222,7 +264,17 @@ describe('EditEventDialog', () => {
     renderEdit()
     expect(screen.getByRole('button', { name: 'Delete photo…' })).toBeTruthy()
     render(
-      <EditEventDialog event={START} trip={TRIP} apiBase={API} token={TOKEN} onAccepted={vi.fn()} onClose={vi.fn()} />,
+      <EditEventDialog
+        event={START}
+        trip={TRIP}
+        events={[START]}
+        route={ROUTE}
+        styleUrl="osm"
+        apiBase={API}
+        token={TOKEN}
+        onAccepted={vi.fn()}
+        onClose={vi.fn()}
+      />,
     )
     expect(within(screen.getByRole('dialog', { name: 'Rename trip' })).queryByRole('button', { name: /Delete/ })).toBeNull()
   })
@@ -245,7 +297,236 @@ describe('EditEventDialog', () => {
     const confirm = screen.getByRole('alertdialog', { name: 'Delete this photo?' })
     await act(async () => fireEvent.click(within(confirm).getByRole('button', { name: 'Delete' })))
     expect(await sent()).toMatchObject({ type: 'event_delete', text: null, meta: { targetEventId: PHOTO.id } })
-    expect(onAccepted).toHaveBeenCalledWith({ kind: 'delete', eventId: PHOTO.id, acceptedAt: expect.any(Number) })
+    expect(onAccepted).toHaveBeenCalledWith([{ kind: 'delete', eventId: PHOTO.id, acceptedAt: expect.any(Number) }])
+  })
+})
+
+describe('EditEventDialog: time and place', () => {
+  // Times on the page show in the reader's zone; these tests read as New York.
+  const zone = process.env.TZ
+  beforeEach(() => {
+    process.env.TZ = 'America/New_York'
+  })
+  afterEach(() => {
+    if (zone === undefined) delete process.env.TZ
+    else process.env.TZ = zone
+  })
+
+  it('adds Time and Place for a type that can move, and says the dialog changes all three', () => {
+    renderEdit(PLACED)
+    expect(time().type).toBe('datetime-local')
+    expect(time().step).toBe('1')
+    expect(screen.getByRole('group', { name: 'Place' })).toBeTruthy()
+    expect(latitude().value).toBe('37.785035')
+    expect(longitude().value).toBe('-122.399972')
+    expect(description()).toBe(MOVE_NOTE)
+    expect(document.activeElement).toBe(field())
+  })
+
+  it.each(['trip_start', 'trip_summary'] as const)('has no Time or Place for a %s event', (eventType) => {
+    renderEdit(ev('3d1c7d0e-0d0e-4d5c-9a43-0c5a8f1d2e77', eventType, 'One long day on foot.'))
+    expect(screen.queryByLabelText('Time')).toBeNull()
+    expect(screen.queryByRole('group', { name: 'Place' })).toBeNull()
+    expect(screen.queryByRole('textbox', { name: 'Latitude' })).toBeNull()
+    expect(description(eventType === 'trip_start' ? 'Rename trip' : 'Edit summary')).toBe(EDIT_NOTE)
+  })
+
+  it("shows the time at the trip's offset, within the trip, with the reader's own time beneath", () => {
+    renderEdit(PLACED)
+    // jsdom writes the seconds of a datetime-local value with a fraction
+    expect(time().value).toBe('2026-06-26T09:41:05.000')
+    expect(time().min).toBe('2026-06-26T09:30:00')
+    expect(time().max).toBe('2026-06-26T12:09:14')
+    expect(described(time())).toBe('Trip time (UTC−07:00). On the page it shows as Jun 26 · 12:41 PM, your local time.')
+  })
+
+  it("follows the new time in the reader's line", () => {
+    renderEdit(PLACED)
+    setTime('2026-06-26T10:41')
+    expect(described(time())).toBe('Trip time (UTC−07:00). On the page it shows as Jun 26 · 1:41 PM, your local time.')
+  })
+
+  it("leaves the reader's time out when the reader is in the trip's zone", () => {
+    process.env.TZ = 'America/Los_Angeles'
+    renderEdit(PLACED)
+    expect(described(time())).toBe('Trip time (UTC−07:00).')
+  })
+
+  it("uses the browser's zone, and says so, on a page without the trip's offset", () => {
+    renderEdit(PLACED, { ...TRIP, tzOffsetMin: null })
+    expect(time().value).toBe('2026-06-26T12:41:05.000')
+    expect(described(time())).toBe('Your time zone (UTC−04:00).')
+  })
+
+  it('counts a time that names the same instant as no change', () => {
+    renderEdit()
+    setTime('2026-06-26T09:41')
+    expect(save().disabled).toBe(true)
+    setTime('2026-06-26T09:42')
+    expect(save().disabled).toBe(false)
+    setTime('2026-06-26T09:41:00')
+    expect(save().disabled).toBe(true)
+  })
+
+  it('sends :00 seconds for a value without seconds, as Chromium writes a time at :00', async () => {
+    const { onAccepted } = renderEdit(PLACED)
+    // The owner sets the seconds of 09:41:05 to 00.
+    setTime('2026-06-26T09:41')
+    expect(save().disabled).toBe(false)
+    await act(async () => fireEvent.click(save()))
+
+    expect((await sent()).meta).toEqual({ targetEventId: PLACED.id, newCreatedAt: '2026-06-26T16:41:00.250Z' })
+    expect(onAccepted).toHaveBeenCalledWith([
+      { kind: 'time', eventId: PLACED.id, t: '2026-06-26T16:41:00.250Z', acceptedAt: expect.any(Number) },
+    ])
+  })
+
+  it('saves a new caption on a photo whose time lies outside the trip, and leaves its time alone', async () => {
+    // A photo taken before the trip started, at 8:58 trip time.
+    const early: Ev = { ...PLACED, t: '2026-06-26T15:58:12.000Z' }
+    renderEdit(early)
+    expect(time().min).toBe('2026-06-26T09:30:00')
+    type('Corrected caption')
+    expect(save().disabled).toBe(false)
+    await act(async () => fireEvent.click(save()))
+
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(await sent()).toMatchObject({ text: 'Corrected caption', meta: { targetEventId: early.id } })
+    expect((await sent()).meta).not.toHaveProperty('newCreatedAt')
+  })
+
+  it.each([
+    ['2026-06-26T09:29', 'That is before the trip started.'],
+    ['2026-06-26T12:10', 'That is after the trip ended.'],
+    ['', 'Enter a date and time.'],
+  ])('keeps Save off for the time %j and says why', (value, problem) => {
+    renderEdit(PLACED)
+    type('Corrected caption')
+    setTime(value)
+    expect(save().disabled).toBe(true)
+    expect(time().getAttribute('aria-invalid')).toBe('true')
+    expect(described(time())).toContain(problem)
+  })
+
+  it('refuses a time in the future on a live trip, whose field ends now', () => {
+    renderEdit(PLACED, { ...TRIP, endedAt: null, status: 'live' })
+    expect(time().max).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/)
+    setTime('2099-06-26T10:00')
+    expect(described(time())).toContain('That time is in the future.')
+    expect(save().disabled).toBe(true)
+  })
+
+  it('sends a new time alone, with text: null, and reports a time change', async () => {
+    const respond = respondLater()
+    const { onAccepted } = renderEdit(PLACED)
+    setTime('2026-06-26T10:41:05')
+    fireEvent.click(save())
+    expect(time().disabled).toBe(true)
+    expect(latitude().disabled).toBe(true)
+    await respond(new Response('{"duplicate":false}', { status: 202 }))
+
+    const envelope = await sent()
+    expect(envelope.text).toBeNull()
+    expect(envelope.meta).toEqual({ targetEventId: PLACED.id, newCreatedAt: '2026-06-26T17:41:05.250Z' })
+    expect(onAccepted).toHaveBeenCalledWith([
+      { kind: 'time', eventId: PLACED.id, t: '2026-06-26T17:41:05.250Z', acceptedAt: expect.any(Number) },
+    ])
+  })
+
+  it('sends a new place alone, and reports where the event was', async () => {
+    const { onAccepted } = renderEdit(PLACED)
+    fireEvent.change(latitude(), { target: { value: '37.8024' } })
+    fireEvent.change(longitude(), { target: { value: '-122.4058' } })
+    await act(async () => fireEvent.click(save()))
+
+    const envelope = await sent()
+    expect(envelope.text).toBeNull()
+    expect(envelope.meta).toEqual({ targetEventId: PLACED.id, place: { lat: 37.8024, lon: -122.4058 } })
+    expect(onAccepted).toHaveBeenCalledWith([
+      {
+        kind: 'place',
+        eventId: PLACED.id,
+        coords: [-122.4058, 37.8024],
+        from: [-122.399972, 37.785035],
+        acceptedAt: expect.any(Number),
+      },
+    ])
+  })
+
+  it('sends text, time and place in one event_edit, and reports three changes accepted together', async () => {
+    const { onAccepted } = renderEdit(PLACED)
+    type('Corrected caption')
+    setTime('2026-06-26T10:41:05')
+    fireEvent.paste(latitude(), { clipboardData: { getData: () => '37.8024, -122.4058' } })
+    await act(async () => fireEvent.click(save()))
+
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(await sent()).toMatchObject({
+      type: 'event_edit',
+      text: 'Corrected caption',
+      meta: {
+        targetEventId: PLACED.id,
+        newCreatedAt: '2026-06-26T17:41:05.250Z',
+        place: { lat: 37.8024, lon: -122.4058 },
+      },
+    })
+    const changes = onAccepted.mock.calls[0]![0]
+    expect(changes.map((change) => change.kind)).toEqual(['text', 'time', 'place'])
+    expect(new Set(changes.map((change) => change.acceptedAt)).size).toBe(1)
+  })
+
+  it('removes the place with place: null', async () => {
+    const { onAccepted } = renderEdit(PLACED)
+    expect(save().disabled).toBe(true)
+    fireEvent.click(screen.getByRole('button', { name: 'Remove place' }))
+    expect(save().disabled).toBe(false)
+    await act(async () => fireEvent.click(save()))
+
+    expect((await sent()).meta).toEqual({ targetEventId: PLACED.id, place: null })
+    expect(onAccepted).toHaveBeenCalledWith([
+      { kind: 'place', eventId: PLACED.id, coords: null, from: PLACED.coords, acceptedAt: expect.any(Number) },
+    ])
+  })
+
+  it('keeps Save off while a coordinate field names no place', () => {
+    renderEdit(PLACED)
+    type('Corrected caption')
+    fireEvent.change(latitude(), { target: { value: 'north' } })
+    expect(save().disabled).toBe(true)
+  })
+
+  it('counts a place moved back as no change', () => {
+    renderEdit(PLACED)
+    fireEvent.change(latitude(), { target: { value: '37.8' } })
+    expect(save().disabled).toBe(false)
+    fireEvent.change(latitude(), { target: { value: '37.785035' } })
+    expect(save().disabled).toBe(true)
+  })
+
+  it('sends the same eventId when the owner tries the same move again', async () => {
+    fetchMock.mockImplementationOnce(async () => new Response('<html>bad gateway</html>', { status: 502 }))
+    renderEdit(PLACED)
+    setTime('2026-06-26T10:41:05')
+    await act(async () => fireEvent.click(save()))
+    await act(async () => fireEvent.click(save()))
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect((await sent(1)).eventId).toBe((await sent(0)).eventId)
+  })
+
+  it("shows the API's reason when it refuses a time", async () => {
+    fetchMock.mockImplementationOnce(
+      async () =>
+        new Response('{"error":"meta.newCreatedAt is before the trip, which started at 2026-06-26T16:30:00.000Z"}', {
+          status: 400,
+        }),
+    )
+    renderEdit(PLACED)
+    setTime('2026-06-26T10:41:05')
+    await act(async () => fireEvent.click(save()))
+    expect(screen.getByRole('alert').textContent).toBe(
+      'Edit failed: meta.newCreatedAt is before the trip, which started at 2026-06-26T16:30:00.000Z',
+    )
+    expect(save().disabled).toBe(false)
   })
 })
 

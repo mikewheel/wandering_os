@@ -11,6 +11,7 @@ Serves `https://travel.michaelwheeler.ai`: the web viewer, the published trip fi
 | `BlogBucket` | S3, private, kept on stack delete | The site. CloudFront reads it through Origin Access Control. |
 | `Distribution` | CloudFront, price class 100 | Serves the bucket and proxies `/mcp` |
 | `TripDeepLinkFn` | CloudFront Function | Routes `/trips/<tripId>/` to the viewer |
+| `SecurityHeaders` | CloudFront response headers policy | The site's Content-Security-Policy, HSTS, `nosniff` and referrer policy |
 | `WebAcl` | WAF | Rate limit on `/mcp`, about $6 a month |
 | `BlogAlias` | Route 53 | The domain's alias record, when `domainReady=true` |
 | `PublisherFn` | Lambda, 1536 MB, 5 min | Full publish of one trip |
@@ -53,6 +54,19 @@ Trip pages have no object in S3. `TripDeepLinkFn` handles them at the edge:
 - Requests for files pass through.
 
 CloudFront's custom error responses apply to the whole distribution, so mapping 404 to `/index.html` would also turn `/mcp` errors and missing JSON files into HTML pages.
+
+### Security headers
+
+`SecurityHeaders` adds four headers to every response except those of `mcp*`, which serves clients other than browsers. The values come from [web/src/securityHeaders.ts](../../web/src/securityHeaders.ts), which `vite preview` sends in the browser tests too.
+
+| Header | Value |
+| --- | --- |
+| `Content-Security-Policy` | Where the page may load scripts, styles, images, media and workers from, and which hosts it may fetch from: the site, the API and the two map hosts |
+| `Strict-Transport-Security` | `max-age=31536000`: browsers that have seen it use HTTPS for the domain for a year. It names no subdomains and asks for no preload list. |
+| `X-Content-Type-Options` | `nosniff`: browsers run a file as a script or a stylesheet only if its `Content-Type` says so |
+| `Referrer-Policy` | `strict-origin-when-cross-origin`: requests to other hosts, such as the tile servers, carry the site's origin and leave out the page's path and query, which can hold an owner token |
+
+Each header replaces any header of the same name that an S3 object carries. The policy ships with `backend-deploy.yml` and the viewer with `web-deploy.yml`, so a viewer build that needs a new host goes out after the backend deploy that allows it.
 
 ### MCP origin
 

@@ -1,14 +1,18 @@
 import {
+  canClearPlace as sharedCanClearPlace,
   canDelete as sharedCanDelete,
   canEditText as sharedCanEditText,
+  canMove as sharedCanMove,
   type CanonicalType,
 } from '@wos/shared'
 import { describe, expect, it } from 'vitest'
 import type { EvType } from '../types'
 import {
   OWNER_EVENT_TYPES,
+  canClearPlace,
   canDelete,
   canEditText,
+  canMove,
   deleteLabel,
   deleteTitle,
   editLabel,
@@ -33,11 +37,39 @@ describe('ownerRules mirror the server rules', () => {
     expect([...OWNER_EVENT_TYPES].sort()).toEqual(Object.keys(all).sort())
   })
 
-  it.each(OWNER_EVENT_TYPES)('%s: edit and delete as @wos/shared allows', (type) => {
+  it.each(OWNER_EVENT_TYPES)('%s: edit, move and delete as @wos/shared allows', (type) => {
     // A web type that is not a canonical type fails to compile here.
     const canonical: CanonicalType = type
     expect(canEditText(type)).toBe(sharedCanEditText(canonical))
     expect(canDelete(type)).toBe(sharedCanDelete(canonical))
+    expect(canMove(type)).toBe(sharedCanMove(canonical))
+    expect(canClearPlace(type)).toBe(sharedCanClearPlace(canonical))
+  })
+})
+
+describe('ownerRules: time and place', () => {
+  // type, its time and place can change, its place can be removed
+  const table: [EvType, boolean, boolean][] = [
+    ['note', true, true],
+    ['photo', true, true],
+    ['audio', true, true],
+    ['video', true, true],
+    ['workout', true, true],
+    ['trip_start', false, false],
+    ['trip_end', false, false],
+    ['trip_summary', false, false],
+    ['trip_pause', false, false],
+    ['trip_resume', false, false],
+    ['bot_reply', false, false],
+  ]
+
+  it.each(table)('%s', (type, moves, clears) => {
+    expect(canMove(type)).toBe(moves)
+    expect(canClearPlace(type)).toBe(clears)
+  })
+
+  it('names every type a trip page shows, so a new type needs a decision', () => {
+    expect(table.map(([type]) => type).sort()).toEqual([...OWNER_EVENT_TYPES].sort())
   })
 })
 

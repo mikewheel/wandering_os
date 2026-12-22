@@ -744,6 +744,7 @@ button:disabled {
 }
 .owner-panel input,
 .composer input[type='text'],
+.composer input[type='datetime-local'],
 .composer textarea {
   font: inherit;
   color: var(--ink);
@@ -752,6 +753,13 @@ button:disabled {
   border-radius: 6px;
   padding: 0.45rem 0.6rem;
   width: 100%;
+}
+.composer input[type='datetime-local'] {
+  /* The browser's own date picker and its icon, drawn for a dark page. */
+  color-scheme: dark;
+}
+.composer input[aria-invalid='true'] {
+  border-color: var(--end);
 }
 .owner-panel-row {
   display: flex;
@@ -870,12 +878,106 @@ button:disabled {
 .dialog-delete {
   margin-right: auto;
 }
+.dialog-hint {
+  font-size: 0.8rem;
+  color: var(--ink-dim);
+  margin: 0;
+}
+/* The Place section of the edit dialog: a legend over the picker. */
+.dialog-fieldset {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+.dialog-fieldset > legend {
+  padding: 0;
+  margin-bottom: 0.4rem;
+}
 @media (max-width: 899px), (pointer: coarse) {
   /* Touch targets: the iPhone app's Blog tab shows this page, and on an
      iPad in landscape the page is wider than the phone layout. */
   .dialog button,
   .dialog input {
     min-height: 44px;
+  }
+}
+
+/* ---------- the place picker in the edit dialog (components/PlacePicker.tsx) ---------- */
+
+.place-picker {
+  display: grid;
+  gap: 0.5rem;
+}
+.place-map {
+  position: relative;
+  height: 280px;
+  border: 1px solid var(--hairline);
+  border-radius: 8px;
+  overflow: hidden;
+  background: #0d0c0b;
+}
+.place-map-canvas {
+  width: 100%;
+  height: 100%;
+}
+/* Inside the map's rounded frame, where an outer outline would be cut off. */
+.place-map .maplibregl-canvas:focus-visible {
+  outline-offset: -3px;
+}
+.place-map.is-disabled {
+  opacity: 0.6;
+  pointer-events: none;
+}
+/* No WebGL: a line of text where the map would be. */
+.place-map.is-failed {
+  height: auto;
+  background: none;
+  border-style: dashed;
+}
+.place-map.is-failed .place-map-canvas {
+  display: none;
+}
+.place-fallback {
+  margin: 0;
+  padding: 0.8rem;
+  font-size: 0.88rem;
+  color: var(--ink-dim);
+}
+/* The pin's tip marks the map's center, which is the place. */
+.place-pin {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -100%);
+  pointer-events: none;
+  fill: var(--pin-color);
+  stroke: #0d0c0b;
+  stroke-width: 1.5;
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.5));
+}
+.place-pin circle {
+  fill: #0d0c0b;
+  stroke: none;
+}
+.place-fields {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.6rem;
+}
+.place-field {
+  display: grid;
+  gap: 0.3rem;
+  min-width: 0;
+}
+.place-remove {
+  display: grid;
+  gap: 0.3rem;
+  justify-items: start;
+}
+@media (max-width: 380px) {
+  .place-fields {
+    grid-template-columns: 1fr;
   }
 }
 
