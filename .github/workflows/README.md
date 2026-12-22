@@ -20,7 +20,7 @@ All four can also be dispatched by hand.
 | Workflow | Does |
 | --- | --- |
 | [backend-deploy.yml](backend-deploy.yml) | Reads the Kafka address from SSM, runs `cdk deploy --all`, then runs the [smoke test](../../tools/src/smoke.ts) |
-| [web-deploy.yml](web-deploy.yml) | Builds the viewer, syncs it to the site bucket and invalidates CloudFront. Leaves `trips/*` and `atlas/*`, which the publishers own. |
+| [web-deploy.yml](web-deploy.yml) | Builds the viewer, syncs it to the site bucket and invalidates CloudFront. Leaves `trips/*` and `atlas/*`, which the publishers own, and the MapLibre worker files of earlier builds. |
 | [flink-deploy.yml](flink-deploy.yml) | Builds the JAR, uploads it and updates the Flink application. Fails if the application is running; run `just live-down` first. |
 | [confluent-deploy.yml](confluent-deploy.yml) | Plans [infra/confluent](../../infra/confluent/README.md)'s Terraform, signed in to Confluent as the project's identity pool, and applies it when dispatched with `apply=true`. A merge that changes `infra/confluent` runs the plan alone. |
 | [flink-live-smoke.yml](flink-live-smoke.yml) | Starts the Flink application, checks it for restarts, then stops it. Exits without changes if the application is already running. |
