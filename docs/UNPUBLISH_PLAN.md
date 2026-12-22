@@ -186,6 +186,15 @@ the owner can restore a trip by hand:
 4. Send `POST /v1/trips/<id>/publish`, which clears `visibility: hidden` and
    publishes the page.
 
+A phone that learned of the deletion from `GET /v1/trips/<id>` keeps the trip
+marked deleted after a restore
+([app/README.md](../app/README.md#a-trip-released-or-deleted-on-the-website)):
+
+- It sends none of the events it still holds for the trip, and its Outbox
+  lists them under "Trip deleted".
+- If the trip was under way on that phone, the phone ended it without sending
+  `trip_end`, so the restored trip has no end.
+
 The page comes down when the live-publisher receives the `trip_delete` from
 `wos.graphed.v1`, which the graph-writer forwards after it has removed the trip
 from the graph. While AuraDB is paused or unreachable that removal fails, and
