@@ -103,7 +103,7 @@ describe('graph-writer handler (derived-topic contract, PRD §11.1)', () => {
   })
 })
 
-describe('graph-writer forwards stored records to wos.graphed.v1 (T-50)', () => {
+describe('graph-writer forwards stored records to wos.graphed.v1', () => {
   it('forwards every record of the batch, in order, after writing them all', async () => {
     const { ports, runs } = makePorts()
     const { batches, forward } = recordForwards(runs)
