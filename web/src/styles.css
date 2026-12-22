@@ -498,6 +498,42 @@ button:disabled {
   align-self: center;
 }
 
+/* Owner mode: the edit and delete buttons under the card, and the line that
+   says what became of the last change. */
+.owner-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+}
+.owner-btn {
+  font-family: var(--mono);
+  font-size: 0.72rem;
+  letter-spacing: 0.08em;
+  padding: 0.3rem 0.8rem;
+}
+.owner-pending {
+  font-family: var(--serif);
+  font-style: italic;
+  font-size: 0.85rem;
+  color: var(--ink-faint);
+}
+.owner-status {
+  margin: 0;
+  font-size: 0.85rem;
+  color: var(--ink-dim);
+  text-align: center;
+}
+@media (max-width: 899px), (pointer: coarse) {
+  /* Touch targets, as for dialog buttons: the iPhone app's Blog tab shows
+     these pages. */
+  .owner-btn,
+  .insert-btn {
+    min-height: 44px;
+  }
+}
+
 /* ---------- timeline row ---------- */
 
 .timeline-row {
@@ -707,6 +743,7 @@ button:disabled {
   color: var(--ink-dim);
 }
 .owner-panel input,
+.composer input[type='text'],
 .composer textarea {
   font: inherit;
   color: var(--ink);
@@ -731,6 +768,11 @@ button:disabled {
   display: grid;
   gap: 0.55rem;
 }
+/* Delete buttons, on the card and in the edit dialog. */
+.owner-btn-danger {
+  color: var(--end);
+  border-color: rgba(224, 92, 92, 0.4);
+}
 @media (max-width: 899px), (pointer: coarse) {
   /* Touch targets, as for dialog buttons: the iPhone app's Blog tab shows
      these pages. */
@@ -753,7 +795,13 @@ button:disabled {
 
 .composer-backdrop {
   position: fixed;
-  inset: 0;
+  /* The visible part of the page, which the dialog shell sets: the phone
+     keyboard and pinch zoom make it smaller than the window. */
+  top: var(--viewport-top, 0);
+  left: var(--viewport-left, 0);
+  /* The window caps both at once, ahead of the shell's update when it shrinks. */
+  width: min(var(--viewport-width, 100%), 100%);
+  height: min(var(--viewport-height, 100%), 100%);
   z-index: 50;
   background: rgba(13, 12, 11, 0.72);
   display: grid;
@@ -769,11 +817,6 @@ button:disabled {
   display: grid;
   gap: 0.7rem;
 }
-.composer h3 {
-  margin: 0;
-  font-family: var(--serif);
-  font-weight: 500;
-}
 .composer-context {
   font-size: 0.88rem;
   color: var(--ink-dim);
@@ -781,11 +824,6 @@ button:disabled {
 }
 .composer-error {
   color: var(--end);
-  font-size: 0.88rem;
-  margin: 0;
-}
-.composer-done {
-  color: var(--bot);
   font-size: 0.88rem;
   margin: 0;
 }
@@ -803,7 +841,7 @@ button:disabled {
      and a scroll that reaches its end stops there. The shell stops the page
      itself from scrolling while a dialog is open. */
   max-height: calc(100vh - 2rem);
-  max-height: calc(100dvh - 2rem);
+  max-height: calc(min(var(--viewport-height, 100dvh), 100dvh) - 2rem);
   overflow-y: auto;
   overscroll-behavior: contain;
 }
@@ -817,10 +855,26 @@ button:disabled {
   font-weight: 500;
   font-size: 1.17rem;
 }
+.dialog-form {
+  display: grid;
+  gap: 0.7rem;
+}
+.dialog-label {
+  font-family: var(--mono);
+  font-size: 0.7rem;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--ink-dim);
+}
+/* Delete sits apart from Save and Cancel, at the start of the row. */
+.dialog-delete {
+  margin-right: auto;
+}
 @media (max-width: 899px), (pointer: coarse) {
   /* Touch targets: the iPhone app's Blog tab shows this page, and on an
      iPad in landscape the page is wider than the phone layout. */
-  .dialog button {
+  .dialog button,
+  .dialog input {
     min-height: 44px;
   }
 }

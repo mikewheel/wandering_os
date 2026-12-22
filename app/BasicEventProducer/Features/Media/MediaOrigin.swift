@@ -146,8 +146,11 @@ extension MediaOrigin {
 }
 
 enum VideoMetadata {
-    /// A copy of a video without its location and other identifying metadata.
-    /// The picture and sound are copied as they are.
+    /// A copy of a video without its location, for an Original video from the
+    /// library whose place must not be sent (`LibraryCapturePlan.mustRemovePlaceFromFile`).
+    /// The picture and sound are copied as they are, and `.forSharing()` keeps
+    /// the make, model, software and creation date. Optimized videos go through
+    /// `VideoOptimizer`, which writes none of them.
     static func removingPlace(from url: URL) async throws -> URL {
         let isMPEG4 = ["mp4", "m4v"].contains(url.pathExtension.lowercased())
         guard let export = AVAssetExportSession(asset: AVURLAsset(url: url),

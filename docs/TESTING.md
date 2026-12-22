@@ -80,6 +80,7 @@ The same suites check that an unparseable record throws, so Lambda retries it an
 
 | Test | Checks |
 |---|---|
+| [api/test/produce.test.ts](../services/api/test/produce.test.ts) | The produce log lines hold ids, counts and the request id, and no token, request body, coordinates, device metadata, IP address or user agent |
 | [mcp/test/scrub.test.ts](../services/mcp/test/scrub.test.ts) | Zones and device metadata are removed from query results, including coordinates returned under another name |
 | [mcp/test/cypher-guard.test.ts](../services/mcp/test/cypher-guard.test.ts) | Custom queries are read-only, with a row limit and a timeout |
 | [mcp/test/server-hidden.test.ts](../services/mcp/test/server-hidden.test.ts) | A hidden trip looks the same as one that does not exist |
@@ -91,6 +92,7 @@ The same suites check that an unparseable record throws, so Lambda retries it an
 | [responder/test/respond.test.ts](../services/responder/test/respond.test.ts) | Coordinates inside a zone never reach the model |
 | [ZoneFilterTests.swift](../app/BasicEventProducerTests/ZoneFilterTests.swift), [PolygonZoneTests.swift](../app/BasicEventProducerTests/PolygonZoneTests.swift), [ZoneSyncTests.swift](../app/BasicEventProducerTests/ZoneSyncTests.swift) | Fixes in a zone are discarded on the phone, except in zones with a decoy the server has had for two minutes |
 | [ZoneGeometryTests.swift](../app/BasicEventProducerTests/ZoneGeometryTests.swift), [PrivacyZoneEditorTests.swift](../app/BasicEventProducerTests/PrivacyZoneEditorTests.swift), [shared/test/zones.test.ts](../services/shared/test/zones.test.ts) | The editor saves only shapes and decoys that pass the app's rules, and the server accepts the zone it writes |
+| [VideoOptimizerTests.swift](../app/BasicEventProducerTests/VideoOptimizerTests.swift) | A video the app prepares from an HEVC clip with an iPhone's place, make, model, software and date is H.264 and AAC in an MP4 whose only metadata is its cover art |
 
 ### Large attachments reach the right event
 
@@ -99,8 +101,9 @@ The same suites check that an unparseable record throws, so Lambda retries it an
 | [api/test/uploads.test.ts](../services/api/test/uploads.test.ts) | An upload link is signed for one key, the exact length and the content type, carries no checksum parameter, and is refused over the cap for its type |
 | [api/test/produce.test.ts](../services/api/test/produce.test.ts) | An uploaded file is copied to its permanent key and the staged copy deleted. A retry after the copy continues and deletes any staged copy, and a later upload leaves an attached file as it is. A missing upload answers 409 before anything is stored, and a key that belongs to another event is refused without a call to S3 |
 | [tools/test/smoke.test.ts](../tools/test/smoke.test.ts) | The smoke test's upload steps send the headers the API returned and fail on an unexpected status |
+| [LargeAttachmentTests.swift](../app/BasicEventProducerTests/LargeAttachmentTests.swift) | The app sends a file of exactly 4 MiB inside the produce request and a larger one through a link, PUTs it with the link's headers and no token, then posts the event with its `uploadKey` and no file part. It asks for a new link after S3's 403, uploads again after a 409 `upload_missing`, starts no second upload after a relaunch, and cancels the upload of a deleted event |
 
-These suites sign links offline and mock S3. The deployed functions take the AWS SDK from the Lambda runtime, so the [smoke test](DELIVERY.md#smoke-test) is the proof that S3 accepts a link and that the copy works: after each deploy it uploads a file through a link and has the API attach it.
+The TypeScript suites sign links offline and mock S3, and the app's suite uses a scripted API and a stand-in for the upload session. The deployed functions take the AWS SDK from the Lambda runtime, so the [smoke test](DELIVERY.md#smoke-test) is the proof that S3 accepts a link and that the copy works: after each deploy it uploads a file through a link and has the API attach it.
 
 ### Infrastructure stays cheap and safe
 
@@ -122,13 +125,13 @@ These suites sign links offline and mock S3. The deployed functions take the AWS
 | `services/publisher` | Page schema, photos, homepage map, publishing from the S3 archive when the graph is down |
 | `services/live-publisher` | 45-second debounce, scheduled rebuilds of pending pages, a tick and a batch rebuilding one page, live statistics, hidden trips, trips held until they end |
 | `services/responder` | Triggers, context, interview mode, the daily cap, the sign-in to Anthropic and the check that runs before a reply slot is reserved. Anthropic is a stub of the SDK or a stand-in for `api.anthropic.com`, and STS and DynamoDB are mocked. |
-| `tools` | Replay, publish, token management, photo import, smoke test |
+| `tools` | Replay, publish, trace, token management, photo import, smoke test |
 | `infra/test/bundling.test.ts` | Deploys from a Mac ship Linux image libraries |
 | `infra/test/bot-stack.test.ts` | The responder's Anthropic IDs and identity-token policy, the role's logical ID that the federation rule depends on, and the bundled STS client |
-| `web` unit tests | Map, timeline and media staying in step, live updates, voice note and video players, owner mode, dialog focus |
-| `web/e2e` | Homepage, trip viewer, voice note and video players, and owner mode in Chromium, against `web/public/fixtures`. A native `alert`, `confirm` or `prompt` fails the test that opened it. |
+| `web` unit tests | Map, timeline and media staying in step, live updates, voice note and video players, owner mode, dialog focus, the owner's edit and delete rules against `services/shared`, owner changes shown before the public page has them |
+| `web/e2e` | Homepage, trip viewer, voice note and video players, and owner mode in Chromium, against `web/public/fixtures`: edits, deletes and inserts with a mocked API, and the page catching up with a `data.json` the test publishes. A native `alert`, `confirm` or `prompt` fails the test that opened it. |
 | `flink` | Stay detection and live statistics in an in-process Flink cluster, without Docker |
-| `app/BasicEventProducerTests` | Upload format, batching, trips, zones, settings. [app/README.md](../app/README.md) lists the files. |
+| `app/BasicEventProducerTests` | Upload format, batching, uploads by link, video preparation, trips, zones, settings. [app/README.md](../app/README.md) lists the files. |
 
 ## Coverage thresholds
 

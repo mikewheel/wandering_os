@@ -156,7 +156,7 @@ The app scales the photo to 2048 px and sends it in a second multipart part, nam
           "mime": "image/jpeg", "bytes": 1382211 }
 ```
 
-A file over 4 MB is uploaded to S3 through a link from `POST /v1/uploads` and named in the event as `attachment.uploadKey`. The API moves it to the same `assets/<eventId>/` key and sets the same three fields; [services/api](../services/api/README.md#attachments) has the requests.
+The app sends a file over 4 MiB, such as a video, to S3 through a link from `POST /v1/uploads` and names it in the event as `attachment.uploadKey`. The API moves it to the same `assets/<eventId>/` key and sets the same three fields; [services/api](../services/api/README.md#attachments) has the requests.
 
 The photo has no coordinates, so the graph-writer links it to the nearest fix within 15 minutes:
 
@@ -299,7 +299,7 @@ Publishing the trip again rebuilds `data.json` with the current privacy zones:
 
 ### The next day: fixing a caption, the photo's time and place, and deleting a note
 
-Captures stay editable. Edits and deletes are new events that name the old one. The second edit leaves the caption (`text: null`) and gives the photo the time and place it was taken:
+Captures stay editable, in the app and on the trip page in owner mode. Edits and deletes are new events that name the old one. The second edit leaves the caption (`text: null`) and gives the photo the time and place it was taken:
 
 ```json
 { "type": "event_edit", "eventId": "c81d…", "tripId": "9c2f4a71-…", "createdAt": "2026-07-12T14:20:11.402Z",
@@ -330,7 +330,7 @@ Unless noted, the producer is the iOS app, and the archiver, graph-writer and li
 | `location` | `:Location` | no | A single fix. Feeds the route |
 | `location_stream` | `:Location` | no | A fix from continuous tracking. Main input of the Flink job |
 | `photo` | `:Photo` | yes | Published as re-encoded JPEGs |
-| `video` | `:Video` | no | Up to 250 MB. A file over 4 MB arrives through an upload link |
+| `video` | `:Video` | no | Up to 250 MB. A file over 4 MB arrives through an upload link. With Media quality Optimized, the app sends a 720p H.264 MP4 of up to a minute whose only metadata is a frame as cover art |
 | `audio` | `:Audio` | yes | Voice note. The caption is in `text` and the app's transcript in `meta.transcript`, which the graph keeps as `transcript`. Published with both and a cleaned copy of the recording |
 | `sensor_snapshot` | `:Sensor` | no | |
 | `bluetooth` | `:Bluetooth` | no | |
@@ -339,8 +339,8 @@ Unless noted, the producer is the iOS app, and the archiver, graph-writer and li
 | `trip_end` | `:Marker` | yes | Archives the trip. The app stops location tracking and sends the last fixes before it |
 | `trip_summary` | `:Marker` | yes | Sets the trip's summary |
 | `trip_pause`, `trip_resume` | `:Marker` | yes | Location tracking stops in between. The bot treats a paused span as intentional silence, and Flink ends a stay at the pause |
-| `event_edit` | none | no | New text, time or place for an earlier event, named in `meta.targetEventId` |
-| `event_delete` | none | no | Removes an earlier event everywhere except the archive |
+| `event_edit` | none | no | New text, time or place for an earlier event, named in `meta.targetEventId`. Sent by the app and by the website's owner mode |
+| `event_delete` | none | no | Removes an earlier event everywhere except the archive. Sent by the app and by the website's owner mode |
 | `workout` | `:Workout` | yes | Reserved. Consumers handle it and the app does not send it |
 | `bot_reply` | `:Reply` | yes | Sent by the responder. Also written to the inbox |
 | `stay` | `:Stay` | in `stays` | Sent by Flink on `wos.derived.v1`. Not archived |
@@ -469,7 +469,7 @@ A zone is a circle, an optional polygon that replaces the circle, and an optiona
 | Coordinates in zones | The phone at capture, the publishers before simplifying the route, every MCP result, and the bot's context |
 | Photo metadata | Removed by re-encoding on publish |
 | Voice note metadata | Removed on publish by copying the recording into a new file without tags, timed metadata or dates |
-| Original video and audio files | Keep their embedded metadata, so MCP links to them only for the owner |
+| Uploaded video and audio files | An Optimized video carries only its cover art. An Original video and a voice note keep the metadata the phone wrote, except the place of a library clip whose place must not be sent, so MCP links to uploaded files only for the owner |
 | Device metadata (`meta.device`) | Kept in Kafka and S3 only. Graph properties come from an allowlist, and page schemas reject unknown keys |
 | Deleted events | The ledger's `REV#` rows, read on every publish, and removal from the graph, which MCP reads. Stays around a deleted event with coordinates go with it |
 | Hidden trips | `visibility: "hidden"` on the trip's ledger row. Publishers refuse to write the trip, and MCP answers as if it did not exist, except to a `query_graph` query that computes values, such as `toString(g.lat)`, which reads the trip's track, times, name and text (PRD §7.3) |

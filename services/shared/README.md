@@ -17,7 +17,7 @@
 | [revisions.ts](src/revisions.ts) | Edits and deletes: `revisionOf`, `reviseEnvelope`, `applyRevisions`, `createDdbRevisionStore`, and which types allow which change (`canEditText`, `canMove`, `canClearPlace`, `canDelete`) |
 | [stays.ts](src/stays.ts) | The window of a stay and the rule that removes one: `stayWindowOf`, `deletedFixTimes`, `holdsDeletedFix` |
 | [secrets.ts](src/secrets.ts) | `resolveSecretEnv` |
-| [ids.ts](src/ids.ts), [geo.ts](src/geo.ts), [logger.ts](src/logger.ts) | `uuidFromSha256` and `newSeq`; `haversineMeters`; a JSON-lines logger |
+| [ids.ts](src/ids.ts), [geo.ts](src/geo.ts), [logger.ts](src/logger.ts) | `uuidFromSha256` and `newSeq`; `haversineMeters`; [`createLogger`](#logging), a JSON-lines logger, and `childLogger` |
 
 ## The canonical envelope
 
@@ -106,6 +106,7 @@ The schema refuses an edit that changes none of the three.
 - A place set by an edit counts as the event's own coordinates: the event joins the route, and every public surface applies the privacy zones to it. A new place drops the altitude and accuracy of the old one.
 - The merged result is one ledger row per target, `REV#<tripId>` / `<eventId>` (`REV#UNTRIPPED` outside a trip), where text, time and place each keep the stamp of the edit that set them and each is written with its own conditional update. The API writes it before the event goes to Kafka. The publishers and the graph-writer read it, so a delete or a new text takes effect even where the graph lags behind; a new time or place reaches the pages through the graph.
 - Readers of the archive call `applyRevisions` on what they load.
+- Two clients keep a copy of the table's rules for editing and deleting, to offer only the edits and deletes the API accepts: the app in [EventRevisions.swift](../../app/BasicEventProducer/Models/EventRevisions.swift), and the website's owner mode in [ownerRules.ts](../../web/src/lib/ownerRules.ts), whose test compares it with this package. Change all three together.
 
 ### Stays and deleted location points
 
@@ -173,6 +174,40 @@ Invalid input throws `EnvelopeError`. The app shows its message to the user, so 
 - The producer is a singleton per Lambda container, idempotent, and waits for all in-sync replicas.
 - With an API key set it connects over SASL/PLAIN and TLS. Without one it connects in plaintext, for local brokers.
 - `parseEnvelopeRecord` throws on a malformed record, which sends the batch to the dead-letter queue after Lambda's retries.
+
+Record headers:
+
+| Header | Constant | Set by | Meaning |
+|---|---|---|---|
+| `wos-request-id` | `REQUEST_ID_HEADER` | `/v1/produce`; the graph-writer copies it to `wos.graphed.v1` and `wos.bot.jobs.v1` | API Gateway request id of the call that accepted the event |
+| `wos-replay` | `REPLAY_HEADER` | `just replay` | The record was re-produced from the archive. Its presence is the mark. |
+| `wos-source-topic` | `SOURCE_TOPIC_HEADER` | the graph-writer, on `wos.graphed.v1` | Topic the record was first consumed from |
+
+Replayed records and the Flink job's output carry no request id.
+
+## Logging
+
+`createLogger(component)` writes one JSON object per line to standard output, which Lambda sends to the function's log group:
+
+```json
+{"level":"info","component":"graph-writer","msg":"processed","time":"2026-12-21T23:54:23.945Z","eventId":"30135593-…","outcome":"graphed"}
+```
+
+- `childLogger(log, fields)` returns a logger that adds `fields` to every line it writes through `log`, such as the request id of an API request. A field passed to a call wins over a bound one, and a field whose value is `undefined` leaves no key.
+- An `Error` value is written as `name: message`.
+- A log call never throws. A line whose fields cannot be serialized is written with `logError` in place of them, and a sink that throws is ignored.
+- Log ids, types, counts, sizes, Kafka positions and timings. Tokens, request bodies, coordinates, device metadata, IP addresses and user agents stay out of the logs.
+
+Consumers build their fields with two helpers from [kafka.ts](src/kafka.ts), so every service names a record the same way:
+
+| Helper | Fields |
+|---|---|
+| `batchFields(records)` | `count`, `eventIds`, `spans` (one `topic/partition:first-last` per topic-partition), and `requestIds` and `replay` when a record carries those headers |
+| `recordFields(record, envelope?, { startedAt })` | `eventId`, `seq`, `type`, `tripId`, `topic`, `partition`, `offset`, `lagMs` (time since the record was written to Kafka), `tookMs` (time since `startedAt`), `requestId`, `replay` |
+
+Without an envelope, `recordFields` reads the four ids from the record value, so a record that fails validation is still named. Neither helper reads anything else from the value.
+
+[docs/OBSERVABILITY.md](../../docs/OBSERVABILITY.md) lists the lines each service writes.
 
 ## Graph client
 

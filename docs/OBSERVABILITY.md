@@ -9,14 +9,14 @@ Logs, metrics and alarms are in CloudWatch, in the project account (us-east-1). 
 Every Lambda writes one JSON object per line through [`createLogger(component)`](../services/shared/src/logger.ts):
 
 ```json
-{"level":"info","component":"graph-writer","msg":"processed","time":"2026-07-05T18:22:11.482Z","eventId":"7f7fdb2e-…","type":"note","tripId":"…","outcome":"graphed","topic":"wos.events.v1","offset":1234}
+{"level":"info","component":"graph-writer","msg":"processed","time":"2026-07-05T18:22:11.482Z","eventId":"7f7fdb2e-…","seq":"01KD…","type":"note","tripId":"…","topic":"wos.events.v1","partition":3,"offset":1234,"lagMs":3091,"tookMs":318,"requestId":"Ix2rChLRIAMEZIw=","outcome":"graphed"}
 ```
 
 CloudFormation adds a random suffix to each log group name, so search by prefix.
 
 | Component | Log group prefix | Messages to look for |
 |---|---|---|
-| `produce` | `WosApiStack-ProduceLogs` | `accepted`, `batch accepted`, `attachment promoted`, `attachment upload missing`, `staged upload not deleted`, `produce failed` |
+| `produce` | `WosApiStack-ProduceLogs` | `request`, `accepted` (one per event), `batch accepted`, `rejected`, `attachment promoted`, `attachment upload missing`, `staged upload not deleted`, `produce failed` |
 | `uploads` | `WosApiStack-UploadsLogs` | `upload link issued`, `uploads failed` |
 | `consume` | `WosApiStack-ConsumeLogs` | `consume failed` |
 | `zones` | `WosApiStack-ZonesLogs` | `zones replaced`, `zones failed` |
@@ -33,6 +33,8 @@ CloudFormation adds a random suffix to each log group name, so search by prefix.
 
 Lambda logs are kept for 30 days and Flink logs for 14.
 
+The archiver, graph-writer, responder and live-publisher also log `batch` before they work on a Kafka batch, and the first three log `record failed` before they rethrow. [Following one event](#following-one-event) lists their fields.
+
 ```bash
 # Follow one component
 GROUP=$(aws logs describe-log-groups --log-group-name-prefix WosGraphStack-GraphWriterLogs \
@@ -40,13 +42,35 @@ GROUP=$(aws logs describe-log-groups --log-group-name-prefix WosGraphStack-Graph
 aws logs tail "$GROUP" --follow
 ```
 
-To follow one event through the system, select several groups in CloudWatch Logs Insights and run:
+To follow one event through the system, run `just trace <eventId>`.
 
-```
-fields @timestamp, component, msg, outcome
-| filter eventId = "<eventId>"
-| sort @timestamp
-```
+## Following one event
+
+[`just trace <eventId>`](../tools/README.md#trace) prints the event's ledger row, then every line in the `Wos` log groups that names the event, in order, with the delay after the API received it and the duration of each Lambda invocation. It also takes the API Gateway request id of a `/v1/produce` call, which every stage logs as `requestId`, or a trip id.
+
+| Component | Lines | Fields |
+|---|---|---|
+| `produce` | `request` before it writes anything; one `accepted` per event; `rejected` for a `400`, `409`, `413` or `415`; `produce failed` for a `500` | `requestId` on every line. `eventIds` on `request`, `rejected` and `produce failed`. `accepted` has `eventId`, `type`, `tripId`, `seq`, `duplicate`, `produced` (sent to Kafka by this request), and `targetEventId` for an edit or delete or `replyTo` for a bot reply. `rejected` has `status` and `reason`, the message the app shows |
+| `archiver`, `graph-writer`, `responder`, `live-publisher` | `batch`, before the first record | `count`, `eventIds`, `spans` (one `topic/partition:first-last` per partition), and `requestIds` and `replay: true` when a record carries those headers |
+| `archiver` | `archived` per record | Record fields, `key` |
+| `graph-writer` | `processed` per record | Record fields, `outcome` |
+| `responder` | `job processed` per job | Record fields, `outcome`, `replyEventId` |
+| `archiver`, `graph-writer`, `responder` | `record failed`, before the handler rethrows | Record fields, `err` |
+
+The record fields come from `recordFields` in [services/shared](../services/shared/README.md#logging):
+
+| Field | Meaning |
+|---|---|
+| `eventId`, `seq`, `type`, `tripId` | The event. For a record that fails validation they are read from the record value when it has them |
+| `topic`, `partition`, `offset` | The record's place in Kafka |
+| `lagMs` | Time since the record was written to Kafka |
+| `tookMs` | Time the handler spent on the record |
+| `requestId` | API Gateway request id of the `/v1/produce` call that accepted the event, from the record's `wos-request-id` header. The graph-writer copies the header to `wos.graphed.v1` and to bot jobs. Replayed records and the Flink job's stays have none |
+| `replay` | `true` for a record that `just replay` sent |
+
+In `anthropic sign-in failed`, `requestId` is the id of the STS or Anthropic request that failed.
+
+The lines hold ids, types, counts, sizes, Kafka positions and timings. Tokens, request bodies, coordinates, device metadata, IP addresses and user agents stay out of them; a test in [services/api](../services/api/test/produce.test.ts) fails when a produce line holds one.
 
 ## The ledger
 
@@ -148,13 +172,24 @@ aws lambda invoke --function-name "$FN" /dev/stdout
    | 415 | An upload of a content type the API does not accept |
    | 409 with `upload_missing` | The event names an upload that is not in the bucket. The upload never finished, or it waited under `uploads/` for more than 7 days. Uploading the file again through a new link clears it |
 
+   The upload of a file over 4 MiB goes from the phone straight to S3, so no API log records how it ends. The app records it instead:
+
+   | Last error | Meaning |
+   |---|---|
+   | `S3 refused the upload (HTTP 403) — will retry with a new link` | S3 refused the PUT with 403. Usually the link is more than an hour old or the credentials that signed it expired, and the next attempt's new link clears it. A 403 on every attempt points at `UploadsFn`'s `s3:PutObject` grant on `uploads/*`, which every link it signs depends on |
+   | `Upload failed with HTTP <status> — will retry` | S3 answered the PUT with another status |
+   | `Interrupted — will retry` | The app stopped while the event was sending, for example after a force quit, and the next launch marked the event failed. The next attempt sends it again, and a file upload that iOS kept going in the background turns it back to sending |
+   | `Upload stopped — will retry` | iOS reported the upload cancelled while the event was sending, though the owner did not tap "Cancel upload". The next attempt starts the upload again from the first byte |
+   | `Upload cancelled` | The owner tapped "Cancel upload". Send uploads the file again |
+   | A network error, such as `The Internet connection appears to be offline.` | The upload stopped on the phone's side and starts again after the backoff |
+
 2. Call `/v1/health` and read `dependencies`.
-3. Look for `produce failed` in the `produce` log, or `uploads failed` in the `uploads` log. The `err` field names the failing dependency: Kafka, S3, DynamoDB or SSM.
+3. Look for `rejected` or `produce failed` in the `produce` log, or `uploads failed` in the `uploads` log. `rejected` repeats the status and message the app shows. The `err` field of the other two names the failing dependency: Kafka, S3, DynamoDB or SSM.
 4. For an attachment sent through an upload link, follow its event id through both logs: `upload link issued`, then `attachment promoted` once the file is at its permanent key. `attachment upload missing` is logged with each 409 `upload_missing`. `staged upload not deleted` is harmless, because the lifecycle rule removes the leftover copy.
 
 ### Events are accepted but go no further
 
-1. Read the event's ledger row. The missing field names the stage that stopped.
+1. Run `just trace <eventId>`. The ledger row's missing field names the stage that stopped, and the last line shows how far the event got, with any timeout or crash of that invocation.
 2. Check the Kafka trigger of that consumer. `LastProcessingResult` reports connection and authentication errors.
 
    ```bash
@@ -170,7 +205,7 @@ aws lambda invoke --function-name "$FN" /dev/stdout
 ### The bot does not reply
 
 1. Look for `job processed` in the `responder` log. `capped` means it reached the limit of 30 replies a day. The bot says so once, in reply to the first message over the limit.
-2. With no such lines, look for `anthropic sign-in failed`. A container confirms its sign-in to Anthropic before it reads its first batch, and a failed check fails the batch before it reserves a reply. The access token is renewed about every 10 minutes during a model call, and a renewal that fails there spends one of the day's replies on that job; the container then runs the check before its next batch, so the retries spend none. The line's `step` names the request that failed, and `action` what to check. Anthropic answers every refused token exchange with "Authentication failed" and gives the reason in the Console, under [Workload identity → History](https://platform.claude.com/keys/workload-identity?tab=history). To run the check again without spending a reply, invoke the responder with an empty batch:
+2. With no such lines, look for `anthropic sign-in failed`. A container confirms its sign-in to Anthropic before it parses its first job, and a failed check fails the batch before it reserves a reply. The access token is renewed about every 10 minutes during a model call, and a renewal that fails there spends one of the day's replies on that job; the container then runs the check before its next batch, so the retries spend none. The line's `step` names the request that failed, and `action` what to check. Anthropic answers every refused token exchange with "Authentication failed" and gives the reason in the Console, under [Workload identity → History](https://platform.claude.com/keys/workload-identity?tab=history). To run the check again without spending a reply, invoke the responder with an empty batch:
 
    ```bash
    FN=$(aws lambda list-functions \
@@ -179,8 +214,8 @@ aws lambda invoke --function-name "$FN" /dev/stdout
      --payload '{"records":{}}' /dev/stdout
    ```
 
-   A container that has passed the check skips it until a job fails on the sign-in, and logs nothing. The first invocation after a deploy starts a new container. AWS CLI v1 takes the payload without `--cli-binary-format raw-in-base64-out`.
-3. With neither, check that the graph-writer logged `processed` for the event. The graph-writer queues bot jobs on `wos.bot.jobs.v1`.
+   A container that has passed the check skips it until a job fails on the sign-in, and logs only the `batch` line. The first invocation after a deploy starts a new container. AWS CLI v1 takes the payload without `--cli-binary-format raw-in-base64-out`.
+3. With neither, run `just trace <eventId>` for the `@bot` note. A graph-writer `processed` line with `outcome: "graphed"` means the job went to `wos.bot.jobs.v1`, and a responder `batch` line naming the note means the job arrived.
 4. Check that `just list-tokens` shows a `responder` entry.
 
 ### A trip page is out of date

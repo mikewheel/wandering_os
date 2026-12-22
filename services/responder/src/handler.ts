@@ -2,12 +2,16 @@ import { S3Client } from '@aws-sdk/client-s3'
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb'
 import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb'
 import {
+  batchFields,
   createGraphClient,
   createLogger,
   decodeKafkaEvent,
   graphConfigFromEnv,
   parseEnvelopeRecord,
+  recordFields,
   resolveSecretEnv,
+  type Envelope,
+  type Logger,
 } from '@wos/shared'
 import { DEFAULT_DAILY_CAP, createDdbCapNotice, createDdbDailyCap } from './cap.js'
 import { createInboxAskedGaps, createReplyEmitter } from './emit.js'
@@ -25,31 +29,48 @@ const log = createLogger('responder')
  * mid-flight failure throw → ESM retry → DLT, with no partial reply emitted
  * (§8.2/§8.3: an Anthropic outage stalls nothing else).
  *
- * The sign-in gate comes first, on every invocation, an empty batch included.
- * It resolves once the container has confirmed its sign-in to Anthropic, and
- * it throws while the sign-in fails, so those invocations reserve no reply
- * slot. The error of a failed job goes to the gate before it is thrown.
+ * The batch line comes first, so an invocation stopped by the sign-in still
+ * names its jobs. The sign-in gate follows, on every invocation, an empty
+ * batch included, before any job is parsed. It resolves once the container has
+ * confirmed its sign-in to Anthropic, and it throws while the sign-in fails, so
+ * those invocations reserve no reply slot. The error of a failed job is logged
+ * and goes to the gate before it is thrown.
  */
-export function createResponderHandler(ports: ResponderPorts, signIn: SignInGate) {
+export function createResponderHandler(
+  ports: ResponderPorts,
+  signIn: SignInGate,
+  logger: Logger = log,
+) {
   return async (event: unknown): Promise<void> => {
-    await signIn.confirm()
     const records = decodeKafkaEvent(event as Parameters<typeof decodeKafkaEvent>[0])
+    logger.info('batch', batchFields(records))
+    await signIn.confirm()
     for (const record of records) {
-      const asking = parseEnvelopeRecord(record)
+      const startedAt = Date.now()
+      let asking: Envelope
+      try {
+        asking = parseEnvelopeRecord(record)
+      } catch (err) {
+        logger.error('record failed', { ...recordFields(record), err })
+        throw err
+      }
+      let replyEventId: string | undefined
+      const emitReply = async (reply: Envelope): Promise<void> => {
+        replyEventId = reply.eventId
+        await ports.emitReply(reply)
+      }
       let outcome: RespondOutcome
       try {
-        outcome = await respond(asking, ports)
+        outcome = await respond(asking, { ...ports, emitReply })
       } catch (err) {
+        logger.error('record failed', { ...recordFields(record, asking, { startedAt }), err })
         signIn.jobFailed(err)
         throw err
       }
-      log.info('job processed', {
-        eventId: asking.eventId,
-        type: asking.type,
-        tripId: asking.tripId,
+      logger.info('job processed', {
+        ...recordFields(record, asking, { startedAt }),
         outcome,
-        topic: record.topic,
-        offset: record.offset,
+        replyEventId,
       })
     }
   }

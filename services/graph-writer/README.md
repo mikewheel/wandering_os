@@ -106,6 +106,10 @@ After a batch, the handler produces every record it handled to `wos.graphed.v1` 
 | A record fails | The records before it are forwarded, then the error is rethrown and the ESM retries the batch |
 | The forward fails | The handler throws and the ESM retries. Records already in the graph come back as `duplicate` and are forwarded again |
 
+## Logs and the request id
+
+The handler logs a `batch` line with every event id before it writes, a `processed` line per event with its `outcome` and `tookMs`, and `record failed` with the record's offset before it rethrows. A bot job carries the `wos-request-id` header of the `@bot` event's record, so the responder's lines name the same produce request. [OBSERVABILITY.md](../../docs/OBSERVABILITY.md#following-one-event) lists the fields.
+
 ## Idempotency
 
 `writeEnvelope` returns `duplicate` when the event's ledger row already has `graphedAt`, and sets it after a successful write. Three crash cases have their own handling:
@@ -163,4 +167,5 @@ npm test --workspace services/graph-writer
 - [test/schema.int.test.ts](test/schema.int.test.ts) writes the same events from six overlapping runs. It needs Docker too.
 - The property test inserts the same trip in order, reversed and in three shuffles, and checks that the `NEXT`, `TRACK` and `AT` edges match each time. It also delivers random new times as edits, shuffled with the events or after all of them, and compares the chains with those of the trip captured at the final times. Each case is then replayed into the kept graph and checked again. Run it after any change to the splice.
 - The revisions test compares a trip with edits, moves and deletes to one that never needed them, in several orders of arrival, and checks that a replay gives the same trip, also into a kept graph with two late or moved events in one gap. A move is also delivered twice, interrupted before the ledger write, cut short after each of its statements with every statement committed on its own, followed by a text edit and followed by a delete, and a moved fix hands the events anchored to it to the nearest fix. For stays it delivers the fix, its delete and the stay in all six orders, interleaves the delete with a stay being stored, and replays with Flink stopped and running, with the graph kept or lost, and after the ledger was lost.
+- [test/handler-deployed.test.ts](test/handler-deployed.test.ts) runs the deployed handler with its own dependencies, with a stand-in graph and Kafka producer, and checks that the bot job and the forwarded record keep the `wos-request-id` header.
 - [src/labels.ts](src/labels.ts) must keep 100% branch coverage.
