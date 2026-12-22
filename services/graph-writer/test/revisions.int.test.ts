@@ -409,6 +409,13 @@ describe.skipIf(!dockerUp && !external)('edits and deletes in the graph', () => 
         ...over,
       })
 
+    /**
+     * Minutes from BASE to 2100, where untripped captures are dated so that no
+     * real one can be: an untripped node has no trip id to scope a test by, and
+     * a delete removes every untripped stay around its capture time.
+     */
+    const UNTRIPPED_FROM = (Date.UTC(2100, 0, 1) - BASE) / 60_000
+
     /** A morning stop: fixes around one spot, the stay Flink reports for them, and the fix that closed it. */
     const stop = (idBase: number, tripId = `test-stay-${idBase}`) => {
       const id = (n: number) => eid(idBase + n)
@@ -703,7 +710,7 @@ describe.skipIf(!dockerUp && !external)('edits and deletes in the graph', () => 
 
     it('untripped stays follow the same rule, apart from every trip', async () => {
       const ports = h.makePorts()
-      const far = 90 * 24 * 60 // minutes no other test uses
+      const far = UNTRIPPED_FROM
       const tripId = 'test-stay-beside-untripped'
       const fixAt = (n: number, trip: string | null, minute: number) =>
         makeEnvelope({
