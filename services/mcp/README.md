@@ -126,7 +126,7 @@ timeout must stay below that wait, so lengthen the cache only together with it.
 | Not started | No `startedAt`: the trip's events reached the graph before its `trip_start`, which can hold the trip | Withheld | Visible |
 | Unknown | No `STATE` row in the cached scan, such as a trip whose row the scan has not picked up yet | Withheld | Visible |
 
-`public` and `friend` see only the trips whose `STATE` row the scan shows as visible. The scan is cached for 60 seconds, so a new trip can take that long to reach them. A deleted trip is unknown to every tier within 60 seconds of its delete, and the graph-writer then removes it from the graph.
+`public` and `friend` see only the trips whose `STATE` row the scan shows as visible. The scan is cached for 60 seconds, so a new trip can take that long to reach them. A deleted trip is withheld from every tier within 60 seconds of its delete, and the graph-writer then removes it from the graph.
 
 `query_graph` compares stored values, so these reach the owner token from a hidden trip, and from a deleted trip until the graph-writer has removed it:
 

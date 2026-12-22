@@ -9,10 +9,11 @@ import { hiddenTripsFor, mcpWithheldReason, type WithheldTripSource } from '../s
 /**
  * A trip removed by trip_delete is withheld as `deleted` through its ledger
  * tombstone (hiddenTrips.int.test.ts runs the scan). Every tool a tier can
- * call, the owner's `query_graph` included, then answers about it as about a
- * trip that never existed: while the graph still holds the trip, before the
- * graph-writer has handled the delete, and after the graph-writer has
- * removed it.
+ * call then answers about it as about a trip that never existed: while the
+ * graph still holds the trip, before the graph-writer has handled the delete,
+ * and after the graph-writer has removed it. The owner's `query_graph` probes
+ * here return stored values; a value a query computes can still read the
+ * trip until the graph-writer removes it (PRD §7.3).
  */
 
 type Row = Record<string, unknown>

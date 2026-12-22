@@ -65,13 +65,14 @@ export class McpStack extends Stack {
     const environment: Record<string, string> = {
       WOS_GRAPH_MODE: props.config.graphMode,
       WOS_ZONES_TABLE: props.core.zonesTable.tableName,
-      // trip STATE rows: hidden and held trips, and the trips public and
-      // friend callers may see (§7.3)
+      // trip STATE rows: deleted, hidden and held trips, and the trips public
+      // and friend callers may see (§7.3)
       WOS_LEDGER_TABLE: props.core.ledgerTable.tableName,
       WOS_ASSETS_BUCKET: props.core.assetsBucket.bucketName,
       WOS_TOKENS_PARAM: props.core.tokensParam.parameterName,
       // anonymous callers (owner's public-by-intent decision) get the seven
-      // tools friends get; query_graph and non-image presigns stay owner-only (§7.1)
+      // tools friends get; query_graph (§7.1) and presigned links to non-image
+      // files (services/mcp/src/server.ts) stay owner-only
       WOS_MCP_PUBLIC: props.config.mcpPublic ? 'true' : 'false',
       // ARNs, not values: resolved at cold start (services/shared secrets.ts) —
       // deploy-time {{resolve:secretsmanager:…}} refs go stale (2026-07-05)

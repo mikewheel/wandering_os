@@ -84,7 +84,7 @@ The same suites check that an unparseable record throws, so Lambda retries it an
 | [mcp/test/cypher-guard.test.ts](../services/mcp/test/cypher-guard.test.ts) | Custom queries are read-only, with a row limit and a timeout |
 | [mcp/test/server-hidden.test.ts](../services/mcp/test/server-hidden.test.ts) | A hidden trip looks the same as one that does not exist |
 | [mcp/test/server-held.test.ts](../services/mcp/test/server-held.test.ts) | To friends and anonymous callers, a trip held until it ends, or one the ledger has no row for, looks the same as one that does not exist. The owner sees it |
-| [mcp/test/server-deleted.test.ts](../services/mcp/test/server-deleted.test.ts) | A deleted trip looks the same as one that does not exist on every tier, the owner's included, while the graph still holds it and after |
+| [mcp/test/server-deleted.test.ts](../services/mcp/test/server-deleted.test.ts) | A deleted trip looks the same as one that does not exist to every tool on every tier, and to the owner's `query_graph` for stored values, while the graph still holds it and after |
 | [mcp/test/server-roles.test.ts](../services/mcp/test/server-roles.test.ts) | Friends and anonymous callers get seven tools, and a call to `query_graph` reaches no graph. The owner gets eight |
 | [mcp/test/server-stats.test.ts](../services/mcp/test/server-stats.test.ts) | `graph://stats` for friends and anonymous callers leaves out the trips withheld from them |
 | [live-publisher/test/held.test.ts](../services/live-publisher/test/held.test.ts) | A held trip has no files and no entry in the trip list or on the homepage map until `trip_end` or a release |
