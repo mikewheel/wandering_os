@@ -2,8 +2,8 @@ import SwiftUI
 import WebKit
 
 /// In-app mirror of the published trip page (PRD §4.7) — byte-identical to what
-/// friends see, by construction. Pull-to-refresh; LIVE badge while a trip is
-/// active; owner token injected as `?token=` on first load so owner mode works.
+/// friends see, by construction. Pull-to-refresh; LIVE, PAUSED or HELD badge while
+/// a trip is active; owner token injected as `?token=` on first load so owner mode works.
 struct BlogView: View {
     @Environment(AppSettings.self) private var settings
     @Environment(TripManager.self) private var trips
@@ -15,8 +15,8 @@ struct BlogView: View {
                     BlogWebView(url: url)
                         .ignoresSafeArea(edges: .bottom)
                         .overlay(alignment: .topTrailing) {
-                            if trips.hasActiveTrip {
-                                LiveBadge(isPaused: trips.isPaused).padding(12)
+                            if let trip = trips.activeTrip {
+                                LiveBadge(isPaused: trips.isPaused, isHeld: trip.isHeld).padding(12)
                             }
                         }
                 } else {
@@ -33,29 +33,37 @@ struct BlogView: View {
     }
 
     /// `<base>/?trip=trips/<tripId>` for the active trip, the site index
-    /// otherwise; the owner token rides along as a query parameter on first
-    /// load. See BlogURL for why the trip is a query param, not a path.
+    /// otherwise and during a held trip; the owner token rides along as a
+    /// query parameter on first load. See BlogURL for why the trip is a query
+    /// param, not a path.
     private var targetURL: URL? {
         BlogURL.target(
             base: settings.blogBaseURL,
-            activeTripId: trips.activeTrip?.id,
+            activeTrip: trips.activeTrip,
             token: settings.authToken
         )
     }
 }
 
-/// "● LIVE" pill shown while the active trip is publishing, "PAUSED" while it is paused.
+/// The active trip's pill: "● LIVE" while its page is published, "PAUSED"
+/// while it is paused, and "HELD" while the server holds its page until the
+/// trip ends. A paused held trip shows "HELD" too: the hold is what keeps the
+/// tab on the home page.
 struct LiveBadge: View {
     let isPaused: Bool
+    let isHeld: Bool
+
+    var text: String { isHeld ? "HELD" : isPaused ? "PAUSED" : "● LIVE" }
 
     var body: some View {
-        Text(isPaused ? "PAUSED" : "● LIVE")
+        Text(text)
             .font(.caption2.bold())
             .foregroundStyle(.white)
             .padding(.horizontal, 10)
             .padding(.vertical, 5)
-            .background(isPaused ? .orange : .red, in: Capsule())
-            .accessibilityLabel(isPaused ? "Trip is paused" : "Trip is live")
+            .background(isHeld ? .indigo : isPaused ? .orange : .red, in: Capsule())
+            .accessibilityLabel(isHeld ? "Trip page is held until the trip ends"
+                                : isPaused ? "Trip is paused" : "Trip is live")
     }
 }
 

@@ -96,4 +96,37 @@ final class PublishWhileLiveTests: XCTestCase {
         let wire = String(decoding: json, as: UTF8.self)
         XCTAssertTrue(wire.contains(#""meta":{"name":"Kyoto","publishWhileLive":false}"#), wire)
     }
+
+    // MARK: The Blog tab
+
+    private let blog = URL(string: "https://blog.example.com")!
+
+    func testTheBlogTabOpensTheHomePageForAHeldTrip() {
+        let trip = TripManager(defaults: defaults).startTrip(named: "Kyoto", publishWhileLive: false)
+        XCTAssertEqual(BlogURL.target(base: blog, activeTrip: trip, token: "secret")?.absoluteString,
+                       "https://blog.example.com/?token=secret")
+    }
+
+    func testTheBlogTabOpensTheTripPageForATripThatPublishesLive() {
+        let live = TripManager(defaults: defaults).startTrip(named: "Osaka", publishWhileLive: true)
+        let stored = TripRecord(id: UUID(), name: "Old trip", startedAt: Date(timeIntervalSince1970: 1_000),
+                                publishWhileLive: nil)
+        for trip in [live, stored] {
+            XCTAssertEqual(BlogURL.target(base: blog, activeTrip: trip, token: "secret")?.absoluteString,
+                           "https://blog.example.com/?trip=trips/\(trip.id.uuidString.lowercased())&token=secret")
+        }
+    }
+
+    func testTheBlogTabOpensTheHomePageWithNoTrip() {
+        XCTAssertEqual(BlogURL.target(base: blog, activeTrip: nil, token: "")?.absoluteString,
+                       "https://blog.example.com/")
+    }
+
+    func testTheBadgeSaysHeldWhileTheServerHoldsThePage() {
+        XCTAssertEqual(LiveBadge(isPaused: false, isHeld: false).text, "● LIVE")
+        XCTAssertEqual(LiveBadge(isPaused: true, isHeld: false).text, "PAUSED")
+        XCTAssertEqual(LiveBadge(isPaused: false, isHeld: true).text, "HELD")
+        XCTAssertEqual(LiveBadge(isPaused: true, isHeld: true).text, "HELD",
+                       "the badge says why the tab shows the home page")
+    }
 }

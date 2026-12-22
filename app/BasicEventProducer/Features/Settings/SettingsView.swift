@@ -41,7 +41,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Blog base URL")
                 } footer: {
-                    Text("The Blog tab opens <base>/?trip=trips/<tripId> during a trip, and the home page otherwise.")
+                    Text("The Blog tab opens <base>/?trip=trips/<tripId> during a trip that publishes live, and the home page otherwise.")
                 }
 
                 Section("Auth") {
