@@ -26,7 +26,7 @@ Each script has a `just` recipe in the [justfile](../justfile) and prints the ne
 | 4 | `just bootstrap-flink-jar` | `gh`, step 3 | Dispatches `flink-deploy.yml` and watches it. The JAR must be in S3 before step 5 creates the Flink application. |
 | 5 | `just bootstrap-deploy-backend --confluent-bootstrap <bootstrap-server>:9092` | AWS, step 4, a Confluent cluster | Deploys every stack and saves the broker address in `/wos/kafka/bootstrap` |
 | 6 | `just bootstrap-ci-vars` | AWS, `gh` | Fills in the API, web and MCP variables |
-| 7 | `just bootstrap-secrets` | AWS, step 5 | Prompts for the Confluent API key, the AuraDB connection and the Anthropic key, and writes them to Secrets Manager |
+| 7 | `just bootstrap-secrets` | AWS, step 5 | Prompts for the Confluent API key and the AuraDB connection, and writes them to Secrets Manager |
 | 8 | `just bootstrap-responder-token` | AWS, step 5 | Mints an owner token for the bot, stores it in the bot's secret and redeploys `WosBotStack` |
 | 9 | `just bootstrap-smoke` | AWS, an owner token | Posts a test event, waits up to 90 s for it to be archived and graphed, reads it back through MCP, then deletes it |
 
@@ -42,7 +42,7 @@ With `domainReady` true in [infra/cdk.json](../infra/cdk.json), step 5 waits for
 | `deploy-core.sh` | Safe at any time. It passes on the broker address stored in SSM |
 | `dispatch-flink-jar.sh` | Uploads the JAR again and updates the Flink application. The application must be stopped. |
 | `deploy-backend.sh` | Reads the broker address from SSM, so the flag is only needed to change it |
-| `put-secrets.sh` | Asks for all three secrets again. Press Return to keep a stored value |
+| `put-secrets.sh` | Asks for both secrets again. Press Return to keep a stored value |
 | `set-responder-token.sh` | Adds another `responder` entry to `/wos/tokens`. Remove the old one with `just revoke-token --hash <prefix>`. |
 | `smoke.sh` | Safe at any time |
 

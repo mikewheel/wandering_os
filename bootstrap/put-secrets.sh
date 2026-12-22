@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# bootstrap/put-secrets.sh — fill the three Secrets Manager secrets the stacks
-# created as placeholders (Confluent Kafka API key, AuraDB connection, Anthropic
-# key). λ env vars carry only the secret ARNs — each service resolves values at
+# bootstrap/put-secrets.sh — fill the two Secrets Manager secrets the stacks
+# created as placeholders (Confluent Kafka API key, AuraDB connection). The
+# responder signs in to Anthropic as its IAM role, through workload identity
+# federation (docs/GETTING_STARTED.md §4.8).
+# λ env vars carry only the secret ARNs — each service resolves values at
 # cold start (services/shared secrets.ts) — so writing the secret IS the whole
 # rotation; no redeploy. Enter on its own keeps the stored value, so one secret
 # can be changed without retyping the others. Each --secret-id is read straight from its stack output
@@ -100,15 +102,8 @@ g_user="$(ask '  username [stored, or neo4j]: ')"
 g_pass="$(ask '  password:          ')"
 put_json "$graph_arn" username=neo4j uri "$g_uri" username "$g_user" password "$g_pass"
 
-# --- Anthropic key -> WosBotStack / AnthropicSecretArn (raw string, not JSON)
-anthropic_arn="$(cfnout WosBotStack AnthropicSecretArn)"
-[[ -n "$anthropic_arn" ]] || wos_die "WosBotStack.AnthropicSecretArn not found — deploy the backend first."
-echo "== Anthropic API key (WosBotStack) =="
-a_key="$(ask '  API key (sk-ant-…): ' 1)"
-if [[ -n "$a_key" ]]; then put "$anthropic_arn" "$a_key"; echo "  stored."; else echo "  kept as it was."; fi
-
 # Don't leave secret material sitting in the environment longer than needed.
-unset k_user k_pass g_uri g_user g_pass a_key
+unset k_user k_pass g_uri g_user g_pass
 
 echo
 echo "No redeploy needed. Each Lambda reads the values when it next starts (its"

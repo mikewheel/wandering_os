@@ -50,7 +50,7 @@ To try the app without a backend, run `python3 tools/mock_server.py` and enter i
    - AWS account, created by the `cloud-account-foundry` repo, with a local AWS profile named `wandering_os`
    - Confluent Cloud: a **Basic** cluster in AWS us-east-1. Other cluster types charge by the hour even when idle.
    - Neo4j AuraDB instance
-   - Anthropic API key with a spend cap
+   - Anthropic organization with a spend-capped workspace and a service account for the bot, which signs in as its AWS role
 2. **Deploy.** Each command prints the next one.
 
    ```bash
@@ -60,10 +60,12 @@ To try the app without a backend, run `python3 tools/mock_server.py` and enter i
    just bootstrap-flink-jar            # builds and uploads the stream job
    just bootstrap-deploy-backend --confluent-bootstrap <server:9092>
    just bootstrap-ci-vars              # again, for the new stacks
-   just bootstrap-secrets              # Confluent, AuraDB and Anthropic credentials
+   just bootstrap-secrets              # Confluent and AuraDB credentials
    just bootstrap-responder-token      # lets the bot post replies
    gh workflow run web-deploy.yml --ref main
    ```
+
+   The bot's Anthropic sign-in is set up in the Claude Console once the stacks exist ([GETTING_STARTED §4.8](docs/GETTING_STARTED.md#48-connect-the-responder-to-anthropic)).
 
 3. **Get a token.** `just mint-token --role owner --label <name>` prints it once. Save it in a password manager.
 4. **Check the pipeline.** `just bootstrap-smoke` sends a test event all the way through.

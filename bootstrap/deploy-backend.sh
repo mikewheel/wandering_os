@@ -47,4 +47,4 @@ echo " pause on ACM validation — add the NS record from the DNS step to unbloc
 echo
 echo "Done. Next:"
 echo "  just bootstrap-ci-vars     # now fills WOS_API_URL / WOS_MCP_URL / the web vars"
-echo "  just bootstrap-secrets      # Confluent / AuraDB / Anthropic secret values"
+echo "  just bootstrap-secrets      # Confluent / AuraDB secret values"
