@@ -71,12 +71,13 @@ export function useBrushLink(
     return () => window.removeEventListener('hashchange', onHash)
   }, [])
 
-  // Writer: keyboard card nav (←/→, Home/End) — anywhere except form fields
-  // and the scrubber, which is its own writer.
+  // Writer: keyboard card nav (←/→, Home/End) — anywhere except form fields,
+  // the scrubber, which is its own writer, and modal dialogs.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return
       const t = e.target
+      if (t instanceof Element && t.closest('[aria-modal="true"]')) return
       if (
         t instanceof HTMLElement &&
         (t.tagName === 'INPUT' ||

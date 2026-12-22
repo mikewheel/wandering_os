@@ -88,6 +88,37 @@ describe('useBrushLink writers', () => {
     input.remove()
   })
 
+  it('keyboard nav ignores keys pressed inside a modal dialog', () => {
+    const events = makeEvents(5)
+    const { result } = renderHook(() => useBrushLink(events, false, portRef(null)))
+    const dialog = document.createElement('div')
+    dialog.setAttribute('role', 'alertdialog')
+    dialog.setAttribute('aria-modal', 'true')
+    const inside = dialog.appendChild(document.createElement('button'))
+    const outside = document.createElement('button')
+    document.body.append(dialog, outside)
+
+    for (const key of ['ArrowRight', 'End']) {
+      fireEvent.keyDown(inside, { key })
+      // the dialog element holds focus itself while a request is in flight
+      fireEvent.keyDown(dialog, { key })
+    }
+    expect(result.current.state.activeIndex).toBe(0)
+    expect(window.location.hash).toBe('#e=ev-0')
+
+    // the same key on a button outside the dialog still moves the card
+    fireEvent.keyDown(outside, { key: 'ArrowRight' })
+    expect(result.current.state.activeIndex).toBe(1)
+
+    // a dialog that is not modal leaves the keys alone
+    dialog.setAttribute('aria-modal', 'false')
+    fireEvent.keyDown(inside, { key: 'ArrowRight' })
+    expect(result.current.state.activeIndex).toBe(2)
+
+    dialog.remove()
+    outside.remove()
+  })
+
   it('hashchange is a writer: external hash edits navigate', () => {
     const events = makeEvents(10)
     const { result } = renderHook(() => useBrushLink(events, false, portRef(null)))
