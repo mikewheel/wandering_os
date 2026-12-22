@@ -55,7 +55,7 @@ Context keys: `graphMode` and `confluentBootstrap`.
 
 ## Outputs
 
-`GraphSecretArn`, in aura mode. The MCP, Bot, Web and CI stacks use the `graphSecret`, `vpc` and `neptuneEndpoint` properties.
+`GraphSecretArn`, in aura mode. The MCP, Bot, Web and CI stacks use the `graphSecret`, `vpc` and `neptuneEndpoint` properties. [WosObservabilityStack](wos-observability-stack.md) reads `writer`, the graph-writer and its lag alarm.
 
 ## Permissions
 

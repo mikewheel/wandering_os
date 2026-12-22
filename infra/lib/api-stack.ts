@@ -10,6 +10,7 @@ import * as lambda from 'aws-cdk-lib/aws-lambda'
 import { NodejsFunction, OutputFormat, type NodejsFunctionProps } from 'aws-cdk-lib/aws-lambda-nodejs'
 import * as cloudwatch from 'aws-cdk-lib/aws-cloudwatch'
 import * as cwactions from 'aws-cdk-lib/aws-cloudwatch-actions'
+import * as logs from 'aws-cdk-lib/aws-logs'
 import { applyStandardTags } from './tags.js'
 import { lambdaLogGroup } from './logging.js'
 import { servicesDir } from './bus-stack.js'
@@ -39,9 +40,45 @@ export interface ApiStackProps extends StackProps {
   web: WebStack
 }
 
+/**
+ * The format of an access-log line: one JSON object per request. It holds no
+ * source IP or user agent, and `$context.path` holds no query string, which
+ * matters because `GET /v1/consume` accepts `?token=`. `requestId` is the
+ * `apigw-requestid` response header, and `lambdaRequestId` the `@requestId` of
+ * the invocation that served the request.
+ */
+const ACCESS_LOG_FORMAT = {
+  requestId: '$context.requestId',
+  time: '$context.requestTime',
+  routeKey: '$context.routeKey',
+  path: '$context.path',
+  status: '$context.status',
+  responseLatency: '$context.responseLatency',
+  integrationLatency: '$context.integrationLatency',
+  integrationStatus: '$context.integrationStatus',
+  lambdaRequestId: '$context.integration.requestId',
+  responseLength: '$context.responseLength',
+  error: '$context.error.message',
+  integrationError: '$context.integrationErrorMessage',
+}
+
 /** WosApiStack (PRD §5.1): HTTP API + produce/uploads/consume/zones/health λs. */
 export class ApiStack extends Stack {
   readonly httpApi: apigwv2.HttpApi
+  /** Every function of the stack, for the dashboard. */
+  readonly functions: {
+    produce: lambda.Function
+    uploads: lambda.Function
+    consume: lambda.Function
+    zones: lambda.Function
+    trips: lambda.Function
+    health: lambda.Function
+    dependencyCheck: lambda.Function
+    live: lambda.Function
+  }
+  readonly alarms: { dependency: cloudwatch.Alarm; api5xx: cloudwatch.Alarm }
+  /** One line per request to the HTTP API, kept 30 days. */
+  readonly accessLogs: logs.LogGroup
 
   constructor(scope: Construct, id: string, props: ApiStackProps) {
     super(scope, id, props)
@@ -237,7 +274,7 @@ export class ApiStack extends Stack {
       schedule: events.Schedule.rate(Duration.minutes(30)),
       targets: [new eventTargets.LambdaFunction(dependencyCheckFn, { retryAttempts: 0 })],
     })
-    new cloudwatch.Alarm(this, 'DependencyAlarm', {
+    const dependencyAlarm = new cloudwatch.Alarm(this, 'DependencyAlarm', {
       alarmDescription:
         'dependency check failed twice in an hour: Kafka, the graph or a Kafka trigger is down. See GET /v1/health and docs/OBSERVABILITY.md',
       metric: dependencyCheckFn.metricErrors({ period: Duration.hours(1) }),
@@ -245,7 +282,8 @@ export class ApiStack extends Stack {
       evaluationPeriods: 1,
       comparisonOperator: cloudwatch.ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
       treatMissingData: cloudwatch.TreatMissingData.BREACHING,
-    }).addAlarmAction(new cwactions.SnsAction(props.core.alertTopic))
+    })
+    dependencyAlarm.addAlarmAction(new cwactions.SnsAction(props.core.alertTopic))
 
     // Live-mode control plane: the phone's remote on/off switch for the MSF
     // Flink job (PRD §11.2), replacing the laptop-only `just live-up/down`.
@@ -305,6 +343,17 @@ export class ApiStack extends Stack {
         maxAge: Duration.days(1),
       },
     })
+    // HttpApiProps has no access-log option, and a second $default stage would
+    // collide with this one, so the settings go on the generated stage. Its
+    // logical id stays the same, and CloudFormation updates it in place.
+    this.accessLogs = new logs.LogGroup(this, 'HttpAccessLogs', {
+      retention: logs.RetentionDays.ONE_MONTH,
+    })
+    const stage = this.httpApi.defaultStage!.node.defaultChild as apigwv2.CfnStage
+    stage.accessLogSettings = {
+      destinationArn: this.accessLogs.logGroupArn,
+      format: JSON.stringify(ACCESS_LOG_FORMAT),
+    }
     this.httpApi.addRoutes({
       path: '/v1/produce',
       methods: [apigwv2.HttpMethod.POST],
@@ -347,14 +396,26 @@ export class ApiStack extends Stack {
       integration: new HttpLambdaIntegration('LiveIntegration', liveFn),
     })
 
-    new cloudwatch.Alarm(this, 'Api5xxAlarm', {
+    const api5xxAlarm = new cloudwatch.Alarm(this, 'Api5xxAlarm', {
       alarmDescription: 'wos-api sustained 5xx (PRD §16.6 #7)',
       metric: this.httpApi.metricServerError({ period: Duration.minutes(5), statistic: 'Sum' }),
       threshold: 5,
       evaluationPeriods: 3,
       comparisonOperator: cloudwatch.ComparisonOperator.GREATER_THAN_THRESHOLD,
       treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
-    }).addAlarmAction(new cwactions.SnsAction(props.core.alertTopic))
+    })
+    api5xxAlarm.addAlarmAction(new cwactions.SnsAction(props.core.alertTopic))
+    this.alarms = { dependency: dependencyAlarm, api5xx: api5xxAlarm }
+    this.functions = {
+      produce: produceFn,
+      uploads: uploadsFn,
+      consume: consumeFn,
+      zones: zonesFn,
+      trips: tripsFn,
+      health: healthFn,
+      dependencyCheck: dependencyCheckFn,
+      live: liveFn,
+    }
 
     if (props.config.domainReady && props.dns.certificate) {
       const apiDomainName = `api.${props.config.domainName}`

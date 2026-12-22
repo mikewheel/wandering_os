@@ -38,7 +38,7 @@ function fakeGraph(rowsFor: (cypher: string, params?: Record<string, unknown>) =
 }
 
 async function withClient(
-  deps: Pick<WosMcpDeps, 'graph' | 'hiddenTrips'>,
+  deps: Pick<WosMcpDeps, 'graph' | 'hiddenTrips' | 'role'>,
   run: (call: (name: string, args?: Record<string, unknown>) => Promise<CallToolResult>) => Promise<void>,
 ): Promise<void> {
   const server = createWosMcpServer({
@@ -195,6 +195,8 @@ describe('events of a hidden trip', () => {
   })
 })
 
+// query_graph answers the owner token only, and a hidden trip is withheld from
+// the owner too.
 describe('query_graph row filter (the §7.3 choke point)', () => {
   /** The harvest query the fingerprint runs when trips are hidden. */
   const isHarvest = (cypher: string): boolean => cypher.includes('properties(t) AS trip')
@@ -233,7 +235,7 @@ describe('query_graph row filter (the §7.3 choke point)', () => {
             { aliased: HIDDEN_TRIP }, // column-alias escape attempt
           ],
     )
-    await withClient({ graph, hiddenTrips }, async (call) => {
+    await withClient({ graph, hiddenTrips, role: 'owner' }, async (call) => {
       const payload = JSON.parse(
         textOf(await call('query_graph', { cypher: 'MATCH (t:Trip) RETURN t.tripId AS tripId, t.name AS name' })),
       ) as { rows: Record<string, unknown>[] }
@@ -252,7 +254,7 @@ describe('query_graph row filter (the §7.3 choke point)', () => {
             { name: 'kept trip', startedAt: '2026-06-01T00:00:00.000Z' },
           ],
     )
-    await withClient({ graph, hiddenTrips }, async (call) => {
+    await withClient({ graph, hiddenTrips, role: 'owner' }, async (call) => {
       const payload = JSON.parse(
         textOf(
           await call('query_graph', {
@@ -271,7 +273,7 @@ describe('query_graph row filter (the §7.3 choke point)', () => {
     const graph = fakeGraph((cypher) =>
       isHarvest(cypher) ? HIDDEN_SUBGRAPH : [{ text: 'hidden trip note', lat: 40.7, lon: -74 }],
     )
-    await withClient({ graph, hiddenTrips }, async (call) => {
+    await withClient({ graph, hiddenTrips, role: 'owner' }, async (call) => {
       const payload = JSON.parse(
         textOf(
           await call('query_graph', {
@@ -288,7 +290,7 @@ describe('query_graph row filter (the §7.3 choke point)', () => {
     const graph = fakeGraph((cypher) =>
       isHarvest(cypher) ? HIDDEN_SUBGRAPH : [{ x: 40.7, y: -74 }, { x: 51.5, y: -0.1 }],
     )
-    await withClient({ graph, hiddenTrips }, async (call) => {
+    await withClient({ graph, hiddenTrips, role: 'owner' }, async (call) => {
       const payload = JSON.parse(
         textOf(await call('query_graph', { cypher: 'MATCH (g:Geo) RETURN g.lat AS x, g.lon AS y' })),
       ) as { rows: Record<string, unknown>[] }
@@ -298,7 +300,8 @@ describe('query_graph row filter (the §7.3 choke point)', () => {
 
   it('no harvest query runs when nothing is hidden', async () => {
     const graph = fakeGraph(() => [{ name: 'kept' }])
-    await withClient({ graph, hiddenTrips: { load: async () => new Set<string>() } }, async (call) => {
+    const nothingHidden = { load: async () => new Set<string>() }
+    await withClient({ graph, hiddenTrips: nothingHidden, role: 'owner' }, async (call) => {
       const payload = JSON.parse(
         textOf(await call('query_graph', { cypher: 'MATCH (t:Trip) RETURN t.name AS name' })),
       ) as { rows: unknown[] }
@@ -312,7 +315,7 @@ describe('query_graph row filter (the §7.3 choke point)', () => {
       if (isHarvest(cypher)) throw new Error('graph unavailable')
       return [{ name: 'Secret honeymoon · Jul 2026' }]
     })
-    await withClient({ graph, hiddenTrips }, async (call) => {
+    await withClient({ graph, hiddenTrips, role: 'owner' }, async (call) => {
       const result = await call('query_graph', { cypher: 'MATCH (t:Trip) RETURN t.name AS name' })
       expect(result.isError).toBe(true)
       expect(textOf(result)).not.toContain('Secret honeymoon')

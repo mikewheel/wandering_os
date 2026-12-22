@@ -15,7 +15,10 @@ export interface WosConfig {
    * prints it.
    */
   githubRepo: string
-  /** anonymous full-toolset MCP access (owner's public-by-intent decision) */
+  /**
+   * anonymous MCP access with the seven tools friends get; query_graph stays
+   * owner-only (owner's public-by-intent decision)
+   */
   mcpPublic: boolean
   /** custom domain; the hosted zone always deploys, certs/aliases only when ready */
   domainName: string

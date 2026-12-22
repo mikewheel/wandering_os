@@ -1,6 +1,6 @@
 %%{init: {"flowchart": {"defaultRenderer": "elk", "curve": "stepAfter"}} }%%
 %% Twin of Lucid "WOS AI Surfaces (v2)" page 1 (ai-mcp), document dd51a2d7-d3e7-4587-b90c-9e52ca19f6f9.
-%% Three stacked panels: (1) connect path, (2) the 8 tools + prompt book + access
+%% Three stacked panels: (1) connect path, (2) the tools + prompt book + access
 %% tiers, (3) privacy-scrub rules + rate limits + legend. Tables render as stacked
 %% row nodes. MCP has no logos:* icon - labeled dark box instead.
 %% Orange = privacy-scrub guardrail.
@@ -15,7 +15,7 @@ flowchart TB
         aura@{ icon: "logos:neo4j", form: "square", label: "Neo4j AuraDB (read-only graph)", pos: "b", h: 60 }
     end
 
-    subgraph panel2["2. The eight tools - one Lambda, every result privacy-scrubbed JSON"]
+    subgraph panel2["2. The tools - seven for every tier, query_graph for the owner; every result privacy-scrubbed JSON"]
         direction LR
         subgraph toolsTbl[" "]
             direction TB
@@ -27,15 +27,15 @@ flowchart TB
             t5["get_stays - Detected dwells, longest first"]
             t6["get_event - Full event + 15-min attachment link"]
             t7["where_at - Nearest visible GPS fix to a moment"]
-            t8["query_graph - Read-only Cypher (LIMIT 200, 10-s cap)"]
+            t8["query_graph - Owner only: read-only Cypher (LIMIT 200, 10-s cap)"]
         end
         prompts["Also served: 8 slash-command prompts<br/>(where-is-mike-now, latest-capture,<br/>sixty-second-recap, best-photo-of-day,<br/>nature-documentary, noir-detective,<br/>longest-dwell, quiz-me)<br/>+ resources graph://schema, graph://stats"]
         subgraph tiersTbl[" "]
             direction TB
             rh["Tier - Unlocks"]
-            r1["public - Full toolset, anonymous (default on)"]
+            r1["public - Seven tools, anonymous (default on)"]
             r2["friend - Same data - marks the trusted tier"]
-            r3["owner - + video/audio links in get_event"]
+            r3["owner - + query_graph, video/audio links in get_event"]
         end
     end
 

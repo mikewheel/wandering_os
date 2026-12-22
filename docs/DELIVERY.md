@@ -120,6 +120,12 @@ Revert the commit, merge the revert and dispatch the same deploy workflow.
 
 CloudFormation undoes a stack update by itself when the update fails partway.
 
+A revert that removes a whole stack, such as WosObservabilityStack, needs one more step. `cdk deploy --all` leaves a stack that has left the app in place, and while its imports remain, the stacks it reads from cannot drop their exports, so their deploy fails and rolls back. Delete the stack before dispatching the deploy:
+
+```bash
+aws cloudformation delete-stack --stack-name WosObservabilityStack
+```
+
 Reverting a Flink version upgrade, the runtime in [flink-stack.ts](../infra/lib/flink-stack.ts) together with the JAR, also changes the first start. Managed Flink cannot restore a snapshot that a newer Flink version wrote, and `just live-up` and the app's switch start from the newest snapshot. Start the application once with `aws kinesisanalyticsv2 start-application`, from a snapshot taken before the upgrade or without state; [MAJOR_UPGRADES_PLAN.md](plans/MAJOR_UPGRADES_PLAN.md#rollback) covers the choice.
 
 ## 6. Deploying from a laptop

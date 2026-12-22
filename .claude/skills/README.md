@@ -30,7 +30,7 @@ the repo root.
 | [run-the-tests](run-the-tests/SKILL.md) | Runs any test suite | Checking a change |
 | [add-an-event-type](add-an-event-type/SKILL.md) | Lists every place a new event type touches | The app or server needs to record something new |
 | [replay-events](replay-events/SKILL.md) | Sends archived events through the system again | The graph is lost, incomplete or has a new schema |
-| [watch-costs-and-alarms](watch-costs-and-alarms/SKILL.md) | Reports spend and explains the alarms | Reviewing the bill, or something looks broken |
+| [watch-costs-and-alarms](watch-costs-and-alarms/SKILL.md) | Reports spend, explains the alarms and opens the dashboard | Reviewing the bill, or something looks broken |
 | [trace-an-event](trace-an-event/SKILL.md) | Follows one event through the ledger and the logs of every stage | An event, a bot reply or a page update is missing or late |
 | [regenerate-diagrams](regenerate-diagrams/SKILL.md) | Renders the architecture diagrams | A diagram source changed |
 

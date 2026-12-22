@@ -19,7 +19,8 @@ gh workflow run flink-deploy.yml --ref main     # the stream job JAR
 gh run watch                                    # follow the run
 curl https://api.travel.michaelwheeler.ai/v1/health   # `sha` is the deployed commit
 ```
-To roll back, merge a `git revert <commit>` and dispatch the same deploy workflow.
+To roll back, merge a `git revert <commit>` and dispatch the same deploy workflow. A revert that removes a whole stack, such as
+WosObservabilityStack, needs that stack deleted first (docs/DELIVERY.md §5).
 
 ## Gotchas
 - Deploy workflows do not run tests. Check that CI is green on `main` before dispatching.

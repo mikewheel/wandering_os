@@ -5,7 +5,7 @@
 | [GETTING_STARTED.md](GETTING_STARTED.md) | Setting up from an empty AWS account, the first trip, and day-to-day operation |
 | [DATA_MODEL.md](DATA_MODEL.md) | What an event is and how it is stored in S3, the graph and the published pages |
 | [DELIVERY.md](DELIVERY.md) | How code is tested and deployed |
-| [OBSERVABILITY.md](OBSERVABILITY.md) | Logs, alarms and where to look when something breaks |
+| [OBSERVABILITY.md](OBSERVABILITY.md) | The dashboard, logs, alarms and where to look when something breaks |
 | [SECURITY_IAM.md](SECURITY_IAM.md) | Tokens, roles, secrets and privacy controls |
 | [TESTING.md](TESTING.md) | Every test suite and what it needs to run |
 | [queries.md](queries.md) | Example graph queries |
