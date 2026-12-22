@@ -24,6 +24,7 @@ struct CameraPicker: UIViewControllerRepresentable {
             ? [UTType.image.identifier, UTType.movie.identifier]
             : [UTType.image.identifier]
         picker.videoQuality = .typeHigh
+        picker.videoMaximumDuration = VideoLength.maximum
         picker.delegate = context.coordinator
         return picker
     }
