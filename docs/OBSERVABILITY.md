@@ -242,6 +242,24 @@ aws lambda invoke --function-name "$FN" --cli-binary-format raw-in-base64-out \
   --payload '{"wos":"flush-pending"}' /dev/stdout
 ```
 
+### A voice note or video has no player
+
+A card shows the caption without a player when the publisher could not publish the event's file.
+
+1. Find the warning for the event in the log of the function that rebuilt the page: `WosWebStack-LivePublisherLogs` during a trip and for events outside a trip, `WosWebStack-PublisherLogs` after a publish from the phone. `just publish` prints its warnings in the terminal.
+
+   ```bash
+   GROUP=$(aws logs describe-log-groups --log-group-name-prefix WosWebStack-LivePublisherLogs \
+     --query 'logGroups[0].logGroupName' --output text)
+   aws logs filter-log-events --log-group-name "$GROUP" \
+     --start-time $(( ($(date +%s) - 86400) * 1000 )) \
+     --filter-pattern '"media publish failed" "<eventId>"' \
+     --query 'events[].message' --output text
+   ```
+
+2. `err` holds the reason. The [publisher README](../services/publisher/README.md#voice-notes-and-videos) lists each reason and what to do about it.
+3. Without a warning, check that the event in `data.json` has `media`, and allow for caching: CloudFront keeps `data.json` for 30 seconds.
+
 ### Stays or live statistics are missing
 
 1. Check that the Flink application is running:
