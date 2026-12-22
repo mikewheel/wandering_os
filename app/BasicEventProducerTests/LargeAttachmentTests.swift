@@ -456,6 +456,77 @@ final class LargeAttachmentTests: XCTestCase {
         XCTAssertTrue(uploader.started.isEmpty)
     }
 
+    func testADeletedTripLeavesTheUploadsOfOtherTripsRunning() async {
+        let producer = makeProducer()
+        let deleted = fixture.trips.startTrip(named: "Kyoto")
+        let gone = video(bytes: limit + 1)
+        await producer.trySend(gone)
+        fixture.trips.startTrip(named: "Osaka")
+        let kept = video(bytes: limit + 1)
+        await producer.trySend(kept)
+        producer.uploadProgressed(eventID: kept.id, sent: 2_000_000, total: Int64(limit + 1))
+
+        fixture.trips.markDeleted(deleted.id)
+        producer.stopSending(tripID: deleted.id)
+
+        XCTAssertEqual(uploader.cancelled, [gone.id])
+        XCTAssertEqual(uploader.running, [kept.id])
+        XCTAssertEqual(kept.status, .sending)
+        XCTAssertEqual(producer.uploadProgress[kept.id], UploadProgress(sent: 2_000_000, total: Int64(limit + 1)))
+    }
+
+    func testTheUploadOfADeletedTripsEventStops() async {
+        let producer = makeProducer()
+        let trip = fixture.trips.startTrip(named: "Kyoto")
+        let clip = video(bytes: limit + 1)
+        await producer.trySend(clip)
+        XCTAssertEqual(clip.status, .sending)
+
+        fixture.trips.markDeleted(trip.id)
+        producer.stopSending(tripID: trip.id)
+        XCTAssertEqual(uploader.cancelled, [clip.id])
+        XCTAssertNil(producer.uploadProgress[clip.id])
+        XCTAssertEqual(clip.status, .pending)
+        XCTAssertFalse(producer.canCancelUpload(clip))
+
+        // The file reached S3 before the cancel did.
+        await finishUpload(of: clip, with: producer, .answered(statusCode: 200))
+        clock += RetryPolicy.maxDelay
+        await producer.resendDue()
+        await producer.send(clip)
+        XCTAssertTrue(produceRequests.isEmpty)
+        XCTAssertEqual(uploader.started.count, 1)
+        XCTAssertEqual(linkRequests.count, 1)
+    }
+
+    /// Launch marks the event failed while the system session goes on
+    /// uploading, and the trip can be reported deleted before the upload's
+    /// first progress report.
+    func testAnUploadFromBeforeARelaunchStopsWhenItsTripIsDeleted() async {
+        let trip = fixture.trips.startTrip(named: "Kyoto")
+        let clip = video(bytes: limit + 1)
+        await makeProducer().trySend(clip)
+        store.resetInterruptedSends()   // as at launch
+        XCTAssertEqual(clip.status, .failed)
+
+        let relaunched = makeProducer()
+        fixture.trips.markDeleted(trip.id)
+        relaunched.stopSending(tripID: trip.id)
+        XCTAssertEqual(uploader.cancelled, [clip.id])
+        XCTAssertTrue(uploader.running.isEmpty)
+
+        // A report the session queued before the cancel, then the cancel itself.
+        relaunched.uploadProgressed(eventID: clip.id, sent: 2_000_000, total: Int64(limit + 1))
+        await finishUpload(of: clip, with: relaunched, .cancelled)
+        XCTAssertNil(relaunched.uploadProgress[clip.id])
+        XCTAssertEqual(clip.status, .failed)
+        XCTAssertFalse(relaunched.canCancelUpload(clip))
+        clock += RetryPolicy.maxDelay
+        await relaunched.resendDue()
+        XCTAssertEqual(uploader.started.count, 1)
+        XCTAssertTrue(produceRequests.isEmpty)
+    }
+
     func testTheEventOfAFinishedUploadCannotBeCancelled() async {
         let producer = makeProducer()
         let clip = video(bytes: limit + 1)

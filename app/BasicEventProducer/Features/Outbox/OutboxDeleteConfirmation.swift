@@ -5,7 +5,8 @@ import Foundation
 /// An event can be removed from this phone, or deleted everywhere: from the
 /// phone, the published page and the AI tools. An event that was never sent
 /// exists only here, so it has one choice. A stream session can mix sent and
-/// unsent fixes, so the wording names the split.
+/// unsent fixes, so the wording names the split. The events of a trip deleted
+/// on another device can only be removed from this phone.
 struct OutboxDeleteConfirmation: Equatable {
     enum Subject: Equatable {
         case capture
@@ -13,6 +14,8 @@ struct OutboxDeleteConfirmation: Equatable {
         case tripMarker
         /// A queued edit or deletion.
         case change
+        /// Any event of a trip deleted on another device.
+        case deletedTrip
     }
 
     let subject: Subject
@@ -29,10 +32,12 @@ struct OutboxDeleteConfirmation: Equatable {
         self.sentCount = sentCount
     }
 
-    init(events: [Event]) {
+    init(events: [Event], tripDeleted: Bool = false) {
         let sent = events.filter { $0.status == .sent }.count
         let neverSent = events.filter { !$0.mayHaveReachedServer }.count
-        let subject: Subject = if !events.isEmpty, events.allSatisfy(\.type.isRevision) {
+        let subject: Subject = if tripDeleted {
+            .deletedTrip
+        } else if !events.isEmpty, events.allSatisfy(\.type.isRevision) {
             .change
         } else if events.allSatisfy(\.type.canDelete) {
             .capture
@@ -83,8 +88,12 @@ struct OutboxDeleteConfirmation: Equatable {
         if offersDeleteEverywhere {
             lines.append("“\(Self.deleteEverywhereLabel)” takes \(them) off this phone, the published page and the AI tools. The private archive keeps a copy.")
         }
-        lines.append("“\(removeLabel)” leaves \(them) on the published page"
-            + (sentCount == 0 ? " if the server received \(them)." : "."))
+        if subject == .deletedTrip {
+            lines.append("This trip was deleted on another device, and its page is gone.")
+        } else {
+            lines.append("“\(removeLabel)” leaves \(them) on the published page"
+                + (sentCount == 0 ? " if the server received \(them)." : "."))
+        }
         if subject == .tripMarker { lines.append("A trip's start and end can't be deleted from the page.") }
         if atRiskCount > 0 {
             lines.append(totalCount == 1

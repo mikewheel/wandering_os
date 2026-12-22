@@ -198,9 +198,43 @@ export function collectRevisions(all: Envelope[]): Map<string, EventRevision> {
 }
 
 /**
+ * The eventId of the question a `bot_reply` answers (`meta.replyTo`),
+ * lowercased as revisions are keyed. Undefined for every other type.
+ */
+export const questionOf = (type: CanonicalType, replyTo: unknown): string | undefined =>
+  type === 'bot_reply' && typeof replyTo === 'string' ? replyTo.toLowerCase() : undefined
+
+/**
+ * The revision to apply to an event, from its own merged revision and that of
+ * the question it answers. A `bot_reply` counts as deleted once its question
+ * has a delete revision, whether the reply arrived before the delete or after
+ * it. Edits of the question leave the reply as it is.
+ */
+export const withQuestionDelete = (
+  own: EventRevision | undefined,
+  question: EventRevision | undefined,
+): EventRevision | undefined => (question?.deleted === true ? { ...own, deleted: true } : own)
+
+/**
+ * The revision to apply to one event, read from merged revisions keyed by
+ * lowercased eventId (`collectRevisions`, `RevisionStore.list`). `replyTo` is
+ * the `meta.replyTo` of a bot reply.
+ */
+export function revisionFor(
+  revisions: ReadonlyMap<string, EventRevision>,
+  event: { eventId: string; type: CanonicalType; replyTo?: unknown },
+): EventRevision | undefined {
+  const question = questionOf(event.type, event.replyTo)
+  return withQuestionDelete(
+    revisions.get(event.eventId.toLowerCase()),
+    question === undefined ? undefined : revisions.get(question),
+  )
+}
+
+/**
  * Archived envelopes as a reader should see them: edits applied, deleted
- * events and revision records gone, and nothing left of a trip that has a
- * `trip_delete`.
+ * events, the replies to deleted questions and revision records gone, and
+ * nothing left of a trip that has a `trip_delete`.
  */
 export function applyRevisions(all: Envelope[]): Envelope[] {
   const revisions = collectRevisions(all)
@@ -208,7 +242,12 @@ export function applyRevisions(all: Envelope[]): Envelope[] {
   return all.flatMap((env) => {
     if (isRevision(env)) return []
     if (env.tripId !== null && deletedTrips.has(env.tripId)) return []
-    const revised = reviseEnvelope(env, revisions.get(env.eventId.toLowerCase()))
+    const revision = revisionFor(revisions, {
+      eventId: env.eventId,
+      type: env.type,
+      replyTo: env.meta.replyTo,
+    })
+    const revised = reviseEnvelope(env, revision)
     return revised ? [revised] : []
   })
 }

@@ -1,4 +1,4 @@
-import { geoOf, isImported, stayEndOf, type CanonicalType, type Envelope } from '@wos/shared'
+import { geoOf, isImported, questionOf, stayEndOf, type CanonicalType, type Envelope } from '@wos/shared'
 
 /** Edits and deletes change other nodes and never become one. */
 type NodeType = Exclude<CanonicalType, 'event_edit' | 'event_delete' | 'trip_delete'>
@@ -79,6 +79,10 @@ export function nodePropsFor(env: Envelope): NodeProps {
   // Workouts carry their activity kind; health metrics (heart rate, kcal…)
   // stay in meta and never become node properties (§6.1 allowlist).
   if (typeof env.meta.activityType === 'string') props.activityType = env.meta.activityType
+  // A bot reply names its question, so that a delete of the question finds the
+  // reply when no REPLIES_TO edge links them (revise.ts).
+  const replyTo = questionOf(env.type, env.meta.replyTo)
+  if (replyTo !== undefined) props.replyTo = replyTo
   // Interview replies carry the gap they asked about (§8.1) so repeat
   // invocations can discover already-asked gaps from Reply nodes.
   if (typeof env.meta.gapStart === 'string') props.gapStart = env.meta.gapStart

@@ -191,25 +191,37 @@ the owner can restore a trip by hand:
 4. Send `POST /v1/trips/<id>/publish`, which clears `visibility: hidden` and
    publishes the page.
 
-The page comes down when the live-publisher receives the `trip_delete` from
-`wos.graphed.v1`, which the graph-writer forwards after it has removed the trip
-from the graph. While AuraDB is paused or unreachable that removal fails, and
-after a few retries Lambda records the batch in the dead-letter queue
-`wos-events-dlt` and moves past it, so the `trip_delete` is not delivered again
-when the graph is back. The tombstone refuses a publish and hides the trip from
-MCP, but the trip stays in the graph, and its page, its `trips/index.json` entry
-and its atlas entry stay up. Either of these takes them down:
+The `trip_delete` stays in Kafka until the topic's retention ends. If it is
+delivered to the graph-writer again, it is already graphed: the graph-writer
+forwards it without writing the tombstone again, and the restored trip keeps
+its page.
 
-- `DELETE /v1/trips/<id>`, which needs no graph.
-- A replay that covers the `trip_delete`, once the graph is back
-  ([GETTING_STARTED.md](GETTING_STARTED.md) §18.5). It also removes the trip
-  from the graph.
+A phone that learned of the deletion from `GET /v1/trips/<id>` keeps the trip
+marked deleted after a restore
+([app/README.md](../app/README.md#a-trip-released-or-deleted-on-the-website)):
+
+- It sends none of the events it still holds for the trip, and its Outbox
+  lists them under "Trip deleted".
+- If the trip was under way on that phone, the phone ended it without sending
+  `trip_end`, so the restored trip has no end.
+
+The page comes down when the live-publisher receives the `trip_delete` from
+`wos.graphed.v1`. The graph-writer forwards it before it writes its batch,
+after writing the tombstone to the ledger again, and the takedown reads only
+the ledger, so the page, its `trips/index.json` entry and its atlas entry come
+down while AuraDB is paused or unreachable too. The removal from the graph
+fails meanwhile: after a few retries Lambda records the batch in the
+dead-letter queue `wos-events-dlt` and moves past it. The tombstone hides the
+trip from MCP, and a replay that covers the `trip_delete` removes it from the
+graph once the graph is back ([GETTING_STARTED.md](GETTING_STARTED.md) §18.5).
 
 The live-publisher clears a deleted trip from CloudFront with the caller
-reference `trip-delete-<id>`. A second delete of a restored trip reuses that
-reference, and CloudFront answers with the first invalidation instead of
-making a new one. After such a delete, invalidate the trip by hand, with the
-`DistributionId` output of `WosWebStack`:
+reference `trip-delete-<id>`. Each retry of a failed batch forwards the
+`trip_delete` again, and CloudFront answers the repeated request with the
+first invalidation. A second delete of a restored trip reuses that reference
+too, and gets the first invalidation instead of a new one. After such a
+delete, invalidate the trip by hand, with the `DistributionId` output of
+`WosWebStack`:
 
 ```bash
 aws cloudfront create-invalidation --distribution-id <DistributionId> --paths '/trips/<id>/*'

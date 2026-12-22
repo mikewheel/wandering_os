@@ -61,12 +61,15 @@ public class EventRecord implements Serializable {
      *
      * <ul>
      *   <li>{@code event_edit} and {@code event_delete}, which describe other events
+     *   <li>{@code trip_delete}, which describes the whole trip and is often sent days after it,
+     *       so that counting its capture time would release the trip's waiting events at once
      *   <li>events with neither a trip nor a device id, which Kafka spreads over all partitions, so
      *       that their order differs from run to run
      * </ul>
      */
     public boolean isActivity() {
-        return !"event_edit".equals(type) && !"event_delete".equals(type) && !UNTRIPPED.equals(key);
+        return !"event_edit".equals(type) && !"event_delete".equals(type) && !"trip_delete".equals(type)
+                && !UNTRIPPED.equals(key);
     }
 
     /**

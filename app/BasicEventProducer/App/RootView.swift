@@ -5,6 +5,7 @@ struct RootView: View {
     @Environment(EventProducer.self) private var producer
     @Environment(InboxService.self) private var inbox
     @Environment(PrivacyZoneStore.self) private var zoneStore
+    @Environment(TripStateService.self) private var tripState
     @Environment(\.scenePhase) private var scenePhase
 
     private enum Tab: Hashable { case capture, outbox, inbox, blog, settings }
@@ -51,7 +52,18 @@ struct RootView: View {
                 inbox.markVisibleRead()
             }
         }
+        // At launch too: the active trip may have been released or deleted
+        // on the website meanwhile.
+        .onChange(of: scenePhase, initial: true) { _, phase in
+            if phase == .active { Task { await tripState.checkActiveTrip() } }
+        }
         .onChange(of: settings.autoSend) { Task { await producer.resendDue() } }
+        .alert("Trip deleted", isPresented: deletionNoticeBinding,
+               presenting: tripState.unannouncedDeletions.first) { _ in
+            Button("OK", role: .cancel) {}
+        } message: { name in
+            Text("“\(name)” was deleted on another device, so this phone stopped recording it. Its events stay in the Outbox and are not sent.")
+        }
         // Overnight-camp auto-prompt on next foreground (PRD §4.6).
         .alert("Create a privacy zone?",
                isPresented: overnightPromptBinding,
@@ -66,6 +78,11 @@ struct RootView: View {
     private var overnightPromptBinding: Binding<Bool> {
         Binding(get: { zoneStore.pendingPrompt != nil },
                 set: { if !$0 { zoneStore.clearPrompt() } })
+    }
+
+    private var deletionNoticeBinding: Binding<Bool> {
+        Binding(get: { !tripState.unannouncedDeletions.isEmpty },
+                set: { if !$0 { tripState.acknowledgeDeletion() } })
     }
 
     /// Whether a scene-phase change counts as leaving the Inbox tab

@@ -134,16 +134,39 @@ struct EditEventSheet: View {
     }
 
     private var placeNote: String? {
-        if case .nowhere? = changes.place { return PlaceEdit.removalNote(inTrip: event.tripId != nil) }
-        return placeEffect?.message
+        Self.placeNote(for: changes.place, effect: placeEffect, inTrip: event.tripId != nil, tripDeleted: tripDeleted)
+    }
+
+    /// The line under the place: where the page puts an event without a
+    /// place, or what the zones do with a new one. `place` is nil while the
+    /// place is unchanged.
+    static func placeNote(for place: EventChanges.Place?, effect: PlaceEdit.ZoneEffect?,
+                          inTrip: Bool, tripDeleted: Bool) -> String? {
+        // A deleted trip has no page, so only the reasons a spot cannot be chosen remain.
+        if tripDeleted {
+            guard let effect, !effect.allowsPick else { return nil }
+            return effect.message
+        }
+        if case .nowhere? = place { return PlaceEdit.removalNote(inTrip: inTrip) }
+        return effect?.message
     }
 
     private var canSave: Bool {
         !changes.isEmpty && changes.isAllowed(for: event, timeRange: timeRange, zones: zoneStore.filter)
     }
 
+    private var tripDeleted: Bool { trips.isDeleted(event.tripId) }
+
     private var outcome: String {
-        event.mayHaveReachedServer
+        Self.outcome(mayHaveReachedServer: event.mayHaveReachedServer, tripDeleted: tripDeleted)
+    }
+
+    /// Where a saved change goes.
+    static func outcome(mayHaveReachedServer: Bool, tripDeleted: Bool) -> String {
+        if tripDeleted {
+            return "This event's trip was deleted on another device, so the change stays on this phone."
+        }
+        return mayHaveReachedServer
             ? "The published page and the AI tools will show the change. The private archive keeps the original."
             : "This event has not been sent yet. It goes out with the change."
     }

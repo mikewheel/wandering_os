@@ -3,6 +3,7 @@ import {
   createLogger,
   createMemoryRevisionStore,
   type Envelope,
+  type GraphClient,
   type KafkaRecord,
 } from '@wos/shared'
 import { createGraphWriterHandler } from '../src/handler.js'
@@ -245,6 +246,146 @@ describe('graph-writer forwards stored records to wos.graphed.v1', () => {
     await handler(event)
     expect(runs.length).toBe(writes)
     expect(batches.map((b) => b.records.length)).toEqual([1, 1])
+  })
+})
+
+describe('a trip_delete goes to the live-publisher before the graph is touched', () => {
+  const TRIP = 'test-takedown'
+  const tripDelete: Envelope = {
+    ...note(1),
+    eventId: '0197d2a6-0000-4000-8000-000000000301',
+    type: 'trip_delete',
+    tripId: TRIP,
+    createdAt: '2026-06-04T09:00:00.000Z',
+    text: null,
+  }
+  const down = () => new Error('ServiceUnavailable: no routing servers available')
+  /** A graph that refuses every call, as AuraDB does while it is paused. */
+  const unreachable = (calls: string[]): GraphClient => ({
+    read: async () => {
+      calls.push('read')
+      throw down()
+    },
+    transaction: async () => {
+      calls.push('transaction')
+      throw down()
+    },
+    close: async () => {},
+  })
+
+  it('forwards it, its tombstone stored, before any record of the batch is written, then removes the trip', async () => {
+    const { ports, runs } = makePorts()
+    const forwards: { values: string[]; writes: number; deletedAt?: string }[] = []
+    const forward = async (records: KafkaRecord[]) => {
+      const state = await ports.ledger.getTripState(TRIP)
+      forwards.push({ values: records.map((r) => r.value), writes: runs.length, deletedAt: state?.deletedAt })
+    }
+    const values = [JSON.stringify(note(1)), JSON.stringify(tripDelete), JSON.stringify(note(2))]
+    await createGraphWriterHandler({ ports, forward })(kafkaEvent(values, 'wos.events.v1'))
+    expect(forwards).toEqual([
+      { values: [values[1]], writes: 0, deletedAt: tripDelete.createdAt },
+      // the rest once written, without the trip_delete a second time
+      { values: [values[0], values[2]], writes: runs.length, deletedAt: tripDelete.createdAt },
+    ])
+    expect(runs.some((cypher) => cypher.includes('MATCH (t:Trip {tripId:$tripId}) DETACH DELETE t'))).toBe(true)
+  })
+
+  it('duplicate delivery: every retry of a batch the graph refuses forwards it again', async () => {
+    const calls: string[] = []
+    const ledger = createMemoryWriterLedger()
+    const ports: WriterPorts = {
+      graph: unreachable(calls),
+      ledger,
+      revisions: createMemoryRevisionStore(),
+      produceBotJob: async () => {},
+    }
+    const forwarded: string[][] = []
+    const handler = createGraphWriterHandler({
+      ports,
+      forward: async (records) => {
+        forwarded.push(records.map((r) => r.value))
+      },
+    })
+    // the record before it fails first
+    const batch = kafkaEvent([JSON.stringify(note(1)), JSON.stringify(tripDelete)], 'wos.events.v1')
+    for (let delivery = 0; delivery < 3; delivery += 1) {
+      await expect(handler(batch)).rejects.toThrow('ServiceUnavailable')
+    }
+    expect(forwarded.filter((values) => values.length > 0)).toEqual(
+      Array(3).fill([JSON.stringify(tripDelete)]),
+    )
+    expect(calls.length).toBeGreaterThan(0)
+    expect(ledger.trips.get(TRIP)?.deletedAt).toBe(tripDelete.createdAt)
+    expect(ledger.graphed.has(tripDelete.eventId)).toBe(false)
+  })
+
+  it('duplicate delivery of a trip_delete already graphed forwards it and leaves a restored trip restored', async () => {
+    const ledger = createMemoryWriterLedger()
+    const { ports, runs } = makePorts()
+    const { batches, forward } = recordForwards(runs)
+    const handler = createGraphWriterHandler({ ports: { ...ports, ledger }, forward })
+    const batch = kafkaEvent([JSON.stringify(tripDelete)], 'wos.events.v1')
+    await handler(batch)
+    expect(ledger.graphed.has(tripDelete.eventId)).toBe(true)
+    // the owner restores the trip by hand (docs/UNPUBLISH_PLAN.md), then Kafka delivers the old record again
+    ledger.trips.set(TRIP, { tripId: TRIP })
+    await handler(batch)
+    expect(ledger.trips.get(TRIP)?.deletedAt).toBeUndefined()
+    expect(batches.map((b) => b.records.map((r) => r.value))).toEqual([
+      [JSON.stringify(tripDelete)],
+      [],
+      [JSON.stringify(tripDelete)],
+      [],
+    ])
+  })
+
+  it('forwards nothing while the tombstone cannot be stored, so the retry starts over', async () => {
+    const { ports, runs } = makePorts()
+    const { batches, forward } = recordForwards(runs)
+    const throttled: WriterPorts = {
+      ...ports,
+      ledger: {
+        ...ports.ledger,
+        recordTripDeleted: async () => {
+          throw new Error('throttled')
+        },
+      },
+    }
+    await expect(
+      createGraphWriterHandler({ ports: throttled, forward })(
+        kafkaEvent([JSON.stringify(tripDelete)], 'wos.events.v1'),
+      ),
+    ).rejects.toThrow('throttled')
+    expect(batches).toEqual([])
+    expect(runs).toEqual([])
+  })
+
+  it('passes over a record it cannot read, which the write then throws on', async () => {
+    const { ports, runs } = makePorts()
+    const { batches, forward } = recordForwards(runs)
+    await expect(
+      createGraphWriterHandler({ ports, forward })(
+        kafkaEvent(['not json', '{"schema":9}', JSON.stringify(tripDelete)], 'wos.events.v1'),
+      ),
+    ).rejects.toThrow()
+    expect(batches.map((b) => b.records.map((r) => r.value))).toEqual([[JSON.stringify(tripDelete)], []])
+  })
+
+  it('logs trip_delete forwarded with the record fields', async () => {
+    const { ports } = makePorts()
+    const lines: Record<string, unknown>[] = []
+    const log = createLogger('graph-writer', (line) => lines.push(JSON.parse(line) as Record<string, unknown>))
+    await createGraphWriterHandler({ ports, forward: async () => {}, log })(
+      kafkaEvent([JSON.stringify(tripDelete)], 'wos.events.v1'),
+    )
+    expect(lines.map((line) => line.msg)).toEqual(['batch', 'trip_delete forwarded', 'processed'])
+    expect(lines[1]).toMatchObject({
+      eventId: tripDelete.eventId,
+      type: 'trip_delete',
+      tripId: TRIP,
+      topic: 'wos.events.v1',
+      offset: 0,
+    })
   })
 })
 

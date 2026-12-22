@@ -1,4 +1,5 @@
 import {
+  botReplyIdFor,
   canClearPlace,
   canDelete,
   canEditText,
@@ -47,7 +48,8 @@ interface ChainEnd {
 /**
  * Apply an event_edit or event_delete to the node it names. The merged
  * revision is already in the revision store, so a target that arrives later
- * picks it up there and a missing target needs nothing here.
+ * picks it up there and a missing target needs nothing here. A delete also
+ * removes the bot replies to the target.
  */
 export async function applyRevision(
   env: Envelope,
@@ -55,11 +57,57 @@ export async function applyRevision(
   revision: EventRevision,
   ports: WriterPorts,
 ): Promise<void> {
-  if (revision.deleted && (await deleteTarget(env.tripId, targetEventId, revision, ports))) return
+  if (revision.deleted) {
+    await deleteReplies(env.tripId, targetEventId, ports)
+    if (await deleteTarget(env.tripId, targetEventId, revision, ports)) return
+  }
   if (revision.text !== undefined) {
     await editTarget(env.tripId, targetEventId, revision.text, ports)
   }
   if (isMove(revision)) await moveTarget(env.tripId, targetEventId, revision, ports)
+}
+
+/**
+ * Remove the bot replies to a deleted question (shared/src/revisions.ts), each
+ * as a delete of its own, and log them as `replies removed`. A reply is found
+ * by the question its node names in `replyTo`, by its `REPLIES_TO` edge, or by
+ * its eventId, which the responder derives from the question's
+ * (`botReplyIdFor`). Older versions stored replies without `replyTo`, so the
+ * id finds the ones without an edge: an untripped reply, and a reply whose
+ * question an older version deleted. The replies go before the question: a
+ * crash in between leaves the question and the remaining replies to the
+ * redelivery.
+ */
+async function deleteReplies(
+  tripId: string | null,
+  questionId: string,
+  ports: WriterPorts,
+): Promise<void> {
+  const rows = await ports.graph.read(
+    `MATCH (r:Reply) WHERE r.replyTo = $questionId OR r.eventId = $replyId
+     RETURN r.eventId AS eventId
+     UNION
+     MATCH (r:Reply)-[:REPLIES_TO]->(:Event {eventId:$questionId})
+     RETURN r.eventId AS eventId`,
+    { questionId, replyId: botReplyIdFor(questionId) },
+  )
+  const replyIds = rows.map((row) => row.eventId as string).sort()
+  if (replyIds.length === 0) return
+  for (const replyId of replyIds) await removeEvent(tripId, replyId, ports)
+  ports.log?.info('replies removed', { tripId, eventId: questionId, replyIds })
+}
+
+/**
+ * Remove an event's node as its delete would, whether or not the node is in
+ * the graph: the spines are rejoined, its anchors move and the trip's pointers
+ * are recomputed. Used for a bot reply whose question has a delete.
+ */
+export async function removeEvent(
+  tripId: string | null,
+  eventId: string,
+  ports: WriterPorts,
+): Promise<void> {
+  await deleteTarget(tripId, eventId, { deleted: true }, ports)
 }
 
 /** Whether the merged revision gives its target a new time or place. */
