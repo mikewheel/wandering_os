@@ -20,8 +20,8 @@ final class WorkoutImportPlanTests: XCTestCase {
                       activeSeconds: 1_800, sourceProductType: device)
     }
 
-    private func plan(_ sample: WorkoutSample, since: Date? = nil) -> WorkoutImportPlan {
-        WorkoutImportPlan(sample, since: since ?? self.since, trips: trips,
+    private func plan(_ sample: WorkoutSample, since: Date? = nil, off: [DateInterval] = []) -> WorkoutImportPlan {
+        WorkoutImportPlan(sample, since: since ?? self.since, offPeriods: off, trips: trips,
                           isStored: { [stored] in stored.contains($0) })
     }
 
@@ -73,5 +73,14 @@ final class WorkoutImportPlanTests: XCTestCase {
         trips.startTrip(named: "Kyoto", at: date(10_000))
         XCTAssertEqual(plan(workout(at: 12_000), since: date(13_000)), .skip(.beforeImportStart))
         XCTAssertNotEqual(plan(workout(at: 13_000), since: date(13_000)), .skip(.beforeImportStart))
+    }
+
+    func testAWorkoutThatStartedWhileTheImportWasOffIsSkipped() {
+        let trip = trips.startTrip(named: "Kyoto", at: date(10_000))
+        let off = [DateInterval(start: date(12_000), end: date(13_000))]
+        XCTAssertEqual(plan(workout(at: 11_999), off: off), .add(to: trip))
+        XCTAssertEqual(plan(workout(at: 12_000), off: off), .skip(.whileImportOff))
+        XCTAssertEqual(plan(workout(at: 12_999), off: off), .skip(.whileImportOff))
+        XCTAssertEqual(plan(workout(at: 13_000), off: off), .add(to: trip), "on again from that moment")
     }
 }

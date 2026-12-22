@@ -18,20 +18,27 @@ enum WorkoutImportPlan: Equatable {
         case notFromWatch
         /// It started before the import was switched on.
         case beforeImportStart
+        /// It started while the import was switched off during a trip.
+        case whileImportOff
         /// Its event is on the phone already.
         case alreadyStored
         /// It started outside every trip.
         case outsideTrip
     }
 
-    /// `since` is when the import was switched on, and `isStored` says
-    /// whether an event id is on the phone.
+    /// `since` is when the import was switched on, `offPeriods` are the
+    /// stretches it was switched off since, each from the moment it went
+    /// off to the moment it came back on, and `isStored` says whether an
+    /// event id is on the phone.
     @MainActor
-    init(_ sample: WorkoutSample, since: Date, trips: TripManager, isStored: (UUID) -> Bool) {
+    init(_ sample: WorkoutSample, since: Date, offPeriods: [DateInterval], trips: TripManager,
+         isStored: (UUID) -> Bool) {
         if !sample.isFromWatch {
             self = .skip(.notFromWatch)
         } else if sample.start < since {
             self = .skip(.beforeImportStart)
+        } else if offPeriods.contains(where: { $0.start <= sample.start && sample.start < $0.end }) {
+            self = .skip(.whileImportOff)
         } else if isStored(WorkoutIdentity.eventId(forWorkout: sample.uuid)) {
             self = .skip(.alreadyStored)
         } else if let trip = trips.trip(on: sample.start) {

@@ -8,8 +8,10 @@ import Observation
 ///
 /// - The switch is off until the owner turns it on, which asks for access to
 ///   Health and sets the start of the import: the active trip's start, or
-///   that moment outside a trip and when the switch went off during the same
-///   trip. Workouts that started earlier are left alone.
+///   that moment outside a trip. Workouts that started earlier are left
+///   alone. Turned back on during the trip it was turned off in, the import
+///   keeps its start and leaves out the workouts that started while it was
+///   off.
 /// - Each import reads only what Health gained since the last read, by an
 ///   anchor kept in `UserDefaults` and saved after the new events.
 /// - `WorkoutImportPlan` decides each workout's trip. Workouts outside every
@@ -77,6 +79,7 @@ final class WorkoutImporter {
             source.stopObserving()
             updateBacklog { $0.removeAll() }
             defaults.set(trips.activeTrip?.id.uuidString, forKey: Key.offDuringTrip)
+            defaults.set(now(), forKey: Key.offAt)
             return
         }
         guard !settings.importWorkouts, !isRequestingAccess else { return }
@@ -85,7 +88,7 @@ final class WorkoutImporter {
             return
         }
         guard await requestAccess(includingRoutes: settings.importWorkoutRoutes) else { return }
-        defaults.set(importStart, forKey: Key.since)
+        setImportStart()
         settings.importWorkouts = true
         startObserving()
         // The routes switch shows only once this one is on, so the workouts
@@ -195,8 +198,9 @@ final class WorkoutImporter {
         // Ids, as the owner can delete a workout during the route reads.
         var added: [UUID] = []
         var outdoor: [(sample: WorkoutSample, tripId: UUID)] = []
+        let offPeriods = self.offPeriods
         for sample in batch.samples.sorted(by: { $0.start < $1.start }) {
-            let plan = WorkoutImportPlan(sample, since: since, trips: trips,
+            let plan = WorkoutImportPlan(sample, since: since, offPeriods: offPeriods, trips: trips,
                                          isStored: { [store] in store.event(withId: $0) != nil })
             switch plan {
             case .add(let trip):
@@ -225,14 +229,22 @@ final class WorkoutImporter {
         return Stored(workoutIds: added, hasFixes: !fixes.isEmpty)
     }
 
-    /// Where an import turned on now starts: the active trip's start, so the
-    /// workouts recorded earlier in the trip join it, unless the switch went
-    /// off during this trip, which leaves out what was recorded while it was
-    /// off. Outside a trip, now.
-    private var importStart: Date {
-        guard let trip = trips.activeTrip, defaults.string(forKey: Key.offDuringTrip) != trip.id.uuidString
-        else { return now() }
-        return trip.startedAt
+    /// Sets what an import turned on now covers. Turned back on during the
+    /// trip it was turned off in, the import keeps its start and adds the
+    /// time it was off to `offPeriods`. Otherwise it starts at the active
+    /// trip's start, so the workouts recorded earlier in the trip join it, or
+    /// outside a trip at this moment.
+    private func setImportStart() {
+        let offAt = defaults.object(forKey: Key.offAt) as? Date
+        let offDuringTrip = defaults.string(forKey: Key.offDuringTrip)
+        defaults.removeObject(forKey: Key.offAt)
+        defaults.removeObject(forKey: Key.offDuringTrip)
+        if let trip = trips.activeTrip, let offAt, offDuringTrip == trip.id.uuidString {
+            offPeriods.append(DateInterval(start: offAt, end: max(offAt, now())))
+        } else {
+            defaults.set(trips.activeTrip?.startedAt ?? now(), forKey: Key.since)
+            offPeriods = []
+        }
     }
 
     /// The start of the import. Set when the switch is turned on; a phone
@@ -242,6 +254,23 @@ final class WorkoutImporter {
         let start = now()
         defaults.set(start, forKey: Key.since)
         return start
+    }
+
+    /// The stretches since the start of the import in which the switch was
+    /// off, each from the moment it went off to the moment it came back on.
+    /// Workouts that started in one are left alone.
+    private var offPeriods: [DateInterval] {
+        get {
+            guard let data = defaults.data(forKey: Key.offPeriods) else { return [] }
+            return (try? JSONDecoder().decode([DateInterval].self, from: data)) ?? []
+        }
+        set {
+            guard !newValue.isEmpty, let data = try? JSONEncoder().encode(newValue) else {
+                defaults.removeObject(forKey: Key.offPeriods)
+                return
+            }
+            defaults.set(data, forKey: Key.offPeriods)
+        }
     }
 
     private func save(_ sample: WorkoutSample, in trip: TripRecord) -> Event {
@@ -346,8 +375,11 @@ final class WorkoutImporter {
     private enum Key {
         static let since = "workouts.since"
         static let anchor = "workouts.anchor"
-        /// The trip during which the switch was last turned off.
+        /// The trip during which the switch was turned off, until it is turned back on.
         static let offDuringTrip = "workouts.offDuringTrip"
+        /// When the switch was turned off, until it is turned back on.
+        static let offAt = "workouts.offAt"
+        static let offPeriods = "workouts.offPeriods"
     }
 }
 
@@ -384,6 +416,7 @@ struct WorkoutImportResult: Equatable {
         switch reason {
         case .notFromWatch: return "not from an Apple Watch"
         case .beforeImportStart: return "from before the import was on"
+        case .whileImportOff: return "recorded while the import was off"
         case .alreadyStored: return "already added"
         case .outsideTrip: return "outside a trip"
         }

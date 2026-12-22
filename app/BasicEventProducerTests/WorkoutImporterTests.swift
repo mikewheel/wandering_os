@@ -188,7 +188,8 @@ final class WorkoutImporterTests: XCTestCase {
     }
 
     func testWorkoutsRecordedWhileTheImportWasOffDuringATripStayOnThePhone() async {
-        trips.startTrip(named: "Kyoto", at: now.addingTimeInterval(-7_200))
+        let tripStart = now.addingTimeInterval(-7_200)
+        trips.startTrip(named: "Kyoto", at: tripStart)
         await importer.setEnabled(true)
         await importer.setEnabled(false)
         now += 3_600
@@ -198,9 +199,50 @@ final class WorkoutImporterTests: XCTestCase {
         queue([whileOff])
         await importer.setEnabled(true)
 
-        XCTAssertEqual(source.reads.last?.since, now, "from the moment it went back on")
+        XCTAssertEqual(source.reads.last?.since, tripStart, "the import keeps its start")
         XCTAssertTrue(workoutEvents.isEmpty)
-        XCTAssertEqual(importer.lastSummary, "No new workouts · 1 from before the import was on")
+        XCTAssertEqual(importer.lastSummary, "No new workouts · 1 recorded while the import was off")
+    }
+
+    func testAWorkoutRecordedBeforeTheImportWentOffIsAddedWhenTheWatchSyncsItLater() async {
+        trips.startTrip(named: "Kyoto", at: now.addingTimeInterval(-7_200))
+        await importer.setEnabled(true)
+        now += 3_000
+        // Recorded while the import was on, and not yet on the phone.
+        let run = workout(startingAgo: 2_700)
+        await importer.importNew()
+        await importer.setEnabled(false)
+        now += 60
+        await importer.setEnabled(true)
+
+        now += 300
+        queue([run])
+        await importer.importNew()
+
+        XCTAssertEqual(workoutEvents.map(\.id), [WorkoutIdentity.eventId(forWorkout: run.uuid)])
+    }
+
+    func testEachStretchTheImportWasOffDuringATripIsLeftOut() async {
+        trips.startTrip(named: "Kyoto", at: now.addingTimeInterval(-7_200))
+        await importer.setEnabled(true)
+        now += 600
+        await importer.setEnabled(false)
+        now += 600
+        let firstOff = workout(startingAgo: 300)
+        await importer.setEnabled(true)
+        now += 600
+        let between = workout(startingAgo: 300)
+        await importer.setEnabled(false)
+        now += 600
+        let secondOff = workout(startingAgo: 300)
+        await importer.setEnabled(true)
+
+        // The watch syncs all three at once.
+        queue([firstOff, between, secondOff])
+        await importer.importNew()
+
+        XCTAssertEqual(workoutEvents.map(\.id), [WorkoutIdentity.eventId(forWorkout: between.uuid)])
+        XCTAssertEqual(importer.lastSummary, "Added 1 workout · 2 recorded while the import was off")
     }
 
     func testTurningTheImportBackOnInALaterTripReadsFromThatTripsStart() async {

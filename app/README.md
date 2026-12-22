@@ -291,8 +291,8 @@ that fails to answer three times.
 
 | Step | Rule | Type |
 | --- | --- | --- |
-| Read | Workouts Health gained since the last read that started after the import's start: the active trip's start when the switch went on, or that moment outside a trip and when the switch went off earlier in the same trip | `HealthKitWorkoutSource` |
-| Keep | Saved by an Apple Watch, started inside a trip, and not on the phone yet. Other workouts are not stored | `WorkoutImportPlan` |
+| Read | Workouts Health gained since the last read that started after the import's start: the active trip's start when the switch went on, or that moment outside a trip. Turned back on during the trip it was turned off in, the import keeps its start | `HealthKitWorkoutSource` |
+| Keep | Saved by an Apple Watch, started inside a trip but not while the switch was off in it, and not on the phone yet. Other workouts are not stored | `WorkoutImportPlan` |
 | Event | Id derived from the workout's HealthKit UUID, created at its start, text such as "Ride · 55 min · 18.4 km", `meta` with `activityType`, `durationMin`, `distanceM`, `endedAt`, `indoor` and `source`. No coordinates and no device block | `WorkoutIdentity`, `WorkoutEnvelope` |
 | Route | Read for an outdoor workout added while routes are on, or by the import that turns the workout switch on. Read once, when the watch has saved it: each import looks for it until 24 hours after the workout was added, and the first import after that looks once more | `WorkoutRouteBacklog` |
 | Route points | Kept inside the workout's trip, outside its pauses, where the privacy zones would keep a fix the phone took, more than 60 s from the phone's own fixes, removed ones included, and at least 50 m apart, up to 300 per route | `WorkoutRoutePlan` |
@@ -330,8 +330,8 @@ During a trip started with Publish while live off, the Blog tab opens the home p
 release through `POST /v1/trips/{tripId}/publish`, so the tab stays on the home page until the trip ends.
 
 Events live in SwiftData. Attachments are files in `Application Support/Blobs`, and the latest 500 bot replies are in
-`Application Support/inbox.json`. Settings, trips, zones, the workout import's start, anchor and routes still to come, and the stretches of the
-phone's track whose fixes were removed are in `UserDefaults`.
+`Application Support/inbox.json`. Settings, trips, zones, the workout import's start, the times it was off, its anchor and routes still to
+come, and the stretches of the phone's track whose fixes were removed are in `UserDefaults`.
 
 When you add a property to `Event`, make it optional or give it a default, so existing stores still open. `EventType` raw values are stored with
 each event and must stay the same.
