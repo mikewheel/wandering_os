@@ -784,6 +784,21 @@ final class WorkoutImporterTests: XCTestCase {
                        "more than 60 s after the deleted stretch")
     }
 
+    func testAWorkoutDeletedWhileItsRouteIsReadLeavesNothingToSend() async {
+        trips.startTrip(named: "Kyoto", at: now.addingTimeInterval(-7_200))
+        await importWithRoutes([])
+        let run = workout(startingAgo: 3_600)
+        queue([run])
+        source.routes[run.uuid] = route(of: run)
+        source.duringRouteRead = { [unowned self] in store.deleteEverywhere(workoutEvents) }
+
+        await importer.importNew()
+
+        XCTAssertEqual(source.routeReads, [run.uuid])
+        XCTAssertTrue(fixture.allEvents.isEmpty, "no workout and no route fixes")
+        XCTAssertTrue(requests.isEmpty)
+    }
+
     func testRoutePointsWithinAMinuteOfThePhonesOwnFixesAreDropped() async {
         trips.startTrip(named: "Kyoto", at: now.addingTimeInterval(-7_200))
         let run = workout(startingAgo: 3_600)
