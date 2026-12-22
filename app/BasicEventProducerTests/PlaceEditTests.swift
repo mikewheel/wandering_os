@@ -92,6 +92,17 @@ final class PlaceEditTests: XCTestCase {
                                           filter: ZoneFilter(zones: [hotel], unconfirmed: []))
         XCTAssertTrue(effect.allowsPick)
     }
+
+    // MARK: Removing a place
+
+    /// A trip page places an event at the fix nearest in time. Outside a trip
+    /// there are no fixes to borrow from.
+    func testARemovedPlaceIsBorrowedOnlyInsideATrip() {
+        XCTAssertEqual(PlaceEdit.removalNote(inTrip: true),
+                       "Without a place of its own, the page puts it at the nearest position recorded within 15 minutes, if there is one.")
+        XCTAssertEqual(PlaceEdit.removalNote(inTrip: false),
+                       "This event is not part of a trip, so the page shows it without a place.")
+    }
 }
 
 /// Where the place picker starts for an event without a place.

@@ -134,9 +134,7 @@ struct EditEventSheet: View {
     }
 
     private var placeNote: String? {
-        if case .nowhere? = changes.place {
-            return "Without a place of its own, the page puts it at the nearest position recorded within 15 minutes, if there is one."
-        }
+        if case .nowhere? = changes.place { return PlaceEdit.removalNote(inTrip: event.tripId != nil) }
         return placeEffect?.message
     }
 

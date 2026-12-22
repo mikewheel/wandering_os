@@ -147,8 +147,8 @@ The edit sheet ([EditEventSheet.swift](BasicEventProducer/Features/Outbox/EditEv
 - The picker and `EventStore.revise` follow the capture rule for privacy zones (`CaptureLocationPolicy.mayAttach`). A spot inside a zone
   without a decoy, or with a decoy the server may not have yet, cannot be used. A spot inside a zone with a decoy can, and the published page
   shows the decoy.
-- An event without a place of its own appears on the published page at the position recorded nearest to its time, if one is within 15
-  minutes.
+- Without a place of its own, an event in a trip appears on the trip page at the position recorded nearest to its time, if one is within 15
+  minutes. An event outside a trip appears without a place.
 - The server checks the same rules and refuses a time more than 5 minutes ahead of its clock. A refused edit stays under "Edits and
   deletions" with the server's reason as its last error, and the copy on the phone keeps the change.
 

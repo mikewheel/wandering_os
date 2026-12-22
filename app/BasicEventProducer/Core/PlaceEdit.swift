@@ -28,6 +28,16 @@ enum PlaceEdit {
         return .at(latitude: point.lat, longitude: point.lon)
     }
 
+    /// The note under the place when an edit removes it. A trip page puts an
+    /// event without a place of its own at the fix nearest in time within 15
+    /// minutes (graph-writer anchors.ts). Outside a trip there are no fixes
+    /// to borrow from.
+    static func removalNote(inTrip: Bool) -> String {
+        inTrip
+            ? "Without a place of its own, the page puts it at the nearest position recorded within 15 minutes, if there is one."
+            : "This event is not part of a trip, so the page shows it without a place."
+    }
+
     /// "37.79972, -122.39765"
     static func shown(latitude: Double, longitude: Double) -> String {
         String(format: "%.5f, %.5f", latitude, longitude)
