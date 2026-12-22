@@ -211,24 +211,26 @@ Run these in `web/`.
 |---|---|
 | `npm run dev` | Development server with live reload |
 | `npm test` | Unit tests (Vitest with jsdom) |
-| `npm run test:e2e` | Browser tests (Playwright). Builds the site and serves it on port 4173, or on the port in `WOS_E2E_PORT`. Run `npx playwright install chromium` once first. |
+| `npm run test:e2e` | Browser tests (Playwright) in Chromium and WebKit. Builds the site and serves it on port 4173, or on the port in `WOS_E2E_PORT`. Run `npx playwright install chromium webkit` once first. |
 | `npm run build` | Type-checks and writes the site to `dist/` |
 | `npm run preview` | Serves `dist/` |
+
+Each spec runs in Chromium and in WebKit, the engine of Safari and of the iPhone app's Blog tab. `playwright.config.ts` leaves two out of WebKit: `harness.spec.ts`, which tests Chromium's switches, and `owner-edit.spec.ts`, whose mock API reads the multipart body that Playwright's WebKit does not hand to a route.
 
 Browser test specs import `test` and `expect` from [e2e/harness.ts](e2e/harness.ts). Its `test` fails a test whose page:
 
 - opens a native `alert`, `confirm` or `prompt`
 - sends a request to the production site or its API. The preview serves a production build, whose owner mode sends to the production API unless `?api=` names another base, so a spec that uses owner mode opens the page with `?api=/mock-api` and answers that path with `page.route`.
-- breaks the [Content-Security-Policy](#content-security-policy). `watchContentSecurityPolicy` records each `securitypolicyviolation` event of a page and each console message that names the policy. In a worker it listens from a moment after the worker starts.
+- breaks the [Content-Security-Policy](#content-security-policy). `watchContentSecurityPolicy` records each `securitypolicyviolation` event of a page and each console message that names the policy. In a worker it listens from a moment after the worker starts; WebKit also logs a violation that comes earlier.
 
 A request to production also fails before it leaves the browser:
 
 - `guardProduction` in the harness aborts it with a route on the test's context. A spec's own `page.route` runs first, and one that calls `route.continue()` passes the request on.
-- Chromium resolves neither the production site nor any host under it: `playwright.config.ts` launches it with `UNRESOLVED_PRODUCTION`, a `--host-resolver-rules` switch from `e2e/harness.ts`. A request that a spec's route passes on fails there.
+- Chromium resolves neither the production site nor any host under it: `playwright.config.ts` launches it with `UNRESOLVED_PRODUCTION`, a `--host-resolver-rules` switch from `e2e/harness.ts`. A request that a spec's route passes on fails there. WebKit has no such switch, so there the route alone stops it.
 
 A route handler that calls `route.fetch()` sends the request again from Node, outside both; the harness still fails the test.
 
-[e2e/harness.spec.ts](e2e/harness.spec.ts) checks the dialog and production rules, the abort and the resolver rules. It also checks that every file Playwright runs, in subfolders of `e2e/` too, takes `test` from the harness, using Playwright's own file pattern, `TEST_FILES` in `playwright.config.ts`. [e2e/csp.spec.ts](e2e/csp.spec.ts) checks the policy rule, in a page and in a worker.
+[e2e/harness.spec.ts](e2e/harness.spec.ts) checks the dialog and production rules, the abort and the resolver rules. It also checks that every file Playwright runs, in subfolders of `e2e/` too, takes `test` from the harness, using Playwright's own file pattern, `TEST_FILES` in `playwright.config.ts`. [e2e/csp.spec.ts](e2e/csp.spec.ts) checks the policy rule, in a page and in a worker, in both browsers.
 
 ## Deploy
 

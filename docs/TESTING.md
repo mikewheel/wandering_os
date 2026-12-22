@@ -11,7 +11,7 @@ From the repo root, after `npm ci`:
 | All TypeScript | `npm test --workspaces --if-present` | Docker and exiftool for full coverage |
 | One workspace | `npm test --workspace services/<name>` (or `infra`, `tools`, `web`) | See [Optional tools](#optional-tools) |
 | Type check | `npm run typecheck` | |
-| Viewer end to end | `npm run test:e2e --workspace web` | Chromium: `cd web && npx playwright install --with-deps chromium`. Port 4173, or the port in `WOS_E2E_PORT` |
+| Viewer end to end | `npm run test:e2e --workspace web` | Chromium and WebKit: `cd web && npx playwright install --with-deps chromium webkit`. Port 4173, or the port in `WOS_E2E_PORT` |
 | Flink | `flink/gradlew -p flink test` | Java 17 |
 | iOS app | See below | Xcode with the iOS 26 SDK |
 
@@ -139,7 +139,7 @@ The TypeScript suites sign links offline and mock S3, and the app's suite uses a
 | `infra/test/bundling.test.ts` | Deploys from a Mac ship Linux image libraries |
 | `infra/test/bot-stack.test.ts` | The responder's Anthropic IDs and identity-token policy, the role's logical ID that the federation rule depends on, and the bundled STS client |
 | `web` unit tests | Map, timeline and media staying in step, live updates, voice note and video players, owner mode, dialog focus, the owner's edit and delete rules against `services/shared`, owner changes shown before the public page has them |
-| `web/e2e` | Homepage, trip viewer, maps, voice note and video players, and owner mode in Chromium, against `web/public/fixtures` served with the site's security headers: edits, deletes and inserts with a mocked API, and the page catching up with a `data.json` the test publishes. A native `alert`, `confirm` or `prompt` fails the test that opened it, and so do a request to the production site or its API, which the test browser cannot reach, and a Content-Security-Policy violation. |
+| `web/e2e` | Homepage, trip viewer, maps, voice note and video players, and owner mode in Chromium and WebKit, against `web/public/fixtures` served with the site's security headers: edits, deletes and inserts with a mocked API, and the page catching up with a `data.json` the test publishes. A native `alert`, `confirm` or `prompt` fails the test that opened it, and so do a request to the production site or its API, which Chromium cannot reach, and a Content-Security-Policy violation. |
 | `flink` | Stay detection and live statistics in an in-process Flink cluster, without Docker |
 | `app/BasicEventProducerTests` | Upload format, batching, uploads by link, video preparation, trips, zones, settings. [app/README.md](../app/README.md) lists the files. |
 

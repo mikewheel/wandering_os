@@ -138,7 +138,9 @@ test('a hidden trip: a visitor sees the failure and the gear, and no Re-publish'
 
 test('a hidden trip: an owner pastes the token in the gear and re-publishes, all by keyboard', async ({
   page,
+  browserName,
 }) => {
+  test.skip(browserName === 'webkit', "WebKit's Tab key skips buttons, as Safari's does by default")
   await hiddenTrip(page)
   const calls = await mockApi(page)
   await page.goto(`${TRIP_PAGE}&api=/mock-api`)
