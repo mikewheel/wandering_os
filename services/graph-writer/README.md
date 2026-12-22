@@ -103,7 +103,7 @@ A `trip_delete` removes its whole trip ([services/shared](../shared/README.md#de
 
 The `:Trip` node goes last. A crash part way then leaves each remaining event attached to its trip, where the trip's tombstone hides it, and the redelivery removes the rest. An event without its trip would read as an untripped capture to the publishers and MCP.
 
-The `trip_delete` is forwarded to the live-publisher, which takes the page down, only after these steps. While the graph is unreachable the record keeps failing and the trip's page stays up; `DELETE /v1/trips/<id>` takes it down without the graph.
+The `trip_delete` is forwarded to the live-publisher, which takes the page down, only after these steps. While the graph is unreachable the record is retried and then goes to the dead-letter queue, so the trip stays in the graph and its page stays up. `DELETE /v1/trips/<id>` takes the page down without the graph, and once the graph is back a replay that covers the `trip_delete` ([GETTING_STARTED.md](../../docs/GETTING_STARTED.md) §18.5) removes the trip and its page.
 
 Every event of a deleted trip handled afterwards, edits, deletes and stays included, is marked graphed and returns `ignored`. The writer reads the trip's ledger row once per event of a trip, strongly consistent, and checks `deletedAt` before anything else. A stay arrives through the other trigger and can be stored while the trip is removed, which brings the `:Trip` node back. After its write commits, the stay reads the row again; on a tombstone it removes itself and the trip and returns `ignored`. A stay that finds the tombstone on its first read runs the same removal, since an earlier delivery of it may have been stored and stopped before the removal finished.
 

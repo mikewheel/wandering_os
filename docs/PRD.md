@@ -883,7 +883,7 @@ CloudFront invalidations: trip takedown (§5.6 `DELETE /v1/trips/{tripId}`) issu
 2. Raise live-publisher debounce 45 s → 5 min (cuts page regeneration and Confluent re-reads). Scheduled rebuilds of pending pages wait for the same window.
 3. Flip MCP attachment links to CloudFront signed URLs (zeroes S3 DTO).
 4. Rate-limit friend tokens at the MCP λ (env var, e.g. 60 req/hr/token).
-5. Pause the Aura instance — **the published pages keep serving**, because data.json is static and publishing never requires the graph to be up (§9.2). MCP, owner-mode inserts and the takedown of a trip deleted meanwhile pause with it: the live-publisher acts on a `trip_delete` after the graph-writer has removed the trip, so until the graph is back `DELETE /v1/trips/{tripId}` (§5.6) takes such a trip's page down.
+5. Pause the Aura instance — **the published pages keep serving**, because data.json is static and publishing never requires the graph to be up (§9.2). MCP and owner-mode inserts pause with it. Events that arrive meanwhile go to the DLT after the graph-writer's retries, and a replay after the resume adds them (GETTING_STARTED §18.5). A trip deleted meanwhile keeps its page until that replay or `DELETE /v1/trips/{tripId}` (§5.6), because the live-publisher acts on a `trip_delete` only after the graph-writer has removed the trip.
 6. Nuclear (never needed for a blog): CloudFront behavior swap to a static "back soon" page.
 
 ### 16.8 Security

@@ -182,10 +182,17 @@ the owner can restore a trip by hand:
 
 The page comes down when the live-publisher receives the `trip_delete` from
 `wos.graphed.v1`, which the graph-writer forwards after it has removed the trip
-from the graph. While AuraDB is paused or unreachable, the tombstone already
-refuses a publish, but the page, its `trips/index.json` entry and its atlas
-entry stay up until the graph is back. `DELETE /v1/trips/<id>` needs no graph
-and takes them down meanwhile.
+from the graph. While AuraDB is paused or unreachable that removal fails, and
+after a few retries Lambda records the batch in the dead-letter queue
+`wos-events-dlt` and moves past it, so the `trip_delete` is not delivered again
+when the graph is back. The tombstone refuses a publish and hides the trip from
+MCP, but the trip stays in the graph, and its page, its `trips/index.json` entry
+and its atlas entry stay up. Either of these takes them down:
+
+- `DELETE /v1/trips/<id>`, which needs no graph.
+- A replay that covers the `trip_delete`, once the graph is back
+  ([GETTING_STARTED.md](GETTING_STARTED.md) §18.5). It also removes the trip
+  from the graph.
 
 The live-publisher clears a deleted trip from CloudFront with the caller
 reference `trip-delete-<id>`. A second delete of a restored trip reuses that
