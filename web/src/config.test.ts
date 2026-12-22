@@ -17,6 +17,9 @@ function* combinations(pieces: string[], length: number): Generator<string> {
   }
 }
 
+/** A trip id as the iPhone app writes one: a lowercased UUID. */
+const TRIP_ID = '6f1c2b8e-3d4a-4f5b-9c7d-2e1f0a9b8c7d'
+
 describe('sanitizeTripPath', () => {
   it('defaults to the archived fixture', () => {
     expect(sanitizeTripPath(null)).toBe(DEFAULT_TRIP)
@@ -26,12 +29,80 @@ describe('sanitizeTripPath', () => {
   it('accepts relative trip paths and trims slashes', () => {
     expect(sanitizeTripPath('fixtures/sf-live')).toBe('fixtures/sf-live')
     expect(sanitizeTripPath('/trips/iceland/')).toBe('trips/iceland')
+    // The value the iPhone app's Blog tab sends in ?trip=.
+    expect(sanitizeTripPath(`trips/${TRIP_ID}`)).toBe(`trips/${TRIP_ID}`)
   })
 
   it('rejects traversal and absolute URLs', () => {
     expect(sanitizeTripPath('../../etc')).toBe(DEFAULT_TRIP)
     expect(sanitizeTripPath('https://evil.example/x')).toBe(DEFAULT_TRIP)
     expect(sanitizeTripPath('//evil.example/x')).toBe(DEFAULT_TRIP)
+  })
+
+  it('refuses a backslash, a control character or an escaped separator anywhere in the path', () => {
+    for (const value of [
+      // The URL parser reads `\` as `/` and drops tabs and line breaks, so
+      // `/${value}/data.json` names the host evil.example.
+      '\\evil.example',
+      '/\\evil.example',
+      '\\\\evil.example',
+      '/\\/evil.example',
+      '/\t/evil.example',
+      '/\r/evil.example',
+      '/\n/evil.example',
+      'trips\\some-trip',
+      'trips/some\ttrip',
+      'trips/some\u0000trip',
+      'trips/some\u007ftrip',
+      '%2F%2Fevil.example',
+      '%2f%2fevil.example',
+      '%5C%5Cevil.example',
+      '/%5c/evil.example',
+      'trips%2Fsome-trip',
+    ]) {
+      expect(sanitizeTripPath(value), JSON.stringify(value)).toBe(DEFAULT_TRIP)
+    }
+  })
+
+  it('refuses dot segments, which move the path to another folder', () => {
+    for (const value of [
+      // The forms that resolved to the path //evil.example through ?api=.
+      '/.//evil.example',
+      '/..//evil.example',
+      '/%2e//evil.example',
+      './/evil.example',
+      'x/..//evil.example',
+      '/./\\evil.example',
+      './trips/some-trip',
+      'trips/./some-trip',
+      'trips/%2E/some-trip',
+      'trips/%2e%2e/elsewhere',
+    ]) {
+      expect(sanitizeTripPath(value), JSON.stringify(value)).toBe(DEFAULT_TRIP)
+    }
+  })
+
+  it('refuses a path that the URL parser changes', () => {
+    for (const value of ['trips/some trip', 'trips/some-trip?x=1', 'trips/some-trip#x', 'trips/caf\u00e9']) {
+      expect(sanitizeTripPath(value), JSON.stringify(value)).toBe(DEFAULT_TRIP)
+    }
+  })
+
+  it('every path it gives loads data.json from that folder on the page’s origin', () => {
+    // Every value of up to five of the pieces, built into the address of
+    // data.json the way App.tsx builds it.
+    const page = new URL('https://travel.example/trips/some-trip/')
+    const pieces = ['/', '\\', '.', '..', '%2e', '%2f', '%5c', '\t', '\n', 'evil.example']
+    const elsewhere = [...combinations(pieces, 5)].filter((value) => {
+      const path = sanitizeTripPath(value)
+      try {
+        const url = new URL(`/${path}/data.json`, page)
+        return url.origin !== page.origin || url.pathname !== `/${path}/data.json`
+      } catch {
+        return true
+      }
+    })
+    expect(elsewhere).toEqual([])
   })
 })
 
@@ -202,6 +273,7 @@ describe('readConfig path-style deep links (/trips/<id>/)', () => {
     expect(readConfig('', {}, '/trips/iceland/').tripPath).toBe('trips/iceland')
     expect(readConfig('', {}, '/trips/iceland/').mode).toBe('trip')
     expect(readConfig('', {}, '/trips/iceland').tripPath).toBe('trips/iceland')
+    expect(readConfig('', {}, `/trips/${TRIP_ID}/`).tripPath).toBe(`trips/${TRIP_ID}`)
   })
 
   it('?trip= wins over the pathname', () => {
@@ -227,7 +299,9 @@ describe('readConfig path-style deep links (/trips/<id>/)', () => {
   })
 
   it('hostile pathnames sanitize to the default trip, never a hostile path', () => {
-    for (const pathname of ['/trips/../', '/trips/a:b/']) {
+    // A browser's location.pathname has `\` read as `/` and other characters
+    // escaped, so a separator reaches the page as %5C or %2F.
+    for (const pathname of ['/trips/../', '/trips/a:b/', '/trips/%5Cevil.example/', '/trips/%2F%2Fevil.example/']) {
       const c = readConfig('', {}, pathname)
       expect(c.mode).toBe('trip') // they *look* like trip pages…
       expect(c.tripPath).toBe(DEFAULT_TRIP) // …but sanitize to the fallback
