@@ -14,6 +14,7 @@ struct BasicEventProducerApp: App {
     @State private var zones: PrivacyZoneStore
     @State private var inbox: InboxService
     @State private var liveMode: LiveModeService
+    @State private var tripState: TripStateService
     private let connectivity: ConnectivityMonitor
 
     init() {
@@ -62,6 +63,7 @@ struct BasicEventProducerApp: App {
         _zones = State(initialValue: zones)
         _inbox = State(initialValue: inbox)
         _liveMode = State(initialValue: LiveModeService(settings: settings))
+        _tripState = State(initialValue: TripStateService(trips: trips, client: TripStateClient(settings: settings)))
     }
 
     var body: some Scene {
@@ -76,6 +78,7 @@ struct BasicEventProducerApp: App {
                 .environment(zones)
                 .environment(inbox)
                 .environment(liveMode)
+                .environment(tripState)
         }
         .modelContainer(container)
     }

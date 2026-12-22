@@ -4,15 +4,18 @@ import WebKit
 /// In-app mirror of the published trip page (PRD §4.7) — byte-identical to what
 /// friends see, by construction. Pull-to-refresh; LIVE, PAUSED or HELD badge while
 /// a trip is active; owner token injected as `?token=` on first load so owner mode works.
+/// Opening the tab and pulling to refresh also ask the server whether the
+/// owner released a held trip (`TripStateService`).
 struct BlogView: View {
     @Environment(AppSettings.self) private var settings
     @Environment(TripManager.self) private var trips
+    @Environment(TripStateService.self) private var tripState
 
     var body: some View {
         NavigationStack {
             Group {
                 if let url = targetURL {
-                    BlogWebView(url: url)
+                    BlogWebView(url: url, onRefresh: { Task { await tripState.checkActiveTrip() } })
                         .ignoresSafeArea(edges: .bottom)
                         .overlay(alignment: .topTrailing) {
                             if let trip = trips.activeTrip {
@@ -29,6 +32,8 @@ struct BlogView: View {
             }
             .navigationTitle(trips.activeTrip?.name ?? "Blog")
             .navigationBarTitleDisplayMode(.inline)
+            // Runs each time the tab is selected.
+            .task { await tripState.checkActiveTrip() }
         }
     }
 
@@ -47,8 +52,8 @@ struct BlogView: View {
 
 /// The active trip's pill: "● LIVE" while its page is published, "PAUSED"
 /// while it is paused, and "HELD" while the server holds its page until the
-/// trip ends. A paused held trip shows "HELD" too: the hold is what keeps the
-/// tab on the home page.
+/// trip ends or the owner releases it. A paused held trip shows "HELD" too:
+/// the hold is what keeps the tab on the home page.
 struct LiveBadge: View {
     let trip: TripRecord
 
@@ -73,6 +78,8 @@ struct LiveBadge: View {
 /// (trip started/ended, settings edited).
 struct BlogWebView: UIViewRepresentable {
     let url: URL
+    /// Runs on each pull to refresh, beside the reload.
+    var onRefresh: () -> Void = {}
 
     /// Videos on the page play inside their card; an iPhone's default is full screen.
     static func makeWebView() -> WKWebView {
@@ -96,21 +103,27 @@ struct BlogWebView: UIViewRepresentable {
     }
 
     func updateUIView(_ webView: WKWebView, context: Context) {
+        context.coordinator.onRefresh = onRefresh
         if context.coordinator.currentURL != url {
             context.coordinator.currentURL = url
             webView.load(URLRequest(url: url))
         }
     }
 
-    func makeCoordinator() -> Coordinator { Coordinator(url: url) }
+    func makeCoordinator() -> Coordinator { Coordinator(url: url, onRefresh: onRefresh) }
 
     final class Coordinator: NSObject, WKNavigationDelegate {
         var currentURL: URL
+        var onRefresh: () -> Void
         weak var webView: WKWebView?
 
-        init(url: URL) { currentURL = url }
+        init(url: URL, onRefresh: @escaping () -> Void = {}) {
+            currentURL = url
+            self.onRefresh = onRefresh
+        }
 
         @objc func refresh(_ sender: UIRefreshControl) {
+            onRefresh()
             webView?.reload()
         }
 

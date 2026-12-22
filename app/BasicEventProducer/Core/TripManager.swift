@@ -15,11 +15,14 @@ struct TripRecord: Codable, Equatable, Identifiable {
     /// The "Publish while live" switch as it stood when the trip started.
     /// Optional so trips stored by older versions still decode; they published live.
     let publishWhileLive: Bool?
+    /// When the owner released the hold from the website, as the server
+    /// reported it (`TripStateService`). Optional so trips stored by older
+    /// versions still decode.
+    var holdReleasedAt: Date?
 
-    /// The trip started with Publish while live off and has not ended, so the
-    /// server holds its page (PRD §9.3). A release through the API does not
-    /// reach the app.
-    var isHeld: Bool { publishWhileLive == false && endedAt == nil }
+    /// The trip started with Publish while live off and has neither ended nor
+    /// been released, so the server holds its page (PRD §9.3).
+    var isHeld: Bool { publishWhileLive == false && endedAt == nil && holdReleasedAt == nil }
 }
 
 /// Owns the active trip plus a local registry of past trips (used to title
@@ -91,6 +94,16 @@ final class TripManager {
         activeTrip?.resumeTracking = nil
         persist()
         return .resumed(restartTracking: restartTracking)
+    }
+
+    // MARK: State on the server
+
+    /// Records that the owner released the active trip's hold from the
+    /// website. The first release is kept.
+    func releaseHold(of tripId: UUID, at date: Date) {
+        guard activeTrip?.id == tripId, activeTrip?.holdReleasedAt == nil else { return }
+        activeTrip?.holdReleasedAt = date
+        persist()
     }
 
     // MARK: Lookup and renaming
