@@ -10,9 +10,11 @@ import {
   S3Client,
 } from '@aws-sdk/client-s3'
 import sharp from 'sharp'
+import { BufferSource, BufferTarget, Conversion, Input, MP4, Mp4OutputFormat, Output } from 'mediabunny'
 import { createLogger } from '@wos/shared'
 import { assetKeysFor, createS3AssetStore } from '../src/assets.js'
 import { MAX_MEDIA_BYTES, MEDIA_PIPELINE_VERSION, boxesOutsideAllowlist } from '../src/media.js'
+import { publishedMediaSchema } from '../src/schema.js'
 
 const s3Mock = mockClient(S3Client)
 const s3 = new S3Client({})
@@ -79,6 +81,20 @@ describe('S3 asset store (assets bucket → web bucket)', () => {
 const fixture = (name: string): Buffer =>
   readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'fixtures', name))
 
+/** The start of a recording, up to the end of the frame that holds `seconds`. */
+async function cutAt(bytes: Buffer, seconds: number): Promise<Buffer> {
+  const output = new Output({ format: new Mp4OutputFormat(), target: new BufferTarget() })
+  const conversion = await Conversion.init({
+    input: new Input({ source: new BufferSource(bytes), formats: [MP4] }),
+    output,
+    trim: { end: seconds },
+    copy: { mode: 'forced' },
+    showWarnings: false,
+  })
+  await conversion.execute()
+  return Buffer.from(output.target.buffer!)
+}
+
 const IMMUTABLE = 'public, max-age=31536000, immutable'
 
 describe('S3 asset store: voice notes and videos', () => {
@@ -130,6 +146,19 @@ describe('S3 asset store: voice notes and videos', () => {
       Metadata: { v: MEDIA_PIPELINE_VERSION, d: '3' },
     })
     expect(boxesOutsideAllowlist(put!.Body as Uint8Array)).toEqual([])
+  })
+
+  it('gives a voice note shorter than 0.05 s the duration of 0.1 s, the shortest the schema accepts', async () => {
+    original(await cutAt(fixture('tone.m4a'), 0.02)) // one frame, about 0.022 s
+    published()
+    s3Mock.on(PutObjectCommand).resolves({})
+    const { store } = storeWithLog()
+
+    const files = await store.publishMedia!('trips/trip-1', 'ev-1', 'raw', 'audio')
+
+    expect(files!.media).toEqual({ kind: 'audio', src: 'assets/ev-1.m4a', durationSec: 0.1 })
+    expect(publishedMediaSchema.safeParse(files!.media).success).toBe(true)
+    expect(puts().map((put) => put.Metadata)).toEqual([{ v: MEDIA_PIPELINE_VERSION, d: '0.1' }])
   })
 
   it('publishes a video with its cover art as the poster, putting the video last', async () => {
