@@ -299,6 +299,7 @@ describe('live-publisher λ wiring (PRD §9.3)', () => {
     expect(deps.debounceSec).toBe(300)
     expect(deps.publish.source).toBeDefined()
     expect(deps.publish.withheldReason).toBeDefined()
+    expect(deps.tripStarted).toBeDefined()
     expect(deps.markers).toBeDefined()
   })
 })
