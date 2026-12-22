@@ -109,7 +109,7 @@ timeout must stay below that wait, so lengthen the cache only together with it.
 
 ### Hidden and held trips
 
-[src/hiddenTrips.ts](src/hiddenTrips.ts) finds these trips with one scan of the ledger's `STATE` rows, and every tool answers a caller who may not see such a trip as if it did not exist. Every tool drops rows that carry the trip's id, alone or inside a Day key (`<tripId>#<date>`). `query_graph` also drops rows that carry a value of the trip, its events or its days, a `live` status included.
+[src/hiddenTrips.ts](src/hiddenTrips.ts) finds these trips with one scan of the ledger's `STATE` rows. Every tool drops rows that carry the trip's id, alone or inside a Day key (`<tripId>#<date>`); the tools that take a trip or event id answer as for an unknown one, and `where_at` leaves the trip out of its search. `query_graph` also drops rows that carry a stored value of the trip, its events or its days, a `live` status included.
 
 | Trip | Ledger state | `public`, `friend` | `owner` |
 |---|---|---|---|
@@ -117,13 +117,13 @@ timeout must stay below that wait, so lengthen the cache only together with it.
 | Held | Started with `publishWhileLive: false`, and neither ended nor released through `POST /v1/trips/{tripId}/publish` | Withheld | Visible |
 | Not started | No `startedAt`: the trip's events reached the graph before its `trip_start`, which can hold the trip | Withheld | Visible |
 
-Value matching lets some things through to a caller who may not see the trip:
+These reach a caller who may not see the trip:
 
-- `graph://stats` and `query_graph` aggregates such as `count()` count the trip's nodes, so polling them shows that a withheld trip exists and grows.
-- Rows built only from low-entropy values (`tz`, `type`) or from edge properties (`TRACK.meters`, `dtSec`) pass, so `MATCH (d:Day) RETURN d.tz` shows the trip's UTC offset.
-- Computed values pass, so `round(g.lat*1000)/1000` gives the trip's positions to about 100 m.
+- Values a `query_graph` query computes from stored ones, at whatever precision or form it keeps: `toString(g.lat)` gives a position exactly and `round(g.lat, 4)` to about 10 m, `g.t + 1` gives a time, and `toUpper(t.name)` and `split(e.text, ' ')` give the trip's name and a note's words.
+- Stored numbers other than `t`, `endT`, `lat` and `lon`, such as `alt`, `hAcc` and `durationMin`; low-entropy values such as `tz` and `type`; and edge properties such as `TRACK.meters` and `dtSec`.
+- Aggregates such as `count()`, and `graph://stats`, which count the trip's nodes, so polling them shows that a withheld trip exists and grows.
 
-Closing these needs withheld trips excluded inside the query.
+A caller whose query computes values, on purpose or because the client rounds coordinates for display, reads a withheld trip's track, times, name and text, and can follow a held trip while it is held. Stopping that needs withheld trips kept out of the query itself, or `query_graph` refused to these callers.
 
 Smoke-test events, labelled `:Synthetic`, are left out of `get_timeline` and `where_at`, and `query_graph` drops rows that carry their values, as it does for hidden trips.
 
