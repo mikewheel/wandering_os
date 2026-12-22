@@ -18,6 +18,10 @@ struct OvernightCampPrompt: Codable, Equatable {
 /// the network returns and after each edit. Until it succeeds the changes stay
 /// on the phone, where they already filter captures.
 ///
+/// A zone with a decoy uploads the positions inside it, and the server shows
+/// the decoy in their place. Until the server has held the zone as the phone
+/// does for `ZoneSync.settleSeconds`, `filter` drops those positions instead.
+///
 /// The zones endpoint is derived from the produce URL by swapping its last path
 /// component for `privacy-zones` (`…/v1/produce` → `…/v1/privacy-zones`).
 @MainActor
@@ -36,15 +40,19 @@ final class PrivacyZoneStore {
     @ObservationIgnored private let settings: AppSettings
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let transport: Transport
+    @ObservationIgnored private let now: () -> Date
 
     /// Fetch-and-upload rounds in one sync before it gives up on a list that keeps changing.
     private static let maxRounds = 5
 
+    /// `now` is the clock, which tests move.
     init(settings: AppSettings, defaults: UserDefaults = .standard,
-         transport: @escaping Transport = { try await URLSession.shared.data(for: $0) }) {
+         transport: @escaping Transport = { try await URLSession.shared.data(for: $0) },
+         now: @escaping () -> Date = Date.init) {
         self.settings = settings
         self.defaults = defaults
         self.transport = transport
+        self.now = now
         zones = Self.decode([PrivacyZone].self, from: defaults, key: Key.zones) ?? []
         pendingPrompt = Self.decode(OvernightCampPrompt.self, from: defaults, key: Key.prompt)
         // Absent on a phone that last ran an older version, whose unsynced zones
@@ -57,7 +65,20 @@ final class PrivacyZoneStore {
     /// Zones added, changed or deleted here that the server has not confirmed.
     var pendingChangeCount: Int { pending.pendingCount }
 
-    var filter: ZoneFilter { ZoneFilter(zones: zones) }
+    /// The capture filter: the zones, and those among them whose positions
+    /// stay on the phone even with a decoy.
+    var filter: ZoneFilter { ZoneFilter(zones: zones, unconfirmed: unconfirmedIDs) }
+
+    private var unconfirmedIDs: Set<String> {
+        // What `pending` knows is about the server it last merged with. Before
+        // the first merge, without an endpoint or after a change of endpoint,
+        // nothing is known about the server that captures go to. After an
+        // update of the app, nothing says how long the server has had each zone.
+        guard let url = zonesURL, pending.serverURL == url.absoluteString, pending.recordsSettling else {
+            return Set(zones.map(\.id))
+        }
+        return pending.unconfirmedIDs(now: now())
+    }
 
     // MARK: Editing
 
@@ -98,12 +119,14 @@ final class PrivacyZoneStore {
     // MARK: Overnight prompt
 
     func registerOvernightCamp(at coordinate: CLLocationCoordinate2D, locality: String?) {
-        // Never prompt for a spot already covered by a zone.
-        guard !filter.excludes(lat: coordinate.latitude, lon: coordinate.longitude) else { return }
+        // Never prompt for a spot already covered by a zone. Inside a zone with
+        // a decoy, accepting would add a zone without one on top, and positions
+        // there would stop being recorded.
+        guard !filter.covers(lat: coordinate.latitude, lon: coordinate.longitude) else { return }
         pendingPrompt = OvernightCampPrompt(lat: coordinate.latitude,
                                             lon: coordinate.longitude,
                                             locality: locality,
-                                            detectedAt: Date())
+                                            detectedAt: now())
         persist()
     }
 
@@ -149,13 +172,13 @@ final class PrivacyZoneStore {
         for _ in 0..<Self.maxRounds {
             let server = try await fetch(from: url)
             zones = pending.merge(server: server.zones, unreadable: server.unreadableIDs,
-                                  version: server.version, from: url.absoluteString, into: zones)
+                                  version: server.version, from: url.absoluteString, into: zones, now: now())
             persist()
             if pending.pendingCount > 0 { try await push(to: url, keeping: server.unreadable) }
             // Still pending after a conflict, or after an edit made during the upload.
             guard pending.pendingCount == 0 else { continue }
 
-            lastSyncedAt = Date()
+            lastSyncedAt = now()
             lastSyncError = server.skipped == 0
                 ? nil
                 : "\(server.skipped) server zone(s) not understood by this app version were kept server-side only"
@@ -187,7 +210,7 @@ final class PrivacyZoneStore {
         let (data, response) = try await transport(putRequest)
         if (response as? HTTPURLResponse)?.statusCode == 409 { return }
         try Self.check(response)
-        pending.acknowledge(pushed: pushed, version: Self.parseZoneList(data)?.version, local: zones)
+        pending.acknowledge(pushed: pushed, version: Self.parseZoneList(data)?.version, local: zones, now: now())
         persist()
     }
 
