@@ -3,9 +3,12 @@ import { dirname, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { TEST_FILES } from '../playwright.config'
 import { DEFAULT_API_BASE } from '../src/config'
-import { expect, PRODUCTION_SITE, test, UNRESOLVED_PRODUCTION, unresolvedHosts } from './harness'
+import { expect, guardProduction, PRODUCTION_SITE, test, UNRESOLVED_PRODUCTION, unresolvedHosts } from './harness'
 
 const specsDir = dirname(fileURLToPath(import.meta.url))
+
+/** An address on the production API and one on the production site. */
+const PRODUCTION = { API: `${DEFAULT_API_BASE}/v1/produce`, site: `${PRODUCTION_SITE}/trips/index.json` }
 
 test('expected failure: a native dialog box fails the test that opened it', async ({ page }) => {
   // Only the harness can fail this test: the body asserts nothing, and the
@@ -16,10 +19,7 @@ test('expected failure: a native dialog box fails the test that opened it', asyn
   await page.evaluate(() => confirm('Hide this trip?'))
 })
 
-for (const [name, address] of [
-  ['API', `${DEFAULT_API_BASE}/v1/produce`],
-  ['site', `${PRODUCTION_SITE}/trips/index.json`],
-] as const) {
+for (const [name, address] of Object.entries(PRODUCTION)) {
   test(`expected failure: a request to the production ${name} fails the test that sent it`, async ({ page }) => {
     // Only the harness can fail this test, as with the dialog box. The test's
     // own route aborts every request of the page without reading its address,
@@ -29,6 +29,28 @@ for (const [name, address] of [
     await page.evaluate((url) => fetch(url).then(() => undefined, () => undefined), address)
   })
 }
+
+test('the harness aborts a request to production in the browser', async ({ browser }) => {
+  // A context of its own, since the harness fails a test whose own context
+  // sends such a request. Without the abort, the resolver rules would fail
+  // the request with ERR_NAME_NOT_RESOLVED instead.
+  const context = await browser.newContext()
+  try {
+    const sent = await guardProduction(context)
+    const page = await context.newPage()
+    const addresses = Object.values(PRODUCTION)
+    const errors = addresses.map((url) =>
+      page
+        .waitForEvent('requestfailed', (request) => request.url() === url)
+        .then((request) => request.failure()?.errorText),
+    )
+    await page.evaluate((urls) => Promise.all(urls.map((url) => fetch(url).catch(() => undefined))), addresses)
+    for (const error of await Promise.all(errors)) expect(error).toMatch(/^net::ERR_BLOCKED_BY_CLIENT/)
+    expect(sent.toSorted()).toEqual(addresses.map((url) => `GET ${url}`).toSorted())
+  } finally {
+    await context.close()
+  }
+})
 
 test('the browser resolves no production host, so a request that a spec route passes on fails', async ({
   baseURL,

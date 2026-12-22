@@ -1,4 +1,4 @@
-import { expect, test as base } from '@playwright/test'
+import { type BrowserContext, expect, test as base } from '@playwright/test'
 import { DEFAULT_API_BASE } from '../src/config'
 
 /**
@@ -34,6 +34,21 @@ export function unresolvedHosts(host: string): string {
 export const UNRESOLVED_PRODUCTION = unresolvedHosts(new URL(PRODUCTION_SITE).hostname)
 
 /**
+ * Records each request that a page of `context`, popups included, sends to
+ * the production site or its API, and aborts it with a route on the context.
+ * A spec's own page route runs first; a request that it answers or passes on
+ * is still recorded. Returns the records, as `<method> <url>`.
+ */
+export async function guardProduction(context: BrowserContext): Promise<string[]> {
+  const sent: string[] = []
+  context.on('request', (request) => {
+    if (isProduction(new URL(request.url()))) sent.push(`${request.method()} ${request.url()}`)
+  })
+  await context.route(isProduction, (route) => route.abort('blockedbyclient'))
+  return sent
+}
+
+/**
  * The `test` every spec imports. It fails a test whose page opened a native
  * alert, confirm or prompt box, or sent a request to production. The checks
  * run after the test body.
@@ -44,9 +59,8 @@ export const UNRESOLVED_PRODUCTION = unresolvedHosts(new URL(PRODUCTION_SITE).ho
  *   and records the box.
  * - The preview serves a production build, whose owner mode sends to the
  *   production API unless `?api=` names another base, such as `/mock-api`.
- *   A request to the production site or its API is recorded, and aborted
- *   unless a spec's own page route handles it first. Chromium resolves
- *   neither host (UNRESOLVED_PRODUCTION).
+ *   `guardProduction` records and aborts a request to the production site
+ *   or its API, and Chromium resolves neither (UNRESOLVED_PRODUCTION).
  */
 export const test = base.extend<{ failOnNativeDialog: void; failOnProductionRequest: void }>({
   failOnNativeDialog: [
@@ -63,13 +77,7 @@ export const test = base.extend<{ failOnNativeDialog: void; failOnProductionRequ
   ],
   failOnProductionRequest: [
     async ({ context }, use) => {
-      const sent: string[] = []
-      // Every page of the test's context, popups included. A request that a
-      // spec's own route answers is still recorded.
-      context.on('request', (request) => {
-        if (isProduction(new URL(request.url()))) sent.push(`${request.method()} ${request.url()}`)
-      })
-      await context.route(isProduction, (route) => route.abort('blockedbyclient'))
+      const sent = await guardProduction(context)
       await use()
       expect(sent, 'requests to the production site or API').toEqual([])
     },

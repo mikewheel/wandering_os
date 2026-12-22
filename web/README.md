@@ -192,12 +192,12 @@ Browser test specs import `test` and `expect` from [e2e/harness.ts](e2e/harness.
 
 A request to production also fails before it leaves the browser:
 
-- The harness aborts it with a route on the test's context. A spec's own `page.route` runs first, and one that calls `route.continue()` passes the request on.
+- `guardProduction` in the harness aborts it with a route on the test's context. A spec's own `page.route` runs first, and one that calls `route.continue()` passes the request on.
 - Chromium resolves neither the production site nor any host under it: `playwright.config.ts` launches it with `UNRESOLVED_PRODUCTION`, a `--host-resolver-rules` switch from `e2e/harness.ts`. A request that a spec's route passes on fails there.
 
 A route handler that calls `route.fetch()` sends the request again from Node, outside both; the harness still fails the test.
 
-[e2e/harness.spec.ts](e2e/harness.spec.ts) checks the two rules and the resolver rules. It also checks that every file Playwright runs, in subfolders of `e2e/` too, takes `test` from the harness, using Playwright's own file pattern, `TEST_FILES` in `playwright.config.ts`.
+[e2e/harness.spec.ts](e2e/harness.spec.ts) checks the two rules, the abort and the resolver rules. It also checks that every file Playwright runs, in subfolders of `e2e/` too, takes `test` from the harness, using Playwright's own file pattern, `TEST_FILES` in `playwright.config.ts`.
 
 ## Deploy
 
