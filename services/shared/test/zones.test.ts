@@ -124,8 +124,8 @@ describe('polygon zones (geofence)', () => {
 })
 
 describe('a zone drawn in the app (fixtures/zone-app-drawn.json)', () => {
-  // The app's PrivacyZoneEditorTests builds this zone with a draft and
-  // compares what it writes with the same JSON.
+  // The app's PrivacyZoneEditorTests holds a copy of this zone and checks
+  // that a draft writes exactly that JSON. Change the copy with this file.
   const fixturesDir = join(dirname(fileURLToPath(import.meta.url)), '..', 'fixtures')
   const raw = JSON.parse(readFileSync(join(fixturesDir, 'zone-app-drawn.json'), 'utf8')).zone
   const drawn = zoneSchema.parse(raw)

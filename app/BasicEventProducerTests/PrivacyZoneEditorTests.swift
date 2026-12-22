@@ -587,8 +587,9 @@ final class PrivacyZoneEditorTests: XCTestCase {
     // MARK: What the server accepts
 
     func testADrawnZoneWritesTheSharedFixture() throws {
-        // services/shared/fixtures/zone-app-drawn.json holds this JSON, and
-        // services/shared/test/zones.test.ts checks that the server accepts it.
+        // A copy of the zone in services/shared/fixtures/zone-app-drawn.json,
+        // which services/shared/test/zones.test.ts checks the server accepts.
+        // Change the fixture together with this copy.
         let fixture = """
         {"id": "0b8f6d52-3c1e-4a7b-9d20-5e6f7a8b9c0d", "name": "Example home", "kind": "home",
          "center": {"lat": 40, "lon": -74}, "radiusM": 477,
