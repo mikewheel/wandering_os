@@ -23,8 +23,16 @@ const PAGES: { name: string; path: string; routeLayer: string; rest: (page: Page
 /** The part of the page's MapLibre map, `window.__wos.map`, that the tests read. */
 type MapProbe = {
   getLayer(id: string): unknown
+  getSource(id: string): unknown
+  isSourceLoaded(id: string): boolean
   queryRenderedFeatures(options: { layers: string[] }): unknown[]
 }
+
+/** A 1×1 PNG, the answer to every OpenStreetMap tile request. */
+const TILE = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+  'base64',
+)
 
 test.beforeEach(async ({ page }) => {
   // `vite preview` answers a missing atlas/data.json with index.html. The 404
@@ -75,5 +83,22 @@ for (const { name, path, routeLayer, rest } of PAGES) {
     await expect(page.getByLabel('Basemap style')).toHaveCount(0)
     await expect(rest(page)).toBeVisible()
     expect(pageErrors).toEqual([])
+  })
+
+  test(`${name}: the OpenStreetMap fallback fetches its tiles`, async ({ page }) => {
+    const tiles: string[] = []
+    await page.route('https://tile.openstreetmap.org/**', (route) => {
+      tiles.push(route.request().url())
+      return route.fulfill({ contentType: 'image/png', body: TILE })
+    })
+    await page.goto(`${path}${path.includes('?') ? '&' : '?'}style=osm`)
+
+    // MapLibre fetches raster tiles as it fetches vector ones, so the site's
+    // policy names the tile host under connect-src.
+    await page.waitForFunction(() => {
+      const map = (window as never as { __wos?: { map?: MapProbe } }).__wos?.map
+      return map?.getSource('osm') !== undefined && map.isSourceLoaded('osm')
+    })
+    expect(tiles.length).toBeGreaterThan(0)
   })
 }

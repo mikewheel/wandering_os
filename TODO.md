@@ -44,10 +44,11 @@ Open work in priority order: sections first, then items within each section. Eac
    - refused media: the publisher tags a voice note or video it refused, skips its download on later publishes, and deletes a stale copy only if it is unchanged. Run the checks in pull request 131;
    - the owner's trip list: `GET /v1/trips` and `GET /v1/trips/{tripId}` answer the owner token only, and the homepage in owner mode lists hidden and held trips, each with Re-publish. Run the checks in pull request 134;
    - MCP fails closed: a server for friends or anonymous callers that has no list of the trips they may see withholds every trip and logs a warning. Production always supplies the list, so answers stay the same. Run the checks in pull request 135;
+   - security headers: CloudFront sends a Content-Security-Policy, HSTS, nosniff and a referrer policy with every page and trip file. Dispatch `web-deploy.yml` right after `backend-deploy.yml`, because the policy blocks the old fixture trips' photos until the web deploy replaces them. Run the checks in pull request 136;
    - MapLibre GL 6 on the website, with `web-deploy.yml`: both maps draw on a computer and in the Blog tab, and the deploy log's second sync pass deletes no `assets/maplibre-gl-worker-*` file;
    - the app's zone editor, its "Publish while live" switch, its uploads of files over 4 MB with videos prepared at 720p, and its time and place editor, installed with `just flash` after the backend deploy, because an older server publishes a held trip live and refuses or drops an edit's new time or place.
 
-   Finished when `backend-deploy.yml` and `web-deploy.yml` have run after the test, the production checks in pull requests 110, 111, 117, 119, 122, 124, 125, 126, 128, 129, 131, 134 and 135 pass, and the new app is on the phone.
+   Finished when `backend-deploy.yml` and `web-deploy.yml` have run after the test, the production checks in pull requests 110, 111, 117, 119, 122, 124, 125, 126, 128, 129, 131, 134, 135 and 136 pass, and the new app is on the phone.
 3. **Check the new app on the phone** · You. Once it is installed:
    - run the six zone-editor checks in pull request 113: drawing a shape, decoys, the West End ring, a decoy that waits two minutes after its sync, and VoiceOver;
    - turn "Publish while live" off and start a trip: the Blog tab shows the homepage with HELD, and the trip has no page until it ends. The trip publishes when it ends, so name it as you want it shown, or unpublish it afterwards;
@@ -56,8 +57,8 @@ Open work in priority order: sections first, then items within each section. Eac
 
 ## Privacy and security
 
-1. **A Content-Security-Policy for the site** · Claude. The site sends no `Content-Security-Policy`, so nothing outside the page's own code limits where it can send the owner token. Finished when the CloudFront response headers policy in infra/lib/web-stack.ts limits `connect-src` to the site, the API and the map tile hosts, and maps, photos and owner mode still work in Safari and in the Blog tab.
-2. **Ask before releasing a held trip** · Claude. In owner mode, Re-publish on a held trip publishes it at once, while it is live, from the homepage list and from the held trip's own page. During a held trip the Blog tab opens the homepage with that trip as the first row, so one stray tap puts a trip on the site that you chose to keep off it until it ends. Finished when Re-publish on a held trip asks first in both places, with a test.
+1. **Ask before releasing a held trip** · Claude. In owner mode, Re-publish on a held trip publishes it at once, while it is live, from the homepage list and from the held trip's own page. During a held trip the Blog tab opens the homepage with that trip as the first row, so one stray tap puts a trip on the site that you chose to keep off it until it ends. Finished when Re-publish on a held trip asks first in both places, with a test.
+2. **Drop `blob:` workers from the Content-Security-Policy** · Claude. `worker-src` and `child-src` in web/src/securityHeaders.ts allow `blob:` because MapLibre GL 5, which production serves until the web deploy after the real-trip test, starts its map workers from blob: URLs. MapLibre GL 6 loads its worker from a file on the site. Finished when production serves MapLibre 6 and both directives are `'self'` alone, with securityHeaders.test.ts and the blob: worker test in web/e2e/csp.spec.ts changed to match.
 
 ## The iPhone app
 
@@ -147,6 +148,7 @@ Open work in priority order: sections first, then items within each section. Eac
 
 ## Done recently
 
+- 2026-12-22 · The site sends a Content-Security-Policy and three other security headers from CloudFront, and a browser test fails on any violation of the policy, in Chromium and WebKit (merged; deploys after the real-trip test)
 - 2026-12-22 · The app can move an event to another time or place, offering only what the server allows and refusing a spot inside a privacy zone that hides locations (merged; installed after the backend deploy)
 - 2026-12-22 · MCP withholds every trip from friends and anonymous callers when the list of trips they may see is missing (merged; deploys after the real-trip test)
 - 2026-12-22 · In owner mode the homepage lists hidden and held trips, each with Re-publish, from a new owner-only `GET /v1/trips` (merged; deploys after the real-trip test)
@@ -178,7 +180,7 @@ Open work in priority order: sections first, then items within each section. Eac
 - 2026-12-22 · Unpublish on the website asks in a dialog drawn by the page, so it works in the app's Blog tab
 - 2026-12-22 · Photos load on a trip page opened from the app's Blog tab (`/?trip=trips/<id>`) or from the footer's list of trips
 - 2026-12-22 · Every action in the workflows runs on Node 24: `setup-node` v7, `setup-java` v6, `configure-aws-credentials` v6 and `setup-gradle` v5
-- 2026-12-22 · Every Lucid diagram page matches its Mermaid file, including the Confluent deploy path, the dependency-check panel and the eight alarms. Each `.mmd` file's first comment names its Lucid document by title and id
+- 2026-12-22 · Every Lucid diagram page matches its Mermaid file, including the Confluent deploy path, the dependency-check panel, the eight alarms and a new page for the observability stack. Each `.mmd` file's first comment names its Lucid document by title and id
 - 2026-12-22 · The Kafka cluster's Terraform runs from GitHub Actions (`confluent-deploy.yml`), signed in to Confluent as the project's identity pool from cloud-account-foundry; no Confluent key is stored
 - 2026-12-21 · Pages and the homepage no longer miss the newest event: the live-publisher reads `wos.graphed.v1`, which the graph-writer fills after each write, and a replay needs no republish
 - 2026-12-21 · Packages updated, including sharp 0.35 for its security fixes

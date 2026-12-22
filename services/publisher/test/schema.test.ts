@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
@@ -50,6 +50,19 @@ describe('published contract (PRD §9.2/§9.3) vs the committed viewer fixtures'
       const ids = new Set(data.events.map((e) => e.id))
       for (const event of data.events) {
         if (event.replyTo !== null) expect(ids.has(event.replyTo)).toBe(true)
+      }
+    })
+
+    it(`${slug}: every photo is a committed file at the paths the publisher writes`, () => {
+      // The viewer's tests load the fixtures as a published trip, whose
+      // photos the publisher writes into the trip's folder.
+      const data = dataJsonSchema.parse(readJson(slug, 'data.json'))
+      const photos = data.events.filter((event) => event.type === 'photo')
+      expect(photos.length).toBeGreaterThan(0)
+      for (const { id, asset } of photos) {
+        expect(asset).toMatchObject({ src: `assets/${id}.jpg`, thumb: `assets/${id}.thumb.jpg` })
+        expect(existsSync(join(fixturesDir, slug, asset!.src)), asset!.src).toBe(true)
+        expect(existsSync(join(fixturesDir, slug, asset!.thumb)), asset!.thumb).toBe(true)
       }
     })
 

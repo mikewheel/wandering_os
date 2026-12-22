@@ -41,12 +41,6 @@ interface ContentEventSpec {
   /** This event is an `@bot` ask; `reply` is the bot_reply that follows it. */
   reply?: string
   /**
-   * Photos only. The picture is written under `assets/` and the event gets
-   * paths relative to the trip directory, as the publisher writes them. Other
-   * photos are picsum.photos URLs.
-   */
-  local?: boolean
-  /**
    * Voice notes and videos only. The file is copied under `assets/` and the
    * event gets `media`; a video also gets its poster as `asset`.
    */
@@ -105,23 +99,6 @@ function mulberry32(seed: number): () => number {
 
 const round6 = (x: number): number => Math.round(x * 1e6) / 1e6
 const iso = (ms: number): string => new Date(ms).toISOString()
-
-/** A photo hosted by picsum.photos — seeded, so reruns emit identical URLs. */
-function photoAsset(slug: string, n: number): PublishedEvent['asset'] {
-  const shapes = [
-    { w: 1600, h: 1200, tw: 320, th: 240 },
-    { w: 1200, h: 1600, tw: 240, th: 320 },
-    { w: 1600, h: 1067, tw: 320, th: 213 },
-  ] as const
-  const s = shapes[n % shapes.length]!
-  const seed = `wos-${slug}-${n}`
-  return {
-    src: `https://picsum.photos/seed/${seed}/${s.w}/${s.h}`,
-    thumb: `https://picsum.photos/seed/${seed}/${s.tw}/${s.th}`,
-    w: s.w,
-    h: s.h,
-  }
-}
 
 /** A picture the script draws: its pixel size, its thumbnail's, and how to draw it at either. */
 interface LocalPicture {
@@ -208,8 +185,18 @@ function drawClipFrame(w: number, h: number): Buffer {
   return pixels
 }
 
-/** The photo the fixtures publish themselves. */
+/** The street canyon at 3:2, also the photo of the stray in the sample atlas. */
 const STREET_CANYON: LocalPicture = { w: 600, h: 400, tw: 320, th: 213, draw: drawStreetCanyon }
+
+/**
+ * The trips' photos, taken in turn: the street canyon at 4:3, 3:4 and 3:2, so
+ * the card shows landscape and portrait photos.
+ */
+const PHOTOS: readonly LocalPicture[] = [
+  { w: 600, h: 450, tw: 320, th: 240, draw: drawStreetCanyon },
+  { w: 450, h: 600, tw: 240, th: 320, draw: drawStreetCanyon },
+  STREET_CANYON,
+]
 
 /** The cover art of `clip-h264.mp4`, at the sizes the publisher gives a 320 × 240 poster. */
 const CLIP_FRAME: LocalPicture = { w: 320, h: 240, tw: 320, th: 240, draw: drawClipFrame }
@@ -364,14 +351,9 @@ function generateTrip(spec: TripSpec): {
     const id = idOf(`ev${i}:${es.type}`)
     let asset: PublishedEvent['asset'] = null
     if (es.type === 'photo') {
-      // every photo takes a number, so the picsum URLs hold when one photo becomes local
-      const hosted = photoAsset(spec.slug, photoN++)
-      if (es.local) {
-        asset = localAsset(id, STREET_CANYON)
-        pictures.push({ asset, picture: STREET_CANYON })
-      } else {
-        asset = hosted
-      }
+      const picture = PHOTOS[photoN++ % PHOTOS.length]!
+      asset = localAsset(id, picture)
+      pictures.push({ asset, picture })
     }
     let media: PublishedMedia | undefined
     const recording = es.recording
@@ -534,7 +516,7 @@ const ARCHIVED: TripSpec = {
     { frac: 0.46, type: 'note', text: 'Ferry Building: paid $9 for a coffee. Zero regrets, would be fleeced again.' },
     { frac: 0.53, type: 'photo', text: 'Pier 7 — wooden deck, old lamps, pelicans running the place.' },
     { frac: 0.62, type: 'note', text: 'Walking Market inbound; every third storefront is a bank or a boba shop.' },
-    { frac: 0.72, type: 'photo', text: 'Market Street canyon at golden hour.', local: true },
+    { frac: 0.72, type: 'photo', text: 'Market Street canyon at golden hour.' },
     { frac: 0.82, type: 'note', text: 'Feet have filed a formal complaint. Overruled.' },
     { frac: 0.9, type: 'photo', text: 'Powell Street detour: one man, forty pigeons, complete authority.' },
     { frac: 0.97, type: 'note', text: 'Yerba Buena grass nap achieved. Ten minutes, life-changing.' },
