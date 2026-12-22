@@ -80,6 +80,15 @@ const routeLength = (page: Page) =>
     return data?.geometry?.coordinates.length ?? -1
   })
 
+/** How many stays the map's stays source holds now. */
+const stayCount = (page: Page) =>
+  page.evaluate(async () => {
+    const map = (window as unknown as { __wos: { map: import('maplibre-gl').Map } }).__wos.map
+    const source = map.getSource('wos-stays') as import('maplibre-gl').GeoJSONSource | undefined
+    const data = (await source?.getData()) as { features?: unknown[] } | undefined
+    return data?.features?.length ?? -1
+  })
+
 /** Opens the trip and moves to card `n` with the card's Next button. */
 async function openCard(page: Page, n: number, url = OWNER_URL) {
   await page.goto(url)
@@ -143,6 +152,8 @@ test('owner mode: a deleted photo leaves the card, its marker and the line at on
       archived.events.filter((e) => e.id !== PHOTO.id),
       {
         route: { type: 'LineString', coordinates: route },
+        // The publisher also drops a stay that a deleted point lay inside.
+        stays: archived.stays.slice(1),
         trip: { ...archived.trip, stats: { ...archived.trip.stats, events: archived.trip.stats.events - 1 } },
       },
     ),
@@ -150,6 +161,7 @@ test('owner mode: a deleted photo leaves the card, its marker and the line at on
   await openCard(page, 2)
   await expect(markers(page)).toHaveCount(CARDS)
   await expect.poll(() => routeLength(page)).toBe(archived.route.coordinates.length)
+  await expect.poll(() => stayCount(page)).toBe(archived.stays.length)
 
   await page.getByRole('button', { name: 'Delete photo' }).click()
   const dialog = page.getByRole('alertdialog', { name: 'Delete this photo?' })
@@ -168,10 +180,11 @@ test('owner mode: a deleted photo leaves the card, its marker and the line at on
     expect.objectContaining({ type: 'event_delete', text: null, meta: { targetEventId: PHOTO.id } }),
   ])
 
-  // The refetch brings the published route without the photo's point.
+  // The refetch brings the published route without the photo's point, and the stays.
   site.publish()
   await expect(ownerStatus(page)).toHaveText('The public page is up to date.', { timeout: 20_000 })
   await expect.poll(() => routeLength(page)).toBe(route.length)
+  await expect.poll(() => stayCount(page)).toBe(archived.stays.length - 1)
   await expect(counter(page)).toHaveText(`Event 2 / ${CARDS - 1}`)
 })
 
