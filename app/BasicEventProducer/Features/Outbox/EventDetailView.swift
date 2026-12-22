@@ -40,6 +40,7 @@ struct EventDetailView: View {
                 if let sentAt = event.sentAt {
                     LabeledContent("Sent", value: sentAt.formatted(date: .abbreviated, time: .standard))
                 }
+                EventIDRow(event: event)
                 if let remote = event.remoteID {
                     LabeledContent("Remote ID", value: remote)
                 }
@@ -110,5 +111,21 @@ struct EventDetailView: View {
         }
         LabeledContent("Type", value: event.blobMIMEType ?? "binary")
         LabeledContent("Size", value: Formatters.byteCount(event.blobByteCount))
+    }
+}
+
+/// The event's id as the server's logs carry it, selectable so it can be
+/// copied, for example for `just trace <eventId>`.
+struct EventIDRow: View {
+    let event: Event
+
+    var value: String { event.wireID }
+
+    var body: some View {
+        LabeledContent("Event ID") {
+            Text(value)
+                .font(.footnote.monospaced())
+                .textSelection(.enabled)
+        }
     }
 }
