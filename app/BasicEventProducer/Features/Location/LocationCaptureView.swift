@@ -42,7 +42,7 @@ struct LocationCaptureView: View {
                 if trips.isPaused {
                     Text("Tracking is off while the trip is paused. Resume the trip on the Capture tab to track again.")
                 } else {
-                    Text("Distance-based capture on the \(settings.locationProfile.label) profile; fixes upload as one batch per minute. Change the profile in Settings while idle.")
+                    Text("Distance-based capture on the \(settings.locationProfile.label) profile; fixes upload as one batch per minute. Pausing or ending a trip stops tracking. Change the profile in Settings while idle.")
                 }
             }
 
@@ -108,7 +108,7 @@ struct LocationCaptureView: View {
                 return
             }
             let event = store.create(type: .location, metadata: LocationService.metadata(for: fix))
-            await producer.trySend(event)
+            producer.submit(event)
         } catch {
             location.lastError = error.localizedDescription
         }

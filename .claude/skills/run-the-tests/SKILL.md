@@ -17,9 +17,9 @@ npm test --workspace web                           # viewer unit tests
 npm run test:e2e --workspace web                   # Playwright (first: cd web && npx playwright install --with-deps chromium)
 flink/gradlew -p flink test                        # Flink job (Java 17)
 xcodebuild test -project app/BasicEventProducer.xcodeproj -scheme BasicEventProducer \
-  -destination 'platform=iOS Simulator,name=iPhone 17 Pro'   # iOS app (Mac with Xcode)
+  -destination 'platform=iOS Simulator,id=<simulator-id>' CODE_SIGNING_ALLOWED=NO   # iOS app (Mac with Xcode)
 ```
-When several simulators share a name, use `-destination 'platform=iOS Simulator,id=<udid>'` with an id from `xcrun simctl list devices available`.
+`xcrun simctl list devices available` prints simulator ids. An id names one simulator, while a name such as "iPhone 17 Pro" can match several runtimes or none.
 
 ## Gotchas
 - Tests that need a missing tool are skipped, so a passing run may not have covered everything. Check the skipped count.

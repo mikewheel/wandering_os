@@ -88,6 +88,23 @@ final class LocationService: NSObject, @preconcurrency CLLocationManagerDelegate
         }
     }
 
+    /// One fix for a request that must not be given up to a newer one, such
+    /// as the position of a new lodging zone: when another caller takes the
+    /// slot over, it asks again, up to `attempts` times in all.
+    func currentLocationAskingAgain(timeout: TimeInterval? = nil, attempts: Int = 5) async throws -> CLLocation {
+        try await Self.askingAgain(attempts: attempts) { try await self.currentLocation(timeout: timeout) }
+    }
+
+    /// Runs `request` again while it ends superseded, up to `attempts` times
+    /// in all, and returns or throws its first other outcome.
+    static func askingAgain(attempts: Int, _ request: () async throws -> CLLocation) async throws -> CLLocation {
+        var attempt = 1
+        while true {
+            do { return try await request() }
+            catch LocationError.superseded where attempt < attempts { attempt += 1 }
+        }
+    }
+
     // MARK: Delegate
 
     func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
