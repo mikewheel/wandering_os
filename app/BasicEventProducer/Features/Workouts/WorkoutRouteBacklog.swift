@@ -1,0 +1,54 @@
+import Foundation
+
+/// Workouts whose route has not been read yet, kept in `UserDefaults`.
+///
+/// The watch saves a route a little after its workout, so the route is often
+/// missing when the workout is first read. Each import looks again for the
+/// workouts listed here, and gives one up 24 hours after listing it.
+struct WorkoutRouteBacklog: Codable, Equatable {
+    static let patience: TimeInterval = 24 * 3_600
+
+    struct Entry: Codable, Equatable {
+        let sample: WorkoutSample
+        /// The trip the workout joined.
+        let tripId: UUID
+        let addedAt: Date
+    }
+
+    /// Oldest first.
+    private(set) var entries: [Entry] = []
+
+    /// Lists a workout, unless it is listed already.
+    mutating func add(_ sample: WorkoutSample, tripId: UUID, at date: Date) {
+        guard !entries.contains(where: { $0.sample.uuid == sample.uuid }) else { return }
+        entries.append(Entry(sample: sample, tripId: tripId, addedAt: date))
+    }
+
+    mutating func remove(_ workout: UUID) {
+        entries.removeAll { $0.sample.uuid == workout }
+    }
+
+    /// Gives up on the workouts listed more than `patience` before `date`.
+    mutating func removeExpired(at date: Date) {
+        entries.removeAll { date.timeIntervalSince($0.addedAt) > Self.patience }
+    }
+
+    // MARK: Persistence
+
+    static func load(from defaults: UserDefaults) -> WorkoutRouteBacklog {
+        guard let data = defaults.data(forKey: key),
+              let backlog = try? JSONDecoder().decode(WorkoutRouteBacklog.self, from: data)
+        else { return WorkoutRouteBacklog() }
+        return backlog
+    }
+
+    func save(to defaults: UserDefaults) {
+        guard !entries.isEmpty, let data = try? JSONEncoder().encode(self) else {
+            defaults.removeObject(forKey: Self.key)
+            return
+        }
+        defaults.set(data, forKey: Self.key)
+    }
+
+    private static let key = "workouts.routeBacklog"
+}
