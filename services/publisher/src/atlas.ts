@@ -44,7 +44,7 @@ export const ATLAS_CACHE = 'public, max-age=30'
 /** Bounded optimistic-concurrency budget for the atlas conditional write. */
 export const ATLAS_WRITE_ATTEMPTS = 3
 
-/** Stray photos publish under `atlas/assets/<eventId>.jpg` (+ `.thumb.jpg`). */
+/** Stray photos, voice notes and videos publish under `atlas/assets/`, named as on the trip pages. */
 export const ATLAS_ASSET_DIR = 'atlas'
 
 const EMPTY_GENERATED_AT = '1970-01-01T00:00:00.000Z'
