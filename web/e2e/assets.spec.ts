@@ -1,6 +1,6 @@
 import { expect, test, type Page, type Response } from '@playwright/test'
 import { readFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { Asset, Ev, TripData } from '../src/types'
 
@@ -19,9 +19,12 @@ const live = readTrip('sf-live')
 /** The fixture photo that is a committed file with a relative path. */
 const photo = archived.events.find((e) => e.asset?.src.startsWith('assets/')) as Ev & { asset: Asset }
 
-/** The answer to the page's request for the fixture photo, at whatever address it asked. */
+/**
+ * The answer to the page's request for the fixture photo. It matches on the
+ * file name, so a request to the wrong folder still reaches the path check.
+ */
 const photoResponse = (page: Page): Promise<Response> =>
-  page.waitForResponse((r) => new URL(r.url()).pathname.endsWith(`/${photo.asset.src}`))
+  page.waitForResponse((r) => new URL(r.url()).pathname.endsWith(`/${basename(photo.asset.src)}`))
 
 /** The photo was requested at `path` and answered 200, and the card decoded it. */
 async function expectPhotoLoaded(page: Page, response: Response, path: string): Promise<void> {
