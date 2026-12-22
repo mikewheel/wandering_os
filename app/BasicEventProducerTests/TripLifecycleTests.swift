@@ -16,6 +16,8 @@ final class TripLifecycleTests: XCTestCase {
     /// the test resumes `heldAnswer`.
     private var answerLater: String?
     private var heldAnswer: CheckedContinuation<Void, Never>?
+    /// Event types whose requests the server refuses with a 503.
+    private var failing: Set<String> = []
     /// The newest fix in hand.
     private var known: CLLocation?
     /// What a request for a new fix returns.
@@ -35,7 +37,8 @@ final class TripLifecycleTests: XCTestCase {
         let tracking = FakeTracking()
         producer = EventProducer(settings: fixture.settings, store: fixture.store,
                                  network: { NetworkStatus(isOnline: true, isExpensive: false) },
-                                 transport: { [unowned self] _, body, _ in try await respond(to: body) })
+                                 transport: { [unowned self] _, body, _ in try await respond(to: body) },
+                                 now: { [unowned self] in now })
         producer.bufferedFixIDs = { Set(tracking.buffer.map(\.id)) }
         tracking.producer = producer
         self.tracking = tracking
@@ -72,7 +75,8 @@ final class TripLifecycleTests: XCTestCase {
             await withCheckedContinuation { heldAnswer = $0 }
         }
         requests.append(types)
-        return (Data("{}".utf8), HTTPURLResponse.stub(202))
+        let status = types.contains(where: failing.contains) ? 503 : 202
+        return (Data("{}".utf8), HTTPURLResponse.stub(status))
     }
 
     /// Event types in the `event` or `events` part of a multipart body.
@@ -301,6 +305,33 @@ final class TripLifecycleTests: XCTestCase {
 
         await lifecycle.end(summary: "Done")?.value
         XCTAssertEqual(requests, [["trip_summary"], ["trip_end"]])
+    }
+
+    // MARK: Sends that fail
+
+    func testATripEndWhoseSendFailedGoesOutWithALaterAutomaticPass() async throws {
+        failing = ["trip_summary", "trip_end"]
+        await lifecycle.end(summary: "Good trip")?.value
+        XCTAssertEqual(try event(.tripSummary).status, .failed)
+        XCTAssertEqual(try event(.tripEnd).status, .failed)
+
+        failing = []
+        now += RetryPolicy.maxDelay
+        await producer.resendDue()
+        XCTAssertEqual(try event(.tripSummary).status, .sent)
+        XCTAssertEqual(try event(.tripEnd).status, .sent, "no longer kept back from automatic passes")
+    }
+
+    func testAFailedLastBatchDoesNotKeepTheTripEndBack() async throws {
+        tracking.isStreaming = true
+        let lastFix = store.create(type: .locationStream)
+        tracking.buffer = [lastFix]
+        failing = ["location_stream"]
+
+        await lifecycle.end()?.value
+        XCTAssertEqual(requests, [["location_stream"], ["trip_end"]])
+        XCTAssertEqual(lastFix.status, .failed, "retried after its backoff")
+        XCTAssertEqual(try event(.tripEnd).status, .sent)
     }
 
     // MARK: The place a marker carries
