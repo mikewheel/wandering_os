@@ -5,6 +5,7 @@ import {
   haversineMeters,
   holdsDeletedFix,
   type EventRevision,
+  type Place,
 } from '@wos/shared'
 import { assetKeysFor } from './assets.js'
 import {
@@ -26,7 +27,7 @@ export const REVISION_ATTEMPTS = 5
 /**
  * Build from the current edits and deletes, then check that none arrived
  * meanwhile. Encoding photos takes minutes, and a page built before a delete
- * must not overwrite the one published after it.
+ * or a move must not overwrite the one published after it.
  */
 export async function buildWithRevisions<T>(
   load: () => Promise<Revisions>,
@@ -48,9 +49,13 @@ function sameRevisions(a: Revisions, b: Revisions): boolean {
     const other = b.get(id)
     if (!other || other.deleted !== revision.deleted || other.text !== revision.text) return false
     if (other.fixT !== revision.fixT) return false
+    if (other.createdAt !== revision.createdAt || !samePlace(other.place, revision.place)) return false
   }
   return true
 }
+
+const samePlace = (a: Place | null | undefined, b: Place | null | undefined): boolean =>
+  a === b || (a != null && b != null && a.lat === b.lat && a.lon === b.lon)
 
 function reviseRow<T extends Pick<StrayEvent, 'id' | 'type' | 'text'>>(
   row: T,
@@ -81,7 +86,8 @@ export const reviseStrays = (rows: StrayEvent[], revisions: Revisions): StrayEve
  * (shared/src/stays.ts). The capture times come from the ledger, from the
  * deleted fixes still in the snapshot, and from the deletes the archive source
  * applied. The graph-writer may not have recorded the last two in the ledger
- * yet.
+ * yet. A fix in the snapshot that an edit moved or placed holds the edited
+ * time and place, so its capture time comes from the ledger alone.
  */
 export function reviseStays(
   stays: SnapshotStay[],
@@ -90,9 +96,11 @@ export function reviseStays(
 ): SnapshotStay[] {
   const fixTimes = [
     ...deletedFixTimes(revisions),
-    ...snapshot.track.flatMap((fix) =>
-      fix.id !== undefined && revisions.get(fix.id)?.deleted === true ? [fix.t] : [],
-    ),
+    ...snapshot.track.flatMap((fix) => {
+      const revision = fix.id === undefined ? undefined : revisions.get(fix.id)
+      if (revision?.deleted !== true) return []
+      return revision.createdAt === undefined && revision.place === undefined ? [fix.t] : []
+    }),
     ...(snapshot.deletedFixTimes ?? []),
   ]
   return stays.filter(

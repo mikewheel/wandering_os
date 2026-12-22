@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { haversineMeters } from '@wos/shared'
+import { haversineMeters, type Envelope } from '@wos/shared'
 import { writeEnvelope } from '../../graph-writer/src/writer.js'
 import { startHarness, dockerUp, type Harness } from '../../graph-writer/test/harness.js'
 import { createGraphTripSource } from '../src/source.js'
@@ -10,6 +10,8 @@ import { at, eid, makeEnvelope, memoryWebWriter } from './helpers.js'
 const external = process.env.WOS_GRAPH_URI !== undefined
 const TRIP = 'test-wb6-golden'
 const STAYS_TRIP = 'test-wb6-golden-stays'
+const MOVED_TRIP = 'test-wb6-golden-moved'
+const CAPTURED_TRIP = 'test-wb6-golden-captured'
 
 const fixes = [
   { lat: 37.7833, lon: -122.4021 },
@@ -63,7 +65,7 @@ describe.skipIf(!dockerUp && !external)('publisher golden vs a seeded graph (PRD
   afterAll(async () => {
     // test- prefix + teardown (CLAUDE.md graph rule)
     await h?.graph.transaction(async (run) => {
-      for (const tripId of [TRIP, STAYS_TRIP]) {
+      for (const tripId of [TRIP, STAYS_TRIP, MOVED_TRIP, CAPTURED_TRIP]) {
         await run(
           `MATCH (t:Trip {tripId:$tripId})
            OPTIONAL MATCH (t)-[:INCLUDES]->(e:Event)
@@ -97,6 +99,7 @@ describe.skipIf(!dockerUp && !external)('publisher golden vs a seeded graph (PRD
       name: 'Golden · Jun 2026',
       startedAt: at(0),
       endedAt: at(720),
+      tzOffsetMin: -420,
       summary: 'One golden loop.',
       status: 'archived',
     })
@@ -153,6 +156,58 @@ describe.skipIf(!dockerUp && !external)('publisher golden vs a seeded graph (PRD
     })
     expect(writer.puts.filter((p) => p.key === dataKeyFor(TRIP))).toHaveLength(2)
     expect(writer.files.get(dataKeyFor(TRIP))).toEqual(data)
+  })
+
+  it('publishes moved events at their new time and place, as if captured there', async () => {
+    const pier = { lat: 37.7955, lon: -122.3937 }
+    const trip = (tripId: string, base: number, photo: Partial<Envelope>, note: Partial<Envelope>) => [
+      makeEnvelope({ eventId: eid(base), type: 'trip_start', tripId, text: 'Moves', createdAt: at(0) }),
+      ...fixes.map((fix, i) =>
+        makeEnvelope({ eventId: eid(base + 1 + i), type: 'location_stream', tripId, createdAt: at(60 * (i + 1)), meta: fix }),
+      ),
+      makeEnvelope({ eventId: eid(base + 6), type: 'photo', tripId, text: 'ferry', createdAt: at(100), meta: {}, ...photo }),
+      makeEnvelope({ eventId: eid(base + 7), type: 'note', tripId, text: 'coffee', createdAt: at(130), ...note }),
+      makeEnvelope({ eventId: eid(base + 8), type: 'trip_end', tripId, createdAt: at(400) }),
+    ]
+    const move = (n: number, target: number, meta: Envelope['meta']) =>
+      makeEnvelope({
+        eventId: eid(n), type: 'event_edit', tripId: MOVED_TRIP, text: null, createdAt: at(500),
+        meta: { targetEventId: eid(target), ...meta },
+      })
+    const ports = h.makePorts()
+    const moved = [
+      move(79, 67, { newCreatedAt: at(30) }), // arrives before the note
+      ...trip(MOVED_TRIP, 60, {}, {}),
+      move(78, 66, { newCreatedAt: at(250), place: pier }),
+    ]
+    for (const envelope of moved) await writeEnvelope(envelope, ports)
+    const captured = trip(CAPTURED_TRIP, 90, { createdAt: at(250), meta: pier }, { createdAt: at(30) })
+    for (const envelope of captured) await writeEnvelope(envelope, ports)
+
+    const page = async (tripId: string) => {
+      const writer = memoryWebWriter()
+      await publishTrip(tripId, {
+        source: createGraphTripSource(h.graph),
+        loadZones: async () => [],
+        assets: { publishPhoto: async () => null },
+        writer,
+      })
+      const { trip: meta, route, events } = dataJsonSchema.parse(writer.files.get(dataKeyFor(tripId)))
+      return {
+        stats: meta.stats,
+        route,
+        events: events.map(({ type, t, text, coords }) => ({ type, t, text, coords })),
+      }
+    }
+    const fromMoves = await page(MOVED_TRIP)
+    expect(fromMoves).toEqual(await page(CAPTURED_TRIP))
+    expect(fromMoves.events.map((event) => [event.text, event.t])).toEqual([
+      ['Moves', at(0)],
+      ['coffee', at(30)],
+      ['ferry', at(250)],
+      [null, at(400)],
+    ])
+    expect(fromMoves.route.coordinates).toContainEqual([pier.lon, pier.lat])
   })
 
   it('publishes the exact end of a stay, which its rounded duration misses', async () => {

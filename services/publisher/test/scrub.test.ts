@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import { haversineMeters, type PrivacyZone } from '@wos/shared'
+import { haversineMeters, type Envelope, type PrivacyZone } from '@wos/shared'
 import { scrubTrackPoints, scrubEventCoords } from '../src/scrub.js'
 import { buildPublishedTrip } from '../src/core.js'
 import { buildSnapshotFromEnvelopes } from '../src/source.js'
+import { round6 } from '../src/route.js'
 import { at, eid, makeEnvelope, north } from './helpers.js'
 
 /**
@@ -233,5 +234,51 @@ describe('stays at the edge of a zone', () => {
     const { data } = await buildPublishedTrip(snapshot, [{ ...zone, maskTo: MASK }], async () => null)
     expect(data.stays.map((s) => s.coords)).toContainEqual([MASK.lon, MASK.lat])
     expect(data.stays).toHaveLength(2)
+  })
+})
+
+describe('a place set by an edit, through the scrub', () => {
+  // Every exit applies the zones to the place an edit set, as to a captured one.
+  const trip = 'test-scrub-edited-place'
+  const inside = pointAtMeters(60)
+  const outside = pointAtMeters(800)
+  const farOutside = pointAtMeters(1200)
+  const MASK = { lat: 37.7549, lon: -122.421 }
+  const zones: [string, PrivacyZone][] = [
+    ['drop zone', zone],
+    ['mask zone', { ...zone, id: 'z-mask-edit', maskTo: MASK }],
+  ]
+  type Meta = Envelope['meta']
+  const captured = (place: { note: Meta; photo: Meta; fix: Meta }) => [
+    makeEnvelope({ eventId: eid(41), type: 'trip_start', tripId: trip, text: 'Edited', createdAt: at(0) }),
+    makeEnvelope({ eventId: eid(42), type: 'location_stream', tripId: trip, createdAt: at(60), meta: farOutside }),
+    makeEnvelope({ eventId: eid(43), type: 'note', tripId: trip, text: 'by the window', createdAt: at(120), meta: place.note }),
+    makeEnvelope({ eventId: eid(44), type: 'photo', tripId: trip, text: 'the stairs', createdAt: at(180), meta: place.photo }),
+    makeEnvelope({ eventId: eid(45), type: 'location', tripId: trip, createdAt: at(240), meta: place.fix }),
+    makeEnvelope({ eventId: eid(46), type: 'trip_end', tripId: trip, createdAt: at(300) }),
+  ]
+  const edit = (n: number, target: number, place: { lat: number; lon: number }) =>
+    makeEnvelope({
+      eventId: eid(n), type: 'event_edit', tripId: trip, text: null, createdAt: at(400),
+      meta: { targetEventId: eid(target), place },
+    })
+  // captured outside the zone or without a place, then placed inside it by hand
+  const edited = [
+    ...captured({ note: outside, photo: {}, fix: outside }),
+    edit(47, 43, inside),
+    edit(48, 44, inside),
+    edit(49, 45, inside),
+  ]
+
+  it.each(zones)('%s: the page equals one captured at the edited places', async (_, z) => {
+    const page = async (all: typeof edited) =>
+      (await buildPublishedTrip(buildSnapshotFromEnvelopes(trip, all), [z], async () => null)).data
+    const fromEdits = await page(edited)
+    expect(fromEdits).toEqual(await page(captured({ note: inside, photo: inside, fix: inside })))
+    expect(JSON.stringify(fromEdits)).not.toContain(String(inside.lat).slice(0, 12))
+    const coords = fromEdits.events.filter((e) => [eid(43), eid(44)].includes(e.id)).map((e) => e.coords)
+    expect(coords).toEqual(z.maskTo ? [[MASK.lon, MASK.lat], [MASK.lon, MASK.lat]] : [null, null])
+    const far = [round6(farOutside.lon), round6(farOutside.lat)]
+    expect(fromEdits.route.coordinates).toEqual(z.maskTo ? [far, [MASK.lon, MASK.lat]] : [far])
   })
 })

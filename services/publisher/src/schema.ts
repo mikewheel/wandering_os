@@ -85,6 +85,12 @@ export const dataJsonSchema = z.strictObject({
     name: z.string().min(1),
     startedAt: isoDateTime,
     endedAt: isoDateTime.nullable(),
+    /**
+     * UTC offset of the trip's local time in minutes, null when unknown; the
+     * website shows and edits times in it. Optional, so a page published
+     * without it stays valid.
+     */
+    tzOffsetMin: z.number().int().min(-840).max(840).nullable().optional(),
     summary: z.string().nullable(),
     status: z.enum(['live', 'archived']),
     stats: publishedStatsSchema,

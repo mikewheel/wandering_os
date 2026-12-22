@@ -130,6 +130,7 @@ export async function buildPublishedTrip(
       name: snapshot.name ?? snapshot.tripId,
       startedAt: snapshot.startedAt ?? events[0]!.t,
       endedAt: status === 'archived' ? endedAt : null,
+      tzOffsetMin: snapshot.tzOffsetMin,
       summary: snapshot.summary,
       status,
       stats,
@@ -262,7 +263,8 @@ export type PublishOutcome = PublishResult | HiddenTripResult
  * re-expose an owner-hidden trip.
  *
  * Edits and deletes are read from the ledger the same way, before and after
- * the build. The photos of deleted events leave the web bucket once the new
+ * the build, and a change between the two starts the build over from a fresh
+ * snapshot. The photos of deleted events leave the web bucket once the new
  * data.json no longer names them, and a stay leaves the page when a deleted
  * event with coordinates was captured inside it.
  */
@@ -305,7 +307,6 @@ export async function publishTrip(
 
   if (ports.isTripHidden ? await ports.isTripHidden(tripId) : false) return takedown()
 
-  const snapshot = await ports.source.load(tripId)
   const zones = await ports.loadZones()
 
   const assetDir = tripAssetDir(tripId)
@@ -322,12 +323,16 @@ export async function publishTrip(
     revisions,
   } = await buildWithRevisions(
     async () => (ports.loadRevisions ? ports.loadRevisions(tripId) : new Map()),
-    // The graph-writer forwards the stays it drops, so a stay from the bus passes the same check.
-    (current) =>
-      buildPublishedTrip(reviseSnapshot(snapshot, current), zones, publishAsset, {
+    // Each attempt reads the trip again: the overlay covers text and deletes,
+    // and a new time or place reaches the page through the snapshot.
+    async (current) => {
+      const snapshot = await ports.source.load(tripId)
+      return buildPublishedTrip(reviseSnapshot(snapshot, current), zones, publishAsset, {
         ...opts,
+        // The graph-writer forwards the stays it drops, so a stay from the bus passes the same check.
         newStays: reviseStays(opts.newStays ?? [], snapshot, current),
-      }),
+      })
+    },
   )
   const assetsPublished = data.events.filter((event) => event.asset !== null).length
 
