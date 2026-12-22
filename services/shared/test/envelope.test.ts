@@ -10,7 +10,12 @@ import {
   isBotEvent,
   isImported,
   localDayOf,
+  holdsPage,
+  isHeld,
+  withheldReason,
+  type CanonicalType,
   type Envelope,
+  type JsonValue,
 } from '../src/index.js'
 
 const fixturesDir = join(dirname(fileURLToPath(import.meta.url)), '..', 'fixtures')
@@ -333,6 +338,65 @@ describe('imported events', () => {
     [{ recalledAt: '2026-07-02T09:00:00.000Z' }, true],
   ])('%o → %s', (meta, expected) => {
     expect(isImported({ ...envelope, meta })).toBe(expected)
+  })
+})
+
+describe('publish while live (PRD §9.3)', () => {
+  const start: Envelope = {
+    schema: 1,
+    eventId: '0197d2a6-aaaa-4bbb-8ccc-000000000001',
+    type: 'trip_start',
+    createdAt: '2026-07-04T16:00:00.000Z',
+    tzOffsetMin: null,
+    tripId: '0197d2a6-aaaa-4bbb-8ccc-0000000000aa',
+    streamSessionId: null,
+    text: 'Coast run',
+    meta: {},
+  }
+
+  it.each<[CanonicalType, Record<string, JsonValue>, boolean]>([
+    ['trip_start', { publishWhileLive: false }, true],
+    ['trip_start', {}, false],
+    ['trip_start', { publishWhileLive: true }, false],
+    ['trip_start', { publishWhileLive: 'false' }, false],
+    ['trip_start', { publishWhileLive: null }, false],
+    ['trip_start', { publishWhileLive: 0 }, false],
+    ['note', { publishWhileLive: false }, false],
+    ['trip_end', { publishWhileLive: false }, false],
+  ])('a %s with meta %o holds its page: %s', (type, meta, expected) => {
+    expect(holdsPage({ ...start, type, meta })).toBe(expected)
+  })
+
+  const ended = { endedAt: '2026-07-05T16:00:00.000Z' }
+  const released = { holdReleasedAt: '2026-07-04T18:00:00.000Z' }
+  it.each([
+    [{ publishWhileLive: false }, true],
+    [{ publishWhileLive: false, ...ended }, false],
+    [{ publishWhileLive: false, ...released }, false],
+    [{ publishWhileLive: false, ...ended, ...released }, false],
+    [{}, false],
+    [{ ...ended }, false],
+    [{ ...released }, false],
+    [{ ...ended, ...released }, false],
+  ])('STATE %o is held: %s', (state, expected) => {
+    expect(isHeld(state)).toBe(expected)
+  })
+
+  it('reads a stored null as an absent field, so the trip stays held', () => {
+    expect(isHeld({ publishWhileLive: false, endedAt: null, holdReleasedAt: null })).toBe(true)
+  })
+
+  it.each([
+    [undefined, null],
+    [{}, null],
+    [{ visibility: 'visible' }, null],
+    [{ visibility: 'hidden' }, 'hidden'],
+    [{ publishWhileLive: false }, 'held'],
+    [{ publishWhileLive: false, ...ended }, null],
+    [{ visibility: 'hidden', publishWhileLive: false }, 'hidden'],
+    [{ visibility: 'hidden', publishWhileLive: false, ...ended }, 'hidden'],
+  ])('STATE %o is withheld from friends as %s', (state, expected) => {
+    expect(withheldReason(state)).toBe(expected)
   })
 })
 
