@@ -43,12 +43,13 @@ Each detailed diagram has a Mermaid copy and, where the table links one, a Lucid
 Edit the `.mmd` source in [src/](src/), then run:
 
 ```bash
-npx -y -p @mermaid-js/mermaid-cli@11.16.0 -p @mermaid-js/layout-elk@0.2.2 mmdc \
-  -i docs/diagrams/src/<name>.mmd -o docs/diagrams/<name>.svg --iconPacks @iconify-json/logos
+just diagrams <name>    # docs/diagrams/src/<name>.mmd to docs/diagrams/<name>.svg
+just diagrams           # every diagram
 ```
 
-- The logos come from the [Iconify "logos" set](https://icon-sets.iconify.design/logos/), loaded by `--iconPacks`. GitHub's own Mermaid rendering can't load it, so the docs embed the rendered SVGs.
-- Keep the two versions together. Other combinations draw a question mark in place of each logo, or move the layout.
+- Renders are reproducible: an unchanged source renders to the same bytes, so after a render `git status` lists only the SVGs whose sources changed. Commit each source with its SVG.
+- [`just diagrams`](../../tools/README.md#diagrams) pins every package that shapes the output and the icon set, seeds the frames Mermaid draws behind icons, and renames the random ids Iconify gives each icon.
+- The logos come from the [Iconify "logos" set](https://icon-sets.iconify.design/logos/). GitHub's own Mermaid rendering can't load it, so the docs embed the rendered SVGs.
 - The comment at the top of each `.mmd` file names its Lucid page. Change both copies together.
 - The [regenerate-diagrams](../../.claude/skills/regenerate-diagrams/SKILL.md) skill covers the same steps.
 
