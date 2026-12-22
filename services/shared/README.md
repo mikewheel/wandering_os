@@ -14,7 +14,7 @@
 | [graph.ts](src/graph.ts) | `createGraphClient` for AuraDB, Neo4j and Neptune |
 | [tokens.ts](src/tokens.ts) | `mintToken`, `hashToken`, `verifyToken`, `bearerFrom` |
 | [zones.ts](src/zones.ts) | `zoneSchema`, `pointInZone`, `zoneVerdict` |
-| [revisions.ts](src/revisions.ts) | Edits and deletes: `revisionOf`, `reviseEnvelope`, `applyRevisions`, `createDdbRevisionStore`, and which types allow which change (`canEditText`, `canMove`, `canClearPlace`, `canDelete`) |
+| [revisions.ts](src/revisions.ts) | Edits and deletes: `revisionOf`, `reviseEnvelope`, `applyRevisions`, `createDdbRevisionStore`, which types allow which change (`canEditText`, `canMove`, `canClearPlace`, `canDelete`), and the rule that deletes a bot reply with its question (`revisionFor`, `questionOf`, `withQuestionDelete`) |
 | [tripTombstones.ts](src/tripTombstones.ts) | Deleted trips: `createDdbTripTombstoneStore`, `createMemoryTripTombstoneStore`, `deletedTripIds` |
 | [stays.ts](src/stays.ts) | The window of a stay and the rule that removes one: `stayWindowOf`, `deletedFixTimes`, `holdsDeletedFix` |
 | [secrets.ts](src/secrets.ts) | `resolveSecretEnv` |
@@ -105,6 +105,7 @@ The schema refuses an edit that changes none of the three.
 
 - Text, time and place each come from the newest edit that carries them: the newest `createdAt`, then the highest `seq`. A delete is final.
 - Both may arrive before their target, and repeats are harmless.
+- A `bot_reply` counts as deleted once the question it answers, named in its `meta.replyTo`, has a delete, whether the reply arrived before the delete or after it. Edits of the question leave the reply as it is. Every consumer applies this rule through `revisionFor`, or through `questionOf` and `withQuestionDelete` when it reads the two revisions one at a time.
 - A place set by an edit counts as the event's own coordinates: the event joins the route, and every public surface applies the privacy zones to it. A new place drops the altitude and accuracy of the old one.
 - The merged result is one ledger row per target, `REV#<tripId>` / `<eventId>` (`REV#UNTRIPPED` outside a trip), where text, time and place each keep the stamp of the edit that set them and each is written with its own conditional update. The API writes it before the event goes to Kafka. The publishers and the graph-writer read it, so a delete or a new text takes effect even where the graph lags behind; a new time or place reaches the pages through the graph.
 - Readers of the archive call `applyRevisions` on what they load.
