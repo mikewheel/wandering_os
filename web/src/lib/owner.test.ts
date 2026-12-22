@@ -227,7 +227,8 @@ describe('postEvent', () => {
     expect(JSON.parse(await part.text())).toEqual(edit)
   })
 
-  it('sends the envelope it is given, so a retry after a failure carries the same eventId', async () => {
+  // The dialogs keep the envelope for a retry; OwnerEdit.test.tsx and OwnerMode.test.tsx check that.
+  it('sends an envelope unchanged on every call, and returns the duplicate answer to a repeat', async () => {
     const fetchImpl = vi
       .fn<typeof fetch>()
       .mockResolvedValueOnce(new Response('{"error":"internal error — event kept in outbox, retry later"}', { status: 500 }))
