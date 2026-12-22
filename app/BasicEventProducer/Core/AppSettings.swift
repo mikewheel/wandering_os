@@ -14,6 +14,9 @@ final class AppSettings {
     var authToken: String { didSet { defaults.set(authToken, forKey: Key.authToken) } }
     var autoSend: Bool { didSet { defaults.set(autoSend, forKey: Key.autoSend) } }
     var attachDeviceContext: Bool { didSet { defaults.set(attachDeviceContext, forKey: Key.attachContext) } }
+    /// Read when a trip starts. Off, the trip's `trip_start` asks the server to
+    /// hold its page until the trip ends (PRD §9.3).
+    var publishWhileLive: Bool { didSet { defaults.set(publishWhileLive, forKey: Key.publishWhileLive) } }
     /// Battery-vs-accuracy profile for location streaming (PRD §4.3).
     var locationProfileRaw: String { didSet { defaults.set(locationProfileRaw, forKey: Key.locationProfile) } }
     /// Upload photos at original quality instead of the 2048 px optimized JPEG (§4.4).
@@ -34,6 +37,7 @@ final class AppSettings {
         authToken = defaults.string(forKey: Key.authToken) ?? ""
         autoSend = defaults.object(forKey: Key.autoSend) as? Bool ?? true
         attachDeviceContext = defaults.object(forKey: Key.attachContext) as? Bool ?? true
+        publishWhileLive = defaults.object(forKey: Key.publishWhileLive) as? Bool ?? true
         locationProfileRaw = defaults.string(forKey: Key.locationProfile) ?? LocationProfile.stroll.rawValue
         photoUploadOriginal = defaults.object(forKey: Key.photoOriginal) as? Bool ?? false
         wifiOnlyLargeAttachments = defaults.object(forKey: Key.wifiOnly) as? Bool ?? false
@@ -84,6 +88,7 @@ final class AppSettings {
         static let authToken = "settings.authToken"
         static let autoSend = "settings.autoSend"
         static let attachContext = "settings.attachDeviceContext"
+        static let publishWhileLive = "settings.publishWhileLive"
         static let locationProfile = "settings.locationProfile"
         static let photoOriginal = "settings.photoUploadOriginal"
         static let wifiOnly = "settings.wifiOnlyLargeAttachments"
