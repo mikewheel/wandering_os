@@ -316,7 +316,7 @@ Two switches in Settings, both off by default, import what an Apple Watch record
 
    No coordinates, no device block, no health metrics. `activityType` is one of `walk`, `run`, `hike`, `ride`, `swim`, `paddle`, `row`, `sail`, `surf`, `ski`, `snowboard`, `skate`, `climb`, `golf`, `yoga`, `strength`, and `other` (labelled "Workout") for the remaining HealthKit activity types.
 4. **Routes:** the watch saves a route shortly after its workout, so each outdoor workout imported while routes are on is listed in a backlog for 24 h, and each import with routes on reads the routes still to come; the first import after the 24 h reads a route once more before giving it up. The routes switch shows once the workout switch is on, so the import that turns the workout switch on lists its outdoor workouts with routes off too. Turning either switch off empties the backlog. A route is read once. A point becomes a fix when:
-   - the trip at the point's time is the workout's trip and was not paused then, counting pauses that have ended;
+   - the trip at the point's time is the workout's trip and was not paused then, by the trip's record of its pauses or by its `trip_pause` and `trip_resume` markers on the phone, which hold the pauses that ended before trip records kept them;
    - its position is valid and the zone filter at import time would keep a phone fix there (§4.6 layer a), so a decoy zone drops it until the server has had the zone for two minutes;
    - the phone stored no fix of its own within 60 s of it, so two tracks do not interleave;
    - it lies ≥ 50 m from the point kept before it; a route keeps at most 300 points, spread evenly.

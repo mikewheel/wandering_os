@@ -46,9 +46,10 @@ final class WorkoutRoutePlanTests: XCTestCase {
     }
 
     private func plan(_ route: [CLLocation], zones: ZoneFilter = ZoneFilter(zones: []),
-                      phoneFixes: [TimeInterval] = []) -> WorkoutRoutePlan {
+                      phoneFixes: [TimeInterval] = [], markedPauses: [DateInterval] = []) -> WorkoutRoutePlan {
         WorkoutRoutePlan(route: route, of: sample, tripId: trip.id, trips: trips, zones: zones,
-                         phoneFixTimes: phoneFixes.map(date), phoneTimeZone: TimeZone(identifier: "UTC")!)
+                         phoneFixTimes: phoneFixes.map(date), markedPauses: markedPauses,
+                         phoneTimeZone: TimeZone(identifier: "UTC")!)
     }
 
     /// Seconds after the start of each fix kept.
@@ -96,6 +97,12 @@ final class WorkoutRoutePlanTests: XCTestCase {
 
         XCTAssertEqual(kept(plan(walk(8))), [0, 10, 50],
                        "an ended pause, its ends included, and the pause in progress")
+    }
+
+    func testPointsInAPauseOnlyThePhonesMarkersRecordAreDropped() {
+        // A pause that ended before the trip record kept its pauses.
+        let marked = [DateInterval(start: date(20), end: date(40))]
+        XCTAssertEqual(kept(plan(walk(6), markedPauses: marked)), [0, 10, 50])
     }
 
     func testPointsInAPrivacyZoneAreDroppedByTheRulePhoneFixesFollow() {

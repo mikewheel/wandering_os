@@ -144,6 +144,44 @@ final class TripPauseTests: XCTestCase {
         XCTAssertEqual(trips.activeTrip?.endedPauses, [DateInterval(start: date(2_000), duration: 0)])
     }
 
+    func testPausesMarkedOnThePhone() {
+        let markers: [(type: EventType, at: Date)] = [
+            (.tripResume, date(500)),
+            (.tripPause, date(4_000)), (.tripResume, date(5_000)),
+            (.tripPause, date(2_000)), (.tripResume, date(3_000)),
+            (.tripPause, date(7_000)),
+        ]
+        XCTAssertEqual(TripRecord.pauses(markedBy: markers), [
+            DateInterval(start: date(2_000), end: date(3_000)),
+            DateInterval(start: date(4_000), end: date(5_000)),
+            DateInterval(start: date(7_000), end: .distantFuture),
+        ], "in time order; a resume without a pause is left out, and a pause without a resume runs on")
+    }
+
+    func testATripFromAnOlderBuildKnowsItsEndedPausesFromItsMarkers() throws {
+        defaults.set(Data(#"{"id":"22222222-2222-2222-2222-222222222222","name":"Old trip","startedAt":1000}"#.utf8),
+                     forKey: "trips.active")
+        let trip = try XCTUnwrap(TripManager(defaults: defaults).activeTrip)
+        let marked = [DateInterval(start: date(2_000), end: date(3_000))]
+
+        XCTAssertFalse(trip.wasPaused(at: date(2_500)), "the record alone does not know the pause")
+        XCTAssertTrue(trip.wasPaused(at: date(2_500), marked: marked))
+        XCTAssertFalse(trip.wasPaused(at: date(3_500), marked: marked))
+    }
+
+    func testAMarkedPauseTheRecordHoldsFollowsTheRecord() throws {
+        // The clock stepped back between the taps, so the resume marker sorts before the pause marker.
+        let trips = TripManager(defaults: defaults)
+        trips.startTrip(named: "Kyoto", at: date(1_000))
+        trips.pauseTrip(trackingWasOn: true, at: date(2_000))
+        trips.resumeTrip(at: date(1_500))
+        let trip = try XCTUnwrap(trips.activeTrip)
+        let marked = TripRecord.pauses(markedBy: [(.tripPause, date(2_000)), (.tripResume, date(1_500))])
+
+        XCTAssertEqual(marked, [DateInterval(start: date(2_000), end: .distantFuture)])
+        XCTAssertFalse(trip.wasPaused(at: date(2_500), marked: marked), "the record knows the pause ended")
+    }
+
     // MARK: Renaming
 
     func testRenameReachesActiveAndPastTrips() {

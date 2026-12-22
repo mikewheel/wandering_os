@@ -748,6 +748,22 @@ final class WorkoutImporterTests: XCTestCase {
         XCTAssertEqual(Set(routeFixes(of: run).map(\.createdAt)), Set(outside.map(\.timestamp)))
     }
 
+    func testRoutePointsInAPauseAnOlderBuildRecordedAreDropped() async {
+        trips.startTrip(named: "Kyoto", at: now.addingTimeInterval(-7_200))
+        let run = workout(startingAgo: 3_600)
+        let points = route(of: run)
+        source.routes[run.uuid] = points
+        // The trip record of an older build kept only the pause in progress; its markers stayed on the phone.
+        store.create(type: .tripPause, createdAt: points[1].timestamp)
+        store.create(type: .tripResume, createdAt: points[3].timestamp)
+        store.create(type: .tripPause, createdAt: points[0].timestamp, trip: .fixed(UUID()))
+
+        await importWithRoutes([run])
+
+        XCTAssertEqual(routeFixes(of: run).map(\.createdAt).sorted(), [points[0], points[4]].map(\.timestamp),
+                       "a pause of another trip leaves the first point alone")
+    }
+
     func testRoutePointsWithinAMinuteOfThePhonesOwnFixesAreDropped() async {
         trips.startTrip(named: "Kyoto", at: now.addingTimeInterval(-7_200))
         let run = workout(startingAgo: 3_600)

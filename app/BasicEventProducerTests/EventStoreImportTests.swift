@@ -84,6 +84,21 @@ final class EventStoreImportTests: XCTestCase {
         XCTAssertEqual(saves.count, 2, "a create on its own saves at once")
     }
 
+    // MARK: Trip pauses
+
+    func testMarkedPausesComeFromTheTripsOwnMarkers() {
+        let trip = UUID()
+        let start = Date(timeIntervalSince1970: 50_000)
+        store.create(type: .tripPause, createdAt: start, trip: .fixed(trip))
+        store.create(type: .tripResume, createdAt: start + 60, trip: .fixed(trip))
+        store.create(type: .tripResume, createdAt: start + 30, trip: .fixed(UUID()))
+        store.create(type: .note, createdAt: start + 90, text: "Tea", trip: .fixed(trip))
+        store.create(type: .tripPause, createdAt: start + 120, trip: .fixed(trip))
+
+        XCTAssertEqual(store.markedPauses(ofTrip: trip), [DateInterval(start: start, end: start + 60),
+                                                          DateInterval(start: start + 120, end: .distantFuture)])
+    }
+
     // MARK: The phone's own fixes
 
     func testPhoneFixTimesLeaveOutFixesAnotherDeviceRecorded() {

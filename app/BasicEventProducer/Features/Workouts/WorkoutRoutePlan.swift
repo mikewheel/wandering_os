@@ -6,7 +6,8 @@ import Foundation
 ///
 /// A point is kept when it passes every filter, in this order:
 /// 1. **Trip span.** The trip at the point's time is the workout's trip.
-/// 2. **Pause.** That trip was not paused at the point's time.
+/// 2. **Pause.** That trip was not paused at the point's time, by its record
+///    or by its pause and resume markers on the phone.
 /// 3. **Privacy zones.** The position is valid, and the zone filter read at
 ///    import time keeps it, as it would keep a fix the phone took there.
 /// 4. **Overlap.** The phone stored no fix of its own within 60 s of it, so
@@ -36,17 +37,19 @@ struct WorkoutRoutePlan {
     let sessionId: UUID
     let fixes: [Fix]
 
-    /// `zones` is the filter at import time and `phoneFixTimes` are the times
-    /// of the phone's own fixes around the route.
+    /// `zones` is the filter at import time, `phoneFixTimes` are the times
+    /// of the phone's own fixes around the route, and `markedPauses` are the
+    /// pauses the trip's markers on the phone record.
     @MainActor
     init(route: [CLLocation], of sample: WorkoutSample, tripId: UUID, trips: TripManager,
-         zones: ZoneFilter, phoneFixTimes: [Date], phoneTimeZone: TimeZone = .current) {
+         zones: ZoneFilter, phoneFixTimes: [Date], markedPauses: [DateInterval] = [],
+         phoneTimeZone: TimeZone = .current) {
         let phoneTimes = phoneFixTimes.sorted()
         let candidates = route
             .sorted { $0.timestamp < $1.timestamp }
             .filter { point in
                 guard let trip = trips.trip(on: point.timestamp), trip.id == tripId,
-                      !trip.wasPaused(at: point.timestamp),
+                      !trip.wasPaused(at: point.timestamp, marked: markedPauses),
                       Self.hasValidPosition(point),
                       !zones.excludes(lat: point.coordinate.latitude, lon: point.coordinate.longitude)
                 else { return false }

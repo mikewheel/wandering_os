@@ -13,7 +13,8 @@ struct TripRecord: Codable, Equatable, Identifiable {
     /// Location tracking was on when the trip was paused, so resuming restarts it.
     var resumeTracking: Bool?
     /// The pauses that have ended, oldest first. A trip stored by a version
-    /// without this list knows only the pause in progress.
+    /// without this list knows only the pause in progress, and its pause and
+    /// resume markers on the phone record the rest (`wasPaused(at:marked:)`).
     var endedPauses: [DateInterval]?
 
     /// True when the trip was paused at `date`: within an ended pause, ends
@@ -21,6 +22,38 @@ struct TripRecord: Codable, Equatable, Identifiable {
     func wasPaused(at date: Date) -> Bool {
         if let pausedAt, date >= pausedAt { return true }
         return endedPauses?.contains { $0.contains(date) } ?? false
+    }
+
+    /// True when the trip was paused at `date` by its own record or by one of
+    /// `marked`, the pauses its markers on the phone record. A marked pause
+    /// that starts where a recorded one starts is that pause, and the record
+    /// says when it ended, also after the clock has stepped back.
+    func wasPaused(at date: Date, marked: [DateInterval]) -> Bool {
+        if wasPaused(at: date) { return true }
+        let recorded = Set((endedPauses ?? []).map(\.start) + [pausedAt].compactMap { $0 })
+        return marked.contains { !recorded.contains($0.start) && $0.contains(date) }
+    }
+
+    /// The pauses that a trip's `trip_pause` and `trip_resume` markers
+    /// record, oldest first: each pause marker opens a pause that the next
+    /// resume marker closes. A pause without a later resume runs on.
+    static func pauses(markedBy markers: [(type: EventType, at: Date)]) -> [DateInterval] {
+        var pauses: [DateInterval] = []
+        var openedAt: Date?
+        for marker in markers.sorted(by: { $0.at < $1.at }) {
+            switch marker.type {
+            case .tripPause:
+                openedAt = openedAt ?? marker.at
+            case .tripResume:
+                guard let start = openedAt else { continue }
+                pauses.append(DateInterval(start: start, end: marker.at))
+                openedAt = nil
+            default:
+                continue
+            }
+        }
+        if let openedAt { pauses.append(DateInterval(start: openedAt, end: .distantFuture)) }
+        return pauses
     }
 
     /// Moves the pause in progress, if any, into `endedPauses`. It ends at

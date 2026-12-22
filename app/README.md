@@ -241,6 +241,8 @@ that fails to answer three times.
 
 - Route points follow the phone's zone rule as it stands at the import: a zone with a decoy drops them until the server has had it for two
   minutes.
+- The pause rule reads the trip's record and its `trip_pause` and `trip_resume` markers on the phone, which hold the pauses that ended before
+  trip records kept them (`TripRecord.endedPauses`).
 - The routes switch shows once the workout switch is on, so the workouts added when the workout switch goes on wait for their routes as if
   routes were on. Turning either switch off cancels the routes not yet read.
 - A route's fixes share one stream session, so the Outbox shows them as one session, and they go out 20 to a request.

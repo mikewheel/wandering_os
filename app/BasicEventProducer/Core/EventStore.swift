@@ -170,6 +170,19 @@ final class EventStore {
             .map(\.createdAt)
     }
 
+    /// The pauses that a trip's `trip_pause` and `trip_resume` markers on
+    /// this phone record (`TripRecord.pauses(markedBy:)`).
+    func markedPauses(ofTrip tripId: UUID) -> [DateInterval] {
+        let trip: UUID? = tripId
+        let pause = EventType.tripPause.rawValue
+        let resume = EventType.tripResume.rawValue
+        let descriptor = FetchDescriptor<Event>(predicate: #Predicate {
+            $0.tripId == trip && ($0.typeRaw == pause || $0.typeRaw == resume)
+        })
+        let markers = ((try? context.fetch(descriptor)) ?? []).map { (type: $0.type, at: $0.createdAt) }
+        return TripRecord.pauses(markedBy: markers)
+    }
+
     /// Remove the copy on this phone.
     func delete(_ event: Event) {
         remove(event)
