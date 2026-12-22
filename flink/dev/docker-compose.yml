@@ -47,8 +47,10 @@ services:
     ports:
       - "8081:8081" # Flink dashboard
     environment:
+      # The job sets no checkpoint interval, so the cluster sets the one Managed Flink uses.
       FLINK_PROPERTIES: |
         jobmanager.rpc.address: jobmanager
+        execution.checkpointing.interval: 60s
     volumes:
       - ../build/libs:/opt/wos:ro
 
@@ -61,3 +63,4 @@ services:
       FLINK_PROPERTIES: |
         jobmanager.rpc.address: jobmanager
         taskmanager.numberOfTaskSlots: 4
+        execution.checkpointing.interval: 60s

@@ -10,6 +10,7 @@ main.tsx
     └── Viewer              trip page: live polling, owner token, selected event
         ├── HeaderIntro     name, dates, stats, summary
         │   └── OwnerGear       token entry, re-publish, unpublish
+        │       └── ConfirmDialog   "Unpublish this trip?"
         ├── MapView         route, stays, event markers
         │   └── BasemapSwitcher
         ├── StalenessBanner "Last heard from Mike 2h 14m ago"
@@ -20,7 +21,7 @@ main.tsx
         └── FooterPrompts   AI prompts, MCP command, trip list
 ```
 
-`OwnerGear` and `InsertComposer` are in `components/OwnerMode.tsx`; `StalenessBanner` and `LivePill` are in `components/LiveStatus.tsx`. The other components have a file each.
+`OwnerGear` and `InsertComposer` are in `components/OwnerMode.tsx`; `StalenessBanner` and `LivePill` are in `components/LiveStatus.tsx`. The other components have a file each. `ConfirmDialog` is built on `Dialog`, the shell for [modal dialogs](#dialogs).
 
 ## How the map, card and timeline stay linked
 
@@ -31,6 +32,36 @@ The index of the selected event is the only selection state. [lib/brushLink.ts](
 3. `Viewer` passes the new index to the map, card and timeline.
 
 The hook reaches the map through the two-method interface in [lib/mapPort.ts](lib/mapPort.ts), so tests run without WebGL.
+
+## Dialogs
+
+The page draws its own dialogs. The iPhone app's Blog tab answers the browser's `alert`, `confirm` and `prompt` without showing them, so the site calls none of them.
+
+| Component | Use |
+|---|---|
+| [components/Dialog.tsx](components/Dialog.tsx) | The shell of a modal: a backdrop and a titled panel. Give it a `role` (`dialog` or `alertdialog`), a `title` and the content. |
+| [components/ConfirmDialog.tsx](components/ConfirmDialog.tsx) | A confirmation on that shell: one paragraph, a confirm button and Cancel. `onConfirm` returns a promise; the dialog shows a busy label while it is pending and the error if it rejects. |
+
+What the shell does:
+
+| Behavior | Detail |
+|---|---|
+| Semantics | The `role` it is given, `aria-modal="true"`, and `aria-labelledby` pointing at the heading it renders from `title` |
+| Focus | Moves to `initialFocus`, or the first control, on open. Returns to the element that had focus when the dialog closes. |
+| Tab | Tab and Shift+Tab, with or without Option, move to the next or previous control and wrap at the ends. The shell moves focus on every press, since Safari's own Tab skips buttons and links. [lib/focusTrap.ts](lib/focusTrap.ts) has the rules. |
+| Escape | Calls `onClose`, unless `busy` is set |
+| A request in flight | While `busy` disables the focused control, focus waits on the panel, then returns to the control |
+| Placement | A child of `<body>`, through a portal. Submit and touch events stop at the backdrop, so a form or a swipe area around the component that renders the dialog does not see them. |
+| Page behind | Does not scroll while the dialog is open (`overflow: hidden` on `<html>`). A scrollbar that takes up width keeps its space, so the page does not shift sideways. |
+| Size | At most the viewport height less 2 rem, scrolling inside. Buttons are at least 44 px high below 900 px and on touch screens of any width. |
+
+To add a dialog:
+
+- Render it while it is open, and unmount it to close.
+- Render it where no React ancestor acts on clicks or key presses from inside it. React passes a dialog's events to the ancestors of the component that renders it, wherever the dialog sits in the page, and the backdrop stops only submit and touch events. `TripAdminActions` is a sibling of the token form for that reason.
+- Have the button that opens it call `focus()` on itself first. Safari does not focus a button on click, and the shell returns focus to whatever had it.
+
+The card navigation keys do nothing while the page holds an element with `aria-modal="true"`, wherever focus is.
 
 ## Where to make a change
 
@@ -43,6 +74,8 @@ The hook reaches the map through the two-method interface in [lib/mapPort.ts](li
 | Map styles on offer | `OPENFREEMAP_STYLES` in `config.ts` and `BASEMAPS` in `lib/basemap.ts` |
 | URL parameters and defaults | `config.ts` |
 | AI prompts in the footer | `PROMPTS` in `components/FooterPrompts.tsx` |
+| Dialog behavior and look | `components/Dialog.tsx`, and the dialogs section of `styles.css` |
+| Unpublish confirmation text | `TripAdminActions` in `components/OwnerMode.tsx` |
 
 `styles.css` is the only stylesheet. Its variables are at the top, followed by one commented section per area of the page. The layout switches to a single column below 900 px.
 
@@ -56,9 +89,11 @@ Everything in `lib/` is plain TypeScript with no React. Most files have a unit t
 | `basemap.ts` | Map styles, the OpenStreetMap fallback, route bounds |
 | `brushLink.ts` | Selection and live-follow rules |
 | `colors.ts` | Event colors and labels |
+| `focusTrap.ts` | The controls Tab stops on inside a dialog, and where each Tab press moves focus |
 | `format.ts` | Dates and times |
 | `liveFeed.ts` | Finds the selected event again after a poll replaces the list |
 | `mapPort.ts` | Interface between the selection hook and the map |
+| `media.ts` | Resolves the photo paths in a trip's `data.json` against the trip's folder |
 | `owner.ts` | Owner requests: insert, publish, unpublish |
 | `pointer.ts` | Mouse or touch, so a tap on a trip opens it directly |
 | `staleness.ts` | Whether a trip still counts as live, and the banner text |

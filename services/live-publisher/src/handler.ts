@@ -25,7 +25,12 @@ import {
   type TripSource,
 } from '@wos/publisher'
 import { createDdbMarkerStore } from './markers.js'
-import { createLivePublisherHandler, debounceSecFromEnv, type LivePublisherDeps } from './live.js'
+import {
+  createLivePublisherHandler,
+  debounceSecFromEnv,
+  type InvocationContext,
+  type LivePublisherDeps,
+} from './live.js'
 
 const log = createLogger('live-publisher')
 
@@ -109,9 +114,10 @@ export function depsFromEnv(
 
 let cached: ReturnType<typeof createLivePublisherHandler> | undefined
 
-export const handler = async (event: unknown): Promise<void> => {
+/** Lambda entry point for both triggers: a Kafka batch and a tick of the schedule. */
+export const handler = async (event: unknown, context?: InvocationContext): Promise<void> => {
   // WOS_GRAPH_SECRET_ARN materializes into WOS_GRAPH_URI/USER/PASSWORD at cold
   // start (resolveSecretEnv) — depsFromEnv itself stays sync and env-driven.
   cached ??= createLivePublisherHandler(depsFromEnv(await resolveSecretEnv()))
-  return cached(event)
+  return cached(event, context)
 }

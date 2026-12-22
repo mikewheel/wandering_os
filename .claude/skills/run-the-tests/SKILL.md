@@ -23,7 +23,8 @@ When several simulators share a name, use `-destination 'platform=iOS Simulator,
 
 ## Gotchas
 - Tests that need a missing tool are skipped, so a passing run may not have covered everything. Check the skipped count.
-- Docker runs the Neo4j and Redpanda tests in services/shared, graph-writer, mcp and publisher. To use your own Neo4j for the last three, set `WOS_GRAPH_URI`, `WOS_GRAPH_USER` and `WOS_GRAPH_PASSWORD`.
+- Docker runs the Neo4j and Redpanda tests in services/shared, graph-writer, mcp and publisher, and the DynamoDB Local tests in services/api and live-publisher. To use your own Neo4j for graph-writer, mcp and publisher, set `WOS_GRAPH_URI`, `WOS_GRAPH_USER` and `WOS_GRAPH_PASSWORD`.
 - `exiftool` (`brew install exiftool`) runs the photo-metadata tests in services/publisher and tools.
 - Coverage thresholds apply only with `--coverage`. Four files need every branch covered: shared/envelope.ts, mcp/scrub.ts, publisher/scrub.ts and graph-writer/labels.ts.
 - The first Docker run downloads images and can take several minutes.
+- Playwright serves the viewer build on port 4173 and reuses a server already listening there. Set `WOS_E2E_PORT` to run the suite from two checkouts at once.

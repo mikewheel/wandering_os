@@ -14,6 +14,7 @@ import org.apache.flink.streaming.api.environment.StreamExecutionEnvironment;
 import org.apache.kafka.clients.consumer.OffsetResetStrategy;
 
 import java.nio.charset.StandardCharsets;
+import java.util.Map;
 
 /**
  * The stream job: two operators over {@code wos.events.v1}, both writing to {@code wos.derived.v1}.
@@ -30,12 +31,26 @@ public final class StreamIntelligenceJob {
 
     private StreamIntelligenceJob() {}
 
+    /** Runs the job {@link #environment} builds. */
     public static void main(String[] args) throws Exception {
-        JobConfig cfg = JobConfig.resolve(args, System.getenv());
-        StreamExecutionEnvironment env = StreamExecutionEnvironment.getExecutionEnvironment();
-        // Local/dev checkpointing; on MSF the service-managed checkpoint config wins.
-        env.enableCheckpointing(60_000L);
+        environment(args, System.getenv()).execute("wos-stream-intelligence");
+    }
 
+    /**
+     * The environment {@link #main} runs, built here so that a test can check it. The cluster sets
+     * the checkpoint interval: on Flink 2.2 and later, Managed Flink fails a job that sets it in code.
+     */
+    static StreamExecutionEnvironment environment(String[] args, Map<String, String> envVars) {
+        StreamExecutionEnvironment env = StreamExecutionEnvironment.getExecutionEnvironment();
+        wire(env, JobConfig.resolve(args, envVars));
+        return env;
+    }
+
+    /**
+     * Builds the job graph: the Kafka source, both operators and the Kafka sink. The source and sink
+     * are named after their topics. Nothing connects to Kafka until the job runs.
+     */
+    static void wire(StreamExecutionEnvironment env, JobConfig cfg) {
         KafkaSource<EventRecord> source = KafkaSource.<EventRecord>builder()
                 .setBootstrapServers(cfg.bootstrapServers)
                 .setTopics(cfg.sourceTopic)
@@ -46,29 +61,55 @@ public final class StreamIntelligenceJob {
                 .build();
 
         DataStream<EventRecord> events = env
-                .fromSource(source, WatermarkStrategy.noWatermarks(), "wos.events.v1")
+                .fromSource(source, WatermarkStrategy.noWatermarks(), cfg.sourceTopic)
                 .uid("wos-events-source");
 
         DataStream<DerivedRecord> derived = buildPipeline(events);
 
         KafkaSink<DerivedRecord> sink = KafkaSink.<DerivedRecord>builder()
                 .setBootstrapServers(cfg.bootstrapServers)
-                .setRecordSerializer(KafkaRecordSerializationSchema.<DerivedRecord>builder()
-                        .setTopic(cfg.sinkTopic)
-                        // Keyed by trip, so each trip's records stay in order on one partition.
-                        .setKeySerializationSchema(
-                                (SerializationSchema<DerivedRecord>) r -> r.key.getBytes(StandardCharsets.UTF_8))
-                        .setValueSerializationSchema(
-                                (SerializationSchema<DerivedRecord>) r -> r.json.getBytes(StandardCharsets.UTF_8))
-                        .build())
+                .setRecordSerializer(recordSerializer(cfg.sinkTopic))
                 // Stay ids are repeatable and consumers accept repeats, so transactions add nothing.
                 .setDeliveryGuarantee(DeliveryGuarantee.AT_LEAST_ONCE)
                 .setKafkaProducerConfig(cfg.kafkaProducerProps())
                 .build();
 
-        derived.sinkTo(sink).name("wos.derived.v1").uid("wos-derived-sink");
+        derived.sinkTo(sink).name(cfg.sinkTopic).uid("wos-derived-sink");
+    }
 
-        env.execute("wos-stream-intelligence");
+    /**
+     * How the sink writes a record to {@code topic}: the trip as key, so each trip's records stay in
+     * order on one partition, and the JSON as value, both in UTF-8.
+     */
+    static KafkaRecordSerializationSchema<DerivedRecord> recordSerializer(String topic) {
+        return KafkaRecordSerializationSchema.<DerivedRecord>builder()
+                .setTopic(topic)
+                .setKeySerializationSchema(new KeySchema())
+                .setValueSerializationSchema(new ValueSchema())
+                .build();
+    }
+
+    /**
+     * The Kafka key of a record. A named class, because the Kafka sink on Flink 2.x reads the record
+     * type of its serializers by reflection, and a lambda does not carry it.
+     */
+    static final class KeySchema implements SerializationSchema<DerivedRecord> {
+        private static final long serialVersionUID = 1L;
+
+        @Override
+        public byte[] serialize(DerivedRecord record) {
+            return record.key.getBytes(StandardCharsets.UTF_8);
+        }
+    }
+
+    /** The Kafka value of a record. A named class for the same reason as {@link KeySchema}. */
+    static final class ValueSchema implements SerializationSchema<DerivedRecord> {
+        private static final long serialVersionUID = 1L;
+
+        @Override
+        public byte[] serialize(DerivedRecord record) {
+            return record.json.getBytes(StandardCharsets.UTF_8);
+        }
     }
 
     /**

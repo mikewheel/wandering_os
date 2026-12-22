@@ -11,7 +11,7 @@ From the repo root, after `npm ci`:
 | All TypeScript | `npm test --workspaces --if-present` | Docker and exiftool for full coverage |
 | One workspace | `npm test --workspace services/<name>` (or `infra`, `tools`, `web`) | See [Optional tools](#optional-tools) |
 | Type check | `npm run typecheck` | |
-| Viewer end to end | `npm run test:e2e --workspace web` | Chromium: `cd web && npx playwright install --with-deps chromium` |
+| Viewer end to end | `npm run test:e2e --workspace web` | Chromium: `cd web && npx playwright install --with-deps chromium`. Port 4173, or the port in `WOS_E2E_PORT` |
 | Flink | `flink/gradlew -p flink test` | Java 17 |
 | iOS app | See below | Xcode with the iOS 26 SDK |
 
@@ -28,7 +28,7 @@ Suites that need a missing tool are skipped, so check the skipped count before t
 
 | Tool | Suites |
 |---|---|
-| Docker | Neo4j: `services/shared`, `graph-writer`, `mcp`, `publisher`. Redpanda: `services/shared`. DynamoDB Local: `services/api`. The first run pulls images and can take several minutes. |
+| Docker | Neo4j: `services/shared`, `graph-writer`, `mcp`, `publisher`. Redpanda: `services/shared`. DynamoDB Local: `services/api`, `services/live-publisher`. The first run pulls images and can take several minutes. |
 | `exiftool` (`brew install exiftool`) | `services/publisher/test/assets.exif.test.ts`, `tools/test/import-photos.exif.test.ts` |
 
 To run the `graph-writer`, `mcp` and `publisher` suites against your own Neo4j, set `WOS_GRAPH_URI`, `WOS_GRAPH_USER` and `WOS_GRAPH_PASSWORD`. They write trips whose ids start with `test-` and delete them afterwards.
@@ -56,13 +56,14 @@ The fixtures are real v0.1.0 payloads: a note, a location, a location stream and
 
 ### Duplicate deliveries are harmless
 
-Kafka can deliver a message more than once. Each consumer has a test that delivers the same event twice:
+Kafka can deliver a message more than once, and EventBridge can do the same with a scheduled invocation. Each consumer has a test that delivers the same event twice:
 
 | Consumer | Test | Second delivery |
 |---|---|---|
 | archiver | [handler.test.ts](../services/archiver/test/handler.test.ts) | Overwrites the same S3 key |
 | graph-writer | [handler.test.ts](../services/graph-writer/test/handler.test.ts) | Changes nothing |
-| live-publisher | [duplicate.test.ts](../services/live-publisher/test/duplicate.test.ts) | Writes identical files |
+| live-publisher, Kafka batch | [duplicate.test.ts](../services/live-publisher/test/duplicate.test.ts) | Writes identical files |
+| live-publisher, scheduled tick | [schedule.test.ts](../services/live-publisher/test/schedule.test.ts) | Finds the page rebuilt, or claimed by the first delivery, and skips it |
 | responder | [handler.test.ts](../services/responder/test/handler.test.ts) | Sends the same reply id, which the API drops, and rewrites the same inbox row |
 | API | [produce.test.ts](../services/api/test/produce.test.ts) | Answers 202 with `duplicate: true` and sends nothing to Kafka |
 
@@ -104,12 +105,12 @@ The same suites check that an unparseable record throws, so Lambda retries it an
 | `services/api` | Every route: `produce`, `consume`, `zones`, `trips`, `live` |
 | `services/mcp` | Tools, prompts, roles, rate limiting, presigned links, hidden trips |
 | `services/publisher` | Page schema, photos, homepage map, publishing from the S3 archive when the graph is down |
-| `services/live-publisher` | 45-second debounce, live statistics, hidden trips |
+| `services/live-publisher` | 45-second debounce, scheduled rebuilds of pending pages, a tick and a batch rebuilding one page, live statistics, hidden trips |
 | `services/responder` | Triggers, context, interview mode, the daily cap. The Anthropic client is mocked. |
 | `tools` | Replay, publish, token management, photo import, smoke test |
 | `infra/test/bundling.test.ts` | Deploys from a Mac ship Linux image libraries |
-| `web` unit tests | Map, timeline and media staying in step, live updates, owner mode |
-| `web/e2e` | Homepage and trip viewer in Chromium, against `web/public/fixtures` |
+| `web` unit tests | Map, timeline and media staying in step, live updates, owner mode, dialog focus |
+| `web/e2e` | Homepage, trip viewer and owner mode in Chromium, against `web/public/fixtures`. A native `alert`, `confirm` or `prompt` fails the test that opened it. |
 | `flink` | Stay detection and live statistics in an in-process Flink cluster, without Docker |
 | `app/BasicEventProducerTests` | Upload format, batching, trips, zones, settings. [app/README.md](../app/README.md) lists the files. |
 

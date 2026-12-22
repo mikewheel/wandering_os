@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { createLivePublisherHandler } from '../src/live.js'
+import { FLUSH_PENDING_EVENT, createLivePublisherHandler } from '../src/live.js'
 import { at, eid, esmEvent, fakeWorld, makeEnvelope } from './helpers.js'
 
 const TRIP = 'test-live-dup-1'
@@ -24,6 +24,23 @@ describe('live-publisher duplicate delivery is a no-op', () => {
     await handler(batch)
     await handler(batch) // redelivery lands inside the debounce window
     expect(world.dataWrites(TRIP)).toHaveLength(1)
+  })
+
+  it('a batch redelivered inside the window costs one rebuild with identical bytes on a tick', async () => {
+    const world = fakeWorld({ store: seed() })
+    const handler = createLivePublisherHandler(world.deps)
+    const batch = esmEvent([{ value: seed()[2]! }])
+
+    await handler(batch)
+    await handler(batch) // skipped and marked pending, like a batch with a new event
+    world.clock.advanceSec(60)
+    await handler(FLUSH_PENDING_EVENT)
+    await handler(FLUSH_PENDING_EVENT)
+
+    const writes = world.dataWrites(TRIP)
+    expect(writes).toHaveLength(2)
+    expect(JSON.stringify(writes[1])).toBe(JSON.stringify(writes[0]))
+    expect(await world.markers.listPending()).toEqual([])
   })
 
   it('a duplicated trip_end batch overwrites with identical bytes', async () => {

@@ -1,6 +1,6 @@
 %%{init: {"flowchart": {"defaultRenderer": "elk", "curve": "stepAfter"}} }%%
 flowchart TB
-%% Twin of Lucid "WOS Data Story" v2, page 2 (story-fanout).
+%% Twin of Lucid "WOS Data Story - One Day on a Trip (v2)" page 2 (story-fanout), document 68c93fac-9628-477a-939c-082979bd8fc0.
 %% Small multiples: five stacked panels, one horizontal lane per consumer of the
 %% bus. Each lane reads the same dark topic box on the left - one bus, many
 %% independent readers. The SQS dead-letter path is noted in the legend, not drawn.
@@ -36,7 +36,7 @@ flowchart TB
   subgraph pD["D. Live-publisher - the live trip page"]
     direction LR
     d_topic1["wos.graphed.v1 - events, stays, live stats"]
-    d_fn@{ icon: "logos:aws-lambda", form: "square", label: "LivePublisherFn - 45 s debounce", h: 48 }
+    d_fn@{ icon: "logos:aws-lambda", form: "square", label: "LivePublisherFn - 45 s debounce, catch-up every minute", h: 48 }
     d_s3@{ icon: "logos:aws-s3", form: "square", label: "blog bucket", h: 48 }
     d_cf@{ icon: "logos:aws-cloudfront", form: "square", label: "travel.michaelwheeler.ai", h: 48 }
     d_friend["Friend's browser - polls live.json"]
