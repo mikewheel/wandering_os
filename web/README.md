@@ -4,7 +4,7 @@ The website friends open to follow a trip. It is a React and MapLibre single-pag
 
 | URL | Page |
 |---|---|
-| `/` | **Atlas**: a world map of every published trip, plus captures made outside a trip ("strays"). For the owner, also the trips friends do not see. |
+| `/` | **Atlas**: a world map of every published trip, plus captures made outside a trip ("strays"). For the owner, also the trips friends do not see, and Edit and Delete on the strays. |
 | `/trips/<tripId>/` or `/?trip=trips/<tripId>` | **Trip page**: map, event card and timeline for one trip |
 
 ![The trip graph, the published files the viewer reads, and what is left out of them](../docs/diagrams/story-graph-shapes.svg)
@@ -94,14 +94,16 @@ Click the gear on the homepage or a trip page and paste an owner token, created 
 | Edit a note, caption, summary or workout text, or rename the trip | **Edit …** or **Rename trip** under the card | `POST /v1/produce` with an `event_edit` that names the event in `meta.targetEventId`. An empty caption or note clears it; a trip name cannot be empty. |
 | Delete an event | **Delete …** under the card, or in its edit dialog, then **Delete** in the confirmation | `POST /v1/produce` with an `event_delete`. The event leaves the page, the map and the MCP tools; the archive keeps it. |
 | List the hidden and held trips | The homepage, under the map | `GET /v1/trips` |
-| Re-publish, or bring back a hidden trip | Gear panel, the page of the hidden trip, or the homepage's list | `POST /v1/trips/<id>/publish` |
+| Re-publish, or bring back a hidden trip | Gear panel, the page of the hidden trip, or the homepage's list. A trip that may be held asks first, with **Publish now**. | `POST /v1/trips/<id>/publish` |
 | Unpublish | Gear panel, then **Unpublish** in the confirmation | `DELETE /v1/trips/<id>`. Hides the trip from the website and MCP and keeps the archived events. |
+| Delete a trip that has ended | **Delete trip…** in the gear panel or on the page of a hidden trip, or **Delete…** in the homepage's list, then **Delete trip** in the confirmation | `POST /v1/produce` with a `trip_delete`. The trip's page, its homepage entry and its MCP answers go; the archive keeps its events. |
+| Edit or delete a stray | **Edit …** or **Delete …** under the stray in the homepage's list, or in its map popup | `GET /v1/events/<id>` for the whole text, then `POST /v1/produce` with an `event_edit` or `event_delete` |
 
 The requests are in [src/lib/owner.ts](src/lib/owner.ts). The API is on a different origin, so it has to allow the website through CORS. Every owner request stops waiting after 35 seconds (`OWNER_REQUEST_TIMEOUT_MS`), a little longer than the API's own 30-second limit, and then says the request may still have gone through. All of them are safe to repeat: a note, edit or delete sent again after a failure keeps its `eventId`, and the API answers a repeated `eventId` as a duplicate.
 
 The confirmations and forms are dialogs drawn by the page. The Blog tab's web view answers the browser's own `alert`, `confirm` and `prompt` without showing them, and a confirm comes back as Cancel, so the site calls none of them. [src/README.md](src/README.md#dialogs) describes the dialog components.
 
-Below 900 px and on touch screens, the gear, the controls in its panel, the buttons on the card, and the trip names and Re-publish in the homepage's list are at least 44 px high, as the dialog buttons are.
+Below 900 px and on touch screens, the gear, the controls in its panel, the buttons on the card, the trip names and buttons in the homepage's list, and the buttons under each stray are at least 44 px high, as the dialog buttons are.
 
 ### Edits and deletes
 
@@ -128,6 +130,17 @@ A refused change keeps its dialog open with the API's reason. A `401` or `403` a
 
 Readers see a change once the publisher has written it and CloudFront's copy of `data.json` has expired, which takes up to 30 seconds more. The app's Outbox keeps its own copy of an event, so an edit made on the website does not change the text shown there.
 
+### Delete a trip
+
+**Delete trip…** sends a `trip_delete` for the trip. It is offered for a trip that has ended: in the gear panel of a published trip's page, on the page a hidden trip shows the owner, and as **Delete…** for a hidden trip in the homepage's list.
+
+- A live trip, and one held until it ends, has no Delete. The gear panel and the hidden trip's page say to end the trip on the phone first: the phone goes on capturing into a live trip, and the API accepts a `trip_delete` for one.
+- The confirmation names the trip and says that its page, its homepage entry and its MCP answers go, that the private archive keeps its events, and that this cannot be undone. Its button reads **Delete trip**.
+- The envelope is built on the first confirmed press and sent again on a retry, so a repeat after a failure reaches the API as a duplicate. A refusal stays in the dialog, with "Check the owner token in the gear menu." for a `401` or `403`.
+- After the API's `202`, the gear panel and the hidden trip's page say the trip is deleted and its page goes within a minute, with a link to the homepage, which takes focus. The homepage's list drops the row at once and names the trip in the line under its heading.
+
+docs/UNPUBLISH_PLAN.md describes a restore from the archive.
+
 ### Hidden and held trips on the homepage
 
 With a token stored, the homepage asks the API for the owner's trips (`GET /v1/trips`) and lists, under the map, the ones friends do not see. On a phone it comes between the map and the published trips.
@@ -139,6 +152,8 @@ With a token stored, the homepage asks the API for the owner's trips (`GET /v1/t
 
 - Each name links to the trip's page (`/?trip=trips/<id>`), whose error screen offers Re-publish too.
 - **Re-publish** sends `POST /v1/trips/<id>/publish`. On the API's `202` the row says the trip is being published, and the list asks the API again 30 seconds later, when the trip has left it. A refused Re-publish shows the API's error in the row until the next press.
+- Publishing a held trip puts it on the site while it is live, so Re-publish first asks in a confirmation that names the trip; its button reads **Publish now**, and Cancel sends nothing. The API reports a trip that is both hidden and held as hidden, so every row asks except a hidden trip that has ended, which publishes with one press.
+- A hidden trip that has ended also offers **Delete…** ([Delete a trip](#delete-a-trip)). A deleted trip leaves the list at once, and later answers that still list it do not bring it back.
 - When a trip leaves the list because friends now see it, a line under the heading says so, such as "Porto is no longer hidden." If the row had keyboard focus, focus moves to the heading.
 - The list also asks every 30 seconds while the atlas polls, which it does while a trip on it is live. Without a live trip, a re-published trip shows on the atlas after a reload.
 - When the page opens with no hidden or held trip, or the request fails, the homepage shows no list. A list that empties later stays and says "No trip is hidden or held." A `401` or `403` shows the API's refusal and "Check the owner token in the gear menu." in its place.
@@ -151,8 +166,10 @@ After Unpublish the trip's files leave the site, so its page shows the load erro
 | Who | Sees |
 |---|---|
 | Visitor | The error and the gear. The text is the same for a hidden trip as for one that does not exist. |
-| Owner, with a token stored | The error, and below it **Re-publish** with a line on what it does. A token can be pasted in the gear on this screen too. |
+| Owner, with a token stored | The error, and below it **Re-publish** with a line on what it does, and **Delete trip…** for a trip that has ended. A token can be pasted in the gear on this screen too. |
 | Owner, with no API address | A line saying the page has no API address, in place of Re-publish (`npm run dev` without `?api=`) |
+
+The owner's screen asks `GET /v1/trips/<id>` about the trip. Re-publish asks first, as in the homepage's list, unless the answer says the trip is hidden and has ended; it also asks while the answer is out and after it failed, since the trip may be held. A trip that has ended gets **Delete trip…**, and one still live a line saying to end it on the phone first. After a delete the screen says so in place of Re-publish and stops looking for the trip.
 
 After the API accepts Re-publish, the page waits for the trip:
 
@@ -167,6 +184,16 @@ An Unpublish that the API answers with an error (a 500) can stop after the trip'
 
 - Press **Unpublish** again in its dialog, which stays open after an error, before leaving the trip page.
 - After a reload the page offers only Re-publish. Send `DELETE /v1/trips/<id>` with the owner token instead. A live trip also finishes on its next event, when the live publisher runs for the hidden trip.
+
+### Strays on the homepage
+
+With a token stored and an API address, each stray in the homepage's "Stray captures" list and in its map popup gets the buttons a trip page gives its type: Edit note or Edit caption, and Delete with the type's noun (`StrayOwnerActions` in [src/components/StrayOwner.tsx](src/components/StrayOwner.tsx)).
+
+- The atlas keeps a 200-character excerpt of a stray's text, so **Edit** first asks `GET /v1/events/<id>` for the whole text and starts the editor from it. While the request is out the button reads "Loading…". When it fails, the editor stays closed and the line under the buttons says why, such as "Loading the text failed: not archived yet. Try again in a minute." for a stray the archiver has not stored yet.
+- **Delete** asks in a confirmation and sends an `event_delete`.
+- Both send `tripId: null`, and the API files the change under the stray.
+- An accepted edit shows at once in the row, the popup and the marker's label, as the atlas would show it: the first 200 characters, or the type's name for an empty text. A deleted stray leaves the list, the map and the count, and focus moves to the "Stray captures" heading, under which a line says the public homepage drops it within two minutes.
+- A change stays on the page until an atlas the page reads shows it ([src/lib/strayChanges.ts](src/lib/strayChanges.ts)). The page reads the atlas again only while a trip on it is live.
 
 ## Configuration
 

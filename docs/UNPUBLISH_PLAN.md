@@ -162,6 +162,8 @@ The homepage, where the Blog tab lands once a trip has ended, offers the same
 way back without the trip's address. With a token stored it asks
 `GET /v1/trips` and lists the hidden and held trips under the map, each with
 Re-publish ([`OwnerTripList.tsx`](../web/src/components/OwnerTripList.tsx)).
+Re-publish of a trip that may be held asks first, since publishing it puts it
+on the site while it is live.
 
 ## Replay-safety (the property that makes this correct)
 
@@ -174,7 +176,10 @@ depends on mutating the archive or the graph, so both invariants hold.
 
 `trip_delete` removes a trip from the graph, the pages, the atlas and MCP, and
 the API offers no way back: publishing a deleted trip answers `410 this trip
-was deleted`. The archive, the uploaded originals and the ledger rows stay, so
+was deleted`. The owner sends it from the website once the trip has ended:
+**Delete trip…** in the gear of the trip's page or on the page a hidden trip
+shows, or **Delete…** for a hidden trip in the homepage's list, each behind an
+in-page confirmation that names the trip. The archive, the uploaded originals and the ledger rows stay, so
 the owner can restore a trip by hand:
 
 1. Delete the trip's archived `trip_delete` objects from the archive bucket.

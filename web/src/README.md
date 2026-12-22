@@ -7,17 +7,21 @@ main.tsx
 └── App                     settings, page choice, first fetch
     ├── TripLoadError       a trip page that failed to load: the error, the wait after Re-publish
     │   ├── OwnerGear           token entry
-    │   └── TripAdminActions    Re-publish alone
-    ├── AtlasView           homepage: world map, trip list, strays, owner token
+    │   └── TripAdminActions    Re-publish, and Delete trip… for a trip that has ended
+    │       └── ConfirmDialog       "Publish Lisbon now?", "Delete Lisbon?"
+    ├── AtlasView           homepage: world map, trip list, strays, owner token, owner changes to strays
     │   ├── OwnerGear           token entry
     │   ├── OwnerTripList       the owner's hidden and held trips, under the map
-    │   │   └── TripAdminActions    Re-publish alone, one per trip
+    │   │   └── TripAdminActions    Re-publish, and Delete… for a hidden trip that has ended, one per trip
     │   ├── BasemapSwitcher
-    │   └── MediaPlayer     a stray voice note's or video's player
+    │   ├── MediaPlayer     a stray voice note's or video's player
+    │   └── StrayOwnerActions   Edit and Delete for a stray, in its row and in its popup
+    │       ├── StrayEditDialog     the stray's whole text
+    │       └── DeleteEventDialog   "Delete this note?"
     └── Viewer              trip page: fetched data, owner changes, polling, owner token, selected event
         ├── HeaderIntro     name, dates, stats, summary
-        │   └── OwnerGear       token entry, re-publish, unpublish
-        │       └── ConfirmDialog   "Unpublish this trip?"
+        │   └── OwnerGear       token entry, re-publish, unpublish, delete trip
+        │       └── ConfirmDialog   "Unpublish this trip?", "Delete SF · Jul 2026?"
         ├── MapView         route, stays, event markers
         │   └── BasemapSwitcher
         ├── StalenessBanner "Last heard from Mike 2h 14m ago"
@@ -34,7 +38,7 @@ main.tsx
             └── DeleteEventDialog   "Delete this photo?"
 ```
 
-`OwnerGear`, `TripAdminActions` and `InsertComposer` are in `components/OwnerMode.tsx`, and `EditEventDialog` and `DeleteEventDialog` in `components/OwnerEdit.tsx`; `StalenessBanner` and `LivePill` are in `components/LiveStatus.tsx`; `VoiceNoteBody`, `VideoBody` and `MediaPlayer` are in `components/MediaPlayer.tsx`. The other components have a file each. `ConfirmDialog` is built on `Dialog`, the shell for [modal dialogs](#dialogs), as are the owner dialogs.
+`OwnerGear`, `TripAdminActions` and `InsertComposer` are in `components/OwnerMode.tsx`, `EditEventDialog` and `DeleteEventDialog` in `components/OwnerEdit.tsx`, and `StrayOwnerActions` and `StrayEditDialog` in `components/StrayOwner.tsx`; `StalenessBanner` and `LivePill` are in `components/LiveStatus.tsx`; `VoiceNoteBody`, `VideoBody` and `MediaPlayer` are in `components/MediaPlayer.tsx`. The other components have a file each. `ConfirmDialog` is built on `Dialog`, the shell for [modal dialogs](#dialogs), as are the owner dialogs.
 
 ## Settings from the address
 
@@ -51,12 +55,12 @@ Both resolve a relative value with the URL parser on a placeholder origin (`path
 
 After Unpublish a trip's files leave the site, and its page shows the load error. `App` renders the error inside `TripLoadError` when the path names a trip (`tripIdFromPath` in [lib/republish.ts](lib/republish.ts)), and passes it `reload`, which loads the trip and replaces the screen with `Viewer`. `reload` also sets the text of a visually hidden live region (`trip-announcer`) that `App` renders first on both screens, so the same element announces the trip.
 
-1. A token stored and an API base set: `TripLoadError` renders `TripAdminActions`, which is also in `components/OwnerMode.tsx`, with `offerUnpublish={false}`.
+1. A token stored and an API base set: `TripLoadError` renders `TripAdminActions`, which is also in `components/OwnerMode.tsx`, with `offerUnpublish={false}`. It asks `requestTrip` ([lib/owner.ts](lib/owner.ts)) for `GET /v1/trips/<id>` and passes on the trip's name, `ended` (`tripHasEnded`) and `confirmPublish` (`publishNeedsConfirm`), which is true until the answer says the trip is hidden and has ended.
 2. `TripAdminActions` hands each Re-publish request to `onPublish` and shows no note of its own. `TripLoadError` shows a refusal in its status line until the next press, or until the wait from an earlier accepted Re-publish ends.
 3. Once the API accepts a Re-publish, `TripLoadError` calls `reload` at each time in `REPUBLISH_LOOK_TIMES_MS`, counted from the acceptance, until one call succeeds. A call that has not answered does not hold back the next. The status line (`role="status"`) says what is happening.
 4. When the last call fails, or has not answered by `REPUBLISH_GIVE_UP_MS`, the screen shows Try again, which starts the looks over without a request. An accepted Re-publish starts them over too.
 
-Signing out in the gear, or a successful `reload`, unmounts the part that waits, and its timers stop.
+A delete accepted from `TripAdminActions` (`onDeleted`) ends the wait and hides the owner text and the status line; `TripAdminActions` shows its own line with a link to the homepage. Signing out in the gear, or a successful `reload`, unmounts the part that waits, and its timers stop.
 
 ## The owner's trip list on the homepage
 
@@ -64,11 +68,22 @@ Signing out in the gear, or a successful `reload`, unmounts the part that waits,
 
 1. `OwnerTripList` asks `requestTrips` ([lib/owner.ts](lib/owner.ts)) for `GET /v1/trips` when it mounts. It asks again every `OWNER_LIST_POLL_MS` while `poll` is set, which `AtlasView` does while a trip on the atlas is live, and while an accepted Re-publish waits for the next answer.
 2. It renders nothing while the first request is out, when the first request fails, and until an answer lists a withheld trip. A later failure keeps the list on screen. An `OwnerRequestError` with status 401 or 403 replaces the list with its message, and the list stops asking.
-3. Each row renders `TripAdminActions` with `offerUnpublish={false}`, an `onPublish` handler, as `TripLoadError` does, and `describedBy` set to the id of the trip's name, so each Re-publish is described by its trip. The row's status line (`role="status"`) shows the outcome: accepted until the next answer to the list, refused until the next press.
+3. Each row renders `TripAdminActions` with `offerUnpublish={false}`, an `onPublish` handler, as `TripLoadError` does, and `describedBy` set to the id of the trip's name, so each Re-publish and Delete… is described by its trip. `confirmPublish` is `publishNeedsConfirm(trip)`, and `ended` is set for a hidden trip that has ended, which gets Delete…. The row's status line (`role="status"`) shows the outcome: accepted until the next answer to the list, refused until the next press.
 4. The section's own status line, under the heading, names the trips that the newest answer lists with `withheld: null` and the one before withheld. Once a withheld trip has been listed, the section stays when the list empties, and says so.
 5. When an answer removes the row that holds focus, the browser leaves focus on `<body>`, and the list moves it to its heading (`tabIndex={-1}`). Focus outside the list stays where it is.
+6. A delete accepted from a row (`onDeleted`) drops the row at once and names the trip in the section's status line, and the list leaves the trip out of every later answer. Focus, which was in the confirmation, moves to the heading.
 
 In `styles.css` the list takes the `owner` area of the atlas grid, under the map. Below 900 px the cells stack in page order: the map, the list, the side panel.
+
+## Owner changes to strays on the homepage
+
+With a token and an API base, `AtlasView` renders `StrayOwnerActions` ([components/StrayOwner.tsx](components/StrayOwner.tsx)) under each stray's row, and in the popup of the stray whose popup is open.
+
+1. `strayPopupContent` ends the popup with an empty `.atlas-popup-owner` element. `AtlasMap` reports the open popup's stray and that element through `onPopup`, and `AtlasView` renders the stray's buttons into it with a portal.
+2. Edit asks `requestEvent` ([lib/owner.ts](lib/owner.ts)) for `GET /v1/events/<id>` and opens `StrayEditDialog` on the answer's text. Delete opens `DeleteEventDialog` with `tripId={null}`.
+3. `AtlasView` keeps the accepted changes (`recordChange`) and renders `applyStrayChanges` from [lib/strayChanges.ts](lib/strayChanges.ts) over the fetched atlas, for the list, the count, the markers and the popup. An edit changes the open popup's text in place (`refreshStrayPopup`), which keeps its player and its buttons, and a delete closes it.
+4. Each poll of the atlas keeps the changes it does not show yet (`pendingStrayChanges`).
+5. After a delete, focus moves to the "Stray captures" heading (`tabIndex={-1}`) when it was left on `<body>`, and the line under the heading says the stray is deleted.
 
 ## Owner changes on a trip page
 
@@ -154,12 +169,13 @@ An event with a playable file has `media` ([types.ts](types.ts)); `resolveTripAs
 | URL parameters and defaults | `config.ts` |
 | AI prompts in the footer | `PROMPTS` in `components/FooterPrompts.tsx` |
 | Dialog behavior and look | `components/Dialog.tsx`, and the dialogs section of `styles.css` |
-| Unpublish confirmation text | `TripAdminActions` in `components/OwnerMode.tsx` |
+| Unpublish, Delete trip and Publish now confirmation texts, and which trips may be deleted | `TripAdminActions` in `components/OwnerMode.tsx`; `tripHasEnded` and `publishNeedsConfirm` in `lib/owner.ts` |
 | Which cards the owner can edit or delete, and the button labels | `lib/ownerRules.ts`, which mirrors `services/shared/src/revisions.ts`; its test compares the two |
 | Edit and delete dialog texts | `components/OwnerEdit.tsx` |
 | Status line texts, and how long the page waits for the public file | `lib/ownerChanges.ts` |
 | Error screen of a trip page, and its owner text | `components/TripLoadError.tsx` |
 | The homepage's list of hidden and held trips, its texts, and how often it asks the API | `components/OwnerTripList.tsx` |
+| Edit and Delete for strays, and their texts | `components/StrayOwner.tsx` |
 | How long the page waits for a re-published trip | `REPUBLISH_LOOK_TIMES_MS` and `REPUBLISH_GIVE_UP_MS` in `lib/republish.ts` |
 
 `styles.css` is the only stylesheet. Its variables are at the top, followed by one commented section per area of the page. The layout switches to a single column below 900 px.
@@ -170,7 +186,7 @@ Everything in `lib/` is plain TypeScript with no React. Most files have a unit t
 
 | File | Contents |
 |---|---|
-| `atlas.ts` | Loads and parses `atlas/data.json`; map bounds, trip links and route colors |
+| `atlas.ts` | Loads and parses `atlas/data.json`; map bounds, trip links, the homepage's address and route colors |
 | `basemap.ts` | Map styles, the OpenStreetMap fallback, route bounds |
 | `brushLink.ts` | Selection and live-follow rules |
 | `colors.ts` | Event colors and labels |
@@ -181,12 +197,13 @@ Everything in `lib/` is plain TypeScript with no React. Most files have a unit t
 | `mapPort.ts` | Interface between the selection hook and the map |
 | `markerDiff.ts` | The marker adds, moves, relabels and removes that take the map to a new event list |
 | `media.ts` | Resolves the photo, poster and recording paths in a trip's `data.json` against the trip's folder; reads `media` and `transcript`; the players' source, `preload` and label |
-| `owner.ts` | Owner requests: insert, edit, delete, publish, unpublish, the trip list. A refused request throws `OwnerRequestError`, which carries the status. |
+| `owner.ts` | Owner requests: insert, edit, delete, trip delete, publish, unpublish, the trip list, one trip, and one event's whole text. A refused request throws `OwnerRequestError`, which carries the status. Also which trips may be deleted, and when Re-publish asks first. |
 | `ownerChanges.ts` | The owner's accepted changes drawn over the fetched trip, when they settle or expire, and the status line texts |
 | `ownerRules.ts` | Which cards the owner can edit or delete, and the button labels |
 | `pointer.ts` | Mouse or touch, so a tap on a trip opens it directly |
 | `republish.ts` | The trip a `trips/<id>` path names, and when the page looks for a re-published trip |
 | `staleness.ts` | Whether a trip still counts as live, and the banner text |
+| `strayChanges.ts` | The owner's accepted edits and deletes of strays drawn over the fetched atlas, and when an atlas shows them |
 | `timeline.ts` | Timeline layout, hit testing and clock formats |
 | `tripIndex.ts` | Loads the footer's trip list |
 
