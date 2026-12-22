@@ -17,7 +17,7 @@ cd web
 npm run dev         # http://localhost:5173
 ```
 
-Sample data is committed, so no backend or cloud account is needed. Map tiles and most of the sample photos load from the internet.
+Sample data is committed, so no backend or cloud account is needed. Map tiles load from the internet.
 
 | Open | Shows |
 |---|---|

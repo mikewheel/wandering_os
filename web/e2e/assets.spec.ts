@@ -17,8 +17,8 @@ const readTrip = (slug: string) =>
 const archived = readTrip('sf-archived')
 const live = readTrip('sf-live')
 
-/** The fixture photo that is a committed file with a relative path. */
-const photo = archived.events.find((e) => e.asset?.src.startsWith('assets/')) as Ev & { asset: Asset }
+/** A fixture photo: a committed file, at a path relative to the trip's folder. */
+const photo = archived.events.find((e) => e.type === 'photo') as Ev & { asset: Asset }
 
 /**
  * The answer to the page's request for the fixture photo. It matches on the
