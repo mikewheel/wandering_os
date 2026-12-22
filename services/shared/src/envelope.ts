@@ -156,6 +156,7 @@ export function holdsPage(env: Envelope): boolean {
  * reaches every reader.
  */
 export const TRIP_VISIBILITY_FIELDS = [
+  'deletedAt',
   'visibility',
   'publishWhileLive',
   'startedAt',
@@ -176,16 +177,20 @@ export function isHeld(state: TripVisibilityState): boolean {
 }
 
 /** Why friends and anonymous readers may not see a trip. */
-export type WithheldReason = 'hidden' | 'held'
+export type WithheldReason = 'deleted' | 'hidden' | 'held'
 
 /**
  * The one rule every reader of trip visibility applies to a STATE row: the
- * publishers, `just publish` and the MCP server. `hidden` (unpublished by the
- * owner) wins over `held`, because it outlasts the trip's end and withholds
- * the trip from the owner's MCP token too. `null` means friends may see it.
+ * publishers, `just publish` and the MCP server. `deleted` (the tombstone a
+ * `trip_delete` writes, shared/src/tripTombstones.ts) wins over the others,
+ * because nothing brings a deleted trip back; any stored `deletedAt` counts.
+ * `hidden` (unpublished by the owner) wins over `held`, because it outlasts
+ * the trip's end. Both withhold the trip from the owner's MCP token too.
+ * `null` means friends may see it.
  */
 export function withheldReason(state: TripVisibilityState | undefined): WithheldReason | null {
   if (state === undefined) return null
+  if (state.deletedAt !== undefined) return 'deleted'
   if (state.visibility === 'hidden') return 'hidden'
   return isHeld(state) ? 'held' : null
 }

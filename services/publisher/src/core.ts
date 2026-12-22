@@ -225,8 +225,9 @@ export interface PublishPorts {
   writer: WebWriter
   /**
    * Why friends may not see the trip, from its ledger `TRIP#<id>/STATE` row:
-   * `hidden` for the takedown overlay (UNPUBLISH plan), `held` for a trip
-   * held until it ends (§9.3), `null` when it is visible. Drives BOTH the
+   * `deleted` for a trip removed by `trip_delete`, `hidden` for the takedown
+   * overlay (UNPUBLISH plan), `held` for a trip held until it ends (§9.3),
+   * `null` when it is visible. Drives BOTH the
    * publish takedown guard and the atlas exclusion (§9.7). Absent port,
    * absent fields, or a missing table (older CLI environments without
    * WOS_LEDGER_TABLE) all mean visible — both λs and `just publish` wire it —
@@ -263,7 +264,10 @@ export interface PublishResult {
 export interface HiddenTripResult {
   tripId: string
   status: 'hidden'
-  /** why the trip is withheld: the owner hid it, or it is held until it ends */
+  /**
+   * why the trip is withheld: a trip_delete removed it, the owner hid it, or
+   * it is held until it ends
+   */
   reason: WithheldReason
   deletedObjects: number
   indexUpdated: boolean

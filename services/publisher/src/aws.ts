@@ -35,10 +35,11 @@ export function createDdbZoneLoader(
 /**
  * The one visibility reader shared by the takedown guard (UNPUBLISH plan) and
  * the atlas exclusion (§9.7). It reads the trip's `TRIP#<id>/STATE` row and
- * applies the shared `withheldReason` rule: `hidden` for the owner's takedown
- * overlay the trips API writes, `held` for a trip that started with "Publish
- * while live" off and has not ended or been released (§9.3), `null` when
- * friends may see the trip. The read is consistent, so the batch that
+ * applies the shared `withheldReason` rule: `deleted` for a trip removed by
+ * `trip_delete` (shared/src/tripTombstones.ts), `hidden` for the owner's
+ * takedown overlay the trips API writes, `held` for a trip that started with
+ * "Publish while live" off and has not ended or been released (§9.3), `null`
+ * when friends may see the trip. The read is consistent, so the batch that
  * carries `trip_start` sees the hold and the batch that carries `trip_end`
  * sees `endedAt`, both written before the event reached Kafka.
  *

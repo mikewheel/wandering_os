@@ -13,6 +13,7 @@ import {
 const started = { startedAt: '2026-07-04T09:00:00.000Z' }
 const ended = { endedAt: '2026-07-08T16:00:00.000Z' }
 const released = { holdReleasedAt: '2026-07-05T00:00:00.000Z' }
+const deleted = { deletedAt: '2026-07-06T10:00:00.000Z' }
 
 describe('createLedgerWithheldTripSource (UNPUBLISH plan step 4, PRD §9.3)', () => {
   it('scans hidden and held TRIP#…/STATE rows and classifies them with the shared rule, across pages', async () => {
@@ -69,6 +70,39 @@ describe('createLedgerWithheldTripSource (UNPUBLISH plan step 4, PRD §9.3)', ()
     expect(ddbMock.commandCalls(ScanCommand)).toHaveLength(2) // paginated
   })
 
+  it('withholds a trip with a deletedAt tombstone as deleted, whatever else its row holds', async () => {
+    const ddbMock = mockClient(DynamoDBDocumentClient)
+    ddbMock.on(ScanCommand).resolves({
+      Items: [
+        // the tombstone is written together with visibility: hidden
+        { tripId: 'test-deleted-1', ...deleted, visibility: 'hidden', ...started },
+        // a trip_delete for a trip the ledger had not seen
+        { tripId: 'test-deleted-unseen-1', ...deleted, visibility: 'hidden' },
+        // a late trip_start stores a hold beside the tombstone
+        {
+          tripId: 'test-deleted-held-1',
+          ...deleted,
+          visibility: 'hidden',
+          publishWhileLive: false,
+          ...started,
+        },
+      ],
+    })
+    const source = createLedgerWithheldTripSource(
+      DynamoDBDocumentClient.from(new DynamoDBClient({})),
+      'ledger-table',
+    )
+    await expect(source.load()).resolves.toEqual(
+      new Map<string, WithheldReason>([
+        ['test-deleted-1', 'deleted'],
+        ['test-deleted-unseen-1', 'deleted'],
+        ['test-deleted-held-1', 'deleted'],
+      ]),
+    )
+    const input = ddbMock.commandCalls(ScanCommand)[0]!.args[0].input
+    expect(Object.values(input.ExpressionAttributeNames!)).toContain('deletedAt')
+  })
+
   it('counts a trip whose trip_start is not stored yet as held, because that event can hold it', async () => {
     // Fixes sent from the outbox before the trip_start: the graph-writer has
     // stored them and left pointers and counts on STATE, and no startedAt.
@@ -100,6 +134,8 @@ describe('createLedgerWithheldTripSource (UNPUBLISH plan step 4, PRD §9.3)', ()
     [{ publishWhileLive: false, ...started, ...ended }, null],
     [{ visibility: 'hidden' }, 'hidden'],
     [{ visibility: 'hidden', ...started }, 'hidden'],
+    [{ ...deleted }, 'deleted'],
+    [{ ...deleted, visibility: 'hidden', ...started, ...ended }, 'deleted'],
   ])('mcpWithheldReason(%o) is %s', (state, expected) => {
     expect(mcpWithheldReason(state)).toBe(expected)
   })
@@ -129,22 +165,23 @@ describe('hiddenTripsFor: who may see a withheld trip', () => {
   const withheld = {
     load: async () =>
       new Map<string, WithheldReason>([
+        ['test-deleted-1', 'deleted'],
         ['test-hidden-1', 'hidden'],
         ['test-held-1', 'held'],
       ]),
   }
 
-  it('the owner sees a held trip; a hidden trip stays hidden from the owner too', async () => {
+  it('the owner sees a held trip; hidden and deleted trips stay withheld from the owner too', async () => {
     await expect(hiddenTripsFor('owner', withheld).load()).resolves.toEqual(
-      new Set(['test-hidden-1']),
+      new Set(['test-deleted-1', 'test-hidden-1']),
     )
   })
 
   it.each(['friend', 'public', undefined] as const)(
-    'role %s gets both hidden and held trips withheld',
+    'role %s gets deleted, hidden and held trips withheld',
     async (role) => {
       await expect(hiddenTripsFor(role, withheld).load()).resolves.toEqual(
-        new Set(['test-hidden-1', 'test-held-1']),
+        new Set(['test-deleted-1', 'test-hidden-1', 'test-held-1']),
       )
     },
   )
@@ -152,8 +189,8 @@ describe('hiddenTripsFor: who may see a withheld trip', () => {
   it.each(['owner', 'friend', 'public'] as const)(
     'role %s gets a reason added to the shared rule later withheld',
     async (role) => {
-      // a reason this module does not know yet, such as a deleted trip
-      const later = { load: async () => new Map([['test-later-1', 'deleted' as WithheldReason]]) }
+      // a reason this module does not know yet
+      const later = { load: async () => new Map([['test-later-1', 'expired' as WithheldReason]]) }
       await expect(hiddenTripsFor(role, later).load()).resolves.toEqual(new Set(['test-later-1']))
     },
   )

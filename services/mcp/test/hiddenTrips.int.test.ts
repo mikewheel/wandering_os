@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { GenericContainer, Wait, type StartedTestContainer } from 'testcontainers'
 import { CreateTableCommand, DynamoDBClient } from '@aws-sdk/client-dynamodb'
 import { DynamoDBDocumentClient, PutCommand } from '@aws-sdk/lib-dynamodb'
+import { createDdbTripTombstoneStore } from '@wos/shared'
 import { createLedgerWithheldTripSource, hiddenTripsFor } from '../src/hiddenTrips.js'
 
 /**
@@ -80,6 +81,16 @@ describe.skipIf(!dockerUp)('withheld-trip scan (DynamoDB Local)', () => {
         },
       }),
     )
+    // deleted trips, through the tombstone writer the produce function and the graph-writer use
+    const tombstones = createDdbTripTombstoneStore(ddb, TABLE)
+    await state('test-deleted', { name: 'Gone', visibility: 'visible' })
+    await tombstones.record('test-deleted', '2026-08-13T15:00:00.000Z')
+    await state('test-deleted-held', { publishWhileLive: false })
+    await tombstones.record('test-deleted-held', '2026-08-13T15:00:00.000Z')
+    // a trip the ledger had not seen when its trip_delete arrived
+    await tombstones.record('test-deleted-unseen', '2026-08-13T15:00:00.000Z')
+    // a tombstone whose visibility was edited back by hand
+    await state('test-deleted-edited', { visibility: 'visible', deletedAt: '2026-08-13T15:00:00.000Z' })
     // other rows that carry the same attributes stay out of the scan
     await ddb.send(
       new PutCommand({
@@ -90,33 +101,51 @@ describe.skipIf(!dockerUp)('withheld-trip scan (DynamoDB Local)', () => {
     await ddb.send(
       new PutCommand({
         TableName: TABLE,
+        Item: { pk: 'TRIP#test-open', sk: 'PUBLISH', tripId: 'test-open', deletedAt: 'x' },
+      }),
+    )
+    await ddb.send(
+      new PutCommand({
+        TableName: TABLE,
         Item: { pk: 'EV#e1', sk: 'META', tripId: 'test-ev', visibility: 'hidden' },
       }),
     )
-  }, 120_000)
+  }, 480_000)
 
   afterAll(async () => {
     await container?.stop()
   })
 
-  it('finds hidden and held trips, and drops the ones that ended or were released', async () => {
+  it('finds deleted, hidden and held trips, and drops the ones that ended or were released', async () => {
     const withheld = await createLedgerWithheldTripSource(ddb, TABLE).load()
     expect(Object.fromEntries([...withheld].sort())).toEqual({
       'test-both': 'hidden',
+      'test-deleted': 'deleted',
+      'test-deleted-edited': 'deleted',
+      'test-deleted-held': 'deleted',
+      'test-deleted-unseen': 'deleted',
       'test-early': 'held', // its trip_start, which can hold it, is not stored yet
       'test-held': 'held',
       'test-hidden': 'hidden',
     })
   })
 
-  it('gives the owner the hidden trips and every other tier the held ones too', async () => {
+  it('gives the owner the deleted and hidden trips and every other tier the held ones too', async () => {
     const source = createLedgerWithheldTripSource(ddb, TABLE)
     expect([...(await hiddenTripsFor('owner', source).load())].sort()).toEqual([
       'test-both',
+      'test-deleted',
+      'test-deleted-edited',
+      'test-deleted-held',
+      'test-deleted-unseen',
       'test-hidden',
     ])
     expect([...(await hiddenTripsFor('friend', source).load())].sort()).toEqual([
       'test-both',
+      'test-deleted',
+      'test-deleted-edited',
+      'test-deleted-held',
+      'test-deleted-unseen',
       'test-early',
       'test-held',
       'test-hidden',

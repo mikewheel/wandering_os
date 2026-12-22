@@ -1,10 +1,14 @@
 import { describe, expect, it } from 'vitest'
+import { mockClient } from 'aws-sdk-client-mock'
+import { DynamoDBClient } from '@aws-sdk/client-dynamodb'
+import { DynamoDBDocumentClient, GetCommand } from '@aws-sdk/lib-dynamodb'
 import {
   withheldReason,
   type Logger,
   type TripVisibilityState,
   type WithheldReason,
 } from '@wos/shared'
+import { createDdbVisibilityLoader } from '../src/aws.js'
 import { publishTrip, type PublishPorts } from '../src/core.js'
 import { ATLAS_KEY } from '../src/atlas.js'
 import { atlasSchema } from '../src/schema.js'
@@ -107,6 +111,30 @@ describe('publishTrip visibility guard (hide, don’t delete)', () => {
     expect(writer.puts.filter((p) => p.key.startsWith(`trips/${TRIP}/`))).toHaveLength(0)
     // the takedown branch ran instead: residuals swept, index entry dropped
     expect(writer.deletes).toEqual([`trips/${TRIP}/`])
+    expect(writer.files.has(`trips/${TRIP}/data.json`)).toBe(false)
+    const index = writer.files.get(TRIPS_INDEX_KEY) as { trips: { id: string }[] }
+    expect(index.trips.find((t) => t.id === TRIP)).toBeUndefined()
+  })
+
+  it('a deleted trip is taken down: the ledger loader answers deleted for its tombstone', async () => {
+    const writer = memoryWebWriter()
+    await publishTrip(TRIP, portsFor(writer, false)) // page + index entry exist
+    writer.puts.length = 0
+    const ddbMock = mockClient(DynamoDBDocumentClient)
+    // a tombstone whose visibility was edited back by hand still withholds the trip
+    ddbMock.on(GetCommand).resolves({
+      Item: { pk: `TRIP#${TRIP}`, sk: 'STATE', visibility: 'visible', deletedAt: at(900) },
+    })
+    try {
+      const result = await publishTrip(TRIP, {
+        ...portsFor(writer),
+        withheldReason: createDdbVisibilityLoader(DynamoDBDocumentClient.from(new DynamoDBClient({})), 'ledger'),
+      })
+      expect(result).toMatchObject({ status: 'hidden', reason: 'deleted' })
+    } finally {
+      ddbMock.restore()
+    }
+    expect(writer.puts.filter((p) => p.key.startsWith(`trips/${TRIP}/`))).toHaveLength(0)
     expect(writer.files.has(`trips/${TRIP}/data.json`)).toBe(false)
     const index = writer.files.get(TRIPS_INDEX_KEY) as { trips: { id: string }[] }
     expect(index.trips.find((t) => t.id === TRIP)).toBeUndefined()
