@@ -26,12 +26,12 @@ just publish --atlas                      # rebuild the homepage map from every 
 ## How a publish works
 
 1. **Check visibility.** For a trip marked hidden in the ledger, delete `trips/<id>/*`, remove it from the trip list and the homepage atlas, and stop.
-2. **Load the trip** from the graph. Any failure falls back to the S3 archive ([source.ts](src/source.ts)).
-3. **Load privacy zones** from DynamoDB, uncached.
-4. **Apply edits and deletes** from the ledger ([revisions.ts](src/revisions.ts)), because the graph may not have them yet. A stay goes when a deleted event with coordinates was captured inside it. The capture time comes from the ledger (`fixT`), from the deleted fix still in the graph, or from the delete in the archive when the trip was loaded from there. Stays the live-publisher passes in from the bus pass the same check.
+2. **Load privacy zones** from DynamoDB, uncached, and the trip's edits and deletes from the ledger.
+3. **Load the trip** from the graph. Any failure falls back to the S3 archive ([source.ts](src/source.ts)). Times and places, including those an edit set, come from here.
+4. **Apply edits of the text and deletes** from the ledger ([revisions.ts](src/revisions.ts)), because the graph may not have them yet. A stay goes when an event captured inside it with coordinates is deleted. The capture time comes from the ledger (`fixT`), from the deleted fix still in the graph unless an edit moved it, or from the delete in the archive when the trip was loaded from there. Stays the live-publisher passes in from the bus pass the same check.
 5. **Scrub, then simplify.** [scrub.ts](src/scrub.ts) removes or masks coordinates inside zones. [route.ts](src/route.ts) then reduces the route to 2,000 points and rounds to six decimals. Scrubbing first keeps hidden points from shaping the line.
 6. **Re-encode photos** ([assets.ts](src/assets.ts)) to 1,600 px and 320 px JPEGs. If one photo fails, its event is published with `asset: null`.
-7. **Check again** for edits, deletes and a takedown that arrived during the run. An edit or delete starts over from step 4.
+7. **Check again** for edits, deletes and a takedown that arrived during the run. A new text, time, place or delete starts over from step 3, with the trip loaded again.
 8. **Write** `data.json` and `live.json`, remove the photos of deleted events, then update the trip list and the atlas.
 
 A trip without publishable events throws. If visibility, zones, edits or deletes cannot be read, the publish fails and nothing is written.
@@ -54,7 +54,7 @@ A trip without publishable events throws. If visibility, zones, edits or deletes
   "trip": {
     "id": "sf-ai-week-2026", "name": "SF · Jun 2026",
     "startedAt": "2026-06-26T16:30:00.000Z", "endedAt": "2026-06-26T19:09:14.931Z",
-    "summary": "One long day on foot…", "status": "archived",
+    "tzOffsetMin": -420, "summary": "One long day on foot…", "status": "archived",
     "stats": { "km": 5.4, "days": 1, "events": 215 }
   },
   "route": { "type": "LineString", "coordinates": [[-122.402127, 37.783326], [-122.401878, 37.78343]] },
@@ -69,6 +69,8 @@ A trip without publishable events throws. If visibility, zones, edits or deletes
 ```
 
 - Coordinates are `[longitude, latitude]`.
+- `trip.tzOffsetMin` is the trip's UTC offset in minutes, or `null` when unknown; the viewer shows and edits times in it. The schema makes it optional, so a page without it stays valid.
+- A place set by an edit is published like a captured one: it joins the route, and the zones mask or remove it.
 - `asset` paths are relative to `trips/<id>/`.
 - The trip list and the atlas carry `lastEventAt`, which the viewer uses to stop showing a silent trip as live.
 - `stats.events` counts every event in the trip, including location points. The `events` array holds only published types.

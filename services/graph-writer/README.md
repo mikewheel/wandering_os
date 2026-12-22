@@ -13,7 +13,7 @@ A Lambda function that turns the event stream into a graph of trips, days and ev
 | Trigger | `wos.events.v1`, group `wos-graph-writer` |
 | Trigger | `wos.derived.v1`, group `wos-graph-writer-derived`: `stay` events from Flink. `live_stats.v1` records on this topic are forwarded without a write |
 | Reads and writes | Graph database, through [shared/src/graph.ts](../shared/src/graph.ts) |
-| Reads and writes | Ledger table: `graphedAt` per event, chain pointers and label counts per trip ([src/ledger.ts](src/ledger.ts)), edits and deletes per target |
+| Reads and writes | Ledger table: `graphedAt` per event, chain pointers and label counts per trip ([src/ledger.ts](src/ledger.ts)), edits and deletes per target; reads the capture time and `located` flag of an event's `EV#` row |
 | Produces | `wos.bot.jobs.v1`, the original envelope of each `@bot` event |
 | Produces | `wos.graphed.v1`, every record of the batch once handled, unchanged |
 | On failure | Batch metadata to the SQS queue `wos-events-dlt` |
@@ -44,23 +44,23 @@ Labels come from [src/labels.ts](src/labels.ts). Every event is an `:Event` with
 - `:Derived` for stays and other generated events
 - `:Synthetic` for post-deploy smoke tests, which public queries exclude
 
-Node properties come from the allowlist in `nodePropsFor`. Device metadata is absent from it, so it never enters the graph.
+Node properties come from the allowlist in `nodePropsFor`. Device metadata is absent from it, so it never enters the graph. Each node keeps the event's own `tzOffsetMin`, which files a moved event under its local day.
 
 Stays get `INCLUDES` and `ON` edges only. A stay node carries `t` at its start and `endT`, the epoch milliseconds of its exact end; stays written before `endT` existed end at `t` plus `durationMin`, which is rounded to the minute. Events without a trip become standalone nodes. Example queries are in [docs/queries.md](../../docs/queries.md).
 
 ## Ordering and the splice
 
-Events are ordered by `t`, the device's `createdAt` in epoch milliseconds. Ties break on `seq`, the receipt id.
+Events are ordered by `t`, the device's `createdAt` in epoch milliseconds, or the time an edit gave the event. Ties break on `seq`, the receipt id.
 
 **Fast path.** The ledger remembers each trip's last event, last located event and first event. When a new event is at or after the last one, the writer adds one `NEXT` edge, and one `TRACK` edge if it has coordinates.
 
-**Splice.** Late uploads and imports land earlier in the trip. `spliceChain` then:
+**Splice.** Late uploads and imports land earlier in the trip. [src/chains.ts](src/chains.ts) then:
 
 1. finds the event's predecessor and successor in the graph
 2. deletes the edge between them, if there is one
 3. links predecessor → new event → successor and recomputes `dtSec` and `meters`
 
-It does this for `NEXT`, then for `TRACK` among located events. `FIRST` moves when the new event is the earliest.
+It does this for `NEXT`, then for `TRACK` among located events. `FIRST` moves when the new event is the earliest. [src/anchors.ts](src/anchors.ts) then anchors an event without coordinates to its nearest fix, or lets a new fix take over the anchors of nearby events it is nearer to. A moved event is linked again with the same steps.
 
 ## Edits and deletes
 
@@ -68,20 +68,21 @@ It does this for `NEXT`, then for `TRACK` among located events. `FIRST` moves wh
 
 | Event | Effect |
 |---|---|
-| Edit | Sets `text` on the target's node. For a `trip_start` or `trip_summary`, also the name or summary of the trip |
+| Edit of the text | Sets `text` on the target's node. For a `trip_start` or `trip_summary`, also the name or summary of the trip |
+| Edit of the time or place (`moveTarget`) | In one transaction: unlinks the node from `NEXT`, `TRACK`, `FIRST`, its day and its `AT` anchors, sets `createdAt`, `t` and the coordinates (a new place adds `:Geo` and drops `alt` and `hAcc`; `place: null` removes `:Geo`), and links it again with the splice. Then recomputes the trip's pointers. Events that borrowed their place from the node are anchored again |
 | Delete | Removes the node, links its neighbours in `NEXT` and `TRACK`, moves `AT` anchors to the next nearest fix, removes a day left empty, and recomputes the trip's pointers, `FIRST` edge and summary. A target with coordinates also removes the stays around it |
 
-When a target arrives after its edit or delete, `writeEnvelope` finds the stored change in the ledger: the event is written with its new text, or not at all. The result is the same in any order of arrival. [services/shared](../shared/README.md#edits-and-deletes) lists which types can change.
+When a target arrives after its edit or delete, `writeEnvelope` finds the stored change in the ledger: the event is written with its new text, time and place, or not at all. A node already in the graph when its event arrives again, as on a replay into a kept graph, is moved first. The result is the same in any order of arrival. [services/shared](../shared/README.md#edits-and-deletes) lists which types can change.
 
 ### Stays behind a deleted fix
 
-A stay is removed when the capture time of a deleted event with coordinates lies between the stay's start and its exact end ([shared/src/stays.ts](../shared/src/stays.ts)). That capture time is kept as `fixT` on the event's `REV#` row, so the rule holds in any order of arrival and after a replay.
+A stay is removed when the capture time of a deleted event that was captured with coordinates lies between the stay's start and its exact end ([shared/src/stays.ts](../shared/src/stays.ts)). That capture time is kept as `fixT` on the event's `REV#` row, so the rule holds in any order of arrival and after a replay. A move leaves the stays as they are.
 
 | Arrives | What the writer does |
 |---|---|
-| A delete of a node with coordinates | Records `fixT` from the node's `t`, then removes the node and, in the same transaction, the trip's stays around it |
+| A delete of an event captured with coordinates | Records `fixT`, the capture time from the event's `EV#` row, then removes the node and, in the same transaction, the trip's stays around it. The row says whether the event came with coordinates; the node's `t` and coordinates stand in for a row without those fields |
 | A delete whose node is already gone, as on a redelivery | Removes the stays around the `fixT` the row already holds |
-| A deleted event with coordinates, after its delete | Records `fixT` from its `createdAt` and removes the stays around it. The event itself is not written |
+| A deleted event captured with coordinates, after its delete | Records `fixT` from its own `createdAt` and removes the stays around it. The event itself is not written |
 | A stay | Reads the trip's revisions before the write. A stay around a `fixT` is not written, is not counted and returns `ignored`; a node that an earlier delivery stored is removed. After the write commits, the writer reads the revisions again and removes the stay if a `fixT` appeared meanwhile |
 
 The delete arrives on `wos.events.v1` and the stay on `wos.derived.v1`, through two triggers that can run at once. Each side writes its own fact before it looks for the other's: the delete records `fixT` before it queries stays, and the stay commits and is counted before its second read. One of them sees both.
@@ -113,7 +114,7 @@ After a batch, the handler produces every record it handled to `wos.graphed.v1` 
 |---|---|
 | After the graph commit, before `graphedAt` | On redelivery the event is already the head of the chain, so the fast path skips the edge writes and avoids a self-loop |
 | Around the bot job | The job is produced before `graphedAt` is set, so a redelivery repeats the job. The responder deduplicates it |
-| During an edit or delete | Every step can be repeated, and the pointers are computed from the graph |
+| During an edit, move or delete | Every step can be repeated, and the pointers are computed from the graph. A move unlinks and links the node on every run, so a redelivery ends in the same graph |
 | After a stay is stored, before its second read of the revisions | On redelivery the stay finds the `fixT` before the write and removes its own node |
 
 On AuraDB, [src/schema.ts](src/schema.ts) creates a uniqueness rule for events, trips and days when the Lambda starts. Overlapping runs then can't store a node twice, and lookups by id use an index. If the log says `uniqueness rule not created`, the graph already holds duplicates: clear it and replay.
@@ -132,6 +133,7 @@ just replay --trip <id> --reset
 - `--reset` removes `graphedAt` from the events in scope, and the chain pointers and counts of their trips. Without it the writer skips events it has already graphed.
 - The result is the same whether the database is empty or still holds the trip.
 - Every consumer sees the replayed events. The archiver and live-publisher rewrite identical files. With `--reset`, `@bot` events queue their jobs again and the responder converges on the same reply.
+- Edits come back with their events: the replay records the archived edits and deletes in the ledger first, so each event is written at its edited time and place.
 - Stays come from Flink and are absent from the archive. Run the Flink job during the replay to regenerate them.
 - A stay behind a deleted fix does not come back. Flink emits it again, because it skips deletes, and the writer drops it. When the ledger was lost, the replay records the archived deletes first, and each deleted fix records its `fixT` again when it is sent. A replay with `--reset` also removes a stay that a version without this rule left in the graph. Without `--reset` the deleted fix is a duplicate and its stay remains.
 
@@ -158,6 +160,6 @@ npm test --workspace services/graph-writer
 
 - [test/writer.int.test.ts](test/writer.int.test.ts), [test/splice.property.int.test.ts](test/splice.property.int.test.ts) and [test/revisions.int.test.ts](test/revisions.int.test.ts) need Docker for a Neo4j 5 container, or `WOS_GRAPH_URI`.
 - [test/schema.int.test.ts](test/schema.int.test.ts) writes the same events from six overlapping runs. It needs Docker too.
-- The property test inserts the same trip in order, reversed and in three shuffles, and checks that the `NEXT`, `TRACK` and `AT` edges match each time. Run it after any change to the splice.
-- The revisions test compares a trip with edits and deletes to one that never needed them, in several orders of arrival, and checks that a replay gives the same trip. For stays it delivers the fix, its delete and the stay in all six orders, interleaves the delete with a stay being stored, and replays with Flink stopped and running, with the graph kept or lost, and after the ledger was lost.
+- The property test inserts the same trip in order, reversed and in three shuffles, and checks that the `NEXT`, `TRACK` and `AT` edges match each time. It also delivers random new times as edits, shuffled with the events, and compares the chains with those of the trip captured at the final times. Run it after any change to the splice.
+- The revisions test compares a trip with edits, moves and deletes to one that never needed them, in several orders of arrival, and checks that a replay gives the same trip. A move is also delivered twice, interrupted before the ledger write, followed by a text edit and followed by a delete. For stays it delivers the fix, its delete and the stay in all six orders, interleaves the delete with a stay being stored, and replays with Flink stopped and running, with the graph kept or lost, and after the ledger was lost.
 - [src/labels.ts](src/labels.ts) must keep 100% branch coverage.

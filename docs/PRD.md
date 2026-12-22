@@ -152,6 +152,8 @@ wandering-os/
     "recalledAt": "ISO8601 — set on backdated gap-fill notes",
     "replyTo": "eventId — bot_reply only",
     "targetEventId": "eventId — event_edit and event_delete only",
+    "newCreatedAt": "ISO8601 — event_edit only: the target's new capture time",
+    "place": "{lat, lon} | null — event_edit only: the target's new coordinates, or none",
     "draftCaption": "string — WB-9 on-device draft, optional",
     "tags": ["string — WB-9, optional"],
     "…type-specific (lat/lon/alt/hAcc for location types and any 'Include Location' content capture (§4.10), width/height for photo, …)"
@@ -161,7 +163,15 @@ wandering-os/
 
 `workout` is **reserved — no producer emits it yet** (it lives in `CANONICAL_TYPES`, `services/shared/src/schema.ts`, so consumers and the publisher whitelist already handle it).
 
-**Edits and deletes.** `event_edit` replaces the text of the event named in `meta.targetEventId`; `event_delete` removes that event from the graph and every public surface. Both are ordinary events: archived, replayed, idempotent, and accepted before their target arrives. The newest edit wins by `createdAt`, then `seq`, and a delete is final. The archive keeps the original. A trip cannot lose its `trip_start` or `trip_end`, and time and place cannot be edited. Deleting an event with coordinates also removes every stay whose start and exact end enclose its capture time, because Flink computed the stay from it; the ledger keeps that time, so a stay that arrives later is dropped as well. `services/shared/README.md` has the table of types.
+**Edits and deletes.** `event_edit` and `event_delete` act on the event named in `meta.targetEventId`. Both are ordinary events: archived, replayed, idempotent, and accepted before their target arrives. The archive keeps the original.
+
+- `event_edit` replaces the text (`text`, where `null` leaves it), the time (`meta.newCreatedAt`) or the place (`meta.place`: `{lat, lon}`, or `null` to remove the event's own coordinates) of its target, and changes at least one of them. The place is nested so that readers of `meta.lat` and `meta.lon`, Flink among them, never take an edit for a fix.
+- Text, time and place each come from the newest edit that carries them, by `createdAt`, then `seq`. A delete is final.
+- `note`, `photo`, `video`, `audio`, `workout` and `location` events can be moved, and a `location` cannot lose its place. Trip markers, stream fixes, sensor snapshots, bluetooth, `llm_exchange`, `bot_reply` and stays keep their time and place, and a trip cannot lose its `trip_start` or `trip_end`. The API refuses a new time more than five minutes in the future, and one outside the trip's dates when the target has arrived.
+- A place set by an edit counts as the event's own coordinates: the event joins the route (§3.3), and every friend-facing surface applies the privacy zones to it.
+- Deleting an event captured with coordinates also removes every stay whose start and exact end enclose its capture time, because Flink computed the stay from it; the ledger keeps that time, so a stay that arrives later is dropped as well. A move leaves the stays as Flink computed them.
+
+`services/shared/README.md` has the table of types.
 
 **Back-compat (hard requirement):** the shipped v0.1.0 app sends only `text` + `meta`. The produce λ synthesizes: `eventId = uuidFrom(sha256(rawBody))`, `createdAt` from `meta.timestamp` or receipt time, `tripId` from the ledger's active-trip window, `tzOffsetMin = null`. Keep a captured real payload as a golden test fixture forever.
 
@@ -182,7 +192,7 @@ The `type` property is retained verbatim for exactness; labels exist for query e
 
 ### 3.4 Identifiers, ordering, bot trigger
 
-Client `eventId` = UUIDv4 (dedupe only). Server assigns a **ULID** `seq` at receipt (Inbox cursors, tie-breaking). Ordering and graph placement use device `createdAt` (tenet 6). **Bot trigger:** any inbound event whose `text` starts with `@bot` (case-insensitive), never fired by `type = bot_reply`.
+Client `eventId` = UUIDv4 (dedupe only). Server assigns a **ULID** `seq` at receipt (Inbox cursors, tie-breaking). Ordering and graph placement use device `createdAt` (tenet 6), or the time an `event_edit` gave the event (§3.2). **Bot trigger:** any inbound event whose `text` starts with `@bot` (case-insensitive), never fired by `type = bot_reply`.
 
 ---
 
@@ -379,7 +389,7 @@ Consume: `?cursor=<ulid>&limit=50` → inbox table query → `{items, nextCursor
 The phone's remote on/off switch for the MSF Flink job (§11.2), so live mode no longer needs a laptop + AWS CLI. Owner only, and the one route that is control plane, not data plane: it never touches Kafka/S3/graph. `GET` → `{status, running, billing}` (raw MSF `ApplicationStatus`). `POST {desired:"on"|"off"}` starts/stops the KDA app the same way `just live-up`/`live-down` do (restore-from-latest-snapshot on start, graceful savepoint on stop) and returns `202` with the transitional status — the client polls `GET` until it settles (MSF start/stop take minutes, past the API GW sync limit). Idempotent (a double-tap won't double-provision), `409` on a transitional state, owner-token gated, and the `live` λ's IAM is scoped to exactly the one application ARN with only start/stop/describe/list-snapshots. **WYSIWYG: no auto-off** — on stays on until an explicit `off`.
 
 ### 5.7 Ledger (DynamoDB single table, on-demand)
-`EV#<eventId>/META`: status (`received→archived/graphed→failed`), s3Key, type, tripId, createdAt, receivedAt, seq. `TRIP#<tripId>/STATE`: name, startedAt, endedAt, lastEventId/At, lastGeoEventId/At, counts, status live|archived. GSI1 tripId/seq.
+`EV#<eventId>/META`: status (`received→archived/graphed→failed`), s3Key, type, tripId, createdAt, located (whether the event came with coordinates), receivedAt, seq; `createdAt` and `located` describe the event as captured, which edits leave alone. `REV#<tripId>/<eventId>`: the merged edits and deletes of one event (§3.2), with one stamp for each of text, time and place. `TRIP#<tripId>/STATE`: name, startedAt, endedAt, lastEventId/At, lastGeoEventId/At, counts, status live|archived. GSI1 tripId/seq.
 
 ### 5.8 Acceptance
 - [ ] Clean-account deploy; `/v1/health` returns build info; Confluent topics visible
@@ -409,7 +419,7 @@ graph LR
 ```
 
 - `:Trip {tripId, name, startedAt, endedAt, summary, tz, status}` · `:Day {date, tz}` bucketed in **trip-local time** (`createdAt + tzOffsetMin`; fallback trip tz, else UTC).
-- Event nodes per the §3.3 taxonomy, properties `{eventId, seq, type, createdAt, text, s3Key, mime, lat, lon, alt, hAcc, streamSessionId}`; a `:Stay` adds `durationMin` (rounded) and `endT` (epoch ms of its exact end).
+- Event nodes per the §3.3 taxonomy, properties `{eventId, seq, type, createdAt, t, tzOffsetMin, text, s3Key, mime, lat, lon, alt, hAcc, streamSessionId}`; a `:Stay` adds `durationMin` (rounded) and `endT` (epoch ms of its exact end). `tzOffsetMin` is the event's own offset, which files a moved event under its local day. An `event_edit` (§3.2) can replace `createdAt` and `t`, and set or remove `lat`/`lon` with the `:Geo` label; a place set this way has no `alt` or `hAcc`.
 - Edges: `INCLUDES`, `ON`, `COVERS`, `FIRST`; temporal `NEXT` between consecutive Events `{dtSec}`; spatial `TRACK` between consecutive `:Geo` nodes `{dtSec, meters}` (haversine, writer-computed); `AT` from each non-Geo event to the nearest-in-time Geo within 15 min; `REPLIES_TO`. `AT` vs `TRACK` is decided by the `:Geo` label alone: a self-located content event (an **Include Location** capture, §4.10, or a geotagged workout/import) carries its own fix, so it joins `TRACK` instead of anchoring via `AT` — designed behavior, per the workout precedent (§3.3).
 - Device metadata never enters the graph (S3 only) — it can't leak through MCP or the blog.
 
@@ -420,6 +430,7 @@ Per message: load envelope → read `TRIP#` state → one openCypher transaction
 - **Fast path** (`createdAt ≥ trip.lastEventAt`, the live-capture common case): chain from the ledger's `lastEventId` / `lastGeoEventId` pointers. No graph reads.
 - **Splice path** (retro import into an existing trip, backdated gap-fill notes, stragglers from batched uploads — including self-located content events (§4.10), which are `TRACK` members like any `:Geo`): find temporal neighbors —
   `pred = MATCH (t)-[:INCLUDES]->(a:Event) WHERE a.createdAt <= $t RETURN a ORDER BY a.createdAt DESC, a.seq DESC LIMIT 1` (succ symmetric). If `(pred)-[:NEXT]->(succ)` exists, delete it; wire `pred→new→succ` with recomputed `dtSec`. Repeat among `:Geo` nodes for `TRACK` with recomputed `meters` on both new edges. New-earliest event takes over `FIRST`. Same transaction handles `AT` re-anchoring for non-Geo inserts.
+- **Moves:** an `event_edit` with a new time or place unlinks its target from `NEXT`, `TRACK`, `FIRST`, its day and its `AT` anchors, sets the new values, and links it again by the splice path, in one transaction; the trip's pointers are then recomputed from the graph. Every run unlinks and links again, so a redelivery or a crash between the graph and the ledger write ends in the same graph. An event that arrives after its edit is written with the edited values, and one whose node is already in the graph (a replay into a kept graph) is moved first.
 - Type specials: `trip_start` → Trip + FIRST; `trip_end` → endedAt + status archived; `trip_summary` → summary; `bot_reply` → `REPLIES_TO`; `stay` (from `wos.derived.v1`) → `:Event:Stay:Geo:Derived` with `endT` (epoch ms of `meta.end`), INCLUDES/ON only (not spliced into TRACK — a stay spans it); a stay around the capture time of a deleted event with coordinates is dropped, and a delete applied later removes it.
 
 **Dialect notes for Claude Code:** abstract both providers behind one client in `services/shared/graph.ts`. With `graphMode=aura` (default), use the official `neo4j-driver`; the writer wraps every statement in `session.executeWrite` and gets full Cypher. With `graphMode=neptune`, openCypher is a compliance subset — no APOC, limited functions; HTTPS endpoint `https://<cluster>:8182/opencypher`, params via the `parameters` field, SigV4-signed under IAM auth — so keep queries inside the common subset. Either way, write the integration test in hour one against a real Cypher engine — a **Neo4j testcontainer** by default (set `WOS_GRAPH_URI` to point at an external instance instead), using tripId prefix `test-` + teardown.
@@ -524,7 +535,7 @@ Pull from the graph (AuraDB by default, D-3; S3+ledger fallback so publishing ne
 **Phone trigger (implemented 2026-07-06):** the owner-mode toolbar's **Re-publish** button POSTs `/v1/trips/{tripId}/publish` (§5.6) and the TripsFn async-invokes this same publisher λ — one `publishTrip` core, two triggers (CLI + phone). The in-app Blog tab is the published page (§4.7), so the button works from the phone with zero Swift. `publishTrip` reads the §5.6 visibility overlay **first** — and re-reads it after the minutes-long build, right before the first web write: a hidden trip publishes nothing — it deletes any residual `trips/<id>/*` objects and drops the trip from `trips/index.json` instead, so a stray publish re-hides rather than re-exposes, and an unpublish landing while a publish is in flight wins instead of being overwritten.
 
 ```json
-{ "trip":   {"id","name","startedAt","endedAt","summary","status",
+{ "trip":   {"id","name","startedAt","endedAt","tzOffsetMin":-420,"summary","status",
              "stats":{"km":31.4,"days":4,"events":183}},
   "route":  {"type":"LineString","coordinates":[[lon,lat],…]},
   "stays":  [{"coords":[lon,lat],"start","end","durationMin"}],
@@ -534,7 +545,7 @@ Pull from the graph (AuraDB by default, D-3; S3+ledger fallback so publishing ne
 
 `asset.src` and `asset.thumb` are paths relative to the trip's directory (`assets/<eventId>.jpg`). The viewer resolves them against that directory as it fetches `data.json` (`web/src/lib/media.ts`), so a photo loads at `/trips/<id>/` and at `/?trip=trips/<id>`.
 
-`events` = content events (note/photo/audio/workout/bot_reply/markers, where markers now include `trip_pause`/`trip_resume`); raw Geo ticks, sensor, bluetooth excluded; every content event gets coords from itself or its `AT` Geo. **`llm_exchange` is deliberately excluded** (decision, JULY4 report S7): notes to the on-device LLM are internal deliberation, owner-context only — adding a type to the whitelist retroactively exposes it on every republish, so treat additions as privacy decisions.
+`trip.tzOffsetMin` is the trip's UTC offset in minutes (null when unknown), in which the website shows and edits times. `events` = content events (note/photo/audio/workout/bot_reply/markers, where markers now include `trip_pause`/`trip_resume`); raw Geo ticks, sensor, bluetooth excluded; every content event gets coords from itself or its `AT` Geo, and times and coords follow any edit (§3.2). **`llm_exchange` is deliberately excluded** (decision, JULY4 report S7): notes to the on-device LLM are internal deliberation, owner-context only — adding a type to the whitelist retroactively exposes it on every republish, so treat additions as privacy decisions.
 
 Every publish (both cadences — the final pass here and the live path in §9.3) also **emits the trip's atlas entry**: `publishTrip` upserts `atlas/data.json` (§9.7) right beside `trips/index.json`, summarizing the trip from the *already-scrubbed* `data.json` content it just produced (route decimated to ≤ 100 pts, bbox, event/photo counts) — never from pre-scrub snapshots. Trips hidden via the ledger visibility overlay (docs/UNPUBLISH_PLAN.md) leave the atlas on their next publish.
 
@@ -650,7 +661,7 @@ Three complementary mechanisms, all riding tenet 6 (capture-time authority) + sp
 ### 11.1 The application: `wos-stream-intelligence`
 One MSF application, two keyed operators over `wos.events.v1` (keyBy tripId, **event time** from `createdAt`):
 
-1. **Stay-point detector** — watermarks with ~5 min bounded out-of-orderness (**teaching note #4:** the app's batched uploads make late data a real, daily phenomenon here, not a textbook hypothetical — watermarks earn their keep). Custom `KeyedProcessFunction` (or session windows): cluster consecutive `:Geo` events within 150 m; when a cluster spans ≥ 10 min and breaks, emit a `stay` envelope `{centroid, start, end, durationMin}` → `wos.derived.v1` → graph-writer persists `:Event:Stay:Geo:Derived`, live-publisher badges the map. The job reads the original fixes and skips `event_edit` and `event_delete`; the graph-writer and the publishers remove a stay once an event with coordinates captured during it is deleted (§3 edits and deletes).
+1. **Stay-point detector** — watermarks with ~5 min bounded out-of-orderness (**teaching note #4:** the app's batched uploads make late data a real, daily phenomenon here, not a textbook hypothetical — watermarks earn their keep). Custom `KeyedProcessFunction` (or session windows): cluster consecutive `:Geo` events within 150 m; when a cluster spans ≥ 10 min and breaks, emit a `stay` envelope `{centroid, start, end, durationMin}` → `wos.derived.v1` → graph-writer persists `:Event:Stay:Geo:Derived`, live-publisher badges the map. The job reads the original fixes and skips `event_edit` and `event_delete`, so stays and live statistics keep the times and places as captured; the graph-writer and the publishers remove a stay once an event with coordinates captured during it is deleted (§3 edits and deletes).
 2. **Live stats** — 60 s tumbling windows per live trip: km-so-far (haversine over Geo deltas), rolling pace, event counts → `wos.derived.v1` → merged into `live.json`.
 
 ### 11.2 Lifecycle & cost

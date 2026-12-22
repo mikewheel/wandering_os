@@ -73,14 +73,19 @@ Both are events, so they are archived and replayed like any other:
 
 ```json
 { "type": "event_edit",   "text": "Corrected caption", "meta": { "targetEventId": "7c1d2e3f-…" }, "…": "…" }
+{ "type": "event_edit",   "text": null,
+  "meta": { "targetEventId": "7c1d2e3f-…", "newCreatedAt": "2026-07-11T14:09:30.000Z",
+            "place": { "lat": 42.35986, "lon": -71.04878 } }, "…": "…" }
 { "type": "event_delete", "text": null,                "meta": { "targetEventId": "7c1d2e3f-…" }, "…": "…" }
 ```
 
-The handler checks that the target's type allows the change, files the event under the target's trip, and stores the result in the ledger before it goes to Kafka. Readers apply that record at once, without waiting for the graph. [shared](../shared/README.md#edits-and-deletes) lists the rules.
+The handler checks that the target's type allows each change, files the event under the target's trip, and stores the result in the ledger before it goes to Kafka. Readers apply a new text or a delete at once, without waiting for the graph. The `EV#` row of every event keeps its `createdAt` and whether it came with coordinates (`located`) as received, whatever later edits change. [shared](../shared/README.md#edits-and-deletes) lists the rules.
 
 | Request | Response |
 |---|---|
-| The target's type does not allow it, or a trip's name is cleared | `400` with the reason |
+| The target's type does not allow the change, or a trip's name is cleared | `400` with the reason, such as `a trip_start event cannot be moved` or `a location event needs a place` |
+| `meta.newCreatedAt` more than five minutes after receipt | `400`: `meta.newCreatedAt is more than five minutes in the future` |
+| `meta.newCreatedAt` outside the trip of a known target | `400`, naming the trip's start or end: `meta.newCreatedAt is before the trip, which started at <ISO>` or `… after the trip, which ended at <ISO>` |
 | The target has not arrived yet | `202`. The change applies when it does |
 
 ### Attachments

@@ -33,9 +33,11 @@ The services coordinate through one DynamoDB table. Each consumer updates only i
 
 | Row (`pk` / `sk`) | Writer | Fields |
 |---|---|---|
-| `EV#<eventId>` / `META` | API | `status` (`received`, then `produced`), `seq`, `receivedAt`, `s3Key` |
+| `EV#<eventId>` / `META` | API | `status` (`received`, then `produced`), `seq`, `receivedAt`, `s3Key`, and the event as captured: `createdAt` and `located` |
 | | archiver | `archivedAt`, `s3EventKey` |
 | | graph-writer | `graphedAt` |
+| `REV#<tripId>` / `<eventId>` | API | The merged edits and deletes of the event: text, time and place, each with the stamp of the edit that set it, and `deletedAt` |
+| | graph-writer | `fixT`, the capture time of a deleted event captured with coordinates |
 | `TRIP#<tripId>` / `STATE` | API | name, start and end, `status`, `visibility`, publish and takedown timestamps |
 | | graph-writer | Pointers to the first, last and last-located events; `count_<Label>` |
 | `TRIP#<tripId>` / `PUBLISH` | live-publisher | Debounce timestamp, the latest Flink statistics, and the mark for a pending rebuild |

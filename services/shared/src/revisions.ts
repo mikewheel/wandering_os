@@ -39,9 +39,9 @@ export interface EventRevision {
   /** The event's new coordinates; null removes its own. */
   place?: Place | null
   /**
-   * Capture time, in epoch ms, of a deleted event that had coordinates. The
-   * graph-writer records it, and a stay whose window holds it is removed
-   * (stays.ts).
+   * Capture time, in epoch ms, of a deleted event that was captured with
+   * coordinates. The graph-writer records it, and a stay whose window holds
+   * it is removed (stays.ts).
    */
   fixT?: number
 }
@@ -211,7 +211,7 @@ export function applyRevisions(all: Envelope[]): Envelope[] {
  * reaches Kafka, so a consumer that runs ahead of the graph-writer still hides
  * a deleted event. Text, time and place each keep the stamp of the edit that
  * set them. The graph-writer adds `fixT` to the row of a deleted event that
- * had coordinates. Reads are strongly consistent.
+ * was captured with coordinates. Reads are strongly consistent.
  */
 export interface RevisionStore {
   /** Merge one event_edit or event_delete. Repeats and late arrivals are harmless. */
