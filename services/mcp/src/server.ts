@@ -71,6 +71,14 @@ const userMessage = (text: string): GetPromptResult => ({
   messages: [{ role: 'user', content: { type: 'text', text } }],
 })
 
+/** Count rows `total` less `share`, matched on `key`; a row with nothing left drops out. */
+const minusCounts = (total: Row[], share: Row[], key: string): Row[] => {
+  const less = new Map(share.map((row) => [row[key], Number(row.count)]))
+  return total
+    .map((row) => ({ ...row, count: Number(row.count) - (less.get(row[key]) ?? 0) }))
+    .filter((row) => row.count > 0)
+}
+
 /** Every-nth decimation to ≤ maxPoints, always keeping the last point (turf simplify is the future upgrade). */
 export function decimate<T>(points: T[], maxPoints: number): T[] {
   if (points.length <= maxPoints) return points
@@ -551,16 +559,50 @@ export function createWosMcpServer(deps: WosMcpDeps): McpServer {
       mimeType: 'application/json',
     },
     async () => {
-      const nodes = await read(
+      // Friends and anonymous callers get the counts of the graph without the
+      // trips withheld from them: each such trip, its events and days, and
+      // every edge that touches one. The ledger is read first and the totals
+      // before the withheld share, so a trip that changes in between is
+      // subtracted rather than counted.
+      const access = isOwner ? undefined : await tripAccess()
+      let nodes = await read(
         `MATCH (n) UNWIND labels(n) AS label
          WITH label, count(*) AS count
          RETURN label, count ORDER BY label`,
       )
-      const edges = await read(
+      let edges = await read(
         `MATCH ()-[r]->()
          WITH type(r) AS type, count(*) AS count
          RETURN type, count ORDER BY type`,
       )
+      if (access) {
+        const withheld = `MATCH (t:Trip)
+           WHERE t.tripId IN $hidden OR ($visible IS NOT NULL AND NOT t.tripId IN $visible)
+           OPTIONAL MATCH (t)-[:INCLUDES|COVERS]->(n)
+           WITH collect(DISTINCT t) + collect(DISTINCT n) AS members
+           UNWIND members AS m`
+        const params = {
+          hidden: [...access.hidden],
+          visible: access.visible ? [...access.visible] : null,
+        }
+        const withheldNodes = await read(
+          `${withheld}
+           UNWIND labels(m) AS label
+           WITH label, count(*) AS count
+           RETURN label, count`,
+          params,
+        )
+        const withheldEdges = await read(
+          `${withheld}
+           MATCH (m)-[r]-()
+           WITH DISTINCT r
+           WITH type(r) AS type, count(*) AS count
+           RETURN type, count`,
+          params,
+        )
+        nodes = minusCounts(nodes, withheldNodes, 'label')
+        edges = minusCounts(edges, withheldEdges, 'type')
+      }
       return {
         contents: [
           {
