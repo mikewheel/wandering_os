@@ -207,7 +207,10 @@ gh workflow run web-deploy.yml --ref main
 
 [web-deploy.yml](../.github/workflows/web-deploy.yml) builds the site, syncs `dist/` to the bucket root and clears the CloudFront cache. Tests run separately, in [web-ci.yml](../.github/workflows/web-ci.yml).
 
-The sync deletes files that are missing from the build. `trips/*` and `atlas/*` are excluded because the publisher owns them; removing those exclusions deletes every published page.
+The sync runs in two passes. The first uploads the build. The second deletes files that are missing from the build, except:
+
+- `trips/*` and `atlas/*`, which the publisher owns. Removing those exclusions deletes every published page.
+- `assets/maplibre-gl-worker-*`, the MapLibre worker files of earlier builds. MapLibre fetches its worker file again each time it restarts its workers, for example after iOS stops them while the page is in the background. A page left open across a deploy asks for the worker file of the build it loaded, and without that file its map goes blank until a reload.
 
 CloudFront serves `index.html` for `/trips/<tripId>/` ([infra/lib/web-stack.ts](../infra/lib/web-stack.ts)), so `base` in [vite.config.ts](vite.config.ts) has to stay `/`.
 
@@ -227,4 +230,8 @@ Playwright reuses a server that is already listening on port 4173. Stop it and r
 
 ### The map looks different or is missing
 
-If the vector style cannot load, the map switches to plain OpenStreetMap tiles. Without WebGL, the map area shows a message and the card and timeline still work.
+- If the vector style cannot load, the map switches to plain OpenStreetMap tiles.
+- Without WebGL 2, the map area shows a message and the card and timeline still work.
+- If the map draws no routes or stays and the browser console says `Worker failed to load`, MapLibre's worker did not start. When that happens as the page loads, the map also switches to OpenStreetMap tiles. The network panel shows the cause:
+  - A request for `/assets/maplibre-gl-worker.mjs`, with no hash in the name: MapLibre was built without the URL of its worker file. [src/lib/maplibre.ts](src/lib/maplibre.ts) sets that URL, so import MapLibre from there.
+  - A failed request for `/assets/maplibre-gl-worker-<hash>.js`: the file is missing from the site, or an extension or proxy blocked it.
