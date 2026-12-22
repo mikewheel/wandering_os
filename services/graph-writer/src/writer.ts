@@ -1,4 +1,5 @@
 import {
+  canMove,
   deletedFixTimes,
   geoOf,
   haversineMeters,
@@ -26,7 +27,14 @@ import {
   type Neighbors,
 } from './chains.js'
 import { labelsFor, nodePropsFor } from './labels.js'
-import { applyRevision, recordRemovedStays, removeStay, removeStaysAround } from './revise.js'
+import {
+  applyRevision,
+  isMove,
+  moveTarget,
+  recordRemovedStays,
+  removeStay,
+  removeStaysAround,
+} from './revise.js'
 
 /** Where the trip's chains start and end. */
 export interface TripPointers {
@@ -43,7 +51,7 @@ export interface TripPointers {
   firstEventSeq?: string
 }
 
-/** Everything a delete recomputes from the graph. */
+/** Everything a delete or a move recomputes from the graph. */
 export interface RecomputedTrip extends TripPointers {
   summary?: string
 }
@@ -70,7 +78,7 @@ export interface WriterLedger {
    * value read earlier. Counts are atomic ADDs.
    */
   updateTripState(changes: TripState): Promise<void>
-  /** Replace every recomputed field; an undefined one is removed. Used after a delete. */
+  /** Replace every recomputed field; an undefined one is removed. Used after a delete or a move. */
   replaceRecomputed(tripId: string, recomputed: RecomputedTrip): Promise<void>
   /**
    * Atomic per-label counter. Stays arrive on the derived topic concurrently
@@ -101,8 +109,8 @@ const seqOf = (env: Envelope): string => env.seq ?? ''
  * (neptune); per-trip ordering is guaranteed by the partition key.
  *
  * An event_edit or event_delete changes its target's node. An event that was
- * already edited is written with its new text, and one already deleted is
- * never written.
+ * already edited is written with its new text, time and place, and one
+ * already deleted is never written.
  *
  * A stay is removed when a deleted event that had coordinates was captured
  * inside it (shared/src/stays.ts). The delete and the stay arrive on two
@@ -124,10 +132,8 @@ export async function writeEnvelope(original: Envelope, ports: WriterPorts): Pro
     return 'graphed'
   }
 
-  const env = reviseEnvelope(
-    original,
-    await ports.revisions.get(original.tripId, original.eventId),
-  )
+  const revision = await ports.revisions.get(original.tripId, original.eventId)
+  const env = reviseEnvelope(original, revision)
   if (env === null) {
     // It arrived after its delete, so the stays around it are removed now.
     if (geoOf(original)) await removeStaysAroundDeleted(original, ports)
@@ -137,6 +143,11 @@ export async function writeEnvelope(original: Envelope, ports: WriterPorts): Pro
 
   const isStay = env.type === 'stay'
   if (isStay && (await liesOverDeletedFix(env, ports))) return dropStay(env, ports)
+  // A node already in the graph, as on a redelivery or a replay into a kept
+  // graph, may still be where it was captured: it is moved first.
+  if (revision && isMove(revision) && canMove(env.type)) {
+    await moveTarget(env.tripId, env.eventId, revision, ports, env.tzOffsetMin)
+  }
 
   const labels = labelsFor(env)
   const props = nodePropsFor(env)

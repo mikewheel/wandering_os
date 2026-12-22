@@ -60,6 +60,8 @@ export function nodePropsFor(env: Envelope): NodeProps {
   if (env.seq !== undefined) props.seq = env.seq
   if (env.text !== null && env.text !== '') props.text = env.text
   if (env.streamSessionId !== null) props.streamSessionId = env.streamSessionId
+  // The day of an event that is moved later depends on its own offset.
+  if (typeof env.tzOffsetMin === 'number') props.tzOffsetMin = env.tzOffsetMin
   const geo = geoOf(env)
   if (geo) {
     props.lat = geo.lat

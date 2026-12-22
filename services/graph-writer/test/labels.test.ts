@@ -140,6 +140,12 @@ describe('node properties (PRD §6.1)', () => {
     expect('lat' in props).toBe(false)
     expect('s3Key' in props).toBe(false)
     expect('streamSessionId' in props).toBe(false)
+    expect('tzOffsetMin' in nodePropsFor({ ...base, tzOffsetMin: null })).toBe(false)
+  })
+
+  it("keeps the event's own UTC offset, which files a moved event under its local day", () => {
+    expect(nodePropsFor(base).tzOffsetMin).toBe(-420)
+    expect(nodePropsFor({ ...base, tzOffsetMin: 0 }).tzOffsetMin).toBe(0)
   })
 
   it('interview replies carry their gap bounds (asked-gap discovery, §8.1)', () => {

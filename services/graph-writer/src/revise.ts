@@ -1,21 +1,29 @@
 import {
+  canClearPlace,
   canDelete,
   canEditText,
+  canMove,
   haversineMeters,
+  localDayOf,
   type CanonicalType,
   type Envelope,
   type EventRevision,
+  type Place,
   type RunFn,
 } from '@wos/shared'
-import { anchorToNearestFix } from './anchors.js'
+import { anchorNode, anchorToNearestFix } from './anchors.js'
+import { findNeighbors, spliceNode, takeFirst, wireDay, type ChainNode } from './chains.js'
 import { labelForType } from './labels.js'
 import type { RecomputedTrip, WriterPorts } from './writer.js'
 
 interface Target {
   type: CanonicalType
+  createdAt: string
   t: number
+  seq: string | null
   lat: number | null
   lon: number | null
+  tzOffsetMin: number | null
 }
 
 interface DeleteOutcome {
@@ -48,7 +56,12 @@ export async function applyRevision(
   if (revision.text !== undefined) {
     await editTarget(env.tripId, targetEventId, revision.text, ports)
   }
+  if (isMove(revision)) await moveTarget(env.tripId, targetEventId, revision, ports)
 }
+
+/** Whether the merged revision gives its target a new time or place. */
+export const isMove = (revision: EventRevision): boolean =>
+  revision.createdAt !== undefined || revision.place !== undefined
 
 async function findTarget(
   run: RunFn,
@@ -58,7 +71,8 @@ async function findTarget(
   const [row] = await run(
     `MATCH (e:Event {eventId:$eventId})
      OPTIONAL MATCH (t:Trip)-[:INCLUDES]->(e)
-     RETURN e.type AS type, e.t AS t, e.lat AS lat, e.lon AS lon, t.tripId AS tripId`,
+     RETURN e.type AS type, e.createdAt AS createdAt, e.t AS t, e.seq AS seq, e.lat AS lat,
+            e.lon AS lon, e.tzOffsetMin AS tzOffsetMin, t.tripId AS tripId`,
     { eventId },
   )
   return row && row.tripId === tripId ? (row as unknown as Target) : undefined
@@ -137,6 +151,106 @@ async function deleteTarget(
   }
   await recordRemovedStays(ports, { tripId, eventId }, outcome.staysRemoved ?? [], outcome.fixT)
   return true
+}
+
+/**
+ * Give the node the time and place of its merged revision: unlink it from
+ * NEXT, TRACK, FIRST, its day and its anchors, set the new values, and link
+ * it again as a late arrival is linked, all in one transaction; then
+ * recompute the trip's pointers. It unlinks and links on every run, so a
+ * redelivery, a crash before the ledger write and a later edit of the same
+ * event all end in the same graph. `tzOffsetMin`, when given, is the event's
+ * own offset, for a node written before nodes stored theirs.
+ */
+export async function moveTarget(
+  tripId: string | null,
+  eventId: string,
+  revision: EventRevision,
+  ports: WriterPorts,
+  tzOffsetMin?: number | null,
+): Promise<void> {
+  const state = tripId === null ? undefined : await ports.ledger.getTripState(tripId)
+  const recomputed = await ports.graph.transaction(async (run) => {
+    const target = await findTarget(run, tripId, eventId)
+    if (!target || !canMove(target.type)) return undefined
+    const createdAt = revision.createdAt ?? target.createdAt
+    const t = Date.parse(createdAt)
+    // a location event records a place, so an edit cannot clear it
+    const keepsPlace = revision.place === null && !canClearPlace(target.type)
+    const place = keepsPlace ? undefined : revision.place
+    if (tripId === null) {
+      await setPosition(run, eventId, createdAt, t, place)
+      return undefined
+    }
+    const anchored = await run(
+      `MATCH (e:Event)-[:AT]->(:Event {eventId:$eventId}) RETURN e.eventId AS eventId, e.t AS t`,
+      { eventId },
+    )
+    await run(`MATCH (:Event {eventId:$eventId})-[r:AT]-(:Event) DELETE r`, { eventId })
+    await rejoinSpines(run, tripId, eventId)
+    for (const edge of ['NEXT', 'TRACK'] as const) {
+      await run(`MATCH (:Event {eventId:$eventId})-[r:${edge}]-(:Event) DELETE r`, { eventId })
+    }
+    await run(`MATCH (:Trip)-[f:FIRST]->(:Event {eventId:$eventId}) DELETE f`, { eventId })
+    const offset = tzOffsetMin ?? target.tzOffsetMin
+    const day = localDayOf(createdAt, offset, state?.tz)
+    await leaveDay(run, eventId, `${tripId}#${day}`)
+
+    await setPosition(run, eventId, createdAt, t, place)
+    const geo = place === undefined ? coordinatesOf(target) : place
+    const node: ChainNode = { eventId, t, seq: target.seq ?? '', geo }
+    const neighbors = await findNeighbors(run, tripId, node)
+    await spliceNode(run, node, neighbors)
+    if (!neighbors.pred) await takeFirst(run, tripId, eventId)
+    await wireDay(run, tripId, eventId, day, offset ?? state?.tz ?? null)
+    for (const row of anchored) {
+      await anchorToNearestFix(run, tripId, row.eventId as string, row.t as number)
+    }
+    await anchorNode(run, tripId, node)
+    return recomputeTrip(run, tripId)
+  })
+  if (tripId !== null && recomputed) await ports.ledger.replaceRecomputed(tripId, recomputed)
+}
+
+const coordinatesOf = (target: Target): Place | null =>
+  target.lat !== null && target.lon !== null ? { lat: target.lat, lon: target.lon } : null
+
+/** The new time, and the new place when there is one; altitude and accuracy went with the old place. */
+async function setPosition(
+  run: RunFn,
+  eventId: string,
+  createdAt: string,
+  t: number,
+  place: Place | null | undefined,
+): Promise<void> {
+  await run(`MATCH (e:Event {eventId:$eventId}) SET e.createdAt = $createdAt, e.t = $t`, {
+    eventId,
+    createdAt,
+    t,
+  })
+  if (place === null) {
+    await run(
+      `MATCH (e:Event {eventId:$eventId}) REMOVE e:Geo REMOVE e.lat, e.lon, e.alt, e.hAcc`,
+      { eventId },
+    )
+  } else if (place !== undefined) {
+    await run(
+      `MATCH (e:Event {eventId:$eventId})
+       SET e:Geo SET e.lat = $lat, e.lon = $lon REMOVE e.alt, e.hAcc`,
+      { eventId, lat: place.lat, lon: place.lon },
+    )
+  }
+}
+
+/** Take the node off its day when it moves to another; the day goes when nothing else is on it. */
+async function leaveDay(run: RunFn, eventId: string, dayKey: string): Promise<void> {
+  const [current] = await run(
+    `MATCH (:Event {eventId:$eventId})-[:ON]->(d:Day) RETURN d.key AS key`,
+    { eventId },
+  )
+  if (!current || current.key === dayKey) return
+  await removeEmptyDay(run, eventId)
+  await run(`MATCH (:Event {eventId:$eventId})-[r:ON]->(:Day) DELETE r`, { eventId })
 }
 
 /**

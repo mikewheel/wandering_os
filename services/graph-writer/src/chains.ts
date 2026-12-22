@@ -3,7 +3,8 @@ import { haversineMeters, type RunFn } from '@wos/shared'
 /**
  * Linking an event into its trip's chains (§6.2) by time: `NEXT` over every
  * event, `TRACK` over the events with coordinates, `FIRST`, and the day. The
- * writer links an event that arrives late this way.
+ * writer links an event that arrives late this way, and a moved event is
+ * linked again the same way (revise.ts).
  */
 
 /** An event as the chains see it: ordered by `(t, seq)`, and on `TRACK` when it has coordinates. */

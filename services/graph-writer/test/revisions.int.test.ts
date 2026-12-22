@@ -1,5 +1,11 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { haversineMeters, newSeq, type Envelope, type Logger } from '@wos/shared'
+import {
+  applyRevisions,
+  haversineMeters,
+  newSeq,
+  type Envelope,
+  type Logger,
+} from '@wos/shared'
 import { writeEnvelope, type TripState, type WriterPorts } from '../src/writer.js'
 import {
   dockerUp,
@@ -23,7 +29,8 @@ async function readTrip(h: Harness, tripId: string) {
   return {
     events: await q(
       `${trip}-[:INCLUDES]->(e:Event) WITH e ORDER BY e.t, e.eventId
-       RETURN e.eventId AS id, e.text AS text`,
+       RETURN e.eventId AS id, e.text AS text, e.createdAt AS createdAt, e.t AS t,
+              e:Geo AS geo, e.lat AS lat, e.lon AS lon, e.hAcc AS hAcc`,
     ),
     next: await q(
       `${trip}-[:INCLUDES]->(a:Event)-[r:NEXT]->(b:Event) WITH a, b, r ORDER BY a.t, b.t
@@ -86,8 +93,33 @@ describe.skipIf(!dockerUp && !external)('edits and deletes in the graph', () => 
       createdAt: at(510),
       meta: { targetEventId: target },
     })
+  type Place = { lat: number; lon: number } // a type alias, assignable to Envelope['meta']
+  /** An edit that leaves the text and gives the target a new time (minutes from BASE), a new place, or both. */
+  const move = (
+    n: number,
+    tripId: string | null,
+    target: string,
+    change: { minute?: number; place?: Place | null },
+    minute = 500,
+  ) =>
+    makeEnvelope({
+      eventId: eid(n),
+      type: 'event_edit',
+      tripId,
+      createdAt: at(minute),
+      text: null,
+      meta: {
+        targetEventId: target,
+        ...(change.minute === undefined ? {} : { newCreatedAt: at(change.minute) }),
+        ...(change.place === undefined ? {} : { place: change.place }),
+      },
+    })
 
-  /** Three local days of fixes and notes; ids and trip differ per run so graphs never share nodes. */
+  /**
+   * Three local days of fixes and notes, edited, moved and deleted; ids and
+   * trip differ per run so graphs never share nodes. `expectedEvents` is the
+   * trip as if captured with the final text, time and place.
+   */
   const scenario = (idBase: number, tripId: string) => {
     const id = (n: number) => eid(idBase + n)
     const event = (n: number, type: Envelope['type'], minute: number, over: Partial<Envelope> = {}) =>
@@ -109,27 +141,53 @@ describe.skipIf(!dockerUp && !external)('edits and deletes in the graph', () => 
       fix(9, 48 * 60),
       event(10, 'note', 48 * 60 + 5, { text: 'last note' }),
       event(11, 'trip_summary', 48 * 60 + 6, { text: 'A good trip' }),
+      event(12, 'note', 20, { text: 'written on day two' }),
+      event(13, 'photo', 12, { text: 'boat', meta: { lat: 44.305, lon: -68.205, alt: 3, hAcc: 8 } }),
+      event(14, 'photo', 25, { text: 'wrong clock', meta: { lat: 44.306, lon: -68.206 } }),
+      event(15, 'location', 15, { meta: { lat: 44.31, lon: -68.22, hAcc: 12 } }),
+      event(16, 'note', -5, { text: 'before the start' }),
+      event(17, 'note', 48 * 60 + 10, { text: 'the very end' }),
     ]
     const deleted = [1, 4, 5, 8, 10].map(id)
+    const notePlace = { lat: 44.302, lon: -68.202 }
+    const fixPlace = { lat: 44.312, lon: -68.223 }
     const revisions = [
+      move(idBase + 80, tripId, id(3), { place: notePlace }, 499), // its text edits come later
       edit(idBase + 50, tripId, id(3), 'older edit', 500),
       edit(idBase + 51, tripId, id(3), 'first note, fixed', 501),
       edit(idBase + 52, tripId, id(0), 'Acadia', 502),
       edit(idBase + 53, tripId, id(11), 'A great trip', 503),
       edit(idBase + 54, tripId, id(6), '', 504), // clears the text
+      move(idBase + 81, tripId, id(6), { minute: 14 }, 506), // two time edits, the newer first
+      move(idBase + 82, tripId, id(6), { minute: 13 }, 505),
+      move(idBase + 83, tripId, id(12), { minute: 25 * 60 }), // to another day
+      move(idBase + 84, tripId, id(13), { minute: 40 }), // across two fixes, keeping its place
+      move(idBase + 85, tripId, id(14), { minute: 3, place: null }), // to the track at its new time
+      move(idBase + 86, tripId, id(15), { place: fixPlace }), // a position set by hand
+      move(idBase + 87, tripId, id(16), { minute: 45 }), // the first event, later
+      move(idBase + 88, tripId, id(17), { minute: 35 }), // the last event, earlier
+      move(idBase + 89, tripId, id(10), { minute: 100 }, 505), // then deleted
+      move(idBase + 91, tripId, id(0), { minute: 1 }), // a trip marker: ignored
       ...deleted.map((target, i) => del(idBase + 60 + i, tripId, target)),
       edit(idBase + 70, tripId, id(5), 'edit after delete', 520),
       del(idBase + 71, tripId, id(0)), // not allowed: ignored
     ]
-    const texts: Record<string, string | null> = {
-      [id(0)]: 'Acadia',
-      [id(3)]: 'first note, fixed',
-      [id(11)]: 'A great trip',
-      [id(6)]: null,
+    const finals: Record<string, Partial<Envelope>> = {
+      [id(0)]: { text: 'Acadia' },
+      [id(3)]: { text: 'first note, fixed', meta: notePlace },
+      [id(6)]: { text: null, createdAt: at(14) },
+      [id(11)]: { text: 'A great trip' },
+      [id(12)]: { createdAt: at(25 * 60) },
+      [id(13)]: { createdAt: at(40) },
+      [id(14)]: { createdAt: at(3), meta: {} },
+      [id(15)]: { meta: fixPlace },
+      [id(16)]: { createdAt: at(45) },
+      [id(17)]: { createdAt: at(35) },
     }
     const expectedEvents = events
       .filter((env) => !deleted.includes(env.eventId))
-      .map((env) => (env.eventId in texts ? { ...env, text: texts[env.eventId]! } : env))
+      .map((env) => ({ ...env, ...finals[env.eventId] }))
+      .sort((a, b) => tOf(a) - tOf(b))
     return { events, revisions, expectedEvents }
   }
 
@@ -206,8 +264,8 @@ describe.skipIf(!dockerUp && !external)('edits and deletes in the graph', () => 
     const s = scenario(301_000, tripId)
     const ports = h.makePorts()
     for (const env of s.events) await writeEnvelope(stamp(env), ports)
-    const last = s.events.at(-2)! // the last note: the pointer moves when it goes
-    const summary = s.events.at(-1)!
+    const last = s.events[17]! // the last note: the pointer moves when it goes
+    const summary = s.events[11]!
     const broken: WriterPorts = {
       ...ports,
       ledger: {
@@ -223,8 +281,126 @@ describe.skipIf(!dockerUp && !external)('edits and deletes in the graph', () => 
     expect(await ports.ledger.getTripState(tripId)).toMatchObject({
       lastEventId: summary.eventId,
       lastGeoEventId: s.events[9]!.eventId,
-      firstEventId: s.events[0]!.eventId,
+      firstEventId: s.events[16]!.eventId,
     })
+  })
+
+  it('duplicate delivery of a move changes nothing', async () => {
+    const tripId = 'test-move-dup'
+    const event = (n: number, type: Envelope['type'], minute: number, over: Partial<Envelope> = {}) =>
+      makeEnvelope({ eventId: eid(309_000 + n), type, tripId, createdAt: at(minute), text: null, ...over })
+    const events = [
+      event(0, 'trip_start', 0, { text: 'Maine' }),
+      event(1, 'location', 5, { meta: { lat: 44.3, lon: -68.2 } }),
+      event(2, 'note', 10, { text: 'moved' }),
+      event(3, 'location', 30, { meta: { lat: 44.31, lon: -68.21 } }),
+    ]
+    const ports = h.makePorts()
+    const received = events.map(stamp)
+    for (const env of received) await writeEnvelope(env, ports)
+    const place = { lat: 44.32, lon: -68.22 }
+    const change = stamp(move(309_010, tripId, eid(309_002), { minute: 40, place }))
+    expect(await writeEnvelope(change, ports)).toBe('graphed')
+    const before = await readTrip(h, tripId)
+    const state = await ports.ledger.getTripState(tripId)
+    expect(before.next.at(-1)).toMatchObject({ a: eid(309_003), b: eid(309_002), dtSec: 600 })
+    expect(before.track.at(-1)).toMatchObject({ a: eid(309_003), b: eid(309_002) })
+    expect(state).toMatchObject({ lastEventId: eid(309_002), lastGeoEventId: eid(309_002) })
+
+    expect(await writeEnvelope(change, ports)).toBe('duplicate')
+    // after a crash that lost the graphed marker
+    ports.ledger.graphed.delete(change.eventId)
+    expect(await writeEnvelope(change, ports)).toBe('graphed')
+    // and the moved event itself again, as a replay sends it
+    ports.ledger.graphed.delete(eid(309_002))
+    await writeEnvelope(received[2]!, ports)
+    expect(await readTrip(h, tripId)).toEqual(before)
+    expect(await ports.ledger.getTripState(tripId)).toEqual(state)
+  })
+
+  it('a move interrupted after the graph write is repaired on redelivery', async () => {
+    const build = async (idBase: number, tripId: string, via?: (ports: WriterPorts) => WriterPorts) => {
+      const s = scenario(idBase, tripId)
+      const ports = h.makePorts()
+      for (const env of s.events) await writeEnvelope(stamp(env), ports)
+      const change = stamp(move(idBase + 900, tripId, s.events[17]!.eventId, { minute: 35 }))
+      if (via) await expect(writeEnvelope(change, via(ports))).rejects.toThrow('crash')
+      expect(await writeEnvelope(change, ports)).toBe('graphed')
+      const state = await ports.ledger.getTripState(tripId)
+      const pointers = Object.entries(state!).filter(([key]) =>
+        /^(first|last)(Event|Geo)(Id|T|Lat|Lon)$/.test(key),
+      )
+      return relative({ graph: await readTrip(h, tripId), pointers }, idBase)
+    }
+    const crashing = (ports: WriterPorts): WriterPorts => ({
+      ...ports,
+      ledger: {
+        ...ports.ledger,
+        replaceRecomputed: async () => {
+          throw new Error('crash')
+        },
+      },
+    })
+    const repaired = await build(301_500, 'test-move-crash', crashing)
+    expect(repaired).toEqual(await build(301_700, 'test-move-crash-ref'))
+    expect(JSON.stringify(repaired)).toContain('"lastEventId","11"')
+  })
+
+  it('moves an untripped event, which has no spines', async () => {
+    const ports = h.makePorts()
+    const photo = makeEnvelope({
+      eventId: eid(304_100),
+      type: 'photo',
+      text: 'stray',
+      createdAt: at(1),
+      meta: { lat: 44.3, lon: -68.2, hAcc: 5 },
+    })
+    const node = async () =>
+      (
+        await h.graph.read(
+          `MATCH (e:Event {eventId:$id}) OPTIONAL MATCH (e)-[r]-()
+           RETURN e.createdAt AS createdAt, e.t AS t, e:Geo AS geo, e.lat AS lat, e.lon AS lon,
+                  e.hAcc AS hAcc, count(r) AS edges`,
+          { id: photo.eventId },
+        )
+      )[0]
+    await writeEnvelope(stamp(photo), ports)
+    await writeEnvelope(stamp(move(304_101, null, photo.eventId, { minute: 7, place: { lat: 1, lon: 2 } })), ports)
+    expect(await node()).toEqual({
+      createdAt: at(7),
+      t: Date.parse(at(7)),
+      geo: true,
+      lat: 1,
+      lon: 2,
+      hAcc: null,
+      edges: 0,
+    })
+    await writeEnvelope(stamp(move(304_102, null, photo.eventId, { place: null }, 501)), ports)
+    expect(await node()).toMatchObject({ geo: false, lat: null, lon: null, t: Date.parse(at(7)) })
+  })
+
+  it('a node written before its move was applied moves when its event arrives again', async () => {
+    // As in a replay into a kept graph after a consumer on an older build
+    // sent the edits to the dead-letter queue.
+    const trip = (idBase: number, tripId: string) => {
+      const s = scenario(idBase, tripId)
+      const moves = s.revisions.filter((env) => env.type === 'event_edit' && env.text === null)
+      return { events: s.events.map(stamp), moves: moves.map(stamp) }
+    }
+    const s = trip(310_000, 'test-move-again')
+    const ports = h.makePorts()
+    for (const env of s.events) await writeEnvelope(env, ports)
+    for (const env of s.moves) await ports.revisions.record(env)
+    ports.ledger.graphed.clear()
+    for (const env of s.events) await writeEnvelope(env, ports)
+
+    const reference = trip(310_500, 'test-move-again-ref')
+    const refPorts = h.makePorts()
+    const captured = applyRevisions([...reference.events, ...reference.moves])
+    for (const env of captured.sort((a, b) => tOf(a) - tOf(b))) await writeEnvelope(env, refPorts)
+    expect(relative(await readTrip(h, 'test-move-again'), 310_000)).toEqual(
+      relative(await readTrip(h, 'test-move-again-ref'), 310_500),
+    )
   })
 
   it('deleting the newest fix moves the track pointer back', async () => {
@@ -593,6 +769,18 @@ describe.skipIf(!dockerUp && !external)('edits and deletes in the graph', () => 
       const photo = s.others[4]!
       await deliver(stamp(del(s.idBase + 40, s.tripId, photo.eventId)), ports)
       expect((await readTrip(h, s.tripId)).stays).toEqual([])
+    })
+
+    it('a new time or place for an event inside the stay leaves the stay', async () => {
+      const s = stop(539_000)
+      const ports = h.makePorts()
+      for (const env of [...s.others, s.deleted, s.stay]) await deliver(stamp(env), ports)
+      const photo = s.others[4]! // located, inside the stay
+      const place = { lat: 44.4, lon: -68.4 }
+      await deliver(stamp(move(s.idBase + 40, s.tripId, photo.eventId, { minute: 100, place })), ports)
+      await deliver(stamp(move(s.idBase + 41, s.tripId, photo.eventId, { place: null }, 501)), ports)
+      expect((await readTrip(h, s.tripId)).stays.map((stay) => stay.id)).toEqual([s.stay.eventId])
+      expect(await ports.revisions.get(s.tripId, photo.eventId)).not.toHaveProperty('fixT')
     })
 
     it('the exact end decides, to the second', async () => {
