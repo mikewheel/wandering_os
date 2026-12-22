@@ -20,7 +20,7 @@
     "@types/react-dom": "^19.2.3",
     "@vitejs/plugin-react": "^6.0.3",
     "@wos/shared": "^0.1.0",
-    "jsdom": "^29.1.1",
+    "jsdom": "^31.3.0",
     "vite": "^8.1.3"
   },
   "dependencies": {
