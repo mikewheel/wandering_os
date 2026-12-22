@@ -1,8 +1,37 @@
 import { envelopeSchema } from '@wos/shared'
 import { describe, expect, it, vi } from 'vitest'
-import { buildInsertEnvelope, midpointIso, postInsert, requestPublish, requestUnpublish, type InsertEnvelope } from './owner'
+import {
+  buildDeleteEnvelope,
+  buildEditEnvelope,
+  buildInsertEnvelope,
+  midpointIso,
+  postEvent,
+  postInsert,
+  requestPublish,
+  requestUnpublish,
+  type InsertEnvelope,
+  type OwnerEnvelope,
+} from './owner'
 
 const NOW = new Date('2026-07-02T20:00:00.000Z')
+
+// Ids from web/public/fixtures/sf-archived: the trip and its "Badge pickup" photo.
+const TRIP_ID = '0cd83122-38c8-8e2b-9c87-2b5f7a6cde3b'
+const PHOTO_ID = '53fcfa39-1c55-8849-962c-2ccb499c5009'
+const EDIT_ID = '6b0f6a8e-2f4c-4d0a-9a43-0c5a8f1d2e77'
+const DELETE_ID = 'c2d5e8f1-7a3b-4c6d-8e9f-0a1b2c3d4e5f'
+const SEQ = '01KDZ7X6M3QW8E5R2T9Y4V1P0N'
+const TOKEN = 'owner-secret-for-tests'
+
+/** The message of the Error a promise rejects with. */
+async function messageOf(promise: Promise<unknown>): Promise<string> {
+  try {
+    await promise
+  } catch (err) {
+    return (err as Error).message
+  }
+  throw new Error('expected the promise to reject')
+}
 
 const draft = {
   tripId: 'trip-123',
@@ -105,6 +134,229 @@ describe('postInsert', () => {
     await expect(
       postInsert({ apiBase: 'https://api.example.com', token: 't', envelope, fetchImpl }),
     ).rejects.toThrow(/Couldn't reach the API/)
+  })
+})
+
+describe('buildEditEnvelope', () => {
+  const edit = { tripId: TRIP_ID, targetEventId: PHOTO_ID, text: 'Corrected caption', now: NOW, newId: () => EDIT_ID }
+
+  it('builds an event_edit that names its target', () => {
+    expect(buildEditEnvelope(edit)).toEqual({
+      schema: 1,
+      eventId: EDIT_ID,
+      type: 'event_edit',
+      createdAt: '2026-07-02T20:00:00.000Z',
+      tzOffsetMin: null,
+      tripId: TRIP_ID,
+      streamSessionId: null,
+      text: 'Corrected caption',
+      meta: { targetEventId: PHOTO_ID },
+    })
+  })
+
+  it('parses with envelopeSchema, an empty text that clears a caption included', () => {
+    expect(envelopeSchema.safeParse(buildEditEnvelope(edit)).success).toBe(true)
+    const cleared = envelopeSchema.safeParse(buildEditEnvelope({ ...edit, text: '' }))
+    expect(cleared.success).toBe(true)
+    expect(cleared.data?.text).toBe('')
+  })
+
+  it('mints a new UUID per edit when no id factory is injected', () => {
+    const first = buildEditEnvelope({ ...edit, newId: undefined })
+    const second = buildEditEnvelope({ ...edit, newId: undefined })
+    expect(first.eventId).not.toBe(second.eventId)
+    expect(envelopeSchema.safeParse(first).success).toBe(true)
+  })
+})
+
+describe('buildDeleteEnvelope', () => {
+  const removal = { tripId: TRIP_ID, targetEventId: PHOTO_ID, now: NOW, newId: () => DELETE_ID }
+
+  it('builds an event_delete with no text that names its target', () => {
+    expect(buildDeleteEnvelope(removal)).toEqual({
+      schema: 1,
+      eventId: DELETE_ID,
+      type: 'event_delete',
+      createdAt: '2026-07-02T20:00:00.000Z',
+      tzOffsetMin: null,
+      tripId: TRIP_ID,
+      streamSessionId: null,
+      text: null,
+      meta: { targetEventId: PHOTO_ID },
+    })
+  })
+
+  it('parses with envelopeSchema', () => {
+    const parsed = envelopeSchema.safeParse(buildDeleteEnvelope(removal))
+    expect(parsed.success).toBe(true)
+    expect(parsed.data?.meta).toEqual({ targetEventId: PHOTO_ID })
+  })
+
+  it('mints a UUID per delete when no id factory is injected', () => {
+    const env = buildDeleteEnvelope({ ...removal, newId: undefined })
+    expect(env.eventId).not.toBe(DELETE_ID)
+    expect(envelopeSchema.safeParse(env).success).toBe(true)
+  })
+})
+
+describe('postEvent', () => {
+  const edit = buildEditEnvelope({
+    tripId: TRIP_ID,
+    targetEventId: PHOTO_ID,
+    text: 'Corrected caption',
+    now: NOW,
+    newId: () => EDIT_ID,
+  })
+  const removal = buildDeleteEnvelope({ tripId: TRIP_ID, targetEventId: PHOTO_ID, now: NOW, newId: () => DELETE_ID })
+  const insert = buildInsertEnvelope(draft)
+  const apiBase = 'https://api.example.com'
+  const answer = (status: number, body: string) => vi.fn<typeof fetch>(async () => new Response(body, { status }))
+
+  it('POSTs the envelope as the multipart part `event` with the bearer token, and returns the 202 body', async () => {
+    const fetchImpl = answer(202, JSON.stringify({ eventId: EDIT_ID, duplicate: false, seq: SEQ }))
+    const result = await postEvent({ apiBase: `${apiBase}/`, token: TOKEN, envelope: edit, fetchImpl })
+    expect(result).toEqual({ eventId: EDIT_ID, duplicate: false, seq: SEQ })
+
+    expect(fetchImpl).toHaveBeenCalledTimes(1)
+    const [url, init] = fetchImpl.mock.calls[0] as [string, RequestInit]
+    expect(url).toBe('https://api.example.com/v1/produce')
+    expect(init.method).toBe('POST')
+    expect((init.headers as Record<string, string>).Authorization).toBe(`Bearer ${TOKEN}`)
+    const part = (init.body as FormData).get('event') as Blob
+    expect(part).toBeInstanceOf(Blob)
+    expect(JSON.parse(await part.text())).toEqual(edit)
+  })
+
+  it('sends the envelope it is given, so a retry after a failure carries the same eventId', async () => {
+    const fetchImpl = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response('{"error":"internal error — event kept in outbox, retry later"}', { status: 500 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ eventId: DELETE_ID, duplicate: true, seq: SEQ }), { status: 202 }))
+    const opts = { apiBase, token: TOKEN, envelope: removal, fetchImpl }
+
+    await expect(postEvent(opts)).rejects.toThrow()
+    await expect(postEvent(opts)).resolves.toEqual({ eventId: DELETE_ID, duplicate: true, seq: SEQ })
+    const sent = await Promise.all(
+      fetchImpl.mock.calls.map(async ([, init]) => {
+        const part = (init?.body as FormData).get('event') as Blob
+        return (JSON.parse(await part.text()) as OwnerEnvelope).eventId
+      }),
+    )
+    expect(sent).toEqual([DELETE_ID, DELETE_ID])
+  })
+
+  it('returns an empty object for a 202 without a JSON body', async () => {
+    const fetchImpl = answer(202, '')
+    await expect(postEvent({ apiBase, token: TOKEN, envelope: edit, fetchImpl })).resolves.toEqual({})
+  })
+
+  it.each([
+    {
+      name: 'a 400 gives the server reason',
+      envelope: edit,
+      status: 400,
+      body: '{"error":"a trip_end event cannot be edited"}',
+      message: 'Edit failed: a trip_end event cannot be edited',
+    },
+    {
+      name: 'a 400 for an empty trip name',
+      envelope: edit,
+      status: 400,
+      body: '{"error":"a trip needs a name"}',
+      message: 'Edit failed: a trip needs a name',
+    },
+    {
+      name: 'a 401 says where to fix the token',
+      envelope: removal,
+      status: 401,
+      body: '{"error":"missing or invalid bearer token"}',
+      message: 'Delete failed: missing or invalid bearer token. Check the owner token in the gear menu.',
+    },
+    {
+      name: 'a 403 says where to fix the token',
+      envelope: edit,
+      status: 403,
+      body: '{"error":"only the owner token can produce events"}',
+      message: 'Edit failed: only the owner token can produce events. Check the owner token in the gear menu.',
+    },
+    {
+      name: 'a 500 leaves out the server text about an outbox the page does not have',
+      envelope: edit,
+      status: 500,
+      body: '{"error":"internal error — event kept in outbox, retry later"}',
+      message: 'Edit failed: HTTP 500 from the server. Trying again is safe.',
+    },
+    {
+      name: 'a 502 without a JSON body',
+      envelope: removal,
+      status: 502,
+      body: '<html>bad gateway</html>',
+      message: 'Delete failed: HTTP 502 from the server. Trying again is safe.',
+    },
+    {
+      name: 'a 413 without a JSON body gives the status',
+      envelope: edit,
+      status: 413,
+      body: 'too large',
+      message: 'Edit failed: HTTP 413',
+    },
+    {
+      name: 'an insert names itself',
+      envelope: insert,
+      status: 400,
+      body: '{"error":"text is required"}',
+      message: 'Insert failed: text is required',
+    },
+  ])('$name', async ({ envelope, status, body, message }) => {
+    const failure = await messageOf(postEvent({ apiBase, token: TOKEN, envelope, fetchImpl: answer(status, body) }))
+    expect(failure).toBe(message)
+    expect(failure).not.toContain(TOKEN)
+  })
+
+  it('fails without a request when no apiBase is configured (fixtures/dev mode)', async () => {
+    const fetchImpl = answer(202, '{}')
+    expect(await messageOf(postEvent({ apiBase: '', token: TOKEN, envelope: edit, fetchImpl }))).toBe(
+      'No API endpoint configured — set VITE_API_BASE (or ?api=) to enable this.',
+    )
+    expect(fetchImpl).not.toHaveBeenCalled()
+  })
+
+  it('says nothing changed when the API cannot be reached', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async () => {
+      throw new TypeError('fetch failed')
+    })
+    const failure = await messageOf(postEvent({ apiBase, token: TOKEN, envelope: removal, fetchImpl }))
+    expect(failure).toBe("Couldn't reach the API at https://api.example.com — nothing changed.")
+    expect(failure).not.toContain(TOKEN)
+  })
+
+  it('gives up after 35 s without an answer, and says the request may have gone through', async () => {
+    vi.useFakeTimers()
+    try {
+      const fetchImpl = vi.fn<typeof fetch>(
+        (_url, init) =>
+          new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () =>
+              reject(new DOMException('The operation was aborted.', 'AbortError')),
+            )
+          }),
+      )
+      let outcome: unknown = 'pending'
+      const run = postEvent({ apiBase, token: TOKEN, envelope: edit, fetchImpl }).then(
+        () => (outcome = 'resolved'),
+        (err: unknown) => (outcome = err),
+      )
+      await vi.advanceTimersByTimeAsync(34_999)
+      expect(outcome).toBe('pending')
+      await vi.advanceTimersByTimeAsync(1)
+      expect((outcome as Error).message).toBe(
+        'No answer from the API at https://api.example.com in 35 s — the request may still have gone through, and trying again is safe.',
+      )
+      await run
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
 

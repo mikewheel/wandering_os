@@ -1,9 +1,17 @@
 /**
- * Owner mode gap-fill (PRD §9.4): "+ insert here" between adjacent cards
- * builds a canonical §3.2 note envelope with `createdAt` = the midpoint of the
- * two neighbours and `meta.recalledAt` = now, and POSTs it as the multipart
- * `event` part to `<apiBase>/v1/produce`. The graph-writer's splice path does
- * the rest.
+ * The owner's requests to the API (PRD §9.4). Each carries the owner token as
+ * a bearer header.
+ *
+ * - Gap-fill: "+ insert here" between adjacent cards builds a canonical §3.2
+ *   note envelope with `createdAt` = the midpoint of the two neighbours and
+ *   `meta.recalledAt` = now. The graph-writer's splice path does the rest.
+ * - Edit and delete: an `event_edit` or `event_delete` that names the changed
+ *   event in `meta.targetEventId`. The page, the map and the AI tools show the
+ *   change; the archive keeps the original event.
+ * - Re-publish and Unpublish: `POST /v1/trips/<id>/publish` and
+ *   `DELETE /v1/trips/<id>`.
+ *
+ * Events go to `<apiBase>/v1/produce` as the multipart `event` part.
  */
 
 export interface Neighbor {
@@ -57,11 +65,194 @@ export function buildInsertEnvelope(draft: InsertDraft): InsertEnvelope {
   }
 }
 
-export interface PostInsertOptions {
+/** A change to an event already on the trip. `createdAt` is `now`, the moment of the change. */
+export interface RevisionDraft {
+  tripId: string
+  /** The id of the event to change. */
+  targetEventId: string
+  now: Date
+  /** Injectable for deterministic tests. */
+  newId?: () => string
+}
+
+export interface EditDraft extends RevisionDraft {
+  /** The new text. An empty string clears it. */
+  text: string
+}
+
+export interface EditEnvelope {
+  schema: 1
+  eventId: string
+  type: 'event_edit'
+  createdAt: string
+  tzOffsetMin: null
+  tripId: string
+  streamSessionId: null
+  text: string
+  meta: { targetEventId: string }
+}
+
+export interface DeleteEnvelope {
+  schema: 1
+  eventId: string
+  type: 'event_delete'
+  createdAt: string
+  tzOffsetMin: null
+  tripId: string
+  streamSessionId: null
+  text: null
+  meta: { targetEventId: string }
+}
+
+export function buildEditEnvelope(draft: EditDraft): EditEnvelope {
+  const newId = draft.newId ?? (() => crypto.randomUUID())
+  return {
+    schema: 1,
+    eventId: newId(),
+    type: 'event_edit',
+    createdAt: draft.now.toISOString(),
+    tzOffsetMin: null,
+    tripId: draft.tripId,
+    streamSessionId: null,
+    text: draft.text,
+    meta: { targetEventId: draft.targetEventId },
+  }
+}
+
+export function buildDeleteEnvelope(draft: RevisionDraft): DeleteEnvelope {
+  const newId = draft.newId ?? (() => crypto.randomUUID())
+  return {
+    schema: 1,
+    eventId: newId(),
+    type: 'event_delete',
+    createdAt: draft.now.toISOString(),
+    tzOffsetMin: null,
+    tripId: draft.tripId,
+    streamSessionId: null,
+    text: null,
+    meta: { targetEventId: draft.targetEventId },
+  }
+}
+
+export type OwnerEnvelope = InsertEnvelope | EditEnvelope | DeleteEnvelope
+
+/**
+ * How long an owner request may take, answer included. The API gives up on its
+ * side after 30 s, so a request that reached it gets the API's own answer
+ * first; this bounds one that the network holds.
+ */
+export const OWNER_REQUEST_TIMEOUT_MS = 35_000
+
+interface OwnerRequestOptions {
   apiBase: string
   token: string
-  envelope: InsertEnvelope
   fetchImpl?: typeof fetch
+}
+
+/**
+ * Sends one request with the owner token and returns the JSON body of the
+ * answer. A failure throws an Error with a message for the page; `failure`
+ * words the one for an answer that is not 2xx. No message carries the token.
+ */
+async function ownerRequest(
+  opts: OwnerRequestOptions,
+  path: string,
+  init: { method: 'POST' | 'DELETE'; body?: FormData },
+  failure: (status: number, reason: string) => string,
+): Promise<Record<string, unknown>> {
+  const fetchImpl = opts.fetchImpl ?? fetch
+  if (!opts.apiBase) {
+    throw new Error('No API endpoint configured — set VITE_API_BASE (or ?api=) to enable this.')
+  }
+  const deadline = new AbortController()
+  const timer = setTimeout(() => deadline.abort(), OWNER_REQUEST_TIMEOUT_MS)
+  try {
+    let res: Response
+    try {
+      res = await fetchImpl(`${opts.apiBase.replace(/\/+$/, '')}${path}`, {
+        ...init,
+        headers: { Authorization: `Bearer ${opts.token}` },
+        signal: deadline.signal,
+      })
+    } catch {
+      throw new Error(
+        deadline.signal.aborted
+          ? `No answer from the API at ${opts.apiBase} in ${OWNER_REQUEST_TIMEOUT_MS / 1000} s — ` +
+              'the request may still have gone through, and trying again is safe.'
+          : `Couldn't reach the API at ${opts.apiBase} — nothing changed.`,
+      )
+    }
+    if (!res.ok) {
+      let reason = `HTTP ${res.status}`
+      try {
+        const body = (await res.json()) as { error?: unknown } | null
+        if (body && typeof body.error === 'string') reason = body.error
+      } catch {
+        // non-JSON error body — keep the status line
+      }
+      throw new Error(failure(res.status, reason))
+    }
+    try {
+      const body: unknown = await res.json()
+      return body !== null && typeof body === 'object' ? (body as Record<string, unknown>) : {}
+    } catch {
+      return {} // a 2xx with no/odd body still succeeded
+    }
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Events: POST /v1/produce
+// ---------------------------------------------------------------------------
+
+export interface PostEventOptions {
+  apiBase: string
+  token: string
+  envelope: OwnerEnvelope
+  fetchImpl?: typeof fetch
+}
+
+/** The `202` answer to one event. `duplicate` is true when the API already had this `eventId`. */
+export interface ProduceResult {
+  eventId?: string
+  duplicate?: boolean
+  seq?: string
+}
+
+const VERBS: Record<OwnerEnvelope['type'], string> = {
+  note: 'Insert',
+  event_edit: 'Edit',
+  event_delete: 'Delete',
+}
+
+/**
+ * POST the envelope as the multipart `event` part. The API answers a repeated
+ * `eventId` as a duplicate, so sending the same envelope again after a
+ * failure is safe. Throws an Error with a human-readable message on any
+ * failure — in fixtures/dev mode there is no API behind `apiBase`, and the
+ * dialogs render that error visibly instead of pretending.
+ */
+export async function postEvent(opts: PostEventOptions): Promise<ProduceResult> {
+  const verb = VERBS[opts.envelope.type]
+  const form = new FormData()
+  form.append('event', new Blob([JSON.stringify(opts.envelope)], { type: 'application/json' }), 'event.json')
+  return ownerRequest(opts, '/v1/produce', { method: 'POST', body: form }, (status, reason) => {
+    if (status === 401 || status === 403) return `${verb} failed: ${reason}. Check the owner token in the gear menu.`
+    // The produce function's own 500 text mentions an outbox, which the page does not have.
+    if (status >= 500) return `${verb} failed: HTTP ${status} from the server. Trying again is safe.`
+    return `${verb} failed: ${reason}`
+  })
+}
+
+export interface PostInsertOptions extends PostEventOptions {
+  envelope: InsertEnvelope
+}
+
+/** POST a gap-fill note; see `postEvent`. */
+export async function postInsert(opts: PostInsertOptions): Promise<ProduceResult> {
+  return postEvent(opts)
 }
 
 // ---------------------------------------------------------------------------
@@ -78,59 +269,13 @@ export interface TripAdminOptions {
 /** The 202 body: `{tripId, status: 'publishing' | 'hidden', …}`. */
 export type TripAdminResult = Record<string, unknown>
 
-/**
- * How long a trip request may take, answer included. The API gives up on its
- * side after 30 s, so a request that reached it gets the API's own answer
- * first; this bounds one that the network holds.
- */
-export const TRIP_ADMIN_TIMEOUT_MS = 35_000
-
 async function tripAdmin(
   opts: TripAdminOptions,
   method: 'POST' | 'DELETE',
   path: string,
   verb: string,
 ): Promise<TripAdminResult> {
-  const fetchImpl = opts.fetchImpl ?? fetch
-  if (!opts.apiBase) {
-    throw new Error('No API endpoint configured — set VITE_API_BASE (or ?api=) to enable this.')
-  }
-  const deadline = new AbortController()
-  const timer = setTimeout(() => deadline.abort(), TRIP_ADMIN_TIMEOUT_MS)
-  try {
-    let res: Response
-    try {
-      res = await fetchImpl(`${opts.apiBase.replace(/\/+$/, '')}${path}`, {
-        method,
-        headers: { Authorization: `Bearer ${opts.token}` },
-        signal: deadline.signal,
-      })
-    } catch {
-      throw new Error(
-        deadline.signal.aborted
-          ? `No answer from the API at ${opts.apiBase} in ${TRIP_ADMIN_TIMEOUT_MS / 1000} s — ` +
-              'the request may still have gone through, and trying again is safe.'
-          : `Couldn't reach the API at ${opts.apiBase} — nothing changed.`,
-      )
-    }
-    if (!res.ok) {
-      let reason = `HTTP ${res.status}`
-      try {
-        const body = (await res.json()) as { error?: string }
-        if (body && typeof body.error === 'string') reason = body.error
-      } catch {
-        // non-JSON error body — keep the status line
-      }
-      throw new Error(`${verb} failed: ${reason}`)
-    }
-    try {
-      return (await res.json()) as TripAdminResult
-    } catch {
-      return {} // a 202 with no/odd body still succeeded
-    }
-  } finally {
-    clearTimeout(timer)
-  }
+  return ownerRequest(opts, path, { method }, (_status, reason) => `${verb} failed: ${reason}`)
 }
 
 /**
@@ -149,40 +294,4 @@ export async function requestPublish(opts: TripAdminOptions): Promise<TripAdminR
  */
 export async function requestUnpublish(opts: TripAdminOptions): Promise<TripAdminResult> {
   return tripAdmin(opts, 'DELETE', `/v1/trips/${encodeURIComponent(opts.tripId)}`, 'Unpublish')
-}
-
-/**
- * POST the envelope. Throws an Error with a human-readable message on any
- * failure — in fixtures/dev mode there is no API behind `apiBase`, and the
- * composer renders that error visibly instead of pretending.
- */
-export async function postInsert(opts: PostInsertOptions): Promise<void> {
-  const { apiBase, token, envelope } = opts
-  const fetchImpl = opts.fetchImpl ?? fetch
-  if (!apiBase) {
-    throw new Error('No API endpoint configured — set VITE_API_BASE (or ?api=) to enable inserts.')
-  }
-  const form = new FormData()
-  form.append('event', new Blob([JSON.stringify(envelope)], { type: 'application/json' }), 'event.json')
-
-  let res: Response
-  try {
-    res = await fetchImpl(`${apiBase.replace(/\/+$/, '')}/v1/produce`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${token}` },
-      body: form,
-    })
-  } catch {
-    throw new Error(`Couldn't reach the API at ${apiBase} — the note was not saved.`)
-  }
-  if (!res.ok) {
-    let reason = `HTTP ${res.status}`
-    try {
-      const body = (await res.json()) as { error?: string }
-      if (body && typeof body.error === 'string') reason = body.error
-    } catch {
-      // non-JSON error body — keep the status line
-    }
-    throw new Error(`Insert failed: ${reason}`)
-  }
 }
