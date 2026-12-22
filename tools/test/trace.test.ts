@@ -489,6 +489,8 @@ describe('trace', () => {
     withLedgerTable?: boolean
     lines?: QueryRow[]
     access?: QueryRow[]
+    /** What the access-log query throws */
+    accessError?: Error
     reports?: QueryRow[]
   }) => {
     const printed: string[] = []
@@ -500,6 +502,7 @@ describe('trace', () => {
         queries.push({ query, startSec, endSec })
         if (query.includes('REPORT')) return options.reports ?? []
         if (query.includes('HttpAccessLogs')) {
+          if (options.accessError) throw options.accessError
           // the access-log lines of the requests the query names
           return (options.access ?? []).filter((access) =>
             query.includes(`"${(JSON.parse(access['@message']!) as { requestId: string }).requestId}"`),
@@ -602,6 +605,26 @@ describe('trace', () => {
     const byRequest = fakePorts({ lines: [...produceRows().slice(0, 2), accessRow(), batch], access })
     await trace(parseArgs([REQUEST_ID]), byRequest.ports)
     expect(byRequest.queries.filter((q) => q.query.includes('HttpAccessLogs'))).toEqual([])
+  })
+
+  it('prints the lines it found, and a note, when the access-log query fails', async () => {
+    // StartQuery's answer while no log group matches the access log's prefix
+    const accessError = new Error('No log groups were found for the query.')
+    const options = { ledger: ledgerRow, lines: produceRows(), reports: [reportRow(WRITER_RID, '402')], accessError }
+
+    const text = fakePorts(options)
+    expect(await trace(parseArgs([EVENT_ID]), text.ports)).toBe(0)
+    const out = text.printed.join('\n').split('\n')
+    expect(out).toContain(
+      `2026-12-21 23:54:22.770    +3.3 s  graph-writer  processed  outcome=graphed tookMs=318 requestId=${REQUEST_ID}  [invocation 402 ms, 112 MB]`,
+    )
+    expect(out.at(-1)).toBe('note    could not read the access log: No log groups were found for the query.')
+
+    const json = fakePorts(options)
+    expect(await trace(parseArgs([EVENT_ID, '--json']), json.ports)).toBe(0)
+    const parsed = JSON.parse(json.printed[0]!) as Trace
+    expect(parsed.lines).toHaveLength(4)
+    expect(parsed.accessLogError).toBe('No log groups were found for the query.')
   })
 
   it('looks up at most 50 requests per access-log query', async () => {

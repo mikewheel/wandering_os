@@ -308,6 +308,8 @@ export interface Trace {
   invocations: Record<string, Invocation>
   /** The lines that name the id reached the query limit, so later ones are missing. */
   truncated?: boolean
+  /** The error of an access-log query that failed, so access-log lines may be missing. */
+  accessLogError?: string
 }
 
 /** A delay as +1.6 s, +29m02s, +13h46m or +2d05h. */
@@ -399,6 +401,7 @@ export function formatTrace(trace: Trace, nowMs: number): string[] {
     out.push(text)
   }
   if (trace.truncated) out.push(`note    the first ${MAX_LINES} lines; narrow the window with --since`)
+  if (trace.accessLogError !== undefined) out.push(`note    could not read the access log: ${trace.accessLogError}`)
   return out
 }
 
@@ -424,7 +427,9 @@ const byTime = (a: TraceLine, b: TraceLine): number => (a.at < b.at ? -1 : a.at 
  * such as the `/v1/produce` call that sent an event. The `requestIds` of a
  * consumer's `batch` line list every request in the Kafka batch, so they are
  * not followed. The traced id, and requests whose access-log line the first
- * search found, are skipped.
+ * search found, are skipped. A query that fails, such as one run before the
+ * access log group exists, ends the search with the lines found so far and
+ * its error.
  */
 async function accessLines(
   tracedId: string,
@@ -432,7 +437,7 @@ async function accessLines(
   ports: TracePorts,
   startSec: number,
   endSec: number,
-): Promise<TraceLine[]> {
+): Promise<{ lines: TraceLine[]; error?: string }> {
   const logged = new Set([
     tracedId,
     ...lines.flatMap((line) => (line.component === ACCESS_LOG_COMPONENT ? [line.fields.requestId] : [])),
@@ -442,10 +447,14 @@ async function accessLines(
     ...new Set(named.filter((id): id is string => typeof id === 'string' && ID_RE.test(id) && !logged.has(id))),
   ]
   const found: TraceLine[] = []
-  for (const chunk of chunksOf(ids)) {
-    found.push(...(await ports.runQuery(accessLogQuery(chunk), startSec, endSec)).map(parseLogRow))
+  try {
+    for (const chunk of chunksOf(ids)) {
+      found.push(...(await ports.runQuery(accessLogQuery(chunk), startSec, endSec)).map(parseLogRow))
+    }
+  } catch (err) {
+    return { lines: found, error: err instanceof Error ? err.message : String(err) }
   }
-  return found
+  return { lines: found }
 }
 
 /** Prints the trace and returns the exit code: 1 when neither the ledger nor the logs know the id. */
@@ -458,7 +467,8 @@ export async function trace(args: TraceArgs, ports: TracePorts): Promise<number>
   const endSec = Math.ceil(window.endMs / 1000)
 
   const named = (await ports.runQuery(eventQuery(args.id), startSec, endSec)).map(parseLogRow)
-  const lines = [...named, ...(await accessLines(args.id, named, ports, startSec, endSec))].sort(byTime)
+  const access = await accessLines(args.id, named, ports, startSec, endSec)
+  const lines = [...named, ...access.lines].sort(byTime)
   const lambdaIds = [
     ...new Set(lines.flatMap((line) => (line.invocation && UUID_RE.test(line.invocation) ? [line.invocation] : []))),
   ]
@@ -474,6 +484,7 @@ export async function trace(args: TraceArgs, ports: TracePorts): Promise<number>
     lines,
     invocations: parseInvocations(invocationRows),
     ...(named.length >= MAX_LINES ? { truncated: true } : {}),
+    ...(access.error !== undefined ? { accessLogError: access.error } : {}),
   }
   ports.print(args.json ? JSON.stringify(result, null, 2) : formatTrace(result, nowMs).join('\n'))
   return ledger || lines.length > 0 ? 0 : 1
