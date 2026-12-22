@@ -103,6 +103,7 @@ Before the event goes to Kafka, the handler sets the tombstone `deletedAt` on th
 - Events of the trip that arrive later are accepted and archived, and every consumer ignores them. A late `trip_start` leaves the trip inactive.
 - `POST /v1/trips/{tripId}/publish` answers `410` from then on.
 - The page comes down after the graph-writer has removed the trip from the graph. While the graph is unreachable the page stays up, and `DELETE /v1/trips/{tripId}` takes it down without the graph.
+- A batch that answers `400` is refused whole, but the items before the refused one have already been through steps 2 to 6, so a `trip_delete` among them has set its trip's tombstone without reaching Kafka. Send the batch's events again one at a time, as the app does.
 - The archive and the uploaded originals keep the trip, and no route undoes the delete.
 
 ### Attachments
