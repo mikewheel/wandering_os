@@ -1,12 +1,15 @@
 # Viewer source
 
-`main.tsx` renders `App` in `App.tsx`. `App` shows `AtlasView` when the URL names no trip, and `Viewer` (same file) when it does.
+`main.tsx` renders `App` in `App.tsx`. `App` shows `AtlasView` when the URL names no trip, and `Viewer` (same file) when it does. When a trip's `data.json` fails to load on a `trips/<id>` path, `App` shows `TripLoadError`, the error screen with owner mode.
 
 ```text
 main.tsx
 └── App                     settings, page choice, first fetch
     ├── AtlasView           homepage: world map, trip list, strays
     │   └── BasemapSwitcher
+    ├── TripLoadError       a trip page that failed to load: the error, the wait after Re-publish
+    │   ├── OwnerGear           token entry
+    │   └── TripAdminActions    Re-publish alone
     └── Viewer              trip page: live polling, owner token, selected event
         ├── HeaderIntro     name, dates, stats, summary
         │   └── OwnerGear       token entry, re-publish, unpublish
@@ -21,7 +24,18 @@ main.tsx
         └── FooterPrompts   AI prompts, MCP command, trip list
 ```
 
-`OwnerGear` and `InsertComposer` are in `components/OwnerMode.tsx`; `StalenessBanner` and `LivePill` are in `components/LiveStatus.tsx`. The other components have a file each. `ConfirmDialog` is built on `Dialog`, the shell for [modal dialogs](#dialogs).
+`OwnerGear`, `TripAdminActions` and `InsertComposer` are in `components/OwnerMode.tsx`; `StalenessBanner` and `LivePill` are in `components/LiveStatus.tsx`. The other components have a file each. `ConfirmDialog` is built on `Dialog`, the shell for [modal dialogs](#dialogs).
+
+## When a trip page fails to load
+
+After Unpublish a trip's files leave the site, and its page shows the load error. `App` renders the error inside `TripLoadError` when the path names a trip (`tripIdFromPath` in [lib/republish.ts](lib/republish.ts)), and passes it `reload`, which loads the trip and replaces the screen with `Viewer`.
+
+1. A token stored and an API base set: `TripLoadError` renders `TripAdminActions` with `offerUnpublish={false}`.
+2. `TripAdminActions` calls `onPublished` when the API accepts Re-publish, in place of its own note.
+3. `TripLoadError` then calls `reload` after each wait in `REPUBLISH_RETRY_DELAYS_MS`, until one succeeds or the waits run out. The status line (`role="status"`) says what is happening.
+4. When the waits run out, the button's label becomes Try again, and the next accepted Re-publish starts the waits over.
+
+Signing out in the gear, or a successful `reload`, unmounts the part that waits, and its timers stop.
 
 ## How the map, card and timeline stay linked
 
@@ -76,6 +90,8 @@ The card navigation keys do nothing while the page holds an element with `aria-m
 | AI prompts in the footer | `PROMPTS` in `components/FooterPrompts.tsx` |
 | Dialog behavior and look | `components/Dialog.tsx`, and the dialogs section of `styles.css` |
 | Unpublish confirmation text | `TripAdminActions` in `components/OwnerMode.tsx` |
+| Error screen of a trip page, and its owner text | `components/TripLoadError.tsx` |
+| How long the page waits for a re-published trip | `REPUBLISH_RETRY_DELAYS_MS` in `lib/republish.ts` |
 
 `styles.css` is the only stylesheet. Its variables are at the top, followed by one commented section per area of the page. The layout switches to a single column below 900 px.
 
@@ -96,6 +112,7 @@ Everything in `lib/` is plain TypeScript with no React. Most files have a unit t
 | `media.ts` | Resolves the photo paths in a trip's `data.json` against the trip's folder |
 | `owner.ts` | Owner requests: insert, publish, unpublish |
 | `pointer.ts` | Mouse or touch, so a tap on a trip opens it directly |
+| `republish.ts` | The trip a `trips/<id>` path names, and the waits between loads of a trip after Re-publish |
 | `staleness.ts` | Whether a trip still counts as live, and the banner text |
 | `timeline.ts` | Timeline layout, hit testing and clock formats |
 | `tripIndex.ts` | Loads the footer's trip list |
