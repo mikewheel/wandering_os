@@ -60,7 +60,7 @@ To add a dialog:
 - Render it from a component whose ancestors have no submit or touch handlers. React delivers a dialog's events to the ancestors of the component that rendered it, wherever the dialog sits in the page. `TripAdminActions` is a sibling of the token form for that reason.
 - Have the button that opens it call `focus()` on itself first. Safari does not focus a button on click, and the shell returns focus to whatever had it.
 
-The card navigation keys do nothing while the key's target is inside an element with `aria-modal="true"`.
+The card navigation keys do nothing while the page holds an element with `aria-modal="true"`, wherever focus is.
 
 ## Where to make a change
 

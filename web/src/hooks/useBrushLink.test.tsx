@@ -88,7 +88,7 @@ describe('useBrushLink writers', () => {
     input.remove()
   })
 
-  it('keyboard nav ignores keys pressed inside a modal dialog', () => {
+  it('keyboard nav ignores keys while a modal dialog is open', () => {
     const events = makeEvents(5)
     const { result } = renderHook(() => useBrushLink(events, false, portRef(null)))
     const dialog = document.createElement('div')
@@ -102,20 +102,23 @@ describe('useBrushLink writers', () => {
       fireEvent.keyDown(inside, { key })
       // the dialog element holds focus itself while a request is in flight
       fireEvent.keyDown(dialog, { key })
+      // focus that is not in the dialog: <body>, or a control behind it
+      fireEvent.keyDown(document.body, { key })
+      fireEvent.keyDown(outside, { key })
     }
     expect(result.current.state.activeIndex).toBe(0)
     expect(window.location.hash).toBe('#e=ev-0')
 
-    // the same key on a button outside the dialog still moves the card
-    fireEvent.keyDown(outside, { key: 'ArrowRight' })
-    expect(result.current.state.activeIndex).toBe(1)
-
     // a dialog that is not modal leaves the keys alone
     dialog.setAttribute('aria-modal', 'false')
     fireEvent.keyDown(inside, { key: 'ArrowRight' })
+    expect(result.current.state.activeIndex).toBe(1)
+
+    // once the dialog is gone the keys move the card again
+    dialog.remove()
+    fireEvent.keyDown(outside, { key: 'ArrowRight' })
     expect(result.current.state.activeIndex).toBe(2)
 
-    dialog.remove()
     outside.remove()
   })
 
