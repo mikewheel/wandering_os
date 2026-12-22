@@ -187,7 +187,8 @@ final class LargeAttachmentTests: XCTestCase {
         await finishUpload(of: clip, with: producer, .answered(statusCode: 403))
         XCTAssertEqual(clip.status, .failed)
         XCTAssertFalse(clip.isRejected)
-        XCTAssertEqual(clip.lastError, "Upload link expired — will retry")
+        // S3 also answers 403 for a missing grant, so the message names the answer and not a cause.
+        XCTAssertEqual(clip.lastError, "S3 refused the upload (HTTP 403) — will retry with a new link")
         XCTAssertNil(clip.attachmentUploadKey)
 
         clock += RetryPolicy.maxDelay

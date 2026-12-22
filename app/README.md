@@ -81,7 +81,7 @@ lowercase form the server and its logs use.
   | Answer | Automatic resend |
   | --- | --- |
   | 400, 413, 415, 422, from produce or from `/v1/uploads` | No. The event is at fault, and its detail screen says the server refused it. |
-  | 403 from S3 on the file upload: the link expired | Yes, after the delay, with a new link |
+  | 403 from S3 on the file upload, most often an expired link | Yes, after the delay, with a new link |
   | 409 `upload_missing` from produce: the uploaded file is gone | Yes, after the delay; the file is uploaded again first |
   | Any other error, or no answer | Yes, after the delay |
 

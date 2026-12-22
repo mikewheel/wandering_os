@@ -428,8 +428,10 @@ final class EventProducer {
                 self.scheduleNextPass()
             }
         case .answered(403):
-            // S3 refuses a link after its hour, and earlier once the credentials that signed it expire.
-            message = "Upload link expired — will retry"
+            // S3 refuses a link after its hour, and earlier once the credentials that signed it
+            // expire; a new link clears both. It also refuses every link while the signing role
+            // lacks its grant, so the message names the answer only.
+            message = "S3 refused the upload (HTTP 403) — will retry with a new link"
         case .answered(let status):
             message = "Upload failed with HTTP \(status) — will retry"
         case .failed(let reason):

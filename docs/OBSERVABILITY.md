@@ -152,8 +152,9 @@ aws lambda invoke --function-name "$FN" /dev/stdout
 
    | Last error | Meaning |
    |---|---|
-   | `Upload link expired — will retry` | S3 refused the PUT with 403: the link is more than an hour old, or the credentials that signed it expired. The next attempt asks for a new link |
+   | `S3 refused the upload (HTTP 403) — will retry with a new link` | S3 refused the PUT with 403. Usually the link is more than an hour old or the credentials that signed it expired, and the next attempt's new link clears it. A 403 on every attempt points at `UploadsFn`'s `s3:PutObject` grant on `uploads/*`, which every link it signs depends on |
    | `Upload failed with HTTP <status> — will retry` | S3 answered the PUT with another status |
+   | `Upload stopped — will retry` | iOS reported the upload cancelled while the event was sending, as it does with the uploads of a force-quit app. The next attempt starts the upload again from the first byte |
    | `Upload cancelled` | The owner tapped "Cancel upload". Send uploads the file again |
    | A network error, such as `The Internet connection appears to be offline.` | The upload stopped on the phone's side and starts again after the backoff |
 
