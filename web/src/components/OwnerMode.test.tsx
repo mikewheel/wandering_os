@@ -420,7 +420,9 @@ describe('InsertComposer', () => {
     fireEvent.change(noteField(), { target: { value: 'The missing quarter hour' } })
     await act(async () => fireEvent.click(insertButton()))
 
-    expect(screen.getByRole('alert').textContent).toBe(`Couldn't reach the API at ${API} — nothing changed.`)
+    expect(screen.getByRole('alert').textContent).toBe(
+      `Couldn't reach the API at ${API} — if the request got through, trying again is safe.`,
+    )
     expect(noteField().value).toBe('The missing quarter hour')
     expect(onAccepted).not.toHaveBeenCalled()
 

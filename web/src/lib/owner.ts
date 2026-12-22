@@ -175,11 +175,13 @@ async function ownerRequest(
         signal: deadline.signal,
       })
     } catch {
+      // fetch also rejects when the connection drops after the request went
+      // out, so the API may have stored it.
       throw new Error(
         deadline.signal.aborted
           ? `No answer from the API at ${opts.apiBase} in ${OWNER_REQUEST_TIMEOUT_MS / 1000} s — ` +
               'the request may still have gone through, and trying again is safe.'
-          : `Couldn't reach the API at ${opts.apiBase} — nothing changed.`,
+          : `Couldn't reach the API at ${opts.apiBase} — if the request got through, trying again is safe.`,
       )
     }
     if (!res.ok) {

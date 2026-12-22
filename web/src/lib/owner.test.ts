@@ -322,12 +322,14 @@ describe('postEvent', () => {
     expect(fetchImpl).not.toHaveBeenCalled()
   })
 
-  it('says nothing changed when the API cannot be reached', async () => {
+  it('says a retry is safe when the API cannot be reached, since the request may have got through', async () => {
     const fetchImpl = vi.fn<typeof fetch>(async () => {
       throw new TypeError('fetch failed')
     })
     const failure = await messageOf(postEvent({ apiBase, token: TOKEN, envelope: removal, fetchImpl }))
-    expect(failure).toBe("Couldn't reach the API at https://api.example.com — nothing changed.")
+    expect(failure).toBe(
+      "Couldn't reach the API at https://api.example.com — if the request got through, trying again is safe.",
+    )
     expect(failure).not.toContain(TOKEN)
   })
 
