@@ -352,7 +352,7 @@ Unless noted, the producer is the iOS app, and the archiver, graph-writer and li
 | `trip_pause`, `trip_resume` | `:Marker` | yes | Location tracking stops in between. The bot treats a paused span as intentional silence, and Flink ends a stay at the pause |
 | `event_edit` | none | no | New text for an earlier event, named in `meta.targetEventId` |
 | `event_delete` | none | no | Removes an earlier event everywhere except the archive |
-| `trip_delete` | none | no | Removes a whole trip everywhere except the archive, along with the trip's events that arrive later. Consumers handle it, and the app does not send it |
+| `trip_delete` | none | no | Removes a whole trip everywhere except the archive, along with the trip's events that arrive later |
 | `workout` | `:Workout` | yes | Reserved. Consumers handle it and the app does not send it |
 | `bot_reply` | `:Reply` | yes | Sent by the responder. Also written to the inbox |
 | `stay` | `:Stay` | in `stays` | Sent by Flink on `wos.derived.v1`. Not archived |
