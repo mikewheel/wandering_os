@@ -130,7 +130,9 @@ marker carries is accurate to 100 m, so a vaguer fix in hand counts as no fix:
 - The End sheet requests a fix as it opens when a marker would need one, so the fix is usually in hand by the tap.
 - The fix's own time is in the marker's `meta.timestamp`. A held fix can be hours older than the marker, and a requested one up to 15 s newer.
 - The marker goes out without a place when location is denied, when no fix arrives within 15 s, when the fix is vaguer than 100 m, and when a
-  capture with "Include Location" takes over the request meanwhile (`LocationService` serves one request at a time).
+  capture with "Include Location" or "I'm staying here" takes over the request meanwhile (`LocationService` serves one request at a time).
+- "I'm staying here" asks again when a marker or the End sheet takes over its request, so the lodging zone still gets its fix. When it gets
+  none, an alert says that no zone was created.
 
 ### Photos and videos from the library
 

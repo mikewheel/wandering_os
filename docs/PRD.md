@@ -284,6 +284,7 @@ Every content-capture form (note, photo/video, audio, LLM) gets an **Include Loc
 2. **No screen waits:** the lookup and the send run under `beginBackgroundTask`. The End sheet starts the one-shot as it opens when the marker would need one.
 3. **Limits:** the server stores a marker's position as a `:Geo` on the track and never filters by accuracy, so a vague fix would draw a spike in the route and end the stay it was meant to extend. 100 m admits a typical Wi-Fi fix and rejects a cell-tower fix. The limit covers the fix in hand as well as the one-shot, because a one-shot's fix of any accuracy, the End sheet's included, becomes the fix in hand (`LocationService.latest`). 15 s gives CoreLocation's own search time to end. Content captures (§4.10) keep their 5 s limit, because a screen waits for them, and take a fix of any accuracy.
 4. **Time:** `meta.timestamp` is the fix's own time, hours older than `createdAt` for a held fix and up to 15 s newer for a one-shot.
+5. **One request at a time:** `LocationService` serves one one-shot, and a newer request supersedes a pending one. A capture with Include Location or "I'm staying here" that asks meanwhile takes the slot, and the marker goes without a place. "I'm staying here" asks again when a marker or the End sheet takes the slot from it, so a lodging zone (§4.6) is still created; when no fix comes, an alert says so.
 
 ---
 

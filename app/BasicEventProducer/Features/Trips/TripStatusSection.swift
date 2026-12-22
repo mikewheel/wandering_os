@@ -15,6 +15,7 @@ struct TripStatusSection: View {
     @State private var showEnd = false
     @State private var isCreatingZone = false
     @State private var createdZoneName: String?
+    @State private var zoneError: String?
 
     var body: some View {
         Section {
@@ -30,6 +31,13 @@ struct TripStatusSection: View {
                     Button("OK") { createdZoneName = nil }
                 } message: {
                     Text("“\(createdZoneName ?? "")” — fixes within 400 m stay on this phone. Adjust it under Settings → Privacy zones.")
+                }
+                .alert("No privacy zone created",
+                       isPresented: Binding(get: { zoneError != nil },
+                                            set: { if !$0 { zoneError = nil } })) {
+                    Button("OK") { zoneError = nil }
+                } message: {
+                    Text(zoneError ?? "")
                 }
 
             if trips.hasActiveTrip {
@@ -103,16 +111,19 @@ struct TripStatusSection: View {
                       location: location, engine: engine, zones: zoneStore)
     }
 
-    /// Lodging zone at the current fix — the SF-hotel case, two taps.
+    /// Lodging zone at the current fix — the SF-hotel case, two taps. A pause,
+    /// resume or end marker, or the End sheet, can ask for a fix while this
+    /// waits for one; the request asks again then, so the zone still gets its
+    /// fix, and the marker's request is the one that ends without.
     private func stayHere() async {
         isCreatingZone = true
         defer { isCreatingZone = false }
-        guard let fix = try? await location.currentLocation() else {
-            createdZoneName = nil
-            return
+        do {
+            let fix = try await location.currentLocationAskingAgain()
+            let locality = await ReverseGeocoder.locality(for: fix)
+            createdZoneName = zoneStore.addLodgingZone(at: fix.coordinate, locality: locality).name
+        } catch {
+            zoneError = error.localizedDescription
         }
-        let locality = await ReverseGeocoder.locality(for: fix)
-        let zone = zoneStore.addLodgingZone(at: fix.coordinate, locality: locality)
-        createdZoneName = zone.name
     }
 }
