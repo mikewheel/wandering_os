@@ -99,7 +99,7 @@ The same suites check that an unparseable record throws, so Lambda retries it an
 | Test | Checks |
 |---|---|
 | [graph-writer/test/trip-delete.int.test.ts](../services/graph-writer/test/trip-delete.int.test.ts) | The trip leaves the graph in transactions of at most 1,000 nodes, and the redelivery after a crash between them removes the rest. Later events and stays, including a stay that commits during the delete and one redelivered after a crash part way, leave nothing behind. A replay with the graph or the ledger lost ends without the trip |
-| [live-publisher/test/trip-delete.test.ts](../services/live-publisher/test/trip-delete.test.ts) | The page and its CloudFront copies go at once, inside the debounce window too and for a page the final pass built before the trip's `trip_start` was stored, and neither a later record nor a pending rebuild brings them back |
+| [live-publisher/test/trip-delete.test.ts](../services/live-publisher/test/trip-delete.test.ts) | The page and its photos, voice notes, videos and video posters leave the bucket and CloudFront at once, inside the debounce window too and for a page the final pass built before the trip's `trip_start` was stored, and neither a later record nor a pending rebuild brings them back |
 | [tools/test/replay.test.ts](../tools/test/replay.test.ts), [tools/test/replay-deleted-trips.test.ts](../tools/test/replay-deleted-trips.test.ts) | A replay writes the tombstone of every archived `trip_delete`, also outside `--trip` and `--since`, before it sends anything, and leaves out the other events of deleted trips |
 
 ### Large attachments reach the right event

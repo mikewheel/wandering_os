@@ -152,5 +152,5 @@ npm test --workspace services/live-publisher
 | [test/hidden.test.ts](test/hidden.test.ts) | Taken-down trips |
 | [test/held.test.ts](test/held.test.ts) | Trips held until they end, and batches that arrive before `trip_start` |
 | [test/revisions.test.ts](test/revisions.test.ts) | Edits and deletes |
-| [test/trip-delete.test.ts](test/trip-delete.test.ts) | Deleted trips: duplicates, the takedown inside the window, later records and a pending page on a tick |
+| [test/trip-delete.test.ts](test/trip-delete.test.ts) | Deleted trips: duplicates, the takedown inside the window with the trip's voice notes and videos, later records and a pending page on a tick |
 | [test/stays.test.ts](test/stays.test.ts) | Stays |
