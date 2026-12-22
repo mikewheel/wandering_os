@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url'
 import { describe, expect, it, beforeEach } from 'vitest'
 import { mockClient } from 'aws-sdk-client-mock'
 import {
+  DeleteObjectCommand,
   GetObjectCommand,
   HeadObjectCommand,
   PutObjectCommand,
@@ -255,5 +256,50 @@ describe('S3 asset store: voice notes and videos', () => {
     )
     expect(s3Mock.commandCalls(GetObjectCommand)).toHaveLength(0)
     expect(puts()).toHaveLength(0)
+  })
+
+  /** Keys deleted from the web bucket. */
+  const deletes = () => s3Mock.commandCalls(DeleteObjectCommand).map((call) => call.args[0].input.Key)
+
+  it('removes the copy another version published when the original cannot be cleaned again', async () => {
+    published({ v: '0', d: '3' })
+    original(Buffer.from('not a recording'))
+    s3Mock.on(DeleteObjectCommand).resolves({})
+    const audio = storeWithLog()
+    await expect(audio.store.publishMedia!('trips/trip-1', 'ev-1', 'raw', 'audio')).resolves.toBeNull()
+    expect(deletes()).toEqual(['trips/trip-1/assets/ev-1.m4a'])
+    expect(audio.lines).toEqual([
+      expect.objectContaining({ level: 'warn', msg: 'media publish failed — event publishes without its file' }),
+      expect.objectContaining({
+        level: 'warn',
+        msg: 'stale media removed',
+        pageDir: 'trips/trip-1',
+        eventId: 'ev-1',
+        removed: ['trips/trip-1/assets/ev-1.m4a'],
+      }),
+    ])
+
+    // a video takes its poster with it
+    s3Mock.reset()
+    published({ v: '0', d: '3', w: '320', h: '240', pw: '320', ph: '240' })
+    original(fixture('clip-hevc.mov'))
+    s3Mock.on(DeleteObjectCommand).resolves({})
+    await expect(storeWithLog().store.publishMedia!('atlas', 'ev-2', 'raw', 'video')).resolves.toBeNull()
+    expect(deletes()).toEqual(['atlas/assets/ev-2.mp4', 'atlas/assets/ev-2.jpg', 'atlas/assets/ev-2.thumb.jpg'])
+  })
+
+  it('removes nothing that no earlier publish stored, and fails when a stale copy stays', async () => {
+    published()
+    original(Buffer.from('not a recording'))
+    await expect(storeWithLog().store.publishMedia!('trips/trip-1', 'ev-1', 'raw', 'audio')).resolves.toBeNull()
+    expect(deletes()).toEqual([])
+
+    s3Mock.reset()
+    published({ v: '0', d: '3' })
+    original(Buffer.from('not a recording'))
+    s3Mock.on(DeleteObjectCommand).rejects(Object.assign(new Error('Access Denied'), { name: 'AccessDenied' }))
+    await expect(storeWithLog().store.publishMedia!('trips/trip-1', 'ev-1', 'raw', 'audio')).rejects.toThrow(
+      'Access Denied',
+    )
   })
 })
