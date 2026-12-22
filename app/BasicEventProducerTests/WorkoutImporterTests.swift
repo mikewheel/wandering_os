@@ -484,6 +484,37 @@ final class WorkoutImporterTests: XCTestCase {
         XCTAssertEqual(routeFixes(of: run).count, 5, "a workout read in the last 24 hours still gets its route")
     }
 
+    func testAWorkoutGoneFromHealthStopsWaitingForItsRoute() async {
+        trips.startTrip(named: "Kyoto", at: now.addingTimeInterval(-7_200))
+        let run = workout(startingAgo: 3_600)
+        source.routes[run.uuid] = []
+        await importWithRoutes([run])
+
+        now += 600
+        await importer.importNew()
+
+        XCTAssertEqual(source.routeReads, [run.uuid], "read once")
+        XCTAssertTrue(routeFixes(of: run).isEmpty)
+        XCTAssertEqual(importer.lastSummary, "No workouts found")
+    }
+
+    func testARouteWithNoPointKeptIsReadOnce() async {
+        trips.startTrip(named: "Kyoto", at: now.addingTimeInterval(-7_200))
+        let run = workout(startingAgo: 3_600)
+        let points = route(of: run)
+        source.routes[run.uuid] = points
+        zones.add(PrivacyZone(name: "Hotel", lat: points[2].coordinate.latitude, lon: points[2].coordinate.longitude,
+                              radiusM: 500, kind: .lodging))
+        await importWithRoutes([run])
+
+        now += 600
+        await importer.importNew()
+
+        XCTAssertEqual(source.routeReads, [run.uuid])
+        XCTAssertTrue(routeFixes(of: run).isEmpty, "every point is in the zone")
+        XCTAssertEqual(importer.lastSummary, "No workouts found")
+    }
+
     func testAnIndoorWorkoutHasNoRouteToWaitFor() async {
         trips.startTrip(named: "Kyoto", at: now.addingTimeInterval(-7_200))
         await importWithRoutes([workout(startingAgo: 3_600, indoor: true)])
