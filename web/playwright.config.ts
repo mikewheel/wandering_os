@@ -1,6 +1,13 @@
 import { defineConfig } from '@playwright/test'
 
 /**
+ * The files Playwright runs as tests, at any depth under `e2e/`: its default
+ * pattern. `e2e/harness.spec.ts` reads the same pattern to check that each
+ * of them takes `test` from the harness.
+ */
+export const TEST_FILES = /\.(spec|test)\.[cm]?[jt]sx?$/
+
+/**
  * Preview port. Playwright reuses a server already listening on it, so a
  * second checkout on the same machine sets WOS_E2E_PORT to test its own build.
  */
@@ -17,6 +24,7 @@ const origin = `http://127.0.0.1:${port}`
  */
 export default defineConfig({
   testDir: './e2e',
+  testMatch: TEST_FILES,
   timeout: 45_000,
   forbidOnly: !!process.env.CI,
   retries: process.env.CI ? 1 : 0,

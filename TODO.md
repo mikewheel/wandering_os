@@ -52,9 +52,10 @@ Open work in priority order: sections first, then items within each section. Eac
 ## Editing trips
 
 1. **Remove a detected stay when the location points behind it are deleted** · Claude. Today the stay still shows where you were.
-2. **Edit and delete buttons in the website's owner mode** · Claude. Today they are in the app only.
-3. **Change the time or place of an event after posting** · Claude. Edits cover text only.
-4. **Delete a whole trip** · Claude. Today a trip can be unpublished, and its events deleted one at a time.
+2. **Re-publish a hidden trip from its own page** · Claude. After Unpublish, a reload of the trip's page shows the load-error screen, which has no owner controls, so only a hand-sent `POST /v1/trips/<id>/publish` brings the trip back. Finished when that screen offers Re-publish to an owner and shows the trip once it is back.
+3. **Edit and delete buttons in the website's owner mode** · Claude. Today they are in the app only.
+4. **Change the time or place of an event after posting** · Claude. Edits cover text only.
+5. **Delete a whole trip** · Claude. Today a trip can be unpublished, and its events deleted one at a time.
 
 ## Video and voice
 
@@ -120,6 +121,7 @@ Open work in priority order: sections first, then items within each section. Eac
 
 ## Done recently
 
+- 2026-12-22 · Unpublish on the website asks in a dialog drawn by the page, so it works in the app's Blog tab
 - 2026-12-22 · Photos load on a trip page opened from the app's Blog tab (`/?trip=trips/<id>`) or from the footer's list of trips
 - 2026-12-22 · Every action in the workflows runs on Node 24: `setup-node` v7, `setup-java` v6, `configure-aws-credentials` v6 and `setup-gradle` v5
 - 2026-12-22 · Every Lucid diagram page matches its Mermaid file, including the Confluent deploy path, the dependency-check panel and the eight alarms. Each `.mmd` file's first comment names its Lucid document by title and id
