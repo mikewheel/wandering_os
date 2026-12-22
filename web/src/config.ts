@@ -2,9 +2,10 @@
  * Viewer configuration. Everything is overridable from the URL so the same
  * build serves fixtures, dev, and production:
  *
- *   ?trip=fixtures/sf-live       — trip base path; with no ?trip= and no
- *                                  /trips/<id>/ path the shell renders the
- *                                  atlas homepage instead (PRD §9.7)
+ *   ?trip=fixtures/sf-live       — trip base path, a folder on the page's
+ *                                  own origin (see sanitizeTripPath); with no
+ *                                  ?trip= and no /trips/<id>/ path the shell
+ *                                  renders the atlas homepage instead (PRD §9.7)
  *   ?style=<url> | ?style=osm    — map style override (default: OpenFreeMap liberty);
  *                                  also accepts an OpenFreeMap style name (?style=dark)
  *   ?api=<base>                  — produce API base for owner mode; a production
@@ -67,14 +68,57 @@ export interface ConfigEnv {
   VITE_MCP_URL?: string
 }
 
-/** Relative paths only — no traversal, no schemes. Bad input → default trip. */
+/**
+ * Stands in for the page's origin when a relative `?trip=` or `?api=` is
+ * resolved. The `.invalid` domain is reserved and never resolves.
+ */
+const PLACEHOLDER_ORIGIN = 'https://page.invalid'
+
+/**
+ * The path that a relative URL names on the page's origin, or null when it
+ * names another origin. The URL parser drops tabs and line breaks and reads
+ * `\` as `/`, so a value such as `/\host` names another origin; resolving it
+ * shows which. Dot segments can also leave a path that starts with `//`, as
+ * `/.//host` does, and a request reads that path as another host, so such a
+ * path gives null too.
+ */
+function pathOnPageOrigin(value: string): string | null {
+  try {
+    const url = new URL(value, PLACEHOLDER_ORIGIN)
+    return url.origin === PLACEHOLDER_ORIGIN && !url.pathname.startsWith('//') ? url.pathname : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * A control character, which the URL parser drops or escapes; `\`, which it
+ * reads as `/`; or an escaped `/` or `\`.
+ */
+const REFUSED_IN_TRIP_PATH = /[\u0000-\u001f\u007f\\]|%2f|%5c/i
+
+/**
+ * The folder of a trip's files, from `?trip=` or a /trips/<id>/ path,
+ * relative to the site root and without slashes at the ends. App.tsx loads
+ * `/<path>/data.json` and the trip's photos and recordings from that folder,
+ * so it has to be a folder on the page's own origin: a file from another
+ * site would choose what the page shows, and the event ids that owner mode's
+ * Edit and Delete send with the owner token.
+ *
+ * A path is kept when the URL parser gives it back unchanged on the page's
+ * origin, which leaves out dot segments and anything the parser escapes,
+ * such as a space. A value with `..`, `:`, `//`, a control character, a
+ * backslash or an escaped separator is refused without parsing. A refused or
+ * empty value gives the default trip.
+ */
 export function sanitizeTripPath(raw: string | null | undefined): string {
-  if (!raw) return DEFAULT_TRIP
+  if (!raw || REFUSED_IN_TRIP_PATH.test(raw)) return DEFAULT_TRIP
   const t = raw.trim()
   // Check the raw value: '//host/x' would look relative after slash-stripping.
   if (t.includes('..') || t.includes(':') || t.includes('//')) return DEFAULT_TRIP
   const trimmed = t.replace(/^\/+|\/+$/g, '')
-  return trimmed === '' ? DEFAULT_TRIP : trimmed
+  if (trimmed === '') return DEFAULT_TRIP
+  return pathOnPageOrigin(`/${trimmed}`) === `/${trimmed}` ? trimmed : DEFAULT_TRIP
 }
 
 /**
@@ -99,12 +143,6 @@ function resolveStyle(nameOrUrl: string): string {
   return nameOrUrl
 }
 
-/**
- * Stands in for the page's origin when a relative `?api=` is resolved. The
- * `.invalid` domain is reserved and never resolves.
- */
-const PLACEHOLDER_ORIGIN = 'https://page.invalid'
-
 /** The origin of an absolute URL, or null for a relative one. */
 function originOf(value: string): string | null {
   try {
@@ -128,16 +166,7 @@ function apiBaseOf(param: string | null, env: ConfigEnv): string {
   if (!env.PROD || param === '') return param
   const origin = originOf(param)
   if (origin !== null) return origin === originOf(buildBase) ? param : ''
-  try {
-    // The URL parser drops tabs and reads `\` as `/`, so a value such as
-    // `/\host` names another origin; resolving it shows which. Dot segments
-    // can also leave a path that starts with `//`, as `/.//host` does, and a
-    // request reads that path as another host.
-    const url = new URL(param, PLACEHOLDER_ORIGIN)
-    return url.origin === PLACEHOLDER_ORIGIN && !url.pathname.startsWith('//') ? url.pathname : ''
-  } catch {
-    return ''
-  }
+  return pathOnPageOrigin(param) ?? ''
 }
 
 export function readConfig(

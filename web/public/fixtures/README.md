@@ -23,7 +23,7 @@ Each trip folder has a `data.json` (trip details, route, stays, events) and a `l
 
 The voice note "Voice memo — sidewalk thoughts on eval harnesses" in `sf-archived` has a recording at `assets/<eventId>.m4a`, its length in `media.durationSec` and a `transcript`. The voice note in `sf-live` has none of these and shows its caption alone, as voice notes on older published pages do.
 
-The video in `sf-video` has its file at `assets/<eventId>.mp4` and its size and length in `media`, and its poster is the event's `asset`. It sits in a trip of its own because [services/publisher/test/schema.test.ts](../../../services/publisher/test/schema.test.ts) checks `sf-archived` and `sf-live` against the publisher's schema, which has no `video` event type.
+The video in `sf-video` has its file at `assets/<eventId>.mp4` and its size and length in `media`, and its poster is the event's `asset`. It sits in a trip of its own, which [services/publisher/test/schema.test.ts](../../../services/publisher/test/schema.test.ts) also checks against the publisher's schema.
 
 ## Changing it
 

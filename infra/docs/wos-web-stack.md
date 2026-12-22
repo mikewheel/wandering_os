@@ -24,7 +24,7 @@ Serves `https://travel.michaelwheeler.ai`: the web viewer, the published trip fi
 | --- | --- |
 | root | `web-deploy.yml`: the viewer build |
 | `trips/<tripId>/` and `trips/index.json` | the publishers |
-| `atlas/` | the publishers: data, photos and voice notes for the homepage map |
+| `atlas/` | the publishers: data, photos, voice notes and videos for the homepage map |
 
 ## CloudFront paths
 
@@ -37,7 +37,7 @@ CloudFront uses the first matching pattern, in this order:
 | `*/data.json` | bucket | 30 s |
 | `trips/index.json` | bucket | 30 s |
 | `trips/*/` | bucket | managed `CACHING_OPTIMIZED` policy; trip pages, rewritten to the viewer |
-| `trips/*` | bucket | 365 days; photos and other assets, whose keys contain the event id |
+| `trips/*` | bucket | 365 days; photos, voice notes, videos and video posters, whose keys contain the event id |
 | everything else | bucket | managed `CACHING_OPTIMIZED` policy |
 
 Files that change must match a pattern above `trips/*`, or they stay cached for a year. The synth test checks the order.
