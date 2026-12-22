@@ -9,7 +9,7 @@
 | Module | What it provides |
 |---|---|
 | [schema.ts](src/schema.ts) | `envelopeSchema`, `uploadedAttachmentSchema`, `uploadRequestSchema`, `CANONICAL_TYPES`, `LEGACY_TYPE_MAP` |
-| [envelope.ts](src/envelope.ts) | `normalizeEnvelope`, `geoOf`, `isBotTrigger`, `isBotEvent`, `localDayOf`; `holdsPage`, `isHeld` and `withheldReason` for trips held until they end |
+| [envelope.ts](src/envelope.ts) | `normalizeEnvelope`, `geoOf`, `isBotTrigger`, `isBotEvent`, `localDayOf`; `holdsPage`, `isHeld`, `withheldReason` and `TRIP_VISIBILITY_FIELDS` for trips held until they end |
 | [kafka.ts](src/kafka.ts) | `TOPICS`, the producer, `messageKeyFor`, `forwardRecords`, `decodeKafkaEvent`, `parseEnvelopeRecord` |
 | [graph.ts](src/graph.ts) | `createGraphClient` for AuraDB, Neo4j and Neptune |
 | [tokens.ts](src/tokens.ts) | `mintToken`, `hashToken`, `verifyToken`, `bearerFrom` |
@@ -118,6 +118,7 @@ A `trip_start` with `meta.publishWhileLive: false` holds the trip's public page 
 | `holdsPage(envelope)` | Whether this `trip_start` holds its trip. From it the API and the graph-writer store `publishWhileLive: false` on the trip's `STATE` row in the ledger |
 | `isHeld(state)` | Whether that row holds the trip now: `publishWhileLive` is `false`, and neither `endedAt` nor `holdReleasedAt` is set. `POST /v1/trips/{tripId}/publish` sets `holdReleasedAt` |
 | `withheldReason(state)` | `'hidden'`, `'held'` or `null`, for the publishers and the MCP server |
+| `TRIP_VISIBILITY_FIELDS` | The `STATE` fields the rule reads. `TripVisibilityState` is derived from the list, and a reader that projects the row, such as the MCP server's scan, projects these |
 
 ## The v0.1.0 shape and golden fixtures
 

@@ -13,9 +13,11 @@ import {
   holdsPage,
   isHeld,
   withheldReason,
+  TRIP_VISIBILITY_FIELDS,
   type CanonicalType,
   type Envelope,
   type JsonValue,
+  type TripVisibilityState,
 } from '../src/index.js'
 
 const fixturesDir = join(dirname(fileURLToPath(import.meta.url)), '..', 'fixtures')
@@ -397,6 +399,28 @@ describe('publish while live (PRD §9.3)', () => {
     [{ visibility: 'hidden', publishWhileLive: false, ...ended }, 'hidden'],
   ])('STATE %o is withheld from friends as %s', (state, expected) => {
     expect(withheldReason(state)).toBe(expected)
+  })
+
+  it('reads only the fields in TRIP_VISIBILITY_FIELDS, which readers project', () => {
+    const read = new Set<string>()
+    const recorded = (state: TripVisibilityState): TripVisibilityState =>
+      new Proxy(state, {
+        get(target, field) {
+          read.add(String(field))
+          return Reflect.get(target, field)
+        },
+      })
+    for (const state of [
+      {},
+      { visibility: 'hidden' },
+      { publishWhileLive: false },
+      { publishWhileLive: false, ...ended },
+      { publishWhileLive: false, ...released },
+    ]) {
+      withheldReason(recorded(state))
+      isHeld(recorded(state))
+    }
+    expect([...read].sort()).toEqual([...TRIP_VISIBILITY_FIELDS].sort())
   })
 })
 

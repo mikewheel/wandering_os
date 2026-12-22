@@ -1,5 +1,5 @@
 import { ScanCommand, type DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb'
-import { withheldReason, type WithheldReason } from '@wos/shared'
+import { TRIP_VISIBILITY_FIELDS, withheldReason, type WithheldReason } from '@wos/shared'
 import type { WosRole } from './server.js'
 
 /**
@@ -21,14 +21,16 @@ export interface WithheldTripSource {
   load(): Promise<Map<string, WithheldReason>>
 }
 
+/** The STATE fields the scan returns: the trip id and every field the shared rule reads. */
+const PROJECTED_FIELDS = ['tripId', ...TRIP_VISIBILITY_FIELDS]
+
 /**
  * Scan the ledger's STATE overlay rows for withheld trips. A scan is fine
- * here: trips number in the dozens at personal scale, the filter projects
- * only the fields the shared `withheldReason` rule reads, and the cached
- * wrapper below keeps this off the per-tool hot path. The filter keeps every
- * row that started held; the rule drops the ones that have since ended or
- * been released. Failures throw — the filter fails closed, privacy over
- * availability.
+ * here: trips number in the dozens at personal scale, the projection is the
+ * fields the shared `withheldReason` rule reads, and the cached wrapper below
+ * keeps this off the per-tool hot path. The scan returns every STATE row and
+ * the rule decides, so a field or reason the rule gains needs no change
+ * here. Failures throw — the filter fails closed, privacy over availability.
  */
 export function createLedgerWithheldTripSource(
   ddb: DynamoDBDocumentClient,
@@ -42,16 +44,13 @@ export function createLedgerWithheldTripSource(
         const page = await ddb.send(
           new ScanCommand({
             TableName: table,
-            FilterExpression:
-              'begins_with(pk, :trip) AND sk = :state AND ' +
-              '(visibility = :hidden OR publishWhileLive = :off)',
-            ExpressionAttributeValues: {
-              ':trip': 'TRIP#',
-              ':state': 'STATE',
-              ':hidden': 'hidden',
-              ':off': false,
-            },
-            ProjectionExpression: 'tripId, visibility, publishWhileLive, endedAt, holdReleasedAt',
+            FilterExpression: 'begins_with(pk, :trip) AND sk = :state',
+            ExpressionAttributeValues: { ':trip': 'TRIP#', ':state': 'STATE' },
+            // placeholders, so a field named like a DynamoDB reserved word still works
+            ProjectionExpression: PROJECTED_FIELDS.map((_, i) => `#f${i}`).join(', '),
+            ExpressionAttributeNames: Object.fromEntries(
+              PROJECTED_FIELDS.map((field, i) => [`#f${i}`, field]),
+            ),
             ExclusiveStartKey: key,
           }),
         )

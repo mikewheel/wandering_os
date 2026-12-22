@@ -150,13 +150,20 @@ export function holdsPage(env: Envelope): boolean {
   return env.type === 'trip_start' && env.meta.publishWhileLive === false
 }
 
-/** The fields of a `TRIP#<id>/STATE` row that decide who may see the trip. */
-export interface TripVisibilityState {
-  visibility?: unknown
-  publishWhileLive?: unknown
-  endedAt?: unknown
-  holdReleasedAt?: unknown
-}
+/**
+ * The fields of a `TRIP#<id>/STATE` row that decide who may see the trip. A
+ * reader that projects the row projects these, so a field the rule gains
+ * reaches every reader.
+ */
+export const TRIP_VISIBILITY_FIELDS = [
+  'visibility',
+  'publishWhileLive',
+  'endedAt',
+  'holdReleasedAt',
+] as const
+
+/** A STATE row as the visibility rule reads it. */
+export type TripVisibilityState = Partial<Record<(typeof TRIP_VISIBILITY_FIELDS)[number], unknown>>
 
 /**
  * A trip that started with `publishWhileLive: false` and has neither ended

@@ -28,6 +28,7 @@ export {
   holdsPage,
   isHeld,
   withheldReason,
+  TRIP_VISIBILITY_FIELDS,
   type NormalizeContext,
   type NormalizedEnvelope,
   type GeoPoint,

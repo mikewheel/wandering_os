@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { DynamoDBDocumentClient, ScanCommand } from '@aws-sdk/lib-dynamodb'
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb'
 import { mockClient } from 'aws-sdk-client-mock'
-import type { WithheldReason } from '@wos/shared'
+import { TRIP_VISIBILITY_FIELDS, type WithheldReason } from '@wos/shared'
 import {
   cachedWithheldTripSource,
   createLedgerWithheldTripSource,
@@ -30,6 +30,7 @@ describe('createLedgerWithheldTripSource (UNPUBLISH plan step 4, PRD §9.3)', ()
           { tripId: 'test-released-1', publishWhileLive: false, ...released },
           { tripId: 'test-both-1', visibility: 'hidden', publishWhileLive: false },
           { tripId: 'test-hidden-ended-1', visibility: 'hidden', publishWhileLive: false, ...ended },
+          { tripId: 'test-open-1', visibility: 'visible' },
           { junk: true, visibility: 'hidden' },
         ],
       })
@@ -49,19 +50,14 @@ describe('createLedgerWithheldTripSource (UNPUBLISH plan step 4, PRD §9.3)', ()
 
     const first = ddbMock.commandCalls(ScanCommand)[0]!.args[0].input
     expect(first.TableName).toBe('ledger-table')
-    // the filter keys off the STATE overlay rows only, never EV# items
-    expect(first.FilterExpression).toBe(
-      'begins_with(pk, :trip) AND sk = :state AND (visibility = :hidden OR publishWhileLive = :off)',
+    // every STATE overlay row and never an EV# item; the shared rule picks the withheld ones
+    expect(first.FilterExpression).toBe('begins_with(pk, :trip) AND sk = :state')
+    expect(first.ExpressionAttributeValues).toEqual({ ':trip': 'TRIP#', ':state': 'STATE' })
+    // the trip id and every field the shared rule reads, so a field it gains reaches the scan
+    const projected = first.ProjectionExpression!.split(', ').map(
+      (name) => first.ExpressionAttributeNames![name],
     )
-    expect(first.ExpressionAttributeValues).toEqual({
-      ':trip': 'TRIP#',
-      ':state': 'STATE',
-      ':hidden': 'hidden',
-      ':off': false,
-    })
-    expect(first.ProjectionExpression).toBe(
-      'tripId, visibility, publishWhileLive, endedAt, holdReleasedAt',
-    )
+    expect(projected).toEqual(['tripId', ...TRIP_VISIBILITY_FIELDS])
     expect(ddbMock.commandCalls(ScanCommand)).toHaveLength(2) // paginated
   })
 
