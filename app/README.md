@@ -62,7 +62,8 @@ resends what is due, syncs privacy zones and polls for replies.
    - Over 4 MiB, in two steps. The app asks `POST …/v1/uploads` for a link, and
      [AttachmentUploader](BasicEventProducer/Core/AttachmentUploader.swift) PUTs the file straight from disk to S3 in a second background
      session. When that upload succeeds, the event goes out naming the file's `uploadKey`, without the file. The Outbox and the event's detail
-     screen show "Uploading 42% of 86 MB" meanwhile.
+     screen show "Uploading 42% of 86 MB" meanwhile. Offline, the link request fails at once, so the event shows as failed with the network
+     error until the network returns.
 3. Any 2xx response marks the event `sent`. Any other result marks it `failed` and stores the server's message as "Last error" on the event's
    detail screen.
 
