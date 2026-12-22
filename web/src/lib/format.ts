@@ -24,3 +24,12 @@ export function formatDateRange(startIso: string, endIso: string | null): string
     ? `${start.toLocaleDateString('en-US', DAY_FMT)} – ${end.toLocaleDateString('en-US', DAY_YEAR_FMT)}`
     : `${start.toLocaleDateString('en-US', DAY_YEAR_FMT)} – ${end.toLocaleDateString('en-US', DAY_YEAR_FMT)}`
 }
+
+/** A length in seconds as m:ss, or h:mm:ss from an hour on; at least 0:01. */
+export function formatDuration(sec: number): string {
+  const total = Math.max(1, Math.round(sec))
+  const h = Math.floor(total / 3600)
+  const m = Math.floor((total % 3600) / 60)
+  const ss = String(total % 60).padStart(2, '0')
+  return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${ss}` : `${m}:${ss}`
+}

@@ -11,6 +11,7 @@ export {
   lonLatSchema,
   publishedAssetSchema,
   publishedEventSchema,
+  publishedMediaSchema,
   publishedStatsSchema,
   publishedStaySchema,
   tripsIndexEntrySchema,
@@ -24,12 +25,22 @@ export {
   type PublishedAsset,
   type PublishedEvent,
   type PublishedEventType,
+  type PublishedMedia,
   type PublishedStats,
   type PublishedStay,
   type TripsIndex,
   type TripsIndexEntry,
 } from './schema.js'
 export { scrubEventCoords, scrubTrackPoints, type LatLonPoint } from './scrub.js'
+export {
+  MAX_MEDIA_BYTES,
+  MEDIA_PIPELINE_VERSION,
+  MediaRejected,
+  boxesOutsideAllowlist,
+  cleanMedia,
+  type CleanMedia,
+  type MediaKind,
+} from './media.js'
 export { MAX_ROUTE_POINTS, decimate, round6 } from './route.js'
 export {
   TripNotFoundError,
@@ -63,6 +74,7 @@ export {
   tripAssetDir,
   type AssetStore,
   type AssetVariants,
+  type PublishedMediaFiles,
   type S3AssetStoreConfig,
 } from './assets.js'
 export {

@@ -81,5 +81,15 @@ export function nodePropsFor(env: Envelope): NodeProps {
   // invocations can discover already-asked gaps from Reply nodes.
   if (typeof env.meta.gapStart === 'string') props.gapStart = env.meta.gapStart
   if (typeof env.meta.gapEnd === 'string') props.gapEnd = env.meta.gapEnd
+  // Voice notes and videos carry the app's transcript of their sound; the
+  // caption stays in `text` (§9.2).
+  const transcript = env.meta.transcript
+  if (
+    (env.type === 'audio' || env.type === 'video') &&
+    typeof transcript === 'string' &&
+    transcript !== ''
+  ) {
+    props.transcript = transcript
+  }
   return props
 }

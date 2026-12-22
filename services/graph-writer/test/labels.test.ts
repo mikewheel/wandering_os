@@ -253,3 +253,19 @@ describe('stream session props (S11 branch-gate backfill)', () => {
     expect('streamSessionId' in nodePropsFor(base)).toBe(false)
   })
 })
+
+describe('voice note and video transcripts (PRD §9.2)', () => {
+  const withTranscript = (type: Envelope['type'], transcript: string | number) =>
+    nodePropsFor({ ...base, type, text: 'Sound of rain', meta: { s3Key: 'assets/a.m4a', transcript } })
+
+  it('a voice note and a video keep the transcript the app made', () => {
+    expect(withTranscript('audio', 'rain on the tent').transcript).toBe('rain on the tent')
+    expect(withTranscript('video', 'waves').transcript).toBe('waves')
+  })
+
+  it('other types, empty transcripts and other values are left out', () => {
+    expect('transcript' in withTranscript('note', 'rain on the tent')).toBe(false)
+    expect('transcript' in withTranscript('audio', '')).toBe(false)
+    expect('transcript' in withTranscript('audio', 42)).toBe(false)
+  })
+})

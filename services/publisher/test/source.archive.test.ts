@@ -170,6 +170,28 @@ describe('S3-archive TripSource (PRD §9.2: publishing never requires the graph)
     expect(writer.puts).toEqual([])
   })
 
+  it('carries the transcript of a voice note, as the graph-writer stores it', () => {
+    const trip = 'test-transcripts-1'
+    const voice = (n: number, meta: Envelope['meta'], type: Envelope['type'] = 'audio') =>
+      makeEnvelope({ eventId: eid(n), type, tripId: trip, text: 'Sound of rain', createdAt: at(n), meta })
+    const snapshot = buildSnapshotFromEnvelopes(trip, [
+      makeEnvelope({ eventId: eid(30), type: 'trip_start', tripId: trip, text: 'Rain', createdAt: at(0) }),
+      voice(31, { s3Key: 'assets/a.m4a', transcript: 'rain on the tent' }),
+      voice(32, { transcript: '' }),
+      voice(33, { transcript: 42 }),
+      voice(34, {}),
+      voice(35, { transcript: 'a note is not a voice note' }, 'note'),
+    ])
+    expect(snapshot.events.map((event) => [event.id, event.transcript])).toEqual([
+      [eid(30), null],
+      [eid(31), 'rain on the tent'],
+      [eid(32), null],
+      [eid(33), null],
+      [eid(34), null],
+      [eid(35), null],
+    ])
+  })
+
   it('buildSnapshotFromEnvelopes derives days across the trip-local calendar', () => {
     const trip = 'test-days-1'
     const overnight = [

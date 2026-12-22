@@ -57,7 +57,7 @@ Defined in [src/server.ts](src/server.ts). Each returns JSON.
 | `get_route` | `tripId`, `maxPoints` (2–10,000, default 500) | The track as a GeoJSON `LineString` | "Draw the route." |
 | `get_timeline` | `tripId`, `types?`, `cursor?`, `limit` (1–200, default 50) | Events in capture order, in pages | "What did he capture on the morning of the 4th?" |
 | `get_stays` | `tripId` | Detected stops, longest first | "Where did he stop the longest?" |
-| `get_event` | `eventId` | One event, with a 15-minute link to its file | "Show me that photo." |
+| `get_event` | `eventId` | One event, including a voice note's transcript, with a 15-minute link to its file | "Show me that photo." |
 | `where_at` | `iso_time` | Nearest visible position, and the five nearest events | "Where was he at 6 pm on Friday?" |
 | `query_graph` | `cypher`, `params?` | Rows from a read-only Cypher query | "Which day had the most photos?" |
 
