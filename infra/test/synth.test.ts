@@ -409,6 +409,24 @@ describe('WosApiStack (PRD §5.4/§5.6)', () => {
     expect(new Set(targets).size).toBe(1)
   })
 
+  // CDK creates a shared integration under the first route that uses it, so
+  // declaring a trips route ahead of the publish route renames the deployed
+  // integration, and CloudFormation replaces it.
+  it('keeps the logical ids of the deployed trips integration, routes and invoke permissions', () => {
+    const ids = (type: string) =>
+      Object.keys(templates.api!.findResources(type)).filter((id) => id.includes('v1trips'))
+    expect(ids('AWS::ApiGatewayV2::Integration')).toEqual(['HttpApiPOSTv1tripstripIdpublishTripsIntegrationF23CB6A7'])
+    expect(ids('AWS::ApiGatewayV2::Route')).toEqual(
+      expect.arrayContaining(['HttpApiPOSTv1tripstripIdpublishC8CF0F19', 'HttpApiDELETEv1tripstripIdACC1322E']),
+    )
+    expect(ids('AWS::Lambda::Permission')).toEqual(
+      expect.arrayContaining([
+        'HttpApiPOSTv1tripstripIdpublishTripsIntegrationPermission57F8DAD1',
+        'HttpApiDELETEv1tripstripIdTripsIntegrationPermission5D3E036E',
+      ]),
+    )
+  })
+
   it('lists trips with the grants the trips λ already had, and lets API Gateway invoke it on the trips paths only', () => {
     const fns = templates.api!.findResources('AWS::Lambda::Function')
     const [tripsId, trips] = Object.entries(fns).find(

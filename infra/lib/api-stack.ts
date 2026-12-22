@@ -375,12 +375,9 @@ export class ApiStack extends Stack {
       methods: [apigwv2.HttpMethod.PUT, apigwv2.HttpMethod.GET],
       integration: new HttpLambdaIntegration('ZonesIntegration', zonesFn),
     })
+    // The publish route stays first: CDK creates the shared integration under
+    // the first route that uses it, and its logical id follows that route.
     const tripsIntegration = new HttpLambdaIntegration('TripsIntegration', tripsFn)
-    this.httpApi.addRoutes({
-      path: '/v1/trips',
-      methods: [apigwv2.HttpMethod.GET],
-      integration: tripsIntegration,
-    })
     this.httpApi.addRoutes({
       path: '/v1/trips/{tripId}/publish',
       methods: [apigwv2.HttpMethod.POST],
@@ -389,6 +386,11 @@ export class ApiStack extends Stack {
     this.httpApi.addRoutes({
       path: '/v1/trips/{tripId}',
       methods: [apigwv2.HttpMethod.GET, apigwv2.HttpMethod.DELETE],
+      integration: tripsIntegration,
+    })
+    this.httpApi.addRoutes({
+      path: '/v1/trips',
+      methods: [apigwv2.HttpMethod.GET],
       integration: tripsIntegration,
     })
     this.httpApi.addRoutes({
