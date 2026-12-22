@@ -8,7 +8,10 @@ main.tsx
     ├── TripLoadError       a trip page that failed to load: the error, the wait after Re-publish
     │   ├── OwnerGear           token entry
     │   └── TripAdminActions    Re-publish alone
-    ├── AtlasView           homepage: world map, trip list, strays
+    ├── AtlasView           homepage: world map, trip list, strays, owner token
+    │   ├── OwnerGear           token entry
+    │   ├── OwnerTripList       the owner's hidden and held trips, under the map
+    │   │   └── TripAdminActions    Re-publish alone, one per trip
     │   ├── BasemapSwitcher
     │   └── MediaPlayer     a stray voice note's or video's player
     └── Viewer              trip page: fetched data, owner changes, polling, owner token, selected event
@@ -54,6 +57,16 @@ After Unpublish a trip's files leave the site, and its page shows the load error
 4. When the last call fails, or has not answered by `REPUBLISH_GIVE_UP_MS`, the screen shows Try again, which starts the looks over without a request. An accepted Re-publish starts them over too.
 
 Signing out in the gear, or a successful `reload`, unmounts the part that waits, and its timers stop.
+
+## The owner's trip list on the homepage
+
+`AtlasView` keeps the owner token, as `Viewer` does. With a token and an API base it renders `OwnerTripList` ([components/OwnerTripList.tsx](components/OwnerTripList.tsx)) between the map and the side panel, keyed by the token, so a new token starts a new list.
+
+1. `OwnerTripList` asks `requestTrips` ([lib/owner.ts](lib/owner.ts)) for `GET /v1/trips` when it mounts. It asks again every `OWNER_LIST_POLL_MS` while `poll` is set, which `AtlasView` does while a trip on the atlas is live, and while an accepted Re-publish waits for the next answer.
+2. It renders nothing while the first request is out, when no trip is withheld, or when the first request fails. A later failure keeps the list on screen. An `OwnerRequestError` with status 401 or 403 replaces the list with its message, and the list stops asking.
+3. Each row renders `TripAdminActions` with `offerUnpublish={false}` and an `onPublish` handler, as `TripLoadError` does, and shows the outcome in the row's status line (`role="status"`): accepted until the next answer to the list, refused until the next press.
+
+In `styles.css` the list takes the `owner` area of the atlas grid, under the map. Below 900 px the cells stack in page order: the map, the list, the side panel.
 
 ## Owner changes on a trip page
 
@@ -144,6 +157,7 @@ An event with a playable file has `media` ([types.ts](types.ts)); `resolveTripAs
 | Edit and delete dialog texts | `components/OwnerEdit.tsx` |
 | Status line texts, and how long the page waits for the public file | `lib/ownerChanges.ts` |
 | Error screen of a trip page, and its owner text | `components/TripLoadError.tsx` |
+| The homepage's list of hidden and held trips, its texts, and how often it asks the API | `components/OwnerTripList.tsx` |
 | How long the page waits for a re-published trip | `REPUBLISH_LOOK_TIMES_MS` and `REPUBLISH_GIVE_UP_MS` in `lib/republish.ts` |
 
 `styles.css` is the only stylesheet. Its variables are at the top, followed by one commented section per area of the page. The layout switches to a single column below 900 px.
@@ -165,7 +179,7 @@ Everything in `lib/` is plain TypeScript with no React. Most files have a unit t
 | `mapPort.ts` | Interface between the selection hook and the map |
 | `markerDiff.ts` | The marker adds, moves, relabels and removes that take the map to a new event list |
 | `media.ts` | Resolves the photo, poster and recording paths in a trip's `data.json` against the trip's folder; reads `media` and `transcript`; the players' source, `preload` and label |
-| `owner.ts` | Owner requests: insert, edit, delete, publish, unpublish |
+| `owner.ts` | Owner requests: insert, edit, delete, publish, unpublish, the trip list. A refused request throws `OwnerRequestError`, which carries the status. |
 | `ownerChanges.ts` | The owner's accepted changes drawn over the fetched trip, when they settle or expire, and the status line texts |
 | `ownerRules.ts` | Which cards the owner can edit or delete, and the button labels |
 | `pointer.ts` | Mouse or touch, so a tap on a trip opens it directly |

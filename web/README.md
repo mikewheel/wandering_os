@@ -4,7 +4,7 @@ The website friends open to follow a trip. It is a React and MapLibre single-pag
 
 | URL | Page |
 |---|---|
-| `/` | **Atlas**: a world map of every published trip, plus captures made outside a trip ("strays") |
+| `/` | **Atlas**: a world map of every published trip, plus captures made outside a trip ("strays"). For the owner, also the trips friends do not see. |
 | `/trips/<tripId>/` or `/?trip=trips/<tripId>` | **Trip page**: map, event card and timeline for one trip |
 
 ![The trip graph, the published files the viewer reads, and what is left out of them](../docs/diagrams/story-graph-shapes.svg)
@@ -30,7 +30,7 @@ Sample data is committed, so no backend or cloud account is needed. Map tiles an
 
 1. [index.html](index.html) loads [src/main.tsx](src/main.tsx), which renders `App` from [src/App.tsx](src/App.tsx).
 2. `App` reads the URL and saved settings with `readConfig` ([src/config.ts](src/config.ts)) and picks the page.
-   - **Atlas:** renders `AtlasView`, which loads its own data.
+   - **Atlas:** renders `AtlasView`, which loads its own data. With an owner token stored, it also lists the owner's hidden and held trips ([Hidden and held trips on the homepage](#hidden-and-held-trips-on-the-homepage)).
    - **Trip:** fetches `data.json` and `live.json`, then renders `Viewer`. `Viewer` holds the last fetched data, the owner's accepted changes, the live polling and the owner token, and lays out the page.
    - **Trip that fails to load:** shows the error. On a `trips/<id>` path the error screen is `TripLoadError`, which has the owner gear and Re-publish ([Bring back a hidden trip](#bring-back-a-hidden-trip)).
 
@@ -86,21 +86,22 @@ The intervals are `POLL_MS` in `App.tsx` and `AtlasView.tsx`, and `STALE_THRESHO
 
 ## Owner mode
 
-Click the gear on a trip page and paste an owner token, created with `just mint-token --role owner --label <name>`. Opening any page with `?token=<token>` does the same, and the iPhone app's Blog tab signs in that way. The browser keeps the token until you click **Sign out**.
+Click the gear on the homepage or a trip page and paste an owner token, created with `just mint-token --role owner --label <name>`. Opening any page with `?token=<token>` does the same, and the iPhone app's Blog tab signs in that way. The browser keeps the token until you click **Sign out**.
 
 | Action | Where | Request |
 |---|---|---|
 | Insert a note between two events | **+ insert here** on the card | `POST /v1/produce`. The note's time is halfway between its neighbors, and `meta.recalledAt` records when it was written. |
 | Edit a note, caption, summary or workout text, or rename the trip | **Edit …** or **Rename trip** under the card | `POST /v1/produce` with an `event_edit` that names the event in `meta.targetEventId`. An empty caption or note clears it; a trip name cannot be empty. |
 | Delete an event | **Delete …** under the card, or in its edit dialog, then **Delete** in the confirmation | `POST /v1/produce` with an `event_delete`. The event leaves the page, the map and the MCP tools; the archive keeps it. |
-| Re-publish, or bring back a hidden trip | Gear panel, or the page of the hidden trip | `POST /v1/trips/<id>/publish` |
+| List the hidden and held trips | The homepage, under the map | `GET /v1/trips` |
+| Re-publish, or bring back a hidden trip | Gear panel, the page of the hidden trip, or the homepage's list | `POST /v1/trips/<id>/publish` |
 | Unpublish | Gear panel, then **Unpublish** in the confirmation | `DELETE /v1/trips/<id>`. Hides the trip from the website and MCP and keeps the archived events. |
 
 The requests are in [src/lib/owner.ts](src/lib/owner.ts). The API is on a different origin, so it has to allow the website through CORS. Every owner request stops waiting after 35 seconds (`OWNER_REQUEST_TIMEOUT_MS`), a little longer than the API's own 30-second limit, and then says the request may still have gone through. All of them are safe to repeat: a note, edit or delete sent again after a failure keeps its `eventId`, and the API answers a repeated `eventId` as a duplicate.
 
 The confirmations and forms are dialogs drawn by the page. The Blog tab's web view answers the browser's own `alert`, `confirm` and `prompt` without showing them, and a confirm comes back as Cancel, so the site calls none of them. [src/README.md](src/README.md#dialogs) describes the dialog components.
 
-Below 900 px and on touch screens, the gear, the controls in its panel and the buttons on the card are at least 44 px high, as the dialog buttons are.
+Below 900 px and on touch screens, the gear, the controls in its panel, the buttons on the card and Re-publish on the homepage are at least 44 px high, as the dialog buttons are.
 
 ### Edits and deletes
 
@@ -127,9 +128,24 @@ A refused change keeps its dialog open with the API's reason. A `401` or `403` a
 
 Readers see a change once the publisher has written it and CloudFront's copy of `data.json` has expired, which takes up to 30 seconds more. The app's Outbox keeps its own copy of an event, so an edit made on the website does not change the text shown there.
 
+### Hidden and held trips on the homepage
+
+With a token stored, the homepage asks the API for the owner's trips (`GET /v1/trips`) and lists, under the map, the ones friends do not see. On a phone it comes between the map and the published trips.
+
+| Label | Trip |
+|---|---|
+| Hidden | Unpublished. Its page shows the load error. |
+| Held until it ends | Started with "Publish while live" off. The publishers write nothing for it until its `trip_end`. |
+
+- Each name links to the trip's page (`/?trip=trips/<id>`), whose error screen offers Re-publish too.
+- **Re-publish** sends `POST /v1/trips/<id>/publish`. On the API's `202` the row says the trip is being published, and the list asks the API again 30 seconds later, when the trip has left it. A refused Re-publish shows the API's error in the row until the next press.
+- The list also asks every 30 seconds while the atlas polls, which it does while a trip on it is live. Without a live trip, a re-published trip shows on the atlas after a reload.
+- With no hidden or held trip, or when the request fails, the homepage shows no list. A `401` or `403` shows the API's refusal and "Check the owner token in the gear menu." in its place.
+- A visitor's homepage, and one without an API address, send the API nothing. The list comes from the API alone, so nothing of it is in the published files. A trip removed by `trip_delete` is not listed.
+
 ### Bring back a hidden trip
 
-After Unpublish the trip's files leave the site, so its page shows the load error. During a trip that is the page the Blog tab opens (`/?trip=trips/<id>`). Once the trip has ended, the Blog tab opens the homepage, which lists no hidden trips, so the page of an ended hidden trip is reached only by its address. When the path names a trip, the error screen has the owner gear:
+After Unpublish the trip's files leave the site, so its page shows the load error. During a trip that is the page the Blog tab opens (`/?trip=trips/<id>`). Once the trip has ended, the Blog tab opens the homepage, where the owner finds the trip in the list of hidden and held trips. When the path names a trip, the error screen has the owner gear:
 
 | Who | Sees |
 |---|---|
