@@ -28,6 +28,7 @@ Open work in priority order: sections first, then items within each section. Eac
    - an edited caption and a deleted photo on a live trip reach the page within a minute, and the photo's address stops working;
    - a trip can be paused and resumed;
    - a trip can be unpublished and republished from the phone and from the website.
+2. **Deploy what waited for the trip test** · Claude. A change to how stays are written is merged but not deployed: a stay goes when a location point inside it is deleted. Finished when `backend-deploy.yml` has run after the test and deleting a point inside a stay removes the stay from the page and from MCP.
 
 ## Live pages
 
@@ -49,11 +50,10 @@ Open work in priority order: sections first, then items within each section. Eac
 
 ## Editing trips
 
-1. **Remove a detected stay when the location points behind it are deleted** · Claude. Today the stay still shows where you were.
-2. **Re-publish a hidden trip from its own page** · Claude. After Unpublish, a reload of the trip's page shows the load-error screen, which has no owner controls, so only a hand-sent `POST /v1/trips/<id>/publish` brings the trip back. Finished when that screen offers Re-publish to an owner and shows the trip once it is back.
-3. **Edit and delete buttons in the website's owner mode** · Claude. Today they are in the app only.
-4. **Change the time or place of an event after posting** · Claude. Edits cover text only.
-5. **Delete a whole trip** · Claude. Today a trip can be unpublished, and its events deleted one at a time.
+1. **Re-publish a hidden trip from its own page** · Claude. After Unpublish, a reload of the trip's page shows the load-error screen, which has no owner controls, so only a hand-sent `POST /v1/trips/<id>/publish` brings the trip back. Finished when that screen offers Re-publish to an owner and shows the trip once it is back.
+2. **Edit and delete buttons in the website's owner mode** · Claude. Today they are in the app only.
+3. **Change the time or place of an event after posting** · Claude. Edits cover text only.
+4. **Delete a whole trip** · Claude. Today a trip can be unpublished, and its events deleted one at a time.
 
 ## Video and voice
 
@@ -119,6 +119,7 @@ Open work in priority order: sections first, then items within each section. Eac
 
 ## Done recently
 
+- 2026-12-22 · Deleting a location point inside a stay removes the stay from the page and from MCP (merged; deploys after the real-trip test)
 - 2026-12-22 · A batch upload can carry attachments: each item names a file sent ahead through an upload link (`POST /v1/uploads`)
 - 2026-12-22 · `@bot` signs in to Anthropic through AWS workload identity federation, with no API key
 - 2026-12-22 · The Flink job's source builds and passes its tests on Flink 1.20, which production runs, and on 2.3. A test pins the operator ids that a snapshot restores by
