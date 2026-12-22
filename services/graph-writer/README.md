@@ -169,7 +169,12 @@ The handler logs a `batch` line with every event id before it writes, `trip_dele
 | Part way through removing a deleted trip | The tombstone is already recorded, so the trip's events are ignored meanwhile. The redelivery removes what is left |
 | After a stay of a deleted trip is stored, before its removal finishes | On redelivery the stay finds the tombstone on its first read and removes itself and the `:Trip` node it brought back |
 
-On AuraDB, [src/schema.ts](src/schema.ts) creates a uniqueness rule for events, trips and days before the first write of each Lambda container, after the batch's `trip_delete` records are forwarded. Overlapping runs then can't store a node twice, and lookups by id use an index. If the log says `uniqueness rule not created`, the graph already holds duplicates: clear it and replay.
+On AuraDB, [src/schema.ts](src/schema.ts) creates a uniqueness rule for events, trips and days before the first write of each Lambda container, after the batch's `trip_delete` records are forwarded. Overlapping runs then can't store a node twice, and lookups by id use an index. The log line `uniqueness rule not created` carries the label and the error:
+
+| Error | Meaning |
+|---|---|
+| A constraint violation | The graph already holds duplicates: clear it and replay |
+| A connection error, such as `ServiceUnavailable` | The graph could not be reached, as while AuraDB is paused. Rules created earlier stay in place, and the next Lambda container tries again |
 
 Setting `graphedAt` requires the row to exist. If the row has been deleted, the stamp is dropped and logged.
 
