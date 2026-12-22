@@ -698,6 +698,12 @@ describe('S3 asset store: voice notes and videos', () => {
 
   const CURRENT_AUDIO = { v: MEDIA_PIPELINE_VERSION, d: '3' }
   const CURRENT_POSTER = { v: MEDIA_PIPELINE_VERSION, w: '320', h: '240' }
+  const CURRENT_VIDEO = { ...OLD_VIDEO, v: MEDIA_PIPELINE_VERSION }
+  /** What an event publishes from `CURRENT_VIDEO` under `trips/t/assets/ev.mp4` when its poster is incomplete. */
+  const VIDEO_WITHOUT_POSTER = {
+    media: { kind: 'video', src: 'assets/ev.mp4', durationSec: 3, w: 320, h: 240 },
+    poster: null,
+  }
 
   it('deletes a stale copy that is unchanged since its read, on the ETag of that read', async () => {
     const web = new Map([['trips/t/assets/ev.m4a', OLD_AUDIO]])
@@ -813,7 +819,6 @@ describe('S3 asset store: voice notes and videos', () => {
   })
 
   it('reuses a video from its metadata only while both poster JPEGs of this version are in the bucket', async () => {
-    const CURRENT_VIDEO = { ...OLD_VIDEO, v: MEDIA_PIPELINE_VERSION }
     for (const [poster, jpegs] of [
       ['a missing thumb', [['trips/t/assets/ev.jpg', CURRENT_POSTER]]],
       [
@@ -843,16 +848,49 @@ describe('S3 asset store: voice notes and videos', () => {
     }
   })
 
+  it('keeps a video of this version whose poster is incomplete when no copy is made, and publishes it without a poster', async () => {
+    const mp4 = 'trips/t/assets/ev.mp4'
+    const jpg = 'trips/t/assets/ev.jpg'
+    const thumb = 'trips/t/assets/ev.thumb.jpg'
+    const copyStored = 'media publish failed — event publishes the copy another publish stored'
+    const refusedOriginal = (): void => void original(fixture('clip-hevc.mov'), undefined, new Map([['raw', [REFUSED]]]))
+    // the removal deletes only a JPEG of another version, and the video stays
+    const cases: [string, [string, Record<string, string>][], () => void, string[], string[]][] = [
+      ['a missing JPEG', [[thumb, CURRENT_POSTER]], unreachableOriginal, [], [copyStored]],
+      [
+        'a JPEG from another version',
+        [[jpg, { ...CURRENT_POSTER, v: '0' }], [thumb, CURRENT_POSTER]],
+        unreachableOriginal,
+        [jpg],
+        ['stale media removed', copyStored],
+      ],
+      ['a file refused earlier', [[thumb, CURRENT_POSTER]], refusedOriginal, [], []],
+    ]
+    for (const [poster, jpegs, seedOriginal, removed, messages] of cases) {
+      s3Mock.reset()
+      const web = new Map<string, Record<string, string>>([[mp4, CURRENT_VIDEO], ...jpegs])
+      memoryWebBucket(web)
+      seedOriginal()
+      const { store, lines } = storeWithLog()
+
+      await expect(store.publishMedia!('trips/t', 'ev', 'raw', 'video'), poster).resolves.toEqual(VIDEO_WITHOUT_POSTER)
+      expect(deletes(), poster).toEqual(removed)
+      expect([...web.keys()].sort(), poster).toEqual([mp4, thumb])
+      expect(lines.map((line) => line.msg), poster).toEqual(messages)
+    }
+  })
+
   it('stores the set again after a removal deleted the poster that another publish put with the same bytes', async () => {
     const jpg = 'trips/t/assets/ev.jpg'
     const thumb = 'trips/t/assets/ev.thumb.jpg'
     const mp4 = 'trips/t/assets/ev.mp4'
     // The other publish puts its poster between this one's read of the old
     // poster and its delete, and its video either after this publish or
-    // before this one reads the video again.
-    for (const [when, atTheDelete, afterwards] of [
-      ['its video after this publish', [jpg, thumb], [mp4]],
-      ['its video before this publish reads it again', [jpg, thumb, mp4], []],
+    // before this one reads the video again. A video of this version that
+    // the read finds stays, and the event publishes it without a poster.
+    for (const [when, atTheDelete, afterwards, removed, files] of [
+      ['its video after this publish', [jpg, thumb], [mp4], [jpg, mp4], null],
+      ['its video before this publish reads it again', [jpg, thumb, mp4], [], [jpg], VIDEO_WITHOUT_POSTER],
     ] as const) {
       s3Mock.reset()
       const web = new Map<string, Record<string, string>>()
@@ -872,9 +910,9 @@ describe('S3 asset store: voice notes and videos', () => {
 
       race = (key) => key === jpg && atTheDelete.forEach(storeCurrent)
       const removal = storeWithLog()
-      await expect(removal.store.publishMedia!('trips/t', 'ev', 'raw-unreachable', 'video'), when).resolves.toBeNull()
+      await expect(removal.store.publishMedia!('trips/t', 'ev', 'raw-unreachable', 'video'), when).resolves.toEqual(files)
       // S3 compares bytes, so the delete of the old poster took the poster of this version
-      expect(removal.lines[0], when).toMatchObject({ msg: 'stale media removed', removed: [jpg, mp4] })
+      expect(removal.lines[0], when).toMatchObject({ msg: 'stale media removed', removed })
       afterwards.forEach(storeCurrent)
 
       // the next publish finds the poster missing and cleans the original again

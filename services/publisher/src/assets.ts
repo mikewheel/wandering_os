@@ -70,6 +70,8 @@ export interface PublishedMediaFiles {
 /** What the web bucket holds under an event's media key (`storedMedia` below). */
 interface StoredMedia {
   files: PublishedMediaFiles | null
+  /** A video of this version whose poster is incomplete, as its files without the poster. */
+  withoutPoster?: PublishedMediaFiles
   stale: boolean
   /** The ETag of the object read, which a delete of a stale copy is conditional on. */
   etag?: string
@@ -255,10 +257,11 @@ export function createS3AssetStore(config: S3AssetStoreConfig): AssetStore {
    * both JPEGs of the poster a video's object names: one original and one
    * version give the same bytes, so both publishers reuse them, and raising
    * `MEDIA_PIPELINE_VERSION` or deleting the object publishes the file
-   * again. `stale` marks an object from another version, one whose metadata
-   * cannot be parsed, or a video whose poster JPEGs are not both from this
-   * version. A missing object is neither, and a read that fails for another
-   * reason rejects.
+   * again. `withoutPoster` holds a video of this version whose poster JPEGs
+   * are not both from this version, which a publish cleans again. `stale`
+   * marks an object from another version, or one whose metadata cannot be
+   * parsed. A missing object is none of these, and a read that fails for
+   * another reason rejects.
    */
   const storedMedia = async (
     pageDir: string,
@@ -284,7 +287,7 @@ export function createS3AssetStore(config: S3AssetStoreConfig): AssetStore {
     // after the video was stored (`deleteIfUnchanged`).
     const jpegs = await Promise.all(posterKeysFor(pageDir, eventId).map((key) => webObject(key)))
     if (jpegs.some((jpeg) => jpeg?.metadata.v !== MEDIA_PIPELINE_VERSION)) {
-      return { files: null, stale: true, etag }
+      return { files: null, withoutPoster: { media: media.data, poster: null }, stale: false, etag }
     }
     return { files: { media: media.data, poster: posterFor(eventId, pw, ph) }, stale: false, etag }
   }
@@ -331,14 +334,17 @@ export function createS3AssetStore(config: S3AssetStoreConfig): AssetStore {
   /**
    * Deletes the files another pipeline version stored for an event: a
    * video's poster (`removeStalePoster`), then the media object if it is
-   * still stale when read just before its delete. A whole copy that another
-   * publisher of this version stored in the meantime stays and is returned.
-   * When the delete finds the object's bytes changed since that read, the
-   * object is read again. The media object goes last because its version
-   * marks a complete set, so a removal cut short leaves it stale and the
-   * next publish finishes the removal. A failed read, or a delete that fails
-   * for another reason than a change, throws, so the publish fails instead
-   * of leaving a stale file public.
+   * still stale when read just before its delete. A copy of this version
+   * that this read finds stays, because a delete conditional on its ETag
+   * would also take a copy that another publish of this version stores with
+   * the same bytes. It is returned, without the poster when the poster is
+   * incomplete, which the next publish repairs from the original. When the
+   * delete finds the object's bytes changed since that read, the object is
+   * read again. The media object goes last because its version marks a
+   * complete set, so a removal cut short leaves it stale and the next
+   * publish finishes the removal. A failed read, or a delete that fails for
+   * another reason than a change, throws, so the publish fails instead of
+   * leaving a stale file public.
    */
   const removeStale = async (
     pageDir: string,
@@ -353,7 +359,7 @@ export function createS3AssetStore(config: S3AssetStoreConfig): AssetStore {
       else stored = await storedMedia(pageDir, eventId, kind)
     }
     if (removed.length > 0) log.warn('stale media removed', { pageDir, eventId, kind, removed })
-    return stored.files
+    return stored.files ?? stored.withoutPoster ?? null
   }
 
   /** The tags of an original in the assets bucket. */
@@ -391,12 +397,12 @@ export function createS3AssetStore(config: S3AssetStoreConfig): AssetStore {
 
   /**
    * Cleans an event's original into the web bucket and returns its files.
-   * `stale` marks a bucket that may hold a copy from another pipeline
-   * version, whose poster is deleted when the new copy has none. Throws
-   * `MediaRejected` for a file over `MAX_MEDIA_BYTES` or one the cleaner
-   * refuses, and the error of any read or write that fails.
+   * `oldFiles` marks a bucket that may hold files from another pipeline
+   * version, whose poster JPEGs are deleted when the new copy has no poster.
+   * Throws `MediaRejected` for a file over `MAX_MEDIA_BYTES` or one the
+   * cleaner refuses, and the error of any read or write that fails.
    */
-  const copyMedia = async (file: MediaFile, stale: boolean): Promise<PublishedMediaFiles> => {
+  const copyMedia = async (file: MediaFile, oldFiles: boolean): Promise<PublishedMediaFiles> => {
     const { pageDir, eventId, s3Key, kind } = file
     // The copy is made in memory, so the size is checked before the download.
     const head = await config.s3.send(
@@ -429,7 +435,7 @@ export function createS3AssetStore(config: S3AssetStoreConfig): AssetStore {
     }
     // A poster from another version leaves the bucket when this copy has
     // none, before the video, whose version would mark the set complete.
-    if (kind === 'video' && !poster && stale) {
+    if (kind === 'video' && !poster && oldFiles) {
       const removed = await removeStalePoster(pageDir, eventId)
       if (removed.length > 0) log.warn('stale media removed', { pageDir, eventId, kind, removed })
     }
@@ -460,19 +466,20 @@ export function createS3AssetStore(config: S3AssetStoreConfig): AssetStore {
 
   /**
    * Ends a publish that made no copy of an event's file, and logs `err`, the
-   * reason. A copy from another version of the cleaner leaves the bucket
-   * as well, because a fault in what that version kept may be why the
-   * version was raised. A copy that another publish of this version stored
-   * in the meantime is published instead.
+   * reason. When `oldFiles` marks a bucket that may hold files from another
+   * version of the cleaner, they leave it as well, because a fault in what
+   * that version kept may be why the version was raised. A copy of this
+   * version that another publish stored is published instead, without the
+   * poster when the poster is incomplete.
    */
   const publishWithoutCopy = async (
     file: MediaFile,
-    stale: boolean,
+    oldFiles: boolean,
     err: unknown,
   ): Promise<PublishedMediaFiles | null> => {
     let files: PublishedMediaFiles | null = null
     try {
-      if (stale) files = await removeStale(file.pageDir, file.eventId, file.kind)
+      if (oldFiles) files = await removeStale(file.pageDir, file.eventId, file.kind)
     } finally {
       log.warn(
         files
@@ -531,12 +538,15 @@ export function createS3AssetStore(config: S3AssetStoreConfig): AssetStore {
         (): StoredMedia => ({ files: null, stale: true }),
       )
       if (stored.files) return stored.files
+      // The bucket may hold files from another version: a stale copy, or a
+      // poster JPEG beside a video of this version.
+      const oldFiles = stored.stale || stored.withoutPoster !== undefined
       const file: MediaFile = { pageDir, eventId, s3Key, kind }
       let tags: Tag[]
       try {
         tags = await originalTags(s3Key)
       } catch (err) {
-        return publishWithoutCopy(file, stored.stale, err)
+        return publishWithoutCopy(file, oldFiles, err)
       }
       if (tags.some((tag) => tag.Key === REFUSED_TAG && tag.Value === MEDIA_PIPELINE_VERSION)) {
         // The publish that recorded the refusal logged its reason. A removal
@@ -544,18 +554,18 @@ export function createS3AssetStore(config: S3AssetStoreConfig): AssetStore {
         // has a line that names the event.
         let files: PublishedMediaFiles | null = null
         try {
-          if (stored.stale) files = await removeStale(pageDir, eventId, kind)
+          if (oldFiles) files = await removeStale(pageDir, eventId, kind)
         } finally {
           if (!files) log.info('media refused earlier — event publishes without its file', file)
         }
         return files
       }
       try {
-        return await copyMedia(file, stored.stale)
+        return await copyMedia(file, oldFiles)
       } catch (err) {
         // A file that cannot be cleaned leaves its event on the page without a player.
         if (err instanceof MediaRejected) await recordRefusal(file, tags)
-        return publishWithoutCopy(file, stored.stale, err)
+        return publishWithoutCopy(file, oldFiles, err)
       }
     },
   }
