@@ -52,7 +52,7 @@ task.
   manual `*-deploy.yml` workflow to ship (e.g. `gh workflow run
   backend-deploy.yml --ref main`). No hand-run `cdk deploy` recipe — it would
   skip the account guard.
-- `just live-up | live-down | replay | publish --trip <id> | flash`
+- `just live-up | live-down | replay | trace <eventId> | publish --trip <id> | flash`
 - `npm test --workspaces` · `cd web && npm run dev` · `flink/gradlew -p flink test`
 
 ## Verify against docs (don't trust memory)
