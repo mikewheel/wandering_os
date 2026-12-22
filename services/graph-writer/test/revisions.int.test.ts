@@ -119,9 +119,10 @@ describe.skipIf(!dockerUp && !external)('edits and deletes in the graph', () => 
     })
 
   /**
-   * Three local days of fixes and notes, edited, moved and deleted; ids and
-   * trip differ per run so graphs never share nodes. `expectedEvents` is the
-   * trip as if captured with the final text, time and place.
+   * Fixes and notes over four local days, three after they are edited, moved
+   * and deleted; ids and trip differ per run so graphs never share nodes.
+   * `expectedEvents` is the trip as if captured with the final text, time and
+   * place.
    */
   const scenario = (idBase: number, tripId: string) => {
     const id = (n: number) => eid(idBase + n)
@@ -150,6 +151,9 @@ describe.skipIf(!dockerUp && !external)('edits and deletes in the graph', () => 
       event(15, 'location', 15, { meta: { lat: 44.31, lon: -68.22, hAcc: 12 } }),
       event(16, 'note', -5, { text: 'before the start' }),
       event(17, 'note', 48 * 60 + 10, { text: 'the very end' }),
+      // at its own offset (UTC+9) alone on the day after the trip's last day
+      event(18, 'note', 47 * 60, { text: 'written abroad', tzOffsetMin: 540 }),
+      event(19, 'location', 28, { meta: { lat: 44.318, lon: -68.214, hAcc: 9 } }),
     ]
     const deleted = [1, 4, 5, 8, 10].map(id)
     const notePlace = { lat: 44.302, lon: -68.202 }
@@ -171,6 +175,8 @@ describe.skipIf(!dockerUp && !external)('edits and deletes in the graph', () => 
       move(idBase + 88, tripId, id(17), { minute: 35 }), // the last event, earlier
       move(idBase + 89, tripId, id(10), { minute: 100 }, 505), // then deleted
       move(idBase + 91, tripId, id(0), { minute: 1 }), // a trip marker: ignored
+      move(idBase + 92, tripId, id(18), { minute: 23 * 60 }), // to the day its own offset gives
+      move(idBase + 93, tripId, id(19), { place: null }), // a location keeps its place: ignored
       ...deleted.map((target, i) => del(idBase + 60 + i, tripId, target)),
       edit(idBase + 70, tripId, id(5), 'edit after delete', 520),
       del(idBase + 71, tripId, id(0)), // not allowed: ignored
@@ -186,6 +192,7 @@ describe.skipIf(!dockerUp && !external)('edits and deletes in the graph', () => 
       [id(15)]: { meta: fixPlace },
       [id(16)]: { createdAt: at(45) },
       [id(17)]: { createdAt: at(35) },
+      [id(18)]: { createdAt: at(23 * 60) },
     }
     const expectedEvents = events
       .filter((env) => !deleted.includes(env.eventId))
