@@ -74,7 +74,7 @@ flowchart LR
   GW -->|"@bot detected"| KB[["wos.bot.jobs.v1"]]
   K --> FLK["Flink (MSF)<br/>runs while live"] --> KD[["wos.derived.v1"]]
   KD --> GW
-  GW -->|"each record, once stored"| KG[["wos.graphed.v1"]]
+  GW -->|"each record once stored, trip_delete first"| KG[["wos.graphed.v1"]]
   KG --> LP["live-publisher λ (ESM)"] --> WEB[("S3 + CloudFront<br/>data.json · live.json · assets")]
 
   KB --> BOT["responder λ"] --> ANT["Anthropic API"]
