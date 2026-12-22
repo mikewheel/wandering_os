@@ -1,6 +1,6 @@
 # API
 
-The HTTP API the iPhone app talks to. Seven Lambda functions behind one API Gateway accept captured events, sign upload links for large attachments, serve bot replies, store privacy zones, start and stop the Flink job, and publish or take down trip pages. An eighth checks Kafka and the graph on a schedule.
+The HTTP API the iPhone app talks to. Seven Lambda functions behind one API Gateway accept captured events, sign upload links for large attachments, serve bot replies, store privacy zones, start and stop the Flink job, list trips for the owner, and publish or take down trip pages. An eighth checks Kafka and the graph on a schedule.
 
 ![The API stack: API Gateway, seven Lambda functions, and the stores they use](../../docs/diagrams/stack-api.svg)
 
@@ -15,6 +15,8 @@ Each file in [src/](src/) exports `handler`, plus a `create…Handler(deps)` fac
 | `GET /v1/consume` | [consume.ts](src/consume.ts) | Reads the inbox table |
 | `GET`, `PUT /v1/privacy-zones` | [zones.ts](src/zones.ts) | Reads and writes the zones table |
 | `GET`, `POST /v1/live` | [live.ts](src/live.ts) | Reads, starts and stops the Flink application |
+| `GET /v1/trips` | [trips.ts](src/trips.ts) | Scans the ledger table for every trip's row |
+| `GET /v1/trips/{tripId}` | [trips.ts](src/trips.ts) | Reads the trip's ledger row |
 | `POST /v1/trips/{tripId}/publish` | [trips.ts](src/trips.ts) | Writes the trip's ledger row, invokes the publisher Lambda |
 | `DELETE /v1/trips/{tripId}` | [trips.ts](src/trips.ts) | Writes the ledger row, deletes from the blog bucket, invalidates CloudFront |
 | `GET /v1/health` | [health.ts](src/health.ts) | Reads the last dependency check from the ledger table |
@@ -30,7 +32,7 @@ Token hashes live in the SSM parameter `/wos/tokens`, cached for five minutes pe
 
 The app shows `4xx` messages to the user word for word. Write them for that reader.
 
-Browsers may call the API from the site's own domain, which owner mode on a trip page needs. The allowed origin is `domainName` in [config.ts](../../infra/lib/config.ts).
+Browsers may call the API from the site's own domain, which owner mode on the homepage and the trip pages needs. The allowed origin is `domainName` in [config.ts](../../infra/lib/config.ts).
 
 ## Producing events
 
@@ -223,9 +225,43 @@ The publishers and the MCP server read this list every time they render or answe
 - A stop saves a snapshot for the next start. If AWS refuses because the job is crash-looping, the handler forces the stop without one and adds `forced: true`.
 - The job runs until someone turns it off.
 
-## Publishing and takedown
+## Trips
 
-Both routes return `404` when the ledger has no `TRIP#<id>` row.
+The routes under `/v1/trips/{tripId}` return `404` when the ledger has no `TRIP#<id>` row.
+
+### Listing trips
+
+**`GET /v1/trips`** returns every trip the ledger has started, newest start first. A trip removed with [`trip_delete`](#deleting-a-trip) is left out, and so is a trip whose `trip_start` has not arrived, whose row has no `startedAt`. The owner's section of the homepage reads the list.
+
+```bash
+curl -sS https://api.travel.michaelwheeler.ai/v1/trips -H "Authorization: Bearer $WOS_TOKEN"
+```
+
+```json
+{ "trips": [ { "tripId": "sf-ai-week-2026", "name": "SF AI week", "startedAt": "2026-06-03T16:00:00.000Z",
+               "endedAt": null, "status": "live", "withheld": "held", "holdReleasedAt": null } ] }
+```
+
+| Field | Value |
+|---|---|
+| `status` | `live` or `archived` |
+| `withheld` | Why friends cannot see the trip, from the shared `withheldReason`: `hidden` (unpublished), `held` (started with Publish while live off, and neither ended nor released) or `null`. A trip that is both reads `hidden` |
+| `holdReleasedAt` | When `POST /v1/trips/{tripId}/publish` released a held trip, else `null` |
+
+The response carries no other field of the ledger row.
+
+**`GET /v1/trips/{tripId}`** returns the same object for one trip. It reads the row with a consistent read, so a release made a moment earlier shows. A trip without `startedAt` answers `404`, and a deleted trip `410 this trip was deleted`.
+
+**Cost.** The list reads the ledger with a paginated `Scan` ([`readTripStates`](../shared/README.md#reading-every-trip)). DynamoDB reads and bills the whole table before the filter keeps the `STATE` rows, and the table gains a row per event, so each request costs more as events arrive:
+
+| Ledger size | Read units per request | Cost per request, on demand |
+|---|---|---|
+| 1.3 MB, about 2,700 rows | 160 | $0.00002 |
+| 100 MB | 12,800 | $0.0016 |
+
+Each megabyte is also one more page, read one after another within the function's 29 seconds. When a request takes long enough to notice, replace the scan with a sparse global secondary index keyed on `sk` and `startedAt`: only `STATE` rows carry `startedAt`, so a `Query` for `sk = STATE` returns the trips alone, newest first.
+
+### Publishing and takedown
 
 **`POST /v1/trips/{tripId}/publish`** marks the trip visible and invokes the [publisher](../publisher/README.md) asynchronously, so `202` means started. For a trip held until it ends, it also sets `holdReleasedAt`, and the trip then publishes live like any other. A second request within 30 seconds returns `debounced: true`, unless the trip is hidden or held. A trip removed with [`trip_delete`](#deleting-a-trip) answers `410 this trip was deleted` and nothing is invoked.
 
@@ -276,4 +312,4 @@ Locally, `WOS_TOKENS` (a JSON list) replaces the SSM parameter, and `WOS_KAFKA_A
 npm test --workspace services/api
 ```
 
-Most tests use in-memory fakes and the v0.1.0 fixtures from [shared/fixtures](../shared/fixtures/). [test/ledger.int.test.ts](test/ledger.int.test.ts) runs the ledger against DynamoDB Local and skips without Docker. [test/produce-deployed.test.ts](test/produce-deployed.test.ts) runs the deployed `produce` handler with its own dependencies, with a stand-in Kafka producer, and checks the `wos-request-id` header on the record it sends.
+Most tests use in-memory fakes and the v0.1.0 fixtures from [shared/fixtures](../shared/fixtures/). [test/ledger.int.test.ts](test/ledger.int.test.ts) runs the produce ledger and the trips routes against DynamoDB Local and skips without Docker. [test/produce-deployed.test.ts](test/produce-deployed.test.ts) runs the deployed `produce` handler with its own dependencies, with a stand-in Kafka producer, and checks the `wos-request-id` header on the record it sends.
