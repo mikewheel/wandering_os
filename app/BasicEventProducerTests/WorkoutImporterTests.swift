@@ -187,6 +187,35 @@ final class WorkoutImporterTests: XCTestCase {
         XCTAssertEqual(source.reads.map(\.since), [now])
     }
 
+    func testWorkoutsRecordedWhileTheImportWasOffDuringATripStayOnThePhone() async {
+        trips.startTrip(named: "Kyoto", at: now.addingTimeInterval(-7_200))
+        await importer.setEnabled(true)
+        await importer.setEnabled(false)
+        now += 3_600
+        let whileOff = workout(startingAgo: 1_800)
+        now += 3_600
+
+        queue([whileOff])
+        await importer.setEnabled(true)
+
+        XCTAssertEqual(source.reads.last?.since, now, "from the moment it went back on")
+        XCTAssertTrue(workoutEvents.isEmpty)
+        XCTAssertEqual(importer.lastSummary, "No new workouts · 1 from before the import was on")
+    }
+
+    func testTurningTheImportBackOnInALaterTripReadsFromThatTripsStart() async {
+        trips.startTrip(named: "Kyoto", at: now.addingTimeInterval(-7_200))
+        await importer.setEnabled(true)
+        await importer.setEnabled(false)
+        trips.endTrip(at: now)
+        now += 86_400
+        let osaka = trips.startTrip(named: "Osaka", at: now.addingTimeInterval(-3_600))
+
+        await importer.setEnabled(true)
+
+        XCTAssertEqual(source.reads.last?.since, osaka.startedAt)
+    }
+
     func testTheImportIsOffUntilSwitchedOn() async {
         XCTAssertFalse(settings.importWorkouts)
         trips.startTrip(named: "Kyoto", at: now.addingTimeInterval(-7_200))

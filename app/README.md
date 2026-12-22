@@ -233,7 +233,7 @@ that fails to answer three times.
 
 | Step | Rule | Type |
 | --- | --- | --- |
-| Read | Workouts Health gained since the last read that started after the import's start: the active trip's start when the switch went on, or that moment outside a trip | `HealthKitWorkoutSource` |
+| Read | Workouts Health gained since the last read that started after the import's start: the active trip's start when the switch went on, or that moment outside a trip and when the switch went off earlier in the same trip | `HealthKitWorkoutSource` |
 | Keep | Saved by an Apple Watch, started inside a trip, and not on the phone yet. Other workouts are not stored | `WorkoutImportPlan` |
 | Event | Id derived from the workout's HealthKit UUID, created at its start, text such as "Ride · 55 min · 18.4 km", `meta` with `activityType`, `durationMin`, `distanceM`, `endedAt`, `indoor` and `source`. No coordinates and no device block | `WorkoutIdentity`, `WorkoutEnvelope` |
 | Route | Read for an outdoor workout added while routes are on, or by the import that turns the workout switch on. Read once, when the watch has saved it: each import looks for it until 24 hours after the workout was added, and the first import after that looks once more | `WorkoutRouteBacklog` |

@@ -8,7 +8,8 @@ import Observation
 ///
 /// - The switch is off until the owner turns it on, which asks for access to
 ///   Health and sets the start of the import: the active trip's start, or
-///   that moment. Workouts that started earlier are left alone.
+///   that moment outside a trip and when the switch went off during the same
+///   trip. Workouts that started earlier are left alone.
 /// - Each import reads only what Health gained since the last read, by an
 ///   anchor kept in `UserDefaults` and saved after the new events.
 /// - `WorkoutImportPlan` decides each workout's trip. Workouts outside every
@@ -74,6 +75,7 @@ final class WorkoutImporter {
             settings.importWorkouts = false
             source.stopObserving()
             updateBacklog { $0.removeAll() }
+            defaults.set(trips.activeTrip?.id.uuidString, forKey: Key.offDuringTrip)
             return
         }
         guard !settings.importWorkouts, !isRequestingAccess else { return }
@@ -82,7 +84,7 @@ final class WorkoutImporter {
             return
         }
         guard await requestAccess(includingRoutes: settings.importWorkoutRoutes) else { return }
-        defaults.set(trips.activeTrip?.startedAt ?? now(), forKey: Key.since)
+        defaults.set(importStart, forKey: Key.since)
         settings.importWorkouts = true
         startObserving()
         // The routes switch shows only once this one is on, so the workouts
@@ -221,6 +223,16 @@ final class WorkoutImporter {
         return Stored(workoutIds: added.map(\.id), hasFixes: !fixes.isEmpty)
     }
 
+    /// Where an import turned on now starts: the active trip's start, so the
+    /// workouts recorded earlier in the trip join it, unless the switch went
+    /// off during this trip, which leaves out what was recorded while it was
+    /// off. Outside a trip, now.
+    private var importStart: Date {
+        guard let trip = trips.activeTrip, defaults.string(forKey: Key.offDuringTrip) != trip.id.uuidString
+        else { return now() }
+        return trip.startedAt
+    }
+
     /// The start of the import. Set when the switch is turned on; a phone
     /// whose switch is on without one starts now.
     private var since: Date {
@@ -329,6 +341,8 @@ final class WorkoutImporter {
     private enum Key {
         static let since = "workouts.since"
         static let anchor = "workouts.anchor"
+        /// The trip during which the switch was last turned off.
+        static let offDuringTrip = "workouts.offDuringTrip"
     }
 }
 
