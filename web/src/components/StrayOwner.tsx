@@ -187,7 +187,7 @@ function StrayEditDialog({ stray, event, apiBase, token, onSaved, onClose }: Str
     if (!changed || inFlightRef.current) return
     inFlightRef.current = true
     if (sentRef.current?.text !== text) {
-      sentRef.current = buildEditEnvelope({ tripId: event.tripId, targetEventId: stray.eventId, text, now: new Date() })
+      sentRef.current = buildEditEnvelope({ tripId: null, targetEventId: stray.eventId, text, now: new Date() })
     }
     const envelope = sentRef.current
     setBusy(true)

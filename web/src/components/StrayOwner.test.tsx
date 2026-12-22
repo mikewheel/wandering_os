@@ -186,6 +186,17 @@ describe('StrayOwnerActions', () => {
     expect(document.activeElement).toBe(editButton())
   })
 
+  it('sends the edit with no trip, as the delete, whatever trip the answer names', async () => {
+    // The API files a revision under the trip its ledger has for the event.
+    eventLookup.mockImplementationOnce(async () => json(200, { ...ANSWER, tripId: 'test-trip' }))
+    renderActions()
+    await openEditor()
+    fireEvent.change(noteField(), { target: { value: 'Ferry to Oakland.' } })
+    await act(async () => fireEvent.click(within(editDialog()).getByRole('button', { name: 'Save' })))
+
+    expect(await sent()).toMatchObject({ type: 'event_edit', tripId: null })
+  })
+
   it('keeps the editor open on a failure, and a retry of the same text sends the same eventId', async () => {
     produce.mockImplementationOnce(async () => json(503, { error: 'try later' }))
     const { onAccepted } = renderActions()
