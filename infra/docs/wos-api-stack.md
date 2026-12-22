@@ -15,6 +15,8 @@ Handlers are in [services/api/src](../../services/api/README.md).
 | `GET /v1/consume` | `ConsumeFn` | Returns bot replies from the inbox table |
 | `GET`, `PUT /v1/privacy-zones` | `ZonesFn` | Reads or replaces the privacy zones |
 | `GET`, `POST /v1/live` | `LiveFn` | Reports, starts or stops the Flink application |
+| `GET /v1/trips` | `TripsFn` | Lists the trips in the ledger, newest first, with whether each is hidden or held from friends. Scans the ledger table |
+| `GET /v1/trips/{tripId}` | `TripsFn` | Returns one trip in the same shape. Answers `410` for a trip removed by `trip_delete` |
 | `POST /v1/trips/{tripId}/publish` | `TripsFn` | Unhides the trip and invokes the publisher asynchronously. Answers `410` for a trip removed by `trip_delete` |
 | `DELETE /v1/trips/{tripId}` | `TripsFn` | Hides the trip and removes its public files. The archive keeps its events. |
 | `GET /v1/health` | `HealthFn` | Returns the deployed git commit and the last dependency check |
