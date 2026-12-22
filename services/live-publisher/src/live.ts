@@ -44,8 +44,9 @@ export interface LivePublisherDeps {
   strays: StraySource
   markers: MarkerStore
   /**
-   * Drop a deleted event's photos from the CDN, which caches them for a year.
-   * The same reference must not start a second invalidation.
+   * Drop a deleted event's files (photos, voice notes) from the CDN, which
+   * caches them for a year. The same reference must not start a second
+   * invalidation.
    */
   invalidate: (path: string, reference: string) => Promise<void>
   debounceSec: number
@@ -95,7 +96,7 @@ interface TouchedTrip {
 export function createLivePublisherHandler(deps: LivePublisherDeps) {
   const log = deps.log ?? defaultLog
   const now = deps.now ?? (() => new Date())
-  const invalidatePhotos = async (pageDir: string, eventIds: string[]): Promise<void> => {
+  const invalidateAssets = async (pageDir: string, eventIds: string[]): Promise<void> => {
     for (const id of new Set(eventIds)) {
       await deps.invalidate(`/${pageDir}/assets/${id}*`, `delete-${id}`)
     }
@@ -198,7 +199,7 @@ export function createLivePublisherHandler(deps: LivePublisherDeps) {
           : {}),
       }
       const result = await publishTrip(tripId, deps.publish, opts)
-      await invalidatePhotos(tripAssetDir(tripId), entry.deleted)
+      await invalidateAssets(tripAssetDir(tripId), entry.deleted)
       if (result.status === 'hidden') {
         // Takedown overlay (UNPUBLISH plan): the core already deleted any
         // residual trips/<id>/* objects and wrote nothing. Capture continues
@@ -271,7 +272,7 @@ export function createLivePublisherHandler(deps: LivePublisherDeps) {
           loadRevisions: deps.publish.loadRevisions,
           log,
         })
-        await invalidatePhotos(ATLAS_ASSET_DIR, atlas.deleted)
+        await invalidateAssets(ATLAS_ASSET_DIR, atlas.deleted)
         // The full-item put deliberately drops pendingSince — the flush
         // happened, so the trailing-edge flag is spent.
         await deps.markers.putAtlas({ lastPublishedAt: new Date(nowMs).toISOString() })
