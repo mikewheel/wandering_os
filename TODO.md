@@ -42,26 +42,7 @@ Open work in priority order: sections first, then items within each section. Eac
    - A pause or trip end rarely carries a place, because it only reuses a fix from the last 60 s. Tracking gets none after 5 minutes of standing still.
    - Sending a photo or video while offline keeps its capture screen open until the network returns.
 2. **Polygon and decoy privacy zones in the app** · Claude. The API and the `manage-privacy-zones` skill handle them today.
-3. **Apple Watch workouts** · Decide. The server accepts a `workout` event and shows it on trip pages, and the app never sends one. Finished when the app imports the workouts recorded on the watch during a trip, in the form chosen below, or when the item is dropped.
-
-   Background:
-   - **HealthKit** is the store on the iPhone where the Apple Watch saves each workout: its kind, start, end and distance, and for an outdoor workout the GPS route. An app reads it after you allow each kind of data on a system sheet. iOS does not tell an app that you refused, so a refusal looks the same as having no workouts.
-   - **The `workout` event** is the server's record of one workout, and every server part already handles it. On a trip page it is a card with a line such as "Ride · 55 min · 18.4 km", placed where the phone's track was when the workout started. The MCP server lists it with the trip's other events. Heart rate and calories would not be read.
-   - **The watch's route** is the GPS line the watch records during an outdoor workout. The page already draws the phone's own track, so the route adds to the map only where the phone was not tracking, such as a run with the phone left behind. Its points are coordinates from a second device and need the same filtering by privacy zones, the areas around home and lodging whose coordinates never leave the phone.
-   - **Signing.** `just flash` signs the app with a profile that covers every app of your Apple developer team. HealthKit needs a profile for this app alone, which Xcode creates in your developer account during the first `just flash` after the change. That needs the Mac online and Xcode signed in to your Apple ID. If it fails, the build stops and the phone keeps the app it has.
-
-   Options:
-   1. **Import workouts with their routes.** The app adds the workout card and adds the watch's route points to the trip's line where the phone has no fixes of its own. The server does not change.
-      - Pros: a run or ride without the phone is drawn on the map and counted in the trip's distance.
-      - Cons: about twice the work of option 2, and the added half can only be tested by a real workout on the phone. Two Health permissions. Watch coordinates leave the phone through new filtering code. A long route delays other page updates for several minutes. Where both devices tracked, the line can zig-zag and overstate distance.
-   2. **Import workouts without routes.** The app adds the card only: kind, duration and distance at the workout's start time. The server does not change.
-      - Pros: one Health permission. No new coordinates leave the phone. Everything except the read from HealthKit is unit-tested. Routes can be added later without changing what was sent.
-      - Cons: a workout done without the phone has a card with no place and leaves a gap in the line. It still needs the signing change. A workout appears when the app is next opened, which can be minutes or hours after it ended.
-   3. **Leave it.** The app stays as it is.
-      - Pros: nothing to build or keep, no Health permission, signing unchanged.
-      - Cons: a workout reaches a trip only as a note typed by hand, and the server's `workout` handling stays unused.
-
-   Recommended: option 2, flashed after the real-trip test, because it puts the workout on the trip for one permission and no new coordinates, and the route can follow if runs without the phone turn out to matter.
+3. **Apple Watch workouts** · Claude. The server accepts a `workout` event and shows it on trip pages, and the app never sends one. The app imports the workouts the watch records during a trip, each as a card, with its GPS route added to the trip's line where the phone has no fixes of its own. Route points pass the same filters as the phone's fixes (trip span, pauses, privacy zones). Workouts outside a trip are skipped. Finished when the import is merged and the first `just flash` with HealthKit has run with you present: Xcode creates the app's own signing profile, and you allow Health access on the phone.
 
 ## Backfill past places
 
@@ -120,8 +101,26 @@ Open work in priority order: sections first, then items within each section. Eac
 
    Recommended: option 3, because it keeps a maintained action without new terms, and the Flink build files rarely change, so the plainer cache costs little.
 
+5. **Merge only pull requests that are current with main** · Decide. `main` has no branch protection or ruleset, and CI on a pull request does not run again when main moves. Two pull requests that pass alone can turn main red together, as pull requests 103 and 105 would have through the Playwright harness check. Finished when the chosen rule is set on GitHub, or the item is dropped.
+
+   Background:
+   - **A ruleset** on `main` can require named CI checks to pass on a branch that is up to date with main before GitHub allows the merge.
+   - **Path filters.** Each CI workflow runs only for the folders it covers, such as `web · CI` for web/. A required check that a pull request does not trigger never reports, and the merge waits for it, so a ruleset needs one job that always runs and reports the result of the others.
+   - **Who merges.** Several Claude sessions merge pull requests into this repository, sometimes on the same day.
+
+   Options:
+   1. **A ruleset with one required check that sums up CI, on branches kept up to date.**
+      - Pros: main stays green; a clash between two pull requests shows on the second one before it merges.
+      - Cons: a small workflow to add and keep; each merge that follows another waits for an update of the branch and a fresh CI run, 1 to 15 minutes.
+   2. **Leave main open.** Before each merge, main is merged into the branch and its CI runs again, by hand.
+      - Pros: nothing to build or keep, and a day of many merges stays fast.
+      - Cons: a missed step breaks main until the next CI run on main shows it.
+
+   Recommended: option 1, because several sessions merge into main and a fresh CI run costs less than a red main.
+
 ## Done recently
 
+- 2026-12-22 · Photos load on a trip page opened from the app's Blog tab (`/?trip=trips/<id>`) or from the footer's list of trips
 - 2026-12-22 · Every action in the workflows runs on Node 24: `setup-node` v7, `setup-java` v6, `configure-aws-credentials` v6 and `setup-gradle` v5
 - 2026-12-22 · Every Lucid diagram page matches its Mermaid file, including the Confluent deploy path, the dependency-check panel and the eight alarms. Each `.mmd` file's first comment names its Lucid document by title and id
 - 2026-12-22 · The Kafka cluster's Terraform runs from GitHub Actions (`confluent-deploy.yml`), signed in to Confluent as the project's identity pool from cloud-account-foundry; no Confluent key is stored

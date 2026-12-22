@@ -17,7 +17,7 @@ cd web
 npm run dev         # http://localhost:5173
 ```
 
-Sample data is committed, so no backend or cloud account is needed. Map tiles and the sample photos load from the internet.
+Sample data is committed, so no backend or cloud account is needed. Map tiles and all but one of the sample photos load from the internet.
 
 | Open | Shows |
 |---|---|
@@ -44,6 +44,11 @@ Sample data is committed, so no backend or cloud account is needed. Map tiles an
 | `trips/index.json`, `fixtures/index.json` | The trip list in the footer |
 
 The [publisher](../services/publisher/README.md) writes all of them except `fixtures/`. [src/types.ts](src/types.ts) and [src/lib/atlas.ts](src/lib/atlas.ts) define the shapes the viewer expects.
+
+Photo paths in `data.json` and `atlas/data.json` are relative to the folder that holds the file, such as `assets/<eventId>.jpg`. The page's own address can be in another folder, as with `/?trip=trips/<tripId>`, so the viewer resolves each path against the file's folder:
+
+- trip photos in `resolveTripAssets` ([src/lib/media.ts](src/lib/media.ts)), as `data.json` is fetched
+- stray photos with `atlasAssetBase` ([src/lib/atlas.ts](src/lib/atlas.ts)), as a stray's popup opens
 
 ## Trip page
 
@@ -100,7 +105,7 @@ Run these in `web/`.
 |---|---|
 | `npm run dev` | Development server with live reload |
 | `npm test` | Unit tests (Vitest with jsdom) |
-| `npm run test:e2e` | Browser tests (Playwright). Builds the site and serves it on port 4173. Run `npx playwright install chromium` once first. |
+| `npm run test:e2e` | Browser tests (Playwright). Builds the site and serves it on port 4173, or on the port in `WOS_E2E_PORT`. Run `npx playwright install chromium` once first. |
 | `npm run build` | Type-checks and writes the site to `dist/` |
 | `npm run preview` | Serves `dist/` |
 
@@ -128,7 +133,7 @@ Vite answers requests for missing files with `index.html`, so the atlas gets HTM
 
 ### Browser tests run against an old build
 
-Playwright reuses a server that is already listening on port 4173. Stop it and run the tests again.
+Playwright reuses a server that is already listening on port 4173. Stop it and run the tests again. A second checkout on the same machine needs its own port: `WOS_E2E_PORT=4273 npm run test:e2e`.
 
 ### The map looks different or is missing
 

@@ -59,6 +59,7 @@ Everything in `lib/` is plain TypeScript with no React. Most files have a unit t
 | `format.ts` | Dates and times |
 | `liveFeed.ts` | Finds the selected event again after a poll replaces the list |
 | `mapPort.ts` | Interface between the selection hook and the map |
+| `media.ts` | Resolves the photo paths in a trip's `data.json` against the trip's folder |
 | `owner.ts` | Owner requests: insert, publish, unpublish |
 | `pointer.ts` | Mouse or touch, so a tap on a trip opens it directly |
 | `staleness.ts` | Whether a trip still counts as live, and the banner text |
