@@ -309,8 +309,9 @@ that fails to answer three times.
   refusal on the permission sheet looks like no workouts, and the status line says "No workouts found". Settings → Privacy & Security → Health
   → Event Producer changes the answer. On a device without Health data the workout switch is disabled, with the reason beneath it.
 - The overlap rule also counts the phone's fixes that have left it: deleted everywhere, deleted before they were sent, or removed from the
-  phone only. `EventStore` keeps the stretch of each recording removed, from its first to its last fix, so a route does not redraw a stretch
-  the owner deleted. A build without the workout import kept no such record, so a route can fill the stretches its removed fixes left.
+  phone only. `EventStore` keeps the stretches such fixes cover, split wherever two of them are more than 2 minutes apart, so a route stays
+  off a stretch the owner deleted and still fills a gap inside it, such as an hour in which the phone lay still and took no fix. A build
+  without the workout import kept no such record, so a route can fill the stretches its removed fixes left.
 
 ## Settings and local data
 

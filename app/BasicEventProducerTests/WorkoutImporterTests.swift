@@ -784,6 +784,26 @@ final class WorkoutImporterTests: XCTestCase {
                        "more than 60 s after the deleted stretch")
     }
 
+    func testARouteFillsTheGapInARecordingClearedFromThePhone() async {
+        trips.startTrip(named: "Kyoto", at: now.addingTimeInterval(-7_200))
+        let run = workout(startingAgo: 3_600)
+        let points = route(of: run, points: 30)
+        source.routes[run.uuid] = points
+        // One recording of the phone, which camped from 10 minutes before the run until 330 s into it.
+        let session = UUID()
+        let phoneFixes = [-610, -600, 330].map { (offset: TimeInterval) in
+            store.create(type: .locationStream, createdAt: run.start.addingTimeInterval(offset),
+                         metadata: LocationService.metadata(for: points[0]), streamSessionId: session)
+        }
+        for fix in phoneFixes { fix.status = .sent }
+        store.delete(phoneFixes)
+
+        await importWithRoutes([run])
+
+        XCTAssertEqual(routeFixes(of: run).map(\.createdAt).sorted(), points[...26].map(\.timestamp),
+                       "only the points within 60 s of a cleared fix stay on the phone")
+    }
+
     func testAWorkoutDeletedWhileItsRouteIsReadLeavesNothingToSend() async {
         trips.startTrip(named: "Kyoto", at: now.addingTimeInterval(-7_200))
         await importWithRoutes([])

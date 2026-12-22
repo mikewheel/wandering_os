@@ -11,9 +11,9 @@ import Foundation
 /// 3. **Privacy zones.** The position is valid, and the zone filter read at
 ///    import time keeps it, as it would keep a fix the phone took there.
 /// 4. **Overlap.** No fix the phone took lies within 60 s of it, so two
-///    tracks do not interleave on the map. A fix no longer on the phone
-///    counts by the stretch of its recording removed with it, so a route
-///    does not redraw a stretch the owner deleted.
+///    tracks do not interleave on the map. Fixes no longer on the phone
+///    count through the stretches `EventStore.removedPhoneTrack` keeps of
+///    them, so a route does not redraw a stretch the owner deleted.
 /// 5. **Thinning.** It lies at least 50 m from the point kept before it. A
 ///    route then keeps at most 300 points, spread evenly along it.
 struct WorkoutRoutePlan {

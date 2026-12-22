@@ -134,12 +134,28 @@ final class EventStoreImportTests: XCTestCase {
 
         let removed = [DateInterval(start: start + 30, end: start + 60), DateInterval(start: start + 600, duration: 0)]
         XCTAssertEqual(store.removedPhoneTrack(from: start, to: start + 2_000), removed,
-                       "from the first to the last fix of each recording; none for a pin, the watch's fix or a note")
+                       "from the first to the last of fixes close together; none for a pin, the watch's fix or a note")
         XCTAssertEqual(store.removedPhoneTrack(from: start + 60, to: start + 600), removed, "both ends included")
         XCTAssertEqual(store.removedPhoneTrack(from: start + 61, to: start + 599), [])
         let relaunched = EventStore(context: store.context, settings: fixture.settings, trips: fixture.trips,
                                     defaults: fixture.defaults)
         XCTAssertEqual(relaunched.removedPhoneTrack(from: start, to: start + 2_000), removed)
+    }
+
+    func testARemovedRecordingSplitsWhereItsFixesAreMoreThanTwoMinutesApart() {
+        let start = Date(timeIntervalSince1970: 50_000)
+        let session = UUID()
+        // The phone camped for an hour before the last fix, in the same recording.
+        let offsets: [TimeInterval] = [0, 30, 150, 3_750]
+        let fixes = offsets.map {
+            store.create(type: .locationStream, createdAt: start + $0, metadata: place, streamSessionId: session)
+        }
+
+        store.delete(fixes)
+
+        XCTAssertEqual(store.removedPhoneTrack(from: start, to: start + 4_000),
+                       [DateInterval(start: start, end: start + 150), DateInterval(start: start + 3_750, duration: 0)],
+                       "fixes two minutes apart share a stretch, so the overlap window around it is the one around its fixes")
     }
 
     func testTheStretchesOfThePhonesTrackRemovedFromThePhoneOnlyAreKept() {

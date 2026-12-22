@@ -180,12 +180,17 @@ final class EventStore {
     /// The stretches of the phone's track from `start` to `end` whose fixes
     /// have left the phone: deleted everywhere, deleted before they were
     /// sent, or removed from the phone only. Each runs from the first to the
-    /// last fix of one recording that were removed together. Kept in
-    /// `UserDefaults` for good, so that a workout route read later stays off
-    /// them as it does off the fixes still stored.
+    /// last of fixes removed together with no gap over `removedTrackGap`.
+    /// Kept in `UserDefaults` for good, so that a workout route read later
+    /// stays off them as it does off the fixes still stored.
     func removedPhoneTrack(from start: Date, to end: Date) -> [DateInterval] {
         Self.removedPhoneTrack(in: defaults).filter { $0.end >= start && $0.start <= end }
     }
+
+    /// The longest gap between two removed fixes of one stretch: twice the
+    /// route's overlap window, so a time within that window of a stretch is
+    /// within it of one of the stretch's fixes.
+    static let removedTrackGap = 2 * WorkoutRoutePlan.overlapWindow
 
     /// A `location_stream` fix this phone took. Fixes another device
     /// recorded carry `source` in their metadata.
@@ -196,15 +201,15 @@ final class EventStore {
     /// Records the stretches of the phone's track that `events` hold. Runs
     /// before they are removed, while their properties can still be read.
     private func keepPhoneTrack(of events: [Event]) {
-        let fixes = events.filter(Self.isPhoneFix)
-        guard !fixes.isEmpty else { return }
-        // A fix with no recording is a stretch of its own.
-        let recordings = Dictionary(grouping: fixes) { $0.streamSessionId ?? $0.id }
-        let stretches = recordings.values.compactMap { fixes -> DateInterval? in
-            let times = fixes.map(\.createdAt)
-            guard let first = times.min(), let last = times.max() else { return nil }
-            return DateInterval(start: first, end: last)
+        var stretches: [DateInterval] = []
+        for time in events.filter(Self.isPhoneFix).map(\.createdAt).sorted() {
+            if let last = stretches.last, time.timeIntervalSince(last.end) <= Self.removedTrackGap {
+                stretches[stretches.count - 1].end = time
+            } else {
+                stretches.append(DateInterval(start: time, duration: 0))
+            }
         }
+        guard !stretches.isEmpty else { return }
         let kept = (Self.removedPhoneTrack(in: defaults) + stretches).sorted { $0.start < $1.start }
         guard let data = try? JSONEncoder().encode(kept) else { return }
         defaults.set(data, forKey: Self.removedPhoneTrackKey)
