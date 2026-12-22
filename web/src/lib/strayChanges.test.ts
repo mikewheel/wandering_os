@@ -18,6 +18,11 @@ const STRAYS = [stray('n1', 'Oakland ferry dock'), stray('n2', 'Bridge errand')]
 const LONG = 'The ferry left without me, so I counted pelicans instead. '.repeat(6)
 const edit = (eventId: string, text: string): OwnerChange => ({ kind: 'text', eventId, text, acceptedAt: 1 })
 const removal = (eventId: string): OwnerChange => ({ kind: 'delete', eventId, acceptedAt: 1 })
+const INSERT: OwnerChange = {
+  kind: 'insert',
+  event: { id: 'g1', type: 'note', t: '2026-06-14T18:30:00.000Z', text: 'Gap', coords: null, asset: null, replyTo: null },
+  acceptedAt: 1,
+}
 
 describe('strayExcerpt', () => {
   it('keeps the atlas excerpt of the text, and reads an empty text as none', () => {
@@ -48,6 +53,10 @@ describe('applyStrayChanges', () => {
     expect(applyStrayChanges(STRAYS, [])).toBe(STRAYS)
     expect(applyStrayChanges(STRAYS, [edit('x9', 'elsewhere'), removal('x8')])).toEqual(STRAYS)
   })
+
+  it('ignores a gap-fill insert, which only a trip page sends', () => {
+    expect(applyStrayChanges(STRAYS, [INSERT])).toEqual(STRAYS)
+  })
 })
 
 describe('pendingStrayChanges', () => {
@@ -69,5 +78,9 @@ describe('pendingStrayChanges', () => {
 
   it('drops an edit of a stray the atlas no longer has', () => {
     expect(pendingStrayChanges([stray('n2', 'Bridge errand')], [edit('n1', 'gone meanwhile')])).toEqual([])
+  })
+
+  it('drops a gap-fill insert', () => {
+    expect(pendingStrayChanges(STRAYS, [INSERT, removal('n2')])).toEqual([removal('n2')])
   })
 })
