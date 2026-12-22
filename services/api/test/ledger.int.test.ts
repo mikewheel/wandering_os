@@ -327,14 +327,14 @@ describe.skipIf(!dockerUp)('produce ledger (DynamoDB Local)', () => {
       post({ eventId: uuid(n), type: 'trip_delete', tripId, createdAt: '2026-12-01T00:00:00.000Z', ...over })
 
     it('hides the trip with its tombstone and clears the active pointer before Kafka', async () => {
-      await start('t-del', 90, { createdAt: '2026-11-01T00:00:00.000Z' })
+      await start('t-del', 110, { createdAt: '2026-11-01T00:00:00.000Z' })
       expect(await active()).toBe('t-del')
       let before: { state?: Record<string, unknown>; active?: unknown } = {}
       atSend = async () => {
         before = { state: await state('t-del'), active: await active() }
       }
       try {
-        expect((await tripDelete('t-del', 91)).statusCode).toBe(202)
+        expect((await tripDelete('t-del', 111)).statusCode).toBe(202)
       } finally {
         atSend = undefined
       }
@@ -350,22 +350,22 @@ describe.skipIf(!dockerUp)('produce ledger (DynamoDB Local)', () => {
     })
 
     it('keeps the first time through a repeated post and a second trip_delete', async () => {
-      await tripDelete('t-del-twice', 92)
-      expect(parseBody(await tripDelete('t-del-twice', 92)).duplicate).toBe(true)
-      const second = await tripDelete('t-del-twice', 93, { createdAt: '2026-12-05T00:00:00.000Z' })
+      await tripDelete('t-del-twice', 112)
+      expect(parseBody(await tripDelete('t-del-twice', 112)).duplicate).toBe(true)
+      const second = await tripDelete('t-del-twice', 113, { createdAt: '2026-12-05T00:00:00.000Z' })
       expect(parseBody(second).duplicate).toBe(false)
       expect((await state('t-del-twice'))?.deletedAt).toBe('2026-12-01T00:00:00.000Z')
     })
 
     it('leaves the active pointer of another trip in place', async () => {
-      await start('t-still-active', 94, { createdAt: '2026-11-10T00:00:00.000Z' })
-      await tripDelete('t-del-other', 95)
+      await start('t-still-active', 114, { createdAt: '2026-11-10T00:00:00.000Z' })
+      await tripDelete('t-del-other', 115)
       expect(await active()).toBe('t-still-active')
-      await end('t-still-active', 96, { createdAt: '2026-11-11T00:00:00.000Z' })
+      await end('t-still-active', 116, { createdAt: '2026-11-11T00:00:00.000Z' })
     })
 
     it('accepts a trip the ledger has not seen, and a late trip_start leaves it inactive and hidden', async () => {
-      expect((await tripDelete('t-del-unseen', 97)).statusCode).toBe(202)
+      expect((await tripDelete('t-del-unseen', 117)).statusCode).toBe(202)
       expect(await state('t-del-unseen')).toEqual({
         pk: 'TRIP#t-del-unseen',
         sk: 'STATE',
@@ -373,7 +373,7 @@ describe.skipIf(!dockerUp)('produce ledger (DynamoDB Local)', () => {
         visibility: 'hidden',
         deletedAt: '2026-12-01T00:00:00.000Z',
       })
-      expect((await start('t-del-unseen', 98, { createdAt: '2026-11-20T00:00:00.000Z' })).statusCode).toBe(202)
+      expect((await start('t-del-unseen', 118, { createdAt: '2026-11-20T00:00:00.000Z' })).statusCode).toBe(202)
       expect(await active()).toBeUndefined()
       expect(await state('t-del-unseen')).toMatchObject({
         name: 'Maine',
@@ -383,10 +383,10 @@ describe.skipIf(!dockerUp)('produce ledger (DynamoDB Local)', () => {
     })
 
     it('still accepts and produces the events of a deleted trip', async () => {
-      await tripDelete('t-del-late', 99)
-      const result = await post({ eventId: uuid(100), tripId: 't-del-late', text: 'still capturing' })
+      await tripDelete('t-del-late', 119)
+      const result = await post({ eventId: uuid(120), tripId: 't-del-late', text: 'still capturing' })
       expect(result.statusCode).toBe(202)
-      expect(sent).toEqual([expect.objectContaining({ eventId: uuid(100), tripId: 't-del-late' })])
+      expect(sent).toEqual([expect.objectContaining({ eventId: uuid(120), tripId: 't-del-late' })])
     })
   })
 })
