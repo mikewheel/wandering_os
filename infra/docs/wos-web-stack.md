@@ -119,4 +119,4 @@ Context keys: `graphMode`, `domainName`, `domainReady` and `confluentBootstrap`.
 
 ## Permissions
 
-Both publishers can read and write the blog bucket and delete from it, read the assets and archive buckets and the zones table, and read the graph secret. `PublisherFn` can read the ledger; `LivePublisherFn` can also write it and query its indexes, invalidate the distribution, read the Confluent secret and send to `wos-events-dlt`. EventBridge can invoke `LivePublisherFn` through `PendingRebuildSchedule`.
+Both publishers can read and write the blog bucket and delete from it, read the assets and archive buckets and the zones table, and read the graph secret. They can also set the tags of the originals under `assets/` in the assets bucket, where the publisher records a voice note or video that the cleaner refused. `PublisherFn` can read the ledger; `LivePublisherFn` can also write it and query its indexes, invalidate the distribution, read the Confluent secret and send to `wos-events-dlt`. EventBridge can invoke `LivePublisherFn` through `PendingRebuildSchedule`.
