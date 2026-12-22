@@ -71,6 +71,14 @@ export interface PublishedMediaFiles {
 interface StoredMedia {
   files: PublishedMediaFiles | null
   stale: boolean
+  /** The ETag of the object read, which a delete of a stale copy is conditional on. */
+  etag?: string
+}
+
+/** An object in the web bucket, as a HEAD reads it. S3 sends an ETag with every HEAD. */
+interface WebObject {
+  metadata: Record<string, string>
+  etag: string | undefined
 }
 
 /** A voice note or video to publish, as its log lines name it. */
@@ -88,10 +96,10 @@ export interface AssetStore {
    * Publishes a cleaned copy of a voice note or video (media.ts) beside the
    * photos, with a video's cover art as its poster. `null` means the event
    * publishes without its file, and a copy another pipeline version stored
-   * is deleted if it is still there; a failed read or delete of that copy
-   * rejects. A file the cleaner refuses is recorded on its original, and
-   * later publishes return `null` without reading it. A store without this
-   * method publishes no media.
+   * is deleted unless it changed since it was read; a failed read or delete
+   * of that copy rejects. A file the cleaner refuses is recorded on its
+   * original, and later publishes return `null` without reading it. A store
+   * without this method publishes no media.
    */
   publishMedia?(
     pageDir: string,
@@ -172,6 +180,19 @@ const IMMUTABLE = 'public, max-age=31536000, immutable'
  */
 const REFUSED_TAG = 'wos-media-refused'
 
+/**
+ * The errors S3 answers a conditional delete with when the object changed
+ * since it was read (412), when a write or delete of it finished during the
+ * delete (409), or when it is gone (404, `NotFound` when the answer has no
+ * body).
+ */
+const CHANGED_SINCE_READ = new Set([
+  'PreconditionFailed',
+  'ConditionalRequestConflict',
+  'NoSuchKey',
+  'NotFound',
+])
+
 export function createS3AssetStore(config: S3AssetStoreConfig): AssetStore {
   const log = config.log ?? createLogger('publisher')
 
@@ -211,11 +232,11 @@ export function createS3AssetStore(config: S3AssetStoreConfig): AssetStore {
     h,
   })
 
-  /** The metadata of an object in the web bucket, `null` when there is none. Any other failed read rejects. */
-  const webMetadata = async (key: string): Promise<Record<string, string> | null> => {
+  /** An object in the web bucket, `null` when there is none. Any other failed read rejects. */
+  const webObject = async (key: string): Promise<WebObject | null> => {
     try {
       const head = await config.s3.send(new HeadObjectCommand({ Bucket: config.webBucket, Key: key }))
-      return head.Metadata ?? {}
+      return { metadata: head.Metadata ?? {}, etag: head.ETag }
     } catch (err) {
       // the name the SDK gives a 404 on a HEAD
       if ((err as Error).name === 'NotFound') return null
@@ -238,39 +259,54 @@ export function createS3AssetStore(config: S3AssetStoreConfig): AssetStore {
     kind: MediaKind,
   ): Promise<StoredMedia> => {
     const src = mediaFor(eventId, kind)
-    const metadata = await webMetadata(assetKeyFor(pageDir, src))
-    if (metadata === null) return { files: null, stale: false }
-    if (metadata.v !== MEDIA_PIPELINE_VERSION) return { files: null, stale: true }
+    const object = await webObject(assetKeyFor(pageDir, src))
+    if (object === null) return { files: null, stale: false }
+    const { metadata, etag } = object
+    if (metadata.v !== MEDIA_PIPELINE_VERSION) return { files: null, stale: true, etag }
     const media = publishedMediaSchema.safeParse({
       kind,
       src,
       durationSec: Number(metadata.d),
       ...(kind === 'video' ? { w: Number(metadata.w), h: Number(metadata.h) } : {}),
     })
-    if (!media.success) return { files: null, stale: true }
+    if (!media.success) return { files: null, stale: true, etag }
     const pw = Number(metadata.pw)
     const ph = Number(metadata.ph)
     const poster = pw > 0 && ph > 0 ? posterFor(eventId, pw, ph) : null
-    return { files: { media: media.data, poster }, stale: false }
+    return { files: { media: media.data, poster }, stale: false, etag }
   }
 
-  const deleteWebObject = async (key: string): Promise<void> => {
-    await config.s3.send(new DeleteObjectCommand({ Bucket: config.webBucket, Key: key }))
+  /**
+   * Deletes an object of the web bucket if it still has `etag`, the ETag of
+   * the read that found it stale, and says whether it did. An object that
+   * changed since that read, is being written or is gone stays as it is
+   * (`CHANGED_SINCE_READ`). Any other failed delete throws.
+   */
+  const deleteIfUnchanged = async (key: string, etag: string | undefined): Promise<boolean> => {
+    try {
+      await config.s3.send(
+        new DeleteObjectCommand({ Bucket: config.webBucket, Key: key, IfMatch: etag }),
+      )
+      return true
+    } catch (err) {
+      if (CHANGED_SINCE_READ.has((err as Error).name)) return false
+      throw err
+    }
   }
 
   /**
    * Deletes each poster JPEG of a video that another pipeline version put,
    * read just before its delete, and returns the keys it deleted. A JPEG this
    * version put stays: another publisher of this version puts the poster
-   * before its video. A failed read or delete throws.
+   * before its video, and may put it between the read and the delete. A
+   * failed read or delete throws.
    */
   const removeStalePoster = async (pageDir: string, eventId: string): Promise<string[]> => {
     const removed: string[] = []
     for (const key of [srcFor(eventId), thumbFor(eventId)].map((src) => assetKeyFor(pageDir, src))) {
-      const metadata = await webMetadata(key)
-      if (metadata === null || metadata.v === MEDIA_PIPELINE_VERSION) continue
-      await deleteWebObject(key)
-      removed.push(key)
+      const object = await webObject(key)
+      if (object === null || object.metadata.v === MEDIA_PIPELINE_VERSION) continue
+      if (await deleteIfUnchanged(key, object.etag)) removed.push(key)
     }
     return removed
   }
@@ -279,11 +315,13 @@ export function createS3AssetStore(config: S3AssetStoreConfig): AssetStore {
    * Deletes the files another pipeline version stored for an event: a
    * video's poster (`removeStalePoster`), then the media object if it is
    * still stale when read just before its delete. Another publisher of this
-   * version may have replaced it since this one first read it, and that copy
-   * stays. The media object goes last because its version marks a complete
-   * set, so a removal cut short leaves it stale and the next publish
-   * finishes the removal. Returns the files of a media object that this
-   * version wrote. A failed read or delete throws, so the publish fails
+   * version may have replaced it since this one first read it, or between
+   * that read and the delete. That copy stays, and the media object is read
+   * again after a delete that found it changed. The media object goes last
+   * because its version marks a complete set, so a removal cut short leaves
+   * it stale and the next publish finishes the removal. Returns the files of
+   * a media object that this version wrote. A failed read, or a delete that
+   * fails for another reason than a change, throws, so the publish fails
    * instead of leaving a stale file public.
    */
   const removeStale = async (
@@ -292,11 +330,11 @@ export function createS3AssetStore(config: S3AssetStoreConfig): AssetStore {
     kind: MediaKind,
   ): Promise<PublishedMediaFiles | null> => {
     const removed = kind === 'video' ? await removeStalePoster(pageDir, eventId) : []
-    const stored = await storedMedia(pageDir, eventId, kind)
+    let stored = await storedMedia(pageDir, eventId, kind)
     if (stored.stale) {
       const key = assetKeyFor(pageDir, mediaFor(eventId, kind))
-      await deleteWebObject(key)
-      removed.push(key)
+      if (await deleteIfUnchanged(key, stored.etag)) removed.push(key)
+      else stored = await storedMedia(pageDir, eventId, kind)
     }
     if (removed.length > 0) log.warn('stale media removed', { pageDir, eventId, kind, removed })
     return stored.files
