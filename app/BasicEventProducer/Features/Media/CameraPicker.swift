@@ -20,12 +20,20 @@ struct CameraPicker: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> UIImagePickerController {
         let picker = UIImagePickerController()
         picker.sourceType = .camera
+        Self.configure(picker, allowsMovies: allowsMovies)
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    /// What the camera captures: photos, and with `allowsMovies` clips that
+    /// stop at `VideoLength.maximum`. Kept apart from the camera source, which
+    /// a simulator lacks.
+    static func configure(_ picker: UIImagePickerController, allowsMovies: Bool) {
         picker.mediaTypes = allowsMovies
             ? [UTType.image.identifier, UTType.movie.identifier]
             : [UTType.image.identifier]
         picker.videoQuality = .typeHigh
-        picker.delegate = context.coordinator
-        return picker
+        picker.videoMaximumDuration = VideoLength.maximum
     }
 
     func updateUIViewController(_ uiViewController: UIImagePickerController, context: Context) {}

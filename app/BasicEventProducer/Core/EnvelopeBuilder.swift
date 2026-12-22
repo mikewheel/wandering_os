@@ -3,8 +3,9 @@ import Foundation
 /// The canonical PRD §3.2 event envelope (schema 1), sent as the JSON `event`
 /// multipart part (or as an element of the `events` batch array).
 ///
-/// The binary payload (if any) travels as a separate `attachment` multipart part;
-/// its filename and content type live on the part itself, not in the envelope.
+/// An attachment of up to 4 MiB travels as a separate `attachment` multipart
+/// part, which carries its filename and content type. A larger one is uploaded
+/// to S3 first and named in `attachment`.
 struct EnvelopeV1: Codable, Equatable {
     var schema: Int = 1
     let eventId: String
@@ -15,6 +16,14 @@ struct EnvelopeV1: Codable, Equatable {
     let streamSessionId: String?
     let text: String?
     let meta: [String: JSONValue]?
+    /// The file uploaded through a link from `/v1/uploads`. Left out of the JSON when nil.
+    var attachment: UploadedAttachment?
+}
+
+/// The `attachment` member of an envelope: where the event's file waits in S3.
+/// The API moves it to the event's permanent key and drops the member.
+struct UploadedAttachment: Codable, Equatable {
+    let uploadKey: String
 }
 
 /// Builds canonical envelopes from captured-event fields.
@@ -54,7 +63,8 @@ enum EnvelopeBuilder {
                          tripId: UUID? = nil,
                          streamSessionId: UUID? = nil,
                          text: String? = nil,
-                         meta: [String: JSONValue] = [:]) -> EnvelopeV1 {
+                         meta: [String: JSONValue] = [:],
+                         attachmentUploadKey: String? = nil) -> EnvelopeV1 {
         EnvelopeV1(eventId: eventId.uuidString.lowercased(),
                    type: canonicalType(for: type),
                    createdAt: Formatters.iso(createdAt),
@@ -62,7 +72,8 @@ enum EnvelopeBuilder {
                    tripId: tripId?.uuidString.lowercased(),
                    streamSessionId: streamSessionId?.uuidString.lowercased(),
                    text: text,
-                   meta: meta.isEmpty ? nil : meta)
+                   meta: meta.isEmpty ? nil : meta,
+                   attachment: attachmentUploadKey.map(UploadedAttachment.init))
     }
 
     /// Deterministic JSON for one envelope (sorted keys — stable for tests/dedupe).
@@ -70,7 +81,7 @@ enum EnvelopeBuilder {
         try encoder.encode(envelope)
     }
 
-    /// Deterministic JSON array for the `events` batch part (no attachments allowed).
+    /// Deterministic JSON array for the `events` batch part (no file parts allowed).
     static func encodeBatch(_ envelopes: [EnvelopeV1]) throws -> Data {
         try encoder.encode(envelopes)
     }
@@ -97,6 +108,7 @@ extension EnvelopeBuilder {
                  tripId: event.tripId,
                  streamSessionId: event.streamSessionId,
                  text: event.text,
-                 meta: event.metadata)
+                 meta: event.metadata,
+                 attachmentUploadKey: event.attachmentUploadKey)
     }
 }
