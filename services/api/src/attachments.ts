@@ -1,5 +1,12 @@
 const MIB = 1024 * 1024
 
+/**
+ * The largest file a produce request carries as a file part. API Gateway
+ * hands the request to Lambda base64-encoded, and Lambda accepts 6 MB per
+ * synchronous call.
+ */
+export const MAX_ATTACHMENT_BYTES = 4 * MIB
+
 /** Seconds a link from `POST /v1/uploads` stays valid. */
 export const UPLOAD_URL_TTL_SECONDS = 3600
 
@@ -34,6 +41,8 @@ const UPLOAD_TYPES = new Map<string, UploadType>(
   ).map(([contentType, ext, maxBytes]) => [contentType, { contentType, ext, maxBytes }]),
 )
 
+const UPLOAD_EXTENSIONS = new Set([...UPLOAD_TYPES.values()].map((type) => type.ext))
+
 /**
  * An upload the API will not take or attach. `statusCode` is the HTTP answer
  * and `message` its `error` text, which the app shows to the user.
@@ -44,6 +53,15 @@ export class UploadError extends Error {
     message: string,
   ) {
     super(message)
+  }
+}
+
+/** The file an event names is in the bucket under neither its upload key nor its permanent key. */
+export class UploadMissingError extends Error {
+  readonly code = 'upload_missing'
+
+  constructor() {
+    super('attachment upload not found — ask /v1/uploads for a new link and upload it again')
   }
 }
 
@@ -75,3 +93,14 @@ export function acceptedUpload(contentType: string, bytes: number): UploadType {
 /** Where a client uploads the file of an event, ahead of posting the event. */
 export const uploadKeyFor = (eventId: string, type: UploadType): string =>
   `uploads/${eventId}/attachment.${type.ext}`
+
+/**
+ * The permanent key of the file uploaded to `uploadKey`, or undefined when
+ * `uploadKey` is not a key `uploadKeyFor` gives for this event.
+ */
+export function finalKeyFor(eventId: string, uploadKey: string): string | undefined {
+  const prefix = `uploads/${eventId}/attachment.`
+  if (!uploadKey.startsWith(prefix)) return undefined
+  const ext = uploadKey.slice(prefix.length)
+  return UPLOAD_EXTENSIONS.has(ext) ? `assets/${eventId}/attachment.${ext}` : undefined
+}

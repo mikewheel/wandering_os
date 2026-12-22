@@ -1,5 +1,11 @@
 import type { APIGatewayProxyEventV2 } from 'aws-lambda'
-import { PutObjectCommand, S3Client } from '@aws-sdk/client-s3'
+import {
+  CopyObjectCommand,
+  DeleteObjectCommand,
+  HeadObjectCommand,
+  PutObjectCommand,
+  S3Client,
+} from '@aws-sdk/client-s3'
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb'
 import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb'
 import {
@@ -23,15 +29,20 @@ import {
   type LegacyBlobDescriptor,
   type TokenEntry,
 } from '@wos/shared'
+import {
+  MAX_ATTACHMENT_BYTES,
+  UploadError,
+  UploadMissingError,
+  acceptedUpload,
+  finalKeyFor,
+  uploadKeyFor,
+} from './attachments.js'
 import { loadTokensFromSsm } from './auth.js'
 import { createLedger } from './ledger.js'
 import { bodyBuffer, error, headerOf, json, type ApiResult } from './http.js'
 import { parseMultipart, type ParsedFile } from './multipart.js'
 
 const log = createLogger('produce')
-
-/** PRD §3.1: API GW→Lambda sync payload keeps attachments ≤ 4 MB. */
-export const MAX_ATTACHMENT_BYTES = 4 * 1024 * 1024
 
 const EXT_BY_MIME: Record<string, string> = {
   'image/jpeg': 'jpg',
@@ -59,6 +70,106 @@ const extensionFor = (file: ParsedFile, blob?: LegacyBlobDescriptor): string => 
   const fromName = filename.includes('.') ? filename.split('.').pop()!.toLowerCase() : ''
   if (fromName && fromName.length <= 5) return fromName
   return EXT_BY_MIME[file.contentType.toLowerCase()] ?? 'bin'
+}
+
+interface StoredFile {
+  mime: string
+  bytes: number
+}
+
+const isNamed = (err: unknown, name: string): boolean => err instanceof Error && err.name === name
+
+/** Type and size of the object at a key, or undefined when the key holds none. */
+async function describeObject(
+  s3: S3Client,
+  bucket: string,
+  key: string,
+): Promise<StoredFile | undefined> {
+  try {
+    const head = await s3.send(new HeadObjectCommand({ Bucket: bucket, Key: key }))
+    return {
+      mime: head.ContentType ?? 'application/octet-stream',
+      bytes: head.ContentLength ?? 0,
+    }
+  } catch (err) {
+    // S3 answers 404 for a missing key to a caller that may list the bucket, and 403 to any other
+    if (isNamed(err, 'NotFound')) return undefined
+    throw err
+  }
+}
+
+/** Copy an object within the bucket. False when the source key holds none. */
+async function copyObject(
+  s3: S3Client,
+  bucket: string,
+  from: string,
+  to: string,
+): Promise<boolean> {
+  try {
+    await s3.send(
+      new CopyObjectCommand({
+        Bucket: bucket,
+        Key: to,
+        CopySource: `${bucket}/${from}`,
+        // S3 copies annotations unless told otherwise, which takes s3:PutObjectAnnotation
+        AnnotationDirective: 'EXCLUDE',
+      }),
+    )
+    return true
+  } catch (err) {
+    if (isNamed(err, 'NoSuchKey')) return false
+    throw err
+  }
+}
+
+/**
+ * Move a file uploaded through `/v1/uploads` to its permanent key,
+ * `assets/<eventId>/attachment.<ext>`, and return what to stamp on the event.
+ * A file already at the permanent key stays as it is, so a repeated request
+ * changes nothing and a link that is still valid cannot replace an attached
+ * file.
+ */
+async function promoteUpload(
+  s3: S3Client,
+  bucket: string,
+  eventId: string,
+  uploadKey: string,
+): Promise<StoredFile & { s3Key: string }> {
+  const s3Key = finalKeyFor(eventId, uploadKey)
+  if (!s3Key) throw new EnvelopeError('attachment.uploadKey does not belong to this event')
+
+  const attached = await describeObject(s3, bucket, s3Key)
+  if (attached) return { s3Key, ...attached }
+
+  const staged = await describeObject(s3, bucket, uploadKey)
+  if (staged) {
+    // the link was signed for an accepted type and size; the object is checked
+    // again so a cap or a type list that changed since still holds
+    const type = acceptedUpload(staged.mime, staged.bytes)
+    if (uploadKey !== uploadKeyFor(eventId, type)) {
+      throw new UploadError(
+        415,
+        `uploaded file is ${type.contentType}, which does not match ${uploadKey} — ` +
+          'ask /v1/uploads for a new link and upload it again',
+      )
+    }
+    if (await copyObject(s3, bucket, uploadKey, s3Key)) {
+      try {
+        await s3.send(new DeleteObjectCommand({ Bucket: bucket, Key: uploadKey }))
+      } catch (err) {
+        // the lifecycle rule on uploads/ removes a copy left behind
+        log.warn('staged upload not deleted', { eventId, uploadKey, err })
+      }
+      log.info('attachment promoted', { eventId, bytes: staged.bytes })
+      return { s3Key, mime: type.contentType, bytes: staged.bytes }
+    }
+    // a concurrent request for this event moved the file after the checks above
+    const moved = await describeObject(s3, bucket, s3Key)
+    if (moved) return { s3Key, ...moved }
+  }
+
+  log.warn('attachment upload missing', { eventId, uploadKey })
+  throw new UploadMissingError()
 }
 
 export function createProduceHandler(deps: ProduceDeps) {
@@ -97,11 +208,16 @@ export function createProduceHandler(deps: ProduceDeps) {
     const receivedAt = now()
     const isLegacyShaped = typeof input === 'object' && input !== null && !('schema' in input)
     const activeTripId = isLegacyShaped ? await ledger.getActiveTripId() : null
-    const { envelope: base, blob } = normalizeEnvelope(input, {
+    const { envelope: base, blob, upload } = normalizeEnvelope(input, {
       rawEventJson: rawJson,
       receivedAt,
       activeTripId,
     })
+    if (file && upload) {
+      throw new EnvelopeError(
+        'send the attachment as a file part or as attachment.uploadKey, not both',
+      )
+    }
     const target = await resolveRevision(base)
     const envelope: Envelope = {
       ...base,
@@ -126,6 +242,15 @@ export function createProduceHandler(deps: ProduceDeps) {
         mime: file.contentType,
         bytes: file.data.length,
       }
+    } else if (upload) {
+      const stored = await promoteUpload(
+        deps.s3,
+        deps.env.assetsBucket,
+        envelope.eventId,
+        upload.uploadKey,
+      )
+      s3Key = stored.s3Key
+      envelope.meta = { ...envelope.meta, s3Key, mime: stored.mime, bytes: stored.bytes }
     }
 
     const outcome = await ledger.putEventIfAbsent(envelope, { s3Key })
@@ -178,12 +303,19 @@ export function createProduceHandler(deps: ProduceDeps) {
       if (file?.truncated) {
         return error(
           413,
-          'attachment exceeds the 4 MB cap — send Optimized (compressed) media, or keep originals in Photos',
+          'attachment exceeds the 4 MB cap for inline uploads — send larger files through ' +
+            'POST /v1/uploads (needs a current app build), or send Optimized media',
         )
       }
 
       if (fields.events !== undefined) {
-        if (file) return error(400, 'batch `events` posts cannot carry attachments')
+        if (file) {
+          return error(
+            400,
+            'batch `events` posts cannot carry file parts — upload through /v1/uploads and ' +
+              'set attachment.uploadKey on the item',
+          )
+        }
         let parsed: unknown
         try {
           parsed = JSON.parse(fields.events)
@@ -224,6 +356,10 @@ export function createProduceHandler(deps: ProduceDeps) {
       return json(202, { eventId: envelope.eventId, duplicate, seq: envelope.seq })
     } catch (err) {
       if (err instanceof EnvelopeError) return error(400, err.message)
+      if (err instanceof UploadError) return error(err.statusCode, err.message)
+      if (err instanceof UploadMissingError) {
+        return json(409, { error: err.message, code: err.code })
+      }
       log.error('produce failed', { err })
       return error(500, 'internal error — event kept in outbox, retry later')
     }

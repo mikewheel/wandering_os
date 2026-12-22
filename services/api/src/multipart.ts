@@ -16,8 +16,8 @@ export interface ParsedMultipart {
 
 /**
  * Parse a multipart/form-data body. Accepts the canonical `attachment` part
- * and the v0.1.0 `blob` part alike; enforces the PRD §3.1 attachment cap via
- * busboy's fileSize limit so oversized uploads never buffer past the cap.
+ * and the v0.1.0 `blob` part alike. A file part larger than `maxFileBytes`
+ * comes back `truncated`, and busboy stops buffering it one byte past the cap.
  */
 export function parseMultipart(
   contentType: string,
@@ -29,7 +29,8 @@ export function parseMultipart(
     let file: ParsedFile | undefined
     const busboy = Busboy({
       headers: { 'content-type': contentType },
-      limits: { fileSize: maxFileBytes, files: 1 },
+      // busboy cuts a part off when it reaches fileSize, so a file at the cap needs one byte more
+      limits: { fileSize: maxFileBytes + 1, files: 1 },
     })
     busboy.on('field', (name, value) => {
       fields[name] = value

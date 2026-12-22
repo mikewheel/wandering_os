@@ -1,6 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { mockClient } from 'aws-sdk-client-mock'
-import { S3Client, PutObjectCommand } from '@aws-sdk/client-s3'
+import {
+  CopyObjectCommand,
+  DeleteObjectCommand,
+  HeadObjectCommand,
+  NoSuchKey,
+  NotFound,
+  PutObjectCommand,
+  S3Client,
+} from '@aws-sdk/client-s3'
 import {
   DynamoDBDocumentClient,
   PutCommand,
@@ -258,6 +266,494 @@ describe('canonical envelopes and attachments', () => {
     expect(s3Mock.commandCalls(PutObjectCommand)).toHaveLength(0)
     expect(sent).toHaveLength(0)
   })
+
+  it('the 413 keeps the phrase "4 MB cap" and names the route for larger files', async () => {
+    const { deps } = makeDeps()
+    const handler = createProduceHandler(deps)
+    const body = multipartBody(boundary, [
+      { name: 'event', data: JSON.stringify(canonical) },
+      {
+        name: 'attachment',
+        data: Buffer.alloc(4 * 1024 * 1024 + 1, 1),
+        filename: 'big.jpg',
+        contentType: 'image/jpeg',
+      },
+    ])
+    const result = await handler(post(body))
+    expect(parseBody(result).error).toBe(
+      'attachment exceeds the 4 MB cap for inline uploads — send larger files through POST /v1/uploads (needs a current app build), or send Optimized media',
+    )
+  })
+
+  it('accepts a file part of exactly 4 MiB', async () => {
+    const { deps, sent } = makeDeps()
+    const handler = createProduceHandler(deps)
+    const body = multipartBody(boundary, [
+      { name: 'event', data: JSON.stringify(canonical) },
+      {
+        name: 'attachment',
+        data: Buffer.alloc(4 * 1024 * 1024, 1),
+        filename: 'p.jpg',
+        contentType: 'image/jpeg',
+      },
+    ])
+    const result = await handler(post(body))
+    expect(result.statusCode).toBe(202)
+    expect(sent[0]![0]!.meta.bytes).toBe(4 * 1024 * 1024)
+  })
+})
+
+describe('attachments uploaded ahead through /v1/uploads (`attachment.uploadKey`)', () => {
+  const EVENT_ID = '7c1d2e3f-4a5b-4c6d-8e9f-0a1b2c3d4e5f'
+  const STAGED = `uploads/${EVENT_ID}/attachment.mp4`
+  const FINAL = `assets/${EVENT_ID}/attachment.mp4`
+  const BYTES = 48_211_234
+
+  const video: Envelope = {
+    schema: 1,
+    eventId: EVENT_ID,
+    type: 'video',
+    createdAt: '2026-12-22T08:10:00.000Z',
+    tzOffsetMin: -300,
+    tripId: 'trip-7',
+    streamSessionId: null,
+    text: 'Harbor at dusk',
+    meta: { durationSeconds: 21.4 },
+  }
+
+  const referenced = (uploadKey: unknown = STAGED, event: Envelope = video) =>
+    multipartBody(boundary, [
+      { name: 'event', data: JSON.stringify({ ...event, attachment: { uploadKey } }) },
+    ])
+
+  const missing = () => new NotFound({ message: 'UnknownError', $metadata: { httpStatusCode: 404 } })
+  const stored = { ContentLength: BYTES, ContentType: 'video/mp4' }
+  const eventPuts = () =>
+    ddbMock
+      .commandCalls(PutCommand)
+      .map((call) => call.args[0].input.Item)
+      .filter((item) => (item?.pk as string)?.startsWith('EV#'))
+
+  beforeEach(() => {
+    // the bucket holds one file, the staged upload; every other key is empty
+    s3Mock.on(HeadObjectCommand).rejects(missing())
+    s3Mock.on(HeadObjectCommand, { Bucket: 'wos-assets', Key: STAGED }).resolves(stored)
+    s3Mock.on(CopyObjectCommand).resolves({})
+    s3Mock.on(DeleteObjectCommand).resolves({})
+  })
+
+  it('moves the staged upload to assets/<eventId>/attachment.<ext> and stamps meta as the inline path does', async () => {
+    const { deps, sent } = makeDeps()
+    const result = await createProduceHandler(deps)(post(referenced()))
+
+    expect(result.statusCode).toBe(202)
+    expect(parseBody(result)).toMatchObject({ eventId: EVENT_ID, duplicate: false })
+
+    const copies = s3Mock.commandCalls(CopyObjectCommand)
+    expect(copies).toHaveLength(1)
+    expect(copies[0]!.args[0].input).toEqual({
+      Bucket: 'wos-assets',
+      Key: FINAL,
+      CopySource: `wos-assets/${STAGED}`,
+      AnnotationDirective: 'EXCLUDE',
+    })
+    const deletes = s3Mock.commandCalls(DeleteObjectCommand)
+    expect(deletes).toHaveLength(1)
+    expect(deletes[0]!.args[0].input).toEqual({ Bucket: 'wos-assets', Key: STAGED })
+    expect(s3Mock.commandCalls(PutObjectCommand)).toHaveLength(0)
+
+    expect(sent).toHaveLength(1)
+    const envelope = sent[0]![0]!
+    expect(envelope.meta).toEqual({
+      durationSeconds: 21.4,
+      s3Key: FINAL,
+      mime: 'video/mp4',
+      bytes: BYTES,
+    })
+    // the reference is a request detail: it reaches neither Kafka nor the archive
+    expect(envelope).not.toHaveProperty('attachment')
+    expect(eventPuts()).toHaveLength(1)
+    expect(eventPuts()[0]).toMatchObject({ pk: `EV#${EVENT_ID}`, s3Key: FINAL })
+  })
+
+  it('copies before it deletes, and deletes before the ledger row is written', async () => {
+    const order: string[] = []
+    s3Mock.on(CopyObjectCommand).callsFake(() => {
+      order.push('copy')
+      return {}
+    })
+    s3Mock.on(DeleteObjectCommand).callsFake(() => {
+      order.push('delete')
+      return {}
+    })
+    ddbMock.on(PutCommand).callsFake(() => {
+      order.push('ledger')
+      return {}
+    })
+    const { deps } = makeDeps()
+    await createProduceHandler(deps)(post(referenced()))
+    expect(order.slice(0, 3)).toEqual(['copy', 'delete', 'ledger'])
+  })
+
+  it('a retry after the move finds the file at its permanent key and makes no other S3 call', async () => {
+    s3Mock.on(HeadObjectCommand, { Bucket: 'wos-assets', Key: STAGED }).rejects(missing())
+    s3Mock.on(HeadObjectCommand, { Bucket: 'wos-assets', Key: FINAL }).resolves(stored)
+    const { deps, sent } = makeDeps()
+    const result = await createProduceHandler(deps)(post(referenced()))
+
+    expect(result.statusCode).toBe(202)
+    expect(s3Mock.calls()).toHaveLength(1)
+    expect(s3Mock.commandCalls(HeadObjectCommand)[0]!.args[0].input).toEqual({
+      Bucket: 'wos-assets',
+      Key: FINAL,
+    })
+    expect(sent[0]![0]!.meta).toMatchObject({ s3Key: FINAL, mime: 'video/mp4', bytes: BYTES })
+    expect(eventPuts()[0]).toMatchObject({ s3Key: FINAL })
+  })
+
+  it('keeps the file already at the permanent key when another one is staged', async () => {
+    // a link outlives the request that used it, so a file can be staged again
+    // after the first one was attached: a second upload, or a copy whose delete never ran
+    s3Mock
+      .on(HeadObjectCommand, { Bucket: 'wos-assets', Key: STAGED })
+      .resolves({ ContentLength: BYTES - 1, ContentType: 'video/mp4' })
+    s3Mock.on(HeadObjectCommand, { Bucket: 'wos-assets', Key: FINAL }).resolves(stored)
+    const { deps, sent } = makeDeps()
+    const result = await createProduceHandler(deps)(post(referenced()))
+
+    expect(result.statusCode).toBe(202)
+    expect(s3Mock.commandCalls(CopyObjectCommand)).toHaveLength(0)
+    expect(s3Mock.commandCalls(DeleteObjectCommand)).toHaveLength(0)
+    expect(sent[0]![0]!.meta).toMatchObject({ s3Key: FINAL, mime: 'video/mp4', bytes: BYTES })
+  })
+
+  it('409s with code upload_missing when the file is at neither key, before the ledger put', async () => {
+    s3Mock.on(HeadObjectCommand, { Bucket: 'wos-assets', Key: STAGED }).rejects(missing())
+    const { deps, sent } = makeDeps()
+    const result = await createProduceHandler(deps)(post(referenced()))
+
+    expect(result.statusCode).toBe(409)
+    expect(parseBody(result)).toEqual({
+      error: 'attachment upload not found — ask /v1/uploads for a new link and upload it again',
+      code: 'upload_missing',
+    })
+    expect(s3Mock.commandCalls(CopyObjectCommand)).toHaveLength(0)
+    expect(eventPuts()).toHaveLength(0)
+    expect(sent).toHaveLength(0)
+  })
+
+  it.each([
+    ['names another event', 'uploads/0197d2a6-aaaa-4bbb-8ccc-ddddeeeeffff/attachment.mp4'],
+    ['is outside uploads/', FINAL],
+    ['names an accepted attachment of another event', 'assets/0197d2a6-aaaa-4bbb-8ccc-ddddeeeeffff/attachment.jpg'],
+    ['has an extension outside the list', `uploads/${EVENT_ID}/attachment.exe`],
+    ['has no extension', `uploads/${EVENT_ID}/attachment.`],
+    ['has another file name', `uploads/${EVENT_ID}/video.mp4`],
+    ['climbs out of the event folder', `uploads/${EVENT_ID}/../${EVENT_ID}/attachment.mp4`],
+    ['nests a folder under the event', `uploads/${EVENT_ID}/attachment.mp4/attachment.mp4`],
+    ['spells the event id in another case', `uploads/${EVENT_ID.toUpperCase()}/attachment.mp4`],
+    ['is the Object prototype member name', `uploads/${EVENT_ID}/attachment.constructor`],
+  ])('400s an uploadKey that %s, with no S3 call', async (_label, uploadKey) => {
+    const { deps, sent } = makeDeps()
+    const result = await createProduceHandler(deps)(post(referenced(uploadKey)))
+
+    expect(result.statusCode).toBe(400)
+    expect(parseBody(result).error).toBe('attachment.uploadKey does not belong to this event')
+    expect(s3Mock.calls()).toHaveLength(0)
+    expect(eventPuts()).toHaveLength(0)
+    expect(sent).toHaveLength(0)
+  })
+
+  it.each([
+    ['a number', 7],
+    ['an empty string', ''],
+  ])('400s an uploadKey that is %s', async (_label, uploadKey) => {
+    const { deps } = makeDeps()
+    const result = await createProduceHandler(deps)(post(referenced(uploadKey)))
+    expect(result.statusCode).toBe(400)
+    expect(parseBody(result).error).toMatch(/^invalid envelope: attachment\.uploadKey/)
+    expect(s3Mock.calls()).toHaveLength(0)
+  })
+
+  it('400s a request that carries both a file part and a reference', async () => {
+    const { deps, sent } = makeDeps()
+    const body = multipartBody(boundary, [
+      { name: 'event', data: JSON.stringify({ ...video, attachment: { uploadKey: STAGED } }) },
+      { name: 'attachment', data: Buffer.alloc(64, 1), filename: 'v.mp4', contentType: 'video/mp4' },
+    ])
+    const result = await createProduceHandler(deps)(post(body))
+
+    expect(result.statusCode).toBe(400)
+    expect(parseBody(result).error).toBe(
+      'send the attachment as a file part or as attachment.uploadKey, not both',
+    )
+    expect(s3Mock.calls()).toHaveLength(0)
+    expect(eventPuts()).toHaveLength(0)
+    expect(sent).toHaveLength(0)
+  })
+
+  it('413s a staged file over the cap for its type and leaves it in place', async () => {
+    s3Mock
+      .on(HeadObjectCommand, { Bucket: 'wos-assets', Key: STAGED })
+      .resolves({ ContentLength: 250 * 1024 * 1024 + 1, ContentType: 'video/mp4' })
+    const { deps, sent } = makeDeps()
+    const result = await createProduceHandler(deps)(post(referenced()))
+
+    expect(result.statusCode).toBe(413)
+    expect(parseBody(result).error).toMatch(/^attachment is 250\.1 MB — the cap is 250 MB/)
+    expect(s3Mock.commandCalls(CopyObjectCommand)).toHaveLength(0)
+    expect(s3Mock.commandCalls(DeleteObjectCommand)).toHaveLength(0)
+    expect(eventPuts()).toHaveLength(0)
+    expect(sent).toHaveLength(0)
+  })
+
+  it('415s a staged file of a type outside the list', async () => {
+    s3Mock
+      .on(HeadObjectCommand, { Bucket: 'wos-assets', Key: STAGED })
+      .resolves({ ContentLength: 1000, ContentType: 'video/webm' })
+    const { deps, sent } = makeDeps()
+    const result = await createProduceHandler(deps)(post(referenced()))
+
+    expect(result.statusCode).toBe(415)
+    expect(parseBody(result).error).toMatch(/^content type video\/webm is not accepted/)
+    expect(s3Mock.commandCalls(CopyObjectCommand)).toHaveLength(0)
+    expect(sent).toHaveLength(0)
+  })
+
+  it('415s a staged file whose type does not match the extension of its key', async () => {
+    s3Mock
+      .on(HeadObjectCommand, { Bucket: 'wos-assets', Key: STAGED })
+      .resolves({ ContentLength: 1000, ContentType: 'image/jpeg' })
+    const { deps, sent } = makeDeps()
+    const result = await createProduceHandler(deps)(post(referenced()))
+
+    expect(result.statusCode).toBe(415)
+    expect(parseBody(result).error).toBe(
+      `uploaded file is image/jpeg, which does not match ${STAGED} — ask /v1/uploads for a new link and upload it again`,
+    )
+    expect(s3Mock.commandCalls(CopyObjectCommand)).toHaveLength(0)
+    expect(sent).toHaveLength(0)
+  })
+
+  it('applies the image cap to a staged photo', async () => {
+    const photoKey = `uploads/${EVENT_ID}/attachment.heic`
+    s3Mock
+      .on(HeadObjectCommand, { Bucket: 'wos-assets', Key: photoKey })
+      .resolves({ ContentLength: 50 * 1024 * 1024 + 1, ContentType: 'image/heic' })
+    const { deps } = makeDeps()
+    const result = await createProduceHandler(deps)(
+      post(referenced(photoKey, { ...video, type: 'photo' })),
+    )
+    expect(result.statusCode).toBe(413)
+    expect(parseBody(result).error).toMatch(/the cap is 50 MB/)
+  })
+
+  it('a second post of an accepted event echoes the original seq and produces nothing', async () => {
+    s3Mock.on(HeadObjectCommand, { Bucket: 'wos-assets', Key: STAGED }).rejects(missing())
+    s3Mock.on(HeadObjectCommand, { Bucket: 'wos-assets', Key: FINAL }).resolves(stored)
+    ddbMock.on(PutCommand).callsFake((input) => {
+      if ((input.Item?.pk as string)?.startsWith('EV#')) {
+        throw Object.assign(new Error('The conditional request failed'), {
+          name: 'ConditionalCheckFailedException',
+        })
+      }
+      return {}
+    })
+    ddbMock
+      .on(GetCommand, { TableName: 'wos-ledger', Key: { pk: `EV#${EVENT_ID}`, sk: 'META' } })
+      .resolves({ Item: { status: 'produced', seq: '01ARZ3NDEKTSV4RRFFQ69G5FAV' } })
+    const { deps, sent } = makeDeps()
+    const result = await createProduceHandler(deps)(post(referenced()))
+
+    expect(result.statusCode).toBe(202)
+    expect(parseBody(result)).toEqual({
+      eventId: EVENT_ID,
+      duplicate: true,
+      seq: '01ARZ3NDEKTSV4RRFFQ69G5FAV',
+    })
+    expect(s3Mock.commandCalls(CopyObjectCommand)).toHaveLength(0)
+    expect(sent).toHaveLength(0)
+  })
+
+  it('a second post still moves a file staged for an event the ledger already holds', async () => {
+    ddbMock.on(PutCommand).callsFake((input) => {
+      if ((input.Item?.pk as string)?.startsWith('EV#')) {
+        throw Object.assign(new Error('The conditional request failed'), {
+          name: 'ConditionalCheckFailedException',
+        })
+      }
+      return {}
+    })
+    ddbMock
+      .on(GetCommand, { TableName: 'wos-ledger', Key: { pk: `EV#${EVENT_ID}`, sk: 'META' } })
+      .resolves({ Item: { status: 'produced', seq: '01ARZ3NDEKTSV4RRFFQ69G5FAV' } })
+    const { deps, sent } = makeDeps()
+    const result = await createProduceHandler(deps)(post(referenced()))
+
+    expect(result.statusCode).toBe(202)
+    expect(parseBody(result)).toMatchObject({ duplicate: true, seq: '01ARZ3NDEKTSV4RRFFQ69G5FAV' })
+    expect(s3Mock.commandCalls(CopyObjectCommand)).toHaveLength(1)
+    expect(s3Mock.commandCalls(DeleteObjectCommand)).toHaveLength(1)
+    expect(sent).toHaveLength(0)
+  })
+
+  it('a retry of an event the ledger holds as unproduced sends it with the same attachment', async () => {
+    s3Mock.on(HeadObjectCommand, { Bucket: 'wos-assets', Key: STAGED }).rejects(missing())
+    s3Mock.on(HeadObjectCommand, { Bucket: 'wos-assets', Key: FINAL }).resolves(stored)
+    ddbMock.on(PutCommand).callsFake((input) => {
+      if ((input.Item?.pk as string)?.startsWith('EV#')) {
+        throw Object.assign(new Error('The conditional request failed'), {
+          name: 'ConditionalCheckFailedException',
+        })
+      }
+      return {}
+    })
+    ddbMock
+      .on(GetCommand, { TableName: 'wos-ledger', Key: { pk: `EV#${EVENT_ID}`, sk: 'META' } })
+      .resolves({
+        Item: {
+          status: 'received',
+          seq: '01ARZ3NDEKTSV4RRFFQ69G5FAV',
+          receivedAt: '2026-12-22T08:11:00.000Z',
+        },
+      })
+    const { deps, sent } = makeDeps()
+    const result = await createProduceHandler(deps)(post(referenced()))
+
+    expect(result.statusCode).toBe(202)
+    expect(sent).toHaveLength(1)
+    expect(sent[0]![0]!).toMatchObject({
+      seq: '01ARZ3NDEKTSV4RRFFQ69G5FAV',
+      receivedAt: '2026-12-22T08:11:00.000Z',
+      meta: { durationSeconds: 21.4, s3Key: FINAL, mime: 'video/mp4', bytes: BYTES },
+    })
+  })
+
+  it('still answers 202 when the staged copy cannot be deleted', async () => {
+    s3Mock.on(DeleteObjectCommand).rejects(new Error('AccessDenied'))
+    const { deps, sent } = makeDeps()
+    const result = await createProduceHandler(deps)(post(referenced()))
+
+    expect(result.statusCode).toBe(202)
+    expect(sent[0]![0]!.meta.s3Key).toBe(FINAL)
+  })
+
+  it('uses the permanent copy when another request moves the file between the check and the copy', async () => {
+    let finalChecks = 0
+    s3Mock.on(HeadObjectCommand, { Bucket: 'wos-assets', Key: FINAL }).callsFake(() => {
+      finalChecks += 1
+      if (finalChecks === 1) throw missing()
+      return stored
+    })
+    s3Mock.on(CopyObjectCommand).rejects(
+      new NoSuchKey({
+        message: 'The specified key does not exist.',
+        $metadata: { httpStatusCode: 404 },
+      }),
+    )
+    const { deps, sent } = makeDeps()
+    const result = await createProduceHandler(deps)(post(referenced()))
+
+    expect(result.statusCode).toBe(202)
+    expect(finalChecks).toBe(2)
+    expect(s3Mock.commandCalls(DeleteObjectCommand)).toHaveLength(0)
+    expect(sent[0]![0]!.meta).toMatchObject({ s3Key: FINAL, mime: 'video/mp4', bytes: BYTES })
+  })
+
+  it('409s when the staged file vanishes before the copy and no permanent copy exists', async () => {
+    s3Mock.on(CopyObjectCommand).rejects(
+      new NoSuchKey({
+        message: 'The specified key does not exist.',
+        $metadata: { httpStatusCode: 404 },
+      }),
+    )
+    const { deps, sent } = makeDeps()
+    const result = await createProduceHandler(deps)(post(referenced()))
+
+    expect(result.statusCode).toBe(409)
+    expect(parseBody(result).code).toBe('upload_missing')
+    expect(sent).toHaveLength(0)
+  })
+
+  it.each([
+    ['the check of the staged file', () => s3Mock.on(HeadObjectCommand, { Bucket: 'wos-assets', Key: STAGED })],
+    ['the copy', () => s3Mock.on(CopyObjectCommand)],
+  ])('500s when %s fails for another reason, with nothing in the ledger', async (_label, stub) => {
+    stub().rejects(Object.assign(new Error('Access Denied'), { name: 'AccessDenied' }))
+    const { deps, sent } = makeDeps()
+    const result = await createProduceHandler(deps)(post(referenced()))
+
+    expect(result.statusCode).toBe(500)
+    expect(parseBody(result).error).toMatch(/retry later/)
+    expect(eventPuts()).toHaveLength(0)
+    expect(sent).toHaveLength(0)
+  })
+
+  it('500s when the check of the permanent key fails for another reason, and copies nothing', async () => {
+    // S3 answers a HEAD it refuses with 403 and no error code
+    s3Mock
+      .on(HeadObjectCommand, { Bucket: 'wos-assets', Key: FINAL })
+      .rejects(Object.assign(new Error('UnknownError'), { name: 'Unknown' }))
+    const { deps, sent } = makeDeps()
+    const result = await createProduceHandler(deps)(post(referenced()))
+
+    expect(result.statusCode).toBe(500)
+    expect(s3Mock.commandCalls(CopyObjectCommand)).toHaveLength(0)
+    expect(eventPuts()).toHaveLength(0)
+    expect(sent).toHaveLength(0)
+  })
+
+  it('compares the key with the event id exactly as the event spells it', async () => {
+    const upper = EVENT_ID.toUpperCase()
+    const stagedUpper = `uploads/${upper}/attachment.mp4`
+    s3Mock.on(HeadObjectCommand, { Bucket: 'wos-assets', Key: stagedUpper }).resolves(stored)
+    const { deps, sent } = makeDeps()
+    const result = await createProduceHandler(deps)(
+      post(referenced(stagedUpper, { ...video, eventId: upper })),
+    )
+
+    expect(result.statusCode).toBe(202)
+    expect(sent[0]![0]!.meta.s3Key).toBe(`assets/${upper}/attachment.mp4`)
+  })
+
+  it('reads an object stored without a content type as application/octet-stream', async () => {
+    const dumpKey = `uploads/${EVENT_ID}/attachment.bin`
+    s3Mock.on(HeadObjectCommand, { Bucket: 'wos-assets', Key: dumpKey }).resolves({})
+    const { deps, sent } = makeDeps()
+    const result = await createProduceHandler(deps)(
+      post(referenced(dumpKey, { ...video, type: 'bluetooth' })),
+    )
+
+    expect(result.statusCode).toBe(202)
+    expect(sent[0]![0]!.meta).toMatchObject({
+      s3Key: `assets/${EVENT_ID}/attachment.bin`,
+      mime: 'application/octet-stream',
+      bytes: 0,
+    })
+  })
+
+  it('treats `attachment: null` as no attachment', async () => {
+    const { deps, sent } = makeDeps()
+    const body = multipartBody(boundary, [
+      { name: 'event', data: JSON.stringify({ ...video, attachment: null }) },
+    ])
+    const result = await createProduceHandler(deps)(post(body))
+
+    expect(result.statusCode).toBe(202)
+    expect(s3Mock.calls()).toHaveLength(0)
+    expect(sent[0]![0]!.meta).toEqual({ durationSeconds: 21.4 })
+  })
+
+  it('ignores an `attachment` member on a v0.1.0 payload', async () => {
+    const legacy = { ...JSON.parse(readFixture('legacy-note.json')), attachment: { uploadKey: STAGED } }
+    const { deps, sent } = makeDeps()
+    const body = multipartBody(boundary, [{ name: 'event', data: JSON.stringify(legacy) }])
+    const result = await createProduceHandler(deps)(post(body))
+
+    expect(result.statusCode).toBe(202)
+    expect(s3Mock.calls()).toHaveLength(0)
+    expect(sent[0]![0]!.meta.s3Key).toBeUndefined()
+  })
 })
 
 describe('batch mode (`events` part, PRD §3.1/§5.4)', () => {
@@ -333,6 +829,88 @@ describe('batch mode (`events` part, PRD §3.1/§5.4)', () => {
     const result = await handler(post(body))
     expect(result.statusCode).toBe(400)
     expect(parseBody(result).error).toMatch(/batch/i)
+  })
+
+  it('the refusal of a file part names file parts and the way to attach a file to an item', async () => {
+    const { deps } = makeDeps()
+    const handler = createProduceHandler(deps)
+    const body = multipartBody(boundary, [
+      { name: 'events', data: JSON.stringify([envelopeN(1)]) },
+      { name: 'attachment', data: Buffer.alloc(8), filename: 'x.jpg', contentType: 'image/jpeg' },
+    ])
+    const result = await handler(post(body))
+    expect(parseBody(result).error).toBe(
+      'batch `events` posts cannot carry file parts — upload through /v1/uploads and set attachment.uploadKey on the item',
+    )
+    expect(s3Mock.calls()).toHaveLength(0)
+  })
+
+  describe('items that reference an uploaded file', () => {
+    const videoId = envelopeN(2).eventId
+    const staged = `uploads/${videoId}/attachment.mov`
+    const final = `assets/${videoId}/attachment.mov`
+    const videoItem = {
+      ...envelopeN(2),
+      type: 'video',
+      streamSessionId: null,
+      attachment: { uploadKey: staged },
+    }
+
+    it('resolves the reference of an item and sends the batch in one Kafka call', async () => {
+      s3Mock.on(HeadObjectCommand).rejects(
+        new NotFound({ message: 'UnknownError', $metadata: { httpStatusCode: 404 } }),
+      )
+      s3Mock
+        .on(HeadObjectCommand, { Bucket: 'wos-assets', Key: staged })
+        .resolves({ ContentLength: 9_000_000, ContentType: 'video/quicktime' })
+      s3Mock.on(CopyObjectCommand).resolves({})
+      s3Mock.on(DeleteObjectCommand).resolves({})
+      const { deps, sent } = makeDeps()
+      const handler = createProduceHandler(deps)
+      const body = multipartBody(boundary, [
+        { name: 'events', data: JSON.stringify([envelopeN(1), videoItem]) },
+      ])
+      const result = await handler(post(body))
+
+      expect(result.statusCode).toBe(202)
+      expect(parseBody(result)).toEqual({ accepted: 2, duplicates: 0 })
+      expect(sent).toHaveLength(1)
+      expect(sent[0]!).toHaveLength(2)
+      expect(sent[0]![0]!.meta.s3Key).toBeUndefined()
+      expect(sent[0]![1]!.meta).toMatchObject({
+        s3Key: final,
+        mime: 'video/quicktime',
+        bytes: 9_000_000,
+      })
+      expect(sent[0]![1]!).not.toHaveProperty('attachment')
+      expect(s3Mock.commandCalls(CopyObjectCommand)).toHaveLength(1)
+      expect(s3Mock.commandCalls(CopyObjectCommand)[0]!.args[0].input).toMatchObject({
+        Key: final,
+        CopySource: `wos-assets/${staged}`,
+      })
+    })
+
+    it('refuses the whole batch with 409 when the file of one item is missing', async () => {
+      s3Mock.on(HeadObjectCommand).rejects(
+        new NotFound({ message: 'UnknownError', $metadata: { httpStatusCode: 404 } }),
+      )
+      const { deps, sent } = makeDeps()
+      const handler = createProduceHandler(deps)
+      const body = multipartBody(boundary, [
+        { name: 'events', data: JSON.stringify([envelopeN(1), videoItem, envelopeN(3)]) },
+      ])
+      const result = await handler(post(body))
+
+      expect(result.statusCode).toBe(409)
+      expect(parseBody(result).code).toBe('upload_missing')
+      expect(sent).toHaveLength(0)
+      // the item ahead of it is in the ledger and goes out when the batch is retried
+      const ledgered = ddbMock
+        .commandCalls(PutCommand)
+        .map((call) => call.args[0].input.Item?.pk)
+        .filter((pk) => typeof pk === 'string' && pk.startsWith('EV#'))
+      expect(ledgered).toEqual([`EV#${envelopeN(1).eventId}`])
+    })
   })
 })
 
