@@ -347,6 +347,7 @@ describe('log lines (docs/OBSERVABILITY.md)', () => {
     await handle(event)
     const replies = lines.filter((line) => line.msg === 'job processed').map((line) => line.replyEventId)
     expect(replies).toHaveLength(2)
+    expect(replies[0]).toEqual(expect.any(String))
     expect(replies[0]).toBe(replies[1])
   })
 
