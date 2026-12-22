@@ -3,11 +3,14 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it, vi } from 'vitest'
 import {
+  AudioSample,
+  AudioSampleSource,
   BufferSource,
   BufferTarget,
   Conversion,
   Input,
   MP4,
+  MovOutputFormat,
   Mp4OutputFormat,
   Output,
   QTFF,
@@ -46,6 +49,21 @@ async function withoutSound(bytes: Uint8Array): Promise<Uint8Array> {
     showWarnings: false,
   })
   await conversion.execute()
+  return new Uint8Array(output.target.buffer!)
+}
+
+/** One second of a voice note recorded as uncompressed PCM in a QuickTime file. */
+async function pcmVoiceNote(): Promise<Uint8Array> {
+  const output = new Output({ format: new MovOutputFormat(), target: new BufferTarget() })
+  const source = new AudioSampleSource({ codec: 'pcm-s16' })
+  output.addAudioTrack(source)
+  await output.start()
+  const sampleRate = 44_100
+  await source.add(
+    new AudioSample({ data: new Int16Array(sampleRate), format: 's16', numberOfChannels: 1, sampleRate, timestamp: 0 }),
+  )
+  source.close()
+  await output.finalize()
   return new Uint8Array(output.target.buffer!)
 }
 
@@ -115,6 +133,12 @@ describe('cleanMedia refuses what it cannot publish', () => {
     const refusal = cleanMedia(fixture('clip-hevc.mov'), 'video')
     await expect(refusal).rejects.toBeInstanceOf(MediaRejected)
     await expect(refusal).rejects.toThrow('cannot copy the video track (hvc1, cannot_copy)')
+  })
+
+  it('a voice note in a codec other than AAC, which not every browser plays', async () => {
+    const refusal = cleanMedia(await pcmVoiceNote(), 'audio')
+    await expect(refusal).rejects.toBeInstanceOf(MediaRejected)
+    await expect(refusal).rejects.toThrow('cannot copy the audio track (sowt, cannot_copy)')
   })
 
   it('an audio file asked for as video, and a silent video asked for as audio', async () => {
