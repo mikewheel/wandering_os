@@ -105,15 +105,9 @@ struct OutboxView: View {
         .task { await tripState.checkPastTrips(Set(events.compactMap(\.tripId))) }
     }
 
-    /// Everything except edits and deletions, which a deleted trip lists with its events.
-    private var captures: [Event] {
-        events.filter { !$0.type.isRevision || (trips.isDeleted($0.tripId) && $0.status != .sent) }
-    }
+    private var captures: [Event] { OutboxContents.captures(in: events, deletedTrips: trips.deletedTripIDs) }
 
-    /// Edits and deletions the server does not have yet. Delivered ones are done and not listed.
-    private var changes: [Event] {
-        events.filter { $0.type.isRevision && $0.status != .sent && !trips.isDeleted($0.tripId) }
-    }
+    private var changes: [Event] { OutboxContents.changes(in: events, deletedTrips: trips.deletedTripIDs) }
 
     private var changesSection: some View {
         Section("Edits and deletions") {
@@ -124,9 +118,7 @@ struct OutboxView: View {
         }
     }
 
-    private var pendingCount: Int {
-        events.filter { ($0.status == .pending || $0.status == .failed) && !trips.isDeleted($0.tripId) }.count
-    }
+    private var pendingCount: Int { OutboxContents.pendingCount(in: events, deletedTrips: trips.deletedTripIDs) }
 
     private var clearConfirmShown: Binding<Bool> {
         Binding(get: { pendingClear != nil }, set: { if !$0 { pendingClear = nil } })

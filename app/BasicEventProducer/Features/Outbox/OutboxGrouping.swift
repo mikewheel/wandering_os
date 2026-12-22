@@ -94,6 +94,32 @@ enum OutboxSectioning {
     }
 }
 
+/// Where the Outbox lists each event. A trip deleted on another device lists
+/// its unsent edits and deletions with its other events, and none of its
+/// events counts as pending.
+enum OutboxContents {
+    /// Every event except edits and deletions, which only a deleted trip's
+    /// section lists, while they are unsent.
+    static func captures(in events: [Event], deletedTrips: Set<UUID>) -> [Event] {
+        events.filter { !$0.type.isRevision || (isDeleted($0, deletedTrips) && $0.status != .sent) }
+    }
+
+    /// Edits and deletions the server does not have yet, for the "Edits and
+    /// deletions" section. Delivered ones are done and not listed.
+    static func changes(in events: [Event], deletedTrips: Set<UUID>) -> [Event] {
+        events.filter { $0.type.isRevision && $0.status != .sent && !isDeleted($0, deletedTrips) }
+    }
+
+    /// Pending and failed events, which "Send all" sends.
+    static func pendingCount(in events: [Event], deletedTrips: Set<UUID>) -> Int {
+        events.filter { ($0.status == .pending || $0.status == .failed) && !isDeleted($0, deletedTrips) }.count
+    }
+
+    private static func isDeleted(_ event: Event, _ deletedTrips: Set<UUID>) -> Bool {
+        event.tripId.map(deletedTrips.contains) ?? false
+    }
+}
+
 enum OutboxGrouping {
     /// Collapse contiguous `locationStream` fixes into session rows.
     ///
