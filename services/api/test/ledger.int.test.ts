@@ -10,6 +10,7 @@ import {
   envelopeSchema,
   hashToken,
   isHeld,
+  withheldReason,
   type Envelope,
 } from '@wos/shared'
 import { createProduceHandler } from '../src/produce.js'
@@ -364,7 +365,7 @@ describe.skipIf(!dockerUp)('produce ledger (DynamoDB Local)', () => {
       await end('t-still-active', 116, { createdAt: '2026-11-11T00:00:00.000Z' })
     })
 
-    it('accepts a trip the ledger has not seen, and a late trip_start leaves it inactive and hidden', async () => {
+    it('accepts a trip the ledger has not seen, and a late trip_start leaves it inactive and deleted', async () => {
       expect((await tripDelete('t-del-unseen', 117)).statusCode).toBe(202)
       expect(await state('t-del-unseen')).toEqual({
         pk: 'TRIP#t-del-unseen',
@@ -373,13 +374,21 @@ describe.skipIf(!dockerUp)('produce ledger (DynamoDB Local)', () => {
         visibility: 'hidden',
         deletedAt: '2026-12-01T00:00:00.000Z',
       })
-      expect((await start('t-del-unseen', 118, { createdAt: '2026-11-20T00:00:00.000Z' })).statusCode).toBe(202)
+      // sent with "Publish while live" off, so the produce function stores its hold too
+      const late = await start('t-del-unseen', 118, {
+        createdAt: '2026-11-20T00:00:00.000Z',
+        meta: { publishWhileLive: false },
+      })
+      expect(late.statusCode).toBe(202)
       expect(await active()).toBeUndefined()
-      expect(await state('t-del-unseen')).toMatchObject({
+      const after = await state('t-del-unseen')
+      expect(after).toMatchObject({
         name: 'Maine',
+        publishWhileLive: false,
         visibility: 'hidden',
         deletedAt: '2026-12-01T00:00:00.000Z',
       })
+      expect(withheldReason(after)).toBe('deleted')
     })
 
     it('still accepts and produces the events of a deleted trip', async () => {

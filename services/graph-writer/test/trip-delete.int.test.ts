@@ -396,7 +396,8 @@ describe.skipIf(!dockerUp && !external)('trip_delete in the graph', () => {
 
     const ask = s.event(40, 'note', 24 * 60 + 40, { text: '@bot what was that island?' })
     const late = [
-      s.events[0]!, // the trip_start, which the outbox held back
+      // the trip_start, which the outbox held back, sent with "Publish while live" off: no hold is stored
+      { ...s.events[0]!, meta: { publishWhileLive: false } },
       ...s.events.slice(4),
       s.stay,
       ask,
