@@ -2,10 +2,11 @@
 
 **Status: implemented (2026-07-06).** Shipped as designed, on the owner-only
 trips surface from [the publish plan](./PUBLISH_TRIGGER_PLAN.md), with the
-open decisions resolved: **hard 404** (no tombstone page — such a page leaks
-that the trip existed); **DELETE on a live trip hides the page only** — capture
-continues and no `trip_end` is emitted (takedown is a *web-visibility* verb,
-not a trip-lifecycle verb); **whole-trip granularity** (per-event hide stays
+open decisions resolved: **no tombstone page** (a hidden trip's files answer
+`403` like missing ones, since such a page leaks that the trip existed);
+**DELETE on a live trip hides the page only** — capture continues and no
+`trip_end` is emitted (takedown is a *web-visibility* verb, not a
+trip-lifecycle verb); **whole-trip granularity** (per-event hide stays
 backlog); **hidden trips stay archived and re-publishable** (no purge — hard
 erase remains the separate break-glass CLI sketched below, still unbuilt).
 MCP filters against the ledger overlay (the recommended option), never a
@@ -61,7 +62,7 @@ archive keeps the trip's events and originals.
    (owner-only, sets 'hidden')    ├────────────▶ every friend surface reads it:
                                   │
    web:  publisher/live-publisher REFUSE to (re)publish hidden  → delete
-         trips/<id>/* from blog bucket + CloudFront invalidation → 404
+         trips/<id>/* from blog bucket + CloudFront invalidation → 403
    MCP:  list_trips + trip tools exclude hidden (scrub layer)
    app:  Blog-tab "Unpublish" button (same page, zero Swift)
 
@@ -101,8 +102,8 @@ On hide, the trip's public bytes must actually leave the edge:
   `cloudfront:CreateInvalidation` on the distribution. Invalidate with the single
   wildcard path `/trips/<id>/*` (one path = free tier; per-object paths bill
   $0.005 each — see FinOps below).
-- After invalidation the URL is a hard `404`. (Open decision: 404 vs. a tombstone
-  `data.json` that renders "this trip was unpublished".)
+- After invalidation the trip's files answer `403`, as missing files do,
+  instead of a tombstone `data.json` that renders "this trip was unpublished".
 
 ## Step 3 — Publisher guard: don't resurrect it (~0.5 day, the critical bit)
 
@@ -227,9 +228,9 @@ product path. Do not fold destructive erase into the phone button; conflating
 
 ## Open decisions (resolved 2026-07-06 — see the Status header)
 
-1. **404 vs. tombstone page** — does a hidden trip's URL hard-404, or render
-   "this trip was unpublished"? (Lean: 404; a tombstone page leaks that the trip
-   existed.)
+1. **Missing vs. tombstone page** — does a hidden trip's URL fail like a missing
+   one, or render "this trip was unpublished"? (Lean: fail like a missing one; a
+   tombstone page leaks that the trip existed.)
 2. **Hiding a *live* trip** — does `DELETE` on an active trip also stop the live
    stream / emit `trip_end`, or just hide the page while capture continues?
 3. **Granularity** — whole-trip only for v1, or per-event hide (a friend asks to
