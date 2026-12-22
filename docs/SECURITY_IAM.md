@@ -122,7 +122,8 @@ just revoke-token --label ada                              # or --hash <prefix>
 |---|---|---|---|
 | `GET /v1/health` | yes | yes | yes |
 | Every other `/v1` route | no | no | yes |
-| MCP read tools | yes | yes | yes |
+| MCP's seven read tools and two resources | yes | yes | yes |
+| MCP `query_graph`, a read-only Cypher query | no | no | yes |
 | MCP links to images | yes | yes | yes |
 | MCP links to video and audio | no | no | yes |
 
@@ -157,7 +158,7 @@ Friends and anonymous visitors never receive:
 - coordinates inside a privacy zone
 - device metadata
 - the original video and audio files, which can carry GPS data. Trip pages play a copy of each voice note without its metadata
-- hidden trips, which look the same as trips that do not exist
+- hidden trips and trips held until they end, which look the same as trips that do not exist. MCP withholds a trip the ledger has no row for in the same way
 
 [DATA_MODEL.md](DATA_MODEL.md#privacy) shows where each rule is enforced.
 
@@ -168,7 +169,7 @@ Friends and anonymous visitors never receive:
 | Stolen phone | Revoke the token by label; access ends within five minutes | Until then the holder can post events, read the inbox, and read or change privacy zones, including where they are |
 | Leaked friend token | Read-only, filtered, revocable, and labelled in logs | None beyond the public tier, which has the same access |
 | Leaked Confluent key | Held in Secrets Manager and readable by few roles | The holder skips token checks: they can write events that every consumer trusts, and read retained ones. Kafka is reached over the public internet, so the key is its only protection. |
-| Hostile MCP client | Write clauses are rejected by a filter and by the database's read transaction. `LIMIT 200` is added, queries stop after 10 seconds, and results are filtered. | The client can read everything public, and use Lambda and AuraDB capacity within the WAF limit |
+| Hostile MCP client | Without the owner token the client gets no `query_graph`, so it sends no Cypher of its own. With it, write clauses are rejected by a filter and by the database's read transaction, `LIMIT 200` is added, and queries stop after 10 seconds. Results are filtered at every tier. | The client can read everything public, and use Lambda and AuraDB capacity within the WAF limit |
 | Replayed upload | TLS, and event ids are idempotent, so an exact replay changes nothing | A captured request contains the token, which can be used for new events until it is revoked |
 | Leaked upload link | A link writes one key under `uploads/` for one hour, and S3 refuses a body of another size or type. Files under `assets/` are outside its reach. The API attaches the staged file only when an event posted with the owner token names it, and keeps the first file it attached | Until the event is posted, the holder can replace the staged file with another of the same size and type |
 | Compromised repository | Deploys need a dispatch on `main`, and other branches and forks cannot assume the role | Someone who can push to `main` and run workflows controls the account |
