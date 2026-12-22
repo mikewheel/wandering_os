@@ -103,7 +103,7 @@ A `trip_delete` removes its whole trip ([services/shared](../shared/README.md#de
 
 The `:Trip` node goes last. A crash part way then leaves each remaining event attached to its trip, where the trip's tombstone hides it, and the redelivery removes the rest. An event without its trip would read as an untripped capture to the publishers and MCP.
 
-Every event of a deleted trip handled afterwards, edits, deletes and stays included, is marked graphed and returns `ignored`. The writer reads the trip's ledger row once per event of a trip, strongly consistent, and checks `deletedAt` before anything else. A stay arrives through the other trigger and can be stored while the trip is removed, which brings the `:Trip` node back. After its write commits, the stay reads the row again; on a tombstone it removes itself and the trip and returns `ignored`.
+Every event of a deleted trip handled afterwards, edits, deletes and stays included, is marked graphed and returns `ignored`. The writer reads the trip's ledger row once per event of a trip, strongly consistent, and checks `deletedAt` before anything else. A stay arrives through the other trigger and can be stored while the trip is removed, which brings the `:Trip` node back. After its write commits, the stay reads the row again; on a tombstone it removes itself and the trip and returns `ignored`. A stay that finds the tombstone on its first read runs the same removal, since an earlier delivery of it may have been stored and stopped before the removal finished.
 
 The trip's `EV#` and `REV#` rows and its counts stay in the ledger, and its events stay in the archive.
 
@@ -131,6 +131,7 @@ After a batch, the handler produces every record it handled to `wos.graphed.v1` 
 | During an edit or delete | Every step can be repeated, and the pointers are computed from the graph |
 | After a stay is stored, before its second read of the revisions | On redelivery the stay finds the `fixT` before the write and removes its own node |
 | Part way through removing a deleted trip | The tombstone is already recorded, so the trip's events are ignored meanwhile. The redelivery removes what is left |
+| After a stay of a deleted trip is stored, before its removal finishes | On redelivery the stay finds the tombstone on its first read and removes itself and the `:Trip` node it brought back |
 
 On AuraDB, [src/schema.ts](src/schema.ts) creates a uniqueness rule for events, trips and days when the Lambda starts. Overlapping runs then can't store a node twice, and lookups by id use an index. If the log says `uniqueness rule not created`, the graph already holds duplicates: clear it and replay.
 

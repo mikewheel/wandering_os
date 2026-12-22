@@ -489,6 +489,52 @@ describe.skipIf(!dockerUp && !external)('trip_delete in the graph', () => {
       expect(await deliver(stamp(s.stay), ports, racing)).toBe('ignored')
       expect(await traceOf(s)).toEqual(GONE)
     })
+
+    it('a stay whose second read failed after its commit is removed by the redelivery', async () => {
+      const s = tripOf(808_000)
+      const ports = h.makePorts()
+      for (const env of s.events) await deliver(stamp(env), ports)
+      const racing = afterRead(ports, 1, () => writeEnvelope(stamp(s.deletion), ports))
+      let reads = 0
+      const failing: WriterPorts = {
+        ...racing,
+        ledger: {
+          ...racing.ledger,
+          getTripState: async (tripId) => {
+            if ((reads += 1) === 2) throw new Error('throttled')
+            return racing.ledger.getTripState(tripId)
+          },
+        },
+      }
+      const stay = stamp(s.stay)
+      await expect(deliver(stay, ports, failing)).rejects.toThrow('throttled')
+      // the stay's transaction brought the :Trip node back, with the stay and its day
+      expect(await traceOf(s)).toEqual({ trip: [s.tripId], days: [`${s.tripId}#2026-08-10`], events: [s.stay.eventId] })
+
+      expect(await deliver(stay, ports)).toBe('ignored')
+      expect(await traceOf(s)).toEqual(GONE)
+    })
+
+    it('a crash between the removal of the stay and that of the trip is repaired by the redelivery', async () => {
+      const s = tripOf(809_000)
+      const ports = h.makePorts()
+      for (const env of s.events) await deliver(stamp(env), ports)
+      // the stay's transactions: 1 stores it, 2 removes it, 3 starts the trip's removal
+      const crashing: WriterPorts = {
+        ...afterRead(ports, 1, () => writeEnvelope(stamp(s.deletion), ports)),
+        graph: graphWith({
+          before: async (n) => {
+            if (n === 3) throw new Error('crash')
+          },
+        }),
+      }
+      const stay = stamp(s.stay)
+      await expect(deliver(stay, ports, crashing)).rejects.toThrow('crash')
+      expect(await traceOf(s)).toEqual({ ...GONE, trip: [s.tripId] })
+
+      expect(await deliver(stay, ports)).toBe('ignored')
+      expect(await traceOf(s)).toEqual(GONE)
+    })
   })
 
   describe('just replay', () => {

@@ -117,7 +117,8 @@ const seqOf = (env: Envelope): string => env.seq ?? ''
  *
  * A trip_delete removes its whole trip, and every event of a deleted trip that
  * arrives afterwards is ignored. A stay is checked against the trip's
- * tombstone again after it commits, for the same reason.
+ * tombstone again after it commits, for the same reason, and a stay of a
+ * deleted trip removes what an earlier delivery of it stored.
  */
 export async function writeEnvelope(original: Envelope, ports: WriterPorts): Promise<WriteOutcome> {
   if (await ports.ledger.hasGraphed(original.eventId)) {
@@ -126,7 +127,11 @@ export async function writeEnvelope(original: Envelope, ports: WriterPorts): Pro
 
   if (original.type === 'trip_delete') return deleteTrip(original, ports)
   const saved = original.tripId === null ? undefined : await ports.ledger.getTripState(original.tripId)
-  if (saved?.deletedAt !== undefined) return ignore(original, ports)
+  if (saved?.deletedAt !== undefined) {
+    return original.type === 'stay'
+      ? dropStayOfDeletedTrip(original, original.tripId!, ports)
+      : ignore(original, ports)
+  }
 
   if (isRevision(original)) {
     const { targetEventId } = revisionOf(original)!
@@ -347,7 +352,8 @@ async function deleteTrip(env: Envelope, ports: WriterPorts): Promise<WriteOutco
 /**
  * A stay stored while its trip was being deleted. Its transaction can bring
  * the `:Trip` node back, or keep the stay after the node is gone, so both are
- * removed.
+ * removed. Every later delivery of the stay runs this again, in case an
+ * earlier one stored the stay and stopped before the removal finished.
  */
 async function dropStayOfDeletedTrip(
   stay: Envelope,
