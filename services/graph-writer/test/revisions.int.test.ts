@@ -328,6 +328,34 @@ describe.skipIf(!dockerUp && !external)('edits and deletes in the graph', () => 
     expect(nonZero()).toEqual(counts)
   })
 
+  it('a replay into a kept graph leaves FIRST on the earliest event when a delete comes before it', async () => {
+    // Received out of capture order: the replay sends a later event first,
+    // which takes FIRST, and then a delete, which reads the trip's first event
+    // from the graph before that event is sent again.
+    const tripId = 'test-rev-replay-first'
+    const event = (n: number, type: Envelope['type'], minute: number, over: Partial<Envelope> = {}) =>
+      makeEnvelope({ eventId: eid(308_000 + n), type, tripId, createdAt: at(minute), text: null, ...over })
+    const start = event(0, 'trip_start', 0, { text: 'Maine' })
+    const early = event(1, 'note', 10, { text: 'early' })
+    const gone = event(2, 'note', 20, { text: 'gone' })
+    const late = event(3, 'note', 30, { text: 'late' })
+    const received = [late, early, del(308_009, tripId, gone.eventId), start, gone].map(stamp)
+    const ports = h.makePorts()
+    for (const env of received) await writeEnvelope(env, ports)
+    const before = await readTrip(h, tripId)
+    expect(before.first).toEqual([{ id: start.eventId }])
+
+    const state = await ports.ledger.getTripState(tripId)
+    ports.ledger.graphed.clear()
+    ports.ledger.counts.clear()
+    const kept = Object.entries(state!).filter(([key]) => !/^(first|last)(Event|Geo)/.test(key))
+    ports.ledger.trips.set(tripId, Object.fromEntries(kept) as unknown as TripState)
+    for (const env of received) await writeEnvelope(env, ports)
+
+    expect(await readTrip(h, tripId)).toEqual(before)
+    expect(await ports.ledger.getTripState(tripId)).toEqual(state)
+  })
+
   it('never turns an edit into a bot job or a node', async () => {
     const ports = h.makePorts()
     await writeEnvelope(stamp(edit(305_000, null, eid(305_001), '@bot hello')), ports)

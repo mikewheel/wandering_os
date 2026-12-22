@@ -215,6 +215,18 @@ async function recomputeTrip(run: RunFn, tripId: string): Promise<RecomputedTrip
   const last = await edgeOfTrip('DESC', false)
   const lastGeo = await edgeOfTrip('DESC', true)
   const first = await edgeOfTrip('ASC', false)
+  if (first) {
+    // A replay into a graph that still holds the trip can leave FIRST on an
+    // event sent before the trip's first one, which then no longer moves it.
+    await run(
+      `MATCH (t:Trip {tripId:$tripId})-[f:FIRST]->(e:Event) WHERE e.eventId <> $eventId DELETE f`,
+      { tripId, eventId: first.eventId },
+    )
+    await run(
+      `MATCH (t:Trip {tripId:$tripId}), (e:Event {eventId:$eventId}) MERGE (t)-[:FIRST]->(e)`,
+      { tripId, eventId: first.eventId },
+    )
+  }
   return {
     lastEventId: last?.eventId,
     lastEventT: last?.t,
