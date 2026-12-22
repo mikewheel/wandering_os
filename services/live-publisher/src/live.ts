@@ -79,7 +79,7 @@ export interface LivePublisherDeps {
   strays: StraySource
   markers: MarkerStore
   /**
-   * Drop a deleted event's files (photos, voice notes) from the CDN, which
+   * Drop a deleted event's files (photos, voice notes, videos) from the CDN, which
    * caches them for a year. The same reference must not start a second
    * invalidation.
    */
