@@ -347,6 +347,34 @@ final class PrivacyZoneEditorTests: XCTestCase {
         XCTAssertEqual(draft.zone.center, stored.center)
     }
 
+    func testNamesWithSpacesStayAsStoredUntilTheyAreEdited() {
+        // The server accepts names with spaces around them. Trimming a name
+        // the owner left alone would make every save a rename, which wins
+        // over a rename made elsewhere when the edit is merged.
+        let stored = PrivacyZone(id: "hotel", name: "Hotel ", lat: pin.lat, lon: pin.lon, radiusM: 400, kind: .lodging,
+                                 maskTo: .init(lat: north(pin.lat, 200), lon: pin.lon, name: " Station "))
+        var draft = ZoneDraft(editing: stored)
+        XCTAssertEqual(draft.zone, stored)
+        XCTAssertFalse(draft.hasChanges)
+
+        draft.kind = .home
+        var renamedElsewhere = stored
+        renamedElsewhere.name = "Ryokan"
+        renamedElsewhere.maskTo?.name = "North Station"
+        let merged = draft.zone.rebased(from: stored, onto: renamedElsewhere)
+        XCTAssertEqual(merged.name, "Ryokan")
+        XCTAssertEqual(merged.maskTo?.name, "North Station")
+        XCTAssertEqual(merged.kind, .home)
+
+        draft.name = " Inn  "
+        draft.decoyName = "Library "
+        XCTAssertEqual(draft.zone.name, "Inn")
+        XCTAssertEqual(draft.zone.maskTo?.name, "Library")
+
+        let blank = PrivacyZone(id: "blank", name: "   ", lat: pin.lat, lon: pin.lon, kind: .home)
+        XCTAssertEqual(ZoneDraft(editing: blank).issues(among: []), [.nameMissing])
+    }
+
     /// A ring of 744 points with 15-decimal coordinates and a closing point,
     /// like a boundary imported from a public source.
     private func importedZone() -> PrivacyZone {

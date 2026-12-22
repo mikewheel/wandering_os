@@ -208,12 +208,12 @@ struct ZoneDraft: Equatable {
     // MARK: Result
 
     /// The zone to save. Every part the edit left alone comes out exactly as
-    /// stored: a ring keeps its closing point and its decimals unless a point
-    /// or the pin moved. A ring edited here is written open, with `radiusM`
-    /// reaching its farthest point.
+    /// stored: a name keeps the spaces around it, and a ring keeps its closing
+    /// point and its decimals unless a point or the pin moved. A ring edited
+    /// here is written open, with `radiusM` reaching its farthest point.
     var zone: PrivacyZone {
         var result = original ?? PrivacyZone(id: id, name: "", lat: center.lat, lon: center.lon, kind: kind)
-        result.name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        result.name = Self.entered(name, stored: original?.name)
         result.kind = kind
 
         switch boundary {
@@ -239,13 +239,21 @@ struct ZoneDraft: Equatable {
         }
 
         if let decoy {
-            let trimmed = decoyName.trimmingCharacters(in: .whitespacesAndNewlines)
+            let label = Self.entered(decoyName, stored: original?.maskTo?.name)
             // The server refuses an empty name and accepts a missing one.
-            result.maskTo = .init(lat: decoy.lat, lon: decoy.lon, name: trimmed.isEmpty ? nil : trimmed)
+            result.maskTo = .init(lat: decoy.lat, lon: decoy.lon, name: label.isEmpty ? nil : label)
         } else {
             result.maskTo = nil
         }
         return result
+    }
+
+    /// The text without the white space around it, or the stored text when
+    /// the two differ only in that white space.
+    private static func entered(_ text: String, stored: String?) -> String {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let stored, stored.trimmingCharacters(in: .whitespacesAndNewlines) == trimmed else { return trimmed }
+        return stored
     }
 
     var hasChanges: Bool { original.map { zone != $0 } ?? true }
@@ -271,7 +279,7 @@ struct ZoneDraft: Equatable {
     func issues(among others: [PrivacyZone]) -> [ZoneIssue] {
         var found: [ZoneIssue] = []
         let result = zone
-        if result.name.isEmpty { found.append(.nameMissing) }
+        if result.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { found.append(.nameMissing) }
 
         // False while a shape has too few points to enclose anything.
         var hasArea = true
