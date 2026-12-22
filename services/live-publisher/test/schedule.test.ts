@@ -245,6 +245,22 @@ describe('a debounced change reaches the page on a tick', () => {
     expect(await world.markers.listPending()).toEqual([])
   })
 
+  it('rebuilds a page whose pendingSince is not a time, and the pages listed after it', async () => {
+    const world = fakeWorld({ store: [...seed(), ...seed(OTHER, 10)] })
+    const handler = createLivePublisherHandler(world.deps)
+    await skipOneNote(world, handler)
+    await skipOneNote(world, handler, OTHER, 13)
+    world.markers.rows.get(`TRIP#${TRIP}`)!.pendingSince = 'yesterday' // edited by hand
+    expect(await world.markers.listPending()).toEqual([{ tripId: TRIP }, { tripId: OTHER }])
+
+    world.clock.advanceSec(50)
+    await handler(FLUSH_PENDING_EVENT)
+
+    expect(eventIds(world)).toContain(eid(3))
+    expect(eventIds(world, OTHER)).toContain(eid(13))
+    expect(await world.markers.listPending()).toEqual([])
+  })
+
   it('a hidden trip that is pending produces no web writes on a tick, and its mark clears', async () => {
     const world = fakeWorld({ store: seed(), hidden: [TRIP] })
     const handler = createLivePublisherHandler(world.deps)

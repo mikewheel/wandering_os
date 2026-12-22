@@ -277,8 +277,10 @@ export function createLivePublisherHandler(deps: LivePublisherDeps) {
       // The claim lasts as long as the page has been pending, within the two
       // bounds, so the wait doubles with each failed attempt. It also lasts
       // as long as this invocation can still run, so the next tick leaves a
-      // rebuild in progress alone.
-      const pendingMs = nowMs - Date.parse(marker.pendingSince)
+      // rebuild in progress alone. A `pendingSince` that is not a time, which
+      // only a hand edit of the row can write, counts as now.
+      const since = Date.parse(marker.pendingSince)
+      const pendingMs = Number.isNaN(since) ? 0 : nowMs - since
       const waitMs = Math.max(
         Math.min(Math.max(pendingMs, MIN_RETRY_MS), MAX_RETRY_MS),
         context?.getRemainingTimeInMillis() ?? 0,
