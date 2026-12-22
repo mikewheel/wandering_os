@@ -485,10 +485,12 @@ Pull from the graph (AuraDB by default, D-3; S3+ledger fallback so publishing ne
   "route":  {"type":"LineString","coordinates":[[lon,lat],…]},
   "stays":  [{"coords":[lon,lat],"start","end","durationMin"}],
   "events": [{"id","type":"photo","t","text","coords":[lon,lat],
-              "asset":{"src","thumb","w","h"},"replyTo":null}, …] }
+              "asset":{"src","thumb","w","h"},"replyTo":null}, …,
+             {"id","type":"audio","t","text","coords":[lon,lat],"asset":null,"replyTo":null,
+              "media":{"kind":"audio","src","durationSec"},"transcript"}] }
 ```
 
-`asset.src` and `asset.thumb` are paths relative to the trip's directory (`assets/<eventId>.jpg`). The viewer resolves them against that directory as it fetches `data.json` (`web/src/lib/media.ts`), so a photo loads at `/trips/<id>/` and at `/?trip=trips/<id>`.
+`asset.src`, `asset.thumb` and `media.src` are paths relative to the trip's directory (`assets/<eventId>.jpg`, `assets/<eventId>.m4a`). The viewer resolves them against that directory as it fetches `data.json` (`web/src/lib/media.ts`), so a photo or a recording loads at `/trips/<id>/` and at `/?trip=trips/<id>`. For a video, `media` is `{"kind":"video","src","durationSec","w","h"}` (`w` and `h` are the display size) and `asset` is the poster.
 
 `events` = content events (note/photo/audio/workout/bot_reply/markers, where markers now include `trip_pause`/`trip_resume`); raw Geo ticks, sensor, bluetooth excluded; every content event gets coords from itself or its `AT` Geo. **`llm_exchange` is deliberately excluded** (decision, JULY4 report S7): notes to the on-device LLM are internal deliberation, owner-context only — adding a type to the whitelist retroactively exposes it on every republish, so treat additions as privacy decisions.
 
@@ -566,7 +568,7 @@ Timeline (redesigned 2026-07, owner-approved): a **dot rail** — one SVG circle
 
 **Cadence.** Trip half: on every publish, both cadences. Strays half: debounced live-publisher regeneration on untripped arrivals; a stray inside the window is marked pending and published by the one-minute schedule (§9.3). Backfill/repair: `just publish --atlas` force-rebuilds the whole file (all trips from graph/archive + all strays) — needed exactly once for data published before the atlas existed. Deploy ordering is not load-bearing: if a live stray beats that backfill, creating the atlas from nothing seeds its trips half from `trips/index.json` (bbox/route null — each trip's next publish self-heals its entry), so a fresh atlas can never shadow already-published trips behind an empty homepage. `atlas/data.json` rides the existing CloudFront `*/data.json` 30 s behavior and the viewer polls it every 30 s while any trip is live (§9.3 pattern), so a live trip's head wiggles on the homepage too.
 
-**Viewer.** The SPA shell branches on config: atlas mode (no trip selector) vs trip mode — zero infra change ('/' already serves the shell; `/trips/<id>/` deep links and `?trip=` behave exactly as before, and `DEFAULT_TRIP` survives as the `?trip=` sanitize fallback). Map: per-trip route hues (golden-angle rotation), hover/click highlights a route and raises a trip card that links through to `/trips/<id>/`; strays are type-colored dots with a text/thumb/timestamp popup; a stray voice note or video shows its player in the popup in place of the thumb, and under its row in the list, where it loads nothing until played. Side panel (collapses under the 900 px breakpoint): trips newest-first + a temporal "Stray captures" list that includes the location-less ones. The committed fixture atlas (`web/public/fixtures/atlas/`) backs local dev and the Playwright homepage spec.
+**Viewer.** The SPA shell branches on config: atlas mode (no trip selector) vs trip mode — zero infra change ('/' already serves the shell; `/trips/<id>/` deep links and `?trip=` behave exactly as before, and `DEFAULT_TRIP` survives as the `?trip=` sanitize fallback). Map: per-trip route hues (golden-angle rotation), hover/click highlights a route and raises a trip card that links through to `/trips/<id>/`; strays are type-colored dots with a text/thumb/timestamp popup; a stray with `media` (§9.2; `src` is relative to `atlas/`, as `thumb` is) shows its player in the popup in place of the thumb, and under its row in the list, where it loads nothing until played. Side panel (collapses under the 900 px breakpoint): trips newest-first + a temporal "Stray captures" list that includes the location-less ones. The committed fixture atlas (`web/public/fixtures/atlas/`) backs local dev and the Playwright homepage spec.
 
 ---
 
