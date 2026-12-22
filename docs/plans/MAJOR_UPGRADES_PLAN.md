@@ -112,13 +112,16 @@ After a downgrade, Managed Flink restores state only from a snapshot taken with 
    aws kinesisanalyticsv2 start-application --application-name wos-stream-intelligence --region us-east-1 \
      --run-configuration '{"FlinkRunConfiguration":{"AllowNonRestoredState":true},"ApplicationRestoreConfiguration":{"ApplicationRestoreType":"RESTORE_FROM_CUSTOM_SNAPSHOT","SnapshotName":"<recorded name>"}}'
    ```
-   The job then reads again every event since that snapshot. Stay ids repeat, and the consumers of `wos.derived.v1` accept repeats. To start without state instead:
+   The job then reads again every event since that snapshot that `wos.events.v1` still holds, and so rebuilds the state of trips in progress. Stay ids repeat, and the consumers of `wos.derived.v1` accept repeats. To start without state instead:
    ```bash
    aws kinesisanalyticsv2 start-application --application-name wos-stream-intelligence --region us-east-1 \
      --run-configuration '{"FlinkRunConfiguration":{"AllowNonRestoredState":true},"ApplicationRestoreConfiguration":{"ApplicationRestoreType":"SKIP_RESTORE_FROM_SNAPSHOT"}}'
    ```
    Either way, `just live-down` afterwards writes a 1.20 snapshot for `live-up` and the switch to start from.
-4. A start without state loses the open stays and per-trip totals of trips in progress. The job resumes from its committed Kafka offsets, and `just replay` rebuilds both.
+4. With a trip in progress, start from the recorded snapshot. A start without state resumes from the committed Kafka offsets and leaves that trip without state for the rest of the trip:
+   - Its live statistics count distance from the restart.
+   - A stay open across the restart loses its start. It comes out shorter and under another id, or not at all if the rest lasts under 10 minutes.
+   - `just replay` cannot restore the state, because replayed events have state of their own in the job. A replay after the trip adds the full stay to the graph next to the shorter one.
 
 `RollbackApplication` undoes only the latest update of the application, and the switch makes two, so it does not apply.
 
