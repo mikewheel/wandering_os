@@ -125,6 +125,8 @@ flink/gradlew -p flink test         # no Docker or AWS needed
 flink/gradlew -p flink shadowJar    # flink/build/libs/wos-stream-intelligence-all.jar
 ```
 
+[flink-ci.yml](../.github/workflows/flink-ci.yml) runs both, as `./gradlew test shadowJar`, for pull requests and pushes to `main` that touch `flink/`.
+
 The job builds against Flink 2.3.0 for Java 17, the versions the Managed Flink runtime `FLINK-2_3` runs. Gradle downloads JDK 17 if it is missing. The tests run an embedded Flink cluster with in-memory sources in place of Kafka.
 
 | Test | Covers |

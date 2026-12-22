@@ -160,7 +160,7 @@ npm test --workspaces --if-present -- --coverage
 |---|---|
 | [backend-ci.yml](../.github/workflows/backend-ci.yml) | Type check, all workspace tests with coverage, `cdk synth`. Docker and exiftool are available. |
 | [web-ci.yml](../.github/workflows/web-ci.yml) | Unit tests, build, Playwright |
-| [flink-ci.yml](../.github/workflows/flink-ci.yml) | Flink tests |
+| [flink-ci.yml](../.github/workflows/flink-ci.yml) | Flink tests and the JAR build, `./gradlew test shadowJar` |
 | [app-ci.yml](../.github/workflows/app-ci.yml) | Simulator build and unit tests, on pull requests |
 
 The [smoke test](DELIVERY.md#smoke-test) is the only test that runs against the deployed system.

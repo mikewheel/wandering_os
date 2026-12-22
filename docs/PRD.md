@@ -750,7 +750,7 @@ Bootstrap once: deploy `WosCiStack` (GitHub OIDC provider + a deploy role trust-
 | `backend-deploy.yml` | `workflow_dispatch` (manual, dispatched against `main`) | OIDC assume → preserve stored Confluent bootstrap → `cdk deploy --all --require-approval never` → post-deploy smoke (§15) |
 | `web-ci.yml` | PR + push `main` (`web/**`, `package.json`, `package-lock.json`) | vitest + Playwright vs fixtures, build |
 | `web-deploy.yml` | `workflow_dispatch` (manual) | build → `aws s3 sync` → CloudFront invalidation |
-| `flink-ci.yml` | PR + push `main` (`flink/**`) | `gradle test` (MiniCluster) |
+| `flink-ci.yml` | PR + push `main` (`flink/**`) | `gradle test shadowJar` (MiniCluster tests, then the JAR `flink-deploy.yml` ships) |
 | `flink-deploy.yml` | `workflow_dispatch` (manual) | `gradle shadowJar` → upload to artifacts bucket (MSF picks up on next `live-up`) |
 | `app-ci.yml` | PR + push `main` (`app/**`) | `xcodebuild build + test` on `macos-latest` — CI only, no signing; device deploys are local via `tools/flash.sh` |
 

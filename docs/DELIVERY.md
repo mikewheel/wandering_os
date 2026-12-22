@@ -12,7 +12,7 @@ Each workflow runs when a change touches its paths or its own file, and can also
 |---|---|---|---|
 | [app-ci.yml](../.github/workflows/app-ci.yml) | `app/**` | pull requests | Simulator build and unit tests on macOS |
 | [backend-ci.yml](../.github/workflows/backend-ci.yml) | `services/**`, `infra/**`, `tools/**`, `package.json`, `package-lock.json` | pull requests, `main` | Type check, all workspace tests with coverage thresholds, `cdk synth` |
-| [flink-ci.yml](../.github/workflows/flink-ci.yml) | `flink/**` | pull requests, `main` | Gradle tests on Java 17 |
+| [flink-ci.yml](../.github/workflows/flink-ci.yml) | `flink/**` | pull requests, `main` | Gradle tests and the JAR build on Java 17 |
 | [web-ci.yml](../.github/workflows/web-ci.yml) | `web/**`, `package.json`, `package-lock.json` | pull requests, `main` | Unit tests, build, Playwright |
 
 A new push to a pull request cancels the run in progress. Runs on `main` always finish.

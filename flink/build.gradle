@@ -77,7 +77,7 @@ tasks.named('test') {
 }
 
 tasks.named('shadowJar') {
-    // .github/workflows/flink.yml uploads flink/build/libs/wos-stream-intelligence-all.jar.
+    // flink-ci.yml builds and flink-deploy.yml uploads flink/build/libs/wos-stream-intelligence-all.jar.
     archiveBaseName = 'wos-stream-intelligence'
     archiveVersion = ''
     archiveClassifier = 'all'
