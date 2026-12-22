@@ -101,6 +101,10 @@ Invocations for different partitions can run at the same time, so the marker kee
 
 Photos that are already in the blog bucket are skipped, so a rebuild costs little. A skipped batch costs one ledger write. To cut cost further, raise `WOS_DEBOUNCE_SEC` to 300; scheduled rebuilds wait for the same window.
 
+### Logs
+
+A Kafka batch logs a `batch` line with the event ids and offset spans of its records before anything is loaded. The lines of each rebuild follow, listed in [OBSERVABILITY.md](../../docs/OBSERVABILITY.md#a-trip-page-is-out-of-date).
+
 ## Configuration
 
 Set in [infra/lib/web-stack.ts](../../infra/lib/web-stack.ts).
@@ -128,6 +132,7 @@ npm test --workspace services/live-publisher
 | Test | Covers |
 |---|---|
 | [test/duplicate.test.ts](test/duplicate.test.ts) | Redelivered batches |
+| [test/logs.test.ts](test/logs.test.ts) | The `batch` line |
 | [test/schedule.test.ts](test/schedule.test.ts) | Ticks: duplicates, a tick and a batch on one page, failed rebuilds, unknown events |
 | [test/debounce.test.ts](test/debounce.test.ts) | The timing rules and the pending mark |
 | [test/conflict.test.ts](test/conflict.test.ts) | A marker that changes while its page is rebuilt |

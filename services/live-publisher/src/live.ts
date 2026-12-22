@@ -1,4 +1,5 @@
 import {
+  batchFields,
   createLogger,
   decodeKafkaEvent,
   envelopeSchema,
@@ -318,6 +319,7 @@ export function createLivePublisherHandler(deps: LivePublisherDeps) {
       throw new Error(`neither a Kafka batch nor a flush tick (${shapeOf(event)})`)
     }
     const records = decodeKafkaEvent(event)
+    log.info('batch', batchFields(records))
     const touched = new Map<string, TouchedTrip>()
     const atlas = { touched: false, revised: false, deleted: [] as string[] }
     const touch = (tripId: string): TouchedTrip => {
