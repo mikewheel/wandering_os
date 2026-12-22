@@ -346,6 +346,19 @@ describe('WosApiStack (PRD §5.4/§5.6)', () => {
     expect([statements[0]!.Resource].flat()).toHaveLength(1)
   })
 
+  it('uploads λ logs to its own month-long log group and carries the FinOps tags', () => {
+    const uploads = assetsFn(false)!
+    const logGroupId = uploads.Properties.LoggingConfig.LogGroup.Ref as string
+    expect(logGroupId).toMatch(/^UploadsLogs/)
+    const logGroup = templates.api!.findResources('AWS::Logs::LogGroup')[logGroupId]
+    expect(logGroup?.Properties.RetentionInDays).toBe(30)
+
+    const tags = Object.fromEntries(
+      (uploads.Properties.Tags as { Key: string; Value: string }[]).map((tag) => [tag.Key, tag.Value]),
+    )
+    expect(tags).toMatchObject({ project: 'wandering-os', stack: 'WosApiStack', env: 'prod' })
+  })
+
   it('trips λ crosses into WosWebStack: publisher name, blog bucket, distribution', () => {
     const fns = templates.api!.findResources('AWS::Lambda::Function')
     const trips = Object.values(fns).find(
