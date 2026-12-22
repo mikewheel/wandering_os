@@ -100,11 +100,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Uploads")
                 } footer: {
-                    if settings.photoUploadOriginal {
-                        Text("⚠︎ Original photos may exceed the server's 4 MB attachment cap and fail to send. Optimized re-encodes to a 2048 px JPEG (~1–2 MB). Attachments over 2 MB wait for Wi-Fi when the toggle is on.")
-                    } else {
-                        Text("Optimized re-encodes photos to a 2048 px JPEG (~1–2 MB). Attachments over 2 MB wait for Wi-Fi when the toggle is on.")
-                    }
+                    Text("Optimized re-encodes photos to a 2048 px JPEG (~1–2 MB). Original sends them as taken, up to 50 MB. Attachments over 2 MB wait for Wi-Fi when the toggle is on.")
                 }
 
                 Section {

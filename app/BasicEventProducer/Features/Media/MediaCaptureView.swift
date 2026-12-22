@@ -74,10 +74,10 @@ struct MediaCaptureView: View {
 
             if settings.photoUploadOriginal, pendingImage != nil {
                 Section {
-                    Label("Uploading at original quality — the server rejects attachments over 4 MB. Switch to Optimized in Settings if the send fails.",
-                          systemImage: "exclamationmark.triangle")
+                    Label("Original quality: the photo is sent as taken, up to 50 MB.",
+                          systemImage: "info.circle")
                         .font(.caption)
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(.secondary)
                 }
             }
         }
