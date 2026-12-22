@@ -178,7 +178,8 @@ export async function writeEnvelope(original: Envelope, ports: WriterPorts): Pro
 
   const isStay = env.type === 'stay'
   if (isStay && (await liesOverDeletedFix(env, ports))) return dropStay(env, ports)
-  if (revision && isMove(revision) && canMove(env.type)) {
+  const moves = revision !== undefined && isMove(revision) && canMove(env.type)
+  if (moves) {
     // An older EV# row learns from the event as captured whether it had
     // coordinates, before the node takes the place the edit set.
     if (revision.place !== undefined) {
@@ -205,7 +206,8 @@ export async function writeEnvelope(original: Envelope, ports: WriterPorts): Pro
   }
 
   const tripId = env.tripId
-  const state: TripState = saved ?? { tripId }
+  // A move has just recomputed the trip's pointers from the graph.
+  const state: TripState = (moves ? await ports.ledger.getTripState(tripId) : saved) ?? { tripId }
   const day = localDayOf(env.createdAt, env.tzOffsetMin, state.tz)
   const fastPath =
     state.lastEventT === undefined ||

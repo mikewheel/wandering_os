@@ -328,6 +328,35 @@ describe.skipIf(!dockerUp && !external)('edits and deletes in the graph', () => 
     expect(await ports.ledger.getTripState(tripId)).toEqual(state)
   })
 
+  it.each([
+    ['to the end of the trip', 40, 309_100],
+    ['between two fixes', 20, 309_200],
+  ])('a moved event sent again after `just replay --reset` cleared the pointers changes nothing: %s', async (_, minute, idBase) => {
+    // The move recomputes the pointers from the graph, and the write that
+    // follows links the event from those.
+    const tripId = `test-move-reset-${idBase}`
+    const event = (n: number, type: Envelope['type'], m: number, over: Partial<Envelope> = {}) =>
+      makeEnvelope({ eventId: eid(idBase + n), type, tripId, createdAt: at(m), text: null, ...over })
+    const received = [
+      event(0, 'trip_start', 0, { text: 'Maine' }),
+      event(1, 'location', 5, { meta: { lat: 44.3, lon: -68.2 } }),
+      event(2, 'note', 10, { text: 'moved' }),
+      event(3, 'location', 30, { meta: { lat: 44.31, lon: -68.21 } }),
+    ].map(stamp)
+    const ports = h.makePorts()
+    for (const env of received) await writeEnvelope(env, ports)
+    const place = { lat: 44.32, lon: -68.22 }
+    await writeEnvelope(stamp(move(idBase + 10, tripId, eid(idBase + 2), { minute, place })), ports)
+    const before = await readTrip(h, tripId)
+    const state = await ports.ledger.getTripState(tripId)
+    expect(before.first).toEqual([{ id: eid(idBase) }])
+
+    await resetForReplay(ports, tripId)
+    await writeEnvelope(received[2]!, ports)
+    expect(await readTrip(h, tripId)).toEqual(before)
+    expect(await ports.ledger.getTripState(tripId)).toEqual(state)
+  })
+
   it('a move interrupted after the graph write is repaired on redelivery', async () => {
     const build = async (idBase: number, tripId: string, via?: (ports: WriterPorts) => WriterPorts) => {
       const s = scenario(idBase, tripId)
