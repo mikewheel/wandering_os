@@ -33,6 +33,9 @@ struct TripRecord: Codable, Equatable, Identifiable {
 final class TripManager {
     private(set) var activeTrip: TripRecord?
     private(set) var pastTrips: [TripRecord]
+    /// Trips the server reported deleted (`TripStateService`), including
+    /// trips that only this phone's events name.
+    private(set) var deletedTripIDs: Set<UUID>
 
     @ObservationIgnored private let defaults: UserDefaults
 
@@ -40,6 +43,7 @@ final class TripManager {
         self.defaults = defaults
         self.activeTrip = Self.decode(TripRecord.self, from: defaults, key: Key.active)
         self.pastTrips = Self.decode([TripRecord].self, from: defaults, key: Key.past) ?? []
+        self.deletedTripIDs = Self.decode(Set<UUID>.self, from: defaults, key: Key.deleted) ?? []
     }
 
     var hasActiveTrip: Bool { activeTrip != nil }
@@ -106,6 +110,25 @@ final class TripManager {
         persist()
     }
 
+    /// Whether the server reported the trip deleted. Its events stay on this
+    /// phone and are not sent.
+    func isDeleted(_ tripId: UUID?) -> Bool {
+        tripId.map(deletedTripIDs.contains) ?? false
+    }
+
+    /// Records that the trip was deleted on another device. The active trip
+    /// ends here, without the `trip_end` that an end on this phone sends, and
+    /// is returned; any other trip is only marked.
+    @discardableResult
+    func markDeleted(_ tripId: UUID, at date: Date = Date()) -> TripRecord? {
+        deletedTripIDs.insert(tripId)
+        guard activeTrip?.id == tripId else {
+            persist()
+            return nil
+        }
+        return endTrip(at: date)
+    }
+
     // MARK: Lookup and renaming
 
     /// Rename an active or past trip. Blank names are ignored.
@@ -120,12 +143,13 @@ final class TripManager {
     }
 
     /// The trip a moment belongs to: the active trip from its start onwards,
-    /// else the latest past trip whose start and end enclose it.
+    /// else the latest past trip whose start and end enclose it. A deleted
+    /// trip takes no new events.
     func trip(on date: Date) -> TripRecord? {
         if let activeTrip, date >= activeTrip.startedAt { return activeTrip }
         return pastTrips
             .filter { trip in
-                guard let endedAt = trip.endedAt else { return false }
+                guard let endedAt = trip.endedAt, !deletedTripIDs.contains(trip.id) else { return false }
                 return trip.startedAt <= date && date <= endedAt
             }
             .max { $0.startedAt < $1.startedAt }
@@ -151,6 +175,7 @@ final class TripManager {
     private func persist() {
         Self.encode(activeTrip, to: defaults, key: Key.active)
         Self.encode(pastTrips, to: defaults, key: Key.past)
+        Self.encode(deletedTripIDs.isEmpty ? nil : deletedTripIDs, to: defaults, key: Key.deleted)
     }
 
     private static func decode<T: Decodable>(_ type: T.Type, from defaults: UserDefaults, key: String) -> T? {
@@ -169,5 +194,6 @@ final class TripManager {
     private enum Key {
         static let active = "trips.active"
         static let past = "trips.past"
+        static let deleted = "trips.deleted"
     }
 }

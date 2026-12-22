@@ -121,24 +121,47 @@ final class TripStateClientTests: XCTestCase {
 }
 
 /// What the app does with the server's answer about a trip: a released hold
-/// opens the trip's page in the Blog tab, and anything else leaves the trip
-/// as it was.
+/// opens the trip's page in the Blog tab, a deleted trip stops recording on the
+/// phone, and anything else leaves the trip as it was.
 @MainActor
 final class TripStateServiceTests: XCTestCase {
     private var fixture: StoreFixture!
     private var server: FakeTripServer!
+    private var tracking: FakeTripTracking!
+    private var producer: EventProducer!
+    /// Event types of every request the producer sent.
+    private var sentTypes: [String] = []
+    private let now = Date(timeIntervalSince1970: 5_000)
     private let blog = URL(string: "https://blog.example.com")!
     private let releasedAt = Date(timeIntervalSince1970: 1_797_848_130)
 
     private var trips: TripManager { fixture.trips }
+    private var store: EventStore { fixture.store }
 
     override func setUp() async throws {
         fixture = try StoreFixture()
+        fixture.settings.produceURLString = "https://api.example.test/v1/produce"
+        fixture.settings.attachDeviceContext = false
         server = FakeTripServer()
+        tracking = FakeTripTracking()
+        producer = EventProducer(settings: fixture.settings, store: fixture.store,
+                                 network: { NetworkStatus(isOnline: true, isExpensive: false) },
+                                 transport: { [unowned self] _, body, _ in
+                                     sentTypes += Self.types(in: body)
+                                     return (Data("{}".utf8), HTTPURLResponse.stub(202))
+                                 })
+        tracking.producer = producer
     }
 
     private func makeService() -> TripStateService {
-        TripStateService(trips: trips, client: server)
+        TripStateService(trips: trips, client: server, tracking: tracking, producer: producer,
+                         defaults: fixture.defaults, now: { [unowned self] in now })
+    }
+
+    /// The `type` of each envelope in a produce body.
+    private static func types(in body: Data) -> [String] {
+        let text = String(decoding: body, as: UTF8.self)
+        return text.matches(of: #/"type":"([a-z_]+)"/#).map { String($0.output.1) }
     }
 
     private func heldTrip() -> TripRecord {
@@ -243,11 +266,101 @@ final class TripStateServiceTests: XCTestCase {
         assertHeld(trip)
     }
 
-    func testNothingIsAskedWithoutAHeldTrip() async {
-        await makeService().checkActiveTrip()
-        trips.startTrip(named: "Osaka", publishWhileLive: true)
+    func testAFailureOrAnUnknownTripLeavesTheActiveTripRecording() async {
+        let trip = trips.startTrip(named: "Osaka", publishWhileLive: true)
+        tracking.isStreaming = true
+        let answers: [Result<TripServerState, Error>] = [
+            .success(.unknown),
+            .failure(URLError(.notConnectedToInternet)),
+            .failure(TripStateError.http(401, "missing or invalid bearer token")),
+            .failure(TripStateError.http(500, "internal error")),
+            .success(found(withheld: nil, holdReleasedAt: nil, of: trip)),
+        ]
+        let service = makeService()
+        for answer in answers {
+            server.answers[trip.id] = answer
+            await service.checkActiveTrip()
+            XCTAssertEqual(trips.activeTrip?.id, trip.id)
+            XCTAssertFalse(trips.isDeleted(trip.id))
+        }
+        XCTAssertEqual(server.asked.count, answers.count, "a trip that publishes live is asked about too")
+        XCTAssertEqual(tracking.stops, 0)
+        XCTAssertEqual(service.unannouncedDeletions, [])
+    }
+
+    func testNothingIsAskedWithoutAnActiveTrip() async {
+        let past = trips.startTrip(named: "Kyoto")
+        trips.endTrip()
+        server.answers[past.id] = .success(.deleted)
         await makeService().checkActiveTrip()
         XCTAssertTrue(server.asked.isEmpty)
+    }
+
+    // MARK: Deleted on another device
+
+    func testADeletedTripStopsRecordingWithoutAnEndAndSendsNothing() async throws {
+        let trip = trips.startTrip(named: "Kyoto", at: Date(timeIntervalSince1970: 1_000))
+        let sent = fixture.attempted(.photo, text: "Harbor")
+        let waiting = store.create(type: .note, text: "Lunch")
+        tracking.isStreaming = true
+        tracking.buffer = [store.create(type: .locationStream)]
+        server.answers[trip.id] = .success(.deleted)
+
+        await makeService().checkActiveTrip()
+        await tracking.lastStop?.value
+
+        XCTAssertEqual(tracking.stops, 1)
+        XCTAssertNil(trips.activeTrip)
+        XCTAssertTrue(trips.isDeleted(trip.id))
+        XCTAssertEqual(trips.pastTrips.map(\.id), [trip.id])
+        XCTAssertEqual(trips.pastTrips.first?.endedAt, now)
+        XCTAssertEqual(Set(fixture.allEvents.map(\.type)), [.photo, .note, .locationStream],
+                       "no trip_end or trip_summary")
+
+        await producer.resendDue()
+        await producer.flushPending()
+        XCTAssertEqual(sentTypes, [], "the last fixes and the unsent note stay on the phone")
+        XCTAssertEqual(waiting.status, .pending)
+        XCTAssertEqual(sent.status, .sent)
+        XCTAssertEqual(producer.lastFlushSummary, "Nothing to send")
+    }
+
+    func testAPausedDeletedTripEndsWithItsPause() async {
+        let trip = trips.startTrip(named: "Kyoto")
+        trips.pauseTrip(trackingWasOn: true)
+        server.answers[trip.id] = .success(.deleted)
+        await makeService().checkActiveTrip()
+        XCTAssertNil(trips.activeTrip)
+        XCTAssertNil(trips.pastTrips.first?.pausedAt)
+        XCTAssertEqual(tracking.starts, 0, "tracking stays off")
+    }
+
+    func testTheOwnerIsToldOnceThatTheTripWasDeleted() async {
+        let trip = trips.startTrip(named: "Kyoto")
+        server.answers[trip.id] = .success(.deleted)
+        let service = makeService()
+        await service.checkActiveTrip()
+        XCTAssertEqual(service.unannouncedDeletions, ["Kyoto"])
+        XCTAssertEqual(makeService().unannouncedDeletions, ["Kyoto"], "until it is seen, also after a relaunch")
+
+        service.acknowledgeDeletion()
+        XCTAssertEqual(service.unannouncedDeletions, [])
+        XCTAssertEqual(makeService().unannouncedDeletions, [])
+        await service.checkActiveTrip()
+        XCTAssertEqual(server.asked, [trip.id], "the deleted trip is no longer active")
+        XCTAssertEqual(service.unannouncedDeletions, [])
+    }
+
+    func testATripEndedWhileTheAnswerWasOnItsWayIsOnlyMarked() async {
+        let trip = trips.startTrip(named: "Kyoto")
+        tracking.isStreaming = true
+        server.answers[trip.id] = .success(.deleted)
+        server.beforeAnswer = { [trips] in trips.endTrip() }
+        let service = makeService()
+        await service.checkActiveTrip()
+        XCTAssertTrue(trips.isDeleted(trip.id))
+        XCTAssertEqual(tracking.stops, 0, "the end on this phone handled tracking")
+        XCTAssertEqual(service.unannouncedDeletions, [])
     }
 }
 
@@ -257,10 +370,44 @@ final class FakeTripServer: TripStateFetching {
     /// The answer for each trip. A trip without one gets a network error.
     var answers: [UUID: Result<TripServerState, Error>] = [:]
     private(set) var asked: [UUID] = []
+    /// Runs before the next answer, then clears.
+    var beforeAnswer: (() -> Void)?
 
     func state(of tripId: UUID) async throws -> TripServerState {
         asked.append(tripId)
+        let hook = beforeAnswer
+        beforeAnswer = nil
+        hook?()
         return try (answers[tripId] ?? .failure(URLError(.notConnectedToInternet))).get()
+    }
+}
+
+/// Location tracking that hands its buffered fixes to the producer when it
+/// stops, as `LocationStreamEngine` does.
+@MainActor
+private final class FakeTripTracking: TripTracking {
+    var isStreaming = false
+    var isHoldingPosition = false
+    /// Fixes saved and waiting for the next batch.
+    var buffer: [Event] = []
+    weak var producer: EventProducer?
+    private(set) var starts = 0
+    private(set) var stops = 0
+    private(set) var lastStop: Task<Void, Never>?
+
+    func start() {
+        starts += 1
+        isStreaming = true
+    }
+
+    func stop() -> Task<Void, Never>? {
+        guard isStreaming else { return nil }
+        stops += 1
+        isStreaming = false
+        let batch = buffer
+        buffer = []
+        lastStop = Task { await producer?.trySendBatch(batch) }
+        return lastStop
     }
 }
 

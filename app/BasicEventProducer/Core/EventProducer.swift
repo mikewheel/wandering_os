@@ -214,8 +214,14 @@ final class EventProducer {
     }
 
     private func waitingIDs(automatic: Bool) -> [UUID] {
-        guard automatic else { return store.events(matching: [.pending, .failed]).map(\.id) }
+        guard automatic else { return unsent().map(\.id) }
         return policy.due(resendItems(), now: now())
+    }
+
+    /// Pending and failed events, oldest first, without those of trips
+    /// deleted on another device.
+    private func unsent() -> [Event] {
+        store.events(matching: [.pending, .failed]).filter { !store.belongsToDeletedTrip($0) }
     }
 
     /// Splits a pass into requests: fixes, edits and deletions travel up to
@@ -246,7 +252,7 @@ final class EventProducer {
 
     private func resendItems() -> [ResendPolicy.Item] {
         let skipped = (bufferedFixIDs?() ?? []).union(heldIDs)
-        return store.events(matching: [.pending, .failed])
+        return unsent()
             .filter { !skipped.contains($0.id) }
             .map {
                 // Once the file is uploaded, the event alone is left to send.
@@ -287,15 +293,17 @@ final class EventProducer {
         case uploading
     }
 
-    /// Whether an event is still unsent. A capture and an automatic pass can
-    /// reach the same event, and it can be deleted while either waits.
-    private static func isWaiting(_ event: Event) -> Bool {
+    /// Whether an event is still unsent and may go out. A capture and an
+    /// automatic pass can reach the same event, it can be deleted while either
+    /// waits, and its trip can be deleted on another device meanwhile.
+    private func isWaiting(_ event: Event) -> Bool {
         event.isStored && (event.status == .pending || event.status == .failed)
+            && !store.belongsToDeletedTrip(event)
     }
 
     @discardableResult
     private func deliver(_ event: Event) async -> Outcome {
-        guard Self.isWaiting(event) else { return .held }
+        guard isWaiting(event) else { return .held }
         guard let endpoint = settings.produceURL else {
             return hold([event], reason: ProducerError.noEndpoint.localizedDescription)
         }
@@ -350,6 +358,16 @@ final class EventProducer {
     func stopUpload(of id: UUID) {
         uploader.cancel(eventID: id)
         uploadProgress[id] = nil
+    }
+
+    /// Stops the file uploads of a trip deleted on another device. Its unsent
+    /// events stay on the phone, where no pass and no tap sends them.
+    func stopSending(tripID: UUID) {
+        for event in store.events(matching: [.sending]) where event.tripId == tripID && canCancelUpload(event) {
+            stopUpload(of: event.id)
+            event.status = .pending
+        }
+        store.save()
     }
 
     /// The first step for a file over the inline limit: ask `/v1/uploads` for a
@@ -456,7 +474,7 @@ final class EventProducer {
     func uploadProgressed(eventID: UUID, sent: Int64, total: Int64) {
         guard let event = store.event(withId: eventID) else { return }
         if event.status != .sending {
-            guard Self.isWaiting(event), !event.isRejected, event.attachmentUploadKey == nil else { return }
+            guard isWaiting(event), !event.isRejected, event.attachmentUploadKey == nil else { return }
             event.status = .sending
             store.save()
         }
@@ -485,7 +503,7 @@ final class EventProducer {
     /// Deliver attachment-less events as one `events` multipart part (PRD §3.1).
     @discardableResult
     private func deliverBatch(_ batch: [Event]) async -> Outcome {
-        let events = batch.filter(Self.isWaiting)
+        let events = batch.filter(isWaiting)
         guard !events.isEmpty else { return .held }
         guard let endpoint = settings.produceURL else {
             return hold(events, reason: ProducerError.noEndpoint.localizedDescription)

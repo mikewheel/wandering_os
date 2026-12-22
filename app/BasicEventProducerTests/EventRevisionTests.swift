@@ -132,6 +132,18 @@ final class EventRevisionTests: XCTestCase {
         XCTAssertEqual(fixture.allEvents.count, 3)
     }
 
+    func testAnEventOfADeletedTripChangesOnThisPhoneOnly() {
+        let trip = fixture.trips.startTrip(named: "Kyoto")
+        let note = fixture.attempted(.note, text: "Old")
+        let photo = fixture.attempted(.photo, text: "Caption")
+        fixture.trips.markDeleted(trip.id)
+
+        XCTAssertNil(store.edit(note, text: "New"))
+        XCTAssertEqual(note.text, "New")
+        XCTAssertTrue(store.deleteEverywhere([photo]).isEmpty)
+        XCTAssertEqual(fixture.allEvents.map(\.id), [note.id], "nothing is queued for a trip the server deleted")
+    }
+
     func testTripMarkersCannotBeDeletedEverywhere() {
         let start = fixture.attempted(.tripStart, text: "Kyoto")
         XCTAssertEqual(store.deleteEverywhere([start]).count, 0)

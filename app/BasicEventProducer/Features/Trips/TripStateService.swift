@@ -1,31 +1,51 @@
 import Foundation
 import Observation
 
-/// Learns from the server when the owner releases the active trip's hold from
-/// the website (PRD §9.3). While the active trip is held, it asks
-/// `GET /v1/trips/{tripId}` when the Blog tab opens and on its pull to refresh.
+/// Learns from `GET /v1/trips/{tripId}` what the owner did to the active trip
+/// on the website, and applies it on the phone. It asks when the app becomes
+/// active, when the Blog tab opens and on the tab's pull to refresh.
 ///
-/// An answer with `holdReleasedAt` releases the trip, so the Blog tab opens the
-/// trip's page and the badge reads LIVE. `withheld` alone decides nothing: a
-/// held trip that the owner also hid reads `hidden` and is still held. Any
-/// other answer, or none, changes nothing.
+/// - **Released** (PRD §9.3): an answer with `holdReleasedAt` releases a trip
+///   held until its end, so the Blog tab opens the trip's page and the badge
+///   reads LIVE. `withheld` alone decides nothing: a held trip that the owner
+///   also hid reads `hidden` and is still held.
+/// - **Deleted** (HTTP 410, PRD §3.2): recording stops as an end on this phone
+///   stops it, without `trip_end` or a summary. The trip's unsent events stay
+///   on the phone, the producer no longer sends them, and the owner is told
+///   once.
+///
+/// Any other answer, a failure or no network changes nothing.
 @MainActor
 @Observable
 final class TripStateService {
+    /// Names of active trips deleted on another device that the owner has not
+    /// been told about yet, oldest first. Kept across launches.
+    private(set) var unannouncedDeletions: [String]
+
     @ObservationIgnored private let trips: TripManager
     @ObservationIgnored private let client: any TripStateFetching
+    @ObservationIgnored private let tracking: any TripTracking
+    @ObservationIgnored private let producer: EventProducer
+    @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored private let now: () -> Date
     /// The check of the active trip under way, which a second caller waits for.
     @ObservationIgnored private var activeCheck: Task<Void, Never>?
 
-    init(trips: TripManager, client: any TripStateFetching) {
+    init(trips: TripManager, client: any TripStateFetching, tracking: any TripTracking,
+         producer: EventProducer, defaults: UserDefaults = .standard, now: @escaping () -> Date = Date.init) {
         self.trips = trips
         self.client = client
+        self.tracking = tracking
+        self.producer = producer
+        self.defaults = defaults
+        self.now = now
+        unannouncedDeletions = defaults.stringArray(forKey: Key.unannounced) ?? []
     }
 
-    /// Asks about the active trip while it is held.
+    /// Asks about the active trip, if there is one.
     func checkActiveTrip() async {
         if let activeCheck { return await activeCheck.value }
-        guard let trip = trips.activeTrip, trip.isHeld else { return }
+        guard let trip = trips.activeTrip else { return }
         let task = Task {
             defer { activeCheck = nil }
             await check(trip.id)
@@ -34,9 +54,39 @@ final class TripStateService {
         await task.value
     }
 
+    /// The owner has seen the oldest notice.
+    func acknowledgeDeletion() {
+        guard !unannouncedDeletions.isEmpty else { return }
+        unannouncedDeletions.removeFirst()
+        defaults.set(unannouncedDeletions, forKey: Key.unannounced)
+    }
+
     private func check(_ tripId: UUID) async {
-        guard case .found(let trip)? = try? await client.state(of: tripId),
-              let releasedAt = trip.holdReleasedAt else { return }
-        trips.releaseHold(of: tripId, at: releasedAt)
+        guard let state = try? await client.state(of: tripId) else { return }
+        switch state {
+        case .found(let trip):
+            if let releasedAt = trip.holdReleasedAt { trips.releaseHold(of: tripId, at: releasedAt) }
+        case .deleted:
+            tripDeleted(tripId)
+        case .unknown:
+            break
+        }
+    }
+
+    /// Marks the trip deleted and stops sending its events. If it is still
+    /// the active trip, it ends and tracking stops; a trip that ended on this
+    /// phone while the answer was on its way is only marked.
+    private func tripDeleted(_ tripId: UUID) {
+        let ended = trips.markDeleted(tripId, at: now())
+        producer.stopSending(tripID: tripId)
+        guard let ended else { return }
+        // The fixes tracking still holds go to the producer, which keeps them.
+        tracking.stop()
+        unannouncedDeletions.append(ended.name)
+        defaults.set(unannouncedDeletions, forKey: Key.unannounced)
+    }
+
+    private enum Key {
+        static let unannounced = "tripState.unannouncedDeletions"
     }
 }

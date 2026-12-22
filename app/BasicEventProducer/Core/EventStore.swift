@@ -145,9 +145,22 @@ final class EventStore {
 
     // MARK: Edits and deletions after capture
 
+    /// Whether the event's trip was deleted on another device. Such events
+    /// stay on this phone and are not sent.
+    func belongsToDeletedTrip(_ event: Event) -> Bool {
+        trips.isDeleted(event.tripId)
+    }
+
+    /// Whether a change to the event goes to the server as well: the server
+    /// may have the event, and its trip still exists there.
+    private func serverMayHave(_ event: Event) -> Bool {
+        event.mayHaveReachedServer && !belongsToDeletedTrip(event)
+    }
+
     /// Change an event's text, and the trip's name when the event is its
     /// `trip_start`. Returns the `event_edit` queued for the server, or nil when
-    /// nothing changed or the server cannot have the event yet.
+    /// nothing changed, the server cannot have the event yet or its trip was
+    /// deleted.
     @discardableResult
     func edit(_ event: Event, text: String) -> Event? {
         let newText = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -156,7 +169,7 @@ final class EventStore {
             guard !newText.isEmpty else { return nil }
             if let tripId = event.tripId { trips.renameTrip(tripId, to: newText) }
         }
-        let revision = event.mayHaveReachedServer ? queueRevision(.eventEdit, of: event, text: newText) : nil
+        let revision = serverMayHave(event) ? queueRevision(.eventEdit, of: event, text: newText) : nil
         event.applyText(newText)
         save()
         return revision
@@ -169,7 +182,7 @@ final class EventStore {
     func deleteEverywhere(_ events: [Event]) -> [Event] {
         var queued: [Event] = []
         for event in events where event.type.canDelete {
-            if event.mayHaveReachedServer { queued.append(queueRevision(.eventDelete, of: event, text: nil)) }
+            if serverMayHave(event) { queued.append(queueRevision(.eventDelete, of: event, text: nil)) }
             remove(event)
         }
         save()

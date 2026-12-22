@@ -5,7 +5,7 @@ import WebKit
 /// friends see, by construction. Pull-to-refresh; LIVE, PAUSED or HELD badge while
 /// a trip is active; owner token injected as `?token=` on first load so owner mode works.
 /// Opening the tab and pulling to refresh also ask the server whether the
-/// owner released a held trip (`TripStateService`).
+/// owner released or deleted the active trip (`TripStateService`).
 struct BlogView: View {
     @Environment(AppSettings.self) private var settings
     @Environment(TripManager.self) private var trips

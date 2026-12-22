@@ -456,6 +456,30 @@ final class LargeAttachmentTests: XCTestCase {
         XCTAssertTrue(uploader.started.isEmpty)
     }
 
+    func testTheUploadOfADeletedTripsEventStops() async {
+        let producer = makeProducer()
+        let trip = fixture.trips.startTrip(named: "Kyoto")
+        let clip = video(bytes: limit + 1)
+        await producer.trySend(clip)
+        XCTAssertEqual(clip.status, .sending)
+
+        fixture.trips.markDeleted(trip.id)
+        producer.stopSending(tripID: trip.id)
+        XCTAssertEqual(uploader.cancelled, [clip.id])
+        XCTAssertNil(producer.uploadProgress[clip.id])
+        XCTAssertEqual(clip.status, .pending)
+        XCTAssertFalse(producer.canCancelUpload(clip))
+
+        // The file reached S3 before the cancel did.
+        await finishUpload(of: clip, with: producer, .answered(statusCode: 200))
+        clock += RetryPolicy.maxDelay
+        await producer.resendDue()
+        await producer.send(clip)
+        XCTAssertTrue(produceRequests.isEmpty)
+        XCTAssertEqual(uploader.started.count, 1)
+        XCTAssertEqual(linkRequests.count, 1)
+    }
+
     func testTheEventOfAFinishedUploadCannotBeCancelled() async {
         let producer = makeProducer()
         let clip = video(bytes: limit + 1)

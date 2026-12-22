@@ -63,7 +63,8 @@ struct BasicEventProducerApp: App {
         _zones = State(initialValue: zones)
         _inbox = State(initialValue: inbox)
         _liveMode = State(initialValue: LiveModeService(settings: settings))
-        _tripState = State(initialValue: TripStateService(trips: trips, client: TripStateClient(settings: settings)))
+        _tripState = State(initialValue: TripStateService(trips: trips, client: TripStateClient(settings: settings),
+                                                          tracking: streamEngine, producer: producer))
     }
 
     var body: some Scene {
