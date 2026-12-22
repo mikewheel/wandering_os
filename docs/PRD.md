@@ -65,6 +65,7 @@ flowchart LR
 
   OB -->|"POST /v1/produce (multipart)"| PAPI["API GW + produce λ"]
   PAPI -->|attachments| S3[("S3<br/>archive + assets")]
+  OB -->|"files over 4 MB: PUT through a link<br/>from POST /v1/uploads"| S3
   PAPI --> LED[("DynamoDB ledger<br/>idempotency + trip state")]
   PAPI -->|"envelope, key=tripId"| K[["Kafka<br/>wos.events.v1"]]
 
