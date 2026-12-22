@@ -53,10 +53,14 @@ Lambda logs and the access log are kept for 30 days, and Flink logs for 14.
 The archiver, graph-writer, responder and live-publisher also log `batch` before they work on a Kafka batch, and the first three log `record failed` before they rethrow. [Following one event](#following-one-event) lists their fields.
 
 ```bash
-# Follow one component
+# Follow one component (AWS CLI v2)
 GROUP=$(aws logs describe-log-groups --log-group-name-prefix WosGraphStack-GraphWriterLogs \
   --query 'logGroups[0].logGroupName' --output text)
 aws logs tail "$GROUP" --follow
+
+# The last ten minutes of it (AWS CLI v1, which has no `logs tail`)
+aws logs filter-log-events --log-group-name "$GROUP" \
+  --start-time $(( ($(date +%s) - 600) * 1000 )) --query 'events[].message' --output text
 ```
 
 To follow one event through the system, run `just trace <eventId>`.
