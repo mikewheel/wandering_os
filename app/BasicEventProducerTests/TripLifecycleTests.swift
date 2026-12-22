@@ -137,6 +137,7 @@ final class TripLifecycleTests: XCTestCase {
         XCTAssertNil(lifecycle.resume(), "not paused")
         await lifecycle.pause()?.value
         XCTAssertNil(lifecycle.pause(), "already paused")
+        now += 60
         await lifecycle.end()?.value
 
         tracking.start()   // switched on by hand, with no trip
@@ -144,7 +145,8 @@ final class TripLifecycleTests: XCTestCase {
         XCTAssertNil(lifecycle.pause(), "no trip")
         XCTAssertNil(lifecycle.resume(), "no trip")
         XCTAssertTrue(tracking.isStreaming, "tracking without a trip runs until it is switched off")
-        XCTAssertEqual(Set(fixture.allEvents.map(\.type)), [.tripPause, .tripEnd])
+        XCTAssertEqual(fixture.allEvents.map(\.type), [.tripPause, .tripEnd])
+        XCTAssertEqual(requests, [["trip_pause"], ["trip_end"]])
     }
 
     func testEveryMarkerAsksForTimeToFinish() async throws {
