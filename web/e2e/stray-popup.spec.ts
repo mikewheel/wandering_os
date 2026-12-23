@@ -52,8 +52,14 @@ const STRAYS: AtlasStrayEntry[] = [
 const VISITOR_URL = '/?style=osm'
 const OWNER_URL = '/?api=/mock-api&token=owner-secret&style=osm'
 
-/** An upright picture, for a photo's thumbnail and a video's poster. */
-const UPRIGHT = '<svg xmlns="http://www.w3.org/2000/svg" width="180" height="320"><rect width="100%" height="100%" fill="teal"/></svg>'
+/** Width and height of the pictures that the tests serve, for a photo's thumbnail and a video's poster. */
+const PICTURES: Record<string, [number, number]> = {
+  'upright.jpg': [180, 320],
+  'panorama.jpg': [320, 80],
+  'tiny.jpg': [80, 60],
+}
+const picture = ([width, height]: [number, number]) =>
+  `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><rect width="100%" height="100%" fill="teal"/></svg>`
 
 /**
  * Serves an atlas with the strays that `strays` gives at each load, their
@@ -64,7 +70,7 @@ async function mockSite(page: Page, strays: () => AtlasStrayEntry[] = () => STRA
   await page.route('**/atlas/data.json', (route) => route.fulfill({ json: { ...atlas, strays: strays() } }))
   await page.route('**/atlas/assets/*', (route) => {
     const file = basename(new URL(route.request().url()).pathname)
-    if (file === 'upright.jpg') return route.fulfill({ contentType: 'image/svg+xml', body: UPRIGHT })
+    if (PICTURES[file]) return route.fulfill({ contentType: 'image/svg+xml', body: picture(PICTURES[file]) })
     return route.fulfill({ path: file === 'upright.mp4' ? VIDEO_FILE : join(fixtures, 'atlas', 'assets', file) })
   })
   await page.route('**/mock-api/**', (route) => route.fulfill({ json: { trips: [] } }))
@@ -72,6 +78,7 @@ async function mockSite(page: Page, strays: () => AtlasStrayEntry[] = () => STRA
 
 /** The part of the page's MapLibre map, `window.__wos.map`, that the tests use. */
 type MapProbe = {
+  getCenter(): { toArray(): [number, number] }
   getLayer(id: string): unknown
   isMoving(): boolean
   jumpTo(options: { center: [number, number]; zoom: number }): void
@@ -80,11 +87,13 @@ type MapProbe = {
 }
 
 const popupOf = (page: Page): Locator => page.locator('.atlas-popup')
+const rowOf = (page: Page, eventId: string): Locator =>
+  page.locator(`li[data-event-id="${eventId}"] button.atlas-stray-row`)
 
 /** Opens a stray's popup from its row in the list, or from its marker on the map, and waits for what it holds. */
 async function openPopup(page: Page, eventId: string, from: 'list' | 'map', owner: boolean): Promise<Locator> {
   if (from === 'list') {
-    await page.locator(`li[data-event-id="${eventId}"] button.atlas-stray-row`).click()
+    await rowOf(page, eventId).click()
   } else {
     const { coords } = STRAYS.find((stray) => stray.eventId === eventId)!
     await page.evaluate((center) => {
@@ -113,6 +122,9 @@ const mapAtRest = (page: Page): Promise<void> =>
       await frame()
     } while (map.isMoving())
   })
+
+const mapCenter = (page: Page) =>
+  page.evaluate(() => (window as never as { __wos: { map: MapProbe } }).__wos.map.getCenter().toArray())
 
 /** What a reader cannot see or press of the open popup. Empty for a popup that is whole. */
 async function faults(page: Page): Promise<string[]> {
@@ -213,6 +225,46 @@ for (const viewport of [{ width: 375, height: 667 }, { width: 1280, height: 800 
     })
   }
 }
+
+test('a picture that is low by itself keeps its height, and a small one its size', async ({ page }) => {
+  await mockSite(page, () => [
+    { ...ofType('photo'), eventId: 'panorama', coords: [-122.39, 37.8], thumb: 'assets/panorama.jpg' },
+    { ...ofType('photo'), eventId: 'tiny', coords: [-122.43, 37.8], thumb: 'assets/tiny.jpg' },
+  ])
+  await page.goto(VISITOR_URL)
+  for (const [eventId, size] of [
+    ['panorama', { width: 240, height: 60 }],
+    ['tiny', { width: 80, height: 60 }],
+  ] as const) {
+    const popup = await openPopup(page, eventId, 'list', false)
+    await mapAtRest(page)
+    expect(await popup.locator('.atlas-popup-thumb').boundingBox(), eventId).toMatchObject(size)
+  }
+})
+
+test('a picture that arrives after its popup has closed leaves the map where it is', async ({ page }) => {
+  await mockSite(page, () => [
+    { ...ofType('note'), eventId: 'note', coords: [-122.27, 37.8] },
+    { ...ofType('photo'), eventId: 'late-photo', coords: [-122.43, 37.8], thumb: 'assets/late.jpg' },
+  ])
+  let send = () => {}
+  const sent = new Promise<void>((resolve) => (send = resolve))
+  await page.route('**/atlas/assets/late.jpg', async (route) => {
+    await sent
+    await route.fulfill({ contentType: 'image/svg+xml', body: picture([320, 240]) })
+  })
+  await page.goto(VISITOR_URL)
+  await rowOf(page, 'late-photo').click()
+  const late = (await popupOf(page).locator('.atlas-popup-thumb').elementHandle())!
+  await openPopup(page, 'note', 'list', false)
+  await mapAtRest(page)
+  const place = await mapCenter(page)
+
+  send()
+  await late.evaluate((img: HTMLImageElement) => img.decode())
+  await mapAtRest(page)
+  expect(await mapCenter(page)).toEqual(place)
+})
 
 test("a line under the owner's buttons keeps what it pushes out of view in reach", async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 568 })

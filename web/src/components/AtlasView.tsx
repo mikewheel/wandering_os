@@ -154,6 +154,11 @@ export function strayPopupContent(stray: AtlasStrayEntry, assetBase: string): HT
     const img = document.createElement('img')
     img.src = `${assetBase}${stray.thumb}`
     img.className = 'atlas-popup-thumb'
+    // for the least height that styles.css gives it
+    img.addEventListener('load', () => {
+      img.style.setProperty('--width', String(img.naturalWidth))
+      img.style.setProperty('--height', String(img.naturalHeight))
+    })
     img.addEventListener('error', () => img.remove())
     capture.appendChild(img)
   }
@@ -386,11 +391,15 @@ function AtlasMap({
       const sizes = new ResizeObserver(fit)
       sizes.observe(root)
       // A popup as high as the map allows keeps its size when a line appears
-      // under the owner's buttons. Its capture may then have to scroll.
+      // under the owner's buttons or its picture arrives. Its capture may then
+      // have to scroll.
       sizes.observe(owner)
+      const picture = root.querySelector('.atlas-popup-thumb')
+      picture?.addEventListener('load', fit)
       map.on('resize', fit)
       shown.once('close', () => {
         sizes.disconnect()
+        picture?.removeEventListener('load', fit)
         map.off('resize', fit)
       })
     }

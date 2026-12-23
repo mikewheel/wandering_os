@@ -1599,6 +1599,12 @@ video.atlas-stray-media {
   min-height: 6rem;
   object-fit: contain;
 }
+.atlas-popup-capture > img {
+  /* A picture that is lower than that keeps its own height, as it came or scaled
+     down to the body's 240px. strayPopupContent in components/AtlasView.tsx sets
+     its size once it has loaded. */
+  min-height: min(6rem, 1px * var(--height, 0), 240px * var(--height, 0) / var(--width, 1));
+}
 .atlas-popup-thumb {
   align-self: start;
   max-width: 100%;
