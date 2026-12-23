@@ -89,9 +89,9 @@ lowercase form the server and its logs use.
   | Any other error from these two, such as 401 for a refused token, or no answer | Yes, after the delay | Stops |
   | An error from S3 on the file upload, most often 403 for an expired link | Yes, after the delay, with a new link | Goes on, since it does not wait for the upload |
 
-- A pass stops where the rest would most likely fail too. The whole queue then waits before the next pass, longer each time until an event is
-  sent. So a request that the server fails each time holds back no other, and the app makes few requests while the network fails or the
-  server is down. The failed deletion of a trip never stops a pass.
+- A pass stops where the rest would most likely fail too. The 409 is the exception, since only that event's file is missing. The whole queue
+  then waits before the next pass, longer each time until an event is sent. So a request that the server fails each time holds back no other,
+  and the app makes few requests while the network fails or the server is down. The failed deletion of a trip never stops a pass.
 - "Send all" sends every `pending` and `failed` event at once, including those waiting out a delay and those the server refused. It leaves
   out the events of a deleted trip and a trip's deletion that the server refused. The Send button on an event's detail screen sends that one.
 - A file upload continues while the app is suspended, and after iOS ends the app; iOS wakes the app when it finishes, and the event goes out.
