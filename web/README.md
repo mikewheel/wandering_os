@@ -319,6 +319,8 @@ Browser test specs import `test` and `expect` from [e2e/harness.ts](e2e/harness.
 - sends a request to the production site or its API. The preview serves a production build, whose owner mode sends to the production API unless `?api=` names another base, so a spec that uses owner mode opens the page with `?api=/mock-api` and answers that path with `page.route`. It reads the event of a `POST /v1/produce` with `producedEvent` from [e2e/produce.ts](e2e/produce.ts), which uses the API's own parser.
 - breaks the [Content-Security-Policy](#content-security-policy). `watchContentSecurityPolicy` records each `securitypolicyviolation` event of a page and each console message that names the policy, which in WebKit covers workers too. In Chromium it also reads each page's DevTools log, where the page's workers write their violations from their first line on.
 
+A spec that needs a map drawn without the network opens the page with `style=osm` and answers its tiles with `serveTiles` from [e2e/tiles.ts](e2e/tiles.ts).
+
 A request to production also fails before it leaves the browser:
 
 - `guardProduction` in the harness aborts it with a route on the test's context. A spec's own `page.route` runs first, and one that calls `route.continue()` sends the request on without reaching the harness's route.
