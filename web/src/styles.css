@@ -926,6 +926,10 @@ button:disabled {
   width: 100%;
   height: 100%;
 }
+/* MapLibre's hint on two fingers, white on a veil of 40% black, which is too pale over a light map. */
+.place-map .maplibregl-cooperative-gesture-screen {
+  background: rgb(0 0 0 / 0.6);
+}
 /* Inside the map's rounded frame, where an outer outline would be cut off. */
 .place-map .maplibregl-canvas:focus-visible {
   outline-offset: -3px;
