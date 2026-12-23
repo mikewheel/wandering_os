@@ -188,7 +188,7 @@ With a token stored, the homepage asks the API for the owner's trips (`GET /v1/t
 - Publishing a held trip puts it on the site while it is live, so Re-publish first asks in a confirmation that names the trip; its button reads **Publish now**, and Cancel sends nothing. The API reports a trip that is both hidden and held as hidden, so every row asks except a hidden trip that has ended, which publishes with one press.
 - A hidden trip that has ended also offers **Delete…** ([Delete a trip](#delete-a-trip)). A deleted trip leaves the list at once, and later answers that still list it do not bring it back.
 - When a trip leaves the list because friends now see it, a line under the heading says so, such as "Porto is no longer hidden." If the row had keyboard focus, focus moves to the heading.
-- The list also asks every 30 seconds while the atlas polls, which it does while a trip on it is live. Without a live trip, a re-published trip shows on the atlas after a reload.
+- The list also asks every 30 seconds while the atlas polls, which it does while a trip on it is live. Without a live trip, a re-published trip shows on the atlas after a reload. While a confirmation is open the list stays as it is, and the newest answer shows once the confirmation closes.
 - When the page opens with no hidden or held trip, or the request fails, the homepage shows no list. A list that empties later stays and says "No trip is hidden or held." A `401` or `403` shows the API's refusal and "Check the owner token in the gear menu." in its place.
 - A visitor's homepage, and one without an API address, send the API nothing. The list comes from the API alone, so nothing of it is in the published files. A trip removed by `trip_delete` is not listed.
 

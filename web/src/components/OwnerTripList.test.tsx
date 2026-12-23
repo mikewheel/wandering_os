@@ -45,15 +45,19 @@ let listAnswer: { trips: OwnerTrip[] } | { status: number; error: string } | 'of
 let publishAnswer: { status: number; body: object }
 /** While set, `GET /v1/trips` answers only once it resolves. */
 let listGate: Promise<void> | null
+/** While set, what `POST /v1/produce` answers in place of a `202`. */
+let deleteAnswer: Promise<Response> | null
 
 beforeEach(() => {
   vi.useFakeTimers()
   listAnswer = { trips: [HELD, PUBLIC, HIDDEN] }
   publishAnswer = { status: 202, body: { status: 'publishing' } }
   listGate = null
+  deleteAnswer = null
   fetchMock.mockReset()
   fetchMock.mockImplementation(async (url, init) => {
     if (url === `${API}/v1/produce`) {
+      if (deleteAnswer) return deleteAnswer
       return new Response(JSON.stringify({ eventId: 'e-1', duplicate: false, seq: '01KDZ7X6M3QW8E5R2T9Y4V1P0N' }), {
         status: 202,
       })
@@ -486,6 +490,22 @@ describe('OwnerTripList: Delete…', () => {
     expect(names()).toEqual(['Lisbon'])
   })
 
+  it('says nothing of a deleted trip that an answer sent before the delete lists as public', async () => {
+    await renderList(true)
+    // re-published in another tab, and the list asked for before the delete here
+    listAnswer = { trips: [HELD, PUBLIC, { ...HIDDEN, withheld: null }] }
+    let answerList!: () => void
+    listGate = new Promise<void>((resolve) => (answerList = resolve))
+    await advance(OWNER_LIST_POLL_MS)
+    await deleteHidden()
+    const line = sectionStatus().textContent
+    expect(line).toContain('is deleted')
+
+    await act(async () => answerList())
+    expect(names()).toEqual(['Lisbon'])
+    expect(sectionStatus().textContent).not.toContain('no longer hidden')
+  })
+
   it('stays when the deleted trip was the last one, and says no trip is hidden or held', async () => {
     listAnswer = { trips: [HIDDEN] }
     await renderList()
@@ -494,5 +514,84 @@ describe('OwnerTripList: Delete…', () => {
     expect(within(section()).queryAllByRole('listitem')).toEqual([])
     expect(within(section()).getByText('No trip is hidden or held.')).toBeTruthy()
     expect(document.activeElement).toBe(heading())
+  })
+
+  describe('while the question is open and an answer no longer lists the trip', () => {
+    /** The question is open, the delete is out if `confirm` is set, and the list has answered since. */
+    async function askThenAnswer(answer: typeof listAnswer, { confirm }: { confirm: boolean }) {
+      await renderList(true)
+      let settle!: (res: Response) => void
+      deleteAnswer = new Promise<Response>((resolve) => (settle = resolve))
+      fireEvent.click(within(rowOf('SF · Jul 2026')).getByRole('button', { name: 'Delete…' }))
+      waitToConfirm()
+      if (confirm) await act(async () => fireEvent.click(within(deleteDialog()).getByRole('button', { name: 'Delete trip' })))
+      listAnswer = answer
+      await advance(OWNER_LIST_POLL_MS)
+      expect(listCalls()).toHaveLength(2)
+      return (res: Response) => act(async () => settle(res))
+    }
+    const cancel = () => act(async () => fireEvent.click(within(deleteDialog()).getByRole('button', { name: 'Cancel' })))
+    // re-published in another tab
+    const REPUBLISHED = { trips: [HELD, PUBLIC, { ...HIDDEN, withheld: null }] }
+
+    it('keeps the row and its question, and drops the row once the owner cancels', async () => {
+      await askThenAnswer(REPUBLISHED, { confirm: false })
+      expect(deleteDialog()).toBeTruthy()
+      expect(names()).toEqual(['Lisbon', 'SF · Jul 2026'])
+
+      await cancel()
+      expect(names()).toEqual(['Lisbon'])
+      expect(sectionStatus().textContent).toBe('SF · Jul 2026 is no longer hidden.')
+      expect(document.activeElement).toBe(heading())
+      expect(produceCalls()).toEqual([])
+    })
+
+    it('says in the question that the API refused the delete', async () => {
+      const answerDelete = await askThenAnswer(REPUBLISHED, { confirm: true })
+      await answerDelete(new Response('{"error":"internal error"}', { status: 500 }))
+
+      expect(within(deleteDialog()).getByRole('alert').textContent).toContain('failed')
+      await cancel()
+      expect(names()).toEqual(['Lisbon'])
+    })
+
+    it('says that the trip is deleted once the API accepts the delete, and lists what it answers next', async () => {
+      const answerDelete = await askThenAnswer({ trips: [] }, { confirm: true })
+      expect(names()).toEqual(['Lisbon', 'SF · Jul 2026'])
+      await answerDelete(new Response('{"duplicate":false}', { status: 202 }))
+
+      expect(screen.queryByRole('alertdialog')).toBeNull()
+      expect(sectionStatus().textContent).toContain('SF · Jul 2026')
+      expect(sectionStatus().textContent).toContain('is deleted')
+      expect(names()).toEqual(['Lisbon'])
+      expect(document.activeElement).toBe(heading())
+
+      await advance(OWNER_LIST_POLL_MS)
+      expect(within(section()).queryAllByRole('listitem')).toEqual([])
+    })
+
+    it('keeps the question when an answer refuses the token, and says so after it', async () => {
+      await askThenAnswer({ status: 401, error: 'missing or invalid bearer token' }, { confirm: false })
+      expect(names()).toEqual(['Lisbon', 'SF · Jul 2026'])
+
+      await cancel()
+      expect(within(section()).getByRole('status').textContent).toBe(
+        'Trip list failed: missing or invalid bearer token. Check the owner token in the gear menu.',
+      )
+      expect(document.activeElement).toBe(heading())
+    })
+
+    it('shows the newest of several answers, and keeps it when a later request fails', async () => {
+      await askThenAnswer({ trips: [HELD] }, { confirm: false })
+      listAnswer = REPUBLISHED
+      await advance(OWNER_LIST_POLL_MS)
+      listAnswer = 'offline'
+      await advance(OWNER_LIST_POLL_MS)
+      expect(listCalls()).toHaveLength(4)
+
+      await cancel()
+      expect(names()).toEqual(['Lisbon'])
+      expect(sectionStatus().textContent).toBe('SF · Jul 2026 is no longer hidden.')
+    })
   })
 })
