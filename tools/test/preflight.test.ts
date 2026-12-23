@@ -29,13 +29,17 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true })
 })
 
-/** What preflight says about Node on a machine that passes every other check, and its exit status. */
+/**
+ * What preflight says about Node on a machine that passes every other check,
+ * and its exit status. Whatever it says, it goes on to the last check, `gh`.
+ */
 const preflight = (version?: string) => {
   if (version) fake('node', version)
   const run = spawnSync('/bin/bash', [SCRIPT], {
     env: { PATH: dir, WOS_ACCOUNT_ID: ACCOUNT },
     encoding: 'utf8',
   })
+  expect(run.stdout).toContain('✓ gh authenticated')
   return [run.stdout.split('\n').find((line) => line.includes(' node ')), run.status]
 }
 
@@ -57,9 +61,8 @@ describe('bootstrap/preflight.sh: the Node version', () => {
     expect(preflight()).toEqual([`  ✗ node not found — ${NEED}`, 1])
   })
 
-  it('reports a Node that does not start, and goes on to the other checks', () => {
+  it('reports a Node that does not start', () => {
     writeFileSync(join(dir, 'node'), '#!/bin/sh\nexit 134\n', { mode: 0o755 })
-    // 1 comes from the end of the script. Stopping at `node -v` gives 134.
     expect(preflight()).toEqual([`  ✗ node v0 — ${NEED}`, 1])
   })
 })
