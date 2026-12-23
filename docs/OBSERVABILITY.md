@@ -12,15 +12,13 @@ The CloudWatch dashboard [`wos-overview`](https://us-east-1.console.aws.amazon.c
 |---|---|
 | Alarms | The state of every alarm |
 | API | Requests, 4xx and 5xx; latency, and the time in the function; the produce function's errors, throttles and duration |
-| Kafka consumers | Lag of the archiver, graph-writer, responder and live-publisher against the alarm threshold; their errors; the dead-letter queue; the graph-writer's p95 write time and delay |
+| Kafka consumers | Lag of the archiver, graph-writer, responder and live-publisher against the alarm threshold; their errors; the dead-letter queue; the graph-writer's p95 write time per event, and its delay |
 | Other functions | Errors of the other functions; p95 duration of the Kafka consumers and the publisher; concurrent executions and throttles across the account |
 | Edge | The MCP function URL; requests the WAF allowed and blocked; CloudFront requests and 5xx rate |
 | Flink, ledger and spend | Flink KPUs and restarts; the ledger's capacity units; estimated AWS charges against the budget and the billing alarm |
 | Errors and warnings | The 50 newest error and warning lines of all functions, with Lambda's `Task timed out` and `Invoke Error` lines |
 
 WosObservabilityStack defines it, together with the saved query [`WosTrace`](#following-one-event) ([stack page](../infra/docs/wos-observability-stack.md)). The two log widgets run Logs Insights queries each time the dashboard loads, at $0.005 per GB scanned.
-
-Location fixes that share a transaction each count with the time of the whole transaction in the graph-writer's p95 write time. [How fast the graph-writer stores events](#how-fast-the-graph-writer-stores-events) has a query for the time per event.
 
 ## Logs
 
@@ -106,7 +104,7 @@ filter msg = "processed" and outcome = "graphed"
 | stats count(*) as events, sum(tookMs / coalesce(runSize, 1)) / count(*) as msPerEvent, max(runSize) as largestRun by bin(5m)
 ```
 
-`by type` in place of `by bin(5m)` gives each event type a row of its own. For a single trip, `just trace <tripId>` prints every `processed` line with its `tookMs` and, for fixes stored together, their `runSize`.
+`by type` in place of `by bin(5m)` gives each event type a row of its own. For a short trip, `just trace <tripId> --since 1h` prints each `processed` line with its `tookMs` and, for fixes stored together, their `runSize`. It stops at 1,000 log lines, about three per event ([trace](../tools/README.md#trace)).
 
 ## The ledger
 
