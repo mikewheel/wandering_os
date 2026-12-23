@@ -449,7 +449,7 @@ runtimes or none.
 | Location | `LocationServiceTests`, `CaptureLocationPolicyTests` |
 | Library photos and videos | `MediaOriginTests`, `LibraryCapturePlanTests` |
 | Video preparation and length, voice-note length | `VideoOptimizerTests` (re-encodes a clip it writes with an iPhone's metadata), `VideoLengthTests`, `AudioRecorderTests` |
-| Trips, tabs, live mode | `TripManagerTests`, `TripPauseTests`, `TripLifecycleTests`, `PublishWhileLiveTests`, `OutboxSectioningTests`, `EventDetailTests`, `InboxReadStateTests`, `BlogURLTests`, `BlogWebViewTests`, `LiveModeTests` |
+| Trips, tabs, live mode | `TripManagerTests`, `TripPauseTests`, `TripLifecycleTests`, `PublishWhileLiveTests`, `OutboxSectioningTests`, `OutboxScreenTests` (deleting an unsent event with a swipe), `EventDetailTests`, `InboxReadStateTests`, `BlogURLTests`, `BlogWebViewTests`, `LiveModeTests` |
 | Trips released or deleted on the website | `TripStateTests` (`TripStateClientTests`, `TripStateServiceTests`) |
 | Deleting a trip | `TripDeletionTests`, `TripDeleteConfirmationTests`, `TripDeletionScreenTests` (from the Outbox's menu to the dialog's answer), `RemovedEventScreenTests` (screens left open on events that are removed) |
 | Captures saved after their trip was deleted | `LateCaptureTests`, `LateCaptureScreenTests` (every capture screen) |

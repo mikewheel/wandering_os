@@ -48,10 +48,7 @@ struct OutboxView: View {
                                 Section {
                                     ForEach(group.active) { row in
                                         rowLink(row)
-                                    }
-                                    .onDelete { offsets in
-                                        pendingDeletion = PendingDeletion(
-                                            OutboxSectioning.events(at: offsets, in: group.active))
+                                            .swipeActions { askButton("Delete", OutboxSectioning.events(of: row)) }
                                     }
                                 } header: {
                                     HStack {
@@ -129,14 +126,17 @@ struct OutboxView: View {
         Section("Edits and deletions") {
             ForEach(changes) { change in
                 NavigationLink { EventDetailView(event: change) } label: { EventRow(event: change) }
-                    // `onDelete` takes the row off the list before the question is
-                    // answered, and the only row of a section then stays away.
-                    .swipeActions {
-                        Button("Discard", systemImage: "trash") { pendingDeletion = PendingDeletion([change]) }
-                            .tint(.red)
-                    }
+                    .swipeActions { askButton("Discard", [change]) }
             }
         }
+    }
+
+    /// The button behind a swipe that asks before it removes the row's events.
+    /// `onDelete` would take the row off the list before the answer, and the
+    /// only row of a section would then stay away after Cancel.
+    private func askButton(_ title: String, _ events: [Event]) -> some View {
+        Button(title, systemImage: "trash") { pendingDeletion = PendingDeletion(events) }
+            .tint(.red)
     }
 
     private var pendingCount: Int { OutboxContents.pendingCount(in: events, deletedTrips: trips.deletedTripIDs) }

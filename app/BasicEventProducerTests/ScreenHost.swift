@@ -141,6 +141,18 @@ final class ScreenHost {
         list.delegate?.collectionView?(list, performPrimaryActionForItemAt: row)
     }
 
+    /// Swipes a row to the left and presses a button that this uncovers.
+    func swipe(_ row: IndexPath, andPress title: String) async throws {
+        let list = try await form(withRow: row)
+        // UIKit's own, which asks SwiftUI for the buttons as a swipe begins.
+        let buttons = NSSelectorFromString("_trailingSwipeActionsConfigurationForIndexPath:")
+        XCTAssertTrue(list.collectionViewLayout.responds(to: buttons))
+        let swiped = list.collectionViewLayout.perform(buttons, with: row)?.takeUnretainedValue()
+        let actions = (swiped as? UISwipeActionsConfiguration)?.actions ?? []
+        let button = try XCTUnwrap(actions.first { $0.title == title }, "no button “\(title)”")
+        button.handler(button, list) { _ in }
+    }
+
     /// How many menus the screen offers.
     var menuCount: Int { menuButtons.count }
 
