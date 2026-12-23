@@ -1,6 +1,6 @@
 import { execSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { connect, createServer, type AddressInfo } from 'node:net'
+import { connect, createServer, type AddressInfo, type Socket } from 'node:net'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { Neo4jContainer, type StartedNeo4jContainer } from '@testcontainers/neo4j'
 import {
@@ -107,6 +107,35 @@ describe('runTransactionWork', () => {
     expect(String(two)).toBe('Error: deadlock')
     expect(sent).toEqual(['ONE', 'TWO'])
   })
+})
+
+describe('AuraClient with a server that does not answer', () => {
+  // The driver's own limits take 30 seconds and more, so without the option each case times out.
+  it.each<[string, ((socket: Socket) => void) | undefined]>([
+    ['refuses connections', undefined],
+    ['closes every connection', (socket) => socket.destroy()],
+    ['accepts connections and stays silent', () => {}],
+  ])('gives up when told to, and the server %s', async (_, onConnection) => {
+    const sockets: Socket[] = []
+    const server = createServer((socket) => {
+      sockets.push(socket.on('error', () => {}))
+      onConnection?.(socket)
+    })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    const { port } = server.address() as AddressInfo
+    if (!onConnection) server.close() // nothing listens on the port from here on
+    const client = createGraphClient(
+      { mode: 'aura', uri: `bolt://127.0.0.1:${port}` },
+      { giveUpAfterMs: 200 },
+    )
+    try {
+      await expect(client.read('RETURN 1 AS n')).rejects.toThrow()
+    } finally {
+      for (const socket of sockets) socket.destroy()
+      server.close()
+      await client.close()
+    }
+  }, 15_000)
 })
 
 // PRD §15 / JULY4 report S11: the client wiring itself was only exercised by

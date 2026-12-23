@@ -216,11 +216,45 @@ export function createGraphTripSource(graph: GraphClient): TripSource {
 // S3-archive source
 // ---------------------------------------------------------------------------
 
+/**
+ * How long a publish tries to reach the graph before it reads the archive
+ * instead, in milliseconds. The driver alone would wait for 30
+ * seconds or more, and an edit or delete reaches the page only after that.
+ */
+export const GRAPH_WAIT_MS = 5_000
+
 /** The archive as the source needs it — S3 in production, in-memory in tests. */
 export interface ArchiveReader {
   /** keys of `events/…/event.json` objects */
   listEventKeys(): AsyncIterable<string>
   get(key: string): Promise<string>
+}
+
+/**
+ * Events read from the archive at a time. The AWS SDK opens 50 connections,
+ * but has retries for only 35 requests that fail at the same moment.
+ */
+const ARCHIVE_READS = 25
+
+/** Every archived envelope, in the order of the keys. The first failure ends the reading. */
+async function readArchive(reader: ArchiveReader): Promise<Envelope[]> {
+  const keys: string[] = []
+  for await (const key of reader.listEventKeys()) keys.push(key)
+  const envelopes: Envelope[] = []
+  let next = 0
+  const readOn = async () => {
+    try {
+      while (next < keys.length) {
+        const i = next++
+        envelopes[i] = envelopeSchema.parse(JSON.parse(await reader.get(keys[i]!)))
+      }
+    } catch (err) {
+      next = keys.length
+      throw err
+    }
+  }
+  await Promise.all(Array.from({ length: ARCHIVE_READS }, readOn))
+  return envelopes
 }
 
 const seqOf = (env: Envelope): string => env.seq ?? ''
@@ -351,12 +385,7 @@ export function buildSnapshotFromEnvelopes(
 export function createArchiveTripSource(reader: ArchiveReader): TripSource {
   return {
     async load(tripId) {
-      const envelopes: Envelope[] = []
-      for await (const key of reader.listEventKeys()) {
-        const envelope = envelopeSchema.parse(JSON.parse(await reader.get(key)))
-        if (envelope.tripId === tripId) envelopes.push(envelope)
-      }
-      return buildSnapshotFromEnvelopes(tripId, envelopes)
+      return buildSnapshotFromEnvelopes(tripId, await readArchive(reader))
     },
   }
 }
@@ -456,11 +485,7 @@ export function createGraphStraySource(graph: GraphClient): StraySource {
 export function createArchiveStraySource(reader: ArchiveReader): StraySource {
   return {
     async loadStrays() {
-      const envelopes: Envelope[] = []
-      for await (const key of reader.listEventKeys()) {
-        envelopes.push(envelopeSchema.parse(JSON.parse(await reader.get(key))))
-      }
-      return strayEventsFromEnvelopes(envelopes)
+      return strayEventsFromEnvelopes(await readArchive(reader))
     },
   }
 }
@@ -512,8 +537,7 @@ export function createArchiveTripLister(reader: ArchiveReader): TripLister {
     async listTripIds() {
       const ids = new Set<string>()
       const deleted = new Set<string>()
-      for await (const key of reader.listEventKeys()) {
-        const envelope = envelopeSchema.parse(JSON.parse(await reader.get(key)))
+      for (const envelope of await readArchive(reader)) {
         if (envelope.tripId === null) continue
         ids.add(envelope.tripId)
         if (envelope.type === 'trip_delete') deleted.add(envelope.tripId)
