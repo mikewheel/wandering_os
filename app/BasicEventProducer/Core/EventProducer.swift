@@ -690,6 +690,8 @@ final class EventProducer {
             nextAttemptAt.removeValue(forKey: event.id)
         }
         store.serverAccepted(edits)
+        // A refused edit leaves its event once the server has confirmed the event.
+        store.showServerValues(of: Set(events.filter { $0.serverValuesJSON != nil }.map(\.id)))
         store.save()
         stoppedPasses = 0
         pausedUntil = nil

@@ -177,8 +177,9 @@ an edit is unsent the event stores the server's values beside its own, and
 - The name of a trip goes back with the text of its `trip_start`.
 - The server refuses a batch whole, and the app then sends its events one at a time. An edit counts as refused when the request that carried
   it alone was.
-- An event whose upload is unconfirmed goes out again as the phone shows it, with the changes of its waiting edits. If the server had no copy
-  of the event before, it stores it with those changes, and they stay when an edit is refused or discarded later.
+- An event whose upload is unconfirmed goes out again as the phone shows it, with the changes of its unsent edits. A refused edit leaves such
+  an event only once the server has confirmed the event. A server without an earlier copy stores the event with those changes, and they stay
+  when an edit is refused or discarded.
 - An event never sent, and one of a trip the server has deleted, changes on the phone only and stores no second set of values.
 
 ### An event edited or deleted on the website

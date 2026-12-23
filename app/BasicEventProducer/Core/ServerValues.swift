@@ -5,7 +5,8 @@ import SwiftData
 /// knows. An event keeps them while an edit of it is unsent or the answer to a
 /// request can change them, and shows them with the edits that are still on
 /// their way on top. When the server refuses an edit, or the owner discards
-/// one, the event goes back to them.
+/// one, the event goes back to them. A refused edit stays on an event that the
+/// server has not confirmed, because that event goes out again as it shows.
 struct ServerValues: Codable, Equatable {
     /// One value, and when the accepted edit that set it was made. The server
     /// merges each field on its own and keeps the newest edit of it, whatever
@@ -183,15 +184,14 @@ extension EventStore {
     }
 
     /// The server had no copy of the event and has stored it as the request
-    /// carried it, with the changes of edits that were waiting. An edit it has
-    /// accepted stays on top. The caller saves.
+    /// carried it, with the changes of its unsent edits. An edit it has
+    /// accepted stays on top. The caller shows the values and saves.
     func serverStored(_ event: Event, as carried: ServerValues) {
         guard event.isStored, var values = event.serverValues else { return }
         if values.text.editedAt == nil { values.text = carried.text }
         if values.createdAt.editedAt == nil { values.createdAt = carried.createdAt }
         if values.fix.editedAt == nil { values.fix = carried.fix }
         event.serverValues = values
-        showServerValues(of: [event.id])
     }
 
     /// The server has accepted these edits. The caller saves this together with
@@ -209,14 +209,16 @@ extension EventStore {
 
     /// Shows each of these events as the server has it, with the edits still
     /// on their way on top. An event the server no longer has keeps what it
-    /// shows, because this phone holds the only copy. The caller saves.
+    /// shows, because this phone holds the only copy. One it has not confirmed
+    /// keeps its refused edits too, because it goes out again as it shows and
+    /// the owner may have taken out a place. The caller saves.
     func showServerValues(of eventIDs: Set<UUID>) {
         guard !eventIDs.isEmpty else { return }
         let unsent = unsentEdits()
         for id in eventIDs {
             guard let event = event(withId: id), serverMayHave(event), var values = event.serverValues else { continue }
             let edits = unsent.filter { $0.targetID == id }
-            for edit in edits where edit.isWaiting { values.take(edit) }
+            for edit in edits where edit.isWaiting || event.status != .sent { values.take(edit) }
             let shown = values.applied(to: event)
             if shown.text != event.text { event.text = shown.text }
             if shown.createdAt != event.createdAt { event.createdAt = shown.createdAt }
@@ -228,9 +230,9 @@ extension EventStore {
         }
     }
 
-    /// Shows every waiting edit on its event. A refused edit is off its event,
-    /// and waits again when a new attempt ends without an answer. The caller
-    /// saves.
+    /// Shows every waiting edit on its event. A refused edit is off a confirmed
+    /// event, and waits again when a new attempt ends without an answer. The
+    /// caller saves.
     func showWaitingEdits() {
         showServerValues(of: Set(unsentEdits().map(\.targetID)))
     }

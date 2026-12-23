@@ -475,6 +475,53 @@ final class ServerValuesTests: XCTestCase {
         }
     }
 
+    /// The server also refuses an edit of an event it does not have, for a time
+    /// ahead of its clock. The event goes out with the change all the same, and
+    /// its own answer tells whether the server has it.
+    func testAnEditRefusedAheadOfItsEventStaysOnItUntilTheEventIsConfirmed() async throws {
+        for arrived in [false, true] {
+            let note = unconfirmedNote(arrived: arrived)
+            let captured = shown(note)
+            let edit = try revise(note, question)
+            var afterRefusal: Shown?
+            reply = { [unowned self] envelopes in
+                if envelopes[0]["type"] as? String == "event_edit" { return 400 }
+                afterRefusal = shown(note)
+                return 202
+            }
+
+            await producer.flushPending()
+
+            XCTAssertTrue(edit.isRejected)
+            XCTAssertEqual(afterRefusal, values(of: captured, after: [question]))
+            try assertLastRequestAsks(note)
+            for _ in 0..<2 {
+                XCTAssertEqual(shown(note), values(of: captured, after: arrived ? [] : [question]), "arrived before: \(arrived)")
+                store.delete(edit)
+            }
+            XCTAssertNil(note.serverValuesJSON)
+        }
+    }
+
+    /// The request on its way does not carry the change, and the next one does.
+    func testAnEditRefusedWhileItsEventIsOnItsWayStaysOnItUntilTheEventIsConfirmed() async throws {
+        for status in [202, 503] {
+            let note = unconfirmedNote()
+            let captured = shown(note)
+            onItsWay = { [unowned self] in
+                await settle(try revise(note, question), as: .refused)
+                reply = { _ in status }
+            }
+
+            await producer.send(note)
+
+            XCTAssertEqual(shown(note), values(of: captured, after: status == 202 ? [] : [question]), "\(status)")
+            guard status == 503 else { continue }
+            await producer.send(note)
+            try assertLastRequestAsks(note)
+        }
+    }
+
     func testAnEditDiscardedWhileItsEventIsOnItsWayShowsIfTheServerStoredIt() async throws {
         for status in [202, 503] {
             let note = unconfirmedNote()
