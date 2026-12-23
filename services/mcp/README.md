@@ -25,7 +25,7 @@ For clients that cannot send headers, use `https://travel.michaelwheeler.ai/mcp?
 |---|---|---|
 | `public` | Connect without a token | Seven tools, both resources and the prompts; links to images |
 | `friend` | A friend token | Same as `public` |
-| `owner` | An owner token | Adds `query_graph`, links to video and audio files, which can contain GPS and device details, and trips held until they end |
+| `owner` | An owner token | Adds `query_graph`, links to video and audio files, which can contain GPS and device details, trips held until they end, and every event outside the trips |
 
 An invalid or expired token gets `401`, even though anonymous access is open. Tokens are managed with `just mint-token --role friend --label alice --ttl 30d`, `just list-tokens` and `just revoke-token --label alice`.
 
@@ -66,7 +66,7 @@ Defined in [src/server.ts](src/server.ts). Each returns JSON.
 Two resources describe the graph:
 
 - `graph://schema` gives the labels, edges and ordering, with worked examples. The owner's copy ends with notes for `query_graph`.
-- `graph://stats` returns node and edge counts by label and type. For `public` and `friend` the counts leave out the trips withheld from them.
+- `graph://stats` returns node and edge counts by label and type. For `public` and `friend` the counts leave out the trips withheld from them, and the events outside every trip that the homepage does not show.
 
 More example queries are in [docs/queries.md](../../docs/queries.md).
 
@@ -128,6 +128,16 @@ timeout must stay below that wait, so lengthen the cache only together with it.
 | Unknown | No `STATE` row in the cached scan, such as a trip whose row the scan has not picked up yet | Withheld | Visible |
 
 `public` and `friend` see only the trips whose `STATE` row the scan shows as visible, a list that `hiddenTripsFor` passes to their server as `visible()`. A server built for any tier but `owner`, or for no tier, from a trip source without that list withholds every trip, and each call that reads the trips logs the warning `no visible-trip list; every trip withheld`. The scan is cached for 60 seconds, so a new trip can take that long to reach them. A deleted trip is withheld from every tier within 60 seconds of its delete, and the graph-writer then removes it from the graph.
+
+### Events outside every trip
+
+Of the events captured outside a trip, `public` and `friend` get those the homepage shows as stray captures, and no more of each than it shows there. The owner gets all of them whole. [shared/src/strays.ts](../shared/src/strays.ts) defines a stray for this server and the publisher: an event outside every trip whose type is published, smoke-test events excepted.
+
+| Tool | `public`, `friend` |
+|---|---|
+| `get_event` | A stray's type, time, place and the first 200 characters of its text, with a link when its file is an image. Any other event outside the trips, such as a location point, answers as an unknown id |
+| `where_at` | Ranks the strays among the events of the visible trips, each with its type, time, place and the same excerpt. The nearest position comes from a visible trip |
+| `graph://stats` | Of the events outside the trips, counts the strays |
 
 ### Deleted events
 
@@ -210,6 +220,7 @@ The suites named `*.int.test.ts` use containers. `ledgerScan` needs Docker for D
 | [server-deleted](test/server-deleted.test.ts), [server-held](test/server-held.test.ts) | The answers of every tool at each tier about a deleted trip, a held trip, and a trip the ledger scan does not know |
 | [server-fail-closed](test/server-fail-closed.test.ts) | A server for `public`, `friend` or no tier built without the list of visible trips withholds every trip and logs a warning |
 | [server-roles](test/server-roles.test.ts) | Which tools each tier can call |
+| [server-strays](test/server-strays.test.ts) | What each tier gets from `get_event` about an event outside every trip. `tools.int` compares `where_at` and `get_event` with the homepage file the publisher writes |
 | [server-stats](test/server-stats.test.ts) | `graph://stats` at each tier |
 | [ledgerScan.int](test/ledgerScan.int.test.ts) | The ledger scan finds hidden, held and deleted trips, and deleted events |
 

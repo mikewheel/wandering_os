@@ -353,7 +353,7 @@ Unless noted, the producer is the iOS app, and the archiver, graph-writer and li
 | `audio` | `:Audio` | yes | Voice note. The caption is in `text` and the app's transcript in `meta.transcript`, which the graph keeps as `transcript`. Published with both and a cleaned copy of the recording |
 | `sensor_snapshot` | `:Sensor` | no | |
 | `bluetooth` | `:Bluetooth` | no | |
-| `llm_exchange` | `:Llm` | no | On-device AI chat. Kept off pages because it is private thinking; readable through MCP |
+| `llm_exchange` | `:Llm` | no | On-device AI chat. Kept off pages because it is private thinking; readable through MCP, outside a trip by the owner alone |
 | `trip_start` | `:Marker` | yes | Creates the trip. `meta.publishWhileLive: false` holds the trip's page until `trip_end` |
 | `trip_end` | `:Marker` | yes | Archives the trip. The app stops location tracking and sends the last fixes before it |
 | `trip_summary` | `:Marker` | yes | Sets the trip's summary |
@@ -367,7 +367,7 @@ Unless noted, the producer is the iOS app, and the archiver, graph-writer and li
 
 `trip_pause`, `trip_resume` and `trip_end` carry the phone's position in `meta` when the app can get one, with the fix's own time in `meta.timestamp`. [app/README.md](../app/README.md#pausing-and-ending-a-trip) has the rule.
 
-Adding a type to the published list exposes it on every existing trip at its next publish. [services/shared](../services/shared/README.md#edits-and-deletes) lists which types can be edited or deleted.
+Adding a type to the published list, `PUBLISHED_EVENT_TYPES` in [strays.ts](../services/shared/src/strays.ts), exposes it on every existing trip at its next publish, and its events outside the trips on the homepage and through MCP. [services/shared](../services/shared/README.md#edits-and-deletes) lists which types can be edited or deleted.
 
 ### The graph
 
@@ -498,4 +498,5 @@ A zone is a circle, an optional polygon that replaces the circle, and an optiona
 | Held trips | `publishWhileLive: false` on the trip's ledger row, with no `endedAt` and no `holdReleasedAt`. Publishers refuse to write the trip until it ends or is released, and MCP answers every caller but the owner as if it did not exist, `graph://stats` included. Until a trip's `trip_start` is stored (`startedAt` on the row), the live-publisher builds no page for it and MCP treats it as held |
 | Deleted trips | `deletedAt` on the trip's ledger row, written with `visibility: "hidden"` before the `trip_delete` reaches Kafka. The shared rule reads it before the other fields: publishers refuse to write the trip, and MCP answers every caller as if it did not exist, except to an owner-token `query_graph` query that computes values before the graph-writer has removed the trip. The graph-writer removes the trip from the graph and ignores its later events, and a replay writes `deletedAt` again from the archive before it sends anything |
 | Trips without a ledger row | MCP answers every caller but the owner as if the trip did not exist until the ledger scan, cached for about a minute, has the trip's `STATE` row |
+| Events outside every trip | The publisher puts those of a published type on the homepage, with the first 200 characters of their text. MCP gives every caller but the owner the same events and the same part of each, and answers for the others as if they did not exist, `graph://stats` included |
 | Bot replies | Zone coordinates are removed from the prompt, and the bot is told not to repeat raw coordinates |

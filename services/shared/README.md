@@ -18,6 +18,7 @@
 | [tripTombstones.ts](src/tripTombstones.ts) | Deleted trips: `createDdbTripTombstoneStore`, `createMemoryTripTombstoneStore`, `deletedTripIds` |
 | [tripStates.ts](src/tripStates.ts) | `readTripStates`, every trip's `STATE` row in the ledger, for the owner's trip list ([Reading every trip](#reading-every-trip)) |
 | [stays.ts](src/stays.ts) | The window of a stay and the rule that removes one: `stayWindowOf`, `deletedFixTimes`, `holdsDeletedFix` |
+| [strays.ts](src/strays.ts) | What the public sees of single events, for the publisher and the MCP server: `PUBLISHED_EVENT_TYPES`, `isPublishedType`, and `strayExcerpt` for the text of an event outside every trip |
 | [secrets.ts](src/secrets.ts) | `resolveSecretEnv` |
 | [ids.ts](src/ids.ts), [geo.ts](src/geo.ts), [logger.ts](src/logger.ts) | `uuidFromSha256`, `botReplyIdFor` (the id of the bot's reply to a question) and `newSeq`; `haversineMeters`; [`createLogger`](#logging), a JSON-lines logger, and `childLogger` |
 

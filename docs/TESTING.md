@@ -94,6 +94,7 @@ The same suites check that an unparseable record throws, so Lambda retries it an
 | [mcp/test/server-deleted-events.test.ts](../services/mcp/test/server-deleted-events.test.ts) | Every tool fails while the server cannot tell which events are deleted. `query_graph` drops the rows of a deleted event that leaves the graph during the call |
 | [mcp/test/server-roles.test.ts](../services/mcp/test/server-roles.test.ts) | Friends and anonymous callers get seven tools, and a call to `query_graph` reaches no graph. The owner gets eight |
 | [mcp/test/server-stats.test.ts](../services/mcp/test/server-stats.test.ts) | `graph://stats` for friends and anonymous callers leaves out the trips withheld from them |
+| [mcp/test/server-strays.test.ts](../services/mcp/test/server-strays.test.ts), [mcp/test/tools.int.test.ts](../services/mcp/test/tools.int.test.ts) | Of the events outside every trip, friends and anonymous callers get the ones in the homepage file the publisher writes, with the same text and place, and `graph://stats` counts those alone. The others look the same as events that do not exist. The owner sees all of them |
 | [mcp/test/server-fail-closed.test.ts](../services/mcp/test/server-fail-closed.test.ts) | A server for friends, anonymous callers or no role, built without the list of trips they may see, withholds every trip from every tool and from `graph://stats`, and logs a warning. The owner's server sees every trip that is not hidden |
 | [api/test/trips.test.ts](../services/api/test/trips.test.ts) | The owner trip list answers the owner token alone, and holds each trip's id, name, dates, status and withheld reason, nothing else of its ledger row. One event's text answers the owner token alone, with six fields |
 | [web/e2e/owner-trips.spec.ts](../web/e2e/owner-trips.spec.ts) | A visitor's homepage asks the API for nothing and lists no hidden or held trip |
@@ -147,7 +148,7 @@ The TypeScript suites sign links offline and mock S3, and the app's suite uses a
 | Suite | Covers |
 |---|---|
 | `services/api` | Every route: `produce`, `uploads`, `consume`, `zones`, `trips`, `live` |
-| `services/mcp` | Tools, prompts, roles, rate limiting, presigned links, hidden and held trips, deleted events, the ledger scan |
+| `services/mcp` | Tools, prompts, roles, rate limiting, presigned links, hidden and held trips, events outside trips, deleted events, the ledger scan |
 | `services/publisher` | Page schema, photos, homepage map, publishing from the S3 archive when the graph is down |
 | `services/live-publisher` | 45-second debounce, scheduled rebuilds of pending pages, a tick and a batch rebuilding one page, live statistics, hidden trips, trips held until they end |
 | `services/responder` | Triggers, context, interview mode, the daily cap, the sign-in to Anthropic and the check that runs before a reply slot is reserved. Anthropic is a stub of the SDK or a stand-in for `api.anthropic.com`, and STS and DynamoDB are mocked. |

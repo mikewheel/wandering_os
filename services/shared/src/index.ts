@@ -75,6 +75,13 @@ export {
   stayWindowOf,
   type StayWindow,
 } from './stays.js'
+export {
+  isPublishedType,
+  PUBLISHED_EVENT_TYPES,
+  STRAY_TEXT_MAX,
+  strayExcerpt,
+  type PublishedEventType,
+} from './strays.js'
 export { botReplyIdFor, uuidFromSha256, newSeq, isSeq } from './ids.js'
 export {
   TOPICS,

@@ -161,7 +161,7 @@ The publisher writes the trips half of `atlas/data.json` and the live-publisher 
 | Location, device details and dates in voice notes and videos | Copying the sound and picture into a new file leaves them behind, timed location tracks included |
 | Device details, S3 keys, MIME types | Rejected by the strict schema |
 
-`PUBLISHED_EVENT_TYPES` is `note`, `photo`, `audio`, `video`, `workout`, `bot_reply`, `trip_start`, `trip_end`, `trip_summary`, `trip_pause` and `trip_resume`. Adding a type exposes it on every existing trip at its next publish, and among the homepage strays.
+`PUBLISHED_EVENT_TYPES`, in [shared](../shared/src/strays.ts), is `note`, `photo`, `audio`, `video`, `workout`, `bot_reply`, `trip_start`, `trip_end`, `trip_summary`, `trip_pause` and `trip_resume`. Adding a type exposes it on every existing trip at its next publish, and among the strays that the homepage and the [MCP server](../mcp/README.md#events-outside-every-trip) show.
 
 ## Configuration
 

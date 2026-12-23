@@ -9,6 +9,10 @@ import { hashToken, type Envelope, type PrivacyZone, type WithheldReason } from 
 import { GRAPH_SCHEMA_MD } from '../src/schema-resource.js'
 import { writeEnvelope } from '@wos/graph-writer/src/writer.js'
 import { dockerUp, eid, makeEnvelope, startHarness, type Harness } from '@wos/graph-writer/test/harness.js'
+import { ATLAS_KEY, publishAtlasStrays } from '../../publisher/src/atlas.js'
+import { atlasSchema } from '../../publisher/src/schema.js'
+import { createGraphStraySource } from '../../publisher/src/source.js'
+import { memoryWebWriter } from '../../publisher/test/helpers.js'
 import { createMcpHandler, createRoleServerFactory } from '../src/handler.js'
 import { hiddenTripsFor } from '../src/hiddenTrips.js'
 import type { LedgerScanSource } from '../src/ledgerScan.js'
@@ -776,6 +780,136 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('MCP tools against a se
       await friend.close()
       await friendServer.close()
     }
+  })
+
+  describe('events outside every trip', () => {
+    const outsideAt = (sec: number): string =>
+      new Date(Date.parse('2026-12-01T17:00:00.000Z') + sec * 1000).toISOString()
+    const place = { lat: 48.5, lon: -123.01 }
+    /** An event of every type the graph holds outside trips, and a smoke-test note. */
+    const kinds: Partial<Envelope>[] = [
+      { type: 'location', meta: place },
+      { type: 'location_stream', meta: place },
+      { type: 'sensor_snapshot' },
+      { type: 'bluetooth' },
+      { type: 'llm_exchange', text: 'thinking aloud', meta: place },
+      { type: 'stay', meta: { ...place, durationMin: 20 } },
+      { type: 'note', text: '@bot why? '.repeat(25), meta: { ...place, alt: 12.5 } },
+      { type: 'bot_reply', text: 'Tide tables. '.repeat(20), meta: { replyTo: eid(9256) } },
+      { type: 'note', text: 'at home', meta: INSIDE },
+      { type: 'photo', meta: { ...place, s3Key: 'assets/outside/pier.jpg', mime: 'image/jpeg' } },
+      { type: 'audio', meta: { s3Key: 'assets/outside/voice.m4a', mime: 'audio/mp4', transcript: 'a voice' } },
+      { type: 'video', text: 'ferry', meta: { ...place, importedAt: outsideAt(0) } },
+      { type: 'workout', text: 'a swim', meta: { ...place, activityType: 'swimming' } },
+      { type: 'note', text: 'wos smoke test', meta: { smoke: true } },
+    ]
+    const outside = kinds.map((kind, i) =>
+      makeEnvelope({ eventId: eid(9250 + i), tripId: null, createdAt: outsideAt(i * 60), ...kind }),
+    )
+    const outsideIds = outside.map((event) => event.eventId)
+
+    type Shown = Record<'eventId' | 'type' | 'createdAt' | 'text' | 'lat' | 'lon', unknown>
+    type WhereAt = { nearestFix: { eventId: string } | null; nearbyEvents: Shown[] }
+    const shownOf = ({ eventId, type, createdAt, text, lat, lon }: Shown): Shown => ({
+      eventId, type, createdAt, text, lat, lon,
+    })
+
+    const removeOutside = () =>
+      harness.graph.transaction(async (run) => {
+        await run('MATCH (e:Event) WHERE e.eventId IN $ids DETACH DELETE e', { ids: outsideIds })
+      })
+
+    beforeAll(async () => {
+      const ports = harness.makePorts()
+      for (const envelope of outside) expect(await writeEnvelope(envelope, ports)).toBe('graphed')
+    })
+
+    afterAll(async () => {
+      if (harness) await removeOutside()
+    })
+
+    /** The strays of the homepage, from the file its publisher writes, oldest first. */
+    const homepageStrays = async (): Promise<Shown[]> => {
+      const writer = memoryWebWriter()
+      await publishAtlasStrays({
+        strays: createGraphStraySource(harness.graph),
+        loadZones: async () => [ZONE],
+        assets: { publishPhoto: async () => null },
+        writer,
+      })
+      const { strays } = atlasSchema.parse(writer.files.get(ATLAS_KEY))
+      return strays.map(({ eventId, type, t, text, coords }) => ({
+        eventId, type, createdAt: t, text, lat: coords?.[1] ?? null, lon: coords?.[0] ?? null,
+      }))
+    }
+
+    it.each(['friend', 'public'] as const)('the %s tier gets the homepage’s strays, as the homepage shows them', async (role) => {
+      const strays = await homepageStrays()
+      expect(strays).toHaveLength(7) // of the 14: the types that publish, less the smoke test
+      const { client: caller, close } = await connectAs(role, showsTrip)
+      try {
+        const nearby = new Map<unknown, Shown>()
+        const opened: Shown[] = []
+        for (const { eventId, createdAt } of outside) {
+          const { nearestFix, nearbyEvents } = (await call('where_at', { iso_time: createdAt }, caller)) as WhereAt
+          expect(nearestFix?.eventId).toBe(E.loc3) // months away, and in a visible trip
+          for (const event of nearbyEvents) nearby.set(event.eventId, shownOf(event))
+          const detail = await callRaw('get_event', { eventId }, caller)
+          const text = (detail.content[0] as { text: string }).text
+          if (detail.isError) expect(text).toBe(`no event ${eventId} is available`)
+          else opened.push((JSON.parse(text) as { event: Shown }).event)
+        }
+        expect(opened).toEqual(strays)
+        const inTrip = new Set<unknown>(Object.values(E))
+        const near = [...nearby.values()].filter((event) => !inTrip.has(event.eventId))
+        expect(near.sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)))).toEqual(strays)
+      } finally {
+        await close()
+      }
+    })
+
+    it('the owner gets all of them whole, and the nearest fix also from outside a trip', async () => {
+      for (const { eventId, createdAt, text, meta } of outside) {
+        const { event } = (await call('get_event', { eventId }, ownerClient)) as { event: Record<string, unknown> }
+        expect(event).toMatchObject({ eventId, ...(text === null ? {} : { text }) })
+        expect(event.transcript).toBe(meta.transcript)
+        if (meta.smoke === true) continue // where_at leaves it out on every tier
+        const { nearbyEvents } = (await call('where_at', { iso_time: createdAt }, ownerClient)) as WhereAt
+        expect(nearbyEvents[0]).toMatchObject({ eventId, text })
+      }
+      const { nearestFix } = (await call('where_at', { iso_time: outsideAt(0) }, ownerClient)) as WhereAt
+      expect(nearestFix?.eventId).toBe(outsideIds[0])
+    })
+
+    it('graph://stats counts the strays alone for a friend, and every event for the owner', async () => {
+      const { client: friend, close } = await connectAs('friend', showsTrip)
+      const counts = async (via: Client): Promise<Record<string, number>> => {
+        const { nodes, edges } = await readStats(via)
+        return Object.fromEntries([
+          ...nodes.map(({ label, count }) => [label, count]),
+          ...edges.map(({ type, count }) => [type, count]),
+        ])
+      }
+      /** What the counts lose when these events leave the graph. */
+      const share = (before: Record<string, number>, after: Record<string, number>) =>
+        Object.fromEntries(
+          Object.entries(before)
+            .map(([key, count]): [string, number] => [key, count - (after[key] ?? 0)])
+            .filter(([, count]) => count !== 0),
+        )
+      try {
+        const before = { friend: await counts(friend), owner: await counts(ownerClient) }
+        await removeOutside()
+        expect(share(before.friend, await counts(friend))).toEqual({
+          Event: 7, Note: 2, Reply: 1, Photo: 1, Audio: 1, Video: 1, Workout: 1, Geo: 5, Imported: 1, REPLIES_TO: 1,
+        })
+        expect(share(before.owner, await counts(ownerClient))).toMatchObject({
+          Event: 14, Note: 3, Location: 2, Llm: 1, Stay: 1, Synthetic: 1, REPLIES_TO: 1,
+        })
+      } finally {
+        await close()
+      }
+    })
   })
 
   it.each([
