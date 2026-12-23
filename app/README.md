@@ -100,8 +100,9 @@ lowercase form the server and its logs use.
   produce request after a successful upload is retried without uploading the file again.
 - "Cancel upload" on the detail screen stops the upload of a file of any size, also one that waits for the network, and marks the event
   failed. The event waits for Send or "Send all", which upload the file from the start under the same event id. An event that reads
-  "Interrupted — will retry" after a relaunch has the button too, because iOS may still hold its request. Deleting an event also cancels the
-  upload of its file.
+  "Interrupted — will retry" after a relaunch has the button too, because iOS may still hold its request. A file of up to 4 MiB travels in
+  the same request as its event, so the server may have received both before the cancel; "Delete everywhere" removes the event there.
+  Deleting an event also cancels the upload of its file.
 - Within a pass, the deletion of a trip goes first, and events whose file goes through an upload link come last, so a long upload does not
   hold back notes and photos.
 - Location tracking uploads fixes in batches: at 20 fixes, after 60 s, when another event is captured, and when tracking stops
