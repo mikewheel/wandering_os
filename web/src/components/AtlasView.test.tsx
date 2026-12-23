@@ -437,6 +437,17 @@ describe('AtlasView owner mode: strays', () => {
     expect(document.activeElement).toBe(within(strayList()).getByRole('heading', { name: 'Stray captures' }))
   })
 
+  it('scrolls no further than it takes to show the heading and the line about a delete', async () => {
+    await renderOwner()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    await deleteStray('p1', 'Delete photo')
+    expect(scrollIntoView.mock.contexts).toEqual([
+      within(strayList()).getByRole('heading', { name: 'Stray captures' }),
+      within(strayList()).getByText(/^Deleted: “Bridge errand/),
+    ])
+    expect(scrollIntoView.mock.calls).toEqual([[{ block: 'nearest' }], [{ block: 'nearest' }]])
+  })
+
   it("scrolls the line about a delete clear of the app's tab bar, which covers the end of its web view", async () => {
     // The Blog tab: the web view is 758 px high, the bar covers the last 83, and only the root's clientHeight leaves them out.
     const root = document.documentElement
