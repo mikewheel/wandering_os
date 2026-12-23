@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { guardCypher, withTimeout } from '../src/cypher-guard.js'
+import { guardCypher, timedRead, withTimeout } from '../src/cypher-guard.js'
 
 describe('guardCypher denylist (§7.1)', () => {
   it.each([
@@ -79,6 +79,26 @@ describe('withTimeout', () => {
       const pending = withTimeout(new Promise(() => {}), 10_000, 'query timed out after 10 s')
       const assertion = expect(pending).rejects.toThrow('query timed out after 10 s')
       await vi.advanceTimersByTimeAsync(10_001)
+      await assertion
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})
+
+describe('timedRead', () => {
+  it('passes the statement and its parameters to the graph, and the rows back', async () => {
+    const read = vi.fn().mockResolvedValue([{ n: 1 }])
+    await expect(timedRead({ read })('RETURN $n AS n', { n: 1 })).resolves.toEqual([{ n: 1 }])
+    expect(read).toHaveBeenCalledWith('RETURN $n AS n', { n: 1 })
+  })
+
+  it('gives a query 10 s', async () => {
+    vi.useFakeTimers()
+    try {
+      const pending = timedRead({ read: () => new Promise(() => {}) })('MATCH (n) RETURN n')
+      const assertion = expect(pending).rejects.toThrow('graph query timed out after 10 s')
+      await vi.advanceTimersByTimeAsync(10_000)
       await assertion
     } finally {
       vi.useRealTimers()

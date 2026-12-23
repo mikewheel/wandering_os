@@ -66,7 +66,7 @@ export class McpStack extends Stack {
       WOS_GRAPH_MODE: props.config.graphMode,
       WOS_ZONES_TABLE: props.core.zonesTable.tableName,
       // trip STATE rows: deleted, hidden and held trips, and the trips public
-      // and friend callers may see (§7.3)
+      // and friend callers may see; REV# rows: deleted events (§7.3)
       WOS_LEDGER_TABLE: props.core.ledgerTable.tableName,
       WOS_ASSETS_BUCKET: props.core.assetsBucket.bucketName,
       WOS_TOKENS_PARAM: props.core.tokensParam.parameterName,
@@ -112,7 +112,7 @@ export class McpStack extends Stack {
     })
 
     props.core.zonesTable.grantReadData(this.fn)
-    props.core.ledgerTable.grantReadData(this.fn) // trip STATE rows (§7.3)
+    props.core.ledgerTable.grantReadData(this.fn) // trip STATE rows and deletes (§7.3)
     props.core.assetsBucket.grantRead(this.fn) // presigned GETs are signed with this role (§7.3)
     props.core.tokensParam.grantRead(this.fn)
     this.originVerifySecret.grantRead(this.fn)

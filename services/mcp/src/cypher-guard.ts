@@ -1,3 +1,5 @@
+import type { GraphClient, RunFn } from '@wos/shared'
+
 /**
  * App-layer half of the "read-only enforced twice" rule (PRD §7.1): a friendly
  * denylist in front of the engine-level enforcement (Aura `executeRead`
@@ -46,3 +48,11 @@ export function withTimeout<T>(promise: Promise<T>, ms: number, message: string)
     )
   })
 }
+
+const QUERY_TIMEOUT_MS = 10_000
+
+/** The graph's `read` with the 10 s limit that every query of this server has (§7.1). */
+export const timedRead =
+  (graph: Pick<GraphClient, 'read'>): RunFn =>
+  (cypher, params) =>
+    withTimeout(graph.read(cypher, params), QUERY_TIMEOUT_MS, 'graph query timed out after 10 s')

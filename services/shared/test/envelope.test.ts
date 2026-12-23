@@ -162,7 +162,7 @@ describe('legacy synthesis edge cases', () => {
   })
 })
 
-describe('canonical envelopes pass through untouched', () => {
+describe('canonical envelopes', () => {
   const canonical: Envelope = {
     schema: 1,
     eventId: '0197d2a6-aaaa-4bbb-8ccc-ddddeeeeffff',
@@ -179,6 +179,37 @@ describe('canonical envelopes pass through untouched', () => {
     const { envelope, legacy } = normalizeEnvelope(canonical, { rawEventJson: JSON.stringify(canonical), receivedAt })
     expect(legacy).toBe(false)
     expect(envelope).toEqual(canonical)
+  })
+
+  describe('spell every event id in lower case', () => {
+    const upper = canonical.eventId.toUpperCase()
+    const TARGET = '0197d2a6-aaaa-4bbb-8ccc-0123456789ab'
+    const normalized = (over: Partial<Envelope>) =>
+      normalizeEnvelope({ ...canonical, ...over }, { rawEventJson: '', receivedAt }).envelope
+
+    it('the id of the event itself', () => {
+      expect(normalized({ eventId: upper })).toEqual(canonical)
+    })
+
+    it.each([
+      ['the target of an event_edit', 'event_edit', 'targetEventId'],
+      ['the target of an event_delete', 'event_delete', 'targetEventId'],
+      ['the question of a bot_reply', 'bot_reply', 'replyTo'],
+    ] as const)('%s', (_, type, key) => {
+      const meta = { [key]: TARGET.toUpperCase(), note: 'KEPT AS SENT' }
+      expect(normalized({ type, meta }).meta).toEqual({ [key]: TARGET, note: 'KEPT AS SENT' })
+    })
+
+    it('leaves a replyTo that is no UUID as it was sent', () => {
+      expect(normalized({ type: 'bot_reply', meta: { replyTo: 'Q-17' } }).meta).toEqual({ replyTo: 'Q-17' })
+    })
+
+    it('leaves the payload it was given as it was', () => {
+      const sent = { ...canonical, eventId: upper, type: 'event_delete', meta: { targetEventId: TARGET.toUpperCase() } }
+      const before = structuredClone(sent)
+      normalizeEnvelope(sent, { rawEventJson: '', receivedAt })
+      expect(sent).toEqual(before)
+    })
   })
 
   it('does not override an explicit null tripId with the active trip', () => {

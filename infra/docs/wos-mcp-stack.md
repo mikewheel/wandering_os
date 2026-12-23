@@ -37,7 +37,7 @@ A request passes these checks in order:
 | `WOS_GRAPH_MODE` | `aura` or `neptune` |
 | `WOS_GRAPH_SECRET_ARN` or `WOS_NEPTUNE_ENDPOINT` | Graph connection |
 | `WOS_ZONES_TABLE` | Privacy zones applied to every result |
-| `WOS_LEDGER_TABLE` | Trip `STATE` rows: deleted, hidden and held trips, and the trips `public` and `friend` callers may see |
+| `WOS_LEDGER_TABLE` | Trip `STATE` rows: deleted, hidden and held trips, and the trips `public` and `friend` callers may see. `REV#` rows: deleted events |
 | `WOS_ASSETS_BUCKET` | Source of presigned media URLs |
 | `WOS_TOKENS_PARAM`, `WOS_MCP_PUBLIC`, `WOS_ORIGIN_VERIFY_SECRET_ARN` | Access control |
 | `WOS_RATE_LIMIT_PER_HOUR` | Optional hourly limit per token or IP, set from the `rateLimitPerHour` prop. `makeApp()` leaves it unset. |

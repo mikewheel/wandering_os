@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { haversineMeters, type PrivacyZone } from '@wos/shared'
 import {
+  collectDeletedEventValues,
   collectHiddenTripValues,
   collectSyntheticValues,
   containsHiddenTripRef,
@@ -579,5 +580,71 @@ describe('collectSyntheticValues', () => {
         throw new Error('graph down')
       }),
     ).rejects.toThrow('graph down')
+  })
+})
+
+describe('collectDeletedEventValues', () => {
+  const SESSION = '0197d2a6-0000-4000-8000-000000000001'
+  const QUESTION = '0197d2a6-0000-4000-8000-000000000002'
+  const node = (properties: Record<string, unknown>) => ({
+    eventId: properties.eventId as string,
+    tripId: 'test-trip-1',
+    properties,
+  })
+  const deletedFix = node({
+    eventId: 'e-fix',
+    type: 'location_stream',
+    createdAt: '2026-08-20T15:02:00.000Z',
+    t: 1787238120000,
+    seq: '01J0000000000000000000000A',
+    tzOffsetMin: -420,
+    lat: 47.612,
+    lon: -122.34,
+    streamSessionId: SESSION,
+  })
+  const deletedReply = node({
+    eventId: 'e-reply',
+    type: 'bot_reply',
+    text: 'It rained all day',
+    replyTo: QUESTION,
+    gapStart: '2026-08-20T10:00:00.000Z',
+    gapEnd: '2026-08-20T14:00:00.000Z',
+  })
+
+  it('takes the values that tell a deleted event apart', () => {
+    const values = collectDeletedEventValues([deletedFix, deletedReply])
+    expect([...values.strings].sort()).toEqual([
+      '01J0000000000000000000000A',
+      '2026-08-20T15:02:00.000Z',
+      'It rained all day',
+      'e-fix',
+      'e-reply',
+    ])
+    expect([...values.numbers].sort()).toEqual([-122.34, 1787238120000, 47.612])
+  })
+
+  it('keeps the events that share a value with a deleted one', () => {
+    const kept = [
+      // the next fix of the same stream
+      { id: 'e-next-fix', session: SESSION, lat: 47.62, lon: -122.35 },
+      // the question whose answer was deleted, and the event the reply's gap starts at
+      { id: QUESTION, text: '@bot did it rain?' },
+      { id: 'e-before-gap', createdAt: '2026-08-20T10:00:00.000Z' },
+      // another run
+      { id: 'e-run', kind: 'running' },
+    ]
+    const values = collectDeletedEventValues([
+      deletedFix,
+      deletedReply,
+      node({ eventId: 'e-deleted-run', type: 'workout', activityType: 'running' }),
+    ])
+    expect(
+      dropRowsWithHiddenValues([...kept, { id: 'e-fix' }, { lat: 47.612 }, { said: 'It rained all day' }], values),
+    ).toEqual(kept)
+  })
+
+  it('has nothing to drop when nothing is deleted', () => {
+    const rows = [{ x: 1 }]
+    expect(dropRowsWithHiddenValues(rows, collectDeletedEventValues([]))).toBe(rows)
   })
 })

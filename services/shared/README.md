@@ -14,7 +14,7 @@
 | [graph.ts](src/graph.ts) | `createGraphClient` for AuraDB, Neo4j and Neptune; `runTransactionWork` and `oneAtATime`, which keep [the statements of a transaction](#statements-of-a-transaction) in order, also for a stand-in graph in a test |
 | [tokens.ts](src/tokens.ts) | `mintToken`, `hashToken`, `verifyToken`, `bearerFrom` |
 | [zones.ts](src/zones.ts) | `zoneSchema`, `pointInZone`, `zoneVerdict` |
-| [revisions.ts](src/revisions.ts) | Edits and deletes: `revisionOf`, `reviseEnvelope`, `applyRevisions`, `createDdbRevisionStore`, which types allow which change (`canEditText`, `canMove`, `canClearPlace`, `canDelete`), and the rule that deletes a bot reply with its question (`revisionFor`, `questionOf`, `withQuestionDelete`) |
+| [revisions.ts](src/revisions.ts) | Edits and deletes: `revisionOf`, `reviseEnvelope`, `applyRevisions`, `createDdbRevisionStore`, `deletedEventOf` for a scan of the ledger, which types allow which change (`canEditText`, `canMove`, `canClearPlace`, `canDelete`), and the rule that deletes a bot reply with its question (`revisionFor`, `questionOf`, `withQuestionDelete`) |
 | [tripTombstones.ts](src/tripTombstones.ts) | Deleted trips: `createDdbTripTombstoneStore`, `createMemoryTripTombstoneStore`, `deletedTripIds` |
 | [tripStates.ts](src/tripStates.ts) | `readTripStates`, every trip's `STATE` row in the ledger, for the owner's trip list ([Reading every trip](#reading-every-trip)) |
 | [stays.ts](src/stays.ts) | The window of a stay and the rule that removes one: `stayWindowOf`, `deletedFixTimes`, `holdsDeletedFix` |
@@ -44,7 +44,7 @@ Every event on the bus and in the archive has this shape, checked by `envelopeSc
 | Field | Set by | Rules |
 |---|---|---|
 | `schema` | Client | Always `1` |
-| `eventId` | Client | UUID, and the idempotency key everywhere |
+| `eventId` | Client | UUID, and the idempotency key everywhere. A client may send it in either case; the API stores it in [lower case](#event-ids) |
 | `type` | Client | One of the 20 event types |
 | `createdAt` | Client | ISO 8601 with offset. The device clock decides event order |
 | `tzOffsetMin` | Client | Minutes from UTC, −840 to 840, or null |
@@ -56,6 +56,13 @@ Every event on the bus and in the archive has this shape, checked by `envelopeSc
 | `receivedAt` | API | Server receipt time |
 
 `geoOf` reads coordinates from `meta` as `lat`, `lon`, `alt` and `hAcc`, or as `latitude`, `longitude`, `altitude` and `horizontalAccuracy`.
+
+### Event ids
+
+An event id names the event's ledger row, archive object, graph node, attachment and published files, and an edit or delete looks for them in lower case.
+
+- `normalizeEnvelope`, which only the API calls, lowers `eventId`, and `meta.targetEventId` and `meta.replyTo` of a canonical payload. `uploadRequestSchema` lowers the id that goes into an upload key.
+- `envelopeSchema`, which the consumers parse with, keeps an id as it is. A replayed event therefore keeps the id that its archive object and graph node already have.
 
 ### Uploaded attachments
 
@@ -108,7 +115,7 @@ The schema refuses an edit that changes none of the three.
 - Both may arrive before their target, and repeats are harmless.
 - A `bot_reply` counts as deleted once the question it answers, named in its `meta.replyTo`, has a delete, whether the reply arrived before the delete or after it. Edits of the question leave the reply as it is. Every consumer applies this rule through `revisionFor`, or through `questionOf` and `withQuestionDelete` when it reads the two revisions one at a time.
 - A place set by an edit counts as the event's own coordinates: the event joins the route, and every public surface applies the privacy zones to it. A new place drops the altitude and accuracy of the old one.
-- The merged result is one ledger row per target, `REV#<tripId>` / `<eventId>` (`REV#UNTRIPPED` outside a trip), where text, time and place each keep the stamp of the edit that set them and each is written with its own conditional update. The API writes it before the event goes to Kafka. The publishers and the graph-writer read it, so a delete or a new text takes effect even where the graph lags behind; a new time or place reaches the pages through the graph.
+- The merged result is one ledger row per target, `REV#<tripId>` / `<eventId>` (`REV#UNTRIPPED` outside a trip), where text, time and place each keep the stamp of the edit that set them and each is written with its own conditional update. The API writes it before the event goes to Kafka. The publishers and the graph-writer read it, so a delete or a new text takes effect even where the graph lags behind; a new time or place reaches the pages through the graph. The MCP server reads the deletes there with `deletedEventOf`, and gets every edit through the graph.
 - Readers of the archive call `applyRevisions` on what they load.
 - Two clients keep a copy of the table's rules, to offer only the changes the API accepts: the app in [EventRevisions.swift](../../app/BasicEventProducer/Models/EventRevisions.swift), for editing and deleting, and the website's owner mode in [ownerRules.ts](../../web/src/lib/ownerRules.ts), for editing, moving and deleting, whose test compares it with this package. Change all three together.
 
@@ -138,7 +145,7 @@ Flink computes a stay from every event with coordinates between the stay's start
 | Where the capture time is kept | `fixT` (epoch ms) on the deleted event's `REV#` row, written once by the graph-writer through `recordDeletedFix` from the event's `EV#` row, which holds the time and whether the event came with coordinates as captured |
 | Events that count | Any type that can be deleted and was captured with coordinates, such as a located photo. Deleting an event captured without coordinates leaves the stay in place |
 
-[stays.ts](src/stays.ts) holds the rule: `stayWindowOf` gives a stay's window, `deletedFixTimes` reads the capture times from ledger rows, `deletedFixTimesIn` reads them from archived envelopes, and `holdsDeletedFix` compares the two. The graph-writer and the publishers both call it.
+[stays.ts](src/stays.ts) holds the rule: `stayWindowOf` gives a stay's window, `deletedFixTimes` reads the capture times from ledger rows, `deletedFixTimesIn` reads them from archived envelopes, and `holdsDeletedFix` compares the two. The graph-writer, the publishers and the MCP server call it.
 
 ### Trips held until they end
 
@@ -149,7 +156,7 @@ A `trip_start` with `meta.publishWhileLive: false` holds the trip's public page 
 | `holdsPage(envelope)` | Whether this `trip_start` holds its trip. From it the API and the graph-writer store `publishWhileLive: false` on the trip's `STATE` row in the ledger |
 | `isHeld(state)` | Whether that row holds the trip now: `publishWhileLive` is `false`, and neither `endedAt` nor `holdReleasedAt` is set. `POST /v1/trips/{tripId}/publish` sets `holdReleasedAt` |
 | `withheldReason(state)` | `'deleted'` when the row has `deletedAt`, else `'hidden'`, `'held'` or `null`, for the publishers and the MCP server |
-| `tripStartStored(state)` | Whether the row has `startedAt`, which the API and the graph-writer write with the hold. Before it, the live-publisher builds no first page and the MCP server treats the trip as held. The publishers' rule leaves this case out |
+| `tripStartStored(state)` | Whether the row has `startedAt`, which the API and the graph-writer write with the hold. Before it, the live-publisher builds no first page, `just publish --atlas` leaves the trip off the homepage map unless it has been published, and the MCP server treats the trip as held. `withheldReason` leaves this case out |
 | `TRIP_VISIBILITY_FIELDS` | The `STATE` fields the rule reads. `TripVisibilityState` is derived from the list, and a reader that projects the row, such as the MCP server's scan, projects these |
 
 ### Reading every trip
@@ -181,7 +188,7 @@ The files in [fixtures/](fixtures/) define it exactly: `legacy-note.json`, `lega
 
 | Field | Source |
 |---|---|
-| `eventId` | The client UUID in lowercase, or a UUID hashed from the raw JSON, so a retry gets the same id |
+| `eventId` | The client UUID, or a UUID hashed from the raw JSON, so a retry gets the same id |
 | `createdAt` | `createdAt`, then `metadata.timestamp`, then the receipt time |
 | `tripId` | The trip that is active on the server |
 | `tzOffsetMin` | Null |

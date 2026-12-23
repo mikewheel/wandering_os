@@ -11,12 +11,14 @@
  * `--atlas` (PRD §9.7) force-rebuilds the FULL homepage atlas — every
  * visible trip plus every untripped stray — for the one-time backfill of
  * data published before the atlas existed (per-trip publishes and the
- * live-publisher keep it current afterwards).
+ * live-publisher keep it current afterwards). A trip whose trip_start has not
+ * arrived is left out until it has been published.
  *
  * Env: WOS_WEB_BUCKET, WOS_ASSETS_BUCKET, WOS_ZONES_TABLE (required);
  * WOS_GRAPH_URI/USER/PASSWORD or WOS_NEPTUNE_ENDPOINT (graph source);
- * WOS_ARCHIVE_BUCKET (fallback source); WOS_LEDGER_TABLE (hidden, held and
- * deleted trips, edits and deletes; optional); WOS_WEB_URL (pretty URL printing).
+ * WOS_ARCHIVE_BUCKET (fallback source); WOS_LEDGER_TABLE (hidden, held,
+ * deleted and not yet started trips, edits and deletes; optional);
+ * WOS_WEB_URL (pretty URL printing).
  */
 import { S3Client } from '@aws-sdk/client-s3'
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb'
@@ -32,6 +34,7 @@ import {
   createArchiveStraySource,
   createArchiveTripLister,
   createArchiveTripSource,
+  createDdbTripStartedLoader,
   createDdbVisibilityLoader,
   createDdbZoneLoader,
   createFallbackStraySource,
@@ -178,6 +181,9 @@ export async function publish(argv: string[]): Promise<void> {
   const withheldReason = env.WOS_LEDGER_TABLE
     ? createDdbVisibilityLoader(ddb, env.WOS_LEDGER_TABLE)
     : undefined
+  const tripStarted = env.WOS_LEDGER_TABLE
+    ? createDdbTripStartedLoader(ddb, env.WOS_LEDGER_TABLE)
+    : undefined
   const loadRevisions = env.WOS_LEDGER_TABLE
     ? createDdbRevisionStore(ddb, env.WOS_LEDGER_TABLE).list
     : undefined
@@ -194,6 +200,7 @@ export async function publish(argv: string[]): Promise<void> {
         assets: createS3AssetStore({ s3, assetsBucket, webBucket, skipExisting: true, log }),
         writer,
         withheldReason,
+        tripStarted,
         ...(loadRevisions ? { loadRevisions } : {}),
         log,
       })
