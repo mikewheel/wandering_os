@@ -44,10 +44,6 @@ Open work in priority order: sections first, then items within each section. Eac
 
    Finished when they run and their checks pass.
 
-## Privacy and security
-
-1. **Drop `blob:` workers from the Content-Security-Policy** · Claude. `worker-src` and `child-src` in web/src/securityHeaders.ts allow `blob:` because MapLibre GL 5 starts its map workers from blob: URLs. Production serves MapLibre GL 6, which loads its worker from a file on the site, and the website of 2026-12-22 needs `blob:` while going back to it stays possible. Finished when both directives are `'self'` alone, with securityHeaders.test.ts and the blob: worker test in web/e2e/csp.spec.ts changed to match.
-
 ## Live pages
 
 1. **A backlog that arrives late is stored one fix at a time** · Claude. The graph-writer (services/graph-writer/src/runs.ts) stores a run of location fixes in one go only at the end of a trip. When a newer event is already in the graph, such as a note added on the website while the phone had no signal, each fix of the backlog is put in its place by itself, which takes about 0.4 s. A backlog of 1,000 fixes then takes about seven minutes. Finished when a run of late fixes is stored in a few round trips too, with both chains still right, or the item is dropped.
@@ -176,6 +172,7 @@ Open work in priority order: sections first, then items within each section. Eac
 
 ## Done recently
 
+- 2026-12-23 · The website's Content-Security-Policy lets the map start its workers only from the site's own files. `blob:` workers, which MapLibre 5 needed, are blocked
 - 2026-12-23 · The backend, the stream job and the website run everything merged up to pull request 163. Test trips on the real site passed the checks of each pull request, and the three July trips were published again
 - 2026-12-23 · Six API functions have 256 MB of memory instead of 128 MB
 - 2026-12-23 · Re-publish in the gear asks first when the trip was hidden on another device or in another tab. Before, one tap made it public again
