@@ -95,3 +95,35 @@ export function memoryWebWriter(): MemoryWebWriter {
     },
   }
 }
+
+/**
+ * The writer with `rivalWrite` run once, right after the first read of `key`:
+ * another writer lands between that read and the write that follows it. A
+ * conditional write loses, reads again and merges. A plain read and write
+ * reverts the rival.
+ */
+export function interleaving(
+  writer: MemoryWebWriter,
+  key: string,
+  rivalWrite: () => Promise<void>,
+): WebWriter {
+  let fired = false
+  const fireAfterReading = async (readKey: string) => {
+    if (readKey !== key || fired) return
+    fired = true
+    await rivalWrite()
+  }
+  return {
+    ...writer,
+    async getJson(readKey) {
+      const body = await writer.getJson(readKey)
+      await fireAfterReading(readKey)
+      return body
+    },
+    async getJsonWithEtag(readKey) {
+      const read = await writer.getJsonWithEtag(readKey)
+      await fireAfterReading(readKey)
+      return read
+    },
+  }
+}

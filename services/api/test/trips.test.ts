@@ -389,7 +389,7 @@ describe('DELETE /v1/trips/{tripId} (UNPUBLISH_PLAN — hide, don’t delete)', 
     // NoSuchKey from beforeEach → no atlas write here)
     s3Mock
       .on(GetObjectCommand, { Bucket: 'wos-blog', Key: 'trips/index.json' })
-      .resolves({ Body: indexBody({ trips: [OTHER_ENTRY, INDEX_ENTRY] }) })
+      .resolves({ ETag: '"index-v1"', Body: indexBody({ trips: [OTHER_ENTRY, INDEX_ENTRY] }) })
     const handler = createTripsHandler(makeDeps())
     expect((await handler(deleteEvent(OWNER))).statusCode).toBe(202)
 
@@ -401,6 +401,8 @@ describe('DELETE /v1/trips/{tripId} (UNPUBLISH_PLAN — hide, don’t delete)', 
       Key: 'trips/index.json',
       ContentType: 'application/json',
       CacheControl: 'public, max-age=30',
+      // conditional on the version read, as the publishers write the file
+      IfMatch: '"index-v1"',
     })
     // same pretty-printed + trailing-newline shape the publisher writes
     expect(put.Body).toBe(JSON.stringify({ trips: [OTHER_ENTRY] }, null, 2) + '\n')
@@ -460,6 +462,87 @@ describe('DELETE /v1/trips/{tripId} (UNPUBLISH_PLAN — hide, don’t delete)', 
       s3Mock.commandCalls(PutObjectCommand).filter((c) => c.args[0].input.Key === ATLAS_KEY),
     ).toHaveLength(0)
   })
+
+  type StoredList = { trips: { id: string }[] }
+  /**
+   * trips/index.json or atlas/data.json as S3 keeps it: every write gives the
+   * file a new ETag, and a write whose If-Match names an older one is refused
+   * with `refusal`. `afterRead` runs after each read, where another writer
+   * would come in between.
+   */
+  const storedList = (
+    key: string,
+    initial: StoredList,
+    { refusal = 'PreconditionFailed', afterRead }: { refusal?: string; afterRead?: () => void } = {},
+  ) => {
+    let version = 1
+    const file = {
+      list: initial,
+      write: (list: StoredList) => {
+        file.list = list
+        version += 1
+      },
+    }
+    s3Mock.on(GetObjectCommand, { Key: key }).callsFake(() => {
+      const read = { ETag: `"v${version}"`, Body: indexBody(file.list) }
+      afterRead?.()
+      return read
+    })
+    s3Mock.on(PutObjectCommand, { Key: key }).callsFake((input: { Body: string; IfMatch?: string }) => {
+      if (input.IfMatch !== undefined && input.IfMatch !== `"v${version}"`) {
+        throw Object.assign(new Error(refusal), { name: refusal })
+      }
+      file.write(JSON.parse(input.Body) as StoredList)
+      return {}
+    })
+    return file
+  }
+
+  it.each([
+    ['trips/index.json', 'PreconditionFailed'],
+    ['trips/index.json', 'ConditionalRequestConflict'],
+    [ATLAS_KEY, 'PreconditionFailed'],
+    [ATLAS_KEY, 'ConditionalRequestConflict'],
+  ])('keeps what another writer adds to %s between the read and the write (%s)', async (key, refusal) => {
+    let rivals = 1
+    const file = storedList(key, { trips: [OTHER_ENTRY, INDEX_ENTRY] }, {
+      refusal,
+      afterRead: () => {
+        if (rivals-- > 0) file.write({ trips: [{ ...OTHER_ENTRY, id: 'new-trip' }, ...file.list.trips] })
+      },
+    })
+    const handler = createTripsHandler(makeDeps())
+    expect((await handler(deleteEvent(OWNER))).statusCode).toBe(202)
+    expect(file.list.trips.map((trip) => trip.id)).toEqual(['new-trip', 'other-trip'])
+  })
+
+  it.each(['trips/index.json', ATLAS_KEY])(
+    'answers 500 without the completion stamp when its write of %s keeps losing, and a retry finishes',
+    async (key) => {
+      let contested = true
+      const file = storedList(key, { trips: [OTHER_ENTRY, INDEX_ENTRY] }, {
+        afterRead: () => {
+          if (contested) file.write(file.list)
+        },
+      })
+      const stamps = () =>
+        ddbMock
+          .commandCalls(UpdateCommand)
+          .filter((call) => call.args[0].input.UpdateExpression?.includes('takedownCompletedAt'))
+      const handler = createTripsHandler(makeDeps())
+      expect((await handler(deleteEvent(OWNER))).statusCode).toBe(500)
+      expect(
+        s3Mock.commandCalls(PutObjectCommand).filter((call) => call.args[0].input.Key === key),
+      ).toHaveLength(3)
+      expect(stamps()).toHaveLength(0)
+
+      contested = false
+      ddbMock.on(GetCommand).resolves({ Item: stateItem({ visibility: 'hidden' }) })
+      expect((await handler(deleteEvent(OWNER))).statusCode).toBe(202)
+      expect(file.list.trips.map((trip) => trip.id)).toEqual(['other-trip'])
+      expect(stamps()).toHaveLength(1)
+    },
+  )
 
   it('leaves trips/index.json alone when the trip is not listed (and when absent)', async () => {
     const handler = createTripsHandler(makeDeps())

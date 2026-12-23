@@ -141,9 +141,12 @@ A republished file keeps its key, and CloudFront and browsers cache it for up to
 
 A browser that fetched a file before keeps its copy until the year runs out. Nothing on the server can clear it.
 
-### Concurrent writes to the atlas
+### Concurrent writes to the trip list and the atlas
 
-The publisher writes the trips half of `atlas/data.json` and the live-publisher writes the strays half. Each write is conditional on the ETag it read, and retries up to three times.
+`trips/index.json` and `atlas/data.json` list every visible trip, so publishes of different trips, the live-publisher's strays and the API's `DELETE /v1/trips/{tripId}` change the same files.
+
+- Each write sends the ETag of its read as `If-Match` ([src/updateJson.ts](src/updateJson.ts)). When another write came first, the file is read and changed again. A publish that started before another trip was taken down therefore keeps that trip off the list.
+- After three lost writes the publish fails. Lambda runs a Kafka batch and an asynchronous publish again. `just publish` prints the error, and you run it again.
 
 ## What friends never see
 

@@ -300,7 +300,7 @@ Each megabyte is also one more page, read one after another within the function'
 1. sets `visibility: hidden` on the trip's ledger row, which stops both publishers and the MCP server from showing it
 2. deletes `trips/<id>/*` from the blog bucket
 3. invalidates `/trips/<id>/*` in CloudFront
-4. removes the trip from `trips/index.json` and `atlas/data.json`
+4. removes the trip from `trips/index.json` and `atlas/data.json`, with the ETag it read as `If-Match`, so a publish that writes the file at the same moment is kept. After three lost writes the request answers `500`
 5. sets `takedownCompletedAt`
 
 Repeat the request after a failure; it runs the whole sweep again. The archive and the graph keep the trip, capture continues if it is live, and publishing it brings the page back. On a deleted trip the request still runs the sweep, and the trip stays deleted.

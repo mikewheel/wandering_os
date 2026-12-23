@@ -3,7 +3,6 @@ import { atlasSchema, type AtlasTrip } from '../src/schema.js'
 import {
   ATLAS_CACHE,
   ATLAS_KEY,
-  ATLAS_WRITE_ATTEMPTS,
   publishAtlasStrays,
   replaceAtlasStrays,
   upsertAtlasTrip,
@@ -11,7 +10,8 @@ import {
 } from '../src/atlas.js'
 import { publishTrip, type PublishPorts, type WebWriter } from '../src/core.js'
 import type { StrayEvent, TripSnapshot } from '../src/source.js'
-import { at, memoryWebWriter, type MemoryWebWriter } from './helpers.js'
+import { WRITE_ATTEMPTS } from '../src/updateJson.js'
+import { at, interleaving, memoryWebWriter } from './helpers.js'
 
 const GEN = '2026-07-06T12:00:00.000Z'
 
@@ -70,42 +70,10 @@ const tripPorts = (writer: WebWriter): PublishPorts => ({
   writer,
 })
 
-/**
- * Wrap a writer so that the FIRST read of atlas/data.json is immediately
- * followed by a rival write — the classic interleave: our writer computed its
- * next atlas from a snapshot that just went stale. The conditional put must
- * lose, re-read, and merge; a plain read-modify-write silently reverts the
- * rival's half.
- */
-function interleaving(
-  writer: MemoryWebWriter,
-  rivalWrite: () => Promise<void>,
-): WebWriter {
-  let fired = false
-  const fire = async (key: string) => {
-    if (key !== ATLAS_KEY || fired) return
-    fired = true
-    await rivalWrite()
-  }
-  return {
-    ...writer,
-    async getJson(key) {
-      const body = await writer.getJson(key)
-      await fire(key)
-      return body
-    },
-    async getJsonWithEtag(key) {
-      const read = await writer.getJsonWithEtag(key)
-      await fire(key)
-      return read
-    },
-  }
-}
-
 describe('atlas/data.json two-writer interleave (conditional write, PRD §9.7)', () => {
   it('a trips-half upsert landing mid-flight is never reverted by the strays writer', async () => {
     const writer = memoryWebWriter()
-    const racy = interleaving(writer, async () => {
+    const racy = interleaving(writer, ATLAS_KEY, async () => {
       // a concurrent publishTrip lands its trip entry AFTER our read
       const { atlas } = upsertAtlasTrip(await writer.getJson(ATLAS_KEY), 'test-rival', rivalEntry, GEN)
       await writer.putJson(ATLAS_KEY, atlas, ATLAS_CACHE)
@@ -120,7 +88,7 @@ describe('atlas/data.json two-writer interleave (conditional write, PRD §9.7)',
 
   it("a strays-half regeneration landing mid-flight is never reverted by publishTrip's upsert", async () => {
     const writer = memoryWebWriter()
-    const racy = interleaving(writer, async () => {
+    const racy = interleaving(writer, ATLAS_KEY, async () => {
       // a concurrent live-publisher invocation rewrites the strays AFTER our read
       const { atlas } = replaceAtlasStrays(
         await writer.getJson(ATLAS_KEY),
@@ -152,9 +120,9 @@ describe('atlas/data.json two-writer interleave (conditional write, PRD §9.7)',
     }
 
     await expect(publishAtlasStrays(strayPorts(contested))).rejects.toThrow(
-      `atlas/data.json conditional write failed after ${ATLAS_WRITE_ATTEMPTS} attempts`,
+      `atlas/data.json conditional write failed after ${WRITE_ATTEMPTS} attempts`,
     )
-    expect(attempts).toBe(ATLAS_WRITE_ATTEMPTS)
+    expect(attempts).toBe(WRITE_ATTEMPTS)
   })
 
   it('the changed gate still wins: an identical regeneration never writes at all', async () => {

@@ -25,24 +25,20 @@ import {
   type RevisionLoader,
 } from './revisions.js'
 import type { StrayEvent, StraySource, TripLister, TripSource } from './source.js'
+import { updateJson } from './updateJson.js'
 
 /**
  * atlas/data.json — the homepage's single data file (PRD §9.7), maintained
- * with the tripsIndex.ts read-modify-write pattern plus one hardening: the
- * write is CONDITIONAL (S3 If-Match on the read's ETag, via updateAtlas
- * below), because unlike trips/index.json this file has two independent
- * writers — publishTrip upserts the trips half while the live-publisher
- * rewrites the strays half — and a plain overwrite could silently revert the
- * other half with no guaranteed self-heal. The `changed` gate still makes
+ * like trips/index.json: read, change, and write back only if no other writer
+ * came first (updateAtlas below). publishTrip upserts the trips half while the
+ * live-publisher rewrites the strays half, and a plain overwrite could revert
+ * the other half with no guaranteed self-heal. The `changed` gate makes
  * duplicate Kafka delivery a true no-op. The key deliberately ends in
  * `/data.json` so it rides the existing CloudFront `*` + `/data.json` 30 s
  * behavior (infra/lib/web-stack.ts) — zero infra change.
  */
 export const ATLAS_KEY = 'atlas/data.json'
 export const ATLAS_CACHE = 'public, max-age=30'
-
-/** Bounded optimistic-concurrency budget for the atlas conditional write. */
-export const ATLAS_WRITE_ATTEMPTS = 3
 
 /** Stray photos, voice notes and videos publish under `atlas/assets/`, named as on the trip pages. */
 export const ATLAS_ASSET_DIR = 'atlas'
@@ -158,38 +154,28 @@ export function replaceAtlasStrays(
 /**
  * The one write path for atlas/data.json — every writer (publishTrip's trip
  * upsert, publishAtlasStrays' strays rewrite, the CLI rebuild) merges through
- * here. Read the current object with its ETag, apply `mutate`, put with
- * If-Match (If-None-Match:* on create): a rival write between our read and
- * write makes the put lose, and we re-read and re-apply so the rival's half
- * is never reverted. Bounded at ATLAS_WRITE_ATTEMPTS; past that the error
- * surfaces and the ESM/CLI retries the whole publish.
+ * here, by a conditional write (updateJson.ts), so a rival's half is never
+ * reverted.
  *
  * `mutate` receives `(existing, exists)`: `existing` is the parsed body
  * (null when absent or unreadable) and `exists` distinguishes "no object
  * yet" from "an object we could not parse" — create-time seeding needs that
  * difference.
  */
-export async function updateAtlas(
+export const updateAtlas = (
   writer: WebWriter,
   mutate: (
     existing: unknown,
     exists: boolean,
   ) => { atlas: Atlas; changed: boolean } | Promise<{ atlas: Atlas; changed: boolean }>,
   log?: Logger,
-): Promise<{ atlas: Atlas; changed: boolean }> {
-  for (let attempt = 1; attempt <= ATLAS_WRITE_ATTEMPTS; attempt += 1) {
-    const read = await writer.getJsonWithEtag(ATLAS_KEY)
-    const result = await mutate(read?.body ?? null, read !== null)
-    if (!result.changed) return result
-    if (await writer.putJsonIf(ATLAS_KEY, result.atlas, ATLAS_CACHE, read?.etag ?? null)) {
-      return result
-    }
-    log?.warn('atlas conditional write lost a race — re-reading', { attempt })
-  }
-  throw new Error(
-    `atlas/data.json conditional write failed after ${ATLAS_WRITE_ATTEMPTS} attempts`,
+): Promise<{ atlas: Atlas; changed: boolean }> =>
+  updateJson(
+    writer,
+    { key: ATLAS_KEY, cacheControl: ATLAS_CACHE, bodyOf: ({ atlas }) => atlas },
+    mutate,
+    log,
   )
-}
 
 /**
  * A trip's atlas entry, derived from the ALREADY-scrubbed, already-decimated

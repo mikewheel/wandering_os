@@ -1,8 +1,11 @@
+import type { Logger } from '@wos/shared'
+import type { WebWriter } from './core.js'
 import {
   tripsIndexEntrySchema,
   type TripsIndex,
   type TripsIndexEntry,
 } from './schema.js'
+import { updateJson } from './updateJson.js'
 
 /** Where the trip listing publishes inside the web bucket. */
 export const TRIPS_INDEX_KEY = 'trips/index.json'
@@ -66,3 +69,21 @@ export function removeFromTripsIndex(
   const index: TripsIndex = { trips: current.trips.filter((t) => t.id !== tripId) }
   return { index, changed: index.trips.length !== current.trips.length }
 }
+
+/**
+ * The one write path of trips/index.json. Every publish and takedown of any
+ * trip changes the file, so the write is conditional: a publish that read the
+ * index before another trip was taken down re-reads it instead of listing
+ * that trip again.
+ */
+export const updateTripsIndex = (
+  writer: WebWriter,
+  mutate: (existing: unknown) => { index: TripsIndex; changed: boolean },
+  log?: Logger,
+): Promise<{ index: TripsIndex; changed: boolean }> =>
+  updateJson(
+    writer,
+    { key: TRIPS_INDEX_KEY, cacheControl: TRIPS_INDEX_CACHE, bodyOf: ({ index }) => index },
+    mutate,
+    log,
+  )
