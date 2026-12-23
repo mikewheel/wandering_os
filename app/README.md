@@ -396,7 +396,8 @@ the trip of its question.
 | It arrives after the server has deleted its trip or its question | Is left out |
 | You swipe it and tap Delete | Leaves this phone. The archive keeps it |
 
-- The bot can answer a question after its deletion, so the app remembers the last 500 deleted events, in `UserDefaults`.
+- The bot can answer a question after its deletion, so the app remembers the last 500 events deleted from this phone, in `UserDefaults`. Each
+  fix of a deleted tracking session counts as one.
 - A reply stored before the app kept the trip takes it at launch from the question, if that is still on the phone. One whose question has
   left the phone stays until you delete it.
 

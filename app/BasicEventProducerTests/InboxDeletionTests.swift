@@ -227,6 +227,21 @@ final class InboxDeletionTests: XCTestCase {
         XCTAssertEqual(inbox.unreadCount, 1)
     }
 
+    /// Each fix of a deleted tracking session counts as an event.
+    func testTheAppRemembersTheLast500DeletedEvents() async throws {
+        let questions = [ask("First"), ask("Second")]
+        let late = questions.map(reply)
+        let fixes = (0..<499).map { _ in
+            store.insert(type: .locationStream, createdAt: Date(), text: nil, metadata: nil, trip: .fixed(nil))
+        }
+        for fix in fixes { fix.status = .sent }
+        store.deleteEverywhere(questions + fixes)
+        await resend()
+
+        try receive(late)
+        XCTAssertEqual(texts, ["Re: @bot First?"])
+    }
+
     // MARK: Replies stored without their trip
 
     /// `inbox.json` as the app wrote it before replies kept their trip.
