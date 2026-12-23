@@ -41,7 +41,7 @@ resends what is due, syncs privacy zones, polls for replies and asks the server 
 | --- | --- |
 | `App/` | App entry point, app delegate, tab bar, capture menu |
 | `Models/` | `Event` (the one SwiftData model), `EventType` and `EventStatus`, which types can be edited, moved or deleted, what one edit changes (`EventChanges`), `JSONValue` for free-form metadata |
-| `Core/` | Storage (`EventStore`, `BlobStore`), upload (`EventProducer`, `BackgroundUploader`, `AttachmentUploader`, `BackgroundTime`, `EnvelopeBuilder`, `BatchPolicy`, `ResendPolicy`, `RetryPolicy`, `ConnectivityMonitor`), settings, trips, deleting a trip (`TripDeletion`), live mode, privacy-zone geometry, the new time and place of an edit (`EventTimeEdit`, `PlaceEdit`) |
+| `Core/` | Storage (`EventStore`, `BlobStore`), upload (`EventProducer`, `BackgroundUploader`, `AttachmentUploader`, `BackgroundTime`, `EnvelopeBuilder`, `BatchPolicy`, `ResendPolicy`, `RetryPolicy`, `ConnectivityMonitor`), settings, trips, deleting a trip (`TripDeletion`), live mode, privacy-zone geometry, the new time and place of an edit (`EventTimeEdit`, `PlaceEdit`), what the server has for an edited event (`ServerValues`) |
 | `Features/Notes`, `Media`, `Audio`, `Bluetooth`, `Sensors`, `LLM` | One capture screen each, with the service that reads the hardware or model. `Media` also prepares videos (`VideoOptimizer`, `VideoLength`) |
 | `Features/Location` | Single fixes, continuous tracking (`LocationStreamEngine`), tracking profiles, the "Include Location" option on other captures |
 | `Features/Trips` | Start, pause, resume and end (`TripLifecycle`), "I'm staying here", the server's answer on whether a trip was released or deleted (`TripStateService`, `TripStateClient`), and the trip that was under way when a capture screen opened (`OpenedTrip`) |
@@ -153,8 +153,27 @@ The edit sheet ([EditEventSheet.swift](BasicEventProducer/Features/Outbox/EditEv
   shows the decoy.
 - Without a place of its own, an event in a trip appears on the trip page at the position recorded nearest to its time, if one is within 15
   minutes. An event outside a trip appears without a place.
-- The server checks the same rules and refuses a time more than 5 minutes ahead of its clock. A refused edit stays under "Edits and
-  deletions" with the server's reason as its last error, and the copy on the phone keeps the change.
+- The server checks the same rules and refuses a time more than 5 minutes ahead of its clock.
+
+### An edited event on the phone
+
+An event on the phone shows the text, time and place the server has, with the phone's own edits on top that are still on their way. While
+an edit is unsent the event stores the server's values beside its own, and
+[ServerValues.swift](BasicEventProducer/Core/ServerValues.swift) holds the rules.
+
+| The edit | The event on the phone |
+| --- | --- |
+| Waits, is on its way, or failed in a way that is tried again | Shows the change |
+| Accepted | Shows the change, which is the server's value from then on |
+| Refused: 400, 413, 415 or 422 | Goes back to the server's values, with the edits that still wait on top. The refused edit stays under "Edits and deletions" with the server's reason as its last error. Send tries it again, and the change comes back when the server accepts it |
+| Discarded | Goes back in the same way. The change comes back if the edit was already on its way and the server accepts it |
+
+- Text, time and place each show the newest edit that set them, by the time the edit was made, which is how the server merges them.
+- The name of a trip goes back with the text of its `trip_start`.
+- The server refuses a batch whole, and the app then sends its events one at a time. An edit counts as refused when the request that carried
+  it alone was.
+- An event whose upload is unconfirmed goes out again with the server's values, and its edits follow as events of their own.
+- An event never sent, and one of a trip the server has deleted, changes on the phone only and stores no second set of values.
 
 ### Pausing and ending a trip
 
@@ -444,7 +463,8 @@ runtimes or none.
 | Wire format and batching | `EnvelopeBuilderTests`, `BatchPolicyTests` |
 | Sending and resending | `EventProducerTests`, `ResendPolicyTests`, `BackgroundTimeTests`, `BackgroundUploaderTests` (cancelling an upload) |
 | Files over 4 MiB: upload links, progress, cancelling | `LargeAttachmentTests` |
-| Edits, deletions | `EventRevisionTests`, `EventTimeEditTests`, `PlaceEditTests`, `OutboxDeleteConfirmationTests` |
+| Edits, deletions | `EventRevisionTests`, `ServerValuesTests` (accepted, refused and discarded edits), `EventTimeEditTests`, `PlaceEditTests`, `OutboxDeleteConfirmationTests` |
+| Stores saved before `Event` gained an attribute | `EarlierStoreTests` |
 | Privacy zones | `ZoneFilterTests`, `ZoneSyncTests`, `PolygonZoneTests`, `ZoneGeometryTests`, `PrivacyZoneStoreTests`, `PrivacyZoneEditorTests`, `PrivacyZoneMapOverlayTests` |
 | Location | `LocationServiceTests`, `CaptureLocationPolicyTests` |
 | Library photos and videos | `MediaOriginTests`, `LibraryCapturePlanTests` |

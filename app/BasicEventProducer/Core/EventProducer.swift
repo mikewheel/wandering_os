@@ -571,7 +571,6 @@ final class EventProducer {
 
         // The server refuses a batch whole, so send its events one by one to find
         // the one it objects to.
-        for event in events where event.isStored { event.isRejected = false }
         for event in events where await deliver(event) == .failed { return .failed }
         return .rejected
     }
@@ -594,6 +593,8 @@ final class EventProducer {
         let carriesFixes = events.contains { $0.type == .locationStream }
         if carriesFixes { fixRequestsInFlight += 1 }
         defer { if carriesFixes { fixRequestAnswered() } }
+        // Read now, because the owner can discard an edit that is on its way.
+        let edits = events.compactMap(EventEdit.init)
         // The deletion of a trip travels alone.
         let tripDeletion = events.first { $0.type == .tripDelete }
         let wasUnsent = tripDeletion?.tripDeletionState == .unsent
@@ -642,9 +643,9 @@ final class EventProducer {
         }
         if outcome == .delivered {
             if let tripDeletion { store.removeTrip(deletedBy: tripDeletion) }
-            markSent(remaining, remoteID: remoteID)
+            markSent(remaining, accepting: edits, remoteID: remoteID)
         } else {
-            registerFailure(remaining, message: message, isRejected: outcome == .rejected)
+            registerFailure(remaining, message: message, isRejected: outcome == .rejected, inBatch: events.count > 1)
         }
         if let tripDeletion {
             if outcome == .failed, wasUnsent, !mayHaveArrived { store.markUnsent(tripDeletion) }
@@ -664,7 +665,8 @@ final class EventProducer {
         for continuation in waiting { continuation.resume() }
     }
 
-    private func markSent(_ events: [Event], remoteID: String?) {
+    /// `edits`: those the request carried, an edit discarded meanwhile included.
+    private func markSent(_ events: [Event], accepting edits: [EventEdit], remoteID: String?) {
         for event in events {
             event.status = .sent
             event.sentAt = now()
@@ -673,6 +675,7 @@ final class EventProducer {
             if let remoteID { event.remoteID = remoteID }
             nextAttemptAt.removeValue(forKey: event.id)
         }
+        store.serverAccepted(edits)
         store.save()
         stoppedPasses = 0
         pausedUntil = nil
@@ -680,17 +683,22 @@ final class EventProducer {
     }
 
     /// Failure bookkeeping: exponential backoff + jitter (§4.4). Events from one
-    /// request share a delay, so they go out as one batch again.
-    private func registerFailure(_ events: [Event], message: String, isRejected: Bool) {
+    /// request share a delay, so they go out as one batch again. The refusal of
+    /// a batch decides nothing about any one of its events: `deliverBatch`
+    /// sends them again one by one.
+    private func registerFailure(_ events: [Event], message: String, isRejected: Bool, inBatch: Bool = false) {
         for event in events {
             event.status = .failed
             event.lastError = message
             event.attemptCount += 1
-            event.isRejected = isRejected
+            event.isRejected = isRejected && !inBatch
         }
         let retryAt = now().addingTimeInterval(
             RetryPolicy.delay(forAttempt: events.map(\.attemptCount).max() ?? 0))
         for event in events { nextAttemptAt[event.id] = retryAt }
+        if !(isRejected && inBatch) {
+            store.showServerValues(of: Set(events.compactMap(EventEdit.init).map(\.targetID)))
+        }
         store.save()
     }
 

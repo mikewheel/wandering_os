@@ -89,6 +89,13 @@ The same suites check that an unparseable record throws, so Lambda retries it an
 - [replies.int.test.ts](../services/graph-writer/test/replies.int.test.ts) compares a trip whose question to `@bot` was deleted, with the reply arriving before or after the delete and among late uploads, with the trip in which the question was never asked.
 - [StayPointDetectorTest.java](../flink/src/test/java/dev/wanderingos/flink/StayPointDetectorTest.java) and [LiveStatsTest.java](../flink/src/test/java/dev/wanderingos/flink/LiveStatsTest.java) deliver location batches late and expect the same stays and statistics.
 
+### The phone shows what the server has
+
+| Test | Checks |
+|---|---|
+| [ServerValuesTests.swift](../app/BasicEventProducerTests/ServerValuesTests.swift) | An event on the phone goes back to the server's text, time and place, and a trip to its name, when an edit is refused or discarded, with the edits that still wait on top. Each pair of edits, of one field or of two, is accepted, refused and discarded in both orders. The refusal of a batch counts for none of its events, and a refused edit that is sent again and accepted brings its change back |
+| [EarlierStoreTests.swift](../app/BasicEventProducerTests/EarlierStoreTests.swift) | A store saved before the event had these attributes opens with its events |
+
 ### A distant graph keeps up with a drive
 
 The database can be on another continent, so a write takes as long as its round trips. [round-trips.test.ts](../services/graph-writer/test/round-trips.test.ts) counts them and fails when 25 location fixes in a batch, or one event at the end of its trip, take more than three. [graph.test.ts](../services/shared/test/graph.test.ts) checks that the statements of a transaction leave without waiting, run in the order they were issued, and commit only when all of them succeeded.

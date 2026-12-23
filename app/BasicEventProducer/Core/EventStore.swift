@@ -145,8 +145,12 @@ final class EventStore {
 
     /// Remove the copies on this phone. The deletion of a trip stays once the
     /// server may have it, and discarding one before that brings the trip back.
+    /// An event whose edit is discarded goes back to what the server has.
     func delete(_ events: [Event]) {
-        for event in events where event.isStored && event.canBeRemoved { remove(event) }
+        let removed = events.filter { $0.isStored && $0.canBeRemoved }
+        let edited = Set(removed.compactMap(EventEdit.init).map(\.targetID))
+        for event in removed { remove(event) }
+        showServerValues(of: edited)
         save()
         refreshWaitingDeletions()
     }
@@ -164,7 +168,7 @@ final class EventStore {
     /// may have the event, and its trip still exists there. A change made while
     /// the trip's deletion waits is queued and stays here with the trip, so
     /// that it can go out if the trip comes back.
-    private func serverMayHave(_ event: Event) -> Bool {
+    func serverMayHave(_ event: Event) -> Bool {
         event.mayHaveReachedServer && !(event.tripId.map(trips.confirmedDeletions.contains) ?? false)
     }
 
@@ -199,6 +203,7 @@ final class EventStore {
         let revision = serverMayHave(event)
             ? queueRevision(.eventEdit, of: event, text: changes.text, changing: changes.revisionMetadata)
             : nil
+        event.serverValues = revision == nil ? nil : event.serverValues ?? ServerValues(event)
         if let text = changes.text { event.applyText(text) }
         if let createdAt = changes.createdAt { event.createdAt = createdAt }
         if let place = changes.place { event.applyPlace(place) }

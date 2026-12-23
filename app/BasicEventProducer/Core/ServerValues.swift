@@ -1,0 +1,140 @@
+import Foundation
+import SwiftData
+
+/// The text, time and place the server has for an event, as far as this phone
+/// knows. An event keeps them while an edit of it is unsent, and then shows
+/// them with the edits that are still on their way on top. When the server
+/// refuses an edit, or the owner discards one, the event goes back to them.
+struct ServerValues: Codable, Equatable {
+    /// One value, and when the accepted edit that set it was made. The server
+    /// merges each field on its own and keeps the newest edit of it, whatever
+    /// the order in which the edits arrive.
+    struct Field<Value: Codable & Equatable>: Codable, Equatable {
+        var value: Value
+        var editedAt: Date?
+
+        mutating func take(_ newValue: Value, editedAt made: Date) {
+            if let editedAt, editedAt > made { return }
+            value = newValue
+            editedAt = made
+        }
+    }
+
+    var text: Field<String?>
+    var createdAt: Field<Date>
+    /// The metadata entries of the event's fix (`PlaceEdit.fixKeys`), which
+    /// hold its place.
+    var fix: Field<[String: JSONValue]>
+
+    /// Adds an edit made on this phone.
+    mutating func take(_ edit: EventEdit) {
+        if let newText = edit.changes.text { text.take(newText, editedAt: edit.madeAt) }
+        if let newTime = edit.changes.createdAt { createdAt.take(newTime, editedAt: edit.madeAt) }
+        if let place = edit.changes.place { fix.take(PlaceEdit.metadata([:], movedTo: place), editedAt: edit.madeAt) }
+    }
+
+    /// The event's text, time and metadata with these values in them, as far
+    /// as its type lets an edit change them. A time that is the same on the
+    /// wire stays as the event has it.
+    func applied(to event: Event) -> (text: String?, createdAt: Date, metadata: [String: JSONValue]) {
+        var (text, createdAt, metadata) = (event.text, event.createdAt, event.metadata)
+        let newText = self.text.value ?? ""
+        if event.type.canEditText, newText != text ?? "" {
+            text = newText.isEmpty ? nil : newText
+            metadata.merge(event.type.metadata(derivedFrom: newText)) { _, new in new }
+        }
+        if event.type.canMove {
+            if Formatters.iso(self.createdAt.value) != Formatters.iso(createdAt) { createdAt = self.createdAt.value }
+            metadata = metadata.filter { !PlaceEdit.fixKeys.contains($0.key) }.merging(fix.value) { _, new in new }
+        }
+        return (text, createdAt, metadata)
+    }
+}
+
+extension ServerValues {
+    /// The event's own values, as they are before its first unsent edit.
+    init(_ event: Event) {
+        self.init(text: Field(value: event.text), createdAt: Field(value: event.createdAt),
+                  fix: Field(value: event.metadata.filter { PlaceEdit.fixKeys.contains($0.key) }))
+    }
+}
+
+/// An `event_edit` on this phone, by value: the owner can discard it while it
+/// is on its way, and an event removed from the phone cannot be read.
+struct EventEdit {
+    let targetID: UUID
+    let madeAt: Date
+    let changes: EventChanges
+    /// Neither accepted nor refused: the edit is on its way, or will be.
+    let isWaiting: Bool
+
+    /// Nil for any other type of event.
+    init?(_ event: Event) {
+        guard event.type == .eventEdit, case .string(let target)? = event.metadata["targetEventId"],
+              let targetID = UUID(uuidString: target) else { return nil }
+        self.targetID = targetID
+        madeAt = event.createdAt
+        changes = EventChanges(edit: event)
+        isWaiting = event.status != .sent && !event.isRejected
+    }
+}
+
+extension Event {
+    /// Nil while no edit of the event is unsent: the server then has the
+    /// event's own values.
+    var serverValues: ServerValues? {
+        get { serverValuesJSON.flatMap { try? JSONDecoder().decode(ServerValues.self, from: Data($0.utf8)) } }
+        set {
+            serverValuesJSON = newValue.flatMap { try? JSONEncoder().encode($0) }
+                .map { String(decoding: $0, as: UTF8.self) }
+        }
+    }
+}
+
+/// None of these saves: the caller saves the change of an event together with
+/// the change of the edit that caused it, so a relaunch finds both or neither.
+extension EventStore {
+    /// The server has accepted these edits. An event has no stored values here
+    /// when its only edit was discarded on its way.
+    func serverAccepted(_ edits: [EventEdit]) {
+        for edit in edits {
+            guard let event = event(withId: edit.targetID), serverMayHave(event) else { continue }
+            var values = event.serverValues ?? ServerValues(event)
+            values.take(edit)
+            event.serverValues = values
+        }
+        showServerValues(of: Set(edits.map(\.targetID)))
+    }
+
+    /// Shows each of these events as the server has it, with the edits still
+    /// on their way on top. An event the server no longer has keeps what it
+    /// shows, because this phone holds the only copy.
+    func showServerValues(of eventIDs: Set<UUID>) {
+        guard !eventIDs.isEmpty else { return }
+        let unsent = unsentEdits()
+        for id in eventIDs {
+            guard let event = event(withId: id), serverMayHave(event), var values = event.serverValues else { continue }
+            let edits = unsent.filter { $0.targetID == id }
+            for edit in edits where edit.isWaiting { values.take(edit) }
+            let shown = values.applied(to: event)
+            if shown.text != event.text { event.text = shown.text }
+            if shown.createdAt != event.createdAt { event.createdAt = shown.createdAt }
+            if shown.metadata != event.metadata { event.metadata = shown.metadata }
+            if edits.isEmpty { event.serverValues = nil }
+            if event.type == .tripStart, let tripId = event.tripId, let name = event.text, trips.name(for: tripId) != name {
+                trips.renameTrip(tripId, to: name)
+            }
+        }
+    }
+
+    /// Edits the server has not accepted, the oldest first.
+    private func unsentEdits() -> [EventEdit] {
+        let edit = EventType.eventEdit.rawValue
+        let sent = EventStatus.sent.rawValue
+        let descriptor = FetchDescriptor<Event>(predicate: #Predicate { $0.typeRaw == edit && $0.statusRaw != sent },
+                                                sortBy: [SortDescriptor(\.createdAt)])
+        // The changes behind this call are not saved yet, and the predicate can miss them.
+        return ((try? context.fetch(descriptor)) ?? []).filter { $0.isStored && $0.status != .sent }
+            .compactMap(EventEdit.init)
+    }
+}

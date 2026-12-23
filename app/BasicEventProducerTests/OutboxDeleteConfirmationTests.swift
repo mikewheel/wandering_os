@@ -87,11 +87,17 @@ final class OutboxDeleteConfirmationTests: XCTestCase {
     }
 
     func testAQueuedChangeIsDiscarded() {
-        let confirm = OutboxDeleteConfirmation(events: [event(.failed, type: .eventDelete)])
-        XCTAssertEqual(confirm.subject, .change)
-        XCTAssertFalse(confirm.offersDeleteEverywhere)
-        XCTAssertEqual(confirm.title, "Discard this change?")
-        XCTAssertEqual(confirm.removeLabel, "Discard change")
+        let edit = OutboxDeleteConfirmation(events: [event(.failed, type: .eventEdit)])
+        let deletion = OutboxDeleteConfirmation(events: [event(.failed, type: .eventDelete)])
+        for confirm in [edit, deletion] {
+            XCTAssertFalse(confirm.offersDeleteEverywhere)
+            XCTAssertEqual(confirm.title, "Discard this change?")
+            XCTAssertEqual(confirm.removeLabel, "Discard change")
+        }
+        XCTAssertEqual(edit.message,
+                       "This phone will show the event without this change. If the server does not have it yet, the event stays as it was on the published page too.")
+        XCTAssertEqual(deletion.message,
+                       "If the server does not have it yet, the event stays as it was on the published page.")
     }
 
     // MARK: The deletion of a trip

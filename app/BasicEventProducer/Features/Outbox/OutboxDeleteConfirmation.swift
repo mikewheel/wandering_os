@@ -15,8 +15,10 @@ struct OutboxDeleteConfirmation: Equatable {
         case capture
         /// A trip's start or end, which the server does not delete.
         case tripMarker
-        /// A queued edit or deletion.
-        case change
+        /// A queued edit. The event on this phone shows it.
+        case edit
+        /// A queued deletion. The event has left this phone.
+        case deletion
         /// Any event of a trip the server has deleted.
         case deletedTrip
         /// The deletion of a trip, which the server does not have.
@@ -51,7 +53,7 @@ struct OutboxDeleteConfirmation: Equatable {
         } else if events.contains(where: { $0.type == .tripDelete }) {
             events.allSatisfy(\.canBeRemoved) ? .tripDeletion : .unansweredTripDeletion
         } else if !events.isEmpty, events.allSatisfy(\.type.isRevision) {
-            .change
+            events.contains(where: { $0.type == .eventEdit }) ? .edit : .deletion
         } else if events.allSatisfy(\.type.canDelete) {
             .capture
         } else {
@@ -63,6 +65,7 @@ struct OutboxDeleteConfirmation: Equatable {
     }
 
     var totalCount: Int { neverSentCount + unconfirmedCount + sentCount }
+    private var isChange: Bool { subject == .edit || subject == .deletion }
     private var atRiskCount: Int { neverSentCount + unconfirmedCount }
 
     /// Whether to offer deleting everywhere beside removing from this phone.
@@ -76,7 +79,7 @@ struct OutboxDeleteConfirmation: Equatable {
     var title: String {
         if subject == .tripDeletion { return "Discard this deletion?" }
         if subject == .unansweredTripDeletion { return "This deletion can't be discarded" }
-        if subject == .change { return totalCount == 1 ? "Discard this change?" : "Discard \(totalCount) changes?" }
+        if isChange { return totalCount == 1 ? "Discard this change?" : "Discard \(totalCount) changes?" }
         if neverSentCount == totalCount {
             return totalCount == 1 ? "Delete unsent event?" : "Delete unsent events?"
         }
@@ -86,7 +89,7 @@ struct OutboxDeleteConfirmation: Equatable {
     /// The button that only affects this phone.
     var removeLabel: String {
         if subject == .tripDeletion { return "Discard deletion" }
-        if subject == .change { return totalCount == 1 ? "Discard change" : "Discard \(totalCount) changes" }
+        if isChange { return totalCount == 1 ? "Discard change" : "Discard \(totalCount) changes" }
         if neverSentCount == totalCount {
             return totalCount == 1 ? "Delete permanently" : "Delete \(totalCount) events permanently"
         }
@@ -100,7 +103,10 @@ struct OutboxDeleteConfirmation: Equatable {
         if subject == .unansweredTripDeletion {
             return "The server may have it already, and a deleted trip cannot come back. It stays in the Outbox until the server answers."
         }
-        if subject == .change {
+        if subject == .edit {
+            return "This phone will show the event without this change. If the server does not have it yet, the event stays as it was on the published page too."
+        }
+        if subject == .deletion {
             return "If the server does not have it yet, the event stays as it was on the published page."
         }
         if neverSentCount == totalCount {

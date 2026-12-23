@@ -48,6 +48,10 @@ final class Event {
     /// The event stays on the phone when the server accepts that deletion.
     var savedAfterTripDeletion: Bool = false
 
+    /// The text, time and place the server has while an edit of the event is
+    /// unsent (`ServerValues`). Nil when they are the event's own.
+    var serverValuesJSON: String?
+
     init(type: EventType,
          createdAt: Date = Date(),
          text: String? = nil,

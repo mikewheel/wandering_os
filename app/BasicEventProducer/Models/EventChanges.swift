@@ -75,6 +75,22 @@ struct EventChanges: Equatable {
     }
 }
 
+extension EventChanges {
+    /// What an `event_edit` on this phone changes, read back from its text and
+    /// its `revisionMetadata`.
+    init(edit: Event) {
+        let meta = edit.metadata
+        text = edit.text
+        if case .string(let time)? = meta["newCreatedAt"] { createdAt = Formatters.iso8601.date(from: time) }
+        if meta["place"] == .null {
+            place = .nowhere
+        } else if case .object(let point)? = meta["place"],
+                  let latitude = point["lat"]?.doubleValue, let longitude = point["lon"]?.doubleValue {
+            place = .at(latitude: latitude, longitude: longitude)
+        }
+    }
+}
+
 extension Event {
     /// The event's own place, from the coordinates in its metadata.
     var place: EventChanges.Place {
