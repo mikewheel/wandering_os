@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { formatTripDates } from '../lib/format'
 import { REPUBLISH_GIVE_UP_MS, REPUBLISH_LOOK_TIMES_MS } from '../lib/republish'
 import { waitToConfirm } from '../test-confirm'
+import { sentEvent } from '../test-produce'
 import { OWNER_TOKEN_KEY } from './OwnerMode'
 import { TripLoadError } from './TripLoadError'
 
@@ -124,6 +125,16 @@ async function press(button: HTMLElement) {
   await act(async () => fireEvent.click(button))
   pressedAt = Date.now()
 }
+/** The question before Re-publish, which names the trip once the API has answered about it. */
+const question = () => screen.getByRole('alertdialog', { name: /^Publish .+ now\?$/ })
+/** Presses Re-publish and answers its question with Publish now. A refused publish leaves the question open. */
+async function publishNow() {
+  if (!screen.queryByRole('alertdialog')) {
+    fireEvent.click(republish())
+    waitToConfirm()
+  }
+  await press(within(question()).getByRole('button', { name: 'Publish now' }))
+}
 
 describe('TripLoadError for a visitor without a token', () => {
   it('shows the failure as an alert, with the gear and nothing else of owner mode', () => {
@@ -177,7 +188,7 @@ describe('TripLoadError for the owner, with an API base', () => {
 
   it('sends one Re-publish with the token, then looks for the trip on the schedule', async () => {
     await renderOwnerScreen()
-    await press(republish())
+    await publishNow()
 
     expect(fetchMock).toHaveBeenCalledTimes(1)
     const [url, init] = fetchMock.mock.calls[0]!
@@ -197,27 +208,30 @@ describe('TripLoadError for the owner, with an API base', () => {
     expect(publishCalls()).toHaveLength(1)
   })
 
-  it('gives focus back to Re-publish when disabling it during the request dropped focus', async () => {
-    let respond!: (res: Response) => void
-    fetchMock.mockImplementationOnce(() => new Promise<Response>((resolve) => (respond = resolve)))
+  it('asks before it publishes, and Cancel sends nothing', async () => {
     await renderOwnerScreen()
-    republish().focus()
     fireEvent.click(republish())
-    // Browsers drop focus to <body> from a control that becomes disabled;
-    // jsdom does that only for a focused element that leaves the page.
-    const stand = document.body.appendChild(document.createElement('button'))
-    stand.focus()
-    stand.remove()
-    expect(document.activeElement).toBe(document.body)
 
-    await act(async () => respond(new Response('{"status":"publishing"}', { status: 202 })))
+    expect(question().textContent).toContain('It will show on the site.')
+    fireEvent.click(within(question()).getByRole('button', { name: 'Cancel' }))
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    expect(document.activeElement).toBe(republish())
+    await advance(10 * 60_000)
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(reload).not.toHaveBeenCalled()
+  })
+
+  it('closes the question and gives focus back to Re-publish once the API accepts the publish', async () => {
+    await renderOwnerScreen()
+    await publishNow()
+    expect(screen.queryByRole('alertdialog')).toBeNull()
     expect(waitStatus().textContent).toBe(WAITING)
     expect(document.activeElement).toBe(republish())
   })
 
   it('shows the trip once a look finds it, and stops looking', async () => {
     await renderOwnerScreen()
-    await press(republish())
+    await publishNow()
     reload.mockRejectedValueOnce(new Error('HTTP 403')).mockResolvedValueOnce(show)
 
     await runLooks(1)
@@ -234,7 +248,7 @@ describe('TripLoadError for the owner, with an API base', () => {
     const inFlight = lookInFlight()
     reload.mockReturnValueOnce(inFlight.promise)
     await renderOwnerScreen()
-    await press(republish())
+    await publishNow()
     await runLooks(REPUBLISH_LOOK_TIMES_MS.length)
     expect(waitStatus().textContent).toBe(GAVE_UP)
 
@@ -244,7 +258,7 @@ describe('TripLoadError for the owner, with an API base', () => {
 
   it('says so after two minutes and offers Try again, which looks again without another publish', async () => {
     await renderOwnerScreen()
-    await press(republish())
+    await publishNow()
     await runLooks(REPUBLISH_LOOK_TIMES_MS.length)
 
     expect(reload).toHaveBeenCalledTimes(REPUBLISH_LOOK_TIMES_MS.length)
@@ -267,10 +281,10 @@ describe('TripLoadError for the owner, with an API base', () => {
 
   it('clears a refusal when Try again starts the looks over', async () => {
     await renderOwnerScreen()
-    await press(republish())
+    await publishNow()
     await runLooks(REPUBLISH_LOOK_TIMES_MS.length)
     fetchMock.mockImplementation(async () => new Response('{"error":"try later"}', { status: 503 }))
-    await press(republish())
+    await publishNow()
     expect(waitStatus().textContent).toBe('Publish failed: try later')
 
     await press(screen.getByRole('button', { name: 'Try again' }))
@@ -279,10 +293,10 @@ describe('TripLoadError for the owner, with an API base', () => {
 
   it('sends the publish again from Re-publish once the looks have run out', async () => {
     await renderOwnerScreen()
-    await press(republish())
+    await publishNow()
     await runLooks(REPUBLISH_LOOK_TIMES_MS.length)
 
-    await press(republish())
+    await publishNow()
     expect(publishCalls()).toHaveLength(2)
     expect(waitStatus().textContent).toBe(WAITING)
     expect(buttonNames()).toEqual(['⚙', 'Re-publish', 'Delete trip…'])
@@ -293,7 +307,7 @@ describe('TripLoadError for the owner, with an API base', () => {
   it('keeps to the schedule while a look hangs, and gives up after the last look', async () => {
     reload.mockReturnValueOnce(hangingLook())
     await renderOwnerScreen()
-    await press(republish())
+    await publishNow()
 
     await runLooks(3)
     expect(reload).toHaveBeenCalledTimes(3)
@@ -305,7 +319,7 @@ describe('TripLoadError for the owner, with an API base', () => {
   it('gives up on time when no look answers', async () => {
     reload.mockImplementation(hangingLook)
     await renderOwnerScreen()
-    await press(republish())
+    await publishNow()
 
     await runLooks(REPUBLISH_LOOK_TIMES_MS.length)
     expect(reload).toHaveBeenCalledTimes(REPUBLISH_LOOK_TIMES_MS.length)
@@ -319,11 +333,11 @@ describe('TripLoadError for the owner, with an API base', () => {
 
   it('starts the looks over when Re-publish is pressed again while it waits', async () => {
     await renderOwnerScreen()
-    await press(republish())
+    await publishNow()
     await runLooks(2)
     expect(reload).toHaveBeenCalledTimes(2)
 
-    await press(republish())
+    await publishNow()
     expect(publishCalls()).toHaveLength(2)
     await advanceTo(REPUBLISH_LOOK_TIMES_MS[0]! - 1)
     expect(reload).toHaveBeenCalledTimes(2)
@@ -336,7 +350,7 @@ describe('TripLoadError for the owner, with an API base', () => {
       async () => new Response(`{"error":"no trip ${TRIP}"}`, { status: 404 }),
     )
     await renderOwnerScreen()
-    await press(republish())
+    await publishNow()
 
     expect(screen.getAllByRole('status')).toEqual([waitStatus()])
     expect(waitStatus().textContent).toBe(`Publish failed: no trip ${TRIP}`)
@@ -350,12 +364,12 @@ describe('TripLoadError for the owner, with an API base', () => {
       async () => new Response('{"error":"missing or invalid bearer token"}', { status: 401 }),
     )
     await renderOwnerScreen()
-    await press(republish())
+    await publishNow()
     expect(waitStatus().textContent).toBe('Publish failed: missing or invalid bearer token')
 
     let respond!: (res: Response) => void
     fetchMock.mockImplementationOnce(() => new Promise<Response>((resolve) => (respond = resolve)))
-    await press(republish())
+    await publishNow()
     expect(screen.getByRole('button', { name: 'Publishing…' })).toBeTruthy()
     expect(waitStatus().textContent).toBe('')
 
@@ -365,12 +379,12 @@ describe('TripLoadError for the owner, with an API base', () => {
 
   it('keeps looking when a later Re-publish is refused, and says so when the looks run out', async () => {
     await renderOwnerScreen()
-    await press(republish())
+    await publishNow()
     const accepted = pressedAt
     await runLooks(1)
 
     fetchMock.mockImplementation(async () => new Response('{"error":"try later"}', { status: 503 }))
-    await press(republish())
+    await publishNow()
     expect(waitStatus().textContent).toBe('Publish failed: try later')
 
     pressedAt = accepted
@@ -382,7 +396,7 @@ describe('TripLoadError for the owner, with an API base', () => {
 
   it('stops looking when the owner signs out', async () => {
     await renderOwnerScreen()
-    await press(republish())
+    await publishNow()
     await runLooks(1)
     expect(reload).toHaveBeenCalledTimes(1)
 
@@ -396,7 +410,7 @@ describe('TripLoadError for the owner, with an API base', () => {
 
   it('stops looking when the screen goes', async () => {
     const { unmount } = await renderOwnerScreen()
-    await press(republish())
+    await publishNow()
     unmount()
     await advance(10 * 60_000)
     expect(reload).not.toHaveBeenCalled()
@@ -406,7 +420,7 @@ describe('TripLoadError for the owner, with an API base', () => {
     const inFlight = lookInFlight()
     reload.mockReturnValueOnce(inFlight.promise)
     const { unmount } = await renderOwnerScreen()
-    await press(republish())
+    await publishNow()
     await runLooks(1)
     expect(reload).toHaveBeenCalledTimes(1)
 
@@ -420,9 +434,9 @@ describe('TripLoadError for the owner, with an API base', () => {
     const inFlight = lookInFlight()
     reload.mockReturnValueOnce(inFlight.promise)
     await renderOwnerScreen()
-    await press(republish())
+    await publishNow()
     await runLooks(1)
-    await press(republish())
+    await publishNow()
     await act(async () => inFlight.reject(new Error('HTTP 403')))
 
     // Only the new round looks, on the schedule counted from the second press.
@@ -448,35 +462,17 @@ describe('TripLoadError: what the API says about the trip', () => {
     expect((init.headers as Record<string, string>).Authorization).toBe('Bearer owner-secret')
   })
 
-  it('re-publishes a hidden trip that has ended with one press, and offers Delete trip…', async () => {
-    await renderOwnerScreen()
-    expect(buttonNames()).toEqual(['⚙', 'Re-publish', 'Delete trip…'])
-
-    await press(republish())
-    expect(screen.queryByRole('alertdialog')).toBeNull()
-    expect(publishCalls()).toHaveLength(1)
-  })
-
-  it('asks before Re-publish of a held trip, naming it, and Cancel sends nothing', async () => {
-    tripLookup.mockImplementation(tripAnswer(HELD_TRIP))
-    await renderOwnerScreen()
-    fireEvent.click(republish())
-
-    expect(publishDialog('Lisbon').textContent).toContain('It will show on the site while it is live.')
-    fireEvent.click(within(publishDialog('Lisbon')).getByRole('button', { name: 'Cancel' }))
-    expect(screen.queryByRole('alertdialog')).toBeNull()
-    expect(fetchMock).not.toHaveBeenCalled()
-    expect(waitStatus().textContent).toBe('')
-    await advance(10 * 60_000)
-    expect(reload).not.toHaveBeenCalled()
-  })
-
   it.each([
-    ['a held trip', HELD_TRIP, 'It will show on the site while it is live.'],
+    [
+      'a held trip',
+      HELD_TRIP,
+      'It is held until it ends. Publishing shows it on the site now, while it is live, and the hold cannot be put back.',
+    ],
+    ['a hidden trip that has ended', HIDDEN_TRIP, 'It will show on the site.'],
     ['a hidden trip that is live', { ...HIDDEN_TRIP, status: 'live', endedAt: null }, 'It will show on the site while it is live.'],
     ['a trip friends see that is live', { ...HELD_TRIP, withheld: null }, 'It will show on the site while it is live.'],
     ['a trip friends see that has ended', { ...HIDDEN_TRIP, withheld: null }, 'It will show on the site.'],
-  ])('says what Re-publish of %s does', async (_case, trip, body) => {
+  ])('names %s in the question, and says what publishing does', async (_case, trip, body) => {
     tripLookup.mockImplementation(tripAnswer(trip))
     await renderOwnerScreen()
     fireEvent.click(republish())
@@ -487,10 +483,7 @@ describe('TripLoadError: what the API says about the trip', () => {
   it('publishes a held trip once the owner confirms, then looks for it', async () => {
     tripLookup.mockImplementation(tripAnswer(HELD_TRIP))
     await renderOwnerScreen()
-    fireEvent.click(republish())
-    waitToConfirm()
-    await act(async () => fireEvent.click(within(publishDialog('Lisbon')).getByRole('button', { name: 'Publish now' })))
-    pressedAt = Date.now()
+    await publishNow()
 
     expect(publishCalls()).toHaveLength(1)
     expect(screen.queryByRole('alertdialog')).toBeNull()
@@ -511,7 +504,7 @@ describe('TripLoadError: what the API says about the trip', () => {
 
     fireEvent.click(republish())
     const dialog = screen.getByRole('alertdialog', { name: 'Publish this trip now?' })
-    expect(linesOf(dialog)).toEqual(['If it has not ended, it will show on the site while it is live.'])
+    expect(linesOf(dialog)).toEqual(['It will show on the site at once, even if it is still live.'])
     expect(fetchMock).not.toHaveBeenCalled()
   })
 
@@ -555,7 +548,7 @@ describe('TripLoadError: what the API says about the trip', () => {
 
   it('deletes a trip that has ended, and says so in place of Re-publish and the wait', async () => {
     await renderOwnerScreen()
-    await press(republish())
+    await publishNow()
     expect(waitStatus().textContent).toBe(WAITING)
 
     fireEvent.click(screen.getByRole('button', { name: 'Delete trip…' }))
@@ -566,8 +559,7 @@ describe('TripLoadError: what the API says about the trip', () => {
 
     const produce = fetchMock.mock.calls.filter(([url]) => url === `${API}/v1/produce`)
     expect(produce).toHaveLength(1)
-    const part = (produce[0]![1].body as FormData).get('event') as Blob
-    expect(JSON.parse(await part.text())).toMatchObject({ type: 'trip_delete', tripId: TRIP })
+    expect(sentEvent(produce[0]![1])).toMatchObject({ type: 'trip_delete', tripId: TRIP })
     expect(screen.getByRole('status').textContent).toBe(
       "Deleted. The trip's page and its homepage entry go within a minute. Go to the homepage",
     )
@@ -590,7 +582,7 @@ describe('TripLoadError: a look that finds the trip while a question is open', (
     const look = lookInFlight()
     reload.mockReturnValueOnce(look.promise)
     await renderOwnerScreen()
-    await press(republish())
+    await publishNow()
     await runLooks(1)
     await press(screen.getByRole('button', { name: 'Delete trip…' }))
     waitToConfirm()

@@ -4,6 +4,7 @@ import type { AtlasStrayEntry } from '../lib/atlas'
 import { formatDayTime } from '../lib/format'
 import type { OwnerChange } from '../lib/ownerChanges'
 import { waitToConfirm } from '../test-confirm'
+import { sentEvent } from '../test-produce'
 import { StrayOwnerActions } from './StrayOwner'
 
 const API = 'https://api.example.com'
@@ -72,10 +73,7 @@ function renderActions(stray: AtlasStrayEntry = NOTE) {
 }
 
 /** The envelope of the `call`th request to /v1/produce. */
-async function sent(call = 0): Promise<Record<string, unknown> & { eventId: string }> {
-  const part = (produce.mock.calls[call]![1].body as FormData).get('event') as Blob
-  return JSON.parse(await part.text())
-}
+const sent = (call = 0) => sentEvent<Record<string, unknown> & { eventId: string }>(produce.mock.calls[call]![1])
 
 /** An answer the test sends by hand, standing in for a request in flight. */
 function answerLater(mock: typeof eventLookup) {
@@ -271,7 +269,7 @@ describe('StrayOwnerActions', () => {
     await act(async () => fireEvent.click(save))
 
     expect(produce).toHaveBeenCalledTimes(1)
-    expect(await sent()).toMatchObject({
+    expect(sent()).toMatchObject({
       type: 'event_edit',
       tripId: null,
       text: 'Ferry to Oakland, then home.',
@@ -292,7 +290,7 @@ describe('StrayOwnerActions', () => {
     fireEvent.change(noteField(), { target: { value: 'Ferry to Oakland.' } })
     await act(async () => fireEvent.click(within(editDialog()).getByRole('button', { name: 'Save' })))
 
-    expect(await sent()).toMatchObject({ type: 'event_edit', tripId: null })
+    expect(sent()).toMatchObject({ type: 'event_edit', tripId: null })
   })
 
   it('keeps the editor open on a failure, and a retry of the same text sends the same eventId', async () => {
@@ -308,7 +306,7 @@ describe('StrayOwnerActions', () => {
     expect(onAccepted).not.toHaveBeenCalled()
     await act(async () => fireEvent.click(within(editDialog()).getByRole('button', { name: 'Save' })))
     expect(produce).toHaveBeenCalledTimes(2)
-    expect((await sent(1)).eventId).toBe((await sent(0)).eventId)
+    expect(sent(1).eventId).toBe(sent(0).eventId)
     expect(onAccepted).toHaveBeenCalledTimes(1)
   })
 
@@ -358,7 +356,7 @@ describe('StrayOwnerActions', () => {
     waitToConfirm()
     await act(async () => fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' })))
 
-    expect(await sent()).toMatchObject({ type: 'event_delete', tripId: null, text: null, meta: { targetEventId: 'n1' } })
+    expect(sent()).toMatchObject({ type: 'event_delete', tripId: null, text: null, meta: { targetEventId: 'n1' } })
     expect(onAccepted).toHaveBeenCalledTimes(1)
     expect(onAccepted.mock.calls[0]![0]).toMatchObject({ kind: 'delete', eventId: 'n1' })
     expect(eventLookup).not.toHaveBeenCalled()

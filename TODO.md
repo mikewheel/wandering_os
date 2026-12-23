@@ -26,7 +26,7 @@ Open work in priority order: sections first, then items within each section. Eac
    - a stay and live statistics appear while Flink runs (`just live-up`, then `just live-down`);
    - a note sent outside a trip appears under "Stray Captures" within a minute;
    - an edited caption and a deleted photo on a live trip reach the page within a minute, and the photo's address stops working, both from the phone and from the website's owner mode;
-   - on the website in the Blog tab, the edit dialog stays above the keyboard, and a pull inside an open dialog does not reload the page;
+   - on the website in the Blog tab, the edit dialog stays above the keyboard and the tab bar, and a pull inside an open dialog does not reload the page;
    - a trip can be paused and resumed;
    - pausing or ending the trip turns location tracking off (Settings shows "Streaming: Idle"), and the pause, resume and end markers carry a place;
    - a trip can be unpublished and republished from the phone and from the website;
@@ -60,8 +60,7 @@ Open work in priority order: sections first, then items within each section. Eac
 
 ## Privacy and security
 
-1. **Ask before releasing a held trip** · Claude. In owner mode, Re-publish on a held trip publishes it at once, while it is live, from the homepage list and from the held trip's own page. During a held trip the Blog tab opens the homepage with that trip as the first row, so one stray tap puts a trip on the site that you chose to keep off it until it ends. Finished when Re-publish on a held trip asks first in both places, with a test.
-2. **Drop `blob:` workers from the Content-Security-Policy** · Claude. `worker-src` and `child-src` in web/src/securityHeaders.ts allow `blob:` because MapLibre GL 5, which production serves until the web deploy after the real-trip test, starts its map workers from blob: URLs. MapLibre GL 6 loads its worker from a file on the site. Finished when production serves MapLibre 6 and both directives are `'self'` alone, with securityHeaders.test.ts and the blob: worker test in web/e2e/csp.spec.ts changed to match.
+1. **Drop `blob:` workers from the Content-Security-Policy** · Claude. `worker-src` and `child-src` in web/src/securityHeaders.ts allow `blob:` because MapLibre GL 5, which production serves until the web deploy after the real-trip test, starts its map workers from blob: URLs. MapLibre GL 6 loads its worker from a file on the site. Finished when production serves MapLibre 6 and both directives are `'self'` alone, with securityHeaders.test.ts and the blob: worker test in web/e2e/csp.spec.ts changed to match.
 
 ## The iPhone app
 
@@ -83,12 +82,13 @@ Open work in priority order: sections first, then items within each section. Eac
 5. **A refused edit stays on the phone** · Claude. When the server refuses an `event_edit`, the app shows its reason under "Edits and deletions" and keeps the new text, time or place, so the phone's copy no longer matches the page. Finished when a refused edit puts the phone's copy back, or offers to, with a test.
 6. **Remove place for a place the route lends** · Claude. `data.json` gives an event's coordinates without saying whether they are its own or lent by the route (services/publisher/src/source.ts), so the website's edit dialog offers Remove place for both. On a lent place the edit changes nothing, and the status line says so after three minutes. Finished when `data.json` marks a lent place and the dialog offers Remove place only for an event's own place.
 7. **A time picked on the iPhone may land on the minute** · Claude. The website's edit dialog reads a time without seconds as :00 seconds, because Chromium writes 10:30:00 as `10:30`. A picker that sets whole minutes, as Safari on the iPhone may, then puts every moved event at :00 seconds, and touching the picker and putting the same minute back counts as a change. The app keeps the event's own seconds. Finished when the Blog tab has been checked, and, if its picker sets whole minutes, the website keeps the event's own seconds there, with a test.
+8. **A question holds the page while its request runs** · Claude. After Publish now, Unpublish or Delete, the website's dialog waits for the API, for up to 35 seconds on a weak connection. Cancel is off meanwhile, and the page behind does not scroll. Finished when the dialog can be closed during the request and the page then reports the outcome, with a test.
 
 ## Upkeep
 
 1. **Major upgrades** · Claude. Node 22 on Lambda reaches end of life in April 2027. Plan: [MAJOR_UPGRADES_PLAN.md](docs/plans/MAJOR_UPGRADES_PLAN.md). The Flink job's source already builds on 2.3; the switch itself waits until no trip is live, and `flink-ci` should then build the JAR too (`./gradlew test shadowJar`), with the docs that name its command.
 2. **Self-hosted Kafka** (`kafkaMode=selfhost`) · Decide. Specified in the PRD; the code throws an error. The Basic cluster costs $1 to $8 a month, so there is little to save.
-3. **More browser tests in WebKit** · Claude. The iPhone app's Blog tab runs WebKit, and CI's WebKit run leaves out web/e2e/owner-edit.spec.ts (owner-mode edits, deletes, inserts, and time and place changes), because Playwright's WebKit hands a route no multipart body and the spec's mock API reads one. On Linux it also skips the voice note and video request tests, because WebKit plays media through GStreamer there. Finished when those specs run in WebKit in CI, for example with a mock API served on the preview origin.
+3. **The player tests in Safari's engine on CI** · Claude. The browser tests of voice note and video requests (web/e2e/media.spec.ts) skip WebKit on Linux, which plays media through GStreamer, so CI runs them in Chromium alone. They pass in WebKit on a Mac. Finished when web-ci runs them in WebKit on a macOS runner.
 4. **Lucid pages behind their sources** · Claude. Four Lucid originals lack recent changes to their `.mmd` sources: c4-containers, story-fanout and stack-graph still say that the graph-writer forwards every record to `wos.graphed.v1` after it is stored, though a `trip_delete` goes first, and the test map lacks the rows that pull request 143 changed. Finished when the Lucid pages match the sources in docs/diagrams/src.
 
 ## Look and feel
@@ -147,6 +147,15 @@ Open work in priority order: sections first, then items within each section. Eac
 
 ## Done recently
 
+- 2026-12-23 · On a phone the timeline of a live trip has the full width, with the LIVE pill below it. The pill used to cover Next, and Prev was cut off
+- 2026-12-23 · In the app's Blog tab the buttons at the end of the edit dialog stay above the tab bar, where a tap on Save or Cancel used to reach the bar instead. A field that the keyboard would cover scrolls into view
+- 2026-12-23 · A swipe over the small map in the website's edit dialog scrolls the dialog, where it used to give the event another place. Two fingers move the map, and a pinch keeps the place
+- 2026-12-23 · Re-publish of a hidden or held trip asks first, in the homepage's list and on the trip's own page, and a double-tap on it no longer confirms by accident
+- 2026-12-23 · Owner mode on the website can save: the API refused every insert, edit and delete, because the page sent the event as a file. The browser tests now read the form with the API's own parser
+- 2026-12-23 · The browser tests of owner-mode edits, deletes and inserts run in WebKit too, the engine of the app's Blog tab
+- 2026-12-23 · A web deploy keeps the scripts of earlier builds and has browsers check the page for changes on each load, so a page kept from before a deploy still works
+- 2026-12-23 · The footer of a trip page lists the published trips alone, without the two sample trips, one of which read as live
+- 2026-12-23 · A trip page or homepage that fails to load tells a visitor to reload it, and a trip page links to the homepage instead of to the sample trips
 - 2026-12-23 · `just diagrams` renders the architecture diagrams the same way every time, so a changed SVG means a changed source, and the test map lists the app's newer test suites
 - 2026-12-22 · The app asks the server about its trips: the Blog tab opens a held trip's page once the trip is released, and a trip deleted on another device stops recording and shows as deleted in the Outbox (merged; installed after the backend deploy)
 - 2026-12-22 · Deleting a question to `@bot` deletes its reply, also a reply stored before the question or by an older version, and a deleted trip's page comes down while the graph is paused (merged; deploys after the real-trip test)

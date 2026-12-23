@@ -1,5 +1,6 @@
 import { envelopeSchema } from '@wos/shared'
 import { describe, expect, it, vi } from 'vitest'
+import { sentEvent } from '../test-produce'
 import {
   browserOffsetMin,
   buildDeleteEnvelope,
@@ -10,7 +11,7 @@ import {
   OwnerRequestError,
   postEvent,
   postInsert,
-  publishNeedsConfirm,
+  publishBody,
   requestEvent,
   requestPublish,
   requestTrip,
@@ -104,7 +105,7 @@ describe('buildInsertEnvelope', () => {
 describe('postInsert', () => {
   const envelope: InsertEnvelope = buildInsertEnvelope(draft)
 
-  it('POSTs multipart with the JSON envelope as the `event` part + bearer token', async () => {
+  it('POSTs multipart with the JSON envelope as the `event` field + bearer token', async () => {
     const fetchImpl = vi.fn(async () => new Response('{"eventId":"x"}', { status: 202 }))
     await postInsert({ apiBase: 'https://api.example.com/', token: 'tok-1', envelope, fetchImpl })
 
@@ -113,10 +114,7 @@ describe('postInsert', () => {
     expect(url).toBe('https://api.example.com/v1/produce')
     expect(init.method).toBe('POST')
     expect((init.headers as Record<string, string>).Authorization).toBe('Bearer tok-1')
-    const form = init.body as FormData
-    const part = form.get('event') as Blob
-    expect(part).toBeInstanceOf(Blob)
-    expect(JSON.parse(await part.text())).toEqual(envelope)
+    expect(sentEvent(init)).toEqual(envelope)
   })
 
   it('fails loudly when no apiBase is configured (fixtures/dev mode)', async () => {
@@ -339,7 +337,7 @@ describe('postEvent', () => {
   const apiBase = 'https://api.example.com'
   const answer = (status: number, body: string) => vi.fn<typeof fetch>(async () => new Response(body, { status }))
 
-  it('POSTs the envelope as the multipart part `event` with the bearer token, and returns the 202 body', async () => {
+  it('POSTs the envelope as the multipart field `event` with the bearer token, and returns the 202 body', async () => {
     const fetchImpl = answer(202, JSON.stringify({ eventId: EDIT_ID, duplicate: false, seq: SEQ }))
     const result = await postEvent({ apiBase: `${apiBase}/`, token: TOKEN, envelope: edit, fetchImpl })
     expect(result).toEqual({ eventId: EDIT_ID, duplicate: false, seq: SEQ })
@@ -349,9 +347,7 @@ describe('postEvent', () => {
     expect(url).toBe('https://api.example.com/v1/produce')
     expect(init.method).toBe('POST')
     expect((init.headers as Record<string, string>).Authorization).toBe(`Bearer ${TOKEN}`)
-    const part = (init.body as FormData).get('event') as Blob
-    expect(part).toBeInstanceOf(Blob)
-    expect(JSON.parse(await part.text())).toEqual(edit)
+    expect(sentEvent(init)).toEqual(edit)
   })
 
   // The dialogs keep the envelope for a retry; OwnerEdit.test.tsx and OwnerMode.test.tsx check that.
@@ -364,12 +360,7 @@ describe('postEvent', () => {
 
     await expect(postEvent(opts)).rejects.toThrow()
     await expect(postEvent(opts)).resolves.toEqual({ eventId: DELETE_ID, duplicate: true, seq: SEQ })
-    const sent = await Promise.all(
-      fetchImpl.mock.calls.map(async ([, init]) => {
-        const part = (init?.body as FormData).get('event') as Blob
-        return (JSON.parse(await part.text()) as OwnerEnvelope).eventId
-      }),
-    )
+    const sent = fetchImpl.mock.calls.map(([, init]) => sentEvent<OwnerEnvelope>(init).eventId)
     expect(sent).toEqual([DELETE_ID, DELETE_ID])
   })
 
@@ -382,8 +373,7 @@ describe('postEvent', () => {
     const tripDelete = buildTripDeleteEnvelope({ tripId: TRIP_ID, now: NOW, newId: () => DELETE_ID })
     const sent = answer(202, JSON.stringify({ eventId: DELETE_ID, duplicate: false, seq: SEQ }))
     await postEvent({ apiBase, token: TOKEN, envelope: tripDelete, fetchImpl: sent })
-    const part = (sent.mock.calls[0]![1]!.body as FormData).get('event') as Blob
-    expect(JSON.parse(await part.text())).toEqual(tripDelete)
+    expect(sentEvent(sent.mock.calls[0]![1])).toEqual(tripDelete)
 
     const refused = answer(403, '{"error":"owner token required"}')
     expect(await messageOf(postEvent({ apiBase, token: TOKEN, envelope: tripDelete, fetchImpl: refused }))).toBe(
@@ -865,7 +855,7 @@ describe('requestTrip (one trip of the owner list)', () => {
   })
 })
 
-describe('what the owner may do with a trip of the list', () => {
+describe('what the site knows of a trip in the owner list', () => {
   const trip = (over: Partial<OwnerTrip>): OwnerTrip => ({
     tripId: 'lisbon-dec-2026',
     name: 'Lisbon',
@@ -887,15 +877,17 @@ describe('what the owner may do with a trip of the list', () => {
     expect(tripHasEnded(trip({ status: 'archived', withheld: 'held' }))).toBe(false)
   })
 
-  it('asks before a Re-publish unless the trip is hidden and has ended', () => {
-    expect(publishNeedsConfirm(trip({ ...ENDED, withheld: 'hidden' }))).toBe(false)
-    expect(publishNeedsConfirm(trip({ withheld: 'held' }))).toBe(true)
+  it('says what publishing does to a trip that is held, live or ended', () => {
+    expect(publishBody(trip({ withheld: 'held' }))).toBe(
+      'It is held until it ends. Publishing shows it on the site now, while it is live, and the hold cannot be put back.',
+    )
     // the API reads a trip that is both hidden and held as hidden
-    expect(publishNeedsConfirm(trip({ withheld: 'hidden' }))).toBe(true)
-    expect(publishNeedsConfirm(trip({ withheld: null }))).toBe(true)
-    // no answer, or a failed one
-    expect(publishNeedsConfirm(undefined)).toBe(true)
-    expect(publishNeedsConfirm(null)).toBe(true)
+    expect(publishBody(trip({ withheld: 'hidden' }))).toBe('It will show on the site while it is live.')
+    expect(publishBody(trip({ ...ENDED, withheld: 'hidden' }))).toBe('It will show on the site.')
+  })
+
+  it('covers a live and an ended trip in one text when the page knows nothing about it', () => {
+    expect(publishBody(null)).toBe('It will show on the site at once, even if it is still live.')
   })
 })
 

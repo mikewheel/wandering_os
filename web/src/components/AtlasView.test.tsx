@@ -5,6 +5,7 @@ import { parseAtlasData, type AtlasStrayEntry } from '../lib/atlas'
 import { formatDayTime } from '../lib/format'
 import { OVERLAY_TTL_MS } from '../lib/ownerChanges'
 import { waitToConfirm } from '../test-confirm'
+import { sentEvent } from '../test-produce'
 import { AtlasView, refreshStrayPopup, strayPopupContent } from './AtlasView'
 import { OWNER_TOKEN_KEY } from './OwnerMode'
 import { OWNER_LIST_POLL_MS } from './OwnerTripList'
@@ -147,6 +148,21 @@ function memoryStorage(): Storage {
     setItem: (key, value) => void items.set(key, String(value)),
   }
 }
+
+describe('AtlasView without a map of trips', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('does not say that nothing is published, because the request may have failed', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => Promise.reject(new TypeError('Load failed'))))
+    render(<AtlasView config={CONFIG} />)
+
+    const text = (await screen.findByRole('alert')).textContent
+    expect(text).toContain("Couldn't load the trips. Reload the page to try again.")
+    expect(text).toContain('If none is published yet, try')
+  })
+})
 
 describe('AtlasView owner mode', () => {
   const API = 'https://api.example.com'
@@ -321,10 +337,7 @@ describe('AtlasView owner mode: strays', () => {
       .getAllByRole('button')
       .map((b) => b.textContent)
   const facts = () => document.querySelector('.trip-facts')!.textContent
-  async function sentEnvelope(): Promise<Record<string, unknown>> {
-    const [, init] = fetchMock.mock.calls.find(([url]) => url === `${API}/v1/produce`)!
-    return JSON.parse(await ((init!.body as FormData).get('event') as Blob).text())
-  }
+  const sentEnvelope = () => sentEvent(fetchMock.mock.calls.find(([url]) => url === `${API}/v1/produce`)?.[1])
 
   async function renderOwner(config: ViewerConfig = OWNER_CONFIG) {
     localStorage.setItem(OWNER_TOKEN_KEY, 'owner-secret')
@@ -376,7 +389,7 @@ describe('AtlasView owner mode: strays', () => {
     fireEvent.change(field, { target: { value: edited } })
     await act(async () => fireEvent.click(within(dialog).getByRole('button', { name: 'Save' })))
 
-    expect(await sentEnvelope()).toMatchObject({ type: 'event_edit', tripId: null, text: edited })
+    expect(sentEnvelope()).toMatchObject({ type: 'event_edit', tripId: null, text: edited })
     expect(screen.queryByRole('dialog')).toBeNull()
     expect(within(rowOf('n1')!).getByText(edited.slice(0, 200))).toBeTruthy()
     expect(within(rowOf('n1')!).getByRole('status').textContent).toBe(
@@ -396,7 +409,7 @@ describe('AtlasView owner mode: strays', () => {
     expect(facts()).toBe('0 trips · 4 stray captures')
     await deleteStray('p1', 'Delete photo')
 
-    expect(await sentEnvelope()).toMatchObject({ type: 'event_delete', tripId: null, meta: { targetEventId: 'p1' } })
+    expect(sentEnvelope()).toMatchObject({ type: 'event_delete', tripId: null, meta: { targetEventId: 'p1' } })
     expect(rowOf('p1')).toBeNull()
     expect(screen.queryByText('Bridge errand. Fog won.')).toBeNull()
     expect(facts()).toBe('0 trips · 3 stray captures')

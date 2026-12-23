@@ -154,12 +154,29 @@ export function Dialog({
       backdrop.style.setProperty('--viewport-left', `${viewport.offsetLeft}px`)
       backdrop.style.setProperty('--viewport-width', `${viewport.width}px`)
       backdrop.style.setProperty('--viewport-height', `${viewport.height}px`)
+      // The app's tab bar floats over the end of its web view. Of the heights
+      // WebKit gives the page, only the root's clientHeight leaves it out.
+      const uncovered = document.documentElement.clientHeight / viewport.scale
+      backdrop.style.setProperty('--viewport-covered', `${Math.max(0, viewport.height - uncovered)}px`)
+    }
+    // The keyboard opens after its field takes focus, and the shorter panel can
+    // end above that field. A pinch leaves this height as it is, so zooming
+    // does not pull the panel back to the field.
+    const heightOnScreen = () => viewport.height * viewport.scale
+    let lastHeight = heightOnScreen()
+    const resize = () => {
+      fit()
+      const height = heightOnScreen()
+      const shrank = height < lastHeight - 1
+      lastHeight = height
+      const active = document.activeElement
+      if (shrank && active && backdrop.contains(active)) active.scrollIntoView({ block: 'nearest' })
     }
     fit()
-    viewport.addEventListener('resize', fit)
+    viewport.addEventListener('resize', resize)
     viewport.addEventListener('scroll', fit)
     return () => {
-      viewport.removeEventListener('resize', fit)
+      viewport.removeEventListener('resize', resize)
       viewport.removeEventListener('scroll', fit)
     }
   }, [])

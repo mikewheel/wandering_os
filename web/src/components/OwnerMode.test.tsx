@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, within } from '@testing-librar
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { OwnerChange } from '../lib/ownerChanges'
 import { waitToConfirm } from '../test-confirm'
+import { sentEvent } from '../test-produce'
 import type { Ev } from '../types'
 import { InsertComposer, OwnerGear, TripAdminActions } from './OwnerMode'
 
@@ -354,13 +355,7 @@ describe('TripAdminActions: Delete trip', () => {
   const deleteButton = () => screen.getByRole('button', { name: 'Delete trip…' })
   const deleteDialog = () => screen.getByRole('alertdialog', { name: `Delete ${NAME}?` })
   /** The envelope of each request, as the API received it. */
-  const sentEnvelopes = () =>
-    Promise.all(
-      fetchMock.mock.calls.map(async ([, init]) => {
-        const part = (init.body as FormData).get('event') as Blob
-        return JSON.parse(await part.text()) as Record<string, unknown>
-      }),
-    )
+  const sentEnvelopes = () => fetchMock.mock.calls.map(([, init]) => sentEvent<Record<string, unknown>>(init))
   const accepted = (duplicate = false) =>
     new Response(JSON.stringify({ eventId: EVENT_ID, duplicate, seq: '01KDZ7X6M3QW8E5R2T9Y4V1P0N' }), { status: 202 })
 
@@ -415,7 +410,7 @@ describe('TripAdminActions: Delete trip', () => {
     expect(url).toBe(`${API}/v1/produce`)
     expect(init.method).toBe('POST')
     expect((init.headers as Record<string, string>).Authorization).toBe('Bearer owner-secret')
-    const [envelope] = await sentEnvelopes()
+    const [envelope] = sentEnvelopes()
     expect(envelope).toEqual({
       schema: 1,
       eventId: expect.any(String),
@@ -466,7 +461,7 @@ describe('TripAdminActions: Delete trip', () => {
     // the API answers the repeat as a duplicate, which counts as deleted
     expect(screen.getByRole('status').textContent).toContain(DELETED)
     expect(onDeleted).toHaveBeenCalledTimes(1)
-    const ids = (await sentEnvelopes()).map((envelope) => envelope.eventId)
+    const ids = sentEnvelopes().map((envelope) => envelope.eventId)
     expect(ids).toHaveLength(3)
     expect(new Set(ids).size).toBe(1)
   })
@@ -510,7 +505,7 @@ describe('TripAdminActions: Delete trip', () => {
       await confirmDelete()
 
       expect(screen.getByRole('status').textContent).toContain(DELETED)
-      const ids = (await sentEnvelopes()).map((envelope) => envelope.eventId)
+      const ids = sentEnvelopes().map((envelope) => envelope.eventId)
       expect(ids).toHaveLength(2)
       expect(new Set(ids).size).toBe(1)
     })
@@ -542,7 +537,7 @@ describe('TripAdminActions: Delete trip', () => {
       fireEvent.click(deleteButton())
       await confirmDelete()
 
-      const [first, second] = await sentEnvelopes()
+      const [first, second] = sentEnvelopes()
       expect(second).toMatchObject({ type: 'trip_delete', tripId: 'test-porto' })
       expect(second!.eventId).not.toBe(first!.eventId)
     })
@@ -618,6 +613,15 @@ describe('TripAdminActions: Re-publish of a trip that may be held', () => {
     renderHeld({ tripName: undefined })
     fireEvent.click(screen.getByRole('button', { name: 'Re-publish' }))
     expect(screen.getByRole('alertdialog', { name: 'Publish this trip now?' })).toBeTruthy()
+  })
+
+  it('shows a note of its own when the page does not report the publish', async () => {
+    renderHeld({ onPublish: undefined })
+    fireEvent.click(screen.getByRole('button', { name: 'Re-publish' }))
+    waitToConfirm()
+    await act(async () => fireEvent.click(within(publishDialog()).getByRole('button', { name: 'Publish now' })))
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    expect(screen.getByRole('status').textContent).toBe('Publishing… the page refreshes shortly.')
   })
 })
 
@@ -717,10 +721,8 @@ describe('InsertComposer', () => {
   const composer = () => screen.getByRole('dialog', { name: 'Insert a backdated note' })
   const noteField = () => screen.getByRole('textbox', { name: 'Backdated note' }) as HTMLTextAreaElement
   const insertButton = () => within(composer()).getByRole('button', { name: /^Insert/ }) as HTMLButtonElement
-  const sentEnvelope = async (call = 0) => {
-    const part = (fetchMock.mock.calls[call]?.[1].body as FormData).get('event') as Blob
-    return JSON.parse(await part.text()) as { eventId: string } & Record<string, unknown>
-  }
+  const sentEnvelope = async (call = 0) =>
+    sentEvent<{ eventId: string } & Record<string, unknown>>(fetchMock.mock.calls[call]?.[1])
 
   it('opens on the dialog shell, on the note field', () => {
     renderComposer()

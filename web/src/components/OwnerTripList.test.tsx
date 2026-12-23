@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { formatDateRange, formatTripDates } from '../lib/format'
 import type { OwnerTrip } from '../lib/owner'
 import { waitToConfirm } from '../test-confirm'
+import { sentEvent } from '../test-produce'
 import { OWNER_LIST_POLL_MS, OwnerTripList } from './OwnerTripList'
 
 const API = 'https://api.example.com'
@@ -98,8 +99,15 @@ const republishButton = (name: string) => within(rowOf(name)).getByRole('button'
 /** The section's own status line, outside the rows. */
 const sectionStatus = () => within(section()).getAllByRole('status').find((line) => line.closest('li') === null)!
 
+const question = (name: string) => screen.getByRole('alertdialog', { name: `Publish ${name} now?` })
+
+/** Presses a row's Re-publish and answers its question with Publish now. A refused publish leaves the question open. */
 async function republish(name: string) {
-  await act(async () => fireEvent.click(within(rowOf(name)).getByRole('button', { name: 'Re-publish' })))
+  if (!screen.queryByRole('alertdialog')) {
+    fireEvent.click(republishButton(name))
+    waitToConfirm()
+  }
+  await act(async () => fireEvent.click(within(question(name)).getByRole('button', { name: 'Publish now' })))
 }
 
 describe('OwnerTripList', () => {
@@ -376,48 +384,40 @@ describe('OwnerTripList', () => {
   })
 })
 
-describe('OwnerTripList: a held trip', () => {
-  const publishDialog = (name: string) => screen.getByRole('alertdialog', { name: `Publish ${name} now?` })
-
-  it('asks before Re-publish, and Cancel sends nothing', async () => {
+describe('OwnerTripList: the question before Re-publish', () => {
+  it.each([
+    [
+      'held until it ends',
+      HELD,
+      'It is held until it ends. Publishing shows it on the site now, while it is live, and the hold cannot be put back.',
+    ],
+    [
+      'hidden and still live',
+      { ...HIDDEN, status: 'live', endedAt: null } as const,
+      'It will show on the site while it is live.',
+    ],
+    ['hidden and ended', HIDDEN, 'It will show on the site.'],
+  ])('names a trip that is %s and says what publishing does, and Cancel sends nothing', async (_what, trip, body) => {
+    listAnswer = { trips: [trip] }
     await renderList()
-    fireEvent.click(republishButton('Lisbon'))
+    fireEvent.click(republishButton(trip.name))
 
-    expect(publishDialog('Lisbon').textContent).toContain('It will show on the site while it is live.')
-    expect(publishDialog('Lisbon').textContent).toContain(formatTripDates(HELD.startedAt, null))
-    fireEvent.click(within(publishDialog('Lisbon')).getByRole('button', { name: 'Cancel' }))
+    const lines = [...question(trip.name).querySelectorAll('p')].map((p) => p.textContent)
+    expect(lines).toEqual([formatTripDates(trip.startedAt, trip.endedAt), body])
+    fireEvent.click(within(question(trip.name)).getByRole('button', { name: 'Cancel' }))
     expect(screen.queryByRole('alertdialog')).toBeNull()
     expect(publishCalls()).toEqual([])
-    expect(within(rowOf('Lisbon')).getByRole('status').textContent).toBe('')
-    expect(document.activeElement).toBe(republishButton('Lisbon'))
+    expect(within(rowOf(trip.name)).getByRole('status').textContent).toBe('')
+    expect(document.activeElement).toBe(republishButton(trip.name))
   })
 
   it('publishes once the owner confirms, and says the trip is being published', async () => {
     await renderList()
-    fireEvent.click(republishButton('Lisbon'))
-    waitToConfirm()
-    await act(async () => fireEvent.click(within(publishDialog('Lisbon')).getByRole('button', { name: 'Publish now' })))
+    await republish('Lisbon')
 
     expect(publishCalls().map(([url]) => url)).toEqual([`${API}/v1/trips/lisbon-dec-2026/publish`])
     expect(screen.queryByRole('alertdialog')).toBeNull()
     expect(within(rowOf('Lisbon')).getByRole('status').textContent).toBe(ACCEPTED)
-  })
-
-  it('asks before Re-publish of a hidden trip that is still live, which can be held as well', async () => {
-    listAnswer = { trips: [{ ...HIDDEN, status: 'live', endedAt: null }] }
-    await renderList()
-    fireEvent.click(republishButton('SF · Jul 2026'))
-
-    expect(publishDialog('SF · Jul 2026')).toBeTruthy()
-    expect(publishCalls()).toEqual([])
-    expect(within(rowOf('SF · Jul 2026')).queryByRole('button', { name: 'Delete…' })).toBeNull()
-  })
-
-  it('re-publishes a hidden trip that has ended with one press', async () => {
-    await renderList()
-    await republish('SF · Jul 2026')
-    expect(screen.queryByRole('alertdialog')).toBeNull()
-    expect(publishCalls()).toHaveLength(1)
   })
 })
 
@@ -430,6 +430,13 @@ describe('OwnerTripList: Delete…', () => {
     waitToConfirm()
     await act(async () => fireEvent.click(within(deleteDialog()).getByRole('button', { name: 'Delete trip' })))
   }
+
+  it('is not offered for a hidden trip that is still live', async () => {
+    listAnswer = { trips: [{ ...HIDDEN, status: 'live', endedAt: null }] }
+    await renderList()
+    const buttons = within(rowOf('SF · Jul 2026')).getAllByRole('button').map((b) => b.textContent)
+    expect(buttons).toEqual(['Re-publish'])
+  })
 
   it('sends nothing when the owner cancels', async () => {
     await renderList()
@@ -470,8 +477,7 @@ describe('OwnerTripList: Delete…', () => {
     await deleteHidden()
 
     expect(produceCalls()).toHaveLength(1)
-    const part = (produceCalls()[0]![1].body as FormData).get('event') as Blob
-    expect(JSON.parse(await part.text())).toMatchObject({ type: 'trip_delete', tripId: 'sf-jul-2026', text: null, meta: {} })
+    expect(sentEvent(produceCalls()[0]![1])).toMatchObject({ type: 'trip_delete', tripId: 'sf-jul-2026', text: null, meta: {} })
     expect(screen.queryByRole('alertdialog')).toBeNull()
     expect(names()).toEqual(['Lisbon'])
     expect(sectionStatus().textContent).toBe(

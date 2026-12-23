@@ -5,7 +5,8 @@ import { Dialog } from './Dialog'
  * How long after the dialog opens its confirm button starts to take presses.
  * The dialog can open with that button under the pointer, where the second
  * press of a double-click or a double-tap lands before anyone has read the
- * question.
+ * question. A press counts from its start, and one that starts too early
+ * starts the delay again.
  */
 export const CONFIRM_DELAY_MS = 500
 
@@ -33,7 +34,7 @@ export interface ConfirmDialogProps {
 /**
  * Asks before an action that is hard to take back. Cancel has focus on open,
  * so a stray Enter or Space does not confirm, and the confirm button takes
- * its first press `CONFIRM_DELAY_MS` later.
+ * only a press that starts `CONFIRM_DELAY_MS` later.
  */
 export function ConfirmDialog({
   title,
@@ -48,11 +49,16 @@ export function ConfirmDialog({
   const bodyId = useId()
   const cancelRef = useRef<HTMLButtonElement>(null)
   const [armed, setArmed] = useState(false)
+  // Presses that started too early.
+  const [early, setEarly] = useState(0)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   // Refs, because a second press or an unmount can come before the next render.
   const inFlightRef = useRef(false)
   const mountedRef = useRef(true)
+  // Whether the button took presses when the current one started. Null for one
+  // that starts with no pointer or key, as a screen reader's does.
+  const startedArmedRef = useRef<boolean | null>(null)
 
   useEffect(() => {
     mountedRef.current = true
@@ -62,12 +68,23 @@ export function ConfirmDialog({
   }, [])
 
   useEffect(() => {
+    setArmed(false)
     const id = setTimeout(() => setArmed(true), CONFIRM_DELAY_MS)
     return () => clearTimeout(id)
-  }, [])
+  }, [early])
+
+  const startPress = () => {
+    startedArmedRef.current = armed
+  }
 
   const runConfirm = async () => {
-    if (!armed || inFlightRef.current) return
+    const counts = startedArmedRef.current ?? armed
+    startedArmedRef.current = null
+    if (!counts) {
+      setEarly((n) => n + 1)
+      return
+    }
+    if (inFlightRef.current) return
     inFlightRef.current = true
     setBusy(true)
     setError(null)
@@ -107,7 +124,14 @@ export function ConfirmDialog({
       )}
       <div className="composer-row">
         {/* aria-disabled, as `disabled` would take the button out of the Tab order. */}
-        <button type="button" disabled={busy} aria-disabled={!armed || undefined} onClick={runConfirm}>
+        <button
+          type="button"
+          disabled={busy}
+          aria-disabled={!armed || undefined}
+          onPointerDown={startPress}
+          onKeyDown={startPress}
+          onClick={runConfirm}
+        >
           {busy ? busyLabel : confirmLabel}
         </button>
         <button type="button" ref={cancelRef} disabled={busy} onClick={onClose}>

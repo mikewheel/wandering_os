@@ -120,6 +120,14 @@ async function tabTo(page: Page, target: Locator): Promise<void> {
   throw new Error('Tab did not reach the control')
 }
 
+/** The question of Re-publish, which names the trip once the API has answered about it. */
+const question = (page: Page) => page.getByRole('alertdialog', { name: `Publish ${archived.trip.name} now?` })
+/** Presses Re-publish and answers its question with Publish now. */
+async function publishNow(page: Page): Promise<void> {
+  await page.getByRole('button', { name: 'Re-publish' }).click()
+  await question(page).getByRole('button', { name: 'Publish now' }).click()
+}
+
 const tripHeading = (page: Page) => page.getByRole('heading', { level: 1, name: archived.trip.name })
 
 test('a hidden trip: the owner re-publishes it from its page, and it shows without a reload', async ({
@@ -144,8 +152,17 @@ test('a hidden trip: the owner re-publishes it from its page, and it shows witho
   const announcer = page.getByTestId('trip-announcer')
   await expect(announcer).toHaveText('')
   await announcer.evaluate((el) => el.setAttribute('data-before-republish', ''))
+
+  // Friends do not see the trip, so Re-publish asks; Cancel sends nothing.
   await republish.click()
+  await expect(question(page)).toContainText('It will show on the site.')
+  await question(page).getByRole('button', { name: 'Cancel' }).click()
+  await expect(question(page)).toHaveCount(0)
+  expect(calls).toEqual([LOOKUP_CALL])
+
+  await publishNow(page)
   await expect(page.getByTestId('republish-status')).toHaveText(WAITING)
+  await expect(question(page)).toHaveCount(0)
   expect(calls).toEqual([LOOKUP_CALL, PUBLISH_CALL])
 
   // The page looks again on its own; the trip is published after the first look.
@@ -168,7 +185,8 @@ test('a hidden trip: a visitor sees the failure and the gear, and no Re-publish'
 
   const alert = page.getByRole('alert')
   await expect(alert).toContainText(`Couldn't load “trips/${TRIP_ID}”`)
-  await expect(alert).toContainText('Try the archived fixture or the live fixture.')
+  await expect(alert).toContainText('Reload the page to try again, or see all trips.')
+  await expect(alert.getByRole('link')).toHaveAttribute('href', '/')
   await expect(page.getByRole('button', { name: 'Owner mode' })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Re-publish' })).toHaveCount(0)
   await expect(page.getByText(/Re-publish|unpublished/)).toHaveCount(0)
@@ -204,6 +222,12 @@ test('a hidden trip: an owner pastes the token in the gear and re-publishes, all
   const republish = page.getByRole('button', { name: 'Re-publish' })
   await tabTo(page, republish)
   await page.keyboard.press('Enter')
+  await expect(question(page).getByRole('button', { name: 'Cancel' })).toBeFocused()
+  const confirmButton = question(page).getByRole('button', { name: 'Publish now' })
+  await page.keyboard.press('Shift+Tab')
+  await expect(confirmButton).toBeFocused()
+  await expect(confirmButton).toBeEnabled()
+  await page.keyboard.press('Enter')
   await expect(page.getByTestId('republish-status')).toHaveText(WAITING)
   await expect(republish).toBeFocused()
   expect(calls).toEqual([LOOKUP_CALL, PUBLISH_CALL])
@@ -218,7 +242,9 @@ test("a hidden trip: a refused Re-publish shows the API's error until the next p
   await page.goto(OWNER_PAGE)
   await tripAnswered(page)
 
-  await page.getByRole('button', { name: 'Re-publish' }).click()
+  await publishNow(page)
+  await expect(question(page).getByRole('alert')).toHaveText(`Publish failed: no trip ${TRIP_ID}`)
+  await question(page).getByRole('button', { name: 'Cancel' }).click()
   const status = page.getByTestId('republish-status')
   await expect(status).toHaveText(`Publish failed: no trip ${TRIP_ID}`)
   await expect(page.locator('.load-error-owner').getByRole('status')).toHaveCount(1)
@@ -236,7 +262,7 @@ test('a hidden trip: after two minutes the page says so, and Try again looks aga
   const calls = await mockApi(page)
   await page.goto(OWNER_PAGE)
   await tripAnswered(page)
-  await page.getByRole('button', { name: 'Re-publish' }).click()
+  await publishNow(page)
   const status = page.getByTestId('republish-status')
   await expect(status).toHaveText(WAITING)
 
@@ -263,7 +289,7 @@ test('a hidden trip: after two minutes the page says so, and Try again looks aga
   expect(calls).toEqual([LOOKUP_CALL, PUBLISH_CALL])
 })
 
-test('a held trip: Re-publish asks first, naming the trip; Cancel sends nothing, Publish now publishes', async ({
+test('a held trip: the question says that the hold cannot be put back, and Publish now publishes the trip', async ({
   page,
 }) => {
   await hiddenTrip(page)
@@ -274,17 +300,15 @@ test('a held trip: Re-publish asks first, naming the trip; Cancel sends nothing,
 
   const republish = page.getByRole('button', { name: 'Re-publish' })
   await republish.click()
-  const dialog = page.getByRole('alertdialog', { name: `Publish ${archived.trip.name} now?` })
-  await expect(dialog).toContainText('It will show on the site while it is live.')
-  await dialog.getByRole('button', { name: 'Cancel' }).click()
-  await expect(dialog).toHaveCount(0)
+  await expect(question(page)).toContainText('Publishing shows it on the site now, while it is live, and the hold cannot be put back.')
+  await question(page).getByRole('button', { name: 'Cancel' }).click()
+  await expect(question(page)).toHaveCount(0)
   await expect(republish).toBeFocused()
   await expect(page.getByTestId('republish-status')).toHaveText('')
   expect(calls).toEqual([LOOKUP_CALL])
 
-  await republish.click()
-  await dialog.getByRole('button', { name: 'Publish now' }).click()
-  await expect(dialog).toHaveCount(0)
+  await publishNow(page)
+  await expect(question(page)).toHaveCount(0)
   await expect(page.getByTestId('republish-status')).toHaveText(WAITING)
   expect(calls).toEqual([LOOKUP_CALL, PUBLISH_CALL])
 })

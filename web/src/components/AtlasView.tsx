@@ -537,9 +537,9 @@ export function AtlasView({ config }: { config: ViewerConfig }) {
     return (
       <div className="load-state" role="alert">
         <p className="kicker">Wandering OS</p>
-        <p>No atlas here yet — nothing has been published.</p>
+        <p>Couldn't load the trips. Reload the page to try again.</p>
         <p className="load-hint">
-          Try <a href="?trip=fixtures/sf-archived">the archived fixture</a> or{' '}
+          If none is published yet, try <a href="?trip=fixtures/sf-archived">the archived fixture</a> or{' '}
           <a href="?trip=fixtures/sf-live">the live fixture</a>.
         </p>
       </div>

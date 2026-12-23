@@ -162,8 +162,8 @@ The homepage, where the Blog tab lands once a trip has ended, offers the same
 way back without the trip's address. With a token stored it asks
 `GET /v1/trips` and lists the hidden and held trips under the map, each with
 Re-publish ([`OwnerTripList.tsx`](../web/src/components/OwnerTripList.tsx)).
-Re-publish of a trip that may be held asks first, since publishing it puts it
-on the site while it is live.
+Re-publish asks first in both places, since friends do not see the trip and
+publishing shows it to them.
 
 ## Replay-safety (the property that makes this correct)
 

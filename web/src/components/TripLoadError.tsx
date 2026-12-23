@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { formatTripDates } from '../lib/format'
-import { OwnerRequestError, publishNeedsConfirm, requestTrip, tripHasEnded, type OwnerTrip } from '../lib/owner'
+import { OwnerRequestError, publishBody, requestTrip, tripHasEnded, type OwnerTrip } from '../lib/owner'
 import { REPUBLISH_GIVE_UP_MS, REPUBLISH_LOOK_TIMES_MS, REPUBLISH_WAIT_MS } from '../lib/republish'
-import { HomeLink, loadOwnerToken, OwnerGear, PUBLISH_LIVE, storeOwnerToken, TripAdminActions } from './OwnerMode'
+import { HomeLink, loadOwnerToken, OwnerGear, storeOwnerToken, TripAdminActions } from './OwnerMode'
 
 const OWNER_TEXT =
   'If you unpublished this trip, Re-publish brings it back. It also publishes a trip that has no page yet.'
@@ -10,15 +10,6 @@ const WAITING = 'Re-publish accepted. The trip shows here as soon as its page is
 const GAVE_UP =
   `The trip has not come back after ${Math.round(REPUBLISH_WAIT_MS / 60_000)} minutes. ` +
   'A trip with many photos can take longer to publish.'
-
-/**
- * What the question before Re-publish says publishing does, by the API's
- * answer about the trip: undefined while it is out, null when it failed.
- */
-function publishBody(trip: OwnerTrip | null | undefined): string {
-  if (!trip) return 'If it has not ended, it will show on the site while it is live.'
-  return tripHasEnded(trip) ? 'It will show on the site.' : PUBLISH_LIVE
-}
 
 export interface TripLoadErrorProps {
   /** The trip the page's path names. */
@@ -41,20 +32,20 @@ export interface TripLoadErrorProps {
  * - A visitor sees the failure and the owner gear, where an owner can paste
  *   a token.
  * - With a token stored and an API base, the owner also gets Re-publish for
- *   the trip. Once the API accepts it, the screen looks for the trip with
- *   `reload` at each time in `REPUBLISH_LOOK_TIMES_MS`, and shows the trip a
- *   look finds as soon as no question is open. When the last look fails, or
- *   has not answered by `REPUBLISH_GIVE_UP_MS`, the screen offers Try again,
- *   which starts the looks over without another publish: a trip with many
- *   photos can still be publishing, and Lambda retries a failed publisher
- *   run twice. Re-publish stays, to send the publish again. A refused
- *   Re-publish shows the API's error in the status line until the next
- *   press, or until the wait from an earlier accepted Re-publish ends.
- * - The owner's screen asks `GET /v1/trips/<id>` about the trip. Re-publish
- *   asks first unless the answer says the trip is hidden and has ended:
- *   publishing puts a trip that has not ended on the site while it is live,
- *   and while the answer is out or has failed the trip may be one. The
- *   question's text follows the answer (`publishBody`).
+ *   the trip, which asks first, because friends may not see the trip now.
+ *   Once the API accepts it, the screen looks for the trip with `reload` at
+ *   each time in `REPUBLISH_LOOK_TIMES_MS`, and shows the trip a look finds
+ *   as soon as no question is open. When the last look fails, or has not
+ *   answered by `REPUBLISH_GIVE_UP_MS`, the screen offers Try again, which
+ *   starts the looks over without another publish: a trip with many photos
+ *   can still be publishing, and Lambda retries a failed publisher run twice.
+ *   Re-publish stays, to send the publish again. A refused Re-publish shows
+ *   the API's error in the status line until the next press, or until the
+ *   wait from an earlier accepted Re-publish ends.
+ * - The owner's screen asks `GET /v1/trips/<id>` about the trip. The question
+ *   before Re-publish says what publishing does to a trip that is held, live
+ *   or ended, and has a text of its own while the answer is out or after it
+ *   failed (`publishBody` in lib/owner.ts).
  * - A trip that has ended also gets Delete trip…; one still live gets a line
  *   saying to end it on the phone first. After a delete the screen says so
  *   in place of Re-publish, stops looking for the trip, and ignores a look
@@ -229,8 +220,8 @@ function OwnerRepublish({ tripId, apiBase, token, reload }: OwnerRepublishProps)
         token={token}
         offerUnpublish={false}
         ended={trip ? tripHasEnded(trip) : undefined}
-        confirmPublish={publishNeedsConfirm(trip)}
-        publishBody={publishBody(trip)}
+        confirmPublish
+        publishBody={publishBody(trip ?? null)}
         onPublish={onPublish}
         onDeleted={onDeleted}
         onAsking={setAsking}

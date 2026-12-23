@@ -365,6 +365,7 @@ describe("App on a hidden trip's page, while Re-publish looks for the trip", () 
     fireEvent.click(button)
     await advance(0)
   }
+  const publishQuestion = () => screen.getByRole('alertdialog', { name: `Publish ${archived.trip.name} now?` })
   const question = () => screen.getByRole('alertdialog', { name: `Delete ${archived.trip.name}?` })
   const confirmDelete = async () => {
     waitToConfirm()
@@ -374,7 +375,7 @@ describe("App on a hidden trip's page, while Re-publish looks for the trip", () 
   const announced = () => screen.getByTestId('trip-announcer').textContent
   const DELETED = /^Deleted\. The trip's page and its homepage entry go within a minute\./
 
-  /** Opens the page, presses Re-publish, and returns what answers the first look for the trip. */
+  /** Opens the page, re-publishes the trip, and returns what answers the first look for it. */
   async function republishAndLook(): Promise<(trip: TripData) => Promise<void>> {
     site.folder = `/trips/${TRIP}`
     site.failing = true
@@ -383,6 +384,8 @@ describe("App on a hidden trip's page, while Re-publish looks for the trip", () 
     render(<App />)
     await advance(0)
     await press(screen.getByRole('button', { name: 'Re-publish' }))
+    waitToConfirm()
+    await press(within(publishQuestion()).getByRole('button', { name: 'Publish now' }))
     const answerLook = holdNextLoad()
     await advance(REPUBLISH_LOOK_TIMES_MS[0]!)
     return answerLook
@@ -434,6 +437,29 @@ describe("App on a hidden trip's page, while Re-publish looks for the trip", () 
     await press(within(question()).getByRole('button', { name: 'Cancel' }))
     expect(tripShown()).toBe(true)
     expect(announced()).toBe(`${archived.trip.name} is published again.`)
+  })
+})
+
+describe('a trip that fails to load', () => {
+  async function openMissing(url: string) {
+    window.history.replaceState(null, '', url)
+    render(<App />)
+    await advance(0)
+    const alert = screen.getByRole('alert')
+    const links = within(alert).getAllByRole('link').map((a) => a.getAttribute('href'))
+    return { text: alert.textContent, links }
+  }
+
+  it('points a visitor of a trip page to the homepage and to no sample trip', async () => {
+    const { text, links } = await openMissing('/trips/no-such-trip/')
+    expect(text).toContain('Couldn\'t load “trips/no-such-trip”')
+    expect(text).toContain('Reload the page to try again, or see all trips.')
+    expect(links).toEqual(['/'])
+  })
+
+  it('points to the sample trips on any other path', async () => {
+    const { links } = await openMissing('/?trip=fixtures/no-such-sample')
+    expect(links).toEqual(['?trip=fixtures/sf-archived', '?trip=fixtures/sf-live'])
   })
 })
 

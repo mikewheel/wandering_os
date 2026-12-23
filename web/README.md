@@ -43,7 +43,7 @@ Sample data is committed, so no backend or cloud account is needed. Map tiles lo
 | `<trip>/data.json` | Trip name, summary, stats, UTC offset, route, stays and events |
 | `<trip>/live.json` | Live or archived, and the time of the last event. Optional: `trip.status` in `data.json` is the fallback. |
 | `atlas/data.json` | The atlas: a simplified route and counts per trip, and the strays |
-| `trips/index.json`, `fixtures/index.json` | The trip list in the footer |
+| `trips/index.json`, or `fixtures/index.json` on a sample trip's page when no trip is published | The trip list in the footer |
 
 The [publisher](../services/publisher/README.md) writes all of them except `fixtures/`. [src/types.ts](src/types.ts) and [src/lib/atlas.ts](src/lib/atlas.ts) define the shapes the viewer expects.
 
@@ -95,14 +95,14 @@ Click the gear on the homepage or a trip page and paste an owner token, created 
 | Change an event's time or place | **Time** and **Place** in the edit dialog of a note, photo, voice note, video or workout | The same `event_edit`, with `meta.newCreatedAt` for a new time and `meta.place` (`{lat, lon}`, or `null` to remove the event's own place). One Save sends one event with the fields that changed, and `text: null` when the text stays. |
 | Delete an event | **Delete …** under the card, or in its edit dialog, then **Delete** in the confirmation | `POST /v1/produce` with an `event_delete`. The confirmation names the event by its first words and time. The event leaves the page, the map and the MCP tools; the archive keeps it. |
 | List the hidden and held trips | The homepage, under the map | `GET /v1/trips` |
-| Re-publish, or bring back a hidden trip | Gear panel, the page of the hidden trip, or the homepage's list. A trip that may be held asks first, with **Publish now**, and so does a live trip after an Unpublish in the gear panel. | `POST /v1/trips/<id>/publish` |
+| Re-publish, or bring back a hidden trip | Gear panel, the page of the hidden trip, or the homepage's list. The last two ask first, with **Publish now**, and so does the gear panel after an Unpublish of a live trip. | `POST /v1/trips/<id>/publish` |
 | Unpublish | Gear panel, then **Unpublish** in the confirmation | `DELETE /v1/trips/<id>`. Hides the trip from the website and MCP and keeps the archived events. |
 | Delete a trip that has ended | **Delete trip…** in the gear panel or on the page of a hidden trip, or **Delete…** in the homepage's list, then **Delete trip** in the confirmation | `POST /v1/produce` with a `trip_delete`. The trip's page, its homepage entry and its MCP answers go; the archive keeps its events. |
 | Edit or delete a stray | **Edit …** or **Delete …** under the stray in the homepage's list, or in its map popup | `GET /v1/events/<id>` for the whole text, then `POST /v1/produce` with an `event_edit` or `event_delete` |
 
 The requests are in [src/lib/owner.ts](src/lib/owner.ts). The API is on a different origin, so it has to allow the website through CORS. Every owner request stops waiting after 35 seconds (`OWNER_REQUEST_TIMEOUT_MS`), a little longer than the API's own 30-second limit, and then says the request may still have gone through. All of them are safe to repeat: a note, edit or delete sent again after a failure keeps its `eventId`, and the API answers a repeated `eventId` as a duplicate.
 
-The confirmations and forms are dialogs drawn by the page. The Blog tab's web view answers the browser's own `alert`, `confirm` and `prompt` without showing them, and a confirm comes back as Cancel, so the site calls none of them. A confirmation takes no confirm press for the first half second, so a double-click or double-tap on the button that opens it leaves the question open. [src/README.md](src/README.md#dialogs) describes the dialog components.
+The confirmations and forms are dialogs drawn by the page. The Blog tab's web view answers the browser's own `alert`, `confirm` and `prompt` without showing them, and a confirm comes back as Cancel, so the site calls none of them. A confirmation ignores a confirm press that starts in the first half second, and an ignored press starts the half second again, so a double-click or double-tap on the button that opens it does not confirm. [src/README.md](src/README.md#dialogs) describes the dialog components.
 
 Below 900 px and on touch screens, the gear, the controls in its panel, the link to the homepage after a delete, the buttons on the card, the trip names and buttons in the homepage's list, and the buttons under each stray are at least 44 px high, as the dialog buttons are.
 
@@ -141,7 +141,7 @@ The types that `canMove` allows in `services/shared/src/revisions.ts` can take a
 |---|---|
 | Time | Shows and reads the clock at the trip's UTC offset, `trip.tzOffsetMin` in `data.json`, under the label "Trip time (UTC−07:00)". When the reader's zone differs, the line beneath gives the time as the card shows it. A page published without the offset uses the browser's zone and says "Your time zone". The field works to the second. A value without seconds, which Chromium holds for a time at :00, names :00, and the event keeps its own milliseconds. |
 | Time limits | The trip's start, and its end or now for a trip still under way. The dialog refuses a new time outside them, as the API does, and shows the API's reason when it still refuses. An event whose own time lies outside them can still take a new text or place. |
-| Place | `PlacePicker`: a small map with a pin fixed at its center, and latitude and longitude fields to six decimals. Pan the map, click a spot, type coordinates, or paste "37.8024, -122.4058" into either field. The map takes the trip map's basemap, and shows the route and the event's current place as a ring. Without WebGL the fields work alone. |
+| Place | `PlacePicker`: a small map with a pin fixed at its center, and latitude and longitude fields to six decimals. Pan the map with a mouse or two fingers, click or tap a spot, type coordinates, or paste "37.8024, -122.4058" into either field. One finger and the plain mouse wheel scroll the dialog, so a swipe to reach Save leaves the place alone. Cmd or Ctrl with the wheel, or a pinch, zooms and keeps the place. The map takes the trip map's basemap, and shows the route and the event's current place as a ring. Without WebGL the fields work alone. |
 | Remove place | Sends `place: null`. The publisher then places the event at the route's point nearest its time, when there is one within 15 minutes. `data.json` does not say whether a place is the event's own or one the route lends it, so the button shows for both, and removing a lent place leaves the public page as it was. |
 
 After Save, a moved event takes its new position in the list and stays selected, and the map eases to a new place it does not show. The page counts a change as published when `data.json` shows it:
@@ -185,7 +185,7 @@ With a token stored, the homepage asks the API for the owner's trips (`GET /v1/t
 - Each name links to the trip's page (`/?trip=trips/<id>`), whose error screen offers Re-publish too.
 - Under the name are the trip's dates, with the hours for a trip of one day. The app names a trip after its place and month unless the owner types another name, so several can share one; the confirmations give the dates too.
 - **Re-publish** sends `POST /v1/trips/<id>/publish`. On the API's `202` the row says the trip is being published, and the list asks the API again 30 seconds later, when the trip has left it. A refused Re-publish shows the API's error in the row until the next press.
-- Publishing a held trip puts it on the site while it is live, so Re-publish first asks in a confirmation that names the trip; its button reads **Publish now**, and Cancel sends nothing. The API reports a trip that is both hidden and held as hidden, so every row asks except a hidden trip that has ended, which publishes with one press.
+- Re-publish first asks in a confirmation that names the trip and says what publishing does: a held trip shows on the site while it is live, and its hold cannot be put back. The button reads **Publish now**, and Cancel sends nothing.
 - A hidden trip that has ended also offers **Delete…** ([Delete a trip](#delete-a-trip)). A deleted trip leaves the list at once, and later answers that still list it do not bring it back.
 - When a trip leaves the list because friends now see it, a line under the heading says so, such as "Porto is no longer hidden." If the row had keyboard focus, focus moves to the heading.
 - The list also asks every 30 seconds while the atlas polls, which it does while a trip on it is live. Without a live trip, a re-published trip shows on the atlas after a reload. While a confirmation is open the list stays as it is, and the newest answer shows once the confirmation closes.
@@ -202,13 +202,14 @@ After Unpublish the trip's files leave the site, so its page shows the load erro
 | Owner, with a token stored | The error, and below it **Re-publish** with a line on what it does, and **Delete trip…** for a trip that has ended. A token can be pasted in the gear on this screen too. |
 | Owner, with no API address | A line saying the page has no API address, in place of Re-publish (`npm run dev` without `?api=`) |
 
-The owner's screen asks `GET /v1/trips/<id>` about the trip. Re-publish asks first, as in the homepage's list, unless the answer says the trip is hidden and has ended; it also asks while the answer is out and after it failed, since the trip may still be live. The question says what publishing does by the answer:
+The owner's screen asks `GET /v1/trips/<id>` about the trip. Re-publish asks first, as in the homepage's list, and the question says what publishing does by the answer:
 
 | The answer | The question says |
 |---|---|
-| Held, or live | "It will show on the site while it is live." |
-| Ended, and friends see the trip | "It will show on the site." |
-| Still out, or failed | "If it has not ended, it will show on the site while it is live." |
+| Held | "It is held until it ends. Publishing shows it on the site now, while it is live, and the hold cannot be put back." |
+| Live | "It will show on the site while it is live." |
+| Ended | "It will show on the site." |
+| Still out, or failed | "It will show on the site at once, even if it is still live." |
 
 A trip that has ended gets **Delete trip…**, and one still live a line saying to end it on the phone first. After a delete the screen says so in place of Re-publish and stops looking for the trip; a load that was still out does not bring the trip back. For a trip that was deleted before, the API answers `410`, and the screen says "This trip was deleted." with a link to the homepage in place of Re-publish.
 
@@ -304,15 +305,15 @@ Run these in `web/`.
 Each spec runs in Chromium and in WebKit, the engine of Safari and of the iPhone app's Blog tab. WebKit leaves out:
 
 - `harness.spec.ts`, which tests Chromium's switches (`playwright.config.ts`)
-- `owner-edit.spec.ts`, whose mock API reads the multipart body that Playwright's WebKit does not hand to a route (`playwright.config.ts`)
-- for the same reason, the envelope checks in `owner-strays.spec.ts`. WebKit runs the rest of its tests.
+- the swipes, two-finger drags and pinches in `owner-edit.spec.ts`, which reach the page through the Chrome DevTools Protocol, as Playwright itself can only tap
+- the envelope checks in `owner-strays.spec.ts`. WebKit runs the rest of its tests.
 - the keyboard test in `republish.spec.ts`: WebKit's Tab key skips buttons, as Safari's does by default
 - on Linux, which CI runs, the voice note and video tests in `media.spec.ts`. WebKit there plays media through GStreamer, which requests the files differently.
 
 Browser test specs import `test` and `expect` from [e2e/harness.ts](e2e/harness.ts). Its `test` fails a test whose page:
 
 - opens a native `alert`, `confirm` or `prompt`
-- sends a request to the production site or its API. The preview serves a production build, whose owner mode sends to the production API unless `?api=` names another base, so a spec that uses owner mode opens the page with `?api=/mock-api` and answers that path with `page.route`.
+- sends a request to the production site or its API. The preview serves a production build, whose owner mode sends to the production API unless `?api=` names another base, so a spec that uses owner mode opens the page with `?api=/mock-api` and answers that path with `page.route`. It reads the event of a `POST /v1/produce` with `producedEvent` from [e2e/produce.ts](e2e/produce.ts), which uses the API's own parser.
 - breaks the [Content-Security-Policy](#content-security-policy). `watchContentSecurityPolicy` records each `securitypolicyviolation` event of a page and each console message that names the policy, which in WebKit covers workers too. In Chromium it also reads each page's DevTools log, where the page's workers write their violations from their first line on.
 
 A request to production also fails before it leaves the browser:
@@ -334,10 +335,10 @@ gh workflow run web-deploy.yml --ref main
 
 [web-deploy.yml](../.github/workflows/web-deploy.yml) builds the site, syncs `dist/` to the bucket root and clears the CloudFront cache. Tests run separately, in [web-ci.yml](../.github/workflows/web-ci.yml).
 
-The sync runs in two passes. The first uploads the build. The second deletes files that are missing from the build, except:
+The build goes up first, and `index.html` after it, with `Cache-Control: no-cache`: a browser may keep the page, and asks whether it changed on each load. A last pass deletes files that are missing from the build, except:
 
 - `trips/*` and `atlas/*`, which the publisher owns. Removing those exclusions deletes every published page.
-- `assets/maplibre-gl-worker-*`, the MapLibre worker files of earlier builds. MapLibre fetches its worker file again each time it restarts its workers, for example after iOS stops them while the page is in the background. A page left open across a deploy asks for the worker file of the build it loaded, and without that file its map goes blank until a reload.
+- `assets/*`, the scripts and styles of earlier builds, about 2 MB each. Their names carry a hash of their content, so builds do not overwrite each other's files. A page left open across a deploy, or taken from a browser's cache, asks for the files of its own build. MapLibre, for example, fetches its worker file again after iOS stops its workers in the background, and without that file the map goes blank until a reload.
 
 CloudFront serves `index.html` for `/trips/<tripId>/` ([infra/lib/web-stack.ts](../infra/lib/web-stack.ts)), so `base` in [vite.config.ts](vite.config.ts) has to stay `/`.
 

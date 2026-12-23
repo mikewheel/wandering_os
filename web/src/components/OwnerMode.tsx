@@ -47,6 +47,13 @@ export interface TripAdminActionsProps {
   /** Offer Unpublish beside Re-publish. Defaults to true. */
   offerUnpublish?: boolean
   /**
+   * Re-publish asks first, for a trip that friends may not see now. After an
+   * Unpublish it asks for a live trip without this too.
+   */
+  confirmPublish?: boolean
+  /** What that question says publishing does. Defaults to what it does to a live trip. */
+  publishBody?: string
+  /**
    * Whether the trip has ended. A trip that has ended gets Delete; a trip
    * that is live or held until it ends gets a line saying to end it on the
    * phone first. Left out, the row offers neither.
@@ -54,13 +61,6 @@ export interface TripAdminActionsProps {
   ended?: boolean
   /** The Delete button's text. Defaults to "Delete trip…". */
   deleteLabel?: string
-  /**
-   * Re-publish asks first, because it may put the trip on the site while it
-   * is live. After an Unpublish it asks for a live trip without this too.
-   */
-  confirmPublish?: boolean
-  /** What the question before Re-publish says publishing does. Defaults to `PUBLISH_LIVE`. */
-  publishBody?: string
   /**
    * Gets each Re-publish request as it is sent. The page shows how the
    * request went, and the actions show no note for it.
@@ -102,8 +102,6 @@ const DELETE_TRIP_NOTE =
   'Its page, its homepage entry and its answers in MCP go. The private archive keeps its events. ' +
   'This cannot be undone.'
 const DELETED_NOTE = "Deleted. The trip's page and its homepage entry go within a minute."
-/** What publishing a held or live trip does, under the question before Re-publish. */
-export const PUBLISH_LIVE = 'It will show on the site while it is live.'
 
 /**
  * Owner trip admin (PUBLISH_TRIGGER_PLAN step 3 + UNPUBLISH_PLAN step 5):
@@ -114,10 +112,10 @@ export const PUBLISH_LIVE = 'It will show on the site while it is live.'
  * the trip has ended, Delete trip…; Unpublish stays on the trip page. That
  * screen reports each request it gets through `onPublish`.
  *
- * - Re-publish of a trip that may be held until it ends asks first
- *   (`confirmPublish`): publishing releases the hold. Re-publish of a live
- *   trip after an Unpublish asks too, also when the Unpublish failed, which
- *   can be after it hid the trip.
+ * - Re-publish of a trip that friends do not see asks first
+ *   (`confirmPublish`): it shows them the trip, and ends a hold for good.
+ *   Re-publish of a live trip after an Unpublish asks too, also when the
+ *   Unpublish failed, which can be after it hid the trip.
  * - Delete, for a trip that has ended, sends a `trip_delete` after a
  *   confirmation. The envelope is built once, so a retry reaches the API as
  *   a duplicate. Once the API accepts it, the row says so and links to the
@@ -139,7 +137,7 @@ export function TripAdminActions({
   ended,
   deleteLabel = 'Delete trip…',
   confirmPublish = false,
-  publishBody = PUBLISH_LIVE,
+  publishBody = 'It will show on the site while it is live.',
   onPublish,
   onDeleted,
   onAsking,

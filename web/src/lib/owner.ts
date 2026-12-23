@@ -19,7 +19,7 @@
  *   for the homepage's list of hidden and held trips, and `GET /v1/trips/<id>`
  *   for one of them.
  *
- * Events go to `<apiBase>/v1/produce` as the multipart `event` part.
+ * Events go to `<apiBase>/v1/produce` as the multipart field `event`.
  */
 
 import type { LonLat } from './place'
@@ -351,7 +351,9 @@ const VERBS: Record<OwnerEnvelope['type'], string> = {
 }
 
 /**
- * POST the envelope as the multipart `event` part. The API answers a repeated
+ * POST the envelope as the multipart field `event`. It has to be a string: the
+ * browser gives a Blob a file name, and the API takes a part with a file name
+ * for an attachment and refuses the request. The API answers a repeated
  * `eventId` as a duplicate, so sending the same envelope again after a
  * failure is safe. Throws an Error with a human-readable message on any
  * failure — in fixtures/dev mode there is no API behind `apiBase`, and the
@@ -360,7 +362,7 @@ const VERBS: Record<OwnerEnvelope['type'], string> = {
 export async function postEvent(opts: PostEventOptions): Promise<ProduceResult> {
   const verb = VERBS[opts.envelope.type]
   const form = new FormData()
-  form.append('event', new Blob([JSON.stringify(opts.envelope)], { type: 'application/json' }), 'event.json')
+  form.append('event', JSON.stringify(opts.envelope))
   return ownerRequest(opts, '/v1/produce', { method: 'POST', body: form }, (status, reason) => {
     if (status === 401 || status === 403) return `${verb} failed: ${reason}. Check the owner token in the gear menu.`
     // The produce function's own 500 text mentions an outbox, which the page does not have.
@@ -483,14 +485,14 @@ export async function requestTrips(opts: RequestTripsOptions): Promise<OwnerTrip
  */
 export const tripHasEnded = (trip: OwnerTrip): boolean => trip.status === 'archived' && trip.withheld !== 'held'
 
-/**
- * Whether Re-publish asks first, because it may put the trip on the site
- * while it is live: true unless the trip is hidden and has ended. The API
- * reads a trip that is both hidden and held as hidden, and a trip without an
- * answer (undefined, or null for a failed one) may be held.
- */
-export const publishNeedsConfirm = (trip: OwnerTrip | null | undefined): boolean =>
-  !(trip?.withheld === 'hidden' && tripHasEnded(trip))
+/** What the question before Re-publish says publishing does. Null is a trip that the page knows nothing about. */
+export function publishBody(trip: OwnerTrip | null): string {
+  if (trip === null) return 'It will show on the site at once, even if it is still live.'
+  if (trip.withheld === 'held') {
+    return 'It is held until it ends. Publishing shows it on the site now, while it is live, and the hold cannot be put back.'
+  }
+  return trip.status === 'live' ? 'It will show on the site while it is live.' : 'It will show on the site.'
+}
 
 /**
  * One trip as `GET /v1/trips/<id>` gives it, past the browser cache. A refusal
