@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   createLogger,
   createMemoryRevisionStore,
@@ -20,8 +20,11 @@ const event = (n: number, type: Envelope['type'], over: Partial<Envelope> = {}) 
 const fix = (n: number, over: Partial<Envelope> = {}) =>
   event(n, 'location_stream', { meta: { lat: 37.7 + n / 1000, lon: -122.4 }, ...over })
 
-/** A handler over an in-memory ledger and a graph without rows, and everything it does. */
-const start = (options: { failTransaction?: number } = {}) => {
+/**
+ * A handler over an in-memory ledger and a graph without rows, and everything
+ * it does. With `transactionMs` each transaction moves a faked clock on by that.
+ */
+const start = (options: { failTransaction?: number; transactionMs?: number } = {}) => {
   const transactions: string[][] = []
   const steps: string[] = []
   const lines: Record<string, unknown>[] = []
@@ -39,6 +42,7 @@ const start = (options: { failTransaction?: number } = {}) => {
         statements.push(cypher)
         return []
       }, work)
+      if (options.transactionMs !== undefined) vi.setSystemTime(Date.now() + options.transactionMs)
       steps.push('commit')
       return result
     },
@@ -227,17 +231,23 @@ describe('what a run writes to the ledger', () => {
 })
 
 describe('the log and the forward', () => {
-  it('logs processed for every record, with the time the run took and its size', async () => {
-    const { handler, lines } = start()
-    await handler(kafkaBatch([event(0, 'note'), fix(1), fix(2), fix(3)]))
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('logs processed for every record, with the size of its run and the time the run took', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    const { handler, lines } = start({ transactionMs: 100 })
+    await handler(kafkaBatch([event(0, 'note'), fix(5), fix(6), fix(2), fix(7), fix(8)]))
     const processed = lines.filter((line) => line.msg === 'processed')
-    expect(processed.map((line) => [line.eventId, line.offset, line.outcome, line.runSize])).toEqual([
-      [eid(0), 0, 'graphed', undefined],
-      [eid(1), 1, 'graphed', 3],
-      [eid(2), 2, 'graphed', 3],
-      [eid(3), 3, 'graphed', 3],
+    expect(processed.map((line) => [line.eventId, line.offset, line.outcome, line.runSize, line.tookMs])).toEqual([
+      [eid(0), 0, 'graphed', undefined, 100],
+      [eid(5), 1, 'graphed', 2, 100],
+      [eid(6), 2, 'graphed', 2, 100],
+      [eid(2), 3, 'graphed', undefined, 100], // late, so written on its own
+      [eid(7), 4, 'graphed', 2, 100],
+      [eid(8), 5, 'graphed', 2, 100],
     ])
-    for (const line of processed) expect(line.tookMs).toBeGreaterThanOrEqual(0)
   })
 
   it('stores and forwards the fixes before a record it cannot read, then throws', async () => {
