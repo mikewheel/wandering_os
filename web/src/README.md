@@ -63,6 +63,8 @@ After Unpublish a trip's files leave the site, and its page shows the load error
 
 A delete accepted from `TripAdminActions` (`onDeleted`) ends the wait and hides the owner text and the status line, and a call that was out can no longer show the trip; `TripAdminActions` shows its own line with a link to the homepage. Signing out in the gear, or showing the trip, unmounts the part that waits, and its timers stop.
 
+When `requestTrip` answers 410, a line that the trip was deleted and a link to the homepage (`HomeLink`) replace `TripAdminActions` and everything around it.
+
 ## The owner's trip list on the homepage
 
 `AtlasView` keeps the owner token, as `Viewer` does. With a token and an API base it renders `OwnerTripList` ([components/OwnerTripList.tsx](components/OwnerTripList.tsx)) between the map and the side panel, keyed by the token, so a new token starts a new list.

@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { formatTripDates } from '../lib/format'
-import { publishNeedsConfirm, requestTrip, tripHasEnded, type OwnerTrip } from '../lib/owner'
+import { OwnerRequestError, publishNeedsConfirm, requestTrip, tripHasEnded, type OwnerTrip } from '../lib/owner'
 import { REPUBLISH_GIVE_UP_MS, REPUBLISH_LOOK_TIMES_MS, REPUBLISH_WAIT_MS } from '../lib/republish'
-import { loadOwnerToken, OwnerGear, PUBLISH_LIVE, storeOwnerToken, TripAdminActions } from './OwnerMode'
+import { HomeLink, loadOwnerToken, OwnerGear, PUBLISH_LIVE, storeOwnerToken, TripAdminActions } from './OwnerMode'
 
 const OWNER_TEXT =
   'If you unpublished this trip, Re-publish brings it back. It also publishes a trip that has no page yet.'
@@ -58,7 +58,8 @@ export interface TripLoadErrorProps {
  * - A trip that has ended also gets Delete trip…; one still live gets a line
  *   saying to end it on the phone first. After a delete the screen says so
  *   in place of Re-publish, stops looking for the trip, and ignores a look
- *   that still finds it.
+ *   that still finds it. A 410 says the trip was deleted before, and the
+ *   screen says that in place of everything the owner could do.
  *
  * The screen reads the same for a hidden trip as for one that does not
  * exist, so it tells a visitor nothing about the trip. Unpublish stays on
@@ -112,6 +113,9 @@ interface OwnerRepublishProps {
 function OwnerRepublish({ tripId, apiBase, token, reload }: OwnerRepublishProps) {
   // The trip as the API has it: undefined until it answers, null when the request fails.
   const [trip, setTrip] = useState<OwnerTrip | null | undefined>(undefined)
+  // The API answered that the trip was deleted.
+  const [gone, setGone] = useState(false)
+  // The owner deleted the trip on this screen.
   const [deleted, setDeleted] = useState(false)
   const [wait, setWait] = useState<'idle' | 'waiting' | 'gaveUp'>('idle')
   // Counts accepted Re-publishes: each one starts the looks over.
@@ -128,12 +132,15 @@ function OwnerRepublish({ tripId, apiBase, token, reload }: OwnerRepublishProps)
   useEffect(() => {
     let stopped = false
     setTrip(undefined)
+    setGone(false)
     requestTrip({ apiBase, token, tripId }).then(
       (answer) => {
         if (!stopped) setTrip(answer)
       },
-      () => {
-        if (!stopped) setTrip(null)
+      (err: unknown) => {
+        if (stopped) return
+        setTrip(null)
+        setGone(err instanceof OwnerRequestError && err.status === 410)
       },
     )
     return () => {
@@ -202,6 +209,15 @@ function OwnerRepublish({ tripId, apiBase, token, reload }: OwnerRepublishProps)
     setWait('idle')
   }
 
+  if (gone && !asking) {
+    return (
+      <div className="load-error-owner">
+        <p role="status">
+          This trip was deleted. <HomeLink />
+        </p>
+      </div>
+    )
+  }
   return (
     <div className="load-error-owner" ref={ownerRef}>
       {!deleted && <p>{OWNER_TEXT}</p>}

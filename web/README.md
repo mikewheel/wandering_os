@@ -210,7 +210,7 @@ The owner's screen asks `GET /v1/trips/<id>` about the trip. Re-publish asks fir
 | Ended, and friends see the trip | "It will show on the site." |
 | Still out, or failed | "If it has not ended, it will show on the site while it is live." |
 
-A trip that has ended gets **Delete trip…**, and one still live a line saying to end it on the phone first. After a delete the screen says so in place of Re-publish and stops looking for the trip; a load that was still out does not bring the trip back.
+A trip that has ended gets **Delete trip…**, and one still live a line saying to end it on the phone first. After a delete the screen says so in place of Re-publish and stops looking for the trip; a load that was still out does not bring the trip back. For a trip that was deleted before, the API answers `410`, and the screen says "This trip was deleted." with a link to the homepage in place of Re-publish.
 
 After the API accepts Re-publish, the page waits for the trip:
 

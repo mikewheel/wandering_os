@@ -515,6 +515,36 @@ describe('TripLoadError: what the API says about the trip', () => {
     expect(fetchMock).not.toHaveBeenCalled()
   })
 
+  describe('that it was deleted', () => {
+    const deletedAnswer = () => new Response('{"error":"this trip was deleted"}', { status: 410 })
+    const GONE = 'This trip was deleted. Go to the homepage'
+
+    it('says so in place of Re-publish, with a link to the homepage', async () => {
+      tripLookup.mockImplementation(async () => deletedAnswer())
+      await renderOwnerScreen()
+
+      expect(screen.getByRole('alert').textContent).toContain(FAILURE)
+      expect(screen.getByRole('status').textContent).toBe(GONE)
+      expect(screen.getByRole('link', { name: 'Go to the homepage' }).getAttribute('href')).toBe('/')
+      expect(screen.queryByText(OWNER_TEXT)).toBeNull()
+      expect(buttonNames()).toEqual(['⚙'])
+    })
+
+    it('waits for a question that is open when the answer arrives', async () => {
+      let answer!: (res: Response) => void
+      tripLookup.mockImplementation(() => new Promise<Response>((resolve) => (answer = resolve)))
+      await renderOwnerScreen()
+      fireEvent.click(republish())
+      await act(async () => answer(deletedAnswer()))
+
+      const dialog = screen.getByRole('alertdialog', { name: 'Publish this trip now?' })
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+      expect(screen.queryByRole('alertdialog')).toBeNull()
+      expect(screen.getByRole('status').textContent).toBe(GONE)
+      expect(fetchMock).not.toHaveBeenCalled()
+    })
+  })
+
   it('says to end a trip that is still live on the phone before deleting it', async () => {
     tripLookup.mockImplementation(tripAnswer({ ...HIDDEN_TRIP, status: 'live', endedAt: null }))
     await renderOwnerScreen()

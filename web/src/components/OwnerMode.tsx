@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
+import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent, type Ref } from 'react'
 import { homeHref } from '../lib/atlas'
 import { formatTime } from '../lib/format'
 import {
@@ -253,10 +253,7 @@ export function TripAdminActions({
     <div className="owner-trip-admin">
       {deleted ? (
         <p className="owner-hint" role="status">
-          {DELETED_NOTE}{' '}
-          <a ref={homeRef} href={homeHref(location.search, import.meta.env.BASE_URL)}>
-            Go to the homepage
-          </a>
+          {DELETED_NOTE} <HomeLink ref={homeRef} />
         </p>
       ) : (
         <>
@@ -328,6 +325,15 @@ export function TripAdminActions({
         />
       )}
     </div>
+  )
+}
+
+/** The way on from the page of a trip that is deleted. */
+export function HomeLink({ ref }: { ref?: Ref<HTMLAnchorElement> }) {
+  return (
+    <a ref={ref} href={homeHref(location.search, import.meta.env.BASE_URL)}>
+      Go to the homepage
+    </a>
   )
 }
 
