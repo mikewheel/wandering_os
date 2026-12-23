@@ -423,7 +423,7 @@ describe('ConfirmDialog', () => {
     ['tells the page when the answer was lost', new Error("Unpublish: couldn't reach the API"), 1],
     ['tells the page when the server failed on the way', new OwnerRequestError('Unpublish failed: HTTP 500', 500), 1],
     ['says nothing of a request that the API refused', new OwnerRequestError('Unpublish failed: no such trip', 404), 0],
-  ])('%s, on the screen or off it, as the request can have gone through', async (_case, failure, times) => {
+  ])('%s', async (_case, failure, times) => {
     const { onUnanswered } = renderConfirm(() => Promise.reject(failure))
     waitToConfirm()
     await act(async () => fireEvent.click(confirmButton()))
