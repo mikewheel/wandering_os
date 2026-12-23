@@ -107,6 +107,17 @@ const nodeShown = (node: string, trip: string): string =>
   `(${tripShown(trip)}
      OR (${trip} IS NULL AND ($strayTypes IS NULL OR ${isStrayCypher(node)})))`
 
+/**
+ * Cypher: puts the fix that the event in `e` is anchored to in `g`, null when
+ * there is none, and keeps the variables in `kept`. A deleted fix is no
+ * anchor. Of several, which graph writes that overlapped can leave, the
+ * nearest in time counts.
+ */
+const withAnchor = (kept: string): string =>
+  `OPTIONAL MATCH (e)-[at:AT]->(g:Geo) WHERE NOT g.eventId IN $gone
+   WITH ${kept}, g, at.dtSec AS anchorSec ORDER BY anchorSec
+   WITH ${kept}, head(collect(g)) AS g`
+
 /** The fixes of a trip in order. */
 const ROUTE_CYPHER = `MATCH (:Trip {tripId:$tripId})-[:INCLUDES]->(g:Geo)
    WHERE NOT g:Stay AND NOT g.eventId IN $gone
@@ -402,9 +413,7 @@ export function createWosMcpServer(deps: WosMcpDeps): McpServer {
           ? []
           : await read(
               // NOT e:Synthetic — post-deploy smoke nodes never surface on a
-              // friend-facing timeline (openCypher common subset). An event
-              // borrows no place from a deleted fix, and graph writes that
-              // overlapped can have left it more than one anchor.
+              // friend-facing timeline (openCypher common subset).
               `MATCH (:Trip {tripId:$tripId})-[:INCLUDES]->(e:Event)
                WHERE ($types IS NULL OR e.type IN $types)
                  AND NOT e:Synthetic AND NOT e.eventId IN $gone
@@ -412,9 +421,7 @@ export function createWosMcpServer(deps: WosMcpDeps): McpServer {
                WHERE $afterT IS NULL OR e.t > $afterT OR (e.t = $afterT
                  AND (seq > $afterSeq OR (seq = $afterSeq AND e.eventId > $afterId)))
                WITH e ORDER BY ${TIMELINE_ORDER} LIMIT ${limit}
-               OPTIONAL MATCH (e)-[at:AT]->(g:Geo) WHERE NOT g.eventId IN $gone
-               WITH e, g, at.dtSec AS dtSec ORDER BY dtSec
-               WITH e, head(collect(g)) AS g ORDER BY ${TIMELINE_ORDER}
+               ${withAnchor('e')} ORDER BY ${TIMELINE_ORDER}
                RETURN e.eventId AS eventId, e.type AS type, e.createdAt AS createdAt,
                       e.text AS text, coalesce(e.lat, g.lat) AS lat, coalesce(e.lon, g.lon) AS lon,
                       e.t AS t, coalesce(e.seq, '') AS seq`,
@@ -477,7 +484,7 @@ export function createWosMcpServer(deps: WosMcpDeps): McpServer {
     guardTool('get_event', async ({ eventId }: { eventId: string }) => {
       const [row] = await read(
         `MATCH (e:Event {eventId:$eventId}) WHERE NOT e.eventId IN $gone
-         OPTIONAL MATCH (e)-[:AT]->(g:Geo) WHERE NOT g.eventId IN $gone
+         ${withAnchor('e')}
          OPTIONAL MATCH (tp:Trip)-[:INCLUDES]->(e)
          RETURN properties(e) AS event, labels(e) AS labels, g.lat AS atLat, g.lon AS atLon,
                 tp.tripId AS tripId`,
@@ -559,7 +566,7 @@ export function createWosMcpServer(deps: WosMcpDeps): McpServer {
          WITH g, tp.tripId AS trip
          WHERE ${tripShown('trip')} OR (trip IS NULL AND $strayTypes IS NULL)
          WITH g, abs(g.t - $t) AS dtMs
-         ORDER BY dtMs ASC LIMIT 25
+         ORDER BY dtMs, g.t, g.eventId LIMIT 25
          RETURN g.eventId AS eventId, g.lat AS lat, g.lon AS lon,
                 g.createdAt AS createdAt, dtMs / 1000.0 AS dtSec`,
         params,
@@ -576,9 +583,8 @@ export function createWosMcpServer(deps: WosMcpDeps): McpServer {
          WITH e, tp.tripId AS trip
          WHERE ${nodeShown('e', 'trip')}
          WITH e, trip IS NULL AS outsideTrips, abs(e.t - $t) AS dtMs
-         ORDER BY dtMs ASC LIMIT 5
-         OPTIONAL MATCH (e)-[:AT]->(g:Geo) WHERE NOT g.eventId IN $gone
-         WITH e, g, outsideTrips, dtMs ORDER BY dtMs
+         ORDER BY dtMs, e.t, e.eventId LIMIT 5
+         ${withAnchor('e, outsideTrips, dtMs')} ORDER BY dtMs, e.t, e.eventId
          RETURN e.eventId AS eventId, e.type AS type, e.createdAt AS createdAt,
                 e.text AS text, coalesce(e.lat, g.lat) AS lat, coalesce(e.lon, g.lon) AS lon,
                 dtMs / 1000.0 AS dtSec, outsideTrips`,

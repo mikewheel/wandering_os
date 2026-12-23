@@ -554,6 +554,51 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('MCP tools against a se
     }
   })
 
+  it('where_at ranks equally near events by time, then id, and gives each once', async () => {
+    const trip = `test-mcp-ties-${randomUUID()}`
+    const noon = Date.parse('2026-11-01T12:00:00.000Z')
+    const place = { lat: 40.76, lon: -73.98 }
+    const ranked = (
+      [
+        [-60, { type: 'location', meta: { lat: 40.75, lon: -73.99 } }],
+        [-60, { text: 'a minute before' }],
+        [60, { type: 'location', meta: place }],
+        [60, { text: 'a minute after' }],
+        [60, { text: 'a fifth' }],
+        [60, { text: 'a sixth' }],
+      ] as [number, Partial<Envelope>][]
+    ).map(([sec, event], i) =>
+      makeEnvelope({ eventId: eid(9281 + i), tripId: trip, createdAt: new Date(noon + sec * 1000).toISOString(), ...event }),
+    )
+    const ids = ranked.map((event) => event.eventId)
+    const ports = harness.makePorts()
+    const { client: friend, close } = await connectAs('friend', ledgerOf([[trip, null]]))
+    try {
+      // The latest arrives first, so the graph holds the events in another order.
+      for (const envelope of [...ranked].reverse()) expect(await writeEnvelope(envelope, ports)).toBe('graphed')
+      // Graph writes that overlap can leave an event a second anchor.
+      await harness.graph.transaction((run) =>
+        run(
+          `MATCH (e:Event {eventId:$note}), (g:Event {eventId:$fix})
+           CREATE (e)-[:AT {dtSec: 120.0}]->(g)`,
+          { note: ids[3], fix: ids[0] },
+        ),
+      )
+      const { nearestFix, nearbyEvents } = (await call('where_at', { iso_time: new Date(noon).toISOString() }, friend)) as {
+        nearestFix: { eventId: string }
+        nearbyEvents: { eventId: string }[]
+      }
+      expect(nearestFix.eventId).toBe(ids[0])
+      expect(nearbyEvents.map((event) => event.eventId)).toEqual(ids.slice(0, 5))
+      // The nearer anchor gives the place, here and in get_event.
+      expect(nearbyEvents[3]).toMatchObject(place)
+      expect(await call('get_event', { eventId: ids[3] }, friend)).toMatchObject({ at: place })
+    } finally {
+      await close()
+      await deleteTrip(trip)
+    }
+  })
+
   it('a synthetic (smoke) event never surfaces on a friend-facing tool', async () => {
     // Seed an untripped `meta.smoke:true` note through the REAL writer (so it
     // gets the :Synthetic label) — the exact shape the post-deploy smoke
