@@ -101,7 +101,7 @@ The handler checks that the target's type allows each change, files the event un
 { "eventId": "7c1d2e3f-…", "tripId": null, "type": "note", "text": "The whole note, as last edited", "edited": true, "deleted": false }
 ```
 
-The text is the newest edit's, from the event's revision row in the ledger, else the archived envelope's, read from the key in `s3EventKey` on the `EV#` row. Both rows are read with a consistent read, so an edit accepted a moment earlier shows. A revision counts where readers apply it (shared `reviseEnvelope`): a text edit of a type whose text can change, other than a blank trip name, and a delete of a type that can be deleted.
+The text is the newest edit's, from the event's revision row in the ledger, else the archived envelope's, read from the key in `s3EventKey` on the `EV#` row. Both rows are read with a consistent read, so an edit accepted a moment earlier shows. The id is the one the client sent; one in capitals is also looked up in lowercase. A revision counts where readers apply it (shared `reviseEnvelope`): a text edit of a type whose text can change, other than a blank trip name, and a delete of a type that can be deleted.
 
 | Case | Response |
 |---|---|

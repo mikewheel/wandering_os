@@ -594,6 +594,21 @@ describe.skipIf(!dockerUp)('produce ledger (DynamoDB Local)', () => {
       expect(parseBody(await read(uuid(140)))).toMatchObject({ text: null, edited: false, deleted: true })
     })
 
+    it('reads an event whose client sent its id in capitals, before and after an edit', async () => {
+      const id = 'ABCDEF01-2345-4789-8BCD-EF0123456789'
+      await post({ eventId: id, text: 'sent in capitals' })
+      await archiveSent()
+      expect(parseBody(await read(id))).toMatchObject({ eventId: id, text: 'sent in capitals', edited: false })
+      await post({
+        eventId: uuid(146),
+        type: 'event_edit',
+        createdAt: '2026-12-01T00:00:00.000Z',
+        text: 'edited since',
+        meta: { targetEventId: id },
+      })
+      expect(parseBody(await read(id))).toMatchObject({ eventId: id, text: 'edited since', edited: true })
+    })
+
     it('410s an event of a deleted trip', async () => {
       await start('t-read-gone', 143)
       await post({ eventId: uuid(144), tripId: 't-read-gone', text: 'gone soon' })

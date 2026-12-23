@@ -493,15 +493,8 @@ export function createTripsHandler(deps: TripsDeps) {
 
   const revisions = createDdbRevisionStore(deps.ddb, deps.env.ledgerTable)
 
-  /**
-   * The event's receipt row, its trip's STATE row and its merged revision,
-   * all strongly consistent, so an edit saved a moment ago shows. A revision
-   * counts only where `reviseEnvelope` would apply it: a delete of a type that
-   * can be deleted, and a text edit of a type that takes text, other than a
-   * blank trip name. Otherwise the text comes from the archived envelope.
-   */
-  const readEvent = async (eventId: string): Promise<ApiResult> => {
-    const receipt = (
+  const getReceipt = async (eventId: string): Promise<Record<string, unknown> | undefined> =>
+    (
       await deps.ddb.send(
         new GetCommand({
           TableName: deps.env.ledgerTable,
@@ -510,6 +503,23 @@ export function createTripsHandler(deps: TripsDeps) {
         }),
       )
     ).Item
+
+  /**
+   * The event's receipt row, its trip's STATE row and its merged revision,
+   * all strongly consistent, so an edit saved a moment ago shows. A receipt
+   * keeps the id as its client sent it, so an id in capitals is read as given
+   * and then in lowercase. A revision counts only where `reviseEnvelope`
+   * would apply it: a delete of a type that can be deleted, and a text edit
+   * of a type that takes text, other than a blank trip name. Otherwise the
+   * text comes from the archived envelope.
+   */
+  const readEvent = async (askedId: string): Promise<ApiResult> => {
+    let eventId = askedId
+    let receipt = await getReceipt(eventId)
+    if (!receipt && askedId !== askedId.toLowerCase()) {
+      eventId = askedId.toLowerCase()
+      receipt = await getReceipt(eventId)
+    }
     if (!receipt) return error(404, `no event ${eventId}`)
     const type = receipt.type as CanonicalType
     const tripId = textOf(receipt.tripId)
@@ -548,8 +558,7 @@ export function createTripsHandler(deps: TripsDeps) {
       if (route === LIST_ROUTE) return json(200, { trips: await listTrips() })
       if (route === EVENT_ROUTE) {
         const eventId = event.pathParameters?.eventId
-        // ledger keys and revision rows use the lowercase id
-        return eventId ? await readEvent(eventId.toLowerCase()) : error(404, 'no eventId in path')
+        return eventId ? await readEvent(eventId) : error(404, 'no eventId in path')
       }
       if (route !== GET_ROUTE && route !== PUBLISH_ROUTE && route !== UNPUBLISH_ROUTE) {
         return TRIP_PATHS.has(route.slice(route.indexOf(' ') + 1))
