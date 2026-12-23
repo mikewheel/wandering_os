@@ -75,10 +75,13 @@ export function randomTrip(seed: number, { tripId, idBase, archived = false }: O
   }
   for (let n = 3 + below(12); n > 0; n -= 1) {
     const type = random() < 0.4 ? 'location_stream' : pick(DRAWN)
+    // The responder gives a reply no place. A reply with one that left with its question
+    // would have no single right result: the ledger does not know that it had a place.
+    const placed = type === 'location_stream' || (type !== 'bot_reply' && random() < 0.4)
     add(type, {
       text: pick([null, '', 'first', 'second', 'third']),
       meta: {
-        ...(type === 'location_stream' || random() < 0.4 ? place() : {}),
+        ...(placed ? place() : {}),
         ...(type === 'bot_reply' ? { replyTo: anyId() } : {}),
       },
     })
