@@ -608,19 +608,7 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('July 4th journey e2e',
   afterAll(async () => {
     await client?.close()
     await server?.close()
-    if (harness) {
-      await harness.graph.transaction(async (run) => {
-        await run(
-          `MATCH (t:Trip {tripId:$tripId}) OPTIONAL MATCH (t)-[:INCLUDES]->(e:Event)
-           DETACH DELETE t, e`,
-          { tripId: TRIP },
-        )
-        await run(`MATCH (d:Day) WHERE d.key STARTS WITH $prefix DETACH DELETE d`, {
-          prefix: `${TRIP}#`,
-        })
-      })
-      await harness.stop()
-    }
+    await harness?.stop()
   })
 
   const call = async (name: string, args: Record<string, unknown> = {}): Promise<unknown> => {

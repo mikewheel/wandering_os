@@ -11,3 +11,11 @@ import * as logs from 'aws-cdk-lib/aws-logs'
 export function lambdaLogGroup(scope: Construct, id: string): logs.LogGroup {
   return new logs.LogGroup(scope, id, { retention: logs.RetentionDays.ONE_MONTH })
 }
+
+/**
+ * What Lambda and its Node.js runtime write when a run fails outside the
+ * function's own logging: it ran out of time, the handler threw, the module
+ * does not load (`Init Error` on Node.js 26, `Uncaught Exception` on 22), or
+ * the process ended, such as for want of memory. These lines carry no `level`.
+ */
+export const FAILED_RUN_LINES = ['Task timed out', 'Invoke Error', 'Init Error', 'Uncaught Exception', 'Runtime exited']
