@@ -90,8 +90,9 @@ export interface MarkerStore {
     extra?: { endedAt?: string; fromArchive?: boolean; releaseClaim?: boolean },
   ): Promise<void>
   /**
-   * Reserves a pending row for one scheduled rebuild by setting `retryAt`.
-   * Returns the new `rev`, or `false` when the row changed since it was read.
+   * Sets `retryAt` on a pending row, which reserves it until then for one
+   * scheduled rebuild. Returns the new `rev`, or `false` when the row changed
+   * since it was read.
    */
   claimFlush(key: MarkerKey, retryAt: string, readRev: number): Promise<number | false>
   /**

@@ -43,7 +43,7 @@ const PUBLISHED_TYPE_SET = new Set<string>(PUBLISHED_EVENT_TYPES)
  */
 export const FLUSH_PENDING_EVENT = { wos: 'flush-pending' } as const
 
-/** The part of the Lambda context a tick reads. */
+/** The part of the Lambda context the handler reads. */
 export interface InvocationContext {
   getRemainingTimeInMillis(): number
 }
@@ -137,6 +137,8 @@ interface Rebuild {
   nowMs: number
   /** end of the claim of the tick that started the rebuild */
   retryAt?: string
+  /** the function's timeout, in ms */
+  timeoutMs: number
   /** deleted events whose files leave the CDN */
   deleted?: string[]
 }
@@ -219,13 +221,14 @@ const iso = (ms: number): string => new Date(ms).toISOString()
  *
  * A tick claims a page before it rebuilds it. The claim sets `retryAt`, and
  * ticks leave the page alone until then. A rebuild that makes the page
- * current ends the claim, and so does a lost marker write. The claim stays
- * after a rebuild that throws, which is logged as `flush failed`, and after
- * one that finds the graph silent, so the attempts at such a page grow apart,
- * up to six hours. Batches rebuild a page whatever `retryAt` says. The page
- * can lack the events of a batch that the debounce skipped or that lost its
- * marker write. Such a batch ends the claim of a tick that has finished, so
- * the next tick rebuilds the page.
+ * current ends the claim, and so does a tick that loses its marker write. The
+ * claim stays after a rebuild that throws, which is logged as `flush failed`,
+ * and after one that finds the graph silent, so the attempts at such a page
+ * grow apart, up to six hours. Batches rebuild a page whatever `retryAt` says.
+ * The page can lack the events of a batch that the debounce skipped or that
+ * lost its marker write, so both bring the next attempt forward. The skip ends
+ * the claim, whose tick has finished. The lost write shortens it to the
+ * function's timeout, in which a tick that is still at work ends.
  *
  * Idempotency (§5.5): a rebuild overwrites the same keys from the source of
  * truth. A redelivered batch lands inside the window and is skipped, which
@@ -264,8 +267,8 @@ export function createLivePublisherHandler(deps: LivePublisherDeps) {
    * events a moment ago, so the next tick asks it again.
    *
    * Returns `false` when the marker changed during the rebuild, and leaves the
-   * page pending for the next tick. A claim stays only while its tick is still
-   * rebuilding the page.
+   * page pending. A tick then gives up its claim. A batch shortens the claim of
+   * a tick to the function's timeout.
    */
   const recordRebuild = async (
     key: MarkerKey,
@@ -290,11 +293,12 @@ export function createLivePublisherHandler(deps: LivePublisherDeps) {
         fromArchive: fromFallback,
         releaseClaim: retryAt !== undefined,
       })
-      // A claim still on the row is another tick's. Once that tick has
-      // finished, the claim only delays the next build of the page.
+      // A claim still on the row is another tick's, for up to six hours. That
+      // tick may have finished or failed, or be at work until its timeout.
       const row = await deps.markers.get(key)
-      if (row?.retryAt !== undefined && row.lastPublishedAt !== marker.lastPublishedAt) {
-        await deps.markers.markPending(key, at, { releaseClaim: true })
+      const until = now().getTime() + job.timeoutMs
+      if (row?.retryAt !== undefined && Date.parse(row.retryAt) > until) {
+        await deps.markers.claimFlush(key, iso(until), row.rev ?? 0)
       }
       log.info('rebuild left pending', page)
     }
@@ -378,7 +382,7 @@ export function createLivePublisherHandler(deps: LivePublisherDeps) {
    * One tick: rebuilds every pending page whose debounce window has passed.
    * With nothing pending it is one index query.
    */
-  const flushPending = async (context?: InvocationContext): Promise<void> => {
+  const flushPending = async (timeoutMs: number, context?: InvocationContext): Promise<void> => {
     for (const key of await deps.markers.listPending()) {
       // The index can trail the table, so the row decides.
       const marker = await deps.markers.get(key)
@@ -404,7 +408,7 @@ export function createLivePublisherHandler(deps: LivePublisherDeps) {
       if (rev === false) continue // another writer changed the row first
 
       const { endedAt, stats } = marker
-      const job: Rebuild = { trigger: 'schedule', marker: { ...marker, rev }, nowMs, retryAt }
+      const job: Rebuild = { trigger: 'schedule', marker: { ...marker, rev }, nowMs, retryAt, timeoutMs }
       try {
         if ('tripId' in key) await rebuildTrip(key.tripId, { ...job, endedAt, stats })
         else await rebuildStrays(job)
@@ -416,7 +420,8 @@ export function createLivePublisherHandler(deps: LivePublisherDeps) {
   }
 
   return async (event: unknown, context?: InvocationContext): Promise<void> => {
-    if (isFlushTick(event)) return flushPending(context)
+    const timeoutMs = context?.getRemainingTimeInMillis() ?? 0
+    if (isFlushTick(event)) return flushPending(timeoutMs, context)
     if (!isKafkaBatch(event)) {
       throw new Error(`neither a Kafka batch nor a flush tick (${shapeOf(event)})`)
     }
@@ -517,6 +522,7 @@ export function createLivePublisherHandler(deps: LivePublisherDeps) {
         trigger: 'kafka',
         marker,
         nowMs,
+        timeoutMs,
         endedAt: entry.endedAt ?? marker.endedAt,
         stats,
         statsAreNew: entry.stats !== undefined,
@@ -546,6 +552,7 @@ export function createLivePublisherHandler(deps: LivePublisherDeps) {
           trigger: 'kafka',
           marker: atlasMarker,
           nowMs,
+          timeoutMs,
           deleted: atlas.deleted,
         })
       }

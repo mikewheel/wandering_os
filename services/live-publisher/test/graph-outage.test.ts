@@ -129,6 +129,16 @@ const strayIds = (world: OutageWorld): string[] =>
 const markerOf = (world: OutageWorld) => world.markers.get({ tripId: TRIP })
 const nowIso = (world: OutageWorld, plusSec = 0): string =>
   new Date(world.clock.now + plusSec * 1000).toISOString()
+/** The context of an invocation that has just begun: the function's timeout is five minutes. */
+const LAMBDA = { getRemainingTimeInMillis: () => 300_000 }
+/** A promise, and the function that resolves it. */
+const gate = () => {
+  let open = (): void => {}
+  const opened = new Promise<void>((resolve) => {
+    open = resolve
+  })
+  return { opened, open }
+}
 /** `sec` seconds later, a tick. */
 const tickAfter = async (world: OutageWorld, sec: number): Promise<void> => {
   world.clock.advanceSec(sec)
@@ -262,7 +272,7 @@ describe('a page built from the archive while the graph is silent', () => {
     const builtAt = nowIso(world)
 
     world.clock.advanceSec(60)
-    await world.handler(FLUSH_PENDING_EVENT, { getRemainingTimeInMillis: () => 300_000 })
+    await world.handler(FLUSH_PENDING_EVENT, LAMBDA)
     expect(await markerOf(world)).toEqual({
       lastPublishedAt: nowIso(world),
       headEventId: eid(2),
@@ -568,7 +578,7 @@ describe('a build from the archive that loses its marker write', () => {
   it.each([
     { page: 'a trip', key: { tripId: TRIP }, archived: seed(), late: note(3), shown: shownIds },
     { page: 'the homepage', key: ATLAS_MARKER, archived: [strayNote(1)], late: strayNote(2), shown: strayIds },
-  ])('ends the claim of a tick that built $page meanwhile, and the next tick builds it', async (page) => {
+  ])('shortens the claim of a tick that built $page meanwhile to the timeout of the function', async (page) => {
     const { key, archived, late, shown } = page
     const world = outageWorld({ store: [...archived, late], unarchived: [late] })
     await world.handler(batchOf(...archived))
@@ -576,20 +586,71 @@ describe('a build from the archive that loses its marker write', () => {
     world.clock.advanceSec(3 * 3600)
     world.duringNextArchiveRead(async () => {
       // the batch is reading the archive; a tick builds the page and finishes first
-      await world.handler(FLUSH_PENDING_EVENT)
+      await world.handler(FLUSH_PENDING_EVENT, LAMBDA)
       expect((await world.markers.get(key))?.retryAt).toBe(nowIso(world, 3 * 3600))
     })
-    await world.handler(batchOf(late))
+    await world.handler(batchOf(late), LAMBDA)
 
     expect(world.logs).toContainEqual(expect.objectContaining({ msg: 'rebuild left pending', trigger: 'kafka' }))
-    const marker = await world.markers.get(key)
-    expect(marker?.pendingSince).toBe(builtAt)
-    expect(marker?.retryAt).toBeUndefined()
+    expect(await world.markers.get(key)).toMatchObject({ pendingSince: builtAt, retryAt: nowIso(world, 300) })
 
     world.graph.silent = false
-    await tickAfter(world, 60)
+    await tickAfter(world, 300)
     expect(shown(world)).toEqual([...archived, late].map((env) => env.eventId))
     expect(await world.markers.listPending()).toEqual([])
+  })
+
+  it('shortens the claim of a tick that failed in the same way', async () => {
+    const late = note(3)
+    const world = outageWorld({ store: [...seed(), late], unarchived: [late] })
+    await world.handler(batchOf(...seed()))
+    world.clock.advanceSec(3 * 3600)
+    world.duringNextArchiveRead(async () => {
+      world.duringNextArchiveRead(async () => {
+        throw new Error('the archive did not answer')
+      })
+      await world.handler(FLUSH_PENDING_EVENT, LAMBDA)
+      expect(world.logs.at(-1)).toMatchObject({ msg: 'flush failed', retryAt: nowIso(world, 3 * 3600) })
+    })
+    await world.handler(batchOf(late), LAMBDA)
+    expect((await markerOf(world))?.retryAt).toBe(nowIso(world, 300))
+
+    world.graph.silent = false
+    await tickAfter(world, 300)
+    expect(shownIds(world)).toEqual([eid(1), eid(2), eid(3)])
+    expect(await world.markers.listPending()).toEqual([])
+  })
+
+  it('leaves a tick the time to finish, also when another batch built the page before that tick', async () => {
+    const world = outageWorld({ store: seed() })
+    await world.handler(batchOf(...seed()))
+    world.clock.advanceSec(60)
+    const [tickReads, batchEnds] = [gate(), gate()]
+    let tick = Promise.resolve()
+    world.duringNextArchiveRead(async () => {
+      // the first batch is reading; a second one builds the page, and a tick begins after the window
+      await world.handler(batchOf(note(4)), LAMBDA)
+      world.clock.advanceSec(50)
+      world.duringNextArchiveRead(async () => {
+        tickReads.open()
+        await batchEnds.opened
+      })
+      tick = world.handler(FLUSH_PENDING_EVENT, LAMBDA)
+      await tickReads.opened
+    })
+    await world.handler(batchOf(note(3)), LAMBDA)
+    expect(world.logs).toContainEqual(expect.objectContaining({ msg: 'rebuild left pending', trigger: 'kafka' }))
+
+    const reads = world.archiveReads.length
+    await tickAfter(world, 60) // while the first tick is at work
+    expect(world.archiveReads).toHaveLength(reads)
+    batchEnds.open()
+    await tick
+
+    // that tick lost its marker write to the batch, and gave up its claim
+    expect((await markerOf(world))?.retryAt).toBeUndefined()
+    await tickAfter(world, 60)
+    expect(world.archiveReads).toHaveLength(reads + 1)
   })
 })
 
