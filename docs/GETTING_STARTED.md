@@ -36,7 +36,7 @@ A new AWS account gets new fallback hostnames. Read them from the stack outputs 
 
 ## 1. Prerequisites
 
-- Node 22 or later, and `npm ci` run at the repo root
+- Node 26, or 24.15 or later (25 is not supported), and `npm ci` run at the repo root
 - The AWS CLI, the GitHub CLI (`gh auth login` done), `just` and `jq`
 - Admin access to the AWS account (§2)
 - For the phone: a Mac with Xcode 26 or later and an iPhone on iOS 26
