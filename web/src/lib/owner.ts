@@ -35,6 +35,12 @@ export function midpointIso(aIso: string, bIso: string): string {
   return new Date(Math.round((a + b) / 2)).toISOString()
 }
 
+/** Whether an event with the time `iso` goes between two neighbors, or shares the time of one. */
+export function goesBetween(iso: string, before: Neighbor, after: Neighbor): boolean {
+  const t = Date.parse(iso)
+  return Date.parse(before.t) <= t && t <= Date.parse(after.t)
+}
+
 export interface InsertDraft {
   tripId: string
   text: string
@@ -89,7 +95,8 @@ export interface RevisionDraft {
   newId?: () => string
 }
 
-export interface EditDraft extends RevisionDraft {
+/** What an edit gives an event. */
+export interface EditFields {
   /** The new text, an empty string to clear it, or null to leave it as it is. */
   text: string | null
   /** The new time, an ISO-8601 instant. Absent leaves the time as it is. */
@@ -97,6 +104,8 @@ export interface EditDraft extends RevisionDraft {
   /** The new place as `[lon, lat]`, or null to remove the event's own place. Absent leaves the place as it is. */
   place?: LonLat | null
 }
+
+export interface EditDraft extends RevisionDraft, EditFields {}
 
 export interface EditEnvelope {
   schema: 1
@@ -223,6 +232,13 @@ export type OwnerEnvelope = InsertEnvelope | EditEnvelope | DeleteEnvelope | Tri
  */
 export const OWNER_REQUEST_TIMEOUT_MS = 35_000
 
+/**
+ * The longest event sent with `keepalive`, in bytes. A browser refuses such a
+ * request when the bodies that the page has in flight would add up to more
+ * than 64 KiB. Two events of this length fit, with the form around each.
+ */
+const KEEPALIVE_MAX_BYTES = 32_000
+
 interface OwnerRequestOptions {
   apiBase: string
   token: string
@@ -239,6 +255,21 @@ export class OwnerRequestError extends Error {
     this.status = status
   }
 }
+
+/** What a page shows of a failure. */
+export const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err))
+
+/** Whether the API refused a request because its trip was deleted. */
+export const saysTripDeleted = (err: unknown): boolean => err instanceof OwnerRequestError && err.status === 410
+
+/**
+ * A failure's message with what the action was about after its name, for a
+ * page that shows it apart from the question: "Delete of the trip failed: …".
+ */
+export const failureOf = (message: string, action: string, target: string): string =>
+  message.startsWith(action)
+    ? `${action} of ${target}${message.slice(action.length)}`
+    : `${action} of ${target}: ${message}`
 
 /** The origin of a full URL, or null for a path. */
 function originOf(value: string): string | null {
@@ -264,17 +295,31 @@ function requestUrl(apiBase: string, path: string): string | null {
   }
 }
 
+/** What the page says after "failed:" about an answer that is not 2xx. `reason` is the API's own, else the status. */
+type Advice = (status: number, reason: string) => string
+
+/** Says where to fix a token the API refuses. */
+const tokenAdvice: Advice = (status, reason) =>
+  status === 401 || status === 403 ? `${reason}. Check the owner token in the gear menu.` : reason
+
 /**
  * Sends one request with the owner token, to the origin `apiBase` names, and
  * returns the JSON body of the answer. A failure throws an Error with a
- * message for the page; `failure` words the one for an answer that is not
- * 2xx, which is an `OwnerRequestError`. No message carries the token.
+ * message for the page. Once the request has gone out the message starts with
+ * `action`, as the page can show it apart from the button that was pressed.
+ * An answer that is not 2xx throws an `OwnerRequestError`, worded by
+ * `advice`. No message carries the token.
+ *
+ * With `keepalive` the browser goes on with the request when the page is left
+ * or reloaded. The requests that change something have it: the owner can close
+ * their dialog and follow a link while they run.
  */
 async function ownerRequest(
   opts: OwnerRequestOptions,
   path: string,
-  init: { method: 'GET' | 'POST' | 'DELETE'; body?: FormData; cache?: RequestCache },
-  failure: (status: number, reason: string) => string,
+  init: { method: 'GET' | 'POST' | 'DELETE'; body?: FormData; cache?: RequestCache; keepalive?: boolean },
+  action: string,
+  advice: Advice = (_status, reason) => reason,
 ): Promise<Record<string, unknown>> {
   const fetchImpl = opts.fetchImpl ?? fetch
   if (!opts.apiBase) {
@@ -299,9 +344,9 @@ async function ownerRequest(
       // out, so the API may have stored it.
       throw new Error(
         deadline.signal.aborted
-          ? `No answer from the API at ${opts.apiBase} in ${OWNER_REQUEST_TIMEOUT_MS / 1000} s — ` +
+          ? `${action}: no answer from the API at ${opts.apiBase} in ${OWNER_REQUEST_TIMEOUT_MS / 1000} s — ` +
               'the request may still have gone through, and trying again is safe.'
-          : `Couldn't reach the API at ${opts.apiBase} — if the request got through, trying again is safe.`,
+          : `${action}: couldn't reach the API at ${opts.apiBase} — if the request got through, trying again is safe.`,
       )
     }
     if (!res.ok) {
@@ -312,7 +357,7 @@ async function ownerRequest(
       } catch {
         // non-JSON error body — keep the status line
       }
-      throw new OwnerRequestError(failure(res.status, reason), res.status)
+      throw new OwnerRequestError(`${action} failed: ${advice(res.status, reason)}`, res.status)
     }
     try {
       const body: unknown = await res.json()
@@ -360,15 +405,18 @@ const VERBS: Record<OwnerEnvelope['type'], string> = {
  * dialogs render that error visibly instead of pretending.
  */
 export async function postEvent(opts: PostEventOptions): Promise<ProduceResult> {
-  const verb = VERBS[opts.envelope.type]
+  const event = JSON.stringify(opts.envelope)
   const form = new FormData()
-  form.append('event', JSON.stringify(opts.envelope))
-  return ownerRequest(opts, '/v1/produce', { method: 'POST', body: form }, (status, reason) => {
-    if (status === 401 || status === 403) return `${verb} failed: ${reason}. Check the owner token in the gear menu.`
+  form.append('event', event)
+  return ownerRequest(
+    opts,
+    '/v1/produce',
+    { method: 'POST', body: form, keepalive: new Blob([event]).size <= KEEPALIVE_MAX_BYTES },
+    VERBS[opts.envelope.type],
     // The produce function's own 500 text mentions an outbox, which the page does not have.
-    if (status >= 500) return `${verb} failed: HTTP ${status} from the server. Trying again is safe.`
-    return `${verb} failed: ${reason}`
-  })
+    (status, reason) =>
+      status >= 500 ? `HTTP ${status} from the server. Trying again is safe.` : tokenAdvice(status, reason),
+  )
 }
 
 export interface PostInsertOptions extends PostEventOptions {
@@ -400,7 +448,7 @@ async function tripAdmin(
   path: string,
   verb: string,
 ): Promise<TripAdminResult> {
-  return ownerRequest(opts, path, { method }, (_status, reason) => `${verb} failed: ${reason}`)
+  return ownerRequest(opts, path, { method, keepalive: true }, verb)
 }
 
 /**
@@ -446,34 +494,32 @@ export interface RequestTripsOptions {
 
 const textOrNull = (value: unknown): string | null => (typeof value === 'string' ? value : null)
 
-/** A row of the list, or null for one without an id or a start. */
+/** A row of the list, or null for one without an id or a start, or that leaves open whether friends see the trip. */
 function ownerTripOf(row: unknown): OwnerTrip | null {
   if (row === null || typeof row !== 'object') return null
   const { tripId, name, startedAt, endedAt, status, withheld, holdReleasedAt } = row as Record<string, unknown>
   if (typeof tripId !== 'string' || typeof startedAt !== 'string') return null
+  // The API can withhold a trip for a reason that it has gained since this build.
+  if (withheld !== null && withheld !== 'hidden' && withheld !== 'held') return null
   return {
     tripId,
     name: typeof name === 'string' ? name : tripId,
     startedAt,
     endedAt: textOrNull(endedAt),
     status: status === 'live' ? 'live' : 'archived',
-    withheld: withheld === 'hidden' || withheld === 'held' ? withheld : null,
+    withheld,
     holdReleasedAt: textOrNull(holdReleasedAt),
   }
 }
 
 /**
- * Every trip the ledger holds, newest first, with whether friends see it.
- * The browser cache is skipped, so a list asked for again shows the API's
- * answer of the moment. A refused token rejects with an `OwnerRequestError`
- * whose status is 401 or 403.
+ * Every trip the ledger holds, newest first, with whether friends see it. A
+ * trip for which the answer does not say so is left out. The browser cache is
+ * skipped, so a list asked for again shows the API's answer of the moment. A
+ * refused token rejects with an `OwnerRequestError` whose status is 401 or 403.
  */
 export async function requestTrips(opts: RequestTripsOptions): Promise<OwnerTrip[]> {
-  const body = await ownerRequest(opts, '/v1/trips', { method: 'GET', cache: 'no-store' }, (status, reason) =>
-    status === 401 || status === 403
-      ? `Trip list failed: ${reason}. Check the owner token in the gear menu.`
-      : `Trip list failed: ${reason}`,
-  )
+  const body = await ownerRequest(opts, '/v1/trips', { method: 'GET', cache: 'no-store' }, 'Trip list', tokenAdvice)
   if (!Array.isArray(body.trips)) throw new Error('Trip list failed: the API sent no list of trips')
   return body.trips.flatMap((row: unknown) => ownerTripOf(row) ?? [])
 }
@@ -497,14 +543,16 @@ export function publishBody(trip: Pick<OwnerTrip, 'status' | 'withheld'> | null)
 /**
  * One trip as `GET /v1/trips/<id>` gives it, past the browser cache. A refusal
  * rejects with an `OwnerRequestError` that carries its status: 404 for a trip
- * the ledger does not have, 410 for a deleted one.
+ * the ledger does not have, 410 for a deleted one. An answer that does not
+ * say whether friends see the trip rejects too, so that no trip counts as
+ * public without the API's word.
  */
 export async function requestTrip(opts: TripAdminOptions): Promise<OwnerTrip> {
   const body = await ownerRequest(
     opts,
     `/v1/trips/${encodeURIComponent(opts.tripId)}`,
     { method: 'GET', cache: 'no-store' },
-    (_status, reason) => `Reading the trip failed: ${reason}`,
+    'Reading the trip',
   )
   const trip = ownerTripOf(body)
   if (!trip) throw new Error('Reading the trip failed: the API sent no trip')
@@ -515,7 +563,7 @@ export async function requestTrip(opts: TripAdminOptions): Promise<OwnerTrip> {
 // One event: GET /v1/events/<id>
 // ---------------------------------------------------------------------------
 
-/** One event's current text, as services/api sends it. */
+/** What the editor of a stray reads of the event that services/api sends, which also has its time and place. */
 export interface OwnerEvent {
   eventId: string
   tripId: string | null
@@ -534,7 +582,7 @@ export interface RequestEventOptions {
   fetchImpl?: typeof fetch
 }
 
-/** The answer's six fields, or null when one is missing or of another type. */
+/** The answer's fields named above, or null when one is missing or of another type. */
 function ownerEventOf(body: Record<string, unknown>): OwnerEvent | null {
   const { eventId, tripId, type, text, edited, deleted } = body
   if (typeof eventId !== 'string' || typeof type !== 'string') return null
@@ -554,14 +602,9 @@ export async function requestEvent(opts: RequestEventOptions): Promise<OwnerEven
     opts,
     `/v1/events/${encodeURIComponent(opts.eventId)}`,
     { method: 'GET', cache: 'no-store' },
-    (status, reason) => {
-      if (status === 401 || status === 403) {
-        return `Loading the text failed: ${reason}. Check the owner token in the gear menu.`
-      }
-      // the archiver stores an event seconds after the API accepts it
-      if (status === 409) return `Loading the text failed: ${reason}. Try again in a minute.`
-      return `Loading the text failed: ${reason}`
-    },
+    'Loading the text',
+    // the archiver stores an event seconds after the API accepts it
+    (status, reason) => (status === 409 ? `${reason}. Try again in a minute.` : tokenAdvice(status, reason)),
   )
   const event = ownerEventOf(body)
   if (!event) throw new Error('Loading the text failed: the API sent no event')

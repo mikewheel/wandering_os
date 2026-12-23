@@ -3,10 +3,14 @@ import UIKit
 import MapKit
 
 struct EventDetailView: View {
+    @Environment(EventStore.self) private var store
     @Environment(EventProducer.self) private var producer
     @Environment(TripManager.self) private var trips
+    @Environment(EventStateService.self) private var eventState
     @Bindable var event: Event
 
+    /// The phone could not learn what the event is on the website now.
+    @State private var couldNotCheck = false
     @State private var isEditing = false
     @State private var pendingDeletion: PendingDeletion?
 
@@ -59,6 +63,10 @@ struct EventDetailView: View {
                     Text("The upload was cancelled and does not restart by itself. Tap Send to send the event again.")
                 } else if event.isRejected {
                     Text("The server refused this event, so it is not resent automatically. Tap Send to try again.")
+                } else if event.deletedOnWebsite {
+                    Text("This event was deleted on the website, so it can't be edited. The copy on this phone stays until you delete it.")
+                } else if couldNotCheck {
+                    Text("Could not check for changes made on the website.")
                 }
             }
 
@@ -91,7 +99,10 @@ struct EventDetailView: View {
                 if event.type.canEditText || event.type.canMove {
                     Button { isEditing = true } label: {
                         Label(event.type.editTitle, systemImage: "pencil")
+                            // A list draws a button that is off in the text color, with a tinted icon.
+                            .opacity(event.deletedOnWebsite ? 0.4 : 1)
                     }
+                    .disabled(event.deletedOnWebsite)
                 }
                 if event.tripDeletionState != .accepted {
                     Button(role: .destructive) {
@@ -102,6 +113,9 @@ struct EventDetailView: View {
                 }
             }
         }
+        // Asks when the screen opens, and again once the server has accepted
+        // an edit of the event.
+        .task(id: store.acceptedEdits[event.id]) { couldNotCheck = await !eventState.check(event) }
         .sheet(isPresented: $isEditing) { EditEventSheet(event: event) }
         .deleteConfirmation($pendingDeletion)
         .navigationTitle(event.type.label)

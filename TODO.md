@@ -9,7 +9,7 @@ Open work in priority order: sections first, then items within each section. Eac
 | Published site (travel.michaelwheeler.ai) | Works. Three trips from July. |
 | API (`/v1/health`) | Works. Reports Kafka, graph and triggers as true. |
 | Kafka | New Basic cluster on AWS us-east-1, created with Terraform. |
-| Graph database (AuraDB) | New Free instance, rebuilt from S3. It runs in Belgium, about 90 ms per query from AWS. Free instances pause after 3 days without use and are deleted after 30 days paused. While it is paused, events still reach the S3 archive, but Lambda sends the graph-writer's failed batches to the dead-letter queue after 10 retries, and those events reach the graph and the pages only through `just replay`. |
+| Graph database (AuraDB) | New Free instance, rebuilt from S3. It runs in Belgium, about 90 ms per query from AWS. Free instances pause after 3 days without use and are deleted after 30 days paused. While it is paused, events still reach the S3 archive, and an edit, a delete or a publish builds the page from there. Lambda sends the graph-writer's failed batches to the dead-letter queue after 10 retries, and new captures in them reach the graph and a live page only through `just replay`. |
 | MCP server, `@bot` | Work. `@bot` signs in to Anthropic as its AWS role; no Anthropic key is stored. |
 | Live pages, edits, pauses | Deployed, not yet tried on a real trip. |
 | Flink | Deployed and stopped. Start it for a trip with `just live-up`. |
@@ -22,8 +22,8 @@ Open work in priority order: sections first, then items within each section. Eac
 
 ## Trying it on a real trip
 
-1. **Try the new behavior in production** · You. Start a short trip, then check that:
-   - a stay and live statistics appear while Flink runs (`just live-up`, then `just live-down`);
+1. **Try the new behavior in production** · You. On the morning of the trip, open https://api.travel.michaelwheeler.ai/v1/health: it should say `"graph":true` with a `checkedAt` of the last half hour. Then run `just live-up`, start the trip and check that:
+   - a stay and live statistics appear while Flink runs (stop it afterwards with `just live-down`);
    - a note sent outside a trip appears under "Stray Captures" within a minute;
    - an edited caption and a deleted photo on a live trip reach the page within a minute, and the photo's address stops working, both from the phone and from the website's owner mode;
    - on the website in the Blog tab, the edit dialog stays above the keyboard and the tab bar, and a pull inside an open dialog does not reload the page;
@@ -37,18 +37,12 @@ Open work in priority order: sections first, then items within each section. Eac
    - record a 20-second video and send it: the capture screen shows "Preparing video…", the Outbox shows the upload and then sent, and the clip plays on its trip page. Pull request 123 lists the other upload checks, such as leaving the app or locking the phone during an upload;
    - on a `test-` trip, move a note to another time and a photo to another place, and try a spot inside a privacy zone, as pull request 137 lists;
    - on a `test-` trip, release a held trip from the website and see the Blog tab open its page with LIVE, as pull request 140 lists.
-3. **The production checks that wait for your trip** · Claude. The backend and the website can go back to their versions of 2026-12-22 until the archive holds an event that the old version cannot read: a `trip_delete`, or an edit that changes only a time or a place. Such an edit of yours, on the website or the phone, ends that too. Left until after the trip:
-   - the `trip_delete` steps in pull requests 122, 124, 139 and 140, and a delete of the three hidden trips the checks left: `test-held-202612230707`, `test-live-202612230901` and `test-move-202612230643`, which has no `trip_start` and so is missing from the owner list;
-   - an edit of a time alone and of a place alone, on the website;
-   - the backend deploy, then the website deploy, of what has merged since, with the checks that pull requests 142, 146, 151, 158, 159 and 161 list;
-   - `flink-deploy.yml` between trips, so that Flink stops counting a `trip_delete` as activity;
-   - `just flash` with the app changes that have merged since, with the checks that pull request 153 lists.
+3. **The last deploys before your trip** · Claude. Production runs everything merged up to pull request 163. Left:
+   - the backend, then the website, with what has merged since, and the checks that each pull request lists;
+   - `just flash` with the app changes that have merged since, and their checks on the phone;
+   - Node 26 on Lambda and Flink 2.3 for the stream job, each in a deploy of its own.
 
-   Finished when they pass and the three test trips are deleted.
-
-## Privacy and security
-
-1. **Drop `blob:` workers from the Content-Security-Policy** · Claude. `worker-src` and `child-src` in web/src/securityHeaders.ts allow `blob:` because MapLibre GL 5 starts its map workers from blob: URLs. Production serves MapLibre GL 6, which loads its worker from a file on the site, and the website of 2026-12-22 needs `blob:` while going back to it stays possible. Finished when both directives are `'self'` alone, with securityHeaders.test.ts and the blob: worker test in web/e2e/csp.spec.ts changed to match.
+   Finished when they run and their checks pass.
 
 ## Live pages
 
@@ -58,14 +52,7 @@ Open work in priority order: sections first, then items within each section. Eac
 
 1. **Apple Watch workouts** · Claude. The server accepts a `workout` event and shows it on trip pages, and the app never sends one. The app imports the workouts the watch records during a trip, each as a card, with its GPS route added to the trip's line where the phone has no fixes of its own. Route points pass the same filters as the phone's fixes (trip span, pauses, privacy zones). Workouts outside a trip are skipped. Finished when the import is merged and the first `just flash` with HealthKit has run with you present: Xcode creates the app's own signing profile, and you allow Health access on the phone.
 2. **Prepare videos after the capture screen closes** · Claude. "Preparing video…" holds the capture screen until the 720p conversion ends, which may take several seconds for a minute of 4K. Finished when the phone's timings are known and, if the wait is long, the screen closes at Send while the Outbox shows the conversion.
-3. **Tracking stays off after the app is closed during a trip** · Claude. Swiping the app closed, a restart of the phone, or iOS ending the app stops location tracking, and the next launch leaves it off: only the "Track location" switch and Resume start it (LocationStreamEngine.swift). The trip's line then has a gap until someone notices. Finished when a launch during an active, unpaused trip starts tracking again if it was on, with a test, and iOS may relaunch the app in the background for it.
-4. **Small faults of the Outbox and the Inbox** · Claude. Finished when each is fixed, with a test where one can catch it:
-   - `@bot`'s replies about a deleted trip stay in the Inbox;
-   - after Cancel on the swipe-delete of a trip's only unsent event, the trip's section stays in the Outbox without a row until the list refreshes;
-   - on iOS 26 the toolbar cuts "3 pending" to "3 pe…";
-   - a photo or voice note of up to 4 MB that waits for the network shows "Sending…" and cannot be cancelled, except by deleting it;
-   - a batch of edits or deletions that the server keeps answering with a 5xx ends each automatic pass it is part of, so the notes and photos wait for a pass without it.
-5. **The battery saver for stops never lasts** · Decide. When the phone has been still for five minutes, the app stops recording positions and waits for movement, which the code calls camping (LocationStreamEngine.swift). iOS usually answers that wait at once with the last position it knows, the app takes it for movement, and recording goes on. So camping saves no battery, and the question it leads to after a night's stay cannot come. Finished when the app does what PRD §4.3 says about a stop, with a test.
+3. **The battery saver for stops never lasts** · Decide. When the phone has been still for five minutes, the app stops recording positions and waits for movement, which the code calls camping (LocationStreamEngine.swift). iOS usually answers that wait at once with the last position it knows, the app takes it for movement, and recording goes on. So camping saves no battery, and the question it leads to after a night's stay cannot come. Finished when the app does what PRD §4.3 says about a stop, with a test.
 
    Background:
    - **Recorded positions** make the trip's line. iOS pauses them by itself while the phone is at rest and goes on when it moves, which saves battery without camping.
@@ -85,7 +72,7 @@ Open work in priority order: sections first, then items within each section. Eac
 
    Recommended: option 1, because iOS already pauses at rest and a whole line is what a trip is recorded for. The battery use on your next trip shows whether that is enough.
 
-6. **Nothing says that tracking has stopped** · Decide. When you swipe the app closed during a trip, iOS does not start it again for the next position. The trip's line has a gap until you open the app, and the phone gives no sign of it. Finished when the chosen behavior works, with a test.
+4. **Nothing says that tracking has stopped** · Decide. When you swipe the app closed during a trip, iOS does not start it again for the next position. The trip's line has a gap until you open the app, and the phone gives no sign of it. Finished when the chosen behavior works, with a test.
 
    Background:
    - **Tracking** goes on while other apps are in front, and iOS starts the app again when it has ended the app itself. After a swipe in the app switcher it waits until you open the app.
@@ -106,26 +93,11 @@ Open work in priority order: sections first, then items within each section. Eac
 1. **Backfill choices** · Decide. The questions at the end of [BACKFILL_PLAN.md](docs/plans/BACKFILL_PLAN.md).
 2. **Build the backfill** · Claude. Add past trips from memory, from photo folders on the laptop (staged by Claude, posted through a web importer), or from the iPhone photo library. Design and order of work: [BACKFILL_PLAN.md](docs/plans/BACKFILL_PLAN.md).
 
-## Editing trips
-
-1. **The bot's reply to a deleted stray question** · Claude. On the homepage a deleted question to `@bot` leaves at once, and its reply stays among the strays until the page reads an atlas built after the delete, because the atlas does not say which question a reply belongs to. The question before a delete does not mention the reply either, on the homepage and on trip pages. Finished when both leave together and the question names the reply, with tests.
-2. **The phone does not learn of edits made on the website** · Claude. The Outbox keeps the text, time and place the phone sent, and the website can now change all three. A later edit on the phone starts from the phone's copy, and its text wins, because revisions are ordered by the editing device's clock. Finished when the phone shows the text, time and place the server has, and an edit on the phone starts from them.
-3. **A refused edit stays on the phone** · Claude. When the server refuses an `event_edit`, the app shows its reason under "Edits and deletions" and keeps the new text, time or place, so the phone's copy no longer matches the page. Finished when a refused edit puts the phone's copy back, or offers to, with a test.
-4. **A question holds the page while its request runs** · Claude. After Publish now, Unpublish or Delete, the website's dialog waits for the API, for up to 35 seconds on a weak connection. Cancel is off meanwhile, and the page behind does not scroll. Finished when the dialog can be closed during the request and the page then reports the outcome, with a test.
-5. **Small faults of owner mode** · Claude. Finished when each is fixed, with a test:
-   - the gear's Re-publish asks nothing on a page that was loaded before the trip was hidden elsewhere, so one tap publishes it again;
-   - after Delete trip… in the gear, the page behind it still offers to edit the trip's cards, and a change that was waiting ends in the advice to Re-publish;
-   - Enter held down on a confirm button counts again with each repeat, so a press that came too early still confirms;
-   - when the API answers that a trip was deleted while a question is open, closing the question loses the focus;
-   - the line that counts the changes the homepage lacks stays when a newer edit from the phone replaced the change;
-   - after a delete, a stray that starts with a long link makes the homepage wider than a phone.
-
 ## Upkeep
 
 1. **Major upgrades** · Claude. Node 22 on Lambda reaches end of life in April 2027. Plan: [MAJOR_UPGRADES_PLAN.md](docs/plans/MAJOR_UPGRADES_PLAN.md). The Flink job's source already builds on 2.3; the switch itself waits until no trip is live, and `flink-ci` should then build the JAR too (`./gradlew test shadowJar`), with the docs that name its command.
 2. **Self-hosted Kafka** (`kafkaMode=selfhost`) · Decide. Specified in the PRD; the code throws an error. The Basic cluster costs $1 to $8 a month, so there is little to save.
-3. **More memory for six API functions** · Claude. UploadsFn, ConsumeFn, ZonesFn, TripsFn, DependencyCheckFn and LiveFn use 114 to 120 MB of their 128 MB. Pull request 149 gives each 256 MB and waits for the backend deploy after your trip. Finished when they have it in production.
-4. **A higher limit on Lambda runs** · You. The account may run 10 Lambda functions at once. The archive replay of 2026-12-19 reached that, and Lambda held back 171 runs. The phone's uploads share the same 10, so a full `just replay` during a live trip can delay them. Finished when you have asked for more under Service Quotas (Lambda, "Concurrent executions"), which is free, or decided that 10 is enough. GETTING_STARTED §17 says what to set afterwards.
+3. **A higher limit on Lambda runs** · You. The account may run 10 Lambda functions at once. The archive replay of 2026-12-19 reached that, and Lambda held back 171 runs. The phone's uploads share the same 10, so a full `just replay` during a live trip can delay them. Finished when you have asked for more under Service Quotas (Lambda, "Concurrent executions"), which is free, or decided that 10 is enough. GETTING_STARTED §17 says what to set afterwards.
 
 ## Look and feel
 
@@ -179,6 +151,23 @@ Open work in priority order: sections first, then items within each section. Eac
 
 ## Done recently
 
+- 2026-12-23 · Owner mode: a live page keeps the keyboard focus when it takes the focused button away, an insert whose answer was lost drops its failure once the page shows the note, and Re-publish in the gear loads an ended trip's page again
+- 2026-12-23 · Homepage: the list of hidden and held trips drops a trip that was already deleted and gives names room on a narrow phone, and a late picture in a popup leaves the map where the reader dragged it
+- 2026-12-23 · `data.json` names the question of a bot's reply only when the page lists it
+- 2026-12-23 · The Location screen shows only why its own request for a position failed, and clears that at the next tap. When the phone could not read a privacy zone, the Privacy zones screen says to turn tracking on again afterwards
+- 2026-12-23 · While the phone cannot read one of its privacy zones, no position is saved: tracking, single locations, trip markers and the places of captures wait, and the Privacy zones screen names what to check
+- 2026-12-23 · The phone shows the text, time and place that an event has after an edit on the website, and an edit on the phone starts from them. An edit that the server refuses is taken back on the phone
+- 2026-12-23 · The website's Content-Security-Policy lets the map start its workers only from the site's own files. `blob:` workers, which MapLibre 5 needed, are blocked
+- 2026-12-23 · The backend, the stream job and the website run everything merged up to pull request 163. Test trips on the real site passed the checks of each pull request, and the three July trips were published again
+- 2026-12-23 · Six API functions have 256 MB of memory instead of 128 MB
+- 2026-12-23 · Outbox and Inbox: `@bot`'s replies about a deleted trip or question leave the Inbox, a small photo or voice note that waits for the network can be cancelled, a request that the server keeps failing no longer holds the others back, and the toolbar shows the whole count
+- 2026-12-23 · Re-publish in the gear asks first when the trip was hidden on another device or in another tab. Before, one tap made it public again
+- 2026-12-23 · Every question and edit form of the website can be closed while its request runs. The page works meanwhile, and says what is running and how it went
+- 2026-12-23 · On the homepage the bot's reply leaves with its deleted question, and the question before the delete says so
+- 2026-12-23 · After a trip is deleted in the gear, its page stays to read without the owner's buttons. A held Enter key no longer confirms a question, and a long link or name no longer makes a page wider than a phone
+- 2026-12-23 · The website no longer counts a change as missing once a newer edit from the phone has replaced it
+- 2026-12-23 · Location tracking starts again when the app opens during a trip after it was closed, the phone restarted or iOS ended it. When iOS ended the app, iOS also starts it again for the next move
+- 2026-12-23 · A reply of `@bot` about a question or trip you deleted no longer comes back when the app is installed anew, and the bot leaves a question unanswered that you deleted before its turn
 - 2026-12-23 · A page shows an edit or delete that the graph does not have yet, also while the graph is paused, and a publish no longer puts an old time or place back
 - 2026-12-23 · A page that is built while the graph is paused takes about ten seconds instead of two minutes: a publish gives up on the graph after five to eight seconds, and it reads the archived events twenty-five at a time
 - 2026-12-23 · On a phone the whole popup of a stray capture shows on the homepage's map, with Edit and Delete in view and the basemap menu clear of it, and a tap in the list brings the map onto the screen

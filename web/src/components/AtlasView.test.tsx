@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import type { ViewerConfig } from '../config'
 import { parseAtlasData, type AtlasStrayEntry } from '../lib/atlas'
 import { formatDayTime } from '../lib/format'
@@ -320,6 +320,13 @@ describe('AtlasView owner mode: strays', () => {
   }
   /** What `atlas/data.json` holds. */
   let atlasBody: object
+  /** The API's next answer to an event, which the test gives. */
+  let heldAnswer: Promise<Response> | null = null
+  const holdAnswer = () => {
+    let respond!: (res: Response) => void
+    heldAnswer = new Promise((resolve) => (respond = resolve))
+    return (status: number) => act(async () => respond(new Response('{"duplicate":false}', { status })))
+  }
   const fetchMock = vi.fn(async (url: string, _init?: RequestInit) => {
     if (url === '/atlas/data.json') return { ok: true, status: 200, json: async () => atlasBody } as unknown as Response
     if (url === `${API}/v1/trips`) return new Response(JSON.stringify({ trips: [] }), { status: 200 })
@@ -327,7 +334,11 @@ describe('AtlasView owner mode: strays', () => {
       const answer = { eventId: 'n1', tripId: null, type: 'note', text: FULL_TEXT, edited: false, deleted: false }
       return new Response(JSON.stringify(answer), { status: 200 })
     }
-    if (url === `${API}/v1/produce`) return new Response(JSON.stringify({ duplicate: false }), { status: 202 })
+    if (url === `${API}/v1/produce`) {
+      const held = heldAnswer
+      heldAnswer = null
+      return held ?? new Response(JSON.stringify({ duplicate: false }), { status: 202 })
+    }
     return { ok: false, status: 404 } as unknown as Response
   })
   const strayList = () => screen.getByRole('region', { name: 'Stray captures' })
@@ -345,15 +356,21 @@ describe('AtlasView owner mode: strays', () => {
     await screen.findByText('Bridge errand. Fog won.')
   }
 
+  // jsdom has none.
+  const scrollIntoView = vi.fn()
+
   beforeEach(() => {
     vi.stubGlobal('localStorage', memoryStorage())
     atlasBody = LONG_ATLAS
     fetchMock.mockClear()
     vi.stubGlobal('fetch', fetchMock)
+    Object.defineProperty(Element.prototype, 'scrollIntoView', { configurable: true, value: scrollIntoView })
   })
   afterEach(() => {
     vi.useRealTimers()
     vi.unstubAllGlobals()
+    Reflect.deleteProperty(Element.prototype, 'scrollIntoView')
+    scrollIntoView.mockReset()
   })
 
   it('offers a visitor no Edit or Delete on the strays', async () => {
@@ -418,6 +435,225 @@ describe('AtlasView owner mode: strays', () => {
     )
     expect(note.getAttribute('role')).toBe('status')
     expect(document.activeElement).toBe(within(strayList()).getByRole('heading', { name: 'Stray captures' }))
+  })
+
+  it('scrolls no further than it takes to show the heading and the line about a delete', async () => {
+    await renderOwner()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    await deleteStray('p1', 'Delete photo')
+    expect(scrollIntoView.mock.contexts).toEqual([
+      within(strayList()).getByRole('heading', { name: 'Stray captures' }),
+      within(strayList()).getByText(/^Deleted: “Bridge errand/),
+    ])
+    expect(scrollIntoView.mock.calls).toEqual([[{ block: 'nearest' }], [{ block: 'nearest' }]])
+  })
+
+  it("scrolls the line about a delete clear of the app's tab bar, which covers the end of its web view", async () => {
+    // The Blog tab: the web view is 758 px high, the bar covers the last 83, and only the root's clientHeight leaves them out.
+    const root = document.documentElement
+    Object.defineProperty(window, 'visualViewport', { configurable: true, value: Object.assign(new EventTarget(), { height: 758, scale: 1 }) })
+    Object.defineProperty(root, 'clientHeight', { configurable: true, value: 675 })
+    onTestFinished(() => {
+      Reflect.deleteProperty(window, 'visualViewport')
+      Reflect.deleteProperty(root, 'clientHeight')
+    })
+    const padding = () => root.style.getPropertyValue('scroll-padding-bottom')
+    const during: string[] = []
+    await renderOwner()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    scrollIntoView.mockImplementation(() => during.push(padding()))
+    await deleteStray('p1', 'Delete photo')
+    expect(during).toEqual(['83px', '83px'])
+    expect(padding()).toBe('')
+  })
+
+  describe('a dialog closed while its request runs', () => {
+    const heading = () => within(strayList()).getByRole('heading', { name: 'Stray captures' })
+    /** The line under the heading. */
+    const line = () => within(strayList()).getAllByRole('status').find((el) => el.closest('li') === null)!.textContent
+    const button = (eventId: string, name: string) => within(rowOf(eventId)!).getByRole('button', { name })
+    const closeDialog = () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+      expect(screen.queryByRole('dialog')).toBeNull()
+      expect(screen.queryByRole('alertdialog')).toBeNull()
+    }
+    /** Saves another text for the note. */
+    const saveNote = async (text: string) => {
+      await act(async () => fireEvent.click(button('n1', 'Edit note')))
+      fireEvent.change(screen.getByRole('textbox', { name: 'Note' }), { target: { value: text } })
+      await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Save' })))
+    }
+    const NAME = `“Bridge errand. Fog won.” · ${formatDayTime(stray('p1').t)}`
+
+    beforeEach(async () => {
+      await renderOwner()
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    })
+
+    it('says under the heading what is saved, and that it is, as the row does', async () => {
+      const answer = holdAnswer()
+      await saveNote('Gulls on every post.')
+      closeDialog()
+      expect(line()).toMatch(/^Saving “Oakland ferry dock at dusk, .+” · .+…$/)
+      expect(within(rowOf('n1')!).queryByText('Gulls on every post.')).toBeNull()
+
+      await answer(202)
+      expect(line()).toMatch(/^Saved: “Oakland .+” · .+\. The public homepage shows it within two minutes\.$/)
+      expect(within(rowOf('n1')!).getByText('Gulls on every post.')).toBeTruthy()
+      expect(within(rowOf('n1')!).getByRole('status').textContent).toBe(
+        'Saved. The public homepage shows it within two minutes.',
+      )
+    })
+
+    it.each([
+      ['on the heading, when the button of the stray had it', () => {}, heading],
+      ['where the owner has moved it', () => button('n1', 'Edit note').focus(), () => button('n1', 'Edit note')],
+      [
+        'nowhere, when a tap on the page had taken it off the button',
+        () => act(() => (document.activeElement as HTMLElement).blur()),
+        () => document.body,
+      ],
+    ])('deletes the stray, and the focus is then %s', async (_case, move, focused) => {
+      const answer = holdAnswer()
+      await deleteStray('p1', 'Delete photo')
+      closeDialog()
+      expect(document.activeElement).toBe(button('p1', 'Delete photo'))
+      expect(line()).toBe(`Deleting ${NAME}…`)
+      move()
+      await answer(202)
+      expect(rowOf('p1')).toBeNull()
+      expect(line()).toBe(`Deleted: ${NAME}. The public homepage drops it within two minutes.`)
+      expect(document.activeElement).toBe(focused())
+    })
+
+    it('leaves the focus off the page when an edit goes through after a tap on the page', async () => {
+      const answer = holdAnswer()
+      await saveNote('Gulls on every post.')
+      closeDialog()
+      act(() => (document.activeElement as HTMLElement).blur())
+      await answer(202)
+      expect(within(rowOf('n1')!).getByText('Gulls on every post.')).toBeTruthy()
+      expect(document.activeElement).toBe(document.body)
+    })
+
+    it('says why it failed until the dialog shows again, beside what became of the change before', async () => {
+      await deleteStray('a1', 'Delete voice note')
+      const answer = holdAnswer()
+      await deleteStray('p1', 'Delete photo')
+      closeDialog()
+      await answer(503)
+      const [failed, before] = line()!.split('\n')
+      expect(failed).toBe(`Delete of ${NAME} failed: HTTP 503 from the server. Trying again is safe.`)
+      expect(before).toMatch(/^Deleted: “Sound of rain”/)
+
+      fireEvent.click(button('p1', 'Delete photo'))
+      expect(screen.getByRole('alert').textContent).toMatch(/^Delete failed: HTTP 503/)
+      expect(line()).toBe(before)
+    })
+
+    it('says nothing after a sign-out', async () => {
+      const answer = holdAnswer()
+      await deleteStray('p1', 'Delete photo')
+      closeDialog()
+      fireEvent.click(screen.getByRole('button', { name: 'Owner mode (on)' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Sign out' }))
+      await answer(503)
+      expect(within(strayList()).queryByRole('status')).toBeNull()
+      expect(screen.queryByRole('alertdialog')).toBeNull()
+
+      // Signed in again, the owner finds no request that still runs.
+      fireEvent.click(screen.getByRole('button', { name: 'Owner mode' }))
+      fireEvent.change(screen.getByLabelText('Owner token'), { target: { value: 'owner-secret' } })
+      await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Save' })))
+      expect(line()).toBe('')
+    })
+
+    it('drops the failure of an edit with its stray', async () => {
+      const answer = holdAnswer()
+      await saveNote('Gulls on every post.')
+      closeDialog()
+      await answer(503)
+      expect(line()).toMatch(/^Edit of /)
+      await deleteStray('n1', 'Delete note')
+      expect(line()).toMatch(/^Deleted: “Oakland .+two minutes\.$/)
+    })
+
+    it('says in the row that a second edit runs, in place of Saved for the first', async () => {
+      await saveNote('Gulls on every post.')
+      const row = () => [...rowOf('n1')!.querySelectorAll('.atlas-stray-owner-status')].map((el) => el.textContent)
+      expect(row()).toEqual(['Saved. The public homepage shows it within two minutes.'])
+      holdAnswer()
+      await saveNote('Gulls on most posts.')
+      closeDialog()
+      expect(row()).toEqual(['', 'Saving…'])
+    })
+  })
+
+  describe('a question to the bot', () => {
+    const QUESTION = { ...ATLAS.strays[0]!, eventId: 'q1', text: '@bot where am I?', t: '2026-06-15T18:22:00.000Z' }
+    const REPLY = {
+      ...QUESTION,
+      eventId: 'b1',
+      type: 'bot_reply',
+      text: 'On the pier.',
+      t: '2026-06-15T18:23:00.000Z',
+      coords: null,
+      replyTo: 'q1',
+    }
+    const answered = (trips: object[] = []) => ({ ...LONG_ATLAS, trips, strays: [...LONG_ATLAS.strays, QUESTION, REPLY] })
+
+    it("takes the bot's reply along when it is deleted, from the list and the count", async () => {
+      atlasBody = answered()
+      await renderOwner()
+      expect(facts()).toBe('0 trips · 6 stray captures')
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      await deleteStray('q1', 'Delete note')
+      expect(rowOf('q1')).toBeNull()
+      expect(rowOf('b1')).toBeNull()
+      expect(facts()).toBe('0 trips · 4 stray captures')
+    })
+
+    it("says before a delete that the bot's reply goes too, and says nothing of it for another stray", async () => {
+      atlasBody = answered()
+      await renderOwner()
+      const question = () => screen.getByRole('alertdialog', { name: 'Delete this note?' })
+      fireEvent.click(within(rowOf('q1')!).getByRole('button', { name: 'Delete note' }))
+      expect(question().textContent).toContain("The bot's reply to it is deleted too.")
+      fireEvent.click(within(question()).getByRole('button', { name: 'Cancel' }))
+      fireEvent.click(within(rowOf('n1')!).getByRole('button', { name: 'Delete note' }))
+      expect(question().textContent).not.toContain('reply')
+    })
+
+    it('stays when its reply is deleted', async () => {
+      atlasBody = answered()
+      await renderOwner()
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      await deleteStray('b1', 'Delete reply')
+      expect(rowOf('b1')).toBeNull()
+      expect(rowOf('q1')).not.toBeNull()
+    })
+
+    it('comes back with its reply when no atlas shows the delete for three minutes, as one change', async () => {
+      vi.useFakeTimers()
+      vi.setSystemTime(new Date('2026-12-20T12:00:00.000Z'))
+      localStorage.setItem(OWNER_TOKEN_KEY, 'owner-secret')
+      atlasBody = answered([LIVE_TRIP])
+      render(<AtlasView config={OWNER_CONFIG} />)
+      const advance = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms))
+      await advance(0)
+      await deleteStray('q1', 'Delete note')
+      await advance(OVERLAY_TTL_MS - 30_000)
+      expect(rowOf('b1')).toBeNull()
+      await advance(60_000)
+      expect(rowOf('q1')).not.toBeNull()
+      expect(rowOf('b1')).not.toBeNull()
+      expect(within(strayList()).getByText('The public homepage does not show 1 change yet. Reload to check.')).toBeTruthy()
+
+      atlasBody = { ...LONG_ATLAS, trips: [LIVE_TRIP] }
+      await advance(30_000)
+      expect(rowOf('q1')).toBeNull()
+      expect(within(strayList()).queryByText(/does not show/)).toBeNull()
+    })
   })
 
   it('names each stray in the line about its delete, so a second delete changes the line', async () => {
@@ -494,6 +730,9 @@ describe('AtlasView owner mode: strays', () => {
 
       await advance(30_000)
       expect(within(rowOf('n1')!).getByText('From the phone.')).toBeTruthy()
+      // The homepage's edit was replaced, so the homepage lacks no change.
+      expect(rowStatus('n1')).toBe('')
+      expect(strayStatus()).toBe('')
     })
 
     /** The line under the "Stray captures" heading. */
@@ -517,6 +756,228 @@ describe('AtlasView owner mode: strays', () => {
       await act(async () => fireEvent.click(within(dialog).getByRole('button', { name: 'Save' })))
     }
 
+    describe('when a poll takes a stray off the page while its request runs', () => {
+      const heading = () => within(strayList()).getByRole('heading', { name: 'Stray captures' })
+      const send = { delete: () => deleteStray('n1', 'Delete note'), edit: () => editNote('Gulls on every post.') }
+      const line = { delete: /^Deleted: “Oakland ferry dock at dusk/, edit: /^Saved: “Oakland ferry dock at dusk/ }
+
+      it.each(['delete', 'edit'] as const)('leaves the page where it is once a closed %s goes through', async (kind) => {
+        render(<AtlasView config={OWNER_CONFIG} />)
+        await advance(0)
+        const answer = holdAnswer()
+        await send[kind]()
+        fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+        const focus = vi.spyOn(heading(), 'focus')
+        atlasBody = atlasWithout('n1')
+        await advance(30_000)
+        expect(rowOf('n1')).toBeNull()
+        // The poll took the button that had the focus.
+        expect(document.activeElement).toBe(heading())
+
+        await answer(202)
+        expect(strayStatus()).toMatch(line[kind])
+        expect(document.activeElement).toBe(heading())
+        expect(focus.mock.calls).toEqual([[{ preventScroll: true }]])
+        expect(scrollIntoView).not.toHaveBeenCalled()
+      })
+
+      it.each(['delete', 'edit'] as const)(
+        'gives the heading the focus once a closed %s goes through and no control has it, and leaves the page where it is',
+        async (kind) => {
+          render(<AtlasView config={OWNER_CONFIG} />)
+          await advance(0)
+          // The dialog of an edit before it was on the screen until the end.
+          await editNote('Gulls on the ferry.')
+          const answer = holdAnswer()
+          await send[kind]()
+          fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+          // A tap on the page takes the focus off the button.
+          act(() => (document.activeElement as HTMLElement).blur())
+          const focus = vi.spyOn(heading(), 'focus')
+          atlasBody = atlasWithout('n1')
+          await advance(30_000)
+          expect(rowOf('n1')).toBeNull()
+          expect(document.activeElement).toBe(document.body)
+
+          await answer(202)
+          expect(document.activeElement).toBe(heading())
+          expect(focus.mock.calls).toEqual([[{ preventScroll: true }]])
+          expect(scrollIntoView).not.toHaveBeenCalled()
+        },
+      )
+
+      it.each(['delete', 'edit'] as const)(
+        'gives the heading the focus, and brings it and the line about the %s into view, when the dialog was on the screen',
+        async (kind) => {
+          render(<AtlasView config={OWNER_CONFIG} />)
+          await advance(0)
+          const answer = holdAnswer()
+          await send[kind]()
+          atlasBody = atlasWithout('n1')
+          await advance(30_000)
+          expect(rowOf('n1')).toBeNull()
+
+          const seen: string[] = []
+          scrollIntoView.mockImplementation(function (this: Element) {
+            seen.push(this.textContent!)
+          })
+          await answer(202)
+          expect(document.querySelector('[aria-modal="true"]')).toBeNull()
+          expect(document.activeElement).toBe(heading())
+          // On a phone the line under the heading can lie below the screen when the heading is on it.
+          expect(seen).toEqual(['Stray captures', expect.stringMatching(line[kind])])
+        },
+      )
+    })
+
+    const ENDED_TRIP = { ...LIVE_TRIP, id: 'ended', name: 'Two days in Marin', status: 'archived', endedAt: '2026-06-02T18:00:00.000Z' }
+    const editButton = (eventId: string) => within(rowOf(eventId)!).getByRole('button', { name: /^Edit/ })
+
+    it.each([
+      ['stray', 'Stray captures', () => editButton('n1'), () => atlasWithout('n1')],
+      ['trip', 'Trips', () => screen.getByRole('link', { name: /Two days in Marin/ }), () => atlasWithout()],
+      [
+        'trip with a card on the map',
+        'Trips',
+        () => {
+          fireEvent.pointerEnter(screen.getByRole('link', { name: /Two days in Marin/ }), { pointerType: 'mouse' })
+          return screen.getByTestId('atlas-trip-card')
+        },
+        () => atlasWithout(),
+      ],
+    ])('gives the focus to the heading of the list when a poll takes away the %s whose control had it', async (_, list, control, next) => {
+      atlasBody = { ...LONG_ATLAS, trips: [LIVE_TRIP, ENDED_TRIP] }
+      render(<AtlasView config={OWNER_CONFIG} />)
+      await advance(0)
+      const heading = screen.getByRole('heading', { name: list })
+      const focus = vi.spyOn(heading, 'focus')
+      const focused = control()
+      focused.focus()
+      await advance(30_000)
+      expect(document.activeElement).toBe(focused)
+
+      atlasBody = next()
+      await advance(30_000)
+      expect(focused.isConnected).toBe(false)
+      expect(document.activeElement).toBe(heading)
+      expect(focus.mock.calls).toEqual([[{ preventScroll: true }]])
+    })
+
+    it.each([
+      ['on a control that stays', () => editButton('p1')],
+      ['off the page when no control had it', () => document.body],
+    ])('leaves the focus %s when a poll takes a stray away', async (_, focused) => {
+      render(<AtlasView config={OWNER_CONFIG} />)
+      await advance(0)
+      focused().focus()
+      atlasBody = atlasWithout('n1')
+      await advance(30_000)
+      expect(rowOf('n1')).toBeNull()
+      expect(document.activeElement).toBe(focused())
+    })
+
+    describe('when the button that opened a dialog has left with its stray', () => {
+      const heading = () => within(strayList()).getByRole('heading', { name: 'Stray captures' })
+      const leave = async () => {
+        atlasBody = atlasWithout('n1')
+        await advance(30_000)
+        expect(rowOf('n1')).toBeNull()
+      }
+      const comeBack = async () => {
+        atlasBody = atlasWithout()
+        await advance(30_000)
+        expect(rowOf('n1')).not.toBeNull()
+      }
+      const pressInRow = (name: string) =>
+        act(async () => fireEvent.click(within(rowOf('n1')!).getByRole('button', { name })))
+      /** Presses a button of the dialog on the screen. */
+      const answerDialog = (name: string) =>
+        act(async () => {
+          const dialog = document.querySelector<HTMLElement>('[aria-modal="true"]')!
+          fireEvent.click(within(dialog).getByRole('button', { name }))
+        })
+      /** Opens each dialog from the row of the note, and sends its request. */
+      const DIALOGS = {
+        edit: {
+          open: () => pressInRow('Edit note'),
+          send: async () => {
+            fireEvent.change(screen.getByRole('textbox', { name: 'Note' }), { target: { value: 'Gulls on every post.' } })
+            await answerDialog('Save')
+          },
+        },
+        delete: {
+          open: () => pressInRow('Delete note'),
+          send: async () => {
+            waitToConfirm()
+            await answerDialog('Delete')
+          },
+        },
+      }
+
+      it.each(['edit', 'delete'] as const)(
+        'gives the heading the focus on Cancel in the dialog of the %s once the stray is back',
+        async (kind) => {
+          render(<AtlasView config={OWNER_CONFIG} />)
+          await advance(0)
+          await DIALOGS[kind].open()
+          await leave()
+          expect(within(screen.getByRole('dialog')).getByText('This event is no longer on the page.')).toBeTruthy()
+          await comeBack()
+          const focus = vi.spyOn(heading(), 'focus')
+          await answerDialog('Cancel')
+          expect(document.querySelector('[aria-modal="true"]')).toBeNull()
+          expect(document.activeElement).toBe(heading())
+          // The page stays where the owner had scrolled to.
+          expect(focus.mock.calls).toEqual([[{ preventScroll: true }]])
+          expect(scrollIntoView).not.toHaveBeenCalled()
+        },
+      )
+
+      it('gives the heading the focus once an edit goes through whose stray is back', async () => {
+        render(<AtlasView config={OWNER_CONFIG} />)
+        await advance(0)
+        await DIALOGS.edit.open()
+        await leave()
+        await comeBack()
+        const focus = vi.spyOn(heading(), 'focus')
+        await DIALOGS.edit.send()
+        expect(rowStatus('n1')).toBe(SAVED)
+        expect(document.querySelector('[aria-modal="true"]')).toBeNull()
+        expect(document.activeElement).toBe(heading())
+        expect(focus.mock.calls).toEqual([[{ preventScroll: true }]])
+        expect(scrollIntoView).not.toHaveBeenCalled()
+      })
+
+      describe.each(['edit', 'delete'] as const)('the dialog of the %s', (kind) => {
+        it.each([
+          ['runs', 'gone'],
+          ['runs', 'back'],
+          ['has just failed', 'gone'],
+          ['has just failed', 'back'],
+        ] as const)('gives the heading the focus when it is closed while its request %s and the stray is %s', async (request, stray) => {
+          render(<AtlasView config={OWNER_CONFIG} />)
+          await advance(0)
+          const answer = holdAnswer()
+          await DIALOGS[kind].open()
+          if (stray === 'back') {
+            await leave()
+            await comeBack()
+          }
+          await DIALOGS[kind].send()
+          if (stray === 'gone') await leave()
+          if (request === 'has just failed') await answer(503)
+          const focus = vi.spyOn(heading(), 'focus')
+          scrollIntoView.mockClear()
+          await answerDialog(request === 'runs' ? 'Close' : 'Cancel')
+          expect(document.querySelector('[aria-modal="true"]')).toBeNull()
+          expect(document.activeElement).toBe(heading())
+          expect(focus.mock.calls).toEqual([[{ preventScroll: true }]])
+          // Without the row, only the line under the heading says how the request goes, so the page scrolls to it.
+          expect(scrollIntoView.mock.calls.length > 0).toBe(stray === 'gone')
+        })
+      })
+    })
+
     it('says so when the atlas has not shown an edit for three minutes, and takes back the Saved line', async () => {
       render(<AtlasView config={OWNER_CONFIG} />)
       await advance(0)
@@ -533,6 +994,23 @@ describe('AtlasView owner mode: strays', () => {
       // The next change the API accepts takes the line's place.
       await editNote('Once more.')
       expect(rowStatus('n1')).toBe(SAVED)
+      expect(strayStatus()).toBe('')
+    })
+
+    it('counts an expired edit no longer once the atlas shows a newer one made on the phone', async () => {
+      render(<AtlasView config={OWNER_CONFIG} />)
+      await advance(0)
+      await editNote('From the homepage.')
+      await advance(OVERLAY_TTL_MS)
+      expect(strayStatus()).toBe(NOT_SHOWN)
+
+      atlasBody = {
+        ...LONG_ATLAS,
+        trips: [LIVE_TRIP],
+        strays: LONG_ATLAS.strays.map((s) => (s.eventId === 'n1' ? { ...s, text: 'From the phone.' } : s)),
+      }
+      await advance(30_000)
+      expect(within(rowOf('n1')!).getByText('From the phone.')).toBeTruthy()
       expect(strayStatus()).toBe('')
     })
 

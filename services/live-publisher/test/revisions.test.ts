@@ -239,6 +239,9 @@ describe('edits and deletes on the live path', () => {
       const world = fakeWorld({ store: [...seed(), question!, reply!] })
       const handler = createLivePublisherHandler(world.deps)
       await handler(esmEvent([{ value: reply }]))
+      expect(world.writer.files.get('atlas/data.json')).toMatchObject({
+        strays: [{ eventId: eid(4) }, { eventId: eid(30) }, { eventId: eid(31), replyTo: eid(30) }],
+      })
       world.clock.advanceSec(1)
 
       const removal = revision(33, 'event_delete', eid(30), null)

@@ -31,6 +31,10 @@ final class EventDetailTests: XCTestCase {
             XCTAssertEqual(EditEventSheet.outcome(mayHaveReachedServer: sent, tripMark: .confirmed),
                            "This event's trip was deleted, so the change stays on this phone.")
         }
+        for mark in [nil, TripDeletedMark.waiting, .confirmed] {
+            XCTAssertEqual(EditEventSheet.outcome(mayHaveReachedServer: true, tripMark: mark, deletedOnWebsite: true),
+                           "This event was deleted on the website, so it can't be edited.")
+        }
     }
 
     func testTheEventScreenSaysWhetherAnythingIsStillSent() {
@@ -69,7 +73,7 @@ final class EventDetailTests: XCTestCase {
         XCTAssertNil(note(spot, .decoy, .confirmed))
         XCTAssertNil(note(.nowhere, nil, .confirmed))
         XCTAssertNil(note(spot, .clear, .confirmed))
-        for effect in [PlaceEdit.ZoneEffect.hidden, .decoyNotInUse] {
+        for effect in [PlaceEdit.ZoneEffect.hidden, .decoyNotInUse, .zonesUnknown] {
             XCTAssertEqual(note(spot, effect, .confirmed), effect.message, "why the spot cannot be chosen")
         }
     }

@@ -484,7 +484,7 @@ Confirm the alert email subscription too. AWS sends the confirmation link to `al
 | `GET`, `PUT /v1/privacy-zones` | 401 | 403 | yes |
 | `GET`, `POST /v1/live` | 401 | 403 | yes |
 | `GET /v1/trips`, `GET /v1/trips/{tripId}` | 401 | 403 | yes |
-| `GET /v1/events/{eventId}` | 401 | 403 | yes; the event's current text |
+| `GET /v1/events/{eventId}` | 401 | 403 | yes; the event's current text, time and place |
 | `POST /v1/trips/{tripId}/publish` | 401 | 403 | yes |
 | `DELETE /v1/trips/{tripId}` | 401 | 403 | yes; hides the trip and erases nothing |
 
@@ -506,7 +506,7 @@ Change Lambda variables in the AWS console. The next backend deploy restores the
 
 While AuraDB is paused, the graph-writer tries each batch of up to 25 events for about ten minutes and then gives up on it:
 
-- An edit, a deleted event or a deleted trip changes the published pages once the events that its trip sent earlier have been given up. That takes minutes, or hours on a trip that is being recorded.
+- An edit, a deleted event or a deleted trip changes the published pages once every batch ahead of it in its Kafka partition has been given up. A partition holds the events of several trips. The wait takes minutes, or hours while one of these trips is being recorded.
 - **Re-publish** applies an edit or a deleted event without that wait, but CloudFront can keep serving a deleted file until the wait is over. **Unpublish** takes the whole page down at once, cached files included.
 - After the resume, the replay in §18.5 brings what was given up into the graph. Until that replay, MCP leaves out what was deleted and shows the old text, time and place of what was edited.
 

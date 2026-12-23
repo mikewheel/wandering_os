@@ -49,8 +49,8 @@ function CardBody({ e, events, onPlay }: { e: Ev; events: readonly Ev[]; onPlay?
 /** An owner button on the card. The Viewer opens the dialog for it. */
 export type OwnerAction =
   | { kind: 'insert'; before: Ev; after: Ev }
-  | { kind: 'edit'; eventId: string }
-  | { kind: 'delete'; eventId: string }
+  | { kind: 'edit'; event: Ev }
+  | { kind: 'delete'; event: Ev }
 
 export interface EventCardProps {
   events: readonly Ev[]
@@ -65,7 +65,10 @@ export interface EventCardProps {
   pendingIds?: ReadonlySet<string>
   /** The card, which takes focus after a delete or an insert. */
   cardRef?: Ref<HTMLElement>
-  /** The owner status line: what became of the last change. */
+  /**
+   * The owner status line: what became of the last change, and of the trip.
+   * It shows without `owner` too, as the buttons leave with a deleted trip.
+   */
   status?: string
 }
 
@@ -169,7 +172,7 @@ export function EventCard({
         // hands back after a delete does not land on the next card's button.
         <div key={e.id} className="owner-actions" role="group" aria-label="Owner actions">
           {editText && (
-            <button type="button" className="owner-btn" onClick={report({ kind: 'edit', eventId: e.id })}>
+            <button type="button" className="owner-btn" onClick={report({ kind: 'edit', event: e })}>
               {editText}
             </button>
           )}
@@ -177,7 +180,7 @@ export function EventCard({
             <button
               type="button"
               className="owner-btn owner-btn-danger"
-              onClick={report({ kind: 'delete', eventId: e.id })}
+              onClick={report({ kind: 'delete', event: e })}
             >
               {deleteText}
             </button>
@@ -197,7 +200,7 @@ export function EventCard({
         </button>
       )}
 
-      {owner && (
+      {(owner || status !== '') && (
         // One polite live region for the whole owner session, mounted while owner mode is on.
         <p className="owner-status" role="status">
           {status}

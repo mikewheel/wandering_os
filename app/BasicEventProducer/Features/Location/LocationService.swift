@@ -6,11 +6,13 @@ enum LocationError: LocalizedError {
     case denied
     case timedOut
     case superseded
+    case zonesUnknown
     var errorDescription: String? {
         switch self {
         case .denied: return "Location access denied. Enable it in Settings."
         case .timedOut: return "Couldn't get a location fix in time."
         case .superseded: return "Replaced by a newer location request."
+        case .zonesUnknown: return "Tracking is off because privacy zones may be missing on this phone. It can start once Settings → Privacy zones shows no warning."
         }
     }
 }
@@ -20,11 +22,10 @@ enum LocationError: LocalizedError {
 @MainActor
 @Observable
 final class LocationService: NSObject, @preconcurrency CLLocationManagerDelegate {
-    private let manager = CLLocationManager()
+    private let manager: CLLocationManager
 
     var authorizationStatus: CLAuthorizationStatus
     var latest: CLLocation?
-    var lastError: String?
 
     @ObservationIgnored private var oneShotContinuation: CheckedContinuation<CLLocation, Error>?
     @ObservationIgnored private var pendingOneShot = false
@@ -41,7 +42,9 @@ final class LocationService: NSObject, @preconcurrency CLLocationManagerDelegate
     /// fire an orphan radio wake on a later grant).
     var hasPendingAuthorizationRequest: Bool { pendingOneShot }
 
-    override init() {
+    /// Tests give a manager that leaves the answers to them.
+    init(manager: CLLocationManager = CLLocationManager()) {
+        self.manager = manager
         authorizationStatus = manager.authorizationStatus
         super.init()
         manager.delegate = self
@@ -127,7 +130,6 @@ final class LocationService: NSObject, @preconcurrency CLLocationManagerDelegate
     }
 
     func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
-        lastError = error.localizedDescription
         resumeOneShot(.failure(error))
     }
 

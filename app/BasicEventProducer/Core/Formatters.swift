@@ -10,6 +10,21 @@ enum Formatters {
 
     static func iso(_ date: Date) -> String { iso8601.string(from: date) }
 
+    /// Reads the API's JSON. Its timestamps carry milliseconds, and the same
+    /// form without them is read too.
+    static let apiDecoder: JSONDecoder = {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .custom { decoder in
+            let container = try decoder.singleValueContainer()
+            let text = try container.decode(String.self)
+            guard let date = iso8601.date(from: text) ?? ISO8601DateFormatter().date(from: text) else {
+                throw DecodingError.dataCorruptedError(in: container, debugDescription: "not an ISO 8601 time: \(text)")
+            }
+            return date
+        }
+        return decoder
+    }()
+
     static func byteCount(_ count: Int?) -> String {
         guard let count else { return "—" }
         return ByteCountFormatter.string(fromByteCount: Int64(count), countStyle: .file)

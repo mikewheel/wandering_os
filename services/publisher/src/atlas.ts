@@ -1,4 +1,4 @@
-import { strayExcerpt, type Logger, type PrivacyZone, type WithheldReason } from '@wos/shared'
+import { questionOf, strayExcerpt, type Logger, type PrivacyZone, type WithheldReason } from '@wos/shared'
 import {
   ATLAS_ROUTE_POINTS,
   atlasStraySchema,
@@ -232,11 +232,12 @@ export interface AtlasStrayPorts {
  * Regenerate the strays half of atlas/data.json from the untripped events
  * (already whitelisted by the StraySource): zone-scrub every coordinate,
  * publish photo variants, voice notes and videos under atlas/assets/, keep
- * location-less strays (coords null — they surface temporally). An EMPTY strays set is a valid
- * result — unlike publishTrip, zero events is not an error here. When no
- * atlas object exists yet the create seeds the trips half from
- * trips/index.json (seedTripsFromIndex) so a first stray never publishes an
- * empty-trips homepage over already-published trips.
+ * location-less strays (coords null — they surface temporally). A bot reply
+ * names the question it answers when that is a stray in the same atlas. An
+ * EMPTY strays set is a valid result — unlike publishTrip, zero events is not
+ * an error here. When no atlas object exists yet the create seeds the trips
+ * half from trips/index.json (seedTripsFromIndex) so a first stray never
+ * publishes an empty-trips homepage over already-published trips.
  */
 export async function publishAtlasStrays(
   ports: AtlasStrayPorts,
@@ -247,9 +248,11 @@ export async function publishAtlasStrays(
     async () => (ports.loadRevisions ? ports.loadRevisions(null) : new Map()),
     async (current) => {
       // read again on each attempt, for what arrived while the last one built
-      const rows = await ports.strays.loadStrays()
+      const rows = reviseStrays(await ports.strays.loadStrays(), current)
+      // a reply's `meta.replyTo` can write the question's id in another case
+      const listed = new Map(rows.map((row) => [row.id.toLowerCase(), row.id]))
       const built: AtlasStray[] = []
-      for (const row of reviseStrays(rows, current)) {
+      for (const row of rows) {
         const coords = scrubEventCoords(row.lat, row.lon, zones)
         const published =
           row.type === 'photo' && row.s3Key !== null
@@ -261,6 +264,8 @@ export async function publishAtlasStrays(
             : null
         // a video's poster takes the place of a photo
         const image = published ?? files?.poster ?? null
+        const question = questionOf(row.type, row.replyTo)
+        const replyTo = question === undefined ? undefined : listed.get(question)
         built.push({
           eventId: row.id,
           type: row.type,
@@ -269,6 +274,7 @@ export async function publishAtlasStrays(
           text: strayExcerpt(row.text),
           asset: image?.src ?? null,
           thumb: image?.thumb ?? null,
+          ...(replyTo === undefined ? {} : { replyTo }),
           ...(files ? { media: files.media } : {}),
         })
       }

@@ -36,14 +36,14 @@ CloudFormation adds a random suffix to each log group name, so search by prefix.
 | `uploads` | `WosApiStack-UploadsLogs` | `upload link issued`, `uploads failed` |
 | `consume` | `WosApiStack-ConsumeLogs` | `consume failed` |
 | `zones` | `WosApiStack-ZonesLogs` | `zones replaced`, `zones failed` |
-| `trips` | `WosApiStack-TripsLogs` | `publish triggered`, with `holdReleased: true` when it released a held trip; `publish debounced`, `hidden`, `trips failed` |
+| `trips` | `WosApiStack-TripsLogs` | `publish triggered`, with `holdReleased: true` when it released a held trip; `publish debounced`, `hidden`, `trips failed`; `archived envelope unreadable`, a warning that an event with an edited text was answered without its place |
 | `live` | `WosApiStack-LiveLogs` | `live start requested`, `live stop requested`, `live failed` |
 | `dependencies` | `WosApiStack-DependencyCheckLogs` | `dependencies ok`, or an error naming what failed |
 | `archiver` | `WosBusStack-ArchiverLogs` | `archived` |
 | `graph-writer` | `WosGraphStack-GraphWriterLogs` | `processed`, with `outcome` `graphed`, `duplicate`, or `ignored` for an event that was deleted, answers a deleted question or belongs to a deleted trip, and `runSize` for [location fixes stored together](../services/graph-writer/README.md#runs-of-location-fixes); `replies removed`, with the `replyIds`, when the delete of a question to `@bot` removes its replies; `trip_delete forwarded`, when it sends a `trip_delete` to the live-publisher before it writes the batch, and `trip removed`, with the number of graph nodes removed (`nodes`), once it has removed the trip; `revision forwarded`, after a `record failed`, when it sends an edit or delete of that batch to the live-publisher without having written it |
 | `live-publisher` | `WosWebStack-LivePublisherLogs` | `regenerated`, `debounced`, `hidden`, `held`, `deleted`, `waiting for trip_start`, `rebuild left pending`, `flush failed`. `trigger` is `kafka` for a rebuild started by events and `schedule` for one started by the one-minute schedule |
 | `publisher` | `WosWebStack-PublisherLogs` | `published`, `asset publish failed`, `media publish failed`, `media refusal not recorded`, `video poster failed`, `stale media removed`; `media refused earlier` (info) for a voice note or video that an earlier publish refused; `conditional write lost a race`, with the `key`, when another writer changed `trips/index.json` or `atlas/data.json` first and the write is tried again; `hidden`, `held` or `deleted` for a trip it took down instead of publishing. The live-publisher writes the same lines to its own log group |
-| `responder` | `WosBotStack-ResponderLogs` | `anthropic sign-in confirmed` or `anthropic sign-in failed` from the sign-in check, and `anthropic sign-in failed` from a job that failed on the sign-in; `job processed`, with `outcome` `replied`, `interviewed`, `no_gaps`, `capped` or `skipped_…` |
+| `responder` | `WosBotStack-ResponderLogs` | `anthropic sign-in confirmed` or `anthropic sign-in failed` from the sign-in check, and `anthropic sign-in failed` from a job that failed on the sign-in; `job processed`, with `outcome` `replied`, `interviewed`, `no_gaps`, `capped`, `skipped_deleted` for a question deleted before its turn, or another `skipped_…` |
 | `mcp` | `WosMcpStack-McpLogs` | `mcp request`, `tool failed`, `query_graph rejected`; `no visible-trip list; every trip withheld`, a warning that a server for a friend or an anonymous caller has no list of the trips it may show |
 | Flink | `WosFlinkStack-MsfLogs` | Framework messages: job lifecycle, checkpoints, connector errors |
 | `api-access` | `WosApiStack-HttpAccessLogs` | API Gateway's access log: one JSON line per request with `requestId`, `routeKey`, `path`, `status`, the latencies and `lambdaRequestId`, the `@requestId` of the invocation that served it. It holds no IP address, user agent or query string ([fields](../infra/docs/wos-api-stack.md#access-log)) |
@@ -232,7 +232,7 @@ aws lambda invoke --function-name "$FN" /dev/stdout
    | `Upload failed with HTTP <status> — will retry` | S3 answered the PUT with another status |
    | `Interrupted — will retry` | The app stopped while the event was sending, for example after a force quit, and the next launch marked the event failed. The next attempt sends it again, and a file upload that iOS kept going in the background turns it back to sending |
    | `Upload stopped — will retry` | iOS reported the upload cancelled while the event was sending, though the owner did not tap "Cancel upload". The next attempt starts the upload again from the first byte |
-   | `Upload cancelled` | The owner tapped "Cancel upload". Send uploads the file again |
+   | `Upload cancelled` | The owner tapped "Cancel upload". Send uploads the file again. A file of up to 4 MiB travels in the same request as its event, so the API may have accepted both before the cancel; `just trace <eventId>` shows whether it did |
    | A network error, such as `The Internet connection appears to be offline.` | The upload stopped on the phone's side and starts again after the backoff |
 
 2. Call `/v1/health` and read `dependencies`.

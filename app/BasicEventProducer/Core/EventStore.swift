@@ -20,12 +20,26 @@ final class EventStore {
         case fixed(UUID?)
     }
 
+    /// "Last error" of an event that was being sent when the app ended.
+    static let interruptedMessage = "Interrupted — will retry"
+
     let context: ModelContext
     @ObservationIgnored private let settings: AppSettings
     @ObservationIgnored let trips: TripManager
+    /// How many edits of each event the server has accepted since launch. An
+    /// answer about the event that was asked for before one of them can be from
+    /// before that edit.
+    var acceptedEdits: [UUID: Int] = [:]
+    /// How many requests without an answer carry each event or an edit of it.
+    /// The server can take a change that the owner discards on its way, so the
+    /// event keeps its `serverValues` until the last answer.
+    @ObservationIgnored var requestsInFlight: [UUID: Int] = [:]
     /// Called with the id of each event removed from the phone, before its
     /// file goes. The app stops the event's upload here.
     @ObservationIgnored var onRemove: ((UUID) -> Void)?
+    /// Called with the id of an event once the app learns that the owner
+    /// deleted it on the website. The Inbox drops the replies to it here.
+    @ObservationIgnored var onDeletedOnWebsite: ((UUID) -> Void)?
 
     init(context: ModelContext, settings: AppSettings, trips: TripManager) {
         self.context = context
@@ -114,14 +128,16 @@ final class EventStore {
     /// Events stuck in `sending` from a previous process (e.g. killed mid-upload)
     /// go back to `failed` so they retry. Safe: `eventId` is the dedupe key. An
     /// event whose file is still uploading through a link turns `sending` again
-    /// at the upload's next progress report or the next attempt.
+    /// at the upload's next progress report or the next attempt. A refused edit
+    /// that was being sent again waits from then on, so its event shows it.
     func resetInterruptedSends() {
         let stuck = events(matching: [.sending])
         guard !stuck.isEmpty else { return }
         for event in stuck {
             event.status = .failed
-            event.lastError = "Interrupted — will retry"
+            event.lastError = Self.interruptedMessage
         }
+        showWaitingEdits()
         save()
     }
 
@@ -145,8 +161,12 @@ final class EventStore {
 
     /// Remove the copies on this phone. The deletion of a trip stays once the
     /// server may have it, and discarding one before that brings the trip back.
+    /// An event whose edit is discarded goes back to what the server has.
     func delete(_ events: [Event]) {
-        for event in events where event.isStored && event.canBeRemoved { remove(event) }
+        let removed = events.filter { $0.isStored && $0.canBeRemoved }
+        let edited = Set(removed.compactMap(EventEdit.init).map(\.targetID))
+        for event in removed { remove(event) }
+        showServerValues(of: edited)
         save()
         refreshWaitingDeletions()
     }
@@ -161,11 +181,12 @@ final class EventStore {
     // MARK: Edits and deletions after capture
 
     /// Whether a change to the event goes to the server as well: the server
-    /// may have the event, and its trip still exists there. A change made while
-    /// the trip's deletion waits is queued and stays here with the trip, so
-    /// that it can go out if the trip comes back.
-    private func serverMayHave(_ event: Event) -> Bool {
-        event.mayHaveReachedServer && !(event.tripId.map(trips.confirmedDeletions.contains) ?? false)
+    /// may have the event, and neither the event nor its trip was deleted
+    /// there. A change made while the trip's deletion waits is queued and stays
+    /// here with the trip, so that it can go out if the trip comes back.
+    func serverMayHave(_ event: Event) -> Bool {
+        event.mayHaveReachedServer && !event.deletedOnWebsite
+            && !(event.tripId.map(trips.confirmedDeletions.contains) ?? false)
     }
 
     /// Change an event's text, and the trip's name when the event is its
@@ -199,6 +220,7 @@ final class EventStore {
         let revision = serverMayHave(event)
             ? queueRevision(.eventEdit, of: event, text: changes.text, changing: changes.revisionMetadata)
             : nil
+        event.serverValues = revision == nil ? nil : event.serverValues ?? ServerValues(event)
         if let text = changes.text { event.applyText(text) }
         if let createdAt = changes.createdAt { event.createdAt = createdAt }
         if let place = changes.place { event.applyPlace(place) }

@@ -76,6 +76,7 @@ export const publishedEventSchema = z
      */
     coordsFrom: z.literal('route').optional(),
     asset: publishedAssetSchema.nullable(),
+    /** The question of a bot's reply, when the page lists it. */
     replyTo: z.string().nullable(),
     /** written only when the event has a playable file */
     media: publishedMediaSchema.optional(),
@@ -210,6 +211,12 @@ export const atlasStraySchema = z.strictObject({
    */
   asset: z.string().min(1).nullable(),
   thumb: z.string().min(1).nullable(),
+  /**
+   * The eventId of the stray that a `bot_reply` answers. Written only while
+   * the atlas lists that stray, so it names no event that is not published
+   * here. Optional for the reason given at `media`.
+   */
+  replyTo: z.string().min(1).optional(),
   /**
    * Written only when the stray has a playable file. Optional so that strays
    * stored before the key existed stay valid: parseAtlas drops any stray that

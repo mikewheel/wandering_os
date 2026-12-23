@@ -60,6 +60,8 @@ enum PlaceEdit {
         case decoyNotInUse
         /// Inside a zone with a decoy: the page shows the decoy.
         case decoy
+        /// Zones may be missing on the phone, so the place may be inside one.
+        case zonesUnknown
 
         /// Whether the place can be used. Captures leave off a fix that the
         /// page would show nowhere, or unmasked because the server may not
@@ -73,6 +75,7 @@ enum PlaceEdit {
             case .decoyNotInUse:
                 return "This spot is inside a privacy zone whose decoy is not in use yet. It can be chosen two minutes after the zone has synced."
             case .decoy: return "The page will show this zone's decoy point."
+            case .zonesUnknown: return ZoneFilter.incompleteNotice
             }
         }
     }
@@ -81,6 +84,7 @@ enum PlaceEdit {
     /// (`CaptureLocationPolicy.mayAttach`). A zone that hides locations wins
     /// over a decoy where zones overlap, as on the server.
     static func zoneEffect(latitude: Double, longitude: Double, filter: ZoneFilter) -> ZoneEffect {
+        guard filter.isComplete else { return .zonesUnknown }
         let inside = filter.zones.filter { ZoneFilter.pointInZone(lat: latitude, lon: longitude, zone: $0) }
         if !CaptureLocationPolicy.mayAttach(lat: latitude, lon: longitude, filter: filter) {
             return inside.contains { $0.maskTo == nil } ? .hidden : .decoyNotInUse

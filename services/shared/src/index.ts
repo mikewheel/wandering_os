@@ -66,6 +66,7 @@ export {
   deletedTripIds,
   type TripTombstoneStore,
 } from './tripTombstones.js'
+export { createDdbDeletionCheck, type DeletionCheck } from './deletions.js'
 export {
   readTripsAndDeletes,
   readTripStates,
