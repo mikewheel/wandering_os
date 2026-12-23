@@ -1327,6 +1327,7 @@ describe('InsertComposer', () => {
         tzOffsetMin={tzOffsetMin}
         before={BEFORE}
         after={AFTER}
+        events={[BEFORE, AFTER]}
         apiBase={API}
         token="owner-secret"
         onAccepted={onAccepted}

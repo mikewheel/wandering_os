@@ -95,7 +95,8 @@ export interface RevisionDraft {
   newId?: () => string
 }
 
-export interface EditDraft extends RevisionDraft {
+/** What an edit gives an event. */
+export interface EditFields {
   /** The new text, an empty string to clear it, or null to leave it as it is. */
   text: string | null
   /** The new time, an ISO-8601 instant. Absent leaves the time as it is. */
@@ -103,6 +104,8 @@ export interface EditDraft extends RevisionDraft {
   /** The new place as `[lon, lat]`, or null to remove the event's own place. Absent leaves the place as it is. */
   place?: LonLat | null
 }
+
+export interface EditDraft extends RevisionDraft, EditFields {}
 
 export interface EditEnvelope {
   schema: 1

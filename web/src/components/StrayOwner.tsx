@@ -6,6 +6,7 @@ import type { AtlasStrayEntry } from '../lib/atlas'
 import { buildEditEnvelope, messageOf, postEvent, requestEvent, type EditEnvelope, type OwnerEvent } from '../lib/owner'
 import { repliesTo, type OwnerChange } from '../lib/ownerChanges'
 import { deleteLabel, editLabel, eventName, fieldLabel } from '../lib/ownerRules'
+import { strayExcerpt } from '../lib/strayChanges'
 import type { Ev } from '../types'
 import { Dialog } from './Dialog'
 import { DeleteEventDialog, GoneDialog } from './OwnerEdit'
@@ -233,10 +234,12 @@ interface StrayEditDialogProps extends DialogHost {
 function StrayEditDialog({ stray, gone, event, apiBase, token, onAccepted, ...host }: StrayEditDialogProps) {
   const initial = event.text ?? ''
   const [draft, setDraft] = useState(initial)
-  const { busy, error, send, close } = useDialogRequest(host)
   // The envelope of the last attempt. The same text sends it again, so a
   // retry after a lost answer reaches the API as a duplicate.
   const sentRef = useRef<EditEnvelope | null>(null)
+  const sentText = sentRef.current?.text ?? null
+  const arrived = sentText !== null && strayExcerpt(sentText) === stray.text
+  const { busy, error, send, close } = useDialogRequest(host, arrived)
   const formRef = useRef<HTMLFormElement>(null)
   const fieldId = useId()
   const noteId = useId()

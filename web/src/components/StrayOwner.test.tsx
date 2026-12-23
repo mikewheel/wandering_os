@@ -457,6 +457,18 @@ describe('StrayOwnerActions', () => {
       expect(onAccepted).toHaveBeenCalledWith(NOTE, expect.objectContaining({ kind: 'text', text: SHORT }), true)
     })
 
+    it('drops the failure of an edit once the homepage shows the text it sent', async () => {
+      const { list, onDone } = renderActions()
+      const answer = await saveAndLeave()
+      await answer(json(503, {}))
+      list({ ...NOTE, text: 'Changed on the phone.' })
+      expect(pageLine()).toMatch(/^Edit of .+ failed: HTTP 503/)
+      list({ ...NOTE, text: SHORT })
+      expect(pageLine()).toBe('')
+      expect(note()).toBe('')
+      expect(onDone).not.toHaveBeenCalled()
+    })
+
     it('deletes the stray, or says why not, and the next press sends the same event', async () => {
       const { onAccepted } = renderActions()
       const press = () => fireEvent.click(screen.getByRole('button', { name: 'Delete note' }))

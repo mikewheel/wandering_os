@@ -366,6 +366,7 @@ function Viewer({ initial, initialLive, config, initialStatus }: ViewerProps) {
           tzOffsetMin={view.trip.tzOffsetMin ?? null}
           before={before}
           after={after}
+          events={events}
           onAccepted={(change) => accept([change], key)}
         />
       )

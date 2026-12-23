@@ -5,7 +5,7 @@ import liveFile from '../public/fixtures/sf-live/data.json'
 import liveInfoFile from '../public/fixtures/sf-live/live.json'
 import App from './App'
 import { OWNER_TOKEN_KEY } from './components/OwnerMode'
-import type { OwnerTrip } from './lib/owner'
+import type { InsertEnvelope, OwnerTrip } from './lib/owner'
 import {
   ELSEWHERE_STATUS,
   OVERLAY_TTL_MS,
@@ -15,6 +15,7 @@ import {
 } from './lib/ownerChanges'
 import { eventName } from './lib/ownerRules'
 import { REPUBLISH_LOOK_TIMES_MS } from './lib/republish'
+import { toLocalInputValue } from './lib/tripTime'
 import { waitToConfirm } from './test-confirm'
 import { sentEvent } from './test-produce'
 import type { Ev, LiveInfo, TripData } from './types'
@@ -945,6 +946,73 @@ describe('Viewer: a dialog closed while its request runs', () => {
       expect(dialogs()).toEqual([])
       expect(ownerStatus()).toBe('Deleted. The public page updates within a minute.')
       expect(document.activeElement).toBe(screen.getByTestId('event-card'))
+    })
+
+    it('drops the failure of an insert whose answer was lost once the page shows the note', async () => {
+      await openTrip(`${LIVE_PAGE}#e=${live.events[0]!.id}`)
+      const answer = holdEvent()
+      await insertAndLeave()
+      await answer.drop()
+      expect(ownerStatus()).toMatch(/^Insert of the note at Jul 2 .+: couldn't reach the API/)
+      const { eventId: id, createdAt: t, text } = sentEvent<InsertEnvelope>(
+        fetchMock.mock.calls.find(([url]) => url.endsWith('/v1/produce'))![1],
+      )
+      const note: Ev = { id, type: 'note', t, text, coords: null, asset: null, replyTo: null }
+      site.published = { ...live, events: [live.events[0]!, note, ...live.events.slice(1)] }
+      await advance(POLL_MS)
+      expect(ownerStatus()).toBe('')
+      press('+ insert here (after this card)')
+      expect(backdated().value).toBe('')
+    })
+
+    /** The newest card of the live trip, a photo. */
+    const HEAD = live.events.at(-1)!
+    const PICK: [number, number] = [-122.41, 37.79]
+    const LATER = new Date(Date.parse(HEAD.t) - 60_000).toISOString()
+    const setField = (name: string, value: string) =>
+      fireEvent.change(screen.getByLabelText(name), { target: { value } })
+    const fillPlace = () => enterPlace(PICK)(dialogs()[0]!)
+    const fillTime = () => setField('Time', toLocalInputValue(LATER, live.trip.tzOffsetMin ?? null))
+
+    it.each<[string, () => void, TripData, TripData]>([
+      ['caption', () => setField('Caption', CAPTION), withText(live, HEAD.id, CAPTION), withText(live, HEAD.id, 'Else.')],
+      ['time', fillTime, withTime(live, HEAD.id, LATER), withTime(live, HEAD.id, live.trip.startedAt)],
+      ['place', fillPlace, withCoords(live, HEAD.id, PICK), withCoords(live, HEAD.id, PICK, 'route')],
+      ['removed place', () => removePlace(), withCoords(live, HEAD.id, [1, 1], 'route'), withCoords(live, HEAD.id, [1, 1])],
+      [
+        'caption and place',
+        () => [setField('Caption', CAPTION), fillPlace()],
+        withText(withCoords(live, HEAD.id, PICK), HEAD.id, CAPTION),
+        withCoords(live, HEAD.id, PICK),
+      ],
+    ])('drops the failure of an edit whose answer was lost once the page shows the %s it sent', async (_, fill, shown, other) => {
+      await openTrip(LIVE_PAGE)
+      const answer = holdEvent()
+      press('Edit caption')
+      fill()
+      answerDialog('Save')
+      await advance(0)
+      answerDialog('Close')
+      await answer.drop()
+      expect(ownerStatus()).toMatch(/^Edit of .+: couldn't reach the API/)
+      site.published = other
+      await advance(POLL_MS)
+      expect(ownerStatus()).toMatch(/^Edit of .+: couldn't reach the API/)
+      site.published = shown
+      await advance(POLL_MS)
+      expect(ownerStatus()).toBe('')
+    })
+
+    it('keeps a failed edit that the owner has gone back to when the page shows what it sent', async () => {
+      await openTrip(LIVE_PAGE)
+      const answer = holdEvent()
+      await saveAndLeave()
+      await answer.drop()
+      press('Edit caption')
+      site.published = withText(live, HEAD.id, CAPTION)
+      await advance(POLL_MS)
+      expect(within(dialogs()[0]!).getByRole('alert').textContent).toMatch(/^Edit: couldn't reach the API/)
+      expect(caption().value).toBe(CAPTION)
     })
 
     it('drops the failure of an insert when no gap on the page has its time', async () => {

@@ -1,4 +1,5 @@
 import type { Ev, TripData } from '../types'
+import type { EditFields } from './owner'
 import { samePlace, type LonLat } from './place'
 
 /**
@@ -221,6 +222,15 @@ export function settle(changes: readonly OwnerChange[], fetched: TripData | null
 }
 
 const replacedPlaces = (change: OwnerChange): boolean => change.kind === 'place' && (change.superseded?.length ?? 0) > 0
+
+/** Whether the page shows an event, whose text is `text` there, with every field of an edit. */
+export function showsEdit(event: Ev, text: string, sent: EditFields): boolean {
+  if (sent.text !== null && sent.text !== text) return false
+  if (sent.t !== undefined && Date.parse(sent.t) !== Date.parse(event.t)) return false
+  if (sent.place === undefined) return true
+  const own = event.coordsFrom === 'route' ? null : event.coords
+  return samePlace(sent.place, own)
+}
 
 /**
  * What a file shows of a new text or time: the new value, an earlier one

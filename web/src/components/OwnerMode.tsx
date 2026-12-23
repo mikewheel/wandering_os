@@ -703,6 +703,8 @@ export interface InsertComposerProps extends DialogHost {
   tzOffsetMin?: number | null
   before: Ev
   after: Ev
+  /** The events on the page. */
+  events: readonly Ev[]
   apiBase: string
   token: string
   /** The API accepted the note. */
@@ -720,16 +722,18 @@ export function InsertComposer({
   tzOffsetMin = null,
   before,
   after,
+  events,
   apiBase,
   token,
   onAccepted,
   ...host
 }: InsertComposerProps) {
   const [text, setText] = useState('')
-  const { busy, error, send, close } = useDialogRequest(host)
   // The envelope of the last attempt. The same note sends it again, so a
   // retry after a lost answer reaches the API as a duplicate.
   const sentRef = useRef<InsertEnvelope | null>(null)
+  const arrived = events.some((event) => event.id === sentRef.current?.eventId)
+  const { busy, error, send, close } = useDialogRequest(host, arrived)
   const formRef = useRef<HTMLFormElement>(null)
   const contextId = useId()
 
