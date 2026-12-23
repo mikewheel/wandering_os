@@ -16,7 +16,7 @@ const GAVE_UP =
  * answer about the trip: undefined while it is out, null when it failed.
  */
 function publishBody(trip: OwnerTrip | null | undefined): string {
-  if (!trip) return 'If it is held until it ends, it will show on the site while it is live.'
+  if (!trip) return 'If it has not ended, it will show on the site while it is live.'
   return tripHasEnded(trip) ? 'It will show on the site.' : PUBLISH_LIVE
 }
 
@@ -52,12 +52,13 @@ export interface TripLoadErrorProps {
  *   press, or until the wait from an earlier accepted Re-publish ends.
  * - The owner's screen asks `GET /v1/trips/<id>` about the trip. Re-publish
  *   asks first unless the answer says the trip is hidden and has ended:
- *   publishing a held trip puts it on the site while it is live, and while
- *   the answer is out or has failed the trip may be held. The question's
- *   text follows the answer (`publishBody`). A trip that has ended also
- *   gets Delete trip…; one still live gets a line saying to end it on the
- *   phone first. After a delete the screen says so in place of Re-publish,
- *   stops looking for the trip, and ignores a look that still finds it.
+ *   publishing puts a trip that has not ended on the site while it is live,
+ *   and while the answer is out or has failed the trip may be one. The
+ *   question's text follows the answer (`publishBody`).
+ * - A trip that has ended also gets Delete trip…; one still live gets a line
+ *   saying to end it on the phone first. After a delete the screen says so
+ *   in place of Re-publish, stops looking for the trip, and ignores a look
+ *   that still finds it.
  *
  * The screen reads the same for a hidden trip as for one that does not
  * exist, so it tells a visitor nothing about the trip. Unpublish stays on

@@ -511,7 +511,7 @@ describe('TripLoadError: what the API says about the trip', () => {
 
     fireEvent.click(republish())
     const dialog = screen.getByRole('alertdialog', { name: 'Publish this trip now?' })
-    expect(linesOf(dialog)).toEqual(['If it is held until it ends, it will show on the site while it is live.'])
+    expect(linesOf(dialog)).toEqual(['If it has not ended, it will show on the site while it is live.'])
     expect(fetchMock).not.toHaveBeenCalled()
   })
 

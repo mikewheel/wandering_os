@@ -202,13 +202,13 @@ After Unpublish the trip's files leave the site, so its page shows the load erro
 | Owner, with a token stored | The error, and below it **Re-publish** with a line on what it does, and **Delete trip…** for a trip that has ended. A token can be pasted in the gear on this screen too. |
 | Owner, with no API address | A line saying the page has no API address, in place of Re-publish (`npm run dev` without `?api=`) |
 
-The owner's screen asks `GET /v1/trips/<id>` about the trip. Re-publish asks first, as in the homepage's list, unless the answer says the trip is hidden and has ended; it also asks while the answer is out and after it failed, since the trip may be held. The question says what publishing does by the answer:
+The owner's screen asks `GET /v1/trips/<id>` about the trip. Re-publish asks first, as in the homepage's list, unless the answer says the trip is hidden and has ended; it also asks while the answer is out and after it failed, since the trip may still be live. The question says what publishing does by the answer:
 
 | The answer | The question says |
 |---|---|
 | Held, or live | "It will show on the site while it is live." |
 | Ended, and friends see the trip | "It will show on the site." |
-| Still out, or failed | "If it is held until it ends, it will show on the site while it is live." |
+| Still out, or failed | "If it has not ended, it will show on the site while it is live." |
 
 A trip that has ended gets **Delete trip…**, and one still live a line saying to end it on the phone first. After a delete the screen says so in place of Re-publish and stops looking for the trip; a load that was still out does not bring the trip back.
 
