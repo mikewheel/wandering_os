@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { focusHolder, type FocusHolder } from '../lib/focusTrap'
 import { formatTripDates } from '../lib/format'
 import {
@@ -75,11 +75,12 @@ export interface TripLoadErrorProps {
  *   failed (`publishBody` in lib/owner.ts).
  * - A trip that has ended also gets Delete trip…; one still live gets a line
  *   saying to end it on the phone first. After a delete the screen says so
- *   in place of Re-publish, stops looking for the trip, and ignores a look
- *   that still finds it. A 410 says the trip was deleted before, and the
- *   screen says that in place of everything the owner could do. Both leave
- *   out `hint`, as a reload finds no trip, and link to the homepage. The link
- *   takes the focus that the buttons had.
+ *   in place of Re-publish. A 410, about the trip or to a Re-publish, says
+ *   that the trip was deleted before, and the screen says that in place of
+ *   everything the owner could do. Both stop the looks for the trip, ignore
+ *   one that still finds it, and leave out `hint`, as a reload finds no trip.
+ *   Both link to the homepage, and the link takes the focus that the buttons
+ *   had.
  *
  * The screen reads the same for a hidden trip as for one that does not
  * exist, so it tells a visitor nothing about the trip. Unpublish stays on
@@ -161,6 +162,12 @@ function OwnerRepublish({ tripId, apiBase, token, reload, onTripDeleted }: Owner
   const reloadRef = useRef(reload)
   reloadRef.current = reload
 
+  // The looks stop with the wait.
+  const onGone = useCallback(() => {
+    setGone({ held: focusHolder(ownerRef.current) })
+    setWait('idle')
+  }, [])
+
   useEffect(() => {
     let stopped = false
     setTrip(undefined)
@@ -172,13 +179,13 @@ function OwnerRepublish({ tripId, apiBase, token, reload, onTripDeleted }: Owner
       (err: unknown) => {
         if (stopped) return
         setTrip(null)
-        if (saysTripDeleted(err)) setGone({ held: focusHolder(ownerRef.current) })
+        if (saysTripDeleted(err)) onGone()
       },
     )
     return () => {
       stopped = true
     }
-  }, [apiBase, token, tripId])
+  }, [apiBase, token, tripId, onGone])
 
   // A layout effect, so that the hint to reload and the line about the delete change in one paint.
   const tripDeleted = gone !== null || deleted
@@ -226,9 +233,9 @@ function OwnerRepublish({ tripId, apiBase, token, reload, onTripDeleted }: Owner
   // says how its request went. A look sent before a delete can still find the
   // trip's files after it. A trip that is back needs no word of a refused publish.
   useEffect(() => {
-    if (!show || asking || deleted) return
+    if (!show || asking || tripDeleted) return
     show(failure?.action === 'delete' ? failureOf(failure.message, TRIP_ACTIONS.delete.name, 'the trip') : null)
-  }, [show, asking, deleted, failure])
+  }, [show, asking, tripDeleted, failure])
 
   const lookAgain = () => {
     setFailure(null)
@@ -247,7 +254,6 @@ function OwnerRepublish({ tripId, apiBase, token, reload, onTripDeleted }: Owner
     )
   }
 
-  // The looks stop with the wait.
   const onDeleted = () => {
     setDeleted(true)
     setFailure(null)
@@ -278,6 +284,7 @@ function OwnerRepublish({ tripId, apiBase, token, reload, onTripDeleted }: Owner
         publishBody={publishBody(trip ?? null)}
         onRequest={onRequest}
         onDeleted={onDeleted}
+        onGone={onGone}
         onAsking={setAsking}
       />
       {!deleted && (

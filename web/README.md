@@ -249,7 +249,7 @@ The owner's screen asks `GET /v1/trips/<id>` about the trip. Re-publish asks fir
 | Ended | "It will show on the site." |
 | Still out, or failed | "It will show on the site at once, even if it is still live." |
 
-A trip that has ended gets **Delete trip…**, and one still live a line saying to end it on the phone first. After a delete the screen says so in place of Re-publish and stops looking for the trip; a load that was still out does not bring the trip back. For a trip that was deleted before, the API answers `410`, and the screen says "This trip was deleted." with a link to the homepage in place of Re-publish. In both cases the error drops its line "Reload the page to try again, or see all trips."
+A trip that has ended gets **Delete trip…**, and one still live a line saying to end it on the phone first. After a delete the screen says so in place of Re-publish. For a trip that was deleted before, the API answers `410`, to the question about the trip and to Re-publish, and the screen says "This trip was deleted." with a link to the homepage in place of Re-publish. In both cases the screen stops looking for the trip, a load that was still out does not bring it back, and the error drops its line "Reload the page to try again, or see all trips."
 
 After the API accepts Re-publish, the page waits for the trip:
 

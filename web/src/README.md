@@ -65,7 +65,7 @@ After Unpublish a trip's files leave the site, and its page shows the load error
 
 A delete accepted from `TripAdminActions` (`onDeleted`) ends the wait and hides the owner text and the status line, and a call that was out can no longer show the trip; `TripAdminActions` shows its own line with a link to the homepage. Signing out in the gear, or showing the trip, unmounts the part that waits, and its timers stop.
 
-When `requestTrip` answers 410, a line that the trip was deleted and a link to the homepage (`DeletedTripNote`) replace `TripAdminActions` and everything around it, once an open question closes. The link takes focus when a button had it, or a question over one did.
+A 410 from `requestTrip` or to a Re-publish (`onGone`) ends the wait too. A line that the trip was deleted and a link to the homepage (`DeletedTripNote`) then replace `TripAdminActions` and everything around it, once an open question closes. The link takes focus when a button had it, or a question over one did.
 
 `App` passes the line that suggests a reload as `hint`, apart from the error. `TripLoadError` leaves it out after a delete and after a 410 (`onTripDeleted`), and shows it again when the owner signs out.
 
