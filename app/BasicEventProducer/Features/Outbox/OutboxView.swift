@@ -78,8 +78,12 @@ struct OutboxView: View {
                         Text("\(pendingCount) pending")
                             .font(.caption)
                             .foregroundStyle(.secondary)
+                            // The bar offers it no more room than a round button has.
+                            .fixedSize()
                     }
                 }
+                // The glass would make the text look like a button.
+                .sharedBackgroundVisibility(.hidden)
                 ToolbarItem(placement: .topBarTrailing) {
                     Button(action: { Task { await producer.flushPending() } }) {
                         if producer.isFlushing {

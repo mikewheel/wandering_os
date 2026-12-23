@@ -66,4 +66,33 @@ final class OutboxScreenTests: XCTestCase {
         await host.settle(10) { fixture.allEvents.isEmpty }
         XCTAssertEqual(fixture.allEvents.count, 0)
     }
+
+    // MARK: The count of waiting events
+
+    /// At the default text size and the two above it.
+    func testTheWholeCountIsShownAndDoesNotLookLikeAButton() async throws {
+        let session = UUID()   // one row, however many fixes it has
+        for count in [3, 999] {
+            for _ in fixture.allEvents.count..<count {
+                _ = store.insert(type: .locationStream, createdAt: Date(), text: nil, metadata: nil,
+                                 streamSessionId: session, trip: .active)
+            }
+            store.save()
+            try await host.show(OutboxView())
+            let text = "\(count) pending"
+            var item: UIBarButtonItem? { host.leadingBarItems.first { $0.title == text } }
+            var width: CGFloat { item?.customView?.bounds.width ?? 0 }
+
+            for size in [UIContentSizeCategory.large, .extraLarge, .extraExtraLarge] {
+                let font = UIFont.preferredFont(forTextStyle: .caption1,
+                                                compatibleWith: UITraitCollection(preferredContentSizeCategory: size))
+                let whole = (text as NSString).size(withAttributes: [.font: font]).width
+                host.setTextSize(size)
+                await host.settle(5) { abs(width - whole) < 1 }
+                XCTAssertEqual(width, whole, accuracy: 1, "\(text), \(size.rawValue)")
+            }
+            XCTAssertEqual(item?.hidesSharedBackground, true)
+            host.close()
+        }
+    }
 }
