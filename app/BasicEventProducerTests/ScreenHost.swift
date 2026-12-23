@@ -96,6 +96,9 @@ final class ScreenHost {
         return (0..<list.numberOfSections).map(list.numberOfItems(inSection:))
     }
 
+    /// Draws the screen at a text size of the phone's settings.
+    func setTextSize(_ size: UIContentSizeCategory) { window?.traitOverrides.preferredContentSizeCategory = size }
+
     // MARK: What the screen says
 
     /// The labels VoiceOver reads on screen, and whether each control can be
@@ -145,11 +148,9 @@ final class ScreenHost {
     /// navigation item keeps them. On iOS 26.5 SwiftUI's own are in the groups.
     private var barButtons: [UIBarButtonItem] {
         var buttons: [UIBarButtonItem] = []
-        for bar in views(UINavigationBar.self) {
-            for item in bar.items ?? [] {
-                buttons += item.rightBarButtonItems ?? []
-                for group in item.trailingItemGroups { buttons += group.barButtonItems }
-            }
+        for item in navigationItems {
+            buttons += item.rightBarButtonItems ?? []
+            for group in item.trailingItemGroups { buttons += group.barButtonItems }
         }
         return buttons
     }
@@ -157,6 +158,18 @@ final class ScreenHost {
     /// Whether the button at the end of the navigation bar is enabled, or nil
     /// when there is none.
     func isBarButtonEnabled(_ title: String) -> Bool? { barButtons.first { $0.title == title }?.isEnabled }
+
+    /// What stands at the start of the navigation bars.
+    var leadingBarItems: [UIBarButtonItem] {
+        var found: [UIBarButtonItem] = []
+        for item in navigationItems {
+            found += item.leftBarButtonItems ?? []
+            for group in item.leadingItemGroups { found += group.barButtonItems }
+        }
+        return found
+    }
+
+    private var navigationItems: [UINavigationItem] { views(UINavigationBar.self).flatMap { $0.items ?? [] } }
 
     /// Waits for the button at the end of the navigation bar to be enabled.
     @discardableResult
@@ -185,6 +198,25 @@ final class ScreenHost {
     func press(row: IndexPath) async throws {
         let list = try await form(withRow: row)
         list.delegate?.collectionView?(list, performPrimaryActionForItemAt: row)
+    }
+
+    /// Follows the link that makes up a row of a list.
+    func follow(row: IndexPath) async throws {
+        let list = try await form(withRow: row)
+        list.selectItem(at: row, animated: false, scrollPosition: [])
+        list.delegate?.collectionView?(list, didSelectItemAt: row)
+    }
+
+    /// Swipes a row to the left and presses a button that this uncovers.
+    func swipe(_ row: IndexPath, andPress title: String) async throws {
+        let list = try await form(withRow: row)
+        // UIKit's own, which asks SwiftUI for the buttons as a swipe begins.
+        let buttons = NSSelectorFromString("_trailingSwipeActionsConfigurationForIndexPath:")
+        XCTAssertTrue(list.collectionViewLayout.responds(to: buttons))
+        let swiped = list.collectionViewLayout.perform(buttons, with: row)?.takeUnretainedValue()
+        let actions = (swiped as? UISwipeActionsConfiguration)?.actions ?? []
+        let button = try XCTUnwrap(actions.first { $0.title == title }, "no button “\(title)”")
+        button.handler(button, list) { _ in }
     }
 
     /// How many menus the screen offers.

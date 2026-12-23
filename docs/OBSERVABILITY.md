@@ -232,7 +232,7 @@ aws lambda invoke --function-name "$FN" /dev/stdout
    | `Upload failed with HTTP <status> — will retry` | S3 answered the PUT with another status |
    | `Interrupted — will retry` | The app stopped while the event was sending, for example after a force quit, and the next launch marked the event failed. The next attempt sends it again, and a file upload that iOS kept going in the background turns it back to sending |
    | `Upload stopped — will retry` | iOS reported the upload cancelled while the event was sending, though the owner did not tap "Cancel upload". The next attempt starts the upload again from the first byte |
-   | `Upload cancelled` | The owner tapped "Cancel upload". Send uploads the file again |
+   | `Upload cancelled` | The owner tapped "Cancel upload". Send uploads the file again. A file of up to 4 MiB travels in the same request as its event, so the API may have accepted both before the cancel; `just trace <eventId>` shows whether it did |
    | A network error, such as `The Internet connection appears to be offline.` | The upload stopped on the phone's side and starts again after the backoff |
 
 2. Call `/v1/health` and read `dependencies`.

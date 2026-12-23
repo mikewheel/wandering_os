@@ -126,6 +126,8 @@ extension EventStore {
         if answer.deleted {
             event.deletedOnWebsite = true
             event.serverValues = nil
+            // Before the save: if the app stops in between, the event's screen asks again.
+            onDeletedOnWebsite?(event.id)
             save()
         } else {
             update(event) { $0.take(answer) }

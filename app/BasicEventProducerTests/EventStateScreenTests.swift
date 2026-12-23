@@ -96,6 +96,33 @@ final class EventStateScreenTests: XCTestCase {
         XCTAssertEqual(host.server.requests.count, 0)
     }
 
+    // MARK: A question opened from the Inbox
+
+    /// Its reply leaves the Inbox as the screen learns of the deletion.
+    func testAQuestionOpenedFromTheInboxStaysOpenWhenItsReplyLeaves() async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("inbox-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let inbox = InboxService(settings: fixture.settings, trips: fixture.trips, store: fixture.store,
+                                 producer: host.producer, defaults: fixture.defaults, file: file)
+        fixture.settings.consumeURLString = "https://example.test/v1/consume"
+        let question = fixture.attempted(.note, text: "@bot where to eat?")
+        inbox.ingest(Data("""
+        {"items":[{"eventId":"\(UUID().uuidString)","type":"bot_reply","createdAt":"2026-12-23T16:00:00.000Z",\
+        "text":"By the river","meta":{"replyTo":"\(question.wireID)"}}],"nextCursor":null}
+        """.utf8))
+        host.events.answers = [answer(question, text: nil, deleted: true)]
+        try await host.show(InboxView().environment(inbox))
+        let isListed = await host.says("By the river")
+        XCTAssertTrue(isListed)
+
+        try await host.follow(row: IndexPath(item: 0, section: 0))
+        await host.settle(10) { inbox.items.isEmpty }
+        XCTAssertEqual(inbox.items.count, 0)
+        await host.settle(2) { false }
+        let saysSo = await host.says("This event was deleted on the website")
+        XCTAssertTrue(saysSo, "the screen closed by itself")
+    }
+
     // MARK: The edit sheet over the event's screen
 
     /// Holds an answer back until it is opened.

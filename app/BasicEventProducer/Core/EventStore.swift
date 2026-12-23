@@ -20,6 +20,9 @@ final class EventStore {
         case fixed(UUID?)
     }
 
+    /// "Last error" of an event that was being sent when the app ended.
+    static let interruptedMessage = "Interrupted — will retry"
+
     let context: ModelContext
     @ObservationIgnored private let settings: AppSettings
     @ObservationIgnored let trips: TripManager
@@ -34,6 +37,9 @@ final class EventStore {
     /// Called with the id of each event removed from the phone, before its
     /// file goes. The app stops the event's upload here.
     @ObservationIgnored var onRemove: ((UUID) -> Void)?
+    /// Called with the id of an event once the app learns that the owner
+    /// deleted it on the website. The Inbox drops the replies to it here.
+    @ObservationIgnored var onDeletedOnWebsite: ((UUID) -> Void)?
 
     init(context: ModelContext, settings: AppSettings, trips: TripManager) {
         self.context = context
@@ -129,7 +135,7 @@ final class EventStore {
         guard !stuck.isEmpty else { return }
         for event in stuck {
             event.status = .failed
-            event.lastError = "Interrupted — will retry"
+            event.lastError = Self.interruptedMessage
         }
         showWaitingEdits()
         save()

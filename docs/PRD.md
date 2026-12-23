@@ -219,22 +219,25 @@ Client `eventId` = UUIDv4 (dedupe only). The produce λ stores it, `meta.targetE
    confirm). Deleting an **unsent** event destroys the only copy, so it sits
    behind a destructive confirmation.
 7. **Editing after posting**: the detail screen's edit sheet changes what the type allows (§3.2): the text of notes, locations, photos, videos, voice memos, trip names and trip summaries, and the time and place of notes, locations, photos, videos and voice memos. All of these but a location can also lose their place. The time picker works in the zone the event was captured in, within the trip's dates or up to now, and keeps the original seconds. The map picker refuses a spot inside a privacy zone without a decoy, or with one the server may not have yet, by the capture rule (§4.6 layer a), and accepts one inside a zone with a decoy, which the page then shows. Save sends one `event_edit` with only the changed fields, so a move carries no text; an event never sent changes in place and goes out with its new values. The phone shows an event as the server has it, with the edits still on their way on top. An edit the API refuses stays in the Outbox with its reason, and the event goes back to what the server has, as it does when the owner discards an edit. The detail screen asks `GET /v1/events/{eventId}` when it opens, so an edit made on the website shows there, and an event deleted on the website says so and can only be removed from the phone.
-8. **A trip deleted on another device** (§3.2): the Outbox asks
-   `GET /v1/trips/{tripId}` once per launch about each trip with events on
-   the phone, and the active trip is checked as in §4.7. A `410` marks the
-   trip deleted. Its events, unsent edits and deletions included, move into
-   one collapsed **"Trip deleted · N"** section whose rows read "Trip
-   deleted"; none of them is sent, an edit to one changes the phone only,
-   and "Clear sent" removes them all, sent or not, behind one confirm that
-   offers no "Delete everywhere".
+8. **A trip deleted on another device** (§3.2): when the Outbox or the
+   Inbox opens, it asks `GET /v1/trips/{tripId}` about each trip that its
+   events or replies name, until it has had one answer about the trip since
+   launch. The active trip is checked as in §4.7. A `410` marks the trip
+   deleted. Its events, unsent edits and deletions included, move into one
+   collapsed **"Trip deleted · N"** section whose rows read "Trip deleted";
+   none of them is sent, an edit to one changes the phone only, and "Clear
+   sent" removes them all, sent or not, behind one confirm that offers no
+   "Delete everywhere". The replies to its questions leave the Inbox
+   (§4.5).
 9. **Deleting a trip** (§3.2): the Outbox offers "Delete trip…" in the
    section menu of a trip that has ended; the menu of the trip under way says
    to end it first. The question names the trip and counts its events on the
    phone, those never sent, and those the server has not confirmed.
    Confirming queues one `trip_delete`, which goes out ahead of everything
    else that waits, and marks the trip deleted as in item 8. The trip's
-   events leave the phone, files included, once the server accepts the
-   `trip_delete`; one saved into the trip after the confirmation stays. A
+   events leave the phone, files included, and the replies to its questions
+   leave the Inbox, once the server accepts the `trip_delete`; an event saved
+   into the trip after the confirmation stays. A
    refusal brings the trip back as it was, and so does discarding the
    `trip_delete` while the server cannot have it. After an attempt that may
    have arrived it cannot be discarded, because a deleted trip has no undo.
@@ -276,16 +279,18 @@ Replace the fixed 2 s timer — at 2 s the cellular radio never sleeps, and radi
 
 ### 4.4 Upload robustness
 1. **Compression default ON** (D-1), as the Media quality setting `Optimized / Original`. Optimized: photos become a long-edge 2048 px JPEG q≈0.8 (~1–2 MB); videos become a 1280×720 H.264 + AAC MP4 (`AVAssetExportPreset1280x720`, up to ~56 MB a minute) whose only metadata is the frame at 0.5 s as an iTunes `covr` cover-art item, the form the publisher's media cleaner reads as a poster. Original: photos at full resolution up to 50 MB, videos as recorded up to 250 MB (§3.1). Library picks keep their originals in Photos; captures made in the app are not saved there. Clips run up to 60 s (the camera stops; a longer library pick is refused), and voice notes stop at 30 min (~14 MB).
-2. Exponential backoff + jitter per event; `URLSession` background configuration for attachment sends.
+2. Exponential backoff + jitter per event; `URLSession` background configuration for attachment sends. An automatic pass over the unsent events ends at the first request without an answer or with an error that is neither a refusal of the event (400, 413, 415, 422) nor a server error (5xx), such as a refused token, and at the second server error in a row. The whole queue then waits, longer after each pass that ends this way, until an event is sent. A single server error leaves only its own request waiting, so one that the server fails each time holds back no other. Edits and deletions go out in batches, and one that has failed three times goes alone, so it holds back no batch either. They go before the captures. After a server error on one of them the others go last, so a server that fails them all still gets the captures.
 3. Wi-Fi-only toggle for attachments > 2 MB. An upload that began on Wi-Fi waits on cellular (`allowsExpensiveNetworkAccess = false`); once the file is uploaded, its event goes out on any network. The flag is set when the upload starts, so after the toggle is turned off a waiting upload goes out on cellular through "Cancel upload" and Send.
 4. Drain oldest-first within a trip (writer's fast path benefits; not required).
-5. **Screens don't wait for uploads:** a capture screen saves the event, hands it to `EventProducer.submit` and closes. The send runs in a task of its own under `beginBackgroundTask`, so it can finish after the user leaves the app. An attachment of up to 4 MiB sent offline waits in the background `URLSession`, shown as "Sending…", until the network returns; removing the event or deleting its trip cancels it. A larger file first needs a link from `/v1/uploads`, so offline its event shows as failed with the network error and goes out when the network returns.
-6. **Files over 4 MiB go by reference** (§3.1, §5.4a), decided by the file's size on disk: the app asks `/v1/uploads` for a link, a second background session (`dev.mbw.BasicEventProducer.attachment-files`) PUTs the file from disk, and the event then posts with `attachment.uploadKey` and no file part. The upload continues while the app is suspended or ended by iOS, which wakes the app to post the event; a force quit cancels it and the next launch starts over. The Outbox and the detail screen show "Uploading 42% of 86 MB", and the detail screen has "Cancel upload". S3's 403, most often for an expired link, gets a new link, produce's `409 upload_missing` uploads the file again, and 400/413/415/422 are final. These events come last in a pass, so a long upload never delays notes and photos.
+5. **Screens don't wait for uploads:** a capture screen saves the event, hands it to `EventProducer.submit` and closes. The send runs in a task of its own under `beginBackgroundTask`, so it can finish after the user leaves the app. An attachment of up to 4 MiB sent offline waits in the background `URLSession`, shown as "Sending…", until the network returns; "Cancel upload" on the detail screen, removing the event and deleting its trip each cancel it. After "Cancel upload" the event stays in the Outbox and waits for Send. A larger file first needs a link from `/v1/uploads`, so offline its event shows as failed with the network error and goes out when the network returns.
+6. **Files over 4 MiB go by reference** (§3.1, §5.4a), decided by the file's size on disk: the app asks `/v1/uploads` for a link, a second background session (`dev.mbw.BasicEventProducer.attachment-files`) PUTs the file from disk, and the event then posts with `attachment.uploadKey` and no file part. The upload continues while the app is suspended or ended by iOS, which wakes the app to post the event; a force quit cancels it and the next launch starts over. The Outbox and the detail screen show "Uploading 42% of 86 MB", and the detail screen has "Cancel upload". S3's 403, most often for an expired link, gets a new link, produce's `409 upload_missing` uploads the file again, and 400/413/415/422 are final. These events come after the other captures in a pass, so a long upload never delays notes and photos.
 
 ### 4.5 Inbox
 Poll `GET /v1/consume?cursor=<ulid>` on foreground, after each successful send, and every 2 min while a trip is active. Render `bot_reply` as chat-style cards (question excerpt above reply); tap opens the source event; unread badge; persist cursor.
 
 Per-item read state: every inbox item carries a nullable `readAt` (optional on decode, so pre-`readAt` `inbox.json` archives keep loading). Items sit in a **New** section and stay there while the tab is open — nothing vanishes mid-read; leaving the tab (switching tabs or fully backgrounding the app — transient interruptions like Control Center or a call banner don't count) stamps everything visible as read, and on the next visit those render in a collapsed **Earlier** section (newest first, expansion per-visit). The unread badge is the count of `readAt == nil` items (the legacy single counter migrates once, preserving the badge count). Swipe actions: **Archive** stamps an item read immediately (drops to Earlier); **Delete** removes it from the phone only — bot replies remain archived server-side.
+
+**Deleted trips and questions:** a reply leaves the Inbox once the server has accepted this phone's deletion of its trip or of its question (§3.2), and once the app learns that either was deleted elsewhere: the trip from a `410`, the question from `GET /v1/events/{eventId}` when its screen opens (§4.1). While the deletion waits in the Outbox, or after a refusal, it stays. The app stores the `tripId` each reply carries, so it knows which ones leave with a trip. The server hands out no reply about something deleted (§5.6), but one can be on its way while the deletion is accepted. The app remembers the last 500 events it knows to be deleted and leaves such a reply out.
 
 ### 4.6 Privacy zones (home **and lodging**)
 Model: `{id, name, center{lat,lon}, radiusM (default 400), kind: home|lodging, polygon?, maskTo?}`, where `polygon` is a `[lon,lat]` ring that replaces the circle and `maskTo` `{lat, lon, name?}` is a public decoy point. Zones are **permanent scrub filters** — a hotel stays sensitive after checkout (the fixes walking to it on night one exist even though capture was suppressed during the stay).

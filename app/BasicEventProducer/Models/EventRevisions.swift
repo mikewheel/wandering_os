@@ -56,6 +56,12 @@ extension Event {
     /// arrived, for example when the reply was lost.
     var mayHaveReachedServer: Bool { status != .pending || lastAttemptAt != nil }
 
+    /// The event that an `event_delete` removes. Nil for every other type.
+    var deletedEventID: UUID? {
+        guard type == .eventDelete, case .string(let id)? = metadata["targetEventId"] else { return nil }
+        return UUID(uuidString: id)
+    }
+
     /// Replace the text, along with the metadata derived from it.
     func applyText(_ newText: String) {
         text = newText.isEmpty ? nil : newText

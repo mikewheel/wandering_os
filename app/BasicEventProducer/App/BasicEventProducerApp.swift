@@ -51,7 +51,7 @@ struct BasicEventProducerApp: App {
             Task { await zones?.sync() }
             Task { await tripState?.checkTrackedTrip() }
         }
-        let inbox = InboxService(settings: settings, trips: trips)
+        let inbox = InboxService(settings: settings, trips: trips, store: store, producer: producer)
         producer.onDelivered = { [weak inbox] in
             inbox?.pollSoon()
         }
