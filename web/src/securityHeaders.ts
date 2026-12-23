@@ -29,11 +29,10 @@ const DIRECTIVES: Readonly<Record<string, readonly string[]>> = {
     'https://tile.openstreetmap.org',
   ],
   'media-src': ["'self'"],
-  // MapLibre 6 starts its workers from a file on the site. MapLibre 5 starts
-  // them from a blob: URL, so blob: stays while the site may still serve a
-  // MapLibre 5 build. Safari before 15.5 reads child-src for workers.
-  'worker-src': ["'self'", 'blob:'],
-  'child-src': ["'self'", 'blob:'],
+  // MapLibre starts its workers from a file on the site. Safari before 15.5
+  // reads child-src for workers.
+  'worker-src': ["'self'"],
+  'child-src': ["'self'"],
   'object-src': ["'none'"],
   'base-uri': ["'self'"],
   'form-action': ["'self'"],
