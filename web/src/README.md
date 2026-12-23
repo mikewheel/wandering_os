@@ -138,7 +138,8 @@ What the shell does:
 | A request in flight | While `busy` disables the focused control, focus waits on the panel, then returns to the control |
 | Placement | A child of `<body>`, through a portal. Submit and touch events stop at the backdrop, so a form or a swipe area around the component that renders the dialog does not see them. |
 | Page behind | Does not scroll while any dialog is open (`overflow: hidden` on `<html>`). A scrollbar that takes up width keeps its space, so the page does not shift sideways. `overscroll-behavior: none` on `<html>` stops the bounce that WebKit allows on a pinch-zoomed page, so a pull at the top cannot reach the Blog tab's pull-to-refresh. The first dialog to open sets these, and the last to close puts back the page's own values. |
-| Size | The backdrop covers the visual viewport, which the phone keyboard and pinch zoom make smaller than the window. Its size is capped at the window's, so it shrinks as soon as the window does. The panel is at most that height less 2 rem and scrolls inside, so its buttons stay above the keyboard. Buttons are at least 44 px high below 900 px and on touch screens of any width. |
+| Size | The backdrop covers the visual viewport, which the phone keyboard and pinch zoom make smaller than the window. Its size is capped at the window's, so it shrinks as soon as the window does. The panel is at most that height less 2 rem and scrolls inside, so its buttons stay above the keyboard. The Blog tab's tab bar floats over the end of the web view, and the panel ends above it: the bar's height is the visual viewport's less the root's `clientHeight`. Buttons are at least 44 px high below 900 px and on touch screens of any width. |
+| Keyboard over a field | When the viewport gets shorter, the field in use scrolls back into view. A pinch zoom scrolls nothing. |
 
 To add a dialog:
 
