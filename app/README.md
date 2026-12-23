@@ -188,7 +188,7 @@ moved or deleted, unless their trip is marked deleted.
 | Answer | On the phone |
 | --- | --- |
 | 200 | Its text, time and place become the server's values, with the edits still on their way on top. A value that is the same on the wire stays as the phone has it: a time to the millisecond, a place to 6 decimals |
-| 200 with `deleted: true` | The event is marked for good. Its row and its screen say that it was deleted on the website, it takes no more edits, and Delete removes the copy on the phone without sending anything |
+| 200 with `deleted: true` | The event is marked for good, and its row and its screen say that it was deleted on the website. It takes no more edits and stays as it is when a waiting edit of it is discarded. Delete removes the copy on the phone without sending anything |
 | 410 | The event's trip is [marked deleted](#a-trip-marked-deleted), as after a 410 about the trip |
 | 404 or 409 | Nothing. The server has not stored the event yet |
 | Any other answer, one without the event's time, or no network | Nothing. The screen says that it could not check for changes |

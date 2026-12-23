@@ -86,18 +86,52 @@ final class OutboxDeleteConfirmationTests: XCTestCase {
         }
     }
 
-    func testAQueuedChangeIsDiscarded() {
-        let edit = OutboxDeleteConfirmation(events: [event(.failed, type: .eventEdit)])
-        let deletion = OutboxDeleteConfirmation(events: [event(.failed, type: .eventDelete)])
-        for confirm in [edit, deletion] {
+    @MainActor
+    func testAQueuedChangeIsDiscarded() throws {
+        let fixture = try StoreFixture()
+        let note = fixture.attempted(.note, text: "Lunch"), gone = fixture.attempted(.note, text: "Dinner")
+        let edit = try XCTUnwrap(fixture.store.edit(note, text: "Noodles"))
+        let editOfGone = try XCTUnwrap(fixture.store.edit(gone, text: "Late dinner"))
+        let deletion = try XCTUnwrap(fixture.store.deleteEverywhere([gone]).first)
+        let onPageOnly = "If the server does not have it yet, the event stays as it was on the published page."
+        for (change, message) in [
+            (edit, "If the server does not have this change yet, this phone and the published page will show the event without it."),
+            (deletion, onPageOnly),
+            (editOfGone, onPageOnly),
+        ] {
+            let confirm = OutboxDeleteConfirmation(events: [change])
             XCTAssertFalse(confirm.offersDeleteEverywhere)
             XCTAssertEqual(confirm.title, "Discard this change?")
             XCTAssertEqual(confirm.removeLabel, "Discard change")
+            XCTAssertEqual(confirm.message, message)
         }
-        XCTAssertEqual(edit.message,
-                       "This phone will show the event without this change. If the server does not have it yet, the event stays as it was on the published page too.")
-        XCTAssertEqual(deletion.message,
-                       "If the server does not have it yet, the event stays as it was on the published page.")
+    }
+
+    /// The server cannot say what the event was before an edit, so the phone
+    /// has nothing to go back to. A refused edit is off the event already.
+    @MainActor
+    func testADiscardedEditOfAnEventDeletedOnTheWebsiteLeavesTheCopyAsItIs() throws {
+        for isRefused in [false, true] {
+            let fixture = try StoreFixture()
+            let note = fixture.attempted(.note, text: "Lunch")
+            let edit = try XCTUnwrap(fixture.store.edit(note, text: "Noodles"))
+            if isRefused {
+                edit.isRejected = true
+                fixture.store.showServerValues(of: [note.id])
+            }
+            note.deletedOnWebsite = true
+            let shown = note.text
+
+            let confirm = OutboxDeleteConfirmation(events: [edit])
+            XCTAssertEqual(confirm.title, "Discard this change?")
+            XCTAssertEqual(confirm.removeLabel, "Discard change")
+            XCTAssertEqual(confirm.message,
+                           "The event was deleted on the website. The copy on this phone stays as it is.")
+
+            fixture.store.delete(edit)
+            XCTAssertEqual(note.text, shown)
+            XCTAssertEqual(shown, isRefused ? "Lunch" : "Noodles")
+        }
     }
 
     /// Nothing is left of it anywhere but here, so the question offers the one

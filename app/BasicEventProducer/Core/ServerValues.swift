@@ -94,6 +94,14 @@ struct EventEdit {
 }
 
 extension Event {
+    /// The event that this `event_edit` changes, if it is on this phone.
+    var editedEvent: Event? {
+        guard let id = EventEdit(self)?.targetID else { return nil }
+        var target = FetchDescriptor<Event>(predicate: #Predicate { $0.id == id })
+        target.fetchLimit = 1
+        return (try? modelContext?.fetch(target))?.first
+    }
+
     /// Nil when the server has the event's own values, as far as this phone
     /// knows.
     var serverValues: ServerValues? {

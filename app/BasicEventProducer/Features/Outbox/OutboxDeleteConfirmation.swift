@@ -15,9 +15,11 @@ struct OutboxDeleteConfirmation: Equatable {
         case capture
         /// A trip's start or end, which the server does not delete.
         case tripMarker
-        /// A queued edit. The event on this phone shows it.
+        /// A queued edit of an event on this phone.
         case edit
-        /// A queued deletion. The event has left this phone.
+        /// A queued edit of an event on this phone that was deleted on the website.
+        case editOfDeletedEvent
+        /// A queued deletion, or an edit of an event that has left this phone.
         case deletion
         /// Any event of a trip the server has deleted.
         case deletedTrip
@@ -50,6 +52,7 @@ struct OutboxDeleteConfirmation: Equatable {
     init(events: [Event], tripMark: TripDeletedMark? = nil) {
         let sent = events.filter { $0.status == .sent }.count
         let neverSent = events.filter { !$0.mayHaveReachedServer }.count
+        let edited = events.compactMap(\.editedEvent)
         let subject: Subject = if tripMark == .confirmed {
             .deletedTrip
         } else if events.contains(where: { $0.type == .tripDelete }) {
@@ -57,7 +60,7 @@ struct OutboxDeleteConfirmation: Equatable {
         } else if !events.isEmpty, events.allSatisfy(\.deletedOnWebsite) {
             .deletedOnWebsite
         } else if !events.isEmpty, events.allSatisfy(\.type.isRevision) {
-            events.contains(where: { $0.type == .eventEdit }) ? .edit : .deletion
+            edited.isEmpty ? .deletion : edited.allSatisfy(\.deletedOnWebsite) ? .editOfDeletedEvent : .edit
         } else if events.allSatisfy(\.type.canDelete) {
             .capture
         } else {
@@ -69,7 +72,7 @@ struct OutboxDeleteConfirmation: Equatable {
     }
 
     var totalCount: Int { neverSentCount + unconfirmedCount + sentCount }
-    private var isChange: Bool { subject == .edit || subject == .deletion }
+    private var isChange: Bool { [.edit, .editOfDeletedEvent, .deletion].contains(subject) }
     private var atRiskCount: Int { neverSentCount + unconfirmedCount }
 
     /// Whether to offer deleting everywhere beside removing from this phone.
@@ -108,7 +111,10 @@ struct OutboxDeleteConfirmation: Equatable {
             return "The server may have it already, and a deleted trip cannot come back. It stays in the Outbox until the server answers."
         }
         if subject == .edit {
-            return "This phone will show the event without this change. If the server does not have it yet, the event stays as it was on the published page too."
+            return "If the server does not have this change yet, this phone and the published page will show the event without it."
+        }
+        if subject == .editOfDeletedEvent {
+            return "The event was deleted on the website. The copy on this phone stays as it is."
         }
         if subject == .deletion {
             return "If the server does not have it yet, the event stays as it was on the published page."
