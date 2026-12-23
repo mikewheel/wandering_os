@@ -14,7 +14,10 @@ final class ScreenHost {
     let engine: LocationStreamEngine
     let zones: PrivacyZoneStore
     let tripState: TripStateService
+    let eventState: EventStateService
     let server: Server
+    /// Says what the server has for the events whose screens open.
+    let events = FakeEventServer()
     private var window: UIWindow?
 
     /// Accepts every event while the phone is online.
@@ -47,6 +50,7 @@ final class ScreenHost {
                                           zones: zones)
         tripState = TripStateService(trips: fixture.trips, client: NoTripStates(), tracking: engine,
                                      producer: producer, defaults: fixture.defaults)
+        eventState = EventStateService(store: fixture.store, client: events, tripState: tripState)
         self.fixture = fixture
         self.server = server
         self.zones = zones
@@ -68,6 +72,7 @@ final class ScreenHost {
             .environment(engine)
             .environment(zones)
             .environment(tripState)
+            .environment(eventState)
             .modelContainer(fixture.store.context.container))
         window.makeKeyAndVisible()
         self.window = window

@@ -457,7 +457,7 @@ final class FakeTripServer: TripStateFetching {
 /// Location tracking that hands its buffered fixes to the producer when it
 /// stops, as `LocationStreamEngine` does.
 @MainActor
-private final class FakeTripTracking: TripTracking {
+final class FakeTripTracking: TripTracking {
     var isStreaming = false
     var isHoldingPosition = false
     /// Fixes saved and waiting for the next batch.

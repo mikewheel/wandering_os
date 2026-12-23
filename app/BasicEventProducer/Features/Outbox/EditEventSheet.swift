@@ -153,11 +153,14 @@ struct EditEventSheet: View {
     private var tripMark: TripDeletedMark? { trips.deletedMark(for: event) }
 
     private var outcome: String {
-        Self.outcome(mayHaveReachedServer: event.mayHaveReachedServer, tripMark: tripMark)
+        Self.outcome(mayHaveReachedServer: event.mayHaveReachedServer, tripMark: tripMark,
+                     deletedOnWebsite: event.deletedOnWebsite)
     }
 
-    /// Where a saved change goes.
-    static func outcome(mayHaveReachedServer: Bool, tripMark: TripDeletedMark?) -> String {
+    /// Where a saved change goes, or why the event takes none.
+    static func outcome(mayHaveReachedServer: Bool, tripMark: TripDeletedMark?,
+                        deletedOnWebsite: Bool = false) -> String {
+        if deletedOnWebsite { return "This event was deleted on the website, so it can't be edited." }
         switch tripMark {
         case .confirmed:
             return "This event's trip was deleted, so the change stays on this phone."

@@ -33,6 +33,17 @@ struct ServerValues: Codable, Equatable {
         if let place = edit.changes.place { fix.take(PlaceEdit.metadata([:], movedTo: place), editedAt: edit.madeAt) }
     }
 
+    /// Takes the server's answer. A value that is the same on the wire stays as
+    /// the phone has it, with the digits of its time and the readings of its
+    /// fix, and so does a place the server cannot tell.
+    mutating func take(_ answer: OwnerEvent) {
+        if answer.text ?? "" != text.value ?? "" { text.value = answer.text }
+        if Formatters.iso(answer.createdAt) != Formatters.iso(createdAt.value) { createdAt.value = answer.createdAt }
+        if let place = answer.place, place.snapped != EventChanges.Place(metadata: fix.value).snapped {
+            fix.value = PlaceEdit.metadata([:], movedTo: place)
+        }
+    }
+
     /// The event's text, time and metadata with these values in them, as far
     /// as its type lets an edit change them. A time that is the same on the
     /// wire stays as the event has it.
@@ -91,13 +102,28 @@ extension Event {
     }
 }
 
-/// None of these saves: the caller saves the change of an event together with
-/// the change of the edit that caused it, so a relaunch finds both or neither.
 extension EventStore {
-    /// The server has accepted these edits. An event has no stored values here
-    /// when its only edit was discarded on its way.
+    /// What the server has for the event now. The edits still on their way go
+    /// on top. A deleted event keeps the text, time and place it shows.
+    func serverAnswered(_ answer: OwnerEvent, about event: Event) {
+        if answer.deleted {
+            event.deletedOnWebsite = true
+            event.serverValues = nil
+        } else {
+            var values = event.serverValues ?? ServerValues(event)
+            values.take(answer)
+            event.serverValues = values
+            showServerValues(of: [event.id])
+        }
+        save()
+    }
+
+    /// The server has accepted these edits. The caller saves this together with
+    /// the edits' own change, so a relaunch finds both or neither. An event has
+    /// no stored values here when its only edit was discarded on its way.
     func serverAccepted(_ edits: [EventEdit]) {
         for edit in edits {
+            acceptedEdits[edit.targetID, default: 0] += 1
             guard let event = event(withId: edit.targetID), serverMayHave(event) else { continue }
             var values = event.serverValues ?? ServerValues(event)
             values.take(edit)
@@ -108,7 +134,7 @@ extension EventStore {
 
     /// Shows each of these events as the server has it, with the edits still
     /// on their way on top. An event the server no longer has keeps what it
-    /// shows, because this phone holds the only copy.
+    /// shows, because this phone holds the only copy. The caller saves.
     func showServerValues(of eventIDs: Set<UUID>) {
         guard !eventIDs.isEmpty else { return }
         let unsent = unsentEdits()

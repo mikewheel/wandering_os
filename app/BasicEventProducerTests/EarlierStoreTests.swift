@@ -2,8 +2,8 @@ import SwiftData
 import XCTest
 @testable import BasicEventProducer
 
-/// A store saved by a build from before events kept what the server has opens,
-/// with every event as it was.
+/// A store saved by a build from before events kept what the server has, or
+/// that it deleted them, opens with every event as it was.
 @MainActor
 final class EarlierStoreTests: XCTestCase {
     /// `Event` as those builds stored it. SwiftData names the entity after the
@@ -78,6 +78,7 @@ final class EarlierStoreTests: XCTestCase {
         XCTAssertEqual(events[0].createdAt, taken)
         XCTAssertEqual(events[0].metadata, ["characterCount": 7, "latitude": 35.5])
         XCTAssertNil(events[0].serverValues)
+        XCTAssertFalse(events[0].deletedOnWebsite)
         XCTAssertTrue(events[1].isRejected)
         XCTAssertEqual(EventEdit(events[1])?.targetID, note)
     }

@@ -100,6 +100,26 @@ final class OutboxDeleteConfirmationTests: XCTestCase {
                        "If the server does not have it yet, the event stays as it was on the published page.")
     }
 
+    /// Nothing is left of it anywhere but here, so the question offers the one
+    /// choice and says why.
+    func testAnEventDeletedOnTheWebsiteLeavesOneChoice() {
+        let gone = [event(.sent), event(.sent)]
+        gone.forEach { $0.deletedOnWebsite = true }
+        let one = OutboxDeleteConfirmation(events: [gone[0]]), both = OutboxDeleteConfirmation(events: gone)
+        XCTAssertEqual(one.message,
+                       "This event was deleted on the website, so only the copy on this phone is left to remove.")
+        XCTAssertEqual(both.message,
+                       "These events were deleted on the website, so only the copies on this phone are left to remove.")
+        for confirm in [one, both] {
+            XCTAssertFalse(confirm.offersDeleteEverywhere)
+            XCTAssertTrue(confirm.offersRemoval)
+            XCTAssertEqual(confirm.removeLabel, "Remove from this phone")
+        }
+        XCTAssertTrue(OutboxDeleteConfirmation(events: gone + [event(.sent)]).offersDeleteEverywhere,
+                      "the server still has one of them")
+        XCTAssertEqual(OutboxDeleteConfirmation(events: gone, tripMark: .confirmed).subject, .deletedTrip)
+    }
+
     // MARK: The deletion of a trip
 
     private func tripDeletion(_ status: EventStatus, attempted: Bool = true, refused: Bool = false) -> OutboxDeleteConfirmation {

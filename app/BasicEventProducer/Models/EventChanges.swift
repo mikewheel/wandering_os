@@ -46,8 +46,9 @@ struct EventChanges: Equatable {
     /// Whether the event's type allows every field, a trip keeps a name, a
     /// new time lies in `timeRange` (`EventTimeEdit.allowedRange`), and a new
     /// place lies where a capture would keep its coordinates
-    /// (`PlaceEdit.zoneEffect`).
+    /// (`PlaceEdit.zoneEffect`). An event deleted on the website takes no edit.
     func isAllowed(for event: Event, timeRange: ClosedRange<Date>, zones: ZoneFilter) -> Bool {
+        if event.deletedOnWebsite { return false }
         if let text, !event.type.canEditText || (event.type == .tripStart && text.isEmpty) { return false }
         if createdAt != nil || place != nil, !event.type.canMove { return false }
         if case .nowhere? = place, !event.type.canClearPlace { return false }
@@ -93,10 +94,18 @@ extension EventChanges {
     }
 }
 
-extension Event {
-    /// The event's own place, from the coordinates in its metadata.
-    var place: EventChanges.Place {
-        guard let latitude, let longitude else { return .nowhere }
-        return .at(latitude: latitude, longitude: longitude)
+extension EventChanges.Place {
+    /// An event's own place, from the coordinates in its metadata.
+    init(metadata: [String: JSONValue]) {
+        guard let latitude = metadata["latitude"]?.doubleValue, let longitude = metadata["longitude"]?.doubleValue else {
+            self = .nowhere
+            return
+        }
+        self = .at(latitude: latitude, longitude: longitude)
     }
+}
+
+extension Event {
+    /// The event's own place.
+    var place: EventChanges.Place { EventChanges.Place(metadata: metadata) }
 }

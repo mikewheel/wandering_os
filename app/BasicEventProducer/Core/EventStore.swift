@@ -23,6 +23,10 @@ final class EventStore {
     let context: ModelContext
     @ObservationIgnored private let settings: AppSettings
     @ObservationIgnored let trips: TripManager
+    /// How many edits of each event the server has accepted since launch. An
+    /// answer about the event that was asked for before one of them can be from
+    /// before that edit.
+    var acceptedEdits: [UUID: Int] = [:]
     /// Called with the id of each event removed from the phone, before its
     /// file goes. The app stops the event's upload here.
     @ObservationIgnored var onRemove: ((UUID) -> Void)?
@@ -165,11 +169,12 @@ final class EventStore {
     // MARK: Edits and deletions after capture
 
     /// Whether a change to the event goes to the server as well: the server
-    /// may have the event, and its trip still exists there. A change made while
-    /// the trip's deletion waits is queued and stays here with the trip, so
-    /// that it can go out if the trip comes back.
+    /// may have the event, and neither the event nor its trip was deleted
+    /// there. A change made while the trip's deletion waits is queued and stays
+    /// here with the trip, so that it can go out if the trip comes back.
     func serverMayHave(_ event: Event) -> Bool {
-        event.mayHaveReachedServer && !(event.tripId.map(trips.confirmedDeletions.contains) ?? false)
+        event.mayHaveReachedServer && !event.deletedOnWebsite
+            && !(event.tripId.map(trips.confirmedDeletions.contains) ?? false)
     }
 
     /// Change an event's text, and the trip's name when the event is its

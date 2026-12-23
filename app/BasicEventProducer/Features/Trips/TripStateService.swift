@@ -94,10 +94,11 @@ final class TripStateService {
         }
     }
 
-    /// Marks the trip deleted and stops sending its events. If it is still
-    /// the active trip, it ends and tracking stops; a trip that ended on this
-    /// phone while the answer was on its way is only marked.
-    private func tripDeleted(_ tripId: UUID) {
+    /// Marks the trip deleted and stops sending its events, as an answer about
+    /// one of its events does too (`EventStateService`). If it is still the
+    /// active trip, it ends and tracking stops; a trip that ended on this phone
+    /// while the answer was on its way is only marked.
+    func tripDeleted(_ tripId: UUID) {
         let ended = trips.markDeleted(tripId, at: now())
         producer.stopSending(tripID: tripId)
         guard let ended else { return }

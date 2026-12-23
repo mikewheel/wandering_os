@@ -5,11 +5,11 @@ import Foundation
 /// An event can be removed from this phone, or deleted everywhere: from the
 /// phone, the published page and the AI tools. An event that was never sent
 /// exists only here, so it has one choice. A stream session can mix sent and
-/// unsent fixes, so the wording names the split. The events of a deleted trip
-/// can only be removed from this phone. While the trip's deletion waits they
-/// keep both choices, because the trip can come back. The deletion of a trip can
-/// be discarded until the server may have it, and after that the dialog only
-/// says why not.
+/// unsent fixes, so the wording names the split. An event deleted on the website
+/// can only be removed from this phone, and so can the events of a deleted trip.
+/// While the trip's deletion waits they keep both choices, because the trip can
+/// come back. The deletion of a trip can be discarded until the server may have
+/// it, and after that the dialog only says why not.
 struct OutboxDeleteConfirmation: Equatable {
     enum Subject: Equatable {
         case capture
@@ -21,6 +21,8 @@ struct OutboxDeleteConfirmation: Equatable {
         case deletion
         /// Any event of a trip the server has deleted.
         case deletedTrip
+        /// Events that were deleted on the website.
+        case deletedOnWebsite
         /// The deletion of a trip, which the server does not have.
         case tripDeletion
         /// The deletion of a trip, which the server may have.
@@ -52,6 +54,8 @@ struct OutboxDeleteConfirmation: Equatable {
             .deletedTrip
         } else if events.contains(where: { $0.type == .tripDelete }) {
             events.allSatisfy(\.canBeRemoved) ? .tripDeletion : .unansweredTripDeletion
+        } else if !events.isEmpty, events.allSatisfy(\.deletedOnWebsite) {
+            .deletedOnWebsite
         } else if !events.isEmpty, events.allSatisfy(\.type.isRevision) {
             events.contains(where: { $0.type == .eventEdit }) ? .edit : .deletion
         } else if events.allSatisfy(\.type.canDelete) {
@@ -108,6 +112,11 @@ struct OutboxDeleteConfirmation: Equatable {
         }
         if subject == .deletion {
             return "If the server does not have it yet, the event stays as it was on the published page."
+        }
+        if subject == .deletedOnWebsite {
+            return totalCount == 1
+                ? "This event was deleted on the website, so only the copy on this phone is left to remove."
+                : "These events were deleted on the website, so only the copies on this phone are left to remove."
         }
         if neverSentCount == totalCount {
             return totalCount == 1

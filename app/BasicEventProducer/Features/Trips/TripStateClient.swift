@@ -75,7 +75,7 @@ final class TripStateClient: TripStateFetching {
         case 200..<300:
             // An answer about another trip, or from something other than the
             // API (the mock server answers every GET with a list), says nothing.
-            guard let trip = try? Self.decoder.decode(OwnerTrip.self, from: data),
+            guard let trip = try? Formatters.apiDecoder.decode(OwnerTrip.self, from: data),
                   trip.tripId == tripId.uuidString.lowercased() else { throw TripStateError.badResponse }
             return .found(trip)
         case 404:
@@ -87,19 +87,4 @@ final class TripStateClient: TripStateFetching {
             throw TripStateError.http(http.statusCode, try? JSONDecoder().decode(Refusal.self, from: data).error)
         }
     }
-
-    /// Reads the API's timestamps, which carry milliseconds, and the same
-    /// form without them.
-    private static let decoder: JSONDecoder = {
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .custom { decoder in
-            let container = try decoder.singleValueContainer()
-            let text = try container.decode(String.self)
-            guard let date = Formatters.iso8601.date(from: text) ?? ISO8601DateFormatter().date(from: text) else {
-                throw DecodingError.dataCorruptedError(in: container, debugDescription: "not an ISO 8601 time: \(text)")
-            }
-            return date
-        }
-        return decoder
-    }()
 }

@@ -46,7 +46,7 @@ resends what is due, syncs privacy zones, polls for replies and asks the server 
 | `Features/Location` | Single fixes, continuous tracking (`LocationStreamEngine`), tracking profiles, the "Include Location" option on other captures |
 | `Features/Trips` | Start, pause, resume and end (`TripLifecycle`), "I'm staying here", the server's answer on whether a trip was released or deleted (`TripStateService`, `TripStateClient`), and the trip that was under way when a capture screen opened (`OpenedTrip`) |
 | `Features/PrivacyZones` | Zone map, zone editor, server sync (`PrivacyZoneStore`, and the merge in `ZoneSync`) |
-| `Features/Outbox`, `Inbox`, `Blog`, `Settings` | The remaining tabs |
+| `Features/Outbox`, `Inbox`, `Blog`, `Settings` | The remaining tabs. `Outbox` holds the event's screen, the edit sheet and the server's answer on what became of an event (`EventStateService`, `EventStateClient`) |
 
 [Info.plist](Info.plist) holds the permission prompts and the two background modes, `location` and `bluetooth-central`.
 
@@ -143,8 +143,8 @@ The edit sheet ([EditEventSheet.swift](BasicEventProducer/Features/Outbox/EditEv
 
 - An edit carries only the fields that changed. One that changes only the time or the place has no `text`, which the server reads as
   unchanged.
-- The event can change while the sheet is open, for example when the server refuses an edit that was on its way. An untouched field then takes
-  the event's new value, a touched one keeps what you entered, and Save sends only the fields you changed
+- The event can change while the sheet is open, when the server's answer about it arrives or the server refuses an edit that was on its way.
+  An untouched field then takes the event's new value, a touched one keeps what you entered, and Save sends only the fields you changed
   ([EventDraft.swift](BasicEventProducer/Core/EventDraft.swift)).
 - A new place replaces `latitude` and `longitude` in the event's `meta`, and removes the accuracy, altitude, speed, course and time of the fix
   the event was captured with.
@@ -177,6 +177,22 @@ an edit is unsent the event stores the server's values beside its own, and
   it alone was.
 - An event whose upload is unconfirmed goes out again with the server's values, and its edits follow as events of their own.
 - An event never sent, and one of a trip the server has deleted, changes on the phone only and stores no second set of values.
+
+### An event edited or deleted on the website
+
+[EventStateService.swift](BasicEventProducer/Features/Outbox/EventStateService.swift) asks `GET …/v1/events/<eventId>` when an event's screen
+opens, and again when the server accepts an edit of the event while the screen is open. It asks about sent events whose type can be edited,
+moved or deleted, unless their trip is marked deleted.
+
+| Answer | On the phone |
+| --- | --- |
+| 200 | Its text, time and place become the server's values, with the edits still on their way on top. A value that is the same on the wire stays as the phone has it: a time to the millisecond, a place to 6 decimals |
+| 200 with `deleted: true` | The event is marked for good. Its row and its screen say that it was deleted on the website, it takes no more edits, and Delete removes the copy on the phone without sending anything |
+| 410 | The event's trip is [marked deleted](#a-trip-marked-deleted), as after a 410 about the trip |
+| 404 or 409 | Nothing. The server has not stored the event yet |
+| Any other answer, one without the event's time, or no network | Nothing. The screen says that it could not check for changes |
+
+An answer can be from before an edit that the server accepted while the question was on its way. The app drops such an answer and asks again.
 
 ### Pausing and ending a trip
 
@@ -343,11 +359,12 @@ Settings → Media quality decides what a photo or video becomes before it is st
 | `POST <produce URL>`, multipart part `events` (JSON array), no file parts | During tracking, and when unsent events go out | Deliver up to 20 location fixes, edits or deletions |
 | `GET <consume URL>?cursor=<id>&limit=50` | On foreground, when the Inbox opens, 2 s after a successful send, every 120 s during a trip | Fetch bot replies |
 | `GET`, `PUT …/v1/privacy-zones` | At launch, on foreground, when the network returns, and after each zone edit | Sync privacy zones |
+| `GET …/v1/events/<eventId>` | When the screen of a sent event opens, and when the server accepts an edit of the event while it is open | Learn whether the owner edited or deleted the event on the website |
 | `GET …/v1/trips/<tripId>` | On foreground, when the Blog tab opens or refreshes, and once per launch for each other trip in the Outbox | Learn whether the owner released or deleted the trip on the website |
 | `GET`, `POST …/v1/live` | When Settings opens, and when the switch changes | Read, start or stop the [Flink job](../flink/README.md) |
 | `GET <blog URL>/?trip=trips/<tripId>` | Blog tab | Show the active trip, or the site home page when no trip is active or the server holds the trip's page |
 
-The privacy-zones, uploads, trips and live URLs replace the last path segment of the produce URL; Settings has an override for the live one. Requests send
+The privacy-zones, uploads, events, trips and live URLs replace the last path segment of the produce URL; Settings has an override for the live one. Requests send
 the token as `Authorization: Bearer <token>`, except the PUT to S3, which the link's signature authorizes, and the Blog page, which receives it as
 `?token=` and opens in owner mode.
 
@@ -474,6 +491,7 @@ does, for tests of what a screen does and says.
 | Library photos and videos | `MediaOriginTests`, `LibraryCapturePlanTests` |
 | Video preparation and length, voice-note length | `VideoOptimizerTests` (re-encodes a clip it writes with an iPhone's metadata), `VideoLengthTests`, `AudioRecorderTests` |
 | Trips, tabs, live mode | `TripManagerTests`, `TripPauseTests`, `TripLifecycleTests`, `PublishWhileLiveTests`, `OutboxSectioningTests`, `EventDetailTests`, `InboxReadStateTests`, `BlogURLTests`, `BlogWebViewTests`, `LiveModeTests` |
+| Events edited or deleted on the website | `EventStateTests` (`EventStateClientTests`, `EventStateServiceTests`), `EventStateScreenTests` |
 | Trips released or deleted on the website | `TripStateTests` (`TripStateClientTests`, `TripStateServiceTests`) |
 | Deleting a trip | `TripDeletionTests`, `TripDeleteConfirmationTests`, `TripDeletionScreenTests` (from the Outbox's menu to the dialog's answer), `RemovedEventScreenTests` (screens left open on events that are removed) |
 | Captures saved after their trip was deleted | `LateCaptureTests`, `LateCaptureScreenTests` (every capture screen) |
@@ -490,8 +508,8 @@ ipconfig getifaddr en0         # the Mac's address
 
 Set the produce URL to `http://<address>:8080/produce`. The app derives `/uploads` from it, and the mock hands out links that point back at
 itself, stores PUT files under `./received_blobs/uploads/`, and answers 409 `upload_missing` to an event that names a file it never received
-([tools/README.md](../tools/README.md#mock-server)). The mock handles uploads only: privacy-zone syncs and trip checks fail against it, and
-the phone keeps its zones and trips as they are.
+([tools/README.md](../tools/README.md#mock-server)). The mock handles uploads only: privacy-zone syncs and the checks of trips and events fail
+against it, and the phone keeps its zones, trips and events as they are.
 
 ## Adding a new capture type
 
