@@ -152,6 +152,7 @@ The page draws its own dialogs. The iPhone app's Blog tab answers the browser's 
 |---|---|
 | [components/Dialog.tsx](components/Dialog.tsx) | The shell of a modal: a backdrop and a titled panel. Give it a `role` (`dialog` or `alertdialog`), a `title` and the content. |
 | [components/ConfirmDialog.tsx](components/ConfirmDialog.tsx) | A confirmation on that shell: one paragraph, a confirm button and Cancel, which has focus on open. `subject` adds a line under the title that says which item it is about, such as a note's first words and time (`eventName` in `lib/ownerRules.ts`). The confirm button takes a press that starts `CONFIRM_DELAY_MS` (half a second) or more after the dialog opens, as the second press of a double-click on the opener can land on it. An earlier press starts the delay again. The delay runs in steps of 50 ms (`DELAY_STEP_MS`), so a stretch in which the page is busy passes one step, and a press that waited for the page comes too early. The repeats of a held Enter or Space press neither button. `onConfirm` returns a promise; the dialog shows a busy label while it is pending and the error if it rejects. |
+| [hooks/useDialogRequest.ts](hooks/useDialogRequest.ts) | The request behind a dialog's main button, for `ConfirmDialog` and the owner's forms. `send` runs one request at a time and closes the dialog when it succeeds; `busy` and `error` say how it goes. |
 
 What the shell does:
 

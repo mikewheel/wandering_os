@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import { formatTripDates } from '../lib/format'
-import { OwnerRequestError, publishBody, requestTrips, tripHasEnded, type OwnerTrip } from '../lib/owner'
+import { messageOf, OwnerRequestError, publishBody, requestTrips, tripHasEnded, type OwnerTrip } from '../lib/owner'
 import { TripAdminActions } from './OwnerMode'
 
 /** How often the list is asked for again while it polls, as the atlas does. */
@@ -160,10 +160,7 @@ export function OwnerTripList({ apiBase, token, poll = false }: OwnerTripListPro
     setNotes((prev) => withNote(prev, tripId, null))
     request.then(
       () => setNotes((prev) => withNote(prev, tripId, { accepted: true, at: Date.now() })),
-      (err: unknown) =>
-        setNotes((prev) =>
-          withNote(prev, tripId, { accepted: false, message: err instanceof Error ? err.message : String(err) }),
-        ),
+      (err: unknown) => setNotes((prev) => withNote(prev, tripId, { accepted: false, message: messageOf(err) })),
     )
   }
 

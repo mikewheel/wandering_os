@@ -1,4 +1,5 @@
-import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
+import { useId, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
+import { useDialogRequest } from '../hooks/useDialogRequest'
 import { typeColor } from '../lib/colors'
 import { buildDeleteEnvelope, buildEditEnvelope, postEvent, type DeleteEnvelope, type EditEnvelope } from '../lib/owner'
 import { repliesTo, type OwnerChange } from '../lib/ownerChanges'
@@ -17,18 +18,6 @@ const MOVE_NOTE =
 const LEAVES_NOTE = 'It leaves the page, the map and the AI tools.'
 const REPLY_NOTE = "The bot's reply to it is deleted too."
 const FINAL_NOTE = 'This cannot be undone from the website or the app. The private archive keeps the original.'
-
-/** False once the component has unmounted, for work that finishes after a request. */
-function useMounted() {
-  const mounted = useRef(true)
-  useEffect(() => {
-    mounted.current = true
-    return () => {
-      mounted.current = false
-    }
-  }, [])
-  return mounted
-}
 
 export interface EditEventDialogProps {
   /** The event, looked up by id on each render; undefined once it has left the page. */
@@ -97,15 +86,12 @@ function EditForm({
   const [draft, setDraft] = useState(initial)
   const [timeDraft, setTimeDraft] = useState(opened.time)
   const [placeDraft, setPlaceDraft] = useState<PickedPlace>(opened.coords)
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const { busy, error, send, close } = useDialogRequest(onClose)
   const [confirmingDelete, setConfirmingDelete] = useState(false)
   // The envelope of the last attempt, and the fields it carries. The same
   // fields send it again, so a retry after a lost answer reaches the API as a
   // duplicate.
   const sentRef = useRef<{ key: string; envelope: EditEnvelope } | null>(null)
-  const inFlightRef = useRef(false)
-  const mountedRef = useMounted()
   const formRef = useRef<HTMLFormElement>(null)
   const fieldId = useId()
   const noteId = useId()
@@ -147,10 +133,7 @@ function EditForm({
   const blocked = timeIssue !== null || placeIssue
   const removal = deleteLabel(event.type)
 
-  const submit = async (e: FormEvent) => {
-    e.preventDefault()
-    if (!changed || blocked || inFlightRef.current) return
-    inFlightRef.current = true
+  const save = async () => {
     const fields = {
       text: textChanged ? text : null,
       t: timeChanged && pickedT !== null ? pickedT : undefined,
@@ -161,18 +144,7 @@ function EditForm({
       const envelope = buildEditEnvelope({ tripId: trip.id, targetEventId: event.id, now: new Date(), ...fields })
       sentRef.current = { key, envelope }
     }
-    const { envelope } = sentRef.current
-    setBusy(true)
-    setError(null)
-    try {
-      await postEvent({ apiBase, token, envelope })
-    } catch (err) {
-      inFlightRef.current = false
-      if (!mountedRef.current) return
-      setError(err instanceof Error ? err.message : String(err))
-      setBusy(false)
-      return
-    }
+    await postEvent({ apiBase, token, envelope: sentRef.current.envelope })
     const accepted = { eventId: event.id, acceptedAt: Date.now() }
     const changes: OwnerChange[] = []
     if (fields.text !== null) changes.push({ kind: 'text', ...accepted, text: fields.text, from: initial })
@@ -182,7 +154,11 @@ function EditForm({
       changes.push({ kind: 'place', ...accepted, coords: fields.place, from: event.coords, lent })
     }
     onAccepted(changes)
-    if (mountedRef.current) onClose()
+  }
+
+  const submit = (e: FormEvent) => {
+    e.preventDefault()
+    if (changed && !blocked) void send(save)
   }
 
   // Enter adds a line in a text area; Cmd+Enter or Ctrl+Enter saves.
@@ -193,7 +169,7 @@ function EditForm({
   }
 
   return (
-    <Dialog role="dialog" title={title} describedBy={noteId} busy={busy} onClose={onClose}>
+    <Dialog role="dialog" title={title} describedBy={noteId} busy={busy} onClose={close}>
       {/* The dialog checks the time itself. The browser's own check of the time
           field's min and max would block a caption edit on an event whose
           time lies outside the trip. */}
@@ -288,7 +264,7 @@ function EditForm({
           <button type="submit" disabled={busy || !changed || blocked}>
             {busy ? 'Saving…' : 'Save'}
           </button>
-          <button type="button" disabled={busy} onClick={onClose}>
+          <button type="button" disabled={busy} onClick={close}>
             Cancel
           </button>
         </div>

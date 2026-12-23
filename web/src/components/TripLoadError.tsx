@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { formatTripDates } from '../lib/format'
-import { OwnerRequestError, publishBody, requestTrip, tripHasEnded, type OwnerTrip } from '../lib/owner'
+import { messageOf, OwnerRequestError, publishBody, requestTrip, tripHasEnded, type OwnerTrip } from '../lib/owner'
 import { REPUBLISH_GIVE_UP_MS, REPUBLISH_LOOK_TIMES_MS, REPUBLISH_WAIT_MS } from '../lib/republish'
 import { HomeLink, loadOwnerToken, OwnerGear, storeOwnerToken, TripAdminActions } from './OwnerMode'
 
@@ -227,9 +227,7 @@ function OwnerRepublish({ tripId, apiBase, token, reload, onTripDeleted }: Owner
   // A refusal leaves the looks of an earlier accepted Re-publish running.
   const onPublish = (request: Promise<unknown>) => {
     setFailure(null)
-    request.then(lookAgain, (err: unknown) =>
-      setFailure(err instanceof Error ? err.message : String(err)),
-    )
+    request.then(lookAgain, (err: unknown) => setFailure(messageOf(err)))
   }
 
   // The looks stop with the wait.

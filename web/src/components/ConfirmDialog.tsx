@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react'
+import { useDialogRequest } from '../hooks/useDialogRequest'
 import { Dialog } from './Dialog'
 
 /**
@@ -58,21 +59,10 @@ export function ConfirmDialog({
   const [armed, setArmed] = useState(false)
   // Presses that started too early.
   const [early, setEarly] = useState(0)
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  // Refs, because a second press or an unmount can come before the next render.
-  const inFlightRef = useRef(false)
-  const mountedRef = useRef(true)
+  const { busy, error, send, close } = useDialogRequest(onClose)
   // Whether the button took presses when the current one started. Null for one
   // that starts with no pointer or key, as a screen reader's does.
   const startedArmedRef = useRef<boolean | null>(null)
-
-  useEffect(() => {
-    mountedRef.current = true
-    return () => {
-      mountedRef.current = false
-    }
-  }, [])
 
   useEffect(() => {
     setArmed(false)
@@ -96,27 +86,11 @@ export function ConfirmDialog({
     if (!e.repeat) startPress()
   }
 
-  const runConfirm = async () => {
+  const confirm = () => {
     const counts = startedArmedRef.current ?? armed
     startedArmedRef.current = null
-    if (!counts) {
-      setEarly((n) => n + 1)
-      return
-    }
-    if (inFlightRef.current) return
-    inFlightRef.current = true
-    setBusy(true)
-    setError(null)
-    try {
-      await onConfirm()
-    } catch (err) {
-      if (!mountedRef.current) return
-      inFlightRef.current = false
-      setError(err instanceof Error ? err.message : String(err))
-      setBusy(false)
-      return
-    }
-    if (mountedRef.current) onClose()
+    if (counts) void send(onConfirm)
+    else setEarly((n) => n + 1)
   }
 
   return (
@@ -126,7 +100,7 @@ export function ConfirmDialog({
       describedBy={subject === undefined ? bodyId : `${subjectId} ${bodyId}`}
       busy={busy}
       initialFocus={cancelRef}
-      onClose={onClose}
+      onClose={close}
     >
       {subject !== undefined && (
         <p id={subjectId} className="dialog-subject">
@@ -149,11 +123,11 @@ export function ConfirmDialog({
           aria-disabled={!armed || undefined}
           onPointerDown={startPress}
           onKeyDown={startKeyPress}
-          onClick={runConfirm}
+          onClick={confirm}
         >
           {busy ? busyLabel : confirmLabel}
         </button>
-        <button type="button" ref={cancelRef} disabled={busy} onClick={onClose}>
+        <button type="button" ref={cancelRef} disabled={busy} onClick={close}>
           Cancel
         </button>
       </div>

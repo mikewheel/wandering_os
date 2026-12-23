@@ -1,9 +1,11 @@
 import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent, type Ref } from 'react'
+import { useDialogRequest } from '../hooks/useDialogRequest'
 import { homeHref } from '../lib/atlas'
 import { formatTime } from '../lib/format'
 import {
   buildInsertEnvelope,
   buildTripDeleteEnvelope,
+  messageOf,
   midpointIso,
   postEvent,
   postInsert,
@@ -174,7 +176,7 @@ export function TripAdminActions({
     try {
       await sendPublish()
     } catch (err) {
-      if (!onPublish) setNote(err instanceof Error ? err.message : String(err))
+      if (!onPublish) setNote(messageOf(err))
     } finally {
       setPublishing(false)
     }
@@ -459,45 +461,22 @@ export function InsertComposer({
   onClose,
 }: InsertComposerProps) {
   const [text, setText] = useState('')
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const { busy, error, send, close } = useDialogRequest(onClose)
   // The envelope of the last attempt. The same note sends it again, so a
   // retry after a lost answer reaches the API as a duplicate.
   const sentRef = useRef<InsertEnvelope | null>(null)
-  const inFlightRef = useRef(false)
-  const mountedRef = useRef(true)
   const formRef = useRef<HTMLFormElement>(null)
   const contextId = useId()
-
-  useEffect(() => {
-    mountedRef.current = true
-    return () => {
-      mountedRef.current = false
-    }
-  }, [])
 
   const midpoint = midpointIso(before.t, after.t)
   const note = text.trim()
 
-  const submit = async (e: FormEvent) => {
-    e.preventDefault()
-    if (note === '' || inFlightRef.current) return
-    inFlightRef.current = true
+  const insert = async () => {
     if (sentRef.current?.text !== note) {
       sentRef.current = buildInsertEnvelope({ tripId, tzOffsetMin, text: note, before, after, now: new Date() })
     }
     const envelope = sentRef.current
-    setBusy(true)
-    setError(null)
-    try {
-      await postInsert({ apiBase, token, envelope })
-    } catch (err) {
-      inFlightRef.current = false
-      if (!mountedRef.current) return
-      setError(err instanceof Error ? err.message : String(err))
-      setBusy(false)
-      return
-    }
+    await postInsert({ apiBase, token, envelope })
     onAccepted({
       kind: 'insert',
       event: {
@@ -511,7 +490,11 @@ export function InsertComposer({
       },
       acceptedAt: Date.now(),
     })
-    if (mountedRef.current) onClose()
+  }
+
+  const submit = (e: FormEvent) => {
+    e.preventDefault()
+    if (note !== '') void send(insert)
   }
 
   // Enter adds a line; Cmd+Enter or Ctrl+Enter inserts.
@@ -522,7 +505,7 @@ export function InsertComposer({
   }
 
   return (
-    <Dialog role="dialog" title="Insert a backdated note" describedBy={contextId} busy={busy} onClose={onClose}>
+    <Dialog role="dialog" title="Insert a backdated note" describedBy={contextId} busy={busy} onClose={close}>
       <form ref={formRef} className="dialog-form" onSubmit={submit}>
         <p id={contextId} className="composer-context">
           Between {formatTime(before.t)} and {formatTime(after.t)} — this note will be timestamped{' '}
@@ -546,7 +529,7 @@ export function InsertComposer({
           <button type="submit" disabled={busy || note === ''}>
             {busy ? 'Inserting…' : 'Insert'}
           </button>
-          <button type="button" disabled={busy} onClick={onClose}>
+          <button type="button" disabled={busy} onClick={close}>
             Cancel
           </button>
         </div>

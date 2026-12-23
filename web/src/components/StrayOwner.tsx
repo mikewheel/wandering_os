@@ -1,6 +1,8 @@
-import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent, type MouseEvent } from 'react'
+import { useId, useRef, useState, type FormEvent, type KeyboardEvent, type MouseEvent } from 'react'
+import { useDialogRequest } from '../hooks/useDialogRequest'
+import { useMounted } from '../hooks/useMounted'
 import type { AtlasStrayEntry } from '../lib/atlas'
-import { buildEditEnvelope, postEvent, requestEvent, type EditEnvelope, type OwnerEvent } from '../lib/owner'
+import { buildEditEnvelope, messageOf, postEvent, requestEvent, type EditEnvelope, type OwnerEvent } from '../lib/owner'
 import type { OwnerChange } from '../lib/ownerChanges'
 import { deleteLabel, editLabel, fieldLabel } from '../lib/ownerRules'
 import type { Ev } from '../types'
@@ -10,18 +12,6 @@ import { DeleteEventDialog } from './OwnerEdit'
 const EDIT_NOTE = 'The homepage and the AI tools show the new text. The private archive keeps the original.'
 const SAVED = 'Saved. The public homepage shows it within two minutes.'
 const ALREADY_DELETED = 'This capture is already deleted. It leaves the homepage within two minutes.'
-
-/** False once the component has unmounted, for work that finishes after a request. */
-function useMounted() {
-  const mounted = useRef(true)
-  useEffect(() => {
-    mounted.current = true
-    return () => {
-      mounted.current = false
-    }
-  }, [])
-  return mounted
-}
 
 /** The stray as the delete dialog takes an event. */
 const strayEvent = (stray: AtlasStrayEntry): Ev => ({
@@ -100,7 +90,7 @@ export function StrayOwnerActions({
     try {
       answer = await requestEvent({ apiBase, token, eventId: stray.eventId })
     } catch (err) {
-      if (mountedRef.current) setMessage(err instanceof Error ? err.message : String(err))
+      if (mountedRef.current) setMessage(messageOf(err))
     }
     loadingRef.current = false
     if (!mountedRef.current) return
@@ -190,13 +180,10 @@ interface StrayEditDialogProps {
 function StrayEditDialog({ stray, event, apiBase, token, onSaved, onClose }: StrayEditDialogProps) {
   const initial = event.text ?? ''
   const [draft, setDraft] = useState(initial)
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const { busy, error, send, close } = useDialogRequest(onClose)
   // The envelope of the last attempt. The same text sends it again, so a
   // retry after a lost answer reaches the API as a duplicate.
   const sentRef = useRef<EditEnvelope | null>(null)
-  const inFlightRef = useRef(false)
-  const mountedRef = useMounted()
   const formRef = useRef<HTMLFormElement>(null)
   const fieldId = useId()
   const noteId = useId()
@@ -204,27 +191,17 @@ function StrayEditDialog({ stray, event, apiBase, token, onSaved, onClose }: Str
   const text = draft.trim()
   const changed = text !== initial.trim()
 
-  const submit = async (e: FormEvent) => {
-    e.preventDefault()
-    if (!changed || inFlightRef.current) return
-    inFlightRef.current = true
+  const save = async () => {
     if (sentRef.current?.text !== text) {
       sentRef.current = buildEditEnvelope({ tripId: null, targetEventId: stray.eventId, text, now: new Date() })
     }
-    const envelope = sentRef.current
-    setBusy(true)
-    setError(null)
-    try {
-      await postEvent({ apiBase, token, envelope })
-    } catch (err) {
-      inFlightRef.current = false
-      if (!mountedRef.current) return
-      setError(err instanceof Error ? err.message : String(err))
-      setBusy(false)
-      return
-    }
+    await postEvent({ apiBase, token, envelope: sentRef.current })
     onSaved(text)
-    if (mountedRef.current) onClose()
+  }
+
+  const submit = (e: FormEvent) => {
+    e.preventDefault()
+    if (changed) void send(save)
   }
 
   // Enter adds a line in the text area; Cmd+Enter or Ctrl+Enter saves.
@@ -235,7 +212,7 @@ function StrayEditDialog({ stray, event, apiBase, token, onSaved, onClose }: Str
   }
 
   return (
-    <Dialog role="dialog" title={editLabel(stray.type) ?? 'Edit'} describedBy={noteId} busy={busy} onClose={onClose}>
+    <Dialog role="dialog" title={editLabel(stray.type) ?? 'Edit'} describedBy={noteId} busy={busy} onClose={close}>
       <form ref={formRef} className="dialog-form" onSubmit={submit}>
         <p id={noteId} className="composer-context">
           {EDIT_NOTE}
@@ -260,7 +237,7 @@ function StrayEditDialog({ stray, event, apiBase, token, onSaved, onClose }: Str
           <button type="submit" disabled={busy || !changed}>
             {busy ? 'Saving…' : 'Save'}
           </button>
-          <button type="button" disabled={busy} onClick={onClose}>
+          <button type="button" disabled={busy} onClick={close}>
             Cancel
           </button>
         </div>

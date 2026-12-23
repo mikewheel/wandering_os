@@ -240,6 +240,9 @@ export class OwnerRequestError extends Error {
   }
 }
 
+/** What a page shows of a failure. */
+export const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err))
+
 /** The origin of a full URL, or null for a path. */
 function originOf(value: string): string | null {
   try {
