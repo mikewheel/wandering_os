@@ -3,13 +3,15 @@ import type { CallToolResult, GetPromptResult } from '@modelcontextprotocol/sdk/
 import { z } from 'zod'
 import {
   createLogger,
+  haversineMeters,
   STAY_ZONE_MARGIN_M,
   type GraphClient,
   type Logger,
   type PrivacyZone,
 } from '@wos/shared'
-import { guardCypher, withTimeout } from './cypher-guard.js'
+import { guardCypher, timedRead } from './cypher-guard.js'
 import {
+  collectDeletedEventValues,
   collectHiddenTripValues,
   collectSyntheticValues,
   dropHiddenTripRows,
@@ -22,8 +24,7 @@ import { PROMPTS } from './prompts.js'
 import type { Presigner } from './presign.js'
 import type { ZoneSource } from './zones.js'
 import type { HiddenTripSource } from './hiddenTrips.js'
-
-const QUERY_TIMEOUT_MS = 10_000
+import { isFix, type DeletedEventSource, type DeletedNode } from './deletedEvents.js'
 
 /**
  * Access tiers. `public` (anonymous, behind the WOS_MCP_PUBLIC flag) and
@@ -47,6 +48,12 @@ export interface WosMcpDeps {
    * `visible()` withholds every trip.
    */
   hiddenTrips: HiddenTripSource
+  /**
+   * The nodes the graph still holds although the ledger has their delete, the
+   * same for every tier. Each tool answers as if the graph had lost them:
+   * their ids are the `$gone` of every query that reads events.
+   */
+  deletedEvents: DeletedEventSource
   presign: Presigner
   log?: Logger
   /**
@@ -84,6 +91,14 @@ export function decimate<T>(points: T[], maxPoints: number): T[] {
   return out.slice(0, Math.max(maxPoints, 2))
 }
 
+const idsOf = (nodes: readonly DeletedNode[]): string[] => nodes.map((node) => node.eventId)
+
+/** The fixes of a trip in order. */
+const ROUTE_CYPHER = `MATCH (:Trip {tripId:$tripId})-[:INCLUDES]->(g:Geo)
+   WHERE NOT g:Stay AND NOT g.eventId IN $gone
+   WITH g ORDER BY g.t, g.seq
+   RETURN g.lat AS lat, g.lon AS lon`
+
 /** Timeline cursor: `${t}|${seq}` — opaque to clients. */
 const parseCursor = (cursor: string | undefined): { t: number; seq: string } | null => {
   if (cursor === undefined) return { t: -1, seq: '' }
@@ -113,8 +128,7 @@ export function createWosMcpServer(deps: WosMcpDeps): McpServer {
     },
   )
 
-  const read = async (cypher: string, params?: Row): Promise<Row[]> =>
-    withTimeout(deps.graph.read(cypher, params), QUERY_TIMEOUT_MS, 'graph query timed out after 10 s')
+  const read = timedRead(deps.graph)
 
   /**
    * The one exit door: rows leave tools only through the §7.3 scrub — zone +
@@ -157,6 +171,40 @@ export function createWosMcpServer(deps: WosMcpDeps): McpServer {
 
   const isHidden = async (tripId: string): Promise<boolean> => (await tripAccess()).hides(tripId)
 
+  const goneIds = async (): Promise<string[]> => idsOf(await deps.deletedEvents.load())
+
+  /**
+   * A trip's distance. `TRACK` leads through a deleted fix until the
+   * graph-writer removes it and joins its neighbors, so a trip with such a fix
+   * is measured along the fixes that remain.
+   */
+  const kmOf = async (tripId: string, stored: number, gone: readonly DeletedNode[]): Promise<number> => {
+    if (!gone.some((node) => node.tripId === tripId && isFix(node))) return stored
+    const fixes = (await read(ROUTE_CYPHER, { tripId, gone: idsOf(gone) })) as { lat: number; lon: number }[]
+    const meters = fixes.reduce((sum, fix, i) => {
+      const previous = fixes[i - 1]
+      return previous ? sum + haversineMeters(previous.lat, previous.lon, fix.lat, fix.lon) : sum
+    }, 0)
+    return meters / 1000
+  }
+
+  /**
+   * A trip's summary. The trip keeps the text of its newest `trip_summary`
+   * until the graph-writer removes that event, so a trip with a deleted one
+   * takes the newest that remains.
+   */
+  const summaryOf = async (tripId: string, stored: unknown, gone: readonly DeletedNode[]): Promise<unknown> => {
+    const deleted = gone.some((node) => node.tripId === tripId && node.properties.type === 'trip_summary')
+    if (!deleted) return stored
+    const [newest] = await read(
+      `MATCH (:Trip {tripId:$tripId})-[:INCLUDES]->(e:Event {type:'trip_summary'})
+       WHERE NOT e.eventId IN $gone
+       RETURN e.text AS text ORDER BY e.t DESC, e.seq DESC LIMIT 1`,
+      { tripId, gone: idsOf(gone) },
+    )
+    return newest ? (newest.text ?? '') : null
+  }
+
   const guardTool =
     <A>(name: string, fn: (args: A) => Promise<CallToolResult>) =>
     async (args: A): Promise<CallToolResult> => {
@@ -180,9 +228,10 @@ export function createWosMcpServer(deps: WosMcpDeps): McpServer {
       inputSchema: {},
     },
     guardTool('list_trips', async () => {
+      const gone = await deps.deletedEvents.load()
       const rows = await read(
         `MATCH (t:Trip)
-         OPTIONAL MATCH (t)-[:INCLUDES]->(e:Event)
+         OPTIONAL MATCH (t)-[:INCLUDES]->(e:Event) WHERE NOT e.eventId IN $gone
          WITH t, count(e) AS eventCount
          OPTIONAL MATCH (t)-[:INCLUDES]->(:Geo)-[tr:TRACK]->(:Geo)
          WITH t, eventCount, sum(tr.meters) AS meters
@@ -190,9 +239,15 @@ export function createWosMcpServer(deps: WosMcpDeps): McpServer {
                 t.endedAt AS endedAt, t.status AS status, eventCount,
                 meters / 1000.0 AS km
          ORDER BY t.startedAt`,
+        { gone: idsOf(gone) },
       )
       const { hides } = await tripAccess()
-      return ok({ trips: await scrubbed(rows.filter((row) => !hides(row.tripId as string))) })
+      const trips = await Promise.all(
+        rows
+          .filter((row) => !hides(row.tripId as string))
+          .map(async (row) => ({ ...row, km: await kmOf(row.tripId as string, row.km as number, gone) })),
+      )
+      return ok({ trips: await scrubbed(trips) })
     }),
   )
 
@@ -208,6 +263,8 @@ export function createWosMcpServer(deps: WosMcpDeps): McpServer {
       // Hidden trips answer byte-identically to unknown ones — no existence
       // leak, and no graph read that could differ in timing or shape.
       if (await isHidden(tripId)) return notFound()
+      const gone = await deps.deletedEvents.load()
+      const params = { tripId, gone: idsOf(gone) }
       const [trip] = await read(
         `MATCH (t:Trip {tripId:$tripId})
          RETURN t.tripId AS tripId, t.name AS name, t.startedAt AS startedAt,
@@ -217,17 +274,20 @@ export function createWosMcpServer(deps: WosMcpDeps): McpServer {
       if (!trip) return notFound()
       const labels = await read(
         `MATCH (:Trip {tripId:$tripId})-[:INCLUDES]->(e:Event)
+         WHERE NOT e.eventId IN $gone
          UNWIND labels(e) AS label
          WITH label, count(*) AS count WHERE label <> 'Event'
          RETURN label, count ORDER BY count DESC`,
-        { tripId },
+        params,
       )
+      // A day goes with its last event, so one that holds deleted events only is left out.
       const days = await read(
         `MATCH (:Trip {tripId:$tripId})-[:COVERS]->(d:Day)
          OPTIONAL MATCH (e:Event)-[:ON]->(d)
-         WITH d, count(e) AS events
+         WITH d, count(e) AS stored, count(CASE WHEN e.eventId IN $gone THEN null ELSE e END) AS events
+         WHERE stored = 0 OR events > 0
          RETURN d.date AS date, events ORDER BY date`,
-        { tripId },
+        params,
       )
       const [track] = await read(
         `MATCH (:Trip {tripId:$tripId})-[:INCLUDES]->(:Geo)-[tr:TRACK]->(:Geo)
@@ -235,7 +295,13 @@ export function createWosMcpServer(deps: WosMcpDeps): McpServer {
         { tripId },
       )
       const [payload] = await scrubbed([
-        { ...trip, km: track?.km ?? 0, labelCounts: labels, days },
+        {
+          ...trip,
+          summary: await summaryOf(tripId, trip.summary, gone),
+          km: await kmOf(tripId, (track?.km as number | undefined) ?? 0, gone),
+          labelCounts: labels,
+          days,
+        },
       ])
       return ok(payload ?? {})
     }),
@@ -257,13 +323,7 @@ export function createWosMcpServer(deps: WosMcpDeps): McpServer {
       // Hidden = the same empty Feature an unknown tripId produces (no leak).
       const rows = (await isHidden(tripId))
         ? []
-        : await read(
-            `MATCH (:Trip {tripId:$tripId})-[:INCLUDES]->(g:Geo)
-             WHERE NOT g:Stay
-             WITH g ORDER BY g.t, g.seq
-             RETURN g.lat AS lat, g.lon AS lon`,
-            { tripId },
-          )
+        : await read(ROUTE_CYPHER, { tripId, gone: await goneIds() })
       const zones = await deps.zones.load()
       const all = rows.map((row): [number, number] => [row.lon as number, row.lat as number])
       const outside = scrubLineStringCoords(all, zones) // scrub first (§7.3c), decimate second
@@ -300,18 +360,25 @@ export function createWosMcpServer(deps: WosMcpDeps): McpServer {
           ? []
           : await read(
               // NOT e:Synthetic — post-deploy smoke nodes never surface on a
-              // friend-facing timeline (openCypher common subset).
+              // friend-facing timeline (openCypher common subset). An event
+              // borrows no place from a deleted fix.
               `MATCH (:Trip {tripId:$tripId})-[:INCLUDES]->(e:Event)
                WHERE ($types IS NULL OR e.type IN $types)
-                 AND NOT e:Synthetic
+                 AND NOT e:Synthetic AND NOT e.eventId IN $gone
                  AND (e.t > $afterT OR (e.t = $afterT AND coalesce(e.seq, '') > $afterSeq))
                WITH e ORDER BY e.t, e.seq LIMIT ${limit}
-               OPTIONAL MATCH (e)-[:AT]->(g:Geo)
+               OPTIONAL MATCH (e)-[:AT]->(g:Geo) WHERE NOT g.eventId IN $gone
                WITH e, g ORDER BY e.t, e.seq
                RETURN e.eventId AS eventId, e.type AS type, e.createdAt AS createdAt,
                       e.text AS text, coalesce(e.lat, g.lat) AS lat, coalesce(e.lon, g.lon) AS lon,
                       e.t AS t, coalesce(e.seq, '') AS seq`,
-              { tripId, types: types ?? null, afterT: after.t, afterSeq: after.seq },
+              {
+                tripId,
+                types: types ?? null,
+                afterT: after.t,
+                afterSeq: after.seq,
+                gone: await goneIds(),
+              },
             )
         const last = rows[rows.length - 1]
         const nextCursor =
@@ -336,15 +403,16 @@ export function createWosMcpServer(deps: WosMcpDeps): McpServer {
         ? []
         : await read(
             `MATCH (t:Trip {tripId:$tripId})-[:INCLUDES]->(s:Stay)
+             WHERE NOT s.eventId IN $gone
              OPTIONAL MATCH (t)-[:INCLUDES]->(e:Event)
-             WHERE NOT e:Stay AND e.t >= s.t
+             WHERE NOT e:Stay AND NOT e.eventId IN $gone AND e.t >= s.t
                AND e.t <= coalesce(s.endT, s.t + coalesce(s.durationMin, 0) * 60000)
              WITH s, count(e) AS nearbyEvents
              RETURN s.eventId AS eventId, s.lat AS lat, s.lon AS lon,
                     s.createdAt AS startedAt, s.durationMin AS durationMin,
                     s.text AS text, nearbyEvents
              ORDER BY durationMin DESC`,
-            { tripId },
+            { tripId, gone: await goneIds() },
           )
       return ok({ stays: await scrubbed(rows, STAY_ZONE_MARGIN_M) })
     }),
@@ -361,12 +429,12 @@ export function createWosMcpServer(deps: WosMcpDeps): McpServer {
     },
     guardTool('get_event', async ({ eventId }: { eventId: string }) => {
       const [row] = await read(
-        `MATCH (e:Event {eventId:$eventId})
-         OPTIONAL MATCH (e)-[:AT]->(g:Geo)
+        `MATCH (e:Event {eventId:$eventId}) WHERE NOT e.eventId IN $gone
+         OPTIONAL MATCH (e)-[:AT]->(g:Geo) WHERE NOT g.eventId IN $gone
          OPTIONAL MATCH (tp:Trip)-[:INCLUDES]->(e)
          RETURN properties(e) AS event, labels(e) AS labels, g.lat AS atLat, g.lon AS atLon,
                 tp.tripId AS tripId`,
-        { eventId },
+        { eventId, gone: await goneIds() },
       )
       const missing = fail(`no event ${eventId} is available`)
       if (!row) return missing
@@ -427,13 +495,17 @@ export function createWosMcpServer(deps: WosMcpDeps): McpServer {
       // excluded in the query itself (untripped events have no Trip, pass),
       // and a caller limited to the trips the ledger shows gets only those.
       const access = await tripAccess()
-      const hidden = [...access.hidden]
-      const visible = access.visible ? [...access.visible] : null
+      const params = {
+        t,
+        hidden: [...access.hidden],
+        visible: access.visible ? [...access.visible] : null,
+        gone: await goneIds(),
+      }
       // Over-fetch candidates: zone-interior fixes are scrubbed, the nearest
       // *visible* fix wins. S5 keeps drop-zone rows as coordinate-less husks,
       // and a nearest FIX must still carry coordinates — skip nulled rows.
       const fixes = await read(
-        `MATCH (g:Geo) WHERE NOT g:Stay
+        `MATCH (g:Geo) WHERE NOT g:Stay AND NOT g.eventId IN $gone
          OPTIONAL MATCH (tp:Trip)-[:INCLUDES]->(g)
          WITH g, tp WHERE tp IS NULL
            OR (NOT tp.tripId IN $hidden AND ($visible IS NULL OR tp.tripId IN $visible))
@@ -441,7 +513,7 @@ export function createWosMcpServer(deps: WosMcpDeps): McpServer {
          ORDER BY dtMs ASC LIMIT 25
          RETURN g.eventId AS eventId, g.lat AS lat, g.lon AS lon,
                 g.createdAt AS createdAt, dtMs / 1000.0 AS dtSec`,
-        { t, hidden, visible },
+        params,
       )
       const nearest = scrubRows(fixes, zones).find(
         (row) => typeof row.lat === 'number' && typeof row.lon === 'number',
@@ -450,18 +522,18 @@ export function createWosMcpServer(deps: WosMcpDeps): McpServer {
         // NOT e:Synthetic — this tool ranks across ALL events (tripped and
         // untripped alike), so a leaked post-deploy smoke would otherwise rank
         // here. Exclude it in the query (openCypher common subset).
-        `MATCH (e:Event) WHERE NOT e:Synthetic
+        `MATCH (e:Event) WHERE NOT e:Synthetic AND NOT e.eventId IN $gone
          OPTIONAL MATCH (tp:Trip)-[:INCLUDES]->(e)
          WITH e, tp WHERE tp IS NULL
            OR (NOT tp.tripId IN $hidden AND ($visible IS NULL OR tp.tripId IN $visible))
          WITH e, abs(e.t - $t) AS dtMs
          ORDER BY dtMs ASC LIMIT 5
-         OPTIONAL MATCH (e)-[:AT]->(g:Geo)
+         OPTIONAL MATCH (e)-[:AT]->(g:Geo) WHERE NOT g.eventId IN $gone
          WITH e, g, dtMs ORDER BY dtMs
          RETURN e.eventId AS eventId, e.type AS type, e.createdAt AS createdAt,
                 e.text AS text, coalesce(e.lat, g.lat) AS lat, coalesce(e.lon, g.lon) AS lon,
                 dtMs / 1000.0 AS dtSec`,
-        { t, hidden, visible },
+        params,
       )
       return ok({ time: iso_time, nearestFix: nearest ?? null, nearbyEvents: scrubRows(events, zones) })
     }),
@@ -485,6 +557,9 @@ export function createWosMcpServer(deps: WosMcpDeps): McpServer {
       async ({ cypher, params }: { cypher: string; params?: Record<string, unknown> }) => {
         const guard = guardCypher(cypher)
         if (!guard.ok) return fail(guard.error)
+        // Loaded first: an event the graph-writer removes after the query has
+        // read it would be missing from a later lookup.
+        const gone = await deps.deletedEvents.load()
         let rows: Row[]
         try {
           // Enforcement #2 happens inside GraphClient.read: aura wraps the
@@ -518,9 +593,10 @@ export function createWosMcpServer(deps: WosMcpDeps): McpServer {
           )
           out = dropRowsWithHiddenValues(out, collectHiddenTripValues(subgraph))
         }
-        // Smoke-test events: the other tools exclude `:Synthetic` in their own
-        // queries, but this caller can project `e.text` with no label in the
-        // row, so drop rows carrying a synthetic node's values instead.
+        // Deleted events and smoke-test events: the other tools leave them out
+        // in their own queries, but this caller can project `e.text` with no
+        // id or label in the row, so drop rows carrying one of their values.
+        out = dropRowsWithHiddenValues(out, collectDeletedEventValues(gone))
         out = dropRowsWithHiddenValues(out, await collectSyntheticValues(read))
         // rowCount reflects what leaves, not what matched — a count gap would
         // itself leak that something was taken down.

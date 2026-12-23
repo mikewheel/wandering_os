@@ -4,6 +4,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import type { PrivacyZone } from '@wos/shared'
 import { hiddenTripsFor } from '../src/hiddenTrips.js'
 import { createWosMcpServer, type WosRole } from '../src/server.js'
+import { ledgerOf, noDeletes } from './ledger.js'
 
 /**
  * A night inside a privacy zone is recorded at the last fix outside it. The two
@@ -24,8 +25,9 @@ async function call(
   const server = createWosMcpServer({
     graph: { read: async () => rows },
     zones: { load: async () => [ZONE] },
+    deletedEvents: noDeletes,
     // the ledger shows the trip these tests ask about
-    hiddenTrips: hiddenTripsFor(role, { load: async () => new Map([[TRIP, null]]) }),
+    hiddenTrips: hiddenTripsFor(role, ledgerOf([[TRIP, null]])),
     presign: async (key) => `https://stub/${key}`,
     role,
   })
