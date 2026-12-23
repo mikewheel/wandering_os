@@ -109,7 +109,7 @@ Before the event goes to Kafka, the handler sets the tombstone `deletedAt` on th
 | A trip the ledger has not seen, or a trip that is still live | `202`. Keeping a live trip from being deleted is left to the clients |
 | A repeat | `202` with `duplicate: true` |
 
-- Events of the trip that arrive later are accepted and archived, and every consumer ignores them. A late `trip_start` leaves the trip inactive.
+- Events of the trip that arrive later are accepted and archived, and every consumer ignores them. A late `trip_start` leaves the trip inactive. The app stops sending a trip's events once [`GET /v1/trips/{tripId}`](#listing-trips) answers `410`.
 - `POST /v1/trips/{tripId}/publish` answers `410` from then on.
 - The page comes down when the live-publisher receives the `trip_delete`, which the graph-writer forwards before it touches the graph, so also while the graph is unreachable. The graph-writer then removes the trip from the graph. If the graph stays unreachable through its retries, the `trip_delete` goes to the dead-letter queue, and a replay that covers it once the graph is back removes the trip ([GETTING_STARTED.md](../../docs/GETTING_STARTED.md) §18.5).
 - A batch that answers `400` is refused whole, but the items before the refused one have already been through steps 2 to 6, so a `trip_delete` among them has set its trip's tombstone without reaching Kafka. Send the batch's events again one at a time, as the app does.
@@ -255,7 +255,7 @@ curl -sS https://api.travel.michaelwheeler.ai/v1/trips -H "Authorization: Bearer
 
 The response carries no other field of the ledger row.
 
-**`GET /v1/trips/{tripId}`** returns the same object for one trip. It reads the row with a consistent read, so a release made a moment earlier shows. A trip without `startedAt` answers `404`, and a deleted trip `410 this trip was deleted`.
+**`GET /v1/trips/{tripId}`** returns the same object for one trip. It reads the row with a consistent read, so a release made a moment earlier shows. A trip without `startedAt` answers `404`, and a deleted trip `410 this trip was deleted`. The app asks it about the active trip and about the trips its Outbox holds, to learn that the owner released or deleted one on the website ([app/README.md](../../app/README.md#a-trip-released-or-deleted-on-the-website)).
 
 **Cost.** The list reads the ledger with a paginated `Scan` ([`readTripStates`](../shared/README.md#reading-every-trip)). DynamoDB reads and bills the whole table before the filter keeps the `STATE` rows, and the table gains a row per event, so each request costs more as events arrive.
 

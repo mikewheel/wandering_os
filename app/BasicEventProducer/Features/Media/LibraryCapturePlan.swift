@@ -19,6 +19,9 @@ struct LibraryCapturePlan: Equatable {
     let hasOwnDate: Bool
     let place: Place
     let trip: TripRecord?
+    /// The trip was deleted on another device, so the item stays on this
+    /// phone with the trip's other events and is not sent.
+    let tripDeleted: Bool
 
     @MainActor
     init(origin: MediaOrigin, includeLocation: Bool, filter: ZoneFilter, trips: TripManager,
@@ -27,6 +30,7 @@ struct LibraryCapturePlan: Equatable {
         tzOffsetMin = origin.tzOffsetMin ?? EnvelopeBuilder.tzOffsetMinutes(at: createdAt, in: timeZone)
         hasOwnDate = origin.takenAt != nil
         trip = trips.trip(on: createdAt)
+        tripDeleted = trips.isDeleted(trip?.id)
         place = if let found = origin.place {
             if !includeLocation {
                 .switchedOff
