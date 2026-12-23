@@ -135,8 +135,8 @@ describe.skipIf(!dockerUp && !external)('runs of location fixes', () => {
       event(21, 'photo', 21, { text: 'at the time of a fix' }),
       fix(6, 22),
       fix(7, MIDNIGHT - 20),
-      fix(8, MIDNIGHT - 1),
-      fix(9, MIDNIGHT),
+      fix(8, MIDNIGHT - 1, { tzOffsetMin: null }),
+      fix(9, MIDNIGHT, { tzOffsetMin: null }),
       event(22, 'note', MIDNIGHT + 5, { text: 'after midnight' }),
       fix(10, MIDNIGHT + 9),
       fix(11, MIDNIGHT + 30, { tzOffsetMin: MDT }),
@@ -175,6 +175,27 @@ describe.skipIf(!dockerUp && !external)('runs of location fixes', () => {
         expect(forwarded).toEqual(events.map((env) => env.eventId))
         if (name === 'in order') expect(processed.some((line) => (line.runSize as number) > 1)).toBe(true)
       }
+    })
+
+    // The v0.1.0 app sends no offset. On an evening in California the date in UTC is already the next one.
+    it.each([
+      ['one at a time', 1, undefined],
+      ['in a run', 25, 4],
+    ])('fixes without an offset, %s, are filed under the local day of their trip', async (_, size, runSize) => {
+      const minutes = [MIDNIGHT - 2, MIDNIGHT - 1, MIDNIGHT, MIDNIGHT + 1]
+      const events = received([
+        event(0, 'trip_start', 0, { text: 'Drive' }),
+        ...minutes.map((minute, i) => fix(1 + i, minute, { tzOffsetMin: null })),
+      ])
+      const ports = await emptyTrip()
+      const { processed } = await deliverInBatches(ports, events, size)
+      expect(processed.slice(1).map((line) => line.runSize)).toEqual(minutes.map(() => runSize))
+      const { nodes, edges } = await readGraph(h.graph, TRIP)
+      const [before, after] = ['2026-06-07', '2026-06-08'].map((date) => ({ key: `${TRIP}#${date}`, date, tz: PDT }))
+      expect(nodes.filter((node) => node.labels.includes('Day')).map((node) => node.props)).toEqual([before, after])
+      expect(edges.filter((edge) => edge.type === 'ON').map((edge) => edge.to)).toEqual(
+        [before, before, before, after, after].map((day) => day!.key),
+      )
     })
   })
 
