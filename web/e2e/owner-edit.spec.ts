@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { pixelsApart } from '../src/lib/place'
 import { SECOND_FINGER_MS } from '../src/lib/touchHint'
 import type { TripData } from '../src/types'
+import { moveFingers, type Finger } from './fingers'
 import { expect, test } from './harness'
 import { NO_EVENT, producedEvent, type Envelope } from './produce'
 import { serveTiles } from './tiles'
@@ -352,8 +353,7 @@ test('owner mode: the dialogs over an event keep the focus when a poll takes the
 
   await poll(live.events.slice(0, -1))
   const note = page.getByRole('dialog', { name: 'Delete this photo?' })
-  await expect(note).toContainText('This event is no longer on the page.')
-  await expect(note.getByRole('button', { name: 'Close' })).toBeFocused()
+  await expect(note.getByText('This event is no longer on the page.')).toBeFocused()
 
   await poll(live.events)
   await expect(question.getByRole('button', { name: 'Cancel' })).toBeFocused()
@@ -616,8 +616,6 @@ test.describe('time and place', () => {
   })
 })
 
-type Finger = { x: number; y: number }
-
 /** The middle of a box, in whole pixels, as a click carries them. */
 const middleOf = (box: { x: number; y: number; width: number; height: number }): Finger => ({
   x: Math.round(box.x + box.width / 2),
@@ -688,24 +686,6 @@ test.describe('fingers on the place map', () => {
 
   // With isMobile, Chromium scrolls from touches as a phone does.
   test.use({ viewport: { width: 402, height: 754 }, hasTouch: true, isMobile: true })
-
-  /** Puts the fingers down and moves each in a straight line. Playwright's own touchscreen only taps. */
-  async function moveFingers(page: Page, from: Finger[], to: Finger[]) {
-    const devtools = await page.context().newCDPSession(page)
-    const steps = 12
-    const at = (step: number) =>
-      from.map(({ x, y }, id) => ({
-        id,
-        x: x + ((to[id]!.x - x) * step) / steps,
-        y: y + ((to[id]!.y - y) * step) / steps,
-      }))
-    await devtools.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: at(0) })
-    for (let step = 1; step <= steps; step += 1) {
-      await devtools.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: at(step) })
-    }
-    await devtools.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
-    await devtools.detach()
-  }
 
   test('owner mode: a swipe that starts on the place map scrolls the dialog and keeps the place', async ({ page }) => {
     const sent = await mockProduce(page)

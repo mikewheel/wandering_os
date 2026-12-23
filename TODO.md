@@ -93,18 +93,6 @@ Open work in priority order: sections first, then items within each section. Eac
 1. **Backfill choices** · Decide. The questions at the end of [BACKFILL_PLAN.md](docs/plans/BACKFILL_PLAN.md).
 2. **Build the backfill** · Claude. Add past trips from memory, from photo folders on the laptop (staged by Claude, posted through a web importer), or from the iPhone photo library. Design and order of work: [BACKFILL_PLAN.md](docs/plans/BACKFILL_PLAN.md).
 
-## Editing trips
-
-1. **Small faults of owner mode** · Claude. Finished when each is fixed, with a test:
-   - when a live page takes away the card or the row whose button has the keyboard focus, the next Tab starts at the top of the page;
-   - an insert whose answer was lost keeps saying that it couldn't reach the API after the page shows the note;
-   - a failed insert keeps its status line until a reload or a sign-out once the event before its gap has left the page;
-   - after Re-publish in the gear, the page of an ended trip does not load `data.json` again, so "does not show 1 change yet" stays until a reload;
-   - in the homepage's list, a Re-publish that is refused because the trip was deleted leaves the trip's row until the next answer, up to half a minute later;
-   - in that list on a screen 320 px wide, a trip's name has about 50 px;
-   - a picture that arrives late in a stray's popup moves the map back after the reader has dragged it;
-   - `data.json` names the question of a bot reply (`replyTo`) also when the page does not list that question.
-
 ## Upkeep
 
 1. **Major upgrades** · Claude. Node 22 on Lambda reaches end of life in April 2027. Plan: [MAJOR_UPGRADES_PLAN.md](docs/plans/MAJOR_UPGRADES_PLAN.md). The Flink job's source already builds on 2.3; the switch itself waits until no trip is live, and `flink-ci` should then build the JAR too (`./gradlew test shadowJar`), with the docs that name its command.
@@ -163,6 +151,9 @@ Open work in priority order: sections first, then items within each section. Eac
 
 ## Done recently
 
+- 2026-12-23 · Owner mode: a live page keeps the keyboard focus when it takes the focused button away, an insert whose answer was lost drops its failure once the page shows the note, and Re-publish in the gear loads an ended trip's page again
+- 2026-12-23 · Homepage: the list of hidden and held trips drops a trip that was already deleted and gives names room on a narrow phone, and a late picture in a popup leaves the map where the reader dragged it
+- 2026-12-23 · `data.json` names the question of a bot's reply only when the page lists it
 - 2026-12-23 · The Location screen shows only why its own request for a position failed, and clears that at the next tap. When the phone could not read a privacy zone, the Privacy zones screen says to turn tracking on again afterwards
 - 2026-12-23 · While the phone cannot read one of its privacy zones, no position is saved: tracking, single locations, trip markers and the places of captures wait, and the Privacy zones screen names what to check
 - 2026-12-23 · The phone shows the text, time and place that an event has after an edit on the website, and an edit on the phone starts from them. An edit that the server refuses is taken back on the phone

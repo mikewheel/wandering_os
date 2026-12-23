@@ -230,6 +230,27 @@ test.describe('on a phone', () => {
       expect(box.x + box.width).toBeLessThanOrEqual(375)
     }
   })
+
+  test('the buttons of a trip go under its name when they would leave it too little room', async ({ page }) => {
+    await mockApi(page)
+    await page.goto('/?api=/mock-api&token=owner-secret')
+    const list = page.getByRole('region', { name: 'Hidden and held trips' })
+    await expect(list.getByRole('listitem')).toHaveCount(2)
+
+    for (const width of [320, 375]) {
+      await page.setViewportSize({ width, height: 667 })
+      for (const row of await list.getByRole('listitem').all()) {
+        const name = (await row.locator('.atlas-row-main').boundingBox())!
+        expect(name.width, `the name at ${width} px`).toBeGreaterThanOrEqual(140)
+        for (const button of await row.getByRole('button').all()) {
+          const box = (await button.boundingBox())!
+          expect(box.x + box.width).toBeLessThanOrEqual(width)
+          const beside = box.x >= name.x + name.width
+          expect(beside || box.y >= name.y + name.height, `a button beside or under the name at ${width} px`).toBe(true)
+        }
+      }
+    }
+  })
 })
 
 test.describe('on a tablet', () => {

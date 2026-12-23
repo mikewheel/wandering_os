@@ -413,9 +413,9 @@ describe('StrayOwnerActions', () => {
     /** What the stray's buttons have next to them. */
     const note = () => screen.getByRole('listitem', { name: NOTE.eventId }).querySelector('.atlas-stray-owner')!.lastChild!.textContent
     /** Saves a new text for the note, and closes the editor before the answer, which the function returned gives. */
-    async function saveAndLeave() {
+    async function saveAndLeave(text = SHORT) {
       await openEditor()
-      fireEvent.change(noteField(), { target: { value: SHORT } })
+      fireEvent.change(noteField(), { target: { value: text } })
       const answer = answerLater(produce)
       await act(async () => fireEvent.click(within(editDialog()).getByRole('button', { name: 'Save' })))
       fireEvent.click(within(editDialog()).getByRole('button', { name: 'Close' }))
@@ -455,6 +455,39 @@ describe('StrayOwnerActions', () => {
       await act(async () => fireEvent.click(within(editDialog()).getByRole('button', { name: 'Save' })))
       expect(sent(1)).toEqual(sent(0))
       expect(onAccepted).toHaveBeenCalledWith(NOTE, expect.objectContaining({ kind: 'text', text: SHORT }), true)
+    })
+
+    const REWRITTEN = `Walked home instead. ${FULL_TEXT}`
+    it.each([
+      ['the text it sent', SHORT, SHORT],
+      ['the start of the long text it sent', REWRITTEN, REWRITTEN.slice(0, 200)],
+      ['no text after it sent none', '', null],
+    ])('drops the failure of an edit once the homepage shows %s', async (_case, text, shown) => {
+      const { list, onDone } = renderActions()
+      const answer = await saveAndLeave(text)
+      onDone.mockClear()
+      await answer(json(503, {}))
+      list({ ...NOTE, text: 'Changed on the phone.' })
+      expect(pageLine()).toMatch(/^Edit of .+ failed: HTTP 503/)
+      list({ ...NOTE, text: shown })
+      expect(pageLine()).toBe('')
+      expect(note()).toBe('')
+      expect(onDone).not.toHaveBeenCalled()
+    })
+
+    it.each([
+      ['a line past the 200 characters that the homepage has', NOTE, FULL_TEXT, `${FULL_TEXT} And the last boat back.`],
+      ['back the text that the homepage has from before an edit on the phone', { ...NOTE, text: SHORT }, 'Changed on the phone.', SHORT],
+    ])('keeps the failure of an edit, and its text, when it gives the note %s', async (_case, stray, whole, text) => {
+      eventLookup.mockImplementationOnce(async () => json(200, { ...ANSWER, text: whole }))
+      renderActions(stray)
+      const answer = await saveAndLeave(text)
+      await answer(json(503, {}))
+      expect(pageLine()).toBe(`Edit of ${eventName(stray)} failed: HTTP 503 from the server. Trying again is safe.`)
+      expect(note()).toBe('Edit failed: HTTP 503 from the server. Trying again is safe.')
+      await act(async () => fireEvent.click(editButton()))
+      expect(noteField().value).toBe(text)
+      expect(within(editDialog()).getByRole('alert').textContent).toMatch(/^Edit failed: HTTP 503/)
     })
 
     it('deletes the stray, or says why not, and the next press sends the same event', async () => {

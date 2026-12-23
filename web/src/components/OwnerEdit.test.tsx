@@ -284,7 +284,8 @@ describe('EditEventDialog', () => {
   it('says so when the event leaves the page while the dialog is open', () => {
     const { rerender, onClose } = renderEdit()
     rerender({ gone: true })
-    expect(editDialog().textContent).toContain('This event is no longer on the page.')
+    // The owner may be typing. On the Close button the next space would drop the draft.
+    expect(document.activeElement).toBe(within(editDialog()).getByText('This event is no longer on the page.'))
     expect(screen.queryByRole('textbox')).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Close' }))
     expect(onClose).toHaveBeenCalledTimes(1)
