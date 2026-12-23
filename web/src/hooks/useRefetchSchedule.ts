@@ -5,8 +5,8 @@ import { REFETCH_DELAYS_MS, type OwnerChange } from '../lib/ownerChanges'
  * Fetches data.json again while owner changes wait for the public page: once
  * at each of `REFETCH_DELAYS_MS` after the newest accepted change, and after a
  * Re-publish that the API accepted at `publishedAt`. A newer change or
- * Re-publish starts the schedule over, and an empty list stops it. On an
- * archived trip these are the only fetches after the first.
+ * Re-publish starts the schedule over. An empty list without a Re-publish
+ * stops it. On an archived trip these are the only fetches after the first.
  *
  * `refetch` gets the time the fetch was planned for. Judging expiry by the
  * later of that time and the clock makes the last fetch settle or expire
