@@ -134,6 +134,7 @@ A delete hides the event and the bot's reply to it, and settles when the file ha
 | The note under the field | `zoneLabel` and `readerTime` in `lib/tripTime.ts` |
 | Times the API refuses | `timeProblem` in `lib/tripTime.ts`: before the trip's start, after its end, or in the future |
 | The map and the coordinate fields | [components/PlacePicker.tsx](components/PlacePicker.tsx). Its map is a second MapLibre map, removed when the dialog closes. It opens on the trip map's style, which `MapView` reports to `Viewer` with `onStyleChange` after a basemap switch. Its credit starts folded to MapLibre's button, as the map behind the dialog has shown the same one. Only the owner's own moves, which carry an `originalEvent`, change the place. A zoom keeps it, and so does the picker's own `jumpTo`. |
+| The hint "Use two fingers to move the map" | [lib/touchHint.ts](lib/touchHint.ts) sets `data-hint` on the map's element, and `styles.css` draws it over MapLibre's own hint. It appears for a one-finger drag 200 ms after the finger lands, stays away from a second finger that lands sooner and from a tap, and goes at once when a second finger lands later. |
 | Remove place, or the line that the event follows the route | `canRemove` and `lent` of `PlacePicker`, from `canClearPlace(type)` and the event's `coordsFrom` when the dialog opened |
 | Where the picker opens, typed and pasted coordinates, rounding, comparing places | [lib/place.ts](lib/place.ts) |
 | The request | `buildEditEnvelope` in `lib/owner.ts` leaves out the keys of fields that stay, and sends `text: null` when the text stays |
@@ -257,6 +258,7 @@ Everything in `lib/` is plain TypeScript with no React. Most files have a unit t
 | `staleness.ts` | Whether a trip still counts as live, and the banner text |
 | `strayChanges.ts` | The owner's accepted edits and deletes of strays drawn over the fetched atlas, and when an atlas shows them |
 | `timeline.ts` | Timeline layout, hit testing and clock formats |
+| `touchHint.ts` | When the place map's hint on two fingers shows |
 | `tripIndex.ts` | Loads the footer's trip list |
 | `tripTime.ts` | The edit dialog's time field: wall-clock values at a UTC offset or in the browser's zone, whether the browser's picker sets seconds, the zone note, and the times the API refuses |
 

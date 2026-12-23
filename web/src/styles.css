@@ -964,6 +964,17 @@ button:disabled {
 .place-map .maplibregl-cooperative-gesture-screen {
   background: rgb(0 0 0 / 0.6);
 }
+/* When the hint shows on a touch: lib/touchHint.ts. */
+.place-map [data-hint] .maplibregl-cooperative-gesture-screen {
+  opacity: 0;
+}
+.place-map [data-hint='on'] .maplibregl-cooperative-gesture-screen {
+  opacity: 1;
+  transition: opacity 0.05s;
+}
+.place-map [data-hint='off'] .maplibregl-cooperative-gesture-screen {
+  transition: none;
+}
 /* Inside the map's rounded frame, where an outer outline would be cut off. */
 .place-map .maplibregl-canvas:focus-visible {
   outline-offset: -3px;

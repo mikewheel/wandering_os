@@ -642,6 +642,52 @@ test.describe('fingers on the place map', () => {
       expect.objectContaining({ text: 'A corrected caption', meta: { targetEventId: PHOTO.id } }),
     ])
   })
+
+  test('owner mode: the hint on two fingers waits for a late second finger, and goes when one lands', async ({ page }) => {
+    await page.clock.install()
+    const { middle } = await openPicker(page)
+    // From here on the page's timers run only when the test says so, however long its steps take.
+    await page.clock.pauseAt(Date.now() + 1000)
+    const devtools = await page.context().newCDPSession(page)
+    const touch = (type: 'touchStart' | 'touchMove' | 'touchEnd', touchPoints: (Finger & { id: number })[]) =>
+      devtools.send('Input.dispatchTouchEvent', { type, touchPoints })
+    const opacity = () =>
+      page
+        .locator('.place-map .maplibregl-cooperative-gesture-screen')
+        .evaluate((hint) => Number(getComputedStyle(hint).opacity))
+
+    /**
+     * One finger lands and drags the map for `ms`, with a move every 20 ms.
+     * Nothing scrolls sideways, so each move reaches the page, as each does on
+     * an iPhone. Gives where the finger is, and the most that the hint showed.
+     */
+    const drag = async (ms: number) => {
+      const finger = { id: 0, x: middle.x - 100, y: middle.y }
+      await touch('touchStart', [finger])
+      let most = 0
+      for (let t = 0; t < ms; t += 20) {
+        finger.x += 8
+        await touch('touchMove', [finger])
+        await page.clock.runFor(20)
+        most = Math.max(most, await opacity())
+      }
+      return { finger, most }
+    }
+    const second = { id: 1, x: middle.x, y: middle.y + 60 }
+
+    const short = await drag(180)
+    expect(short.most, 'while a second finger may still land').toBe(0)
+    await touch('touchStart', [short.finger, second])
+    await page.clock.runFor(1000)
+    expect(await opacity(), 'once it has landed').toBe(0)
+    await touch('touchEnd', [])
+
+    const long = await drag(400)
+    await expect.poll(opacity, 'one finger alone').toBe(1)
+    await touch('touchStart', [long.finger, second])
+    expect(await opacity(), 'a second finger after all').toBe(0)
+    await touch('touchEnd', [])
+  })
 })
 
 test('owner mode: a double-click on the place map picks the point of the first click', async ({ page }) => {
