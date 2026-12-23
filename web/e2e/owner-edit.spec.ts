@@ -359,7 +359,12 @@ test('owner mode: the dialogs over an event keep the focus when a poll takes the
   await expect(question.getByRole('button', { name: 'Cancel' })).toBeFocused()
   await question.getByRole('button', { name: 'Cancel' }).click()
   await expect(edit.getByRole('button', { name: 'Delete photo…' })).toBeFocused()
+
+  // The card's own button left with the event, so the card takes the focus.
   await expect(edit.getByRole('textbox', { name: 'Caption' })).toHaveValue('Gulls on every table.')
+  await edit.getByRole('button', { name: 'Cancel' }).click()
+  await expect(edit).toHaveCount(0)
+  await expect(card(page)).toBeFocused()
 })
 
 test.describe('time and place', () => {

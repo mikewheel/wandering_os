@@ -772,6 +772,28 @@ describe('AtlasView owner mode: strays', () => {
       )
     })
 
+    it.each([
+      ['Edit note', 'dialog'],
+      ['Delete note', 'alertdialog'],
+    ] as const)('gives the heading the focus on Cancel after %s when the stray has left the page and come back', async (name, role) => {
+      render(<AtlasView config={OWNER_CONFIG} />)
+      await advance(0)
+      await act(async () => fireEvent.click(within(rowOf('n1')!).getByRole('button', { name })))
+      atlasBody = atlasWithout('n1')
+      await advance(30_000)
+      expect(rowOf('n1')).toBeNull()
+      expect(within(screen.getByRole('dialog')).getByText('This event is no longer on the page.')).toBeTruthy()
+      atlasBody = atlasWithout()
+      await advance(30_000)
+      expect(rowOf('n1')).not.toBeNull()
+      const heading = within(strayList()).getByRole('heading', { name: 'Stray captures' })
+      const focus = vi.spyOn(heading, 'focus')
+      fireEvent.click(within(screen.getByRole(role)).getByRole('button', { name: 'Cancel' }))
+      expect(document.querySelector('[aria-modal="true"]')).toBeNull()
+      expect(document.activeElement).toBe(heading)
+      expect(focus.mock.calls).toEqual([[{ preventScroll: true }]]) // the page stays where the owner had scrolled to
+    })
+
     it('says so when the atlas has not shown an edit for three minutes, and takes back the Saved line', async () => {
       render(<AtlasView config={OWNER_CONFIG} />)
       await advance(0)

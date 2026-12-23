@@ -60,11 +60,11 @@ afterEach(() => {
 interface StrayPageProps {
   strays: AtlasStrayEntry[]
   onAccepted: (stray: AtlasStrayEntry, change: OwnerChange, onScreen: boolean) => void
-  onGone: (onScreen: boolean) => void
+  onDone: (show: boolean) => void
 }
 
 /** A page with each stray's buttons, the dialogs they open, and a text field. It says an accepted edit is pending. */
-function StrayPage({ strays, onAccepted, onGone }: StrayPageProps) {
+function StrayPage({ strays, onAccepted, onDone }: StrayPageProps) {
   const dialogs = useOwnerDialogs<StrayAction>(strayDialogKey)
   const [edited, setEdited] = useState<string | null>(null)
   const request = { apiBase: API, token: TOKEN }
@@ -94,7 +94,7 @@ function StrayPage({ strays, onAccepted, onGone }: StrayPageProps) {
           if (change.kind === 'text') setEdited(stray.eventId)
           onAccepted(stray, change, onScreen)
         }}
-        onGone={onGone}
+        onDone={onDone}
       />
     </>
   )
@@ -102,10 +102,10 @@ function StrayPage({ strays, onAccepted, onGone }: StrayPageProps) {
 
 function renderStrays(...strays: AtlasStrayEntry[]) {
   const onAccepted = vi.fn<StrayPageProps['onAccepted']>()
-  const onGone = vi.fn()
-  const pageWith = (listed: AtlasStrayEntry[]) => <StrayPage strays={listed} onAccepted={onAccepted} onGone={onGone} />
+  const onDone = vi.fn()
+  const pageWith = (listed: AtlasStrayEntry[]) => <StrayPage strays={listed} onAccepted={onAccepted} onDone={onDone} />
   const { rerender } = render(pageWith(strays))
-  return { onAccepted, onGone, list: (...listed: AtlasStrayEntry[]) => rerender(pageWith(listed)) }
+  return { onAccepted, onDone, list: (...listed: AtlasStrayEntry[]) => rerender(pageWith(listed)) }
 }
 
 const renderActions = (stray: AtlasStrayEntry = NOTE) => renderStrays(stray)
@@ -489,13 +489,13 @@ describe('StrayOwnerActions', () => {
     ['editor', () => openEditor()],
     ['question', async () => void fireEvent.click(screen.getByRole('button', { name: 'Delete note' }))],
   ])('says in an open %s that the stray has left the page', async (_name, open) => {
-    const { list, onGone } = renderActions()
+    const { list, onDone } = renderActions()
     await open()
     list()
     expect(screen.getByRole('dialog').textContent).toContain('This event is no longer on the page.')
     fireEvent.click(screen.getByRole('button', { name: 'Close' }))
     expect(screen.queryByRole('dialog')).toBeNull()
-    expect(onGone.mock.calls).toEqual([[true]])
+    expect(onDone.mock.calls).toEqual([[true]])
     expect(produce).not.toHaveBeenCalled()
   })
 })

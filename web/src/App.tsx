@@ -11,6 +11,7 @@ import { TimelineScrubber } from './components/TimelineScrubber'
 import { TripLoadError, type ShowTrip } from './components/TripLoadError'
 import { MAP_STYLE_KEY, readConfig, type ViewerConfig } from './config'
 import { useBrushLink } from './hooks/useBrushLink'
+import type { DialogHost } from './hooks/useDialogRequest'
 import { useOwnerDialogs, type OwnerDialog } from './hooks/useOwnerDialogs'
 import { useRefetchSchedule } from './hooks/useRefetchSchedule'
 import { focusHolder, nothingHasFocus } from './lib/focusTrap'
@@ -330,6 +331,21 @@ function Viewer({ initial, initialLive, config, initialStatus }: ViewerProps) {
     changeStatus,
   ]
 
+  /**
+   * What a dialog takes from the page. The button that opened it leaves with
+   * its event, which a later file can have again. The card takes the focus
+   * when the dialog is done and no control has it.
+   */
+  const hostOf = (dialog: OwnerDialog<OwnerAction>, subject: string, gone = false): DialogHost => {
+    const host = dialogs.hostOf(dialog, subject)
+    const onClose = () => {
+      const onScreen = dialogs.isShown(dialog.key)
+      host.onClose()
+      if (gone || onScreen) setCardFocus({ always: false })
+    }
+    return { ...host, onClose }
+  }
+
   const renderDialog = (dialog: OwnerDialog<OwnerAction>, token: string) => {
     const { key, action } = dialog
     const request = { apiBase: config.apiBase, token }
@@ -339,7 +355,7 @@ function Viewer({ initial, initialLive, config, initialStatus }: ViewerProps) {
         <InsertComposer
           key={key}
           {...request}
-          {...dialogs.hostOf(dialog, `the note at ${formatDayTime(noteTime(action))}`)}
+          {...hostOf(dialog, `the note at ${formatDayTime(noteTime(action))}`)}
           tripId={view.trip.id}
           tzOffsetMin={view.trip.tzOffsetMin ?? null}
           before={before}
@@ -350,13 +366,7 @@ function Viewer({ initial, initialLive, config, initialStatus }: ViewerProps) {
     }
     const current = shownEvent(action.event.id)
     const event = current ?? action.event
-    const kept = dialogs.hostOf(dialog, event.type === 'trip_start' ? "the trip's name" : eventName(event))
-    // The button that opened the dialog leaves with the event. The card then takes the focus.
-    const closeGone = () => {
-      kept.onClose()
-      setCardFocus({ always: false })
-    }
-    const host = current ? kept : { ...kept, onClose: closeGone }
+    const host = hostOf(dialog, event.type === 'trip_start' ? "the trip's name" : eventName(event), !current)
     if (action.kind === 'edit') {
       // While the question of a delete is open, it says that the event has left the page.
       // A note from the edit dialog under it would open on top of it.

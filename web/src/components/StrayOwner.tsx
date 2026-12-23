@@ -165,8 +165,11 @@ export interface StrayDialogsProps {
   token: string
   /** The API accepted an edit or a delete of the stray, whose dialog was on the screen or had been closed. */
   onAccepted: (stray: AtlasStrayEntry, change: OwnerChange, onScreen: boolean) => void
-  /** A dialog is done whose stray has left the page, with the buttons that opened it. It was on the screen, or not. */
-  onGone: (onScreen: boolean) => void
+  /**
+   * A dialog is done, and the buttons that opened it can have left with the stray. `show` is set when the stray is
+   * gone and the dialog was on the screen.
+   */
+  onDone: (show: boolean) => void
 }
 
 /**
@@ -174,18 +177,19 @@ export interface StrayDialogsProps {
  * outside the rows and the popup, which can go while a request runs. The edit
  * and the delete carry the stray's trip, which is none.
  */
-export function StrayDialogs({ dialogs, strays, apiBase, token, onAccepted, onGone }: StrayDialogsProps) {
-  // The dialogs that were on the screen when their request went through. `accept` closes them before `closeGone` runs.
+export function StrayDialogs({ dialogs, strays, apiBase, token, onAccepted, onDone }: StrayDialogsProps) {
+  // The dialogs that were on the screen when their request went through. `accept` closes them before `onClose` runs.
   const closedOnScreen = useRef(new Set<string>())
   return dialogs.dialogs.map((dialog) => {
     const { key, action } = dialog
     const current = strays.find((s) => s.eventId === action.stray.eventId)
     const stray = current ?? action.stray
     const host = dialogs.hostOf(dialog, eventName(stray))
-    const closeGone = () => {
-      const onScreen = dialogs.isShown(key) || closedOnScreen.current.has(key)
+    const onClose = () => {
+      const shown = dialogs.isShown(key)
       host.onClose()
-      onGone(onScreen)
+      // A stray that left while its dialog was open can be back by now, without the button that had the focus.
+      if (!current || shown) onDone(!current && (shown || closedOnScreen.current.has(key)))
     }
     const accept = (change: OwnerChange) => {
       const onScreen = dialogs.isShown(key)
@@ -194,7 +198,7 @@ export function StrayDialogs({ dialogs, strays, apiBase, token, onAccepted, onGo
       dialogs.close(key)
       onAccepted(stray, change, onScreen)
     }
-    const props = { ...host, onClose: current ? host.onClose : closeGone, gone: !current, apiBase, token }
+    const props = { ...host, onClose, gone: !current, apiBase, token }
     if (action.kind === 'edit') {
       return <StrayEditDialog key={key} {...props} stray={stray} event={action.event} onAccepted={accept} />
     }

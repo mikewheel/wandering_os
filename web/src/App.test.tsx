@@ -852,6 +852,44 @@ describe('Viewer: a dialog closed while its request runs', () => {
       },
     )
 
+    it('gives the card the focus once a closed edit goes through whose event a poll took off the page', async () => {
+      await openTrip(LIVE_PAGE)
+      const answer = holdEvent()
+      await saveAndLeave()
+      expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Edit caption' }))
+      await takeHeadAway()
+      expect(document.activeElement).toBe(document.body)
+      const focus = vi.spyOn(screen.getByTestId('event-card'), 'focus')
+      await answer.accept()
+      expect(document.activeElement).toBe(screen.getByTestId('event-card'))
+      expect(focus.mock.calls).toEqual([[{ preventScroll: true }]])
+    })
+
+    it('gives the card the focus on Cancel when the event has left the page and come back under its edit dialog', async () => {
+      await openTrip(LIVE_PAGE)
+      press('Edit caption')
+      fireEvent.change(caption(), { target: { value: CAPTION } })
+      await takeHeadAway()
+      expect(screen.queryByRole('textbox', { name: 'Caption' })).toBeNull()
+      site.published = live
+      await advance(POLL_MS)
+      expect(caption().value).toBe(CAPTION)
+      expect(document.activeElement).toBe(caption())
+      answerDialog('Cancel')
+      expect(dialogs()).toEqual([])
+      expect(document.activeElement).toBe(screen.getByTestId('event-card'))
+    })
+
+    it('gives the card the focus on Cancel when the insert button has left with the event after the gap', async () => {
+      await openTrip(`${LIVE_PAGE}#e=${live.events.at(-2)!.id}`)
+      press('+ insert here (after this card)')
+      expect(dialogs()).toHaveLength(1)
+      await takeHeadAway()
+      answerDialog('Cancel')
+      expect(dialogs()).toEqual([])
+      expect(document.activeElement).toBe(screen.getByTestId('event-card'))
+    })
+
     it('keeps the dialog of a running edit closed when its event leaves under the question of a delete', async () => {
       await openTrip(LIVE_PAGE)
       const edit = holdEvent()
