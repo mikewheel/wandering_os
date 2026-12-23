@@ -105,10 +105,12 @@ final class ScreenHost {
     // MARK: What the screen says
 
     /// The labels VoiceOver reads on screen, and whether each control can be
-    /// used. UIKit makes them once accessibility is on for the process.
+    /// used. UIKit makes them once accessibility is on for the process. A list
+    /// keeps the cells of rows that have gone, hidden, to use them again.
     var spoken: [(label: String, isEnabled: Bool)] {
         _ = Self.accessibility
         func read(_ object: NSObject) -> [(label: String, isEnabled: Bool)] {
+            if (object as? UIView)?.isHidden == true { return [] }
             let label = object.accessibilityLabel ?? ""
             let own = label.isEmpty ? [] : [(label, !object.accessibilityTraits.contains(.notEnabled))]
             let count = object.accessibilityElementCount()
@@ -195,6 +197,16 @@ final class ScreenHost {
         var list: UICollectionView? { views(UICollectionView.self).first { $0.cellForItem(at: row) != nil } }
         await settle(10) { list != nil }
         return try XCTUnwrap(list, "no row \(row)")
+    }
+
+    /// Scrolls the list to a row that may lie below the screen.
+    func scroll(to row: IndexPath) async throws {
+        var isThere: Bool { rowCounts.indices.contains(row.section) && row.item < rowCounts[row.section] }
+        await settle(10) { isThere }
+        XCTAssertTrue(isThere, "no row \(row)")
+        guard isThere else { return }
+        views(UICollectionView.self).first?.scrollToItem(at: row, at: .centeredVertically, animated: false)
+        try await form(withRow: row)
     }
 
     /// Presses the button that makes up a row of the form.
