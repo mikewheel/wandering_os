@@ -502,8 +502,8 @@ export function createTripsHandler(deps: TripsDeps) {
     ).Item
 
   /** The event as the archiver stored it, or null before it has. */
-  const readArchived = async (receipt: Record<string, unknown>): Promise<Envelope | null> => {
-    const key = textOf(receipt.s3EventKey)
+  const readArchived = async (row: Record<string, unknown>): Promise<Envelope | null> => {
+    const key = textOf(row.s3EventKey)
     if (key === null) return null
     const stored = await deps.s3.send(
       new GetObjectCommand({ Bucket: deps.env.archiveBucket, Key: key }),
@@ -517,11 +517,16 @@ export function createTripsHandler(deps: TripsDeps) {
    * holds every id in lower case. The archived envelope gives the text and the
    * place that no edit set. An edited text goes out also while that envelope
    * is missing or unreadable, without the place.
+   *
+   * When the ledger was lost, `just replay --reset` writes a row without the
+   * event. The archived envelope then stands in for the receipt.
    */
   const readEvent = async (askedId: string): Promise<ApiResult> => {
     const eventId = askedId.toLowerCase()
-    const receipt = await getReceipt(eventId)
-    if (!receipt) return error(404, `no event ${eventId}`)
+    const row = await getReceipt(eventId)
+    if (!row) return error(404, `no event ${eventId}`)
+    const receipt = row.type === undefined ? await readArchived(row) : row
+    if (!receipt) return error(409, 'not archived yet')
     const type = receipt.type as CanonicalType
     const tripId = textOf(receipt.tripId)
     if (tripId !== null && withheldReason(await getState(tripId)) === 'deleted') {
@@ -536,12 +541,12 @@ export function createTripsHandler(deps: TripsDeps) {
     }
     if (deleted) return answer(null, null)
     if (newText === undefined) {
-      const archived = await readArchived(receipt)
+      const archived = await readArchived(row)
       if (!archived) return error(409, 'not archived yet')
       return answer(textOf(archived.text), newPlace === undefined ? placeOf(archived) : newPlace)
     }
     if (newPlace !== undefined) return answer(newText, newPlace)
-    const archived = await readArchived(receipt).catch((err: unknown) => {
+    const archived = await readArchived(row).catch((err: unknown) => {
       log.warn('archived envelope unreadable', { eventId, err })
       return null
     })

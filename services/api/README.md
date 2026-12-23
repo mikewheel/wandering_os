@@ -127,7 +127,7 @@ The handler checks that the target's type allows each change, files the event un
 | `place` | The newest edit's, else the archived envelope's coordinates. Null for an event without a place |
 | `edited` | `true` when `text` comes from an edit |
 
-The edits come from the event's revision row in the ledger, the captured time from its `EV#` row, and the archived envelope from the key in `s3EventKey` on that row. Both rows are read with a consistent read, so an edit accepted a moment earlier shows. The id in the path may be in upper or lower case. A revision counts where readers apply it (shared `reviseEnvelope`): a text edit of a type whose text can change, other than a blank trip name, a move of a type that can move, and a delete of a type that can be deleted.
+The edits come from the event's revision row in the ledger, the captured time from its `EV#` row, and the archived envelope from the key in `s3EventKey` on that row. A row that `just replay --reset` wrote after the ledger was lost holds nothing of the event, and the envelope then gives its type, trip and time too. Both rows are read with a consistent read, so an edit accepted a moment earlier shows. The id in the path may be in upper or lower case. A revision counts where readers apply it (shared `reviseEnvelope`): a text edit of a type whose text can change, other than a blank trip name, a move of a type that can move, and a delete of a type that can be deleted.
 
 | Case | Response |
 |---|---|

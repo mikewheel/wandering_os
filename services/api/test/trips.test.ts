@@ -1263,6 +1263,40 @@ describe('GET /v1/events/{eventId}', () => {
     expect(s3Mock.calls()).toHaveLength(0)
   })
 
+  describe('a row that a replay wrote after the ledger was lost', () => {
+    /** `just replay --reset` leaves the key alone, and the archiver stamps it. */
+    const bare = { pk: `EV#${EVENT}`, sk: 'META', archivedAt: '2026-12-01T00:00:00.000Z', s3EventKey: ARCHIVE_KEY }
+
+    it('gives the type, the trip and the time of the archived envelope, and the edits', async () => {
+      ledgerHas({
+        receipt: bare,
+        state: stateItem(),
+        revision: editedText('Ferry dock, rewritten.'),
+        revisionPk: `REV#${TRIP}`,
+      })
+      archiveHas(archived({ tripId: TRIP, createdAt: '2026-07-02T08:06:00.120-07:00' }))
+      const result = await createTripsHandler(makeDeps())(readEvent(OWNER))
+      expect(result.statusCode).toBe(200)
+      expect(parseBody(result)).toEqual({
+        eventId: EVENT,
+        tripId: TRIP,
+        type: 'note',
+        text: 'Ferry dock, rewritten.',
+        createdAt: '2026-07-02T15:06:00.120Z',
+        place: { lat: 37.795, lon: -122.393 },
+        edited: true,
+        deleted: false,
+      })
+    })
+
+    it('410s an event of a deleted trip', async () => {
+      ledgerHas({ receipt: bare, state: stateItem({ visibility: 'hidden', deletedAt: '2026-07-04T00:00:00.000Z' }) })
+      archiveHas(archived({ tripId: TRIP }))
+      const result = await createTripsHandler(makeDeps())(readEvent(OWNER))
+      expect(result.statusCode).toBe(410)
+    })
+  })
+
   it('answers 500 when the archived envelope cannot be read', async () => {
     ledgerHas({ receipt: receipt() })
     const result = await createTripsHandler(makeDeps())(readEvent(OWNER))

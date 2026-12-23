@@ -4,7 +4,7 @@ import { GenericContainer, Wait, type StartedTestContainer } from 'testcontainer
 import { S3Client, type GetObjectCommand } from '@aws-sdk/client-s3'
 import { CloudFrontClient } from '@aws-sdk/client-cloudfront'
 import { CreateTableCommand, DynamoDBClient } from '@aws-sdk/client-dynamodb'
-import { DynamoDBDocumentClient, GetCommand, PutCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb'
+import { DeleteCommand, DynamoDBDocumentClient, GetCommand, PutCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb'
 import {
   createDdbRevisionStore,
   envelopeSchema,
@@ -789,6 +789,24 @@ describe.skipIf(!dockerUp)('produce ledger (DynamoDB Local)', () => {
         meta: { targetEventId: sentId },
       })
       await expectBoth({ text: 'edited since', edited: true })
+    })
+
+    it('reads an event whose row a replay wrote after the ledger was lost', async () => {
+      const Key = { pk: `EV#${uuid(151)}`, sk: 'META' }
+      await post({ eventId: uuid(151), text: 'kept in the archive' })
+      await ddb.send(new DeleteCommand({ TableName: TABLE, Key }))
+      expect((await read(uuid(151))).statusCode).toBe(404)
+      // what `just replay --reset` does to the row of each event it sends
+      await ddb.send(new UpdateCommand({ TableName: TABLE, Key, UpdateExpression: 'REMOVE graphedAt' }))
+      expect((await read(uuid(151))).statusCode).toBe(409)
+      await archiveSent()
+      const answer = await read(uuid(151))
+      expect(answer.statusCode).toBe(200)
+      expect(parseBody(answer)).toMatchObject({
+        type: 'note',
+        text: 'kept in the archive',
+        createdAt: '2026-07-04T16:00:00.000Z',
+      })
     })
 
     it('410s an event of a deleted trip', async () => {
