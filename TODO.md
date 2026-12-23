@@ -89,12 +89,7 @@ Open work in priority order: sections first, then items within each section. Eac
 1. **Major upgrades** · Claude. Node 22 on Lambda reaches end of life in April 2027. Plan: [MAJOR_UPGRADES_PLAN.md](docs/plans/MAJOR_UPGRADES_PLAN.md). The Flink job's source already builds on 2.3; the switch itself waits until no trip is live, and `flink-ci` should then build the JAR too (`./gradlew test shadowJar`), with the docs that name its command.
 2. **Self-hosted Kafka** (`kafkaMode=selfhost`) · Decide. Specified in the PRD; the code throws an error. The Basic cluster costs $1 to $8 a month, so there is little to save.
 3. **More browser tests in WebKit** · Claude. The iPhone app's Blog tab runs WebKit, and CI's WebKit run leaves out web/e2e/owner-edit.spec.ts (owner-mode edits, deletes, inserts, and time and place changes), because Playwright's WebKit hands a route no multipart body and the spec's mock API reads one. On Linux it also skips the voice note and video request tests, because WebKit plays media through GStreamer there. Finished when those specs run in WebKit in CI, for example with a mock API served on the preview origin.
-4. **Diagrams behind the code** · Claude. Three places:
-   - docs/diagrams/src/c4-containers.mmd and story-fanout.mmd, and their Lucid originals, label the graph-writer's edge to `wos.graphed.v1` "each record, once stored". Since pull request 139 it forwards a `trip_delete` before its graph write, as the PRD's own diagram says.
-   - stack-web.svg loses the last row of its legend in Safari, where WebKit makes the Symbol column too narrow for "Plain box".
-   - Page 1 of the Lucid drawing "WOS Test Map (v2)" lacks the rows that pull request 143 changed in test-map.mmd.
-
-   Finished when the sources, their SVGs (rendered with `just diagrams`) and the Lucid pages say what the code does.
+4. **Lucid pages behind their sources** · Claude. Four Lucid originals lack recent changes to their `.mmd` sources: c4-containers, story-fanout and stack-graph still say that the graph-writer forwards every record to `wos.graphed.v1` after it is stored, though a `trip_delete` goes first, and the test map lacks the rows that pull request 143 changed. Finished when the Lucid pages match the sources in docs/diagrams/src.
 
 ## Look and feel
 
