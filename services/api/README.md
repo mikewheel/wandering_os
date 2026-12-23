@@ -135,6 +135,7 @@ The edits come from the event's revision row in the ledger, the captured time fr
 | No `EV#` row | `404 no event <id>` |
 | The archiver has not stored the event yet | `409 not archived yet`. Asking again a few seconds later works |
 | The same, with an edited text | `200`, without `place` unless an edit set it |
+| The archived envelope cannot be read | `500 internal error`. When an edit set the text and only the place is missing, `200` without `place` |
 | The event's trip was deleted | `410 this trip was deleted` |
 
 The response carries these eight fields alone. The coordinates are all it holds of the archived `meta`, so no device metadata leaves the archive.
