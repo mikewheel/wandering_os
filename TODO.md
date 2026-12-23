@@ -65,6 +65,41 @@ Open work in priority order: sections first, then items within each section. Eac
    - on iOS 26 the toolbar cuts "3 pending" to "3 pe…";
    - a photo or voice note of up to 4 MB that waits for the network shows "Sending…" and cannot be cancelled, except by deleting it;
    - a batch of edits or deletions that the server keeps answering with a 5xx ends each automatic pass it is part of, so the notes and photos wait for a pass without it.
+5. **The battery saver for stops never lasts** · Decide. When the phone has been still for five minutes, the app stops recording positions and waits for movement, which the code calls camping (LocationStreamEngine.swift). iOS usually answers that wait at once with the last position it knows, the app takes it for movement, and recording goes on. So camping saves no battery, and the question it leads to after a night's stay cannot come. Finished when the app does what PRD §4.3 says about a stop, with a test.
+
+   Background:
+   - **Recorded positions** make the trip's line. iOS pauses them by itself while the phone is at rest and goes on when it moves, which saves battery without camping.
+   - **Camping** waits for iOS to report a move of 500 metres or more, which costs next to no battery. The app also listens for walking and driving, but iOS passes that on only while the app is awake.
+   - **The question after a night's stay** offers a privacy zone around the place, so that positions at a hotel or at a friend's home never leave the phone. It needs a camp of more than six hours.
+
+   Options:
+   1. **Remove camping.** The pause that iOS makes stays, and the question comes after a night without movement.
+      - Pros: the line goes on with the first metres after a stop, as it does now; the question works; less code.
+      - Cons: a long rest may use more battery than camping would. Nobody has measured it.
+   2. **Make camping last.** The app ignores the position that iOS sends at the start.
+      - Pros: the least battery at every stop; the question works.
+      - Cons: after each stop of five minutes the line can lack the next 500 metres.
+   3. **Camp only after an hour of rest.**
+      - Pros: a night costs next to no battery, and the line stays whole after a short stop; the question works.
+      - Cons: after a long rest the line can still lack the first 500 metres; two ways to wait have to be kept working.
+
+   Recommended: option 1, because iOS already pauses at rest and a whole line is what a trip is recorded for. The battery use on your next trip shows whether that is enough.
+
+6. **Nothing says that tracking has stopped** · Decide. When you swipe the app closed during a trip, iOS does not start it again for the next position. The trip's line has a gap until you open the app, and the phone gives no sign of it. Finished when the chosen behavior works, with a test.
+
+   Background:
+   - **Tracking** goes on while other apps are in front, and iOS starts the app again when it has ended the app itself. After a swipe in the app switcher it waits until you open the app.
+   - **A notification** can be planned ahead: iOS shows it at its time, also when the app no longer runs. The app has to ask once for the permission to send notifications.
+
+   Options:
+   1. **A notification ten minutes after a swipe.** While it tracks, the app keeps moving a planned "Tracking has stopped. Open the app to go on." ten minutes ahead, and takes it back when the phone comes to rest.
+      - Pros: a gap stays short.
+      - Cons: one more permission; a swipe while the phone is at rest still goes unnoticed.
+   2. **Leave it.**
+      - Pros: nothing to build, and no notification that could come by mistake.
+      - Cons: a gap lasts until you happen to open the app.
+
+   Recommended: option 1, because a swipe is easy to make and a missed part of the line cannot be recorded later.
 
 ## Backfill past places
 
