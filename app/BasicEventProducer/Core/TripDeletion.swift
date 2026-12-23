@@ -131,7 +131,8 @@ extension EventStore {
         !trips.keepsHere(event) && event.tripDeletionState != .refused
     }
 
-    private func tripDeletions() -> [Event] {
+    /// Every `trip_delete` on this phone, whatever became of it.
+    func tripDeletions() -> [Event] {
         let type = EventType.tripDelete.rawValue
         return (try? context.fetch(FetchDescriptor<Event>(predicate: #Predicate { $0.typeRaw == type }))) ?? []
     }

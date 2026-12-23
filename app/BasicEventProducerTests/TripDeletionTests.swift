@@ -330,6 +330,40 @@ final class TripDeletionTests: XCTestCase {
         XCTAssertEqual(sentTypes, ["note", "trip_delete", "trip_delete", "note", "note"])
     }
 
+    /// Every delay is over by the next request, for the deletions and for the notes.
+    func testSendAllTriesEachCaptureOnceWhileDeletionsKeepFailing() async throws {
+        for n in 1...3 { store.create(type: .note, text: "Untripped \(n)") }
+        for trip in [endedTrip(), endedTrip(named: "Osaka")] { _ = try await deleteOffline(trip) }
+        reply = { [unowned self] _ in
+            clock += RetryPolicy.maxDelay
+            // Ends a pass that would go on without end.
+            if requests.count == 20 { fixture.settings.autoSend = false }
+            return 503
+        }
+
+        await producer.flushPending()
+
+        let bothDeletions = ["trip_delete", "trip_delete"]
+        XCTAssertEqual(sentTypes, bothDeletions + ["note"] + bothDeletions + ["note"] + bothDeletions + ["note"] + bothDeletions)
+        XCTAssertEqual(requests.count, 11, "Each goes out alone")
+        XCTAssertEqual(sentTexts, ["Untripped 1", "Untripped 2", "Untripped 3"])
+    }
+
+    /// The list of a pass keeps the place of a deletion that is discarded meanwhile.
+    func testTheDeletionBehindADiscardedOneIsTriedOnce() async throws {
+        let first = try await deleteOffline(endedTrip())
+        let second = try await deleteOffline(endedTrip(named: "Osaka"))
+        let third = try await deleteOffline(endedTrip(named: "Nara"))
+        beforeAnswer = { [unowned self] _ in
+            if requests.count == 1 { store.delete([second]) }
+        }
+        reply = { _ in 503 }
+
+        await producer.resendDue()
+
+        XCTAssertEqual(sent.compactMap { $0["eventId"] as? String }, [first.wireID, third.wireID])
+    }
+
     /// A deletion that waits for the network is due again as soon as it was held.
     func testSendAllWithoutANetworkEndsWhileADeletionWaits() async throws {
         let trip = endedTrip()

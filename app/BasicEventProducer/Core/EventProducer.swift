@@ -230,7 +230,7 @@ final class EventProducer {
 
     private func waitingIDs(automatic: Bool) -> [UUID] {
         guard automatic else { return unsent().map(\.id) }
-        return policy.due(resendItems(), now: now())
+        return policy.due(resendItems(among: unsent()), now: now())
     }
 
     /// Pending and failed events that may go out, oldest first.
@@ -259,11 +259,11 @@ final class EventProducer {
     /// Deletions of trips that were confirmed, or became due again, since the
     /// pass made its list. A pass can be busy for minutes.
     private func tripDeletionsDue(besides queue: [[UUID]]) -> [[UUID]] {
-        // This runs after every request, and reading all that waits takes time with a long backlog.
+        // This runs after every request, so it reads the deletions alone: a long backlog takes time to read.
         guard !store.trips.waitingDeletions.isEmpty else { return [] }
         let queued = Set(queue.joined())
-        return waitingIDs(automatic: true)
-            .filter { !queued.contains($0) && store.event(withId: $0)?.type == .tripDelete }
+        return policy.due(resendItems(among: store.tripDeletions().filter(isWaiting)), now: now())
+            .filter { !queued.contains($0) }
             .map { [$0] }
     }
 
@@ -279,9 +279,9 @@ final class EventProducer {
                      pausedUntil: pausedUntil)
     }
 
-    private func resendItems() -> [ResendPolicy.Item] {
+    private func resendItems(among events: [Event]) -> [ResendPolicy.Item] {
         let skipped = (bufferedFixIDs?() ?? []).union(heldIDs)
-        return unsent()
+        return events
             .filter { !skipped.contains($0.id) }
             .map {
                 // Once the file is uploaded, the event alone is left to send.
@@ -296,7 +296,7 @@ final class EventProducer {
         guard !isFlushing else { return }   // the running pass schedules when it ends
         nextPass?.cancel()
         nextPass = nil
-        guard let date = policy.nextPass(resendItems(), now: now()) else { return }
+        guard let date = policy.nextPass(resendItems(among: unsent()), now: now()) else { return }
         let delay = date.timeIntervalSince(now())
         nextPass = Task { [weak self] in
             try? await Task.sleep(for: .seconds(delay))
