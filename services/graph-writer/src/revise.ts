@@ -4,7 +4,6 @@ import {
   canDelete,
   canEditText,
   canMove,
-  haversineMeters,
   localDayOf,
   type CanonicalType,
   type Envelope,
@@ -14,7 +13,14 @@ import {
   type RunFn,
 } from '@wos/shared'
 import { anchorNode, anchorToNearestFix } from './anchors.js'
-import { findNeighbors, spliceNodes, takeFirst, wireDay, type ChainNode } from './chains.js'
+import {
+  findNeighbors,
+  spliceNodes,
+  takeFirst,
+  unlinkNode,
+  wireDay,
+  type ChainNode,
+} from './chains.js'
 import { labelForType } from './labels.js'
 import type { RecomputedTrip, WriterPorts } from './writer.js'
 
@@ -36,13 +42,6 @@ interface DeleteOutcome {
   recomputed?: RecomputedTrip
   fixT?: number | null
   staysRemoved?: string[]
-}
-
-interface ChainEnd {
-  eventId: string
-  t: number
-  lat: number
-  lon: number
 }
 
 /**
@@ -198,7 +197,7 @@ async function deleteTarget(
       return { fixT, staysRemoved: await removeStays() }
     }
     if (target) {
-      await rejoinSpines(run, tripId, eventId)
+      await unlinkNode(run, tripId, nodeOf(eventId, target))
       await reanchor(run, tripId, eventId)
       await removeEmptyDay(run, eventId)
       await removeNode(run, eventId)
@@ -261,10 +260,8 @@ export async function moveTarget(
       { eventId },
     )
     await run(`MATCH (:Event {eventId:$eventId})-[r:AT]->(:Event) DELETE r`, { eventId })
-    await rejoinSpines(run, tripId, eventId)
-    for (const edge of ['NEXT', 'TRACK'] as const) {
-      await run(`MATCH (:Event {eventId:$eventId})-[r:${edge}]-(:Event) DELETE r`, { eventId })
-    }
+    const before = nodeOf(eventId, target)
+    await unlinkNode(run, tripId, before)
     await run(`MATCH (:Trip)-[f:FIRST]->(:Event {eventId:$eventId}) DELETE f`, { eventId })
     const offset = tzOffsetMin ?? target.tzOffsetMin
     const day =
@@ -272,8 +269,7 @@ export async function moveTarget(
     await leaveDay(run, eventId, `${tripId}#${day}`)
 
     await setPosition(run, eventId, createdAt, t, place)
-    const geo = place === undefined ? coordinatesOf(target) : place
-    const node: ChainNode = { eventId, t, seq: target.seq ?? '', geo }
+    const node: ChainNode = { ...before, t, geo: place === undefined ? before.geo : place }
     const neighbors = await findNeighbors(run, tripId, node)
     spliceNodes(run, [node], neighbors)
     if (!neighbors.pred) takeFirst(run, tripId, eventId)
@@ -294,6 +290,14 @@ export async function moveTarget(
 
 const coordinatesOf = (target: Target): Place | null =>
   target.lat !== null && target.lon !== null ? { lat: target.lat, lon: target.lon } : null
+
+/** The target as the trip's chains hold it. */
+const nodeOf = (eventId: string, target: Target): ChainNode => ({
+  eventId,
+  t: target.t,
+  seq: target.seq ?? '',
+  geo: coordinatesOf(target),
+})
 
 /** The new time, and the new place when there is one; altitude and accuracy went with the old place. */
 async function setPosition(
@@ -445,44 +449,6 @@ export async function removeTrip(graph: GraphClient, tripId: string): Promise<nu
       return removedBy(attached) + removedBy(trip)
     }))
   )
-}
-
-async function rejoinSpines(run: RunFn, tripId: string, eventId: string): Promise<void> {
-  for (const edge of ['NEXT', 'TRACK'] as const) {
-    const [before] = (await run(
-      `MATCH (p:Event)-[:${edge}]->(:Event {eventId:$eventId})
-       RETURN p.eventId AS eventId, p.t AS t, p.lat AS lat, p.lon AS lon LIMIT 1`,
-      { eventId },
-    )) as unknown as ChainEnd[]
-    const [after] = (await run(
-      `MATCH (:Event {eventId:$eventId})-[:${edge}]->(s:Event)
-       RETURN s.eventId AS eventId, s.t AS t, s.lat AS lat, s.lon AS lon LIMIT 1`,
-      { eventId },
-    )) as unknown as ChainEnd[]
-    if (before && after) {
-      const track = edge === 'TRACK'
-      await run(
-        `MATCH (p:Event {eventId:$before}), (s:Event {eventId:$after})
-         MERGE (p)-[r:${edge}]->(s) SET r.dtSec = $dtSec${track ? ', r.meters = $meters' : ''}`,
-        {
-          before: before.eventId,
-          after: after.eventId,
-          dtSec: (after.t - before.t) / 1000,
-          ...(track
-            ? { meters: haversineMeters(before.lat, before.lon, after.lat, after.lon) }
-            : {}),
-        },
-      )
-    }
-    if (edge === 'NEXT' && after) {
-      await run(
-        `MATCH (t:Trip {tripId:$tripId})-[:FIRST]->(:Event {eventId:$eventId})
-         MATCH (s:Event {eventId:$after})
-         MERGE (t)-[:FIRST]->(s)`,
-        { tripId, eventId, after: after.eventId },
-      )
-    }
-  }
 }
 
 /** Events that borrowed their place from the deleted fix take the next nearest one. */

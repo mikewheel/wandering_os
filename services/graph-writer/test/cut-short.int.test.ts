@@ -43,6 +43,18 @@ describe.skipIf(!dockerUp && !external)('a write cut short after any of its stat
     event(3, 'note', at(2, 19), { text: 'harbour' }),
   ]
 
+  const setUp = async (events = stored) => {
+    await removeTrip(h.graph, TRIP)
+    const ports = h.makePorts()
+    await deliverInBatches(ports, events, 1)
+    return ports
+  }
+  const read = async (ports: ReturnType<Harness['makePorts']>) => ({
+    ...(await readGraph(h.graph, TRIP)),
+    state: await ports.ledger.getTripState(TRIP),
+    counts: [...ports.ledger.counts].sort(),
+  })
+
   it.each<[string, Envelope[]]>([
     ['a fix on a new last day', [fix(4, at(3, 18))]],
     ['a late note on a new day between two others', [event(5, 'note', at(1, 18), { text: 'late' })]],
@@ -64,18 +76,6 @@ describe.skipIf(!dockerUp && !external)('a write cut short after any of its stat
       [fix(17, at(2, 18, 52)), fix(18, at(2, 18, 54)), fix(16, at(2, 18, 50))],
     ],
   ])('%s is repaired on redelivery', async (_, batch) => {
-    const setUp = async () => {
-      await removeTrip(h.graph, TRIP)
-      const ports = h.makePorts()
-      await deliverInBatches(ports, stored, 1)
-      return ports
-    }
-    const read = async (ports: ReturnType<Harness['makePorts']>) => ({
-      ...(await readGraph(h.graph, TRIP)),
-      state: await ports.ledger.getTripState(TRIP),
-      counts: [...ports.ledger.counts].sort(),
-    })
-
     const uncut = await setUp()
     const { processed } = await deliverInBatches(uncut, batch, batch.length)
     expect(processed.map((line) => line.runSize ?? 1)).toEqual(batch.map(() => batch.length))
@@ -92,6 +92,35 @@ describe.skipIf(!dockerUp && !external)('a write cut short after any of its stat
       await expect(deliverInBatches(cut, batch, batch.length)).rejects.toThrow('cut short')
       await deliverInBatches(ports, batch, [batch.length, 1, 2][limit % 3]!)
       expect([limit, await read(ports)]).toEqual([limit, want])
+    }
+  })
+
+  it.each([
+    ['a fix between two others', 2],
+    ['the fix a note is anchored to', 19],
+  ])('the delete of %s is repaired on redelivery', async (_, target) => {
+    const events = [...stored, fix(19, at(2, 18, 55))]
+    const change = [event(20, 'event_delete', at(5, 18), { meta: { targetEventId: eid(720_000 + target) } })]
+    // The count falls with the node, so a redelivery that finds the node gone leaves it.
+    const graphAndState = async (ports: ReturnType<Harness['makePorts']>) => {
+      const { counts: _counts, ...rest } = await read(ports)
+      return rest
+    }
+    const uncut = await setUp(events)
+    await deliverInBatches(uncut, change, 1)
+    const want = await graphAndState(uncut)
+
+    const each = statementByStatement(h.graph)
+    const alone = await setUp(events)
+    await deliverInBatches({ ...alone, graph: each.graph }, change, 1)
+    expect(await graphAndState(alone)).toEqual(want)
+
+    for (let limit = 1; limit <= each.statements(); limit += 1) {
+      const ports = await setUp(events)
+      const cut = { ...ports, graph: statementByStatement(h.graph, limit).graph }
+      await expect(deliverInBatches(cut, change, 1)).rejects.toThrow('cut short')
+      await deliverInBatches(ports, change, 1)
+      expect([limit, await graphAndState(ports)]).toEqual([limit, want])
     }
   })
 })

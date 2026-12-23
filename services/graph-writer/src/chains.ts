@@ -153,14 +153,30 @@ export const liesBetween = (node: ChainNode, { pred, succ }: Neighbors): boolean
  * of them can pass over an event that arrived since.
  */
 export function spliceNodes(run: RunFn, nodes: ChainNode[], neighbors: Neighbors): void {
-  const { eventId } = nodes[0]!
-  for (const edge of ['NEXT', 'TRACK'] as const) {
-    void run(`MATCH (:Event {eventId:$eventId})-[r:${edge}]-(:Event) DELETE r`, { eventId })
-  }
+  dropEdges(run, nodes[0]!.eventId)
   const ordered = [...nodes].sort(byTime)
   const located = ordered.filter((node) => node.geo)
   spliceChain(run, 'NEXT', ordered, neighbors.pred, neighbors.succ)
   if (located.length > 0) spliceChain(run, 'TRACK', located, neighbors.geoPred, neighbors.geoSucc)
+}
+
+/**
+ * Take a node out of the chains, and link the events on either side of it by
+ * time. During a replay into a kept graph, events that arrived since can lie
+ * between the node and the ones its edges lead to.
+ */
+export async function unlinkNode(run: RunFn, tripId: string, node: ChainNode): Promise<void> {
+  const { pred, succ, geoPred, geoSucc } = await findNeighbors(run, tripId, node)
+  dropEdges(run, node.eventId)
+  spliceChain(run, 'NEXT', [], pred, succ)
+  if (node.geo) spliceChain(run, 'TRACK', [], geoPred, geoSucc)
+}
+
+/** Delete the edges an event has in the chains. */
+function dropEdges(run: RunFn, eventId: string): void {
+  for (const edge of ['NEXT', 'TRACK'] as const) {
+    void run(`MATCH (:Event {eventId:$eventId})-[r:${edge}]-(:Event) DELETE r`, { eventId })
+  }
 }
 
 /** Point the trip's `FIRST` at the node. */
