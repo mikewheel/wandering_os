@@ -44,7 +44,7 @@ Secondary but explicit goal: **this project is the Kafka + Flink upskilling vehi
 2. Walk with a stream on the Stroll profile; photo captioned `@bot what do you think of this place?`; a note.
 3. Events drain → 202s → archived in S3 → nodes/edges in Neptune within ~30 s.
 4. Inbox shows a Claude reply < 60 s; the reply is a `:Reply` node with `REPLIES_TO`.
-5. The trip page shows **LIVE**, updating within ~1 min of each capture; the in-app Blog tab shows the identical page.
+5. The trip page shows **LIVE**, updating within ~2 min of each capture; the in-app Blog tab shows the identical page.
 6. A friend's Claude answers "Where was Mike around 2pm and what did he see?" via MCP.
 7. **End Trip** → summary prompt → `trip_summary` + `trip_end`; page flips to archived mode.
 8. `tools/import-photos.ts` on a folder of old geotagged photos → a fully browsable archived trip, no app involved.
