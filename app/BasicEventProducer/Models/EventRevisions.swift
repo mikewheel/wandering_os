@@ -7,17 +7,21 @@ extension EventType {
     /// A change to another event, named by `targetEventId` in its metadata.
     var isRevision: Bool { self == .eventEdit || self == .eventDelete }
 
+    /// A change to what was captured before: an edit or deletion of one event,
+    /// or the deletion of a whole trip.
+    var isChange: Bool { isRevision || self == .tripDelete }
+
     var canEditText: Bool {
         switch self {
         case .note, .location, .photo, .video, .audio, .tripStart, .tripSummary: return true
         case .locationStream, .bluetooth, .sensorSnapshot, .llm, .tripEnd,
-             .tripPause, .tripResume, .eventEdit, .eventDelete: return false
+             .tripPause, .tripResume, .eventEdit, .eventDelete, .tripDelete: return false
         }
     }
 
     var canDelete: Bool {
         switch self {
-        case .tripStart, .tripEnd, .eventEdit, .eventDelete: return false
+        case .tripStart, .tripEnd, .eventEdit, .eventDelete, .tripDelete: return false
         default: return true
         }
     }
@@ -29,7 +33,7 @@ extension EventType {
         switch self {
         case .note, .location, .photo, .video, .audio: return true
         case .locationStream, .bluetooth, .sensorSnapshot, .llm, .tripStart, .tripEnd, .tripSummary,
-             .tripPause, .tripResume, .eventEdit, .eventDelete: return false
+             .tripPause, .tripResume, .eventEdit, .eventDelete, .tripDelete: return false
         }
     }
 

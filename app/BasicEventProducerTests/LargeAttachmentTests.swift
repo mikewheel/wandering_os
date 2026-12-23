@@ -527,6 +527,38 @@ final class LargeAttachmentTests: XCTestCase {
         XCTAssertTrue(produceRequests.isEmpty)
     }
 
+    func testDiscardingATripsDeletionRestartsItsUploads() async throws {
+        let producer = makeProducer()
+        fixture.trips.startTrip(named: "Kyoto")
+        let clip = video(bytes: limit + 1)
+        await producer.trySend(clip)
+        let trip = try XCTUnwrap(fixture.trips.endTrip())
+        network.isOnline = false
+
+        await producer.deleteTrip(trip.id)?.value
+        XCTAssertEqual(uploader.cancelled, [clip.id])
+        XCTAssertEqual(clip.status, .pending)
+
+        store.delete(try XCTUnwrap(store.events(matching: [.pending]).first { $0.type == .tripDelete }))
+        network.isOnline = true
+        await producer.resendDue()
+        XCTAssertEqual(uploader.started.map(\.eventID), [clip.id, clip.id])
+        await finishUpload(of: clip, with: producer, .answered(statusCode: 200))
+        XCTAssertEqual(clip.status, .sent)
+        XCTAssertEqual(produceRequests.count, 1)
+    }
+
+    /// The uploader is asked for its running uploads first, and the event can
+    /// be removed before it answers.
+    func testAnEventRemovedAsItsUploadStartsAsksForNoLink() async {
+        let producer = makeProducer()
+        let clip = video(bytes: limit + 1)
+        uploader.whileListing = { [store] in store.delete(clip) }
+        await producer.trySend(clip)
+        XCTAssertTrue(sent.isEmpty)
+        XCTAssertTrue(uploader.started.isEmpty)
+    }
+
     func testTheEventOfAFinishedUploadCannotBeCancelled() async {
         let producer = makeProducer()
         let clip = video(bytes: limit + 1)
@@ -581,13 +613,18 @@ private final class FakeUploader: AttachmentUploading {
     private(set) var cancelled: [UUID] = []
     /// Events whose upload is under way, as the system session reports them.
     var running: Set<UUID> = []
+    /// Runs while the running uploads are being listed.
+    var whileListing: (() -> Void)?
 
     func start(_ upload: AttachmentUpload) throws {
         started.append(upload)
         running.insert(upload.eventID)
     }
 
-    func activeEventIDs() async -> Set<UUID> { running }
+    func activeEventIDs() async -> Set<UUID> {
+        whileListing?()
+        return running
+    }
 
     func cancel(eventID: UUID) {
         cancelled.append(eventID)

@@ -9,6 +9,7 @@ struct AudioCaptureView: View {
     @Environment(LocationStreamEngine.self) private var engine
     @Environment(PrivacyZoneStore.self) private var zoneStore
     @Environment(\.dismiss) private var dismiss
+    @OpenedTrip private var openedTrip
 
     @State private var recorder = AudioRecorder()
     @State private var caption = ""
@@ -16,6 +17,13 @@ struct AudioCaptureView: View {
     @State private var transcript = ""
     @State private var isTranscribing = false
     @State private var isSending = false
+
+    init() {}
+
+    /// A screen that holds a recording already made.
+    init(recorder: AudioRecorder) {
+        _recorder = State(initialValue: recorder)
+    }
 
     var body: some View {
         Form {
@@ -125,7 +133,8 @@ struct AudioCaptureView: View {
             fileURL: url,
             mimeType: "audio/mp4",
             text: text.isEmpty ? nil : text,
-            metadata: metadata
+            metadata: metadata,
+            trip: .capture(openedDuring: openedTrip)
         )
         producer.submit(event)
         dismiss()

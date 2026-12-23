@@ -58,7 +58,7 @@ final class EventRevisionTests: XCTestCase {
     }
 
     func testDeletableTypes() {
-        let fixed: Set<EventType> = [.tripStart, .tripEnd, .eventEdit, .eventDelete]
+        let fixed: Set<EventType> = [.tripStart, .tripEnd, .eventEdit, .eventDelete, .tripDelete]
         XCTAssertEqual(Set(EventType.allCases.filter { !$0.canDelete }), fixed)
     }
 
@@ -81,6 +81,7 @@ final class EventRevisionTests: XCTestCase {
             .tripResume: (false, false),
             .eventEdit: (false, false),
             .eventDelete: (false, false),
+            .tripDelete: (false, false),
         ]
         XCTAssertEqual(Set(rules.keys), Set(EventType.allCases), "a new type needs its rules here")
         for (type, rule) in rules {

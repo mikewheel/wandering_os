@@ -187,7 +187,8 @@ final class LocationStreamEngine: NSObject, @preconcurrency CLLocationManagerDel
         // pending) but upload as one `events` batch, not one POST per fix.
         let event = store.create(type: .locationStream,
                                  metadata: LocationService.metadata(for: fix),
-                                 streamSessionId: currentSessionId)
+                                 streamSessionId: currentSessionId,
+                                 trip: .active)
         buffer.append(event)
         bufferedCount = buffer.count
         if oldestBufferedAt == nil { oldestBufferedAt = Date() }

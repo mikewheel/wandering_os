@@ -184,8 +184,7 @@ PhotoKit exposes the date and location of every photo in the library, including 
 **iPhone app**
 
 - The two new screens, a draft store and the photo-library scan. Reading the whole library needs the full Photos permission; the current picker does not.
-- `EventStore.create` stamps the current trip and the phone's time zone on every event. Backfilled events need their own.
-- *Photo / Video → Choose from library* records an old photo with today's date and the phone's current location. It should use the photo's own.
+- Each backfilled event passes its own trip and time zone to `EventStore.create`, which uses the phone's time zone when none is given.
 
 ## Privacy
 

@@ -176,11 +176,18 @@ depends on mutating the archive or the graph, so both invariants hold.
 
 `trip_delete` removes a trip from the graph, the pages, the atlas and MCP, and
 the API offers no way back: publishing a deleted trip answers `410 this trip
-was deleted`. The owner sends it from the website once the trip has ended:
-**Delete trip…** in the gear of the trip's page or on the page a hidden trip
-shows, or **Delete…** for a hidden trip in the homepage's list, each behind an
-in-page confirmation that names the trip. The archive, the uploaded originals and the ledger rows stay, so
-the owner can restore a trip by hand:
+was deleted`. The owner sends it once the trip has ended, after a confirmation
+that names the trip:
+
+| Where | How |
+|---|---|
+| The app's Outbox | **Delete trip…** in the menu of the trip's section |
+| The trip's page | **Delete trip…** in the gear |
+| The page a hidden trip shows | **Delete trip…** |
+| The homepage's list of hidden trips | **Delete…** |
+
+The archive, the uploaded originals and the ledger rows stay, so the owner can
+restore a trip by hand:
 
 1. Delete the trip's archived `trip_delete` objects from the archive bucket.
    The ledger row `EV#<eventId>/META` of each names its key as `s3EventKey`.
@@ -196,14 +203,14 @@ delivered to the graph-writer again, it is already graphed: the graph-writer
 forwards it without writing the tombstone again, and the restored trip keeps
 its page.
 
-A phone that learned of the deletion from `GET /v1/trips/<id>` keeps the trip
-marked deleted after a restore
-([app/README.md](../app/README.md#a-trip-released-or-deleted-on-the-website)):
+A phone that knows of the deletion keeps the trip marked deleted after a
+restore, and sends none of its events
+([app/README.md](../app/README.md#a-trip-marked-deleted)):
 
-- It sends none of the events it still holds for the trip, and its Outbox
-  lists them under "Trip deleted".
-- If the trip was under way on that phone, the phone ended it without sending
-  `trip_end`, so the restored trip has no end.
+| Phone | What it still holds of the trip |
+|---|---|
+| Deleted the trip | Only events saved into the trip afterwards. Its other copies went when the server accepted the `trip_delete`, and those it had never sent reached no archive, so they are lost |
+| Learned of the deletion from `GET /v1/trips/<id>` | The events it had, listed under "Trip deleted" in its Outbox. If the trip was under way, the phone ended it without sending `trip_end`, so the restored trip has no end |
 
 The page comes down when the live-publisher receives the `trip_delete` from
 `wos.graphed.v1`. The graph-writer forwards it before it writes its batch,

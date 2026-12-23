@@ -30,6 +30,25 @@ final class ResendPolicyTests: XCTestCase {
         }
     }
 
+    /// Only a refusal, or an error from before there was a connection, proves
+    /// that the server does not have the event.
+    func testWhatAFailedAttemptSaysAboutTheServerHavingTheEvent() {
+        for status in [400, 401, 403, 404, 409, 413, 429] {
+            XCTAssertFalse(RetryPolicy.mayHaveArrived(statusCode: status), "\(status)")
+        }
+        for status in [200, 202, 302, 500, 502, 503, 504] {
+            XCTAssertTrue(RetryPolicy.mayHaveArrived(statusCode: status), "\(status)")
+        }
+        for code in [URLError.Code.cannotFindHost, .dnsLookupFailed, .cannotConnectToHost] {
+            XCTAssertFalse(RetryPolicy.mayHaveArrived(after: URLError(code)), "\(code)")
+        }
+        for code in [URLError.Code.timedOut, .networkConnectionLost, .notConnectedToInternet, .cancelled,
+                     .badServerResponse] {
+            XCTAssertTrue(RetryPolicy.mayHaveArrived(after: URLError(code)), "\(code)")
+        }
+        XCTAssertTrue(RetryPolicy.mayHaveArrived(after: ProducerError.badResponse))
+    }
+
     // MARK: Eligibility
 
     func testNothingIsDueWithoutAutoSendEndpointOrNetwork() {

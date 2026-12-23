@@ -10,6 +10,7 @@ struct LocationCaptureView: View {
     @Environment(LocationStreamEngine.self) private var engine
     @Environment(PrivacyZoneStore.self) private var zoneStore
     @Environment(TripManager.self) private var trips
+    @OpenedTrip private var openedTrip
 
     @State private var isCapturing = false
 
@@ -107,7 +108,8 @@ struct LocationCaptureView: View {
                 location.lastError = "Inside a privacy zone — fix not captured."
                 return
             }
-            let event = store.create(type: .location, metadata: LocationService.metadata(for: fix))
+            let event = store.create(type: .location, metadata: LocationService.metadata(for: fix),
+                                     trip: .capture(openedDuring: openedTrip))
             producer.submit(event)
         } catch {
             location.lastError = error.localizedDescription
