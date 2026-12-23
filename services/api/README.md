@@ -12,7 +12,7 @@ Each file in [src/](src/) exports `handler`, plus a `create…Handler(deps)` fac
 |---|---|---|
 | `POST /v1/produce` | [produce.ts](src/produce.ts) | Reads and writes the assets bucket, writes the ledger table and `wos.events.v1` |
 | `POST /v1/uploads` | [uploads.ts](src/uploads.ts) | Signs a link that writes one object under `uploads/` in the assets bucket |
-| `GET /v1/consume` | [consume.ts](src/consume.ts) | Reads the inbox table |
+| `GET /v1/consume` | [consume.ts](src/consume.ts) | Reads the inbox table, and the ledger table to leave out replies that were deleted |
 | `GET`, `PUT /v1/privacy-zones` | [zones.ts](src/zones.ts) | Reads and writes the zones table |
 | `GET`, `POST /v1/live` | [live.ts](src/live.ts) | Reads, starts and stops the Flink application |
 | `GET /v1/trips` | [trips.ts](src/trips.ts) | Scans the ledger table for every trip's row |
@@ -232,6 +232,8 @@ curl -sS https://api.travel.michaelwheeler.ai/v1/uploads \
 
 Pass `nextCursor` back to get newer items. With nothing new, `items` is empty and `nextCursor` repeats your cursor. `limit` is 1 to 50.
 
+A reply is left out once the reply itself, its question or its trip has been deleted. `nextCursor` moves past it, so a page can hold fewer items than `limit`, or none, while newer replies follow.
+
 ## Privacy zones
 
 `GET /v1/privacy-zones` returns `{zones, version}`. `PUT` replaces the whole list, so a client with an old copy could erase newer zones. Guard against that with the version:
@@ -335,7 +337,7 @@ Repeat the request after a failure; it runs the whole sweep again. The archive a
 |---|---|---|
 | `WOS_TOKENS_PARAM` | All except health | SSM parameter with token hashes. Defaults to `/wos/tokens` |
 | `WOS_ASSETS_BUCKET` | produce, uploads | Attachments bucket |
-| `WOS_LEDGER_TABLE` | produce, trips, health, dependencies | Ledger table |
+| `WOS_LEDGER_TABLE` | produce, consume, trips, health, dependencies | Ledger table |
 | `WOS_KAFKA_BROKERS` | produce, dependencies | Comma-separated bootstrap servers |
 | `WOS_KAFKA_SECRET_ARN` | produce, dependencies | Secret with the Confluent API key |
 | `WOS_GRAPH_MODE`, `WOS_GRAPH_SECRET_ARN` | dependencies | Graph connection. In `neptune` mode the graph is not checked |
