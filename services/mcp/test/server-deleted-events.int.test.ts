@@ -93,13 +93,20 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('deletes that only the 
       meta: { targetEventId: eventId },
     })
 
+  /** Records a delete as the API does, with the capture time from the row it keeps of the event. */
+  const recordDelete = async (eventId: string, tripId: string | null, ports: Ports): Promise<Envelope> => {
+    const deletion = deleteOf(eventId, tripId)
+    await ports.revisions.record(deletion, await ports.ledger.captureOf(eventId))
+    return deletion
+  }
+
   /** The deletes in the writer's revision store, as the ledger scan returns them. */
   const deletedIn = async (ports: Ports, ...tripIds: (string | null)[]): Promise<DeletedEvent[]> => {
     const deleted: DeletedEvent[] = []
     for (const tripId of tripIds) {
       for (const [eventId, revision] of await ports.revisions.list(tripId)) {
-        const { deleted: isDeleted, text: _text, ...rest } = revision
-        if (isDeleted) deleted.push({ eventId, tripId, ...rest })
+        const { deleted: isDeleted, text: _text, createdAt: _createdAt, place: _place, ...capture } = revision
+        if (isDeleted) deleted.push({ eventId, tripId, ...capture })
       }
     }
     return deleted
@@ -262,22 +269,22 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('deletes that only the 
         ],
         ports,
       )
-      deletes = [
-        ...[
-          id.deletedFix,
-          id.deletedPhoto,
-          id.deletedMovedPhoto,
-          id.deletedNote,
-          id.deletedQuestion,
-          id.deletedReply,
-          id.deletedSummary,
-          id.deletedLoneFix,
-          id.deletedNextDay,
-          id.start, // a trip_start cannot be deleted, so its delete has no effect
-        ].map((eventId) => deleteOf(eventId, trip)),
-        deleteOf(id.deletedStray, null),
-      ]
-      for (const deleted of deletes) await ports.revisions.record(deleted)
+      deletes = []
+      for (const eventId of [
+        id.deletedFix,
+        id.deletedPhoto,
+        id.deletedMovedPhoto,
+        id.deletedNote,
+        id.deletedQuestion,
+        id.deletedReply,
+        id.deletedSummary,
+        id.deletedLoneFix,
+        id.deletedNextDay,
+        id.start, // a trip_start cannot be deleted, so its delete has no effect
+      ]) {
+        deletes.push(await recordDelete(eventId, trip, ports))
+      }
+      deletes.push(await recordDelete(id.deletedStray, null, ports))
     }
 
     const applyDeletes = () => write(deletes, ports)
@@ -407,8 +414,7 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('deletes that only the 
         ],
         ports,
       )
-      const deletion = deleteOf(deletedFix, trip)
-      await ports.revisions.record(deletion)
+      const deletion = await recordDelete(deletedFix, trip, ports)
 
       const placesOf = (deleted: DeletedEvent[]) =>
         asTier('friend', ledgerOf([[trip, null]], deleted), async (call) => {
@@ -462,8 +468,7 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('deletes that only the 
         asTier('public', ledgerOf([[trip, null]], deleted), async (call) =>
           payloadOf<Row>(await call('get_trip', { tripId: trip })).summary,
         )
-      const deletion = deleteOf(ids.at(-1)!, trip)
-      await ports.revisions.record(deletion)
+      const deletion = await recordDelete(ids.at(-1)!, trip, ports)
       expect(await summaryWithout(await deletedIn(ports, trip))).toBe(expected)
       await write([deletion], ports)
       expect(await summaryWithout([])).toBe(expected)
@@ -579,7 +584,7 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('deletes that only the 
         expect(await foundBy(fixAt(150, null))).toEqual([untripped])
       })
 
-      it('by the time on the node while the ledger has no capture time yet', async () => {
+      it('by the time on the node when the delete brought no capture time', async () => {
         const trip = newTrip()
         const event = eventsOf(trip)
         const [fix, note, stay] = [eid(9370), eid(9371), eid(9372)]
@@ -592,85 +597,51 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('deletes that only the 
         expect(await foundBy(deletedEvent(note, trip))).toEqual([note])
       })
 
-      it.each<[string, Envelope['meta']]>([
-        ['gave the event another place', { place: { lat: 45.9, lon: -122.9 } }],
-        ['removed its place', { place: null }],
-      ])('by the time on the node when an edit %s', async (_, meta) => {
-        const trip = newTrip()
-        const event = eventsOf(trip)
-        const ports = harness.makePorts()
-        const [photo, stay] = [eid(9378), eid(9379)]
-        await write(
-          [
-            event(stay, 100, stayFor(200)),
-            event(photo, 150, { ...located, type: 'photo' }),
-            editOf(photo, trip, meta),
-          ],
-          ports,
-        )
-        const deletion = deleteOf(photo, trip)
-        await ports.revisions.record(deletion)
-        expect(await foundBy(...(await deletedIn(ports, trip)))).toEqual([photo, stay])
-        // the graph-writer takes the same two away
-        await write([deletion], ports)
-        const left = await harness.graph.read(
+      const idsIn = async (trip: string): Promise<string[]> => {
+        const rows = await harness.graph.read(
           'MATCH (:Trip {tripId: $trip})-[:INCLUDES]->(e) RETURN e.eventId AS id',
           { trip },
         )
-        expect(left).toEqual([])
-      })
+        return rows.map((row) => row.id as string).sort()
+      }
 
-      it('by the time of an event whose only place came from an edit, while its delete is pending', async () => {
-        const trip = newTrip()
-        const event = eventsOf(trip)
-        const ports = harness.makePorts()
-        const [note, stay] = [eid(9382), eid(9383)]
-        await write(
-          [
-            event(stay, 100, stayFor(200)),
-            event(note, 150, { text: 'no place' }),
-            editOf(note, trip, { place: { lat: 45.5, lon: -122.6 } }),
-          ],
-          ports,
-        )
-        const deletion = deleteOf(note, trip)
-        await ports.revisions.record(deletion)
-        expect(await foundBy(...(await deletedIn(ports, trip)))).toEqual([note, stay])
-        // the graph-writer knows from the note's ledger row that no stay was computed with it
-        await write([deletion], ports)
-        expect(await foundBy(...(await deletedIn(ports, trip)))).toEqual([])
-      })
+      const edits: [string, Partial<Envelope>, Envelope['meta'], boolean][] = [
+        ['a photo given another place goes with the stay', { ...located, type: 'photo' }, { place: { lat: 45.9, lon: -122.9 } }, true],
+        ['a photo whose place was removed goes with the stay', { ...located, type: 'photo' }, { place: null }, true],
+        ['a photo given another time goes with the stay', { ...located, type: 'photo' }, { newCreatedAt: at(1100) }, true],
+        ['a note given a place goes alone', { text: 'no place' }, { place: { lat: 45.5, lon: -122.6 } }, false],
+      ]
 
-      it('by the time on the node while the graph has not applied an edit of the time', async () => {
-        const trip = newTrip()
-        const event = eventsOf(trip)
-        const ports = harness.makePorts()
-        const [fix, captured] = [eid(9380), eid(9381)]
-        await write([event(captured, 100, stayFor(200)), event(fix, 150, located)], ports)
-        await ports.revisions.record(editOf(fix, trip, { newCreatedAt: at(1100) }))
-        await ports.revisions.record(deleteOf(fix, trip))
-        expect(await foundBy(...(await deletedIn(ports, trip)))).toEqual([fix, captured])
-      })
+      describe.each([
+        ['the graph has the edit', true],
+        ['the graph lacks the edit', false],
+      ])('as the event was captured, while %s', (_applied, applied) => {
+        describe.each([
+          ['an event', true],
+          ['an event from before the ledger kept `located`', false],
+        ])('of %s', (_row, keepsLocated) => {
+          it.each(edits)('%s', async (_edit, captured, meta, withStay) => {
+            const trip = newTrip()
+            const event = eventsOf(trip)
+            const ports = harness.makePorts()
+            const [target, stay, elsewhere] = [eid(9375), eid(9376), eid(9377)]
+            await write([event(stay, 100, stayFor(200)), event(elsewhere, 1000, stayFor(1200))], ports)
+            await write([event(target, 150, captured)], ports)
+            if (!keepsLocated) ports.ledger.received.set(target, { createdAt: at(150) })
+            const edit = editOf(target, trip, meta)
+            await ports.revisions.record(edit)
+            if (applied) await write([edit], ports)
+            const deletion = await recordDelete(target, trip, ports)
 
-      it('never by the time an edit gave the event', async () => {
-        const trip = newTrip()
-        const event = eventsOf(trip)
-        const ports = harness.makePorts()
-        const [fix, captured, edited] = [eid(9375), eid(9376), eid(9377)]
-        await write(
-          [
-            event(captured, 100, stayFor(200)),
-            event(edited, 1000, stayFor(1200)),
-            event(fix, 150, located),
-            editOf(fix, trip, { newCreatedAt: at(1100) }),
-          ],
-          ports,
-        )
-        await ports.revisions.record(deleteOf(fix, trip))
-        expect(await foundBy(...(await deletedIn(ports, trip)))).toEqual([fix])
-        // the graph-writer records the time of capture when it applies the delete
-        await ports.revisions.recordDeletedFix(trip, fix, T0 + 150_000)
-        expect(await foundBy(...(await deletedIn(ports, trip)))).toEqual([fix, captured])
+            const found = await foundBy(...(await deletedIn(ports, trip)))
+            expect(found).toEqual(withStay ? [target, stay] : [target])
+            // the graph-writer takes the same nodes away
+            const before = await idsIn(trip)
+            await write(applied ? [deletion] : [edit, deletion], ports)
+            expect(await idsIn(trip)).toEqual(before.filter((eventId) => !found.includes(eventId)))
+            expect(await foundBy(...(await deletedIn(ports, trip)))).toEqual([])
+          })
+        })
       })
     })
   })

@@ -86,14 +86,23 @@ interface WebObject {
 /** A voice note or video to publish, as its log lines name it. */
 type MediaFile = { pageDir: string; eventId: string; s3Key: string; kind: MediaKind }
 
-/** Publishes one photo's web+thumb variants; `null` means "no asset" (degrade, don't fail). */
+/**
+ * Publishes one photo's web+thumb variants; `null` means "no asset" (degrade, don't fail).
+ * Both methods call `onMade` once they have made an event's files and stored
+ * them. Files that an earlier publish stored are used without a call.
+ */
 export interface AssetStore {
   /**
    * `pageDir` is the page's directory in the web bucket — `trips/<tripId>`
    * for trip pages, `atlas` for stray captures (§9.7). The returned
    * src/thumb stay relative to that directory.
    */
-  publishPhoto(pageDir: string, eventId: string, s3Key: string): Promise<PublishedAsset | null>
+  publishPhoto(
+    pageDir: string,
+    eventId: string,
+    s3Key: string,
+    onMade?: () => void,
+  ): Promise<PublishedAsset | null>
   /**
    * Publishes a cleaned copy of a voice note or video (media.ts) beside the
    * photos, with a video's cover art as its poster. `null` means the event
@@ -108,32 +117,53 @@ export interface AssetStore {
     eventId: string,
     s3Key: string,
     kind: MediaKind,
+    onMade?: () => void,
   ): Promise<PublishedMediaFiles | null>
 }
 
-/**
- * The files of one voice note or video on a page: the store's cleaned copy
- * for an event with an original. An event without one publishes as text,
- * with the same warning the store logs for a file it cannot publish.
- */
-export function publishEventMedia(
-  store: AssetStore,
-  pageDir: string,
-  eventId: string,
-  s3Key: string | null,
-  kind: MediaKind,
-  log?: Logger,
-): Promise<PublishedMediaFiles | null> {
-  if (s3Key === null) {
-    log?.warn('media publish failed — event publishes without its file', {
-      pageDir,
-      eventId,
-      kind,
-      err: 'the event has no file',
-    })
-    return Promise.resolve(null)
+/** The files of one page. The store is asked for each event once, however often the page is built. */
+export interface PageFiles {
+  photo(eventId: string, s3Key: string): Promise<PublishedAsset | null>
+  /**
+   * The cleaned copy of a voice note or video. An event without an original
+   * publishes as text, with the same warning the store logs for a file it
+   * cannot publish.
+   */
+  media(eventId: string, s3Key: string | null, kind: MediaKind): Promise<PublishedMediaFiles | null>
+  /** The number of events whose files the store made for this page. */
+  made(): number
+}
+
+export function createPageFiles(store: AssetStore, pageDir: string, log?: Logger): PageFiles {
+  const photos = new Map<string, Promise<PublishedAsset | null>>()
+  const recordings = new Map<string, Promise<PublishedMediaFiles | null>>()
+  const once = <T>(files: Map<string, T>, eventId: string, publish: () => T): T => {
+    const published = files.get(eventId) ?? publish()
+    files.set(eventId, published)
+    return published
   }
-  return store.publishMedia?.(pageDir, eventId, s3Key, kind) ?? Promise.resolve(null)
+  let made = 0
+  const onMade = (): void => {
+    made += 1
+  }
+  return {
+    photo: (eventId, s3Key) =>
+      once(photos, eventId, () => store.publishPhoto(pageDir, eventId, s3Key, onMade)),
+    media: (eventId, s3Key, kind) =>
+      once(recordings, eventId, async () => {
+        if (s3Key === null) {
+          log?.warn('media publish failed — event publishes without its file', {
+            pageDir,
+            eventId,
+            kind,
+            err: 'the event has no file',
+          })
+          return null
+        }
+        return (await store.publishMedia?.(pageDir, eventId, s3Key, kind, onMade)) ?? null
+      }),
+    made: () => made,
+  }
 }
 
 export interface S3AssetStoreConfig {
@@ -492,7 +522,7 @@ export function createS3AssetStore(config: S3AssetStoreConfig): AssetStore {
   }
 
   return {
-    async publishPhoto(pageDir, eventId, s3Key) {
+    async publishPhoto(pageDir, eventId, s3Key, onMade) {
       const src = srcFor(eventId)
       const thumb = thumbFor(eventId)
       const webKey = assetKeyFor(pageDir, src)
@@ -519,6 +549,7 @@ export function createS3AssetStore(config: S3AssetStoreConfig): AssetStore {
         const bytes = await original.Body!.transformToByteArray()
         const variants = await renderAssetVariants(bytes)
         await putJpegs(pageDir, eventId, variants)
+        onMade?.()
         return { src, thumb, w: variants.w, h: variants.h }
       } catch (err) {
         // One corrupt/missing photo must not sink the page — publish without it.
@@ -532,7 +563,7 @@ export function createS3AssetStore(config: S3AssetStoreConfig): AssetStore {
       }
     },
 
-    async publishMedia(pageDir, eventId, s3Key, kind) {
+    async publishMedia(pageDir, eventId, s3Key, kind, onMade) {
       // A copy whose metadata cannot be read counts as stale.
       const stored = await storedMedia(pageDir, eventId, kind).catch(
         (): StoredMedia => ({ files: null, stale: true }),
@@ -561,7 +592,9 @@ export function createS3AssetStore(config: S3AssetStoreConfig): AssetStore {
         return files
       }
       try {
-        return await copyMedia(file, oldFiles)
+        const files = await copyMedia(file, oldFiles)
+        onMade?.()
+        return files
       } catch (err) {
         // A file that cannot be cleaned leaves its event on the page without a player.
         if (err instanceof MediaRejected) await recordRefusal(file, tags)

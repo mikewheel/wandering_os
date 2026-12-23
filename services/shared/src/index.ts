@@ -42,6 +42,7 @@ export {
   canDelete,
   canEditText,
   canMove,
+  changesTo,
   collectRevisions,
   createDdbRevisionStore,
   createMemoryRevisionStore,
@@ -51,7 +52,9 @@ export {
   revisionFor,
   revisionOf,
   withQuestionDelete,
+  type Capture,
   type DeletedEvent,
+  type EventChanges,
   type EventRevision,
   type Place,
   type Revision,
@@ -70,6 +73,7 @@ export {
   type TripStateRow,
 } from './tripStates.js'
 export {
+  deletedFixTime,
   deletedFixTimes,
   deletedFixTimesIn,
   holdsDeletedFix,

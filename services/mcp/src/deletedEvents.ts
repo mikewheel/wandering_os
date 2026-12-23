@@ -1,6 +1,7 @@
 import {
   botReplyIdFor,
   canDelete,
+  deletedFixTime,
   holdsDeletedFix,
   type CanonicalType,
   type DeletedEvent,
@@ -77,9 +78,9 @@ const nodeOf = ({ properties, tripId }: Row): DeletedNode => ({
  * - The bot replies to it: found by the question a reply names in `replyTo`,
  *   by its `REPLIES_TO` edge, or by its id, which derives from the question's.
  * - The stays of its trip whose window holds its capture time, when it was
- *   captured with coordinates (shared/src/stays.ts). The graph-writer records
- *   that time in the ledger as `fixT` when it applies the delete. Until then
- *   it is read from the event's node (`captureTimeOf`).
+ *   captured with coordinates (shared/src/stays.ts). The time comes from the
+ *   delete's row in the ledger. While that row does not say whether the event
+ *   had coordinates, the event's node does (`deletedFixTime`).
  */
 async function findDeletedNodes(
   read: RunFn,
@@ -115,36 +116,15 @@ async function findDeletedNodes(
     if (times) times.push(t)
     else fixTimes.set(tripId, [t])
   }
-  for (const { tripId, fixT } of deletedEvents) if (fixT !== undefined) addFixTime(tripId, fixT)
+  for (const { tripId, fixT } of deletedEvents) if (typeof fixT === 'number') addFixTime(tripId, fixT)
   for (const node of nodes.values()) {
     const event = deletes.get(node.eventId) // none for a reply that goes with its question
-    const t = event && captureTimeOf(node, event)
+    if (event === undefined || !isFix(node)) continue
+    const t = deletedFixTime(event, { t: node.properties.t as number })
     if (t !== undefined) addFixTime(node.tripId, t)
   }
   for (const stay of await staysOf(read, fixTimes)) nodes.set(stay.eventId, stay)
   return [...nodes.values()]
-}
-
-/**
- * When a deleted event was captured, if it was captured with coordinates, as
- * far as its node tells:
- *
- * - An edit of the place leaves the time, but the node no longer shows whether
- *   the event came with coordinates, so the event counts as if it had. The
- *   stays around one that came without return once the graph-writer has
- *   applied the delete.
- * - An edit of the time replaces the one on the node once the graph-writer has
- *   applied it. The stays around such an event are left out once the ledger has
- *   its `fixT`. While the graph has applied an earlier edit of the time and not
- *   the newest, the stays around that earlier time are left out.
- */
-const captureTimeOf = (
-  node: DeletedNode,
-  { createdAt: newTime, place: newPlace }: DeletedEvent,
-): number | undefined => {
-  const t = node.properties.t as number
-  if (newTime !== undefined && Date.parse(newTime) === t) return undefined
-  return isFix(node) || newPlace !== undefined ? t : undefined
 }
 
 /** The stays whose window holds one of their trip's deleted fixes; those outside a trip go by the fixes outside a trip. */

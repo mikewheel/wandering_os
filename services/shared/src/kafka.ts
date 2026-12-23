@@ -6,7 +6,11 @@ export const TOPICS = {
   events: 'wos.events.v1',
   derived: 'wos.derived.v1',
   botJobs: 'wos.bot.jobs.v1',
-  /** Every record the graph-writer has stored, forwarded unchanged (live-publisher input). */
+  /**
+   * Live-publisher input: every record the graph-writer has stored, forwarded
+   * unchanged. A trip_delete comes before its batch is written, and an edit
+   * or a delete also when the write of its batch fails.
+   */
   graphed: 'wos.graphed.v1',
   dlt: 'wos.events.dlt',
 } as const

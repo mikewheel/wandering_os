@@ -72,7 +72,7 @@ just replay --reset                    # reprocess everything
 | `--reset` | Clears `graphedAt` in the ledger first, and the chain positions and counts of each trip. Without it, the graph-writer skips events it has already processed. With `--since`, the positions stay |
 | `--dry-run` | Prints and exits |
 
-- Every consumer receives the replayed events and handles repeats: the archiver overwrites the same objects, and the live-publisher rewrites the trip pages. The live-publisher sees each event only after the graph-writer has stored it, so a trip's last render comes from a complete graph. A `trip_delete` reaches it first and takes the page down.
+- Every consumer receives the replayed events and handles repeats: the archiver overwrites the same objects, and the live-publisher rewrites the trip pages. The live-publisher sees each event only after the graph-writer has stored it, so a trip's last render comes from a complete graph. Two kinds of record can reach it sooner, because the publishers read them from the ledger: a `trip_delete`, which takes the page down, and the edits and deletes of a batch that the graph-writer could not write.
 - With `--reset`, notes that start with `@bot` go to the bot again. The reply keeps its id and does not appear twice, but each one costs a model call and counts toward the daily limit of 30.
 - Edits and deletes in the archive are written to the ledger before anything is sent, so deleted events stay hidden during a replay.
 - A trip with a `trip_delete` anywhere in the archive stays deleted. Before anything is sent, the tool writes the trip's tombstone to the ledger, also when the `trip_delete` lies outside `--trip` or `--since`. It sends the `trip_delete` events in scope and leaves out every other event of those trips, and says how many it left out. With a `trip_delete` in the archive the tool needs `WOS_LEDGER_TABLE`, as it does for `--reset`.
@@ -134,7 +134,7 @@ just publish --atlas
 | --- | --- |
 | `--trip <id>` | Publishes one trip |
 | `--atlas` | Rebuilds the homepage map from every trip that is not hidden, held or deleted, and every event outside a trip. A trip whose `trip_start` has not arrived is left out and logged, unless it has been published |
-| `--from-archive` | Reads only the S3 archive |
+| `--from-archive` | Reads only the S3 archive. It has no stays, so a trip's page keeps those it shows |
 
 - It reads from the graph when `WOS_GRAPH_URI` is set and falls back to the archive when `WOS_ARCHIVE_BUCKET` is set. Set at least one.
 - It refuses to run without `WOS_ZONES_TABLE`, so a page never goes out without the privacy zones applied.
