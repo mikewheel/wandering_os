@@ -62,7 +62,8 @@ const LOCAL_VALUE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d+
  * writes a time on the minute: Chromium's field shows 11:03:00 and holds
  * `2026-06-26T11:03`. The field does not show milliseconds, so the instant
  * keeps those of `original`, the event's own time, and an untouched field
- * names that time.
+ * names that time. In the browser's zone an hour comes twice when summer time
+ * ends; a time in it names the first of the two, unless it is the original's.
  */
 export function fromLocalInputValue(
   value: string,
@@ -82,7 +83,9 @@ export function fromLocalInputValue(
     return null
   }
   if (offsetMin !== null) return new Date(wall.getTime() - offsetMin * MINUTE_MS).toISOString()
-  // The browser's zone, with its summer time: the Date constructor reads local time.
+  // The browser's zone, with its summer time: the Date constructor reads local
+  // time, and takes the first of two instants that show the same.
+  if (wall.toISOString().slice(0, 19) === toLocalInputValue(original, null)) return new Date(original).toISOString()
   return new Date(year, month - 1, day, hour, minute, sec, ms).toISOString()
 }
 

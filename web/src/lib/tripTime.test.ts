@@ -139,6 +139,19 @@ describe('fromLocalInputValue', () => {
       expect(fromLocalInputValue(toLocalInputValue(t, null), null, t)).toBe(t)
     }
   })
+
+  it("reads the original's own time as the original in the hour that comes twice when summer time ends", () => {
+    // New York turns its clocks back from 2 AM to 1 AM on 1 November 2026.
+    setBrowserZone('America/New_York')
+    for (const t of ['2026-11-01T05:30:00.469Z', '2026-11-01T06:30:00.469Z']) {
+      expect(toLocalInputValue(t, null)).toBe('2026-11-01T01:30:00')
+      expect(fromLocalInputValue('2026-11-01T01:30:00', null, t)).toBe(t)
+      // Chromium leaves out ":00".
+      expect(fromLocalInputValue('2026-11-01T01:30', null, t)).toBe(t)
+    }
+    // Any other time in that hour is the first of the two.
+    expect(fromLocalInputValue('2026-11-01T01:45', null, '2026-11-01T06:30:00.469Z')).toBe('2026-11-01T05:45:00.469Z')
+  })
 })
 
 describe('pickerSetsSeconds', () => {
@@ -178,6 +191,15 @@ describe('pickedTime', () => {
 
     it("gives back the event's own time for its own minute", () => {
       expect(picked('2026-06-26T11:03')).toBe(NOTE_T)
+    })
+
+    it('gives it back in both passes of the hour that comes twice when summer time ends', () => {
+      setBrowserZone('America/New_York')
+      const november = { startedAt: '2026-10-31T12:00:00.000Z', endedAt: '2026-11-02T12:00:00.000Z', tzOffsetMin: null }
+      const later = Date.parse('2026-12-01T12:00:00.000Z')
+      for (const t of ['2026-11-01T05:30:41.469Z', '2026-11-01T06:30:41.469Z']) {
+        expect(picked('2026-11-01T01:30', t, november, later)).toBe(t)
+      }
     })
 
     it('takes a value with seconds as it is, such as the one the field opens with', () => {

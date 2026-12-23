@@ -397,6 +397,18 @@ describe('EditEventDialog: time and place', () => {
     expect((await sent()).meta).toEqual({ targetEventId: PLACED.id, newCreatedAt: '2026-06-26T17:41:05.250Z' })
   })
 
+  it("counts the event's own minute as no change in the hour that comes twice when summer time ends", () => {
+    vi.stubGlobal('CSS', { supports: (property: string) => property === '-webkit-touch-callout' })
+    // The page has no offset. New York turned its clocks back from 2 AM to 1 AM, and the photo is from after that.
+    const late: Ev = { ...PLACED, t: '2026-11-01T06:41:05.250Z' }
+    renderEdit(late, { ...TRIP, startedAt: '2026-10-31T12:00:00.000Z', endedAt: '2026-11-02T12:00:00.000Z', tzOffsetMin: null })
+    expect(time().value).toBe('2026-11-01T01:41:05.000')
+    expect(described(time())).toBe('Your time zone (UTC−05:00).')
+    setTime('2026-11-01T01:41')
+    expect(described(time())).toBe('Your time zone (UTC−05:00).')
+    expect(save().disabled).toBe(true)
+  })
+
   it('saves a new caption on a photo whose time lies outside the trip, and leaves its time alone', async () => {
     // A photo taken before the trip started, at 8:58 trip time.
     const early: Ev = { ...PLACED, t: '2026-06-26T15:58:12.000Z' }
