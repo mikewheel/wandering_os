@@ -206,8 +206,8 @@ The question ([TripDeleteConfirmation.swift](BasicEventProducer/Features/Outbox/
 events on the phone, those never sent, and those the server has not confirmed. "Delete trip" then:
 
 1. queues one `trip_delete` event with the trip's id and no text, metadata or device context. It is listed under "Edits and deletions" with
-   the trip's name. It goes out at once, beside a pass that is already running, and a retry goes ahead of everything else that waits, under
-   the rules in [Sending and retrying](#sending-and-retrying). With auto-send off it waits for "Send all" or its Send button;
+   the trip's name. It goes out at once, beside a pass that is already running, and a retry goes ahead of everything else that waits, also
+   during a pass, under the rules in [Sending and retrying](#sending-and-retrying). With auto-send off it waits for "Send all" or its Send button;
 2. marks the trip deleted and stops the uploads of its files ([A trip marked deleted](#a-trip-marked-deleted)). The trip's events stay in the
    Outbox until the server has the deletion.
 

@@ -203,18 +203,21 @@ final class EventProducer {
 
         await flushBufferedFixes?()
         let waiting = waitingIDs(automatic: automatic)
-        for ids in requests(for: waiting) {
+        var queue = requests(for: waiting)
+        while !queue.isEmpty {
             // Looked up again each time: an event can be deleted while the pass runs.
-            let events = ids.compactMap(store.event(withId:))
+            let events = queue.removeFirst().compactMap(store.event(withId:))
             let isTripDeletion = events.first?.type == .tripDelete
             let outcome = events.count > 1 ? await deliverBatch(events) : await deliverFirst(of: events)
-            // The cause is most likely the network or the server, so the rest would fail too. The
-            // deletion of a trip leads every pass, and one that fails each time must not end them all.
-            if automatic, outcome == .failed, !isTripDeletion {
+            // The deletion of a trip leads every pass, and one that fails each time must not end them all.
+            if isTripDeletion { continue }
+            // The cause is most likely the network or the server, so the rest would fail too.
+            if automatic, outcome == .failed {
                 stoppedPasses += 1
                 pausedUntil = now().addingTimeInterval(RetryPolicy.delay(forAttempt: stoppedPasses))
                 break
             }
+            queue = tripDeletionsDue(besides: queue) + queue
         }
         let sent = waiting.filter { store.event(withId: $0)?.status == .sent }.count
         lastFlushSummary = "Sent \(sent) • \(waiting.count - sent) still pending"
@@ -251,6 +254,15 @@ final class EventProducer {
             Array(batched[$0..<min($0 + Self.batchSize, batched.count)])
         }
         return tripDeletions.map { [$0.id] } + batches + (inline + byReference).map { [$0.id] }
+    }
+
+    /// Deletions of trips that were confirmed, or became due again, since the
+    /// pass made its list. A pass can be busy for minutes.
+    private func tripDeletionsDue(besides queue: [[UUID]]) -> [[UUID]] {
+        let queued = Set(queue.joined())
+        return waitingIDs(automatic: true)
+            .filter { !queued.contains($0) && store.event(withId: $0)?.type == .tripDelete }
+            .map { [$0] }
     }
 
     private static func canBatch(_ event: Event) -> Bool {

@@ -280,6 +280,70 @@ final class TripDeletionTests: XCTestCase {
         XCTAssertEqual(sentTypes, ["note", "trip_delete"])
     }
 
+    /// "Send all" without a network waits at its first photo, and it made its
+    /// list before the trip was deleted.
+    func testADeletionConfirmedDuringAPassGoesAheadOfTheRestOfIt() async throws {
+        let trip = endedTrip()
+        let backlog = (1...3).map { photo(text: "Backlog \($0)", status: .failed) }
+        network.isOnline = false
+        reply = { [unowned self] _ in
+            guard network.isOnline else { throw URLError(.notConnectedToInternet) }
+            return 202
+        }
+        let sendAll = Task { await producer.flushPending() }
+        await waitUntil("the first photo waits for the network") { heldUploads.eventIDs == [backlog[0].id] }
+        await producer.deleteTrip(trip.id)?.value
+        XCTAssertEqual(deletions.map(\.lastError), ["Waiting for a network connection"])
+        requests = []
+
+        network.isOnline = true
+        heldUploads.networkReturns()
+        await sendAll.value
+
+        XCTAssertEqual(sentTypes, ["photo", "trip_delete", "photo", "photo"])
+    }
+
+    /// The first attempt fails beside a pass, and its delay ends before the pass does.
+    func testARetriedDeletionGoesAheadOfTheRestOfARunningPass() async {
+        for n in 1...3 { store.create(type: .note, text: "Untripped \(n)") }
+        let trip = endedTrip()
+        var answer: CheckedContinuation<Void, Never>?
+        beforeAnswer = { envelopes in
+            guard envelopes.first?["text"] as? String == "Untripped 1" else { return }
+            await withCheckedContinuation { answer = $0 }
+        }
+        var failures = 1
+        reply = { envelopes in
+            guard envelopes.first?["type"] as? String == "trip_delete", failures > 0 else { return 202 }
+            failures -= 1
+            return 503
+        }
+        let pass = Task { await producer.resendDue() }
+        await waitUntil("the pass waits for the first note's answer") { answer != nil }
+        await producer.deleteTrip(trip.id)?.value
+        XCTAssertEqual(deletions.map(\.tripDeletionState), [.unanswered])
+
+        clock += RetryPolicy.maxDelay
+        answer?.resume()
+        await pass.value
+
+        XCTAssertEqual(sentTypes, ["note", "trip_delete", "trip_delete", "note", "note"])
+    }
+
+    /// A deletion that waits for the network is due again as soon as it was held.
+    func testSendAllWithoutANetworkEndsWhileADeletionWaits() async throws {
+        let trip = endedTrip()
+        for n in 1...2 { store.create(type: .note, text: "Untripped \(n)") }
+        network.isOnline = false
+        reply = { _ in throw URLError(.notConnectedToInternet) }
+        await producer.deleteTrip(trip.id)?.value
+
+        await producer.flushPending()
+
+        XCTAssertEqual(sentTypes, ["note", "note"])
+        XCTAssertEqual(deletions.map(\.tripDeletionState), [.unsent])
+    }
+
     func testTheAppAsksForTimeToSendTheDeletion() async {
         var covered: [String] = []
         producer.keepAwake = { name, _ in covered.append(name) }
