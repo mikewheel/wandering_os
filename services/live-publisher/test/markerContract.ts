@@ -96,6 +96,45 @@ export function describeMarkerStore(name: string, setup: () => Promise<MarkerHar
       expect(await store.listPending()).toEqual([TRIP])
     })
 
+    it('putIfUnchanged can store a page that is still behind, listed as pending', async () => {
+      const mark = { pendingSince: at(-30) }
+      expect(await store.putIfUnchanged(TRIP, { lastPublishedAt: at(0), headEventId: 'e1' }, 0, mark)).toBe(true)
+      expect(await store.get(TRIP)).toEqual({
+        lastPublishedAt: at(0),
+        headEventId: 'e1',
+        pendingSince: at(-30),
+        rev: 1,
+      })
+      expect(await store.listPending()).toEqual([TRIP])
+
+      // a later skip keeps the time of the mark, and a tick can claim the row
+      await store.markPending(TRIP, at(10))
+      expect(await store.claimFlush(TRIP, at(120), 2)).toBe(3)
+      expect(await store.get(TRIP)).toMatchObject({ pendingSince: at(-30), retryAt: at(120) })
+    })
+
+    it('putIfUnchanged can keep the claim of the tick that stores it, until a later rebuild clears both', async () => {
+      await store.markPending(ATLAS_MARKER, at(-30))
+      await store.claimFlush(ATLAS_MARKER, at(120), 1)
+
+      const mark = { pendingSince: at(-30), retryAt: at(120) }
+      expect(await store.putIfUnchanged(ATLAS_MARKER, { lastPublishedAt: at(60) }, 2, mark)).toBe(true)
+      expect(await store.get(ATLAS_MARKER)).toEqual({ lastPublishedAt: at(60), ...mark, rev: 3 })
+      expect(await store.listPending()).toEqual([ATLAS_MARKER])
+
+      expect(await store.putIfUnchanged(ATLAS_MARKER, { lastPublishedAt: at(120) }, 3)).toBe(true)
+      expect(await store.get(ATLAS_MARKER)).toEqual({ lastPublishedAt: at(120), rev: 4 })
+      expect(await store.listPending()).toEqual([])
+    })
+
+    it('putIfUnchanged that finds the row changed stores no mark either', async () => {
+      await store.putIfUnchanged(TRIP, { lastPublishedAt: at(0) }, 0)
+      const mark = { pendingSince: at(20), retryAt: at(120) }
+      expect(await store.putIfUnchanged(TRIP, { lastPublishedAt: at(20) }, 0, mark)).toBe(false)
+      expect(await store.get(TRIP)).toEqual({ lastPublishedAt: at(0), rev: 1 })
+      expect(await store.listPending()).toEqual([])
+    })
+
     it('putIfUnchanged creates a row once: a second writer that also read none loses', async () => {
       expect(await store.putIfUnchanged(ATLAS_MARKER, { lastPublishedAt: at(0) }, 0)).toBe(true)
       expect(await store.putIfUnchanged(ATLAS_MARKER, { lastPublishedAt: at(1) }, 0)).toBe(false)

@@ -163,6 +163,44 @@ describe('DynamoDB marker store: what each function sends', () => {
     })
   })
 
+  it('putIfUnchanged of a page that is still behind puts the mark and its index keys in the same write', async () => {
+    ddbMock.on(PutCommand).resolves({})
+    const state = { lastPublishedAt: '2026-07-02T16:01:00.000Z' }
+    await store.putIfUnchanged(TRIP, state, 4, {
+      pendingSince: '2026-07-02T16:00:30.000Z',
+      retryAt: '2026-07-02T16:06:00.000Z',
+      // other fields of a marker as read; the row must not keep them
+      ...{ rev: 99, headEventId: 'e8' },
+    })
+    await store.putIfUnchanged(ATLAS_MARKER, state, 4, { pendingSince: '2026-07-02T16:00:30.000Z' })
+
+    const [trip, atlas] = ddbMock.commandCalls(PutCommand).map((call) => call.args[0].input)
+    expect(trip).toEqual({
+      TableName: 'ledger',
+      Item: {
+        pk: 'TRIP#t1',
+        sk: 'PUBLISH',
+        lastPublishedAt: '2026-07-02T16:01:00.000Z',
+        pendingSince: '2026-07-02T16:00:30.000Z',
+        retryAt: '2026-07-02T16:06:00.000Z',
+        gsi1pk: 'PUBLISH#PENDING',
+        gsi1sk: 'TRIP#t1',
+        rev: 5,
+      },
+      ConditionExpression: 'rev = :readRev',
+      ExpressionAttributeValues: { ':readRev': 4 },
+    })
+    expect(atlas!.Item).toStrictEqual({
+      pk: 'ATLAS',
+      sk: 'PUBLISH',
+      lastPublishedAt: '2026-07-02T16:01:00.000Z',
+      pendingSince: '2026-07-02T16:00:30.000Z',
+      gsi1pk: 'PUBLISH#PENDING',
+      gsi1sk: 'ATLAS',
+      rev: 5,
+    })
+  })
+
   it('putIfUnchanged on a row without rev requires that it still has none', async () => {
     ddbMock.on(PutCommand).resolves({})
     await store.putIfUnchanged(ATLAS_MARKER, { lastPublishedAt: '2026-07-02T16:01:00.000Z' }, 0)
