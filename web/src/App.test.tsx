@@ -1611,6 +1611,17 @@ describe('Viewer on a live trip', () => {
     expect(focus.mock.calls).toEqual([[{ preventScroll: true }]])
   })
 
+  it('gives the card the focus when a poll says that the trip has ended, and "Jump to live" had it', async () => {
+    await openTrip(LIVE_PAGE)
+    fireEvent.click(navButton('Previous event'))
+    const jump = screen.getByTestId('jump-to-live')
+    jump.focus()
+    site.live = { ...site.live!, status: 'archived' }
+    await advance(POLL_MS)
+    expect(jump.isConnected).toBe(false)
+    expect(document.activeElement).toBe(screen.getByTestId('event-card'))
+  })
+
   it('leaves the focus on a button that stays when a poll brings another card', async () => {
     await openTrip(LIVE_PAGE)
     const previous = navButton('Previous event')

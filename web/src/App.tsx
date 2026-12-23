@@ -152,11 +152,11 @@ function Viewer({ initial, initialLive, config, initialStatus }: ViewerProps) {
   /**
    * Shows new data and changes. The selected event stays selected wherever it
    * moved, and when it is gone the next event still in the list shows.
-   * `select` picks an event instead. A button that leaves with its card hands
-   * its focus to the card.
+   * `select` picks an event instead. A control that leaves the page, such as a
+   * button of the card or a marker, hands its focus to the card.
    */
   const commit = (nextData: TripData, nextChanges: readonly OwnerChange[], live: boolean, select?: string) => {
-    if (focusHolder(cardRef.current?.parentElement) === 'part') setCardFocus({ always: false })
+    if (focusHolder(cardRef.current?.closest('.viewer')) === 'part') setCardFocus({ always: false })
     dataRef.current = nextData
     changesRef.current = nextChanges
     setData(nextData)
