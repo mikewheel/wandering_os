@@ -836,6 +836,15 @@ describe('AtlasView owner mode: strays', () => {
     it.each([
       ['stray', 'Stray captures', () => editButton('n1'), () => atlasWithout('n1')],
       ['trip', 'Trips', () => screen.getByRole('link', { name: /Two days in Marin/ }), () => atlasWithout()],
+      [
+        'trip with a card on the map',
+        'Trips',
+        () => {
+          fireEvent.pointerEnter(screen.getByRole('link', { name: /Two days in Marin/ }), { pointerType: 'mouse' })
+          return screen.getByTestId('atlas-trip-card')
+        },
+        () => atlasWithout(),
+      ],
     ])('gives the focus to the heading of the list when a poll takes away the %s whose control had it', async (_, list, control, next) => {
       atlasBody = { ...LONG_ATLAS, trips: [LIVE_TRIP, ENDED_TRIP] }
       render(<AtlasView config={OWNER_CONFIG} />)

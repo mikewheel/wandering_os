@@ -587,8 +587,9 @@ export function AtlasView({ config }: { config: ViewerConfig }) {
   /** Called before an update that can take the control with the focus off the page. The map has the markers and the popup of the strays. */
   const keepFocus = () => {
     const holds = (part: Element | null | undefined) => focusHolder(part) === 'part'
-    if (holds(tripHeadingRef.current?.parentElement)) setHeadingFocus({ of: 'trips', scroll: false })
-    else if (holds(strayHeadingRef.current?.parentElement) || holds(mapCellRef.current)) {
+    if (holds(tripHeadingRef.current?.parentElement) || holds(mapCellRef.current?.querySelector('.atlas-trip-card'))) {
+      setHeadingFocus({ of: 'trips', scroll: false })
+    } else if (holds(strayHeadingRef.current?.parentElement) || holds(mapCellRef.current)) {
       setHeadingFocus({ of: 'strays', scroll: false })
     }
   }
