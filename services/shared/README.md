@@ -18,7 +18,7 @@
 | [tripTombstones.ts](src/tripTombstones.ts) | Deleted trips: `createDdbTripTombstoneStore`, `createMemoryTripTombstoneStore`, `deletedTripIds` |
 | [tripStates.ts](src/tripStates.ts) | Every trip's `STATE` row and every deleted event in the ledger, from one scan: `readTripsAndDeletes` and `readTripStates` ([Reading every trip](#reading-every-trip)) |
 | [stays.ts](src/stays.ts) | The window of a stay and the rule that removes one: `stayWindowOf`, `deletedFixTimes`, `holdsDeletedFix` |
-| [strays.ts](src/strays.ts) | What the public sees of single events, for the publisher and the MCP server: `PUBLISHED_EVENT_TYPES`, `isPublishedType`, and `strayExcerpt` for the text of an event outside every trip |
+| [strays.ts](src/strays.ts) | What the public sees of single events, for the publisher and the MCP server: `PUBLISHED_EVENT_TYPES`, `isPublishedType`, and `strayExcerpt` for the text of an event outside every trip. The website has a copy of the excerpt's length in [strayChanges.ts](../../web/src/lib/strayChanges.ts), whose test compares it with this package |
 | [secrets.ts](src/secrets.ts) | `resolveSecretEnv` |
 | [ids.ts](src/ids.ts), [geo.ts](src/geo.ts), [logger.ts](src/logger.ts) | `uuidFromSha256`, `botReplyIdFor` (the id of the bot's reply to a question) and `newSeq`; `haversineMeters`; [`createLogger`](#logging), a JSON-lines logger, and `childLogger` |
 

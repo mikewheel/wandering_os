@@ -34,7 +34,10 @@ const PUBLISHED: ReadonlySet<unknown> = new Set(PUBLISHED_EVENT_TYPES)
 /** Whether events of this type are public. */
 export const isPublishedType = (type: unknown): type is PublishedEventType => PUBLISHED.has(type)
 
-/** The most characters of a stray's text that the public sees. */
+/**
+ * The most characters of a stray's text that the public sees. The website has
+ * a copy, web/src/lib/strayChanges.ts, whose test compares it with this one.
+ */
 export const STRAY_TEXT_MAX = 200
 
 /** A stray's text as the public sees it. */
