@@ -26,10 +26,10 @@ export interface TripLoadErrorProps {
   /** API base for owner actions; empty when none is configured. */
   apiBase: string
   /**
-   * Loads the trip again and shows it in place of this screen. Rejects while
-   * the trip's data is missing.
+   * Loads the trip again. Resolves to a function that shows the trip in place
+   * of this screen, and rejects while the trip's data is missing.
    */
-  reload: () => Promise<void>
+  reload: () => Promise<() => void>
   /** What went wrong, as the page words it for any trip that fails to load. */
   children: ReactNode
 }
@@ -41,14 +41,15 @@ export interface TripLoadErrorProps {
  * - A visitor sees the failure and the owner gear, where an owner can paste
  *   a token.
  * - With a token stored and an API base, the owner also gets Re-publish for
- *   the trip. Once the API accepts it, the screen calls `reload`, which shows
- *   the trip, at each time in `REPUBLISH_LOOK_TIMES_MS`. When the last look
- *   fails, or has not answered by `REPUBLISH_GIVE_UP_MS`, the screen offers
- *   Try again, which starts the looks over without another publish: a trip
- *   with many photos can still be publishing, and Lambda retries a failed
- *   publisher run twice. Re-publish stays, to send the publish again. A
- *   refused Re-publish shows the API's error in the status line until the
- *   next press, or until the wait from an earlier accepted Re-publish ends.
+ *   the trip. Once the API accepts it, the screen looks for the trip with
+ *   `reload` at each time in `REPUBLISH_LOOK_TIMES_MS`, and shows the trip a
+ *   look finds as soon as no question is open. When the last look fails, or
+ *   has not answered by `REPUBLISH_GIVE_UP_MS`, the screen offers Try again,
+ *   which starts the looks over without another publish: a trip with many
+ *   photos can still be publishing, and Lambda retries a failed publisher
+ *   run twice. Re-publish stays, to send the publish again. A refused
+ *   Re-publish shows the API's error in the status line until the next
+ *   press, or until the wait from an earlier accepted Re-publish ends.
  * - The owner's screen asks `GET /v1/trips/<id>` about the trip. Re-publish
  *   asks first unless the answer says the trip is hidden and has ended:
  *   publishing a held trip puts it on the site while it is live, and while
@@ -56,7 +57,7 @@ export interface TripLoadErrorProps {
  *   text follows the answer (`publishBody`). A trip that has ended also
  *   gets Delete trip…; one still live gets a line saying to end it on the
  *   phone first. After a delete the screen says so in place of Re-publish,
- *   and stops looking for the trip.
+ *   stops looking for the trip, and ignores a look that still finds it.
  *
  * The screen reads the same for a hidden trip as for one that does not
  * exist, so it tells a visitor nothing about the trip. Unpublish stays on
@@ -103,7 +104,7 @@ interface OwnerRepublishProps {
   tripId: string
   apiBase: string
   token: string
-  reload: () => Promise<void>
+  reload: () => Promise<() => void>
 }
 
 /** Re-publish, then the wait for the trip, told in a polite status line; and Delete for a trip that has ended. */
@@ -116,6 +117,9 @@ function OwnerRepublish({ tripId, apiBase, token, reload }: OwnerRepublishProps)
   const [round, setRound] = useState(0)
   // Why the last Re-publish failed, shown until the next press or the end of the looks.
   const [failure, setFailure] = useState<string | null>(null)
+  // Shows the trip a look has found.
+  const [show, setShow] = useState<(() => void) | null>(null)
+  const [asking, setAsking] = useState(false)
   const ownerRef = useRef<HTMLDivElement>(null)
   const reloadRef = useRef(reload)
   reloadRef.current = reload
@@ -154,16 +158,27 @@ function OwnerRepublish({ tripId, apiBase, token, reload }: OwnerRepublishProps)
     REPUBLISH_LOOK_TIMES_MS.forEach((at, look) => {
       timers.push(
         setTimeout(() => {
-          // A look that finds the trip shows it in place of this screen.
-          reloadRef.current().then(stop, () => {
-            if (look === last) giveUp()
-          })
+          reloadRef.current().then(
+            (found) => {
+              stop()
+              setShow(() => found)
+            },
+            () => {
+              if (look === last) giveUp()
+            },
+          )
         }, at),
       )
     })
     timers.push(setTimeout(giveUp, REPUBLISH_GIVE_UP_MS))
     return stop
   }, [wait, round])
+
+  // The trip takes the place of this screen, which holds an open question. A
+  // look sent before a delete can still find the trip's files after it.
+  useEffect(() => {
+    if (show && !asking && !deleted) show()
+  }, [show, asking, deleted])
 
   const lookAgain = () => {
     setFailure(null)
@@ -201,6 +216,7 @@ function OwnerRepublish({ tripId, apiBase, token, reload }: OwnerRepublishProps)
         publishBody={publishBody(trip)}
         onPublish={onPublish}
         onDeleted={onDeleted}
+        onAsking={setAsking}
       />
       {!deleted && (
         <p className="load-error-status" role="status" data-testid="republish-status">

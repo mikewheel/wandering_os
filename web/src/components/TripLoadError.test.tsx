@@ -33,17 +33,23 @@ const HIDDEN_TRIP = {
 }
 const tripAnswer = (trip: object) => async () => new Response(JSON.stringify(trip), { status: 200 })
 /** Loads the trip again for the screen; rejects while the trip is missing. */
-const reload = vi.fn<() => Promise<void>>()
+const reload = vi.fn<() => Promise<() => void>>()
+/** Shows the trip a look has found. */
+const show = vi.fn<() => void>()
 
 /** A look the test settles by hand, standing in for a request in flight. */
 function lookInFlight() {
+  let resolve!: (show: () => void) => void
   let reject!: (reason: unknown) => void
-  const promise = new Promise<void>((_, rej) => (reject = rej))
-  return { promise, reject }
+  const promise = new Promise<() => void>((res, rej) => {
+    resolve = res
+    reject = rej
+  })
+  return { promise, resolve, reject }
 }
 
 /** A look that never answers, as a request the network holds. */
-const hangingLook = () => new Promise<void>(() => {})
+const hangingLook = () => new Promise<() => void>(() => {})
 
 /**
  * The browser storage the owner token is kept in. Node 25 and later define
@@ -77,6 +83,7 @@ beforeEach(() => {
   )
   reload.mockReset()
   reload.mockRejectedValue(new Error(`HTTP 403 for /trips/${TRIP}/data.json`))
+  show.mockReset()
 })
 afterEach(() => {
   vi.useRealTimers()
@@ -208,15 +215,31 @@ describe('TripLoadError for the owner, with an API base', () => {
     expect(document.activeElement).toBe(republish())
   })
 
-  it('stops looking once a look finds the trip', async () => {
+  it('shows the trip once a look finds it, and stops looking', async () => {
     await renderOwnerScreen()
     await press(republish())
-    reload.mockRejectedValueOnce(new Error('HTTP 403')).mockResolvedValueOnce(undefined)
+    reload.mockRejectedValueOnce(new Error('HTTP 403')).mockResolvedValueOnce(show)
 
+    await runLooks(1)
+    expect(show).not.toHaveBeenCalled()
     await runLooks(2)
     expect(reload).toHaveBeenCalledTimes(2)
+    expect(show).toHaveBeenCalledTimes(1)
     await advance(10 * 60_000)
     expect(reload).toHaveBeenCalledTimes(2)
+    expect(show).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows the trip that a look finds after the screen has given up', async () => {
+    const inFlight = lookInFlight()
+    reload.mockReturnValueOnce(inFlight.promise)
+    await renderOwnerScreen()
+    await press(republish())
+    await runLooks(REPUBLISH_LOOK_TIMES_MS.length)
+    expect(waitStatus().textContent).toBe(GAVE_UP)
+
+    await act(async () => inFlight.resolve(show))
+    expect(show).toHaveBeenCalledTimes(1)
   })
 
   it('says so after two minutes and offers Try again, which looks again without another publish', async () => {
@@ -524,6 +547,57 @@ describe('TripLoadError: what the API says about the trip', () => {
     // the looks for the trip stop
     await advance(10 * 60_000)
     expect(reload).not.toHaveBeenCalled()
+  })
+})
+
+describe('TripLoadError: a look that finds the trip while a question is open', () => {
+  const question = () => screen.getByRole('alertdialog', { name: 'Delete SF · Jul 2026?' })
+  const pressIn = (dialog: HTMLElement, name: string) => press(within(dialog).getByRole('button', { name }))
+  const produceCalls = () => fetchMock.mock.calls.filter(([url]) => url === `${API}/v1/produce`)
+
+  /** Re-publish is accepted, the first look is out, and the owner has pressed Delete trip…. */
+  async function askDuringLook() {
+    const look = lookInFlight()
+    reload.mockReturnValueOnce(look.promise)
+    await renderOwnerScreen()
+    await press(republish())
+    await runLooks(1)
+    await press(screen.getByRole('button', { name: 'Delete trip…' }))
+    waitToConfirm()
+    return (found: () => void) => act(async () => look.resolve(found))
+  }
+
+  it('waits for Cancel before it shows the trip', async () => {
+    const answerLook = await askDuringLook()
+    await answerLook(show)
+    expect(show).not.toHaveBeenCalled()
+
+    await pressIn(question(), 'Cancel')
+    expect(show).toHaveBeenCalledTimes(1)
+    expect(produceCalls()).toEqual([])
+  })
+
+  it('leaves a refused delete its error, and shows the trip after Cancel', async () => {
+    const answerLook = await askDuringLook()
+    fetchMock.mockImplementation(async () => new Response('{"error":"internal error"}', { status: 500 }))
+    await pressIn(question(), 'Delete trip')
+    await answerLook(show)
+
+    expect(within(question()).getByRole('alert').textContent).toContain('failed')
+    expect(show).not.toHaveBeenCalled()
+    await pressIn(question(), 'Cancel')
+    expect(show).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not show the trip once the API has accepted the delete', async () => {
+    const answerLook = await askDuringLook()
+    await pressIn(question(), 'Delete trip')
+    await answerLook(show)
+    await advance(10 * 60_000)
+
+    expect(produceCalls()).toHaveLength(1)
+    expect(show).not.toHaveBeenCalled()
+    expect(screen.getByRole('status').textContent).toMatch(/^Deleted\./)
   })
 })
 

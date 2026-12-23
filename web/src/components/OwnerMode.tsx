@@ -66,6 +66,11 @@ export interface TripAdminActionsProps {
   /** The API accepted the trip_delete. */
   onDeleted?: () => void
   /**
+   * One of the questions has opened, or has closed. The question closes when
+   * the page removes the actions, so a page that redraws itself waits for it.
+   */
+  onAsking?: (asking: boolean) => void
+  /**
    * Keeps the trip_delete for actions that a closing panel unmounts. Left
    * out, the actions keep it while they are mounted.
    */
@@ -127,6 +132,7 @@ export function TripAdminActions({
   publishBody = PUBLISH_LIVE,
   onPublish,
   onDeleted,
+  onAsking,
   deleteRecord,
   describedBy,
 }: TripAdminActionsProps) {
@@ -176,6 +182,15 @@ export function TripAdminActions({
       setPublishing(false)
     }
   }
+
+  const asking = confirming !== null
+  const onAskingRef = useRef(onAsking)
+  onAskingRef.current = onAsking
+  useEffect(() => {
+    if (!asking) return
+    onAskingRef.current?.(true)
+    return () => onAskingRef.current?.(false)
+  }, [asking])
 
   // The row's buttons leave with the delete; the link that replaces them takes focus.
   useEffect(() => {

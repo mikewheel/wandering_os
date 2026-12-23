@@ -415,10 +415,12 @@ export default function App() {
     if (tripId !== null) {
       const reload = async () => {
         const { data, live } = await loadTrip(`${import.meta.env.BASE_URL}${config.tripPath}`)
-        document.title = `${data.trip.name} — Wandering OS`
-        setError(null)
-        setLoaded({ data, live })
-        setAnnouncement(`${data.trip.name} is published again.`)
+        return () => {
+          document.title = `${data.trip.name} — Wandering OS`
+          setError(null)
+          setLoaded({ data, live })
+          setAnnouncement(`${data.trip.name} is published again.`)
+        }
       }
       return (
         <>

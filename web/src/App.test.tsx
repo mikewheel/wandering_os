@@ -5,7 +5,10 @@ import liveFile from '../public/fixtures/sf-live/data.json'
 import liveInfoFile from '../public/fixtures/sf-live/live.json'
 import App from './App'
 import { OWNER_TOKEN_KEY } from './components/OwnerMode'
+import type { OwnerTrip } from './lib/owner'
 import { OVERLAY_TTL_MS, PRIVACY_ZONE_STATUS, ROUTE_PLACE_STATUS, UP_TO_DATE_STATUS } from './lib/ownerChanges'
+import { REPUBLISH_LOOK_TIMES_MS } from './lib/republish'
+import { waitToConfirm } from './test-confirm'
 import type { Ev, LiveInfo, TripData } from './types'
 
 /**
@@ -62,6 +65,10 @@ const site = {
   failing: false,
   /** The next load of data.json waits for the test to answer it. */
   held: null as Promise<TripData> | null,
+  /** The trip as the API has it, for the owner's screen of a trip that fails to load. */
+  ownerTrip: null as OwnerTrip | null,
+  /** The API answers the next event it gets only once this resolves. */
+  heldEvent: null as Promise<void> | null,
 }
 
 const json = (status: number, body: unknown) =>
@@ -75,7 +82,15 @@ const fetchMock = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>(
     return site.failing ? json(500, { error: 'internal error' }) : json(200, site.published)
   }
   if (url === `${site.folder}/live.json` && site.live) return json(200, site.live)
-  if (url === `${location.origin}/mock-api/v1/produce`) return json(202, { duplicate: false })
+  if (url === `${location.origin}/mock-api/v1/produce`) {
+    await site.heldEvent
+    return json(202, { duplicate: false })
+  }
+  if (site.ownerTrip) {
+    const trip = `${location.origin}/mock-api/v1/trips/${site.ownerTrip.tripId}`
+    if (url === trip) return json(200, site.ownerTrip)
+    if (url === `${trip}/publish`) return json(202, { status: 'publishing' })
+  }
   return json(404, { error: 'not found' })
 })
 
@@ -107,6 +122,8 @@ beforeEach(() => {
   site.live = null
   site.failing = false
   site.held = null
+  site.ownerTrip = null
+  site.heldEvent = null
 })
 afterEach(() => {
   vi.useRealTimers()
@@ -329,6 +346,94 @@ describe('Viewer: deleting the trip from the gear', () => {
 
     expect(screen.queryByRole('button', { name: 'Delete trip…' })).toBeNull()
     expect(screen.getByText('To delete this trip, end it on the phone first.')).toBeTruthy()
+  })
+})
+
+describe("App on a hidden trip's page, while Re-publish looks for the trip", () => {
+  const TRIP = 'test-sf'
+  const PUBLISHED: TripData = { ...archived, trip: { ...archived.trip, id: TRIP } }
+  const HIDDEN: OwnerTrip = {
+    tripId: TRIP,
+    name: archived.trip.name,
+    startedAt: archived.trip.startedAt,
+    endedAt: archived.trip.endedAt,
+    status: 'archived',
+    withheld: 'hidden',
+    holdReleasedAt: null,
+  }
+  const press = async (button: HTMLElement) => {
+    fireEvent.click(button)
+    await advance(0)
+  }
+  const question = () => screen.getByRole('alertdialog', { name: `Delete ${archived.trip.name}?` })
+  const confirmDelete = async () => {
+    waitToConfirm()
+    await press(within(question()).getByRole('button', { name: 'Delete trip' }))
+  }
+  const tripShown = () => screen.queryByTestId('event-card') !== null
+  const announced = () => screen.getByTestId('trip-announcer').textContent
+  const DELETED = /^Deleted\. The trip's page and its homepage entry go within a minute\./
+
+  /** Opens the page, presses Re-publish, and returns what answers the first look for the trip. */
+  async function republishAndLook(): Promise<(trip: TripData) => Promise<void>> {
+    site.folder = `/trips/${TRIP}`
+    site.failing = true
+    site.ownerTrip = HIDDEN
+    window.history.replaceState(null, '', `/?trip=trips/${TRIP}&api=/mock-api`)
+    render(<App />)
+    await advance(0)
+    await press(screen.getByRole('button', { name: 'Re-publish' }))
+    const answerLook = holdNextLoad()
+    await advance(REPUBLISH_LOOK_TIMES_MS[0]!)
+    return answerLook
+  }
+
+  it('shows the trip a look finds, and says it is published again', async () => {
+    const answerLook = await republishAndLook()
+    expect(tripShown()).toBe(false)
+    await answerLook(PUBLISHED)
+    expect(tripShown()).toBe(true)
+    expect(announced()).toBe(`${archived.trip.name} is published again.`)
+  })
+
+  it('does not bring a deleted trip back when a look sent before the delete finds its files', async () => {
+    const answerLook = await republishAndLook()
+    await press(screen.getByRole('button', { name: 'Delete trip…' }))
+    await confirmDelete()
+    expect(screen.getByText(DELETED)).toBeTruthy()
+
+    await answerLook(PUBLISHED)
+    expect(tripShown()).toBe(false)
+    expect(announced()).toBe('')
+    expect(screen.getByText(DELETED)).toBeTruthy()
+  })
+
+  it('says the trip is deleted when a look finds it while the delete is out', async () => {
+    const answerLook = await republishAndLook()
+    await press(screen.getByRole('button', { name: 'Delete trip…' }))
+    let acceptDelete!: () => void
+    site.heldEvent = new Promise<void>((resolve) => (acceptDelete = resolve))
+    await confirmDelete()
+
+    await answerLook(PUBLISHED)
+    expect(question()).toBeTruthy()
+    acceptDelete()
+    await advance(0)
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    expect(tripShown()).toBe(false)
+    expect(screen.getByText(DELETED)).toBeTruthy()
+  })
+
+  it('keeps the question before a delete on the page, and shows the trip once the owner cancels', async () => {
+    const answerLook = await republishAndLook()
+    await press(screen.getByRole('button', { name: 'Delete trip…' }))
+    await answerLook(PUBLISHED)
+    expect(question()).toBeTruthy()
+    expect(tripShown()).toBe(false)
+
+    await press(within(question()).getByRole('button', { name: 'Cancel' }))
+    expect(tripShown()).toBe(true)
+    expect(announced()).toBe(`${archived.trip.name} is published again.`)
   })
 })
 
