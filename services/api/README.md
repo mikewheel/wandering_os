@@ -98,7 +98,7 @@ Both are events, so they are archived and replayed like any other:
 { "type": "event_delete", "text": null,                "meta": { "targetEventId": "7c1d2e3f-…" }, "…": "…" }
 ```
 
-The handler checks that the target's type allows each change, files the event under the target's trip, and stores the result in the ledger before it goes to Kafka. The publishers read a new text or a delete from there on every run, and the MCP server reads a delete within about a minute, without waiting for the graph. The `EV#` row of every event keeps its `createdAt` and whether it came with coordinates (`located`) as received, whatever later edits change. [shared](../shared/README.md#edits-and-deletes) lists the rules.
+The handler checks that the target's type allows each change, files the event under the target's trip, and stores the result in the ledger before it goes to Kafka. The publishers read a new text or a delete from there on every run, and the MCP server reads a delete within about a minute, without waiting for the graph. The `EV#` row of every event keeps its `createdAt` and whether it came with coordinates (`located`) as received, whatever later edits change. A delete stores both with itself, which decides [the stays that go with the event](../shared/README.md#stays-and-deleted-location-points). [shared](../shared/README.md#edits-and-deletes) lists the rules.
 
 | Request | Response |
 |---|---|

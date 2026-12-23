@@ -13,7 +13,7 @@ A Lambda function that turns the event stream into a graph of trips, days and ev
 | Trigger | `wos.events.v1`, group `wos-graph-writer` |
 | Trigger | `wos.derived.v1`, group `wos-graph-writer-derived`: `stay` events from Flink. `live_stats.v1` records on this topic are forwarded without a write |
 | Reads and writes | Graph database, through [shared/src/graph.ts](../shared/src/graph.ts) |
-| Reads and writes | Ledger table: `graphedAt` per event; per trip its window, its hold from `trip_start` (`publishWhileLive: false`), the tombstone of a deleted trip, chain pointers and label counts ([src/ledger.ts](src/ledger.ts)); edits and deletes per target; reads the capture time and `located` flag of an event's `EV#` row, and fills in `located` on a row from before the API recorded it |
+| Reads and writes | Ledger table: `graphedAt` per event; per trip its window, its hold from `trip_start` (`publishWhileLive: false`), the tombstone of a deleted trip, chain pointers and label counts ([src/ledger.ts](src/ledger.ts)); edits and deletes per target, with the capture time of a deleted event where the API could not store it (`fixT`); reads the capture time and `located` flag of an event's `EV#` row, and fills in `located` on a row from before the API recorded it |
 | Produces | `wos.bot.jobs.v1`, the original envelope of each `@bot` event |
 | Produces | `wos.graphed.v1`, every record of the batch once handled, unchanged; a `trip_delete` before the batch is written |
 | On failure | Batch metadata to the SQS queue `wos-events-dlt` |
@@ -120,16 +120,16 @@ A reply whose question is not in the graph when it is written, as when a replay 
 
 ### Stays behind a deleted fix
 
-A stay is removed when the capture time of a deleted event that was captured with coordinates lies between the stay's start and its exact end ([shared/src/stays.ts](../shared/src/stays.ts)). That capture time is kept as `fixT` on the event's `REV#` row, so the rule holds in any order of arrival and after a replay. A move leaves the stays as they are.
+A stay is removed when the capture time of a deleted event that was captured with coordinates lies between the stay's start and its exact end ([shared/src/stays.ts](../shared/src/stays.ts)). That capture time is `fixT` on the event's `REV#` row, null for an event captured without coordinates ([services/shared](../shared/README.md#stays-and-deleted-location-points)). The API stores it with the delete, so the rule holds in any order of arrival and after a replay. A move leaves the stays as they are.
 
 | Arrives | What the writer does |
 |---|---|
-| A delete of an event captured with coordinates | Records `fixT`, the capture time from the event's `EV#` row, then removes the node and, in the same transaction, the trip's stays around it. The row says whether the event came with coordinates. On a row from before the API recorded that, the writer fills in `located` from the event or its node before an edit first changes the event's place. The node's `t` and coordinates stand in for a row without those fields |
-| A delete whose node is already gone, as on a redelivery | Removes the stays around the `fixT` the row already holds |
-| A deleted event captured with coordinates, after its delete | Records `fixT` from its own `createdAt` and removes the stays around it. The event itself is not written |
+| A delete | Removes the node, if the graph has it, and in the same transaction the trip's stays around `fixT` |
+| A delete whose row lacks `fixT` | Records it first, when the graph has the node: the time and `located` come from the event's `EV#` row, and the node's `t` and coordinates stand in for a row without them. A row from before the API recorded `located` gets it from the event or its node before an edit first changes the event's place |
+| A deleted event, after its delete | Records `fixT` from its own `createdAt` and coordinates where the row lacks it, and removes the stays around it. The event itself is not written |
 | A stay | Reads the trip's revisions before the write. A stay around a `fixT` is not written, is not counted and returns `ignored`; a node that an earlier delivery stored is removed. After the write commits, the writer reads the revisions again and removes the stay if a `fixT` appeared meanwhile |
 
-The delete arrives on `wos.events.v1` and the stay on `wos.derived.v1`, through two triggers that can run at once. Each side writes its own fact before it looks for the other's: the delete records `fixT` before it queries stays, and the stay commits and is counted before its second read. One of them sees both.
+The delete arrives on `wos.events.v1` and the stay on `wos.derived.v1`, through two triggers that can run at once. Each side's fact is stored before it looks for the other's: `fixT` is in the ledger before the delete queries stays, and the stay commits and is counted before its second read. One of them sees both.
 
 Each removed stay lowers `count_Stay` by one. The count is approximate: stays have no `EV#` row, so every redelivery of a stored stay counts again, and `just replay --reset` clears the count of a stay it does not send again.
 
@@ -225,7 +225,7 @@ just replay --trip <id> --reset
 - Stays come from Flink and are absent from the archive. Run the Flink job during the replay to regenerate them.
 - A deleted trip stays absent. Its events are ignored while the tombstone is in the ledger, and its `trip_delete` removes whatever a graph restored from before the delete still holds.
 - A reply to a deleted question does not come back, and a replay with `--reset` removes one that a version without this rule left in the graph.
-- A stay behind a deleted fix does not come back. Flink emits it again, because it skips deletes, and the writer drops it. When the ledger was lost, the replay records the archived deletes first, and each deleted fix records its `fixT` again when it is sent. A replay with `--reset` also removes a stay that a version without this rule left in the graph. Without `--reset` the deleted fix is a duplicate and its stay remains.
+- A stay behind a deleted fix does not come back. Flink emits it again, because it skips deletes, and the writer drops it. When the ledger was lost, the replay records the archived deletes first, and each deleted event records its `fixT` again when it is sent. A replay with `--reset` also removes a stay that a version without this rule left in the graph. Without `--reset` the deleted fix is a duplicate and its stay remains.
 
 ## Configuration
 

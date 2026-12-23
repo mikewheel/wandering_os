@@ -1,12 +1,13 @@
+import { isDeepStrictEqual } from 'node:util'
 import {
   canDelete,
   canEditText,
+  deletedFixTime,
   deletedFixTimes,
   haversineMeters,
   holdsDeletedFix,
   revisionFor,
   type EventRevision,
-  type Place,
 } from '@wos/shared'
 import { assetKeysFor } from './assets.js'
 import {
@@ -38,25 +39,11 @@ export async function buildWithRevisions<T>(
   for (let attempt = 0; attempt < REVISION_ATTEMPTS; attempt += 1) {
     const result = await build(revisions)
     const latest = await load()
-    if (sameRevisions(revisions, latest)) return { result, revisions }
+    if (isDeepStrictEqual(revisions, latest)) return { result, revisions }
     revisions = latest
   }
   throw new Error(`revisions kept changing during ${REVISION_ATTEMPTS} builds`)
 }
-
-function sameRevisions(a: Revisions, b: Revisions): boolean {
-  if (a.size !== b.size) return false
-  for (const [id, revision] of a) {
-    const other = b.get(id)
-    if (!other || other.deleted !== revision.deleted || other.text !== revision.text) return false
-    if (other.fixT !== revision.fixT) return false
-    if (other.createdAt !== revision.createdAt || !samePlace(other.place, revision.place)) return false
-  }
-  return true
-}
-
-const samePlace = (a: Place | null | undefined, b: Place | null | undefined): boolean =>
-  a === b || (a != null && b != null && a.lat === b.lat && a.lon === b.lon)
 
 /** What `reviseRow` reads of a trip's event or a stray: `replyTo` names a bot reply's question. */
 type RevisableRow = Pick<StrayEvent, 'id' | 'type' | 'text'> & { replyTo?: string | null }
@@ -88,11 +75,9 @@ export const reviseStrays = (rows: StrayEvent[], revisions: Revisions): StrayEve
 
 /**
  * The stays in which no deleted event with coordinates was captured
- * (shared/src/stays.ts). The capture times come from the ledger, from the
- * deleted fixes still in the snapshot, and from the deletes the archive source
- * applied. The graph-writer may not have recorded the last two in the ledger
- * yet. A fix in the snapshot that an edit moved or placed holds the edited
- * time and place, so its capture time comes from the ledger alone.
+ * (shared/src/stays.ts). The capture times come from the ledger, and from the
+ * deletes the archive source applied. Where the ledger does not say whether a
+ * deleted event had coordinates, its place in the snapshot does.
  */
 export function reviseStays(
   stays: SnapshotStay[],
@@ -103,8 +88,8 @@ export function reviseStays(
     ...deletedFixTimes(revisions),
     ...snapshot.track.flatMap((fix) => {
       const revision = fix.id === undefined ? undefined : revisions.get(fix.id)
-      if (revision?.deleted !== true) return []
-      return revision.createdAt === undefined && revision.place === undefined ? [fix.t] : []
+      const t = revision?.deleted ? deletedFixTime(revision, fix) : undefined
+      return t === undefined ? [] : [t]
     }),
     ...(snapshot.deletedFixTimes ?? []),
   ]

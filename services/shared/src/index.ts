@@ -51,6 +51,7 @@ export {
   revisionFor,
   revisionOf,
   withQuestionDelete,
+  type Capture,
   type DeletedEvent,
   type EventRevision,
   type Place,
@@ -70,6 +71,7 @@ export {
   type TripStateRow,
 } from './tripStates.js'
 export {
+  deletedFixTime,
   deletedFixTimes,
   deletedFixTimesIn,
   holdsDeletedFix,

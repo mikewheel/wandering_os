@@ -90,10 +90,11 @@ describe('createLedgerScanSource', () => {
       })
       .resolvesOnce({
         Items: [
-          revision('test-open-1', 2, { ...deleted, newCreatedAt: '2026-07-05T12:00:00.000Z' }),
-          revision('UNTRIPPED', 3, { ...deleted }),
+          revision('test-open-1', 2, { ...deleted, captureT: FIX_T, newCreatedAt: '2026-07-05T12:00:00.000Z' }),
+          revision('UNTRIPPED', 3, { ...deleted, fixT: null }),
           // an edit alone deletes nothing
           revision('test-open-1', 4, { place: { lat: 1, lon: 2 } }),
+          revision('test-open-1', 5, { ...deleted }),
         ],
       })
 
@@ -101,8 +102,9 @@ describe('createLedgerScanSource', () => {
       trips: new Map([['test-open-1', null]]),
       deletedEvents: [
         { eventId: eventId(1), tripId: 'test-open-1', fixT: FIX_T },
-        { eventId: eventId(2), tripId: 'test-open-1', createdAt: '2026-07-05T12:00:00.000Z' },
-        { eventId: eventId(3), tripId: null },
+        { eventId: eventId(2), tripId: 'test-open-1', captureT: FIX_T },
+        { eventId: eventId(3), tripId: null, fixT: null },
+        { eventId: eventId(5), tripId: 'test-open-1' },
       ],
     })
   })

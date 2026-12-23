@@ -321,7 +321,7 @@ Captures stay editable, in the app and on the trip page in owner mode. Edits and
 4. The graph-writer changes the caption on the photo's node. It moves the node to 10:09:30 local time and gives it the new coordinates: the photo becomes `:Geo`, joins the route at its new time, and stops borrowing its place through `AT`, so its entry in `data.json` loses `coordsFrom`. It removes the note's reply, then the note, each time linking the neighbours to each other. A reply that reaches it after the delete is not written.
 5. The archiver stores the three events. The original note, its reply and the photo stay in the private archive, and a replay ends with the same result.
 
-Deleting the fix from 12:50 removes the lunch stay as well, because Flink computed the stay from that fix. The graph-writer writes the fix's capture time to its ledger row as `fixT`, taken from the fix's `EV#` row, which keeps the time and whether the event came with coordinates as captured. A stay arriving later, from a running Flink job or a replay, is dropped when it encloses that time, and the publishers and the MCP server apply the same check. Moving an event leaves the stays as Flink computed them.
+Deleting the fix from 12:50 removes the lunch stay as well, because Flink computed the stay from that fix. The API stores the fix's capture time with the delete, as `fixT` on its `REV#` row. It comes from the fix's `EV#` row, which keeps the time and whether the event came with coordinates as captured. A stay arriving later, from a running Flink job or a replay, is dropped when it encloses that time, and the publishers and the MCP server apply the same check. Moving an event leaves the stays as Flink computed them.
 
 ### Later: deleting the whole trip
 
@@ -409,7 +409,7 @@ Every event node has `:Event`, the label from the table above, and any of these:
 | `EV#<eventId>` / `META` | One event's progress, with its capture time and whether it came with coordinates |
 | `TRIP#<tripId>` / `STATE` | Name, dates, `status`, `visibility`, the last and first event of each chain, and counts per label. `publishWhileLive: false` from a `trip_start` sent with the switch off, `holdReleasedAt` once the owner released that hold, and `deletedAt` for a deleted trip |
 | `TRIP#<tripId>` / `PUBLISH` | The live-publisher's marker for the trip page: last publish time, latest Flink statistics, the end time once `trip_end` was seen, and the pending mark |
-| `REV#<tripId>` / `<eventId>` | The merged edits and deletes of one event: `text`, `newCreatedAt` and `place`, each with the `createdAt` and `seq` of the edit that set it (`editedAt`/`editSeq`, `timeEditedAt`/`timeEditSeq`, `placeEditedAt`/`placeEditSeq`); `deletedAt`; and `fixT`, the capture time of a deleted event captured with coordinates. `REV#UNTRIPPED` for events outside a trip |
+| `REV#<tripId>` / `<eventId>` | The merged edits and deletes of one event: `text`, `newCreatedAt` and `place`, each with the `createdAt` and `seq` of the edit that set it (`editedAt`/`editSeq`, `timeEditedAt`/`timeEditSeq`, `placeEditedAt`/`placeEditSeq`); `deletedAt`; and with a delete [the capture time of the event](../services/shared/README.md#stays-and-deleted-location-points), `fixT` or `captureT`. `REV#UNTRIPPED` for events outside a trip |
 | `ACTIVE` / `TRIP` | The trip given to v0.1.0 uploads, which carry no trip id |
 | `ATLAS` / `PUBLISH` | The live-publisher's marker for the homepage map: last update and the pending mark |
 | `HEALTH` / `DEPENDENCIES` | Result of the last check of Kafka, the graph and the Kafka triggers |

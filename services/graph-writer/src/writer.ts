@@ -13,6 +13,7 @@ import {
   revisionOf,
   stayWindowOf,
   withQuestionDelete,
+  type Capture,
   type Envelope,
   type EventRevision,
   type GraphClient,
@@ -46,12 +47,6 @@ import {
 /** Everything a delete or a move recomputes from the graph. */
 export interface RecomputedTrip extends TripPointers {
   summary?: string
-}
-
-/** The capture time in epoch ms, and whether the event came with coordinates; each absent when unknown. */
-export interface Capture {
-  t?: number
-  located?: boolean
 }
 
 /** Chain pointers + trip window kept in the ledger (PRD §5.7) so the live-capture fast path needs no graph reads. */
@@ -171,14 +166,15 @@ export async function writeEnvelope(original: Envelope, ports: WriterPorts): Pro
     return 'graphed'
   }
 
-  const revision = withQuestionDelete(
-    await ports.revisions.get(original.tripId, original.eventId),
-    await questionRevision(original, ports),
-  )
+  const own = await ports.revisions.get(original.tripId, original.eventId)
+  const revision = withQuestionDelete(own, await questionRevision(original, ports))
   const env = reviseEnvelope(original, revision)
   if (env === null) {
     // It arrived after its delete, so the stays around it are removed now.
     if (geoOf(original)) await removeStaysAroundDeleted(original, ports)
+    else if (own?.deleted && own.fixT === undefined) {
+      await ports.revisions.recordDeletedFix(original.tripId, original.eventId, null)
+    }
     if (original.type === 'bot_reply') return dropReply(original, ports)
     await ports.ledger.markGraphed(original.eventId)
     return 'ignored'

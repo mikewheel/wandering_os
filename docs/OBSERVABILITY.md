@@ -399,7 +399,7 @@ A card shows the caption without a player when the publisher could not publish t
 
 2. Look for connector errors in `WosFlinkStack-MsfLogs`.
 3. With the application stopped, run `just live-smoke`. It starts the application, checks it for restarts and stops it.
-4. A stay also goes when an event with coordinates captured during it is deleted. The deleted event's ledger row, `pk=REV#<tripId>`, `sk=<eventId>`, then holds its capture time as `fixT`. The graph-writer logs each removal as `stays removed`, with the ids of the stays (`stayIds`), the event that removed them (`eventId`) and the matching `fixT`, and logs a stay that arrives after the delete as `processed` with `outcome: ignored`.
+4. A stay also goes when an event with coordinates captured during it is deleted. The deleted event's ledger row, `pk=REV#<tripId>`, `sk=<eventId>`, holds its capture time as `fixT`, null for an event captured without coordinates. The graph-writer logs each removal as `stays removed`, with the ids of the stays (`stayIds`), the event that removed them (`eventId`) and the matching `fixT`, and logs a stay that arrives after the delete as `processed` with `outcome: ignored`.
 
 ### A deploy passed but the pipeline is broken
 

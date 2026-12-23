@@ -17,7 +17,7 @@
 | [revisions.ts](src/revisions.ts) | Edits and deletes: `revisionOf`, `reviseEnvelope`, `applyRevisions`, `createDdbRevisionStore`, which types allow which change (`canEditText`, `canMove`, `canClearPlace`, `canDelete`), and the rule that deletes a bot reply with its question (`revisionFor`, `questionOf`, `withQuestionDelete`) |
 | [tripTombstones.ts](src/tripTombstones.ts) | Deleted trips: `createDdbTripTombstoneStore`, `createMemoryTripTombstoneStore`, `deletedTripIds` |
 | [tripStates.ts](src/tripStates.ts) | Every trip's `STATE` row and every deleted event in the ledger, from one scan: `readTripsAndDeletes` and `readTripStates` ([Reading every trip](#reading-every-trip)) |
-| [stays.ts](src/stays.ts) | The window of a stay and the rule that removes one: `stayWindowOf`, `deletedFixTimes`, `holdsDeletedFix` |
+| [stays.ts](src/stays.ts) | The window of a stay and the rule that removes one: `stayWindowOf`, `deletedFixTimes`, `deletedFixTime`, `holdsDeletedFix` |
 | [strays.ts](src/strays.ts) | What the public sees of single events, for the publisher and the MCP server: `PUBLISHED_EVENT_TYPES`, `isPublishedType`, and `strayExcerpt` for the text of an event outside every trip. The website has a copy of the excerpt's length in [strayChanges.ts](../../web/src/lib/strayChanges.ts), whose test compares it with this package |
 | [secrets.ts](src/secrets.ts) | `resolveSecretEnv` |
 | [ids.ts](src/ids.ts), [geo.ts](src/geo.ts), [logger.ts](src/logger.ts) | `uuidFromSha256`, `botReplyIdFor` (the id of the bot's reply to a question) and `newSeq`; `haversineMeters`; [`createLogger`](#logging), a JSON-lines logger, and `childLogger` |
@@ -144,10 +144,21 @@ Flink computes a stay from every event with coordinates between the stay's start
 |---|---|
 | A stay is removed | When the capture time of a deleted event that was captured with coordinates lies between the stay's start and its exact end, both included. An edit that moves the event, or gives it a place or takes it away, changes neither |
 | Exact end | `meta.end` of the `stay` event. A stay without one ends at its start plus `meta.durationMin`, which is rounded to the minute |
-| Where the capture time is kept | `fixT` (epoch ms) on the deleted event's `REV#` row, written once by the graph-writer through `recordDeletedFix` from the event's `EV#` row, which holds the time and whether the event came with coordinates as captured |
+| Where the capture time is kept | On the deleted event's `REV#` row, in the fields below |
 | Events that count | Any type that can be deleted and was captured with coordinates, such as a located photo. Deleting an event captured without coordinates leaves the stay in place |
 
-[stays.ts](src/stays.ts) holds the rule: `stayWindowOf` gives a stay's window, `deletedFixTimes` reads the capture times from ledger rows, `deletedFixTimesIn` reads them from archived envelopes, and `holdsDeletedFix` compares the two. The graph-writer, the publishers and the MCP server call it.
+The API stores the capture with the delete. It reads it from the event's `EV#` row, which keeps the time and whether the event came with coordinates (`located`) as captured:
+
+| Field of the `REV#` row | The deleted event |
+|---|---|
+| `fixT`, in epoch ms | Was captured at this time, with coordinates |
+| `fixT: null` | Was captured without coordinates |
+| `captureT`, in epoch ms | Was captured at this time. Its `EV#` row is from before the API recorded `located`. A reader that finds the event goes by the place it finds: the graph-writer completes `located` before an edit first changes the event's place |
+| None of these | Had not arrived when it was deleted |
+
+In the last two cases the graph-writer adds `fixT` through `recordDeletedFix` when it handles the delete or the event. The first value of a field is kept.
+
+[stays.ts](src/stays.ts) holds the rule. `stayWindowOf` gives a stay's window, and `holdsDeletedFix` tells whether a capture time lies in it. The times come from `deletedFixTimes` for ledger rows, from `deletedFixTimesIn` for archived envelopes, and from `deletedFixTime` for one deleted event that a reader still finds. The graph-writer, the publishers and the MCP server call them.
 
 ### Trips held until they end
 
@@ -166,7 +177,7 @@ A `trip_start` with `meta.publishWhileLive: false` holds the trip's public page 
 `readTripsAndDeletes(ddb, table)` returns two lists from one scan of the ledger, each in no particular order:
 
 - `trips`: the `TRIP#<tripId>/STATE` row of every trip, with the fields in `TRIP_STATE_FIELDS`: `tripId`, `name`, `status` and `TRIP_VISIBILITY_FIELDS`. A field the visibility rule gains reaches every caller. A row without a string `tripId` is left out
-- `deletedEvents`: every event with an `event_delete`, with its trip, its `fixT`, and the time and place an edit gave it
+- `deletedEvents`: every event with an `event_delete`, with its trip and [its capture time](#stays-and-deleted-location-points) (`fixT` or `captureT`)
 
 The MCP server keeps the result for 60 seconds. `readTripStates(ddb, table)` returns the trips alone, for the API's `GET /v1/trips`. A failing read throws.
 
