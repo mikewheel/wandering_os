@@ -145,6 +145,21 @@ function memoryStorage(): Storage {
   }
 }
 
+describe('AtlasView without a map of trips', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('does not say that nothing is published, because the request may have failed', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => Promise.reject(new TypeError('Load failed'))))
+    render(<AtlasView config={CONFIG} />)
+
+    const text = (await screen.findByRole('alert')).textContent
+    expect(text).toContain("Couldn't load the trips. Reload the page to try again.")
+    expect(text).toContain('If none is published yet, try')
+  })
+})
+
 describe('AtlasView owner mode', () => {
   const API = 'https://api.example.com'
   const OWNER_CONFIG: ViewerConfig = { ...CONFIG, apiBase: API }
