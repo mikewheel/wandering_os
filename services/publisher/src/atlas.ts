@@ -338,9 +338,9 @@ export interface AtlasRebuildPorts extends AtlasStrayPorts {
 
 /**
  * The rebuilt trips, with one exception: an entry that a publish added or
- * changed since the rebuild started stays. It matches the trip's page, and
- * what the rebuild loaded can be older. A placeholder from seedTripsFromIndex,
- * which has no events, is replaced.
+ * changed since the rebuild started stays. It matches the trip's page, privacy
+ * zones included, and what the rebuild loaded can be older. A placeholder from
+ * seedTripsFromIndex, which has no events, is replaced.
  */
 function keepNewer(atStart: AtlasTrip[], now: AtlasTrip[], rebuilt: AtlasTrip[]): AtlasTrip[] {
   const before = new Map(atStart.map((trip) => [trip.id, JSON.stringify(trip)]))

@@ -148,7 +148,7 @@ A browser that fetched a file before keeps its copy until the year runs out. Not
 
 - Each write sends the ETag of its read as `If-Match` ([src/updateJson.ts](src/updateJson.ts)). When another write came first, the file is read and changed again. A publish that started before another trip was taken down therefore keeps that trip off the list.
 - A takedown hides the trip in the ledger before it changes any file. A publish of the same trip that is writing at that moment finds it hidden after its last write, and takes it down again.
-- `just publish --atlas` loads every trip before it writes the map. It asks the ledger again at the write, so a trip taken down in the meantime stays off the map. An entry that a publish added or changed in the meantime stays as that publish wrote it.
+- `just publish --atlas` loads every trip before it writes the map. It asks the ledger again at the write, so a trip taken down in the meantime stays off the map. An entry that a publish added or changed in the meantime stays as that publish wrote it, with the privacy zones it read when it began. After adding a zone, publish each trip it covers again.
 - After three lost writes the publish fails. Lambda runs a Kafka batch and an asynchronous publish again. `just publish` prints the error, and you run it again.
 
 ## What friends never see
