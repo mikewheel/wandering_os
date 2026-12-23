@@ -15,6 +15,7 @@ struct BasicEventProducerApp: App {
     @State private var inbox: InboxService
     @State private var liveMode: LiveModeService
     @State private var tripState: TripStateService
+    @State private var eventState: EventStateService
     private let connectivity: ConnectivityMonitor
 
     init() {
@@ -43,14 +44,14 @@ struct BasicEventProducerApp: App {
         }
         producer.bufferedFixIDs = { [weak streamEngine] in streamEngine?.bufferedFixIDs ?? [] }
         producer.keepAwake = { name, work in BackgroundTime.cover(name, work) }
-        let tripState = TripStateService(trips: trips, client: TripStateClient(settings: settings),
+        let tripState = TripStateService(trips: trips, store: store, client: TripStateClient(settings: settings),
                                          tracking: streamEngine, producer: producer)
         connectivity.onImprovement = { [weak producer, weak zones, weak tripState] in
             Task { await producer?.resendDue() }
             Task { await zones?.sync() }
             Task { await tripState?.checkTrackedTrip() }
         }
-        let inbox = InboxService(settings: settings, trips: trips)
+        let inbox = InboxService(settings: settings, trips: trips, store: store, producer: producer)
         producer.onDelivered = { [weak inbox] in
             inbox?.pollSoon()
         }
@@ -67,6 +68,8 @@ struct BasicEventProducerApp: App {
         _inbox = State(initialValue: inbox)
         _liveMode = State(initialValue: LiveModeService(settings: settings))
         _tripState = State(initialValue: tripState)
+        _eventState = State(initialValue: EventStateService(store: store, client: EventStateClient(settings: settings),
+                                                            tripState: tripState))
 
         appDelegate.onLaunch = { streamEngine.restartAfterLaunch(during: trips, asking: tripState) }
     }
@@ -84,6 +87,7 @@ struct BasicEventProducerApp: App {
                 .environment(inbox)
                 .environment(liveMode)
                 .environment(tripState)
+                .environment(eventState)
         }
         .modelContainer(container)
     }

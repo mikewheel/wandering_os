@@ -52,14 +52,7 @@ Open work in priority order: sections first, then items within each section. Eac
 
 1. **Apple Watch workouts** · Claude. The server accepts a `workout` event and shows it on trip pages, and the app never sends one. The app imports the workouts the watch records during a trip, each as a card, with its GPS route added to the trip's line where the phone has no fixes of its own. Route points pass the same filters as the phone's fixes (trip span, pauses, privacy zones). Workouts outside a trip are skipped. Finished when the import is merged and the first `just flash` with HealthKit has run with you present: Xcode creates the app's own signing profile, and you allow Health access on the phone.
 2. **Prepare videos after the capture screen closes** · Claude. "Preparing video…" holds the capture screen until the 720p conversion ends, which may take several seconds for a minute of 4K. Finished when the phone's timings are known and, if the wait is long, the screen closes at Send while the Outbox shows the conversion.
-3. **Small faults of the Outbox and the Inbox** · Claude. Finished when each is fixed, with a test where one can catch it:
-   - `@bot`'s replies about a deleted trip stay in the Inbox;
-   - after Cancel on the swipe-delete of a trip's only unsent event, the trip's section stays in the Outbox without a row until the list refreshes;
-   - on iOS 26 the toolbar cuts "3 pending" to "3 pe…";
-   - a photo or voice note of up to 4 MB that waits for the network shows "Sending…" and cannot be cancelled, except by deleting it;
-   - a batch of edits or deletions that the server keeps answering with a 5xx ends each automatic pass it is part of, so the notes and photos wait for a pass without it.
-4. **Places while the phone cannot read its privacy zones** · Claude. When the list of zones stored on the phone cannot be read, tracking waits until a sync has brought them back. A single location, the place attached to a note or a photo and the trip's markers do not wait: they are sent with no zone applied, and the Privacy zones screen says "No zones yet". Finished when they leave the place out until the zones are back and the screen says why, with a test.
-5. **The battery saver for stops never lasts** · Decide. When the phone has been still for five minutes, the app stops recording positions and waits for movement, which the code calls camping (LocationStreamEngine.swift). iOS usually answers that wait at once with the last position it knows, the app takes it for movement, and recording goes on. So camping saves no battery, and the question it leads to after a night's stay cannot come. Finished when the app does what PRD §4.3 says about a stop, with a test.
+3. **The battery saver for stops never lasts** · Decide. When the phone has been still for five minutes, the app stops recording positions and waits for movement, which the code calls camping (LocationStreamEngine.swift). iOS usually answers that wait at once with the last position it knows, the app takes it for movement, and recording goes on. So camping saves no battery, and the question it leads to after a night's stay cannot come. Finished when the app does what PRD §4.3 says about a stop, with a test.
 
    Background:
    - **Recorded positions** make the trip's line. iOS pauses them by itself while the phone is at rest and goes on when it moves, which saves battery without camping.
@@ -79,7 +72,7 @@ Open work in priority order: sections first, then items within each section. Eac
 
    Recommended: option 1, because iOS already pauses at rest and a whole line is what a trip is recorded for. The battery use on your next trip shows whether that is enough.
 
-6. **Nothing says that tracking has stopped** · Decide. When you swipe the app closed during a trip, iOS does not start it again for the next position. The trip's line has a gap until you open the app, and the phone gives no sign of it. Finished when the chosen behavior works, with a test.
+4. **Nothing says that tracking has stopped** · Decide. When you swipe the app closed during a trip, iOS does not start it again for the next position. The trip's line has a gap until you open the app, and the phone gives no sign of it. Finished when the chosen behavior works, with a test.
 
    Background:
    - **Tracking** goes on while other apps are in front, and iOS starts the app again when it has ended the app itself. After a swipe in the app switcher it waits until you open the app.
@@ -99,11 +92,6 @@ Open work in priority order: sections first, then items within each section. Eac
 
 1. **Backfill choices** · Decide. The questions at the end of [BACKFILL_PLAN.md](docs/plans/BACKFILL_PLAN.md).
 2. **Build the backfill** · Claude. Add past trips from memory, from photo folders on the laptop (staged by Claude, posted through a web importer), or from the iPhone photo library. Design and order of work: [BACKFILL_PLAN.md](docs/plans/BACKFILL_PLAN.md).
-
-## Editing trips
-
-1. **The phone does not learn of edits made on the website** · Claude. The Outbox keeps the text, time and place the phone sent, and the website can now change all three. A later edit on the phone starts from the phone's copy, and its text wins, because revisions are ordered by the editing device's clock. Finished when the phone shows the text, time and place the server has, and an edit on the phone starts from them.
-2. **A refused edit stays on the phone** · Claude. When the server refuses an `event_edit`, the app shows its reason under "Edits and deletions" and keeps the new text, time or place, so the phone's copy no longer matches the page. Finished when a refused edit puts the phone's copy back, or offers to, with a test.
 
 ## Upkeep
 
@@ -166,9 +154,13 @@ Open work in priority order: sections first, then items within each section. Eac
 - 2026-12-23 · Owner mode: a live page keeps the keyboard focus when it takes the focused button away, an insert whose answer was lost drops its failure once the page shows the note, and Re-publish in the gear loads an ended trip's page again
 - 2026-12-23 · Homepage: the list of hidden and held trips drops a trip that was already deleted and gives names room on a narrow phone, and a late picture in a popup leaves the map where the reader dragged it
 - 2026-12-23 · `data.json` names the question of a bot's reply only when the page lists it
+- 2026-12-23 · The Location screen shows only why its own request for a position failed, and clears that at the next tap. When the phone could not read a privacy zone, the Privacy zones screen says to turn tracking on again afterwards
+- 2026-12-23 · While the phone cannot read one of its privacy zones, no position is saved: tracking, single locations, trip markers and the places of captures wait, and the Privacy zones screen names what to check
+- 2026-12-23 · The phone shows the text, time and place that an event has after an edit on the website, and an edit on the phone starts from them. An edit that the server refuses is taken back on the phone
 - 2026-12-23 · The website's Content-Security-Policy lets the map start its workers only from the site's own files. `blob:` workers, which MapLibre 5 needed, are blocked
 - 2026-12-23 · The backend, the stream job and the website run everything merged up to pull request 163. Test trips on the real site passed the checks of each pull request, and the three July trips were published again
 - 2026-12-23 · Six API functions have 256 MB of memory instead of 128 MB
+- 2026-12-23 · Outbox and Inbox: `@bot`'s replies about a deleted trip or question leave the Inbox, a small photo or voice note that waits for the network can be cancelled, a request that the server keeps failing no longer holds the others back, and the toolbar shows the whole count
 - 2026-12-23 · Re-publish in the gear asks first when the trip was hidden on another device or in another tab. Before, one tap made it public again
 - 2026-12-23 · Every question and edit form of the website can be closed while its request runs. The page works meanwhile, and says what is running and how it went
 - 2026-12-23 · On the homepage the bot's reply leaves with its deleted question, and the question before the delete says so

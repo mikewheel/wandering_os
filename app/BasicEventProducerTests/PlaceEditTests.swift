@@ -86,6 +86,16 @@ final class PlaceEditTests: XCTestCase {
         XCTAssertEqual(effect, .hidden)
     }
 
+    func testNoPlaceCanBePickedWhileZonesMayBeMissing() {
+        for zones in [[], [home, hotel]] {
+            let effect = PlaceEdit.zoneEffect(latitude: 40.0, longitude: -100.0,
+                                              filter: ZoneFilter(zones: zones, unconfirmed: [], isComplete: false))
+            XCTAssertEqual(effect, .zonesUnknown)
+            XCTAssertFalse(effect.allowsPick)
+            XCTAssertEqual(effect.message, ZoneFilter.incompleteNotice)
+        }
+    }
+
     func testTheDecoyItselfCanBePicked() throws {
         let decoy = try XCTUnwrap(hotel.maskTo)
         let effect = PlaceEdit.zoneEffect(latitude: decoy.lat, longitude: decoy.lon,

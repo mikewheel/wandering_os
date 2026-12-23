@@ -92,16 +92,25 @@ extension PrivacyZone {
 ///   zone without a decoy.
 /// - The decoy of a zone that uploads is always capturable, mirroring the
 ///   server's `zoneVerdict`.
+/// - While zones may be missing on the phone, every fix is dropped, because it
+///   may be inside one of them.
 struct ZoneFilter: Equatable {
     let zones: [PrivacyZone]
     /// Ids of zones the server may not hold as the phone does: changed here and
     /// not yet uploaded, or confirmed too recently for every server layer to
     /// have read the change (`ZoneSync.unconfirmedIDs`).
     let unconfirmed: Set<String>
+    /// False while zones may be missing (`PrivacyZoneStore.gap`).
+    let isComplete: Bool
 
-    init(zones: [PrivacyZone], unconfirmed: Set<String>) {
+    /// Shown where a position would be used, while `isComplete` is false.
+    static let incompleteNotice =
+        "Privacy zones may be missing on this phone, so no position is saved. See Settings → Privacy zones."
+
+    init(zones: [PrivacyZone], unconfirmed: Set<String>, isComplete: Bool = true) {
         self.zones = zones
         self.unconfirmed = unconfirmed
+        self.isComplete = isComplete
     }
 
     /// A filter for which the server has confirmed no zone, so every zone
@@ -118,7 +127,9 @@ struct ZoneFilter: Equatable {
     /// True when the fix must be capture-dropped: inside a zone that does not
     /// upload (polygon when present, else the circle; boundary counts as inside —
     /// when in doubt, drop), and not exactly the decoy of a zone that does.
+    /// True for every fix while zones may be missing.
     func excludes(lat: Double, lon: Double) -> Bool {
+        guard isComplete else { return true }
         if zones.contains(where: { masks($0) && $0.maskTo?.lat == lat && $0.maskTo?.lon == lon }) {
             return false
         }

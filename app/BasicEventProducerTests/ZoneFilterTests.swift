@@ -35,6 +35,16 @@ final class ZoneFilterTests: XCTestCase {
         XCTAssertFalse(ZoneFilter(zones: []).excludes(lat: 49.29, lon: -123.13))
     }
 
+    func testEveryPlaceIsExcludedWhileZonesMayBeMissing() {
+        var masked = zone
+        masked.maskTo = .init(lat: 49.2920, lon: -123.1300)
+        let filter = ZoneFilter(zones: [masked], unconfirmed: [], isComplete: false)
+        XCTAssertTrue(filter.excludes(lat: 49.2950, lon: -123.1330), "outside the zone")
+        XCTAssertTrue(filter.excludes(lat: 49.2910, lon: -123.1330), "inside a zone the server has with its decoy")
+        XCTAssertTrue(filter.excludes(lat: 49.2920, lon: -123.1300), "the decoy")
+        XCTAssertTrue(ZoneFilter(zones: [], unconfirmed: [], isComplete: false).excludes(lat: 0, lon: 0))
+    }
+
     func testAnyOfSeveralZonesExcludes() {
         let elsewhere = PrivacyZone(name: "Hotel", lat: 37.7793, lon: -122.4193,
                                     radiusM: 400, kind: .lodging)

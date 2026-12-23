@@ -13,7 +13,8 @@ import Foundation
 ///    drop zone the *coordinates* are omitted but the event still sends
 ///    (unlike location events, where the whole fix is dropped — here the
 ///    content survives, the position doesn't). Mask zones don't drop
-///    client-side; the server relocates them to the decoy.
+///    client-side; the server relocates them to the decoy. While zones may be
+///    missing on the phone, every capture goes out without coordinates.
 /// 3. **Merge** — location metadata never clobbers the form's own keys
 ///    (characterCount, durationSeconds, width/height, model, …).
 ///

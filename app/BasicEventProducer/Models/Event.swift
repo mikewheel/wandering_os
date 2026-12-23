@@ -48,6 +48,14 @@ final class Event {
     /// The event stays on the phone when the server accepts that deletion.
     var savedAfterTripDeletion: Bool = false
 
+    /// The server reported the event deleted, by an `event_delete` that this
+    /// phone did not send. The copy here is the only one left to read.
+    var deletedOnWebsite: Bool = false
+
+    /// The text, time and place the server has, while they can differ from
+    /// the event's own (`ServerValues`).
+    var serverValuesJSON: String?
+
     init(type: EventType,
          createdAt: Date = Date(),
          text: String? = nil,

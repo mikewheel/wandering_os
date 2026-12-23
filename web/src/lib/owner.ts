@@ -563,7 +563,7 @@ export async function requestTrip(opts: TripAdminOptions): Promise<OwnerTrip> {
 // One event: GET /v1/events/<id>
 // ---------------------------------------------------------------------------
 
-/** One event's current text, as services/api sends it. */
+/** What the editor of a stray reads of the event that services/api sends, which also has its time and place. */
 export interface OwnerEvent {
   eventId: string
   tripId: string | null
@@ -582,7 +582,7 @@ export interface RequestEventOptions {
   fetchImpl?: typeof fetch
 }
 
-/** The answer's six fields, or null when one is missing or of another type. */
+/** The answer's fields named above, or null when one is missing or of another type. */
 function ownerEventOf(body: Record<string, unknown>): OwnerEvent | null {
   const { eventId, tripId, type, text, edited, deleted } = body
   if (typeof eventId !== 'string' || typeof type !== 'string') return null

@@ -36,7 +36,8 @@ extension LocationStreamEngine: TripTracking {}
 ///    accurate to `CaptureLocationPolicy.maxMarkerAccuracyMeters`;
 /// 2. otherwise a new fix, requested for up to `CaptureLocationPolicy.markerFixTimeout`
 ///    and left out when vaguer than `CaptureLocationPolicy.maxMarkerAccuracyMeters`;
-/// 3. none inside a privacy zone that drops coordinates, the rule captures use.
+/// 3. none inside a privacy zone that drops coordinates, or while zones may be
+///    missing on the phone, the rule captures use.
 @MainActor
 struct TripLifecycle {
     let trips: TripManager

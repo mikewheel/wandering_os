@@ -86,12 +86,72 @@ final class OutboxDeleteConfirmationTests: XCTestCase {
         }
     }
 
-    func testAQueuedChangeIsDiscarded() {
-        let confirm = OutboxDeleteConfirmation(events: [event(.failed, type: .eventDelete)])
-        XCTAssertEqual(confirm.subject, .change)
-        XCTAssertFalse(confirm.offersDeleteEverywhere)
-        XCTAssertEqual(confirm.title, "Discard this change?")
-        XCTAssertEqual(confirm.removeLabel, "Discard change")
+    @MainActor
+    func testAQueuedChangeIsDiscarded() throws {
+        let fixture = try StoreFixture()
+        let note = fixture.attempted(.note, text: "Lunch"), gone = fixture.attempted(.note, text: "Dinner")
+        let edit = try XCTUnwrap(fixture.store.edit(note, text: "Noodles"))
+        let editOfGone = try XCTUnwrap(fixture.store.edit(gone, text: "Late dinner"))
+        let deletion = try XCTUnwrap(fixture.store.deleteEverywhere([gone]).first)
+        let onPageOnly = "If the server does not have it yet, the event stays as it was on the published page."
+        for (change, message) in [
+            (edit, "If the server does not have this change yet, this phone and the published page will show the event without it."),
+            (deletion, onPageOnly),
+            (editOfGone, onPageOnly),
+        ] {
+            let confirm = OutboxDeleteConfirmation(events: [change])
+            XCTAssertFalse(confirm.offersDeleteEverywhere)
+            XCTAssertEqual(confirm.title, "Discard this change?")
+            XCTAssertEqual(confirm.removeLabel, "Discard change")
+            XCTAssertEqual(confirm.message, message)
+        }
+    }
+
+    /// The server cannot say what the event was before an edit, so the phone
+    /// has nothing to go back to. A refused edit is off the event already.
+    @MainActor
+    func testADiscardedEditOfAnEventDeletedOnTheWebsiteLeavesTheCopyAsItIs() throws {
+        for isRefused in [false, true] {
+            let fixture = try StoreFixture()
+            let note = fixture.attempted(.note, text: "Lunch")
+            let edit = try XCTUnwrap(fixture.store.edit(note, text: "Noodles"))
+            if isRefused {
+                edit.isRejected = true
+                fixture.store.showServerValues(of: [note.id])
+            }
+            note.deletedOnWebsite = true
+            let shown = note.text
+
+            let confirm = OutboxDeleteConfirmation(events: [edit])
+            XCTAssertEqual(confirm.title, "Discard this change?")
+            XCTAssertEqual(confirm.removeLabel, "Discard change")
+            XCTAssertEqual(confirm.message,
+                           "The event was deleted on the website. The copy on this phone stays as it is.")
+
+            fixture.store.delete(edit)
+            XCTAssertEqual(note.text, shown)
+            XCTAssertEqual(shown, isRefused ? "Lunch" : "Noodles")
+        }
+    }
+
+    /// Nothing is left of it anywhere but here, so the question offers the one
+    /// choice and says why.
+    func testAnEventDeletedOnTheWebsiteLeavesOneChoice() {
+        let gone = [event(.sent), event(.sent)]
+        gone.forEach { $0.deletedOnWebsite = true }
+        let one = OutboxDeleteConfirmation(events: [gone[0]]), both = OutboxDeleteConfirmation(events: gone)
+        XCTAssertEqual(one.message,
+                       "This event was deleted on the website, so only the copy on this phone is left to remove.")
+        XCTAssertEqual(both.message,
+                       "These events were deleted on the website, so only the copies on this phone are left to remove.")
+        for confirm in [one, both] {
+            XCTAssertFalse(confirm.offersDeleteEverywhere)
+            XCTAssertTrue(confirm.offersRemoval)
+            XCTAssertEqual(confirm.removeLabel, "Remove from this phone")
+        }
+        XCTAssertTrue(OutboxDeleteConfirmation(events: gone + [event(.sent)]).offersDeleteEverywhere,
+                      "the server still has one of them")
+        XCTAssertEqual(OutboxDeleteConfirmation(events: gone, tripMark: .confirmed).subject, .deletedTrip)
     }
 
     // MARK: The deletion of a trip
