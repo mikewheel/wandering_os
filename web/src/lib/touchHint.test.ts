@@ -67,9 +67,9 @@ describe('timeTouchHint', () => {
   it('shows it for a finger that has rested on the map, as soon as it drags', () => {
     fake.land(1)
     vi.advanceTimersByTime(SECOND_FINGER_MS)
-    expect(state()).toBeUndefined()
+    expect(state()).toBe('wait')
     fake.drag(32)
-    expect(state()).toBeUndefined()
+    expect(state()).toBe('wait')
     fake.drag(16)
     expect(state()).toBe('on')
   })
@@ -93,10 +93,12 @@ describe('timeTouchHint', () => {
     expect(state()).toBe('off')
   })
 
-  it('keeps it away for a tap, whose finger may move a little and stay for long', () => {
+  it('keeps it away for a tap or a press, whose finger may move a little and stay for long', () => {
     fake.land(1)
     fake.drag(400, 0.2)
-    expect(state()).toBeUndefined()
+    expect(state()).toBe('wait')
+    vi.advanceTimersByTime(5000)
+    expect(state()).toBe('wait')
   })
 
   it('takes the hint of the touch before away when a tap picks a point', () => {
@@ -114,9 +116,10 @@ describe('timeTouchHint', () => {
     fake.drag(80)
     fake.land(2)
     fake.land(1)
-    expect(state()).toBe('wait')
     vi.advanceTimersByTime(SECOND_FINGER_MS)
-    expect(state()).toBeUndefined()
+    expect(state()).toBe('wait')
+    fake.drag(16, 9)
+    expect(state()).toBe('wait')
   })
 
   it('leaves the hint for the mouse wheel to MapLibre', () => {

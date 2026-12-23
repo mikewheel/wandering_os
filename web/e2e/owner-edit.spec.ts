@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { pixelsApart } from '../src/lib/place'
+import { SECOND_FINGER_MS } from '../src/lib/touchHint'
 import type { TripData } from '../src/types'
 import { expect, test } from './harness'
 import { NO_EVENT, producedEvent, type Envelope } from './produce'
@@ -568,6 +569,47 @@ const mapView = (page: Page, at: Finger) =>
     }
   }, at)
 
+/** Opens the photo's edit dialog, and gives the middle of its map once the dialog is still. */
+async function openPicker(page: Page) {
+  await openCard(page, 2)
+  await page.getByRole('button', { name: 'Edit caption' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Edit caption' })
+  const map = dialog.getByRole('region', { name: 'Map. Pan so the pin marks the place.' })
+  await map.click({ trial: true })
+  return {
+    dialog,
+    map,
+    latitude: dialog.getByRole('textbox', { name: 'Latitude' }),
+    middle: middleOf((await map.boundingBox())!),
+    scrolled: () => dialog.evaluate((node) => node.scrollTop),
+  }
+}
+
+/** How much of the hint on two fingers the map shows now, from 0 to 1. */
+const hintOpacity = (page: Page) =>
+  page
+    .locator('.place-map .maplibregl-cooperative-gesture-screen')
+    .evaluate((hint) => Number(getComputedStyle(hint).opacity))
+
+test.describe('one finger on the place map', () => {
+  test.use({ viewport: { width: 402, height: 754 }, hasTouch: true })
+
+  test('owner mode: a slow tap, whose finger rolls a little, brings up no hint', async ({ page }) => {
+    const { map, middle } = await openPicker(page)
+    const finger = (x: number) => {
+      const touches = [{ identifier: 0, clientX: x, clientY: middle.y }]
+      return { touches, targetTouches: touches, changedTouches: touches }
+    }
+    await map.dispatchEvent('touchstart', finger(middle.x))
+    // For longer than the hint waits for a second finger.
+    await page.waitForTimeout(SECOND_FINGER_MS + 50)
+    await map.dispatchEvent('touchmove', finger(middle.x + 2))
+    // A hint would show in full by then, and for a second or more.
+    await page.waitForTimeout(150)
+    expect(await hintOpacity(page)).toBe(0)
+  })
+})
+
 test.describe('fingers on the place map', () => {
   test.skip(({ browserName }) => browserName !== 'chromium', 'swipes and pinches go through the Chrome DevTools Protocol')
 
@@ -590,21 +632,6 @@ test.describe('fingers on the place map', () => {
     }
     await devtools.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
     await devtools.detach()
-  }
-
-  /** Opens the photo's edit dialog, and gives the middle of its map once the dialog is still. */
-  async function openPicker(page: Page) {
-    await openCard(page, 2)
-    await page.getByRole('button', { name: 'Edit caption' }).click()
-    const dialog = page.getByRole('dialog', { name: 'Edit caption' })
-    const map = dialog.getByRole('region', { name: 'Map. Pan so the pin marks the place.' })
-    await map.click({ trial: true })
-    return {
-      dialog,
-      latitude: dialog.getByRole('textbox', { name: 'Latitude' }),
-      middle: middleOf((await map.boundingBox())!),
-      scrolled: () => dialog.evaluate((node) => node.scrollTop),
-    }
   }
 
   test('owner mode: a swipe that starts on the place map scrolls the dialog and keeps the place', async ({ page }) => {
@@ -671,10 +698,7 @@ test.describe('fingers on the place map', () => {
     const devtools = await page.context().newCDPSession(page)
     const touch = (type: 'touchStart' | 'touchMove' | 'touchEnd', touchPoints: (Finger & { id: number })[]) =>
       devtools.send('Input.dispatchTouchEvent', { type, touchPoints })
-    const opacity = () =>
-      page
-        .locator('.place-map .maplibregl-cooperative-gesture-screen')
-        .evaluate((hint) => Number(getComputedStyle(hint).opacity))
+    const opacity = () => hintOpacity(page)
 
     /**
      * One finger lands and drags the map for `ms`, with a move every 20 ms.
