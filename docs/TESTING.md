@@ -139,6 +139,7 @@ The TypeScript suites sign links offline and mock S3, and the app's suite uses a
 - `project`, `stack` and `env` tags on every resource
 - the site's security headers, the ones `vite preview` sends, on every CloudFront path except `/mcp`
 - limited log retention
+- the same Node.js runtime on every function of the project
 - secret ARNs, and no secret values, in Lambda environment variables
 - the permissions of each role
 

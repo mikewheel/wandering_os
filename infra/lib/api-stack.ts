@@ -12,6 +12,7 @@ import * as cloudwatch from 'aws-cdk-lib/aws-cloudwatch'
 import * as cwactions from 'aws-cdk-lib/aws-cloudwatch-actions'
 import * as logs from 'aws-cdk-lib/aws-logs'
 import { applyStandardTags } from './tags.js'
+import { NODE_RUNTIME } from './bundling.js'
 import { lambdaLogGroup } from './logging.js'
 import { servicesDir } from './bus-stack.js'
 import { MSF_APP_NAME } from './flink-stack.js'
@@ -91,7 +92,6 @@ export class ApiStack extends Stack {
 
     const bundling: NodejsFunctionProps['bundling'] = {
       format: OutputFormat.ESM,
-      target: 'node22',
       sourceMap: true,
       mainFields: ['module', 'main'],
       banner:
@@ -101,7 +101,7 @@ export class ApiStack extends Stack {
     const produceFn = new NodejsFunction(this, 'ProduceFn', {
       entry: join(servicesDir, 'api', 'src', 'produce.ts'),
       handler: 'handler',
-      runtime: lambda.Runtime.NODEJS_22_X,
+      runtime: NODE_RUNTIME,
       timeout: Duration.seconds(29), // API GW sync limit
       memorySize: 1024, // multipart parsing + S3 put; p50 < 400 ms target (§5.4)
       bundling,
@@ -130,7 +130,7 @@ export class ApiStack extends Stack {
     const uploadsFn = new NodejsFunction(this, 'UploadsFn', {
       entry: join(servicesDir, 'api', 'src', 'uploads.ts'),
       handler: 'handler',
-      runtime: lambda.Runtime.NODEJS_22_X,
+      runtime: NODE_RUNTIME,
       timeout: Duration.seconds(10),
       memorySize: API_MEMORY_MB,
       bundling,
@@ -151,7 +151,7 @@ export class ApiStack extends Stack {
     const consumeFn = new NodejsFunction(this, 'ConsumeFn', {
       entry: join(servicesDir, 'api', 'src', 'consume.ts'),
       handler: 'handler',
-      runtime: lambda.Runtime.NODEJS_22_X,
+      runtime: NODE_RUNTIME,
       timeout: Duration.seconds(10),
       memorySize: API_MEMORY_MB,
       bundling,
@@ -167,7 +167,7 @@ export class ApiStack extends Stack {
     const zonesFn = new NodejsFunction(this, 'ZonesFn', {
       entry: join(servicesDir, 'api', 'src', 'zones.ts'),
       handler: 'handler',
-      runtime: lambda.Runtime.NODEJS_22_X,
+      runtime: NODE_RUNTIME,
       timeout: Duration.seconds(10),
       memorySize: API_MEMORY_MB,
       bundling,
@@ -188,7 +188,7 @@ export class ApiStack extends Stack {
     const tripsFn = new NodejsFunction(this, 'TripsFn', {
       entry: join(servicesDir, 'api', 'src', 'trips.ts'),
       handler: 'handler',
-      runtime: lambda.Runtime.NODEJS_22_X,
+      runtime: NODE_RUNTIME,
       timeout: Duration.seconds(29), // API GW sync limit; the sweep lists+deletes pages
       memorySize: API_MEMORY_MB,
       bundling,
@@ -250,7 +250,7 @@ export class ApiStack extends Stack {
     const healthFn = new NodejsFunction(this, 'HealthFn', {
       entry: join(servicesDir, 'api', 'src', 'health.ts'),
       handler: 'handler',
-      runtime: lambda.Runtime.NODEJS_22_X,
+      runtime: NODE_RUNTIME,
       timeout: Duration.seconds(5),
       memorySize: API_MEMORY_MB,
       bundling,
@@ -268,7 +268,7 @@ export class ApiStack extends Stack {
     const dependencyCheckFn = new NodejsFunction(this, 'DependencyCheckFn', {
       entry: join(servicesDir, 'api', 'src', 'dependencies.ts'),
       handler: 'handler',
-      runtime: lambda.Runtime.NODEJS_22_X,
+      runtime: NODE_RUNTIME,
       timeout: Duration.seconds(60),
       retryAttempts: 0, // one error per failed check keeps the alarm threshold meaningful
       memorySize: API_MEMORY_MB,
@@ -317,7 +317,7 @@ export class ApiStack extends Stack {
     const liveFn = new NodejsFunction(this, 'LiveFn', {
       entry: join(servicesDir, 'api', 'src', 'live.ts'),
       handler: 'handler',
-      runtime: lambda.Runtime.NODEJS_22_X,
+      runtime: NODE_RUNTIME,
       timeout: Duration.seconds(10),
       memorySize: API_MEMORY_MB,
       bundling,
