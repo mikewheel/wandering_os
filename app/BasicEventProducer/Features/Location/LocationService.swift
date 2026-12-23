@@ -22,7 +22,7 @@ enum LocationError: LocalizedError {
 @MainActor
 @Observable
 final class LocationService: NSObject, @preconcurrency CLLocationManagerDelegate {
-    private let manager = CLLocationManager()
+    private let manager: CLLocationManager
 
     var authorizationStatus: CLAuthorizationStatus
     var latest: CLLocation?
@@ -43,7 +43,9 @@ final class LocationService: NSObject, @preconcurrency CLLocationManagerDelegate
     /// fire an orphan radio wake on a later grant).
     var hasPendingAuthorizationRequest: Bool { pendingOneShot }
 
-    override init() {
+    /// Tests give a manager that leaves the answers to them.
+    init(manager: CLLocationManager = CLLocationManager()) {
+        self.manager = manager
         authorizationStatus = manager.authorizationStatus
         super.init()
         manager.delegate = self

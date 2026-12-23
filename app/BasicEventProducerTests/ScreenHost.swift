@@ -1,3 +1,4 @@
+import CoreLocation
 import SwiftData
 import SwiftUI
 import XCTest
@@ -10,7 +11,7 @@ import XCTest
 final class ScreenHost {
     let fixture: StoreFixture
     let producer: EventProducer
-    let location = LocationService()
+    let location = LocationService(manager: SilentLocationManager(.authorizedWhenInUse))
     let engine: LocationStreamEngine
     let zones: PrivacyZoneStore
     let tripState: TripStateService

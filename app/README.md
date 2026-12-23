@@ -561,7 +561,8 @@ xcodebuild test -project app/BasicEventProducer.xcodeproj -scheme BasicEventProd
 runtimes or none.
 
 [ScreenHost.swift](BasicEventProducerTests/ScreenHost.swift) shows a screen in a window, presses its buttons and reads its labels as VoiceOver
-does, for tests of what a screen does and says.
+does, for tests of what a screen does and says. [SilentLocationManager.swift](BasicEventProducerTests/SilentLocationManager.swift) stands in
+for iOS's location manager there, so each test answers the requests for a position itself.
 
 | Area | Files in `BasicEventProducerTests/` |
 | --- | --- |
