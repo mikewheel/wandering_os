@@ -226,11 +226,12 @@ function Viewer({ initial, initialLive, config, initialStatus }: ViewerProps) {
     return () => clearInterval(id)
   }, [isLive])
 
-  // After an owner change, until the public file shows it, and after a
-  // Re-publish. On an archived trip these are the only loads after the first.
+  // After an owner change, until the public file shows it, after a Re-publish,
+  // and after a request whose answer was lost, which the file can have. On an
+  // archived trip these are the only loads after the first.
   useRefetchSchedule(
     tripDeleted ? [] : changes,
-    tripDeleted ? null : publishedAt,
+    tripDeleted ? [] : [publishedAt, dialogs.unansweredAt],
     (scheduledAt) => void refreshRef.current(scheduledAt),
   )
 

@@ -520,6 +520,8 @@ describe('Viewer: a dialog closed while its request runs', () => {
   /** The events that the API got. */
   const produced = () =>
     fetchMock.mock.calls.filter(([url]) => url.endsWith('/v1/produce')).map(([, init]) => sentEvent(init))
+  /** How often the page has loaded data.json. */
+  const dataLoads = () => fetchMock.mock.calls.filter(([url]) => url.endsWith('/data.json')).length
   /** Saves a new caption for the photo on the card, and closes the dialog while the request runs. */
   const saveAndLeave = async (text = CAPTION) => {
     press('Edit caption')
@@ -602,6 +604,40 @@ describe('Viewer: a dialog closed while its request runs', () => {
     expect(cardText()).toContain(CAPTION)
     expect(produced()).toHaveLength(2)
     expect(produced()[1]).toEqual(produced()[0])
+  })
+
+  it('loads an ended trip again after a lost answer, and drops the failure once the file has the edit', async () => {
+    await openTrip(`${OWNER_PAGE}#e=${PHOTO.id}`)
+    const answer = holdEvent()
+    await saveAndLeave()
+    await answer.drop()
+    const loads = dataLoads()
+    await advance(REFETCH_DELAYS_MS[0]!)
+    expect(dataLoads()).toBe(loads + 1)
+    expect(ownerStatus()).toMatch(`Edit of ${eventName(PHOTO)}: couldn't reach the API`)
+
+    site.published = withText(archived, PHOTO.id, CAPTION)
+    await advance(REFETCH_DELAYS_MS[1]! - REFETCH_DELAYS_MS[0]!)
+    expect(cardText()).toContain(CAPTION)
+    expect(ownerStatus()).toBe('')
+    press('Edit caption')
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('shows an edit whose answer was lost while its dialog was open, once the owner has closed the dialog', async () => {
+    await openTrip(`${OWNER_PAGE}#e=${PHOTO.id}`)
+    const answer = holdEvent()
+    press('Edit caption')
+    fireEvent.change(caption(), { target: { value: CAPTION } })
+    answerDialog('Save')
+    await advance(0)
+    await answer.drop()
+    await advance(1_000)
+    answerDialog('Cancel')
+    expect(cardText()).toContain(PHOTO.text!)
+    site.published = withText(archived, PHOTO.id, CAPTION)
+    await advance(REFETCH_DELAYS_MS[0]!)
+    expect(cardText()).toContain(CAPTION)
   })
 
   it('forgets the text of a failed edit once the owner cancels it', async () => {
