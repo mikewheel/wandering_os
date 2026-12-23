@@ -353,7 +353,7 @@ describe('the log and the forward', () => {
       [eid(0), 0, 'graphed', undefined, 100],
       [eid(5), 1, 'graphed', 2, 100],
       [eid(6), 2, 'graphed', 2, 100],
-      [eid(2), 3, 'graphed', undefined, 100], // late, so written on its own
+      [eid(2), 3, 'graphed', undefined, 100], // late, and the next fix is at the end of the trip, so written on its own
       [eid(7), 4, 'graphed', 2, 100],
       [eid(8), 5, 'graphed', 2, 100],
     ])
