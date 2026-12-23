@@ -110,13 +110,26 @@ final class InboxDeletionTests: XCTestCase {
         XCTAssertEqual(try storedTexts(), Array(all.dropFirst()))
     }
 
-    func testRepliesStayWhenTheServerRefusesTheirTripsDeletion() async throws {
+    /// A reply that arrives and a relaunch look at the deletions again.
+    func testRepliesStayWhileTheirTripsDeletionWaitsAndAfterARefusal() async throws {
         let kyoto = trips.startTrip(named: "Kyoto")
-        try receive([reply(to: ask("Kyoto"))])
+        let questions = [ask("First"), ask("Second")]
         trips.endTrip()
-        status = 400
+        try receive([reply(to: questions[0])])
+        status = 503
         await producer.deleteTrip(kyoto.id)?.value
-        XCTAssertEqual(texts, ["Re: @bot Kyoto?"])
+
+        try receive([reply(to: questions[1])])
+        let all = ["Re: @bot First?", "Re: @bot Second?"]
+        XCTAssertEqual(texts, all, "a reply that arrives while the deletion waits")
+        relaunch()
+        XCTAssertTrue(trips.isDeleted(kyoto.id))
+        XCTAssertEqual(texts, all, "a launch while the deletion waits")
+
+        status = 400
+        await resend()
+        XCTAssertFalse(trips.isDeleted(kyoto.id))
+        XCTAssertEqual(texts, all, "the server refused the deletion")
     }
 
     func testRepliesLeaveWhenTheirTripWasDeletedElsewhere() async throws {
