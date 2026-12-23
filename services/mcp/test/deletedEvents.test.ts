@@ -92,11 +92,18 @@ describe('createDeletedEventSource', () => {
   })
 
   it('asks for the stays only when a deleted event was a fix', async () => {
-    const read = vi.fn().mockResolvedValue([])
-    await createDeletedEventSource({ read }, ledgerOf([], [deletedNote])).load()
-    expect(read).toHaveBeenCalledTimes(1)
-    await createDeletedEventSource({ read }, ledgerOf([], [{ ...deletedNote, fixT: T }])).load()
-    expect(read).toHaveBeenCalledTimes(3)
-    expect(read.mock.calls[2]![1]).toEqual({ trips: [TRIP] })
+    const queriesFor = async (fields: Partial<DeletedEvent>, ...rows: Record<string, unknown>[]) => {
+      const read = vi.fn().mockResolvedValueOnce(rows).mockResolvedValue([])
+      await createDeletedEventSource({ read }, ledgerOf([], [{ ...deletedNote, ...fields }])).load()
+      return read.mock.calls
+    }
+    const locatedRow = { ...noteRow, properties: { ...noteRow.properties, lat: 1, lon: 2 } }
+    expect(await queriesFor({})).toHaveLength(1)
+    expect(await queriesFor({ fixT: null }, locatedRow)).toHaveLength(1)
+    expect(await queriesFor({ captureT: T }, noteRow)).toHaveLength(1)
+    for (const calls of [await queriesFor({ fixT: T }), await queriesFor({ captureT: T }, locatedRow)]) {
+      expect(calls).toHaveLength(2)
+      expect(calls[1]![1]).toEqual({ trips: [TRIP] })
+    }
   })
 })

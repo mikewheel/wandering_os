@@ -286,7 +286,10 @@ describe.skipIf(!dockerUp)('produce ledger (DynamoDB Local)', () => {
       const removed = await revise('event_delete', 47, uuid(48), { tripId: 'wrong' })
       expect(removed.statusCode).toBe(202)
       expect(sent[0]).toMatchObject({ type: 'event_delete', tripId: 't-case' })
-      expect(await createDdbRevisionStore(ddb, TABLE).get('t-case', uuid(48))).toEqual({ deleted: true })
+      expect(await createDdbRevisionStore(ddb, TABLE).get('t-case', uuid(48))).toEqual({
+        deleted: true,
+        fixT: null,
+      })
     })
 
     it('keeps the newest edit when an older one arrives late', async () => {
@@ -302,6 +305,54 @@ describe.skipIf(!dockerUp)('produce ledger (DynamoDB Local)', () => {
       expect(result.statusCode).toBe(202)
       const store = createDdbRevisionStore(ddb, TABLE)
       expect(await store.get('t-rev', uuid(46))).toEqual({ deleted: true })
+    })
+
+    describe('the capture time of a deleted event', () => {
+      const captured = '2026-07-05T10:00:00.000Z'
+      const place = { lat: 44.35, lon: -68.21 }
+      const revisions = () => createDdbRevisionStore(ddb, TABLE).list('t-capture')
+      const capture = (n: number, meta: Envelope['meta']) =>
+        post({ eventId: uuid(n), type: 'photo', tripId: 't-capture', createdAt: captured, meta })
+      const move = (n: number, target: string, meta: Envelope['meta']) =>
+        revise('event_edit', n, target, { text: null, meta: { targetEventId: target, ...meta } })
+
+      it('is in the row of the delete before Kafka has it, as captured and not as edited', async () => {
+        await capture(300, place)
+        await capture(301, {})
+        await move(302, uuid(300), { newCreatedAt: '2026-07-05T12:00:00.000Z', place: null })
+        await move(303, uuid(301), { place })
+        const seen: unknown[] = []
+        atSend = async () => {
+          seen.push(Object.fromEntries(await revisions()))
+        }
+        try {
+          await revise('event_delete', 304, uuid(300).toUpperCase())
+          await revise('event_delete', 305, uuid(301))
+          await revise('event_delete', 304, uuid(300)) // a repeat
+        } finally {
+          atSend = undefined
+        }
+        const moved = { deleted: true, createdAt: '2026-07-05T12:00:00.000Z', place: null, fixT: Date.parse(captured) }
+        const placed = { deleted: true, place, fixT: null }
+        expect(seen).toEqual([
+          { [uuid(300)]: moved, [uuid(301)]: { deleted: false, place } },
+          { [uuid(300)]: moved, [uuid(301)]: placed },
+        ])
+        expect(Object.fromEntries(await revisions())).toEqual({ [uuid(300)]: moved, [uuid(301)]: placed })
+      })
+
+      it('stands apart where the row of the event does not say whether it came with coordinates', async () => {
+        await capture(306, place)
+        await ddb.send(
+          new UpdateCommand({
+            TableName: TABLE,
+            Key: { pk: `EV#${uuid(306)}`, sk: 'META' },
+            UpdateExpression: 'REMOVE located',
+          }),
+        )
+        await revise('event_delete', 307, uuid(306))
+        expect((await revisions()).get(uuid(306))).toEqual({ deleted: true, captureT: Date.parse(captured) })
+      })
     })
 
     it('refuses to delete a trip marker, and records nothing', async () => {
@@ -411,13 +462,19 @@ describe.skipIf(!dockerUp)('produce ledger (DynamoDB Local)', () => {
       const result = await produce('events', [
         envelopeOf({ eventId: uuid(250), tripId: 't-batch', text: 'tpyo' }),
         envelopeOf({ eventId: uuid(251), tripId: 't-batch', text: 'by mistake' }),
+        envelopeOf({ eventId: uuid(254), type: 'location', tripId: 't-batch', meta: { lat: 44.35, lon: -68.21 } }),
         revision('event_edit', 252, uuid(250)),
         revision('event_delete', 253, uuid(251)),
+        revision('event_delete', 257, uuid(254)),
       ])
-      expect(parseBody(result)).toEqual({ accepted: 4, duplicates: 0 })
-      expect(sent.map((env) => env.tripId)).toEqual(['t-batch', 't-batch', 't-batch', 't-batch'])
+      expect(parseBody(result)).toEqual({ accepted: 6, duplicates: 0 })
+      expect(new Set(sent.map((env) => env.tripId))).toEqual(new Set(['t-batch']))
       expect(await revisionOfEvent('t-batch', uuid(250))).toEqual({ deleted: false, text: 'fixed' })
-      expect(await revisionOfEvent('t-batch', uuid(251))).toEqual({ deleted: true })
+      expect(await revisionOfEvent('t-batch', uuid(251))).toEqual({ deleted: true, fixT: null })
+      expect(await revisionOfEvent('t-batch', uuid(254))).toEqual({
+        deleted: true,
+        fixT: Date.parse('2026-07-04T16:00:00.000Z'),
+      })
     })
 
     it('renames a trip whose trip_start is in the same batch', async () => {

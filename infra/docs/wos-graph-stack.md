@@ -43,7 +43,7 @@ For each event it:
 
 Location fixes that follow each other in a batch can share the first step, so that a drive's fixes are stored as fast as they arrive ([runs of location fixes](../../services/graph-writer/README.md#runs-of-location-fixes)).
 
-After each batch it forwards every record it handled, unchanged, to `wos.graphed.v1` for the live-publisher. A `trip_delete` goes there first, before the batch touches the graph, so the live-publisher takes the deleted trip's page down while the graph is unreachable too. Both outputs use the Kafka producer credentials.
+After each batch it forwards every record it handled, unchanged, to `wos.graphed.v1` for the live-publisher. A `trip_delete` goes there first, before the batch touches the graph, so the live-publisher takes the deleted trip's page down while the graph is unreachable too. The edits and deletes of a batch that cannot be written go there as well, and the live-publisher applies them from the ledger. Both outputs use the Kafka producer credentials.
 
 ## Configuration
 

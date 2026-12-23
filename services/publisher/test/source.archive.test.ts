@@ -109,6 +109,17 @@ describe('S3-archive TripSource (PRD §9.2: publishing never requires the graph)
     await expect(source.load('test-nope')).rejects.toBeInstanceOf(TripNotFoundError)
   })
 
+  it('has no name and no start for a trip whose trip_start is not archived, as the graph has none', async () => {
+    const trip = 'test-startless-1'
+    const snapshot = await createArchiveTripSource(
+      memoryArchive([
+        makeEnvelope({ eventId: eid(60), type: 'location_stream', tripId: trip, createdAt: at(0), meta: fixes[0]! }),
+        makeEnvelope({ eventId: eid(61), type: 'note', tripId: trip, text: 'coffee', createdAt: at(60) }),
+      ]),
+    ).load(trip)
+    expect(snapshot).toMatchObject({ name: null, startedAt: null })
+  })
+
   it('publishes end-to-end from the archive alone (graph down)', async () => {
     const downGraph: TripSource = {
       async load() {

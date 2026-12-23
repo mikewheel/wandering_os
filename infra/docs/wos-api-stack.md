@@ -12,7 +12,7 @@ Handlers are in [services/api/src](../../services/api/README.md).
 | --- | --- | --- |
 | `POST /v1/produce` | `ProduceFn` | Validates one event or a batch, stores the attachment in S3, writes the ledger row, publishes to `wos.events.v1`. A `trip_delete` also marks its trip deleted in the ledger before the event goes to Kafka |
 | `POST /v1/uploads` | `UploadsFn` | Returns a one-hour presigned S3 `PUT` link for one attachment, under `uploads/` in the assets bucket |
-| `GET /v1/consume` | `ConsumeFn` | Returns bot replies from the inbox table |
+| `GET /v1/consume` | `ConsumeFn` | Returns bot replies from the inbox table, without those that were deleted, by themselves or with their question or trip |
 | `GET`, `PUT /v1/privacy-zones` | `ZonesFn` | Reads or replaces the privacy zones |
 | `GET`, `POST /v1/live` | `LiveFn` | Reports, starts or stops the Flink application |
 | `GET /v1/trips` | `TripsFn` | Lists the trips in the ledger, newest first, with whether each is hidden or held from friends. Scans the ledger table |
@@ -34,10 +34,10 @@ Handlers are in [services/api/src](../../services/api/README.md).
 | `HttpApi` | API Gateway HTTP API | Named `wos-api` |
 | `HttpAccessLogs` | CloudWatch Logs | The access log of the `$default` stage, kept 30 days |
 | `ProduceFn` | Lambda | 1024 MB, 29 s |
-| `TripsFn` | Lambda | 128 MB, 29 s |
-| `UploadsFn`, `ConsumeFn`, `ZonesFn`, `LiveFn` | Lambda | 128 MB, 10 s |
-| `HealthFn` | Lambda | 128 MB, 5 s |
-| `DependencyCheckFn`, `DependencyCheckSchedule` | Lambda and EventBridge | 128 MB, 60 s, every 30 minutes |
+| `TripsFn` | Lambda | 256 MB, 29 s |
+| `UploadsFn`, `ConsumeFn`, `ZonesFn`, `LiveFn` | Lambda | 256 MB, 10 s |
+| `HealthFn` | Lambda | 256 MB, 5 s |
+| `DependencyCheckFn`, `DependencyCheckSchedule` | Lambda and EventBridge | 256 MB, 60 s, every 30 minutes |
 | `DependencyAlarm` | CloudWatch | The check failed twice in an hour, or did not run |
 | `Api5xxAlarm` | CloudWatch | More than 5 server errors per 5 minutes, for 15 minutes |
 | `ApiDomain`, `ApiMapping`, `ApiAlias` | API Gateway and Route 53 | `api.<domainName>`, when `domainReady=true` |
@@ -74,7 +74,7 @@ Context keys: `confluentBootstrap`, `graphMode`, `domainName` and `domainReady`.
 | --- | --- |
 | `ProduceFn` | `WOS_ASSETS_BUCKET`, `WOS_LEDGER_TABLE`, `WOS_TOKENS_PARAM`, `WOS_KAFKA_BROKERS`, `WOS_KAFKA_SECRET_ARN` |
 | `UploadsFn` | `WOS_ASSETS_BUCKET`, `WOS_TOKENS_PARAM` |
-| `ConsumeFn` | `WOS_INBOX_TABLE`, `WOS_TOKENS_PARAM` |
+| `ConsumeFn` | `WOS_INBOX_TABLE`, `WOS_LEDGER_TABLE`, `WOS_TOKENS_PARAM` |
 | `ZonesFn` | `WOS_ZONES_TABLE`, `WOS_TOKENS_PARAM` |
 | `LiveFn` | `WOS_TOKENS_PARAM`, `WOS_MSF_APP` |
 | `TripsFn` | `WOS_LEDGER_TABLE`, `WOS_TOKENS_PARAM`, `WOS_WEB_BUCKET`, `WOS_DISTRIBUTION_ID`, `WOS_PUBLISHER_FN`, `WOS_ARCHIVE_BUCKET` |
@@ -96,7 +96,7 @@ Every function except `HealthFn` and `DependencyCheckFn` can read `/wos/tokens`.
 | --- | --- |
 | `ProduceFn` | Read and write the assets bucket, read and write the ledger, read the Confluent secret |
 | `UploadsFn` | Put objects under `uploads/` in the assets bucket. A link it signs carries the same right and no other. |
-| `ConsumeFn` | Read the inbox table |
+| `ConsumeFn` | Read the inbox table and the ledger |
 | `ZonesFn` | Read and write the zones table |
 | `LiveFn` | Describe, start and stop the one Flink application, and list its snapshots |
 | `TripsFn` | Read and write the ledger, invoke `PublisherFn`, list and delete `trips/*` in the blog bucket, read and write `trips/index.json` and `atlas/data.json`, invalidate the distribution, read `events/*` in the archive bucket |

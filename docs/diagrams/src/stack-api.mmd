@@ -26,6 +26,7 @@ flowchart TB
     consume@{ icon: "logos:aws-lambda", form: "square", label: "ConsumeFn", h: 48 }
     zonesfn@{ icon: "logos:aws-lambda", form: "square", label: "ZonesFn", h: 48 }
     inbox@{ icon: "logos:aws-dynamodb", form: "square", label: "inbox table (bot replies)", h: 48 }
+    ledger2@{ icon: "logos:aws-dynamodb", form: "square", label: "ledger table (deletes)", h: 48 }
     zonestbl@{ icon: "logos:aws-dynamodb", form: "square", label: "zones table (privacy zones)", h: 48 }
   end
 
@@ -89,6 +90,7 @@ flowchart TB
   apigw2 -- "GET /v1/consume" --> consume
   apigw2 -- "GET + PUT /v1/privacy-zones" --> zonesfn
   consume -- "reads replies" --> inbox
+  consume -- "leaves out deleted ones" --> ledger2
   zonesfn -- "reads + writes" --> zonestbl
 
   r53 -- "A-alias (domainReady=true)" --> apigw3

@@ -20,6 +20,7 @@ import {
   createDdbRevisionStore,
   createLogger,
   childLogger,
+  geoOf,
   getProducer,
   kafkaConfigFromEnv,
   newSeq,
@@ -29,6 +30,7 @@ import {
   reviseEnvelope,
   revisionOf,
   verifyToken,
+  type Capture,
   type Envelope,
   type LegacyBlobDescriptor,
   type Logger,
@@ -117,13 +119,25 @@ interface Attached extends StoredFile {
   s3Key: string
 }
 
+/** What an edit or delete names: the event's row in the ledger, or an event earlier in the batch. */
+type Target = ReceivedEvent | Envelope
+
+/** The target as it was captured, which the row of a delete keeps for the stays around it. */
+const captureOf = (target: Target): Capture => {
+  const t = Date.parse(target.createdAt ?? '')
+  return {
+    ...(Number.isNaN(t) ? {} : { t }),
+    located: 'meta' in target ? geoOf(target) !== null : target.located,
+  }
+}
+
 /** An event that passed every check, and what storing it needs. */
 interface Checked {
   envelope: Envelope
   /** Sent in the v0.1.0 shape, which names no trip. */
   legacy: boolean
-  /** The event an edit or delete names, from the ledger or from earlier in the batch. */
-  target?: ReceivedEvent
+  /** The event an edit or delete names. */
+  target?: Target
   /** Puts the event's file at its permanent key. */
   attach?: () => Promise<Attached>
 }
@@ -335,7 +349,7 @@ export function createProduceHandler(deps: ProduceDeps) {
     envelope: Envelope,
     receivedAt: Date,
     earlier: Checked[],
-  ): Promise<ReceivedEvent | undefined> => {
+  ): Promise<Target | undefined> => {
     const revision = revisionOf(envelope)
     if (!revision) return undefined
     const newT =
@@ -416,7 +430,7 @@ export function createProduceHandler(deps: ProduceDeps) {
     }
     // Everything below is idempotent — run it on every path so a crash between
     // the conditional put and these writes is repaired by the retry.
-    await revisions.record(envelope)
+    await revisions.record(envelope, target && captureOf(target))
     const isTripText = (type?: string) => type === 'trip_start' || type === 'trip_summary'
     const current = isTripText(envelope.type)
       ? reviseEnvelope(envelope, await revisions.get(envelope.tripId, envelope.eventId))
