@@ -26,7 +26,6 @@ final class LocationService: NSObject, @preconcurrency CLLocationManagerDelegate
 
     var authorizationStatus: CLAuthorizationStatus
     var latest: CLLocation?
-    var lastError: String?
 
     @ObservationIgnored private var oneShotContinuation: CheckedContinuation<CLLocation, Error>?
     @ObservationIgnored private var pendingOneShot = false
@@ -131,7 +130,6 @@ final class LocationService: NSObject, @preconcurrency CLLocationManagerDelegate
     }
 
     func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
-        lastError = error.localizedDescription
         resumeOneShot(.failure(error))
     }
 
