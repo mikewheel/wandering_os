@@ -640,6 +640,27 @@ describe('Viewer: a dialog closed while its request runs', () => {
     expect(cardText()).toContain(CAPTION)
   })
 
+  it('retries an edit from its open dialog after a lost answer, also once the page shows the edit', async () => {
+    await openTrip(`${OWNER_PAGE}#e=${PHOTO.id}`)
+    const answer = holdEvent()
+    press('Edit caption')
+    fireEvent.change(caption(), { target: { value: CAPTION } })
+    answerDialog('Save')
+    await advance(0)
+    await answer.drop()
+    site.heldEvent = null
+    site.published = withText(archived, PHOTO.id, CAPTION)
+    await advance(REFETCH_DELAYS_MS[0]!)
+    expect(cardText()).toContain(CAPTION)
+    expect(within(dialogs()[0]!).getByRole('alert').textContent).toMatch(/trying again is safe\.$/)
+    answerDialog('Save')
+    await advance(0)
+    expect(dialogs()).toEqual([])
+    expect(ownerStatus()).toBe(SAVED)
+    expect(produced()).toHaveLength(2)
+    expect(produced()[1]).toEqual(produced()[0])
+  })
+
   it('forgets the text of a failed edit once the owner cancels it', async () => {
     await openTrip(`${OWNER_PAGE}#e=${PHOTO.id}`)
     const answer = holdEvent()
