@@ -148,7 +148,7 @@ The API has an edit or delete in the ledger before it answers, and every publish
 | The graph answers before the retries end | The batch is written and forwarded as a whole, the edits and deletes once more. That rebuild has what the writer recorded on the way, such as the capture time of a deleted event that the API could not store |
 | The retries end | The batch goes to the dead-letter queue. The pages keep the changes, because every later publish reads the ledger too, and MCP withholds what was deleted. A replay that covers the batch ([GETTING_STARTED.md](../../docs/GETTING_STARTED.md) §18.5) brings the changes into the graph, where MCP finds the edits |
 
-Lambda delivers one batch of a partition at a time, so a change behind other batches of its partition waits until those are written or given up.
+Lambda delivers one batch of a partition at a time, so a change behind other batches of its partition waits until those are written or given up. Giving up on one takes eleven deliveries, about ten minutes in all, and a trip that is being recorded fills a batch with every 25 fixes.
 
 ## Deleted trips
 

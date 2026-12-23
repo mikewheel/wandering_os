@@ -499,10 +499,16 @@ To cut costs or load quickly, work down this list:
 | `just live-down` | Stops Flink, the largest AWS cost |
 | Set `WOS_DEBOUNCE_SEC=300` on the live-publisher Lambda | Regenerates trip pages every 5 minutes instead of every 45 seconds |
 | Lower `WOS_RATE_LIMIT_PER_HOUR` on the MCP Lambda | Fewer MCP requests per caller |
-| Pause the AuraDB instance in its console | MCP and new graph writes stop, and new events no longer reach live pages. Published pages keep working, and an edit, a deleted event or a deleted trip changes them within minutes. The graph-writer gives up on what is sent meanwhile after a few retries, and after the resume the replay in §18.5 brings it into the graph. Until that replay MCP leaves out what was deleted and shows the old text, time and place of what was edited. |
+| Pause the AuraDB instance in its console | MCP and new graph writes stop, and new events no longer reach live pages. Published pages keep working, and edits and deletes still reach them. |
 | Point CloudFront at a static page | Takes the site offline |
 
 Change Lambda variables in the AWS console. The next backend deploy restores the values in the code.
+
+While AuraDB is paused, the graph-writer tries each batch of up to 25 events for about ten minutes and then gives up on it:
+
+- An edit, a deleted event or a deleted trip changes the published pages once the events that its trip sent earlier have been given up. That takes minutes, or hours on a trip that is being recorded.
+- **Re-publish** applies an edit or a deleted event without that wait, but CloudFront can keep serving a deleted file until the wait is over. **Unpublish** takes the whole page down at once, cached files included.
+- After the resume, the replay in §18.5 brings what was given up into the graph. Until that replay, MCP leaves out what was deleted and shows the old text, time and place of what was edited.
 
 ## 17. Fresh-account limits
 
