@@ -165,8 +165,8 @@ export interface StrayDialogsProps {
   token: string
   /** The API accepted an edit or a delete of the stray, whose dialog was on the screen or had been closed. */
   onAccepted: (stray: AtlasStrayEntry, change: OwnerChange, onScreen: boolean) => void
-  /** A dialog was closed whose stray has left the page, with the buttons that opened it. */
-  onGone: () => void
+  /** A dialog is done whose stray has left the page, with the buttons that opened it. It was on the screen, or not. */
+  onGone: (onScreen: boolean) => void
 }
 
 /**
@@ -181,8 +181,10 @@ export function StrayDialogs({ dialogs, strays, apiBase, token, onAccepted, onGo
     const stray = current ?? action.stray
     const host = dialogs.hostOf(dialog, eventName(stray))
     const closeGone = () => {
+      // False too once the request went through: `accept` has closed the dialog by then.
+      const onScreen = dialogs.isShown(key)
       host.onClose()
-      onGone()
+      onGone(onScreen)
     }
     const accept = (change: OwnerChange) => {
       const onScreen = dialogs.isShown(key)

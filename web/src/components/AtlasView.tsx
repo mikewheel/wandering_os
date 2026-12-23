@@ -783,7 +783,7 @@ export function AtlasView({ config }: { config: ViewerConfig }) {
           apiBase={owner.apiBase}
           token={owner.token}
           onAccepted={onStrayAccepted}
-          onGone={() => setHeadingFocus({ scroll: true })}
+          onGone={(onScreen) => setHeadingFocus({ scroll: onScreen })}
         />
       )}
     </div>

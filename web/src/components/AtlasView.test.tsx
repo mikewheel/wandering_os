@@ -675,6 +675,49 @@ describe('AtlasView owner mode: strays', () => {
       await act(async () => fireEvent.click(within(dialog).getByRole('button', { name: 'Save' })))
     }
 
+    describe('when a poll takes a stray off the page while its request runs', () => {
+      const heading = () => within(strayList()).getByRole('heading', { name: 'Stray captures' })
+      const send = { delete: () => deleteStray('n1', 'Delete note'), edit: () => editNote('Gulls on every post.') }
+
+      it.each([
+        ['delete', /^Deleted: “Oakland ferry dock at dusk/],
+        ['edit', /^Saved: “Oakland ferry dock at dusk/],
+      ] as const)('leaves the page where it is once a closed %s goes through', async (kind, line) => {
+        render(<AtlasView config={OWNER_CONFIG} />)
+        await advance(0)
+        const answer = holdAnswer()
+        await send[kind]()
+        fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+        atlasBody = atlasWithout('n1')
+        await advance(30_000)
+        expect(rowOf('n1')).toBeNull()
+        expect(document.activeElement).toBe(document.body)
+
+        const focus = vi.spyOn(heading(), 'focus')
+        await answer(202)
+        expect(strayStatus()).toMatch(line)
+        // The poll took the button that had the focus.
+        expect(document.activeElement).toBe(heading())
+        expect(focus.mock.calls).toEqual([[{ preventScroll: true }]])
+      })
+
+      it.each(['delete', 'edit'] as const)(
+        'gives the heading the focus when the dialog of the %s was on the screen',
+        async (kind) => {
+          render(<AtlasView config={OWNER_CONFIG} />)
+          await advance(0)
+          const answer = holdAnswer()
+          await send[kind]()
+          atlasBody = atlasWithout('n1')
+          await advance(30_000)
+          expect(rowOf('n1')).toBeNull()
+          await answer(202)
+          expect(document.querySelector('[aria-modal="true"]')).toBeNull()
+          expect(document.activeElement).toBe(heading())
+        },
+      )
+    })
+
     it('says so when the atlas has not shown an edit for three minutes, and takes back the Saved line', async () => {
       render(<AtlasView config={OWNER_CONFIG} />)
       await advance(0)

@@ -60,7 +60,7 @@ afterEach(() => {
 interface StrayPageProps {
   strays: AtlasStrayEntry[]
   onAccepted: (stray: AtlasStrayEntry, change: OwnerChange, onScreen: boolean) => void
-  onGone: () => void
+  onGone: (onScreen: boolean) => void
 }
 
 /** A page with each stray's buttons, the dialogs they open, and a text field. It says an accepted edit is pending. */
@@ -495,7 +495,7 @@ describe('StrayOwnerActions', () => {
     expect(screen.getByRole('dialog').textContent).toContain('This event is no longer on the page.')
     fireEvent.click(screen.getByRole('button', { name: 'Close' }))
     expect(screen.queryByRole('dialog')).toBeNull()
-    expect(onGone).toHaveBeenCalledTimes(1)
+    expect(onGone.mock.calls).toEqual([[true]])
     expect(produce).not.toHaveBeenCalled()
   })
 })
