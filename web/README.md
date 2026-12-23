@@ -100,7 +100,7 @@ Click the gear on the homepage or a trip page and paste an owner token, created 
 
 The requests are in [src/lib/owner.ts](src/lib/owner.ts). The API is on a different origin, so it has to allow the website through CORS. Every owner request stops waiting after 35 seconds (`OWNER_REQUEST_TIMEOUT_MS`), a little longer than the API's own 30-second limit, and then says the request may still have gone through. All of them are safe to repeat: a note, edit or delete sent again after a failure keeps its `eventId`, and the API answers a repeated `eventId` as a duplicate.
 
-The confirmations and forms are dialogs drawn by the page. The Blog tab's web view answers the browser's own `alert`, `confirm` and `prompt` without showing them, and a confirm comes back as Cancel, so the site calls none of them. [src/README.md](src/README.md#dialogs) describes the dialog components.
+The confirmations and forms are dialogs drawn by the page. The Blog tab's web view answers the browser's own `alert`, `confirm` and `prompt` without showing them, and a confirm comes back as Cancel, so the site calls none of them. A confirmation takes no confirm press for the first half second, so a double-click or double-tap on the button that opens it leaves the question open. [src/README.md](src/README.md#dialogs) describes the dialog components.
 
 Below 900 px and on touch screens, the gear, the controls in its panel, the buttons on the card, and the trip names and Re-publish in the homepage's list are at least 44 px high, as the dialog buttons are.
 

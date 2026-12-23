@@ -878,6 +878,11 @@ button:disabled {
 .dialog-delete {
   margin-right: auto;
 }
+/* A confirmation's button, until it takes presses (components/ConfirmDialog.tsx). */
+.dialog button[aria-disabled='true'] {
+  opacity: 0.35;
+  cursor: default;
+}
 .dialog-hint {
   font-size: 0.8rem;
   color: var(--ink-dim);

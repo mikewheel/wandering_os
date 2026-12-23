@@ -1,6 +1,14 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import { Dialog } from './Dialog'
 
+/**
+ * How long after the dialog opens its confirm button starts to take presses.
+ * The dialog can open with that button under the pointer, where the second
+ * press of a double-click or a double-tap lands before anyone has read the
+ * question.
+ */
+export const CONFIRM_DELAY_MS = 500
+
 export interface ConfirmDialogProps {
   title: string
   /** One paragraph on what confirming does. */
@@ -19,7 +27,8 @@ export interface ConfirmDialogProps {
 
 /**
  * Asks before an action that is hard to take back. Cancel has focus on open,
- * so a stray Enter or Space does not confirm.
+ * so a stray Enter or Space does not confirm, and the confirm button takes
+ * its first press `CONFIRM_DELAY_MS` later.
  */
 export function ConfirmDialog({
   title,
@@ -31,6 +40,7 @@ export function ConfirmDialog({
 }: ConfirmDialogProps) {
   const bodyId = useId()
   const cancelRef = useRef<HTMLButtonElement>(null)
+  const [armed, setArmed] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   // Refs, because a second press or an unmount can come before the next render.
@@ -44,8 +54,13 @@ export function ConfirmDialog({
     }
   }, [])
 
+  useEffect(() => {
+    const id = setTimeout(() => setArmed(true), CONFIRM_DELAY_MS)
+    return () => clearTimeout(id)
+  }, [])
+
   const runConfirm = async () => {
-    if (inFlightRef.current) return
+    if (!armed || inFlightRef.current) return
     inFlightRef.current = true
     setBusy(true)
     setError(null)
@@ -79,7 +94,8 @@ export function ConfirmDialog({
         </p>
       )}
       <div className="composer-row">
-        <button type="button" disabled={busy} onClick={runConfirm}>
+        {/* aria-disabled, as `disabled` would take the button out of the Tab order. */}
+        <button type="button" disabled={busy} aria-disabled={!armed || undefined} onClick={runConfirm}>
           {busy ? busyLabel : confirmLabel}
         </button>
         <button type="button" ref={cancelRef} disabled={busy} onClick={onClose}>

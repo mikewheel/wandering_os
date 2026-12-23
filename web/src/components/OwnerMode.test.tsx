@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { OwnerChange } from '../lib/ownerChanges'
+import { waitToConfirm } from '../test-confirm'
 import type { Ev } from '../types'
 import { InsertComposer, OwnerGear, TripAdminActions } from './OwnerMode'
 
@@ -14,12 +15,14 @@ const fetchMock = vi.fn<(...args: FetchArgs) => Promise<Response>>()
 let nativeConfirm: ReturnType<typeof vi.spyOn>
 
 beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   fetchMock.mockReset()
   fetchMock.mockImplementation(async () => new Response('{"status":"hidden"}', { status: 202 }))
   vi.stubGlobal('fetch', fetchMock)
   nativeConfirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
 })
 afterEach(() => {
+  vi.useRealTimers()
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
 })
@@ -65,6 +68,7 @@ describe('OwnerGear: Unpublish', () => {
     fetchMock.mockImplementation(() => new Promise<Response>((resolve) => (respond = resolve)))
     openGear()
     fireEvent.click(unpublishButton())
+    waitToConfirm()
     fireEvent.click(within(dialog()).getByRole('button', { name: 'Unpublish' }))
 
     // In flight: the dialog stays up with the busy label.
@@ -90,6 +94,7 @@ describe('OwnerGear: Unpublish', () => {
     )
     openGear()
     fireEvent.click(unpublishButton())
+    waitToConfirm()
     await act(async () => {
       fireEvent.click(within(dialog()).getByRole('button', { name: 'Unpublish' }))
     })
@@ -109,6 +114,7 @@ describe('OwnerGear: Unpublish', () => {
 
     fetchMock.mockImplementation(() => new Promise<Response>(() => {}))
     fireEvent.click(unpublishButton())
+    waitToConfirm()
     expect(screen.getByRole('status')).toBeTruthy() // still there while the owner decides
     fireEvent.click(within(dialog()).getByRole('button', { name: 'Unpublish' }))
     expect(screen.queryByRole('status')).toBeNull()
