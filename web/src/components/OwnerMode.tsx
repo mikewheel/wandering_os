@@ -109,8 +109,9 @@ export const PUBLISH_LIVE = 'It will show on the site while it is live.'
  * Owner trip admin (PUBLISH_TRIGGER_PLAN step 3 + UNPUBLISH_PLAN step 5):
  * Re-publish fires the final pass from the page (and un-hides a taken-down
  * trip); Unpublish hides the trip from the web + MCP after a confirmation.
- * Surfaces in the in-app Blog tab automatically (§4.7) — zero Swift. On the
- * load-error screen of a trip page they offer Re-publish alone, and the
+ * Surfaces in the in-app Blog tab automatically (§4.7) — zero Swift. The
+ * load-error screen of a trip page offers Re-publish and, once the API says
+ * the trip has ended, Delete trip…; Unpublish stays on the trip page. That
  * screen reports each request it gets through `onPublish`.
  *
  * - Re-publish of a trip that may be held until it ends asks first

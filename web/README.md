@@ -219,12 +219,12 @@ After the API accepts Re-publish, the page waits for the trip:
 - When the last load fails, or 10 seconds after it started if it has not answered (`REPUBLISH_GIVE_UP_MS`), the status line says the trip has not come back, and **Try again** appears under it. Try again looks for the trip for another two minutes and sends nothing: a trip with many photos can take longer than two minutes to publish, and Lambda retries a failed publisher run twice on its own. **Re-publish** stays on the screen to send the publish again.
 - A refused Re-publish shows the API's error, such as `Publish failed: no trip <id>`, in the status line until the next press, or until the wait from an earlier accepted Re-publish ends. A Re-publish with no answer in 35 seconds says there that it may still have gone through.
 
-The screen offers Re-publish alone. Unpublish stays on the trip page, where the owner sees the trip before hiding it: the screen also shows for a trip that is still public when its data fails to load, on a network error for example. Fixture paths (`fixtures/...`) keep the plain error without owner mode.
+The screen leaves out Unpublish, which stays on the trip page, where the owner sees the trip before hiding it: the screen also shows for a trip that is still public when its data fails to load, on a network error for example. Fixture paths (`fixtures/...`) keep the plain error without owner mode.
 
 An Unpublish that the API answers with an error (a 500) can stop after the trip's files are gone. Its page then shows the error screen, while `trips/index.json` or the homepage atlas can still list the trip. Sending Unpublish again finishes the takedown:
 
 - Press **Unpublish** again in its dialog, which stays open after an error, before leaving the trip page.
-- After a reload the page offers only Re-publish. Send `DELETE /v1/trips/<id>` with the owner token instead. A live trip also finishes on its next event, when the live publisher runs for the hidden trip.
+- After a reload the page offers no Unpublish. Send `DELETE /v1/trips/<id>` with the owner token instead. A live trip also finishes on its next event, when the live publisher runs for the hidden trip.
 
 ### Strays on the homepage
 
