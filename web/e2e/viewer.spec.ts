@@ -21,6 +21,10 @@ test('live mode: follow → scrub back → detach → "Jump to live" reattaches'
   // On load a live trip follows the head.
   await expect(page.getByTestId('live-pill')).toContainText('LIVE · following')
   await expect(counter).toHaveText(`Event ${head} / ${head}`)
+  // The URL names the card right after the page starts to listen for keys, a few
+  // milliseconds after the card shows. A key pressed before that is lost.
+  const headId = live.events[head - 1]!.id
+  await expect(page).toHaveURL(new RegExp(`#e=${headId}$`))
 
   // Arrow back = time-traveling: the pill yields to the reattach chip.
   await page.keyboard.press('ArrowLeft')
@@ -41,7 +45,6 @@ test('live mode: follow → scrub back → detach → "Jump to live" reattaches'
   await expect(page.getByTestId('jump-to-live')).toHaveCount(0)
 
   // The URL hash tracked the head event — brush-link's hash effect.
-  const headId = live.events[head - 1]!.id
   await expect(page).toHaveURL(new RegExp(`#e=${headId}$`))
 })
 

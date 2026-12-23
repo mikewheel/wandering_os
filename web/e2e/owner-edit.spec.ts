@@ -2,6 +2,7 @@ import type { Page } from '@playwright/test'
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { pixelsApart } from '../src/lib/place'
 import type { TripData } from '../src/types'
 import { expect, test } from './harness'
 import { NO_EVENT, producedEvent, type Envelope } from './produce'
@@ -386,6 +387,142 @@ test.describe('time and place', () => {
       )
       .toBe('dark')
   })
+})
+
+type Finger = { x: number; y: number }
+
+/** The middle of a box, in whole pixels, as a click carries them. */
+const middleOf = (box: { x: number; y: number; width: number; height: number }): Finger => ({
+  x: Math.round(box.x + box.width / 2),
+  y: Math.round(box.y + box.height / 2),
+})
+
+/** The place in the edit dialog's fields. */
+const pickedPlace = async (page: Page): Promise<[number, number]> => [
+  Number(await page.getByRole('textbox', { name: 'Longitude' }).inputValue()),
+  Number(await page.getByRole('textbox', { name: 'Latitude' }).inputValue()),
+]
+
+/** The place map's zoom, its center, and the place at a point of the page. */
+const mapView = (page: Page, at: Finger) =>
+  page.evaluate(({ x, y }) => {
+    const { map } = (window as unknown as { __wosPicker: { map: import('maplibre-gl').Map } }).__wosPicker
+    const box = map.getCanvas().getBoundingClientRect()
+    return {
+      zoom: map.getZoom(),
+      center: map.getCenter().toArray(),
+      there: map.unproject([x - box.x, y - box.y]).toArray(),
+    }
+  }, at)
+
+test.describe('fingers on the place map', () => {
+  test.skip(({ browserName }) => browserName !== 'chromium', 'swipes and pinches go through the Chrome DevTools Protocol')
+
+  // With isMobile, Chromium scrolls from touches as a phone does.
+  test.use({ viewport: { width: 402, height: 754 }, hasTouch: true, isMobile: true })
+
+  /** Puts the fingers down and moves each in a straight line. Playwright's own touchscreen only taps. */
+  async function moveFingers(page: Page, from: Finger[], to: Finger[]) {
+    const devtools = await page.context().newCDPSession(page)
+    const steps = 12
+    const at = (step: number) =>
+      from.map(({ x, y }, id) => ({
+        id,
+        x: x + ((to[id]!.x - x) * step) / steps,
+        y: y + ((to[id]!.y - y) * step) / steps,
+      }))
+    await devtools.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: at(0) })
+    for (let step = 1; step <= steps; step += 1) {
+      await devtools.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: at(step) })
+    }
+    await devtools.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+    await devtools.detach()
+  }
+
+  /** Opens the photo's edit dialog, and gives the middle of its map once the dialog is still. */
+  async function openPicker(page: Page) {
+    await openCard(page, 2)
+    await page.getByRole('button', { name: 'Edit caption' }).click()
+    const dialog = page.getByRole('dialog', { name: 'Edit caption' })
+    const map = dialog.getByRole('region', { name: 'Map. Pan so the pin marks the place.' })
+    await map.click({ trial: true })
+    return {
+      dialog,
+      latitude: dialog.getByRole('textbox', { name: 'Latitude' }),
+      middle: middleOf((await map.boundingBox())!),
+      scrolled: () => dialog.evaluate((node) => node.scrollTop),
+    }
+  }
+
+  test('owner mode: a swipe that starts on the place map scrolls the dialog and keeps the place', async ({ page }) => {
+    const sent = await mockProduce(page)
+    const { dialog, latitude, middle, scrolled } = await openPicker(page)
+    await moveFingers(page, [middle], [{ ...middle, y: middle.y - 200 }])
+
+    await expect.poll(scrolled).toBeGreaterThan(100)
+    await expect(latitude).toHaveValue(PHOTO.coords![1].toFixed(6))
+    await dialog.getByRole('textbox', { name: 'Caption' }).fill('A corrected caption')
+    await dialog.getByRole('button', { name: 'Save' }).click()
+    await expect(dialog).toHaveCount(0)
+    expect(sent.map((s) => s.envelope)).toEqual([
+      expect.objectContaining({ text: 'A corrected caption', meta: { targetEventId: PHOTO.id } }),
+    ])
+  })
+
+  test('owner mode: two fingers move the place map, also as they drift apart, and a tap picks a point', async ({
+    page,
+  }) => {
+    const { latitude, middle, scrolled } = await openPicker(page)
+    const top = await scrolled()
+    const y = middle.y + 40
+    await moveFingers(
+      page,
+      [{ x: middle.x - 40, y }, { x: middle.x + 40, y }],
+      [{ x: middle.x - 46, y: y - 80 }, { x: middle.x + 46, y: y - 80 }],
+    )
+    await expect(latitude).not.toHaveValue(PHOTO.coords![1].toFixed(6))
+    expect(pixelsApart(PHOTO.coords!, await pickedPlace(page), 15)).toBeGreaterThan(70)
+    expect(await scrolled()).toBe(top)
+
+    const spot = { x: middle.x + 50, y: middle.y + 50 }
+    const { there } = await mapView(page, spot)
+    const moved = await latitude.inputValue()
+    await page.touchscreen.tap(spot.x, spot.y)
+    await expect(latitude).not.toHaveValue(moved)
+    expect(pixelsApart(there, await pickedPlace(page), 15)).toBeLessThan(1)
+  })
+
+  test('owner mode: a pinch zooms the place map and keeps the place', async ({ page }) => {
+    const sent = await mockProduce(page)
+    const { dialog, middle } = await openPicker(page)
+    // The thumb rests while the other finger moves out, which takes the middle between them along.
+    const thumb = { ...middle, x: middle.x - 40 }
+    await moveFingers(page, [thumb, { ...middle, x: middle.x + 40 }], [thumb, { ...middle, x: middle.x + 130 }])
+
+    await expect.poll(async () => (await mapView(page, middle)).zoom).toBeGreaterThan(15.5)
+    await expect.poll(async () => (await mapView(page, middle)).center[0]).toBeCloseTo(PHOTO.coords![0], 6)
+    expect(await pickedPlace(page)).toEqual(PHOTO.coords)
+    await dialog.getByRole('textbox', { name: 'Caption' }).fill('A corrected caption')
+    await dialog.getByRole('button', { name: 'Save' }).click()
+    await expect(dialog).toHaveCount(0)
+    expect(sent.map((s) => s.envelope)).toEqual([
+      expect.objectContaining({ text: 'A corrected caption', meta: { targetEventId: PHOTO.id } }),
+    ])
+  })
+})
+
+test('owner mode: a double-click on the place map picks the point of the first click', async ({ page }) => {
+  await openCard(page, 2)
+  await page.getByRole('button', { name: 'Edit caption' }).click()
+  const map = page.getByRole('region', { name: 'Map. Pan so the pin marks the place.' })
+  await map.click({ trial: true })
+  const middle = middleOf((await map.boundingBox())!)
+  const spot = { x: middle.x + 60, y: middle.y + 40 }
+  const { there } = await mapView(page, spot)
+
+  await page.mouse.dblclick(spot.x, spot.y)
+  expect(pixelsApart(PHOTO.coords!, await pickedPlace(page), 15)).toBeGreaterThan(50)
+  expect(pixelsApart(there, await pickedPlace(page), 15)).toBeLessThan(1)
 })
 
 test.describe('on a phone', () => {

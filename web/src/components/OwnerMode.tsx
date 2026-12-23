@@ -34,10 +34,16 @@ export function storeOwnerToken(token: string | null): void {
 
 export interface TripAdminActionsProps {
   tripId: string
+  /** Named in the question before a publish. */
+  tripName?: string
   apiBase: string
   token: string
   /** Offer Unpublish beside Re-publish. Defaults to true. */
   offerUnpublish?: boolean
+  /** Re-publish asks first, for a trip that friends may not see now. */
+  confirmPublish?: boolean
+  /** What that question says publishing does. Defaults to what it does to a live trip. */
+  publishBody?: string
   /**
    * Gets each Re-publish request as it is sent. The page shows how the
    * request went, and the actions show no note for it.
@@ -55,20 +61,26 @@ export interface TripAdminActionsProps {
  * load-error screen of a trip page they offer Re-publish alone, and the
  * screen reports each request it gets through `onPublish`.
  *
- * The confirmation is an in-page `ConfirmDialog`. The Blog tab's web view
+ * Re-publish of a trip that friends do not see asks first
+ * (`confirmPublish`): it shows them the trip, and ends a hold for good.
+ *
+ * The confirmations are in-page `ConfirmDialog`s. The Blog tab's web view
  * answers the browser's own confirm, alert and prompt boxes without showing
  * them, so a native confirm there always means Cancel.
  */
 export function TripAdminActions({
   tripId,
+  tripName,
   apiBase,
   token,
   offerUnpublish = true,
+  confirmPublish = false,
+  publishBody = 'It will show on the site while it is live.',
   onPublish,
   describedBy,
 }: TripAdminActionsProps) {
   const [publishing, setPublishing] = useState(false)
-  const [confirmingUnpublish, setConfirmingUnpublish] = useState(false)
+  const [confirming, setConfirming] = useState<'publish' | 'unpublish' | null>(null)
   const [note, setNote] = useState<string | null>(null)
   const publishRef = useRef<HTMLButtonElement>(null)
   // Re-publish had focus when its request started.
@@ -108,12 +120,27 @@ export function TripAdminActions({
     }
   }
 
-  // A rejection is the dialog's to show; it stays open for another try.
+  // In the dialogs below, a rejection is the dialog's to show; it stays open for another try.
+  const publishConfirmed = async () => {
+    setNote(null)
+    const request = requestPublish({ apiBase, token, tripId })
+    onPublish?.(request)
+    await request
+    if (!onPublish) setNote('Publishing… the page refreshes shortly.')
+  }
+
   const unpublish = async () => {
     setNote(null)
     await requestUnpublish({ apiBase, token, tripId })
     setNote('Unpublished — hidden from the web and MCP. Re-publish brings it back.')
   }
+
+  /** Opens a confirmation. Safari does not focus a clicked button; the dialog returns focus to it. */
+  const ask = (which: 'publish' | 'unpublish') => (e: { currentTarget: HTMLButtonElement }) => {
+    e.currentTarget.focus()
+    setConfirming(which)
+  }
+  const close = () => setConfirming(null)
 
   return (
     <div className="owner-trip-admin">
@@ -122,22 +149,13 @@ export function TripAdminActions({
           type="button"
           ref={publishRef}
           disabled={publishing}
-          onClick={publish}
+          onClick={confirmPublish ? ask('publish') : publish}
           aria-describedby={describedBy}
         >
           {publishing ? 'Publishing…' : 'Re-publish'}
         </button>
         {offerUnpublish && (
-          <button
-            type="button"
-            disabled={publishing}
-            aria-describedby={describedBy}
-            onClick={(e) => {
-              // Safari does not focus a clicked button; the dialog returns focus here.
-              e.currentTarget.focus()
-              setConfirmingUnpublish(true)
-            }}
-          >
+          <button type="button" disabled={publishing} aria-describedby={describedBy} onClick={ask('unpublish')}>
             Unpublish
           </button>
         )}
@@ -147,14 +165,24 @@ export function TripAdminActions({
           {note}
         </p>
       )}
-      {confirmingUnpublish && (
+      {confirming === 'publish' && (
+        <ConfirmDialog
+          title={`Publish ${tripName ?? 'this trip'} now?`}
+          body={publishBody}
+          confirmLabel="Publish now"
+          busyLabel="Publishing…"
+          onConfirm={publishConfirmed}
+          onClose={close}
+        />
+      )}
+      {confirming === 'unpublish' && (
         <ConfirmDialog
           title="Unpublish this trip?"
           body="Hides the trip from the website and MCP. Re-publish brings it back."
           confirmLabel="Unpublish"
           busyLabel="Hiding…"
           onConfirm={unpublish}
-          onClose={() => setConfirmingUnpublish(false)}
+          onClose={close}
         />
       )}
     </div>
