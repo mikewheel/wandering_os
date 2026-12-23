@@ -641,7 +641,7 @@ for iOS's location manager there, so each test answers the requests for a positi
 | Trips released, renamed or deleted on the website | `TripStateTests` (`TripStateClientTests`, `TripStateServiceTests`) |
 | Deleting a trip | `TripDeletionTests`, `TripDeleteConfirmationTests`, `TripDeletionScreenTests` (from the Outbox's menu to the dialog's answer), `RemovedEventScreenTests` (screens left open on events that are removed), `InboxDeletionTests` (replies that leave with their trip or question) |
 | Captures saved after their trip was deleted | `LateCaptureTests`, `LateCaptureScreenTests` (every capture screen) |
-| Apple Watch workouts | `WorkoutIdentityTests`, `WorkoutActivityTests`, `WorkoutEnvelopeTests`, `WorkoutImportPlanTests`, `WorkoutRoutePlanTests`, `WorkoutRouteBacklogTests`, `WorkoutImporterTests`, `HealthKitWorkoutSampleTests`, `EventStoreImportTests` |
+| Apple Watch workouts | `WorkoutIdentityTests`, `WorkoutActivityTests`, `WorkoutEnvelopeTests`, `WorkoutImportPlanTests`, `WorkoutRoutePlanTests`, `WorkoutRouteBacklogTests`, `WorkoutImporterTests`, `HealthKitWorkoutSampleTests`, `EventStoreImportTests`, `WorkoutScreenTests` (its row, screen, edit sheet and deletion in the Outbox) |
 | AI prompts | `ModelChoiceTests`, `ReasoningEffortTests`, `AppSettingsLLMTests` |
 
 ### Without AWS
