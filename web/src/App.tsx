@@ -8,13 +8,18 @@ import { MapView } from './components/MapView'
 import { DeleteEventDialog, EditEventDialog } from './components/OwnerEdit'
 import { InsertComposer, loadOwnerToken, OwnerGear, storeOwnerToken } from './components/OwnerMode'
 import { TimelineScrubber } from './components/TimelineScrubber'
-import { TripLoadError } from './components/TripLoadError'
+import { TripLoadError, type ShowTrip } from './components/TripLoadError'
 import { MAP_STYLE_KEY, readConfig, type ViewerConfig } from './config'
 import { useBrushLink } from './hooks/useBrushLink'
+import type { DialogHost } from './hooks/useDialogRequest'
+import { useOwnerDialogs, type OwnerDialog } from './hooks/useOwnerDialogs'
 import { useRefetchSchedule } from './hooks/useRefetchSchedule'
+import { focusHolder, nothingHasFocus } from './lib/focusTrap'
+import { formatDayTime } from './lib/format'
 import { mappedActiveIndex } from './lib/liveFeed'
 import type { MapPort } from './lib/mapPort'
 import { resolveTripAssets } from './lib/media'
+import { goesBetween, midpointIso } from './lib/owner'
 import {
   UP_TO_DATE_STATUS,
   acceptedStatus,
@@ -22,12 +27,17 @@ import {
   catchUpStatus,
   changeTarget,
   recordChange,
+  repliesTo,
+  replaces,
   settle,
+  unshownStatus,
   type OwnerChange,
+  type Unshown,
 } from './lib/ownerChanges'
+import { eventName } from './lib/ownerRules'
 import { tripIdFromPath } from './lib/republish'
 import { isEffectivelyLive, stalenessMessage } from './lib/staleness'
-import type { LiveInfo, TripData } from './types'
+import type { Ev, LiveInfo, TripData } from './types'
 
 const POLL_MS = 30_000
 /** How long "The public page is up to date." stays in the owner status line. */
@@ -66,7 +76,28 @@ function adoptQueryToken(): void {
   history.replaceState(null, '', url.toString())
 }
 
-function Viewer({ initial, initialLive, config }: { initial: TripData; initialLive: LiveInfo | null; config: ViewerConfig }) {
+type InsertAction = Extract<OwnerAction, { kind: 'insert' }>
+
+/** The time that a note inserted into a gap gets. */
+const noteTime = ({ before, after }: InsertAction): string => midpointIso(before.t, after.t)
+
+/** Whether an insert's note goes into the gap between two events, which can be others than it was written for. */
+const goesInto = (action: OwnerAction, before: Ev, after: Ev): boolean =>
+  action.kind === 'insert' && goesBetween(noteTime(action), before, after)
+
+/** The dialog of a card's button. An insert goes by the time of its note, since the events beside a gap change. */
+const dialogKey = (action: OwnerAction): string =>
+  `${action.kind} ${action.kind === 'insert' ? noteTime(action) : action.event.id}`
+
+interface ViewerProps {
+  initial: TripData
+  initialLive: LiveInfo | null
+  config: ViewerConfig
+  /** What the owner's status line says first. */
+  initialStatus: string
+}
+
+function Viewer({ initial, initialLive, config, initialStatus }: ViewerProps) {
   // The last data.json fetched, and the owner's accepted changes it may not
   // show yet. The page shows the two combined (lib/ownerChanges.ts).
   const [data, setData] = useState(initial)
@@ -76,10 +107,17 @@ function Viewer({ initial, initialLive, config }: { initial: TripData; initialLi
   const [liveInfo, setLiveInfo] = useState(initialLive)
   const [now, setNow] = useState(() => Date.now())
   const [ownerToken, setOwnerToken] = useState<string | null>(() => loadOwnerToken())
-  const [dialog, setDialog] = useState<OwnerAction | null>(null)
-  const [ownerStatus, setOwnerStatus] = useState('')
-  // Counts requests to focus the card, made once a dialog has closed.
-  const [cardFocus, setCardFocus] = useState(0)
+  const dialogs = useOwnerDialogs(dialogKey)
+  // The status line speaks for the last change, and else for the changes that
+  // left the page before the public file showed them.
+  const [ownerStatus, setOwnerStatus] = useState(initialStatus)
+  const [unshown, setUnshown] = useState<Unshown>({ expired: [], unmoved: [], checked: true })
+  // What the gear's trip actions have to say while its panel is closed.
+  const [tripStatus, setTripStatus] = useState('')
+  // The trip is deleted, from the gear or before. The page keeps what it shows, to read, and stops being the owner's.
+  const [tripDeleted, setTripDeleted] = useState(false)
+  // The last wish to focus the card once a dialog has closed: in any case, or when no control has the focus.
+  const [cardFocus, setCardFocus] = useState<{ always: boolean } | null>(null)
   const cardRef = useRef<HTMLElement>(null)
   // The trip map's style, after any basemap switch: the place picker opens on it.
   const [mapStyle, setMapStyle] = useState(config.styleUrl)
@@ -91,7 +129,7 @@ function Viewer({ initial, initialLive, config }: { initial: TripData; initialLi
     liveInfo?.lastEventAt ??
     data.trip.endedAt ??
     (events.length ? events[events.length - 1]!.t : null)
-  const isLive = isEffectivelyLive(liveInfo?.status ?? data.trip.status, lastActivityIso, now)
+  const isLive = !tripDeleted && isEffectivelyLive(liveInfo?.status ?? data.trip.status, lastActivityIso, now)
   const portRef = useRef<MapPort | null>(null)
   const brush = useBrushLink(events, isLive, portRef)
 
@@ -103,8 +141,10 @@ function Viewer({ initial, initialLive, config }: { initial: TripData; initialLi
   // The newest data and changes, ahead of the render that shows them.
   const dataRef = useRef(data)
   const changesRef = useRef(changes)
+  const unshownRef = useRef(unshown)
   const isLiveRef = useRef(isLive)
   isLiveRef.current = isLive
+  const tripDeletedRef = useRef(tripDeleted)
   const fetches = useRef({ started: 0, applied: 0 })
 
   /**
@@ -124,11 +164,17 @@ function Viewer({ initial, initialLive, config }: { initial: TripData; initialLi
     if (selected !== -1) nav(selected, 'card')
   }
 
+  const commitUnshown = (next: Unshown) => {
+    unshownRef.current = next
+    setUnshown(next)
+  }
+
   /**
    * Loads data.json again, with live.json on a live trip, and shows the trip,
-   * route, stays and events it holds. The owner's changes it shows settle;
-   * a change it has not shown in time expires, also when the load fails.
-   * `scheduledAt` is when the refetch schedule planned this load.
+   * route, stays and events it holds. The owner's changes it shows settle,
+   * those that had left the page unshown too. A change it has not shown in
+   * time leaves the page, also when the load fails. `scheduledAt` is when the
+   * refetch schedule planned this load.
    */
   const refresh = async (scheduledAt = 0) => {
     const seq = ++fetches.current.started
@@ -145,18 +191,23 @@ function Viewer({ initial, initialLive, config }: { initial: TripData; initialLi
       // Unreachable mid-trip is a story the staleness banner tells, not an error.
       fetched = null
     }
-    // An older load that answers late must not undo a newer one.
-    if (seq < fetches.current.applied) return
+    // An older load that answers late must not undo a newer one, and none counts once the trip is deleted.
+    if (tripDeletedRef.current || seq < fetches.current.applied) return
     fetches.current.applied = seq
-    const result = settle(changesRef.current, fetched, Math.max(Date.now(), scheduledAt))
+    const before = [...unshownRef.current.expired, ...unshownRef.current.unmoved]
+    const result = settle([...before, ...changesRef.current], fetched, Math.max(Date.now(), scheduledAt))
+    const { pending, expired, unmoved } = result
+    const oneMore = [...expired, ...unmoved].some((change) => !before.includes(change))
     if (fetched) {
       if (live) setLiveInfo(live)
-      commit(fetched, result.pending, live ? live.status === 'live' : brushRef.current.state.live)
-    } else if (result.expired.length > 0) {
-      commit(dataRef.current, result.pending, brushRef.current.state.live)
+      commit(fetched, pending, live ? live.status === 'live' : brushRef.current.state.live)
+    } else if (oneMore) {
+      commit(dataRef.current, pending, brushRef.current.state.live)
     }
-    const status = catchUpStatus(result, fetched !== null)
-    if (status) setOwnerStatus(status)
+    // A failed load says nothing of the changes that had left before it.
+    if (fetched || oneMore) commitUnshown({ expired, unmoved, checked: fetched !== null })
+    const status = oneMore ? '' : catchUpStatus(result)
+    if (status !== null) setOwnerStatus(status)
   }
   const refreshRef = useRef(refresh)
   refreshRef.current = refresh
@@ -173,7 +224,7 @@ function Viewer({ initial, initialLive, config }: { initial: TripData; initialLi
 
   // After an owner change, until the public file shows it. On an archived
   // trip these are the only loads after the first.
-  useRefetchSchedule(changes, (scheduledAt) => void refreshRef.current(scheduledAt))
+  useRefetchSchedule(tripDeleted ? [] : changes, (scheduledAt) => void refreshRef.current(scheduledAt))
 
   useEffect(() => {
     if (ownerStatus !== UP_TO_DATE_STATUS) return
@@ -182,8 +233,12 @@ function Viewer({ initial, initialLive, config }: { initial: TripData; initialLi
   }, [ownerStatus])
 
   // Runs after the closing dialog has handed focus back, so the card keeps it.
+  // The owner can have scrolled on since they closed the dialog, so only a
+  // dialog that was on the screen scrolls the page to the card.
   useEffect(() => {
-    if (cardFocus > 0) cardRef.current?.focus()
+    if (cardFocus && (cardFocus.always || nothingHasFocus())) {
+      cardRef.current?.focus({ preventScroll: !cardFocus.always })
+    }
   }, [cardFocus])
 
   useEffect(() => {
@@ -207,42 +262,165 @@ function Viewer({ initial, initialLive, config }: { initial: TripData; initialLi
   const onToken = (t: string | null) => {
     storeOwnerToken(t)
     setOwnerToken(t)
-    if (!t) setDialog(null)
+    if (!t) dialogs.clear()
   }
 
   /**
    * Opens the dialog for a card's owner button. A live page stops following,
    * as it does when a recording plays, so a poll does not replace the card
-   * the dialog was opened from.
+   * the dialog was opened from. A gap shows the insert that was kept with a
+   * note that goes into it.
    */
   const openOwnerDialog = (action: OwnerAction) => {
     brush.hold()
-    setDialog(action)
+    const kept =
+      action.kind === 'insert' &&
+      dialogs.dialogs.find((dialog) => goesInto(dialog.action, action.before, action.after))
+    if (!kept || !dialogs.resume(kept.key)) dialogs.open(action)
   }
 
   /**
    * The API accepted owner changes, the ones one Save made: show them now,
    * and say so. An inserted note is selected, and `commit` keeps a moved
    * event selected at its new place in the list. The map eases to a new
-   * place it does not show.
+   * place it does not show. When the dialog was closed before, the owner can
+   * be anywhere on the page, so the selection, the map and the focus stay.
    */
-  const accept = (accepted: readonly OwnerChange[]) => {
+  const accept = (accepted: readonly OwnerChange[], key: string) => {
     const last = accepted.at(-1)
-    if (!last) return
-    const nextChanges = accepted.reduce(recordChange, changesRef.current)
+    const onScreen = dialogs.isShown(key)
+    dialogs.close(key)
+    if (!last || tripDeletedRef.current) return
+    const { expired, unmoved, checked } = unshownRef.current
+    const left = [...expired, ...unmoved]
+    const nextChanges = accepted.reduce((next, change) => recordChange(next, change, left), changesRef.current)
+    const stands = (older: OwnerChange) => !accepted.some((change) => replaces(change, older))
+    commitUnshown({ expired: expired.filter(stands), unmoved: unmoved.filter(stands), checked })
     const inserted = accepted.find((change) => change.kind === 'insert')
-    commit(dataRef.current, nextChanges, brushRef.current.state.live, inserted && changeTarget(inserted))
-    setDialog(null)
+    const hadFocus = !nothingHasFocus()
+    const select = onScreen && inserted ? changeTarget(inserted) : undefined
+    commit(dataRef.current, nextChanges, brushRef.current.state.live, select)
     setOwnerStatus(acceptedStatus(last))
     // A deleted card takes its buttons with it, and an inserted note is new.
-    if (accepted.some((change) => change.kind === 'delete' || change.kind === 'insert')) setCardFocus((n) => n + 1)
+    // After an edit the card takes the focus only when no control has it (`hostOf`).
+    const cardChanges = accepted.some((change) => change.kind === 'delete' || change.kind === 'insert')
+    if (onScreen || (cardChanges && hadFocus)) setCardFocus({ always: onScreen && cardChanges })
     const placed = accepted.find((change) => change.kind === 'place')
     const port = portRef.current
-    if (placed?.kind === 'place' && placed.coords && port && !port.contains(placed.coords)) port.easeTo(placed.coords)
+    if (onScreen && placed?.kind === 'place' && placed.coords && port && !port.contains(placed.coords)) {
+      port.easeTo(placed.coords)
+    }
   }
-  const acceptOne = (change: OwnerChange) => accept([change])
-  const closeDialog = () => setDialog(null)
-  const target = dialog && dialog.kind !== 'insert' ? events.find((e) => e.id === dialog.eventId) : undefined
+  const onTripDeleted = () => {
+    // The owner's buttons under the card go, and so does an open dialog.
+    if (focusHolder(cardRef.current?.parentElement)) setCardFocus({ always: false })
+    tripDeletedRef.current = true
+    setTripDeleted(true)
+    dialogs.clear()
+  }
+
+  const shownEvent = (id: string) => events.find((e) => e.id === id)
+  /** Whether a button on the page leads back to the dialog of an action. */
+  const isOffered = (action: OwnerAction): boolean =>
+    action.kind === 'insert'
+      ? events.some((after, i) => i > 0 && goesInto(action, events[i - 1]!, after))
+      : shownEvent(action.event.id) !== undefined
+  const changeStatus = tripDeleted ? '' : ownerStatus || (unshownStatus(unshown) ?? '')
+  const ownerLines = [
+    tripStatus,
+    ...dialogs.linesOf(isOffered),
+    changeStatus,
+  ]
+
+  /**
+   * What a dialog takes from the page. The button that opened it leaves with
+   * its event, which a later file can have again. The card takes the focus
+   * when the dialog is done or off the screen and no control has it.
+   */
+  const hostOf = (dialog: OwnerDialog<OwnerAction>, subject: string, gone = false): DialogHost => {
+    const host = dialogs.hostOf(dialog, subject)
+    const onClose = () => {
+      const onScreen = dialogs.isShown(dialog.key)
+      host.onClose()
+      if (gone || onScreen) setCardFocus({ always: false })
+    }
+    const onLeave = () => {
+      host.onLeave()
+      setCardFocus({ always: false })
+    }
+    return { ...host, onClose, onLeave }
+  }
+
+  const renderDialog = (dialog: OwnerDialog<OwnerAction>, token: string) => {
+    const { key, action } = dialog
+    const request = { apiBase: config.apiBase, token }
+    if (action.kind === 'insert') {
+      const { before, after } = action
+      return (
+        <InsertComposer
+          key={key}
+          {...request}
+          {...hostOf(dialog, `the note at ${formatDayTime(noteTime(action))}`)}
+          tripId={view.trip.id}
+          tzOffsetMin={view.trip.tzOffsetMin ?? null}
+          before={before}
+          after={after}
+          onAccepted={(change) => accept([change], key)}
+        />
+      )
+    }
+    const current = shownEvent(action.event.id)
+    const event = current ?? action.event
+    const host = hostOf(dialog, event.type === 'trip_start' ? "the trip's name" : eventName(event), !current)
+    if (action.kind === 'edit') {
+      // While the question of a delete is open, it says that the event has left the page.
+      // A note from the edit dialog under it would open on top of it.
+      const asked = dialogs.isShown(dialogKey({ kind: 'delete', event }))
+      return (
+        <EditEventDialog
+          key={key}
+          {...request}
+          {...host}
+          event={event}
+          gone={!current && !asked}
+          trip={view.trip}
+          events={events}
+          route={data.route}
+          styleUrl={mapStyle}
+          onAccepted={(changes) => accept(changes, key)}
+          onDelete={() => dialogs.open({ kind: 'delete', event })}
+        />
+      )
+    }
+    // An edit dialog under the question has nothing to edit once the delete is sent, or the event has left.
+    const closeEditDialog = () => {
+      const edit = dialogKey({ kind: 'edit', event })
+      if (dialogs.isShown(key) && dialogs.isShown(edit)) dialogs.close(edit)
+    }
+    return (
+      <DeleteEventDialog
+        key={key}
+        {...request}
+        {...host}
+        event={event}
+        gone={!current}
+        replied={events.some((e) => repliesTo(e, event.id))}
+        tripId={view.trip.id}
+        onAccepted={(change) => {
+          closeEditDialog()
+          accept([change], key)
+        }}
+        onLeave={() => {
+          closeEditDialog()
+          host.onLeave()
+        }}
+        onClose={() => {
+          if (!current) closeEditDialog()
+          host.onClose()
+        }}
+      />
+    )
+  }
 
   return (
     <div className="viewer">
@@ -256,6 +434,8 @@ function Viewer({ initial, initialLive, config }: { initial: TripData; initialLi
             tripId={view.trip.id}
             tripName={view.trip.name}
             ended={view.trip.status === 'archived'}
+            onTripDeleted={onTripDeleted}
+            onTripStatus={setTripStatus}
             apiBase={config.apiBase}
           />
         }
@@ -280,11 +460,11 @@ function Viewer({ initial, initialLive, config }: { initial: TripData; initialLi
             activeIndex={brush.state.activeIndex}
             onNav={brush.nav}
             onHold={brush.hold}
-            owner={ownerToken !== null}
+            owner={ownerToken !== null && !tripDeleted}
             onOwnerAction={openOwnerDialog}
             pendingIds={pendingIds}
             cardRef={cardRef}
-            status={ownerStatus}
+            status={ownerToken === null ? '' : ownerLines.filter((line) => line !== '').join('\n')}
           />
         </section>
       </main>
@@ -301,41 +481,7 @@ function Viewer({ initial, initialLive, config }: { initial: TripData; initialLi
         {isLive && <LivePill following={brush.state.following} onJump={brush.jumpToLive} />}
       </div>
       <FooterPrompts currentTripPath={config.tripPath} mcpUrl={config.mcpUrl} />
-      {ownerToken && dialog?.kind === 'insert' && (
-        <InsertComposer
-          tripId={view.trip.id}
-          tzOffsetMin={view.trip.tzOffsetMin ?? null}
-          before={dialog.before}
-          after={dialog.after}
-          apiBase={config.apiBase}
-          token={ownerToken}
-          onAccepted={acceptOne}
-          onClose={closeDialog}
-        />
-      )}
-      {ownerToken && dialog?.kind === 'edit' && (
-        <EditEventDialog
-          event={target}
-          trip={view.trip}
-          events={events}
-          route={data.route}
-          styleUrl={mapStyle}
-          apiBase={config.apiBase}
-          token={ownerToken}
-          onAccepted={accept}
-          onClose={closeDialog}
-        />
-      )}
-      {ownerToken && dialog?.kind === 'delete' && (
-        <DeleteEventDialog
-          event={target}
-          tripId={view.trip.id}
-          apiBase={config.apiBase}
-          token={ownerToken}
-          onAccepted={acceptOne}
-          onClose={closeDialog}
-        />
-      )}
+      {ownerToken && dialogs.dialogs.map((dialog) => renderDialog(dialog, ownerToken))}
     </div>
   )
 }
@@ -363,6 +509,8 @@ export default function App() {
   const [error, setError] = useState<string | null>(null)
   // Said when a trip comes back in place of its load error after Re-publish.
   const [announcement, setAnnouncement] = useState('')
+  // Why a delete sent from the load error failed, for the trip that comes back.
+  const [failure, setFailure] = useState('')
   const isAtlas = config.mode === 'atlas'
 
   useEffect(() => {
@@ -401,7 +549,7 @@ export default function App() {
 
   if (error) {
     const tripId = tripIdFromPath(config.tripPath)
-    const failure = (
+    const loadFailure = (
       <>
         <p className="kicker">Wandering OS</p>
         <p>{error}</p>
@@ -409,13 +557,14 @@ export default function App() {
     )
     // A trip page offers owner mode here: after Unpublish this is the trip's own page.
     if (tripId !== null) {
-      const reload = async () => {
+      const reload = async (): Promise<ShowTrip> => {
         const { data, live } = await loadTrip(`${import.meta.env.BASE_URL}${config.tripPath}`)
-        return () => {
+        return (failed) => {
           document.title = `${data.trip.name} — Wandering OS`
           setError(null)
           setLoaded({ data, live })
           setAnnouncement(`${data.trip.name} is published again.`)
+          setFailure(failed ?? '')
         }
       }
       return (
@@ -431,14 +580,14 @@ export default function App() {
               </p>
             }
           >
-            {failure}
+            {loadFailure}
           </TripLoadError>
         </>
       )
     }
     return (
       <div className="load-state" role="alert">
-        {failure}
+        {loadFailure}
         <p className="load-hint">
           Try <a href="?trip=fixtures/sf-archived">the archived fixture</a> or{' '}
           <a href="?trip=fixtures/sf-live">the live fixture</a>.
@@ -457,7 +606,13 @@ export default function App() {
   return (
     <>
       {announcement !== '' ? announcer : null}
-      <Viewer key={config.tripPath} initial={loaded.data} initialLive={loaded.live} config={config} />
+      <Viewer
+        key={config.tripPath}
+        initial={loaded.data}
+        initialLive={loaded.live}
+        config={config}
+        initialStatus={failure}
+      />
     </>
   )
 }

@@ -9,7 +9,7 @@ import {
   type TripVisibilityState,
   type WithheldReason,
 } from '@wos/shared'
-import { atlasSchema, type PublishedAsset } from '../src/schema.js'
+import { atlasSchema, type AtlasTrip, type PublishedAsset } from '../src/schema.js'
 import {
   createArchiveStraySource,
   createArchiveTripLister,
@@ -18,6 +18,7 @@ import {
   createGraphTripLister,
   strayEventsFromEnvelopes,
   type ArchiveReader,
+  type StrayEvent,
 } from '../src/source.js'
 import {
   ATLAS_ASSET_DIR,
@@ -25,6 +26,7 @@ import {
   ATLAS_KEY,
   publishAtlasStrays,
   rebuildAtlas,
+  upsertAtlasTrip,
   type AtlasStrayPorts,
 } from '../src/atlas.js'
 import { TRIPS_INDEX_CACHE, TRIPS_INDEX_KEY } from '../src/tripsIndex.js'
@@ -453,6 +455,92 @@ describe('publishAtlasStrays (PRD §9.7)', () => {
     const second = await publishAtlasStrays(ports)
     expect(second.changed).toBe(false)
     expect(ports.writer.puts.filter((p) => p.key === ATLAS_KEY)).toHaveLength(1)
+  })
+
+  describe("the bot's reply to a stray question", () => {
+    const question = strayNote(1, { text: '@bot where am I?' })
+    const replyTo = (id: string) =>
+      makeEnvelope({
+        eventId: eid(2), type: 'bot_reply', tripId: null, text: 'On the pier.', createdAt: at(70), meta: { replyTo: id },
+      })
+    const publishedStrays = async (ports: ReturnType<typeof strayPorts>) => {
+      await publishAtlasStrays(ports)
+      return atlasSchema.parse(ports.writer.files.get(ATLAS_KEY)).strays
+    }
+
+    it('names the question, and no other stray has the key', async () => {
+      const strays = await publishedStrays(strayPorts([question, replyTo(eid(1)), strayNote(3)]))
+      expect(strays.map((stray) => [stray.eventId, stray.replyTo])).toEqual([
+        [eid(1), undefined],
+        [eid(2), eid(1)],
+        [eid(3), undefined],
+      ])
+      expect(strays.map((stray) => 'replyTo' in stray)).toEqual([false, true, false])
+    })
+
+    it('names it by the id the atlas lists, in whichever case the reply wrote it', async () => {
+      const id = '7C1FACAC-6669-8141-8C85-F63BE14B15BB'
+      const strays = await publishedStrays(strayPorts([{ ...question, eventId: id }, replyTo(id.toLowerCase())]))
+      expect(strays[1]!.replyTo).toBe(id)
+    })
+
+    it.each<[string, Envelope[]]>([
+      ['a trip', [{ ...question, tripId: 'test-trip-1' }]],
+      ['a trip that is held', [
+        makeEnvelope({ eventId: eid(5), type: 'trip_start', tripId: 'test-held', text: 'L', createdAt: at(0), meta: { publishWhileLive: false } }),
+        { ...question, tripId: 'test-held' },
+      ]],
+      ['a type that is not published', [{ ...question, type: 'llm_exchange' }]],
+      ['no source', []],
+    ])('does not name a question of %s', async (_where, envelopes) => {
+      const ports = strayPorts([...envelopes, replyTo(eid(1)), strayNote(3)])
+      const strays = await publishedStrays(ports)
+      expect(strays.map((stray) => stray.eventId)).toEqual([eid(2), eid(3)])
+      expect(strays[0]).not.toHaveProperty('replyTo')
+      expect(JSON.stringify(ports.writer.files.get(ATLAS_KEY))).not.toContain(eid(1))
+    })
+
+    it('leaves with a deleted question, and does not name one that only the source knows is gone', async () => {
+      const revisions = createMemoryRevisionStore()
+      const ports = strayPorts([question, replyTo(eid(1))], { loadRevisions: (tripId) => revisions.list(tripId) })
+      expect(await publishedStrays(ports)).toHaveLength(2)
+      await revisions.record(
+        makeEnvelope({ eventId: eid(802), type: 'event_delete', tripId: null, createdAt: at(900), meta: { targetEventId: eid(1) } }),
+      )
+      expect(await publishedStrays(ports)).toEqual([])
+
+      // the graph has dropped the question, and the ledger has no delete of it
+      const reply: StrayEvent = {
+        id: eid(2), type: 'bot_reply', t: at(70), seq: null, text: 'On the pier.', lat: null, lon: null, s3Key: null, replyTo: eid(1),
+      }
+      const strays = await publishedStrays(strayPorts([], { strays: { loadStrays: async () => [reply] } }))
+      expect(strays).toHaveLength(1)
+      expect(strays[0]).not.toHaveProperty('replyTo')
+    })
+
+    it('is the only stray that names one, whatever the source gives the others', async () => {
+      const [asked, answer] = strayEventsFromEnvelopes([question, replyTo(eid(1))])
+      const note: StrayEvent = { ...asked!, id: eid(3), replyTo: eid(1) }
+      const strays = await publishedStrays(
+        strayPorts([], { strays: { loadStrays: async () => [asked!, answer!, note] } }),
+      )
+      expect(strays.filter((stray) => stray.replyTo !== undefined).map((stray) => stray.eventId)).toEqual([eid(2)])
+    })
+
+    it('keeps the name through a publish of a trip, and a second run writes nothing', async () => {
+      const ports = strayPorts([question, replyTo(eid(1))])
+      const strays = await publishedStrays(ports)
+      expect((await publishAtlasStrays(ports)).changed).toBe(false)
+
+      const trip: AtlasTrip = {
+        id: 'test-trip-1', name: 'A · Jul 2026', status: 'live', startedAt: at(0), endedAt: null,
+        bbox: null, route: null, counts: { events: 1, photos: 0 },
+      }
+      const { atlas } = upsertAtlasTrip(ports.writer.files.get(ATLAS_KEY), trip.id, trip, at(1000))
+      expect(atlas.strays).toEqual(strays)
+      expect(atlas.strays[1]!.replyTo).toBe(eid(1))
+      expect(upsertAtlasTrip(atlas, trip.id, trip, at(2000)).changed).toBe(false)
+    })
   })
 })
 
