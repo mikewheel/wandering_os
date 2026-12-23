@@ -53,17 +53,26 @@ curl -sS https://api.travel.michaelwheeler.ai/v1/produce \
   -F 'attachment=@pier.jpg;type=image/jpeg'
 ```
 
-For each event the handler:
+The handler rejects a file part over 4 MB with `413`, which keeps the request under API Gateway's and Lambda's payload limits. The rest takes four steps, and a [batch](#batches) finishes each one for all of its events before it begins the next:
 
-1. parses the body and rejects a file part over 4 MB with `413`, which keeps the request under API Gateway's and Lambda's payload limits
-2. converts it to the [canonical envelope](../shared/README.md#the-canonical-envelope) with `normalizeEnvelope`, which also accepts the v0.1.0 app's shape
-3. stamps `seq` (a ULID) and `receivedAt`
-4. stores the [attachment](#attachments) at `assets/<eventId>/attachment.<ext>` and records `s3Key`, `mime` and `bytes` in `meta`
-5. inserts the ledger row `EV#<eventId>` with status `received`, only if it is absent
-6. updates the trip's ledger row for `trip_start`, `trip_end`, `trip_summary` and [`trip_delete`](#deleting-a-trip). A repeated `trip_start` changes nothing that is already set. A `trip_start` with `meta.publishWhileLive: false` also stores that flag, which holds the trip's page until `trip_end` stores `endedAt` (PRD §9.3)
-7. produces to `wos.events.v1`, keyed by trip id, and marks the row `produced`
+1. **Check.** Converts the event to the [canonical envelope](../shared/README.md#the-canonical-envelope) with `normalizeEnvelope`, which also accepts the v0.1.0 app's shape, and checks an [edit or delete](#editing-and-deleting-an-event) against its target and an [attachment](#attachments) against its limits. Everything that can refuse an event is here.
+2. **Attach.** Stores the file at `assets/<eventId>/attachment.<ext>` and records `s3Key`, `mime` and `bytes` in `meta`.
+3. **Store.** Stamps `seq` (a ULID) and `receivedAt`, and inserts the ledger row `EV#<eventId>` with status `received`, only if it is absent. Then it updates the trip's ledger row for `trip_start`, `trip_end`, `trip_summary` and [`trip_delete`](#deleting-a-trip). A repeated `trip_start` changes nothing that is already set. A `trip_start` with `meta.publishWhileLive: false` also stores that flag, which holds the trip's page until `trip_end` stores `endedAt` (PRD §9.3).
+4. **Send.** Produces to `wos.events.v1`, keyed by trip id, and marks the row `produced`.
 
-Each record produced in step 7 carries the API Gateway request id in the `wos-request-id` header, which API Gateway also returns to the app in the `apigw-requestid` response header. The handler logs a `request` line with every event id of the request before step 2, then one `accepted` line per event, or `rejected` with the status and the message the app shows. Every line carries `requestId`. [OBSERVABILITY.md](../../docs/OBSERVABILITY.md#following-one-event) lists the fields.
+Each record carries the API Gateway request id in the `wos-request-id` header, which API Gateway also returns to the app in the `apigw-requestid` response header. The handler logs a `request` line with every event id of the request before the first step, then one `accepted` line per event, or `rejected` with the status and the message the app shows. Every line carries `requestId`. [OBSERVABILITY.md](../../docs/OBSERVABILITY.md#following-one-event) lists the fields.
+
+### Batches
+
+The events of an `events` array are accepted or refused together. The answer to a refused batch is the status and message of the first event that fails its checks, and it does not say which event that is. The app sends the events of a refused batch again one at a time to find it.
+
+| Answer | What the batch leaves behind |
+|---|---|
+| `400`, `409`, `413`, `415` | Nothing: no ledger row, no moved file, no Kafka record. When an uploaded file disappears between its check and its move, the `409` can come after other files of the batch have moved, and the next attempt finds them at their permanent keys |
+| `500` | Possibly moved files and ledger rows with status `received`. Sending the batch again completes them |
+
+- An event may build on one ahead of it in the array. An edit or delete finds its target there, a new time is checked against a `trip_start` or `trip_end` there, and a v0.1.0 event joins the trip that a `trip_start` there made active.
+- The events share one `receivedAt`, and their `seq` values follow the order of the array.
 
 ### Retries and duplicates
 
@@ -135,7 +144,6 @@ Before the event goes to Kafka, the handler sets the tombstone `deletedAt` on th
 - Events of the trip that arrive later are accepted and archived, and every consumer ignores them. A late `trip_start` leaves the trip inactive. The app stops sending a trip's events once [`GET /v1/trips/{tripId}`](#listing-trips) answers `410`.
 - `POST /v1/trips/{tripId}/publish` answers `410` from then on.
 - The page comes down when the live-publisher receives the `trip_delete`, which the graph-writer forwards before it touches the graph, so also while the graph is unreachable. The graph-writer then removes the trip from the graph. If the graph stays unreachable through its retries, the `trip_delete` goes to the dead-letter queue, and a replay that covers it once the graph is back removes the trip ([GETTING_STARTED.md](../../docs/GETTING_STARTED.md) §18.5).
-- A batch that answers `400` is refused whole, but the items before the refused one have already been through steps 2 to 6, so a `trip_delete` among them has set its trip's tombstone without reaching Kafka. Send the batch's events again one at a time, as the app does.
 - The archive and the uploaded originals keep the trip, and no route undoes the delete.
 
 ### Attachments
@@ -156,9 +164,11 @@ curl -sS https://api.travel.michaelwheeler.ai/v1/produce \
 For a reference the handler:
 
 1. checks that `uploadKey` is the key `/v1/uploads` gives for this `eventId`, before any call to S3
-2. uses the file at the permanent key when one is already there, and deletes any copy still at `uploadKey`
+2. looks for a file at the permanent key, and uses it when there is one
 3. otherwise reads the size and type of the uploaded object and checks them against the [accepted list](#upload-links)
-4. copies the object to the permanent key and deletes the uploaded copy
+4. copies the object to the permanent key, unless step 2 found one, and deletes the uploaded copy
+
+Steps 1 to 3 are part of the check, so step 4 runs only when every event of the request is accepted.
 
 | Response | When |
 |---|---|
@@ -168,7 +178,7 @@ For a reference the handler:
 
 - **Retries.** A request repeated after the copy, or one that overlaps an earlier request for the same event that copies first, finds the file at the permanent key, deletes any uploaded copy still under `uploads/`, and continues, so it leaves the bucket as the first request would have. A file at the permanent key stays as it is, so a link that is still valid cannot replace an attachment.
 - **Leftovers.** Anything that stays under `uploads/`, such as an upload no event claims or a copy whose delete failed, expires after 7 days.
-- **Batches.** An item of an `events` array may carry `attachment.uploadKey`. The copies run one after another inside the request, which API Gateway ends after 30 seconds, so keep large files to a few per batch. A missing file refuses the whole batch like any invalid item.
+- **Batches.** An item of an `events` array may carry `attachment.uploadKey`. The copies run one after another inside the request, which API Gateway ends after 30 seconds, so keep large files to a few per batch.
 - **Stored events.** `attachment` is read from the canonical envelope only and is left out of the ledger, Kafka and the archive.
 
 Attachments should have GPS and device metadata removed before upload. The MCP server hands out links to the stored image, and the API stores it unchanged.

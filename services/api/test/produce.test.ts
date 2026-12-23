@@ -819,6 +819,25 @@ describe('batch mode (`events` part, PRD §3.1/§5.4)', () => {
     text: null,
     meta: { lat: 37.7 + n / 1000, lon: -122.4 },
   })
+  const batch = (items: unknown[]) =>
+    multipartBody(boundary, [{ name: 'events', data: JSON.stringify(items) }])
+  const missing = () => new NotFound({ message: 'UnknownError', $metadata: { httpStatusCode: 404 } })
+  /** The inputs of every command to DynamoDB that is not a read. */
+  const ledgerWrites = (): object[] =>
+    ddbMock
+      .calls()
+      .map((call) => call.args[0])
+      .filter((command) => !(command instanceof GetCommand))
+      .map((command) => command.input)
+  /** The same for DynamoDB and S3 together. */
+  const writes = (): object[] => [
+    ...ledgerWrites(),
+    ...s3Mock
+      .calls()
+      .map((call) => call.args[0])
+      .filter((command) => !(command instanceof HeadObjectCommand))
+      .map((command) => command.input),
+  ]
 
   it('accepts a batch and reports accepted/duplicates (produced duplicates stay off the bus)', async () => {
     let calls = 0
@@ -955,13 +974,177 @@ describe('batch mode (`events` part, PRD §3.1/§5.4)', () => {
       expect(result.statusCode).toBe(409)
       expect(parseBody(result).code).toBe('upload_missing')
       expect(sent).toHaveLength(0)
-      // the item ahead of it is in the ledger and goes out when the batch is retried
-      const ledgered = ddbMock
-        .commandCalls(PutCommand)
-        .map((call) => call.args[0].input.Item?.pk)
-        .filter((pk) => typeof pk === 'string' && pk.startsWith('EV#'))
-      expect(ledgered).toEqual([`EV#${envelopeN(1).eventId}`])
+      expect(writes()).toEqual([])
     })
+
+    it('leaves the ledger alone when the file of one item vanishes between its check and its move', async () => {
+      s3Mock.on(HeadObjectCommand).rejects(missing())
+      s3Mock
+        .on(HeadObjectCommand, { Bucket: 'wos-assets', Key: staged })
+        .resolves({ ContentLength: 9_000_000, ContentType: 'video/quicktime' })
+      s3Mock.on(CopyObjectCommand).rejects(
+        new NoSuchKey({
+          message: 'The specified key does not exist.',
+          $metadata: { httpStatusCode: 404 },
+        }),
+      )
+      const { deps, sent } = makeDeps()
+      const result = await createProduceHandler(deps)(post(batch([envelopeN(1), videoItem])))
+
+      expect(result.statusCode).toBe(409)
+      expect(parseBody(result).code).toBe('upload_missing')
+      expect(sent).toHaveLength(0)
+      expect(ledgerWrites()).toEqual([])
+    })
+
+    it('attaches the file once when two items carry the same event', async () => {
+      const objects = new Map([[staged, { ContentLength: 9_000_000, ContentType: 'video/quicktime' }]])
+      s3Mock.on(HeadObjectCommand).callsFake(({ Key }: { Key: string }) => {
+        const object = objects.get(Key)
+        if (!object) throw missing()
+        return object
+      })
+      s3Mock.on(CopyObjectCommand).callsFake(({ Key, CopySource }: { Key: string; CopySource: string }) => {
+        const object = objects.get(CopySource.replace('wos-assets/', ''))
+        if (!object) throw new NoSuchKey({ message: 'gone', $metadata: { httpStatusCode: 404 } })
+        objects.set(Key, object)
+        return {}
+      })
+      s3Mock.on(DeleteObjectCommand).callsFake(({ Key }: { Key: string }) => {
+        objects.delete(Key)
+        return {}
+      })
+      const { deps, sent } = makeDeps()
+      const result = await createProduceHandler(deps)(post(batch([videoItem, videoItem])))
+
+      expect(result.statusCode).toBe(202)
+      expect([...objects.keys()]).toEqual([final])
+      expect(sent[0]!.map((env) => env.meta.s3Key)).toEqual([final, final])
+    })
+  })
+
+  describe('one refused event', () => {
+    const TRIP_START = '0197d2a6-cccc-4bbb-8ccc-000000000001'
+    const FIX = '0197d2a6-cccc-4bbb-8ccc-000000000002'
+    const NOTE = '0197d2a6-cccc-4bbb-8ccc-000000000003'
+    const idOf = (n: number) => envelopeN(n).eventId
+    const uploaded = (n: number, ext: string, eventId = idOf(n)) => ({
+      ...envelopeN(n),
+      type: 'video',
+      attachment: { uploadKey: `uploads/${eventId}/attachment.${ext}` },
+    })
+    const revision = (type: 'event_edit' | 'event_delete', targetEventId: string, over: object = {}) => ({
+      ...envelopeN(4),
+      type,
+      meta: { targetEventId, ...over },
+    })
+    const tripDelete = { ...envelopeN(2), type: 'trip_delete', meta: {} }
+
+    beforeEach(() => {
+      const objects: Record<string, { ContentLength: number; ContentType: string }> = {
+        [`uploads/${idOf(3)}/attachment.mov`]: { ContentLength: 9_000_000, ContentType: 'video/quicktime' },
+        [`uploads/${idOf(4)}/attachment.mp4`]: { ContentLength: 300 * 1024 * 1024, ContentType: 'video/mp4' },
+        [`uploads/${idOf(5)}/attachment.mp4`]: { ContentLength: 4_000, ContentType: 'image/gif' },
+        [`uploads/${idOf(6)}/attachment.mp4`]: { ContentLength: 4_000, ContentType: 'video/quicktime' },
+      }
+      s3Mock.on(HeadObjectCommand).callsFake(({ Key }: { Key: string }) => {
+        if (!objects[Key]) throw missing()
+        return objects[Key]
+      })
+      s3Mock.on(CopyObjectCommand).resolves({})
+      s3Mock.on(DeleteObjectCommand).resolves({})
+
+      const rows: Record<string, Record<string, unknown>> = {
+        [`EV#${TRIP_START}`]: { type: 'trip_start', tripId: 'trip-7' },
+        [`EV#${FIX}`]: { type: 'location_stream', tripId: 'trip-7' },
+        [`EV#${NOTE}`]: { type: 'note', tripId: 'trip-7' },
+        'TRIP#trip-7': { startedAt: '2026-07-01T08:00:00.000Z' },
+      }
+      ddbMock
+        .on(GetCommand)
+        .callsFake(({ Key }: { Key: { pk: string } }) => (rows[Key.pk] ? { Item: rows[Key.pk] } : {}))
+    })
+
+    it.each<[string, object, number, string | RegExp]>([
+      ['an invalid envelope', { ...envelopeN(4), createdAt: 'yesterday' }, 400, /^invalid envelope: createdAt/],
+      ['a payload of neither shape', { hello: 'world' }, 400, /^unrecognized event envelope: /],
+      ['the delete of a trip_start', revision('event_delete', TRIP_START), 400, 'a trip_start event cannot be deleted'],
+      [
+        'the move of a stream fix',
+        revision('event_edit', FIX, { place: { lat: 1, lon: 2 } }),
+        400,
+        'a location_stream event cannot be moved',
+      ],
+      [
+        'a new time in the future',
+        revision('event_edit', NOTE, { newCreatedAt: '2026-07-02T10:00:00.000Z' }),
+        400,
+        'meta.newCreatedAt is more than five minutes in the future',
+      ],
+      [
+        'a new time before the trip',
+        revision('event_edit', NOTE, { newCreatedAt: '2026-06-01T00:00:00.000Z' }),
+        400,
+        'meta.newCreatedAt is before the trip, which started at 2026-07-01T08:00:00.000Z',
+      ],
+      [
+        'a trip_delete with a file',
+        { ...tripDelete, eventId: idOf(4), attachment: { uploadKey: `uploads/${idOf(4)}/attachment.mp4` } },
+        400,
+        'trip_delete carries no attachment',
+      ],
+      [
+        "another event's upload key",
+        uploaded(4, 'mov', idOf(3)),
+        400,
+        'attachment.uploadKey does not belong to this event',
+      ],
+      ['a file over the cap', uploaded(4, 'mp4'), 413, /^attachment is 300 MB — the cap is 250 MB/],
+      ['a file of a type outside the list', uploaded(5, 'mp4'), 415, /^content type image\/gif is not accepted/],
+      ['a file whose type does not match its key', uploaded(6, 'mp4'), 415, /does not match/],
+      ['a file that was never uploaded', uploaded(7, 'mp4'), 409, /^attachment upload not found/],
+    ])('%s: nothing of the batch is written or sent', async (_label, refused, status, reason) => {
+      const { deps, sent } = makeDeps()
+      // stored, they would write a row, the tombstone of a trip and a file
+      const before = [envelopeN(1), tripDelete, uploaded(3, 'mov')]
+      const result = await createProduceHandler(deps)(post(batch([...before, refused, envelopeN(8)])))
+
+      expect(result.statusCode).toBe(status)
+      if (typeof reason === 'string') expect(parseBody(result).error).toBe(reason)
+      else expect(parseBody(result).error).toMatch(reason)
+      expect(writes()).toEqual([])
+      expect(sent).toHaveLength(0)
+    })
+
+    it('the answer is that of the first one', async () => {
+      const neverUploaded = uploaded(7, 'mp4')
+      const undeletable = revision('event_delete', TRIP_START)
+      const { deps } = makeDeps()
+      const handler = createProduceHandler(deps)
+      const answers = [
+        await handler(post(batch([neverUploaded, undeletable]))),
+        await handler(post(batch([undeletable, neverUploaded]))),
+      ]
+      expect(answers.map((answer) => answer.statusCode)).toEqual([409, 400])
+    })
+  })
+
+  it('gives the events of a batch one receipt time and seqs in their order', async () => {
+    const fixes = Array.from({ length: 20 }, (_, i) => ({
+      ...envelopeN(0),
+      eventId: `0197d2a6-aaaa-4bbb-8ccc-0000000001${String(i).padStart(2, '0')}`,
+    }))
+    const { deps, sent } = makeDeps()
+    let ticks = 0
+    deps.now = () => new Date(Date.parse('2026-07-02T09:00:00.000Z') + ticks++)
+    await createProduceHandler(deps)(post(batch(fixes)))
+
+    expect(sent[0]!.map((env) => env.eventId)).toEqual(fixes.map((fix) => fix.eventId))
+    const seqs = sent[0]!.map((env) => env.seq!)
+    expect(seqs.every(isSeq)).toBe(true)
+    expect(new Set(seqs).size).toBe(20)
+    expect(seqs).toEqual([...seqs].sort())
+    expect(new Set(sent[0]!.map((env) => env.receivedAt))).toEqual(new Set(['2026-07-02T09:00:00.000Z']))
   })
 })
 

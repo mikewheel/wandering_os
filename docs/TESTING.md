@@ -73,6 +73,11 @@ Kafka can deliver a message more than once, and EventBridge can do the same with
 
 The same suites check that an unparseable record throws, so Lambda retries it and then sends it to the dead-letter queue.
 
+### A refused batch changes nothing
+
+- [api/test/produce.test.ts](../services/api/test/produce.test.ts) puts each reason to refuse an event behind a location fix, a `trip_delete` and an uploaded video, and finds only reads of DynamoDB and S3 and nothing sent to Kafka.
+- [api/test/ledger.int.test.ts](../services/api/test/ledger.int.test.ts) finds the trip, the active-trip pointer and the event rows unchanged after a refused batch that held a `trip_delete`. It also covers the events that build on an earlier one of their batch, such as an edit, a delete or a new time.
+
 ### Late events land in the right place
 
 - [splice.property.int.test.ts](../services/graph-writer/test/splice.property.int.test.ts) inserts events in random order and compares the result with sorted insertion. It also gives events random new times through edits, delivered in random order among the events or after all of them, and compares the result with the trip captured at those times. Each case is then replayed into the kept graph and compared again.
