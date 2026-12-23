@@ -456,12 +456,12 @@ final class TripDeletionTests: XCTestCase {
     /// The app can be stopped after any save, and starts from what it saved.
     func testTheAnswerAndTheRemovalAreSavedTogether() async {
         let trip = endedTrip()
-        let context = store.context
+        let container = store.context.container
         var saves: [(isAccepted: Bool, eventsLeft: Int)] = []
-        let observer = NotificationCenter.default.addObserver(forName: ModelContext.didSave, object: context,
+        let observer = NotificationCenter.default.addObserver(forName: ModelContext.didSave, object: store.context,
                                                               queue: nil) { _ in
             MainActor.assumeIsolated {
-                let saved = (try? ModelContext(context.container).fetch(FetchDescriptor<Event>())) ?? []
+                let saved = (try? ModelContext(container).fetch(FetchDescriptor<Event>())) ?? []
                 saves.append((isAccepted: saved.contains { $0.type == .tripDelete && $0.status == .sent },
                               eventsLeft: saved.filter { $0.type != .tripDelete }.count))
             }
