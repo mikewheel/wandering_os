@@ -82,15 +82,11 @@ const userMessage = (text: string): GetPromptResult => ({
   messages: [{ role: 'user', content: { type: 'text', text } }],
 })
 
-/** Every-nth decimation to ≤ maxPoints, always keeping the last point (turf simplify is the future upgrade). */
+/** At most `maxPoints` (2 or more) of the points, evenly spaced, the first and the last among them. */
 export function decimate<T>(points: T[], maxPoints: number): T[] {
   if (points.length <= maxPoints) return points
-  const step = Math.ceil(points.length / maxPoints)
-  const out: T[] = []
-  for (let i = 0; i < points.length; i += step) out.push(points[i]!)
-  const last = points[points.length - 1]!
-  if (out[out.length - 1] !== last) out.push(last)
-  return out.slice(0, Math.max(maxPoints, 2))
+  const step = (points.length - 1) / (maxPoints - 1)
+  return Array.from({ length: maxPoints }, (_, i) => points[Math.round(i * step)]!)
 }
 
 const idsOf = (nodes: readonly DeletedNode[]): string[] => nodes.map((node) => node.eventId)
@@ -353,8 +349,8 @@ export function createWosMcpServer(deps: WosMcpDeps): McpServer {
     {
       title: 'Trip route',
       description:
-        'The trip track as a GeoJSON LineString Feature, downsampled to at most maxPoints ' +
-        '(every-nth decimation; segments inside privacy zones are elided — gaps are deliberate).',
+        'The trip track as a GeoJSON LineString Feature, evenly thinned to at most maxPoints ' +
+        'with its first and last point (segments inside privacy zones are elided — gaps are deliberate).',
       inputSchema: {
         tripId: z.string(),
         maxPoints: z.number().int().min(2).max(10_000).default(500),

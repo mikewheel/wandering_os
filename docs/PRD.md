@@ -508,7 +508,7 @@ RETURN s.lat, s.lon, s.durationMin ORDER BY s.durationMin DESC;
 |---|---|
 | `list_trips` | – → trips with name, dates, counts, km, status (live!) |
 | `get_trip` | `{tripId}` → metadata + summary + per-label stats + days |
-| `get_route` | `{tripId, maxPoints=500}` → GeoJSON LineString (turf-simplified) |
+| `get_route` | `{tripId, maxPoints=500}` → GeoJSON LineString, evenly thinned to `maxPoints` with its first and last point |
 | `get_timeline` | `{tripId, types?, cursor?, limit=50}` → events with coords, ordered by `t`, `seq` (none sorts last) and `eventId`, and a cursor with these keys for the next page |
 | `get_stays` | `{tripId}` → dwells with duration + nearby event counts |
 | `get_event` | `{eventId}` → full event + 15-min presigned attachment URL |

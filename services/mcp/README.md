@@ -54,7 +54,7 @@ Defined in [src/server.ts](src/server.ts). Each returns JSON.
 |---|---|---|---|
 | `list_trips` | | Name, dates, event count and distance of each trip, and whether it is live | "Is a trip happening now?" |
 | `get_trip` | `tripId` | Distance, event counts by label, totals per day | "How many photos are in this trip?" |
-| `get_route` | `tripId`, `maxPoints` (2–10,000, default 500) | The track as a GeoJSON `LineString` | "Draw the route." |
+| `get_route` | `tripId`, `maxPoints` (2–10,000, default 500) | The track as a GeoJSON `LineString`, evenly thinned to `maxPoints` with its first and last point | "Draw the route." |
 | `get_timeline` | `tripId`, `types?`, `cursor?`, `limit` (1–200, default 50) | Events in capture order, in pages. Following `nextCursor` gives each event once | "What did he capture on the morning of the 4th?" |
 | `get_stays` | `tripId` | Detected stops, longest first | "Where did he stop the longest?" |
 | `get_event` | `eventId` | One event, including a voice note's transcript, with a 15-minute link to its file | "Show me that photo." |
@@ -222,6 +222,7 @@ The suites named `*.int.test.ts` use containers. `ledgerScan` needs Docker for D
 | [server-roles](test/server-roles.test.ts) | Which tools each tier can call |
 | [server-strays](test/server-strays.test.ts) | What each tier gets from `get_event` about an event outside every trip. `tools.int` compares `where_at` and `get_event` with the homepage file the publisher writes |
 | [server-stats](test/server-stats.test.ts) | `graph://stats` at each tier |
+| [decimate](test/decimate.test.ts) | A thinned route keeps its first and last point |
 | [ledgerScan.int](test/ledgerScan.int.test.ts) | The ledger scan finds hidden, held and deleted trips, and deleted events |
 
 [src/scrub.ts](src/scrub.ts) must keep 100% branch coverage.
