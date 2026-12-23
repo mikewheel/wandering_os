@@ -81,21 +81,6 @@ describe.skipIf(!dockerUp && !external)('publisher golden vs a seeded graph (PRD
   })
 
   afterAll(async () => {
-    // test- prefix + teardown (CLAUDE.md graph rule)
-    await h?.graph.transaction(async (run) => {
-      for (const tripId of [TRIP, STAYS_TRIP, MOVED_TRIP, CAPTURED_TRIP, REPLIES_TRIP, PLACES_TRIP]) {
-        await run(
-          `MATCH (t:Trip {tripId:$tripId})
-           OPTIONAL MATCH (t)-[:INCLUDES]->(e:Event)
-           OPTIONAL MATCH (t)-[:COVERS]->(d:Day)
-           DETACH DELETE e, d, t`,
-          { tripId },
-        )
-      }
-      await run(`MATCH (e:Event) WHERE e.eventId IN $ids DETACH DELETE e`, {
-        ids: [101, 102, 103, 104].map(eid),
-      })
-    })
     await h?.stop()
   })
 

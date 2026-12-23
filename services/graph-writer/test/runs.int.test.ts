@@ -33,7 +33,6 @@ describe.skipIf(!dockerUp && !external)('runs of location fixes', () => {
     await ensureGraphRules(h.graph, 'aura')
   })
   afterAll(async () => {
-    if (h) await removeTrip(h.graph, TRIP)
     await h?.stop()
   })
 

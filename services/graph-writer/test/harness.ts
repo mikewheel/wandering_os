@@ -26,7 +26,8 @@ export const dockerUp = (() => {
 
 export interface Harness {
   graph: GraphClient
-  container: StartedNeo4jContainer
+  /** Undefined when WOS_GRAPH_URI names the graph. */
+  container: StartedNeo4jContainer | undefined
   makePorts: () => WriterPorts & { botJobs: Envelope[]; ledger: ReturnType<typeof createMemoryWriterLedger> }
   stop: () => Promise<void>
 }
@@ -34,8 +35,8 @@ export interface Harness {
 /**
  * Integration harness (PRD §6.2 dialect note): a real always-on Cypher engine.
  * Locally + CI this is a Neo4j 5 container; set WOS_GRAPH_URI/USER/PASSWORD to
- * point at an external instance instead (tripId prefix `test-` + teardown
- * still applies).
+ * point at an external instance instead. `stop` then removes the `test-` trips
+ * and the events that were written through `graph`.
  */
 export async function startHarness(): Promise<Harness> {
   let container: StartedNeo4jContainer | undefined
@@ -47,11 +48,26 @@ export async function startHarness(): Promise<Harness> {
     uri = container.getBoltUri()
     password = container.getPassword()
   }
-  const graph = createGraphClient({ mode: 'aura', uri, user, password })
+  const client = createGraphClient({ mode: 'aura', uri, user, password })
+  // a statement that creates a trip or an event names it in `tripId` or `eventId`
+  const trips = new Set<string>()
+  const events = new Set<string>()
+  const graph: GraphClient = {
+    read: (cypher, params) => client.read(cypher, params),
+    transaction: (work) =>
+      client.transaction((run) =>
+        work((cypher, params) => {
+          if (typeof params?.tripId === 'string' && params.tripId.startsWith('test-')) trips.add(params.tripId)
+          if (typeof params?.eventId === 'string') events.add(params.eventId)
+          return run(cypher, params)
+        }),
+      ),
+    close: () => client.close(),
+  }
 
   return {
     graph,
-    container: container!,
+    container,
     makePorts: () => {
       const botJobs: Envelope[] = []
       const ledger = createMemoryWriterLedger()
@@ -66,10 +82,24 @@ export async function startHarness(): Promise<Harness> {
       }
     },
     stop: async () => {
-      await graph.close()
+      if (!container) await remove(client, [...trips], [...events])
+      await client.close()
       await container?.stop()
     },
   }
+}
+
+async function remove(graph: GraphClient, trips: string[], events: string[]): Promise<void> {
+  await graph.transaction(async (run) => {
+    void run(
+      `MATCH (t:Trip) WHERE t.tripId IN $trips
+       OPTIONAL MATCH (t)-[:INCLUDES|COVERS]->(n) DETACH DELETE n, t`,
+      { trips },
+    )
+    // of a trip whose node a test deleted, and of no trip
+    void run(`MATCH (d:Day) WHERE split(d.key, '#')[0] IN $trips DETACH DELETE d`, { trips })
+    void run(`MATCH (e:Event) WHERE e.eventId IN $events DETACH DELETE e`, { events })
+  })
 }
 
 /** What a trigger hands the Lambda for one batch: the envelopes as consecutive records of one partition. */
