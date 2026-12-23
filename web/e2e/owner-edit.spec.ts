@@ -4,6 +4,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { TripData } from '../src/types'
 import { expect, test } from './harness'
+import { NO_EVENT, producedEvent, type Envelope } from './produce'
 
 /**
  * Editing and deleting events from owner mode, against a mocked API and a
@@ -26,12 +27,13 @@ const CARDS = archived.events.length
 
 interface Sent {
   authorization: string | undefined
-  envelope: Record<string, unknown> & { meta: Record<string, unknown> }
+  /** Null for a form that the API finds no event in. */
+  envelope: Envelope | null
 }
 
 /**
  * Answers `POST /v1/produce` with `answer` (a 202 by default) and returns the
- * list of envelopes sent, read from the multipart `event` part.
+ * list of requests. A form the API finds no event in gets its 400.
  */
 async function mockProduce(
   page: Page,
@@ -40,10 +42,9 @@ async function mockProduce(
   const sent: Sent[] = []
   await page.route('**/mock-api/v1/produce', async (route) => {
     const request = route.request()
-    const body = request.postDataBuffer()?.toString('utf8') ?? ''
-    const json = /\r\n\r\n(\{[\s\S]*\})\r\n--/.exec(body)?.[1] ?? '{}'
-    sent.push({ authorization: request.headers()['authorization'], envelope: JSON.parse(json) })
-    const { status, body: reply } = answer()
+    const envelope = await producedEvent(request)
+    sent.push({ authorization: request.headers()['authorization'], envelope })
+    const { status, body: reply } = envelope ? answer() : { status: 400, body: NO_EVENT }
     await route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(reply) })
   })
   return sent
@@ -290,7 +291,7 @@ test.describe('time and place', () => {
     const dialog = page.getByRole('dialog', { name: 'Edit note' })
     const time = dialog.getByLabel('Time', { exact: true })
     await time.fill('2026-06-26T10:30:00')
-    // Chromium holds a time at :00 without its seconds, as the HTML spec writes it.
+    // The field holds a time at :00 without its seconds, as the HTML spec writes it.
     await expect(time).toHaveValue('2026-06-26T10:30')
     await dialog.getByRole('button', { name: 'Save' }).click()
 
