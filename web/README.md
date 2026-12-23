@@ -272,7 +272,7 @@ Each spec runs in Chromium and in WebKit, the engine of Safari and of the iPhone
 Browser test specs import `test` and `expect` from [e2e/harness.ts](e2e/harness.ts). Its `test` fails a test whose page:
 
 - opens a native `alert`, `confirm` or `prompt`
-- sends a request to the production site or its API. The preview serves a production build, whose owner mode sends to the production API unless `?api=` names another base, so a spec that uses owner mode opens the page with `?api=/mock-api` and answers that path with `page.route`.
+- sends a request to the production site or its API. The preview serves a production build, whose owner mode sends to the production API unless `?api=` names another base, so a spec that uses owner mode opens the page with `?api=/mock-api` and answers that path with `page.route`. It reads the event of a `POST /v1/produce` with `producedEvent` from [e2e/produce.ts](e2e/produce.ts), which uses the API's own parser.
 - breaks the [Content-Security-Policy](#content-security-policy). `watchContentSecurityPolicy` records each `securitypolicyviolation` event of a page and each console message that names the policy, which in WebKit covers workers too. In Chromium it also reads each page's DevTools log, where the page's workers write their violations from their first line on.
 
 A request to production also fails before it leaves the browser:

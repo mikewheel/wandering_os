@@ -27,12 +27,13 @@ const CARDS = archived.events.length
 
 interface Sent {
   authorization: string | undefined
-  envelope: Envelope
+  /** Null for a form that the API finds no event in. */
+  envelope: Envelope | null
 }
 
 /**
  * Answers `POST /v1/produce` with `answer` (a 202 by default) and returns the
- * list of envelopes sent. A form the API finds no event in gets its 400.
+ * list of requests. A form the API finds no event in gets its 400.
  */
 async function mockProduce(
   page: Page,
@@ -42,7 +43,7 @@ async function mockProduce(
   await page.route('**/mock-api/v1/produce', async (route) => {
     const request = route.request()
     const envelope = await producedEvent(request)
-    if (envelope) sent.push({ authorization: request.headers()['authorization'], envelope })
+    sent.push({ authorization: request.headers()['authorization'], envelope })
     const { status, body: reply } = envelope ? answer() : { status: 400, body: NO_EVENT }
     await route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(reply) })
   })
@@ -290,7 +291,7 @@ test.describe('time and place', () => {
     const dialog = page.getByRole('dialog', { name: 'Edit note' })
     const time = dialog.getByLabel('Time', { exact: true })
     await time.fill('2026-06-26T10:30:00')
-    // Chromium holds a time at :00 without its seconds, as the HTML spec writes it.
+    // The field holds a time at :00 without its seconds, as the HTML spec writes it.
     await expect(time).toHaveValue('2026-06-26T10:30')
     await dialog.getByRole('button', { name: 'Save' }).click()
 
