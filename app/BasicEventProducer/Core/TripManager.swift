@@ -40,6 +40,8 @@ final class TripManager {
     /// Trips whose deletion is queued on this phone and has no final answer.
     /// `EventStore` sets them from the `trip_delete` events it holds.
     var waitingDeletions: Set<UUID> = []
+    /// Set by the app: runs each time a trip joins `confirmedDeletions`.
+    @ObservationIgnored var onDeleted: (() -> Void)?
 
     @ObservationIgnored private let defaults: UserDefaults
 
@@ -131,6 +133,7 @@ final class TripManager {
     @discardableResult
     func markDeleted(_ tripId: UUID, at date: Date = Date()) -> TripRecord? {
         confirmedDeletions.insert(tripId)
+        defer { onDeleted?() }
         guard activeTrip?.id == tripId else {
             persist()
             return nil

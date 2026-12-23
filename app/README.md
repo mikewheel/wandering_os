@@ -219,7 +219,7 @@ events on the phone, those never sent, and those the server has not confirmed. "
 | --- | --- | --- |
 | Not sent yet, or the server cannot have it: it answered another 4xx, or could not be found or connected to | Marked deleted | Brings the trip back |
 | On its way, or an attempt ended in any other way, such as a timeout or a 5xx answer | Marked deleted | Not possible: the server may have it, and a deleted trip cannot come back. It stays in the Outbox until the server answers |
-| Accepted, a repeat included | Its events are removed with their files and their queued edits and deletions. The mark and the trip's name stay | |
+| Accepted, a repeat included | Its events are removed with their files and their queued edits and deletions, and the replies to its questions leave [the Inbox](#the-inbox). The mark and the trip's name stay | |
 | Refused: 400, 413, 415 or 422 | As it was, and its unsent events are sent again. The row shows the reason | Removes the row. A refused deletion is not sent again, and "Delete trip…" asks again |
 
 - Without a network no attempt is made. The error of a failed attempt leaves open whether the request had left the phone, and the deletion
@@ -259,6 +259,7 @@ A trip is marked deleted when the server reports it deleted, or when its deletio
   else.
 - The Outbox lists the trip's events, with its unsent edits and deletions, in one collapsed "Trip deleted · N" section whose rows read
   "Trip deleted", and the event screen's Send button is off.
+- The replies to the trip's questions leave [the Inbox](#the-inbox) once the server has deleted the trip.
 - A library photo or video from the trip's dates joins the trip and stays on the phone with its other events. The capture screen names the
   trip as deleted, or as being deleted while its deletion waits.
 - A capture stays with the trip that was under way when its screen opened, if that trip is marked deleted by the time the capture is saved
@@ -348,6 +349,25 @@ A larger file is uploaded first and named in the `attachment` member, and the re
 ```json
 {"attachment":{"uploadKey":"uploads/0b6e2f4a-8c1d-4e3f-9a2b-5c6d7e8f9a0b/attachment.mp4"},"createdAt":"2026-07-04T15:40:02.517Z","eventId":"0b6e2f4a-8c1d-4e3f-9a2b-5c6d7e8f9a0b","meta":{"durationSeconds":42.5},"schema":1,"type":"video","tzOffsetMin":-240}
 ```
+
+## The Inbox
+
+[InboxService.swift](BasicEventProducer/Features/Inbox/InboxService.swift) fetches the replies of `@bot` from the consume URL, at the times
+listed under [HTTP calls](#http-calls). New replies count in the tab's badge, and leaving the tab moves them to "Earlier". A reply comes with
+the trip of its question.
+
+| What happens | The reply |
+| --- | --- |
+| The server accepts the deletion of its trip, or reports the trip deleted on another device | Leaves |
+| The server accepts the `event_delete` of its question | Leaves |
+| The deletion of the trip or the question waits in the Outbox, or the server refuses it | Stays |
+| The question is removed from this phone only | Stays |
+| It arrives after the server has deleted its trip or its question | Is left out |
+| You swipe it and tap Delete | Leaves this phone. The archive keeps it |
+
+- The bot can answer a question after its deletion, so the app remembers the last 500 deleted events, in `UserDefaults`.
+- A reply stored before the app kept the trip takes it at launch from the question, if that is still on the phone. One whose question has
+  left the phone stays until you delete it.
 
 ## Privacy zones
 
@@ -455,7 +475,7 @@ runtimes or none.
 | Video preparation and length, voice-note length | `VideoOptimizerTests` (re-encodes a clip it writes with an iPhone's metadata), `VideoLengthTests`, `AudioRecorderTests` |
 | Trips, tabs, live mode | `TripManagerTests`, `TripPauseTests`, `TripLifecycleTests`, `PublishWhileLiveTests`, `OutboxSectioningTests`, `OutboxScreenTests` (deleting an unsent event with a swipe, the count of waiting events), `EventDetailTests`, `InboxReadStateTests`, `BlogURLTests`, `BlogWebViewTests`, `LiveModeTests` |
 | Trips released or deleted on the website | `TripStateTests` (`TripStateClientTests`, `TripStateServiceTests`) |
-| Deleting a trip | `TripDeletionTests`, `TripDeleteConfirmationTests`, `TripDeletionScreenTests` (from the Outbox's menu to the dialog's answer), `RemovedEventScreenTests` (screens left open on events that are removed) |
+| Deleting a trip | `TripDeletionTests`, `TripDeleteConfirmationTests`, `TripDeletionScreenTests` (from the Outbox's menu to the dialog's answer), `RemovedEventScreenTests` (screens left open on events that are removed), `InboxDeletionTests` (replies that leave with their trip or question) |
 | Captures saved after their trip was deleted | `LateCaptureTests`, `LateCaptureScreenTests` (every capture screen) |
 | AI prompts | `ModelChoiceTests`, `ReasoningEffortTests`, `AppSettingsLLMTests` |
 

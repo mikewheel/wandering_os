@@ -1,0 +1,239 @@
+import XCTest
+@testable import BasicEventProducer
+
+/// A reply leaves the Inbox once the server has deleted its trip or its
+/// question. The services are connected as the app connects them.
+@MainActor
+final class InboxDeletionTests: XCTestCase {
+    private var fixture: StoreFixture!
+    private var producer: EventProducer!
+    private var inbox: InboxService!
+    private let file = FileManager.default.temporaryDirectory
+        .appendingPathComponent("inbox-\(UUID().uuidString).json")
+    private var clock = Date(timeIntervalSince1970: 1_000_000)
+    /// The server's answer to each request. Nil is no answer.
+    private var status: Int? = 202
+    /// Runs between a request and its answer.
+    private var beforeAnswer: () -> Void = {}
+
+    private var store: EventStore { fixture.store }
+    private var trips: TripManager { fixture.trips }
+
+    override func setUp() async throws {
+        fixture = try StoreFixture()
+        fixture.settings.produceURLString = "https://example.test/v1/produce"
+        start()
+    }
+
+    override func tearDown() async throws { try? FileManager.default.removeItem(at: file) }
+
+    // MARK: Helpers
+
+    private func start() {
+        producer = EventProducer(settings: fixture.settings, store: store,
+                                 network: { NetworkStatus(isOnline: true, isExpensive: false) },
+                                 transport: { [unowned self] _, _, _ in try answer() },
+                                 now: { [unowned self] in clock })
+        inbox = InboxService(settings: fixture.settings, trips: trips, store: store,
+                             defaults: fixture.defaults, file: file)
+        trips.onDeleted = { [unowned self] in inbox.removeDeleted() }
+        producer.onEventsDeleted = { [unowned self] in inbox.eventsDeleted($0) }
+    }
+
+    /// Ends the running app and starts it again on the same phone.
+    private func relaunch() {
+        fixture = StoreFixture(relaunching: fixture)
+        start()
+    }
+
+    private func answer() throws -> (Data, URLResponse) {
+        beforeAnswer()
+        guard let status else { throw URLError(.timedOut) }
+        return (Data("{}".utf8), HTTPURLResponse.stub(status))
+    }
+
+    private func resend() async {
+        clock += RetryPolicy.maxDelay
+        await producer.resendDue()
+    }
+
+    /// A question that the server has, in the trip under way.
+    private func ask(_ text: String) -> Event { fixture.attempted(.note, text: "@bot \(text)?") }
+
+    /// The bot's answer, as `GET /v1/consume` hands it out.
+    private func reply(to question: Event) -> [String: Any] {
+        ["schema": 1, "eventId": UUID().uuidString.lowercased(), "type": "bot_reply",
+         "createdAt": "2026-12-23T16:00:00.000Z", "tzOffsetMin": -300,
+         "tripId": question.tripId.map { $0.uuidString.lowercased() as Any } ?? NSNull(),
+         "streamSessionId": NSNull(), "text": "Re: \(question.text ?? "")", "meta": ["replyTo": question.wireID]]
+    }
+
+    private func receive(_ replies: [[String: Any]]) throws {
+        inbox.ingest(try JSONSerialization.data(withJSONObject: ["items": replies, "nextCursor": NSNull()]))
+    }
+
+    private var texts: [String?] { inbox.items.map(\.text) }
+
+    /// What `inbox.json` holds.
+    private func storedTexts() throws -> [String?] {
+        try JSONDecoder().decode([InboxItem].self, from: Data(contentsOf: file)).map(\.text)
+    }
+
+    // MARK: The trip is deleted
+
+    func testRepliesLeaveOnceTheServerAcceptsTheirTripsDeletion() async throws {
+        let kyoto = trips.startTrip(named: "Kyoto")
+        let first = ask("Kyoto")
+        trips.startTrip(named: "Osaka")
+        let second = ask("Osaka")
+        trips.endTrip()
+        let third = ask("No trip")
+        try receive([first, second, third].map(reply))
+        let all = ["Re: @bot Kyoto?", "Re: @bot Osaka?", "Re: @bot No trip?"]
+        XCTAssertEqual(texts, all)
+
+        status = 503
+        await producer.deleteTrip(kyoto.id)?.value
+        XCTAssertEqual(texts, all, "the deletion waits")
+        status = nil
+        await resend()
+        XCTAssertEqual(texts, all, "the deletion waits")
+
+        status = 202
+        await resend()
+        XCTAssertEqual(texts, Array(all.dropFirst()))
+        XCTAssertEqual(try storedTexts(), Array(all.dropFirst()))
+    }
+
+    func testRepliesStayWhenTheServerRefusesTheirTripsDeletion() async throws {
+        let kyoto = trips.startTrip(named: "Kyoto")
+        try receive([reply(to: ask("Kyoto"))])
+        trips.endTrip()
+        status = 400
+        await producer.deleteTrip(kyoto.id)?.value
+        XCTAssertEqual(texts, ["Re: @bot Kyoto?"])
+    }
+
+    func testRepliesLeaveWhenTheirTripWasDeletedElsewhere() async throws {
+        let kyoto = trips.startTrip(named: "Kyoto")
+        let question = ask("Kyoto")
+        trips.endTrip()
+        try receive([question, ask("No trip")].map(reply))
+        let server = FakeTripServer()
+        server.answers[kyoto.id] = .success(.deleted)
+        let service = TripStateService(trips: trips, client: server, tracking: NoTracking(), producer: producer,
+                                       defaults: fixture.defaults)
+
+        await service.checkPastTrips([kyoto.id])
+
+        XCTAssertEqual(texts, ["Re: @bot No trip?"])
+        XCTAssertEqual(try storedTexts(), ["Re: @bot No trip?"])
+        XCTAssertTrue(question.isStored, "the trip's events stay on the phone")
+    }
+
+    // MARK: The question is deleted
+
+    func testAReplyLeavesOnceTheServerAcceptsItsQuestionsDeletion() async throws {
+        let questions = [ask("Deleted"), ask("Kept"), ask("Cleared from this phone")]
+        try receive(questions.map(reply))
+        let all = ["Re: @bot Deleted?", "Re: @bot Kept?", "Re: @bot Cleared from this phone?"]
+        store.delete(questions[2])
+        store.deleteEverywhere([questions[0]])
+
+        status = 503
+        await resend()
+        XCTAssertEqual(texts, all, "the deletion waits")
+        status = 400
+        await resend()
+        XCTAssertEqual(texts, all, "the server refused the deletion")
+
+        status = 202
+        await producer.flushPending()
+        XCTAssertEqual(texts, Array(all.dropFirst()))
+        XCTAssertEqual(try storedTexts(), Array(all.dropFirst()))
+    }
+
+    func testADeletionDiscardedOnItsWayStillTakesTheReply() async throws {
+        let question = ask("Deleted")
+        try receive([reply(to: question)])
+        let deletion = try XCTUnwrap(store.deleteEverywhere([question]).first)
+        beforeAnswer = { [store] in store.delete(deletion) }
+        await resend()
+        XCTAssertFalse(deletion.isStored)
+        XCTAssertEqual(texts, [])
+    }
+
+    // MARK: Replies that arrive later
+
+    /// The bot can answer a question after the server has accepted its deletion.
+    func testALateReplyStaysOut() async throws {
+        let kyoto = trips.startTrip(named: "Kyoto")
+        let inTrip = ask("Kyoto")
+        trips.endTrip()
+        let single = ask("Deleted")
+        let late = [inTrip, single].map(reply)
+        await producer.deleteTrip(kyoto.id)?.value
+        store.deleteEverywhere([single])
+        await resend()
+
+        try receive(late)
+        XCTAssertEqual(texts, [])
+        relaunch()
+        try receive(late + [reply(to: ask("Kept"))])
+        XCTAssertEqual(texts, ["Re: @bot Kept?"])
+        XCTAssertEqual(inbox.unreadCount, 1)
+    }
+
+    // MARK: Replies stored without their trip
+
+    /// `inbox.json` as the app wrote it before replies kept their trip.
+    private func storeReplies(to questions: [String]) throws {
+        let items = questions.map { id in
+            """
+            {"createdAt":"2026-12-23T16:00:00.000Z","text":"To \(id)","meta":{"replyTo":"\(id)"},"readAt":819735744.201943,\
+            "receivedAt":819735739.043191,"eventId":"\(UUID().uuidString.lowercased())","type":"bot_reply"}
+            """
+        }
+        try Data("[\(items.joined(separator: ","))]".utf8).write(to: file)
+    }
+
+    func testAReplyStoredWithoutItsTripTakesItFromTheQuestion() async throws {
+        let kyoto = trips.startTrip(named: "Kyoto")
+        let question = ask("Kyoto")
+        trips.endTrip()
+        let known = question.wireID
+        let gone = UUID().uuidString.lowercased()   // a question that has left the phone
+        try storeReplies(to: [known, gone])
+
+        relaunch()
+        XCTAssertEqual(texts, ["To \(known)", "To \(gone)"])
+        XCTAssertEqual(inbox.items.map(\.tripId), [kyoto.id, nil])
+        XCTAssertEqual(inbox.unreadCount, 0)
+
+        // The trip is stored with the reply, so the question may leave the phone before the trip does.
+        store.delete(try XCTUnwrap(store.event(withId: XCTUnwrap(UUID(uuidString: known)))))
+        relaunch()
+        await producer.deleteTrip(kyoto.id)?.value
+        XCTAssertEqual(texts, ["To \(gone)"], "nothing on the phone names its trip")
+    }
+
+    /// The trip was deleted before the app knew the trips of its replies, or
+    /// the app ended before it had removed them.
+    func testRepliesAboutADeletedTripLeaveAtLaunch() throws {
+        let kyoto = trips.startTrip(named: "Kyoto")
+        let question = ask("Kyoto")
+        try storeReplies(to: [question.wireID])
+        trips.markDeleted(kyoto.id)
+
+        relaunch()
+        XCTAssertEqual(texts, [])
+        XCTAssertEqual(try storedTexts(), [])
+    }
+}
+
+private final class NoTracking: TripTracking {
+    let isStreaming = false
+    let isHoldingPosition = false
+    func start() {}
+    func stop() -> Task<Void, Never>? { nil }
+}

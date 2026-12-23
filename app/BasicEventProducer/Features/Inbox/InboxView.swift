@@ -173,8 +173,7 @@ struct InboxView: View {
 
     /// The local outbox event a bot_reply answers, when we still have it.
     private func sourceEvent(for item: InboxItem) -> Event? {
-        guard let replyTo = item.replyTo, let uuid = UUID(uuidString: replyTo) else { return nil }
-        return store.event(withId: uuid)
+        item.questionID.flatMap(store.event(withId:))
     }
 
     private func timestamp(for item: InboxItem) -> String {

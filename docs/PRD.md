@@ -226,15 +226,17 @@ Client `eventId` = UUIDv4 (dedupe only). The produce λ stores it, `meta.targetE
    one collapsed **"Trip deleted · N"** section whose rows read "Trip
    deleted"; none of them is sent, an edit to one changes the phone only,
    and "Clear sent" removes them all, sent or not, behind one confirm that
-   offers no "Delete everywhere".
+   offers no "Delete everywhere". The replies to its questions leave the
+   Inbox (§4.5).
 9. **Deleting a trip** (§3.2): the Outbox offers "Delete trip…" in the
    section menu of a trip that has ended; the menu of the trip under way says
    to end it first. The question names the trip and counts its events on the
    phone, those never sent, and those the server has not confirmed.
    Confirming queues one `trip_delete`, which goes out ahead of everything
    else that waits, and marks the trip deleted as in item 8. The trip's
-   events leave the phone, files included, once the server accepts the
-   `trip_delete`; one saved into the trip after the confirmation stays. A
+   events leave the phone, files included, and the replies to its questions
+   leave the Inbox, once the server accepts the `trip_delete`; an event saved
+   into the trip after the confirmation stays. A
    refusal brings the trip back as it was, and so does discarding the
    `trip_delete` while the server cannot have it. After an attempt that may
    have arrived it cannot be discarded, because a deleted trip has no undo.
@@ -283,6 +285,8 @@ Replace the fixed 2 s timer — at 2 s the cellular radio never sleeps, and radi
 Poll `GET /v1/consume?cursor=<ulid>` on foreground, after each successful send, and every 2 min while a trip is active. Render `bot_reply` as chat-style cards (question excerpt above reply); tap opens the source event; unread badge; persist cursor.
 
 Per-item read state: every inbox item carries a nullable `readAt` (optional on decode, so pre-`readAt` `inbox.json` archives keep loading). Items sit in a **New** section and stay there while the tab is open — nothing vanishes mid-read; leaving the tab (switching tabs or fully backgrounding the app — transient interruptions like Control Center or a call banner don't count) stamps everything visible as read, and on the next visit those render in a collapsed **Earlier** section (newest first, expansion per-visit). The unread badge is the count of `readAt == nil` items (the legacy single counter migrates once, preserving the badge count). Swipe actions: **Archive** stamps an item read immediately (drops to Earlier); **Delete** removes it from the phone only — bot replies remain archived server-side.
+
+**Deleted trips and questions:** a reply leaves the Inbox once the server has accepted the deletion of its trip or of its question (§3.2), and once the app learns from a `410` that the trip was deleted on another device (§4.7). While the deletion waits in the Outbox, or after a refusal, it stays. The app stores the `tripId` each reply carries and remembers the last 500 deleted events, so a reply that arrives after the deletion is left out.
 
 ### 4.6 Privacy zones (home **and lodging**)
 Model: `{id, name, center{lat,lon}, radiusM (default 400), kind: home|lodging, polygon?, maskTo?}`, where `polygon` is a `[lon,lat]` ring that replaces the circle and `maskTo` `{lat, lon, name?}` is a public decoy point. Zones are **permanent scrub filters** — a hotel stays sensitive after checkout (the fixes walking to it on night one exist even though capture was suppressed during the stay).

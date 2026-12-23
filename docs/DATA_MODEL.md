@@ -320,6 +320,7 @@ Captures stay editable, in the app and on the trip page in owner mode. Edits and
 3. The live-publisher rebuilds the page at once from the graph and those rows. A deleted photo, voice note or video also leaves the blog bucket and the CloudFront cache. The deleted note is the question to `@bot` from 10:14, so its reply leaves the page with it.
 4. The graph-writer changes the caption on the photo's node. It moves the node to 10:09:30 local time and gives it the new coordinates: the photo becomes `:Geo`, joins the route at its new time, and stops borrowing its place through `AT`, so its entry in `data.json` loses `coordsFrom`. It removes the note's reply, then the note, each time linking the neighbours to each other. A reply that reaches it after the delete is not written.
 5. The archiver stores the three events. The original note, its reply and the photo stay in the private archive, and a replay ends with the same result.
+6. The phone that sent the delete takes the reply out of its Inbox once the API has accepted it.
 
 Deleting the fix from 12:50 removes the lunch stay as well, because Flink computed the stay from that fix. The graph-writer writes the fix's capture time to its ledger row as `fixT`, taken from the fix's `EV#` row, which keeps the time and whether the event came with coordinates as captured. A stay arriving later, from a running Flink job or a replay, is dropped when it encloses that time, and the publishers and the MCP server apply the same check. Moving an event leaves the stays as Flink computed them.
 
@@ -337,7 +338,7 @@ One event removes a trip and everything in it. The app and the website's owner m
 3. The live-publisher takes the page down without waiting for its debounce, removes the trip from `trips/index.json` and `atlas/data.json`, and clears `/trips/9c2f4a71-…/*` from CloudFront. It reads only the tombstone, so this also happens while the graph is unreachable; in that case the trip leaves the graph when a replay sends the event again.
 4. The archiver stores the event. The archive keeps the trip's events, and the assets bucket keeps its photos, voice notes and videos. A replay writes `deletedAt` again from the archived `trip_delete` and sends none of the trip's other events, so the trip stays deleted.
 
-The phone that sent the `trip_delete` removes its own copies of the trip's events once the API has accepted it. A phone that did not send it learns of the deletion when `GET /v1/trips/{tripId}` answers `410`: it stops recording the trip, keeps the trip's unsent events and sends none of them. An event that it sends before then goes to the archive and is ignored everywhere else.
+The phone that sent the `trip_delete` removes its own copies of the trip's events once the API has accepted it. A phone that did not send it learns of the deletion when `GET /v1/trips/{tripId}` answers `410`: it stops recording the trip, keeps the trip's unsent events and sends none of them. An event that it sends before then goes to the archive and is ignored everywhere else. On both phones the replies to the trip's questions leave the Inbox.
 
 ## Reference
 

@@ -212,6 +212,9 @@ restore, and sends none of its events
 | Deleted the trip | Only events saved into the trip afterwards. Its other copies went when the server accepted the `trip_delete`, and those it had never sent reached no archive, so they are lost |
 | Learned of the deletion from `GET /v1/trips/<id>` | The events it had, listed under "Trip deleted" in its Outbox. If the trip was under way, the phone ended it without sending `trip_end`, so the restored trip has no end |
 
+On both phones the bot's replies to the trip's questions have left the Inbox,
+and they do not come back there.
+
 The page comes down when the live-publisher receives the `trip_delete` from
 `wos.graphed.v1`. The graph-writer forwards it before it writes its batch,
 after writing the tombstone to the ledger again, and the takedown reads only

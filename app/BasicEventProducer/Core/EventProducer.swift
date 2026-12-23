@@ -58,6 +58,10 @@ final class EventProducer {
     /// (PRD §4.5), catching bot replies without waiting for the timer.
     @ObservationIgnored var onDelivered: (() -> Void)?
 
+    /// Fired with the ids of the events whose `event_delete` the server has
+    /// accepted. The replies to them leave the Inbox.
+    @ObservationIgnored var onEventsDeleted: (([UUID]) -> Void)?
+
     /// Set by the app: asks iOS for time to finish a send that no screen waits
     /// for, in case the user leaves the app first.
     @ObservationIgnored var keepAwake: ((_ name: String, _ work: Task<Void, Never>) -> Void)?
@@ -615,6 +619,8 @@ final class EventProducer {
         // The deletion of a trip travels alone.
         let tripDeletion = events.first { $0.type == .tripDelete }
         let wasUnsent = tripDeletion?.tripDeletionState == .unsent
+        // Read now, since the owner can discard a deletion while it is on its way.
+        let deletedIDs = events.compactMap(\.deletedEventID)
         for event in events {
             event.status = .sending
             event.lastAttemptAt = now()
@@ -667,6 +673,8 @@ final class EventProducer {
         }
         if outcome == .delivered {
             if let tripDeletion { store.removeTrip(deletedBy: tripDeletion) }
+            // Before the save: if the app stops in between, the deletion goes out and is reported again.
+            if !deletedIDs.isEmpty { onEventsDeleted?(deletedIDs) }
             markSent(remaining, remoteID: remoteID)
         } else {
             registerFailure(remaining, message: message, isRejected: outcome == .rejected)

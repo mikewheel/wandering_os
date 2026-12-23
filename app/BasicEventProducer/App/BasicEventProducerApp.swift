@@ -47,7 +47,9 @@ struct BasicEventProducerApp: App {
             Task { await producer?.resendDue() }
             Task { await zones?.sync() }
         }
-        let inbox = InboxService(settings: settings, trips: trips)
+        let inbox = InboxService(settings: settings, trips: trips, store: store)
+        trips.onDeleted = { [weak inbox] in inbox?.removeDeleted() }
+        producer.onEventsDeleted = { [weak inbox] in inbox?.eventsDeleted($0) }
         producer.onDelivered = { [weak inbox] in
             inbox?.pollSoon()
         }
