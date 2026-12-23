@@ -78,7 +78,7 @@ In the console, the saved Logs Insights query `WosTrace` runs the same search ov
 | `archiver` | `archived` per record | Record fields, `key` |
 | `graph-writer` | `trip_delete forwarded` per `trip_delete`, before the batch is written; `processed` per record | Record fields; `outcome` on `processed`, and `runSize`, the number of fixes stored in the same transaction, when there are several |
 | `responder` | `job processed` per job | Record fields, `outcome`, `replyEventId` |
-| `archiver`, `graph-writer`, `responder` | `record failed`, before the handler rethrows | Record fields, `err` |
+| `archiver`, `graph-writer`, `responder` | `record failed`, before the handler rethrows | Record fields, `err`. [Location fixes stored together](../services/graph-writer/README.md#runs-of-location-fixes) also fail together: the line names the first of them, any of them can be the cause, and the graph can already hold them |
 
 The record fields come from `recordFields` in [services/shared](../services/shared/README.md#logging):
 
