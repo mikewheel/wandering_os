@@ -151,6 +151,7 @@ Open work in priority order: sections first, then items within each section. Eac
 
 ## Done recently
 
+- 2026-12-23 · After an edit whose answer was lost, the page of an ended trip and the homepage load their file again and drop the failure once it has the edit. Before, the line stayed until a reload
 - 2026-12-23 · Owner mode: a live page keeps the keyboard focus when it takes the focused button away, an insert whose answer was lost drops its failure once the page shows the note, and Re-publish in the gear loads an ended trip's page again
 - 2026-12-23 · Homepage: the list of hidden and held trips drops a trip that was already deleted and gives names room on a narrow phone, and a late picture in a popup leaves the map where the reader dragged it
 - 2026-12-23 · `data.json` names the question of a bot's reply only when the page lists it
