@@ -1,0 +1,534 @@
+import { describe, expect, it } from 'vitest'
+import type { Envelope } from '@wos/shared'
+import {
+  ATLAS_KEY,
+  TripNotFoundError,
+  atlasSchema,
+  createArchiveStraySource,
+  createArchiveTripSource,
+  createFallbackStraySource,
+  createFallbackTripSource,
+  dataJsonSchema,
+  liveJsonSchema,
+  type ArchiveReader,
+} from '@wos/publisher'
+import { FLUSH_PENDING_EVENT, createLivePublisherHandler } from '../src/live.js'
+import { ATLAS_MARKER } from '../src/markers.js'
+import { at, eid, esmEvent, fakeWorld, makeEnvelope } from './helpers.js'
+
+/**
+ * The graph does not answer for a while, so pages are built from the archive.
+ * The archive can lack the newest captures, because the archiver stores a
+ * batch one event at a time. Such a page is on the site and stays pending
+ * until a tick has built it from the graph.
+ */
+
+const TRIP = 'test-live-outage-1'
+
+const seed = (): Envelope[] => [
+  makeEnvelope({ eventId: eid(1), type: 'trip_start', tripId: TRIP, text: 'Outage', createdAt: at(0) }),
+  makeEnvelope({ eventId: eid(2), type: 'note', tripId: TRIP, text: 'first', createdAt: at(30) }),
+]
+const note = (n: number): Envelope =>
+  makeEnvelope({ eventId: eid(n), type: 'note', tripId: TRIP, text: `note ${n}`, createdAt: at(n * 30) })
+const strayNote = (n: number): Envelope =>
+  makeEnvelope({ eventId: eid(100 + n), type: 'note', tripId: null, text: `stray ${n}`, createdAt: at(n * 30) })
+const batchOf = (...events: unknown[]) => esmEvent(events.map((value) => ({ value })))
+
+type Options = Parameters<typeof fakeWorld>[0] & {
+  /** events in the store that the archiver has not stored yet */
+  unarchived?: Envelope[]
+}
+
+/** A world whose graph is silent at first. Its store is what the graph holds. */
+function outageWorld({ unarchived = [], ...options }: Options = {}) {
+  const world = fakeWorld(options)
+  const graph = { silent: true, isNew: false }
+  const missing = new Set(unarchived.map((env) => env.eventId))
+  /** when the archive was read, one entry for each build from it */
+  const archiveReads: number[] = []
+  let duringRead: (() => Promise<void>) | undefined
+
+  const keyOf = (env: Envelope) => `events/${env.eventId}/event.json`
+  const reader: ArchiveReader = {
+    async *listEventKeys() {
+      archiveReads.push(world.clock.now)
+      const keys = world.store.filter((env) => !missing.has(env.eventId)).map(keyOf)
+      const meanwhile = duringRead
+      duringRead = undefined
+      await meanwhile?.()
+      yield* keys
+    },
+    get: async (key) => JSON.stringify(world.store.find((env) => keyOf(env) === key)),
+  }
+  const archive = { trips: createArchiveTripSource(reader), strays: createArchiveStraySource(reader) }
+  const reachable = () => {
+    if (graph.silent) throw new Error('ServiceUnavailable: no answer after 5000 ms')
+  }
+  const { publish, strays } = world.deps
+  const graphTrips = {
+    load: async (tripId: string) => {
+      reachable()
+      if (graph.isNew) throw new TripNotFoundError(tripId)
+      return publish.source.load(tripId)
+    },
+  }
+  const graphStrays = {
+    loadStrays: async () => {
+      reachable()
+      return strays.loadStrays()
+    },
+  }
+  return {
+    ...world,
+    graph,
+    archiveReads,
+    /** Runs `fn` once, inside the next build from the archive, after the list of its events was read. */
+    duringNextArchiveRead(fn: () => Promise<void>) {
+      duringRead = fn
+    },
+    handler: createLivePublisherHandler({
+      ...world.deps,
+      publish: { ...publish, source: createFallbackTripSource(graphTrips, archive.trips) },
+      strays: createFallbackStraySource(graphStrays, archive.strays),
+    }),
+    /** The handler of a deployment that has no graph. */
+    archiveOnlyHandler: createLivePublisherHandler({
+      ...world.deps,
+      publish: { ...publish, source: archive.trips },
+      strays: archive.strays,
+    }),
+  }
+}
+type OutageWorld = ReturnType<typeof outageWorld>
+
+const pageOf = (world: OutageWorld) =>
+  dataJsonSchema.parse(world.writer.files.get(`trips/${TRIP}/data.json`))
+const shownIds = (world: OutageWorld): string[] => pageOf(world).events.map((event) => event.id)
+const strayIds = (world: OutageWorld): string[] =>
+  atlasSchema.parse(world.writer.files.get(ATLAS_KEY)).strays.map((stray) => stray.eventId)
+const markerOf = (world: OutageWorld) => world.markers.get({ tripId: TRIP })
+const nowIso = (world: OutageWorld, plusSec = 0): string =>
+  new Date(world.clock.now + plusSec * 1000).toISOString()
+/** `sec` seconds later, a tick. */
+const tickAfter = async (world: OutageWorld, sec: number): Promise<void> => {
+  world.clock.advanceSec(sec)
+  await world.handler(FLUSH_PENDING_EVENT)
+}
+
+/** Every consumer ships a duplicate-delivery test before its handler logic (PRD §5.5). */
+describe('a batch delivered twice while the graph is silent', () => {
+  it('leaves one page from the archive, and the ticks build it from the graph once', async () => {
+    const late = note(3)
+    const world = outageWorld({ store: [...seed(), late], unarchived: [late] })
+    await world.handler(batchOf(late))
+    const builtAt = nowIso(world)
+    world.clock.advanceSec(5)
+    await world.handler(batchOf(late)) // inside the debounce window
+    expect(world.dataWrites(TRIP)).toHaveLength(1)
+    expect((await markerOf(world))?.pendingSince).toBe(builtAt)
+
+    world.graph.silent = false
+    await tickAfter(world, 50)
+    await world.handler(FLUSH_PENDING_EVENT)
+    expect(world.dataWrites(TRIP)).toHaveLength(2)
+    expect(shownIds(world)).toEqual([eid(1), eid(2), eid(3)])
+    expect(await world.markers.listPending()).toEqual([])
+  })
+
+  it('writes the same page twice for a trip_end, which is pending since the first', async () => {
+    const end = makeEnvelope({ eventId: eid(9), type: 'trip_end', tripId: TRIP, createdAt: at(300) })
+    const world = outageWorld({ store: [...seed(), end], unarchived: [end] })
+    await world.handler(batchOf(end))
+    const builtAt = nowIso(world)
+    world.clock.advanceSec(5)
+    await world.handler(batchOf(end))
+
+    const [first, second] = world.dataWrites(TRIP)
+    expect(JSON.stringify(second)).toBe(JSON.stringify(first))
+    expect(await markerOf(world)).toMatchObject({ pendingSince: builtAt, endedAt: at(300) })
+
+    world.graph.silent = false
+    await tickAfter(world, 50)
+    expect(shownIds(world)).toEqual([eid(1), eid(2), eid(9)])
+    expect(await world.markers.listPending()).toEqual([])
+  })
+})
+
+describe('a page built from the archive while the graph is silent', () => {
+  it('is on the site and pending, and the tick after the debounce window builds it from the graph', async () => {
+    const late = note(3)
+    const world = outageWorld({ store: [...seed(), late], unarchived: [late] })
+    await world.handler(batchOf(late))
+    expect(shownIds(world)).toEqual([eid(1), eid(2)])
+    expect(await markerOf(world)).toEqual({
+      lastPublishedAt: nowIso(world),
+      headEventId: eid(2),
+      pendingSince: nowIso(world),
+      rev: 1,
+    })
+    expect(await world.markers.listPending()).toEqual([{ tripId: TRIP }])
+
+    world.graph.silent = false
+    await tickAfter(world, 44) // inside the window
+    expect(world.dataWrites(TRIP)).toHaveLength(1)
+
+    await tickAfter(world, 1)
+    expect(shownIds(world)).toEqual([eid(1), eid(2), eid(3)])
+    expect(await markerOf(world)).toEqual({ lastPublishedAt: nowIso(world), headEventId: eid(3), rev: 3 })
+    expect(await world.markers.listPending()).toEqual([])
+    expect(world.archiveReads).toHaveLength(1)
+  })
+
+  it('is archived in both builds after trip_end, and has the last captures and statistics after the second', async () => {
+    const late = [note(3), note(4)]
+    const end = makeEnvelope({ eventId: eid(9), type: 'trip_end', tripId: TRIP, createdAt: at(300) })
+    const stats = { schema: 'live_stats.v1', tripId: TRIP, windowEnd: at(240), km: 3.2 }
+    const world = outageWorld({ store: [...seed(), ...late, end], unarchived: [...late, end] })
+    await world.handler(batchOf(...late, end, stats))
+
+    expect(pageOf(world).trip).toMatchObject({ status: 'archived', endedAt: at(300) })
+    expect(shownIds(world)).toEqual([eid(1), eid(2)])
+    expect(await markerOf(world)).toEqual({
+      lastPublishedAt: nowIso(world),
+      headEventId: eid(2),
+      endedAt: at(300),
+      stats: expect.objectContaining({ km: 3.2 }) as unknown,
+      pendingSince: nowIso(world),
+      rev: 1,
+    })
+
+    world.graph.silent = false
+    await tickAfter(world, 60)
+    expect(pageOf(world).trip).toMatchObject({ status: 'archived', endedAt: at(300) })
+    expect(shownIds(world)).toEqual([eid(1), eid(2), eid(3), eid(4), eid(9)])
+    expect(liveJsonSchema.parse(world.writer.files.get(`trips/${TRIP}/live.json`)).stats.km).toBe(3.2)
+    expect(await markerOf(world)).toMatchObject({ endedAt: at(300), stats: { km: 3.2 } })
+    expect(await world.markers.listPending()).toEqual([])
+  })
+
+  it('is tried at growing intervals, up to six hours, until the graph answers once', async () => {
+    const late = note(3)
+    const world = outageWorld({ store: [...seed(), late], unarchived: [late] })
+    await world.handler(batchOf(late))
+    const builtAt = nowIso(world)
+
+    const oneTickAMinute = async (hours: number) => {
+      for (let minute = 0; minute < hours * 60; minute += 1) await tickAfter(world, 60)
+    }
+    await oneTickAMinute(48)
+    const waitsMin = world.archiveReads.slice(1).map((ms, i) => (ms - world.archiveReads[i]!) / 60_000)
+    expect(waitsMin).toEqual([1, 1, 2, 4, 8, 16, 32, 64, 128, 256, ...Array(6).fill(360)])
+    expect((await markerOf(world))?.pendingSince).toBe(builtAt)
+    expect(shownIds(world)).toEqual([eid(1), eid(2)])
+
+    world.graph.silent = false
+    await oneTickAMinute(6)
+    expect(shownIds(world)).toEqual([eid(1), eid(2), eid(3)])
+    expect(await world.markers.listPending()).toEqual([])
+
+    // the graph answered, and no tick builds the page again
+    const writes = world.dataWrites(TRIP).length
+    await oneTickAMinute(12)
+    expect(world.dataWrites(TRIP)).toHaveLength(writes)
+  })
+
+  it('keeps the claim of the tick that built it, for as long as that tick could run', async () => {
+    const world = outageWorld({ store: seed() })
+    await world.handler(batchOf(seed()[1]))
+    const builtAt = nowIso(world)
+
+    world.clock.advanceSec(60)
+    await world.handler(FLUSH_PENDING_EVENT, { getRemainingTimeInMillis: () => 300_000 })
+    expect(await markerOf(world)).toEqual({
+      lastPublishedAt: nowIso(world),
+      headEventId: eid(2),
+      pendingSince: builtAt,
+      retryAt: nowIso(world, 300),
+      rev: 3, // the batch, the claim and the tick's rebuild
+    })
+
+    world.graph.silent = false
+    await tickAfter(world, 299)
+    expect(world.dataWrites(TRIP)).toHaveLength(2)
+    await tickAfter(world, 1)
+    expect(world.dataWrites(TRIP)).toHaveLength(3)
+    expect(await world.markers.listPending()).toEqual([])
+  })
+
+  it('is current when the graph answers that it has no such trip', async () => {
+    const world = outageWorld({ store: seed() })
+    await world.handler(batchOf(seed()[1]))
+    expect(await world.markers.listPending()).toEqual([{ tripId: TRIP }])
+
+    Object.assign(world.graph, { silent: false, isNew: true })
+    await tickAfter(world, 60)
+    expect(world.archiveReads).toHaveLength(2)
+    expect(shownIds(world)).toEqual([eid(1), eid(2)])
+    expect(await world.markers.listPending()).toEqual([])
+  })
+
+  it('is current when the archive is the only source', async () => {
+    const world = outageWorld({ store: [...seed(), strayNote(1)] })
+    await world.archiveOnlyHandler(batchOf(seed()[1], strayNote(1)))
+    expect(shownIds(world)).toEqual([eid(1), eid(2)])
+    expect(strayIds(world)).toEqual([eid(101)])
+    expect(await markerOf(world)).toEqual({ lastPublishedAt: nowIso(world), headEventId: eid(2), rev: 1 })
+    expect(await world.markers.get(ATLAS_MARKER)).toEqual({ lastPublishedAt: nowIso(world), rev: 1 })
+    expect(await world.markers.listPending()).toEqual([])
+  })
+
+  it('is logged as built from the archive, with the time of the next attempt once a tick has claimed it', async () => {
+    const world = outageWorld({ store: [...seed(), strayNote(1)] })
+    await world.handler(batchOf(seed()[1], strayNote(1)))
+    const builtAt = nowIso(world)
+    await tickAfter(world, 60)
+    world.graph.silent = false
+    await tickAfter(world, 60)
+
+    const lines = world.logs
+      .filter((line) => line.msg === 'built from the archive, will be built again')
+      .map(({ level, tripId, page, trigger, pendingSince, retryAt }) => ({
+        level, tripId, page, trigger, pendingSince, retryAt,
+      }))
+    const byBatch = { level: 'info', trigger: 'kafka', pendingSince: builtAt }
+    const byTick = { level: 'info', trigger: 'schedule', pendingSince: builtAt, retryAt: nowIso(world) }
+    expect(lines).toEqual([
+      { ...byBatch, tripId: TRIP },
+      { ...byBatch, page: 'atlas' },
+      { ...byTick, page: 'atlas' },
+      { ...byTick, tripId: TRIP },
+    ])
+    expect(world.logs.filter((line) => line.msg === 'rebuild left pending')).toEqual([])
+  })
+})
+
+describe('an event that arrives while its page waits for the graph', () => {
+  /** An outage of three hours, at whose end a tick has built the page and claimed it for three more. */
+  const afterThreeHours = async (store: Envelope[]) => {
+    const world = outageWorld({ store })
+    await world.handler(batchOf(...store))
+    const builtAt = nowIso(world)
+    await tickAfter(world, 3 * 3600)
+    return { world, builtAt }
+  }
+
+  it('reaches the page on the next tick when the debounce skips it, whatever the page was still to wait', async () => {
+    const { world, builtAt } = await afterThreeHours(seed())
+    expect((await markerOf(world))?.retryAt).toBe(nowIso(world, 3 * 3600))
+
+    world.graph.silent = false
+    world.clock.advanceSec(10)
+    world.store.push(note(3))
+    await world.handler(batchOf(note(3)))
+    expect(world.logs.at(-1)).toMatchObject({ msg: 'debounced', tripId: TRIP })
+    expect(await markerOf(world)).toMatchObject({ pendingSince: builtAt })
+
+    await tickAfter(world, 50)
+    expect(shownIds(world)).toEqual([eid(1), eid(2), eid(3)])
+    expect(await world.markers.listPending()).toEqual([])
+  })
+
+  it('reaches the homepage on the next tick in the same way', async () => {
+    const { world, builtAt } = await afterThreeHours([strayNote(1)])
+    expect((await world.markers.get(ATLAS_MARKER))?.retryAt).toBe(nowIso(world, 3 * 3600))
+
+    world.graph.silent = false
+    world.clock.advanceSec(10)
+    world.store.push(strayNote(2))
+    await world.handler(batchOf(strayNote(2)))
+    expect(world.logs.at(-1)).toMatchObject({ msg: 'atlas debounced' })
+    expect(await world.markers.get(ATLAS_MARKER)).toMatchObject({ pendingSince: builtAt })
+
+    await tickAfter(world, 50)
+    expect(strayIds(world)).toEqual([eid(101), eid(102)])
+    expect(await world.markers.listPending()).toEqual([])
+  })
+
+  it('is on the page at once after the window, and the page stays pending since the first build', async () => {
+    const { world, builtAt } = await afterThreeHours(seed())
+    world.clock.advanceSec(50)
+    world.store.push(note(3))
+    await world.handler(batchOf(note(3)))
+    expect(shownIds(world)).toEqual([eid(1), eid(2), eid(3)])
+    expect(await markerOf(world)).toEqual({
+      lastPublishedAt: nowIso(world),
+      headEventId: eid(3),
+      pendingSince: builtAt,
+      rev: 4, // the batch, the claim, the tick's rebuild and this batch
+    })
+
+    // the graph took the event a moment ago, so the next tick asks it again
+    world.graph.silent = false
+    await tickAfter(world, 50)
+    expect(world.archiveReads).toHaveLength(3)
+    expect(await world.markers.listPending()).toEqual([])
+  })
+
+  it('makes the page current when its batch finds the graph', async () => {
+    const { world } = await afterThreeHours([...seed(), strayNote(1)])
+    world.graph.silent = false
+    world.clock.advanceSec(50)
+    world.store.push(note(3))
+    await world.handler(batchOf(note(3)))
+    expect(shownIds(world)).toEqual([eid(1), eid(2), eid(3)])
+    // the homepage too, which every batch rebuilds while it is pending
+    expect(await world.markers.listPending()).toEqual([])
+    expect(world.archiveReads).toHaveLength(4)
+  })
+})
+
+describe('a build from the archive that loses its marker write', () => {
+  it('leaves the page pending when a batch started it', async () => {
+    const late = note(3)
+    const world = outageWorld({ store: [...seed(), late], unarchived: [late] })
+    world.duringNextArchiveRead(async () => {
+      await world.markers.markPending({ tripId: TRIP }, nowIso(world)) // another writer
+      world.clock.advanceSec(2)
+    })
+    await world.handler(batchOf(late))
+    expect(await markerOf(world)).toEqual({ pendingSince: nowIso(world, -2), rev: 2 })
+    expect(world.logs).toContainEqual(expect.objectContaining({ msg: 'rebuild left pending', trigger: 'kafka' }))
+
+    world.graph.silent = false
+    await tickAfter(world, 60)
+    expect(shownIds(world)).toEqual([eid(1), eid(2), eid(3)])
+    expect(await world.markers.listPending()).toEqual([])
+  })
+
+  it('gives up the claim when a tick started it, and the next tick builds the page', async () => {
+    const world = outageWorld({ store: seed() })
+    await world.handler(batchOf(seed()[1]))
+    const builtAt = nowIso(world)
+    world.clock.advanceSec(3 * 3600)
+    world.duringNextArchiveRead(async () => {
+      // the tick has read which events there are; a batch brings one more and finishes first
+      world.store.push(note(3))
+      await world.handler(batchOf(note(3)))
+    })
+    await world.handler(FLUSH_PENDING_EVENT)
+
+    expect(shownIds(world)).toEqual([eid(1), eid(2)]) // the tick wrote last
+    expect(world.logs).toContainEqual(expect.objectContaining({ msg: 'rebuild left pending', trigger: 'schedule' }))
+    const marker = await markerOf(world)
+    expect(marker?.pendingSince).toBe(builtAt)
+    expect(marker?.retryAt).toBeUndefined()
+
+    world.graph.silent = false
+    await tickAfter(world, 60)
+    expect(shownIds(world)).toEqual([eid(1), eid(2), eid(3)])
+    expect(await world.markers.listPending()).toEqual([])
+  })
+
+  it.each([
+    { page: 'a trip', key: { tripId: TRIP }, archived: seed(), late: note(3), shown: shownIds },
+    { page: 'the homepage', key: ATLAS_MARKER, archived: [strayNote(1)], late: strayNote(2), shown: strayIds },
+  ])('ends the claim of a tick that built $page meanwhile, and the next tick builds it', async (page) => {
+    const { key, archived, late, shown } = page
+    const world = outageWorld({ store: [...archived, late], unarchived: [late] })
+    await world.handler(batchOf(...archived))
+    const builtAt = nowIso(world)
+    world.clock.advanceSec(3 * 3600)
+    world.duringNextArchiveRead(async () => {
+      // the batch is reading the archive; a tick builds the page and finishes first
+      await world.handler(FLUSH_PENDING_EVENT)
+      expect((await world.markers.get(key))?.retryAt).toBe(nowIso(world, 3 * 3600))
+    })
+    await world.handler(batchOf(late))
+
+    expect(world.logs).toContainEqual(expect.objectContaining({ msg: 'rebuild left pending', trigger: 'kafka' }))
+    const marker = await world.markers.get(key)
+    expect(marker?.pendingSince).toBe(builtAt)
+    expect(marker?.retryAt).toBeUndefined()
+
+    world.graph.silent = false
+    await tickAfter(world, 60)
+    expect(shown(world)).toEqual([...archived, late].map((env) => env.eventId))
+    expect(await world.markers.listPending()).toEqual([])
+  })
+})
+
+describe('the homepage while the graph is silent', () => {
+  it('stays pending with the strays of the archive, and a tick builds it from the graph', async () => {
+    const world = outageWorld({ store: [strayNote(1), strayNote(2)], unarchived: [strayNote(2)] })
+    await world.handler(batchOf(strayNote(2)))
+    expect(strayIds(world)).toEqual([eid(101)])
+    expect(await world.markers.get(ATLAS_MARKER)).toEqual({
+      lastPublishedAt: nowIso(world),
+      pendingSince: nowIso(world),
+      rev: 1,
+    })
+    expect(await world.markers.listPending()).toEqual([ATLAS_MARKER])
+
+    world.graph.silent = false
+    await tickAfter(world, 60)
+    expect(strayIds(world)).toEqual([eid(101), eid(102)])
+    expect(await world.markers.get(ATLAS_MARKER)).toEqual({ lastPublishedAt: nowIso(world), rev: 3 })
+    expect(await world.markers.listPending()).toEqual([])
+  })
+
+  it('loses a stray that is deleted meanwhile, and does not get it back from a graph without the delete', async () => {
+    const world = outageWorld({ store: [strayNote(1), strayNote(2), strayNote(3)], unarchived: [strayNote(3)] })
+    await world.handler(batchOf(strayNote(3)))
+    const builtAt = nowIso(world)
+    expect(strayIds(world)).toEqual([eid(101), eid(102)])
+
+    world.clock.advanceSec(5)
+    const removal = makeEnvelope({
+      eventId: eid(190), type: 'event_delete', tripId: null, createdAt: at(600), meta: { targetEventId: eid(101) },
+    })
+    await world.revisions.record(removal)
+    await world.handler(batchOf(removal))
+    expect(strayIds(world)).toEqual([eid(102)])
+    expect(await world.markers.get(ATLAS_MARKER)).toMatchObject({ pendingSince: builtAt })
+
+    world.graph.silent = false
+    await tickAfter(world, 60)
+    expect(strayIds(world)).toEqual([eid(102), eid(103)])
+    expect(await world.markers.listPending()).toEqual([])
+  })
+})
+
+describe('a trip without a page', () => {
+  const startedAt = at(0)
+  it.each([
+    ['hidden', { startedAt, visibility: 'hidden' as const }],
+    ['held', { startedAt, publishWhileLive: false }],
+    ['deleted', { startedAt, visibility: 'hidden' as const, deletedAt: at(500) }],
+  ])('that is %s has none after a batch, and nothing is pending', async (reason, state) => {
+    const world = outageWorld({ store: seed(), states: { [TRIP]: state } })
+    await world.handler(batchOf(seed()[1]))
+    expect(world.writer.puts).toEqual([])
+    expect(world.logs).toContainEqual(expect.objectContaining({ tripId: TRIP, trigger: 'kafka', reason }))
+    expect(await markerOf(world)).toEqual({ lastPublishedAt: nowIso(world), rev: 1 })
+    expect(await world.markers.listPending()).toEqual([])
+    expect(world.archiveReads).toEqual([])
+  })
+
+  it('that is taken down while its page is built from the archive leaves nothing pending', async () => {
+    const world = outageWorld({ store: seed() })
+    world.duringNextArchiveRead(async () => void world.hidden.add(TRIP))
+    await world.handler(batchOf(seed()[1]))
+    expect(world.archiveReads).toHaveLength(1)
+    expect(world.writer.puts).toEqual([])
+    expect(await world.markers.listPending()).toEqual([])
+  })
+
+  it('that is hidden while its page waits for the graph waits no longer after the next tick', async () => {
+    const world = outageWorld({ store: seed() })
+    await world.handler(batchOf(seed()[1]))
+    world.hidden.add(TRIP)
+    await tickAfter(world, 60)
+    expect(world.writer.files.has(`trips/${TRIP}/data.json`)).toBe(false)
+    expect(world.archiveReads).toHaveLength(1)
+    expect(await world.markers.listPending()).toEqual([])
+  })
+
+  it('that waits for its trip_start is not pending', async () => {
+    const world = outageWorld({ store: [note(3)], states: {} })
+    await world.handler(batchOf(note(3)))
+    expect(world.logs).toContainEqual(expect.objectContaining({ msg: 'waiting for trip_start', tripId: TRIP }))
+    expect(world.writer.puts).toEqual([])
+    expect(await world.markers.listPending()).toEqual([])
+  })
+})

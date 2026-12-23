@@ -71,8 +71,9 @@ export interface MarkerStore {
   /**
    * Records that the page is behind: sets `pendingSince` unless it is set,
    * and lists the row for `listPending`. `endedAt` keeps a trip end whose
-   * marker write was lost. `releaseClaim` removes `retryAt`, for the tick
-   * that holds the claim and has finished its rebuild.
+   * marker write was lost. `releaseClaim` removes `retryAt`, so that the next
+   * tick can rebuild the page. Callers use it once the rebuild that took the
+   * claim is over.
    */
   markPending(
     key: MarkerKey,

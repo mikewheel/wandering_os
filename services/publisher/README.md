@@ -30,6 +30,7 @@ just publish --atlas                      # rebuild the homepage map from every 
 3. **Load the trip** from the graph. Any failure falls back to the S3 archive ([source.ts](src/source.ts)).
    - A graph that cannot be reached counts as failed after five to eight seconds. One that goes silent after a query was sent takes two to four minutes.
    - The archive can lack events that the graph has, so the result of a publish says when the graph did not answer: `fromFallback` is true. It is false when the archive is the only source, and when the graph answered that it has no such trip.
+   - The live-publisher [builds such a page again](../live-publisher/README.md#pages-built-from-the-archive) once the graph answers. `POST /v1/trips/{tripId}/publish` and `just publish` build it once. When their log says `primary trip source failed — falling back to the S3 archive`, publish again once the graph is back.
    - The archive has no index by trip, so every archived event is read, twenty-five at a time.
    - Flink's stays are in the graph and not in the archive. A trip loaded from the archive keeps the stays that its page shows. A trip whose page was taken down has none to keep, so its stays come back with the next publish from the graph.
    - The archive drops every event of a trip that has an archived `trip_delete`, so a deleted trip cannot be published from it.

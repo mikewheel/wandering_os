@@ -1,8 +1,8 @@
 import { createServer, type AddressInfo, type Socket } from 'node:net'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mockClient } from 'aws-sdk-client-mock'
 import { ConditionalCheckFailedException, DynamoDBClient } from '@aws-sdk/client-dynamodb'
-import { ListObjectsV2Command, S3Client } from '@aws-sdk/client-s3'
+import { GetObjectCommand, ListObjectsV2Command, S3Client } from '@aws-sdk/client-s3'
 import {
   DynamoDBDocumentClient,
   GetCommand,
@@ -13,6 +13,8 @@ import {
 } from '@aws-sdk/lib-dynamodb'
 import { ATLAS_MARKER, createDdbMarkerStore, createMemoryMarkerStore } from '../src/markers.js'
 import { depsFromEnv } from '../src/handler.js'
+import type { LivePublisherDeps } from '../src/live.js'
+import { eid, makeEnvelope } from './helpers.js'
 import { describeMarkerStore } from './markerContract.js'
 
 const ddbMock = mockClient(DynamoDBDocumentClient)
@@ -343,31 +345,56 @@ describe('live-publisher λ wiring (PRD §9.3)', () => {
     expect(deps.markers).toBeDefined()
   })
 
-  it('waits five seconds for a graph that does not answer, then reads the archive', async () => {
+  describe('with one note of a trip in the archive', () => {
     const s3Mock = mockClient(S3Client)
-    s3Mock.on(ListObjectsV2Command).resolves({ Contents: [] })
-    const sockets: Socket[] = []
-    const silent = createServer((socket) => void sockets.push(socket.on('error', () => {})))
-    await new Promise<void>((resolve) => silent.listen(0, '127.0.0.1', resolve))
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    try {
-      const { strays } = depsFromEnv({
-        ...base,
-        WOS_ARCHIVE_BUCKET: 'archive',
-        WOS_GRAPH_URI: `bolt://127.0.0.1:${(silent.address() as AddressInfo).port}`,
+    const note = makeEnvelope({ eventId: eid(1), tripId: 't1', text: 'from the archive' })
+    beforeEach(() => {
+      s3Mock.reset()
+      s3Mock
+        .on(ListObjectsV2Command)
+        .resolves({ Contents: [{ Key: `events/2026/07/02/${note.eventId}/event.json` }] })
+      s3Mock.on(GetObjectCommand).resolves({
+        Body: { transformToString: async () => JSON.stringify(note) } as never,
       })
-      const loaded = vi.fn()
-      void strays.loadStrays().then(loaded, loaded)
-      await vi.advanceTimersByTimeAsync(4_900)
-      expect(loaded).not.toHaveBeenCalled()
-      await vi.advanceTimersByTimeAsync(200)
-      expect(loaded.mock.calls).toEqual([[{ strays: [], fromFallback: true }]])
-      expect(s3Mock.calls()).toHaveLength(1)
-    } finally {
-      vi.useRealTimers()
-      s3Mock.restore()
-      for (const socket of sockets) socket.destroy()
-      silent.close()
-    }
+    })
+    afterAll(() => s3Mock.restore())
+
+    /** Loads the strays and the trip through the wired sources. */
+    const load = ({ strays, publish }: LivePublisherDeps) =>
+      Promise.all([strays.loadStrays(), publish.source.load('t1')])
+
+    it('waits five seconds for a graph that does not answer, then reads the archive as the fallback', async () => {
+      const sockets: Socket[] = []
+      const silent = createServer((socket) => void sockets.push(socket.on('error', () => {})))
+      await new Promise<void>((resolve) => silent.listen(0, '127.0.0.1', resolve))
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      try {
+        const deps = depsFromEnv({
+          ...base,
+          WOS_ARCHIVE_BUCKET: 'archive',
+          WOS_GRAPH_URI: `bolt://127.0.0.1:${(silent.address() as AddressInfo).port}`,
+        })
+        const loaded = vi.fn()
+        void load(deps).then(loaded, loaded)
+        await vi.advanceTimersByTimeAsync(4_900)
+        expect(loaded).not.toHaveBeenCalled()
+        await vi.advanceTimersByTimeAsync(200)
+        expect(loaded.mock.lastCall?.[0]).toMatchObject([
+          { strays: [], fromFallback: true },
+          { events: [{ text: 'from the archive' }], fromFallback: true },
+        ])
+      } finally {
+        vi.useRealTimers()
+        for (const socket of sockets) socket.destroy()
+        silent.close()
+      }
+    })
+
+    it('reads the archive as the only source when no graph is configured', async () => {
+      const [strays, trip] = await load(depsFromEnv({ ...base, WOS_ARCHIVE_BUCKET: 'archive' }))
+      expect(strays).toEqual({ strays: [] })
+      expect(trip).toMatchObject({ events: [{ text: 'from the archive' }] })
+      expect(trip).not.toHaveProperty('fromFallback')
+    })
   })
 })
