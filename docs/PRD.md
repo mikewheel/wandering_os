@@ -238,6 +238,9 @@ Client `eventId` = UUIDv4 (dedupe only). Server assigns a **ULID** `seq` at rece
    refusal brings the trip back as it was, and so does discarding the
    `trip_delete` while the server cannot have it. After an attempt that may
    have arrived it cannot be discarded, because a deleted trip has no undo.
+   Until the server has the `trip_delete`, an edit to one of the trip's
+   events is queued with the trip and goes out if the trip comes back, and
+   the screens that offer the edit say so.
 10. **A capture saved after its trip was deleted**: a capture belongs to the
     trip under way when it is saved. With none under way, it belongs to the
     one under way when its screen opened if that trip is marked deleted, and

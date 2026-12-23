@@ -34,6 +34,16 @@ extension Event {
     }
 }
 
+/// Why a trip is marked deleted on this phone.
+enum TripDeletedMark: Equatable {
+    /// Its deletion is queued here and has no final answer. The trip comes
+    /// back if the owner discards the deletion or the server refuses it, and
+    /// what was queued for its events meanwhile then goes out.
+    case waiting
+    /// The server has deleted it, for good.
+    case confirmed
+}
+
 extension TripManager {
     /// What the Outbox offers for a trip that can be, or could soon be, deleted.
     enum DeletionOffer: Equatable {
@@ -49,11 +59,20 @@ extension TripManager {
         return trip.endedAt == nil ? .endFirst : .delete(trip)
     }
 
-    /// Whether the event's trip is marked deleted, which keeps the event on
-    /// this phone. The deletion of the trip is the one event that still goes out.
-    func keepsHere(_ event: Event) -> Bool {
-        event.type != .tripDelete && isDeleted(event.tripId)
+    /// Nil for a trip that is not marked deleted.
+    func deletedMark(of tripId: UUID?) -> TripDeletedMark? {
+        guard let tripId, isDeleted(tripId) else { return nil }
+        return confirmedDeletions.contains(tripId) ? .confirmed : .waiting
     }
+
+    /// The mark of the event's trip, which keeps the event on this phone. Nil
+    /// for the deletion of the trip, the one event that still goes out.
+    func deletedMark(for event: Event) -> TripDeletedMark? {
+        event.type == .tripDelete ? nil : deletedMark(of: event.tripId)
+    }
+
+    /// Whether the event stays on this phone because its trip is marked deleted.
+    func keepsHere(_ event: Event) -> Bool { deletedMark(for: event) != nil }
 
     /// The trip of a capture saved now: the one under way, else the one its
     /// screen opened during, if that trip is marked deleted. The capture then

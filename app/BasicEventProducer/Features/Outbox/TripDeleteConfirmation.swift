@@ -76,6 +76,18 @@ extension TripDeletionState {
     }
 }
 
+extension TripDeletedMark {
+    /// The footer on the screen of one of the trip's events.
+    var eventNote: String {
+        switch self {
+        case .waiting:
+            return "This event's trip is being deleted. The event and changes to it are not sent unless the trip comes back."
+        case .confirmed:
+            return "This event's trip was deleted, so the event is not sent and changes to it stay on this phone."
+        }
+    }
+}
+
 extension View {
     /// Asks whether to delete a trip, and deletes the one the question named.
     func tripDeleteConfirmation(_ question: Binding<TripDeleteConfirmation?>) -> some View {

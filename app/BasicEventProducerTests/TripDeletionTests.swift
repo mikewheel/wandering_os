@@ -287,6 +287,22 @@ final class TripDeletionTests: XCTestCase {
         XCTAssertEqual(covered, ["Delete trip"])
     }
 
+    /// The screens of the trip's events differ between the two: what is
+    /// queued while the deletion waits can still be published.
+    func testAWaitingDeletionIsToldFromAConfirmedOne() async throws {
+        let trip = endedTrip()
+        XCTAssertNil(trips.deletedMark(of: trip.id))
+        XCTAssertNil(trips.deletedMark(of: nil))
+
+        let deletion = try await deleteOffline(trip)
+        XCTAssertEqual(trips.deletedMark(of: trip.id), .waiting)
+        XCTAssertEqual(trips.deletedMark(for: sentPhoto(of: trip)), .waiting)
+        XCTAssertNil(trips.deletedMark(for: deletion), "it goes out")
+
+        trips.markDeleted(trip.id)
+        XCTAssertEqual(trips.deletedMark(of: trip.id), .confirmed, "the server reported it deleted, so it cannot come back")
+    }
+
     // MARK: Files on their way
 
     /// iOS keeps a request that carries a file until the network returns.

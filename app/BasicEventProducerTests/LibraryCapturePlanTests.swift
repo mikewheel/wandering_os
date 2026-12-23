@@ -70,10 +70,34 @@ final class LibraryCapturePlanTests: XCTestCase {
         }
 
         XCTAssertEqual(planned(at: 1_500).trip?.id, deleted.id)
-        XCTAssertTrue(planned(at: 1_500).tripDeleted)
+        XCTAssertEqual(planned(at: 1_500).tripMark, .confirmed)
         XCTAssertEqual(planned(at: 3_500).trip?.id, kept.id)
-        XCTAssertFalse(planned(at: 3_500).tripDeleted)
-        XCTAssertFalse(planned(at: 5_000).tripDeleted, "no trip")
+        XCTAssertNil(planned(at: 3_500).tripMark)
+        XCTAssertNil(planned(at: 5_000).tripMark, "no trip")
+    }
+
+    /// An item saved while the trip's deletion waits goes out if the trip
+    /// comes back.
+    func testTheScreenSaysWhetherTheItemIsSent() {
+        trips.startTrip(named: "Kyoto", at: Date(timeIntervalSince1970: 1_000))
+        let id = trips.endTrip(at: Date(timeIntervalSince1970: 2_000))!.id
+        func screen() -> LibraryCapturePlan {
+            plan(MediaOrigin(takenAt: Date(timeIntervalSince1970: 1_500), tzOffsetMin: 0))
+        }
+        let source = "The date and place come from the photo or video. The trip is the one under way on that date."
+        XCTAssertEqual(screen().tripText, "Kyoto")
+        XCTAssertEqual(screen().footerText, source)
+
+        trips.waitingDeletions = [id]
+        XCTAssertEqual(screen().tripText, "Kyoto (being deleted)")
+        XCTAssertEqual(screen().footerText,
+                       source + " It is being deleted, so the item stays on this phone and is sent only if the trip comes back.")
+
+        trips.markDeleted(id)
+        XCTAssertEqual(screen().tripText, "Kyoto (deleted)")
+        XCTAssertEqual(screen().footerText, source + " It was deleted, so the item stays on this phone and is not sent.")
+
+        XCTAssertEqual(plan(MediaOrigin(takenAt: Date(timeIntervalSince1970: 5_000), tzOffsetMin: 0)).tripText, "No trip")
     }
 
     /// The current time stands in for its date, as for a camera capture, so it
@@ -84,7 +108,7 @@ final class LibraryCapturePlanTests: XCTestCase {
 
         let late = plan(MediaOrigin(), openedDuring: trip.id)
         XCTAssertEqual(late.trip?.id, trip.id)
-        XCTAssertTrue(late.tripDeleted)
+        XCTAssertEqual(late.tripMark, .confirmed)
         XCTAssertNil(plan(MediaOrigin()).trip, "opened with no trip")
         XCTAssertNil(plan(MediaOrigin(takenAt: now, tzOffsetMin: 0), openedDuring: trip.id).trip,
                      "a date of its own decides")

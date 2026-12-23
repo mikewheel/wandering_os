@@ -19,8 +19,8 @@ struct LibraryCapturePlan: Equatable {
     let hasOwnDate: Bool
     let place: Place
     let trip: TripRecord?
-    /// The trip was deleted, so the item stays on this phone and is not sent.
-    let tripDeleted: Bool
+    /// Set when the trip is marked deleted, which keeps the item on this phone.
+    let tripMark: TripDeletedMark?
 
     @MainActor
     init(origin: MediaOrigin, includeLocation: Bool, filter: ZoneFilter, trips: TripManager,
@@ -31,7 +31,7 @@ struct LibraryCapturePlan: Equatable {
         // Without a date of its own the item counts as captured now.
         trip = hasOwnDate ? trips.trip(on: createdAt)
                           : trips.tripForCapture(openedDuring: openedDuring).flatMap(trips.trip(withId:))
-        tripDeleted = trips.isDeleted(trip?.id)
+        tripMark = trips.deletedMark(of: trip?.id)
         place = if let found = origin.place {
             if !includeLocation {
                 .switchedOff

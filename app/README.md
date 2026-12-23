@@ -225,7 +225,7 @@ events on the phone, those never sent, and those the server has not confirmed. "
 - An event saved into the trip after the question was answered, such as a library photo from the trip's dates, stays on the phone when the
   others leave, because the question did not count it. "Clear sent" removes it.
 - An edit or deletion of one of the trip's events made while the `trip_delete` waits is queued with the trip. It goes out if the trip comes
-  back.
+  back. The edit sheet, the event's screen and the capture screen of a library item say so.
 
 [TripDeletion.swift](BasicEventProducer/Core/TripDeletion.swift) holds these rules.
 
@@ -259,8 +259,8 @@ A trip is marked deleted when the server reports it deleted, or when its deletio
 - The Outbox lists the trip's events, with its unsent edits and deletions, in one collapsed "Trip deleted · N" section whose rows read
   "Trip deleted", and the event screen's Send button is off. "Clear sent" removes all of them after a confirmation. It is absent while the
   trip's deletion waits, because the events leave by themselves once the server has it.
-- A library photo or video from the trip's dates joins the trip and stays on the phone with its other events. The capture screen says
-  that the trip was deleted.
+- A library photo or video from the trip's dates joins the trip and stays on the phone with its other events. The capture screen names the
+  trip as deleted, or as being deleted while its deletion waits.
 - A capture stays with the trip that was under way when its screen opened, if that trip is marked deleted by the time the capture is saved
   and no other trip is under way. With no trip it would be sent, and show among the stray captures on the homepage. Capture screens read the
   trip with [`@OpenedTrip`](BasicEventProducer/Features/Trips/OpenedTrip.swift).
