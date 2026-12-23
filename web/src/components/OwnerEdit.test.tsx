@@ -326,6 +326,17 @@ describe('EditEventDialog', () => {
     expect((await sent(1)).eventId).toBe((await sent(0)).eventId)
     expect(onClose).toHaveBeenCalledTimes(1)
   })
+
+  it('keeps the form for the answer when the event leaves the page while its edit runs', async () => {
+    const respond = respondLater()
+    const { rerender } = renderEdit()
+    type('Corrected caption')
+    fireEvent.click(save())
+    rerender({ gone: true })
+    await respond(new Response('{"error":"nope"}', { status: 400 }))
+    expect(screen.getByRole('alert').textContent).toBe('Edit failed: nope')
+    expect(field().value).toBe('Corrected caption')
+  })
 })
 
 describe('EditEventDialog: time and place', () => {

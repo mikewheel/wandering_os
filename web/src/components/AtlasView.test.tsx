@@ -441,6 +441,12 @@ describe('AtlasView owner mode: strays', () => {
       expect(screen.queryByRole('dialog')).toBeNull()
       expect(screen.queryByRole('alertdialog')).toBeNull()
     }
+    /** Saves another text for the note. */
+    const saveNote = async (text: string) => {
+      await act(async () => fireEvent.click(button('n1', 'Edit note')))
+      fireEvent.change(screen.getByRole('textbox', { name: 'Note' }), { target: { value: text } })
+      await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Save' })))
+    }
     const NAME = `“Bridge errand. Fog won.” · ${formatDayTime(stray('p1').t)}`
 
     beforeEach(async () => {
@@ -450,9 +456,7 @@ describe('AtlasView owner mode: strays', () => {
 
     it('says under the heading what is saved, and that it is, as the row does', async () => {
       const answer = holdAnswer()
-      await act(async () => fireEvent.click(button('n1', 'Edit note')))
-      fireEvent.change(screen.getByRole('textbox', { name: 'Note' }), { target: { value: 'Gulls on every post.' } })
-      await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Save' })))
+      await saveNote('Gulls on every post.')
       closeDialog()
       expect(line()).toMatch(/^Saving “Oakland ferry dock at dusk, .+” · .+…$/)
       expect(within(rowOf('n1')!).queryByText('Gulls on every post.')).toBeNull()
@@ -466,9 +470,14 @@ describe('AtlasView owner mode: strays', () => {
     })
 
     it.each([
-      ['the heading, when the button of the stray had it', () => {}, heading],
+      ['on the heading, when the button of the stray had it', () => {}, heading],
       ['where the owner has moved it', () => button('n1', 'Edit note').focus(), () => button('n1', 'Edit note')],
-    ])('deletes the stray, and leaves the focus on %s', async (_case, move, focused) => {
+      [
+        'nowhere, when a tap on the page had taken it off the button',
+        () => act(() => (document.activeElement as HTMLElement).blur()),
+        () => document.body,
+      ],
+    ])('deletes the stray, and the focus is then %s', async (_case, move, focused) => {
       const answer = holdAnswer()
       await deleteStray('p1', 'Delete photo')
       closeDialog()
@@ -505,6 +514,32 @@ describe('AtlasView owner mode: strays', () => {
       await answer(503)
       expect(within(strayList()).queryByRole('status')).toBeNull()
       expect(screen.queryByRole('alertdialog')).toBeNull()
+
+      // Signed in again, the owner finds no request that still runs.
+      fireEvent.click(screen.getByRole('button', { name: 'Owner mode' }))
+      fireEvent.change(screen.getByLabelText('Owner token'), { target: { value: 'owner-secret' } })
+      await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Save' })))
+      expect(line()).toBe('')
+    })
+
+    it('drops the failure of an edit with its stray', async () => {
+      const answer = holdAnswer()
+      await saveNote('Gulls on every post.')
+      closeDialog()
+      await answer(503)
+      expect(line()).toMatch(/^Edit of /)
+      await deleteStray('n1', 'Delete note')
+      expect(line()).toMatch(/^Deleted: “Oakland .+two minutes\.$/)
+    })
+
+    it('says in the row that a second edit runs, in place of Saved for the first', async () => {
+      await saveNote('Gulls on every post.')
+      const row = () => [...rowOf('n1')!.querySelectorAll('.atlas-stray-owner-status')].map((el) => el.textContent)
+      expect(row()).toEqual(['Saved. The public homepage shows it within two minutes.'])
+      holdAnswer()
+      await saveNote('Gulls on most posts.')
+      closeDialog()
+      expect(row()).toEqual(['', 'Saving…'])
     })
   })
 

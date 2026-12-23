@@ -72,6 +72,13 @@ const pinnedPlace = (page: Page): Promise<[number, number]> =>
     return map.getCenter().toArray()
   })
 
+/** The center of the trip's map, and whether the map is on its way to another place. */
+const tripMap = (page: Page) =>
+  page.evaluate(() => {
+    const { map } = (window as unknown as { __wos: { map: import('maplibre-gl').Map } }).__wos
+    return { center: map.getCenter().toArray(), moving: map.isMoving() }
+  })
+
 const scrollY = (page: Page) => page.evaluate(() => window.scrollY)
 /** Turns the wheel over the page, or over `part` of it, until the page has scrolled. Over a map it zooms the map. */
 const scrollsAgain = async (page: Page, part?: Locator) => {
@@ -280,6 +287,26 @@ test("a trip's page: an edit goes on after its dialog is closed, and a failed on
     meta: { targetEventId: photo.id, place: { lat: place[1], lon: place[0] } },
   })
   expect(api.calls[1]).toEqual(api.calls[0])
+})
+
+test("a trip's page: a far place saved from a closed dialog leaves the map where it is", async ({ page }) => {
+  const api = await heldApi(page)
+  await page.goto(`${TRIP_URL}#e=${archived.events[1]!.id}`)
+  const card = page.locator('.card-pane')
+  const form = page.getByRole('dialog', { name: 'Edit caption' })
+
+  await card.getByRole('button', { name: 'Edit caption' }).click()
+  // San Jose, south of what the map shows.
+  await form.getByRole('textbox', { name: 'Latitude' }).fill('37.3382')
+  await form.getByRole('textbox', { name: 'Longitude' }).fill('-121.8863')
+  await form.getByRole('button', { name: 'Save' }).click()
+  await form.getByRole('button', { name: 'Close' }).click()
+  await expect(form).toHaveCount(0)
+  await expect.poll(async () => (await tripMap(page)).moving).toBe(false)
+  const before = await tripMap(page)
+  await api.answer(202, { duplicate: false })
+  await expect(card.getByRole('status')).toHaveText('Saved. The public page updates within a minute.')
+  expect(await tripMap(page)).toEqual(before)
 })
 
 test("a trip's page: a delete of the trip goes on after its question is closed, and the page stays where it was scrolled to", async ({

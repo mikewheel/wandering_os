@@ -619,6 +619,16 @@ describe('Viewer: a dialog closed while its request runs', () => {
     expect(document.activeElement).toBe(screen.getByTestId('event-card'))
   })
 
+  it('gives the card no focus when a tap on the page had taken it off the button of the deleted event', async () => {
+    await openTrip(`${OWNER_PAGE}#e=${PHOTO.id}`)
+    const answer = holdEvent()
+    await deleteAndLeave('Delete photo')
+    act(() => (document.activeElement as HTMLElement).blur())
+    await answer.accept()
+    expect(ownerStatus()).toBe('Deleted. The public page updates within a minute.')
+    expect(document.activeElement).toBe(document.body)
+  })
+
   /** Changes the caption in the edit dialog of the photo on the card, and asks from there to delete the photo. */
   const openFormAndAsk = () => {
     press('Edit caption')
@@ -829,6 +839,9 @@ describe('Viewer: a dialog closed while its request runs', () => {
     })
   })
 
+  /** The status lines under the card, of which a visitor has none. */
+  const statusLines = () => document.querySelectorAll('.card-pane [role="status"]')
+
   it('says nothing more of a request once the owner has signed out', async () => {
     await openTrip(`${OWNER_PAGE}#e=${PHOTO.id}`)
     const answer = holdEvent()
@@ -836,8 +849,23 @@ describe('Viewer: a dialog closed while its request runs', () => {
     press('Owner mode (on)')
     press('Sign out')
     await answer.drop()
-    expect(document.querySelectorAll('.card-pane [role="status"]')).toHaveLength(0)
+    expect(statusLines()).toHaveLength(0)
     expect(dialogs()).toEqual([])
+
+    // Signed in again, the owner finds no request that still runs.
+    press('Owner mode')
+    fireEvent.change(screen.getByLabelText('Owner token'), { target: { value: 'owner-secret' } })
+    press('Save')
+    expect(ownerStatus()).toBe('')
+  })
+
+  it('tells a visitor nothing of a change that the API accepted before the sign-out', async () => {
+    await openTrip(`${OWNER_PAGE}#e=${PHOTO.id}`)
+    await editCard('Edit caption', 'Caption', CAPTION)
+    expect(ownerStatus()).toBe(SAVED)
+    press('Owner mode (on)')
+    press('Sign out')
+    expect(statusLines()).toHaveLength(0)
   })
 })
 
@@ -1266,6 +1294,15 @@ describe('Viewer on a live trip', () => {
       expect(ownerStatus()).toBe(UP_TO_DATE_STATUS)
       await advance(POLL_MS)
       expect(ownerStatus()).toBe('')
+    })
+
+    it('do not pass for an edit made on the phone when the page shows them after a newer change', async () => {
+      await leaveUnshown()
+      await editCard('Edit caption', 'Caption', 'Second try.')
+      site.published = withText(live, HEAD.id, CAPTION)
+      await advance(OVERLAY_TTL_MS)
+      expect(cardText()).toContain(CAPTION)
+      expect(ownerStatus()).toBe(NOT_SHOWN('1 change'))
     })
   })
 
