@@ -34,15 +34,16 @@ final class LocationStreamEngineTests: XCTestCase {
         XCTAssertEqual(app.fixture.allEvents.map(\.streamSessionId), [app.engine.currentSessionId])
     }
 
-    func testASessionDoesNotBeginWithAPositionFromLongBefore() async {
+    func testASessionBeginsWithAPositionAtMostAMinuteOld() async {
         app.engine.start()
-        // The last one CoreLocation knew, which it hands over first.
+        // The last ones CoreLocation knew, which it hands over first.
         app.location.send(latitude: 35.0, speed: 0, at: Date(timeIntervalSinceNow: -7_200))
-        app.location.send(latitude: 35.1, speed: 0)
-        await waitUntil("the present position is recorded") { app.engine.sessionFixCount == 1 }
+        app.location.send(latitude: 35.1, speed: 0, at: Date(timeIntervalSinceNow: -90))
+        app.location.send(latitude: 35.2, speed: 0, at: Date(timeIntervalSinceNow: -30))
+        await waitUntil("a position is recorded") { app.engine.sessionFixCount == 1 }
 
-        XCTAssertEqual(app.fixture.allEvents.map(\.latitude), [35.1])
-        XCTAssertEqual(app.engine.phase, .streaming, "the time between the two was not spent at rest")
+        XCTAssertEqual(app.fixture.allEvents.map(\.latitude), [35.2])
+        XCTAssertEqual(app.engine.phase, .streaming, "the time since the first was not spent at rest")
     }
 
     func testTrackingHoldsABackgroundSessionUntilItStops() {
