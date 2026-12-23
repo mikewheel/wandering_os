@@ -81,6 +81,7 @@ type MapProbe = {
   easeTo(options: object, eventData?: object): MapProbe
   getCenter(): { toArray(): [number, number] }
   getLayer(id: string): unknown
+  getZoom(): number
   isMoving(): boolean
   jumpTo(options: { center: [number, number]; zoom: number }): void
   on(type: 'moveend', listener: () => void): void
@@ -129,6 +130,7 @@ const mapAtRest = (page: Page): Promise<void> =>
 
 const mapCenter = (page: Page) =>
   page.evaluate(() => (window as never as { __wos: { map: MapProbe } }).__wos.map.getCenter().toArray())
+const mapZoom = (page: Page) => page.evaluate(() => (window as never as { __wos: { map: MapProbe } }).__wos.map.getZoom())
 
 /** What a reader cannot see or press of the open popup. Empty for a popup that is whole. */
 async function faults(page: Page): Promise<string[]> {
@@ -339,6 +341,30 @@ test('a map that the reader has moved on stays there when the phone is turned', 
   const [lng, lat] = await mapCenter(page)
   expect(lng).toBeCloseTo(left[0], 5)
   expect(lat).toBeCloseTo(left[1], 5)
+})
+
+test('a map that the reader has zoomed with the wheel stays there when the window changes size', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await mockSite(page)
+  await page.goto(OWNER_URL)
+  const popup = await openPopup(page, 'long-photo', 'list', true)
+  await mapAtRest(page)
+  const opened = await mapZoom(page)
+  const canvas = (await page.locator('.map-canvas').boundingBox())!
+  await page.mouse.move(canvas.x + 60, canvas.y + 200)
+  await page.mouse.wheel(0, -100)
+  await expect.poll(() => mapZoom(page)).toBeGreaterThan(opened)
+  await mapAtRest(page)
+  const zoomed = await mapCenter(page)
+
+  const heightOf = async () => (await popup.boundingBox())!.height
+  const before = await heightOf()
+  await page.setViewportSize({ width: 1240, height: 480 })
+  await expect.poll(heightOf).toBeLessThan(before)
+  await mapAtRest(page)
+  const [lng, lat] = await mapCenter(page)
+  expect(lng).toBeCloseTo(zoomed[0], 5)
+  expect(lat).toBeCloseTo(zoomed[1], 5)
 })
 
 /** Notes from now on where the map comes to rest, and in how many stretches of frames it moves. */

@@ -431,11 +431,14 @@ function AtlasMap({
       picture?.addEventListener('load', fit)
       map.on('resize', fitMap)
       map.on('movestart', noteMove)
+      // A zoom with a mouse wheel can start its move without the reader's event.
+      map.on('wheel', noteMove)
       shown.once('close', () => {
         sizes.disconnect()
         picture?.removeEventListener('load', fit)
         map.off('resize', fitMap)
         map.off('movestart', noteMove)
+        map.off('wheel', noteMove)
         // The focus was in the popup, which has left the page.
         if (document.activeElement === document.body && opener.isConnected) opener.focus({ preventScroll: true })
       })
