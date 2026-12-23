@@ -207,6 +207,7 @@ final class EventProducer {
         await flushBufferedFixes?()
         let waiting = waitingIDs(automatic: automatic)
         var queue = requests(for: waiting)
+        var outcomes: [Outcome] = []
         while !queue.isEmpty {
             // Looked up again each time: an event can be deleted while the pass runs.
             let events = queue.removeFirst().compactMap(store.event(withId:))
@@ -214,8 +215,8 @@ final class EventProducer {
             let outcome = events.count > 1 ? await deliverBatch(events) : await deliverFirst(of: events)
             // The deletion of a trip leads every pass, and one that fails each time must not end them all.
             if isTripDeletion { continue }
-            // The cause is most likely the network or the server, so the rest would fail too.
-            if automatic, outcome == .failed {
+            outcomes.append(outcome)
+            if automatic, Self.restWouldFail(after: outcomes) {
                 stoppedPasses += 1
                 pausedUntil = now().addingTimeInterval(RetryPolicy.delay(forAttempt: stoppedPasses))
                 break
@@ -224,6 +225,13 @@ final class EventProducer {
         }
         let sent = waiting.filter { store.event(withId: $0)?.status == .sent }.count
         lastFlushSummary = "Sent \(sent) • \(waiting.count - sent) still pending"
+    }
+
+    /// Whether the next request would most likely fail too, because of the
+    /// network, the token or a server that is down. One server error alone can
+    /// be the fault of its own request.
+    private static func restWouldFail(after outcomes: [Outcome]) -> Bool {
+        outcomes.last == .failed || outcomes.filter { $0 != .held }.suffix(2) == [.serverError, .serverError]
     }
 
     private func deliverFirst(of events: [Event]) async -> Outcome {
@@ -318,6 +326,8 @@ final class EventProducer {
         case rejected
         /// Worth another try later.
         case failed
+        /// The same, after a 5xx answer.
+        case serverError
         /// Not attempted.
         case held
         /// The file is on its way to an upload link. The event stays `sending`
@@ -463,6 +473,7 @@ final class EventProducer {
             }
             message = Self.errorMessage(from: data, statusCode: http.statusCode)
             if RetryPolicy.isPermanentRejection(statusCode: http.statusCode) { outcome = .rejected }
+            if http.statusCode >= 500 { outcome = .serverError }
         } catch {
             message = error.localizedDescription
         }
@@ -575,7 +586,11 @@ final class EventProducer {
         // The server refuses a batch whole, so send its events one by one to find
         // the one it objects to.
         for event in events where event.isStored { event.isRejected = false }
-        for event in events where await deliver(event) == .failed { return .failed }
+        var outcomes: [Outcome] = []
+        for event in events {
+            outcomes.append(await deliver(event))
+            if Self.restWouldFail(after: outcomes) { return .failed }
+        }
         return .rejected
     }
 
@@ -634,6 +649,8 @@ final class EventProducer {
             } else if http.statusCode == 409 {
                 // `upload_missing`: the uploaded file is gone, for example after 7 days in S3.
                 uploadMissing = true
+            } else if http.statusCode >= 500 {
+                outcome = .serverError
             }
         } catch {
             message = error.localizedDescription

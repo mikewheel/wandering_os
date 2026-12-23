@@ -142,14 +142,71 @@ final class EventProducerTests: XCTestCase {
         for index in 0..<5 { store.create(type: .note, text: "\(index)") }
         reply = { _ in 500 }
         await producer.resendDue()
-        XCTAssertEqual(requests.count, 1)
+        XCTAssertEqual(requests.count, 2)
         await producer.resendDue()
-        XCTAssertEqual(requests.count, 1, "the whole queue waits")
+        XCTAssertEqual(requests.count, 2, "the whole queue waits")
 
         reply = { _ in 202 }
         clock += RetryPolicy.maxDelay
         await producer.resendDue()
         XCTAssertEqual(store.events(matching: [.sent]).count, 5)
+    }
+
+    /// The pauses between the passes grow. If they stayed short, the events'
+    /// own delays would allow over 500 requests.
+    func testAServerThatIsDownForAnHourGetsFewRequests() async {
+        let producer = makeProducer()
+        for index in 0..<20 { store.create(type: .note, text: "\(index)") }
+        reply = { _ in 503 }
+        for _ in 0..<720 {
+            await producer.resendDue()
+            clock += 5
+        }
+        XCTAssertLessThan(requests.count, 150)
+    }
+
+    /// Without an answer, with a refused token or at the server's limit for
+    /// requests, the rest would fail too.
+    func testAnAutomaticPassStopsAtAFailureThatConcernsEveryRequest() async {
+        let producer = makeProducer()
+        for index in 0..<3 { store.create(type: .note, text: "\(index)") }
+        for status in [nil, 401, 403, 429] {
+            requests = []
+            reply = { _ in
+                guard let status else { throw URLError(.networkConnectionLost) }
+                return status
+            }
+            await producer.resendDue()
+            XCTAssertEqual(requests.count, 1, status.map { "HTTP \($0)" } ?? "no answer")
+            clock += RetryPolicy.maxDelay
+        }
+    }
+
+    /// Edits lead every pass, so one that the server fails each time would keep
+    /// everything else waiting.
+    func testARequestThatTheServerKeepsFailingHoldsBackNoOther() async throws {
+        let producer = makeProducer()
+        let edit = try XCTUnwrap(store.edit(fixture.attempted(.note, text: "Old"), text: "New"))
+        let note = store.create(type: .note, text: "Behind it")
+        reply = { $0.first?["type"] as? String == "event_edit" ? 500 : 202 }
+        await producer.resendDue()
+        XCTAssertEqual(note.status, .sent)
+
+        clock += RetryPolicy.maxDelay
+        await producer.resendDue()
+        XCTAssertEqual(edit.attemptCount, 2, "tried again, alone")
+        let later = store.create(type: .note, text: "Later")
+        await producer.resendDue()
+        XCTAssertEqual(later.status, .sent, "the edit alone waits")
+        XCTAssertEqual(edit.status, .failed)
+    }
+
+    func testServerErrorsBetweenSuccessesDoNotStopAPass() async {
+        let producer = makeProducer()
+        let notes = (0..<6).map { store.create(type: .note, text: $0.isMultiple(of: 2) ? "bad" : "good") }
+        reply = { $0.first?["text"] as? String == "bad" ? 500 : 202 }
+        await producer.resendDue()
+        XCTAssertEqual(notes.map(\.status), [.failed, .sent, .failed, .sent, .failed, .sent])
     }
 
     func testOneRefusedEventDoesNotStopAPass() async {
@@ -340,6 +397,25 @@ final class EventProducerTests: XCTestCase {
 
         XCTAssertEqual(fixes.map(\.status), [.sent, .failed, .sent])
         XCTAssertEqual(fixes.map(\.isRejected), [false, true, false])
+    }
+
+    /// The events of a refused batch go out one by one, under the rule for a pass.
+    func testAServerErrorAmongTheEventsOfARefusedBatch() async {
+        let producer = makeProducer()
+        func index(_ envelope: [String: Any]?) -> Int? { (envelope?["meta"] as? [String: Any])?["index"] as? Int }
+        let fixes = (0..<4).map { store.create(type: .locationStream, metadata: ["index": .int($0)]) }
+        reply = { batch in
+            guard batch.count == 1 else { return 400 }
+            return [0: 400, 1: 500][index(batch.first)] ?? 202
+        }
+        await producer.trySendBatch(fixes)
+        XCTAssertEqual(fixes.map(\.status), [.failed, .failed, .sent, .sent])
+        XCTAssertEqual(fixes.map(\.isRejected), [true, false, false, false])
+
+        requests = []
+        reply = { $0.count == 1 ? 500 : 400 }
+        await producer.trySendBatch((0..<4).map { _ in store.create(type: .locationStream) })
+        XCTAssertEqual(requests.map(\.count), [4, 1, 1], "the server went down meanwhile")
     }
 
     func testAFailedBatchGoesOutTogetherAgain() async {

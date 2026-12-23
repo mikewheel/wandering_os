@@ -77,17 +77,19 @@ lowercase form the server and its logs use.
   when a retry delay ends while the app is running. [ResendPolicy.swift](BasicEventProducer/Core/ResendPolicy.swift) picks the events.
 - After each failure the event waits a random delay of up to 5 s, doubling per failure to a 5-minute ceiling
   ([RetryPolicy.swift](BasicEventProducer/Core/RetryPolicy.swift)). Relaunching the app clears the delay.
-- An automatic pass stops at the first network or server failure, and the whole queue waits before the next pass. The failed deletion of a
-  trip does not stop it.
-- The server's answer decides what happens next:
+- The answer decides what happens next, to the event and to the automatic pass that sent it:
 
-  | Answer | Automatic resend |
-  | --- | --- |
-  | 400, 413, 415, 422, from produce or from `/v1/uploads` | No. The event is at fault, and its detail screen says the server refused it. |
-  | 403 from S3 on the file upload, most often an expired link | Yes, after the delay, with a new link |
-  | 409 `upload_missing` from produce: the uploaded file is gone | Yes, after the delay; the file is uploaded again first |
-  | Any other error, or no answer | Yes, after the delay |
+  | Answer | Automatic resend | The pass |
+  | --- | --- | --- |
+  | 400, 413, 415, 422, from produce or from `/v1/uploads` | No. The event is at fault, and its detail screen says the server refused it. | Goes on |
+  | 409 `upload_missing` from produce: the uploaded file is gone | Yes, after the delay; the file is uploaded again first | Stops |
+  | 5xx from produce or from `/v1/uploads` | Yes, after the delay | Goes on, and stops at the second one in a row |
+  | Any other error from these two, such as 401 for a refused token, or no answer | Yes, after the delay | Stops |
+  | An error from S3 on the file upload, most often 403 for an expired link | Yes, after the delay, with a new link | Goes on, since it does not wait for the upload |
 
+- A pass stops where the rest would most likely fail too. The whole queue then waits before the next pass, longer each time until an event is
+  sent. So a request that the server fails each time holds back no other, and the app makes few requests while the network fails or the
+  server is down. The failed deletion of a trip never stops a pass.
 - "Send all" sends every `pending` and `failed` event at once, including those waiting out a delay and those the server refused. It leaves
   out the events of a deleted trip and a trip's deletion that the server refused. The Send button on an event's detail screen sends that one.
 - A file upload continues while the app is suspended, and after iOS ends the app; iOS wakes the app when it finishes, and the event goes out.
