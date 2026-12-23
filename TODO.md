@@ -77,15 +77,6 @@ Open work in priority order: sections first, then items within each section. Eac
 2. **A refused edit stays on the phone** · Claude. When the server refuses an `event_edit`, the app shows its reason under "Edits and deletions" and keeps the new text, time or place, so the phone's copy no longer matches the page. Finished when a refused edit puts the phone's copy back, or offers to, with a test.
 3. **A publish can put an old time or place back** · Claude. A publish reads the graph, and a time or place that was just edited reaches the graph seconds later, or only through `just replay` when the graph was paused. Re-publish pressed right after such an edit can write the old place over the new one, and an ended trip is not rebuilt again. Finished when a publish applies the edits in the ledger (`REV#` rows) to what it reads, with a test.
 4. **An edit or delete while the graph is paused** · Claude. AuraDB pauses after 3 days without use. A photo or note deleted meanwhile stays on its page until `just replay`. After an edit of a deleted event's time or place, its page and MCP can also show a stay around it, or leave out one that remains, until the graph has the delete. Finished when the page follows the ledger while the graph is paused, and the API stores an event's capture time with its delete, with tests.
-5. **Small faults of owner mode** · Claude. Finished when each is fixed, with a test:
-   - when a live page takes away the card or the row whose button has the keyboard focus, the next Tab starts at the top of the page;
-   - an insert whose answer was lost keeps saying that it couldn't reach the API after the page shows the note;
-   - a failed insert keeps its status line until a reload or a sign-out once the event before its gap has left the page;
-   - after Re-publish in the gear, the page of an ended trip does not load `data.json` again, so "does not show 1 change yet" stays until a reload;
-   - in the homepage's list, a Re-publish that is refused because the trip was deleted leaves the trip's row until the next answer, up to half a minute later;
-   - in that list on a screen 320 px wide, a trip's name has about 50 px;
-   - a picture that arrives late in a stray's popup moves the map back after the reader has dragged it;
-   - `data.json` names the question of a bot reply (`replyTo`) also when the page does not list that question.
 
 ## Upkeep
 
@@ -146,6 +137,9 @@ Open work in priority order: sections first, then items within each section. Eac
 
 ## Done recently
 
+- 2026-12-23 · Owner mode: a live page keeps the keyboard focus when it takes the focused button away, an insert whose answer was lost drops its failure once the page shows the note, and Re-publish in the gear loads an ended trip's page again
+- 2026-12-23 · Homepage: the list of hidden and held trips drops a trip that was already deleted and gives names room on a narrow phone, and a late picture in a popup leaves the map where the reader dragged it
+- 2026-12-23 · `data.json` names the question of a bot's reply only when the page lists it
 - 2026-12-23 · Re-publish in the gear asks first when the trip was hidden on another device or in another tab. Before, one tap made it public again
 - 2026-12-23 · Every question and edit form of the website can be closed while its request runs. The page works meanwhile, and says what is running and how it went
 - 2026-12-23 · On the homepage the bot's reply leaves with its deleted question, and the question before the delete says so
