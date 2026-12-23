@@ -53,6 +53,8 @@ export class WebStack extends Stack {
   readonly livePublisherLagAlarm: cloudwatch.Alarm
   /** Rebuilds of the live-publisher keep failing or timing out. */
   readonly rebuildFailureAlarm: cloudwatch.Alarm
+  /** Lambda gave up on a publish. */
+  readonly publishFailureAlarm: cloudwatch.Alarm
   /** The web ACL's name, the `WebACL` dimension of its AWS/WAFV2 metrics. */
   readonly webAclName: string
 
@@ -311,6 +313,21 @@ export class WebStack extends Stack {
     props.core.zonesTable.grantReadData(this.publisherFn)
     props.core.ledgerTable.grantReadData(this.publisherFn) // TRIP#<id>/STATE.visibility
     props.graph.graphSecret?.grantRead(this.publisherFn)
+    // The API starts this function asynchronously and answers 202. Lambda runs a
+    // failed publish twice more and then drops it, which only this alarm reports.
+    this.publishFailureAlarm = new cloudwatch.Alarm(this, 'PublishFailureAlarm', {
+      alarmDescription:
+        'Lambda gave up on a publish that the website or the app asked for, after three failed runs. See "A publish has no effect" in docs/OBSERVABILITY.md',
+      metric: this.publisherFn.metric('AsyncEventsDropped', {
+        statistic: 'Sum',
+        period: Duration.minutes(5),
+      }),
+      threshold: 1,
+      evaluationPeriods: 1,
+      comparisonOperator: cloudwatch.ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
+      treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
+    })
+    this.publishFailureAlarm.addAlarmAction(new cwactions.SnsAction(props.core.alertTopic))
 
     // ---- live-publisher (PRD §9.3): one Kafka trigger and one schedule ----
     const livePublisherLogs = lambdaLogGroup(this, 'LivePublisherLogs')

@@ -200,7 +200,7 @@ describe('WosObservabilityStack (PRD §16.6)', () => {
     const alarms = Object.entries(templates).flatMap(([stack, template]) =>
       Object.keys(template.findResources('AWS::CloudWatch::Alarm')).map((id) => [stack, id]),
     )
-    expect(alarms).toHaveLength(9)
+    expect(alarms).toHaveLength(10)
     expect(shown).toHaveLength(alarms.length)
     const missing = alarms
       .filter(([, id]) => !shown.some((arn) => arn.includes(`ExportsOutputFnGetAtt${id}Arn`)))
@@ -1015,6 +1015,28 @@ describe('WosMcpStack / WosBotStack / WosWebStack / WosFlinkStack (PRD §5.1)', 
       ComparisonOperator: 'GreaterThanOrEqualToThreshold',
       EvaluationPeriods: 12,
       DatapointsToAlarm: 3,
+      TreatMissingData: 'notBreaching',
+    })
+    expect(JSON.stringify(alarms[0]!.Properties.AlarmActions)).toContain('CostAlerts')
+  })
+
+  it('web stack: a publish that Lambda gives up on raises an alarm', () => {
+    // The API starts the publisher asynchronously and answers 202, so the caller never hears of a failure.
+    const web = templates.web!
+    const [publisherId] = Object.entries(web.findResources('AWS::Lambda::Function')).find(
+      ([id]) => id.startsWith('PublisherFn'),
+    )!
+    const alarms = Object.values(web.findResources('AWS::CloudWatch::Alarm')).filter(
+      (alarm) => alarm.Properties.MetricName === 'AsyncEventsDropped',
+    )
+    expect(alarms).toHaveLength(1)
+    expect(alarms[0]!.Properties).toMatchObject({
+      Namespace: 'AWS/Lambda',
+      Dimensions: [{ Name: 'FunctionName', Value: { Ref: publisherId } }],
+      Statistic: 'Sum',
+      Threshold: 1,
+      ComparisonOperator: 'GreaterThanOrEqualToThreshold',
+      EvaluationPeriods: 1,
       TreatMissingData: 'notBreaching',
     })
     expect(JSON.stringify(alarms[0]!.Properties.AlarmActions)).toContain('CostAlerts')
