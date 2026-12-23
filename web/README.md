@@ -224,7 +224,7 @@ With a token stored, the homepage asks the API for the owner's trips (`GET /v1/t
 | Held until it ends | Started with "Publish while live" off. The publishers write nothing for it until its `trip_end`. |
 
 - Each name links to the trip's page (`/?trip=trips/<id>`), whose error screen offers Re-publish too.
-- Under the name are the trip's dates, with the hours for a trip of one day. The app names a trip after its place and month unless the owner types another name, so several can share one; the confirmations give the dates too.
+- Under the name are the trip's dates, with the hours for a trip of one day. The app names a trip after its place and month unless the owner types another name, so several can share one; the confirmations give the dates too. On a phone the buttons go under the dates when they would leave the name too little room.
 - **Re-publish** sends `POST /v1/trips/<id>/publish`. On the API's `202` the row says the trip is being published, and the list asks the API again 30 seconds later, when the trip has left it. A Re-publish or a delete that failed says why in the row until the trip's next request.
 - Re-publish first asks in a confirmation that names the trip and says what publishing does: a held trip shows on the site while it is live, and its hold cannot be put back. The button reads **Publish now**, and Cancel sends nothing.
 - A hidden trip that has ended also offers **Delete…** ([Delete a trip](#delete-a-trip)). A deleted trip leaves the list at once, and later answers that still list it do not bring it back. So does a trip that was deleted elsewhere before, once the API refuses its Re-publish (`410`).
