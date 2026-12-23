@@ -93,7 +93,6 @@ Open work in priority order: sections first, then items within each section. Eac
 2. **Self-hosted Kafka** (`kafkaMode=selfhost`) · Decide. Specified in the PRD; the code throws an error. The Basic cluster costs $1 to $8 a month, so there is little to save.
 3. **More memory for six API functions** · Claude. UploadsFn, ConsumeFn, ZonesFn, TripsFn, DependencyCheckFn and LiveFn use 114 to 120 MB of their 128 MB. Pull request 149 gives each 256 MB and waits for the backend deploy after your trip. Finished when they have it in production.
 4. **A higher limit on Lambda runs** · You. The account may run 10 Lambda functions at once. The archive replay of 2026-12-19 reached that, and Lambda held back 171 runs. The phone's uploads share the same 10, so a full `just replay` during a live trip can delay them. Finished when you have asked for more under Service Quotas (Lambda, "Concurrent executions"), which is free, or decided that 10 is enough. GETTING_STARTED §17 says what to set afterwards.
-5. **Tests on a graph of your own** · Claude. With `WOS_GRAPH_URI` set, the graph-writer's Neo4j tests leave about 185 trips in the graph, although docs/TESTING.md says that the suites delete theirs. A second run then fails, and so do two tests of MCP. The Neo4j tests in services/shared/test/graph.test.ts have five seconds each, which a busy machine misses. CI starts a new container for each file and is not affected. Finished when a second run on the same graph passes and those tests have more time.
 
 ## Look and feel
 
@@ -154,6 +153,7 @@ Open work in priority order: sections first, then items within each section. Eac
 
 ## Done recently
 
+- 2026-12-23 · The tests that run against a Neo4j of your own remove what they wrote, so a second run on the same graph passes, and the tests against a container have two minutes each, also on a busy machine
 - 2026-12-23 · The alarm on failing page rebuilds also fires when the live-publisher does not start, as after a deploy with a broken bundle, or runs out of memory, and the dashboard lists such runs of every function
 - 2026-12-23 · CI also runs when a change touches only `bootstrap/`, the `justfile`, `tsconfig.base.json` or the API's form parser, and the test that runs a `just` recipe is no longer skipped there
 - 2026-12-23 · The app deletes a trip that has ended, from its section in the Outbox, after a question that names it and counts its events
