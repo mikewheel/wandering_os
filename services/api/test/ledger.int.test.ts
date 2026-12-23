@@ -1,7 +1,7 @@
 import { execSync } from 'node:child_process'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { GenericContainer, Wait, type StartedTestContainer } from 'testcontainers'
-import { S3Client } from '@aws-sdk/client-s3'
+import { S3Client, type GetObjectCommand } from '@aws-sdk/client-s3'
 import { CloudFrontClient } from '@aws-sdk/client-cloudfront'
 import { CreateTableCommand, DynamoDBClient } from '@aws-sdk/client-dynamodb'
 import { DynamoDBDocumentClient, GetCommand, PutCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb'
@@ -215,7 +215,7 @@ describe.skipIf(!dockerUp)('produce ledger (DynamoDB Local)', () => {
         lambda: { send: async (command: unknown) => void invoked.push(command) } as never,
         cloudFront: new CloudFrontClient({}),
         loadTokens: async () => [{ hash: hashToken('owner'), role: 'owner' }],
-        env: { ledgerTable: TABLE, webBucket: 'web', distributionId: 'E1', publisherFn: 'publisher' },
+        env: { ledgerTable: TABLE, webBucket: 'web', distributionId: 'E1', publisherFn: 'publisher', archiveBucket: 'archive' },
         now: () => new Date((clock += 1000)),
       })
       const publish = () =>
@@ -443,7 +443,7 @@ describe.skipIf(!dockerUp)('produce ledger (DynamoDB Local)', () => {
         lambda: { send: async () => ({}) } as never,
         cloudFront: new CloudFrontClient({}),
         loadTokens: async () => [{ hash: hashToken('owner'), role: 'owner' }],
-        env: { ledgerTable: TABLE, webBucket: 'web', distributionId: 'E1', publisherFn: 'publisher' },
+        env: { ledgerTable: TABLE, webBucket: 'web', distributionId: 'E1', publisherFn: 'publisher', archiveBucket: 'archive' },
         now: () => new Date((clock += 1000)),
       })(event)
     const owner = { authorization: 'Bearer owner' }
@@ -513,6 +513,109 @@ describe.skipIf(!dockerUp)('produce ledger (DynamoDB Local)', () => {
       expect(starts).toEqual([...starts].sort((a, b) => b - a))
       expect((await one('t-list-gone')).statusCode).toBe(410)
       expect((await one('t-list-early')).statusCode).toBe(404)
+    })
+  })
+
+  describe('reading one event', () => {
+    const archive = new Map<string, Envelope>()
+    /** What the archiver does with each envelope Kafka saw: store it and stamp its receipt. */
+    const archiveSent = async () => {
+      for (const env of sent) {
+        const key = `events/${env.createdAt.slice(0, 10).replaceAll('-', '/')}/${env.eventId}/event.json`
+        archive.set(key, env)
+        await ddb.send(
+          new UpdateCommand({
+            TableName: TABLE,
+            Key: { pk: `EV#${env.eventId}`, sk: 'META' },
+            UpdateExpression: 'SET archivedAt = :at, s3EventKey = :key',
+            ExpressionAttributeValues: { ':at': new Date(clock).toISOString(), ':key': key },
+          }),
+        )
+      }
+    }
+    const archiveReader = {
+      send: async (command: GetObjectCommand) => ({
+        Body: { transformToString: async () => JSON.stringify(archive.get(command.input.Key ?? '')) },
+      }),
+    }
+    const read = (eventId: string) =>
+      createTripsHandler({
+        ddb,
+        s3: archiveReader as never,
+        lambda: { send: async () => ({}) } as never,
+        cloudFront: new CloudFrontClient({}),
+        loadTokens: async () => [{ hash: hashToken('owner'), role: 'owner' }],
+        env: {
+          ledgerTable: TABLE,
+          webBucket: 'web',
+          distributionId: 'E1',
+          publisherFn: 'publisher',
+          archiveBucket: 'archive',
+        },
+      })(
+        apiEvent({
+          method: 'GET',
+          path: `/v1/events/${eventId}`,
+          routeKey: 'GET /v1/events/{eventId}',
+          pathParameters: { eventId },
+          headers: { authorization: 'Bearer owner' },
+        }),
+      )
+
+    it('gives a stray its archived text, then its edit, then no text once deleted', async () => {
+      const long = 'A stray note longer than the homepage excerpt keeps. '.repeat(6)
+      await post({ eventId: uuid(140), text: long })
+      expect((await read(uuid(140))).statusCode).toBe(409)
+      await archiveSent()
+      expect(parseBody(await read(uuid(140)))).toEqual({
+        eventId: uuid(140),
+        tripId: null,
+        type: 'note',
+        text: long,
+        edited: false,
+        deleted: false,
+      })
+
+      await post({
+        eventId: uuid(141),
+        type: 'event_edit',
+        createdAt: '2026-12-01T00:00:00.000Z',
+        text: 'Shorter now.',
+        meta: { targetEventId: uuid(140) },
+      })
+      expect(parseBody(await read(uuid(140)))).toMatchObject({ text: 'Shorter now.', edited: true, deleted: false })
+
+      await post({
+        eventId: uuid(142),
+        type: 'event_delete',
+        createdAt: '2026-12-02T00:00:00.000Z',
+        meta: { targetEventId: uuid(140) },
+      })
+      expect(parseBody(await read(uuid(140)))).toMatchObject({ text: null, edited: false, deleted: true })
+    })
+
+    it('reads an event whose client sent its id in capitals, before and after an edit', async () => {
+      const id = 'ABCDEF01-2345-4789-8BCD-EF0123456789'
+      await post({ eventId: id, text: 'sent in capitals' })
+      await archiveSent()
+      expect(parseBody(await read(id))).toMatchObject({ eventId: id, text: 'sent in capitals', edited: false })
+      await post({
+        eventId: uuid(146),
+        type: 'event_edit',
+        createdAt: '2026-12-01T00:00:00.000Z',
+        text: 'edited since',
+        meta: { targetEventId: id },
+      })
+      expect(parseBody(await read(id))).toMatchObject({ eventId: id, text: 'edited since', edited: true })
+    })
+
+    it('410s an event of a deleted trip', async () => {
+      await start('t-read-gone', 143)
+      await post({ eventId: uuid(144), tripId: 't-read-gone', text: 'gone soon' })
+      await archiveSent()
+      expect(parseBody(await read(uuid(144)))).toMatchObject({ tripId: 't-read-gone', text: 'gone soon' })
+      await post({ eventId: uuid(145), type: 'trip_delete', tripId: 't-read-gone' })
+      expect((await read(uuid(144))).statusCode).toBe(410)
     })
   })
 })

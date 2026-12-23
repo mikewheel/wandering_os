@@ -43,6 +43,7 @@ Secrets.xcconfig
 node_modules/
 dist/
 coverage/
+.vitest/
 *.tsbuildinfo
 
 # CDK

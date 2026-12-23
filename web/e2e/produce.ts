@@ -12,3 +12,18 @@ export async function producedEvent(request: Request): Promise<Envelope | null> 
   const { fields } = await parseMultipart(contentType, request.postDataBuffer() ?? Buffer.alloc(0), 4 * 1024 * 1024)
   return fields.event === undefined ? null : (JSON.parse(fields.event) as Envelope)
 }
+
+/** A request that a mocked API got. A `POST /v1/produce` has its event, or null when the API would find none. */
+export interface ApiCall {
+  method: string
+  path: string
+  authorization: string | undefined
+  event?: Envelope | null
+}
+
+export async function readCall(request: Request): Promise<ApiCall> {
+  const path = new URL(request.url()).pathname
+  const call: ApiCall = { method: request.method(), path, authorization: request.headers()['authorization'] }
+  if (path.endsWith('/v1/produce')) call.event = await producedEvent(request)
+  return call
+}

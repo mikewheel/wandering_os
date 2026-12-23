@@ -1,4 +1,6 @@
 import type { EvType } from '../types'
+import { typeLabel } from './colors'
+import { firstWords, formatDayTime } from './format'
 
 /**
  * What the owner can change on each card, and what the buttons say.
@@ -70,4 +72,16 @@ export const deleteLabel = (type: EvType): string | null => {
 export const deleteTitle = (type: EvType): string | null => {
   const noun = RULES[type].deletes
   return noun === undefined ? null : `Delete this ${noun}?`
+}
+
+const EVENT_NAME_MAX = 60
+
+/**
+ * “Low tide at noon” · Jul 2 · 3:00 PM: one event in a few words, for a text
+ * that stands apart from the event's card or row. An event without text goes
+ * by its type.
+ */
+export function eventName(event: { type: EvType; text: string | null; t: string }): string {
+  const words = firstWords(event.text ?? '', EVENT_NAME_MAX)
+  return `${words === '' ? typeLabel(event.type) : `“${words}”`} · ${formatDayTime(event.t)}`
 }

@@ -44,7 +44,7 @@ export function toLocalInputValue(iso: string, offsetMin: number | null): string
  * Chrome's picker on Android sets whole minutes too and counts as one with
  * seconds here, so a value without them names :00 there.
  *
- * `supports` is injectable for unit tests; jsdom has no `CSS`.
+ * `supports` is injectable for unit tests.
  */
 export const pickerSetsSeconds = (
   supports: ((property: string, value: string) => boolean) | undefined =

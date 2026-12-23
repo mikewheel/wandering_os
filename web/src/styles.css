@@ -794,7 +794,11 @@ button:disabled {
   display: grid;
   gap: 0.55rem;
 }
-/* Delete buttons, on the card and in the edit dialog. */
+/* Re-publish, Unpublish and Delete trip… take two lines in a narrow panel. */
+.owner-trip-admin .owner-panel-row {
+  flex-wrap: wrap;
+}
+/* Delete buttons: on the card, in the edit dialog and in the trip admin row. */
 .owner-btn-danger {
   color: var(--end);
   border-color: rgba(224, 92, 92, 0.4);
@@ -885,6 +889,12 @@ button:disabled {
   font-weight: 500;
   font-size: 1.17rem;
   /* It can hold a trip's name, which can be one long word. */
+  overflow-wrap: anywhere;
+}
+/* What a confirmation is about: a note's first words and time, or a trip's dates. */
+.dialog-subject {
+  margin: 0;
+  font-size: 0.95rem;
   overflow-wrap: anywhere;
 }
 .dialog-form {
@@ -1304,9 +1314,11 @@ button:disabled {
   .atlas-owner button {
     min-height: 44px;
   }
-  /* The name is the row's way to the trip's page. Its underline is drawn
-     under the text, where a link's bottom border would follow the taller box. */
-  .atlas-owner-name a {
+  /* The name is the row's way to the trip's page, and .home-link the way on
+     from a deleted trip. The underline is drawn under the text, where a link's
+     bottom border would follow the taller box. */
+  .atlas-owner-name a,
+  .home-link {
     display: flex;
     align-items: center;
     min-height: 44px;
@@ -1316,8 +1328,16 @@ button:disabled {
     text-decoration-thickness: 1px;
     text-underline-offset: 3px;
   }
-  .atlas-owner-name a:hover {
+  .atlas-owner-name a:hover,
+  .home-link:hover {
     text-decoration-color: var(--start);
+  }
+  /* On a line of its own, as wide as its text. */
+  .home-link {
+    width: fit-content;
+  }
+  .load-error-owner .home-link {
+    margin-inline: auto;
   }
 }
 
@@ -1426,6 +1446,33 @@ video.atlas-stray-media {
   height: auto;
   background: #0d0c0b;
 }
+/* Owner mode: Edit and Delete under a stray's row, lined up with its text,
+   and in its popup. */
+.atlas-stray-owner {
+  margin: 0.1rem 0 0.35rem calc(1.15rem + 9px);
+}
+.atlas-stray-owner .owner-actions {
+  justify-content: flex-start;
+}
+.atlas-stray-owner-status {
+  margin: 0.3rem 0 0;
+  font-size: 0.85rem;
+  color: var(--ink-dim);
+}
+.atlas-stray-status {
+  margin: -0.4rem 0 0.7rem;
+  font-size: 0.9rem;
+  color: var(--ink-dim);
+}
+.atlas-stray-owner-status:empty,
+.atlas-stray-status:empty {
+  margin: 0;
+}
+@media (max-width: 899px), (pointer: coarse) {
+  .atlas-stray-owner button {
+    min-height: 44px;
+  }
+}
 
 .atlas-live-badge {
   font-family: var(--mono);
@@ -1523,4 +1570,11 @@ video.atlas-popup-media {
   font-size: 0.68rem;
   letter-spacing: 0.05em;
   color: var(--ink-faint);
+}
+/* Empty for a visitor; owner mode puts Edit and Delete here. */
+.atlas-popup-owner:empty {
+  display: none;
+}
+.atlas-popup-owner .atlas-stray-owner {
+  margin: 0;
 }

@@ -175,6 +175,18 @@ export function tripHref(id: string, source: AtlasSource): string {
     : `?trip=fixtures/${encodeURIComponent(id)}`
 }
 
+/**
+ * The homepage's address from a trip page: the base path, which shows the
+ * atlas, with the page's other query settings (`?api=`, `?style=`) and
+ * without `?trip=`.
+ */
+export function homeHref(search: string, baseUrl: string): string {
+  const params = new URLSearchParams(search)
+  params.delete('trip')
+  const query = params.toString()
+  return query === '' ? baseUrl : `${baseUrl}?${query}`
+}
+
 /** Stray asset, thumb and media paths are relative to the atlas directory that served them. */
 export function atlasAssetBase(source: AtlasSource, baseUrl: string): string {
   return source === 'published' ? `${baseUrl}atlas/` : `${baseUrl}fixtures/atlas/`
