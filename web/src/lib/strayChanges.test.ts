@@ -18,7 +18,14 @@ const stray = (eventId: string, text: string | null): AtlasStrayEntry => ({
   text,
   asset: null,
   thumb: null,
+  replyTo: null,
   media: null,
+})
+/** The bot's reply to the stray `question`. */
+const answer = (eventId: string, question: string): AtlasStrayEntry => ({
+  ...stray(eventId, 'On the pier.'),
+  type: 'bot_reply',
+  replyTo: question,
 })
 
 const STRAYS = [stray('n1', 'Oakland ferry dock'), stray('n2', 'Bridge errand')]
@@ -58,6 +65,19 @@ describe('applyStrayChanges', () => {
 
   it('drops a deleted stray', () => {
     expect(applyStrayChanges(STRAYS, [removal('n2')]).map((s) => s.eventId)).toEqual(['n1'])
+  })
+
+  it("drops the bot's reply to a deleted stray with it, in any case of the id", () => {
+    const answered = [...STRAYS, answer('b1', 'n1'), answer('b2', 'N2')]
+    const left = (eventId: string) => applyStrayChanges(answered, [removal(eventId)]).map((s) => s.eventId)
+    expect(left('n1')).toEqual(['n2', 'b2'])
+    expect(left('n2')).toEqual(['n1', 'b1'])
+    expect(left('b1')).toEqual(['n1', 'n2', 'b2'])
+  })
+
+  it('keeps a reply that names no question, as in an atlas from before the key', () => {
+    const older = [...STRAYS, { ...answer('b1', 'n1'), replyTo: null }]
+    expect(applyStrayChanges(older, [removal('n1')]).map((s) => s.eventId)).toEqual(['n2', 'b1'])
   })
 
   it('applies the changes in the order they were accepted', () => {
@@ -112,6 +132,23 @@ describe('settleStrayChanges', () => {
     const changes = [edit('n1', LONG), removal('n2')]
     const caughtUp = [stray('n1', LONG.slice(0, 200))]
     expect(settleStrayChanges(caughtUp, changes, SOON)).toEqual(NOTHING)
+  })
+
+  it('settles the delete of a question once the atlas has neither the question nor its reply', () => {
+    const changes = [removal('n1')]
+    const reply = answer('b1', 'n1')
+    expect(settleStrayChanges([...STRAYS, reply], changes, SOON).pending).toEqual(changes)
+    expect(settleStrayChanges([stray('n2', 'Bridge errand'), reply], changes, SOON).pending).toEqual(changes)
+    expect(settleStrayChanges([stray('n2', 'Bridge errand')], changes, SOON)).toEqual(NOTHING)
+  })
+
+  it('expires the delete of a question as one change, which brings the question and its reply back', () => {
+    const changes = [removal('n1')]
+    const answered = [...STRAYS, answer('b1', 'n1')]
+    const settlement = settleStrayChanges(answered, changes, 1 + OVERLAY_TTL_MS)
+    expect(settlement).toEqual({ pending: [], expired: changes })
+    expect(applyStrayChanges(answered, settlement.pending)).toBe(answered)
+    expect(strayCatchUpStatus(settlement.expired)).toContain('does not show 1 change yet')
   })
 
   it('settles an edit that cleared the text once the atlas shows none', () => {

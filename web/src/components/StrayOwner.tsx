@@ -31,7 +31,7 @@ const strayEvent = (stray: AtlasStrayEntry): Ev => ({
   text: stray.text,
   coords: stray.coords,
   asset: null,
-  replyTo: null,
+  replyTo: stray.replyTo,
 })
 
 export interface StrayOwnerActionsProps {

@@ -420,6 +420,62 @@ describe('AtlasView owner mode: strays', () => {
     expect(document.activeElement).toBe(within(strayList()).getByRole('heading', { name: 'Stray captures' }))
   })
 
+  describe('a question to the bot', () => {
+    const QUESTION = { ...ATLAS.strays[0]!, eventId: 'q1', text: '@bot where am I?', t: '2026-06-15T18:22:00.000Z' }
+    const REPLY = {
+      ...QUESTION,
+      eventId: 'b1',
+      type: 'bot_reply',
+      text: 'On the pier.',
+      t: '2026-06-15T18:23:00.000Z',
+      coords: null,
+      replyTo: 'q1',
+    }
+    const answered = (trips: object[] = []) => ({ ...LONG_ATLAS, trips, strays: [...LONG_ATLAS.strays, QUESTION, REPLY] })
+
+    it("takes the bot's reply along when it is deleted, from the list and the count", async () => {
+      atlasBody = answered()
+      await renderOwner()
+      expect(facts()).toBe('0 trips · 6 stray captures')
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      await deleteStray('q1', 'Delete note')
+      expect(rowOf('q1')).toBeNull()
+      expect(rowOf('b1')).toBeNull()
+      expect(facts()).toBe('0 trips · 4 stray captures')
+    })
+
+    it('stays when its reply is deleted', async () => {
+      atlasBody = answered()
+      await renderOwner()
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      await deleteStray('b1', 'Delete reply')
+      expect(rowOf('b1')).toBeNull()
+      expect(rowOf('q1')).not.toBeNull()
+    })
+
+    it('comes back with its reply when no atlas shows the delete for three minutes, as one change', async () => {
+      vi.useFakeTimers()
+      vi.setSystemTime(new Date('2026-12-20T12:00:00.000Z'))
+      localStorage.setItem(OWNER_TOKEN_KEY, 'owner-secret')
+      atlasBody = answered([LIVE_TRIP])
+      render(<AtlasView config={OWNER_CONFIG} />)
+      const advance = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms))
+      await advance(0)
+      await deleteStray('q1', 'Delete note')
+      await advance(OVERLAY_TTL_MS - 30_000)
+      expect(rowOf('b1')).toBeNull()
+      await advance(60_000)
+      expect(rowOf('q1')).not.toBeNull()
+      expect(rowOf('b1')).not.toBeNull()
+      expect(within(strayList()).getByText('The public homepage does not show 1 change yet. Reload to check.')).toBeTruthy()
+
+      atlasBody = { ...LONG_ATLAS, trips: [LIVE_TRIP] }
+      await advance(30_000)
+      expect(rowOf('q1')).toBeNull()
+      expect(within(strayList()).queryByText(/does not show/)).toBeNull()
+    })
+  })
+
   it('names each stray in the line about its delete, so a second delete changes the line', async () => {
     await renderOwner()
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })

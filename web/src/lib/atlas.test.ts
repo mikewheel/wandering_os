@@ -71,8 +71,23 @@ describe('parseAtlasData (defensive — a broken atlas must never take the page 
       text: 'a stray thought',
       asset: null,
       thumb: null,
+      replyTo: null,
       media: null,
     })
+  })
+
+  it('keeps the question a stray bot reply names, and reads an atlas without the key as before', () => {
+    const atlas = parseAtlasData(
+      wire({
+        strays: [
+          wireStray(),
+          wireStray({ eventId: 'e-2', type: 'bot_reply', replyTo: 'e-1' }),
+          wireStray({ eventId: 'e-3', type: 'bot_reply' }),
+          wireStray({ eventId: 'e-4', type: 'bot_reply', replyTo: 7 }),
+        ],
+      }),
+    )
+    expect(atlas.strays.map((s) => s.replyTo)).toEqual([null, 'e-1', null, null])
   })
 
   it('keeps the playable file of a stray voice note or video', () => {

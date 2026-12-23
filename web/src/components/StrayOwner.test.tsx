@@ -24,6 +24,7 @@ const NOTE: AtlasStrayEntry = {
   text: EXCERPT,
   asset: null,
   thumb: null,
+  replyTo: null,
   media: null,
 }
 const REPLY: AtlasStrayEntry = { ...NOTE, eventId: 'b1', type: 'bot_reply', text: 'Noted.' }

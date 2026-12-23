@@ -1,5 +1,5 @@
 import type { AtlasStrayEntry } from './atlas'
-import { OVERLAY_TTL_MS, recordChange, replaces, valueShown, type OwnerChange } from './ownerChanges'
+import { leavesWith, OVERLAY_TTL_MS, recordChange, replaces, valueShown, type OwnerChange } from './ownerChanges'
 
 /**
  * The owner's accepted edits and deletes of strays, shown on the homepage
@@ -13,7 +13,8 @@ import { OVERLAY_TTL_MS, recordChange, replaces, valueShown, type OwnerChange } 
  * no newer atlas keeps a change until it reloads.
  *
  * The rules mirror how the publisher builds a stray (services/publisher:
- * `reviseRow` in revisions.ts and the stray excerpt in atlas.ts).
+ * `reviseRow` in revisions.ts and the stray excerpt in atlas.ts). A deleted
+ * question takes the bot's reply along, which the atlas marks with `replyTo`.
  */
 
 /** How much of a stray's text the atlas keeps (`ATLAS_STRAY_TEXT_MAX` in services/publisher/src/schema.ts). */
@@ -22,6 +23,10 @@ export const STRAY_TEXT_MAX = 200
 /** A stray's text as the atlas shows it after an edit: an excerpt, and an empty text as none. */
 export const strayExcerpt = (text: string): string | null =>
   text === '' ? null : text.slice(0, STRAY_TEXT_MAX)
+
+/** Whether a delete of `eventId` takes this stray along. */
+const goesWith = ({ eventId: id, type, replyTo }: AtlasStrayEntry, eventId: string): boolean =>
+  leavesWith({ id, type, replyTo }, eventId)
 
 /** The strays with the changes applied in the order they were accepted. */
 export function applyStrayChanges(
@@ -32,7 +37,7 @@ export function applyStrayChanges(
   let shown = strays
   for (const change of changes) {
     if (change.kind === 'delete') {
-      shown = shown.filter((stray) => stray.eventId !== change.eventId)
+      shown = shown.filter((stray) => !goesWith(stray, change.eventId))
     } else if (change.kind === 'text') {
       const text = strayExcerpt(change.text)
       shown = shown.map((stray) => (stray.eventId === change.eventId ? { ...stray, text } : stray))
@@ -80,11 +85,11 @@ export function settleStrayChanges(
 
 /** What the fetched strays show of an edit or a delete, the two changes a stray can have. */
 function shows(fetched: readonly AtlasStrayEntry[], change: OwnerChange): 'yes' | 'not yet' | 'replaced' {
-  if (change.kind !== 'text' && change.kind !== 'delete') return 'yes'
+  if (change.kind === 'delete') return fetched.some((stray) => goesWith(stray, change.eventId)) ? 'not yet' : 'yes'
+  if (change.kind !== 'text') return 'yes'
   const stray = fetched.find((s) => s.eventId === change.eventId)
   // an edit of a stray that has left the atlas has nothing left to show
   if (stray === undefined) return 'yes'
-  if (change.kind === 'delete') return 'not yet'
   return valueShown(change.text, change, (text) => strayExcerpt(text) === stray.text)
 }
 
