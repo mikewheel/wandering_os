@@ -46,6 +46,10 @@ describe('published contract (PRD §9.2/§9.3) vs the committed viewer fixtures'
         if (event.type === 'photo') expect(event.asset).not.toBeNull()
         if (event.type === 'note') expect(event.asset).toBeNull()
       }
+      // photos have a place of their own, and every other event borrows the route's
+      for (const event of data.events) {
+        expect(event.coordsFrom, event.type).toBe(event.type === 'photo' ? undefined : 'route')
+      }
       // every bot_reply points at a published event
       const ids = new Set(data.events.map((e) => e.id))
       for (const event of data.events) {

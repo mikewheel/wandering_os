@@ -69,6 +69,7 @@ interface PublishedEvent {
   t: string
   text: string | null
   coords: LonLat | null
+  coordsFrom?: 'route'
   asset: { src: string; thumb: string; w: number; h: number } | null
   replyTo: string | null
   media?: PublishedMedia
@@ -96,6 +97,9 @@ function mulberry32(seed: number): () => number {
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296
   }
 }
+
+/** What the publisher adds when an event without a place of its own takes the route's. */
+const FROM_ROUTE = { coordsFrom: 'route' } as const
 
 const round6 = (x: number): number => Math.round(x * 1e6) / 1e6
 const iso = (ms: number): string => new Date(ms).toISOString()
@@ -338,6 +342,7 @@ function generateTrip(spec: TripSpec): {
     t: iso(first.t),
     text: null,
     coords: first.c,
+    ...FROM_ROUTE,
     asset: null,
     replyTo: null,
   })
@@ -375,6 +380,7 @@ function generateTrip(spec: TripSpec): {
       t: iso(t),
       text: es.text,
       coords: fx.c,
+      ...(es.type === 'photo' ? {} : FROM_ROUTE),
       asset,
       replyTo: null,
       ...(media ? { media } : {}),
@@ -387,6 +393,7 @@ function generateTrip(spec: TripSpec): {
         t: iso(t + 95_000),
         text: es.reply,
         coords: fx.c,
+        ...FROM_ROUTE,
         asset: null,
         replyTo: id,
       })
@@ -403,6 +410,7 @@ function generateTrip(spec: TripSpec): {
       t: endedAt,
       text: null,
       coords: last.c,
+      ...FROM_ROUTE,
       asset: null,
       replyTo: null,
     })
