@@ -15,8 +15,8 @@ final class EventDetailTests: XCTestCase {
         XCTAssertEqual(EventIDRow(event: fix).value, EnvelopeBuilder.envelope(for: fix).eventId)
     }
 
-    /// A change to an event of a trip deleted on another device stays on the
-    /// phone, so the edit sheet promises neither the page nor a send.
+    /// A change to an event of a deleted trip stays on the phone, so the edit
+    /// sheet promises neither the page nor a send.
     func testTheEditSheetSaysWhereAChangeGoes() {
         XCTAssertEqual(EditEventSheet.outcome(mayHaveReachedServer: true, tripDeleted: false),
                        "The published page and the AI tools will show the change. The private archive keeps the original.")
@@ -24,8 +24,20 @@ final class EventDetailTests: XCTestCase {
                        "This event has not been sent yet. It goes out with the change.")
         for sent in [true, false] {
             XCTAssertEqual(EditEventSheet.outcome(mayHaveReachedServer: sent, tripDeleted: true),
-                           "This event's trip was deleted on another device, so the change stays on this phone.")
+                           "This event's trip was deleted, so the change stays on this phone.")
         }
+    }
+
+    /// The footer of a trip's deletion says what can still happen to the trip.
+    func testATripsDeletionSaysWhereItStands() {
+        XCTAssertEqual(TripDeletionState.unsent.explanation,
+                       "The trip's events leave this phone once the server has this deletion. Until it is sent, “Discard deletion” brings the trip back.")
+        XCTAssertEqual(TripDeletionState.unanswered.explanation,
+                       "The server may have this deletion already, so it can't be discarded. It stays in the Outbox until the server answers.")
+        XCTAssertEqual(TripDeletionState.refused.explanation,
+                       "The server refused this deletion, so the trip is unchanged and this deletion is not sent again. To try again, use “Delete trip…” in the trip's section of the Outbox.")
+        XCTAssertEqual(TripDeletionState.accepted.explanation,
+                       "The server has deleted the trip, and its events have left this phone.")
     }
 
     /// A deleted trip has no page, so the place note keeps only the reasons a

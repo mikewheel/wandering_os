@@ -19,8 +19,7 @@ struct LibraryCapturePlan: Equatable {
     let hasOwnDate: Bool
     let place: Place
     let trip: TripRecord?
-    /// The trip was deleted on another device, so the item stays on this
-    /// phone with the trip's other events and is not sent.
+    /// The trip was deleted, so the item stays on this phone and is not sent.
     let tripDeleted: Bool
 
     @MainActor

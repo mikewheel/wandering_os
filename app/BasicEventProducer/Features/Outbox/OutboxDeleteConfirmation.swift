@@ -5,8 +5,9 @@ import Foundation
 /// An event can be removed from this phone, or deleted everywhere: from the
 /// phone, the published page and the AI tools. An event that was never sent
 /// exists only here, so it has one choice. A stream session can mix sent and
-/// unsent fixes, so the wording names the split. The events of a trip deleted
-/// on another device can only be removed from this phone.
+/// unsent fixes, so the wording names the split. The events of a deleted trip
+/// can only be removed from this phone. The deletion of a trip can be discarded
+/// until the server may have it, and after that the dialog only says why not.
 struct OutboxDeleteConfirmation: Equatable {
     enum Subject: Equatable {
         case capture
@@ -14,8 +15,12 @@ struct OutboxDeleteConfirmation: Equatable {
         case tripMarker
         /// A queued edit or deletion.
         case change
-        /// Any event of a trip deleted on another device.
+        /// Any event of a deleted trip.
         case deletedTrip
+        /// The deletion of a trip, which the server does not have.
+        case tripDeletion
+        /// The deletion of a trip, which the server may have.
+        case unansweredTripDeletion
     }
 
     let subject: Subject
@@ -37,6 +42,8 @@ struct OutboxDeleteConfirmation: Equatable {
         let neverSent = events.filter { !$0.mayHaveReachedServer }.count
         let subject: Subject = if tripDeleted {
             .deletedTrip
+        } else if events.contains(where: { $0.type == .tripDelete }) {
+            events.allSatisfy(\.canBeRemoved) ? .tripDeletion : .unansweredTripDeletion
         } else if !events.isEmpty, events.allSatisfy(\.type.isRevision) {
             .change
         } else if events.allSatisfy(\.type.canDelete) {
@@ -54,9 +61,14 @@ struct OutboxDeleteConfirmation: Equatable {
     /// Whether to offer deleting everywhere beside removing from this phone.
     var offersDeleteEverywhere: Bool { subject == .capture && unconfirmedCount + sentCount > 0 }
 
+    /// False when the events have to stay on this phone.
+    var offersRemoval: Bool { subject != .unansweredTripDeletion }
+
     static let deleteEverywhereLabel = "Delete everywhere"
 
     var title: String {
+        if subject == .tripDeletion { return "Discard this deletion?" }
+        if subject == .unansweredTripDeletion { return "This deletion can't be discarded" }
         if subject == .change { return totalCount == 1 ? "Discard this change?" : "Discard \(totalCount) changes?" }
         if neverSentCount == totalCount {
             return totalCount == 1 ? "Delete unsent event?" : "Delete unsent events?"
@@ -66,6 +78,7 @@ struct OutboxDeleteConfirmation: Equatable {
 
     /// The button that only affects this phone.
     var removeLabel: String {
+        if subject == .tripDeletion { return "Discard deletion" }
         if subject == .change { return totalCount == 1 ? "Discard change" : "Discard \(totalCount) changes" }
         if neverSentCount == totalCount {
             return totalCount == 1 ? "Delete permanently" : "Delete \(totalCount) events permanently"
@@ -74,6 +87,12 @@ struct OutboxDeleteConfirmation: Equatable {
     }
 
     var message: String {
+        if subject == .tripDeletion {
+            return "The server does not have it. The trip stays as it was, and its unsent events go out as before."
+        }
+        if subject == .unansweredTripDeletion {
+            return "The server may have it already, and a deleted trip cannot come back. It stays in the Outbox until the server answers."
+        }
         if subject == .change {
             return "If the server does not have it yet, the event stays as it was on the published page."
         }
@@ -89,7 +108,9 @@ struct OutboxDeleteConfirmation: Equatable {
             lines.append("“\(Self.deleteEverywhereLabel)” takes \(them) off this phone, the published page and the AI tools. The private archive keeps a copy.")
         }
         if subject == .deletedTrip {
-            lines.append("This trip was deleted on another device, and its page is gone.")
+            lines.append(totalCount == 1
+                ? "This trip was deleted, so only the copy on this phone is left to remove."
+                : "This trip was deleted, so only the copies on this phone are left to remove.")
         } else {
             lines.append("“\(removeLabel)” leaves \(them) on the published page"
                 + (sentCount == 0 ? " if the server received \(them)." : "."))

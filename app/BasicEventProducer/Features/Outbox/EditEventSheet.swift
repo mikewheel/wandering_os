@@ -168,7 +168,7 @@ struct EditEventSheet: View {
     /// Where a saved change goes.
     static func outcome(mayHaveReachedServer: Bool, tripDeleted: Bool) -> String {
         if tripDeleted {
-            return "This event's trip was deleted on another device, so the change stays on this phone."
+            return "This event's trip was deleted, so the change stays on this phone."
         }
         return mayHaveReachedServer
             ? "The published page and the AI tools will show the change. The private archive keeps the original."

@@ -6,7 +6,7 @@ struct PendingDeletion {
     let events: [Event]
     let confirmation: OutboxDeleteConfirmation
 
-    /// `tripDeleted`: the events belong to a trip deleted on another device.
+    /// `tripDeleted`: the events belong to a deleted trip.
     init(_ events: [Event], tripDeleted: Bool = false) {
         self.events = events
         confirmation = OutboxDeleteConfirmation(events: events, tripDeleted: tripDeleted)
@@ -37,13 +37,30 @@ private struct DeleteConfirmationDialog: ViewModifier {
                     store.deleteEverywhere(deletion.events)
                     Task { await producer.resendDue() }
                 }
-                Button(deletion.confirmation.removeLabel) { store.delete(deletion.events) }
-            } else {
-                Button(deletion.confirmation.removeLabel, role: .destructive) { store.delete(deletion.events) }
+                Button(deletion.confirmation.removeLabel) { remove(deletion.events) }
+            } else if deletion.confirmation.offersRemoval {
+                Button(deletion.confirmation.removeLabel, role: .destructive) { remove(deletion.events) }
             }
-            Button("Cancel", role: .cancel) {}
+            if deletion.confirmation.offersRemoval {
+                Button("Cancel", role: .cancel) {}
+            } else {
+                Button("OK") {}
+            }
         } message: { deletion in
             Text(deletion.confirmation.message)
         }
+    }
+
+    private func remove(_ events: [Event]) {
+        let stored = events.filter(\.isStored)
+        // A pass can send the deletion of a trip while the question is up.
+        guard stored.allSatisfy(\.canBeRemoved) else {
+            // Closing the question clears `pending`, so the new one comes after.
+            Task { pending = PendingDeletion(stored) }
+            return
+        }
+        store.delete(stored)
+        // A trip whose deletion was discarded has events to send again.
+        Task { await producer.resendDue() }
     }
 }

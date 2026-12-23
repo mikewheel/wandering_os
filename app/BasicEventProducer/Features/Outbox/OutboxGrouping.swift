@@ -56,8 +56,7 @@ enum OutboxSectioning {
 
     /// Order-preserving split: rows still in flight (pending/sending/failed —
     /// including partially-sent sessions) vs fully sent history. The rows of
-    /// a trip deleted on another device are all history, because none of
-    /// them is sent any more.
+    /// a deleted trip are all history, because none of them is sent any more.
     static func partition(_ rows: [OutboxRow], tripDeleted: Bool = false) -> (active: [OutboxRow], sent: [OutboxRow]) {
         guard !tripDeleted else { return ([], rows) }
         var active: [OutboxRow] = []
@@ -94,29 +93,34 @@ enum OutboxSectioning {
     }
 }
 
-/// Where the Outbox lists each event. A trip deleted on another device lists
-/// its unsent edits and deletions with its other events, and none of its
-/// events counts as pending.
+/// Where the Outbox lists each event. A deleted trip lists its unsent edits
+/// and deletions with its other events, and none of its events counts as
+/// pending. The deletion of the trip itself stands with the other edits and
+/// deletions, because it goes out.
 enum OutboxContents {
     /// Every event except edits and deletions, which only a deleted trip's
     /// section lists, while they are unsent.
     static func captures(in events: [Event], deletedTrips: Set<UUID>) -> [Event] {
-        events.filter { !$0.type.isRevision || (isDeleted($0, deletedTrips) && $0.status != .sent) }
+        events.filter { !$0.type.isChange || (staysHere($0, deletedTrips) && $0.status != .sent) }
     }
 
     /// Edits and deletions the server does not have yet, for the "Edits and
     /// deletions" section. Delivered ones are done and not listed.
     static func changes(in events: [Event], deletedTrips: Set<UUID>) -> [Event] {
-        events.filter { $0.type.isRevision && $0.status != .sent && !isDeleted($0, deletedTrips) }
+        events.filter { $0.type.isChange && $0.status != .sent && !staysHere($0, deletedTrips) }
     }
 
     /// Pending and failed events, which "Send all" sends.
     static func pendingCount(in events: [Event], deletedTrips: Set<UUID>) -> Int {
-        events.filter { ($0.status == .pending || $0.status == .failed) && !isDeleted($0, deletedTrips) }.count
+        events.filter {
+            ($0.status == .pending || $0.status == .failed) && !staysHere($0, deletedTrips)
+                && $0.tripDeletionState != .refused
+        }.count
     }
 
-    private static func isDeleted(_ event: Event, _ deletedTrips: Set<UUID>) -> Bool {
-        event.tripId.map(deletedTrips.contains) ?? false
+    /// `TripManager.keepsHere` for a given set of deleted trips.
+    private static func staysHere(_ event: Event, _ deletedTrips: Set<UUID>) -> Bool {
+        event.type != .tripDelete && (event.tripId.map(deletedTrips.contains) ?? false)
     }
 }
 

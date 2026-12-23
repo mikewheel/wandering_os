@@ -32,7 +32,7 @@ struct LibraryCaptureSection: View {
     private var footerText: String {
         let source = "The date and place come from the photo or video. The trip is the one under way on that date."
         guard plan.tripDeleted else { return source }
-        return source + " It was deleted on another device, so the item stays on this phone and is not sent."
+        return source + " It was deleted, so the item stays on this phone and is not sent."
     }
 
     private var dateText: String {
