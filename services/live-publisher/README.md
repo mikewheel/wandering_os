@@ -96,7 +96,7 @@ A batch rebuilds without claiming the page, so a tick that finds the page pendin
 
 A rebuild of a pending page that throws is logged as `flush failed`. A tick then goes on to the next page, and a batch ends as usual. The page keeps its claim, so the next attempt waits until `retryAt`.
 
-The claim lasts as long as the page has been pending, between one minute and six hours, and at least as long as the invocation can still run, which is up to the function's five-minute timeout. A page that cannot be rebuilt is attempted about 1, 6, 12, 24, 48 … minutes after the skip, with the wait doubling until it reaches six hours.
+The claim lasts as long as the page has been pending, between one minute and six hours, and at least for the function's five-minute timeout. A page that cannot be rebuilt is attempted about 1, 6, 12, 24, 48 … minutes after the skip, with the wait doubling until it reaches six hours.
 
 A Kafka batch with an event for the page ignores `retryAt` and rebuilds it.
 
