@@ -1,6 +1,6 @@
 # API
 
-The HTTP API the iPhone app talks to. Seven Lambda functions behind one API Gateway accept captured events, sign upload links for large attachments, serve bot replies, store privacy zones, start and stop the Flink job, list trips for the owner, and publish or take down trip pages. An eighth checks Kafka and the graph on a schedule.
+The HTTP API the iPhone app talks to. Seven Lambda functions behind one API Gateway accept captured events, sign upload links for large attachments, serve bot replies, store privacy zones, start and stop the Flink job, list trips and read single events for the owner, and publish or take down trip pages. An eighth checks Kafka and the graph on a schedule.
 
 ![The API stack: API Gateway, seven Lambda functions, and the stores they use](../../docs/diagrams/stack-api.svg)
 
@@ -19,6 +19,7 @@ Each file in [src/](src/) exports `handler`, plus a `create…Handler(deps)` fac
 | `GET /v1/trips/{tripId}` | [trips.ts](src/trips.ts) | Reads the trip's ledger row |
 | `POST /v1/trips/{tripId}/publish` | [trips.ts](src/trips.ts) | Writes the trip's ledger row, invokes the publisher Lambda |
 | `DELETE /v1/trips/{tripId}` | [trips.ts](src/trips.ts) | Writes the ledger row, deletes from the blog bucket, invalidates CloudFront |
+| `GET /v1/events/{eventId}` | [trips.ts](src/trips.ts) | Reads the event's ledger rows and its archived envelope |
 | `GET /v1/health` | [health.ts](src/health.ts) | Reads the last dependency check from the ledger table |
 | Every 30 minutes | [dependencies.ts](src/dependencies.ts) | Connects to Kafka and the graph, lists the Kafka triggers, writes the result to the ledger table |
 
@@ -93,6 +94,26 @@ The handler checks that the target's type allows each change, files the event un
 | `meta.newCreatedAt` more than five minutes after receipt | `400`: `meta.newCreatedAt is more than five minutes in the future` |
 | `meta.newCreatedAt` outside the trip of a known target | `400`, naming the trip's start or end: `meta.newCreatedAt is before the trip, which started at <ISO>` or `… after the trip, which ended at <ISO>` |
 | The target has not arrived yet | `202`. The change applies when it does |
+
+### Reading an event
+
+**`GET /v1/events/{eventId}`** returns an event's current text, which the website's editor starts from. The homepage atlas keeps only the first 200 characters of a stray's text.
+
+```json
+{ "eventId": "7c1d2e3f-…", "tripId": null, "type": "note", "text": "The whole note, as last edited", "edited": true, "deleted": false }
+```
+
+The text is the newest edit's, from the event's revision row in the ledger, else the archived envelope's, read from the key in `s3EventKey` on the `EV#` row. Both rows are read with a consistent read, so an edit accepted a moment earlier shows. The id is the one the client sent; one in capitals is also looked up in lowercase. A revision counts where readers apply it (shared `reviseEnvelope`): a text edit of a type whose text can change, other than a blank trip name, and a delete of a type that can be deleted.
+
+| Case | Response |
+|---|---|
+| An edited event | `200` with the edit's text and `edited: true` |
+| A deleted event | `200` with `text: null` and `deleted: true` |
+| No `EV#` row | `404 no event <id>` |
+| The archiver has not stored the event yet | `409 not archived yet`. Asking again a few seconds later works |
+| The event's trip was deleted | `410 this trip was deleted` |
+
+The response carries these six fields alone, so no device metadata leaves the archive.
 
 ### Deleting a trip
 
@@ -311,6 +332,7 @@ Repeat the request after a failure; it runs the whole sweep again. The archive a
 | `WOS_WEB_BUCKET` | trips | Blog bucket |
 | `WOS_DISTRIBUTION_ID` | trips | CloudFront distribution |
 | `WOS_PUBLISHER_FN` | trips | Publisher function name |
+| `WOS_ARCHIVE_BUCKET` | trips | Archive bucket, read under `events/` |
 | `WOS_BUILD_SHA` | health | Git commit of the deployed build |
 
 Locally, `WOS_TOKENS` (a JSON list) replaces the SSM parameter, and `WOS_KAFKA_API_KEY` and `WOS_KAFKA_API_SECRET` replace the secret.

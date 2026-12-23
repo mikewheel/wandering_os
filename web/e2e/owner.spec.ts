@@ -1,9 +1,11 @@
-import type { Page } from '@playwright/test'
+import type { Locator, Page } from '@playwright/test'
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { CONFIRM_DELAY_MS } from '../src/components/ConfirmDialog'
 import type { TripData } from '../src/types'
 import { expect, test } from './harness'
+import { NO_EVENT, readCall, type ApiCall } from './produce'
 
 /**
  * Owner mode against a mocked API. `?api=/mock-api` keeps the requests on the
@@ -16,27 +18,28 @@ const archived = JSON.parse(readFileSync(join(fixturesDir, 'sf-archived', 'data.
 
 const OWNER_URL = '/?trip=fixtures/sf-archived&api=/mock-api&token=owner-secret'
 
-interface ApiCall {
-  method: string
-  path: string
-  authorization: string | undefined
+/** The delete of the page's trip, as the mocked API gets it. */
+const TRIP_DELETE_CALL = {
+  method: 'POST',
+  path: '/mock-api/v1/produce',
+  authorization: 'Bearer owner-secret',
+  event: expect.objectContaining({ type: 'trip_delete', tripId: archived.trip.id }),
 }
 
-/** Answers every API request with 202 and returns the list the calls are recorded in. */
+/**
+ * Answers every API request with 202, or with the API's 400 when a
+ * `POST /v1/produce` carries no event, and returns the list of calls.
+ */
 async function mockApi(page: Page): Promise<ApiCall[]> {
   const calls: ApiCall[] = []
   await page.route('**/mock-api/**', async (route) => {
-    const request = route.request()
-    calls.push({
-      method: request.method(),
-      path: new URL(request.url()).pathname,
-      authorization: request.headers()['authorization'],
-    })
-    await route.fulfill({
-      status: 202,
-      contentType: 'application/json',
-      body: JSON.stringify({ tripId: archived.trip.id, status: 'hidden' }),
-    })
+    const call = await readCall(route.request())
+    calls.push(call)
+    const answer =
+      call.event === null
+        ? { status: 400, body: NO_EVENT }
+        : { status: 202, body: { tripId: archived.trip.id, status: 'hidden' } }
+    await route.fulfill({ status: answer.status, contentType: 'application/json', body: JSON.stringify(answer.body) })
   })
   return calls
 }
@@ -45,6 +48,11 @@ async function mockApi(page: Page): Promise<ApiCall[]> {
 async function openGearPanel(page: Page) {
   await page.getByRole('button', { name: 'Owner mode (on)' }).click()
   return page.locator('.owner-panel').getByRole('button', { name: 'Unpublish' })
+}
+
+async function middleOf(button: Locator): Promise<{ x: number; y: number }> {
+  const box = (await button.boundingBox())!
+  return { x: box.x + box.width / 2, y: box.y + box.height / 2 }
 }
 
 test('owner mode: Unpublish asks in the page; Cancel sends nothing, Confirm sends one DELETE', async ({
@@ -82,6 +90,158 @@ test('owner mode: Unpublish asks in the page; Cancel sends nothing, Confirm send
       authorization: 'Bearer owner-secret',
     },
   ])
+})
+
+test('owner mode: Delete trip… asks first, sends one trip_delete, and links to the homepage', async ({ page }) => {
+  const calls = await mockApi(page)
+  // The homepage the link leads to shows the committed fixture atlas.
+  await page.route('**/atlas/data.json', (route) =>
+    route.request().url().includes('/fixtures/')
+      ? route.continue()
+      : route.fulfill({ status: 404, contentType: 'text/plain', body: 'Not Found' }),
+  )
+  await page.goto(OWNER_URL)
+  await page.getByRole('button', { name: 'Owner mode (on)' }).click()
+  const panel = page.locator('.owner-panel')
+  const remove = panel.getByRole('button', { name: 'Delete trip…' })
+
+  await remove.click()
+  const dialog = page.getByRole('alertdialog', { name: `Delete ${archived.trip.name}?` })
+  await expect(dialog).toContainText('Its page, its homepage entry and its answers in MCP go.')
+  await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeFocused()
+  await dialog.getByRole('button', { name: 'Cancel' }).click()
+  await expect(dialog).toHaveCount(0)
+  await expect(remove).toBeFocused()
+  expect(calls).toEqual([])
+
+  await remove.click()
+  await dialog.getByRole('button', { name: 'Delete trip' }).click()
+  const deleted = panel.getByRole('status')
+  await expect(deleted).toHaveText(
+    "Deleted. The trip's page and its homepage entry go within a minute. Go to the homepage",
+  )
+  await expect(panel.getByRole('button', { name: 'Re-publish' })).toHaveCount(0)
+  expect(calls).toEqual([TRIP_DELETE_CALL])
+
+  await deleted.getByRole('link', { name: 'Go to the homepage' }).click()
+  await expect(page).toHaveURL(/\/\?api=%2Fmock-api$/)
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('The Atlas')
+})
+
+const deleteQuestion = (page: Page) => page.getByRole('alertdialog', { name: `Delete ${archived.trip.name}?` })
+const deleteConfirm = (page: Page) => deleteQuestion(page).getByRole('button', { name: 'Delete trip' })
+
+/**
+ * Opens the gear panel in a window of the height at which the question of
+ * Delete trip… opens with its confirm button over the button that asks, and
+ * returns the middle of both. The dialog is centred in the window.
+ */
+async function askUnderPointer(page: Page): Promise<{ x: number; y: number }> {
+  await page.setViewportSize({ width: 393, height: 740 })
+  await page.goto(OWNER_URL)
+  await page.getByRole('button', { name: 'Owner mode (on)' }).click()
+  const remove = page.locator('.owner-panel').getByRole('button', { name: 'Delete trip…' })
+  await remove.click()
+  const below = (await middleOf(deleteConfirm(page))).y - (await middleOf(remove)).y
+  await deleteQuestion(page).getByRole('button', { name: 'Cancel' }).click()
+  await page.setViewportSize({ width: 393, height: Math.round(740 - 2 * below) })
+  return middleOf(remove)
+}
+
+test('owner mode: a double-click on Delete trip… leaves the question open and sends nothing', async ({ page }) => {
+  const calls = await mockApi(page)
+  const { x, y } = await askUnderPointer(page)
+  await page.mouse.dblclick(x, y)
+  await expect(deleteConfirm(page)).toBeEnabled()
+  expect(calls).toEqual([])
+
+  // A press at the same place, once the button takes presses, deletes the trip.
+  await page.mouse.click(x, y)
+  await expect(deleteQuestion(page)).toHaveCount(0)
+  expect(calls).toEqual([TRIP_DELETE_CALL])
+})
+
+test('owner mode: a slow double-click on Delete trip…, whose second press ends after the half second, sends nothing', async ({
+  page,
+}) => {
+  await page.clock.install()
+  const calls = await mockApi(page)
+  const { x, y } = await askUnderPointer(page)
+
+  // The page's clock moves only when the test moves it, whatever the machine's speed.
+  await page.clock.pauseAt(new Date(Date.now() + 60_000))
+  await page.mouse.click(x, y)
+  await expect(deleteQuestion(page)).toBeVisible()
+  await page.clock.runFor(CONFIRM_DELAY_MS - 20)
+  await page.mouse.down()
+  await page.clock.runFor(100)
+  await page.mouse.up()
+  await page.clock.runFor(CONFIRM_DELAY_MS)
+  await expect(deleteConfirm(page)).toBeEnabled()
+  expect(calls).toEqual([])
+})
+
+test.describe('on a page that is busy when the question opens', () => {
+  test.use({ hasTouch: true })
+
+  test('owner mode: a quick double press on Delete trip… sends nothing', async ({ page, browserName }) => {
+    const calls = await mockApi(page)
+    const { x, y } = await askUnderPointer(page)
+
+    // The first press opens the question, and then the page answers nothing for longer than the half second.
+    await page.evaluate((ms) => {
+      const work = () => {
+        const end = performance.now() + ms
+        while (performance.now() < end);
+      }
+      addEventListener('click', work, { once: true })
+    }, CONFIRM_DELAY_MS + 200)
+    // The second press waits for the page: a tap in Chromium, and a click in WebKit.
+    const press = () => (browserName === 'chromium' ? page.touchscreen.tap(x, y) : page.mouse.click(x, y))
+    const first = press()
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    await Promise.all([first, press()])
+
+    await expect(deleteConfirm(page)).toBeEnabled()
+    expect(calls).toEqual([])
+  })
+})
+
+test.describe('on a phone held sideways', () => {
+  // The question's Cancel can open over the gear panel's Re-publish here.
+  test.use({ viewport: { width: 844, height: 390 }, hasTouch: true })
+
+  test('owner mode: after an Unpublish, a double-tap on Cancel does not publish the trip again', async ({ page }) => {
+    const calls = await mockApi(page)
+    await page.goto(OWNER_URL)
+    await (await openGearPanel(page)).click()
+    await page.getByRole('alertdialog').getByRole('button', { name: 'Unpublish' }).click()
+    await expect(page.getByRole('alertdialog')).toHaveCount(0)
+    const panel = page.locator('.owner-panel')
+    const republish = panel.getByRole('button', { name: 'Re-publish' })
+    const remove = panel.getByRole('button', { name: 'Delete trip…' })
+    const cancel = deleteQuestion(page).getByRole('button', { name: 'Cancel' })
+
+    // Scroll until the question's Cancel opens over Re-publish.
+    await remove.click()
+    const over = (await cancel.boundingBox())!
+    await cancel.click()
+    await expect(deleteQuestion(page)).toHaveCount(0)
+    const under = (await republish.boundingBox())!
+    await page.evaluate((by) => window.scrollBy(0, by), under.y - over.y)
+    await remove.click()
+    const left = Math.max(over.x, under.x)
+    const right = Math.min(over.x + over.width, under.x + under.width)
+    expect(right - left).toBeGreaterThan(10)
+    const x = (left + right) / 2
+    const y = over.y + over.height / 2
+    await page.touchscreen.tap(x, y)
+    await expect(deleteQuestion(page)).toHaveCount(0)
+    await page.touchscreen.tap(x, y)
+
+    await expect(page.getByRole('alertdialog', { name: `Publish ${archived.trip.name} now?` })).toBeVisible()
+    expect(calls.map((call) => call.method)).toEqual(['DELETE'])
+  })
 })
 
 test('owner mode: the Unpublish dialog keeps the keyboard, and fits a phone', async ({ page }) => {
@@ -238,12 +398,20 @@ test('owner mode: the gear and its panel have 44 px controls on a phone', async 
     panel.getByRole('button', { name: 'Sign out' }),
     panel.getByRole('button', { name: 'Re-publish' }),
     panel.getByRole('button', { name: 'Unpublish' }),
+    panel.getByRole('button', { name: 'Delete trip…' }),
   ]) {
     const box = (await control.boundingBox())!
     expect(box.height).toBeGreaterThanOrEqual(44)
     expect(box.x).toBeGreaterThanOrEqual(0)
     expect(box.x + box.width).toBeLessThanOrEqual(375)
   }
+
+  // The link that takes the place of the trip's buttons after a delete.
+  await panel.getByRole('button', { name: 'Delete trip…' }).click()
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Delete trip' }).click()
+  const home = panel.getByRole('link', { name: 'Go to the homepage' })
+  await expect(home).toBeFocused()
+  expect((await home.boundingBox())!.height).toBeGreaterThanOrEqual(44)
 })
 
 test('owner mode: a whole minute is a new time in the desktop engines, whose pickers set seconds', async ({ page }) => {

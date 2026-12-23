@@ -40,7 +40,7 @@ Open work in priority order: sections first, then items within each section. Eac
 3. **The production checks that wait for your trip** · Claude. The backend and the website can go back to their versions of 2026-12-22 until the archive holds an event that the old version cannot read: a `trip_delete`, or an edit that changes only a time or a place. Such an edit of yours, on the website or the phone, ends that too. Left until after the trip:
    - the `trip_delete` steps in pull requests 122, 124, 139 and 140, and a delete of the three hidden trips the checks left: `test-held-202612230707`, `test-live-202612230901` and `test-move-202612230643`, which has no `trip_start` and so is missing from the owner list;
    - an edit of a time alone and of a place alone, on the website;
-   - the backend deploy, then the website deploy, of what has merged since, with the checks that pull request 146 lists;
+   - the backend deploy, then the website deploy, of what has merged since, with the checks that pull requests 142 and 146 list;
    - `flink-deploy.yml` between trips, so that Flink stops counting a `trip_delete` as activity.
 
    Finished when they pass and the three test trips are deleted.
@@ -68,8 +68,8 @@ Open work in priority order: sections first, then items within each section. Eac
 
 ## Editing trips
 
-1. **Delete a whole trip** · Claude. The server half (`trip_delete`, pull requests 122 and 139) is deployed, and a phone stops a trip deleted elsewhere (pull request 140). Left: a Delete action on the website and in the app, refused for a live trip, and the trip's local copy on the phone. Finished when the owner can delete an ended trip from the website and from the phone.
-2. **Edit and delete strays from the homepage** · Claude. Owner mode edits and deletes on trip pages only. The homepage's stray captures have no buttons, and the atlas cuts their text to 200 characters, so an edit there needs the full text first.
+1. **Delete a whole trip from the phone** · Claude. The website deletes a trip that has ended (pull request 142). The app cannot yet: it needs a Delete action, refused for a live trip, that also deals with the trip's copy on the phone. Finished when the owner can delete an ended trip from the phone.
+2. **The bot's reply to a deleted stray question** · Claude. On the homepage a deleted question to `@bot` leaves at once, and its reply stays among the strays until the page reads an atlas built after the delete, because the atlas does not say which question a reply belongs to. The question before a delete does not mention the reply either, on the homepage and on trip pages. Finished when both leave together and the question names the reply, with tests.
 3. **The phone does not learn of edits made on the website** · Claude. The Outbox keeps the text, time and place the phone sent, and the website can now change all three. A later edit on the phone starts from the phone's copy, and its text wins, because revisions are ordered by the editing device's clock. Finished when the phone shows the text, time and place the server has, and an edit on the phone starts from them.
 4. **A refused edit stays on the phone** · Claude. When the server refuses an `event_edit`, the app shows its reason under "Edits and deletions" and keeps the new text, time or place, so the phone's copy no longer matches the page. Finished when a refused edit puts the phone's copy back, or offers to, with a test.
 5. **A publish can put an old time or place back** · Claude. A publish reads the graph, and a time or place that was just edited reaches the graph seconds later, or only through `just replay` when the graph was paused. Re-publish pressed right after such an edit can write the old place over the new one, and an ended trip is not rebuilt again. Finished when a publish applies the edits in the ledger (`REV#` rows) to what it reads, with a test.
@@ -147,6 +147,7 @@ Open work in priority order: sections first, then items within each section. Eac
 
 ## Done recently
 
+- 2026-12-23 · In owner mode the website deletes a whole trip that has ended, after a question that names it, and the homepage edits and deletes stray captures
 - 2026-12-23 · In owner mode the reply of a deleted `@bot` question leaves the page with it, Remove place shows only for a place of the event's own, and an event moved with the iPhone's time picker keeps its seconds
 - 2026-12-23 · CI runs the browser tests of the voice note and video players in WebKit too, on a macOS runner, and on a Mac the Chromium tests draw their maps on the GPU
 - 2026-12-23 · The website runs everything merged up to pull request 155 and the backend everything up to 144, checked in production with a live test trip and with saves from owner mode. The three July pages were published again, and "Maiden Voyage" plays its voice note

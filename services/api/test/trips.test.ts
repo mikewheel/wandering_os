@@ -42,6 +42,7 @@ const makeDeps = (over: Partial<TripsDeps> = {}): TripsDeps => ({
     webBucket: 'wos-blog',
     distributionId: 'E123EXAMPLE',
     publisherFn: 'WosWebStack-PublisherFn',
+    archiveBucket: 'wos-archive',
   },
   ...over,
 })
@@ -820,6 +821,252 @@ describe('GET /v1/trips/{tripId}', () => {
   })
 })
 
+describe('GET /v1/events/{eventId}', () => {
+  const EVENT = '7a1f4b3c-0d2e-4f56-8a9b-1c2d3e4f5a6b'
+  const ARCHIVE_KEY = `events/2026/07/02/${EVENT}/event.json`
+  /** Longer than the 200-character excerpt the homepage atlas keeps. */
+  const LONG = 'Oakland ferry dock, no trip running, and the bay keeps its own schedule. '.repeat(6)
+
+  const readEvent = (token?: string, eventId: string | undefined = EVENT) =>
+    apiEvent({
+      method: 'GET',
+      path: `/v1/events/${eventId}`,
+      routeKey: 'GET /v1/events/{eventId}',
+      pathParameters: eventId === undefined ? undefined : { eventId },
+      headers: token ? { authorization: `Bearer ${token}` } : {},
+    })
+
+  /** The receipt row the produce Lambda writes, after the archiver stamped it. */
+  const receipt = (over: Record<string, unknown> = {}) => ({
+    pk: `EV#${EVENT}`,
+    sk: 'META',
+    eventId: EVENT,
+    status: 'produced',
+    type: 'note',
+    tripId: null,
+    createdAt: '2026-07-02T15:06:00.000Z',
+    receivedAt: '2026-07-02T15:06:02.000Z',
+    seq: '01J1Z0000000000000000000',
+    archivedAt: '2026-07-02T15:06:09.000Z',
+    s3EventKey: ARCHIVE_KEY,
+    gsi1pk: 'TRIP#UNTRIPPED',
+    gsi1sk: '01J1Z0000000000000000000',
+    ...over,
+  })
+
+  /** The archived envelope, device metadata included, as the archiver wrote it. */
+  const archived = (over: Record<string, unknown> = {}) =>
+    ({
+      transformToString: async () =>
+        JSON.stringify({
+          schema: 'wos.event.v1',
+          eventId: EVENT,
+          type: 'note',
+          createdAt: '2026-07-02T15:06:00.000Z',
+          tzOffsetMin: -420,
+          tripId: null,
+          text: LONG,
+          meta: { lat: 37.795, lon: -122.393, deviceModel: 'iPhone', batteryLevel: 0.42 },
+          ...over,
+        }),
+    }) as never
+
+  /** Serve the ledger rows the route reads; anything else is absent. */
+  const ledgerHas = (rows: {
+    receipt?: Record<string, unknown>
+    state?: Record<string, unknown>
+    revision?: Record<string, unknown>
+    revisionPk?: string
+  }) => {
+    ddbMock.on(GetCommand).resolves({})
+    if (rows.receipt) {
+      ddbMock.on(GetCommand, { Key: { pk: `EV#${EVENT}`, sk: 'META' } }).resolves({ Item: rows.receipt })
+    }
+    if (rows.state) {
+      ddbMock.on(GetCommand, { Key: { pk: `TRIP#${TRIP}`, sk: 'STATE' } }).resolves({ Item: rows.state })
+    }
+    if (rows.revision) {
+      const pk = rows.revisionPk ?? 'REV#UNTRIPPED'
+      ddbMock.on(GetCommand, { Key: { pk, sk: EVENT } }).resolves({ Item: { pk, sk: EVENT, ...rows.revision } })
+    }
+  }
+
+  const archiveHas = (body = archived()) =>
+    s3Mock.on(GetObjectCommand, { Bucket: 'wos-archive', Key: ARCHIVE_KEY }).resolves({ Body: body })
+
+  const keysRead = () =>
+    ddbMock.commandCalls(GetCommand).map((call) => call.args[0].input.Key as { pk: string; sk: string })
+
+  it('401s without a token and 403s a friend token, without reading the ledger', async () => {
+    const handler = createTripsHandler(makeDeps())
+    expect((await handler(readEvent())).statusCode).toBe(401)
+    const friend = await handler(readEvent(FRIEND))
+    expect(friend.statusCode).toBe(403)
+    expect(parseBody(friend)).toEqual({ error: 'events are owner-only' })
+    expect(ddbMock.calls()).toHaveLength(0)
+    expect(s3Mock.calls()).toHaveLength(0)
+  })
+
+  it('gives a stray its whole archived text, with only the listed fields', async () => {
+    ledgerHas({ receipt: receipt() })
+    archiveHas()
+    const result = await createTripsHandler(makeDeps())(readEvent(OWNER))
+    expect(result.statusCode).toBe(200)
+    expect(parseBody(result)).toEqual({
+      eventId: EVENT,
+      tripId: null,
+      type: 'note',
+      text: LONG,
+      edited: false,
+      deleted: false,
+    })
+    // the receipt and the revision, both strongly consistent; a stray has no trip row
+    expect(keysRead()).toEqual([
+      { pk: `EV#${EVENT}`, sk: 'META' },
+      { pk: 'REV#UNTRIPPED', sk: EVENT },
+    ])
+    for (const call of ddbMock.commandCalls(GetCommand)) {
+      expect(call.args[0].input).toMatchObject({ TableName: 'wos-ledger', ConsistentRead: true })
+    }
+    expect(s3Mock.commandCalls(GetObjectCommand)).toHaveLength(1)
+  })
+
+  it('gives the text of the newest edit without reading the archive', async () => {
+    ledgerHas({
+      receipt: receipt({ tripId: TRIP, gsi1pk: `TRIP#${TRIP}` }),
+      state: stateItem(),
+      revision: { text: 'Ferry dock, rewritten.', editedAt: '2026-07-03T08:00:00.000Z', editSeq: '01J2' },
+      revisionPk: `REV#${TRIP}`,
+    })
+    const result = await createTripsHandler(makeDeps())(readEvent(OWNER))
+    expect(result.statusCode).toBe(200)
+    expect(parseBody(result)).toEqual({
+      eventId: EVENT,
+      tripId: TRIP,
+      type: 'note',
+      text: 'Ferry dock, rewritten.',
+      edited: true,
+      deleted: false,
+    })
+    expect(keysRead()).toContainEqual({ pk: `REV#${TRIP}`, sk: EVENT })
+    expect(s3Mock.calls()).toHaveLength(0)
+  })
+
+  it('gives the empty text of an edit that cleared it', async () => {
+    ledgerHas({ receipt: receipt(), revision: { text: '', editedAt: '2026-07-03T08:00:00.000Z', editSeq: '01J2' } })
+    const result = await createTripsHandler(makeDeps())(readEvent(OWNER))
+    expect(parseBody(result)).toMatchObject({ text: '', edited: true, deleted: false })
+    expect(s3Mock.calls()).toHaveLength(0)
+  })
+
+  it.each([
+    ['an edit that only moved the event', 'note', { newCreatedAt: '2026-07-02T15:00:00.000Z', timeEditedAt: '2026-07-03T08:00:00.000Z' }],
+    ['a blank rename of a trip', 'trip_start', { text: '  ', editedAt: '2026-07-03T08:00:00.000Z' }],
+    ['a text edit of a type that keeps its text', 'trip_end', { text: 'rewritten', editedAt: '2026-07-03T08:00:00.000Z' }],
+    ['a delete of a type that cannot be deleted', 'trip_start', { deletedAt: '2026-07-03T08:00:00.000Z' }],
+  ])('reads the archived text past %s', async (_case, type, revision) => {
+    ledgerHas({
+      receipt: receipt({ type, tripId: TRIP, gsi1pk: `TRIP#${TRIP}` }),
+      state: stateItem(),
+      revision,
+      revisionPk: `REV#${TRIP}`,
+    })
+    archiveHas(archived({ type, tripId: TRIP, text: 'SF · Jul 2026' }))
+    const result = await createTripsHandler(makeDeps())(readEvent(OWNER))
+    expect(result.statusCode).toBe(200)
+    expect(parseBody(result)).toEqual({
+      eventId: EVENT,
+      tripId: TRIP,
+      type,
+      text: 'SF · Jul 2026',
+      edited: false,
+      deleted: false,
+    })
+  })
+
+  it('answers deleted with no text for a deleted event, archived or not', async () => {
+    ledgerHas({
+      receipt: receipt({ archivedAt: undefined, s3EventKey: undefined }),
+      revision: { deletedAt: '2026-07-03T08:00:00.000Z', text: 'edited first' },
+    })
+    const result = await createTripsHandler(makeDeps())(readEvent(OWNER))
+    expect(result.statusCode).toBe(200)
+    expect(parseBody(result)).toEqual({
+      eventId: EVENT,
+      tripId: null,
+      type: 'note',
+      text: null,
+      edited: false,
+      deleted: true,
+    })
+    expect(s3Mock.calls()).toHaveLength(0)
+  })
+
+  it('gives null for an archived event without text', async () => {
+    ledgerHas({ receipt: receipt({ type: 'photo' }) })
+    archiveHas(archived({ type: 'photo', text: null }))
+    const result = await createTripsHandler(makeDeps())(readEvent(OWNER))
+    expect(parseBody(result)).toMatchObject({ type: 'photo', text: null, edited: false, deleted: false })
+  })
+
+  it('reads an id in capitals as its lowercase form when the ledger has a receipt under that alone', async () => {
+    ledgerHas({ receipt: receipt() })
+    archiveHas()
+    const result = await createTripsHandler(makeDeps())(readEvent(OWNER, EVENT.toUpperCase()))
+    expect(result.statusCode).toBe(200)
+    expect(parseBody(result)).toMatchObject({ eventId: EVENT })
+  })
+
+  it('reads an event whose client sent its id in capitals, which its receipt keeps', async () => {
+    const sent = EVENT.toUpperCase()
+    ledgerHas({ revision: { text: 'Edited.', editedAt: '2026-07-03T08:00:00.000Z', editSeq: '01J2' } })
+    ddbMock
+      .on(GetCommand, { Key: { pk: `EV#${sent}`, sk: 'META' } })
+      .resolves({ Item: receipt({ pk: `EV#${sent}`, eventId: sent }) })
+    const result = await createTripsHandler(makeDeps())(readEvent(OWNER, sent))
+    expect(result.statusCode).toBe(200)
+    // a revision is kept under the lowercase id, whatever its target's receipt says
+    expect(parseBody(result)).toMatchObject({ eventId: sent, text: 'Edited.', edited: true })
+  })
+
+  it('404s an event the ledger has no receipt for, without reading the archive', async () => {
+    ledgerHas({})
+    const result = await createTripsHandler(makeDeps())(readEvent(OWNER))
+    expect(result.statusCode).toBe(404)
+    expect(parseBody(result)).toEqual({ error: `no event ${EVENT}` })
+    expect(s3Mock.calls()).toHaveLength(0)
+  })
+
+  it('409s an event the archiver has not stored yet', async () => {
+    ledgerHas({ receipt: receipt({ status: 'received', archivedAt: undefined, s3EventKey: undefined }) })
+    const result = await createTripsHandler(makeDeps())(readEvent(OWNER))
+    expect(result.statusCode).toBe(409)
+    expect(result.body).toBe('{"error":"not archived yet"}')
+    expect(s3Mock.calls()).toHaveLength(0)
+  })
+
+  it('410s an event of a deleted trip, without reading its revision or the archive', async () => {
+    ledgerHas({
+      receipt: receipt({ tripId: TRIP, gsi1pk: `TRIP#${TRIP}` }),
+      state: stateItem({ visibility: 'hidden', deletedAt: '2026-07-04T00:00:00.000Z' }),
+      revision: { text: 'never shown' },
+      revisionPk: `REV#${TRIP}`,
+    })
+    const result = await createTripsHandler(makeDeps())(readEvent(OWNER))
+    expect(result.statusCode).toBe(410)
+    expect(parseBody(result)).toEqual({ error: 'this trip was deleted' })
+    expect(keysRead()).not.toContainEqual({ pk: `REV#${TRIP}`, sk: EVENT })
+    expect(s3Mock.calls()).toHaveLength(0)
+  })
+
+  it('answers 500 when the archived envelope cannot be read', async () => {
+    ledgerHas({ receipt: receipt() })
+    const result = await createTripsHandler(makeDeps())(readEvent(OWNER))
+    expect(result.statusCode).toBe(500)
+    expect(parseBody(result)).toEqual({ error: 'internal error' })
+  })
+})
+
 describe('routing', () => {
   const ownerEvent = (routeKey: string, pathParameters?: Record<string, string>) =>
     apiEvent({
@@ -852,9 +1099,14 @@ describe('routing', () => {
     expect(result.statusCode).toBe(401)
   })
 
-  it('a missing tripId path parameter is a 404, not a crash', async () => {
+  it('a missing path parameter is a 404, not a crash', async () => {
     const handler = createTripsHandler(makeDeps())
-    for (const routeKey of ['POST /v1/trips/{tripId}/publish', 'GET /v1/trips/{tripId}', 'DELETE /v1/trips/{tripId}']) {
+    for (const routeKey of [
+      'POST /v1/trips/{tripId}/publish',
+      'GET /v1/trips/{tripId}',
+      'DELETE /v1/trips/{tripId}',
+      'GET /v1/events/{eventId}',
+    ]) {
       const result = await handler(ownerEvent(routeKey))
       expect(result.statusCode).toBe(404)
     }

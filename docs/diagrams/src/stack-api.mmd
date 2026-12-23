@@ -48,7 +48,7 @@ flowchart TB
     msf@{ icon: "logos:aws-kinesis", form: "square", label: "wos-stream-intelligence (MSF app, WosFlinkStack)", h: 48 }
   end
 
-  subgraph p5["5. Trips: the owner's trip list, and publish + unpublish (hide-not-delete) for one trip (owner-only)"]
+  subgraph p5["5. Trips: the owner's trip list, publish + unpublish (hide-not-delete) for one trip, and one event's current text (owner-only)"]
     direction LR
     ios5@{ icon: "logos:apple", form: "square", label: "iOS app + web owner mode", h: 48 }
     apigw5@{ icon: "logos:aws-api-gateway", form: "square", label: "wos-api", h: 48 }
@@ -58,6 +58,7 @@ flowchart TB
     publisher@{ icon: "logos:aws-lambda", form: "square", label: "PublisherFn (final pass, WosWebStack)", h: 48 }
     blog@{ icon: "logos:aws-s3", form: "square", label: "blog bucket (WosWebStack)", h: 48 }
     cfront@{ icon: "logos:aws-cloudfront", form: "square", label: "CloudFront distribution (WosWebStack)", h: 48 }
+    archive5@{ icon: "logos:aws-s3", form: "square", label: "archive bucket", h: 48 }
   end
 
   subgraph p6["6. Dependency check: is everything the pipeline needs still there?"]
@@ -101,13 +102,14 @@ flowchart TB
   livefn -- "start / stop / describe (kinesisanalytics)<br>flips READY (idle) ⇄ RUNNING (live)" --> msf
   livefn -. "verifies owner token" .-> tokens4
 
-  ios5 -- "GET /v1/trips, GET /v1/trips/{id}<br>POST /v1/trips/{id}/publish<br>DELETE /v1/trips/{id} (owner bearer)" --> apigw5
+  ios5 -- "GET /v1/trips, GET /v1/trips/{id}<br>POST /v1/trips/{id}/publish<br>DELETE /v1/trips/{id}<br>GET /v1/events/{id} (owner bearer)" --> apigw5
   apigw5 -- "invokes" --> tripsfn
   tripsfn -. "verifies owner token" .-> tokens5
-  tripsfn -- "STATE reads + scan · visibility + cooldown writes" --> ledger5
+  tripsfn -- "STATE reads + scan · visibility + cooldown writes<br>event receipt + revision reads" --> ledger5
   tripsfn -- "publish: async invoke (Event) {tripId}" --> publisher
   tripsfn -- "unpublish: delete trips/{id}/*<br>edit trip list + homepage map" --> blog
   tripsfn -- "unpublish: one invalidation /trips/{id}/*" --> cfront
+  tripsfn -- "event text: reads events/*" --> archive5
 
   sched -- "invokes" --> depcheck
   depcheck -- "lists topics" --> kafka6

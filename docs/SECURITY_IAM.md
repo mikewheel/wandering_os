@@ -80,7 +80,7 @@ The rule matches the role by its name, which CloudFormation generates from the s
 | UploadsFn | Token hashes | `uploads/*` in the assets bucket, through the upload links it signs |
 | ConsumeFn | Token hashes, inbox table | |
 | ZonesFn | Token hashes, zones table | Zones table |
-| TripsFn | Token hashes, ledger, `trips/index.json`, `atlas/data.json` | Ledger, those two files, `trips/*` in the blog bucket (delete), CloudFront invalidations. Invokes PublisherFn. |
+| TripsFn | Token hashes, ledger, `trips/index.json`, `atlas/data.json`, `events/*` in the archive bucket | Ledger, those two files, `trips/*` in the blog bucket (delete), CloudFront invalidations. Invokes PublisherFn. |
 | LiveFn | Token hashes, Flink application status | Starts and stops the Flink application |
 | HealthFn | Ledger | |
 | DependencyCheckFn | `ConfluentSecret`, `AuraSecret`, the account's Lambda triggers | Ledger |
