@@ -4,14 +4,16 @@ import {
   ATLAS_CACHE,
   ATLAS_KEY,
   publishAtlasStrays,
+  rebuildAtlas,
   replaceAtlasStrays,
   upsertAtlasTrip,
+  type AtlasRebuildPorts,
   type AtlasStrayPorts,
 } from '../src/atlas.js'
 import { publishTrip, type PublishPorts, type WebWriter } from '../src/core.js'
 import type { StrayEvent, TripSnapshot } from '../src/source.js'
 import { WRITE_ATTEMPTS } from '../src/updateJson.js'
-import { at, interleaving, memoryWebWriter } from './helpers.js'
+import { at, beforeWriting, interleaving, memoryWebWriter, sweepTrip } from './helpers.js'
 
 const GEN = '2026-07-06T12:00:00.000Z'
 
@@ -133,5 +135,73 @@ describe('atlas/data.json two-writer interleave (conditional write, PRD §9.7)',
     const result = await publishAtlasStrays(strayPorts(writer))
     expect(result.changed).toBe(false)
     expect(writer.puts.filter((p) => p.key === ATLAS_KEY)).toHaveLength(before)
+  })
+})
+
+/**
+ * `just publish --atlas` loads every trip before it writes the map, so a
+ * takedown can start and finish while it runs.
+ */
+describe('a rebuild of the atlas with another writer at work', () => {
+  const FIRST = 'test-first-1'
+  const SECOND = 'test-second-1'
+
+  /** A bucket, a ledger and a graph. The rebuild loads FIRST and then SECOND. */
+  const world = () => {
+    const writer = memoryWebWriter()
+    const hidden = new Set<string>()
+    const ports = {
+      ...tripPorts(writer),
+      source: {
+        load: async (tripId: string): Promise<TripSnapshot> => ({ ...snapshot(), tripId }),
+      },
+      withheldReason: async (tripId: string) => (hidden.has(tripId) ? ('hidden' as const) : null),
+      strays: { loadStrays: async () => [] },
+      trips: { listTripIds: async () => [FIRST, SECOND] },
+    } satisfies AtlasRebuildPorts & PublishPorts
+    /** The rebuild, with `rival` at work once it has loaded FIRST and turns to SECOND. */
+    const rebuildDuring = (rival: () => Promise<void>) =>
+      rebuildAtlas({
+        ...ports,
+        source: {
+          load: async (tripId) => {
+            if (tripId === SECOND) await rival()
+            return ports.source.load(tripId)
+          },
+        },
+      })
+    /** The API's DELETE: the ledger first, then the bucket. */
+    const takeDown = async (tripId: string) => {
+      hidden.add(tripId)
+      await sweepTrip(writer, tripId)
+    }
+    const map = () => atlasSchema.parse(writer.files.get(ATLAS_KEY)).trips
+    return { writer, ports, rebuildDuring, takeDown, map }
+  }
+  const idsOn = (trips: AtlasTrip[]) => trips.map((trip) => trip.id).sort()
+
+  it.each([
+    ['on the map', true],
+    ['not on the map yet', false],
+  ])('leaves out a trip taken down while the next one loads, %s before', async (_, listed) => {
+    const { ports, rebuildDuring, takeDown, map } = world()
+    if (listed) await publishTrip(FIRST, ports)
+    const result = await rebuildDuring(() => takeDown(FIRST))
+    expect(idsOn(map())).toEqual([SECOND])
+    expect(result.trips).toBe(1)
+  })
+
+  it.each([
+    ['on the map', true],
+    ['not on the map yet', false],
+  ])('leaves out a trip taken down right before the map is written, %s before', async (_, listed) => {
+    const { writer, ports, takeDown, map } = world()
+    if (listed) await publishTrip(FIRST, ports)
+    const result = await rebuildAtlas({
+      ...ports,
+      writer: beforeWriting(writer, ATLAS_KEY, () => takeDown(FIRST)),
+    })
+    expect(idsOn(map())).toEqual([SECOND])
+    expect(result.trips).toBe(1)
   })
 })

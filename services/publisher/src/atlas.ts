@@ -347,10 +347,15 @@ export interface AtlasRebuildPorts extends AtlasStrayPorts {
  * event names the trip and can hold it until it ends (PRD §9.3). One that has
  * been published is on trips/index.json and stays listed: the final pass
  * publishes a trip without its trip_start when asked to.
+ *
+ * A trip that was taken down while the others loaded is left out, because the
+ * ledger is asked again when the file is written.
  */
 export async function rebuildAtlas(
   ports: AtlasRebuildPorts,
 ): Promise<{ trips: number; strays: number }> {
+  const withheld = async (tripId: string): Promise<WithheldReason | null> =>
+    ports.withheldReason ? ports.withheldReason(tripId) : null
   const zones = await ports.loadZones()
   const index = parseTripsIndex(await ports.writer.getJson(TRIPS_INDEX_KEY))
   const published = new Set(index.trips.map((trip) => trip.id))
@@ -359,8 +364,7 @@ export async function rebuildAtlas(
     // Read first: trip_start and its hold are stored in one write, so a trip
     // found started here has its hold in the row the next read finds.
     const started = ports.tripStarted ? await ports.tripStarted(tripId) : true
-    const withheld = ports.withheldReason ? await ports.withheldReason(tripId) : null
-    if (withheld) continue
+    if (await withheld(tripId)) continue
     if (!started && !published.has(tripId)) {
       ports.log?.warn('atlas rebuild skipped a trip without a trip_start', { tripId })
       continue
@@ -380,18 +384,27 @@ export async function rebuildAtlas(
     }
   }
 
-  await updateAtlas(
-    ports.writer,
-    (before) =>
-      stamp(
-        before,
-        { trips: entries.sort(byStartedAtDesc), strays: parseAtlas(before).strays },
-        new Date().toISOString(),
-      ),
-    ports.log,
-  )
+  entries.sort(byStartedAtDesc)
+  const writeTrips = () =>
+    updateAtlas(
+      ports.writer,
+      async (existing) => {
+        const reasons = await Promise.all(entries.map((entry) => withheld(entry.id)))
+        const trips = entries.filter((_, i) => reasons[i] === null)
+        const { strays } = parseAtlas(existing)
+        return stamp(existing, { trips, strays }, new Date().toISOString())
+      },
+      ports.log,
+    )
+  await writeTrips()
+  // The API's DELETE hides a trip in the ledger, then removes its entry from
+  // this file. A DELETE that read the file before the write above found no
+  // entry for a trip that is new there, so the ledger is asked once more. When
+  // there is no such trip, this pass writes nothing.
+  const { atlas } = await writeTrips()
 
-  const result = await publishAtlasStrays(ports)
-  ports.log?.info('atlas rebuilt', { trips: entries.length, strays: result.strays })
-  return { trips: entries.length, strays: result.strays }
+  const { strays } = await publishAtlasStrays(ports)
+  const result = { trips: atlas.trips.length, strays }
+  ports.log?.info('atlas rebuilt', result)
+  return result
 }

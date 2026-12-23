@@ -1,5 +1,7 @@
 import { newSeq, type Envelope } from '@wos/shared'
+import { ATLAS_CACHE, ATLAS_KEY, upsertAtlasTrip } from '../src/atlas.js'
 import type { WebWriter } from '../src/core.js'
+import { TRIPS_INDEX_CACHE, TRIPS_INDEX_KEY, removeFromTripsIndex } from '../src/tripsIndex.js'
 
 let seqCounter = 0
 
@@ -96,6 +98,16 @@ export function memoryWebWriter(): MemoryWebWriter {
   }
 }
 
+/** Runs `rival` the first time it is called with `key`. */
+const onceFor = (key: string, rival: () => Promise<void>) => {
+  let fired = false
+  return async (usedKey: string) => {
+    if (usedKey !== key || fired) return
+    fired = true
+    await rival()
+  }
+}
+
 /**
  * The writer with `rivalWrite` run once, right after the first read of `key`:
  * another writer lands between that read and the write that follows it. A
@@ -107,12 +119,7 @@ export function interleaving(
   key: string,
   rivalWrite: () => Promise<void>,
 ): WebWriter {
-  let fired = false
-  const fireAfterReading = async (readKey: string) => {
-    if (readKey !== key || fired) return
-    fired = true
-    await rivalWrite()
-  }
+  const fireAfterReading = onceFor(key, rivalWrite)
   return {
     ...writer,
     async getJson(readKey) {
@@ -126,4 +133,38 @@ export function interleaving(
       return read
     },
   }
+}
+
+/** The writer with `rival` run once, right before the first write of `key`. */
+export function beforeWriting(
+  writer: MemoryWebWriter,
+  key: string,
+  rival: () => Promise<void>,
+): WebWriter {
+  const fireBeforeWriting = onceFor(key, rival)
+  return {
+    ...writer,
+    async putJson(writtenKey, ...rest) {
+      await fireBeforeWriting(writtenKey)
+      return writer.putJson(writtenKey, ...rest)
+    },
+    async putJsonIf(writtenKey, ...rest) {
+      await fireBeforeWriting(writtenKey)
+      return writer.putJsonIf(writtenKey, ...rest)
+    },
+  }
+}
+
+/**
+ * What the API's `DELETE /v1/trips/{tripId}` does to the bucket once the
+ * ledger says `hidden`: it empties the page and takes the trip off both lists,
+ * and leaves a list alone that is absent or does not name the trip.
+ */
+export async function sweepTrip(writer: MemoryWebWriter, tripId: string): Promise<void> {
+  await writer.deletePrefix(`trips/${tripId}/`)
+  const { index, changed } = removeFromTripsIndex(await writer.getJson(TRIPS_INDEX_KEY), tripId)
+  if (changed) await writer.putJson(TRIPS_INDEX_KEY, index, TRIPS_INDEX_CACHE)
+  if (!writer.files.has(ATLAS_KEY)) return
+  const map = upsertAtlasTrip(await writer.getJson(ATLAS_KEY), tripId, null, at(0))
+  if (map.changed) await writer.putJson(ATLAS_KEY, map.atlas, ATLAS_CACHE)
 }
