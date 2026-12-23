@@ -46,7 +46,8 @@ export interface Ev {
   /**
    * `coords` is the route's point nearest the event's time, as the event has
    * no place of its own. Absent for its own place, and on every event of a
-   * page published before the key existed.
+   * page published before the key existed. Owner mode alone uses it: a capture
+   * made inside a drop zone has it too, at the nearest fix outside the zone.
    */
   coordsFrom?: 'route'
   asset: Asset | null
