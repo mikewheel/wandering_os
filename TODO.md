@@ -87,10 +87,14 @@ Open work in priority order: sections first, then items within each section. Eac
 ## Upkeep
 
 1. **Major upgrades** · Claude. Node 22 on Lambda reaches end of life in April 2027. Plan: [MAJOR_UPGRADES_PLAN.md](docs/plans/MAJOR_UPGRADES_PLAN.md). The Flink job's source already builds on 2.3; the switch itself waits until no trip is live, and `flink-ci` should then build the JAR too (`./gradlew test shadowJar`), with the docs that name its command.
-2. **Reproducible diagram renders** · Claude. Each render of a diagram with icons draws new random frame paths and gradient ids, so re-rendering an unchanged `.mmd` file changes its SVG and no check can compare a committed SVG with its source. Finished when two renders of the same source are identical, with the `regenerate-diagrams` skill updated.
-3. **Self-hosted Kafka** (`kafkaMode=selfhost`) · Decide. Specified in the PRD; the code throws an error. The Basic cluster costs $1 to $8 a month, so there is little to save.
-4. **More browser tests in WebKit** · Claude. The iPhone app's Blog tab runs WebKit, and CI's WebKit run leaves out web/e2e/owner-edit.spec.ts (owner-mode edits, deletes, inserts, and time and place changes), because Playwright's WebKit hands a route no multipart body and the spec's mock API reads one. On Linux it also skips the voice note and video request tests, because WebKit plays media through GStreamer there. Finished when those specs run in WebKit in CI, for example with a mock API served on the preview origin.
-5. **Two diagrams say the graph-writer forwards only stored records** · Claude. docs/diagrams/src/c4-containers.mmd and story-fanout.mmd, and their Lucid originals, label the graph-writer's edge to `wos.graphed.v1` "each record, once stored". Since pull request 139 it forwards a `trip_delete` before its graph write, as the PRD's own diagram says. Finished when both sources, their SVGs and the Lucid pages say so, rendered after "Reproducible diagram renders".
+2. **Self-hosted Kafka** (`kafkaMode=selfhost`) · Decide. Specified in the PRD; the code throws an error. The Basic cluster costs $1 to $8 a month, so there is little to save.
+3. **More browser tests in WebKit** · Claude. The iPhone app's Blog tab runs WebKit, and CI's WebKit run leaves out web/e2e/owner-edit.spec.ts (owner-mode edits, deletes, inserts, and time and place changes), because Playwright's WebKit hands a route no multipart body and the spec's mock API reads one. On Linux it also skips the voice note and video request tests, because WebKit plays media through GStreamer there. Finished when those specs run in WebKit in CI, for example with a mock API served on the preview origin.
+4. **Diagrams behind the code** · Claude. Three places:
+   - docs/diagrams/src/c4-containers.mmd and story-fanout.mmd, and their Lucid originals, label the graph-writer's edge to `wos.graphed.v1` "each record, once stored". Since pull request 139 it forwards a `trip_delete` before its graph write, as the PRD's own diagram says.
+   - stack-web.svg loses the last row of its legend in Safari, where WebKit makes the Symbol column too narrow for "Plain box".
+   - Page 1 of the Lucid drawing "WOS Test Map (v2)" lacks the rows that pull request 143 changed in test-map.mmd.
+
+   Finished when the sources, their SVGs (rendered with `just diagrams`) and the Lucid pages say what the code does.
 
 ## Look and feel
 
@@ -148,6 +152,7 @@ Open work in priority order: sections first, then items within each section. Eac
 
 ## Done recently
 
+- 2026-12-23 · `just diagrams` renders the architecture diagrams the same way every time, so a changed SVG means a changed source, and the test map lists the app's newer test suites
 - 2026-12-22 · The app asks the server about its trips: the Blog tab opens a held trip's page once the trip is released, and a trip deleted on another device stops recording and shows as deleted in the Outbox (merged; installed after the backend deploy)
 - 2026-12-22 · Deleting a question to `@bot` deletes its reply, also a reply stored before the question or by an older version, and a deleted trip's page comes down while the graph is paused (merged; deploys after the real-trip test)
 - 2026-12-22 · In owner mode the website can move an event to another time or place: the time at the trip's own UTC offset, the place on a small map or as typed coordinates (merged; deploys after the real-trip test, after the backend)
