@@ -78,6 +78,9 @@ final class EventProducer {
     @ObservationIgnored private var nextPass: Task<Void, Never>?
     /// Events that automatic passes leave alone until they are released.
     @ObservationIgnored private var heldIDs: Set<UUID> = []
+    /// Events whose upload the owner cancelled, until a tap sends them again.
+    /// A pass or a send that had one in hand before the cancel leaves it out.
+    @ObservationIgnored private var cancelledIDs: Set<UUID> = []
     /// Requests carrying fixes that have no answer yet, and the callers of
     /// `fixesAnswered` waiting for them.
     @ObservationIgnored private var fixRequestsInFlight = 0
@@ -157,6 +160,7 @@ final class EventProducer {
 
     /// Force a delivery attempt regardless of the auto-send setting (manual "Send").
     func send(_ event: Event) async {
+        cancelledIDs.remove(event.id)
         if event.type != .locationStream { await flushBufferedFixes?() }
         await deliver(event)
         scheduleNextPass()
@@ -186,6 +190,7 @@ final class EventProducer {
     /// "Send all": every unsent event, whatever the auto-send setting, its
     /// backoff or an earlier refusal. Only the Wi-Fi rule still applies.
     func flushPending() async {
+        cancelledIDs = []
         await runPass(automatic: false)
     }
 
@@ -340,10 +345,11 @@ final class EventProducer {
     }
 
     /// Whether an event is still unsent and may go out. A capture and an
-    /// automatic pass can reach the same event, it can be deleted while either
-    /// waits, and its trip can be deleted meanwhile.
+    /// automatic pass can reach the same event. While either waits, the event
+    /// or its trip can be deleted, or its upload cancelled.
     private func isWaiting(_ event: Event) -> Bool {
-        event.isStored && (event.status == .pending || event.status == .failed) && store.maySend(event)
+        event.isStored && (event.status == .pending || event.status == .failed)
+            && !cancelledIDs.contains(event.id) && store.maySend(event)
     }
 
     @discardableResult
@@ -402,6 +408,7 @@ final class EventProducer {
         event.status = .failed
         event.lastError = Self.uploadCancelledMessage
         event.isRejected = true
+        cancelledIDs.insert(event.id)
         nextAttemptAt.removeValue(forKey: event.id)
         store.save()
     }

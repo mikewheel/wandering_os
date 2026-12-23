@@ -265,8 +265,24 @@ final class EventProducerTests: XCTestCase {
 
     // MARK: Cancelling a photo that waits for the network
 
-    private func makePhoto() -> Event {
-        store.create(type: .photo, text: "Photo", blob: (Data("jpeg".utf8), "image/jpeg", "jpg"))
+    private func makePhoto(_ text: String = "Photo") -> Event {
+        store.create(type: .photo, text: text, blob: (Data("jpeg".utf8), "image/jpeg", "jpg"))
+    }
+
+    /// Photos that were being sent when the app ended, as the next launch finds them.
+    private func makeInterruptedPhotos(_ texts: String...) -> [Event] {
+        let photos = texts.map(makePhoto)
+        for photo in photos { photo.status = .sending }
+        store.save()
+        store.resetInterruptedSends()
+        return photos
+    }
+
+    /// Gives the app the time to start a request with a file. Returns the
+    /// events whose files are on their way.
+    private func filesOnTheirWay(in held: HeldUploads) async -> Set<UUID> {
+        for _ in 0..<1_000 where held.eventIDs.isEmpty { await Task.yield() }
+        return held.eventIDs
     }
 
     func testAPhotoThatWaitsForTheNetworkCanBeCancelled() async {
@@ -317,6 +333,90 @@ final class EventProducerTests: XCTestCase {
         clock += RetryPolicy.maxDelay
         await relaunched.resendDue()
         XCTAssertEqual(requests.count, 0, "it waits for a tap on Send")
+    }
+
+    func testAnAutomaticPassLeavesOutAPhotoCancelledBeforeItsTurn() async {
+        await cancelBeforeItsTurn(in: { await $0.resendDue() }, sendingItWith: { await $0.send($1) })
+    }
+
+    func testSendAllLeavesOutAPhotoCancelledBeforeItsTurn() async {
+        await cancelBeforeItsTurn(in: { await $0.flushPending() }, sendingItWith: { producer, _ in await producer.flushPending() })
+    }
+
+    /// A pass makes its list once and waits for each answer, so it can hold a
+    /// photo for minutes before its turn.
+    private func cancelBeforeItsTurn(in pass: @escaping (EventProducer) async -> Void,
+                                     sendingItWith tap: @escaping (EventProducer, Event) async -> Void) async {
+        let held = HeldUploads()
+        let producer = makeProducer(holding: held)
+        let photos = makeInterruptedPhotos("First", "Second")
+        let running = Task { await pass(producer) }
+        await waitUntil("the first photo is on its way") { held.eventIDs == [photos[0].id] }
+        XCTAssertTrue(producer.canCancelUpload(photos[1]))
+
+        producer.cancelUpload(photos[1])
+        held.networkReturns()
+        let onTheirWay = await filesOnTheirWay(in: held)
+        XCTAssertEqual(onTheirWay, [])
+        held.networkReturns()
+        await running.value
+        XCTAssertEqual(sentTexts(), ["First"])
+        XCTAssertEqual(photos.map(\.status), [.sent, .failed])
+        XCTAssertEqual(photos[1].lastError, EventProducer.uploadCancelledMessage)
+
+        let sending = Task { await tap(producer, photos[1]) }
+        await waitUntil("the tap sends it") { held.eventIDs == [photos[1].id] }
+        held.networkReturns()
+        await sending.value
+        XCTAssertEqual(photos[1].status, .sent)
+    }
+
+    /// A tap on Send first waits for the answer to the fixes that tracking
+    /// holds. The photo still reads "Interrupted" then, with its button.
+    func testACancelStopsASendThatWaitsForTheFixes() async {
+        let held = HeldUploads()
+        let producer = makeProducer(holding: held)
+        let photo = makeInterruptedPhotos("Photo")[0]
+        var fixes: CheckedContinuation<Void, Never>?
+        producer.flushBufferedFixes = { await withCheckedContinuation { fixes = $0 } }
+        let send = Task { await producer.send(photo) }
+        await waitUntil("Send waits for the fixes") { fixes != nil }
+        XCTAssertTrue(producer.canCancelUpload(photo))
+
+        producer.cancelUpload(photo)
+        fixes?.resume()
+        let onTheirWay = await filesOnTheirWay(in: held)
+        XCTAssertEqual(onTheirWay, [])
+        held.networkReturns()
+        await send.value
+        XCTAssertEqual(photo.status, .failed)
+    }
+
+    /// A pass can send a new photo while the photo's own send waits for the
+    /// answer to the fixes.
+    func testACancelStopsANewPhotosOwnSendToo() async {
+        let held = HeldUploads()
+        let producer = makeProducer(holding: held)
+        var fixes: CheckedContinuation<Void, Never>?
+        producer.flushBufferedFixes = {
+            producer.flushBufferedFixes = nil   // they are on their way, so the pass finds none
+            await withCheckedContinuation { fixes = $0 }
+        }
+        let photo = makePhoto()
+        let upload = producer.submit(photo)
+        await waitUntil("the photo waits for the fixes") { fixes != nil }
+        let pass = Task { await producer.resendDue() }
+        await waitUntil("the pass sends the photo") { held.eventIDs == [photo.id] }
+
+        producer.cancelUpload(photo)
+        await pass.value
+        fixes?.resume()
+        let onTheirWay = await filesOnTheirWay(in: held)
+        XCTAssertEqual(onTheirWay, [])
+        held.networkReturns()
+        await upload.value
+        XCTAssertEqual(photo.status, .failed)
+        XCTAssertEqual(requests.count, 0)
     }
 
     /// The server has the photo, and the cancel cuts off its answer. The server
