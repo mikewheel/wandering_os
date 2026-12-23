@@ -273,6 +273,55 @@ test('owner mode: keys stay in the edit dialog, and Escape hands focus back', as
   expect(sent).toEqual([])
 })
 
+/**
+ * The controls that take focus while they lie outside the open dialog of the
+ * role `role`, or on a page without one. The arrows above the iPhone's
+ * keyboard focus a control as `focus()` does, without a key press.
+ */
+const focusableOutside = (page: Page, role?: 'dialog' | 'alertdialog') =>
+  page.evaluate((role) => {
+    const dialog = role && document.querySelector(`[role="${role}"]`)
+    const controls = document.querySelectorAll<HTMLElement>('a[href], button, input, select, summary, textarea, [tabindex]')
+    const before = document.activeElement as HTMLElement
+    const reached = [...controls].filter((control) => {
+      if (dialog && dialog.contains(control)) return false
+      control.focus()
+      return document.activeElement === control
+    })
+    before.focus()
+    return reached.map((control) => control.getAttribute('aria-label') ?? control.textContent)
+  }, role)
+
+test('owner mode: nothing behind an open dialog takes focus, the dialog under a confirmation included', async ({
+  page,
+}) => {
+  await mockProduce(page)
+  await openCard(page, 2)
+  expect(await focusableOutside(page)).toContain('Basemap style')
+
+  const editButton = page.getByRole('button', { name: 'Edit caption' })
+  await editButton.click()
+  const edit = page.getByRole('dialog', { name: 'Edit caption' })
+  await expect(edit.getByRole('textbox', { name: 'Caption' })).toBeFocused()
+  expect(await focusableOutside(page, 'dialog')).toEqual([])
+
+  const deleteButton = edit.getByRole('button', { name: 'Delete photo…' })
+  await deleteButton.click()
+  const confirm = page.getByRole('alertdialog', { name: 'Delete this photo?' })
+  await expect(confirm.getByRole('button', { name: 'Cancel' })).toBeFocused()
+  expect(await focusableOutside(page, 'alertdialog')).toEqual([])
+
+  await confirm.getByRole('button', { name: 'Cancel' }).click()
+  await expect(confirm).toHaveCount(0)
+  await expect(deleteButton).toBeFocused()
+  expect(await focusableOutside(page, 'dialog')).toEqual([])
+
+  await edit.getByRole('button', { name: 'Cancel' }).click()
+  await expect(edit).toHaveCount(0)
+  await expect(editButton).toBeFocused()
+  expect(await focusableOutside(page)).toContain('Basemap style')
+})
+
 test.describe('time and place', () => {
   // The dialog shows trip time; the reader's own time beneath it is New York's.
   test.use({ timezoneId: 'America/New_York' })
