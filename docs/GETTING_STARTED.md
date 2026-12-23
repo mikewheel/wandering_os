@@ -499,7 +499,7 @@ To cut costs or load quickly, work down this list:
 | `just live-down` | Stops Flink, the largest AWS cost |
 | Set `WOS_DEBOUNCE_SEC=300` on the live-publisher Lambda | Regenerates trip pages every 5 minutes instead of every 45 seconds |
 | Lower `WOS_RATE_LIMIT_PER_HOUR` on the MCP Lambda | Fewer MCP requests per caller |
-| Pause the AuraDB instance in its console | MCP, new graph writes and live page updates stop. Published pages keep working. The graph-writer gives up on events sent meanwhile after a few retries, and after the resume the replay in §18.5 adds them. A trip deleted meanwhile loses its page at once, and an event deleted meanwhile leaves its page when the page is next rebuilt. After the resume MCP shows neither, and that replay removes both from the graph. |
+| Pause the AuraDB instance in its console | MCP and new graph writes stop, and new events no longer reach live pages. Published pages keep working, and an edit, a deleted event or a deleted trip changes them within minutes. The graph-writer gives up on what is sent meanwhile after a few retries, and after the resume the replay in §18.5 brings it into the graph. Until that replay MCP leaves out what was deleted and shows the old text, time and place of what was edited. |
 | Point CloudFront at a static page | Takes the site offline |
 
 Change Lambda variables in the AWS console. The next backend deploy restores the values in the code.
@@ -627,7 +627,7 @@ The S3 archive holds every event, and `just replay` rebuilds the graph from it.
 
 ### 18.5 Fill gaps in the graph
 
-When the graph was unreachable for a while, replay without `--reset`. Events already in the graph are skipped. Live pages wait for the graph, so the replay also brings them up to date.
+When the graph was unreachable for a while, replay without `--reset`. Events already in the graph are skipped. A new event waits for the graph before it reaches a live page, so the replay also brings the pages up to date.
 
 ```bash
 just replay                          # every trip

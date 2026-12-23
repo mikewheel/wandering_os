@@ -12,6 +12,7 @@ import {
   forwardRecords,
   getProducer,
   graphConfigFromEnv,
+  isRevision,
   kafkaConfigFromEnv,
   produceEnvelopes,
   recordFields,
@@ -35,7 +36,11 @@ export type GraphWriterPorts = Omit<WriterPorts, 'produceBotJob'> & {
 
 export interface HandlerDeps {
   ports: GraphWriterPorts
-  /** Produce records to wos.graphed.v1: a trip_delete before the batch is written, the rest once in the graph. */
+  /**
+   * Produce records to wos.graphed.v1: a trip_delete before the batch is
+   * written, the others once in the graph, and the edits and deletes of a
+   * batch whose write failed.
+   */
   forward: (records: KafkaRecord[]) => Promise<void>
   /** Runs before the first write of each batch, after the trip_deletes are forwarded. */
   prepare?: () => Promise<void>
@@ -59,12 +64,17 @@ export interface HandlerDeps {
  * still forwarded and the error is rethrown; the ESM retry sees them as
  * duplicates and forwards them again, which the live-publisher tolerates.
  *
- * A trip_delete is the exception: its tombstone is stored and it is
- * forwarded before any record of the batch is written. The live-publisher's
- * takedown reads only the ledger, so a deleted trip's page comes down while
- * the graph is unreachable and the batch is retried. Every retry forwards it
- * again, and the takedown it repeats changes nothing (live-publisher
- * README, "Duplicates and cost").
+ * Two kinds of record are forwarded without being in the graph. The
+ * publishers read both from the ledger, so a page follows them while the
+ * graph is unreachable and the batch is retried:
+ * - A trip_delete: its tombstone is stored and it is forwarded before any
+ *   record of the batch is written.
+ * - The edits and deletes of a batch whose write failed, the failed record
+ *   included (`forwardAfterFailure`). When the write succeeds they wait for
+ *   it, because the writer can record what takes a stay off the page.
+ * Every retry forwards them again, and so does the delivery that stores
+ * them. The live-publisher repeats what it did (live-publisher README,
+ * "Duplicates and cost").
  *
  * A bot job carries the `wos-request-id` header of the record that asked for it.
  */
@@ -90,9 +100,7 @@ export function createGraphWriterHandler(deps: HandlerDeps) {
       }
     } catch (err) {
       logger.error('record failed', { ...recordFields(records[handled.length]!), err })
-      await deps.forward(rest(handled)).catch((forwardErr: unknown) =>
-        logger.error('forward after a failed record also failed', { err: forwardErr }),
-      )
+      await forwardAfterFailure(rest(handled), records.slice(handled.length), deps, logger)
       throw err
     }
     await deps.forward(rest(handled))
@@ -131,6 +139,33 @@ async function forwardTripDeletes(
     logger.info('trip_delete forwarded', recordFields(record, envelope))
   }
   return new Set(tripDeletes.map(({ record }) => record))
+}
+
+/**
+ * Forward what the live-publisher can use of a batch whose write failed: the
+ * records stored before the failure, and the edits and deletes among those
+ * that were not. A failed forward is logged, and the write's own error goes to
+ * the ESM.
+ */
+async function forwardAfterFailure(
+  stored: KafkaRecord[],
+  notStored: KafkaRecord[],
+  deps: HandlerDeps,
+  logger: Logger,
+): Promise<void> {
+  const revisions = notStored.flatMap((record) => {
+    const envelope = envelopeOf(record)
+    return envelope && isRevision(envelope) ? [{ record, envelope }] : []
+  })
+  try {
+    await deps.forward([...stored, ...revisions.map(({ record }) => record)])
+  } catch (err) {
+    logger.error('forward after a failed record also failed', { err })
+    return
+  }
+  for (const { record, envelope } of revisions) {
+    logger.info('revision forwarded', recordFields(record, envelope))
+  }
 }
 
 /** The envelope of a trip_delete record; undefined for any other record, readable or not. */

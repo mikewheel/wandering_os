@@ -65,10 +65,12 @@ Kafka can deliver a message more than once, and EventBridge can do the same with
 | graph-writer | [handler.test.ts](../services/graph-writer/test/handler.test.ts) | Changes nothing |
 | graph-writer, location fixes stored together | [runs.int.test.ts](../services/graph-writer/test/runs.int.test.ts) | Changes nothing, also for a fix that is twice in one batch and for a batch delivered again in other pieces |
 | graph-writer, a `trip_delete` | [handler.test.ts](../services/graph-writer/test/handler.test.ts) | Writes the same tombstone and forwards the `trip_delete` again, also while the graph is unreachable |
+| graph-writer, an edit or delete it cannot write | [handler.test.ts](../services/graph-writer/test/handler.test.ts) | Forwards it again, and once more with its batch when that is written |
 | graph-writer, a reply to a deleted question | [replies.int.test.ts](../services/graph-writer/test/replies.int.test.ts) | Changes nothing |
 | live-publisher, Kafka batch | [duplicate.test.ts](../services/live-publisher/test/duplicate.test.ts) | Writes identical files |
 | live-publisher, scheduled tick | [schedule.test.ts](../services/live-publisher/test/schedule.test.ts) | Finds the page rebuilt, or claimed by the first delivery, and skips it |
 | live-publisher, a `trip_delete` | [trip-delete-graph-down.test.ts](../services/live-publisher/test/trip-delete-graph-down.test.ts) | Finds the page gone and sends the same CloudFront invalidation request, which CloudFront answers with the first invalidation |
+| live-publisher, an edit or delete | [revisions-graph-down.test.ts](../services/live-publisher/test/revisions-graph-down.test.ts) | Writes the same page and sends the same CloudFront invalidation request, which CloudFront answers with the first invalidation |
 | live-publisher, a held trip | [held.test.ts](../services/live-publisher/test/held.test.ts) | Writes nothing while the trip is held, and identical files for `trip_end` |
 | responder | [handler.test.ts](../services/responder/test/handler.test.ts) | Sends the same reply id, which the API drops, and rewrites the same inbox row |
 | API | [produce.test.ts](../services/api/test/produce.test.ts) | Answers 202 with `duplicate: true` and sends nothing to Kafka |
@@ -95,6 +97,7 @@ The publishers lay the ledger's edits and deletes over the trip they load.
 
 - [overlay.test.ts](../services/publisher/test/overlay.test.ts) makes 400 random trips with edits, moves and deletes, and as many sets of events outside every trip. However many of those a trip had applied when it was loaded, the result has to equal the trip built from the revised events.
 - [golden.int.test.ts](../services/publisher/test/golden.int.test.ts) does the same for a few random trips against Neo4j, before and after the graph-writer has applied the rest.
+- [handler.test.ts](../services/graph-writer/test/handler.test.ts) and [revisions-graph-down.test.ts](../services/live-publisher/test/revisions-graph-down.test.ts) take the graph away. The graph-writer forwards the edits and deletes of the batch it cannot write, and the live-publisher rebuilds the trip's page and the homepage with them from the archive, and removes a deleted photo from the bucket and from CloudFront.
 
 ### A distant graph keeps up with a drive
 

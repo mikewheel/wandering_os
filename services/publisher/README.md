@@ -162,7 +162,7 @@ A browser that fetched a file before keeps its copy until the year runs out. Not
 |---|---|
 | Coordinates inside privacy zones | Dropped or masked by [scrub.ts](src/scrub.ts), using the rules in [shared](../shared/README.md#privacy-zones). The text of the event is kept |
 | Stays within 250 m of a zone | Treated as inside it |
-| Deleted events | Left out, and their photos, voice notes, videos and video posters removed from the bucket. The live-publisher also clears them from CloudFront |
+| Deleted events | Left out, and their photos, voice notes, videos and video posters removed from the bucket. CloudFront keeps its copies until the live-publisher clears them, which it does for every `event_delete` ([live-publisher](../live-publisher/README.md#files-of-a-deleted-event)) |
 | Bot replies to a deleted question | Left out with the question, on trip pages and among the homepage strays |
 | Deleted trips | Taken down like a hidden trip, and left out of an atlas rebuild, also when it lists trips from the archive. The live-publisher also clears `/trips/<id>/*` from CloudFront |
 | Stays around a deleted event with coordinates | Left out: the stay's place was computed from that event |
