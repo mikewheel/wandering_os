@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { REPUBLISH_LOOK_TIMES_MS } from '../src/lib/republish'
 import type { TripData } from '../src/types'
 import { expect, test } from './harness'
+import { NO_EVENT, readCall, type ApiCall } from './produce'
 
 /**
  * The page of a trip that was unpublished. Its files have left the site, so
@@ -66,12 +67,6 @@ async function hiddenTrip(page: Page) {
   return trip
 }
 
-interface ApiCall {
-  method: string
-  path: string
-  authorization: string | undefined
-}
-
 interface MockAnswers {
   /** The answer to the publish. */
   status?: number
@@ -82,8 +77,9 @@ interface MockAnswers {
 
 /**
  * Answers `GET /v1/trips/<id>` with the trip, or with 410 once
- * `POST /v1/produce`, which answers 202, has had the trip's delete. Answers the
- * publish with `status` and `body`, and returns the list of calls.
+ * `POST /v1/produce` has had the trip's delete, which it answers with 202, or
+ * with the API's 400 when the form carries no event. Answers the publish with
+ * `status` and `body`, and returns the list of calls.
  */
 async function mockApi(
   page: Page,
@@ -91,18 +87,19 @@ async function mockApi(
 ): Promise<ApiCall[]> {
   const calls: ApiCall[] = []
   await page.route('**/mock-api/**', async (route) => {
-    const request = route.request()
-    const path = new URL(request.url()).pathname
-    const deleted = calls.some((call) => call.path === '/mock-api/v1/produce')
-    calls.push({ method: request.method(), path, authorization: request.headers()['authorization'] })
+    const call = await readCall(route.request())
+    const deleted = calls.some(({ event }) => event?.type === 'trip_delete')
+    calls.push(call)
     const answer =
-      request.method() === 'GET'
+      call.method === 'GET'
         ? deleted
           ? { status: 410, body: { error: 'this trip was deleted' } }
           : { status: 200, body: trip }
-        : path === '/mock-api/v1/produce'
-          ? { status: 202, body: { duplicate: false } }
-          : { status, body }
+        : call.event === null
+          ? { status: 400, body: NO_EVENT }
+          : call.event
+            ? { status: 202, body: { duplicate: false } }
+            : { status, body }
     await route.fulfill({ status: answer.status, contentType: 'application/json', body: JSON.stringify(answer.body) })
   })
   return calls
@@ -333,7 +330,15 @@ test('a hidden trip: the owner deletes it from its page, which then links to the
   await expect(home).toHaveAttribute('href', '/?api=%2Fmock-api')
   await expect(page.getByRole('button', { name: 'Re-publish' })).toHaveCount(0)
   await expect(page.getByTestId('republish-status')).toHaveCount(0)
-  expect(calls).toEqual([LOOKUP_CALL, { method: 'POST', path: '/mock-api/v1/produce', authorization: 'Bearer owner-secret' }])
+  expect(calls).toEqual([
+    LOOKUP_CALL,
+    {
+      method: 'POST',
+      path: '/mock-api/v1/produce',
+      authorization: 'Bearer owner-secret',
+      event: expect.objectContaining({ type: 'trip_delete', tripId: TRIP_ID }),
+    },
+  ])
   expect(trip.dataRequests).toBe(1)
 
   // The API answers 410 from then on.

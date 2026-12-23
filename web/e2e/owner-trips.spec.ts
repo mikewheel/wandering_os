@@ -2,6 +2,7 @@ import type { Locator, Page } from '@playwright/test'
 import { CONFIRM_DELAY_MS } from '../src/components/ConfirmDialog'
 import { formatTripDates } from '../src/lib/format'
 import { expect, test } from './harness'
+import { NO_EVENT, readCall, type ApiCall } from './produce'
 
 /**
  * The homepage in owner mode (PRD §9.7). With the owner token stored, the
@@ -38,33 +39,25 @@ const HIDDEN = {
   holdReleasedAt: null,
 }
 
-interface ApiCall {
-  method: string
-  path: string
-  authorization: string | undefined
-}
-
 /**
- * Answers `GET /v1/trips` with the three trips, and a publish or a
- * `POST /v1/produce` with 202, and returns the list of calls.
+ * Answers `GET /v1/trips` with the three trips, a publish with 202, and a
+ * `POST /v1/produce` with 202, or with the API's 400 when it carries no
+ * event. Returns the list of calls.
  */
 async function mockApi(page: Page): Promise<ApiCall[]> {
   const calls: ApiCall[] = []
   await page.route('**/mock-api/**', async (route) => {
-    const request = route.request()
-    const path = new URL(request.url()).pathname
-    calls.push({ method: request.method(), path, authorization: request.headers()['authorization'] })
-    const body =
-      request.method() === 'GET' && path === '/mock-api/v1/trips'
-        ? { trips: [HELD, PUBLIC, HIDDEN] }
-        : path === '/mock-api/v1/produce'
-          ? { duplicate: false }
-          : { tripId: HIDDEN.tripId, status: 'publishing' }
-    await route.fulfill({
-      status: request.method() === 'GET' ? 200 : 202,
-      contentType: 'application/json',
-      body: JSON.stringify(body),
-    })
+    const call = await readCall(route.request())
+    calls.push(call)
+    const answer =
+      call.method === 'GET'
+        ? { status: 200, body: { trips: [HELD, PUBLIC, HIDDEN] } }
+        : call.event === null
+          ? { status: 400, body: NO_EVENT }
+          : call.event
+            ? { status: 202, body: { duplicate: false } }
+            : { status: 202, body: { tripId: HIDDEN.tripId, status: 'publishing' } }
+    await route.fulfill({ status: answer.status, contentType: 'application/json', body: JSON.stringify(answer.body) })
   })
   return calls
 }
@@ -164,7 +157,12 @@ test('the owner deletes a hidden trip from the list, after a confirmation that n
   await expect(list.getByText(`${HIDDEN.name} (${dates}) is deleted. Its page goes within a minute.`)).toBeVisible()
   await expect(list.getByRole('heading', { name: 'Hidden and held trips' })).toBeFocused()
   expect(sent(calls)).toEqual([
-    { method: 'POST', path: '/mock-api/v1/produce', authorization: 'Bearer owner-secret' },
+    {
+      method: 'POST',
+      path: '/mock-api/v1/produce',
+      authorization: 'Bearer owner-secret',
+      event: expect.objectContaining({ type: 'trip_delete', tripId: HIDDEN.tripId }),
+    },
   ])
 })
 

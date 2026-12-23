@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { eventName } from '../src/lib/ownerRules'
 import type { EvType } from '../src/types'
 import { expect, test } from './harness'
+import { NO_EVENT, readCall, type ApiCall } from './produce'
 
 /**
  * Stray captures on the homepage in owner mode (PRD §9.7): Edit and Delete in
@@ -36,19 +37,14 @@ const PHOTO_CAPTION =
   'and the bikes stood three deep at the stern until the light went flat over the water and the bridge.'
 const OWNER_URL = '/?api=/mock-api&token=owner-secret'
 
-interface Sent {
-  authorization: string | undefined
-  envelope: Record<string, unknown> & { meta: Record<string, unknown> }
-}
-
 /**
  * Serves the fixture atlas with the note cut to its excerpt, as the publisher
  * writes a long note, and answers the API: the owner's trip list (empty), a
- * stray's whole text, and `POST /v1/produce` with 202. With `photoCaption`,
- * the photo has that caption, and the atlas its excerpt. Returns the
- * envelopes sent to /v1/produce.
+ * stray's whole text, and `POST /v1/produce` with 202, or with the API's 400
+ * when it carries no event. With `photoCaption`, the photo has that caption,
+ * and the atlas its excerpt. Returns the calls of /v1/produce.
  */
-async function mockSiteAndApi(page: Page, { photoCaption }: { photoCaption?: string } = {}): Promise<Sent[]> {
+async function mockSiteAndApi(page: Page, { photoCaption }: { photoCaption?: string } = {}): Promise<ApiCall[]> {
   const wholeTexts = new Map([[NOTE.eventId, FULL_TEXT]])
   if (photoCaption !== undefined) wholeTexts.set(PHOTO.eventId, photoCaption)
   const served = {
@@ -63,17 +59,15 @@ async function mockSiteAndApi(page: Page, { photoCaption }: { photoCaption?: str
       ? route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(served) })
       : route.fulfill({ status: 404, contentType: 'text/plain', body: 'Not Found' }),
   )
-  const sent: Sent[] = []
+  const sent: ApiCall[] = []
   await page.route('**/mock-api/**', async (route) => {
-    const request = route.request()
-    const path = new URL(request.url()).pathname
-    if (path === '/mock-api/v1/produce') {
-      const body = request.postDataBuffer()?.toString('utf8') ?? ''
-      const json = /\r\n\r\n(\{[\s\S]*\})\r\n--/.exec(body)?.[1] ?? '{}'
-      sent.push({ authorization: request.headers()['authorization'], envelope: JSON.parse(json) })
-      return route.fulfill({ status: 202, contentType: 'application/json', body: '{"duplicate":false}' })
+    const call = await readCall(route.request())
+    if (call.event !== undefined) {
+      sent.push(call)
+      const answer = call.event ? { status: 202, body: { duplicate: false } } : { status: 400, body: NO_EVENT }
+      return route.fulfill({ status: answer.status, contentType: 'application/json', body: JSON.stringify(answer.body) })
     }
-    const stray = atlas.strays.find((s) => path === `/mock-api/v1/events/${s.eventId}`)
+    const stray = atlas.strays.find((s) => call.path === `/mock-api/v1/events/${s.eventId}`)
     const answer = stray
       ? {
           eventId: stray.eventId,
@@ -96,12 +90,6 @@ test.beforeEach(async ({ page }) => {
 
 const straysPanel = (page: Page) => page.locator('section[aria-label="Stray captures"]')
 const rowOf = (page: Page, text: string) => straysPanel(page).getByRole('listitem').filter({ hasText: text })
-
-/**
- * Playwright's WebKit hands a route no multipart request body
- * (playwright.config.ts), so the tests read the envelopes in Chromium only.
- */
-const readsEnvelopes = (browserName: string) => browserName === 'chromium'
 
 /** Opens the photo's popup from its row, and waits for its thumbnail and the owner's buttons. */
 async function openPhotoPopup(page: Page): Promise<Locator> {
@@ -129,10 +117,7 @@ async function inMap(page: Page, part: Locator): Promise<boolean> {
   )
 }
 
-test('the owner edits a long stray from the homepage, starting from its whole text', async ({
-  page,
-  browserName,
-}) => {
+test('the owner edits a long stray from the homepage, starting from its whole text', async ({ page }) => {
   const sent = await mockSiteAndApi(page)
   await page.goto(OWNER_URL)
 
@@ -157,14 +142,12 @@ test('the owner edits a long stray from the homepage, starting from its whole te
   )
   expect(sent).toHaveLength(1)
   expect(sent[0]!.authorization).toBe('Bearer owner-secret')
-  if (readsEnvelopes(browserName)) {
-    expect(sent[0]!.envelope).toMatchObject({
-      type: 'event_edit',
-      tripId: null,
-      text: edited,
-      meta: { targetEventId: NOTE.eventId },
-    })
-  }
+  expect(sent[0]!.event).toMatchObject({
+    type: 'event_edit',
+    tripId: null,
+    text: edited,
+    meta: { targetEventId: NOTE.eventId },
+  })
 })
 
 test("a note's text that arrives late opens no editor over the caption the owner is typing", async ({ page }) => {
@@ -191,10 +174,7 @@ test("a note's text that arrives late opens no editor over the caption the owner
   await expect(page.getByRole('dialog')).toHaveCount(1)
 })
 
-test('the owner edits a caption from its map popup, which shows the new caption in place', async ({
-  page,
-  browserName,
-}) => {
+test('the owner edits a caption from its map popup, which shows the new caption in place', async ({ page }) => {
   expect(PHOTO_CAPTION.length).toBeGreaterThan(200)
   const sent = await mockSiteAndApi(page, { photoCaption: PHOTO_CAPTION })
   await page.goto(OWNER_URL)
@@ -220,17 +200,15 @@ test('the owner edits a caption from its map popup, which shows the new caption 
   await expect.poll(() => inMap(page, popup)).toBe(true)
   await expect(rowOf(page, edited)).toBeVisible()
   expect(sent).toHaveLength(1)
-  if (readsEnvelopes(browserName)) {
-    expect(sent[0]!.envelope).toMatchObject({
-      type: 'event_edit',
-      tripId: null,
-      text: edited,
-      meta: { targetEventId: PHOTO.eventId },
-    })
-  }
+  expect(sent[0]!.event).toMatchObject({
+    type: 'event_edit',
+    tripId: null,
+    text: edited,
+    meta: { targetEventId: PHOTO.eventId },
+  })
 })
 
-test('the owner deletes a stray from its map popup, after a confirmation', async ({ page, browserName }) => {
+test('the owner deletes a stray from its map popup, after a confirmation', async ({ page }) => {
   const sent = await mockSiteAndApi(page)
   await page.goto(OWNER_URL)
   const markers = page.locator('.atlas-stray-marker')
@@ -257,11 +235,7 @@ test('the owner deletes a stray from its map popup, after a confirmation', async
   await expect(straysPanel(page).getByRole('heading', { name: 'Stray captures' })).toBeFocused()
   await expect(page.locator('.trip-facts')).toContainText(`${atlas.strays.length - 1} stray captures`)
   expect(sent).toHaveLength(1)
-  if (readsEnvelopes(browserName)) {
-    expect(sent[0]!.envelope).toEqual(
-      expect.objectContaining({ type: 'event_delete', tripId: null, meta: { targetEventId: PHOTO.eventId } }),
-    )
-  }
+  expect(sent[0]!.event).toMatchObject({ type: 'event_delete', tripId: null, meta: { targetEventId: PHOTO.eventId } })
 })
 
 test('a visitor gets no Edit or Delete on the strays', async ({ page }) => {

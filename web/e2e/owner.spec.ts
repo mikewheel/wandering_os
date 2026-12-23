@@ -4,6 +4,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { TripData } from '../src/types'
 import { expect, test } from './harness'
+import { NO_EVENT, readCall, type ApiCall } from './produce'
 
 /**
  * Owner mode against a mocked API. `?api=/mock-api` keeps the requests on the
@@ -16,27 +17,28 @@ const archived = JSON.parse(readFileSync(join(fixturesDir, 'sf-archived', 'data.
 
 const OWNER_URL = '/?trip=fixtures/sf-archived&api=/mock-api&token=owner-secret'
 
-interface ApiCall {
-  method: string
-  path: string
-  authorization: string | undefined
+/** The delete of the page's trip, as the mocked API gets it. */
+const TRIP_DELETE_CALL = {
+  method: 'POST',
+  path: '/mock-api/v1/produce',
+  authorization: 'Bearer owner-secret',
+  event: expect.objectContaining({ type: 'trip_delete', tripId: archived.trip.id }),
 }
 
-/** Answers every API request with 202 and returns the list the calls are recorded in. */
+/**
+ * Answers every API request with 202, or with the API's 400 when a
+ * `POST /v1/produce` carries no event, and returns the list of calls.
+ */
 async function mockApi(page: Page): Promise<ApiCall[]> {
   const calls: ApiCall[] = []
   await page.route('**/mock-api/**', async (route) => {
-    const request = route.request()
-    calls.push({
-      method: request.method(),
-      path: new URL(request.url()).pathname,
-      authorization: request.headers()['authorization'],
-    })
-    await route.fulfill({
-      status: 202,
-      contentType: 'application/json',
-      body: JSON.stringify({ tripId: archived.trip.id, status: 'hidden' }),
-    })
+    const call = await readCall(route.request())
+    calls.push(call)
+    const answer =
+      call.event === null
+        ? { status: 400, body: NO_EVENT }
+        : { status: 202, body: { tripId: archived.trip.id, status: 'hidden' } }
+    await route.fulfill({ status: answer.status, contentType: 'application/json', body: JSON.stringify(answer.body) })
   })
   return calls
 }
@@ -118,7 +120,7 @@ test('owner mode: Delete trip… asks first, sends one trip_delete, and links to
     "Deleted. The trip's page and its homepage entry go within a minute. Go to the homepage",
   )
   await expect(panel.getByRole('button', { name: 'Re-publish' })).toHaveCount(0)
-  expect(calls).toEqual([{ method: 'POST', path: '/mock-api/v1/produce', authorization: 'Bearer owner-secret' }])
+  expect(calls).toEqual([TRIP_DELETE_CALL])
 
   await deleted.getByRole('link', { name: 'Go to the homepage' }).click()
   await expect(page).toHaveURL(/\/\?api=%2Fmock-api$/)
@@ -148,7 +150,7 @@ test('owner mode: a double-click on Delete trip… leaves the question open and 
   // A press at the same place, once the button takes presses, deletes the trip.
   await page.mouse.click(x, y)
   await expect(dialog).toHaveCount(0)
-  expect(calls).toEqual([{ method: 'POST', path: '/mock-api/v1/produce', authorization: 'Bearer owner-secret' }])
+  expect(calls).toEqual([TRIP_DELETE_CALL])
 })
 
 test('owner mode: the Unpublish dialog keeps the keyboard, and fits a phone', async ({ page }) => {
