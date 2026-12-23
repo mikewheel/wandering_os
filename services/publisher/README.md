@@ -20,7 +20,7 @@ Turns one trip into the static files behind its public page: JSON for the map an
 ```bash
 just publish --trip <id>                  # one trip
 just publish --trip <id> --from-archive   # skip the graph
-just publish --atlas                      # rebuild the homepage map from every trip
+just publish --atlas                      # rebuild the homepage map from every visible trip
 ```
 
 ## How a publish works
@@ -159,6 +159,7 @@ A browser that fetched a file before keeps its copy until the year runs out. Not
 | Deleted trips | Taken down like a hidden trip, and left out of an atlas rebuild, also when it lists trips from the archive. The live-publisher also clears `/trips/<id>/*` from CloudFront |
 | Stays around a deleted event with coordinates | Left out: the stay's place was computed from that event |
 | A trip started with "Publish while live" off | Held: no files, and no entry in the trip list or the atlas, until `trip_end` or `POST /v1/trips/{tripId}/publish`. Its rule is `isHeld` in [shared](../shared/README.md) |
+| A trip whose `trip_start` has not arrived, which can still hold it | The live-publisher waits for the `trip_start`. `just publish --atlas` leaves the trip out and logs `atlas rebuild skipped a trip without a trip_start`, unless `trips/index.json` lists it, which means it has been published. The rule is `tripStartStored` in [shared](../shared/README.md) |
 | Location points, sensor readings, Bluetooth, `llm_exchange` | Absent from `PUBLISHED_EVENT_TYPES` |
 | GPS and camera details in photos and video posters | Re-encoding discards all metadata, after applying the rotation |
 | Location, device details and dates in voice notes and videos | Copying the sound and picture into a new file leaves them behind, timed location tracks included |
@@ -175,7 +176,7 @@ Set in [infra/lib/web-stack.ts](../../infra/lib/web-stack.ts). For the CLI, expo
 | `WOS_WEB_BUCKET` | Yes | Blog bucket |
 | `WOS_ASSETS_BUCKET` | Yes | Original photos, voice notes and videos |
 | `WOS_ZONES_TABLE` | Yes | Privacy zones table |
-| `WOS_LEDGER_TABLE` | Lambda | Visibility, holds, edits and deletes. Without it the CLI publishes hidden and held trips too, and sees only the edits and deletes the graph has |
+| `WOS_LEDGER_TABLE` | Lambda | Visibility, holds, stored `trip_start`s, edits and deletes. Without it the CLI publishes hidden and held trips too, lists trips on the map ahead of their `trip_start`, and sees only the edits and deletes the graph has |
 | `WOS_ARCHIVE_BUCKET` | This or a graph | Event archive |
 | `WOS_GRAPH_SECRET_ARN` | This, the next row, or the archive | Secret with the AuraDB address and credentials (Lambda) |
 | `WOS_GRAPH_URI`, `WOS_GRAPH_USER`, `WOS_GRAPH_PASSWORD` | | Direct graph connection (CLI) |

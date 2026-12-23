@@ -133,12 +133,12 @@ just publish --atlas
 | Flag | Effect |
 | --- | --- |
 | `--trip <id>` | Publishes one trip |
-| `--atlas` | Rebuilds the homepage map from every trip that is not hidden, held or deleted, and every event outside a trip |
+| `--atlas` | Rebuilds the homepage map from every trip that is not hidden, held or deleted, and every event outside a trip. A trip whose `trip_start` has not arrived is left out and logged, unless it has been published |
 | `--from-archive` | Reads only the S3 archive |
 
 - It reads from the graph when `WOS_GRAPH_URI` is set and falls back to the archive when `WOS_ARCHIVE_BUCKET` is set. Set at least one.
 - It refuses to run without `WOS_ZONES_TABLE`, so a page never goes out without the privacy zones applied.
-- Set `WOS_LEDGER_TABLE`. Without it the tool cannot tell which trips are hidden or held, and publishes them. `POST /v1/trips/{tripId}/publish` unhides a hidden trip and releases a held one.
+- Set `WOS_LEDGER_TABLE`. Without it the tool cannot tell which trips are hidden, held or ahead of their `trip_start`, and publishes them. `POST /v1/trips/{tripId}/publish` unhides a hidden trip and releases a held one.
 - A deleted trip is refused with `NOT published: <tripId> was deleted by a trip_delete` after its leftover files are removed. The publish route answers `410` for it, and the archive alone cannot publish it.
 
 ## mint-token, list-tokens, revoke-token

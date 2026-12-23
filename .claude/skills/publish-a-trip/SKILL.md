@@ -15,7 +15,7 @@ again after adding a privacy zone.
 ```bash
 just publish --trip <tripId>
 just publish --trip <tripId> --from-archive   # skip the graph
-just publish --atlas                          # rebuild the home-page map of every trip
+just publish --atlas                          # rebuild the home-page map of every visible trip
 ```
 It needs AWS credentials and these variables:
 
@@ -34,5 +34,6 @@ The bucket names are outputs of WosCoreStack and WosWebStack. The page appears a
 - A trip with no publishable events fails with an error and leaves the existing page in place.
 - A trip started with "Publish while live" off is held until its `trip_end`, and `just publish` refuses it with `NOT published: <tripId> is held until it ends`. To publish it before then, release the hold: `curl -X POST https://api.travel.michaelwheeler.ai/v1/trips/<tripId>/publish -H "Authorization: Bearer $WOS_TOKEN"` with an owner token. The trip then publishes, and updates live like any other.
 - A trip removed by `trip_delete` is refused with `NOT published: <tripId> was deleted by a trip_delete`: the run deletes what is left of its page and writes nothing. The publish route answers `410` for it. Without `WOS_LEDGER_TABLE`, the archive alone cannot rebuild a deleted trip, and the run fails as for an unknown trip.
+- `just publish --atlas` leaves out a trip whose `trip_start` has not reached the server, because that event can hold the trip, and logs `atlas rebuild skipped a trip without a trip_start`. The trip joins the map with its first page. A trip that has been published stays on the map.
 - A voice note or video whose file cannot be cleaned (no file, over 100 MB, unreadable, in a codec other than H.264 and AAC such as HEVC, or with a named track) is published with its caption and any transcript and no player. The warning `media publish failed` gives the reason, and the publisher README says what to do about each one. A refused file is recorded in its original's tags: later publishes leave it unread and log `media refused earlier` at info level in place of the warning.
 - A video without cover art, or whose cover art cannot be decoded, is published with no poster (`asset: null`). The second case logs `video poster failed`.

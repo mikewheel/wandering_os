@@ -329,6 +329,11 @@ export interface AtlasRebuildPorts extends AtlasStrayPorts {
    * closed, see aws.ts)
    */
   withheldReason?: (tripId: string) => Promise<WithheldReason | null>
+  /**
+   * Whether the trip's `trip_start` is stored in the ledger. Absent, every
+   * trip counts as started; a failing read fails the rebuild.
+   */
+  tripStarted?: (tripId: string) => Promise<boolean>
 }
 
 /**
@@ -337,15 +342,29 @@ export interface AtlasRebuildPorts extends AtlasStrayPorts {
  * build → summarize) plus every stray. Replaces both halves wholesale (via
  * the same conditional-write path as the incremental writers); this is the
  * backfill for data published before the atlas existed.
+ *
+ * A trip whose notes arrived ahead of its trip_start is left out, because that
+ * event names the trip and can hold it until it ends (PRD §9.3). One that has
+ * been published is on trips/index.json and stays listed: the final pass
+ * publishes a trip without its trip_start when asked to.
  */
 export async function rebuildAtlas(
   ports: AtlasRebuildPorts,
 ): Promise<{ trips: number; strays: number }> {
   const zones = await ports.loadZones()
+  const index = parseTripsIndex(await ports.writer.getJson(TRIPS_INDEX_KEY))
+  const published = new Set(index.trips.map((trip) => trip.id))
   const entries: AtlasTrip[] = []
   for (const tripId of [...new Set(await ports.trips.listTripIds())]) {
+    // Read first: trip_start and its hold are stored in one write, so a trip
+    // found started here has its hold in the row the next read finds.
+    const started = ports.tripStarted ? await ports.tripStarted(tripId) : true
     const withheld = ports.withheldReason ? await ports.withheldReason(tripId) : null
     if (withheld) continue
+    if (!started && !published.has(tripId)) {
+      ports.log?.warn('atlas rebuild skipped a trip without a trip_start', { tripId })
+      continue
+    }
     try {
       const snapshot = reviseSnapshot(
         await ports.source.load(tripId),

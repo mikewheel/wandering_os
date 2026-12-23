@@ -200,9 +200,10 @@ export function withheldReason(state: TripVisibilityState | undefined): Withheld
  * which the produce function and the graph-writer write together with the
  * hold. Until then the trip's other events can already be in the graph, and
  * the `trip_start` that follows can still hold the trip. The live-publisher
- * builds no first page and the MCP server answers friends as for an unknown
- * trip until it is stored. The publishers' rule leaves the case out, because
- * the final pass publishes a trip whenever it is asked to.
+ * then builds no first page, the atlas rebuild lists the trip only if it has
+ * been published, and the MCP server answers friends as for an unknown trip.
+ * `withheldReason` leaves the case out, because the final pass publishes a
+ * trip whenever it is asked to.
  */
 export function tripStartStored(state: TripVisibilityState | undefined): boolean {
   return state?.startedAt != null

@@ -119,6 +119,7 @@ export {
   type AtlasStrayPorts,
 } from './atlas.js'
 export {
+  createDdbTripStartedLoader,
   createDdbVisibilityLoader,
   createDdbZoneLoader,
   createS3ArchiveReader,
