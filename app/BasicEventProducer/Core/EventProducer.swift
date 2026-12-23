@@ -259,6 +259,8 @@ final class EventProducer {
     /// Deletions of trips that were confirmed, or became due again, since the
     /// pass made its list. A pass can be busy for minutes.
     private func tripDeletionsDue(besides queue: [[UUID]]) -> [[UUID]] {
+        // This runs after every request, and reading all that waits takes time with a long backlog.
+        guard !store.trips.waitingDeletions.isEmpty else { return [] }
         let queued = Set(queue.joined())
         return waitingIDs(automatic: true)
             .filter { !queued.contains($0) && store.event(withId: $0)?.type == .tripDelete }
