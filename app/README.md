@@ -254,7 +254,8 @@ marker carries is accurate to 100 m, so a vaguer fix in hand counts as no fix:
 | The app may no longer use the location | Off, and the Location screen says why |
 | [Privacy zones may be missing on the phone](#zones-the-phone-cannot-read) | Off, and the Location screen says why |
 
-After a launch that left it off, tracking stays off until you switch it on or resume the trip, whatever changes in the meantime.
+After a launch that left it off, tracking stays off until you switch it on, whatever changes in the meantime. Resuming a trip that was
+paused at the launch starts it too, unless privacy zones may be missing at that moment.
 
 | What stopped the app | What launches it |
 | --- | --- |

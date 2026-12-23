@@ -739,11 +739,12 @@ final class PrivacyZoneStoreSyncTests: XCTestCase {
 
     func testTheScreenSaysWhatHasToHappen() {
         let cause = "This phone could not read all of its privacy zones."
-        XCTAssertEqual(PrivacyZoneStore.Gap.unread.explanation, cause + " They are back once a sync has brought every zone.")
+        XCTAssertEqual(PrivacyZoneStore.Gap.unread.explanation,
+                       cause + " They are back once a sync has brought every zone. If this message stays after a sync, update the app.")
         XCTAssertEqual(PrivacyZoneStore.Gap.lost([]).explanation,
                        cause + " Some may be missing from the list below. Add them again, then tap “The list is complete”.")
         XCTAssertEqual(PrivacyZoneStore.Gap.lost([.init(id: "a", name: "Hotel"), .init(id: "b")]).explanation,
-                       cause + " Changes that had not synced are lost: Hotel, a new zone. Make them again, then tap “The list is complete”.")
+                       cause + " Changes that had not synced are lost: Hotel, a new zone. Make them again, add any other zone that is missing from the list below, then tap “The list is complete”.")
     }
 
     // MARK: Positions inside a decoy zone
