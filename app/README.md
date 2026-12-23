@@ -213,6 +213,7 @@ After a launch that left it off, tracking stays off until you switch it on or re
 
 - Every launch begins a new tracking session with its own `streamSessionId`. The trip's page joins the last position before the gap and the
   first one after it with a straight line.
+- A session begins with a position at most 60 s old. CoreLocation can first hand over the last one it knew, from before the app was closed.
 - When iOS has no answer on the location permission, for example because "Allow Once" has run out, the launch asks for it.
 - A launch that starts tracking also asks the server about the trip. If the trip was deleted on the website, tracking stops again and what it
   recorded stays on the phone.

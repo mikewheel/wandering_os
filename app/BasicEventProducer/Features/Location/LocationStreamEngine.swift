@@ -222,6 +222,10 @@ final class LocationStreamEngine: NSObject, @preconcurrency CLLocationManagerDel
 
     private func handle(_ fix: CLLocation) {
         latestFix = fix
+        // A session can begin with the last position CoreLocation knew, from
+        // before the app was closed or the trip was paused. It tells neither
+        // where the phone is now nor how long it has been at rest.
+        if lastEmitted == nil, Date().timeIntervalSince(fix.timestamp) > CaptureLocationPolicy.maxFixAge { return }
         updateCampDwell(with: fix)
 
         // Client capture-drop (PRD §4.6): fixes inside any privacy zone are
