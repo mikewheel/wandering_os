@@ -155,6 +155,11 @@ describe('applyChanges', () => {
       expect(view.trip.stats.events).toBe(214)
     })
 
+    it('takes the reply along when only the question has its id in capitals', () => {
+      const asked = withEvents([START, { ...PHOTO, id: 'PHOTO' }, REPLY, NOTE, END])
+      expect(ids(applyChanges(asked, [remove('PHOTO')]))).toEqual(['start', 'note', 'end'])
+    })
+
     it.each(OWNER_EVENT_TYPES)('hides a %s that names it when the publisher does, in any case of the id', (type) => {
       const answer: Ev = { ...REPLY, type, replyTo: 'PHOTO' }
       const view = applyChanges(withEvents([START, PHOTO, answer, NOTE, END]), [remove('photo')])
