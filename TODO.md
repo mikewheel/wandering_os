@@ -65,7 +65,7 @@ Open work in priority order: sections first, then items within each section. Eac
    - after Cancel on the swipe-delete of a trip's only unsent event, the trip's section stays in the Outbox without a row until the list refreshes;
    - on iOS 26 the toolbar cuts "3 pending" to "3 pe…";
    - a photo or voice note of up to 4 MB that waits for the network shows "Sending…" and cannot be cancelled, except by deleting it;
-   - a batch of edits or deletions that the server keeps answering with a 5xx ends every automatic pass before the notes and photos.
+   - a batch of edits or deletions that the server keeps answering with a 5xx ends each automatic pass it is part of, so the notes and photos wait for a pass without it.
 
 ## Backfill past places
 
