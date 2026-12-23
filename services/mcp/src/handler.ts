@@ -247,10 +247,10 @@ const defaultDeps = async (): Promise<McpHandlerDeps> => {
     const zones = cachedZoneSource(
       createDdbZoneSource(ddb, env.WOS_ZONES_TABLE ?? ''),
     )
-    // Takedown overlay (UNPUBLISH plan): hidden and deleted trips filter out
-    // of every tool, and held trips (§9.3) and trips the scan does not know
-    // yet out of every tool for friends and anonymous callers; ~60 s cache
-    // like the zone loader, fails closed like it too.
+    // Takedown overlay (UNPUBLISH plan): hidden and deleted trips and deleted
+    // events filter out of every tool, and held trips (§9.3) and trips the
+    // scan does not know yet out of every tool for friends and anonymous
+    // callers; ~60 s cache like the zone loader, fails closed like it too.
     const ledger = cachedLedgerScanSource(createLedgerScanSource(ddb, env.WOS_LEDGER_TABLE ?? ''))
     const presign = createS3Presigner(new S3Client({}), env.WOS_ASSETS_BUCKET ?? '')
     const limit = Number(env.WOS_RATE_LIMIT_PER_HOUR)

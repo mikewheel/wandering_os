@@ -255,10 +255,11 @@ export function applyRevisions(all: Envelope[]): Envelope[] {
 /**
  * Merged revisions in the ledger table: pk `REV#<tripId>` (or `REV#UNTRIPPED`),
  * sk = the target's eventId. The produce Lambda writes them before the event
- * reaches Kafka, so a consumer that runs ahead of the graph-writer still hides
- * a deleted event. Text, time and place each keep the stamp of the edit that
- * set them. The graph-writer adds `fixT` to the row of a deleted event that
- * was captured with coordinates. Reads are strongly consistent.
+ * reaches Kafka, so a consumer that runs ahead of the graph-writer, and the
+ * MCP server while the graph lags, still hide a deleted event. Text, time and
+ * place each keep the stamp of the edit that set them. The graph-writer adds
+ * `fixT` to the row of a deleted event that was captured with coordinates.
+ * Reads are strongly consistent.
  */
 export interface RevisionStore {
   /** Merge one event_edit or event_delete. Repeats and late arrivals are harmless. */

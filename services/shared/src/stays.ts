@@ -8,7 +8,8 @@ import type { Envelope } from './schema.js'
  * them. A stay is therefore removed when a deleted event that had coordinates
  * was captured inside its window, both ends included: its centre and duration
  * were computed with that event. The graph-writer applies the rule to the
- * graph, and the publishers apply it to pages built before the graph has it.
+ * graph, and the publishers and the MCP server apply it to what they show
+ * before the graph has it.
  */
 
 /** The span of a stay in epoch ms. */

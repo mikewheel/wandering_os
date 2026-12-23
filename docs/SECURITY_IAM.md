@@ -158,6 +158,7 @@ Friends and anonymous visitors never receive:
 - coordinates inside a privacy zone
 - device metadata
 - the original video and audio files, which can carry GPS data. Trip pages play a copy of each voice note and video without its metadata, and show a video's cover art re-encoded without EXIF
+- deleted events and the bot replies to them
 - hidden and deleted trips, and trips held until they end, which look the same as trips that do not exist. MCP withholds a trip the ledger has no row for in the same way
 
 [DATA_MODEL.md](DATA_MODEL.md#privacy) shows where each rule is enforced.
