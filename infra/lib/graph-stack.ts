@@ -123,8 +123,8 @@ export class GraphStack extends Stack {
       environment,
       memorySize: 1024,
       // With the database on another continent, 25 location fixes in order take
-      // about half a second, and 25 other events about ten. A batch that times
-      // out is retried whole.
+      // about half a second, 25 other new events about ten seconds, and 25 moves
+      // or deletes about a minute. A batch that times out is retried whole.
       batchSize: 25,
       timeout: Duration.minutes(5),
       ...(vpc ? { vpc } : {}),
