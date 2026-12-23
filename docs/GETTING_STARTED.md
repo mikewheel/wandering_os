@@ -484,7 +484,7 @@ Confirm the alert email subscription too. AWS sends the confirmation link to `al
 | `GET`, `PUT /v1/privacy-zones` | 401 | 403 | yes |
 | `GET`, `POST /v1/live` | 401 | 403 | yes |
 | `GET /v1/trips`, `GET /v1/trips/{tripId}` | 401 | 403 | yes |
-| `GET /v1/events/{eventId}` | 401 | 403 | yes; the event's current text |
+| `GET /v1/events/{eventId}` | 401 | 403 | yes; the event's current text, time and place |
 | `POST /v1/trips/{tripId}/publish` | 401 | 403 | yes |
 | `DELETE /v1/trips/{tripId}` | 401 | 403 | yes; hides the trip and erases nothing |
 

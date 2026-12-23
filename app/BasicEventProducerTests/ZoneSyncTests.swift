@@ -167,6 +167,38 @@ final class ZoneSyncTests: XCTestCase {
         XCTAssertEqual(sync.pendingCount, 0)
     }
 
+    // MARK: Stored zones that cannot be read
+
+    func testAChangeWhoseZoneCannotBeReadIsLost() throws {
+        var sync = synced([zone("a", name: "Hotel")])
+        sync.recordSave(of: zone("a", name: "Hotel", radiusM: 800), replacing: zone("a", name: "Hotel"))
+        for id in ["b", "c", "readable"] { sync.recordSave(of: zone(id), replacing: nil) }
+
+        sync.recordLoss(ofChangesMissingFrom: [zone("readable")], names: ["b": "Camp"])
+        XCTAssertEqual(sync.lost, [.init(id: "a", name: "Hotel"), .init(id: "b", name: "Camp"), .init(id: "c")])
+        XCTAssertEqual(Set(sync.edits.keys), ["readable"])
+
+        _ = sync.merge(server: [zone("a", name: "Hotel")], version: 1, from: url, into: [zone("readable")])
+        XCTAssertEqual(sync.lost?.map(\.id), ["a", "b", "c"], "no sync brings them back")
+        XCTAssertEqual(try JSONDecoder().decode(ZoneSync.self, from: JSONEncoder().encode(sync)), sync)
+
+        sync.forgetLosses()
+        XCTAssertNil(sync.lost)
+    }
+
+    func testOnlyAListThatGoesOnFromTheLastSyncHasEveryZoneThatWasInSync() {
+        func lost(version: Int?, from address: String, isComplete: Bool = false) -> [ZoneSync.LostChange]? {
+            var sync = synced([zone("a"), zone("b")], version: 3)
+            _ = sync.merge(server: [zone("a")], version: version, from: address, into: [zone("a")], isComplete: isComplete)
+            return sync.lost
+        }
+        XCTAssertNil(lost(version: 3, from: url))
+        XCTAssertNil(lost(version: 4, from: url), "b was deleted on another device")
+        XCTAssertEqual(lost(version: 1, from: url), [], "the server lost its list")
+        XCTAssertEqual(lost(version: 9, from: "https://other.test/v1/privacy-zones"), [], "another server")
+        XCTAssertNil(lost(version: 1, from: url, isComplete: true), "the phone uploads what the server lacks")
+    }
+
     // MARK: After an upload
 
     func testAcknowledgeClearsOnlyWhatWasUploaded() {
@@ -355,6 +387,27 @@ final class ZoneSyncTests: XCTestCase {
         XCTAssertEqual(sync.deletions, ["gone"])
         XCTAssertEqual(sync.unconfirmedIDs(now: t0), ["z1", "new"])
         XCTAssertFalse(sync.recordsSettling, "it says nothing about how long the server has had each zone")
+    }
+
+    /// A newer version of the app edited the camp, of a kind that this version
+    /// does not know, and made it a lodging. The copy the edit started from
+    /// still has that kind.
+    func testACopyThatCannotBeReadTakesNoOtherChangeWithIt() throws {
+        let stored = """
+        {"deletions":["gone"],"edits":{"camp":{"base":{"center":{"lat":36,"lon":139},"id":"camp","kind":"campsite",\
+        "name":"Camp","radiusM":400}},"z1":{"base":{"center":{"lat":37.77,"lon":-122.41},"id":"z1","kind":"lodging",\
+        "name":"Hotel","radiusM":400}}},"serverURL":"https:\\/\\/example.test\\/v1\\/privacy-zones","version":5}
+        """
+        var sync = try JSONDecoder().decode(ZoneSync.self, from: Data(stored.utf8))
+        XCTAssertEqual(sync.pendingCount, 3)
+        XCTAssertEqual(sync.edits["z1"]?.base?.name, "Hotel")
+        XCTAssertEqual(sync.edits["camp"], ZoneSync.Edit(base: nil))
+
+        // The server's list has the camp in a form this version can read by now.
+        let camp = zone("camp", radiusM: 1_500)
+        let merged = sync.merge(server: [zone("camp")], version: 6, from: url, into: [camp], now: t0)
+        XCTAssertEqual(merged, [camp], "this phone's copy stands")
+        XCTAssertEqual(sync.pendingCount, 1, "and is uploaded")
     }
 
     func testTheFirstMergeAfterAnUpdateOfTheAppSettlesEveryZone() throws {
@@ -546,13 +599,18 @@ final class PrivacyZoneStoreSyncTests: XCTestCase {
     // MARK: A stored list that cannot be read
 
     /// A phone that synced `zones` and is offline at its next launch, which
-    /// cannot read the list it stored.
-    private func launchWithoutItsZones(_ zones: [[String: Any]]) async -> PrivacyZoneStore {
+    /// cannot read the list it stored. `change` is what the owner did offline
+    /// before that.
+    private func launchWithoutItsZones(_ zones: [[String: Any]],
+                                       after change: (PrivacyZoneStore) -> Void = { _ in }) async -> PrivacyZoneStore {
         server.zones = zones
         server.version = 1
-        await launch().sync()
-        defaults.set(Data("[{}]".utf8), forKey: "privacyZones.list")
+        let earlier = launch()
+        await earlier.sync()
         server.isOnline = false
+        change(earlier)
+        await earlier.sync()
+        defaults.set(Data("[{}]".utf8), forKey: "privacyZones.list")
         let store = launch()
         await store.sync()
         return store
@@ -569,7 +627,9 @@ final class PrivacyZoneStoreSyncTests: XCTestCase {
 
     func testAnUnreadableListIsUnknownUntilTheServersArrives() async {
         let store = await launchWithoutItsZones([wireZone("home", name: "Home")])
-        XCTAssertFalse(store.areKnown)
+        XCTAssertEqual(store.gap, .unread)
+        store.confirmList()
+        XCTAssertFalse(store.areKnown, "there is no list to check yet")
 
         server.isOnline = true
         await store.sync()
@@ -599,7 +659,113 @@ final class PrivacyZoneStoreSyncTests: XCTestCase {
         server.isOnline = true
         await store.sync()
         XCTAssertEqual(store.zones.map(\.name), ["Home"])
-        XCTAssertFalse(store.areKnown)
+        XCTAssertEqual(store.gap, .unread)
+    }
+
+    // MARK: Zones that no sync brings back
+
+    /// The owner has to check the list, however often the phone syncs and
+    /// launches meanwhile.
+    private func assertTheOwnerHasToCheck(_ store: PrivacyZoneStore, lost: [ZoneSync.LostChange], _ why: String,
+                                          file: StaticString = #filePath, line: UInt = #line) async {
+        await store.sync()
+        XCTAssertEqual(store.gap, .lost(lost), why, file: file, line: line)
+        let relaunched = launch()
+        await relaunched.sync()
+        XCTAssertEqual(relaunched.gap, .lost(lost), "\(why), after a relaunch", file: file, line: line)
+        XCTAssertFalse(relaunched.areKnown, why, file: file, line: line)
+
+        relaunched.confirmList()
+        XCTAssertTrue(relaunched.areKnown, why, file: file, line: line)
+        XCTAssertTrue(launch().areKnown, "\(why), at the launch after that", file: file, line: line)
+    }
+
+    func testAZoneAddedOfflineAndLostWaitsForTheOwner() async {
+        let store = await launchWithoutItsZones([wireZone("home", name: "Home")]) { $0.add(hotel) }
+        XCTAssertEqual(store.pendingChangeCount, 0, "it no longer applies on this phone")
+
+        server.isOnline = true
+        await store.sync()
+        XCTAssertEqual(store.zones.map(\.name), ["Home"])
+        XCTAssertEqual(server.names, ["Home"])
+        await assertTheOwnerHasToCheck(store, lost: [.init(id: "hotel")], "the server never had the hotel")
+    }
+
+    func testAZoneEnlargedOfflineAndLostWaitsForTheOwner() async throws {
+        var larger = hotel
+        larger.radiusM = 2_000
+        let store = await launchWithoutItsZones([try wire(hotel)]) { $0.update(larger) }
+
+        server.isOnline = true
+        await store.sync()
+        XCTAssertEqual(store.zones, [hotel])
+        await assertTheOwnerHasToCheck(store, lost: [.init(id: "hotel", name: "Hotel")], "the server has the small circle")
+    }
+
+    /// A newer version of the app added both zones offline, one of a kind
+    /// this version does not know.
+    func testTheReadableZonesOfAStoredListAreKeptAndUploaded() async throws {
+        server.zones = [wireZone("home", name: "Home")]
+        server.version = 1
+        let newer = launch()
+        await newer.sync()
+        server.isOnline = false
+        newer.add(hotel)
+        newer.add(PrivacyZone(id: "camp", name: "Camp", lat: 36, lon: 139, kind: .lodging))
+        await newer.sync()
+        let list = try XCTUnwrap(defaults.data(forKey: "privacyZones.list"))
+        var stored = try XCTUnwrap(JSONSerialization.jsonObject(with: list) as? [[String: Any]])
+        stored[2]["kind"] = "campsite"
+        defaults.set(try JSONSerialization.data(withJSONObject: stored), forKey: "privacyZones.list")
+
+        let store = launch()
+        await store.sync()
+        XCTAssertEqual(store.zones.map(\.name), ["Home", "Hotel"])
+        XCTAssertEqual(store.gap, .unread)
+        XCTAssertEqual(store.pendingChangeCount, 1)
+
+        server.isOnline = true
+        await store.sync()
+        XCTAssertEqual(server.names, ["Home", "Hotel"])
+        await assertTheOwnerHasToCheck(store, lost: [.init(id: "camp", name: "Camp")], "the server would refuse the camp")
+    }
+
+    func testAListThatDoesNotGoOnFromTheLastSyncWaitsForTheOwner() async {
+        let store = await launchWithoutItsZones([wireZone("home", name: "Home")])
+        server.isOnline = true
+        server.zones = []
+        server.version = 0
+        await store.sync()
+        XCTAssertEqual(store.zones, [])
+        await assertTheOwnerHasToCheck(store, lost: [], "the server lost the zones as well")
+    }
+
+    func testWithoutAServerTheOwnerChecksTheListAtOnce() async {
+        settings.produceURLString = ""
+        launch().add(hotel)
+        defaults.set(Data("not a list".utf8), forKey: "privacyZones.list")
+        await assertTheOwnerHasToCheck(launch(), lost: [.init(id: "hotel")], "no sync will bring it back")
+    }
+
+    func testNoPlaceIsUsedUntilThePhoneHasEveryZone() async {
+        let store = await launchWithoutItsZones([wireZone("home", name: "Home")]) { $0.add(hotel) }
+        XCTAssertTrue(store.filter.excludes(lat: 0, lon: 0), "any place may lie in a zone that is missing")
+        server.isOnline = true
+        await store.sync()
+        XCTAssertTrue(store.filter.excludes(lat: 0, lon: 0), "the hotel is still missing")
+
+        store.confirmList()
+        XCTAssertFalse(store.filter.excludes(lat: 0, lon: 0))
+    }
+
+    func testTheScreenSaysWhatHasToHappen() {
+        let cause = "This phone could not read all of its privacy zones."
+        XCTAssertEqual(PrivacyZoneStore.Gap.unread.explanation,
+                       cause + " They are back once a sync has brought every zone. If this message stays after a sync, update the app.")
+        XCTAssertEqual(PrivacyZoneStore.Gap.lost([]).explanation,
+                       cause + " Some may be missing from the list below. Add them again, then tap “The list is complete”.")
+        XCTAssertEqual(PrivacyZoneStore.Gap.lost([.init(id: "a", name: "Hotel"), .init(id: "b")]).explanation,
+                       cause + " Changes that had not synced are lost: Hotel, a new zone. Make them again, add any other zone that is missing from the list below, then tap “The list is complete”.")
     }
 
     // MARK: Positions inside a decoy zone

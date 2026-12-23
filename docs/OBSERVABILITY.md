@@ -36,7 +36,7 @@ CloudFormation adds a random suffix to each log group name, so search by prefix.
 | `uploads` | `WosApiStack-UploadsLogs` | `upload link issued`, `uploads failed` |
 | `consume` | `WosApiStack-ConsumeLogs` | `consume failed` |
 | `zones` | `WosApiStack-ZonesLogs` | `zones replaced`, `zones failed` |
-| `trips` | `WosApiStack-TripsLogs` | `publish triggered`, with `holdReleased: true` when it released a held trip; `publish debounced`, `hidden`, `trips failed` |
+| `trips` | `WosApiStack-TripsLogs` | `publish triggered`, with `holdReleased: true` when it released a held trip; `publish debounced`, `hidden`, `trips failed`; `archived envelope unreadable`, a warning that an event with an edited text was answered without its place |
 | `live` | `WosApiStack-LiveLogs` | `live start requested`, `live stop requested`, `live failed` |
 | `dependencies` | `WosApiStack-DependencyCheckLogs` | `dependencies ok`, or an error naming what failed |
 | `archiver` | `WosBusStack-ArchiverLogs` | `archived` |
@@ -232,7 +232,7 @@ aws lambda invoke --function-name "$FN" /dev/stdout
    | `Upload failed with HTTP <status> — will retry` | S3 answered the PUT with another status |
    | `Interrupted — will retry` | The app stopped while the event was sending, for example after a force quit, and the next launch marked the event failed. The next attempt sends it again, and a file upload that iOS kept going in the background turns it back to sending |
    | `Upload stopped — will retry` | iOS reported the upload cancelled while the event was sending, though the owner did not tap "Cancel upload". The next attempt starts the upload again from the first byte |
-   | `Upload cancelled` | The owner tapped "Cancel upload". Send uploads the file again |
+   | `Upload cancelled` | The owner tapped "Cancel upload". Send uploads the file again. A file of up to 4 MiB travels in the same request as its event, so the API may have accepted both before the cancel; `just trace <eventId>` shows whether it did |
    | A network error, such as `The Internet connection appears to be offline.` | The upload stopped on the phone's side and starts again after the backoff |
 
 2. Call `/v1/health` and read `dependencies`.

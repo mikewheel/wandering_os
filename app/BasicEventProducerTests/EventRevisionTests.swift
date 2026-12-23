@@ -367,6 +367,19 @@ final class EventRevisionTests: XCTestCase {
                        "the server puts the decoy in its place")
     }
 
+    func testWhileZonesMayBeMissingAPlaceCanOnlyBeRemoved() throws {
+        let zones = ZoneFilter(zones: [], unconfirmed: [], isComplete: false)
+        let photo = sentEvent(.photo, text: "Harbor", metadata: capturedFix)
+
+        XCTAssertNil(store.revise(photo, EventChanges(place: .at(latitude: 40, longitude: -100)), zones: zones))
+        XCTAssertEqual(photo.place, .at(latitude: 35.003921, longitude: 135.778442))
+
+        let edit = try envelope(store.revise(photo, EventChanges(text: "Port", place: .nowhere), zones: zones))
+        XCTAssertEqual(edit.meta?["place"], .null)
+        XCTAssertEqual(photo.text, "Port")
+        XCTAssertEqual(photo.place, .nowhere)
+    }
+
     // MARK: Deleting
 
     func testDeletingAnEventNeverAttemptedSendsNothing() {

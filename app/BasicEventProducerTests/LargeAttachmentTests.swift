@@ -161,6 +161,22 @@ final class LargeAttachmentTests: XCTestCase {
         XCTAssertEqual([photo.status, note.status, clip.status], [.sent, .sent, .sending])
     }
 
+    /// After three failures each of the edits goes alone.
+    func testEditsThatTheServerKeepsFailingHoldBackNoUpload() async {
+        let producer = makeProducer()
+        for text in ["First", "Second"] { store.edit(fixture.attempted(.note, text: "Old"), text: text) }
+        produceStatus = 500
+        for _ in 0..<3 {
+            await producer.resendDue()
+            clock += RetryPolicy.maxDelay
+        }
+        sent = []
+        let clip = video(bytes: limit + 1)
+        await producer.resendDue()
+        XCTAssertEqual(paths, ["produce", "uploads", "produce"])
+        XCTAssertEqual(clip.status, .sending)
+    }
+
     // MARK: Retries
 
     func testAFailedProduceAfterTheUploadRetriesWithoutUploadingAgain() async {
@@ -245,6 +261,24 @@ final class LargeAttachmentTests: XCTestCase {
         clock += RetryPolicy.maxDelay
         await producer.resendDue()
         XCTAssertEqual(paths, ["uploads"], "no automatic retry")
+    }
+
+    /// A single server error can be the fault of its own file, and two in a
+    /// row are most likely the server's, as with any other request of a pass.
+    func testServerErrorsForLinksCountForThePass() async {
+        let producer = makeProducer()
+        let clips = (0..<3).map { _ in video(bytes: limit + 1) }
+        linkReply = (503, "{}")
+        duringLinkRequest = { [unowned self] in if linkRequests.count == 2 { linkReply = nil } }
+        await producer.resendDue()
+        XCTAssertEqual(clips.map(\.status), [.failed, .sending, .sending])
+
+        sent = []
+        duringLinkRequest = nil
+        linkReply = (503, "{}")
+        for _ in 0..<3 { _ = video(bytes: limit + 1) }
+        await producer.resendDue()
+        XCTAssertEqual(linkRequests.count, 2)
     }
 
     func testAnUploadStillRunningAfterARelaunchIsNotStartedAgain() async {
@@ -564,7 +598,10 @@ final class LargeAttachmentTests: XCTestCase {
         let clip = video(bytes: limit + 1)
         await producer.trySend(clip)
         produceStatus = 503
+        var isOffered: Bool?
+        duringProduce = { isOffered = producer.canCancelUpload(clip) }
         await finishUpload(of: clip, with: producer, .answered(statusCode: 200))
+        XCTAssertEqual(isOffered, false, "the event is on its way without the file")
         XCTAssertFalse(producer.canCancelUpload(clip))
         XCTAssertFalse(producer.canCancelUpload(video(bytes: limit)))
     }

@@ -1,4 +1,5 @@
 import type { Ev, TripData } from '../types'
+import type { EditFields } from './owner'
 import { samePlace, type LonLat } from './place'
 
 /**
@@ -50,11 +51,11 @@ export const OVERLAY_TTL_MS = 180_000
 
 /**
  * When the page fetches data.json again, in ms after the API accepted the
- * newest change. The live-publisher rebuilds a trip's page as soon as an edit
- * or a delete arrives, and CloudFront keeps data.json for up to 30 s. An
- * inserted note can also wait out the publisher's 45-second debounce and its
- * one-minute schedule. The last fetch comes at `OVERLAY_TTL_MS`, so it settles
- * or expires every change.
+ * newest change or a Re-publish from the gear. The live-publisher rebuilds a
+ * trip's page as soon as an edit or a delete arrives, and CloudFront keeps
+ * data.json for up to 30 s. An inserted note can also wait out the publisher's
+ * 45-second debounce and its one-minute schedule. The last fetch comes at
+ * `OVERLAY_TTL_MS`, so it settles or expires every change.
  */
 export const REFETCH_DELAYS_MS: readonly number[] = [
   5_000, 12_000, 25_000, 40_000, 60_000, 90_000, 120_000, 150_000, OVERLAY_TTL_MS,
@@ -221,6 +222,15 @@ export function settle(changes: readonly OwnerChange[], fetched: TripData | null
 }
 
 const replacedPlaces = (change: OwnerChange): boolean => change.kind === 'place' && (change.superseded?.length ?? 0) > 0
+
+/** Whether the page shows an event, whose text is `text` there, with every field of an edit. */
+export function showsEdit(event: Ev, text: string, sent: EditFields): boolean {
+  if (sent.text !== null && sent.text !== text) return false
+  if (sent.t !== undefined && Date.parse(sent.t) !== Date.parse(event.t)) return false
+  if (sent.place === undefined) return true
+  const own = event.coordsFrom === 'route' ? null : event.coords
+  return samePlace(sent.place, own)
+}
 
 /**
  * What a file shows of a new text or time: the new value, an earlier one

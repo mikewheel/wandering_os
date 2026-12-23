@@ -136,6 +136,13 @@ final class LibraryCapturePlanTests: XCTestCase {
                        "until the server has confirmed the zone")
 
         XCTAssertFalse(plan(MediaOrigin(), includeLocation: false).mustRemovePlaceFromFile)
+
+        let missingZones = LibraryCapturePlan(origin: origin, includeLocation: true,
+                                              filter: ZoneFilter(zones: [], unconfirmed: [], isComplete: false),
+                                              trips: trips, openedDuring: nil, now: now)
+        XCTAssertEqual(missingZones.place, .privacyZone)
+        XCTAssertEqual(missingZones.locationMetadata, [:])
+        XCTAssertTrue(missingZones.mustRemovePlaceFromFile)
     }
 
     func testTheStoreRecordsThePlannedTripAndOffset() throws {

@@ -85,7 +85,8 @@ function noLongerWithheld(before: readonly OwnerTrip[], after: readonly OwnerTri
  *   question says what publishing does to a held, a live and an ended one.
  * - A hidden trip that has ended also offers Delete…. Once the API accepts
  *   the `trip_delete`, the row leaves at once, and later answers that still
- *   list the trip do not bring it back.
+ *   list the trip do not bring it back. The row also leaves when the API
+ *   refuses a Re-publish because the trip was deleted before.
  * - The section's status line names the trips that the last answer no longer
  *   withholds. Once the section has shown, it stays when its last trip
  *   leaves, and says no trip is hidden or held.
@@ -101,7 +102,7 @@ export function OwnerTripList({ apiBase, token, poll = false }: OwnerTripListPro
   const [left, setLeft] = useState('')
   /** A withheld trip has been listed, so the section stays. */
   const [listed, setListed] = useState(false)
-  /** The trips deleted from this list. */
+  /** The trips that this list knows to be deleted. */
   const [deleted, setDeleted] = useState<ReadonlySet<string>>(() => new Set())
   /** The newest answer, until the list shows it. */
   const [answer, setAnswer] = useState<ListAnswer | null>(null)
@@ -198,14 +199,14 @@ export function OwnerTripList({ apiBase, token, poll = false }: OwnerTripListPro
   // The focus of the confirmation or of its button leaves with the row. An
   // answer that waited for the confirmation is dropped, so the line about the
   // delete stays until the next one, which finds nothing to say about the trip.
-  const onDeleted = (trip: OwnerTrip) => () => {
+  const dropDeleted = (trip: OwnerTrip, news: string) => {
     hadFocusRef.current = focusHolder(sectionRef.current)
     tripsRef.current = tripsRef.current.filter((t) => t.tripId !== trip.tripId)
     setAnswer(null)
     setDeleted((prev) => new Set(prev).add(trip.tripId))
     setNotes((prev) => withNote(prev, trip.tripId, null))
     const dates = formatTripDates(trip.startedAt, trip.endedAt)
-    setLeft(`${trip.name} (${dates}) is deleted. Its page goes within a minute.`)
+    setLeft(`${trip.name} (${dates}) ${news}`)
   }
 
   if (list.kind === 'loading' || list.kind === 'failed') return null
@@ -270,7 +271,8 @@ export function OwnerTripList({ apiBase, token, poll = false }: OwnerTripListPro
                     confirmPublish
                     publishBody={publishBody(trip)}
                     onRequest={onRequest(trip)}
-                    onDeleted={onDeleted(trip)}
+                    onDeleted={() => dropDeleted(trip, 'is deleted. Its page goes within a minute.')}
+                    onGone={() => dropDeleted(trip, 'was already deleted.')}
                     onAsking={onAsking}
                     describedBy={nameId}
                   />

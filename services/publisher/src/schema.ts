@@ -76,6 +76,7 @@ export const publishedEventSchema = z
      */
     coordsFrom: z.literal('route').optional(),
     asset: publishedAssetSchema.nullable(),
+    /** The question of a bot's reply, when the page lists it. */
     replyTo: z.string().nullable(),
     /** written only when the event has a playable file */
     media: publishedMediaSchema.optional(),

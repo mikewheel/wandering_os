@@ -42,8 +42,8 @@ enum OutboxRow: Identifiable {
 }
 
 /// Splits one trip's (already session-collapsed) rows into unsent work and
-/// sent history, and maps `onDelete` offsets back to deletable events
-/// (PRD §4.1: unsent stays prominent, sent tucks into collapsed sections).
+/// sent history (PRD §4.1: unsent stays prominent, sent tucks into collapsed
+/// sections), and lists the events behind a row.
 enum OutboxSectioning {
     /// Row-level delivery status: a single event's own status, or a session's
     /// worst-of aggregate.
@@ -73,13 +73,6 @@ enum OutboxSectioning {
         case .single(let event): return [event]
         case .session(let session): return session.events
         }
-    }
-
-    /// The events behind the rows at `offsets` — session rows expand to every
-    /// fix. `offsets` must index the SAME array the section's `ForEach`
-    /// renders, so the mapping stays aligned per section.
-    static func events(at offsets: IndexSet, in rows: [OutboxRow]) -> [Event] {
-        offsets.filter(rows.indices.contains).flatMap { events(of: rows[$0]) }
     }
 
     /// Events (not rows) behind a section — "Sent · N" counts every fix.

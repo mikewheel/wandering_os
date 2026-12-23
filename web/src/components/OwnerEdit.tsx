@@ -1,8 +1,15 @@
 import { useId, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
 import { useDialogRequest, type DialogHost } from '../hooks/useDialogRequest'
 import { typeColor } from '../lib/colors'
-import { buildDeleteEnvelope, buildEditEnvelope, postEvent, type DeleteEnvelope, type EditEnvelope } from '../lib/owner'
-import type { OwnerChange } from '../lib/ownerChanges'
+import {
+  buildDeleteEnvelope,
+  buildEditEnvelope,
+  postEvent,
+  type DeleteEnvelope,
+  type EditEnvelope,
+  type EditFields,
+} from '../lib/owner'
+import { showsEdit, type OwnerChange } from '../lib/ownerChanges'
 import { canClearPlace, canMove, deleteLabel, deleteTitle, editLabel, eventName, fieldLabel } from '../lib/ownerRules'
 import { initialPickerCenter, samePlace, type LonLat } from '../lib/place'
 import { pickedTime, readerTime, timeProblem, toLocalInputValue, zoneLabel } from '../lib/tripTime'
@@ -80,11 +87,12 @@ export function EditEventDialog({
   const [draft, setDraft] = useState(initial)
   const [timeDraft, setTimeDraft] = useState(opened.time)
   const [placeDraft, setPlaceDraft] = useState<PickedPlace>(opened.coords)
-  const { busy, error, send, close } = useDialogRequest(host)
   // The envelope of the last attempt, and the fields it carries. The same
   // fields send it again, so a retry after a lost answer reaches the API as a
   // duplicate.
-  const sentRef = useRef<{ key: string; envelope: EditEnvelope } | null>(null)
+  const sentRef = useRef<{ fields: EditFields; envelope: EditEnvelope } | null>(null)
+  const arrived = sentRef.current !== null && showsEdit(event, initial, sentRef.current.fields)
+  const { busy, error, send, close } = useDialogRequest(host, arrived)
   const formRef = useRef<HTMLFormElement>(null)
   const fieldId = useId()
   const noteId = useId()
@@ -133,17 +141,16 @@ export function EditEventDialog({
   const removal = deleteLabel(event.type)
 
   const save = async () => {
-    const fields = {
+    const fields: EditFields = {
       text: textChanged ? text : null,
       t: timeChanged && pickedT !== null ? pickedT : undefined,
       place: placeChanged ? (placeDraft as LonLat | null) : undefined,
     }
-    const key = JSON.stringify(fields)
-    if (sentRef.current?.key !== key) {
+    if (JSON.stringify(sentRef.current?.fields) !== JSON.stringify(fields)) {
       const envelope = buildEditEnvelope({ tripId: trip.id, targetEventId: event.id, now: new Date(), ...fields })
-      sentRef.current = { key, envelope }
+      sentRef.current = { fields, envelope }
     }
-    await postEvent({ apiBase, token, envelope: sentRef.current.envelope })
+    await postEvent({ apiBase, token, envelope: sentRef.current!.envelope })
     const accepted = { eventId: event.id, acceptedAt: Date.now() }
     const changes: OwnerChange[] = []
     if (fields.text !== null) changes.push({ kind: 'text', ...accepted, text: fields.text, from: initial })
@@ -323,12 +330,17 @@ export function DeleteEventDialog({
   )
 }
 
-/** Stands in for a dialog whose event has left the page. */
+/**
+ * Stands in for a dialog whose event has left the page. It can come while the
+ * owner types in that dialog, so the focus goes to its text: on the button, the
+ * next space would close it and drop what they typed.
+ */
 export function GoneDialog({ title, onClose }: { title: string; onClose: () => void }) {
   const messageId = useId()
+  const messageRef = useRef<HTMLParagraphElement>(null)
   return (
-    <Dialog role="dialog" title={title} describedBy={messageId} onClose={onClose}>
-      <p id={messageId} className="composer-context">
+    <Dialog role="dialog" title={title} describedBy={messageId} initialFocus={messageRef} onClose={onClose}>
+      <p ref={messageRef} id={messageId} tabIndex={-1} className="composer-context">
         {GONE}
       </p>
       <div className="composer-row">
