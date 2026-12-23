@@ -312,18 +312,22 @@ final class TripStateServiceTests: XCTestCase {
     /// "Clear sent" takes the trip's start off the phone, and a rename queued
     /// before that can still wait.
     func testATripWithoutItsStartIsRenamedUnlessARenameWaits() async throws {
-        let (trip, start) = startedTrip(named: "Kyto", isUnderWay: true)
-        let note = fixture.attempted(.note, text: "Tea house")
-        let rename = try XCTUnwrap(store.edit(start, text: "Kyoto by train"))
-        _ = try XCTUnwrap(store.edit(note, text: "Tea house by the river"))
-        store.delete(start)
-        server.answers[trip.id] = .success(found(named: "Kyoto", of: trip))
-        await makeService().checkActiveTrip()
-        XCTAssertEqual(trips.name(for: trip.id), "Kyoto by train")
+        for (status, isRefused) in [(202, false), (400, true)] {
+            let (trip, start) = startedTrip(named: "Kyto", isUnderWay: true)
+            let note = fixture.attempted(.note, text: "Tea house")
+            let rename = try XCTUnwrap(store.edit(start, text: "Kyoto by train"))
+            _ = try XCTUnwrap(store.edit(note, text: "Tea house by the river"))
+            store.delete(start)
+            server.answers[trip.id] = .success(found(named: "Kyoto", of: trip))
+            await makeService().checkActiveTrip()
+            XCTAssertEqual(trips.name(for: trip.id), "Kyoto by train")
 
-        await producer.send(rename)
-        await makeService().checkActiveTrip()
-        XCTAssertEqual(trips.name(for: trip.id), "Kyoto", "the caption that waits is no rename")
+            produceStatus = status
+            await producer.send(rename)
+            XCTAssertEqual(rename.isRejected, isRefused)
+            await makeService().checkActiveTrip()
+            XCTAssertEqual(trips.name(for: trip.id), "Kyoto", "\(status): the caption that waits is no rename")
+        }
     }
 
     /// A trip's row on the server can lack a name, and its id stands in.
