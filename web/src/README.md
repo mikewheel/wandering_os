@@ -81,11 +81,23 @@ When `requestTrip` answers 410, a line that the trip was deleted and a link to t
 
 In `styles.css` the list takes the `owner` area of the atlas grid, under the map. Below 900 px the cells stack in page order: the map, the list, the side panel.
 
+## A stray's popup on the homepage
+
+`AtlasMap` in [components/AtlasView.tsx](components/AtlasView.tsx) opens a stray's popup from its marker and from its row in the list, and keeps all of it in the map (`fitPopup`).
+
+| Behavior | Detail |
+|---|---|
+| Place | Above its stray. The map eases once to put the stray as far below the center as the popup needs, and leaves the top 44 px (`POPUP_TOP`) to the basemap menu. |
+| Height | At most what the map has room for, which `fitPopup` hands to `styles.css` as `--popup-room`. A tall photo or video shrinks first, down to 6 rem. Then the capture (`.atlas-popup-capture`) scrolls, and the owner's buttons stay in view below it. While it scrolls it has a tab stop, since Safari gives a scrolling element none. |
+| Later changes | It fits again when a `ResizeObserver` sees the popup change size, as when a thumbnail loads or the owner's buttons arrive, when the map changes size, and after an edit of its text. |
+| What it lies over | The basemap menu, the zoom buttons and the trip card (`z-index`) |
+| Opened from the list | The page scrolls the map into view, which on a phone lies above the list. Focus moves to the popup's close button. |
+
 ## Owner changes to strays on the homepage
 
 With a token and an API base, `AtlasView` renders `StrayOwnerActions` ([components/StrayOwner.tsx](components/StrayOwner.tsx)) under each stray's row, and in the popup of the stray whose popup is open.
 
-1. `strayPopupContent` ends the popup with an empty `.atlas-popup-owner` element. `AtlasMap` reports the open popup's stray and that element through `onPopup`, and `AtlasView` renders the stray's buttons into it with a portal. The popup opens above its stray, and `AtlasMap` eases the map to put the stray as far below the centre as the popup needs to fit (`popupShift`), again each time a `ResizeObserver` sees the popup change size. In a map shorter than the popup, the popup's top is cut off and its buttons stay in view.
+1. `strayPopupContent` ends the popup with an empty `.atlas-popup-owner` element. `AtlasMap` reports the open popup's stray and that element through `onPopup`, and `AtlasView` renders the stray's buttons into it with a portal.
 2. Edit asks `requestEvent` ([lib/owner.ts](lib/owner.ts)) for `GET /v1/events/<id>` and opens `StrayEditDialog` on the answer's text, unless focus has moved to a control outside the stray's buttons. Delete opens `DeleteEventDialog` with `tripId={null}`.
 3. `AtlasView` keeps the accepted changes (`recordStrayChange`) and renders `applyStrayChanges` from [lib/strayChanges.ts](lib/strayChanges.ts) over the fetched atlas, for the list, the count, the markers and the popup. An edit changes the open popup's text in place (`refreshStrayPopup`), which keeps its player and its buttons, and a delete closes it.
 4. Each poll of the atlas, unless a newer one has answered before it, drops the changes it shows, and those it has not shown within `OVERLAY_TTL_MS` (`settleStrayChanges`). The page keeps the second kind aside until an atlas shows them, and the line under the "Stray captures" heading says how many there are (`strayCatchUpStatus`). A row's "Saved" line goes with the change (`editPending`).

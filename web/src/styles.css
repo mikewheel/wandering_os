@@ -1524,7 +1524,16 @@ video.atlas-stray-media {
 }
 
 /* stray popup (maplibre popup, dark chrome) */
+.atlas-popup {
+  /* over the basemap menu, the zoom buttons and the trip card */
+  z-index: 6;
+  /* what the map has room for (fitPopup in components/AtlasView.tsx) */
+  max-height: var(--popup-room);
+}
 .atlas-popup .maplibregl-popup-content {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
   background: var(--bg-card);
   color: var(--ink);
   border: 1px solid var(--hairline);
@@ -1541,12 +1550,41 @@ video.atlas-stray-media {
   font-size: 1.1rem;
   padding: 0 0.4rem;
 }
-.atlas-popup-body {
-  display: grid;
+/* In a popup as high as the map allows, a tall photo or video shrinks first,
+   and then the capture scrolls above the owner's buttons. */
+.atlas-popup-body,
+.atlas-popup-capture {
+  display: flex;
+  flex-direction: column;
   gap: 0.4rem;
+  min-height: 0;
+}
+.atlas-popup-body {
   max-width: 240px;
 }
+.atlas-popup-capture {
+  overflow-y: auto;
+  /* room for a focus ring, which the scrolling part would cut off */
+  margin: -4px;
+  padding: 4px;
+}
+/* fitPopup gives the capture a tab stop while it scrolls. The line shows where it is cut off, as a phone draws no scroll bar at rest. */
+.atlas-popup-capture[tabindex] {
+  margin-bottom: 0;
+  border-bottom: 1px solid var(--hairline);
+}
+.atlas-popup-capture > *,
+.atlas-popup-owner {
+  flex: none;
+}
+.atlas-popup-capture > img,
+.atlas-popup-capture > video {
+  flex: 0 1 auto;
+  min-height: 6rem;
+  object-fit: contain;
+}
 .atlas-popup-thumb {
+  align-self: start;
   max-width: 100%;
   border-radius: 6px;
   display: block;
@@ -1563,6 +1601,8 @@ video.atlas-popup-media {
   font-family: var(--serif);
   font-size: 0.95rem;
   line-height: 1.45;
+  /* a long link breaks anywhere */
+  overflow-wrap: anywhere;
 }
 .atlas-popup-meta {
   margin: 0;
@@ -1577,4 +1617,8 @@ video.atlas-popup-media {
 }
 .atlas-popup-owner .atlas-stray-owner {
   margin: 0;
+}
+.atlas-popup-owner .owner-btn {
+  /* "Edit caption" and "Delete photo" share a row, which leaves the capture more of a small map */
+  padding-inline: 0.5rem;
 }

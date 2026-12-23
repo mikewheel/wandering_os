@@ -1,0 +1,309 @@
+import type { Locator, Page } from '@playwright/test'
+import { readFileSync } from 'node:fs'
+import { basename, dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import type { AtlasStrayEntry } from '../src/lib/atlas'
+import { expect, test } from './harness'
+import { serveTiles } from './tiles'
+
+/**
+ * A stray's popup on the homepage's map (PRD §9.7). It opens above its stray,
+ * and the map eases until the whole popup fits, clear of the basemap menu and
+ * with nothing over it. A visitor's popup holds the capture, and the owner's
+ * also Edit and Delete, against the API mocked at `/mock-api`.
+ */
+
+const fixtures = join(dirname(fileURLToPath(import.meta.url)), '..', 'public', 'fixtures')
+const atlas = JSON.parse(readFileSync(join(fixtures, 'atlas', 'data.json'), 'utf8')) as {
+  trips: { id: string; route: [number, number][] }[]
+  strays: AtlasStrayEntry[]
+}
+const ofType = (type: string) => atlas.strays.find((stray) => stray.type === type)!
+const VIDEO_FILE = join(fixtures, 'sf-video', 'assets', '1fecabe5-6de8-83cf-a6e1-594779509133.mp4')
+
+/** As long as a stray's text gets on the homepage. */
+const LONG_TEXT = 'The ferry came back for the bikes, and the gulls went with it, one post at a time. '.repeat(3).slice(0, 200)
+
+/** A stray of each kind that the map shows, and one of each that is hard to fit. */
+const STRAYS: AtlasStrayEntry[] = [
+  { ...ofType('note'), eventId: 'note', coords: [-122.27, 37.8] },
+  { ...ofType('note'), eventId: 'long-note', coords: [-122.31, 37.8], text: LONG_TEXT },
+  {
+    ...ofType('note'),
+    eventId: 'link-note',
+    coords: [-122.35, 37.8],
+    text: `Timetable: https://example.com/${'oakland_to_san_francisco_weekend_timetable_'.repeat(3)}2026.pdf`,
+  },
+  { ...ofType('photo'), eventId: 'photo', coords: [-122.39, 37.8] },
+  { ...ofType('photo'), eventId: 'long-photo', coords: [-122.43, 37.8], text: LONG_TEXT },
+  { ...ofType('photo'), eventId: 'upright-photo', coords: [-122.47, 37.8], text: 'The tower, upright', thumb: 'assets/upright.jpg' },
+  {
+    ...ofType('photo'),
+    eventId: 'upright-video',
+    type: 'video',
+    coords: [-122.27, 37.76],
+    text: 'The ferry, upright',
+    thumb: 'assets/upright.jpg',
+    media: { kind: 'video', src: 'assets/upright.mp4', durationSec: 3, w: 720, h: 1280 },
+  },
+  { ...ofType('audio'), eventId: 'voice-note', coords: [-122.31, 37.76], text: LONG_TEXT },
+]
+
+const VISITOR_URL = '/?style=osm'
+const OWNER_URL = '/?api=/mock-api&token=owner-secret&style=osm'
+
+/** An upright picture, for a photo's thumbnail and a video's poster. */
+const UPRIGHT = '<svg xmlns="http://www.w3.org/2000/svg" width="180" height="320"><rect width="100%" height="100%" fill="teal"/></svg>'
+
+/**
+ * Serves an atlas with the strays that `strays` gives at each load, their
+ * files, the map's tiles, and an owner API with no hidden trip.
+ */
+async function mockSite(page: Page, strays: () => AtlasStrayEntry[] = () => STRAYS): Promise<void> {
+  await serveTiles(page)
+  await page.route('**/atlas/data.json', (route) => route.fulfill({ json: { ...atlas, strays: strays() } }))
+  await page.route('**/atlas/assets/*', (route) => {
+    const file = basename(new URL(route.request().url()).pathname)
+    if (file === 'upright.jpg') return route.fulfill({ contentType: 'image/svg+xml', body: UPRIGHT })
+    return route.fulfill({ path: file === 'upright.mp4' ? VIDEO_FILE : join(fixtures, 'atlas', 'assets', file) })
+  })
+  await page.route('**/mock-api/**', (route) => route.fulfill({ json: { trips: [] } }))
+}
+
+/** The part of the page's MapLibre map, `window.__wos.map`, that the tests use. */
+type MapProbe = {
+  getLayer(id: string): unknown
+  isMoving(): boolean
+  jumpTo(options: { center: [number, number]; zoom: number }): void
+  project(at: [number, number]): { x: number; y: number }
+  queryRenderedFeatures(at: { x: number; y: number }, options: { layers: string[] }): unknown[]
+}
+
+const popupOf = (page: Page): Locator => page.locator('.atlas-popup')
+
+/** Opens a stray's popup from its row in the list, or from its marker on the map, and waits for what it holds. */
+async function openPopup(page: Page, eventId: string, from: 'list' | 'map', owner: boolean): Promise<Locator> {
+  if (from === 'list') {
+    await page.locator(`li[data-event-id="${eventId}"] button.atlas-stray-row`).click()
+  } else {
+    const { coords } = STRAYS.find((stray) => stray.eventId === eventId)!
+    await page.evaluate((center) => {
+      const { map } = (window as never as { __wos: { map: MapProbe } }).__wos
+      map.jumpTo({ center, zoom: 14 })
+    }, coords!)
+    // The markers come in the order of the atlas.
+    await page.locator('.atlas-stray-marker').nth(STRAYS.findIndex((stray) => stray.eventId === eventId)).click()
+  }
+  const popup = popupOf(page)
+  await expect(popup.locator(`.atlas-popup-body[data-event-id="${eventId}"]`)).toBeVisible()
+  if (owner) await expect(popup.getByRole('group', { name: 'Owner actions' })).toBeVisible()
+  const thumb = popup.locator('.atlas-popup-thumb')
+  if (await thumb.count()) await expect.poll(() => thumb.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBeGreaterThan(0)
+  return popup
+}
+
+/** Waits until the map has come to rest under the open popup. */
+const mapAtRest = (page: Page): Promise<void> =>
+  page.evaluate(async () => {
+    const { map } = (window as never as { __wos: { map: MapProbe } }).__wos
+    const frame = () => new Promise(requestAnimationFrame)
+    // The map starts to ease in the frame in which the popup changes size.
+    do {
+      await frame()
+      await frame()
+    } while (map.isMoving())
+  })
+
+/** What a reader cannot see or press of the open popup. Empty for a popup that is whole. */
+async function faults(page: Page): Promise<string[]> {
+  await mapAtRest(page)
+  return page.evaluate(() => {
+    const popup = document.querySelector('.atlas-popup .maplibregl-popup-content')!
+    const boxOf = (el: Element) => el.getBoundingClientRect()
+    const inside = (inner: DOMRect, outer: DOMRect) =>
+      inner.left >= outer.left - 0.5 &&
+      inner.right <= outer.right + 0.5 &&
+      inner.top >= outer.top - 0.5 &&
+      inner.bottom <= outer.bottom + 0.5
+    const found = new Set<string>()
+
+    const edge = boxOf(popup)
+    if (!inside(edge, boxOf(document.querySelector('.map-canvas')!))) found.add('reaches out of the map')
+    const menu = boxOf(document.querySelector('.map-style-switcher')!)
+    if (edge.top < menu.bottom && edge.left < menu.right) found.add('reaches the basemap menu')
+    // The corners are round.
+    for (let x = edge.left + 4; x < edge.right - 3; x += 8) {
+      for (let y = edge.top + 4; y < edge.bottom - 3; y += 8) {
+        const top = document.elementFromPoint(x, y)
+        if (!top) found.add('is off the screen')
+        else if (!popup.contains(top)) found.add(`lies under ${top.closest('[class]')?.className}`)
+      }
+    }
+    for (const control of popup.querySelectorAll('audio, video, button')) {
+      const box = boxOf(control)
+      const name = control.textContent || control.localName
+      if (!inside(box, edge)) found.add(`cuts off ${name}`)
+      else if (!control.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2))) found.add(`hides ${name}`)
+    }
+    const text = popup.querySelector('.atlas-popup-text')!
+    if (text.scrollWidth > text.clientWidth) found.add('lets its text run out at the side')
+    const capture = popup.querySelector<HTMLElement>('.atlas-popup-capture')!
+    if (capture.scrollHeight > capture.clientHeight && capture.tabIndex !== 0) found.add('scrolls for a pointer alone')
+    // The time is the last line of the capture. Scrolling brings it into the popup.
+    const time = popup.querySelector('.atlas-popup-meta')!
+    time.scrollIntoView({ block: 'nearest' })
+    const line = boxOf(time)
+    if (!inside(line, edge) || !time.contains(document.elementFromPoint(line.x + 2, line.y + line.height / 2))) found.add('hides its last line')
+    return [...found]
+  })
+}
+
+const VIEWPORTS = [
+  { width: 320, height: 568 },
+  { width: 375, height: 667 },
+  { width: 393, height: 740 },
+  { width: 430, height: 932 },
+  { width: 700, height: 800 },
+  { width: 820, height: 1106 },
+  { width: 1280, height: 800 },
+]
+
+for (const viewport of VIEWPORTS) {
+  for (const who of ['visitor', 'owner'] as const) {
+    test(`${viewport.width} px wide: ${who === 'owner' ? "the owner's" : "a visitor's"} popup is whole, with nothing over it`, async ({
+      page,
+    }) => {
+      await page.setViewportSize(viewport)
+      await mockSite(page)
+      await page.goto(who === 'owner' ? OWNER_URL : VISITOR_URL)
+
+      const found: string[] = []
+      for (const [i, { eventId }] of STRAYS.entries()) {
+        const from = i % 2 === 0 ? 'list' : 'map'
+        await openPopup(page, eventId, from, who === 'owner')
+        for (const fault of await faults(page)) found.push(`${eventId}, opened from the ${from}, ${fault}`)
+      }
+      expect(found).toEqual([])
+    })
+  }
+}
+
+test('a trip card pinned on a narrow map lies under the popup', async ({ page }) => {
+  await page.setViewportSize({ width: 500, height: 700 })
+  await mockSite(page)
+  await page.goto(OWNER_URL)
+  // A mouse click on a route pins the card of its trip.
+  const { route } = atlas.trips.find((trip) => trip.id === 'sf-archived')!
+  const point = await page.waitForFunction((at) => {
+    const map = (window as never as { __wos?: { map: MapProbe } }).__wos?.map
+    if (!map?.getLayer('atlas-routes-hit')) return null
+    const { x, y } = map.project(at)
+    if (map.queryRenderedFeatures({ x, y }, { layers: ['atlas-routes-hit'] }).length === 0) return null
+    const canvas = document.querySelector('.map-canvas')!.getBoundingClientRect()
+    return { x: canvas.x + x, y: canvas.y + y }
+  }, route[Math.floor(route.length / 2)]!)
+  const { x, y } = (await point.jsonValue())!
+  await page.mouse.click(x, y)
+  const card = page.getByTestId('atlas-trip-card')
+  await expect(card).toBeVisible()
+
+  await openPopup(page, 'photo', 'list', true)
+  expect(await faults(page)).toEqual([])
+  await expect(card).toBeVisible()
+})
+
+test('the popup fits the map again after a phone is turned on its side', async ({ page }) => {
+  await page.setViewportSize({ width: 393, height: 740 })
+  await mockSite(page)
+  await page.goto(OWNER_URL)
+  await openPopup(page, 'long-photo', 'list', true)
+  expect(await faults(page)).toEqual([])
+  await page.setViewportSize({ width: 740, height: 393 })
+  await page.locator('.map-canvas').evaluate((map) => map.scrollIntoView({ block: 'start' }))
+  await expect.poll(() => faults(page)).toEqual([])
+})
+
+/** Counts the stretches in which the map moves from now on, frame by frame. */
+const countMoves = (page: Page) =>
+  page.evaluate(() => {
+    const { map } = (window as never as { __wos: { map: MapProbe } }).__wos
+    const seen = { moves: 0 }
+    let moving = false
+    const look = () => {
+      if (map.isMoving() && !moving) seen.moves += 1
+      moving = map.isMoving()
+      requestAnimationFrame(look)
+    }
+    look()
+    Object.assign(window, { __seen: seen })
+  })
+const moves = (page: Page) => page.evaluate(() => (window as never as { __seen: { moves: number } }).__seen.moves)
+
+test("the map moves once to an owner's popup", async ({ page }) => {
+  await mockSite(page)
+  await page.goto(OWNER_URL)
+  await expect(page.locator('.atlas-stray-marker')).toHaveCount(STRAYS.length)
+  await countMoves(page)
+  await openPopup(page, 'long-note', 'list', true)
+  await mapAtRest(page)
+  expect(await moves(page)).toBe(1)
+})
+
+test('the map jumps to the popup for a reader who asks for less motion', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await mockSite(page)
+  await page.goto(OWNER_URL)
+  await expect(page.locator('.atlas-stray-marker')).toHaveCount(STRAYS.length)
+  await countMoves(page)
+  await openPopup(page, 'long-note', 'list', true)
+  expect(await faults(page)).toEqual([])
+  expect(await moves(page)).toBe(0)
+})
+
+/**
+ * Serves `first`, and `next` each time the page loads the atlas again, which
+ * it does every 30 s while a trip is live. The sample live trip is for 6
+ * hours after its last event.
+ */
+async function mockLiveSite(page: Page, first: AtlasStrayEntry[], next: AtlasStrayEntry[]): Promise<void> {
+  await page.clock.install({ time: new Date('2026-07-02T16:45:41.886Z') })
+  let loads = 0
+  await mockSite(page, () => (loads++ === 0 ? first : next))
+}
+
+/** Moves the clock on until the page has loaded the atlas again and shows `arrived`. */
+const untilArrived = (page: Page, arrived: Locator) =>
+  expect(async () => {
+    await page.clock.fastForward(30_000)
+    await expect(arrived).toBeVisible({ timeout: 2_000 })
+  }).toPass({ timeout: 20_000 })
+
+test('an atlas that loads again leaves the open popup, its player and the focus alone', async ({ page }) => {
+  const arrived: AtlasStrayEntry = { ...ofType('note'), eventId: 'arrived', text: 'Arrived while the popup was open.' }
+  await mockLiveSite(page, STRAYS, [...STRAYS, arrived])
+  await page.goto(OWNER_URL)
+
+  const popup = await openPopup(page, 'upright-video', 'list', true)
+  const edit = popup.getByRole('button', { name: 'Edit caption' })
+  await edit.focus()
+  await popup.locator('video').evaluate((player) => player.setAttribute('data-kept', ''))
+  await mapAtRest(page)
+  const place = await popup.boundingBox()
+
+  await untilArrived(page, page.locator('li[data-event-id="arrived"]'))
+  await expect(popup.locator('video[data-kept]')).toBeVisible()
+  await expect(edit).toBeFocused()
+  expect(await popup.boundingBox()).toEqual(place)
+})
+
+test('a text that grows in a popup as high as the map allows can be scrolled', async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 667 })
+  const grown = STRAYS.map((stray) => (stray.eventId === 'photo' ? { ...stray, text: LONG_TEXT } : stray))
+  await mockLiveSite(page, STRAYS, grown)
+  await page.goto(OWNER_URL)
+
+  const popup = await openPopup(page, 'photo', 'list', true)
+  expect(await faults(page)).toEqual([])
+  await untilArrived(page, popup.getByText(LONG_TEXT))
+  expect(await faults(page)).toEqual([])
+})
