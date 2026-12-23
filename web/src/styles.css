@@ -692,6 +692,24 @@ button:disabled {
 .live-chip:hover {
   background: rgba(62, 184, 165, 0.1);
 }
+@media (max-width: 899px), (pointer: coarse) {
+  .live-chip {
+    min-height: 44px;
+  }
+}
+/* On a phone the timeline's buttons and clocks need the full width, so the
+   pill goes below them. */
+@media (max-width: 599px) {
+  .timeline-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0.7rem;
+  }
+  .live-pill,
+  .live-chip {
+    align-self: center;
+  }
+}
 
 /* ---------- owner mode ---------- */
 
