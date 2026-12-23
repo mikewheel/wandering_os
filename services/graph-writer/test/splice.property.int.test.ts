@@ -140,6 +140,28 @@ describe.skipIf(!dockerUp && !external)(
       await expectSameInBatches(tripId, received, blueprint)
     })
 
+    it.each([
+      ['after', 7, 6000],
+      ['before', 2, 7000],
+    ])('a late event that a replay sends again once a new one has taken the place %s it', async (where, minute, idBase) => {
+      const tripId = `test-splice-since-${where}`
+      const fixAt = (n: number, m: number): Blueprint => ({
+        id: eid(idBase + n),
+        type: 'location',
+        atSec: min(m),
+        lat: 37.78 + n * 0.001,
+        lon: -122.41 - n * 0.001,
+      })
+      const blueprint = [fixAt(1, 1), fixAt(2, 10), fixAt(3, 4), fixAt(4, minute)]
+      const [from, to, late, since] = blueprint.map((b, i) => toEnvelope(b, tripId, i))
+      const ports = h.makePorts()
+      for (const env of [from!, to!, late!]) await writeEnvelope(env, ports)
+      await resetForReplay(ports, tripId)
+      // The new event and the end of the gap take the fast path from the reset pointers.
+      for (const env of [from!, since!, to!, late!]) await writeEnvelope(env, ports)
+      await expectChains(tripId, blueprint)
+    })
+
     /** Kafka hands the events over in batches, in which fixes can be stored together (src/runs.ts). */
     const expectSameInBatches = async (tripId: string, received: Envelope[], blueprint: Blueprint[]) => {
       const deliver = async (size: number) => {

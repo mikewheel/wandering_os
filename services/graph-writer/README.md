@@ -57,8 +57,9 @@ Events are ordered by `t`, the device's `createdAt` in epoch milliseconds, or th
 **Splice.** Late uploads and imports land earlier in the trip. [src/chains.ts](src/chains.ts) then:
 
 1. finds the event's predecessor and successor in the graph
-2. deletes the edges out of the predecessor and into the successor: in an intact chain, the edge between them, and on a replay into a kept graph, also an edge the fast path drew between the two ends of a gap from the reset pointers
-3. links predecessor → new event → successor and recomputes `dtSec` and `meters`
+2. deletes the edges the event has if the graph already holds it: on a replay into a kept graph, one of them can pass over an event that arrived since
+3. deletes the edges out of the predecessor and into the successor: in an intact chain, the edge between them, and on a replay into a kept graph, also an edge the fast path drew between the two ends of a gap from the reset pointers
+4. links predecessor → new event → successor and recomputes `dtSec` and `meters`
 
 It does this for `NEXT`, then for `TRACK` among located events. `FIRST` moves when the new event is the earliest. [src/anchors.ts](src/anchors.ts) then anchors an event without coordinates to its nearest fix, or lets a new fix take over the anchors of nearby events it is nearer to. A moved event is linked again with the same steps.
 
@@ -269,7 +270,7 @@ npm test --workspace services/graph-writer
 
 - The `*.int.test.ts` files need Docker for a Neo4j 5 container, or `WOS_GRAPH_URI`.
 - [test/schema.int.test.ts](test/schema.int.test.ts) writes the same events from six overlapping runs of the writer.
-- [test/splice.property.int.test.ts](test/splice.property.int.test.ts) inserts the same trip in order, reversed and in three shuffles, and checks that the `NEXT`, `TRACK` and `AT` edges match each time. It also delivers random new times as edits, shuffled with the events or after all of them, and compares the chains with those of the trip captured at the final times. Each case is then replayed into the kept graph and checked again, and delivered through the handler in batches of several sizes. Run it after any change to the splice.
+- [test/splice.property.int.test.ts](test/splice.property.int.test.ts) inserts the same trip in order, reversed and in three shuffles, and checks that the `NEXT`, `TRACK` and `AT` edges match each time. It also delivers random new times as edits, shuffled with the events or after all of them, and compares the chains with those of the trip captured at the final times. Each case is then replayed into the kept graph and checked again, and delivered through the handler in batches of several sizes. A further case sends a late event again after a new one has taken the place next to it. Run it after any change to the splice.
 - [test/runs.int.test.ts](test/runs.int.test.ts) delivers a trip in batches of several sizes and compares its whole graph and its ledger with those of one event per batch: in eight orders of arrival over four days, with duplicates, with edits, deletes and stays around the fixes, with a `trip_delete` in the batch, and with crashes at every ledger write followed by a redelivery with other batch boundaries. It also checks that fixes without an offset, as the v0.1.0 app sends them, are filed under the trip's local day, in a run and one at a time.
 - [test/runs.test.ts](test/runs.test.ts) checks which fixes form a run, what a run writes to the ledger, its log lines, and what is forwarded when a record fails.
 - [test/round-trips.test.ts](test/round-trips.test.ts) counts the round trips of each kind of new event and of a batch of location fixes, with a graph that answers everything issued so far at once. It also checks that no statement that stores an event matches two unconnected nodes in one clause, which would lengthen its answer. Edits, moves and deletes are not counted.

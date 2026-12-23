@@ -133,8 +133,16 @@ const byTime = (a: Pick<ChainNode, 't' | 'seq'>, b: Pick<ChainNode, 't' | 'seq'>
 /**
  * Splice nodes that have the same neighbours between those, in the order of
  * `(t, seq)`: in `NEXT`, and the ones with coordinates in `TRACK`.
+ *
+ * The neighbours were found for the first node, so it is the only one that the
+ * graph can hold already. Its old edges go: on a replay into a kept graph, one
+ * of them can pass over an event that arrived since.
  */
 export function spliceNodes(run: RunFn, nodes: ChainNode[], neighbors: Neighbors): void {
+  const { eventId } = nodes[0]!
+  for (const edge of ['NEXT', 'TRACK'] as const) {
+    void run(`MATCH (:Event {eventId:$eventId})-[r:${edge}]-(:Event) DELETE r`, { eventId })
+  }
   const ordered = [...nodes].sort(byTime)
   const located = ordered.filter((node) => node.geo)
   spliceChain(run, 'NEXT', ordered, neighbors.pred, neighbors.succ)
