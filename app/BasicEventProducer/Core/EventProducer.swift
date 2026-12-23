@@ -571,7 +571,12 @@ final class EventProducer {
 
         // The server refuses a batch whole, so send its events one by one to find
         // the one it objects to.
-        for event in events where await deliver(event) == .failed { return .failed }
+        for event in events where await deliver(event) == .failed {
+            // The rest wait for the next pass, and an edit among them that was refused before shows again.
+            store.showWaitingEdits()
+            store.save()
+            return .failed
+        }
         return .rejected
     }
 

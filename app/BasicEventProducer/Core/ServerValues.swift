@@ -220,6 +220,13 @@ extension EventStore {
         }
     }
 
+    /// Shows every waiting edit on its event. A refused edit is off its event,
+    /// and waits again when a new attempt ends without an answer. The caller
+    /// saves.
+    func showWaitingEdits() {
+        showServerValues(of: Set(unsentEdits().map(\.targetID)))
+    }
+
     /// Edits the server has not accepted, the oldest first.
     private func unsentEdits() -> [EventEdit] {
         let edit = EventType.eventEdit.rawValue

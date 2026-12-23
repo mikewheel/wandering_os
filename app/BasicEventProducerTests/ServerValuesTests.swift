@@ -305,6 +305,30 @@ final class ServerValuesTests: XCTestCase {
         }
     }
 
+    /// "Send all" puts a refused edit into a batch. The batch is refused, and
+    /// then the network goes before every event of it has had its own answer.
+    func testARefusedEditThatItsBatchLeftBehindWaitsAndShows() async throws {
+        let other = sentNote("Dinner"), note = sentNote()
+        let captured = shown(note)
+        let change = EventChanges(text: "Noodles")
+        let first = try revise(other, EventChanges(text: "Late dinner"))
+        let refused = try revise(note, change)
+        await settle(refused, as: .refused)
+        requests = []
+        reply = { envelopes in
+            guard envelopes.count > 1 else { throw URLError(.notConnectedToInternet) }
+            return 400
+        }
+
+        await producer.flushPending()
+
+        XCTAssertEqual(requests.map { $0.map { $0["eventId"] as? String } },
+                       [[first.wireID, refused.wireID], [first.wireID]])
+        XCTAssertEqual(refused.status, .failed)
+        XCTAssertFalse(refused.isRejected, "it goes out again by itself")
+        XCTAssertEqual(shown(note), values(of: captured, after: [change]))
+    }
+
     func testAnEditDiscardedOnItsWayAndThenAcceptedShows() async throws {
         let note = sentNote()
         let captured = shown(note)
@@ -505,6 +529,33 @@ final class ServerValuesTests: XCTestCase {
         XCTAssertEqual(after.text, "Noodles")
         store.delete(try XCTUnwrap(store.event(withId: editID)))
         XCTAssertEqual(shown(after), captured)
+    }
+
+    /// The app can end while a refused edit is sent again, alone or after its
+    /// batch was refused. The next launch lets it wait.
+    func testARefusedEditInterruptedByARelaunchWaitsAndShows() async throws {
+        for isInBatch in [false, true] {
+            let other = sentNote("Dinner"), note = sentNote()
+            let captured = shown(note)
+            let change = EventChanges(text: "Noodles", createdAt: earlier, place: .nowhere)
+            if isInBatch { _ = try revise(other, EventChanges(text: "Late dinner")) }
+            let refused = try revise(note, change)
+            await settle(refused, as: .refused)
+            var afterLaunch: Shown?
+            reply = { [unowned self] envelopes in
+                guard envelopes.count == 1 else { return 400 }
+                store.resetInterruptedSends()   // as at launch
+                XCTAssertEqual(refused.status, .failed)
+                XCTAssertFalse(refused.isRejected, "it goes out again by itself")
+                afterLaunch = shown(note)
+                throw URLError(.networkConnectionLost)
+            }
+
+            await producer.flushPending()
+
+            XCTAssertEqual(afterLaunch, values(of: captured, after: [change]), "in a batch: \(isInBatch)")
+            store.delete(fixture.allEvents)
+        }
     }
 
     /// The phone holds the only copy of an event of a deleted trip.
