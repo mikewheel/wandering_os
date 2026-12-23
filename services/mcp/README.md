@@ -205,7 +205,7 @@ The suites named `*.int.test.ts` use containers. `ledgerScan` needs Docker for D
 | [tools.int](test/tools.int.test.ts) | The answers of every tool. No tool returns a bot reply once its question is deleted, including a reply the graph-writer stored before its question |
 | [journey-july4.int](test/journey-july4.int.test.ts) | Events sent through the real API and graph-writer code, then queried with an MCP client |
 | [server-deleted-events.int](test/server-deleted-events.int.test.ts) | With a delete in the ledger only, every tool on every tier answers as it does once the graph-writer has applied the delete |
-| [server-deleted-events](test/server-deleted-events.test.ts) | A call fails when the deleted events cannot be looked up, and costs no extra query when there are none |
+| [server-deleted-events](test/server-deleted-events.test.ts) | A call fails when the deleted events cannot be looked up, and costs no extra query when there are none. `query_graph` drops the rows of a deleted event that leaves the graph during the call |
 | [server-deleted](test/server-deleted.test.ts), [server-held](test/server-held.test.ts) | The answers of every tool at each tier about a deleted trip, a held trip, and a trip the ledger scan does not know |
 | [server-fail-closed](test/server-fail-closed.test.ts) | A server for `public`, `friend` or no tier built without the list of visible trips withholds every trip and logs a warning |
 | [server-roles](test/server-roles.test.ts) | Which tools each tier can call |

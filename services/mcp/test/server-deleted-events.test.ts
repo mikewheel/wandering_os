@@ -30,11 +30,14 @@ const PHOTO = {
   mime: 'image/jpeg',
 }
 
+/** Whether this is the query the owner gave `query_graph`. */
+const isOwnersQuery = (cypher: string): boolean => cypher.startsWith('MATCH (x:Event)')
+
 /** A graph with one trip and the photo, told apart by a fragment of each tool's query. */
 const rowsFor = (cypher: string): Row[] => {
   // query_graph's reads of smoke-test nodes and of the hidden trip's values: none
   if (cypher.includes('(e:Synthetic)') || cypher.includes('properties(t) AS trip')) return []
-  if (cypher.startsWith('MATCH (x:Event)')) return QUERIED // query_graph's own query
+  if (isOwnersQuery(cypher)) return QUERIED
   if (cypher.includes('AS eventCount')) {
     return [{ tripId: TRIP, name: 'Kept', status: 'live', eventCount: 1, km: 0.4 }]
   }
@@ -63,6 +66,7 @@ async function withServer<T>(
   role: WosRole,
   deletedEvents: DeletedEventSource,
   run: (call: (name: string, args?: Row) => Promise<CallToolResult>, reads: string[], presigned: string[]) => Promise<T>,
+  onRead: (cypher: string) => void = () => {},
 ): Promise<T> {
   const reads: string[] = []
   const presigned: string[] = []
@@ -70,6 +74,7 @@ async function withServer<T>(
     graph: {
       read: async (cypher) => {
         reads.push(cypher)
+        onRead(cypher)
         return rowsFor(cypher)
       },
     },
@@ -167,6 +172,25 @@ describe('query_graph and deleted events', () => {
     })
   })
 
+  it('drops the rows of an event that leaves the graph as soon as the query has read it', async () => {
+    let inGraph = true
+    const source: DeletedEventSource = { load: async () => (inGraph ? deleted.load() : []) }
+    await withServer(
+      'owner',
+      source,
+      async (call) => {
+        const result = await call(...QUERY)
+        expect(JSON.parse((result.content[0] as { text: string }).text)).toEqual({
+          rowCount: 1,
+          rows: [{ id: '0197d2a6-0000-4000-8000-0000000000bb', caption: 'still here' }],
+        })
+      },
+      (cypher) => {
+        if (isOwnersQuery(cypher)) inGraph = false
+      },
+    )
+  })
+
   it('returns every row when nothing is deleted', async () => {
     await withServer('owner', noDeletes, async (call) => {
       const result = await call(...QUERY)
@@ -177,12 +201,13 @@ describe('query_graph and deleted events', () => {
     })
   })
 
-  it('fails while it cannot tell what is deleted', async () => {
+  it('fails while it cannot tell what is deleted, without running the query', async () => {
     const failing = { load: async () => Promise.reject(new Error('throttled')) }
-    await withServer('owner', failing, async (call) => {
+    await withServer('owner', failing, async (call, reads) => {
       const result = await call(...QUERY)
       expect(result.isError).toBe(true)
       expect(result.content).toEqual([{ type: 'text', text: 'throttled' }])
+      expect(reads).toEqual([])
     })
   })
 })

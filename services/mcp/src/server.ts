@@ -557,6 +557,9 @@ export function createWosMcpServer(deps: WosMcpDeps): McpServer {
       async ({ cypher, params }: { cypher: string; params?: Record<string, unknown> }) => {
         const guard = guardCypher(cypher)
         if (!guard.ok) return fail(guard.error)
+        // Loaded first: an event the graph-writer removes after the query has
+        // read it would be missing from a later lookup.
+        const gone = await deps.deletedEvents.load()
         let rows: Row[]
         try {
           // Enforcement #2 happens inside GraphClient.read: aura wraps the
@@ -593,7 +596,7 @@ export function createWosMcpServer(deps: WosMcpDeps): McpServer {
         // Deleted events and smoke-test events: the other tools leave them out
         // in their own queries, but this caller can project `e.text` with no
         // id or label in the row, so drop rows carrying one of their values.
-        out = dropRowsWithHiddenValues(out, collectDeletedEventValues(await deps.deletedEvents.load()))
+        out = dropRowsWithHiddenValues(out, collectDeletedEventValues(gone))
         out = dropRowsWithHiddenValues(out, await collectSyntheticValues(read))
         // rowCount reflects what leaves, not what matched — a count gap would
         // itself leak that something was taken down.
