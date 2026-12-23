@@ -86,7 +86,7 @@ async function findDeletedNodes(
   deletedEvents: readonly DeletedEvent[],
 ): Promise<readonly DeletedNode[]> {
   if (deletedEvents.length === 0) return []
-  // The ledger lowercases the id of a delete; a node keeps the spelling its client sent.
+  // The API stores every id in lower case. A node replayed from an older archive object can hold capitals.
   const spellings = ({ eventId }: DeletedEvent) => [eventId, eventId.toUpperCase()]
   const deletes = new Map(deletedEvents.flatMap((event) => spellings(event).map((id) => [id, event])))
   const deleted = [...deletes.keys()]

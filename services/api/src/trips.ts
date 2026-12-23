@@ -38,29 +38,19 @@ const log = createLogger('trips')
 export const PUBLISH_COOLDOWN_SEC = 30
 
 /**
- * The friend-facing trip listing (same key + cache class the publisher's
- * tripsIndex module writes). It lives OUTSIDE the swept trips/<id>/ prefix,
- * so the takedown must edit it explicitly: the only other remover is
- * publishTrip's hidden guard, which needs a publish invoke a hidden archived
- * trip never gets.
+ * The two public files that list trips: the listing in the footer of the trip
+ * pages, and the homepage's atlas (PRD §9.7), which holds every visible trip
+ * plus every stray. Both live OUTSIDE the swept trips/<id>/ prefix, so the
+ * takedown edits them itself; a hidden trip's name, dates and route would stay
+ * public otherwise. publishTrip's hidden guard also removes a trip, but it
+ * runs only on a publish, which a hidden archived trip never gets. Key, cache
+ * class and write contract (`removeFromList`) are those of the publisher's
+ * tripsIndex.ts and atlas.ts.
  */
 const TRIPS_INDEX_KEY = 'trips/index.json'
-const TRIPS_INDEX_CACHE = 'public, max-age=30'
-
-/**
- * The homepage atlas (PRD §9.7) — every visible trip plus every stray — also
- * lives OUTSIDE the swept trips/<id>/ prefix, so the takedown must edit it
- * explicitly, exactly like trips/index.json: without it the fully-public
- * homepage keeps showing a taken-down trip's name, route and bbox. Unlike the
- * index, the atlas has TWO independent writers (the publisher upserts the trip
- * half while the live-publisher rewrites the strays half), so the removal is a
- * CONDITIONAL write (S3 If-Match on the read's ETag, bounded retries) — the
- * same optimistic-concurrency contract publisher/src/atlas.ts#updateAtlas uses
- * — so it can never silently revert the strays writer's freshest half.
- */
 const ATLAS_KEY = 'atlas/data.json'
-const ATLAS_CACHE = 'public, max-age=30'
-const ATLAS_WRITE_ATTEMPTS = 3
+const LIST_CACHE = 'public, max-age=30'
+const LIST_WRITE_ATTEMPTS = 3
 
 /** The routes API Gateway sends to this function, as `event.routeKey` names them. */
 const LIST_ROUTE = 'GET /v1/trips'
@@ -262,118 +252,65 @@ export function createTripsHandler(deps: TripsDeps) {
   }
 
   /**
-   * Drop the trip's entry from trips/index.json. Pass-through parse (same
-   * salvage stance as the publisher's parseTripsIndex): unknown shapes and
-   * other trips' entries are preserved byte-for-byte semantics-wise — we only
-   * filter this trip out. A corrupt or absent listing means there is nothing
-   * to remove; the next publish of any visible trip rebuilds it.
+   * Drop the trip's entry from one of the public lists. Returns whether it was
+   * listed. The other entries pass through as they are, and `bodyOf` puts the
+   * new file together from them and the file that was read. An absent or
+   * unreadable file lists nothing, and the next publish of a visible trip
+   * writes it anew.
+   *
+   * The publishers write both files too, so the write carries the ETag of the
+   * read as If-Match, and a write that loses to another one reads the file
+   * again. After LIST_WRITE_ATTEMPTS losses this throws: the DELETE answers
+   * 500 without its completion stamp, and a retry runs the takedown again.
    */
-  const removeFromTripsIndex = async (tripId: string): Promise<boolean> => {
-    let raw: unknown = null
-    try {
-      const result = await deps.s3.send(
-        new GetObjectCommand({ Bucket: deps.env.webBucket, Key: TRIPS_INDEX_KEY }),
-      )
-      try {
-        raw = JSON.parse((await result.Body?.transformToString()) ?? '')
-      } catch {
-        raw = null // corrupt listing: nothing trustworthy to remove
-      }
-    } catch (err) {
-      if ((err as Error).name !== 'NoSuchKey') throw err // absent = not listed
-    }
-    const trips = (raw as { trips?: unknown } | null)?.trips
-    if (!Array.isArray(trips)) return false
-    const kept = trips.filter(
-      (entry) =>
-        !(typeof entry === 'object' && entry !== null && (entry as { id?: unknown }).id === tripId),
-    )
-    if (kept.length === trips.length) return false
-    await deps.s3.send(
-      new PutObjectCommand({
-        Bucket: deps.env.webBucket,
-        Key: TRIPS_INDEX_KEY,
-        // the exact pretty-printed + trailing-newline shape the publisher writes
-        Body: JSON.stringify({ trips: kept }, null, 2) + '\n',
-        ContentType: 'application/json',
-        CacheControl: TRIPS_INDEX_CACHE,
-      }),
-    )
-    return true
-  }
-
-  /**
-   * Drop the trip's entry from atlas/data.json (§9.7) — the cross-feature bit
-   * that keeps a taken-down trip off the fully-public homepage, not just off
-   * the footer switcher. CONDITIONAL write (If-Match, bounded retries): read
-   * the object with its ETag, filter this trip out of the `trips` half, put it
-   * back only if the ETag still matches — a losing race re-reads and retries,
-   * so the live-publisher's concurrent strays rewrite is never reverted. Only
-   * the `trips` half changes; `strays` passes through untouched. Absent/corrupt
-   * atlas = nothing to remove (the next publish or `just publish --atlas`
-   * rebuilds it). Mirrors publisher/src/atlas.ts#updateAtlas +
-   * upsertAtlasTrip(entry=null).
-   */
-  const removeFromAtlas = async (tripId: string): Promise<boolean> => {
-    for (let attempt = 1; attempt <= ATLAS_WRITE_ATTEMPTS; attempt += 1) {
-      let raw: unknown = null
-      let etag: string | null = null
+  const removeFromList = async (
+    key: string,
+    tripId: string,
+    bodyOf: (kept: unknown[], stored: { strays?: unknown }) => unknown,
+  ): Promise<boolean> => {
+    for (let attempt = 1; attempt <= LIST_WRITE_ATTEMPTS; attempt += 1) {
+      let stored: { trips?: unknown; strays?: unknown } | null
+      let etag: string | undefined
       try {
         const result = await deps.s3.send(
-          new GetObjectCommand({ Bucket: deps.env.webBucket, Key: ATLAS_KEY }),
+          new GetObjectCommand({ Bucket: deps.env.webBucket, Key: key }),
         )
-        etag = result.ETag ?? null
+        etag = result.ETag
+        const text = (await result.Body?.transformToString()) ?? ''
         try {
-          raw = JSON.parse((await result.Body?.transformToString()) ?? '')
+          stored = JSON.parse(text) as typeof stored
         } catch {
-          raw = null // corrupt atlas: nothing trustworthy to remove
+          return false // corrupt: nothing trustworthy to remove
         }
       } catch (err) {
         if ((err as Error).name === 'NoSuchKey') return false // absent = not listed
         throw err
       }
-      const obj = raw as { trips?: unknown; strays?: unknown; generatedAt?: unknown } | null
-      const trips = obj?.trips
-      if (!Array.isArray(trips)) return false
-      const kept = trips.filter(
-        (entry) =>
-          !(
-            typeof entry === 'object' &&
-            entry !== null &&
-            (entry as { id?: unknown }).id === tripId
-          ),
-      )
-      if (kept.length === trips.length) return false
-      // Canonical atlas shape the publisher writes (schema/generatedAt/trips/
-      // strays), so the file stays byte-consistent with updateAtlas' output.
-      const strays = Array.isArray(obj?.strays) ? obj.strays : []
-      const body = {
-        schema: 'atlas.v1',
-        generatedAt: now().toISOString(),
-        trips: kept,
-        strays,
-      }
+      if (!Array.isArray(stored?.trips)) return false
+      const kept = stored.trips.filter((entry) => (entry as { id?: unknown } | null)?.id !== tripId)
+      if (kept.length === stored.trips.length) return false
       try {
         await deps.s3.send(
           new PutObjectCommand({
             Bucket: deps.env.webBucket,
-            Key: ATLAS_KEY,
-            Body: JSON.stringify(body, null, 2) + '\n',
+            Key: key,
+            // the exact pretty-printed + trailing-newline shape the publisher writes
+            Body: JSON.stringify(bodyOf(kept, stored), null, 2) + '\n',
             ContentType: 'application/json',
-            CacheControl: ATLAS_CACHE,
-            ...(etag === null ? { IfNoneMatch: '*' } : { IfMatch: etag }),
+            CacheControl: LIST_CACHE,
+            IfMatch: etag,
           }),
         )
         return true
       } catch (err) {
         const name = (err as Error).name
         // 412 (precondition lost) / 409 (rival conditional write in flight):
-        // someone else wrote the atlas — re-read and retry.
+        // someone else wrote the file — re-read and retry.
         if (name === 'PreconditionFailed' || name === 'ConditionalRequestConflict') continue
         throw err
       }
     }
-    throw new Error(`atlas/data.json conditional write failed after ${ATLAS_WRITE_ATTEMPTS} attempts`)
+    throw new Error(`${key} conditional write failed after ${LIST_WRITE_ATTEMPTS} attempts`)
   }
 
   const unpublish = async (tripId: string, state: Record<string, unknown>): Promise<ApiResult> => {
@@ -459,13 +396,15 @@ export function createTripsHandler(deps: TripsDeps) {
       )
     }
 
-    // The friend-facing listing is NOT under the swept prefix — edit it here
-    // or the hidden trip's name/dates stay publicly listed forever.
-    const indexUpdated = await removeFromTripsIndex(tripId)
-    // Same story for the homepage atlas (§9.7): outside the swept prefix, so a
-    // taken-down trip would keep showing on the public homepage. Both ride the
-    // 30 s cache class, so like the index this needs no CloudFront invalidation.
-    const atlasUpdated = await removeFromAtlas(tripId)
+    // Neither public list is under the swept prefix. Both ride the 30 s cache
+    // class, so they need no CloudFront invalidation.
+    const indexUpdated = await removeFromList(TRIPS_INDEX_KEY, tripId, (kept) => ({ trips: kept }))
+    const atlasUpdated = await removeFromList(ATLAS_KEY, tripId, (kept, { strays }) => ({
+      schema: 'atlas.v1',
+      generatedAt: now().toISOString(),
+      trips: kept,
+      strays: Array.isArray(strays) ? strays : [],
+    }))
 
     if (unfinished) {
       await deps.ddb.send(
@@ -506,20 +445,15 @@ export function createTripsHandler(deps: TripsDeps) {
 
   /**
    * The event's receipt row, its trip's STATE row and its merged revision,
-   * all strongly consistent, so an edit saved a moment ago shows. A receipt
-   * keeps the id as its client sent it, so an id in capitals is read as given
-   * and then in lowercase. A revision counts only where `reviseEnvelope`
-   * would apply it: a delete of a type that can be deleted, and a text edit
-   * of a type that takes text, other than a blank trip name. Otherwise the
-   * text comes from the archived envelope.
+   * all strongly consistent, so an edit saved a moment ago shows. The ledger
+   * holds every id in lower case. A revision counts only where
+   * `reviseEnvelope` would apply it: a delete of a type that can be deleted,
+   * and a text edit of a type that takes text, other than a blank trip name.
+   * Otherwise the text comes from the archived envelope.
    */
   const readEvent = async (askedId: string): Promise<ApiResult> => {
-    let eventId = askedId
-    let receipt = await getReceipt(eventId)
-    if (!receipt && askedId !== askedId.toLowerCase()) {
-      eventId = askedId.toLowerCase()
-      receipt = await getReceipt(eventId)
-    }
+    const eventId = askedId.toLowerCase()
+    const receipt = await getReceipt(eventId)
     if (!receipt) return error(404, `no event ${eventId}`)
     const type = receipt.type as CanonicalType
     const tripId = textOf(receipt.tripId)

@@ -11,7 +11,7 @@
 | [schema.ts](src/schema.ts) | `envelopeSchema`, `uploadedAttachmentSchema`, `uploadRequestSchema`, `CANONICAL_TYPES`, `LEGACY_TYPE_MAP` |
 | [envelope.ts](src/envelope.ts) | `normalizeEnvelope`, `geoOf`, `isBotTrigger`, `isBotEvent`, `localDayOf`; `holdsPage`, `isHeld`, `withheldReason` and `TRIP_VISIBILITY_FIELDS` for trips held until they end, hidden or deleted |
 | [kafka.ts](src/kafka.ts) | `TOPICS`, the producer, `messageKeyFor`, `forwardRecords`, `decodeKafkaEvent`, `parseEnvelopeRecord` |
-| [graph.ts](src/graph.ts) | `createGraphClient` for AuraDB, Neo4j and Neptune |
+| [graph.ts](src/graph.ts) | `createGraphClient` for AuraDB, Neo4j and Neptune; `runTransactionWork` and `oneAtATime`, which keep [the statements of a transaction](#statements-of-a-transaction) in order, also for a stand-in graph in a test |
 | [tokens.ts](src/tokens.ts) | `mintToken`, `hashToken`, `verifyToken`, `bearerFrom` |
 | [zones.ts](src/zones.ts) | `zoneSchema`, `pointInZone`, `zoneVerdict` |
 | [revisions.ts](src/revisions.ts) | Edits and deletes: `revisionOf`, `reviseEnvelope`, `applyRevisions`, `createDdbRevisionStore`, which types allow which change (`canEditText`, `canMove`, `canClearPlace`, `canDelete`), and the rule that deletes a bot reply with its question (`revisionFor`, `questionOf`, `withQuestionDelete`) |
@@ -45,7 +45,7 @@ Every event on the bus and in the archive has this shape, checked by `envelopeSc
 | Field | Set by | Rules |
 |---|---|---|
 | `schema` | Client | Always `1` |
-| `eventId` | Client | UUID, and the idempotency key everywhere |
+| `eventId` | Client | UUID, and the idempotency key everywhere. A client may send it in either case; the API stores it in [lower case](#event-ids) |
 | `type` | Client | One of the 20 event types |
 | `createdAt` | Client | ISO 8601 with offset. The device clock decides event order |
 | `tzOffsetMin` | Client | Minutes from UTC, −840 to 840, or null |
@@ -57,6 +57,13 @@ Every event on the bus and in the archive has this shape, checked by `envelopeSc
 | `receivedAt` | API | Server receipt time |
 
 `geoOf` reads coordinates from `meta` as `lat`, `lon`, `alt` and `hAcc`, or as `latitude`, `longitude`, `altitude` and `horizontalAccuracy`.
+
+### Event ids
+
+An event id names the event's ledger row, archive object, graph node, attachment and published files, and an edit or delete looks for them in lower case.
+
+- `normalizeEnvelope`, which only the API calls, lowers `eventId`, and `meta.targetEventId` and `meta.replyTo` of a canonical payload. `uploadRequestSchema` lowers the id that goes into an upload key.
+- `envelopeSchema`, which the consumers parse with, keeps an id as it is. A replayed event therefore keeps the id that its archive object and graph node already have.
 
 ### Uploaded attachments
 
@@ -150,7 +157,7 @@ A `trip_start` with `meta.publishWhileLive: false` holds the trip's public page 
 | `holdsPage(envelope)` | Whether this `trip_start` holds its trip. From it the API and the graph-writer store `publishWhileLive: false` on the trip's `STATE` row in the ledger |
 | `isHeld(state)` | Whether that row holds the trip now: `publishWhileLive` is `false`, and neither `endedAt` nor `holdReleasedAt` is set. `POST /v1/trips/{tripId}/publish` sets `holdReleasedAt` |
 | `withheldReason(state)` | `'deleted'` when the row has `deletedAt`, else `'hidden'`, `'held'` or `null`, for the publishers and the MCP server |
-| `tripStartStored(state)` | Whether the row has `startedAt`, which the API and the graph-writer write with the hold. Before it, the live-publisher builds no first page and the MCP server treats the trip as held. The publishers' rule leaves this case out |
+| `tripStartStored(state)` | Whether the row has `startedAt`, which the API and the graph-writer write with the hold. Before it, the live-publisher builds no first page, `just publish --atlas` leaves the trip off the homepage map unless it has been published, and the MCP server treats the trip as held. `withheldReason` leaves this case out |
 | `TRIP_VISIBILITY_FIELDS` | The `STATE` fields the rule reads. `TripVisibilityState` is derived from the list, and a reader that projects the row, such as the MCP server's scan, projects these |
 
 ### Reading every trip
@@ -185,7 +192,7 @@ The files in [fixtures/](fixtures/) define it exactly: `legacy-note.json`, `lega
 
 | Field | Source |
 |---|---|
-| `eventId` | The client UUID in lowercase, or a UUID hashed from the raw JSON, so a retry gets the same id |
+| `eventId` | The client UUID, or a UUID hashed from the raw JSON, so a retry gets the same id |
 | `createdAt` | `createdAt`, then `metadata.timestamp`, then the receipt time |
 | `tripId` | The trip that is active on the server |
 | `tzOffsetMin` | Null |
@@ -250,6 +257,27 @@ Without an envelope, `recordFields` reads the four ids from the record value, so
 | `neptune` | HTTPS `POST /openCypher`, signed with SigV4 | Statements commit one at a time |
 
 Keep queries to the subset of openCypher both support, without APOC procedures. Writes use `MERGE`, so a partly applied Neptune write is safe to retry.
+
+### Statements of a transaction
+
+The statements passed to `run` take effect in the order they were issued, whether or not the caller awaits them. On AuraDB the ones issued without waiting share a round trip, so await an answer only when a later statement depends on it:
+
+```ts
+await graph.transaction(async (run) => {
+  const [last] = await run(`MATCH … RETURN e.eventId AS eventId`, { tripId })
+  void run(`MERGE (e:Event {eventId:$eventId})`, { eventId })
+  void run(`MATCH … MERGE (p)-[:NEXT]->(e)`, { predId: last?.eventId, eventId })
+})
+```
+
+| Case | Result |
+|---|---|
+| A statement is still open when the function returns | The transaction waits for it before it commits |
+| A statement fails | The later ones do not run. They and the transaction reject with its error, also when the caller did not look at it |
+| AuraDB asks for a retry | The function runs again from the start, so it leaves variables outside it unchanged |
+| A statement is issued after the transaction has ended | It rejects, and nothing is sent |
+
+An `async` helper that awaits an answer has to be awaited too: its promise rejects when a statement fails, and Node ends the process on a rejection that nobody handles.
 
 ## Tokens
 

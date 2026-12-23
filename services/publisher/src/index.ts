@@ -100,13 +100,13 @@ export {
   TRIPS_INDEX_KEY,
   parseTripsIndex,
   removeFromTripsIndex,
+  updateTripsIndex,
   upsertTripsIndex,
 } from './tripsIndex.js'
 export {
   ATLAS_ASSET_DIR,
   ATLAS_CACHE,
   ATLAS_KEY,
-  ATLAS_WRITE_ATTEMPTS,
   atlasTripEntryFrom,
   parseAtlas,
   publishAtlasStrays,
@@ -119,6 +119,7 @@ export {
   type AtlasStrayPorts,
 } from './atlas.js'
 export {
+  createDdbTripStartedLoader,
   createDdbVisibilityLoader,
   createDdbZoneLoader,
   createS3ArchiveReader,
