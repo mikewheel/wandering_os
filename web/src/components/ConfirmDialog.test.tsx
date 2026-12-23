@@ -132,6 +132,21 @@ describe('ConfirmDialog', () => {
     expect(onConfirm).toHaveBeenCalledTimes(1)
   })
 
+  it('counts a stretch in which the page is busy as one step, so a press that waited for it answers nothing', async () => {
+    const onConfirm = vi.fn(async () => {})
+    renderConfirm(onConfirm)
+    // Once it is free again, a page runs each timer that came due once, and the press that waited.
+    act(() => void vi.runOnlyPendingTimers())
+    fireEvent.pointerDown(confirmButton())
+    await act(async () => fireEvent.click(confirmButton()))
+    expect(onConfirm).not.toHaveBeenCalled()
+
+    waitToConfirm()
+    fireEvent.pointerDown(confirmButton())
+    await act(async () => fireEvent.click(confirmButton()))
+    expect(onConfirm).toHaveBeenCalledTimes(1)
+  })
+
   it('says the confirm button is unavailable until it takes presses, and keeps it a tab stop', () => {
     renderConfirm()
     expect(confirmButton().getAttribute('aria-disabled')).toBe('true')

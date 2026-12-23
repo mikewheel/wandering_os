@@ -2,6 +2,7 @@ import type { Locator, Page } from '@playwright/test'
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { CONFIRM_DELAY_MS } from '../src/components/ConfirmDialog'
 import type { TripData } from '../src/types'
 import { expect, test } from './harness'
 import { NO_EVENT, readCall, type ApiCall } from './produce'
@@ -127,30 +128,83 @@ test('owner mode: Delete trip… asks first, sends one trip_delete, and links to
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('The Atlas')
 })
 
-test('owner mode: a double-click on Delete trip… leaves the question open and sends nothing', async ({ page }) => {
-  const calls = await mockApi(page)
+const deleteQuestion = (page: Page) => page.getByRole('alertdialog', { name: `Delete ${archived.trip.name}?` })
+const deleteConfirm = (page: Page) => deleteQuestion(page).getByRole('button', { name: 'Delete trip' })
+
+/**
+ * Opens the gear panel in a window of the height at which the question of
+ * Delete trip… opens with its confirm button over the button that asks, and
+ * returns the middle of both. The dialog is centred in the window.
+ */
+async function askUnderPointer(page: Page): Promise<{ x: number; y: number }> {
   await page.setViewportSize({ width: 393, height: 740 })
   await page.goto(OWNER_URL)
   await page.getByRole('button', { name: 'Owner mode (on)' }).click()
   const remove = page.locator('.owner-panel').getByRole('button', { name: 'Delete trip…' })
-  const dialog = page.getByRole('alertdialog', { name: `Delete ${archived.trip.name}?` })
-  const confirmButton = dialog.getByRole('button', { name: 'Delete trip' })
-
-  // The dialog is centred in the window, so at this height its confirm button
-  // opens over the button that was pressed.
   await remove.click()
-  const below = (await middleOf(confirmButton)).y - (await middleOf(remove)).y
-  await dialog.getByRole('button', { name: 'Cancel' }).click()
+  const below = (await middleOf(deleteConfirm(page))).y - (await middleOf(remove)).y
+  await deleteQuestion(page).getByRole('button', { name: 'Cancel' }).click()
   await page.setViewportSize({ width: 393, height: Math.round(740 - 2 * below) })
-  const { x, y } = await middleOf(remove)
+  return middleOf(remove)
+}
+
+test('owner mode: a double-click on Delete trip… leaves the question open and sends nothing', async ({ page }) => {
+  const calls = await mockApi(page)
+  const { x, y } = await askUnderPointer(page)
   await page.mouse.dblclick(x, y)
-  await expect(confirmButton).toBeEnabled()
+  await expect(deleteConfirm(page)).toBeEnabled()
   expect(calls).toEqual([])
 
   // A press at the same place, once the button takes presses, deletes the trip.
   await page.mouse.click(x, y)
-  await expect(dialog).toHaveCount(0)
+  await expect(deleteQuestion(page)).toHaveCount(0)
   expect(calls).toEqual([TRIP_DELETE_CALL])
+})
+
+test('owner mode: a slow double-click on Delete trip…, whose second press ends after the half second, sends nothing', async ({
+  page,
+}) => {
+  await page.clock.install()
+  const calls = await mockApi(page)
+  const { x, y } = await askUnderPointer(page)
+
+  // The page's clock moves only when the test moves it, whatever the machine's speed.
+  await page.clock.pauseAt(new Date(Date.now() + 60_000))
+  await page.mouse.click(x, y)
+  await expect(deleteQuestion(page)).toBeVisible()
+  await page.clock.runFor(CONFIRM_DELAY_MS - 20)
+  await page.mouse.down()
+  await page.clock.runFor(100)
+  await page.mouse.up()
+  await page.clock.runFor(CONFIRM_DELAY_MS)
+  await expect(deleteConfirm(page)).toBeEnabled()
+  expect(calls).toEqual([])
+})
+
+test.describe('on a page that is busy when the question opens', () => {
+  test.use({ hasTouch: true })
+
+  test('owner mode: a quick double press on Delete trip… sends nothing', async ({ page, browserName }) => {
+    const calls = await mockApi(page)
+    const { x, y } = await askUnderPointer(page)
+
+    // The first press opens the question, and then the page answers nothing for longer than the half second.
+    await page.evaluate((ms) => {
+      const work = () => {
+        const end = performance.now() + ms
+        while (performance.now() < end);
+      }
+      addEventListener('click', work, { once: true })
+    }, CONFIRM_DELAY_MS + 200)
+    // The second press waits for the page: a tap in Chromium, and a click in WebKit.
+    const press = () => (browserName === 'chromium' ? page.touchscreen.tap(x, y) : page.mouse.click(x, y))
+    const first = press()
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    await Promise.all([first, press()])
+
+    await expect(deleteConfirm(page)).toBeEnabled()
+    expect(calls).toEqual([])
+  })
 })
 
 test('owner mode: the Unpublish dialog keeps the keyboard, and fits a phone', async ({ page }) => {

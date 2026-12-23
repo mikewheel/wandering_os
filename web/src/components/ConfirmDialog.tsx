@@ -9,6 +9,12 @@ import { Dialog } from './Dialog'
  * starts the delay again.
  */
 export const CONFIRM_DELAY_MS = 500
+/**
+ * The delay runs in steps of this length, one after the other. A page that is
+ * too busy to draw the question then runs one step late, and the other steps
+ * follow, so a press that waited for the page starts too early as well.
+ */
+const DELAY_STEP_MS = 50
 
 export interface ConfirmDialogProps {
   title: string
@@ -69,7 +75,16 @@ export function ConfirmDialog({
 
   useEffect(() => {
     setArmed(false)
-    const id = setTimeout(() => setArmed(true), CONFIRM_DELAY_MS)
+    let steps = CONFIRM_DELAY_MS / DELAY_STEP_MS
+    let id: ReturnType<typeof setTimeout>
+    const wait = () => {
+      id = setTimeout(() => {
+        steps -= 1
+        if (steps > 0) wait()
+        else setArmed(true)
+      }, DELAY_STEP_MS)
+    }
+    wait()
     return () => clearTimeout(id)
   }, [early])
 
