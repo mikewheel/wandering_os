@@ -545,7 +545,7 @@ final class ServerValuesTests: XCTestCase {
         let edit = try revise(note, EventChanges(text: "Noodles", createdAt: earlier, place: .nowhere))
         let editID = edit.id
 
-        fixture = try StoreFixture(relaunching: fixture)
+        fixture = StoreFixture(relaunching: fixture)
         let after = try XCTUnwrap(store.event(withId: id))
         XCTAssertEqual(after.text, "Noodles")
         store.delete(try XCTUnwrap(store.event(withId: editID)))
@@ -581,15 +581,19 @@ final class ServerValuesTests: XCTestCase {
 
     /// The phone holds the only copy of an event of a deleted trip.
     func testAnEventOfADeletedTripKeepsItsChanges() throws {
-        let trip = fixture.trips.startTrip(named: "Kyoto")
-        let note = sentNote()
-        let edit = try revise(note, EventChanges(text: "Noodles"))
-        fixture.trips.markDeleted(trip.id)
+        for isEditedAgain in [false, true] {
+            let trip = fixture.trips.startTrip(named: "Kyoto")
+            let note = sentNote()
+            let edit = try revise(note, EventChanges(text: "Noodles"))
+            fixture.trips.markDeleted(trip.id)
 
-        XCTAssertNil(store.revise(note, EventChanges(text: "Noodles by the river"), zones: noZones))
-        store.delete(edit)
-        XCTAssertEqual(note.text, "Noodles by the river")
-        XCTAssertNil(note.serverValuesJSON)
+            if isEditedAgain {
+                XCTAssertNil(store.revise(note, EventChanges(text: "Noodles by the river"), zones: noZones))
+                XCTAssertNil(note.serverValuesJSON)
+            }
+            store.delete(edit)
+            XCTAssertEqual(note.text, isEditedAgain ? "Noodles by the river" : "Noodles")
+        }
     }
 
     func testAnEditOutlivesItsEvent() async throws {
