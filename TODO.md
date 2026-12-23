@@ -38,9 +38,9 @@ Open work in priority order: sections first, then items within each section. Eac
    - on a `test-` trip, move a note to another time and a photo to another place, and try a spot inside a privacy zone, as pull request 137 lists;
    - on a `test-` trip, release a held trip from the website and see the Blog tab open its page with LIVE, as pull request 140 lists.
 3. **The production checks that wait for your trip** · Claude. The backend and the website can go back to their versions of 2026-12-22 until the archive holds an event that the old version cannot read: a `trip_delete`, or an edit that changes only a time or a place. Such an edit of yours, on the website or the phone, ends that too. Left until after the trip:
-   - the `trip_delete` steps in pull requests 122, 124, 139 and 140, and a delete of the three hidden trips the checks left: `test-held-202612230707`, `test-live-202612230901` and `test-move-202612230643`, which has no `trip_start` and so is missing from the owner list;
+   - the `trip_delete` steps in pull requests 122, 124, 139, 140 and 163, and a delete of the three hidden trips the checks left: `test-held-202612230707`, `test-live-202612230901` and `test-move-202612230643`, which has no `trip_start` and so is missing from the owner list;
    - an edit of a time alone and of a place alone, on the website;
-   - the backend deploy, then the website deploy, of what has merged since, with the checks that pull requests 142, 146, 151, 158, 159 and 161 list;
+   - the backend deploy, then the website deploy, of what has merged since, with the checks that pull requests 142, 146, 151, 158, 159, 161, 162 and 163 list;
    - `flink-deploy.yml` between trips, so that Flink stops counting a `trip_delete` as activity;
    - `just flash` with the app changes that have merged since, with the checks that pull request 153 lists.
 
@@ -73,19 +73,19 @@ Open work in priority order: sections first, then items within each section. Eac
 
 ## Editing trips
 
-1. **The bot's reply to a deleted stray question** · Claude. On the homepage a deleted question to `@bot` leaves at once, and its reply stays among the strays until the page reads an atlas built after the delete, because the atlas does not say which question a reply belongs to. The question before a delete does not mention the reply either, on the homepage and on trip pages. Finished when both leave together and the question names the reply, with tests.
-2. **The phone does not learn of edits made on the website** · Claude. The Outbox keeps the text, time and place the phone sent, and the website can now change all three. A later edit on the phone starts from the phone's copy, and its text wins, because revisions are ordered by the editing device's clock. Finished when the phone shows the text, time and place the server has, and an edit on the phone starts from them.
-3. **A refused edit stays on the phone** · Claude. When the server refuses an `event_edit`, the app shows its reason under "Edits and deletions" and keeps the new text, time or place, so the phone's copy no longer matches the page. Finished when a refused edit puts the phone's copy back, or offers to, with a test.
-4. **A publish can put an old time or place back** · Claude. A publish reads the graph, and a time or place that was just edited reaches the graph seconds later, or only through `just replay` when the graph was paused. Re-publish pressed right after such an edit can write the old place over the new one, and an ended trip is not rebuilt again. Finished when a publish applies the edits in the ledger (`REV#` rows) to what it reads, with a test.
-5. **An edit or delete while the graph is paused** · Claude. AuraDB pauses after 3 days without use. A photo or note deleted meanwhile stays on its page until `just replay`. After an edit of a deleted event's time or place, its page and MCP can also show a stay around it, or leave out one that remains, until the graph has the delete. Finished when the page follows the ledger while the graph is paused, and the API stores an event's capture time with its delete, with tests.
-6. **A question holds the page while its request runs** · Claude. After Publish now, Unpublish or Delete, the website's dialog waits for the API, for up to 35 seconds on a weak connection. Cancel is off meanwhile, and the page behind does not scroll. Finished when the dialog can be closed during the request and the page then reports the outcome, with a test.
-7. **Small faults of owner mode** · Claude. Finished when each is fixed, with a test:
-   - the gear's Re-publish asks nothing on a page that was loaded before the trip was hidden elsewhere, so one tap publishes it again;
-   - after Delete trip… in the gear, the page behind it still offers to edit the trip's cards, and a change that was waiting ends in the advice to Re-publish;
-   - Enter held down on a confirm button counts again with each repeat, so a press that came too early still confirms;
-   - when the API answers that a trip was deleted while a question is open, closing the question loses the focus;
-   - the line that counts the changes the homepage lacks stays when a newer edit from the phone replaced the change;
-   - after a delete, a stray that starts with a long link makes the homepage wider than a phone.
+1. **The phone does not learn of edits made on the website** · Claude. The Outbox keeps the text, time and place the phone sent, and the website can now change all three. A later edit on the phone starts from the phone's copy, and its text wins, because revisions are ordered by the editing device's clock. Finished when the phone shows the text, time and place the server has, and an edit on the phone starts from them.
+2. **A refused edit stays on the phone** · Claude. When the server refuses an `event_edit`, the app shows its reason under "Edits and deletions" and keeps the new text, time or place, so the phone's copy no longer matches the page. Finished when a refused edit puts the phone's copy back, or offers to, with a test.
+3. **A publish can put an old time or place back** · Claude. A publish reads the graph, and a time or place that was just edited reaches the graph seconds later, or only through `just replay` when the graph was paused. Re-publish pressed right after such an edit can write the old place over the new one, and an ended trip is not rebuilt again. Finished when a publish applies the edits in the ledger (`REV#` rows) to what it reads, with a test.
+4. **An edit or delete while the graph is paused** · Claude. AuraDB pauses after 3 days without use. A photo or note deleted meanwhile stays on its page until `just replay`. After an edit of a deleted event's time or place, its page and MCP can also show a stay around it, or leave out one that remains, until the graph has the delete. Finished when the page follows the ledger while the graph is paused, and the API stores an event's capture time with its delete, with tests.
+5. **Small faults of owner mode** · Claude. Finished when each is fixed, with a test:
+   - when a live page takes away the card or the row whose button has the keyboard focus, the next Tab starts at the top of the page;
+   - an insert whose answer was lost keeps saying that it couldn't reach the API after the page shows the note;
+   - a failed insert keeps its status line until a reload or a sign-out once the event before its gap has left the page;
+   - after Re-publish in the gear, the page of an ended trip does not load `data.json` again, so "does not show 1 change yet" stays until a reload;
+   - in the homepage's list, a Re-publish that is refused because the trip was deleted leaves the trip's row until the next answer, up to half a minute later;
+   - in that list on a screen 320 px wide, a trip's name has about 50 px;
+   - a picture that arrives late in a stray's popup moves the map back after the reader has dragged it;
+   - `data.json` names the question of a bot reply (`replyTo`) also when the page does not list that question.
 
 ## Upkeep
 
@@ -146,6 +146,11 @@ Open work in priority order: sections first, then items within each section. Eac
 
 ## Done recently
 
+- 2026-12-23 · Re-publish in the gear asks first when the trip was hidden on another device or in another tab. Before, one tap made it public again
+- 2026-12-23 · Every question and edit form of the website can be closed while its request runs. The page works meanwhile, and says what is running and how it went
+- 2026-12-23 · On the homepage the bot's reply leaves with its deleted question, and the question before the delete says so
+- 2026-12-23 · After a trip is deleted in the gear, its page stays to read without the owner's buttons. A held Enter key no longer confirms a question, and a long link or name no longer makes a page wider than a phone
+- 2026-12-23 · The website no longer counts a change as missing once a newer edit from the phone has replaced it
 - 2026-12-23 · On a phone the whole popup of a stray capture shows on the homepage's map, with Edit and Delete in view and the basemap menu clear of it, and a tap in the list brings the map onto the screen
 - 2026-12-23 · In the website's edit dialog on an iPhone the Time field keeps to its column, the map credit starts folded, "Use two fingers" no longer covers a correct gesture, and the arrows above the keyboard stay in the dialog
 - 2026-12-23 · The arrow keys move through a trip page's events as soon as the page shows
