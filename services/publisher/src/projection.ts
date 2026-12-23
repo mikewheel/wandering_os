@@ -73,7 +73,15 @@ export function project(rows: readonly TripRow[]): Projection {
   return { track, trackMeters, events, others }
 }
 
-/** The rows a snapshot was built from. An event with coordinates of its own is on the route. */
+/** The coordinates that an event of a snapshot has of its own. */
+const ownPlaceOf = ({ lat, lon, anchorId }: SnapshotEvent): Place | null =>
+  anchorId == null && lat !== null && lon !== null ? { lat, lon } : null
+
+/**
+ * The rows a snapshot was built from. A content event gives its own place: the
+ * graph source reads the route before the events, so the route lacks an event
+ * that was stored in between.
+ */
 export function rowsOf(snapshot: TripSnapshot): TripRow[] {
   const rows = new Map<string, TripRow>()
   for (const { lat, lon, ...event } of snapshot.track) {
@@ -81,8 +89,7 @@ export function rowsOf(snapshot: TripSnapshot): TripRow[] {
   }
   for (const shown of snapshot.events) {
     const { id, type, seq } = shown
-    const place = rows.get(id)?.place ?? null
-    rows.set(id, { id, type, t: Date.parse(shown.t), seq, place, shown })
+    rows.set(id, { id, type, t: Date.parse(shown.t), seq, place: ownPlaceOf(shown), shown })
   }
   for (const event of snapshot.others) rows.set(event.id, { ...event, place: null })
   return [...rows.values()]

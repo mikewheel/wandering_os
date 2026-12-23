@@ -170,6 +170,22 @@ describe('edits and deletes on a published trip', () => {
     })
   })
 
+  it('leaves a photo at its own place when it was stored between the reads of the route and the events', async () => {
+    const writer = memoryWebWriter()
+    const revisions = createMemoryRevisionStore()
+    const photo = makeEnvelope({
+      eventId: eid(9), type: 'photo', tripId: TRIP, createdAt: at(250), meta: { lat: 44.5, lon: -68.4 },
+    })
+    const stored = buildSnapshotFromEnvelopes(TRIP, [...seed(), photo])
+    const read = { ...stored, track: stored.track.filter((fix) => fix.id !== eid(9)) }
+    await revisions.record(move(eid(3), { newCreatedAt: at(90) }))
+    await publishTrip(TRIP, portsFor(writer, read, revisions))
+
+    const shown = pageOf(writer).events.find((event) => event.id === eid(9))!
+    expect(shown.coords).toEqual([-68.4, 44.5])
+    expect(shown).not.toHaveProperty('coordsFrom')
+  })
+
   it('applies text edits, the trip name and the summary', async () => {
     const writer = memoryWebWriter()
     const revisions = createMemoryRevisionStore()
