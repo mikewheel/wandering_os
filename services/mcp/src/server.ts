@@ -117,14 +117,27 @@ const ROUTE_CYPHER = `MATCH (:Trip {tripId:$tripId})-[:INCLUDES]->(g:Geo)
    WITH g ORDER BY g.t, g.seq
    RETURN g.lat AS lat, g.lon AS lon`
 
-/** Timeline cursor: `${t}|${seq}` — opaque to clients. */
-const parseCursor = (cursor: string | undefined): { t: number; seq: string } | null => {
-  if (cursor === undefined) return { t: -1, seq: '' }
-  const split = cursor.indexOf('|')
-  if (split < 1) return null
-  const t = Number(cursor.slice(0, split))
-  if (!Number.isFinite(t)) return null
-  return { t, seq: cursor.slice(split + 1) }
+/**
+ * Stands in for the `seq` of an event without one, such as a stay. It sorts
+ * after every ULID, as null does in Cypher.
+ */
+const NO_SEQ = '~'
+
+/**
+ * The sort keys of a timeline, for the event in `e`. Only the id is unique:
+ * events share times, and several of one time can lack a `seq`.
+ */
+const TIMELINE_ORDER = `e.t, coalesce(e.seq, '${NO_SEQ}'), e.eventId`
+
+/** Timeline cursor, opaque to clients: the sort keys of a page's last event. */
+const cursorOf = ({ t, seq, eventId }: Row): string =>
+  `${t as number}|${(seq as string) || NO_SEQ}|${eventId as string}`
+
+/** The parameters that start a page after a cursor, or null when the cursor is not one of `cursorOf`. */
+const pageAfter = (cursor: string | undefined) => {
+  if (cursor === undefined) return { afterT: null, afterSeq: null, afterId: null }
+  const [, t, afterSeq, afterId] = /^(-?\d+)\|([^|]+)\|([^|]+)$/.exec(cursor) ?? []
+  return t === undefined ? null : { afterT: Number(t), afterSeq, afterId }
 }
 
 /**
@@ -381,36 +394,43 @@ export function createWosMcpServer(deps: WosMcpDeps): McpServer {
     guardTool(
       'get_timeline',
       async ({ tripId, types, cursor, limit }: { tripId: string; types?: string[]; cursor?: string; limit: number }) => {
-        const after = parseCursor(cursor)
-        if (!after) return fail('invalid cursor — pass the nextCursor value from the previous page')
+        const after = pageAfter(cursor)
+        if (!after) {
+          return fail(
+            'invalid cursor — pass the nextCursor value from the previous page, or leave it out to ' +
+              'start from the first event',
+          )
+        }
         // Hidden = the same empty page an unknown tripId produces (no leak).
         const rows = (await isHidden(tripId))
           ? []
           : await read(
               // NOT e:Synthetic — post-deploy smoke nodes never surface on a
               // friend-facing timeline (openCypher common subset). An event
-              // borrows no place from a deleted fix.
+              // borrows no place from a deleted fix, and graph writes that
+              // overlapped can have left it more than one anchor.
               `MATCH (:Trip {tripId:$tripId})-[:INCLUDES]->(e:Event)
                WHERE ($types IS NULL OR e.type IN $types)
                  AND NOT e:Synthetic AND NOT e.eventId IN $gone
-                 AND (e.t > $afterT OR (e.t = $afterT AND coalesce(e.seq, '') > $afterSeq))
-               WITH e ORDER BY e.t, e.seq LIMIT ${limit}
-               OPTIONAL MATCH (e)-[:AT]->(g:Geo) WHERE NOT g.eventId IN $gone
-               WITH e, g ORDER BY e.t, e.seq
+               WITH e, coalesce(e.seq, '${NO_SEQ}') AS seq
+               WHERE $afterT IS NULL OR e.t > $afterT OR (e.t = $afterT
+                 AND (seq > $afterSeq OR (seq = $afterSeq AND e.eventId > $afterId)))
+               WITH e ORDER BY ${TIMELINE_ORDER} LIMIT ${limit}
+               OPTIONAL MATCH (e)-[at:AT]->(g:Geo) WHERE NOT g.eventId IN $gone
+               WITH e, g, at.dtSec AS dtSec ORDER BY dtSec
+               WITH e, head(collect(g)) AS g ORDER BY ${TIMELINE_ORDER}
                RETURN e.eventId AS eventId, e.type AS type, e.createdAt AS createdAt,
                       e.text AS text, coalesce(e.lat, g.lat) AS lat, coalesce(e.lon, g.lon) AS lon,
                       e.t AS t, coalesce(e.seq, '') AS seq`,
               {
                 tripId,
                 types: types ?? null,
-                afterT: after.t,
-                afterSeq: after.seq,
+                ...after,
                 gone: await goneIds(),
               },
             )
         const last = rows[rows.length - 1]
-        const nextCursor =
-          rows.length === limit && last ? `${last.t as number}|${last.seq as string}` : null
+        const nextCursor = rows.length === limit && last ? cursorOf(last) : null
         return ok({ events: await scrubbed(rows), nextCursor })
       },
     ),

@@ -306,6 +306,83 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('MCP tools against a se
     expect(page2.events[0]).toMatchObject({ lat: null, lon: null })
   })
 
+  describe('a timeline whose events share times', () => {
+    const PAGED = `test-mcp-paged-${randomUUID()}`
+    const spot = { lat: 40.75, lon: -73.99 }
+    const nextSpot = { lat: 40.76, lon: -73.98 }
+    const noSeq = { seq: undefined } // as Flink sends its stays
+    /** In timeline order: by time, then by seq with the events that have none last, then by id. */
+    const kinds: Partial<Envelope>[] = [
+      { type: 'photo', createdAt: '1969-07-20T20:17:40.000Z', text: 'a scan' },
+      { type: 'trip_start', createdAt: at(0), text: 'Paged' },
+      { type: 'location', createdAt: at(60), meta: spot },
+      { type: 'note', createdAt: at(60), text: 'same time as the fix' },
+      { type: 'note', createdAt: at(60), ...noSeq },
+      { type: 'stay', createdAt: at(60), meta: { ...spot, durationMin: 20 }, ...noSeq },
+      { type: 'stay', createdAt: at(60), meta: { ...spot, durationMin: 25 }, ...noSeq },
+      { type: 'stay', createdAt: at(1200), meta: { ...spot, durationMin: 30 }, ...noSeq },
+      { type: 'location', createdAt: at(1260), meta: nextSpot },
+      { type: 'stay', createdAt: at(1260), meta: { ...nextSpot, durationMin: 35 }, ...noSeq },
+      { type: 'note', createdAt: at(1300), text: 'the last one' },
+    ]
+    const ordered = kinds.map((kind, i) => makeEnvelope({ eventId: eid(9270 + i), tripId: PAGED, ...kind }))
+    const ids = ordered.map((event) => event.eventId)
+
+    type Page = { events: { eventId: string }[]; nextCursor: string | null }
+    let friend: Awaited<ReturnType<typeof connectAs>>
+    const pageOf = async (args: Record<string, unknown>): Promise<Page> =>
+      (await call('get_timeline', { tripId: PAGED, ...args }, friend.client)) as Page
+
+    beforeAll(async () => {
+      const ports = harness.makePorts()
+      // The latest arrives first, so the graph holds the events in another order.
+      for (const envelope of [...ordered].reverse()) expect(await writeEnvelope(envelope, ports)).toBe('graphed')
+      // Graph writes that overlap can leave an event a second anchor.
+      await harness.graph.transaction((run) =>
+        run(
+          `MATCH (e:Event {eventId:$note}), (g:Event {eventId:$fix})
+           CREATE (e)-[:AT {dtSec: 1240.0}]->(g)`,
+          { note: ids.at(-1), fix: ids[2] },
+        ),
+      )
+      friend = await connectAs('friend', ledgerOf([[PAGED, null]]))
+    })
+
+    afterAll(async () => {
+      await friend?.close()
+      if (harness) await deleteTrip(PAGED)
+    })
+
+    it('comes whole from pages of any size, each event once', async () => {
+      const whole = await pageOf({ limit: 200 })
+      expect(whole.events.map((event) => event.eventId)).toEqual(ids)
+      expect(whole.events.at(-1)).toMatchObject(nextSpot) // from its nearer anchor
+      expect(whole.nextCursor).toBeNull()
+
+      for (let limit = 1; limit <= ids.length + 1; limit += 1) {
+        const pages: Page[] = []
+        do {
+          const cursor = pages.at(-1)?.nextCursor
+          pages.push(await pageOf({ limit, ...(cursor ? { cursor } : {}) }))
+        } while (pages.at(-1)!.nextCursor !== null)
+        expect(pages.flatMap((page) => page.events), `pages of ${limit}`).toEqual(whole.events)
+        for (const page of pages.slice(0, -1)) expect(page.events).toHaveLength(limit)
+      }
+    })
+
+    it('takes no other cursor than one of its pages', async () => {
+      const { t, seq } = (await pageOf({ limit: 3 })).events.at(-1) as unknown as { t: number; seq: string }
+      // the first is the form that cursors had without the id
+      for (const cursor of [`${t}|${seq}`, `|${seq}|${ids[2]}`, 'yesterday', '']) {
+        const answer = await callRaw('get_timeline', { tripId: PAGED, cursor }, friend.client)
+        expect(answer).toMatchObject({
+          isError: true,
+          content: [{ text: expect.stringContaining('leave it out to start from the first event') as string }],
+        })
+      }
+    })
+  })
+
   it('get_timeline shows a moved event at its new time and place, and no place inside a zone', async () => {
     const trip = `test-mcp-moved-${randomUUID()}`
     const outside = { lat: 40.751, lon: -73.991 }

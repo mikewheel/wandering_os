@@ -55,7 +55,7 @@ Defined in [src/server.ts](src/server.ts). Each returns JSON.
 | `list_trips` | | Name, dates, event count and distance of each trip, and whether it is live | "Is a trip happening now?" |
 | `get_trip` | `tripId` | Distance, event counts by label, totals per day | "How many photos are in this trip?" |
 | `get_route` | `tripId`, `maxPoints` (2–10,000, default 500) | The track as a GeoJSON `LineString` | "Draw the route." |
-| `get_timeline` | `tripId`, `types?`, `cursor?`, `limit` (1–200, default 50) | Events in capture order, in pages | "What did he capture on the morning of the 4th?" |
+| `get_timeline` | `tripId`, `types?`, `cursor?`, `limit` (1–200, default 50) | Events in capture order, in pages. Following `nextCursor` gives each event once | "What did he capture on the morning of the 4th?" |
 | `get_stays` | `tripId` | Detected stops, longest first | "Where did he stop the longest?" |
 | `get_event` | `eventId` | One event, including a voice note's transcript, with a 15-minute link to its file | "Show me that photo." |
 | `where_at` | `iso_time` | Nearest visible position, and the five nearest events | "Where was he at 6 pm on Friday?" |
@@ -213,7 +213,7 @@ The suites named `*.int.test.ts` use containers. `ledgerScan` needs Docker for D
 
 | Suite | Checks |
 |---|---|
-| [tools.int](test/tools.int.test.ts) | The answers of every tool. No tool returns a bot reply once its question is deleted, including a reply the graph-writer stored before its question |
+| [tools.int](test/tools.int.test.ts) | The answers of every tool. A timeline read in pages of any size holds each event once. No tool returns a bot reply once its question is deleted, including a reply the graph-writer stored before its question |
 | [journey-july4.int](test/journey-july4.int.test.ts) | Events sent through the real API and graph-writer code, then queried with an MCP client |
 | [server-deleted-events.int](test/server-deleted-events.int.test.ts) | With a delete in the ledger only, every tool on every tier answers as it does once the graph-writer has applied the delete |
 | [server-deleted-events](test/server-deleted-events.test.ts) | A call fails when the deleted events cannot be looked up, and costs no extra query when there are none. `query_graph` drops the rows of a deleted event that leaves the graph during the call |
