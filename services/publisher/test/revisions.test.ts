@@ -564,7 +564,7 @@ describe('edits and deletes on the atlas', () => {
     const revisions = createMemoryRevisionStore()
     const ports = {
       ...portsFor(writer, staleSnapshot(), revisions),
-      strays: { loadStrays: async () => strayEventsFromEnvelopes(strays) },
+      strays: { loadStrays: async () => ({ strays: strayEventsFromEnvelopes(strays) }) },
     }
     await publishAtlasStrays(ports)
     expect(writer.files.has(`atlas/assets/${eid(22)}.jpg`)).toBe(true)
@@ -587,7 +587,7 @@ describe('edits and deletes on the atlas', () => {
     )
     await publishAtlasStrays({
       ...portsFor(writer, staleSnapshot(), revisions),
-      strays: { loadStrays: async () => strayEventsFromEnvelopes(strays) },
+      strays: { loadStrays: async () => ({ strays: strayEventsFromEnvelopes(strays) }) },
     })
     const atlas = atlasSchema.parse(writer.files.get('atlas/data.json'))
     expect(atlas.strays.map((stray) => [stray.eventId, stray.t, stray.coords])).toEqual([
@@ -610,7 +610,7 @@ describe('edits and deletes on the atlas', () => {
       strays: {
         loadStrays: async () => {
           loads += 1
-          return rows
+          return { strays: rows }
         },
       },
       assets: {
@@ -653,7 +653,7 @@ describe('edits and deletes on the atlas', () => {
       const revisions = createMemoryRevisionStore()
       const ports = {
         ...portsFor(writer, staleSnapshot(), revisions),
-        strays: { loadStrays: async () => strayEventsFromEnvelopes([...strays, ...asking]) },
+        strays: { loadStrays: async () => ({ strays: strayEventsFromEnvelopes([...strays, ...asking]) }) },
       }
       await publishAtlasStrays(ports)
       expect(atlasIds(writer)).toEqual([eid(21), eid(22), eid(23), eid(24)])

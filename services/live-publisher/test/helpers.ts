@@ -221,9 +221,9 @@ export function fakeWorld(options: {
       loadStrays: async () => {
         loads.strays += 1
         if (broken.strays) throw new Error('no source could load the strays')
-        const rows = strayEventsFromEnvelopes(store)
+        const strays = strayEventsFromEnvelopes(store)
         await interrupt()
-        return rows
+        return { strays }
       },
     },
     markers,

@@ -58,6 +58,7 @@ export {
   stayOf,
   strayEventsFromEnvelopes,
   type ArchiveReader,
+  type LoadedStrays,
   type SnapshotEvent,
   type SnapshotStay,
   type StrayEvent,

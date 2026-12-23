@@ -82,6 +82,11 @@ export interface TripSnapshot {
    */
   staysIncomplete?: boolean
   /**
+   * Set by `createFallbackTripSource` when the primary source did not answer.
+   * The snapshot can then lack events that the primary has.
+   */
+  fromFallback?: boolean
+  /**
    * Capture times, in epoch ms, of deleted events with coordinates that the
    * source has already left out of `track`. The archive source fills it.
    */
@@ -430,8 +435,14 @@ export interface StrayEvent {
   replyTo?: string
 }
 
+export interface LoadedStrays {
+  strays: StrayEvent[]
+  /** As in `TripSnapshot`, set by `createFallbackStraySource`. */
+  fromFallback?: boolean
+}
+
 export interface StraySource {
-  loadStrays(): Promise<StrayEvent[]>
+  loadStrays(): Promise<LoadedStrays>
 }
 
 /**
@@ -484,7 +495,7 @@ export function createGraphStraySource(graph: GraphClient): StraySource {
                 coalesce(question, e.replyTo) AS replyTo`,
         { types: [...PUBLISHED_EVENT_TYPES] },
       )
-      return rows.map((row) => {
+      const strays = rows.map((row) => {
         const replyTo = str(row.replyTo)
         return {
           id: row.id as string,
@@ -498,6 +509,7 @@ export function createGraphStraySource(graph: GraphClient): StraySource {
           ...(replyTo === null ? {} : { replyTo }),
         }
       })
+      return { strays }
     },
   }
 }
@@ -506,12 +518,15 @@ export function createGraphStraySource(graph: GraphClient): StraySource {
 export function createArchiveStraySource(reader: ArchiveReader): StraySource {
   return {
     async loadStrays() {
-      return strayEventsFromEnvelopes(await readArchive(reader))
+      return { strays: strayEventsFromEnvelopes(await readArchive(reader)) }
     },
   }
 }
 
-/** Graph first; any graph failure falls back to the archive (PRD §16.7 #5). */
+/**
+ * Graph first; any graph failure falls back to the archive (PRD §16.7 #5), and
+ * the result then has `fromFallback`.
+ */
 export function createFallbackStraySource(
   primary: StraySource,
   fallback: StraySource,
@@ -523,7 +538,7 @@ export function createFallbackStraySource(
         return await primary.loadStrays()
       } catch (err) {
         log?.warn('primary stray source failed — falling back to the S3 archive', { err })
-        return fallback.loadStrays()
+        return { ...(await fallback.loadStrays()), fromFallback: true }
       }
     },
   }
@@ -586,7 +601,12 @@ export function createFallbackTripLister(
   }
 }
 
-/** Graph first; any graph failure falls back to the archive (PRD §16.7 #5). */
+/**
+ * Graph first; any graph failure falls back to the archive (PRD §16.7 #5). The
+ * snapshot then has `fromFallback`, unless the graph answered that it has no
+ * such trip. The archive is not behind such a graph, which is new or was
+ * paused while the trip was captured.
+ */
 export function createFallbackTripSource(
   primary: TripSource,
   fallback: TripSource,
@@ -601,7 +621,8 @@ export function createFallbackTripSource(
           tripId,
           err,
         })
-        return fallback.load(tripId)
+        const snapshot = await fallback.load(tripId)
+        return err instanceof TripNotFoundError ? snapshot : { ...snapshot, fromFallback: true }
       }
     },
   }

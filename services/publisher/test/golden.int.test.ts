@@ -372,7 +372,7 @@ describe.skipIf(!dockerUp && !external)('publisher golden vs a seeded graph (PRD
     ]
     for (const envelope of seed) expect(await writeEnvelope(envelope, ports)).toBe('graphed')
 
-    const strays = await createGraphStraySource(h.graph).loadStrays()
+    const { strays } = await createGraphStraySource(h.graph).loadStrays()
     expect(
       strays.filter((row) => row.type === 'bot_reply' && [eid(102), eid(104)].includes(row.id)),
     ).toMatchObject([
@@ -420,7 +420,7 @@ describe.skipIf(!dockerUp && !external)('publisher golden vs a seeded graph (PRD
     expect(events.map((event) => event.id)).toEqual([eid(120), eid(122), eid(123)])
     expect(events[1]).toMatchObject({ ...fixes[0]!, anchorId: eid(121) })
     expect(events[2]).toMatchObject({ replyTo: eid(122) })
-    const strays = await createGraphStraySource(h.graph).loadStrays()
+    const { strays } = await createGraphStraySource(h.graph).loadStrays()
     expect(strays.filter((row) => row.id === eid(126))).toMatchObject([{ replyTo: eid(125) }])
   })
 
@@ -498,7 +498,7 @@ describe.skipIf(!dockerUp && !external)('publisher golden vs a seeded graph (PRD
         const ledger = await ledgerOf(strays)
         const own = new Set(strays.events.map((env) => env.eventId))
         const { behind, after } = await readBehindAndAfter(strays, async () =>
-          (await source.loadStrays()).filter(({ id }) => own.has(id)),
+          (await source.loadStrays()).strays.filter(({ id }) => own.has(id)),
         )
         expect(reviseStrays(behind, ledger)).toEqual(after)
         expect(after).toEqual(strayEventsFromEnvelopes([...strays.events, ...strays.revisions]))

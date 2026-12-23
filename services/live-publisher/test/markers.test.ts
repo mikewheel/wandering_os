@@ -323,7 +323,7 @@ describe('live-publisher λ wiring (PRD §9.3)', () => {
       await vi.advanceTimersByTimeAsync(4_900)
       expect(loaded).not.toHaveBeenCalled()
       await vi.advanceTimersByTimeAsync(200)
-      expect(loaded.mock.calls).toEqual([[[]]])
+      expect(loaded.mock.calls).toEqual([[{ strays: [], fromFallback: true }]])
       expect(s3Mock.calls()).toHaveLength(1)
     } finally {
       vi.useRealTimers()

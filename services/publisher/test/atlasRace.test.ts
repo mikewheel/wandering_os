@@ -40,7 +40,7 @@ const strayRow = (n: number): StrayEvent => ({
 })
 
 const strayPorts = (writer: WebWriter): AtlasStrayPorts => ({
-  strays: { loadStrays: async () => [strayRow(1)] },
+  strays: { loadStrays: async () => ({ strays: [strayRow(1)] }) },
   loadZones: async () => [],
   assets: { publishPhoto: async () => null },
   writer,
@@ -164,7 +164,7 @@ describe('a rebuild of the atlas with another writer at work', () => {
         }),
       },
       withheldReason: async (tripId: string) => (hidden.has(tripId) ? ('hidden' as const) : null),
-      strays: { loadStrays: async () => [] },
+      strays: { loadStrays: async () => ({ strays: [] }) },
       trips: { listTripIds: async () => [FIRST, SECOND] },
     } satisfies AtlasRebuildPorts & PublishPorts
     /** The rebuild, with `rival` at work once it has loaded FIRST and turns to SECOND. */
