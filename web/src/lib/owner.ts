@@ -35,6 +35,12 @@ export function midpointIso(aIso: string, bIso: string): string {
   return new Date(Math.round((a + b) / 2)).toISOString()
 }
 
+/** Whether an event with the time `iso` goes between two neighbors, or shares the time of one. */
+export function goesBetween(iso: string, before: Neighbor, after: Neighbor): boolean {
+  const t = Date.parse(iso)
+  return Date.parse(before.t) <= t && t <= Date.parse(after.t)
+}
+
 export interface InsertDraft {
   tripId: string
   text: string

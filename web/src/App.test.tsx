@@ -32,7 +32,11 @@ vi.mock('./lib/maplibre', () => {
 })
 
 const archived = archivedFile as unknown as TripData
+const live = liveFile as unknown as TripData
 const OWNER_PAGE = '/?trip=fixtures/sf-archived&api=/mock-api'
+const LIVE_PAGE = '/?trip=fixtures/sf-live&api=/mock-api'
+/** How often a live page loads data.json and live.json again. */
+const POLL_MS = 30_000
 // Card 2 is a photo with a place of its own, and card 3 a note at one the
 // route lends it; card 7 is a photo whose caption asks the bot something, and
 // card 8 the reply; card 9 is a note at 11:03:41 trip time.
@@ -83,6 +87,14 @@ const site = {
   deletedTrip: null as string | null,
   /** The API answers the events it gets only once this resolves. The connection drops when it rejects. */
   heldEvent: null as Promise<void> | null,
+}
+
+/** Serves the live sample trip, which counts as live for 6 hours after its last event. */
+function serveLiveTrip() {
+  vi.setSystemTime(Date.parse('2026-07-02T16:45:41.886Z'))
+  site.folder = '/fixtures/sf-live'
+  site.published = live
+  site.live = liveInfoFile as LiveInfo
 }
 
 const json = (status: number, body: unknown) =>
@@ -667,16 +679,18 @@ describe('Viewer: a dialog closed while its request runs', () => {
     expect(document.activeElement).toBe(screen.getByTestId('event-card'))
   })
 
+  const backdated = () => screen.getByRole('textbox', { name: 'Backdated note' }) as HTMLTextAreaElement
+  /** Inserts a note after the card, and closes the dialog while the request runs. */
+  const insertAndLeave = async () => {
+    press('+ insert here (after this card)')
+    fireEvent.change(backdated(), { target: { value: 'The missing quarter hour.' } })
+    answerDialog('Insert')
+    await advance(0)
+    answerDialog('Close')
+    expect(dialogs()).toEqual([])
+  }
+
   it('inserts a note without leaving the card that the owner has moved to', async () => {
-    const note = () => screen.getByRole('textbox', { name: 'Backdated note' }) as HTMLTextAreaElement
-    const insertAndLeave = async () => {
-      press('+ insert here (after this card)')
-      fireEvent.change(note(), { target: { value: 'The missing quarter hour.' } })
-      answerDialog('Insert')
-      await advance(0)
-      answerDialog('Close')
-      expect(dialogs()).toEqual([])
-    }
     // Halfway between card 2 at 16:34:00 and card 3 at 16:39:03.
     const at = /the note at Jun 26 · \d+:36\s[AP]M/
     await openTrip(`${OWNER_PAGE}#e=${PHOTO.id}`)
@@ -687,7 +701,7 @@ describe('Viewer: a dialog closed while its request runs', () => {
     expect(ownerStatus()).toMatch(new RegExp(`^Insert of ${at.source}: couldn't reach the API`))
 
     press('+ insert here (after this card)')
-    expect(note().value).toBe('The missing quarter hour.')
+    expect(backdated().value).toBe('The missing quarter hour.')
     answer = holdEvent()
     answerDialog('Insert')
     await advance(0)
@@ -698,6 +712,33 @@ describe('Viewer: a dialog closed while its request runs', () => {
     expect(counterText()).toBe('Event 1 / 17')
     expect(ownerStatus()).toBe('Inserted. The public page updates within a few minutes.')
     expect(produced()[1]).toEqual(produced()[0])
+  })
+
+  it('leads back to a failed insert from the gap that has its time once an event beside it is gone', async () => {
+    await openTrip(`${OWNER_PAGE}#e=${PHOTO.id}`)
+    const answer = holdEvent()
+    await insertAndLeave()
+    await answer.drop()
+    site.heldEvent = null
+    await deleteCard('Delete photo')
+    expect(ownerStatus()).toMatch(/^Insert of the note at Jun 26 .+: couldn't reach the API.+\nDeleted\. /)
+
+    // The gap after the card is a later one, and the one before it now starts at card 1.
+    expect(cardText()).toContain(NOTE.text!)
+    press('+ insert here (after this card)')
+    expect(backdated().value).toBe('')
+    answerDialog('Cancel')
+    press('+ insert here (before this card)')
+    expect(backdated().value).toBe('The missing quarter hour.')
+    expect(within(dialogs()[0]!).getByRole('alert').textContent).toMatch(/^Insert: couldn't reach the API/)
+    answerDialog('Insert')
+    await advance(0)
+    expect(dialogs()).toEqual([])
+    expect(ownerStatus()).toBe('Inserted. The public page updates within a few minutes.')
+    expect(counterText()).toBe('Event 2 / 16')
+    expect(cardText()).toContain('The missing quarter hour.')
+    const [first, , retry] = produced()
+    expect(retry).toEqual(first)
   })
 
   it('leaves the dialog that the owner has open since, and says how each request went', async () => {
@@ -731,6 +772,22 @@ describe('Viewer: a dialog closed while its request runs', () => {
     site.heldEvent = null
     await deleteCard('Delete photo')
     expect(ownerStatus()).toBe('Deleted. The public page updates within a minute.')
+  })
+
+  describe('on a live trip', () => {
+    beforeEach(serveLiveTrip)
+
+    it('drops the failure of an insert when no gap on the page has its time', async () => {
+      await openTrip(`${LIVE_PAGE}#e=${live.events[0]!.id}`)
+      const answer = holdEvent()
+      await insertAndLeave()
+      await answer.drop()
+      await advance(POLL_MS)
+      expect(ownerStatus()).toMatch(/^Insert of the note at Jul 2 .+: couldn't reach the API/)
+      site.published = { ...live, events: live.events.slice(2) }
+      await advance(POLL_MS)
+      expect(ownerStatus()).toBe('')
+    })
   })
 
   it('says nothing more of a request once the owner has signed out', async () => {
@@ -1095,7 +1152,6 @@ describe('Viewer in a browser without WebGL 2', () => {
 })
 
 describe('Viewer on a live trip', () => {
-  const live = liveFile as unknown as TripData
   // The newest card, a photo, is the one a live page follows.
   const HEAD = live.events[live.events.length - 1]!
   const LATER: Ev = {
@@ -1109,23 +1165,16 @@ describe('Viewer on a live trip', () => {
   }
   const counter = () => screen.getByTestId('event-counter').textContent
 
-  beforeEach(() => {
-    // sf-live counts as live for 6 hours after its last event.
-    vi.setSystemTime(Date.parse('2026-07-02T16:45:41.886Z'))
-    site.folder = '/fixtures/sf-live'
-    site.published = live
-    site.live = liveInfoFile as LiveInfo
-  })
+  beforeEach(serveLiveTrip)
 
   describe('changes that the page has not shown for 3 minutes', () => {
-    const POLL_MS = 30_000
     const NOT_SHOWN = (changes: string) =>
       `The public page does not show ${changes} yet. Reload to check, or Re-publish from the gear menu.`
     const SAVED = 'Saved. The public page updates within a minute.'
 
     /** Opens the live page and saves a caption that data.json has not shown for 3 minutes. */
     async function leaveUnshown() {
-      await openTrip('/?trip=fixtures/sf-live&api=/mock-api')
+      await openTrip(LIVE_PAGE)
       await editCard('Edit caption', 'Caption', CAPTION)
       await advance(OVERLAY_TTL_MS)
       expect(cardText()).toContain(HEAD.text!)
@@ -1177,7 +1226,7 @@ describe('Viewer on a live trip', () => {
   })
 
   it('keeps the card an owner dialog is open for when a poll brings a newer event', async () => {
-    await openTrip('/?trip=fixtures/sf-live&api=/mock-api')
+    await openTrip(LIVE_PAGE)
     const count = live.events.length
     expect(counter()).toBe(`Event ${count} / ${count}`)
     expect(screen.getByTestId('live-pill').textContent).toContain('following')
@@ -1188,7 +1237,7 @@ describe('Viewer on a live trip', () => {
 
     // The next poll brings a newer event while the dialog is open.
     site.published = { ...live, events: [...live.events, LATER] }
-    await advance(30_000)
+    await advance(POLL_MS)
     expect(counter()).toBe(`Event ${count} / ${count + 1}`)
     expect(cardText()).toContain(HEAD.text!)
 

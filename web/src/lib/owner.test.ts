@@ -9,6 +9,7 @@ import {
   buildTripDeleteEnvelope,
   midpointIso,
   failureOf,
+  goesBetween,
   OwnerRequestError,
   postEvent,
   postInsert,
@@ -70,6 +71,27 @@ describe('midpointIso', () => {
 
   it('rejects garbage timestamps', () => {
     expect(() => midpointIso('nope', '2026-07-02T13:40:00.000Z')).toThrow(/unparseable/)
+  })
+})
+
+describe('goesBetween', () => {
+  const at = (time: string) => ({ t: `2026-07-02T${time}Z` })
+  const note = '2026-07-02T12:22:00.000Z'
+
+  it('finds a note in the gap that has its time, wider or narrower than the one it was written for', () => {
+    expect(goesBetween(note, at('11:04:00.000'), at('13:40:00.000'))).toBe(true)
+    expect(goesBetween(note, at('08:00:00.000'), at('13:40:00.000'))).toBe(true)
+    expect(goesBetween(note, at('12:21:59.999'), at('12:22:00.001'))).toBe(true)
+  })
+
+  it('leaves it out of the gaps before and after', () => {
+    expect(goesBetween(note, at('08:00:00.000'), at('11:04:00.000'))).toBe(false)
+    expect(goesBetween(note, at('13:40:00.000'), at('14:00:00.000'))).toBe(false)
+  })
+
+  it('counts a neighbor at the same time, as between two events of one moment', () => {
+    expect(goesBetween(note, at('12:22:00.000'), at('12:22:00.000'))).toBe(true)
+    expect(goesBetween(note, at('11:04:00.000'), at('12:22:00.000'))).toBe(true)
   })
 })
 

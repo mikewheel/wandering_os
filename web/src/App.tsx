@@ -18,7 +18,7 @@ import { formatDayTime } from './lib/format'
 import { mappedActiveIndex } from './lib/liveFeed'
 import type { MapPort } from './lib/mapPort'
 import { resolveTripAssets } from './lib/media'
-import { midpointIso } from './lib/owner'
+import { goesBetween, midpointIso } from './lib/owner'
 import {
   UP_TO_DATE_STATUS,
   acceptedStatus,
@@ -36,7 +36,7 @@ import {
 import { eventName } from './lib/ownerRules'
 import { tripIdFromPath } from './lib/republish'
 import { isEffectivelyLive, stalenessMessage } from './lib/staleness'
-import type { LiveInfo, TripData } from './types'
+import type { Ev, LiveInfo, TripData } from './types'
 
 const POLL_MS = 30_000
 /** How long "The public page is up to date." stays in the owner status line. */
@@ -75,9 +75,18 @@ function adoptQueryToken(): void {
   history.replaceState(null, '', url.toString())
 }
 
-/** The dialog of a card's button. A gap goes by the event before it. */
+type InsertAction = Extract<OwnerAction, { kind: 'insert' }>
+
+/** The time that a note inserted into a gap gets. */
+const noteTime = ({ before, after }: InsertAction): string => midpointIso(before.t, after.t)
+
+/** Whether an insert's note goes into the gap between two events, which can be others than it was written for. */
+const goesInto = (action: OwnerAction, before: Ev, after: Ev): boolean =>
+  action.kind === 'insert' && goesBetween(noteTime(action), before, after)
+
+/** The dialog of a card's button. An insert goes by the time of its note, since the events beside a gap change. */
 const dialogKey = (action: OwnerAction): string =>
-  `${action.kind} ${action.kind === 'insert' ? action.before.id : action.event.id}`
+  `${action.kind} ${action.kind === 'insert' ? noteTime(action) : action.event.id}`
 
 interface ViewerProps {
   initial: TripData
@@ -258,11 +267,15 @@ function Viewer({ initial, initialLive, config, initialStatus }: ViewerProps) {
   /**
    * Opens the dialog for a card's owner button. A live page stops following,
    * as it does when a recording plays, so a poll does not replace the card
-   * the dialog was opened from.
+   * the dialog was opened from. A gap shows the insert that was kept with a
+   * note that goes into it.
    */
   const openOwnerDialog = (action: OwnerAction) => {
     brush.hold()
-    dialogs.open(action)
+    const kept =
+      action.kind === 'insert' &&
+      dialogs.dialogs.find((dialog) => goesInto(dialog.action, action.before, action.after))
+    if (!kept || !dialogs.resume(kept.key)) dialogs.open(action)
   }
 
   /**
@@ -305,10 +318,15 @@ function Viewer({ initial, initialLive, config, initialStatus }: ViewerProps) {
   }
 
   const shownEvent = (id: string) => events.find((e) => e.id === id)
+  /** Whether a button on the page leads back to the dialog of an action. */
+  const isOffered = (action: OwnerAction): boolean =>
+    action.kind === 'insert'
+      ? events.some((after, i) => i > 0 && goesInto(action, events[i - 1]!, after))
+      : shownEvent(action.event.id) !== undefined
   const changeStatus = tripDeleted ? '' : ownerStatus || (unshownStatus(unshown) ?? '')
   const ownerLines = [
     tripStatus,
-    ...dialogs.linesOf((action) => action.kind === 'insert' || shownEvent(action.event.id) !== undefined),
+    ...dialogs.linesOf(isOffered),
     changeStatus,
   ]
 
@@ -321,7 +339,7 @@ function Viewer({ initial, initialLive, config, initialStatus }: ViewerProps) {
         <InsertComposer
           key={key}
           {...request}
-          {...dialogs.hostOf(dialog, `the note at ${formatDayTime(midpointIso(before.t, after.t))}`)}
+          {...dialogs.hostOf(dialog, `the note at ${formatDayTime(noteTime(action))}`)}
           tripId={view.trip.id}
           tzOffsetMin={view.trip.tzOffsetMin ?? null}
           before={before}
