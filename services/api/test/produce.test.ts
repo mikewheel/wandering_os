@@ -17,9 +17,17 @@ import {
   DeleteCommand,
 } from '@aws-sdk/lib-dynamodb'
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb'
-import { hashToken, isSeq, type Envelope, type TokenEntry } from '@wos/shared'
+import {
+  hashToken,
+  isSeq,
+  messageKeyFor,
+  type CanonicalType,
+  type Envelope,
+  type TokenEntry,
+} from '@wos/shared'
 import { createProduceHandler, type ProduceDeps } from '../src/produce.js'
 import { apiEvent, multipartBody, parseBody, readFixture } from './helpers.js'
+import { REQUEST_ID_HEADER, childLogger, createLogger, mintToken } from '@wos/shared'
 
 const s3Mock = mockClient(S3Client)
 const ddbMock = mockClient(DynamoDBDocumentClient)
@@ -984,6 +992,42 @@ describe('trip lifecycle side effects on the ledger', () => {
     expect(puts.some((p) => p.Item?.pk === 'ACTIVE' && p.Item?.tripId === 'trip-9')).toBe(true)
   })
 
+  const stateUpdate = () =>
+    ddbMock
+      .commandCalls(UpdateCommand)
+      .map((c) => c.args[0].input)
+      .find((input) => input.Key?.pk === 'TRIP#trip-9')
+
+  it('stores publishWhileLive false from trip_start before the event reaches Kafka', async () => {
+    const { deps } = makeDeps()
+    let storedBeforeSend = false
+    deps.sendEnvelopes = async () => {
+      storedBeforeSend = stateUpdate() !== undefined
+    }
+    const held = { ...tripStart, meta: { publishWhileLive: false } }
+    const body = multipartBody(boundary, [{ name: 'event', data: JSON.stringify(held) }])
+    expect((await createProduceHandler(deps)(post(body))).statusCode).toBe(202)
+    const update = stateUpdate()
+    expect(update?.UpdateExpression).toContain(
+      'publishWhileLive = if_not_exists(publishWhileLive, :off)',
+    )
+    expect(update?.ExpressionAttributeValues).toMatchObject({ ':off': false })
+    expect(storedBeforeSend).toBe(true)
+  })
+
+  it.each([{}, { publishWhileLive: true }])(
+    'leaves publishWhileLive unset for a trip_start with meta %o',
+    async (meta) => {
+      const { deps } = makeDeps()
+      const body = multipartBody(boundary, [
+        { name: 'event', data: JSON.stringify({ ...tripStart, meta }) },
+      ])
+      await createProduceHandler(deps)(post(body))
+      expect(stateUpdate()?.UpdateExpression).not.toContain('publishWhileLive')
+      expect(stateUpdate()?.ExpressionAttributeValues).not.toHaveProperty(':off')
+    },
+  )
+
   it('trip_end archives the trip and clears the ACTIVE pointer', async () => {
     ddbMock
       .on(GetCommand, { TableName: 'wos-ledger', Key: { pk: 'ACTIVE', sk: 'TRIP' } })
@@ -1001,6 +1045,363 @@ describe('trip lifecycle side effects on the ledger', () => {
     expect(
       ddbMock.commandCalls(DeleteCommand).some((c) => c.args[0].input.Key?.pk === 'ACTIVE'),
     ).toBe(true)
+  })
+})
+
+describe('event_edit with a new time or place', () => {
+  const TARGET = '0197d2a6-2222-4bbb-8ccc-ddddeeee0001'
+  const move = (meta: Envelope['meta'], over: Partial<Envelope> = {}): Envelope => ({
+    schema: 1,
+    eventId: '0197d2a6-2222-4bbb-8ccc-ddddeeee0002',
+    type: 'event_edit',
+    createdAt: '2026-07-02T08:59:00.000Z',
+    tzOffsetMin: null,
+    tripId: 'trip-5',
+    streamSessionId: null,
+    text: null,
+    meta: { targetEventId: TARGET, ...meta },
+    ...over,
+  })
+  const target = (type: CanonicalType) =>
+    ddbMock
+      .on(GetCommand, { TableName: 'wos-ledger', Key: { pk: `EV#${TARGET}`, sk: 'META' } })
+      .resolves({ Item: { type, tripId: 'trip-5' } })
+  const trip = (Item: Record<string, unknown>) =>
+    ddbMock
+      .on(GetCommand, { TableName: 'wos-ledger', Key: { pk: 'TRIP#trip-5', sk: 'STATE' } })
+      .resolves({ Item })
+  const send = async (envelope: Envelope) => {
+    const { deps, sent } = makeDeps()
+    const body = multipartBody(boundary, [{ name: 'event', data: JSON.stringify(envelope) }])
+    const result = await createProduceHandler(deps)(post(body))
+    return { status: result.statusCode, error: parseBody(result).error as string | undefined, sent }
+  }
+  const stored = () =>
+    ddbMock.commandCalls(PutCommand).filter((call) => call.args[0].input.Item?.sk === 'META')
+
+  it('accepts a new time and place for a photo inside its trip', async () => {
+    target('photo')
+    trip({ startedAt: '2026-07-01T08:00:00.000Z' })
+    const { status, sent } = await send(
+      move({ newCreatedAt: '2026-07-01T09:30:00-07:00', place: { lat: 37.8, lon: -122.4 } }),
+    )
+    expect(status).toBe(202)
+    expect(sent[0]![0]).toMatchObject({ type: 'event_edit', tripId: 'trip-5', text: null })
+    const trips = ddbMock
+      .commandCalls(GetCommand)
+      .map((call) => call.args[0].input)
+      .filter((input) => input.Key?.pk === 'TRIP#trip-5')
+    expect(trips).toEqual([expect.objectContaining({ ConsistentRead: true })])
+  })
+
+  it('accepts a move whose target has not arrived', async () => {
+    const { status, sent } = await send(
+      move({ newCreatedAt: '2026-06-01T00:00:00.000Z', place: null }),
+    )
+    expect(status).toBe(202)
+    expect(sent).toHaveLength(1)
+  })
+
+  it.each([
+    'trip_start',
+    'trip_end',
+    'trip_pause',
+    'trip_resume',
+    'trip_summary',
+    'location_stream',
+    'sensor_snapshot',
+    'bluetooth',
+    'llm_exchange',
+    'bot_reply',
+    'stay',
+  ] as const)('400s a move of a %s event and stores nothing', async (type) => {
+    target(type)
+    const moves: Envelope['meta'][] = [
+      { newCreatedAt: '2026-07-02T08:00:00.000Z' },
+      { place: { lat: 1, lon: 2 } },
+    ]
+    for (const meta of moves) {
+      const { status, error, sent } = await send(move(meta))
+      expect(status).toBe(400)
+      expect(error).toBe(`a ${type} event cannot be moved`)
+      expect(sent).toHaveLength(0)
+    }
+    expect(stored()).toHaveLength(0)
+  })
+
+  it('400s a place of null for a location event, and accepts a new place for it', async () => {
+    target('location')
+    const cleared = await send(move({ place: null }))
+    expect(cleared).toMatchObject({ status: 400, error: 'a location event needs a place' })
+    expect((await send(move({ place: { lat: 1, lon: 2 } }))).status).toBe(202)
+  })
+
+  it('lets a note lose its place', async () => {
+    target('note')
+    expect((await send(move({ place: null }))).status).toBe(202)
+  })
+
+  it('400s a time more than five minutes after receipt, also before the target arrives', async () => {
+    const late = await send(move({ newCreatedAt: '2026-07-02T09:05:00.001Z' }))
+    expect(late).toMatchObject({
+      status: 400,
+      error: 'meta.newCreatedAt is more than five minutes in the future',
+    })
+    expect((await send(move({ newCreatedAt: '2026-07-02T02:05:00-07:00' }))).status).toBe(202)
+  })
+
+  it("400s a time outside the trip, naming the trip's start or end", async () => {
+    target('note')
+    trip({ startedAt: '2026-06-28T09:00:00-07:00', endedAt: '2026-07-01T18:00:00.000Z' })
+    expect(await send(move({ newCreatedAt: '2026-06-28T15:59:59.999Z' }))).toMatchObject({
+      status: 400,
+      error: 'meta.newCreatedAt is before the trip, which started at 2026-06-28T16:00:00.000Z',
+    })
+    expect(await send(move({ newCreatedAt: '2026-07-01T18:00:00.001Z' }))).toMatchObject({
+      status: 400,
+      error: 'meta.newCreatedAt is after the trip, which ended at 2026-07-01T18:00:00.000Z',
+    })
+    for (const newCreatedAt of ['2026-06-28T16:00:00.000Z', '2026-07-01T18:00:00.000Z']) {
+      expect((await send(move({ newCreatedAt }))).status).toBe(202)
+    }
+    // a place alone is not checked against the trip's dates
+    expect((await send(move({ place: { lat: 1, lon: 2 } }))).status).toBe(202)
+  })
+
+  it('checks only the start of a trip that has not ended, and nothing without a trip row', async () => {
+    target('note')
+    trip({ startedAt: '2026-06-28T16:00:00.000Z' })
+    expect((await send(move({ newCreatedAt: '2026-07-02T09:00:00.000Z' }))).status).toBe(202)
+    ddbMock
+      .on(GetCommand, { TableName: 'wos-ledger', Key: { pk: 'TRIP#trip-5', sk: 'STATE' } })
+      .resolves({})
+    expect((await send(move({ newCreatedAt: '2020-01-01T00:00:00.000Z' }))).status).toBe(202)
+  })
+
+  it("records on the event's own row whether it came with coordinates", async () => {
+    const { deps } = makeDeps()
+    const handler = createProduceHandler(deps)
+    for (const fixture of ['legacy-location.json', 'legacy-note.json']) {
+      const body = multipartBody(boundary, [{ name: 'event', data: readFixture(fixture) }])
+      expect((await handler(post(body))).statusCode).toBe(202)
+    }
+    const rows = stored().map((call) => call.args[0].input.Item)
+    expect(rows.map((row) => [row?.type, row?.located])).toEqual([
+      ['location', true],
+      ['note', false],
+    ])
+  })
+
+  it('still refuses new text for a type whose text cannot change', async () => {
+    target('location_stream')
+    const result = await send(move({}, { text: 'hello' }))
+    expect(result).toMatchObject({ status: 400, error: 'a location_stream event cannot be edited' })
+  })
+})
+
+describe('trip_delete', () => {
+  const tripDelete: Envelope = {
+    schema: 1,
+    eventId: '0197d2a6-1111-4bbb-8ccc-ddddeeee0099',
+    type: 'trip_delete',
+    createdAt: '2026-07-09T10:00:00.000Z',
+    tzOffsetMin: null,
+    tripId: 'trip-9',
+    streamSessionId: null,
+    text: null,
+    meta: {},
+  }
+  const note: Envelope = {
+    ...tripDelete,
+    eventId: '0197d2a6-1111-4bbb-8ccc-ddddeeee0098',
+    type: 'note',
+    text: 'still capturing',
+  }
+  const single = (env: unknown) => multipartBody(boundary, [{ name: 'event', data: JSON.stringify(env) }])
+  const isTombstone = (input: { Key?: Record<string, unknown>; UpdateExpression?: string }) =>
+    input.Key?.pk === 'TRIP#trip-9' && (input.UpdateExpression ?? '').includes('deletedAt')
+  const tombstoneWrites = () =>
+    ddbMock.commandCalls(UpdateCommand).filter((c) => isTombstone(c.args[0].input))
+  const activeDeletes = () =>
+    ddbMock.commandCalls(DeleteCommand).filter((c) => c.args[0].input.Key?.pk === 'ACTIVE')
+
+  it('writes the tombstone with visibility hidden and clears the active trip before it reaches Kafka', async () => {
+    const { deps, sent } = makeDeps()
+    const atSend: { tombstones: number; activeDeletes: number }[] = []
+    deps.sendEnvelopes = vi.fn(async (envelopes: Envelope[]) => {
+      atSend.push({ tombstones: tombstoneWrites().length, activeDeletes: activeDeletes().length })
+      sent.push(envelopes)
+    })
+    const result = await createProduceHandler(deps)(post(single(tripDelete)))
+
+    expect(result.statusCode).toBe(202)
+    expect(parseBody(result)).toMatchObject({ eventId: tripDelete.eventId, duplicate: false })
+    expect(atSend).toEqual([{ tombstones: 1, activeDeletes: 1 }])
+    expect(tombstoneWrites()[0]!.args[0].input).toMatchObject({
+      UpdateExpression:
+        'SET tripId = :tripId, deletedAt = if_not_exists(deletedAt, :at), visibility = :hidden',
+      ExpressionAttributeValues: { ':at': '2026-07-09T10:00:00.000Z', ':hidden': 'hidden' },
+    })
+    // the pointer goes only when it names this trip
+    expect(activeDeletes()[0]!.args[0].input).toMatchObject({
+      Key: { pk: 'ACTIVE', sk: 'TRIP' },
+      ConditionExpression: 'tripId = :tripId',
+      ExpressionAttributeValues: { ':tripId': 'trip-9' },
+    })
+    // produced with the trip id as its key, on the trip's partition
+    expect(sent).toHaveLength(1)
+    expect(messageKeyFor(sent[0]![0]!)).toBe('trip-9')
+    expect(sent[0]![0]).toMatchObject({ type: 'trip_delete', tripId: 'trip-9', meta: {} })
+  })
+
+  it('leaves the active pointer of another trip in place', async () => {
+    ddbMock
+      .on(DeleteCommand, { Key: { pk: 'ACTIVE', sk: 'TRIP' } })
+      .rejects(Object.assign(new Error('The conditional request failed'), { name: 'ConditionalCheckFailedException' }))
+    const { deps, sent } = makeDeps()
+    const result = await createProduceHandler(deps)(post(single(tripDelete)))
+    expect(result.statusCode).toBe(202)
+    expect(sent).toHaveLength(1)
+  })
+
+  it('answers a repeated post as a duplicate and records the tombstone again, keeping its first time', async () => {
+    ddbMock
+      .on(PutCommand)
+      .rejects(Object.assign(new Error('The conditional request failed'), { name: 'ConditionalCheckFailedException' }))
+    ddbMock
+      .on(GetCommand, { Key: { pk: `EV#${tripDelete.eventId}`, sk: 'META' } })
+      .resolves({ Item: { status: 'produced', seq: '01J0000000000000000000000A' } })
+    const { deps, sent } = makeDeps()
+    const result = await createProduceHandler(deps)(post(single(tripDelete)))
+    expect(parseBody(result)).toMatchObject({ duplicate: true, seq: '01J0000000000000000000000A' })
+    expect(sent).toHaveLength(0)
+    expect(tombstoneWrites()).toHaveLength(1) // if_not_exists keeps the first deletedAt
+  })
+
+  it('accepts a trip_delete beside edits and deletes in a batch', async () => {
+    const edit: Envelope = {
+      ...note,
+      eventId: '0197d2a6-1111-4bbb-8ccc-ddddeeee0097',
+      type: 'event_edit',
+      text: 'fixed',
+      meta: { targetEventId: note.eventId },
+    }
+    const { deps, sent } = makeDeps()
+    const body = multipartBody(boundary, [{ name: 'events', data: JSON.stringify([edit, tripDelete]) }])
+    const result = await createProduceHandler(deps)(post(body))
+    expect(parseBody(result)).toEqual({ accepted: 2, duplicates: 0 })
+    expect(sent[0]!.map((env) => env.type)).toEqual(['event_edit', 'trip_delete'])
+    expect(tombstoneWrites()).toHaveLength(1)
+  })
+
+  it('accepts a trip the ledger has not seen', async () => {
+    const { deps, sent } = makeDeps()
+    const result = await createProduceHandler(deps)(post(single({ ...tripDelete, tripId: 'never-seen' })))
+    expect(result.statusCode).toBe(202)
+    expect(sent[0]![0]!.tripId).toBe('never-seen')
+  })
+
+  it('still accepts and produces an event that arrives for the trip afterwards', async () => {
+    ddbMock
+      .on(GetCommand, { Key: { pk: 'TRIP#trip-9', sk: 'STATE' } })
+      .resolves({ Item: { tripId: 'trip-9', deletedAt: '2026-07-09T10:00:00.000Z', visibility: 'hidden' } })
+    const { deps, sent } = makeDeps()
+    const result = await createProduceHandler(deps)(post(single(note)))
+    expect(result.statusCode).toBe(202)
+    expect(sent[0]![0]!.eventId).toBe(note.eventId)
+  })
+
+  describe('a late trip_start', () => {
+    const tripStart: Envelope = {
+      ...tripDelete,
+      eventId: '0197d2a6-1111-4bbb-8ccc-ddddeeee0001',
+      type: 'trip_start',
+      createdAt: '2026-07-04T16:00:00.000Z',
+      text: 'SF · Jul 2026',
+    }
+    const activePuts = () => ddbMock.commandCalls(PutCommand).filter((c) => c.args[0].input.Item?.pk === 'ACTIVE')
+
+    it('does not make a deleted trip active', async () => {
+      ddbMock
+        .on(UpdateCommand, { Key: { pk: 'TRIP#trip-9', sk: 'STATE' } })
+        .resolves({ Attributes: { tripId: 'trip-9', deletedAt: '2026-07-09T10:00:00.000Z' } })
+      const { deps, sent } = makeDeps()
+      const result = await createProduceHandler(deps)(post(single(tripStart)))
+      expect(result.statusCode).toBe(202)
+      expect(activePuts()).toHaveLength(0)
+      expect(sent).toHaveLength(1)
+    })
+
+    it('takes the pointer back when the trip was deleted between its two writes', async () => {
+      // the trip row had no tombstone when trip_start updated it, and has one right after
+      ddbMock.on(UpdateCommand, { Key: { pk: 'TRIP#trip-9', sk: 'STATE' } }).resolves({ Attributes: { tripId: 'trip-9' } })
+      ddbMock
+        .on(GetCommand, { Key: { pk: 'TRIP#trip-9', sk: 'STATE' } })
+        .resolves({ Item: { deletedAt: '2026-07-09T10:00:00.000Z' } })
+      const { deps } = makeDeps()
+      await createProduceHandler(deps)(post(single(tripStart)))
+      expect(activePuts()).toHaveLength(1)
+      expect(activeDeletes()[0]!.args[0].input).toMatchObject({
+        ConditionExpression: 'tripId = :tripId',
+        ExpressionAttributeValues: { ':tripId': 'trip-9' },
+      })
+    })
+
+    it('keeps the pointer of a trip that is not deleted', async () => {
+      const { deps } = makeDeps()
+      await createProduceHandler(deps)(post(single(tripStart)))
+      expect(activePuts()).toHaveLength(1)
+      expect(activeDeletes()).toHaveLength(0)
+    })
+
+    it('reads no tombstone when a newer trip holds the pointer', async () => {
+      ddbMock.on(PutCommand).callsFake((input) => {
+        if (input.Item?.pk === 'ACTIVE') {
+          throw Object.assign(new Error('The conditional request failed'), { name: 'ConditionalCheckFailedException' })
+        }
+        return {}
+      })
+      const { deps } = makeDeps()
+      expect((await createProduceHandler(deps)(post(single(tripStart)))).statusCode).toBe(202)
+      const stateReads = ddbMock.commandCalls(GetCommand).filter((c) => c.args[0].input.Key?.pk === 'TRIP#trip-9')
+      expect(stateReads).toHaveLength(0)
+      expect(activeDeletes()).toHaveLength(0)
+    })
+  })
+
+  it.each([
+    ['without a trip', { tripId: null }, /trip_delete needs tripId/],
+    ['with text', { text: 'gone' }, /trip_delete carries no text/],
+    ['with device details', { meta: { device: { model: 'iPhone' } } }, /trip_delete carries an empty meta/],
+  ])('400s a trip_delete %s and records nothing', async (_label, over, message) => {
+    const { deps, sent } = makeDeps()
+    const result = await createProduceHandler(deps)(post(single({ ...tripDelete, ...over })))
+    expect(result.statusCode).toBe(400)
+    expect(parseBody(result).error).toMatch(message)
+    expect(sent).toHaveLength(0)
+    expect(ddbMock.commandCalls(PutCommand)).toHaveLength(0)
+    expect(tombstoneWrites()).toHaveLength(0)
+  })
+
+  it('400s a trip_delete that carries a file, as a part or as an uploaded reference', async () => {
+    const { deps, sent } = makeDeps()
+    const handler = createProduceHandler(deps)
+    const withPart = multipartBody(boundary, [
+      { name: 'event', data: JSON.stringify(tripDelete) },
+      { name: 'attachment', data: Buffer.alloc(8, 1), filename: 'x.jpg', contentType: 'image/jpeg' },
+    ])
+    const withReference = single({
+      ...tripDelete,
+      attachment: { uploadKey: `uploads/${tripDelete.eventId}/attachment.jpg` },
+    })
+    for (const body of [withPart, withReference]) {
+      const result = await handler(post(body))
+      expect(result.statusCode).toBe(400)
+      expect(parseBody(result).error).toBe('trip_delete carries no attachment')
+    }
+    expect(sent).toHaveLength(0)
+    expect(s3Mock.commandCalls(PutObjectCommand)).toHaveLength(0)
+    expect(tombstoneWrites()).toHaveLength(0)
   })
 })
 
@@ -1054,5 +1455,435 @@ describe('malformed requests → actionable 4xx (rendered verbatim in the app)',
     const result = await handler(post(body))
     expect(result.statusCode).toBe(400)
     expect(typeof parseBody(result).error).toBe('string')
+  })
+})
+
+describe('log lines and the request id (docs/OBSERVABILITY.md)', () => {
+  const REQUEST_ID = 'Ix2rChLRIAMEZIw='
+  const IP = '203.0.113.77'
+  const AGENT = 'BasicEventProducer/42 CFNetwork/3826 Darwin/25.0.0'
+  type Line = Record<string, unknown>
+
+  const capture = (sink?: () => void) => {
+    const lines: Line[] = []
+    const log = createLogger('produce', (line) => {
+      sink?.()
+      lines.push(JSON.parse(line) as Line)
+    })
+    return { lines, log }
+  }
+
+  /** A request as API Gateway delivers it: a request id, the caller's address and user agent. */
+  const traced = (body: Buffer, token: string = OWNER, requestId: string | null = REQUEST_ID) => {
+    const event = post(body, token)
+    event.headers = { ...event.headers, 'user-agent': AGENT, 'x-forwarded-for': IP }
+    event.requestContext = {
+      ...event.requestContext,
+      requestId: (requestId ?? undefined) as string,
+      http: { ...event.requestContext.http, sourceIp: IP, userAgent: AGENT },
+    }
+    return event
+  }
+
+  const item = (n: number, over: Partial<Envelope> = {}): Envelope => ({
+    schema: 1,
+    eventId: `0197d2a6-bbbb-4bbb-8ccc-00000000000${n}`,
+    type: 'location',
+    createdAt: `2026-07-04T16:00:0${n}.000Z`,
+    tzOffsetMin: -420,
+    tripId: 'trip-7',
+    streamSessionId: null,
+    text: null,
+    meta: { lat: 37.78392406041985, lon: -122.40103469417318, device: { idfv: 'D1A2B3C4-E5F6' } },
+    ...over,
+  })
+  const single = (envelope: unknown) =>
+    multipartBody(boundary, [{ name: 'event', data: JSON.stringify(envelope) }])
+  const batch = (envelopes: unknown[]) =>
+    multipartBody(boundary, [{ name: 'events', data: JSON.stringify(envelopes) }])
+
+  const SECRET_KEYS =
+    /^(authorization|token|bearer|headers|body|text|meta|metadata|device|idfv|sourceip|ip|useragent|lat|lon|latitude|longitude|alt|altitude)$/i
+  /** Every text value under metadata.device in the v0.1.0 fixtures sent below: model, OS, app version, … */
+  const DEVICE_VALUES = ['legacy-note.json', 'legacy-location.json', 'legacy-photo.json'].flatMap(
+    (name) => {
+      const fixture = JSON.parse(readFixture(name)) as { metadata: { device: object } }
+      return Object.values(fixture.metadata.device).filter((v): v is string => typeof v === 'string')
+    },
+  )
+  const SECRET_VALUES = [
+    ...[OWNER, FRIEND, 'bearer', IP, AGENT, 'D1A2B3C4-E5F6', 'Moscone', '37.78', '-122.40'],
+    ...DEVICE_VALUES,
+  ]
+  /**
+   * The logger's timestamp on every line. Its digits can spell a secret value:
+   * 14:30:26.540 holds the fixtures' OS version, 26.5.
+   */
+  const STAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/
+
+  /** Every way a line can carry something the logs must not hold. */
+  const leaks = (value: unknown, path = ''): string[] => {
+    if (typeof value === 'number') {
+      return Number.isInteger(value) ? [] : [`${path}: fractional number, coordinate-shaped`]
+    }
+    if (typeof value === 'string') {
+      if (path === 'time' && STAMP.test(value)) return []
+      const found = SECRET_VALUES.filter((secret) => value.toLowerCase().includes(secret.toLowerCase()))
+      if (/^[A-Za-z0-9_-]{40,}$/.test(value)) found.push('token-shaped')
+      return found.map((secret) => `${path}: ${secret}`)
+    }
+    if (Array.isArray(value)) return value.flatMap((v, i) => leaks(v, `${path}[${i}]`))
+    if (typeof value === 'object' && value !== null) {
+      return Object.entries(value).flatMap(([key, v]) => [
+        ...(path !== '' ? [`${path}.${key}: nested object`] : []),
+        ...(SECRET_KEYS.test(key) ? [`${path}${key}: secret key`] : []),
+        ...leaks(v, path === '' ? key : `${path}.${key}`),
+      ])
+    }
+    return []
+  }
+
+  it('the privacy check catches a token-shaped field, a coordinate field, device metadata and nested metadata', () => {
+    const { lines, log } = capture()
+    childLogger(log, { requestId: REQUEST_ID }).info('request', { auth: mintToken() })
+    log.info('request', { position: 37.78392406041985 })
+    log.info('request', { lat: 37 })
+    log.info('request', { model: 'iPhone13,3' })
+    log.info('request', { appVersion: '0.1.0 (7)' })
+    log.info('request', { extra: { idfv: 'x' } })
+    log.info('request', { time: 'iPhone13,3' })
+    expect(lines).toHaveLength(7)
+    for (const line of lines) expect(leaks(line)).not.toEqual([])
+  })
+
+  it('the privacy check passes a clean line whose timestamp contains a secret value', () => {
+    const { lines, log } = capture()
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      for (const instant of ['2026-12-22T14:30:26.540Z', '2026-12-22T14:30:37.781Z']) {
+        vi.setSystemTime(new Date(instant))
+        childLogger(log, { requestId: REQUEST_ID }).info('accepted', { eventId: item(1).eventId, type: 'location' })
+      }
+    } finally {
+      vi.useRealTimers()
+    }
+    expect(lines.map((line) => line.time)).toEqual(['2026-12-22T14:30:26.540Z', '2026-12-22T14:30:37.781Z'])
+    expect(lines.flatMap((line) => leaks(line))).toEqual([])
+  })
+
+  it('writes no token, body, coordinate, device metadata, IP address or user agent', async () => {
+    const { lines, log } = capture()
+    const handler = createProduceHandler({ ...makeDeps().deps, log })
+    const failing = createProduceHandler({
+      ...makeDeps().deps,
+      log,
+      sendEnvelopes: async () => {
+        throw new Error('broker unreachable')
+      },
+    })
+    const photo = multipartBody(boundary, [
+      { name: 'event', data: readFixture('legacy-photo.json') },
+      { name: 'blob', data: Buffer.alloc(64, 0xd8), filename: 'p.jpg', contentType: 'image/jpeg' },
+    ])
+    const statuses = [
+      (await handler(traced(single(JSON.parse(readFixture('legacy-note.json')))))).statusCode,
+      (await handler(traced(single(JSON.parse(readFixture('legacy-location.json')))))).statusCode,
+      (await handler(traced(photo))).statusCode,
+      (await handler(traced(batch([item(1), item(2)])))).statusCode,
+      (await handler(traced(single({ ...item(3), createdAt: 'yesterday' })))).statusCode,
+      (await handler(traced(single({ type: 'teleport', metadata: { latitude: 37.78 } })))).statusCode,
+      (await handler(traced(single(item(4)), mintToken()))).statusCode,
+      (await failing(traced(single(item(5))))).statusCode,
+    ]
+
+    expect(statuses).toEqual([202, 202, 202, 202, 400, 400, 401, 500])
+    expect(new Set(lines.map((line) => line.msg))).toEqual(
+      new Set(['request', 'accepted', 'batch accepted', 'rejected', 'produce failed']),
+    )
+    expect(lines.flatMap((line) => leaks(line))).toEqual([])
+  })
+
+  it('sends the API Gateway request id with every record, as the wos-request-id header', async () => {
+    const { deps } = makeDeps()
+    const handler = createProduceHandler(deps)
+    await handler(traced(single(item(1))))
+    await handler(traced(batch([item(2), item(3)])))
+
+    expect(REQUEST_ID_HEADER).toBe('wos-request-id')
+    expect(deps.sendEnvelopes).toHaveBeenNthCalledWith(
+      1,
+      [expect.objectContaining({ eventId: item(1).eventId })],
+      { 'wos-request-id': REQUEST_ID },
+    )
+    expect(deps.sendEnvelopes).toHaveBeenNthCalledWith(
+      2,
+      [
+        expect.objectContaining({ eventId: item(2).eventId }),
+        expect.objectContaining({ eventId: item(3).eventId }),
+      ],
+      { 'wos-request-id': REQUEST_ID },
+    )
+  })
+
+  it('sends no header for a request without a request id', async () => {
+    const { deps } = makeDeps()
+    await createProduceHandler(deps)(traced(single(item(1)), OWNER, null))
+    expect(deps.sendEnvelopes).toHaveBeenCalledWith(
+      [expect.objectContaining({ eventId: item(1).eventId })],
+      undefined,
+    )
+  })
+
+  it('names every event of the request before it calls S3 or DynamoDB', async () => {
+    const callsWhenLogged: number[] = []
+    const { lines, log } = capture(() =>
+      callsWhenLogged.push(s3Mock.calls().length + ddbMock.calls().length),
+    )
+    await createProduceHandler({ ...makeDeps().deps, log })(traced(batch([item(1), item(2)])))
+
+    expect(lines[0]).toMatchObject({
+      level: 'info',
+      msg: 'request',
+      requestId: REQUEST_ID,
+      events: 2,
+      eventIds: [item(1).eventId, item(2).eventId],
+    })
+    expect(callsWhenLogged[0]).toBe(0)
+  })
+
+  it('names a v0.1.0 payload by the id it is accepted under', async () => {
+    const { lines, log } = capture()
+    await createProduceHandler({ ...makeDeps().deps, log })(
+      traced(single(JSON.parse(readFixture('legacy-note.json')))),
+    )
+    expect(lines.find((line) => line.msg === 'request')).toMatchObject({
+      events: 1,
+      eventIds: ['e3b7a0f2-8c4d-4e5a-9b1c-2d3e4f5a6b7c'],
+    })
+    expect(lines.find((line) => line.msg === 'accepted')).toMatchObject({
+      eventId: 'e3b7a0f2-8c4d-4e5a-9b1c-2d3e4f5a6b7c',
+    })
+  })
+
+  it('leaves out an id that is not a UUID, which the event is not accepted under', async () => {
+    const { lines, log } = capture()
+    const legacy = { ...JSON.parse(readFixture('legacy-note.json')), id: 'note-17' }
+    await createProduceHandler({ ...makeDeps().deps, log })(traced(single(legacy)))
+    expect(lines.find((line) => line.msg === 'request')).toMatchObject({ events: 1, eventIds: [] })
+  })
+
+  it('logs each accepted event with its ids, whether it was a duplicate and whether it was sent', async () => {
+    const { lines, log } = capture()
+    await createProduceHandler({ ...makeDeps().deps, log })(traced(single(item(1))))
+    const accepted = lines.find((line) => line.msg === 'accepted')
+    expect(accepted).toMatchObject({
+      level: 'info',
+      requestId: REQUEST_ID,
+      eventId: item(1).eventId,
+      type: 'location',
+      tripId: 'trip-7',
+      duplicate: false,
+      produced: true,
+    })
+    expect(isSeq(accepted!.seq as string)).toBe(true)
+  })
+
+  it('logs one accepted line per event of a batch, then the batch totals', async () => {
+    ddbMock.on(PutCommand).callsFake((input) => {
+      if (input.Item?.pk === `EV#${item(2).eventId}`) {
+        throw Object.assign(new Error('The conditional request failed'), {
+          name: 'ConditionalCheckFailedException',
+        })
+      }
+      return {}
+    })
+    ddbMock
+      .on(GetCommand, { TableName: 'wos-ledger', Key: { pk: `EV#${item(2).eventId}`, sk: 'META' } })
+      .resolves({ Item: { status: 'produced', seq: '01ARZ3NDEKTSV4RRFFQ69G5FAV' } })
+    const { lines, log } = capture()
+    await createProduceHandler({ ...makeDeps().deps, log })(
+      traced(batch([item(1), item(2), item(3)])),
+    )
+
+    expect(lines.map((line) => line.msg)).toEqual([
+      'request',
+      'accepted',
+      'accepted',
+      'accepted',
+      'batch accepted',
+    ])
+    expect(lines.slice(1, 4)).toMatchObject([
+      { eventId: item(1).eventId, duplicate: false, produced: true, requestId: REQUEST_ID },
+      {
+        eventId: item(2).eventId,
+        seq: '01ARZ3NDEKTSV4RRFFQ69G5FAV',
+        duplicate: true,
+        produced: false,
+        requestId: REQUEST_ID,
+      },
+      { eventId: item(3).eventId, duplicate: false, produced: true, requestId: REQUEST_ID },
+    ])
+    expect(lines[4]).toMatchObject({ accepted: 2, duplicates: 1, requestId: REQUEST_ID })
+  })
+
+  it('names the event an edit changes and the event a reply answers', async () => {
+    const { lines, log } = capture()
+    const handler = createProduceHandler({ ...makeDeps().deps, log })
+    const target = item(1).eventId
+    await handler(
+      traced(single(item(2, { type: 'event_edit', text: 'fixed', meta: { targetEventId: target } }))),
+    )
+    await handler(traced(single(item(3, { type: 'bot_reply', text: 'hi', meta: { replyTo: target } }))))
+
+    const accepted = lines.filter((line) => line.msg === 'accepted')
+    expect(accepted[0]).toMatchObject({ eventId: item(2).eventId, targetEventId: target })
+    expect(accepted[1]).toMatchObject({ eventId: item(3).eventId, replyTo: target })
+  })
+
+  it('logs a refused request as rejected, with the status, the reason and the event ids', async () => {
+    const { lines, log } = capture()
+    const handler = createProduceHandler({ ...makeDeps().deps, log })
+    const result = await handler(traced(single({ ...item(1), createdAt: 'yesterday' })))
+
+    expect(result.statusCode).toBe(400)
+    expect(lines.at(-1)).toEqual({
+      level: 'warn',
+      component: 'produce',
+      msg: 'rejected',
+      time: expect.any(String),
+      requestId: REQUEST_ID,
+      status: 400,
+      reason: parseBody(result).error,
+      eventIds: [item(1).eventId],
+    })
+  })
+
+  it('logs rejected for a body it cannot read, a missing upload and an oversized file', async () => {
+    s3Mock.on(HeadObjectCommand).rejects(
+      new NotFound({ message: 'UnknownError', $metadata: { httpStatusCode: 404 } }),
+    )
+    const { lines, log } = capture()
+    const handler = createProduceHandler({ ...makeDeps().deps, log })
+    const statuses = [
+      (await handler(traced(multipartBody(boundary, [{ name: 'events', data: '[{' }])))).statusCode,
+      (
+        await handler(
+          traced(
+            single({
+              ...item(1, { type: 'video' }),
+              attachment: { uploadKey: `uploads/${item(1).eventId}/attachment.mp4` },
+            }),
+          ),
+        )
+      ).statusCode,
+      (
+        await handler(
+          traced(
+            multipartBody(boundary, [
+              { name: 'event', data: JSON.stringify(item(2, { type: 'photo' })) },
+              {
+                name: 'attachment',
+                data: Buffer.alloc(4 * 1024 * 1024 + 1),
+                filename: 'p.jpg',
+                contentType: 'image/jpeg',
+              },
+            ]),
+          ),
+        )
+      ).statusCode,
+    ]
+
+    expect(statuses).toEqual([400, 409, 413])
+    expect(lines.filter((line) => line.msg === 'rejected')).toMatchObject([
+      { level: 'warn', status: 400, reason: 'events part is not valid JSON', requestId: REQUEST_ID },
+      { level: 'warn', status: 409, eventIds: [item(1).eventId], requestId: REQUEST_ID },
+      { level: 'warn', status: 413, eventIds: [item(2).eventId], requestId: REQUEST_ID },
+    ])
+  })
+
+  it('names the events of a batch it refuses for carrying a file part', async () => {
+    const { lines, log } = capture()
+    const result = await createProduceHandler({ ...makeDeps().deps, log })(
+      traced(
+        multipartBody(boundary, [
+          { name: 'events', data: JSON.stringify([item(1), item(2)]) },
+          { name: 'attachment', data: Buffer.alloc(64), filename: 'p.jpg', contentType: 'image/jpeg' },
+        ]),
+      ),
+    )
+
+    expect(result.statusCode).toBe(400)
+    expect(lines).toMatchObject([
+      {
+        level: 'warn',
+        msg: 'rejected',
+        status: 400,
+        eventIds: [item(1).eventId, item(2).eventId],
+        requestId: REQUEST_ID,
+      },
+    ])
+  })
+
+  it('writes the lines about an uploaded attachment with the request id', async () => {
+    const staged = `uploads/${item(1).eventId}/attachment.mp4`
+    const missing = () => new NotFound({ message: 'UnknownError', $metadata: { httpStatusCode: 404 } })
+    const video = single({ ...item(1, { type: 'video', meta: {} }), attachment: { uploadKey: staged } })
+    s3Mock.on(HeadObjectCommand).rejects(missing())
+    s3Mock
+      .on(HeadObjectCommand, { Bucket: 'wos-assets', Key: staged })
+      .resolvesOnce({ ContentLength: 2048, ContentType: 'video/mp4' })
+      .rejects(missing())
+    s3Mock.on(CopyObjectCommand).resolves({})
+    s3Mock.on(DeleteObjectCommand).rejects(new Error('AccessDenied'))
+    const { lines, log } = capture()
+    const handler = createProduceHandler({ ...makeDeps().deps, log })
+
+    expect((await handler(traced(video))).statusCode).toBe(202)
+    expect((await handler(traced(video))).statusCode).toBe(409)
+    const attachmentLines = lines.filter((line) => /^(attachment|staged)/.test(String(line.msg)))
+    expect(attachmentLines).toMatchObject([
+      { level: 'warn', msg: 'staged upload not deleted', uploadKey: staged, requestId: REQUEST_ID },
+      { level: 'info', msg: 'attachment promoted', bytes: 2048, requestId: REQUEST_ID },
+      { level: 'warn', msg: 'attachment upload missing', uploadKey: staged, requestId: REQUEST_ID },
+    ])
+  })
+
+  it('writes no line for a request without a valid owner token', async () => {
+    const { lines, log } = capture()
+    const handler = createProduceHandler({ ...makeDeps().deps, log })
+    expect((await handler(traced(single(item(1)), mintToken()))).statusCode).toBe(401)
+    expect((await handler(traced(single(item(1)), FRIEND))).statusCode).toBe(403)
+    expect(lines).toEqual([])
+  })
+
+  it('logs produce failed with the request id and the event ids when the send fails', async () => {
+    const { lines, log } = capture()
+    const handler = createProduceHandler({
+      ...makeDeps().deps,
+      log,
+      sendEnvelopes: async () => {
+        throw new Error('broker unreachable')
+      },
+    })
+    const result = await handler(traced(batch([item(1), item(2)])))
+
+    expect(result.statusCode).toBe(500)
+    expect(lines.at(-1)).toMatchObject({
+      level: 'error',
+      msg: 'produce failed',
+      requestId: REQUEST_ID,
+      eventIds: [item(1).eventId, item(2).eventId],
+      err: 'Error: broker unreachable',
+    })
+  })
+
+  it('answers as usual when the log sink throws', async () => {
+    const log = createLogger('produce', () => {
+      throw new Error('EPIPE')
+    })
+    const { deps, sent } = makeDeps()
+    const result = await createProduceHandler({ ...deps, log })(traced(single(item(1))))
+    expect(result.statusCode).toBe(202)
+    expect(sent).toHaveLength(1)
   })
 })

@@ -80,9 +80,12 @@ describe('live-publisher page regeneration (PRD §9.3)', () => {
     await handler(esmEvent([{ value: seed()[3]! }]))
 
     const data = dataJsonSchema.parse(world.writer.files.get(`trips/${TRIP}/data.json`))
-    // the 37.785 fix is inside the zone → dropped; the note anchored to it → null coords
+    // the 37.785 fix is inside the zone → dropped; the note anchored to it → null coords, and no
+    // mark that its place came from the route
     expect(data.route.coordinates).toEqual([[-122.4021, 37.7833]])
-    expect(data.events.find((e) => e.id === eid(4))?.coords).toBeNull()
+    const note = data.events.find((e) => e.id === eid(4))
+    expect(note?.coords).toBeNull()
+    expect(note).not.toHaveProperty('coordsFrom')
     expect(JSON.stringify(data)).not.toContain('37.785,')
     liveJsonSchema.parse(world.writer.files.get(`trips/${TRIP}/live.json`))
   })
@@ -132,6 +135,43 @@ describe('live-publisher page regeneration (PRD §9.3)', () => {
     expect(index.trips[0]!.status).toBe('live')
     // friend-facing surface: names and dates only, never coordinates
     expect(JSON.stringify(index)).not.toContain('37.78')
+  })
+
+  it('a voice note on a live trip publishes its file and transcript (PRD §9.2)', async () => {
+    const voiceNote = makeEnvelope({
+      eventId: eid(5), type: 'audio', tripId: TRIP, text: 'Sound of rain', createdAt: at(140),
+      meta: { s3Key: 'assets/rain.m4a', transcript: 'rain on the tent' },
+    })
+    const world = fakeWorld({ store: [...seed(), voiceNote] })
+    const handler = createLivePublisherHandler(world.deps)
+    await handler(esmEvent([{ value: voiceNote }]))
+
+    const data = dataJsonSchema.parse(world.writer.files.get(`trips/${TRIP}/data.json`))
+    expect(data.events.find((event) => event.id === eid(5))).toMatchObject({
+      text: 'Sound of rain',
+      media: { kind: 'audio', src: `assets/${eid(5)}.m4a` },
+      transcript: 'rain on the tent',
+    })
+    expect(world.writer.files.has(`trips/${TRIP}/assets/${eid(5)}.m4a`)).toBe(true)
+  })
+
+  it('a video on a live trip publishes its file and its poster (PRD §9.2)', async () => {
+    const video = makeEnvelope({
+      eventId: eid(6), type: 'video', tripId: TRIP, text: 'Ferry leaving', createdAt: at(150),
+      meta: { s3Key: 'assets/ferry.mp4', mime: 'video/mp4' },
+    })
+    const world = fakeWorld({ store: [...seed(), video] })
+    const handler = createLivePublisherHandler(world.deps)
+    await handler(esmEvent([{ value: video }]))
+
+    const data = dataJsonSchema.parse(world.writer.files.get(`trips/${TRIP}/data.json`))
+    expect(data.events.find((event) => event.id === eid(6))).toMatchObject({
+      type: 'video',
+      text: 'Ferry leaving',
+      asset: { src: `assets/${eid(6)}.jpg`, thumb: `assets/${eid(6)}.thumb.jpg` },
+      media: { kind: 'video', src: `assets/${eid(6)}.mp4`, w: 1280, h: 720 },
+    })
+    expect(world.writer.files.has(`trips/${TRIP}/assets/${eid(6)}.mp4`)).toBe(true)
   })
 
   it('a poison record throws so the ESM retries → DLT (PRD §5.5)', async () => {

@@ -1,8 +1,42 @@
 import { envelopeSchema } from '@wos/shared'
 import { describe, expect, it, vi } from 'vitest'
-import { buildInsertEnvelope, midpointIso, postInsert, requestPublish, requestUnpublish, type InsertEnvelope } from './owner'
+import { sentEvent } from '../test-produce'
+import {
+  buildDeleteEnvelope,
+  buildEditEnvelope,
+  buildInsertEnvelope,
+  midpointIso,
+  OwnerRequestError,
+  postEvent,
+  postInsert,
+  publishBody,
+  requestPublish,
+  requestTrips,
+  requestUnpublish,
+  type InsertEnvelope,
+  type OwnerEnvelope,
+  type OwnerTrip,
+} from './owner'
 
 const NOW = new Date('2026-07-02T20:00:00.000Z')
+
+// Ids from web/public/fixtures/sf-archived: the trip and its "Badge pickup" photo.
+const TRIP_ID = '0cd83122-38c8-8e2b-9c87-2b5f7a6cde3b'
+const PHOTO_ID = '53fcfa39-1c55-8849-962c-2ccb499c5009'
+const EDIT_ID = '6b0f6a8e-2f4c-4d0a-9a43-0c5a8f1d2e77'
+const DELETE_ID = 'c2d5e8f1-7a3b-4c6d-8e9f-0a1b2c3d4e5f'
+const SEQ = '01KDZ7X6M3QW8E5R2T9Y4V1P0N'
+const TOKEN = 'owner-secret-for-tests'
+
+/** The message of the Error a promise rejects with. */
+async function messageOf(promise: Promise<unknown>): Promise<string> {
+  try {
+    await promise
+  } catch (err) {
+    return (err as Error).message
+  }
+  throw new Error('expected the promise to reject')
+}
 
 const draft = {
   tripId: 'trip-123',
@@ -65,7 +99,7 @@ describe('buildInsertEnvelope', () => {
 describe('postInsert', () => {
   const envelope: InsertEnvelope = buildInsertEnvelope(draft)
 
-  it('POSTs multipart with the JSON envelope as the `event` part + bearer token', async () => {
+  it('POSTs multipart with the JSON envelope as the `event` field + bearer token', async () => {
     const fetchImpl = vi.fn(async () => new Response('{"eventId":"x"}', { status: 202 }))
     await postInsert({ apiBase: 'https://api.example.com/', token: 'tok-1', envelope, fetchImpl })
 
@@ -74,10 +108,7 @@ describe('postInsert', () => {
     expect(url).toBe('https://api.example.com/v1/produce')
     expect(init.method).toBe('POST')
     expect((init.headers as Record<string, string>).Authorization).toBe('Bearer tok-1')
-    const form = init.body as FormData
-    const part = form.get('event') as Blob
-    expect(part).toBeInstanceOf(Blob)
-    expect(JSON.parse(await part.text())).toEqual(envelope)
+    expect(sentEvent(init)).toEqual(envelope)
   })
 
   it('fails loudly when no apiBase is configured (fixtures/dev mode)', async () => {
@@ -105,6 +136,299 @@ describe('postInsert', () => {
     await expect(
       postInsert({ apiBase: 'https://api.example.com', token: 't', envelope, fetchImpl }),
     ).rejects.toThrow(/Couldn't reach the API/)
+  })
+})
+
+describe('buildEditEnvelope', () => {
+  const edit = { tripId: TRIP_ID, targetEventId: PHOTO_ID, text: 'Corrected caption', now: NOW, newId: () => EDIT_ID }
+
+  it('builds an event_edit that names its target', () => {
+    expect(buildEditEnvelope(edit)).toEqual({
+      schema: 1,
+      eventId: EDIT_ID,
+      type: 'event_edit',
+      createdAt: '2026-07-02T20:00:00.000Z',
+      tzOffsetMin: null,
+      tripId: TRIP_ID,
+      streamSessionId: null,
+      text: 'Corrected caption',
+      meta: { targetEventId: PHOTO_ID },
+    })
+  })
+
+  it('parses with envelopeSchema, an empty text that clears a caption included', () => {
+    expect(envelopeSchema.safeParse(buildEditEnvelope(edit)).success).toBe(true)
+    const cleared = envelopeSchema.safeParse(buildEditEnvelope({ ...edit, text: '' }))
+    expect(cleared.success).toBe(true)
+    expect(cleared.data?.text).toBe('')
+  })
+
+  it('mints a new UUID per edit when no id factory is injected', () => {
+    const first = buildEditEnvelope({ ...edit, newId: undefined })
+    const second = buildEditEnvelope({ ...edit, newId: undefined })
+    expect(first.eventId).not.toBe(second.eventId)
+    expect(envelopeSchema.safeParse(first).success).toBe(true)
+  })
+
+  it('moves the event in time and place with text: null, which leaves the text as it is', () => {
+    const moved = buildEditEnvelope({
+      ...edit,
+      text: null,
+      t: '2026-06-26T17:03:41.469Z',
+      place: [-122.4058, 37.8024],
+    })
+    expect(moved).toEqual({
+      schema: 1,
+      eventId: EDIT_ID,
+      type: 'event_edit',
+      createdAt: '2026-07-02T20:00:00.000Z',
+      tzOffsetMin: null,
+      tripId: TRIP_ID,
+      streamSessionId: null,
+      text: null,
+      meta: {
+        targetEventId: PHOTO_ID,
+        newCreatedAt: '2026-06-26T17:03:41.469Z',
+        place: { lat: 37.8024, lon: -122.4058 },
+      },
+    })
+    const parsed = envelopeSchema.safeParse(moved)
+    expect(parsed.success).toBe(true)
+    expect(parsed.data?.meta).toEqual(moved.meta)
+  })
+
+  it('removes the place with place: null', () => {
+    const removed = buildEditEnvelope({ ...edit, text: null, place: null })
+    expect(removed.meta).toEqual({ targetEventId: PHOTO_ID, place: null })
+    expect(envelopeSchema.safeParse(removed).success).toBe(true)
+  })
+
+  it('names only the fields that change', () => {
+    expect(Object.keys(buildEditEnvelope(edit).meta)).toEqual(['targetEventId'])
+    const timeOnly = buildEditEnvelope({ ...edit, text: null, t: '2026-06-26T17:03:41.469Z' })
+    expect(timeOnly.text).toBeNull()
+    expect(Object.keys(timeOnly.meta)).toEqual(['targetEventId', 'newCreatedAt'])
+    expect(envelopeSchema.safeParse(timeOnly).success).toBe(true)
+  })
+
+  it('carries a new text, time and place in one event', () => {
+    const all = buildEditEnvelope({ ...edit, t: '2026-06-26T17:03:41.469Z', place: [-122.4058, 37.8024] })
+    expect(all.text).toBe('Corrected caption')
+    expect(all.meta).toEqual({
+      targetEventId: PHOTO_ID,
+      newCreatedAt: '2026-06-26T17:03:41.469Z',
+      place: { lat: 37.8024, lon: -122.4058 },
+    })
+    expect(envelopeSchema.safeParse(all).success).toBe(true)
+  })
+
+  it('refuses an edit that changes nothing, which the API would refuse too', () => {
+    expect(() => buildEditEnvelope({ ...edit, text: null })).toThrow('An edit needs a new text, time or place.')
+  })
+})
+
+describe('buildDeleteEnvelope', () => {
+  const removal = { tripId: TRIP_ID, targetEventId: PHOTO_ID, now: NOW, newId: () => DELETE_ID }
+
+  it('builds an event_delete with no text that names its target', () => {
+    expect(buildDeleteEnvelope(removal)).toEqual({
+      schema: 1,
+      eventId: DELETE_ID,
+      type: 'event_delete',
+      createdAt: '2026-07-02T20:00:00.000Z',
+      tzOffsetMin: null,
+      tripId: TRIP_ID,
+      streamSessionId: null,
+      text: null,
+      meta: { targetEventId: PHOTO_ID },
+    })
+  })
+
+  it('parses with envelopeSchema', () => {
+    const parsed = envelopeSchema.safeParse(buildDeleteEnvelope(removal))
+    expect(parsed.success).toBe(true)
+    expect(parsed.data?.meta).toEqual({ targetEventId: PHOTO_ID })
+  })
+
+  it('mints a UUID per delete when no id factory is injected', () => {
+    const env = buildDeleteEnvelope({ ...removal, newId: undefined })
+    expect(env.eventId).not.toBe(DELETE_ID)
+    expect(envelopeSchema.safeParse(env).success).toBe(true)
+  })
+})
+
+describe('postEvent', () => {
+  const edit = buildEditEnvelope({
+    tripId: TRIP_ID,
+    targetEventId: PHOTO_ID,
+    text: 'Corrected caption',
+    now: NOW,
+    newId: () => EDIT_ID,
+  })
+  const removal = buildDeleteEnvelope({ tripId: TRIP_ID, targetEventId: PHOTO_ID, now: NOW, newId: () => DELETE_ID })
+  const insert = buildInsertEnvelope(draft)
+  const apiBase = 'https://api.example.com'
+  const answer = (status: number, body: string) => vi.fn<typeof fetch>(async () => new Response(body, { status }))
+
+  it('POSTs the envelope as the multipart field `event` with the bearer token, and returns the 202 body', async () => {
+    const fetchImpl = answer(202, JSON.stringify({ eventId: EDIT_ID, duplicate: false, seq: SEQ }))
+    const result = await postEvent({ apiBase: `${apiBase}/`, token: TOKEN, envelope: edit, fetchImpl })
+    expect(result).toEqual({ eventId: EDIT_ID, duplicate: false, seq: SEQ })
+
+    expect(fetchImpl).toHaveBeenCalledTimes(1)
+    const [url, init] = fetchImpl.mock.calls[0] as [string, RequestInit]
+    expect(url).toBe('https://api.example.com/v1/produce')
+    expect(init.method).toBe('POST')
+    expect((init.headers as Record<string, string>).Authorization).toBe(`Bearer ${TOKEN}`)
+    expect(sentEvent(init)).toEqual(edit)
+  })
+
+  // The dialogs keep the envelope for a retry; OwnerEdit.test.tsx and OwnerMode.test.tsx check that.
+  it('sends an envelope unchanged on every call, and returns the duplicate answer to a repeat', async () => {
+    const fetchImpl = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response('{"error":"internal error — event kept in outbox, retry later"}', { status: 500 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ eventId: DELETE_ID, duplicate: true, seq: SEQ }), { status: 202 }))
+    const opts = { apiBase, token: TOKEN, envelope: removal, fetchImpl }
+
+    await expect(postEvent(opts)).rejects.toThrow()
+    await expect(postEvent(opts)).resolves.toEqual({ eventId: DELETE_ID, duplicate: true, seq: SEQ })
+    const sent = fetchImpl.mock.calls.map(([, init]) => sentEvent<OwnerEnvelope>(init).eventId)
+    expect(sent).toEqual([DELETE_ID, DELETE_ID])
+  })
+
+  it('returns an empty object for a 202 without a JSON body', async () => {
+    const fetchImpl = answer(202, '')
+    await expect(postEvent({ apiBase, token: TOKEN, envelope: edit, fetchImpl })).resolves.toEqual({})
+  })
+
+  it.each([
+    {
+      name: 'a 400 gives the server reason',
+      envelope: edit,
+      status: 400,
+      body: '{"error":"a trip_end event cannot be edited"}',
+      message: 'Edit failed: a trip_end event cannot be edited',
+    },
+    {
+      name: 'a 400 for an empty trip name',
+      envelope: edit,
+      status: 400,
+      body: '{"error":"a trip needs a name"}',
+      message: 'Edit failed: a trip needs a name',
+    },
+    {
+      name: 'a 401 says where to fix the token',
+      envelope: removal,
+      status: 401,
+      body: '{"error":"missing or invalid bearer token"}',
+      message: 'Delete failed: missing or invalid bearer token. Check the owner token in the gear menu.',
+    },
+    {
+      name: 'a 403 says where to fix the token',
+      envelope: edit,
+      status: 403,
+      body: '{"error":"only the owner token can produce events"}',
+      message: 'Edit failed: only the owner token can produce events. Check the owner token in the gear menu.',
+    },
+    {
+      name: 'a 500 leaves out the server text about an outbox the page does not have',
+      envelope: edit,
+      status: 500,
+      body: '{"error":"internal error — event kept in outbox, retry later"}',
+      message: 'Edit failed: HTTP 500 from the server. Trying again is safe.',
+    },
+    {
+      name: 'a 502 without a JSON body',
+      envelope: removal,
+      status: 502,
+      body: '<html>bad gateway</html>',
+      message: 'Delete failed: HTTP 502 from the server. Trying again is safe.',
+    },
+    {
+      name: 'a 413 without a JSON body gives the status',
+      envelope: edit,
+      status: 413,
+      body: 'too large',
+      message: 'Edit failed: HTTP 413',
+    },
+    {
+      name: 'an insert names itself',
+      envelope: insert,
+      status: 400,
+      body: '{"error":"text is required"}',
+      message: 'Insert failed: text is required',
+    },
+  ])('$name', async ({ envelope, status, body, message }) => {
+    const failure = await messageOf(postEvent({ apiBase, token: TOKEN, envelope, fetchImpl: answer(status, body) }))
+    expect(failure).toBe(message)
+    expect(failure).not.toContain(TOKEN)
+  })
+
+  it('fails without a request when no apiBase is configured (fixtures/dev mode)', async () => {
+    const fetchImpl = answer(202, '{}')
+    expect(await messageOf(postEvent({ apiBase: '', token: TOKEN, envelope: edit, fetchImpl }))).toBe(
+      'No API endpoint configured — set VITE_API_BASE (or ?api=) to enable this.',
+    )
+    expect(fetchImpl).not.toHaveBeenCalled()
+  })
+
+  it('sends to a path on the page’s origin by its full address', async () => {
+    const fetchImpl = answer(202, '{}')
+    await postEvent({ apiBase: '/mock-api/', token: TOKEN, envelope: edit, fetchImpl })
+    expect(fetchImpl.mock.calls[0]?.[0]).toBe(`${location.origin}/mock-api/v1/produce`)
+  })
+
+  it.each(['//api.attacker.example', '/\\api.attacker.example', '\\\\api.attacker.example', '/\t/api.attacker.example'])(
+    'sends nothing to a base without a scheme that names another host: %j',
+    async (base) => {
+      const fetchImpl = answer(202, '{}')
+      const failure = await messageOf(postEvent({ apiBase: base, token: TOKEN, envelope: edit, fetchImpl }))
+      expect(failure).toBe(
+        'The API address must be a full URL or a path on this site — set VITE_API_BASE (or ?api=) to one.',
+      )
+      expect(fetchImpl).not.toHaveBeenCalled()
+    },
+  )
+
+  it('says a retry is safe when the API cannot be reached, since the request may have got through', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async () => {
+      throw new TypeError('fetch failed')
+    })
+    const failure = await messageOf(postEvent({ apiBase, token: TOKEN, envelope: removal, fetchImpl }))
+    expect(failure).toBe(
+      "Couldn't reach the API at https://api.example.com — if the request got through, trying again is safe.",
+    )
+    expect(failure).not.toContain(TOKEN)
+  })
+
+  it('gives up after 35 s without an answer, and says the request may have gone through', async () => {
+    vi.useFakeTimers()
+    try {
+      const fetchImpl = vi.fn<typeof fetch>(
+        (_url, init) =>
+          new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () =>
+              reject(new DOMException('The operation was aborted.', 'AbortError')),
+            )
+          }),
+      )
+      let outcome: unknown = 'pending'
+      const run = postEvent({ apiBase, token: TOKEN, envelope: edit, fetchImpl }).then(
+        () => (outcome = 'resolved'),
+        (err: unknown) => (outcome = err),
+      )
+      await vi.advanceTimersByTimeAsync(34_999)
+      expect(outcome).toBe('pending')
+      await vi.advanceTimersByTimeAsync(1)
+      expect((outcome as Error).message).toBe(
+        'No answer from the API at https://api.example.com in 35 s — the request may still have gone through, and trying again is safe.',
+      )
+      await run
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
 
@@ -148,6 +472,14 @@ describe('trip admin: requestPublish / requestUnpublish (owner-only trips surfac
   it('fails loudly when no apiBase is configured (fixtures/dev mode)', async () => {
     await expect(requestPublish({ ...opts, apiBase: '' })).rejects.toThrow(/No API endpoint/)
     await expect(requestUnpublish({ ...opts, apiBase: '' })).rejects.toThrow(/No API endpoint/)
+  })
+
+  it('sends nothing to a base without a scheme that names another host', async () => {
+    const fetchImpl = vi.fn(async () => new Response('{"status":"publishing"}', { status: 202 }))
+    const elsewhere = { ...opts, apiBase: '//api.attacker.example', fetchImpl }
+    await expect(requestPublish(elsewhere)).rejects.toThrow(/must be a full URL or a path on this site/)
+    await expect(requestUnpublish(elsewhere)).rejects.toThrow(/must be a full URL or a path on this site/)
+    expect(fetchImpl).not.toHaveBeenCalled()
   })
 
   it('surfaces the server error verbatim on 4xx', async () => {
@@ -213,5 +545,178 @@ describe('trip admin: requestPublish / requestUnpublish (owner-only trips surfac
     } finally {
       vi.useRealTimers()
     }
+  })
+})
+
+describe('requestTrips (the owner trip list)', () => {
+  const opts = { apiBase: 'https://api.example.com/', token: 'tok-1' }
+  const HELD: OwnerTrip = {
+    tripId: 'lisbon-dec-2026',
+    name: 'Lisbon',
+    startedAt: '2026-12-18T09:00:00.000Z',
+    endedAt: null,
+    status: 'live',
+    withheld: 'held',
+    holdReleasedAt: null,
+  }
+  const HIDDEN: OwnerTrip = {
+    tripId: 'sf-jul-2026',
+    name: 'SF · Jul 2026',
+    startedAt: '2026-07-01T16:00:00.000Z',
+    endedAt: '2026-07-03T02:00:00.000Z',
+    status: 'archived',
+    withheld: 'hidden',
+    holdReleasedAt: null,
+  }
+  const PUBLIC: OwnerTrip = {
+    tripId: 'oakland-jun-2026',
+    name: 'Oakland',
+    startedAt: '2026-06-14T17:00:00.000Z',
+    endedAt: '2026-06-14T23:00:00.000Z',
+    status: 'archived',
+    withheld: null,
+    holdReleasedAt: '2026-06-14T18:00:00.000Z',
+  }
+  const answer = (body: unknown, status = 200) =>
+    vi.fn(async () => new Response(JSON.stringify(body), { status }))
+
+  it('GETs /v1/trips with the bearer, past the browser cache, and returns the trips in order', async () => {
+    const fetchImpl = answer({ trips: [HELD, HIDDEN, PUBLIC] })
+    expect(await requestTrips({ ...opts, fetchImpl })).toEqual([HELD, HIDDEN, PUBLIC])
+
+    expect(fetchImpl).toHaveBeenCalledTimes(1)
+    const [url, init] = fetchImpl.mock.calls[0] as unknown as [string, RequestInit]
+    expect(url).toBe('https://api.example.com/v1/trips')
+    expect(init.method).toBe('GET')
+    expect(init.cache).toBe('no-store')
+    expect(init.body).toBeUndefined()
+    expect((init.headers as Record<string, string>).Authorization).toBe('Bearer tok-1')
+  })
+
+  it('keeps the fields of the list alone, and skips a row without an id or a start', async () => {
+    const fetchImpl = answer({
+      trips: [
+        { ...HIDDEN, tz: 'America/Los_Angeles', summary: 'Fog.' },
+        { ...HELD, tripId: undefined },
+        { ...HELD, startedAt: 7 },
+        'not a trip',
+        null,
+      ],
+    })
+    expect(await requestTrips({ ...opts, fetchImpl })).toEqual([HIDDEN])
+  })
+
+  it('reads an unknown status as archived, an unknown reason as not withheld, and a missing name as the id', async () => {
+    const fetchImpl = answer({
+      trips: [{ tripId: 't-1', startedAt: HIDDEN.startedAt, status: 'paused', withheld: 'deleted' }],
+    })
+    expect(await requestTrips({ ...opts, fetchImpl })).toEqual([
+      {
+        tripId: 't-1',
+        name: 't-1',
+        startedAt: HIDDEN.startedAt,
+        endedAt: null,
+        status: 'archived',
+        withheld: null,
+        holdReleasedAt: null,
+      },
+    ])
+  })
+
+  it('fails when the answer holds no list of trips', async () => {
+    await expect(requestTrips({ ...opts, fetchImpl: answer({ trips: 'none' }) })).rejects.toThrow(
+      'Trip list failed: the API sent no list of trips',
+    )
+    await expect(requestTrips({ ...opts, fetchImpl: answer(null) })).rejects.toThrow(
+      'Trip list failed: the API sent no list of trips',
+    )
+  })
+
+  it('says to check the token when the API refuses it, and carries the status', async () => {
+    const forbidden = await requestTrips({
+      ...opts,
+      fetchImpl: answer({ error: 'trips are owner-only' }, 403),
+    }).catch((err: unknown) => err)
+    expect(forbidden).toBeInstanceOf(OwnerRequestError)
+    expect((forbidden as OwnerRequestError).status).toBe(403)
+    expect((forbidden as Error).message).toBe(
+      'Trip list failed: trips are owner-only. Check the owner token in the gear menu.',
+    )
+
+    const missing = await requestTrips({
+      ...opts,
+      fetchImpl: answer({ error: 'missing or invalid bearer token' }, 401),
+    }).catch((err: unknown) => err)
+    expect((missing as OwnerRequestError).status).toBe(401)
+    expect((missing as Error).message).toBe(
+      'Trip list failed: missing or invalid bearer token. Check the owner token in the gear menu.',
+    )
+  })
+
+  it('carries the status of any other answer that is not 2xx', async () => {
+    const failure = await requestTrips({
+      ...opts,
+      fetchImpl: answer({ error: 'internal error' }, 500),
+    }).catch((err: unknown) => err)
+    expect(failure).toBeInstanceOf(OwnerRequestError)
+    expect((failure as OwnerRequestError).status).toBe(500)
+    expect((failure as Error).message).toBe('Trip list failed: internal error')
+  })
+
+  it('fails without a request when no apiBase is configured, and on a network failure without a status', async () => {
+    const fetchImpl = vi.fn(async () => {
+      throw new TypeError('fetch failed')
+    })
+    await expect(requestTrips({ ...opts, apiBase: '', fetchImpl })).rejects.toThrow(/No API endpoint/)
+    expect(fetchImpl).not.toHaveBeenCalled()
+    const offline = await requestTrips({ ...opts, fetchImpl }).catch((err: unknown) => err)
+    expect((offline as Error).message).toMatch(/Couldn't reach the API/)
+    expect(offline).not.toBeInstanceOf(OwnerRequestError)
+  })
+})
+
+describe('publishBody', () => {
+  const trip = (over: Partial<OwnerTrip>): OwnerTrip => ({
+    tripId: 't1',
+    name: 'Lisbon',
+    startedAt: '2026-12-18T09:00:00.000Z',
+    endedAt: null,
+    status: 'live',
+    withheld: null,
+    holdReleasedAt: null,
+    ...over,
+  })
+
+  it('says what publishing does to a trip that is held, live or ended', () => {
+    expect(publishBody(trip({ withheld: 'held' }))).toBe(
+      'It is held until it ends. Publishing shows it on the site now, while it is live, and the hold cannot be put back.',
+    )
+    // the API reads a trip that is both hidden and held as hidden
+    expect(publishBody(trip({ withheld: 'hidden' }))).toBe('It will show on the site while it is live.')
+    expect(publishBody(trip({ withheld: 'hidden', status: 'archived', endedAt: '2026-12-20T09:00:00.000Z' }))).toBe(
+      'It will show on the site.',
+    )
+  })
+
+  it('covers both for a trip the page knows nothing about', () => {
+    expect(publishBody(null)).toBe('It will show on the site at once, even if it is still live.')
+  })
+})
+
+describe('OwnerRequestError', () => {
+  it('is the Error a refused trip admin request rejects with, with its status', async () => {
+    const fetchImpl = vi.fn(
+      async () => new Response('{"error":"this trip was deleted"}', { status: 410 }),
+    )
+    const gone = await requestPublish({
+      apiBase: 'https://api.example.com',
+      token: 'tok-1',
+      tripId: 'sf-jul-2026',
+      fetchImpl,
+    }).catch((err: unknown) => err)
+    expect(gone).toBeInstanceOf(OwnerRequestError)
+    expect(gone).toBeInstanceOf(Error)
+    expect((gone as OwnerRequestError).status).toBe(410)
+    expect((gone as Error).message).toBe('Publish failed: this trip was deleted')
   })
 })

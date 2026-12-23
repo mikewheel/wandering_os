@@ -18,6 +18,10 @@ struct OvernightCampPrompt: Codable, Equatable {
 /// the network returns and after each edit. Until it succeeds the changes stay
 /// on the phone, where they already filter captures.
 ///
+/// A zone with a decoy uploads the positions inside it, and the server shows
+/// the decoy in their place. Until the server has held the zone as the phone
+/// does for `ZoneSync.settleSeconds`, `filter` drops those positions instead.
+///
 /// The zones endpoint is derived from the produce URL by swapping its last path
 /// component for `privacy-zones` (`…/v1/produce` → `…/v1/privacy-zones`).
 @MainActor
@@ -36,15 +40,19 @@ final class PrivacyZoneStore {
     @ObservationIgnored private let settings: AppSettings
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let transport: Transport
+    @ObservationIgnored private let now: () -> Date
 
     /// Fetch-and-upload rounds in one sync before it gives up on a list that keeps changing.
     private static let maxRounds = 5
 
+    /// `now` is the clock, which tests move.
     init(settings: AppSettings, defaults: UserDefaults = .standard,
-         transport: @escaping Transport = { try await URLSession.shared.data(for: $0) }) {
+         transport: @escaping Transport = { try await URLSession.shared.data(for: $0) },
+         now: @escaping () -> Date = Date.init) {
         self.settings = settings
         self.defaults = defaults
         self.transport = transport
+        self.now = now
         zones = Self.decode([PrivacyZone].self, from: defaults, key: Key.zones) ?? []
         pendingPrompt = Self.decode(OvernightCampPrompt.self, from: defaults, key: Key.prompt)
         // Absent on a phone that last ran an older version, whose unsynced zones
@@ -57,23 +65,54 @@ final class PrivacyZoneStore {
     /// Zones added, changed or deleted here that the server has not confirmed.
     var pendingChangeCount: Int { pending.pendingCount }
 
-    var filter: ZoneFilter { ZoneFilter(zones: zones) }
+    /// The capture filter: the zones, and those among them that drop
+    /// positions even with a decoy.
+    var filter: ZoneFilter { ZoneFilter(zones: zones, unconfirmed: unconfirmedIDs) }
+
+    private var unconfirmedIDs: Set<String> {
+        // What `pending` knows is about the server it last merged with. Before
+        // the first merge, without an endpoint or after a change of endpoint,
+        // nothing is known about the server that captures go to. After an
+        // update of the app, nothing says how long the server has had each zone.
+        guard let url = zonesURL, pending.serverURL == url.absoluteString, pending.recordsSettling else {
+            return Set(zones.map(\.id))
+        }
+        return pending.unconfirmedIDs(now: now())
+    }
 
     // MARK: Editing
 
+    /// Saves a new zone. A zone with `wireProblems` is ignored: the server
+    /// would refuse the list with it, and every later upload of the list.
     func add(_ zone: PrivacyZone) {
+        guard zone.wireProblems.isEmpty else { return }
         pending.recordSave(of: zone, replacing: nil)
         zones.append(zone)
         persist()
         Task { await sync() }
     }
 
+    /// Saves a changed zone, with the same check as `add`.
     func update(_ zone: PrivacyZone) {
-        guard let index = zones.firstIndex(where: { $0.id == zone.id }), zones[index] != zone else { return }
+        guard zone.wireProblems.isEmpty,
+              let index = zones.firstIndex(where: { $0.id == zone.id }), zones[index] != zone else { return }
         pending.recordSave(of: zone, replacing: zones[index])
         zones[index] = zone
         persist()
         Task { await sync() }
+    }
+
+    /// Saves the result of the editor, which opened with `opened`. The parts
+    /// the editor left alone take their current value, so a change that synced
+    /// while it was open is kept. A zone deleted elsewhere in the meantime
+    /// comes back when the editor changed it, as a zone changed here does in a
+    /// merge, and stays deleted otherwise.
+    func update(_ edited: PrivacyZone, openedWith opened: PrivacyZone) {
+        guard let current = zones.first(where: { $0.id == edited.id }) else {
+            if edited != opened { add(edited) }
+            return
+        }
+        update(edited.rebased(from: opened, onto: current))
     }
 
     func remove(_ zone: PrivacyZone) {
@@ -98,12 +137,14 @@ final class PrivacyZoneStore {
     // MARK: Overnight prompt
 
     func registerOvernightCamp(at coordinate: CLLocationCoordinate2D, locality: String?) {
-        // Never prompt for a spot already covered by a zone.
-        guard !filter.excludes(lat: coordinate.latitude, lon: coordinate.longitude) else { return }
+        // Never prompt for a spot already covered by a zone. Inside a zone with
+        // a decoy, accepting would add a zone without one on top, and positions
+        // there would stop being recorded.
+        guard !filter.covers(lat: coordinate.latitude, lon: coordinate.longitude) else { return }
         pendingPrompt = OvernightCampPrompt(lat: coordinate.latitude,
                                             lon: coordinate.longitude,
                                             locality: locality,
-                                            detectedAt: Date())
+                                            detectedAt: now())
         persist()
     }
 
@@ -149,13 +190,13 @@ final class PrivacyZoneStore {
         for _ in 0..<Self.maxRounds {
             let server = try await fetch(from: url)
             zones = pending.merge(server: server.zones, unreadable: server.unreadableIDs,
-                                  version: server.version, from: url.absoluteString, into: zones)
+                                  version: server.version, from: url.absoluteString, into: zones, now: now())
             persist()
             if pending.pendingCount > 0 { try await push(to: url, keeping: server.unreadable) }
             // Still pending after a conflict, or after an edit made during the upload.
             guard pending.pendingCount == 0 else { continue }
 
-            lastSyncedAt = Date()
+            lastSyncedAt = now()
             lastSyncError = server.skipped == 0
                 ? nil
                 : "\(server.skipped) server zone(s) not understood by this app version were kept server-side only"
@@ -166,7 +207,7 @@ final class PrivacyZoneStore {
 
     private func fetch(from url: URL) async throws -> ParsedZoneList {
         let (data, response) = try await transport(request(url: url, method: "GET"))
-        try Self.check(response)
+        try Self.check(response, data)
         // An unreadable list surfaces as an error instead of leaving a stale copy
         // that looks synced (JULY4 report S1).
         guard let parsed = Self.parseZoneList(data) else { throw SyncError.unreadableList }
@@ -186,28 +227,33 @@ final class PrivacyZoneStore {
         putRequest.httpBody = Self.pushBody(for: pushed, keeping: unreadable)
         let (data, response) = try await transport(putRequest)
         if (response as? HTTPURLResponse)?.statusCode == 409 { return }
-        try Self.check(response)
-        pending.acknowledge(pushed: pushed, version: Self.parseZoneList(data)?.version, local: zones)
+        try Self.check(response, data)
+        pending.acknowledge(pushed: pushed, version: Self.parseZoneList(data)?.version, local: zones, now: now())
         persist()
     }
 
     private enum SyncError: LocalizedError {
-        case http(Int)
+        /// The status, and the `error` field of the reply when it has one.
+        case http(Int, String?)
         case unreadableList
         case conflict
 
         var errorDescription: String? {
             switch self {
-            case .http(let status): return "HTTP \(status)"
+            case .http(let status, let reason?): return "HTTP \(status): \(reason)"
+            case .http(let status, nil): return "HTTP \(status)"
             case .unreadableList: return "unreadable server zone list — keeping the local copy"
             case .conflict: return "the zone list kept changing on the server"
             }
         }
     }
 
-    private static func check(_ response: URLResponse) throws {
+    private static func check(_ response: URLResponse, _ data: Data) throws {
+        struct Refusal: Decodable { let error: String }
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-        guard (200..<300).contains(status) else { throw SyncError.http(status) }
+        guard (200..<300).contains(status) else {
+            throw SyncError.http(status, try? JSONDecoder().decode(Refusal.self, from: data).error)
+        }
     }
 
     private func request(url: URL, method: String) -> URLRequest {

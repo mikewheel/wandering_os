@@ -11,13 +11,14 @@ Storage shared by every other stack (three S3 buckets, three DynamoDB tables, th
 | `ArchiveBucket` | S3, versioned | Every event as JSON at `events/YYYY/MM/DD/<eventId>/event.json`. `just replay` rebuilds the graph from it. | kept |
 | `AssetsBucket` | S3 | Photos, video and audio. `assets/<eventId>/attachment.<ext>` holds the attachment of an accepted event. `uploads/<eventId>/attachment.<ext>` holds a file sent through a `/v1/uploads` link until its event arrives. | kept |
 | `ArtifactsBucket` | S3 | The Flink job JAR | deleted; empty it first |
-| `LedgerTable` | DynamoDB | One row per event with its produced, archived and graphed timestamps; per-trip visibility and publish state; edits and deletes; the last dependency check | kept |
+| `LedgerTable` | DynamoDB | One row per event with its produced, archived and graphed timestamps; per-trip visibility, deletion and publish state; edits and deletes; the last dependency check | kept |
 | `InboxTable` | DynamoDB | Bot replies waiting for the phone. Rows expire after 30 days through the `ttl` attribute. | deleted |
 | `ZonesTable` | DynamoDB | Privacy zones | kept |
 | `TokensParam` | SSM parameter `/wos/tokens` | JSON list of SHA-256 token hashes with role, label and expiry | deleted |
 
 - All buckets block public access, encrypt at rest and require TLS.
 - The assets bucket deletes objects under `uploads/` 7 days after they were written, and incomplete multipart uploads after 7 days. Nothing under `assets/` expires.
+- The publishers tag an original voice note or video that the cleaner refused with `wos-media-refused` ([publisher README](../../services/publisher/README.md#voice-notes-and-videos)). No lifecycle rule reads tags.
 - All tables are on-demand with string keys `pk` and `sk`. The services that write the items define their shape.
 - The ledger has point-in-time recovery and an index `gsi1`. Event rows are keyed there by trip id and receipt sequence, and the live-publisher lists its pending page rebuilds under `PUBLISH#PENDING`.
 - `/wos/tokens` starts as `[]`. Use `just mint-token`, `list-tokens` and `revoke-token` to manage it ([tools/README.md](../../tools/README.md)).

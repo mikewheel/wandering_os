@@ -14,9 +14,14 @@ final class AppSettings {
     var authToken: String { didSet { defaults.set(authToken, forKey: Key.authToken) } }
     var autoSend: Bool { didSet { defaults.set(autoSend, forKey: Key.autoSend) } }
     var attachDeviceContext: Bool { didSet { defaults.set(attachDeviceContext, forKey: Key.attachContext) } }
+    /// Read when a trip starts. Off, the trip's `trip_start` asks the server to
+    /// hold its page until the trip ends (PRD §9.3).
+    var publishWhileLive: Bool { didSet { defaults.set(publishWhileLive, forKey: Key.publishWhileLive) } }
     /// Battery-vs-accuracy profile for location streaming (PRD §4.3).
     var locationProfileRaw: String { didSet { defaults.set(locationProfileRaw, forKey: Key.locationProfile) } }
-    /// Upload photos at original quality instead of the 2048 px optimized JPEG (§4.4).
+    /// "Media quality" Original: photos at full resolution instead of the 2048 px
+    /// JPEG, videos as recorded instead of the 720p MP4 (§4.4). The stored key
+    /// keeps the name it had when the setting covered photos only.
     var photoUploadOriginal: Bool { didSet { defaults.set(photoUploadOriginal, forKey: Key.photoOriginal) } }
     /// Hold attachments over 2 MB until the network path is not expensive (§4.4).
     var wifiOnlyLargeAttachments: Bool { didSet { defaults.set(wifiOnlyLargeAttachments, forKey: Key.wifiOnly) } }
@@ -34,6 +39,7 @@ final class AppSettings {
         authToken = defaults.string(forKey: Key.authToken) ?? ""
         autoSend = defaults.object(forKey: Key.autoSend) as? Bool ?? true
         attachDeviceContext = defaults.object(forKey: Key.attachContext) as? Bool ?? true
+        publishWhileLive = defaults.object(forKey: Key.publishWhileLive) as? Bool ?? true
         locationProfileRaw = defaults.string(forKey: Key.locationProfile) ?? LocationProfile.stroll.rawValue
         photoUploadOriginal = defaults.object(forKey: Key.photoOriginal) as? Bool ?? false
         wifiOnlyLargeAttachments = defaults.object(forKey: Key.wifiOnly) as? Bool ?? false
@@ -55,13 +61,27 @@ final class AppSettings {
     var blogBaseURL: URL? { Self.validURL(blogBaseURLString) }
 
     /// The `/v1/live` control endpoint. Prefers the explicit override; otherwise
-    /// derives from the produce URL by swapping its last path component (so
-    /// `…/v1/produce` becomes `…/v1/live`) — the two always share a host. Any
-    /// query or fragment on the produce URL is dropped so it can't ride along.
+    /// derives from the produce URL (so `…/v1/produce` becomes `…/v1/live`) —
+    /// the two always share a host.
     var liveURL: URL? {
         if let explicit = Self.validURL(liveURLString) { return explicit }
-        guard let produce = produceURL else { return nil }
-        let swapped = produce.deletingLastPathComponent().appendingPathComponent("live")
+        return produceURL.map { Self.sibling("live", of: $0) }
+    }
+
+    /// `/v1/uploads`, which hands out links for attachments too large for the
+    /// produce request.
+    var uploadsURL: URL? { produceURL.map { Self.sibling("uploads", of: $0) } }
+
+    /// `/v1/trips/<tripId>`, which tells the owner token whether a trip is
+    /// held, released or deleted.
+    func tripURL(for tripId: UUID) -> URL? {
+        produceURL.map { Self.sibling("trips", of: $0).appendingPathComponent(tripId.uuidString.lowercased()) }
+    }
+
+    /// The produce URL with its last path component swapped for `name`. Any
+    /// query or fragment on the produce URL is dropped so it can't ride along.
+    private static func sibling(_ name: String, of produce: URL) -> URL {
+        let swapped = produce.deletingLastPathComponent().appendingPathComponent(name)
         guard var components = URLComponents(url: swapped, resolvingAgainstBaseURL: false) else {
             return swapped
         }
@@ -84,6 +104,7 @@ final class AppSettings {
         static let authToken = "settings.authToken"
         static let autoSend = "settings.autoSend"
         static let attachContext = "settings.attachDeviceContext"
+        static let publishWhileLive = "settings.publishWhileLive"
         static let locationProfile = "settings.locationProfile"
         static let photoOriginal = "settings.photoUploadOriginal"
         static let wifiOnly = "settings.wifiOnlyLargeAttachments"

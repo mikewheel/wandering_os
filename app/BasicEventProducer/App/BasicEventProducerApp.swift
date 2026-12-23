@@ -3,6 +3,7 @@ import SwiftData
 
 @main
 struct BasicEventProducerApp: App {
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     private let container: ModelContainer
     @State private var settings: AppSettings
     @State private var trips: TripManager
@@ -13,6 +14,7 @@ struct BasicEventProducerApp: App {
     @State private var zones: PrivacyZoneStore
     @State private var inbox: InboxService
     @State private var liveMode: LiveModeService
+    @State private var tripState: TripStateService
     private let connectivity: ConnectivityMonitor
 
     init() {
@@ -30,6 +32,9 @@ struct BasicEventProducerApp: App {
         let connectivity = ConnectivityMonitor()
         let producer = EventProducer(settings: settings, store: store,
                                      network: { connectivity.status })
+        // At launch, so uploads that ended while the app was not running report back.
+        AttachmentUploader.shared.activate(delegate: producer)
+        store.onRemove = { [weak producer] id in producer?.stopUpload(of: id) }
         let zones = PrivacyZoneStore(settings: settings)
         let streamEngine = LocationStreamEngine(settings: settings, store: store,
                                                 producer: producer, zones: zones)
@@ -37,6 +42,7 @@ struct BasicEventProducerApp: App {
             await streamEngine?.flushOnCapture()
         }
         producer.bufferedFixIDs = { [weak streamEngine] in streamEngine?.bufferedFixIDs ?? [] }
+        producer.keepAwake = { name, work in BackgroundTime.cover(name, work) }
         connectivity.onImprovement = { [weak producer, weak zones] in
             Task { await producer?.resendDue() }
             Task { await zones?.sync() }
@@ -57,6 +63,8 @@ struct BasicEventProducerApp: App {
         _zones = State(initialValue: zones)
         _inbox = State(initialValue: inbox)
         _liveMode = State(initialValue: LiveModeService(settings: settings))
+        _tripState = State(initialValue: TripStateService(trips: trips, client: TripStateClient(settings: settings),
+                                                          tracking: streamEngine, producer: producer))
     }
 
     var body: some Scene {
@@ -71,6 +79,7 @@ struct BasicEventProducerApp: App {
                 .environment(zones)
                 .environment(inbox)
                 .environment(liveMode)
+                .environment(tripState)
         }
         .modelContainer(container)
     }

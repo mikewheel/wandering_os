@@ -11,7 +11,7 @@ From the repo root, after `npm ci`:
 | All TypeScript | `npm test --workspaces --if-present` | Docker and exiftool for full coverage |
 | One workspace | `npm test --workspace services/<name>` (or `infra`, `tools`, `web`) | See [Optional tools](#optional-tools) |
 | Type check | `npm run typecheck` | |
-| Viewer end to end | `npm run test:e2e --workspace web` | Chromium: `cd web && npx playwright install --with-deps chromium`. Port 4173, or the port in `WOS_E2E_PORT` |
+| Viewer end to end | `npm run test:e2e --workspace web` | Chromium and WebKit: `cd web && npx playwright install --with-deps chromium webkit`. Port 4173, or the port in `WOS_E2E_PORT` |
 | Flink | `flink/gradlew -p flink test` | Java 17 |
 | iOS app | See below | Xcode with the iOS 26 SDK |
 
@@ -28,8 +28,8 @@ Suites that need a missing tool are skipped, so check the skipped count before t
 
 | Tool | Suites |
 |---|---|
-| Docker | Neo4j: `services/shared`, `graph-writer`, `mcp`, `publisher`. Redpanda: `services/shared`. DynamoDB Local: `services/api`, `services/live-publisher`. The first run pulls images and can take several minutes. |
-| `exiftool` (`brew install exiftool`) | `services/publisher/test/assets.exif.test.ts`, `tools/test/import-photos.exif.test.ts` |
+| Docker | Neo4j: `services/shared`, `graph-writer`, `mcp`, `publisher`. Redpanda: `services/shared`. DynamoDB Local: `services/api`, `services/live-publisher`, `services/mcp`, `services/shared`. The first run pulls images and can take several minutes. |
+| `exiftool` (`brew install exiftool`) | `services/publisher/test/assets.exif.test.ts`, `services/publisher/test/media.exif.test.ts`, `tools/test/import-photos.exif.test.ts` |
 
 To run the `graph-writer`, `mcp` and `publisher` suites against your own Neo4j, set `WOS_GRAPH_URI`, `WOS_GRAPH_USER` and `WOS_GRAPH_PASSWORD`. They write trips whose ids start with `test-` and delete them afterwards.
 
@@ -62,8 +62,12 @@ Kafka can deliver a message more than once, and EventBridge can do the same with
 |---|---|---|
 | archiver | [handler.test.ts](../services/archiver/test/handler.test.ts) | Overwrites the same S3 key |
 | graph-writer | [handler.test.ts](../services/graph-writer/test/handler.test.ts) | Changes nothing |
+| graph-writer, a `trip_delete` | [handler.test.ts](../services/graph-writer/test/handler.test.ts) | Writes the same tombstone and forwards the `trip_delete` again, also while the graph is unreachable |
+| graph-writer, a reply to a deleted question | [replies.int.test.ts](../services/graph-writer/test/replies.int.test.ts) | Changes nothing |
 | live-publisher, Kafka batch | [duplicate.test.ts](../services/live-publisher/test/duplicate.test.ts) | Writes identical files |
 | live-publisher, scheduled tick | [schedule.test.ts](../services/live-publisher/test/schedule.test.ts) | Finds the page rebuilt, or claimed by the first delivery, and skips it |
+| live-publisher, a `trip_delete` | [trip-delete-graph-down.test.ts](../services/live-publisher/test/trip-delete-graph-down.test.ts) | Finds the page gone and sends the same CloudFront invalidation request, which CloudFront answers with the first invalidation |
+| live-publisher, a held trip | [held.test.ts](../services/live-publisher/test/held.test.ts) | Writes nothing while the trip is held, and identical files for `trip_end` |
 | responder | [handler.test.ts](../services/responder/test/handler.test.ts) | Sends the same reply id, which the API drops, and rewrites the same inbox row |
 | API | [produce.test.ts](../services/api/test/produce.test.ts) | Answers 202 with `duplicate: true` and sends nothing to Kafka |
 
@@ -71,20 +75,47 @@ The same suites check that an unparseable record throws, so Lambda retries it an
 
 ### Late events land in the right place
 
-- [splice.property.int.test.ts](../services/graph-writer/test/splice.property.int.test.ts) inserts events in random order and compares the result with sorted insertion.
+- [splice.property.int.test.ts](../services/graph-writer/test/splice.property.int.test.ts) inserts events in random order and compares the result with sorted insertion. It also gives events random new times through edits, delivered in random order among the events or after all of them, and compares the result with the trip captured at those times. Each case is then replayed into the kept graph and compared again.
+- [revisions.int.test.ts](../services/graph-writer/test/revisions.int.test.ts) compares a trip with edits, moves and deletes, delivered before, after and among their targets, with the trip captured at the final text, times and places.
+- [replies.int.test.ts](../services/graph-writer/test/replies.int.test.ts) compares a trip whose question to `@bot` was deleted, with the reply arriving before or after the delete and among late uploads, with the trip in which the question was never asked.
 - [StayPointDetectorTest.java](../flink/src/test/java/dev/wanderingos/flink/StayPointDetectorTest.java) and [LiveStatsTest.java](../flink/src/test/java/dev/wanderingos/flink/LiveStatsTest.java) deliver location batches late and expect the same stays and statistics.
 
 ### Private data stays private
 
 | Test | Checks |
 |---|---|
+| [api/test/produce.test.ts](../services/api/test/produce.test.ts) | The produce log lines hold ids, counts and the request id, and no token, request body, coordinates, device metadata, IP address or user agent |
 | [mcp/test/scrub.test.ts](../services/mcp/test/scrub.test.ts) | Zones and device metadata are removed from query results, including coordinates returned under another name |
 | [mcp/test/cypher-guard.test.ts](../services/mcp/test/cypher-guard.test.ts) | Custom queries are read-only, with a row limit and a timeout |
 | [mcp/test/server-hidden.test.ts](../services/mcp/test/server-hidden.test.ts) | A hidden trip looks the same as one that does not exist |
-| [publisher/test/scrub.test.ts](../services/publisher/test/scrub.test.ts) | Zones apply to routes, stays and events on trip pages |
+| [mcp/test/server-held.test.ts](../services/mcp/test/server-held.test.ts) | To friends and anonymous callers, a trip held until it ends, or one the ledger has no row for, looks the same as one that does not exist. The owner sees it |
+| [mcp/test/server-deleted.test.ts](../services/mcp/test/server-deleted.test.ts) | A deleted trip looks the same as one that does not exist to every tool on every tier, and to the owner's `query_graph` for stored values, while the graph still holds it and after |
+| [mcp/test/server-roles.test.ts](../services/mcp/test/server-roles.test.ts) | Friends and anonymous callers get seven tools, and a call to `query_graph` reaches no graph. The owner gets eight |
+| [mcp/test/server-stats.test.ts](../services/mcp/test/server-stats.test.ts) | `graph://stats` for friends and anonymous callers leaves out the trips withheld from them |
+| [mcp/test/server-fail-closed.test.ts](../services/mcp/test/server-fail-closed.test.ts) | A server for friends, anonymous callers or no role, built without the list of trips they may see, withholds every trip from every tool and from `graph://stats`, and logs a warning. The owner's server sees every trip that is not hidden |
+| [api/test/trips.test.ts](../services/api/test/trips.test.ts) | The owner trip list answers the owner token alone, and holds each trip's id, name, dates, status and withheld reason, nothing else of its ledger row |
+| [web/e2e/owner-trips.spec.ts](../web/e2e/owner-trips.spec.ts) | A visitor's homepage asks the API for nothing and lists no hidden or held trip |
+| [live-publisher/test/held.test.ts](../services/live-publisher/test/held.test.ts) | A held trip has no files and no entry in the trip list or on the homepage map until `trip_end` or a release |
+| [publisher/test/scrub.test.ts](../services/publisher/test/scrub.test.ts) | Zones apply to routes, stays and events on trip pages, also to a place set by an edit. A place that a zone dropped has no mark saying it came from the route |
+| [web/src/securityHeaders.test.ts](../web/src/securityHeaders.test.ts) | The site's Content-Security-Policy allows exactly the sources the viewer uses: requests to the owner API and the map hosts that `config.ts` and `lib/basemap.ts` name, `data:` images, and `blob:` workers for MapLibre 5. It allows no inline script, `eval` or wildcard host. `vite preview` sends the same headers as CloudFront |
+| [web/e2e/csp.spec.ts](../web/e2e/csp.spec.ts) | A browser test fails when its page, or a worker the page starts, breaks the policy, at the worker's first line too. A worker starts from a `blob:` URL, as MapLibre 5 starts its workers |
 | [publisher/test/assets.exif.test.ts](../services/publisher/test/assets.exif.test.ts) | GPS and device tags added to a photo are gone after publishing |
+| [publisher/test/media.exif.test.ts](../services/publisher/test/media.exif.test.ts) | Place, device and date tags added to a voice note or video, and an iPhone clip's timed location track, are gone after publishing. Cover art stamped with a place and a camera leaves no trace in the video's poster or its stored copy |
 | [responder/test/respond.test.ts](../services/responder/test/respond.test.ts) | Coordinates inside a zone never reach the model |
-| [ZoneFilterTests.swift](../app/BasicEventProducerTests/ZoneFilterTests.swift), [PolygonZoneTests.swift](../app/BasicEventProducerTests/PolygonZoneTests.swift) | Fixes in a zone are discarded on the phone, except in zones with a decoy |
+| [ZoneFilterTests.swift](../app/BasicEventProducerTests/ZoneFilterTests.swift), [PolygonZoneTests.swift](../app/BasicEventProducerTests/PolygonZoneTests.swift), [ZoneSyncTests.swift](../app/BasicEventProducerTests/ZoneSyncTests.swift) | Fixes in a zone are discarded on the phone, except in zones with a decoy the server has had for two minutes |
+| [PlaceEditTests.swift](../app/BasicEventProducerTests/PlaceEditTests.swift), [EventRevisionTests.swift](../app/BasicEventProducerTests/EventRevisionTests.swift) | A place set by an edit cannot lie inside a zone without a decoy, or inside a zone whose decoy the server has not had for two minutes. Inside a zone whose decoy the server has, it can |
+| [ZoneGeometryTests.swift](../app/BasicEventProducerTests/ZoneGeometryTests.swift), [PrivacyZoneEditorTests.swift](../app/BasicEventProducerTests/PrivacyZoneEditorTests.swift), [shared/test/zones.test.ts](../services/shared/test/zones.test.ts) | The editor saves only shapes and decoys that pass the app's rules, and the server accepts the zone it writes |
+| [VideoOptimizerTests.swift](../app/BasicEventProducerTests/VideoOptimizerTests.swift) | A video the app prepares from an HEVC clip with an iPhone's place, make, model, software and date is H.264 and AAC in an MP4 whose only metadata is its cover art |
+
+### A deleted trip stays deleted
+
+| Test | Checks |
+|---|---|
+| [graph-writer/test/trip-delete.int.test.ts](../services/graph-writer/test/trip-delete.int.test.ts) | The trip leaves the graph in transactions of at most 1,000 nodes, and the redelivery after a crash between them removes the rest. Later events and stays, including a stay that commits during the delete and one redelivered after a crash part way, leave nothing behind. A replay with the graph or the ledger lost ends without the trip |
+| [live-publisher/test/trip-delete.test.ts](../services/live-publisher/test/trip-delete.test.ts) | The page and its photos, voice notes, videos and video posters leave the bucket and CloudFront at once, inside the debounce window too and for a page the final pass built before the trip's `trip_start` was stored, and neither a later record nor a pending rebuild brings them back |
+| [live-publisher/test/trip-delete-graph-down.test.ts](../services/live-publisher/test/trip-delete-graph-down.test.ts), [graph-writer/test/handler.test.ts](../services/graph-writer/test/handler.test.ts) | With the graph unreachable, the graph-writer writes the tombstone and forwards the `trip_delete` before it touches the graph, on every retry of the batch, and the live-publisher takes the page down. The retries repeat one CloudFront invalidation request, which CloudFront answers with the first invalidation |
+| [tools/test/replay.test.ts](../tools/test/replay.test.ts), [tools/test/replay-deleted-trips.test.ts](../tools/test/replay-deleted-trips.test.ts) | A replay writes the tombstone of every archived `trip_delete`, also outside `--trip` and `--since`, before it sends anything, and leaves out the other events of deleted trips |
+| [TripStateTests.swift](../app/BasicEventProducerTests/TripStateTests.swift), [EventProducerTests.swift](../app/BasicEventProducerTests/EventProducerTests.swift) | A phone whose trip `GET /v1/trips/{tripId}` reports deleted stops recording it without sending `trip_end`, and sends none of the trip's events afterwards, its last fixes included. A failure, a `404` or no network leaves the trip as it was |
 
 ### Large attachments reach the right event
 
@@ -93,8 +124,9 @@ The same suites check that an unparseable record throws, so Lambda retries it an
 | [api/test/uploads.test.ts](../services/api/test/uploads.test.ts) | An upload link is signed for one key, the exact length and the content type, carries no checksum parameter, and is refused over the cap for its type |
 | [api/test/produce.test.ts](../services/api/test/produce.test.ts) | An uploaded file is copied to its permanent key and the staged copy deleted. A retry after the copy continues and deletes any staged copy, and a later upload leaves an attached file as it is. A missing upload answers 409 before anything is stored, and a key that belongs to another event is refused without a call to S3 |
 | [tools/test/smoke.test.ts](../tools/test/smoke.test.ts) | The smoke test's upload steps send the headers the API returned and fail on an unexpected status |
+| [LargeAttachmentTests.swift](../app/BasicEventProducerTests/LargeAttachmentTests.swift) | The app sends a file of exactly 4 MiB inside the produce request and a larger one through a link, PUTs it with the link's headers and no token, then posts the event with its `uploadKey` and no file part. It asks for a new link after S3's 403, uploads again after a 409 `upload_missing`, starts no second upload after a relaunch, and cancels the upload of a deleted event |
 
-These suites sign links offline and mock S3. The deployed functions take the AWS SDK from the Lambda runtime, so the [smoke test](DELIVERY.md#smoke-test) is the proof that S3 accepts a link and that the copy works: after each deploy it uploads a file through a link and has the API attach it.
+The TypeScript suites sign links offline and mock S3, and the app's suite uses a scripted API and a stand-in for the upload session. The deployed functions take the AWS SDK from the Lambda runtime, so the [smoke test](DELIVERY.md#smoke-test) is the proof that S3 accepts a link and that the copy works: after each deploy it uploads a file through a link and has the API attach it.
 
 ### Infrastructure stays cheap and safe
 
@@ -103,6 +135,7 @@ These suites sign links offline and mock S3. The deployed functions take the AWS
 - no NAT gateways and no MSK
 - the monthly budget and the cost anomaly monitor
 - `project`, `stack` and `env` tags on every resource
+- the site's security headers, the ones `vite preview` sends, on every CloudFront path except `/mcp`
 - limited log retention
 - secret ARNs, and no secret values, in Lambda environment variables
 - the permissions of each role
@@ -112,24 +145,24 @@ These suites sign links offline and mock S3. The deployed functions take the AWS
 | Suite | Covers |
 |---|---|
 | `services/api` | Every route: `produce`, `uploads`, `consume`, `zones`, `trips`, `live` |
-| `services/mcp` | Tools, prompts, roles, rate limiting, presigned links, hidden trips |
+| `services/mcp` | Tools, prompts, roles, rate limiting, presigned links, hidden and held trips |
 | `services/publisher` | Page schema, photos, homepage map, publishing from the S3 archive when the graph is down |
-| `services/live-publisher` | 45-second debounce, scheduled rebuilds of pending pages, a tick and a batch rebuilding one page, live statistics, hidden trips |
+| `services/live-publisher` | 45-second debounce, scheduled rebuilds of pending pages, a tick and a batch rebuilding one page, live statistics, hidden trips, trips held until they end |
 | `services/responder` | Triggers, context, interview mode, the daily cap, the sign-in to Anthropic and the check that runs before a reply slot is reserved. Anthropic is a stub of the SDK or a stand-in for `api.anthropic.com`, and STS and DynamoDB are mocked. |
-| `tools` | Replay, publish, token management, photo import, smoke test |
+| `tools` | Replay, publish, trace, token management, photo import, smoke test, diagram renders |
 | `infra/test/bundling.test.ts` | Deploys from a Mac ship Linux image libraries |
 | `infra/test/bot-stack.test.ts` | The responder's Anthropic IDs and identity-token policy, the role's logical ID that the federation rule depends on, and the bundled STS client |
-| `web` unit tests | Map, timeline and media staying in step, live updates, owner mode, dialog focus |
-| `web/e2e` | Homepage, trip viewer and owner mode in Chromium, against `web/public/fixtures`. A native `alert`, `confirm` or `prompt` fails the test that opened it. |
+| `web` unit tests | Map, timeline and media staying in step, live updates, voice note and video players, owner mode, the owner's list of hidden and held trips, the question before publishing one of them, dialog focus, the owner's edit, move and delete rules against `services/shared`, the form owner mode posts, read by the API's own parser, trip time at the trip's UTC offset, the place picker, owner changes shown before the public page has them |
+| `web/e2e` | Homepage, trip viewer, maps, voice note and video players, and owner mode, against `web/public/fixtures` served with the site's security headers: edits, deletes and inserts with a mocked API that reads the form with the API's own parser, a note moved in time and a photo given a new place, swipes, drags and pinches on the place map, the owner's list of hidden and held trips on the homepage, the question before publishing one of them, and the page catching up with a `data.json` the test publishes. The specs run in Chromium and WebKit. WebKit leaves out `harness.spec.ts` (Chromium's own switches), the finger gestures on the place map, the keyboard re-publish test and, on Linux, where CI runs, the voice note and video tests; [web/README.md](../web/README.md#commands) gives the reasons. A native `alert`, `confirm` or `prompt` fails the test that opened it, and so do a request to the production site or its API, which Chromium cannot reach, and a Content-Security-Policy violation. |
 | `flink` | Stay detection and live statistics in an in-process Flink cluster, without Docker |
-| `app/BasicEventProducerTests` | Upload format, batching, trips, zones, settings. [app/README.md](../app/README.md) lists the files. |
+| `app/BasicEventProducerTests` | Upload format, batching, uploads by link, video preparation, trips, zones, settings. [app/README.md](../app/README.md) lists the files. |
 
 ## Coverage thresholds
 
 | Scope | Minimum |
 |---|---|
 | Every package in `services/` | 80% of lines |
-| `shared/src/envelope.ts`, `graph-writer/src/labels.ts`, `mcp/src/scrub.ts`, `publisher/src/scrub.ts` | 100% of branches |
+| `shared/src/envelope.ts`, `graph-writer/src/labels.ts`, `mcp/src/scrub.ts`, `publisher/src/scrub.ts`, `publisher/src/media.ts` | 100% of branches |
 
 Each workspace sets its thresholds in `vitest.config.ts`. They apply only with the coverage flag, which CI uses:
 
@@ -142,7 +175,7 @@ npm test --workspaces --if-present -- --coverage
 | Workflow | Runs |
 |---|---|
 | [backend-ci.yml](../.github/workflows/backend-ci.yml) | Type check, all workspace tests with coverage, `cdk synth`. Docker and exiftool are available. |
-| [web-ci.yml](../.github/workflows/web-ci.yml) | Unit tests, build, Playwright |
+| [web-ci.yml](../.github/workflows/web-ci.yml) | Unit tests, build, Playwright; the voice note and video tests also on macOS |
 | [flink-ci.yml](../.github/workflows/flink-ci.yml) | Flink tests |
 | [app-ci.yml](../.github/workflows/app-ci.yml) | Simulator build and unit tests, on pull requests |
 

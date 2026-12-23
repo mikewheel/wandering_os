@@ -10,12 +10,16 @@ import { DynamoDBClient } from '@aws-sdk/client-dynamodb'
 import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb'
 import {
   EnvelopeError,
+  REQUEST_ID_HEADER,
   TOPICS,
   bearerFrom,
+  canClearPlace,
   canDelete,
   canEditText,
+  canMove,
   createDdbRevisionStore,
   createLogger,
+  childLogger,
   getProducer,
   kafkaConfigFromEnv,
   newSeq,
@@ -27,6 +31,7 @@ import {
   verifyToken,
   type Envelope,
   type LegacyBlobDescriptor,
+  type Logger,
   type TokenEntry,
 } from '@wos/shared'
 import {
@@ -38,7 +43,7 @@ import {
   uploadKeyFor,
 } from './attachments.js'
 import { loadTokensFromSsm } from './auth.js'
-import { createLedger } from './ledger.js'
+import { createLedger, type TripWindow } from './ledger.js'
 import { bodyBuffer, error, headerOf, json, type ApiResult } from './http.js'
 import { parseMultipart, type ParsedFile } from './multipart.js'
 
@@ -63,6 +68,50 @@ export interface ProduceDeps {
   loadTokens: () => Promise<TokenEntry[]>
   env: { assetsBucket: string; ledgerTable: string }
   now?: () => Date
+  log?: Logger
+}
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+/**
+ * The event id a payload will be accepted under, read before validation: the
+ * canonical `eventId`, or a v0.1.0 `id` lowercased as normalizeEnvelope does.
+ * Undefined when the payload names no UUID.
+ */
+const claimedEventId = (payload: unknown): string | undefined => {
+  if (typeof payload !== 'object' || payload === null) return undefined
+  const { eventId, id } = payload as Record<string, unknown>
+  if (typeof eventId === 'string') return UUID_RE.test(eventId) ? eventId : undefined
+  return typeof id === 'string' && UUID_RE.test(id.trim()) ? id.trim().toLowerCase() : undefined
+}
+
+/** The event ids in the `events` or `event` part, for a request refused before the part is read. */
+const claimedEventIds = (fields: Record<string, string | undefined>): string[] => {
+  const part = fields.events ?? fields.event
+  if (part === undefined) return []
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(part)
+  } catch {
+    return []
+  }
+  const items = Array.isArray(parsed) ? parsed : [parsed]
+  return items.map(claimedEventId).filter((id) => id !== undefined)
+}
+
+/** What the `accepted` line says about one event: its ids and what happened, never its content. */
+const acceptedFields = (stored: { envelope: Envelope; duplicate: boolean; mustProduce: boolean }) => {
+  const { eventId, type, tripId, seq, meta } = stored.envelope
+  return {
+    eventId,
+    type,
+    tripId,
+    seq,
+    duplicate: stored.duplicate,
+    produced: stored.mustProduce,
+    ...(typeof meta.targetEventId === 'string' ? { targetEventId: meta.targetEventId } : {}),
+    ...(typeof meta.replyTo === 'string' ? { replyTo: meta.replyTo } : {}),
+  }
 }
 
 const extensionFor = (file: ParsedFile, blob?: LegacyBlobDescriptor): string => {
@@ -128,6 +177,7 @@ async function deleteStaged(
   bucket: string,
   eventId: string,
   uploadKey: string,
+  log: Logger,
 ): Promise<void> {
   try {
     await s3.send(new DeleteObjectCommand({ Bucket: bucket, Key: uploadKey }))
@@ -148,6 +198,7 @@ async function promoteUpload(
   bucket: string,
   eventId: string,
   uploadKey: string,
+  log: Logger,
 ): Promise<StoredFile & { s3Key: string }> {
   const s3Key = finalKeyFor(eventId, uploadKey)
   if (!s3Key) throw new EnvelopeError('attachment.uploadKey does not belong to this event')
@@ -155,7 +206,7 @@ async function promoteUpload(
   const attached = await describeObject(s3, bucket, s3Key)
   if (attached) {
     // a retry after the copy, or a file uploaded again after the event had one
-    await deleteStaged(s3, bucket, eventId, uploadKey)
+    await deleteStaged(s3, bucket, eventId, uploadKey, log)
     return { s3Key, ...attached }
   }
 
@@ -172,7 +223,7 @@ async function promoteUpload(
       )
     }
     if (await copyObject(s3, bucket, uploadKey, s3Key)) {
-      await deleteStaged(s3, bucket, eventId, uploadKey)
+      await deleteStaged(s3, bucket, eventId, uploadKey, log)
       log.info('attachment promoted', { eventId, bytes: staged.bytes })
       return { s3Key, mime: type.contentType, bytes: staged.bytes }
     }
@@ -186,6 +237,21 @@ async function promoteUpload(
   throw new UploadMissingError()
 }
 
+/** How far past its receipt an edit may set an event's time, for a phone clock that runs ahead. */
+const FUTURE_SLACK_MS = 5 * 60_000
+
+/** Why a time lies outside the trip, with the trip's start or end; undefined inside it. */
+function outsideTrip(t: number, trip: TripWindow | undefined): string | undefined {
+  const iso = (value: string) => new Date(value).toISOString()
+  if (trip?.startedAt !== undefined && t < Date.parse(trip.startedAt)) {
+    return `before the trip, which started at ${iso(trip.startedAt)}`
+  }
+  if (trip?.endedAt !== undefined && t > Date.parse(trip.endedAt)) {
+    return `after the trip, which ended at ${iso(trip.endedAt)}`
+  }
+  return undefined
+}
+
 export function createProduceHandler(deps: ProduceDeps) {
   const ledger = createLedger(deps.ddb, deps.env.ledgerTable)
   const revisions = createDdbRevisionStore(deps.ddb, deps.env.ledgerTable)
@@ -196,24 +262,42 @@ export function createProduceHandler(deps: ProduceDeps) {
    * trip, which puts both on the same Kafka partition. A target that has not
    * arrived yet (phones upload out of order) is accepted on the client's word.
    */
-  const resolveRevision = async (env: Envelope) => {
+  const resolveRevision = async (env: Envelope, receivedAt: Date) => {
     const revision = revisionOf(env)
     if (!revision) return undefined
+    const newT =
+      revision.kind === 'edit' && revision.createdAt ? Date.parse(revision.createdAt) : undefined
+    if (newT !== undefined && newT > receivedAt.getTime() + FUTURE_SLACK_MS) {
+      throw new EnvelopeError('meta.newCreatedAt is more than five minutes in the future')
+    }
     const target = await ledger.getReceived(revision.targetEventId)
     if (!target) return undefined
-    const allowed = revision.kind === 'edit' ? canEditText(target.type) : canDelete(target.type)
-    if (!allowed) {
-      const verb = revision.kind === 'edit' ? 'edited' : 'deleted'
-      throw new EnvelopeError(`a ${target.type} event cannot be ${verb}`)
-    }
-    if (target.type === 'trip_start' && revision.kind === 'edit' && revision.text.trim() === '') {
-      throw new EnvelopeError('a trip needs a name')
+    if (revision.kind === 'delete') {
+      if (!canDelete(target.type)) throw new EnvelopeError(`a ${target.type} event cannot be deleted`)
+    } else {
+      if (revision.text !== undefined && !canEditText(target.type)) {
+        throw new EnvelopeError(`a ${target.type} event cannot be edited`)
+      }
+      if ((newT !== undefined || revision.place !== undefined) && !canMove(target.type)) {
+        throw new EnvelopeError(`a ${target.type} event cannot be moved`)
+      }
+      if (revision.place === null && !canClearPlace(target.type)) {
+        throw new EnvelopeError(`a ${target.type} event needs a place`)
+      }
+      if (target.type === 'trip_start' && revision.text?.trim() === '') {
+        throw new EnvelopeError('a trip needs a name')
+      }
+      if (newT !== undefined && target.tripId) {
+        const outside = outsideTrip(newT, await ledger.getTripWindow(target.tripId))
+        if (outside) throw new EnvelopeError(`meta.newCreatedAt is ${outside}`)
+      }
     }
     env.tripId = target.tripId
     return target
   }
 
   const stampAndStore = async (
+    requestLog: Logger,
     input: unknown,
     rawJson: string,
     file?: ParsedFile,
@@ -232,7 +316,11 @@ export function createProduceHandler(deps: ProduceDeps) {
         'send the attachment as a file part or as attachment.uploadKey, not both',
       )
     }
-    const target = await resolveRevision(base)
+    // its meta stays empty: consumers refuse a trip_delete that carries one
+    if (base.type === 'trip_delete' && (file || upload)) {
+      throw new EnvelopeError('trip_delete carries no attachment')
+    }
+    const target = await resolveRevision(base, receivedAt)
     const envelope: Envelope = {
       ...base,
       seq: newSeq(receivedAt.getTime()),
@@ -262,6 +350,7 @@ export function createProduceHandler(deps: ProduceDeps) {
         deps.env.assetsBucket,
         envelope.eventId,
         upload.uploadKey,
+        requestLog,
       )
       s3Key = stored.s3Key
       envelope.meta = { ...envelope.meta, s3Key, mime: stored.mime, bytes: stored.bytes }
@@ -299,6 +388,15 @@ export function createProduceHandler(deps: ProduceDeps) {
   }
 
   return async (event: APIGatewayProxyEventV2): Promise<ApiResult> => {
+    // the API Gateway request id: every line and every Kafka record of this request carries it
+    const requestId = event.requestContext?.requestId
+    const requestLog = childLogger(deps.log ?? log, { requestId })
+    const kafkaHeaders = requestId === undefined ? undefined : { [REQUEST_ID_HEADER]: requestId }
+    let eventIds: string[] | undefined
+    const rejected = (status: number, reason: string): ApiResult => {
+      requestLog.warn('rejected', { status, reason, eventIds })
+      return error(status, reason)
+    }
     try {
       const token = verifyToken(bearerFrom(event.headers ?? {}), await deps.loadTokens())
       if (!token) return error(401, 'missing or invalid bearer token')
@@ -306,7 +404,7 @@ export function createProduceHandler(deps: ProduceDeps) {
 
       const contentType = headerOf(event, 'content-type') ?? ''
       if (!contentType.toLowerCase().startsWith('multipart/form-data')) {
-        return error(400, 'produce expects multipart/form-data with an `event` or `events` part')
+        return rejected(400, 'produce expects multipart/form-data with an `event` or `events` part')
       }
 
       const { fields, file } = await parseMultipart(
@@ -315,7 +413,8 @@ export function createProduceHandler(deps: ProduceDeps) {
         MAX_ATTACHMENT_BYTES,
       )
       if (file?.truncated) {
-        return error(
+        eventIds = claimedEventIds(fields)
+        return rejected(
           413,
           'attachment exceeds the 4 MB cap for inline uploads — send larger files through ' +
             'POST /v1/uploads (needs a current app build), or send Optimized media',
@@ -324,7 +423,8 @@ export function createProduceHandler(deps: ProduceDeps) {
 
       if (fields.events !== undefined) {
         if (file) {
-          return error(
+          eventIds = claimedEventIds(fields)
+          return rejected(
             400,
             'batch `events` posts cannot carry file parts — upload through /v1/uploads and ' +
               'set attachment.uploadKey on the item',
@@ -334,47 +434,58 @@ export function createProduceHandler(deps: ProduceDeps) {
         try {
           parsed = JSON.parse(fields.events)
         } catch {
-          return error(400, 'events part is not valid JSON')
+          return rejected(400, 'events part is not valid JSON')
         }
-        if (!Array.isArray(parsed)) return error(400, 'events part must be a JSON array')
+        if (!Array.isArray(parsed)) return rejected(400, 'events part must be a JSON array')
+        eventIds = parsed.map(claimedEventId).filter((id) => id !== undefined)
+        requestLog.info('request', { events: parsed.length, eventIds })
         const results: { envelope: Envelope; duplicate: boolean; mustProduce: boolean }[] = []
         for (const item of parsed) {
-          results.push(await stampAndStore(item, JSON.stringify(item)))
+          results.push(await stampAndStore(requestLog, item, JSON.stringify(item)))
         }
         const toProduce = results.filter((r) => r.mustProduce)
         if (toProduce.length > 0) {
-          await deps.sendEnvelopes(toProduce.map((r) => r.envelope))
+          await deps.sendEnvelopes(toProduce.map((r) => r.envelope), kafkaHeaders)
           for (const r of toProduce) await ledger.markProduced(r.envelope.eventId)
         }
+        for (const r of results) requestLog.info('accepted', acceptedFields(r))
         const accepted = results.filter((r) => !r.duplicate).length
         const duplicates = results.length - accepted
-        log.info('batch accepted', { accepted, duplicates })
+        requestLog.info('batch accepted', { accepted, duplicates })
         return json(202, { accepted, duplicates })
       }
 
       if (fields.event === undefined) {
-        return error(400, 'multipart body must include an `event` (or `events`) part')
+        return rejected(400, 'multipart body must include an `event` (or `events`) part')
       }
       let parsed: unknown
       try {
         parsed = JSON.parse(fields.event)
       } catch {
-        return error(400, 'event part is not valid JSON')
+        return rejected(400, 'event part is not valid JSON')
       }
-      const { envelope, duplicate, mustProduce } = await stampAndStore(parsed, fields.event, file)
+      eventIds = [claimedEventId(parsed)].filter((id) => id !== undefined)
+      requestLog.info('request', { events: 1, eventIds })
+      const { envelope, duplicate, mustProduce } = await stampAndStore(
+        requestLog,
+        parsed,
+        fields.event,
+        file,
+      )
       if (mustProduce) {
-        await deps.sendEnvelopes([envelope])
+        await deps.sendEnvelopes([envelope], kafkaHeaders)
         await ledger.markProduced(envelope.eventId)
       }
-      log.info('accepted', { eventId: envelope.eventId, type: envelope.type, duplicate })
+      requestLog.info('accepted', acceptedFields({ envelope, duplicate, mustProduce }))
       return json(202, { eventId: envelope.eventId, duplicate, seq: envelope.seq })
     } catch (err) {
-      if (err instanceof EnvelopeError) return error(400, err.message)
-      if (err instanceof UploadError) return error(err.statusCode, err.message)
+      if (err instanceof EnvelopeError) return rejected(400, err.message)
+      if (err instanceof UploadError) return rejected(err.statusCode, err.message)
       if (err instanceof UploadMissingError) {
+        requestLog.warn('rejected', { status: 409, reason: err.message, eventIds })
         return json(409, { error: err.message, code: err.code })
       }
-      log.error('produce failed', { err })
+      requestLog.error('produce failed', { eventIds, err })
       return error(500, 'internal error — event kept in outbox, retry later')
     }
   }

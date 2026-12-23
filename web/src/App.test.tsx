@@ -1,0 +1,489 @@
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import archivedFile from '../public/fixtures/sf-archived/data.json'
+import liveFile from '../public/fixtures/sf-live/data.json'
+import liveInfoFile from '../public/fixtures/sf-live/live.json'
+import App from './App'
+import { OWNER_TOKEN_KEY } from './components/OwnerMode'
+import { OVERLAY_TTL_MS, PRIVACY_ZONE_STATUS, ROUTE_PLACE_STATUS, UP_TO_DATE_STATUS } from './lib/ownerChanges'
+import { waitToConfirm } from './test-confirm'
+import type { Ev, LiveInfo, TripData } from './types'
+
+/**
+ * The trip page as the owner uses it after an edit: the page draws the change
+ * over the last data.json and loads data.json again until the file shows it.
+ * `fetch` stands in for the site and the API, and the test decides when each
+ * load of data.json answers and with what.
+ */
+
+// jsdom has no WebGL: the map fails to start, as it does in such a browser,
+// and the rest of the page renders without it.
+vi.mock('./lib/maplibre', () => {
+  class NoWebGl {
+    constructor() {
+      throw new Error('WebGL is not available')
+    }
+  }
+  return { maplibregl: { Map: NoWebGl, Marker: NoWebGl, Popup: NoWebGl, NavigationControl: NoWebGl } }
+})
+
+const archived = archivedFile as unknown as TripData
+const OWNER_PAGE = '/?trip=fixtures/sf-archived&api=/mock-api'
+// Card 2 is a photo with a place of its own, and card 3 a note at one the
+// route lends it; card 7 is a photo whose caption asks the bot something, and
+// card 8 the reply; card 9 is a note at 11:03:41 trip time.
+const PHOTO = archived.events[1]!
+const NOTE = archived.events[2]!
+const QUESTION = archived.events[6]!
+const REPLY = archived.events[7]!
+const FERRY = archived.events[8]!
+const CAPTION = 'Badge pickup at Moscone, with the lanyard counted twice.'
+const NOTE_TEXT = 'Three people said agentic before the coffee ran out.'
+
+const withText = (trip: TripData, id: string, text: string): TripData => ({
+  ...trip,
+  events: trip.events.map((e) => (e.id === id ? { ...e, text } : e)),
+})
+
+/** The trip as the publisher writes it once an event has a new time: in time order. */
+const withTime = (trip: TripData, id: string, t: string): TripData => ({
+  ...trip,
+  events: trip.events.map((e) => (e.id === id ? { ...e, t } : e)).sort((a, b) => Date.parse(a.t) - Date.parse(b.t)),
+})
+
+/** The trip with the event at `coords`: its own place, or one the route lends it. */
+const withCoords = (
+  trip: TripData,
+  id: string,
+  coords: [number, number] | null,
+  coordsFrom?: Ev['coordsFrom'],
+): TripData => ({
+  ...trip,
+  events: trip.events.map((e) => (e.id === id ? { ...e, coords, coordsFrom } : e)),
+})
+
+/** What the site serves for the trip, and how it answers. */
+const site = {
+  /** The folder of the trip's files. */
+  folder: '/fixtures/sf-archived',
+  published: archived,
+  /** live.json, which an archived trip does not have. */
+  live: null as LiveInfo | null,
+  /** data.json answers 500. */
+  failing: false,
+  /** The next load of data.json waits for the test to answer it. */
+  held: null as Promise<TripData> | null,
+}
+
+const json = (status: number, body: unknown) =>
+  new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
+
+const fetchMock = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>(async (url) => {
+  if (url === `${site.folder}/data.json`) {
+    const held = site.held
+    site.held = null
+    if (held) return json(200, await held)
+    return site.failing ? json(500, { error: 'internal error' }) : json(200, site.published)
+  }
+  if (url === `${site.folder}/live.json` && site.live) return json(200, site.live)
+  if (url === `${location.origin}/mock-api/v1/produce`) return json(202, { duplicate: false })
+  return json(404, { error: 'not found' })
+})
+
+/**
+ * The browser storage the owner token is kept in. Node 25 and later define
+ * their own `localStorage`, which hides jsdom's, so each test gets this one.
+ */
+function memoryStorage(): Storage {
+  const items = new Map<string, string>()
+  return {
+    get length() {
+      return items.size
+    },
+    clear: () => items.clear(),
+    getItem: (key) => items.get(key) ?? null,
+    key: (index) => [...items.keys()][index] ?? null,
+    removeItem: (key) => void items.delete(key),
+    setItem: (key, value) => void items.set(key, String(value)),
+  }
+}
+
+beforeEach(() => {
+  vi.useFakeTimers()
+  vi.stubGlobal('localStorage', memoryStorage())
+  vi.stubGlobal('fetch', fetchMock)
+  localStorage.setItem(OWNER_TOKEN_KEY, 'owner-secret')
+  site.folder = '/fixtures/sf-archived'
+  site.published = archived
+  site.live = null
+  site.failing = false
+  site.held = null
+})
+afterEach(() => {
+  vi.useRealTimers()
+  vi.unstubAllGlobals()
+  fetchMock.mockClear()
+  window.history.replaceState(null, '', '/')
+})
+
+/** Moves the clock on and lets the loads it sets off answer. */
+const advance = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms))
+
+/** Holds the next load of data.json back; the function returned answers it with `trip`. */
+function holdNextLoad(): (trip: TripData) => Promise<void> {
+  let answer!: (trip: TripData) => void
+  site.held = new Promise<TripData>((resolve) => (answer = resolve))
+  return async (trip) => {
+    answer(trip)
+    await advance(0)
+  }
+}
+
+async function openTrip(url: string) {
+  window.history.replaceState(null, '', url)
+  render(<App />)
+  await advance(0)
+  expect(screen.getByTestId('event-counter').textContent).toMatch(/^Event \d+ \/ \d+$/)
+}
+
+/** Changes the text of the card on screen with its Edit button and the dialog's Save. */
+async function editCard(button: string, field: string, text: string) {
+  fireEvent.click(screen.getByRole('button', { name: button }))
+  const dialog = screen.getByRole('dialog', { name: button })
+  fireEvent.change(within(dialog).getByRole('textbox', { name: field }), { target: { value: text } })
+  await act(async () => fireEvent.click(within(dialog).getByRole('button', { name: 'Save' })))
+  await advance(0)
+  expect(screen.queryByRole('dialog')).toBeNull()
+}
+
+/** Opens the edit dialog of the card on screen, fills it with `fill`, and saves. */
+async function saveEdit(button: string, fill: (dialog: HTMLElement) => void) {
+  fireEvent.click(screen.getByRole('button', { name: button }))
+  const dialog = screen.getByRole('dialog', { name: button })
+  fill(dialog)
+  await act(async () => fireEvent.click(within(dialog).getByRole('button', { name: 'Save' })))
+  await advance(0)
+  expect(screen.queryByRole('dialog')).toBeNull()
+}
+
+/** Fills the edit dialog's coordinates, for `saveEdit`. */
+const enterPlace =
+  ([lon, lat]: [number, number]) =>
+  (dialog: HTMLElement) => {
+    fireEvent.change(within(dialog).getByRole('textbox', { name: 'Latitude' }), { target: { value: String(lat) } })
+    fireEvent.change(within(dialog).getByRole('textbox', { name: 'Longitude' }), { target: { value: String(lon) } })
+  }
+const removeButton = () => screen.queryByRole('button', { name: 'Remove place' })
+/** Presses the edit dialog's Remove place, for `saveEdit`. */
+const removePlace = () => fireEvent.click(removeButton()!)
+
+/** Deletes the event on screen with its Delete button and the dialog's Delete. */
+async function deleteCard(button: string) {
+  fireEvent.click(screen.getByRole('button', { name: button }))
+  const dialog = screen.getByRole('alertdialog', { name: `${button.replace('Delete', 'Delete this')}?` })
+  waitToConfirm()
+  await act(async () => fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' })))
+  await advance(0)
+  expect(screen.queryByRole('alertdialog')).toBeNull()
+}
+
+const cardText = () => screen.getByTestId('event-card').textContent
+const counterText = () => screen.getByTestId('event-counter').textContent
+const ownerStatus = () => within(document.querySelector<HTMLElement>('.card-pane')!).getByRole('status').textContent
+const pendingNote = () => screen.queryByText('updating the public page…')
+const navButton = (name: 'Previous event' | 'Next event') =>
+  within(document.querySelector<HTMLElement>('.card-nav')!).getByRole('button', { name })
+
+describe('Viewer after an owner change', () => {
+  it('keeps the newer file when a load answers after a newer one', async () => {
+    await openTrip(`${OWNER_PAGE}#e=${PHOTO.id}`)
+    await editCard('Edit caption', 'Caption', CAPTION)
+
+    // The first load after the edit waits; the publisher catches up meanwhile.
+    const answerFirstLoad = holdNextLoad()
+    await advance(5_000)
+    site.published = withText(archived, PHOTO.id, CAPTION)
+    await advance(7_000)
+    expect(ownerStatus()).toBe(UP_TO_DATE_STATUS)
+    expect(pendingNote()).toBeNull()
+
+    // The file from before the publish arrives last.
+    await answerFirstLoad(archived)
+    expect(cardText()).toContain(CAPTION)
+    expect(cardText()).not.toContain(PHOTO.text!)
+    expect(ownerStatus()).toBe(UP_TO_DATE_STATUS)
+  })
+
+  it('keeps a change the API accepts while a load is on its way', async () => {
+    await openTrip(`${OWNER_PAGE}#e=${PHOTO.id}`)
+    await editCard('Edit caption', 'Caption', CAPTION)
+    const answerLoad = holdNextLoad()
+    await advance(5_000)
+
+    fireEvent.click(navButton('Next event'))
+    await editCard('Edit note', 'Note', NOTE_TEXT)
+    // The load started before the second edit and shows neither.
+    await answerLoad(archived)
+
+    expect(cardText()).toContain(NOTE_TEXT)
+    expect(pendingNote()).not.toBeNull()
+    fireEvent.click(navButton('Previous event'))
+    expect(cardText()).toContain(CAPTION)
+    expect(pendingNote()).not.toBeNull()
+    expect(ownerStatus()).toBe('Saved. The public page updates within a minute.')
+  })
+
+  it('takes a change off the page when the public file has not shown it in 3 minutes', async () => {
+    await openTrip(`${OWNER_PAGE}#e=${PHOTO.id}`)
+    await editCard('Edit caption', 'Caption', CAPTION)
+
+    await advance(150_000)
+    expect(cardText()).toContain(CAPTION)
+    expect(pendingNote()).not.toBeNull()
+    expect(ownerStatus()).toBe('Saved. The public page updates within a minute.')
+
+    await advance(OVERLAY_TTL_MS - 150_000)
+    expect(cardText()).toContain(PHOTO.text!)
+    expect(cardText()).not.toContain(CAPTION)
+    expect(pendingNote()).toBeNull()
+    expect(ownerStatus()).toBe(
+      'The public page does not show 1 change yet. Reload to check, or Re-publish from the gear menu.',
+    )
+  })
+
+  it('takes a change off the page at 3 minutes when data.json cannot be loaded', async () => {
+    await openTrip(`${OWNER_PAGE}#e=${NOTE.id}`)
+    await editCard('Edit note', 'Note', NOTE_TEXT)
+    site.failing = true
+
+    await advance(150_000)
+    expect(cardText()).toContain(NOTE_TEXT)
+    expect(pendingNote()).not.toBeNull()
+
+    await advance(OVERLAY_TTL_MS - 150_000)
+    expect(cardText()).toContain(NOTE.text!)
+    expect(cardText()).not.toContain(NOTE_TEXT)
+    expect(pendingNote()).toBeNull()
+    expect(ownerStatus()).toBe(
+      'The public page could not be checked for 1 change. Reload to check, or Re-publish from the gear menu.',
+    )
+  })
+
+  it("takes the bot's reply off the page with its deleted question, and brings both back at 3 minutes", async () => {
+    expect(REPLY).toMatchObject({ type: 'bot_reply', replyTo: QUESTION.id })
+    await openTrip(`${OWNER_PAGE}#e=${QUESTION.id}`)
+    expect(counterText()).toBe('Event 7 / 16')
+    await deleteCard('Delete photo')
+    expect(counterText()).toBe('Event 7 / 14')
+    expect(cardText()).toContain(FERRY.text!)
+    expect(ownerStatus()).toBe('Deleted. The public page updates within a minute.')
+
+    await advance(OVERLAY_TTL_MS)
+    expect(counterText()).toBe('Event 9 / 16')
+    expect(cardText()).toContain(FERRY.text!)
+    expect(ownerStatus()).toBe(
+      'The public page does not show 1 change yet. Reload to check, or Re-publish from the gear menu.',
+    )
+    fireEvent.click(navButton('Previous event'))
+    expect(cardText()).toContain(REPLY.text!)
+  })
+
+  it('shows the next event when the reply to the deleted question is listed before it', async () => {
+    // The question was moved to a later time than its reply and the Ferry Building note.
+    site.published = withTime(archived, QUESTION.id, '2026-06-26T18:04:00.000Z')
+    const next = site.published.events[9]!
+    await openTrip(`${OWNER_PAGE}#e=${QUESTION.id}`)
+    expect(counterText()).toBe('Event 9 / 16')
+    await deleteCard('Delete photo')
+    expect(counterText()).toBe('Event 8 / 14')
+    expect(cardText()).toContain(next.text!)
+  })
+
+  it('keeps a moved event selected at its new place in the list until the page has it', async () => {
+    await openTrip(`${OWNER_PAGE}#e=${FERRY.id}`)
+    expect(counterText()).toBe('Event 9 / 16')
+    await saveEdit('Edit note', (dialog) =>
+      fireEvent.change(within(dialog).getByLabelText('Time'), { target: { value: '2026-06-26T10:03:41' } }),
+    )
+    expect(counterText()).toBe('Event 5 / 16')
+    expect(cardText()).toContain(FERRY.text!)
+    expect(pendingNote()).not.toBeNull()
+    expect(ownerStatus()).toBe('Saved. The public page updates within a minute.')
+
+    site.published = withTime(archived, FERRY.id, '2026-06-26T17:03:41.469Z')
+    await advance(5_000)
+    expect(pendingNote()).toBeNull()
+    expect(ownerStatus()).toBe(UP_TO_DATE_STATUS)
+    expect(counterText()).toBe('Event 5 / 16')
+    expect(cardText()).toContain(FERRY.text!)
+  })
+
+  it('says a privacy zone moved a new place when the page shows it somewhere else', async () => {
+    await openTrip(`${OWNER_PAGE}#e=${PHOTO.id}`)
+    await saveEdit('Edit caption', enterPlace([-122.4058, 37.8024]))
+    expect(pendingNote()).not.toBeNull()
+    expect(ownerStatus()).toBe('Saved. The public page updates within a minute.')
+
+    // The spot is inside a mask zone, and the page shows the zone's decoy.
+    site.published = withCoords(archived, PHOTO.id, [-122.41, 37.79])
+    await advance(5_000)
+    expect(pendingNote()).toBeNull()
+    expect(ownerStatus()).toBe(PRIVACY_ZONE_STATUS)
+  })
+
+  it("is up to date once the page marks a removed place as the route's, also at the same spot", async () => {
+    await openTrip(`${OWNER_PAGE}#e=${PHOTO.id}`)
+    await saveEdit('Edit caption', removePlace)
+    expect(pendingNote()).not.toBeNull()
+
+    site.published = withCoords(archived, PHOTO.id, PHOTO.coords, 'route')
+    await advance(5_000)
+    expect(pendingNote()).toBeNull()
+    expect(ownerStatus()).toBe(UP_TO_DATE_STATUS)
+    // The place is now the route's, so there is none to remove.
+    fireEvent.click(screen.getByRole('button', { name: 'Edit caption' }))
+    expect(removeButton()).toBeNull()
+  })
+
+  it("treats a place given to an event on the route's as its own until the page has it, and after", async () => {
+    expect(NOTE.coordsFrom).toBe('route')
+    const pick: [number, number] = [-122.4058, 37.8024]
+    const press = (name: 'Edit note' | 'Cancel') => fireEvent.click(screen.getByRole('button', { name }))
+    await openTrip(`${OWNER_PAGE}#e=${NOTE.id}`)
+    press('Edit note')
+    expect(removeButton()).toBeNull()
+    press('Cancel')
+
+    await saveEdit('Edit note', enterPlace(pick))
+    press('Edit note')
+    expect(removeButton()).not.toBeNull()
+    press('Cancel')
+
+    // A load from before the edit still marks the place, and settles nothing.
+    await advance(5_000)
+    expect(pendingNote()).not.toBeNull()
+    site.published = withCoords(archived, NOTE.id, pick)
+    await advance(7_000)
+    expect(pendingNote()).toBeNull()
+    expect(ownerStatus()).toBe(UP_TO_DATE_STATUS)
+    press('Edit note')
+    expect(removeButton()).not.toBeNull()
+  })
+
+  it('says where a removed place the page keeps after 3 minutes can come from, and points to Re-publish', async () => {
+    await openTrip(`${OWNER_PAGE}#e=${PHOTO.id}`)
+    await saveEdit('Edit caption', removePlace)
+    expect(pendingNote()).not.toBeNull()
+
+    // The page keeps the place without a mark: the removal has not reached
+    // the file, or the file is from before the mark.
+    await advance(150_000)
+    expect(pendingNote()).not.toBeNull()
+    await advance(OVERLAY_TTL_MS - 150_000)
+    expect(pendingNote()).toBeNull()
+    expect(ownerStatus()).toBe(ROUTE_PLACE_STATUS)
+    expect(ownerStatus()).toContain('Re-publish from the gear menu.')
+  })
+
+  it('takes a removal off the page at 3 minutes when the page still shows the pick it replaced', async () => {
+    const pick: [number, number] = [-122.4058, 37.8024]
+    await openTrip(`${OWNER_PAGE}#e=${PHOTO.id}`)
+    await saveEdit('Edit caption', enterPlace(pick))
+    await saveEdit('Edit caption', removePlace)
+
+    // The pick reaches the page, and the removal does not.
+    site.published = withCoords(archived, PHOTO.id, pick)
+    await advance(150_000)
+    expect(pendingNote()).not.toBeNull()
+    await advance(OVERLAY_TTL_MS - 150_000)
+    expect(pendingNote()).toBeNull()
+    expect(ownerStatus()).toBe(
+      'The public page does not show 1 change yet. Reload to check, or Re-publish from the gear menu.',
+    )
+  })
+})
+
+describe('a trip that fails to load', () => {
+  async function openMissing(url: string) {
+    window.history.replaceState(null, '', url)
+    render(<App />)
+    await advance(0)
+    const alert = screen.getByRole('alert')
+    const links = within(alert).getAllByRole('link').map((a) => a.getAttribute('href'))
+    return { text: alert.textContent, links }
+  }
+
+  it('points a visitor of a trip page to the homepage and to no sample trip', async () => {
+    const { text, links } = await openMissing('/trips/no-such-trip/')
+    expect(text).toContain('Couldn\'t load “trips/no-such-trip”')
+    expect(text).toContain('Reload the page to try again, or see all trips.')
+    expect(links).toEqual(['/'])
+  })
+
+  it('points to the sample trips on any other path', async () => {
+    const { links } = await openMissing('/?trip=fixtures/no-such-sample')
+    expect(links).toEqual(['?trip=fixtures/sf-archived', '?trip=fixtures/sf-live'])
+  })
+})
+
+describe('Viewer in a browser without WebGL 2', () => {
+  it('shows a message in place of the map, and the card and timeline still work', async () => {
+    await openTrip('/?trip=fixtures/sf-archived')
+
+    expect(screen.getByText(/^Map unavailable in this browser/)).toBeTruthy()
+    expect(screen.queryByLabelText('Basemap style')).toBeNull()
+    expect(screen.getByRole('slider', { name: 'Timeline scrubber' })).toBeTruthy()
+  })
+})
+
+describe('Viewer on a live trip', () => {
+  const live = liveFile as unknown as TripData
+  // The newest card, a photo, is the one a live page follows.
+  const HEAD = live.events[live.events.length - 1]!
+  const LATER: Ev = {
+    id: 'live-later-note',
+    type: 'note',
+    t: '2026-07-02T16:45:30.000Z',
+    text: 'Oysters secured.',
+    coords: [-122.393261, 37.794713],
+    asset: null,
+    replyTo: null,
+  }
+  const counter = () => screen.getByTestId('event-counter').textContent
+
+  beforeEach(() => {
+    // sf-live counts as live for 6 hours after its last event.
+    vi.setSystemTime(Date.parse('2026-07-02T16:45:41.886Z'))
+    site.folder = '/fixtures/sf-live'
+    site.published = live
+    site.live = liveInfoFile as LiveInfo
+  })
+
+  it('keeps the card an owner dialog is open for when a poll brings a newer event', async () => {
+    await openTrip('/?trip=fixtures/sf-live&api=/mock-api')
+    const count = live.events.length
+    expect(counter()).toBe(`Event ${count} / ${count}`)
+    expect(screen.getByTestId('live-pill').textContent).toContain('following')
+
+    const edit = screen.getByRole('button', { name: 'Edit caption' })
+    fireEvent.click(edit)
+    const dialog = screen.getByRole('dialog', { name: 'Edit caption' })
+
+    // The next poll brings a newer event while the dialog is open.
+    site.published = { ...live, events: [...live.events, LATER] }
+    await advance(30_000)
+    expect(counter()).toBe(`Event ${count} / ${count + 1}`)
+    expect(cardText()).toContain(HEAD.text!)
+
+    fireEvent.change(within(dialog).getByRole('textbox', { name: 'Caption' }), { target: { value: CAPTION } })
+    await act(async () => fireEvent.click(within(dialog).getByRole('button', { name: 'Save' })))
+    await advance(0)
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(counter()).toBe(`Event ${count} / ${count + 1}`)
+    expect(cardText()).toContain(CAPTION)
+    expect(document.activeElement).toBe(edit)
+    // Jump to live goes on to the newer event.
+    fireEvent.click(screen.getByTestId('jump-to-live'))
+    expect(counter()).toBe(`Event ${count + 1} / ${count + 1}`)
+  })
+})

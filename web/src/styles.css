@@ -12,6 +12,7 @@
   --photo: #4a90d9;
   --note: #e8a33d;
   --audio: #9b6dd6;
+  --video: #b8c94a;
   --bot: #6bcb77;
   --start: #3eb8a5;
   --end: #e05c5c;
@@ -84,6 +85,18 @@ button:disabled {
 }
 .load-hint {
   font-size: 0.9rem;
+}
+/* Read by screen readers, not drawn. */
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
 }
 
 /* ---------- header intro ---------- */
@@ -358,10 +371,13 @@ button:disabled {
   white-space: nowrap;
 }
 
-.card-photo {
+.card-photo,
+.card-video {
   margin: 0;
 }
-.card-photo img {
+.card-photo img,
+.card-video img,
+.card-video .media-player {
   width: 100%;
   height: auto;
   max-height: 52vh;
@@ -369,7 +385,8 @@ button:disabled {
   border-radius: 6px;
   background: #0d0c0b;
 }
-.card-photo figcaption {
+.card-photo figcaption,
+.card-video figcaption {
   font-family: var(--serif);
   font-size: 1.02rem;
   line-height: 1.55;
@@ -397,11 +414,47 @@ button:disabled {
   color: var(--audio);
   margin-bottom: 0.6rem;
 }
-.audio-transcript {
+.audio-caption {
   font-family: var(--serif);
   font-style: italic;
   font-size: 1.05rem;
   color: var(--ink-dim);
+}
+.card-duration {
+  color: var(--ink-dim);
+}
+
+/* voice note and video players: the browser's own controls */
+.media-player {
+  display: block;
+  width: 100%;
+  color-scheme: dark;
+}
+.card-audio .media-player {
+  margin-bottom: 0.6rem;
+}
+.transcript {
+  margin-top: 1rem;
+}
+.transcript-label {
+  font-family: var(--mono);
+  font-size: 0.66rem;
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+  color: var(--ink-faint);
+  margin: 0 0 0.35rem;
+}
+.transcript-text {
+  margin: 0;
+  padding-left: 0.9rem;
+  border-left: 3px solid var(--audio);
+  font-family: var(--serif);
+  font-size: 1rem;
+  line-height: 1.6;
+  white-space: pre-line;
+}
+.card-video + .transcript .transcript-text {
+  border-left-color: var(--video);
 }
 
 .card-bot .bot-quote {
@@ -443,6 +496,42 @@ button:disabled {
   border-color: rgba(232, 163, 61, 0.4);
   padding: 0.3rem 0.8rem;
   align-self: center;
+}
+
+/* Owner mode: the edit and delete buttons under the card, and the line that
+   says what became of the last change. */
+.owner-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+}
+.owner-btn {
+  font-family: var(--mono);
+  font-size: 0.72rem;
+  letter-spacing: 0.08em;
+  padding: 0.3rem 0.8rem;
+}
+.owner-pending {
+  font-family: var(--serif);
+  font-style: italic;
+  font-size: 0.85rem;
+  color: var(--ink-faint);
+}
+.owner-status {
+  margin: 0;
+  font-size: 0.85rem;
+  color: var(--ink-dim);
+  text-align: center;
+}
+@media (max-width: 899px), (pointer: coarse) {
+  /* Touch targets, as for dialog buttons: the iPhone app's Blog tab shows
+     these pages. */
+  .owner-btn,
+  .insert-btn {
+    min-height: 44px;
+  }
 }
 
 /* ---------- timeline row ---------- */
@@ -603,6 +692,24 @@ button:disabled {
 .live-chip:hover {
   background: rgba(62, 184, 165, 0.1);
 }
+@media (max-width: 899px), (pointer: coarse) {
+  .live-chip {
+    min-height: 44px;
+  }
+}
+/* On a phone the timeline's buttons and clocks need the full width, so the
+   pill goes below them. */
+@media (max-width: 599px) {
+  .timeline-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0.7rem;
+  }
+  .live-pill,
+  .live-chip {
+    align-self: center;
+  }
+}
 
 /* ---------- owner mode ---------- */
 
@@ -654,6 +761,8 @@ button:disabled {
   color: var(--ink-dim);
 }
 .owner-panel input,
+.composer input[type='text'],
+.composer input[type='datetime-local'],
 .composer textarea {
   font: inherit;
   color: var(--ink);
@@ -662,6 +771,13 @@ button:disabled {
   border-radius: 6px;
   padding: 0.45rem 0.6rem;
   width: 100%;
+}
+.composer input[type='datetime-local'] {
+  /* The browser's own date picker and its icon, drawn for a dark page. */
+  color-scheme: dark;
+}
+.composer input[aria-invalid='true'] {
+  border-color: var(--end);
 }
 .owner-panel-row {
   display: flex;
@@ -678,15 +794,47 @@ button:disabled {
   display: grid;
   gap: 0.55rem;
 }
+/* Delete buttons, on the card and in the edit dialog. */
+.owner-btn-danger {
+  color: var(--end);
+  border-color: rgba(224, 92, 92, 0.4);
+}
+@media (max-width: 899px), (pointer: coarse) {
+  /* Touch targets, as for dialog buttons: the iPhone app's Blog tab shows
+     these pages. */
+  .gear-btn {
+    min-width: 44px;
+    min-height: 44px;
+  }
+  .gear-dot {
+    top: 8px;
+    right: 6px;
+  }
+  .owner-panel {
+    top: calc(100% + 0.3rem);
+  }
+  .owner-panel button,
+  .owner-panel input {
+    min-height: 44px;
+  }
+}
 
 .composer-backdrop {
   position: fixed;
-  inset: 0;
+  /* The visible part of the page, which the dialog shell sets: the phone
+     keyboard and pinch zoom make it smaller than the window. */
+  top: var(--viewport-top, 0);
+  left: var(--viewport-left, 0);
+  /* The window caps both at once, ahead of the shell's update when it shrinks. */
+  width: min(var(--viewport-width, 100%), 100%);
+  height: min(var(--viewport-height, 100%), 100%);
   z-index: 50;
   background: rgba(13, 12, 11, 0.72);
   display: grid;
   place-items: center;
   padding: 1rem;
+  /* The app's tab bar covers the end of its web view. */
+  padding-bottom: calc(1rem + var(--viewport-covered, 0px));
 }
 .composer {
   width: min(480px, 100%);
@@ -697,11 +845,6 @@ button:disabled {
   display: grid;
   gap: 0.7rem;
 }
-.composer h3 {
-  margin: 0;
-  font-family: var(--serif);
-  font-weight: 500;
-}
 .composer-context {
   font-size: 0.88rem;
   color: var(--ink-dim);
@@ -709,11 +852,6 @@ button:disabled {
 }
 .composer-error {
   color: var(--end);
-  font-size: 0.88rem;
-  margin: 0;
-}
-.composer-done {
-  color: var(--bot);
   font-size: 0.88rem;
   margin: 0;
 }
@@ -731,9 +869,11 @@ button:disabled {
      and a scroll that reaches its end stops there. The shell stops the page
      itself from scrolling while a dialog is open. */
   max-height: calc(100vh - 2rem);
-  max-height: calc(100dvh - 2rem);
+  max-height: calc(min(var(--viewport-height, 100dvh), 100dvh) - var(--viewport-covered, 0px) - 2rem);
   overflow-y: auto;
   overscroll-behavior: contain;
+  /* A field scrolled into view keeps its focus ring clear of the edge. */
+  scroll-padding-block: 1rem;
 }
 .dialog:focus-visible {
   /* The panel takes focus only when none of its controls can. */
@@ -744,11 +884,174 @@ button:disabled {
   font-family: var(--serif);
   font-weight: 500;
   font-size: 1.17rem;
+  /* It can hold a trip's name, which can be one long word. */
+  overflow-wrap: anywhere;
+}
+.dialog-form {
+  display: grid;
+  gap: 0.7rem;
+}
+.dialog-label {
+  font-family: var(--mono);
+  font-size: 0.7rem;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--ink-dim);
+}
+/* Delete sits apart from Save and Cancel, at the start of the row. */
+.dialog-delete {
+  margin-right: auto;
+}
+/* A confirmation's button, until it takes presses (components/ConfirmDialog.tsx). */
+.dialog button[aria-disabled='true'] {
+  opacity: 0.35;
+  cursor: default;
+}
+.dialog-hint {
+  font-size: 0.8rem;
+  color: var(--ink-dim);
+  margin: 0;
+}
+/* The Place section of the edit dialog: a legend over the picker. */
+.dialog-fieldset {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+.dialog-fieldset > legend {
+  padding: 0;
+  margin-bottom: 0.4rem;
 }
 @media (max-width: 899px), (pointer: coarse) {
   /* Touch targets: the iPhone app's Blog tab shows this page, and on an
      iPad in landscape the page is wider than the phone layout. */
-  .dialog button {
+  .dialog button,
+  .dialog input {
+    min-height: 44px;
+  }
+}
+
+/* ---------- the place picker in the edit dialog (components/PlacePicker.tsx) ---------- */
+
+.place-picker {
+  display: grid;
+  gap: 0.5rem;
+}
+.place-map {
+  position: relative;
+  height: 280px;
+  border: 1px solid var(--hairline);
+  border-radius: 8px;
+  overflow: hidden;
+  background: #0d0c0b;
+}
+.place-map-canvas {
+  width: 100%;
+  height: 100%;
+}
+/* MapLibre's hint on two fingers, white on a veil of 40% black, which is too pale over a light map. */
+.place-map .maplibregl-cooperative-gesture-screen {
+  background: rgb(0 0 0 / 0.6);
+}
+/* Inside the map's rounded frame, where an outer outline would be cut off. */
+.place-map .maplibregl-canvas:focus-visible {
+  outline-offset: -3px;
+}
+.place-map.is-disabled {
+  opacity: 0.6;
+  pointer-events: none;
+}
+/* No WebGL: a line of text where the map would be. */
+.place-map.is-failed {
+  height: auto;
+  background: none;
+  border-style: dashed;
+}
+.place-map.is-failed .place-map-canvas {
+  display: none;
+}
+.place-fallback {
+  margin: 0;
+  padding: 0.8rem;
+  font-size: 0.88rem;
+  color: var(--ink-dim);
+}
+/* The pin's tip marks the map's center, which is the place. */
+.place-pin {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -100%);
+  pointer-events: none;
+  fill: var(--pin-color);
+  stroke: #0d0c0b;
+  stroke-width: 1.5;
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.5));
+}
+.place-pin circle {
+  fill: #0d0c0b;
+  stroke: none;
+}
+.place-fields {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.6rem;
+}
+.place-field {
+  display: grid;
+  gap: 0.3rem;
+  min-width: 0;
+}
+.place-remove {
+  display: grid;
+  gap: 0.3rem;
+  justify-items: start;
+}
+@media (max-width: 380px) {
+  .place-fields {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* ---------- a trip page that failed to load (components/TripLoadError.tsx) ---------- */
+
+.load-error-bar {
+  /* The gear sits where the trip header has it. */
+  display: flex;
+  justify-content: flex-end;
+  max-width: 1400px;
+  margin: 0 auto;
+  padding: 2.2rem clamp(1rem, 4vw, 3rem) 0;
+}
+.load-error-text {
+  display: grid;
+  gap: 0.6rem;
+}
+.load-error-owner {
+  display: grid;
+  gap: 0.6rem;
+  justify-items: center;
+  max-width: 34rem;
+  margin: 0.6rem auto 0;
+  padding: 1.2rem 1rem 0;
+  border-top: 1px solid var(--hairline);
+  color: var(--ink);
+}
+.load-error-owner p {
+  margin: 0;
+}
+.load-error-owner .owner-trip-admin {
+  border-top: none;
+  padding-top: 0;
+  justify-items: center;
+}
+.load-error-status {
+  font-size: 0.9rem;
+  color: var(--ink-dim);
+}
+@media (max-width: 899px), (pointer: coarse) {
+  .load-error-owner button {
     min-height: 44px;
   }
 }
@@ -866,9 +1169,11 @@ button:disabled {
 }
 
 /* maplibre chrome, muted for the dark page */
-.maplibregl-ctrl-attrib {
-  background: rgba(19, 17, 16, 0.7) !important;
-  color: var(--ink-faint);
+/* dark enough for 4.5:1 with --ink-dim over white tiles; MapLibre's compact credit sets its own colors */
+.maplibregl-ctrl-attrib,
+.maplibregl-ctrl-attrib.maplibregl-compact {
+  background: rgba(19, 17, 16, 0.88) !important;
+  color: var(--ink-dim) !important;
 }
 .maplibregl-ctrl-attrib a {
   color: var(--ink-dim);
@@ -902,15 +1207,22 @@ button:disabled {
   margin: 0 auto;
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(300px, 380px);
+  /* The owner's hidden and held trips, when listed, sit under the map. */
+  grid-template-rows: 1fr auto;
+  grid-template-areas:
+    'map panel'
+    'owner panel';
   border-block: 1px solid var(--hairline);
   min-height: min(76vh, 860px);
 }
 .atlas-map-cell {
+  grid-area: map;
   position: relative;
   border-right: 1px solid var(--hairline);
   min-height: 420px;
 }
 .atlas-panel {
+  grid-area: panel;
   min-width: 0;
   background: var(--bg-raise);
   overflow-y: auto;
@@ -931,6 +1243,81 @@ button:disabled {
   .atlas-panel {
     max-height: none;
     overflow-y: visible;
+  }
+}
+
+/* The owner's hidden and held trips (components/OwnerTripList.tsx). On a
+   phone the stage stacks its cells, and the list comes between the map and
+   the side panel. */
+.atlas-owner {
+  grid-area: owner;
+  min-width: 0;
+  padding: 1.1rem 1.2rem 1.4rem;
+  border-top: 1px solid var(--hairline);
+  border-right: 1px solid var(--hairline);
+}
+.atlas-owner-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.15rem 0.8rem;
+  padding: 0.45rem 0.55rem;
+}
+.atlas-owner-name {
+  font-size: 0.95rem;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+.atlas-owner .owner-trip-admin {
+  border-top: none;
+  padding-top: 0;
+}
+.atlas-owner-status {
+  grid-column: 1 / -1;
+  margin: 0;
+  font-size: 0.85rem;
+  color: var(--ink-dim);
+}
+.atlas-owner-refused {
+  margin: 0;
+  font-size: 0.9rem;
+  color: var(--ink-dim);
+}
+/* The trips the last answer no longer withholds, under the heading. Empty,
+   it takes no room, and stays in the page so screen readers hear it fill. */
+.atlas-owner-left {
+  margin: -0.4rem 0 0.7rem;
+  font-size: 0.9rem;
+  color: var(--ink-dim);
+}
+.atlas-owner-left:empty {
+  margin: 0;
+}
+@media (max-width: 899px) {
+  .atlas-owner {
+    border-top: none;
+    border-right: none;
+    border-bottom: 1px solid var(--hairline);
+  }
+}
+@media (max-width: 899px), (pointer: coarse) {
+  .atlas-owner button {
+    min-height: 44px;
+  }
+  /* The name is the row's way to the trip's page. Its underline is drawn
+     under the text, where a link's bottom border would follow the taller box. */
+  .atlas-owner-name a {
+    display: flex;
+    align-items: center;
+    min-height: 44px;
+    border-bottom: none;
+    text-decoration-line: underline;
+    text-decoration-color: rgba(62, 184, 165, 0.35);
+    text-decoration-thickness: 1px;
+    text-underline-offset: 3px;
+  }
+  .atlas-owner-name a:hover {
+    text-decoration-color: var(--start);
   }
 }
 
@@ -1029,6 +1416,16 @@ button:disabled {
   letter-spacing: 0.03em;
   color: var(--ink-faint);
 }
+/* a stray's player sits under its row, lined up with the row's text */
+.atlas-stray-media {
+  width: calc(100% - 1.15rem - 9px);
+  margin: 0.1rem 0 0.35rem calc(1.15rem + 9px);
+  border-radius: 6px;
+}
+video.atlas-stray-media {
+  height: auto;
+  background: #0d0c0b;
+}
 
 .atlas-live-badge {
   font-family: var(--mono);
@@ -1106,6 +1503,13 @@ button:disabled {
   max-width: 100%;
   border-radius: 6px;
   display: block;
+}
+.atlas-popup-media {
+  border-radius: 6px;
+}
+video.atlas-popup-media {
+  height: auto;
+  background: #0d0c0b;
 }
 .atlas-popup-text {
   margin: 0;

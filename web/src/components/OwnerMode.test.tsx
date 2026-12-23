@@ -1,6 +1,10 @@
-import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { OwnerGear } from './OwnerMode'
+import type { OwnerChange } from '../lib/ownerChanges'
+import { waitToConfirm } from '../test-confirm'
+import { sentEvent } from '../test-produce'
+import type { Ev } from '../types'
+import { InsertComposer, OwnerGear, TripAdminActions } from './OwnerMode'
 
 const API = 'https://api.example.com'
 const TRIP = 'sf-jul-2026'
@@ -12,12 +16,14 @@ const fetchMock = vi.fn<(...args: FetchArgs) => Promise<Response>>()
 let nativeConfirm: ReturnType<typeof vi.spyOn>
 
 beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   fetchMock.mockReset()
   fetchMock.mockImplementation(async () => new Response('{"status":"hidden"}', { status: 202 }))
   vi.stubGlobal('fetch', fetchMock)
   nativeConfirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
 })
 afterEach(() => {
+  vi.useRealTimers()
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
 })
@@ -63,6 +69,7 @@ describe('OwnerGear: Unpublish', () => {
     fetchMock.mockImplementation(() => new Promise<Response>((resolve) => (respond = resolve)))
     openGear()
     fireEvent.click(unpublishButton())
+    waitToConfirm()
     fireEvent.click(within(dialog()).getByRole('button', { name: 'Unpublish' }))
 
     // In flight: the dialog stays up with the busy label.
@@ -88,6 +95,7 @@ describe('OwnerGear: Unpublish', () => {
     )
     openGear()
     fireEvent.click(unpublishButton())
+    waitToConfirm()
     await act(async () => {
       fireEvent.click(within(dialog()).getByRole('button', { name: 'Unpublish' }))
     })
@@ -107,6 +115,7 @@ describe('OwnerGear: Unpublish', () => {
 
     fetchMock.mockImplementation(() => new Promise<Response>(() => {}))
     fireEvent.click(unpublishButton())
+    waitToConfirm()
     expect(screen.getByRole('status')).toBeTruthy() // still there while the owner decides
     fireEvent.click(within(dialog()).getByRole('button', { name: 'Unpublish' }))
     expect(screen.queryByRole('status')).toBeNull()
@@ -156,6 +165,37 @@ describe('OwnerGear: panel', () => {
     expect((unpublishButton() as HTMLButtonElement).disabled).toBe(false)
   })
 
+  it('gives focus back to Re-publish when disabling it dropped focus', async () => {
+    let respond!: (res: Response) => void
+    fetchMock.mockImplementation(() => new Promise<Response>((resolve) => (respond = resolve)))
+    openGear()
+    const republish = screen.getByRole('button', { name: 'Re-publish' })
+    republish.focus()
+    fireEvent.click(republish)
+    // Browsers drop focus to <body> from a control that becomes disabled;
+    // jsdom does that only for a focused element that leaves the page.
+    const stand = document.body.appendChild(document.createElement('button'))
+    stand.focus()
+    stand.remove()
+    expect(document.activeElement).toBe(document.body)
+
+    await act(async () => respond(new Response('{"status":"publishing"}', { status: 202 })))
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Re-publish' }))
+  })
+
+  it('leaves focus where the owner moved it during the request', async () => {
+    let respond!: (res: Response) => void
+    fetchMock.mockImplementation(() => new Promise<Response>((resolve) => (respond = resolve)))
+    openGear()
+    const republish = screen.getByRole('button', { name: 'Re-publish' })
+    republish.focus()
+    fireEvent.click(republish)
+    screen.getByLabelText('Owner token').focus()
+
+    await act(async () => respond(new Response('{"status":"publishing"}', { status: 202 })))
+    expect(document.activeElement).toBe(screen.getByLabelText('Owner token'))
+  })
+
   it('shows a failed Re-publish in the status note', async () => {
     fetchMock.mockImplementation(async () => new Response('<html>bad</html>', { status: 502 }))
     openGear()
@@ -186,5 +226,324 @@ describe('OwnerGear: panel', () => {
     expect(screen.queryByRole('button', { name: 'Unpublish' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Re-publish' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Sign out' })).toBeNull()
+  })
+})
+
+describe('OwnerGear: keyboard', () => {
+  const gear = () => screen.getByRole('button', { name: /^Owner mode/ })
+
+  it('closes the panel on Escape and gives focus back to the gear', () => {
+    openGear()
+    const field = screen.getByLabelText('Owner token')
+    field.focus()
+    fireEvent.keyDown(field, { key: 'Escape' })
+
+    expect(screen.queryByLabelText('Owner token')).toBeNull()
+    expect(document.activeElement).toBe(gear())
+  })
+
+  it('leaves Escape in the Unpublish dialog to the dialog', () => {
+    openGear()
+    fireEvent.click(unpublishButton())
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    expect(screen.getByLabelText('Owner token')).toBeTruthy()
+    expect(document.activeElement).toBe(unpublishButton())
+  })
+
+  it('gives focus back to the gear after Save', () => {
+    openGear(null)
+    fireEvent.change(screen.getByLabelText('Owner token'), { target: { value: 'tok-1' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    expect(screen.queryByLabelText('Owner token')).toBeNull()
+    expect(document.activeElement).toBe(gear())
+  })
+
+  it('gives focus back to the gear after Sign out', () => {
+    openGear()
+    fireEvent.click(screen.getByRole('button', { name: 'Sign out' }))
+
+    expect(screen.queryByLabelText('Owner token')).toBeNull()
+    expect(document.activeElement).toBe(gear())
+  })
+})
+
+describe('OwnerGear: hint', () => {
+  it('says what the token unlocks on a trip page', () => {
+    openGear(null)
+    expect(screen.getByText('Unlocks Edit, Delete and “+ insert here” on the cards.')).toBeTruthy()
+  })
+
+  it('takes the hint of the page it is on', () => {
+    render(<OwnerGear token={null} onToken={vi.fn()} hint="Unlocks Re-publish for this trip." />)
+    fireEvent.click(screen.getByRole('button', { name: 'Owner mode' }))
+    expect(screen.getByText('Unlocks Re-publish for this trip.')).toBeTruthy()
+    expect(screen.queryByText(/insert here/)).toBeNull()
+  })
+})
+
+describe('TripAdminActions for a page that reports the publish itself', () => {
+  function renderActions(props: Partial<Parameters<typeof TripAdminActions>[0]> = {}) {
+    const onPublish = vi.fn<(request: Promise<unknown>) => void>()
+    render(
+      <TripAdminActions
+        tripId={TRIP}
+        apiBase={API}
+        token="owner-secret"
+        offerUnpublish={false}
+        onPublish={onPublish}
+        {...props}
+      />,
+    )
+    return { onPublish }
+  }
+
+  it('offers Re-publish alone', () => {
+    renderActions()
+    expect(screen.getAllByRole('button').map((b) => b.textContent)).toEqual(['Re-publish'])
+  })
+
+  it('hands the page each Re-publish request as it is sent, and shows no note of its own', async () => {
+    let respond!: (res: Response) => void
+    fetchMock.mockImplementation(() => new Promise<Response>((resolve) => (respond = resolve)))
+    const { onPublish } = renderActions()
+    fireEvent.click(screen.getByRole('button', { name: 'Re-publish' }))
+
+    expect(screen.getByRole('button', { name: 'Publishing…' })).toBeTruthy()
+    expect(onPublish).toHaveBeenCalledTimes(1)
+    const request = onPublish.mock.calls[0]![0]
+
+    await act(async () => respond(new Response('{"status":"publishing"}', { status: 202 })))
+    await expect(request).resolves.toEqual({ status: 'publishing' })
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    const [url, init] = fetchMock.mock.calls[0]!
+    expect(url).toBe(`${API}/v1/trips/${TRIP}/publish`)
+    expect(init.method).toBe('POST')
+    expect(onPublish).toHaveBeenCalledTimes(1)
+    expect(screen.queryByRole('status')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Re-publish' })).toBeTruthy()
+  })
+
+  it('hands the page a refused request, and shows no note of its own', async () => {
+    fetchMock.mockImplementation(async () => new Response(`{"error":"no trip ${TRIP}"}`, { status: 404 }))
+    const { onPublish } = renderActions()
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Re-publish' }))
+    })
+
+    expect(onPublish).toHaveBeenCalledTimes(1)
+    await expect(onPublish.mock.calls[0]![0]).rejects.toThrow(`Publish failed: no trip ${TRIP}`)
+    expect(screen.queryByRole('status')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Re-publish' })).toBeTruthy()
+  })
+})
+
+describe('TripAdminActions: Re-publish of a trip that may be held', () => {
+  const NAME = 'Lisbon'
+  function renderHeld(props: Partial<Parameters<typeof TripAdminActions>[0]> = {}) {
+    const onPublish = vi.fn<(request: Promise<unknown>) => void>()
+    render(
+      <TripAdminActions
+        tripId={TRIP}
+        tripName={NAME}
+        apiBase={API}
+        token="owner-secret"
+        offerUnpublish={false}
+        confirmPublish
+        onPublish={onPublish}
+        {...props}
+      />,
+    )
+    return { onPublish }
+  }
+  const publishDialog = () => screen.getByRole('alertdialog', { name: `Publish ${NAME} now?` })
+
+  it('asks first, naming the trip, and Cancel sends nothing', () => {
+    const { onPublish } = renderHeld()
+    const republish = screen.getByRole('button', { name: 'Re-publish' })
+    fireEvent.click(republish)
+
+    expect(publishDialog().textContent).toContain('It will show on the site while it is live.')
+    expect(document.activeElement).toBe(within(publishDialog()).getByRole('button', { name: 'Cancel' }))
+    fireEvent.click(within(publishDialog()).getByRole('button', { name: 'Cancel' }))
+
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(onPublish).not.toHaveBeenCalled()
+    expect(nativeConfirm).not.toHaveBeenCalled()
+    expect(document.activeElement).toBe(republish)
+  })
+
+  it('Publish now sends the publish once and hands the page the request', async () => {
+    let respond!: (res: Response) => void
+    fetchMock.mockImplementation(() => new Promise<Response>((resolve) => (respond = resolve)))
+    const { onPublish } = renderHeld()
+    fireEvent.click(screen.getByRole('button', { name: 'Re-publish' }))
+    waitToConfirm()
+    fireEvent.click(within(publishDialog()).getByRole('button', { name: 'Publish now' }))
+    expect(within(publishDialog()).getByRole('button', { name: 'Publishing…' })).toBeTruthy()
+
+    await act(async () => respond(new Response('{"status":"publishing"}', { status: 202 })))
+
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    const [url, init] = fetchMock.mock.calls[0]!
+    expect(url).toBe(`${API}/v1/trips/${TRIP}/publish`)
+    expect(init.method).toBe('POST')
+    expect(onPublish).toHaveBeenCalledTimes(1)
+    await expect(onPublish.mock.calls[0]![0]).resolves.toEqual({ status: 'publishing' })
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+  })
+
+  it('shows a refused publish in the dialog, which stays open', async () => {
+    fetchMock.mockImplementation(async () => new Response('{"error":"this trip was deleted"}', { status: 410 }))
+    renderHeld()
+    fireEvent.click(screen.getByRole('button', { name: 'Re-publish' }))
+    waitToConfirm()
+    await act(async () => fireEvent.click(within(publishDialog()).getByRole('button', { name: 'Publish now' })))
+    expect(within(publishDialog()).getByRole('alert').textContent).toBe('Publish failed: this trip was deleted')
+  })
+
+  it('asks about this trip when the page does not know its name', () => {
+    renderHeld({ tripName: undefined })
+    fireEvent.click(screen.getByRole('button', { name: 'Re-publish' }))
+    expect(screen.getByRole('alertdialog', { name: 'Publish this trip now?' })).toBeTruthy()
+  })
+
+  it('shows a note of its own when the page does not report the publish', async () => {
+    renderHeld({ onPublish: undefined })
+    fireEvent.click(screen.getByRole('button', { name: 'Re-publish' }))
+    waitToConfirm()
+    await act(async () => fireEvent.click(within(publishDialog()).getByRole('button', { name: 'Publish now' })))
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    expect(screen.getByRole('status').textContent).toBe('Publishing… the page refreshes shortly.')
+  })
+})
+
+describe('InsertComposer', () => {
+  const TRIP_ID = '0cd83122-38c8-8e2b-9c87-2b5f7a6cde3b'
+  const card = (id: string, t: string): Ev => ({
+    id,
+    type: 'photo',
+    t,
+    text: null,
+    coords: [-122.401, 37.784],
+    asset: null,
+    replyTo: null,
+  })
+  const BEFORE = card('53fcfa39-1c55-8849-962c-2ccb499c5009', '2026-06-26T16:41:00.000Z')
+  const AFTER = card('a3570fa7-5b3c-8c11-9b0e-3f6a2b1c4d5e', '2026-06-26T17:05:00.000Z')
+  const MIDPOINT = '2026-06-26T16:53:00.000Z'
+
+  function renderComposer(tzOffsetMin?: number | null) {
+    const onAccepted = vi.fn<(change: OwnerChange) => void>()
+    const onClose = vi.fn()
+    render(
+      <InsertComposer
+        tripId={TRIP_ID}
+        tzOffsetMin={tzOffsetMin}
+        before={BEFORE}
+        after={AFTER}
+        apiBase={API}
+        token="owner-secret"
+        onAccepted={onAccepted}
+        onClose={onClose}
+      />,
+    )
+    return { onAccepted, onClose }
+  }
+
+  const composer = () => screen.getByRole('dialog', { name: 'Insert a backdated note' })
+  const noteField = () => screen.getByRole('textbox', { name: 'Backdated note' }) as HTMLTextAreaElement
+  const insertButton = () => within(composer()).getByRole('button', { name: /^Insert/ }) as HTMLButtonElement
+  const sentEnvelope = async (call = 0) =>
+    sentEvent<{ eventId: string } & Record<string, unknown>>(fetchMock.mock.calls[call]?.[1])
+
+  it('opens on the dialog shell, on the note field', () => {
+    renderComposer()
+    expect(composer().getAttribute('aria-modal')).toBe('true')
+    expect(document.activeElement).toBe(noteField())
+    expect(composer().textContent).toContain('this note will be timestamped')
+    expect(insertButton().disabled).toBe(true)
+  })
+
+  it('sends the trimmed note at the midpoint and reports it as an insert', async () => {
+    const { onAccepted, onClose } = renderComposer()
+    fireEvent.change(noteField(), { target: { value: '  The missing quarter hour  ' } })
+    await act(async () => fireEvent.click(insertButton()))
+
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(fetchMock.mock.calls[0]?.[0]).toBe(`${API}/v1/produce`)
+    const envelope = await sentEnvelope()
+    expect(envelope).toMatchObject({
+      type: 'note',
+      tripId: TRIP_ID,
+      createdAt: MIDPOINT,
+      text: 'The missing quarter hour',
+    })
+    expect(onAccepted).toHaveBeenCalledTimes(1)
+    expect(onAccepted).toHaveBeenCalledWith({
+      kind: 'insert',
+      event: {
+        id: envelope.eventId,
+        type: 'note',
+        t: MIDPOINT,
+        text: 'The missing quarter hour',
+        coords: null,
+        asset: null,
+        replyTo: null,
+      },
+      acceptedAt: expect.any(Number),
+    })
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it("stamps the note with the trip's UTC offset, or none on a page without one", async () => {
+    renderComposer(-420)
+    fireEvent.change(noteField(), { target: { value: 'The missing quarter hour' } })
+    await act(async () => fireEvent.click(insertButton()))
+    expect((await sentEnvelope()).tzOffsetMin).toBe(-420)
+    cleanup()
+
+    renderComposer()
+    fireEvent.change(noteField(), { target: { value: 'The missing quarter hour' } })
+    await act(async () => fireEvent.click(insertButton()))
+    expect((await sentEnvelope(1)).tzOffsetMin).toBeNull()
+  })
+
+  it('shows a failure, keeps the note, and a retry sends the same eventId', async () => {
+    fetchMock.mockImplementationOnce(async () => {
+      throw new TypeError('fetch failed')
+    })
+    const { onAccepted } = renderComposer()
+    fireEvent.change(noteField(), { target: { value: 'The missing quarter hour' } })
+    await act(async () => fireEvent.click(insertButton()))
+
+    expect(screen.getByRole('alert').textContent).toBe(
+      `Couldn't reach the API at ${API} — if the request got through, trying again is safe.`,
+    )
+    expect(noteField().value).toBe('The missing quarter hour')
+    expect(onAccepted).not.toHaveBeenCalled()
+
+    await act(async () => fireEvent.click(insertButton()))
+    expect((await sentEnvelope(1)).eventId).toBe((await sentEnvelope(0)).eventId)
+    expect(onAccepted).toHaveBeenCalledTimes(1)
+  })
+
+  it('inserts on Cmd+Enter or Ctrl+Enter, and Enter alone adds a line', async () => {
+    renderComposer()
+    fireEvent.change(noteField(), { target: { value: 'The missing quarter hour' } })
+    fireEvent.keyDown(noteField(), { key: 'Enter' })
+    expect(fetchMock).not.toHaveBeenCalled()
+    await act(async () => fireEvent.keyDown(noteField(), { key: 'Enter', ctrlKey: true }))
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('Cancel closes without sending', () => {
+    const { onClose } = renderComposer()
+    fireEvent.click(within(composer()).getByRole('button', { name: 'Cancel' }))
+    expect(onClose).toHaveBeenCalledTimes(1)
+    expect(fetchMock).not.toHaveBeenCalled()
   })
 })

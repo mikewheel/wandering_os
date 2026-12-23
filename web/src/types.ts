@@ -7,6 +7,7 @@ export type EvType =
   | 'photo'
   | 'note'
   | 'audio'
+  | 'video'
   | 'workout'
   | 'bot_reply'
   | 'trip_start'
@@ -16,9 +17,9 @@ export type EvType =
   | 'trip_resume'
 
 /**
- * A photo. In data.json `src` and `thumb` are relative to the trip's
- * directory; `resolveTripAssets` (lib/media.ts) makes them absolute before a
- * component reads them.
+ * A photo, or the poster of a video. In data.json `src` and `thumb` are
+ * relative to the trip's directory; `resolveTripAssets` (lib/media.ts) makes
+ * them absolute before a component reads them.
  */
 export interface Asset {
   src: string
@@ -27,14 +28,34 @@ export interface Asset {
   h: number
 }
 
+/**
+ * The playable file of a voice note or video. `src` is relative to the
+ * trip's directory, like `Asset.src`, until `resolveTripAssets` resolves it;
+ * `w` and `h` are a video's display size.
+ */
+export type Media =
+  | { kind: 'audio'; src: string; durationSec: number }
+  | { kind: 'video'; src: string; durationSec: number; w: number; h: number }
+
 export interface Ev {
   id: string
   type: EvType
   t: string
   text: string | null
   coords: [number, number] | null
+  /**
+   * `coords` is the route's point nearest the event's time, as the event has
+   * no place of its own. Absent for its own place, and on every event of a
+   * page published before the key existed. Owner mode alone uses it: a capture
+   * made inside a drop zone has it too, at the nearest fix outside the zone.
+   */
+  coordsFrom?: 'route'
   asset: Asset | null
   replyTo: string | null
+  /** absent on events without a playable file, and on pages published before the key existed */
+  media?: Media
+  /** a voice note's transcript; absent when there is none */
+  transcript?: string
 }
 
 export interface Stay {
@@ -55,7 +76,13 @@ export interface TripMeta {
   name: string
   startedAt: string
   endedAt: string | null
-  summary: string
+  /**
+   * The trip's UTC offset in minutes, as its trip_start recorded it: -420 for
+   * UTC−07:00. Null when unknown, and absent on pages published before the
+   * key existed.
+   */
+  tzOffsetMin?: number | null
+  summary: string | null
   status: 'live' | 'archived'
   stats: TripStats
 }

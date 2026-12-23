@@ -41,7 +41,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Blog base URL")
                 } footer: {
-                    Text("The Blog tab opens <base>/?trip=trips/<tripId> during a trip, and the home page otherwise.")
+                    Text("The Blog tab opens <base>/?trip=trips/<tripId> during a trip that publishes live, and the home page otherwise.")
                 }
 
                 Section("Auth") {
@@ -50,9 +50,14 @@ struct SettingsView: View {
                         .autocorrectionDisabled()
                 }
 
-                Section("Behaviour") {
+                Section {
                     Toggle("Auto-send on capture", isOn: $settings.autoSend)
                     Toggle("Attach device context", isOn: $settings.attachDeviceContext)
+                    Toggle("Publish while live", isOn: $settings.publishWhileLive)
+                } header: {
+                    Text("Behaviour")
+                } footer: {
+                    Text("With Publish while live off, a trip's page, its entry on the home page and its place in the trip list wait until the trip ends. The switch is read when a trip starts, so a change applies to the next trip.")
                 }
 
                 Section {
@@ -92,7 +97,7 @@ struct SettingsView: View {
                 }
 
                 Section {
-                    Picker("Photo quality", selection: $settings.photoUploadOriginal) {
+                    Picker("Media quality", selection: $settings.photoUploadOriginal) {
                         Text("Optimized").tag(false)
                         Text("Original").tag(true)
                     }
@@ -100,11 +105,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Uploads")
                 } footer: {
-                    if settings.photoUploadOriginal {
-                        Text("⚠︎ Original photos may exceed the server's 4 MB attachment cap and fail to send. Optimized re-encodes to a 2048 px JPEG (~1–2 MB). Attachments over 2 MB wait for Wi-Fi when the toggle is on.")
-                    } else {
-                        Text("Optimized re-encodes photos to a 2048 px JPEG (~1–2 MB). Attachments over 2 MB wait for Wi-Fi when the toggle is on.")
-                    }
+                    Text("Optimized re-encodes photos to a 2048 px JPEG (~1–2 MB) and videos to a 720p H.264 MP4 (up to ~56 MB a minute) with no location or device details in the file. Original keeps photos at full resolution, up to 50 MB, and sends videos as recorded, up to 250 MB. Videos recorded here are not saved to Photos, so with Optimized the upload is their only copy. Attachments over 2 MB wait for Wi-Fi when the toggle is on.")
                 }
 
                 Section {
@@ -136,7 +137,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Privacy")
                 } footer: {
-                    Text("Fixes inside a zone are dropped at capture and never queued. A zone with a decoy point sends them, and the server shows the decoy instead.")
+                    Text("Fixes inside a zone are dropped at capture and never queued. A zone with a decoy point sends them once the server has had the zone for two minutes, and the server shows the decoy instead.")
                 }
 
                 Section {

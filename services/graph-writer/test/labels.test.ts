@@ -140,6 +140,12 @@ describe('node properties (PRD §6.1)', () => {
     expect('lat' in props).toBe(false)
     expect('s3Key' in props).toBe(false)
     expect('streamSessionId' in props).toBe(false)
+    expect('tzOffsetMin' in nodePropsFor({ ...base, tzOffsetMin: null })).toBe(false)
+  })
+
+  it("keeps the event's own UTC offset, which files a moved event under its local day", () => {
+    expect(nodePropsFor(base).tzOffsetMin).toBe(-420)
+    expect(nodePropsFor({ ...base, tzOffsetMin: 0 }).tzOffsetMin).toBe(0)
   })
 
   it('interview replies carry their gap bounds (asked-gap discovery, §8.1)', () => {
@@ -158,6 +164,13 @@ describe('node properties (PRD §6.1)', () => {
     expect('gapStart' in nodePropsFor(base)).toBe(false)
   })
 
+  it('a bot reply names its question, lowercased as revisions are keyed', () => {
+    const reply = { ...base, type: 'bot_reply' as const, meta: { replyTo: '0197D2A6-0000-4000-8000-00000000000A' } }
+    expect(nodePropsFor(reply).replyTo).toBe('0197d2a6-0000-4000-8000-00000000000a')
+    expect('replyTo' in nodePropsFor({ ...reply, meta: { replyTo: 42 } })).toBe(false)
+    expect('replyTo' in nodePropsFor({ ...base, meta: { replyTo: reply.meta.replyTo } })).toBe(false)
+  })
+
   it('stay nodes carry durationMin', () => {
     const stay = {
       ...base,
@@ -165,6 +178,41 @@ describe('node properties (PRD §6.1)', () => {
       meta: { lat: 1, lon: 2, durationMin: 42 },
     }
     expect(nodePropsFor(stay).durationMin).toBe(42)
+  })
+
+  it('a stay keeps its exact end as endT, in epoch ms', () => {
+    const stay = {
+      ...base,
+      type: 'stay' as const,
+      createdAt: '2026-07-11T16:50:12.000Z',
+      meta: {
+        lat: 1,
+        lon: 2,
+        start: '2026-07-11T16:50:12.000Z',
+        end: '2026-07-11T17:34:48.000Z',
+        durationMin: 45,
+      },
+    }
+    const props = nodePropsFor(stay)
+    expect(props.endT).toBe(Date.parse('2026-07-11T17:34:48.000Z'))
+    expect(props.t).toBe(Date.parse('2026-07-11T16:50:12.000Z'))
+    expect(props.durationMin).toBe(45)
+  })
+
+  it('a stay without a readable end has no endT', () => {
+    const stay = { ...base, type: 'stay' as const, meta: { lat: 1, lon: 2, durationMin: 42 } }
+    expect('endT' in nodePropsFor(stay)).toBe(false)
+    expect('endT' in nodePropsFor({ ...stay, meta: { ...stay.meta, end: 'y' } })).toBe(false)
+  })
+
+  it('only a stay gets endT', () => {
+    const workout = {
+      ...base,
+      type: 'workout' as const,
+      meta: { activityType: 'run', end: '2026-07-11T17:34:48.000Z', durationMin: 45 },
+    }
+    expect('endT' in nodePropsFor(workout)).toBe(false)
+    expect('endT' in nodePropsFor(base)).toBe(false)
   })
 })
 
@@ -216,5 +264,21 @@ describe('stream session props (S11 branch-gate backfill)', () => {
     }
     expect(nodePropsFor(tick).streamSessionId).toBe('s1')
     expect('streamSessionId' in nodePropsFor(base)).toBe(false)
+  })
+})
+
+describe('voice note and video transcripts (PRD §9.2)', () => {
+  const withTranscript = (type: Envelope['type'], transcript: string | number) =>
+    nodePropsFor({ ...base, type, text: 'Sound of rain', meta: { s3Key: 'assets/a.m4a', transcript } })
+
+  it('a voice note and a video keep the transcript the app made', () => {
+    expect(withTranscript('audio', 'rain on the tent').transcript).toBe('rain on the tent')
+    expect(withTranscript('video', 'waves').transcript).toBe('waves')
+  })
+
+  it('other types, empty transcripts and other values are left out', () => {
+    expect('transcript' in withTranscript('note', 'rain on the tent')).toBe(false)
+    expect('transcript' in withTranscript('audio', '')).toBe(false)
+    expect('transcript' in withTranscript('audio', 42)).toBe(false)
   })
 })

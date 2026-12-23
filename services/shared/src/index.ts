@@ -25,25 +25,53 @@ export {
   isBotEvent,
   isImported,
   localDayOf,
+  holdsPage,
+  isHeld,
+  withheldReason,
+  tripStartStored,
+  TRIP_VISIBILITY_FIELDS,
   type NormalizeContext,
   type NormalizedEnvelope,
   type GeoPoint,
+  type TripVisibilityState,
+  type WithheldReason,
 } from './envelope.js'
 export {
   applyRevisions,
+  canClearPlace,
   canDelete,
   canEditText,
+  canMove,
   collectRevisions,
   createDdbRevisionStore,
   createMemoryRevisionStore,
   isRevision,
+  questionOf,
   reviseEnvelope,
+  revisionFor,
   revisionOf,
+  withQuestionDelete,
   type EventRevision,
+  type Place,
   type Revision,
   type RevisionStore,
 } from './revisions.js'
-export { uuidFromSha256, newSeq, isSeq } from './ids.js'
+export {
+  createDdbTripTombstoneStore,
+  createMemoryTripTombstoneStore,
+  deletedTripIds,
+  type TripTombstoneStore,
+} from './tripTombstones.js'
+export { readTripStates, TRIP_STATE_FIELDS, type TripStateRow } from './tripStates.js'
+export {
+  deletedFixTimes,
+  deletedFixTimesIn,
+  holdsDeletedFix,
+  stayEndOf,
+  stayWindowOf,
+  type StayWindow,
+} from './stays.js'
+export { botReplyIdFor, uuidFromSha256, newSeq, isSeq } from './ids.js'
 export {
   TOPICS,
   kafkaConfigFromEnv,
@@ -53,10 +81,15 @@ export {
   produceEnvelopes,
   forwardRecords,
   SOURCE_TOPIC_HEADER,
+  REQUEST_ID_HEADER,
+  REPLAY_HEADER,
   decodeKafkaEvent,
   parseEnvelopeRecord,
+  recordFields,
+  batchFields,
   type KafkaConfig,
   type KafkaRecord,
+  type RecordTiming,
 } from './kafka.js'
 export { mintToken, hashToken, verifyToken, isExpired, bearerFrom, type TokenEntry } from './tokens.js'
 export {
@@ -79,4 +112,4 @@ export {
 } from './graph.js'
 export { resolveSecretString, resolveSecretEnv, resetSecretCache } from './secrets.js'
 export { haversineMeters } from './geo.js'
-export { createLogger, type Logger } from './logger.js'
+export { childLogger, createLogger, type Logger } from './logger.js'

@@ -374,10 +374,12 @@ Then open the Outbox and tap "Send all" to upload anything captured earlier. Eve
 
 ## 8. Log in on the browser
 
-On any trip page, open the gear menu (Owner mode), paste your owner token and save. The token stays in that browser's local storage and adds:
+On the homepage or any trip page, open the gear menu (Owner mode), paste your owner token and save. The token stays in that browser's local storage and adds:
 
 - "+ insert here" between cards, for backdated notes
+- buttons under each card to edit its text, time or place, rename the trip, or delete the event
 - "Re-publish" and "Unpublish" for the trip
+- on the homepage, a list of the hidden and held trips, each with "Re-publish"
 
 The phone's Blog tab signs in by itself.
 
@@ -407,9 +409,9 @@ To remove the note from the graph as well, load the environment from §18.1 firs
 
 ## 11. Privacy zones
 
-A privacy zone hides a place, such as home or a hotel, from everything published. Location fixes inside one are discarded on the phone, and trip pages, MCP and `live.json` leave a gap there.
+A privacy zone hides a place, such as home or a hotel, from everything published. Location fixes inside a zone are discarded on the phone, and trip pages, MCP and `live.json` leave a gap there. A zone with a decoy point uploads its fixes once the server has had the zone for two minutes, and those surfaces show the decoy in their place.
 
-- To create a zone, open Settings → Privacy → Privacy zones and long-press the map. Tap a zone to edit its name, kind and radius.
+- To create a zone, open Settings → Privacy → Privacy zones and long-press the map. Tap a zone to edit its name, kind, boundary and decoy.
 - During a trip, "I'm staying here" creates a 400 m lodging zone around your current position.
 - Edits upload on their own. "Sync now" retries.
 
@@ -421,7 +423,7 @@ After adding a zone, re-publish trips that pass through it so their pages are sc
 2. On the phone, tap "Start Trip", name it, and start location tracking with a profile.
 3. Take a photo and caption it `@bot what am I looking at?`. The reply appears in the Inbox tab.
 4. The trip page updates while you travel. It is at `https://travel.michaelwheeler.ai/trips/<tripId>/` and in the app's Blog tab.
-5. Tap "End", with an optional summary.
+5. Tap "End", with an optional summary. Location tracking stops.
 6. `just live-down` if you started Flink.
 7. Make the final pass over the page with "Re-publish" in Owner mode (§8), or from the laptop with the environment from §18.1:
 
@@ -472,6 +474,7 @@ Confirm the alert email subscription too. AWS sends the confirmation link to `al
 | Surface | No token | Friend token | Owner token |
 |---|---|---|---|
 | Trip pages, `live.json` | read | read | read, insert notes, re-publish, unpublish |
+| Homepage | read | read | read, plus the hidden and held trips, with re-publish |
 | MCP (`/mcp`) | read | read | read, plus links to video and audio files |
 | `GET /v1/health` | yes | yes | yes |
 | `POST /v1/produce` | 401 | 403 | yes |
@@ -479,6 +482,7 @@ Confirm the alert email subscription too. AWS sends the confirmation link to `al
 | `GET /v1/consume` | 401 | 403 | yes |
 | `GET`, `PUT /v1/privacy-zones` | 401 | 403 | yes |
 | `GET`, `POST /v1/live` | 401 | 403 | yes |
+| `GET /v1/trips`, `GET /v1/trips/{tripId}` | 401 | 403 | yes |
 | `POST /v1/trips/{tripId}/publish` | 401 | 403 | yes |
 | `DELETE /v1/trips/{tripId}` | 401 | 403 | yes; hides the trip and erases nothing |
 
@@ -493,7 +497,7 @@ To cut costs or load quickly, work down this list:
 | `just live-down` | Stops Flink, the largest AWS cost |
 | Set `WOS_DEBOUNCE_SEC=300` on the live-publisher Lambda | Regenerates trip pages every 5 minutes instead of every 45 seconds |
 | Lower `WOS_RATE_LIMIT_PER_HOUR` on the MCP Lambda | Fewer MCP requests per caller |
-| Pause the AuraDB instance in its console | MCP, new graph writes and live page updates stop. Published pages keep working. |
+| Pause the AuraDB instance in its console | MCP, new graph writes and live page updates stop. Published pages keep working. The graph-writer gives up on events sent meanwhile after a few retries, and after the resume the replay in §18.5 adds them. A trip deleted meanwhile loses its page at once, and that replay removes it from the graph. |
 | Point CloudFront at a static page | Takes the site offline |
 
 Change Lambda variables in the AWS console. The next backend deploy restores the values in the code.
@@ -617,7 +621,7 @@ The S3 archive holds every event, and `just replay` rebuilds the graph from it.
    just replay --reset
    ```
 
-5. In the Aura console, run `MATCH (e:Event) WHERE NOT e:Stay RETURN count(e)`. Compare the result with the dry-run count, less the edits, deletes and deleted events. Then run `just bootstrap-smoke`.
+5. In the Aura console, run `MATCH (e:Event) WHERE NOT e:Stay RETURN count(e)`. Compare the result with the dry-run count, less the edits, deletes, deleted events, replies to deleted questions and `trip_delete` events. The dry run already leaves out the other events of deleted trips. Then run `just bootstrap-smoke`.
 
 ### 18.5 Fill gaps in the graph
 

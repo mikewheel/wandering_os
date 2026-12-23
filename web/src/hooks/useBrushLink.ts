@@ -24,7 +24,9 @@ export interface BrushLink {
   /** Writers: card nav, marker clicks, scrubber — all funnel through here. */
   nav: (index: number, source: NavSource) => void
   jumpToLive: () => void
-  /** Live poll landed: new event count, where the active event went, live?. */
+  /** A voice note or video on the active card started playing, or an owner dialog opened from it: stop following, keep the card. */
+  hold: () => void
+  /** A fetch or an owner change replaced the event list; the arguments are the `sync` action's. */
   sync: (count: number, mappedIndex: number | null, live: boolean) => void
 }
 
@@ -53,6 +55,7 @@ export function useBrushLink(
     [],
   )
   const jumpToLive = useCallback(() => dispatch({ kind: 'jumpToLive' }), [])
+  const hold = useCallback(() => dispatch({ kind: 'hold' }), [])
   const sync = useCallback(
     (count: number, mappedIndex: number | null, isLive: boolean) =>
       dispatch({ kind: 'sync', count, mappedIndex, live: isLive }),
@@ -71,9 +74,10 @@ export function useBrushLink(
     return () => window.removeEventListener('hashchange', onHash)
   }, [])
 
-  // Writer: keyboard card nav (←/→, Home/End) — anywhere except form fields
-  // and the scrubber, which is its own writer, and never while a modal dialog
-  // is open, wherever focus is.
+  // Writer: keyboard card nav (←/→, Home/End) — anywhere except form fields,
+  // the scrubber, which is its own writer, and voice note and video players,
+  // whose arrow keys seek; and never while a modal dialog is open, wherever
+  // focus is.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return
@@ -84,6 +88,8 @@ export function useBrushLink(
         (t.tagName === 'INPUT' ||
           t.tagName === 'TEXTAREA' ||
           t.tagName === 'SELECT' ||
+          t.tagName === 'AUDIO' ||
+          t.tagName === 'VIDEO' ||
           t.isContentEditable ||
           t.getAttribute('role') === 'slider')
       ) {
@@ -128,5 +134,5 @@ export function useBrushLink(
     }
   }, [state.activeIndex, events, mapPort])
 
-  return { state, nav, jumpToLive, sync }
+  return { state, nav, jumpToLive, hold, sync }
 }

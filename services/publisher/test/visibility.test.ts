@@ -1,5 +1,17 @@
 import { describe, expect, it } from 'vitest'
+import { mockClient } from 'aws-sdk-client-mock'
+import { DynamoDBClient } from '@aws-sdk/client-dynamodb'
+import { DynamoDBDocumentClient, GetCommand } from '@aws-sdk/lib-dynamodb'
+import {
+  withheldReason,
+  type Logger,
+  type TripVisibilityState,
+  type WithheldReason,
+} from '@wos/shared'
+import { createDdbVisibilityLoader } from '../src/aws.js'
 import { publishTrip, type PublishPorts } from '../src/core.js'
+import { ATLAS_KEY } from '../src/atlas.js'
+import { atlasSchema } from '../src/schema.js'
 import { TRIPS_INDEX_KEY, removeFromTripsIndex, upsertTripsIndex } from '../src/tripsIndex.js'
 import type { TripSnapshot } from '../src/source.js'
 import { at, memoryWebWriter } from './helpers.js'
@@ -32,7 +44,7 @@ const portsFor = (
   loadZones: async () => [],
   assets: { publishPhoto: async () => null },
   writer,
-  ...(hidden !== undefined ? { isTripHidden: async () => hidden } : {}),
+  ...(hidden !== undefined ? { withheldReason: async () => (hidden ? 'hidden' : null) } : {}),
 })
 
 /**
@@ -90,7 +102,7 @@ describe('publishTrip visibility guard (hide, don’t delete)', () => {
       ...portsFor(writer),
       // first read (pre-build) sees visible; the re-read (post-build) sees the
       // unpublish that landed mid-flight
-      isTripHidden: async () => checks++ !== 0,
+      withheldReason: async () => (checks++ !== 0 ? 'hidden' : null),
     }
     const result = await publishTrip(TRIP, ports)
 
@@ -99,6 +111,30 @@ describe('publishTrip visibility guard (hide, don’t delete)', () => {
     expect(writer.puts.filter((p) => p.key.startsWith(`trips/${TRIP}/`))).toHaveLength(0)
     // the takedown branch ran instead: residuals swept, index entry dropped
     expect(writer.deletes).toEqual([`trips/${TRIP}/`])
+    expect(writer.files.has(`trips/${TRIP}/data.json`)).toBe(false)
+    const index = writer.files.get(TRIPS_INDEX_KEY) as { trips: { id: string }[] }
+    expect(index.trips.find((t) => t.id === TRIP)).toBeUndefined()
+  })
+
+  it('a deleted trip is taken down: the ledger loader answers deleted for its tombstone', async () => {
+    const writer = memoryWebWriter()
+    await publishTrip(TRIP, portsFor(writer, false)) // page + index entry exist
+    writer.puts.length = 0
+    const ddbMock = mockClient(DynamoDBDocumentClient)
+    // a tombstone whose visibility was edited back by hand still withholds the trip
+    ddbMock.on(GetCommand).resolves({
+      Item: { pk: `TRIP#${TRIP}`, sk: 'STATE', visibility: 'visible', deletedAt: at(900) },
+    })
+    try {
+      const result = await publishTrip(TRIP, {
+        ...portsFor(writer),
+        withheldReason: createDdbVisibilityLoader(DynamoDBDocumentClient.from(new DynamoDBClient({})), 'ledger'),
+      })
+      expect(result).toMatchObject({ status: 'hidden', reason: 'deleted' })
+    } finally {
+      ddbMock.restore()
+    }
+    expect(writer.puts.filter((p) => p.key.startsWith(`trips/${TRIP}/`))).toHaveLength(0)
     expect(writer.files.has(`trips/${TRIP}/data.json`)).toBe(false)
     const index = writer.files.get(TRIPS_INDEX_KEY) as { trips: { id: string }[] }
     expect(index.trips.find((t) => t.id === TRIP)).toBeUndefined()
@@ -117,6 +153,126 @@ describe('publishTrip visibility guard (hide, don’t delete)', () => {
     const result = await publishTrip(TRIP, portsFor(writer))
     expect(result.status).toBe('live')
     expect(writer.files.has(`trips/${TRIP}/data.json`)).toBe(true)
+  })
+})
+
+/**
+ * A trip started with "Publish while live" off is held until it ends (PRD
+ * §9.3). The ports read the real rule from @wos/shared over a STATE row the
+ * test edits, the way the ledger changes between batches.
+ */
+describe('publishTrip holds a trip until it ends', () => {
+  const OTHER = 'test-visible-1'
+  const statePorts = (writer: PublishPorts['writer'], state: TripVisibilityState) => {
+    const logs: { msg: string; fields?: Record<string, unknown> }[] = []
+    const log: Logger = {
+      debug: () => {},
+      info: (msg, fields) => void logs.push({ msg, fields }),
+      warn: () => {},
+      error: () => {},
+    }
+    /** The trips the build loaded and the photos it encoded, by page directory. */
+    const built = { loads: [] as string[], photos: [] as string[] }
+    const photo = {
+      id: 'p1',
+      type: 'photo' as const,
+      t: at(20),
+      text: null,
+      lat: null,
+      lon: null,
+      s3Key: 'originals/p1.jpg',
+      replyTo: null,
+    }
+    const ports: PublishPorts = {
+      ...portsFor(writer),
+      source: {
+        load: async (tripId) => {
+          built.loads.push(tripId)
+          return { ...snapshot({ events: [...snapshot().events, photo], totalEvents: 2 }), tripId }
+        },
+      },
+      assets: {
+        publishPhoto: async (pageDir) => {
+          built.photos.push(pageDir)
+          return null
+        },
+      },
+      withheldReason: async (tripId) => (tripId === TRIP ? withheldReason(state) : null),
+      log,
+    }
+    return { ports, logs, built }
+  }
+  const listed = (writer: ReturnType<typeof memoryWebWriter>) => ({
+    index: (writer.files.get(TRIPS_INDEX_KEY) as { trips: { id: string }[] }).trips.map((t) => t.id),
+    atlas: atlasSchema.parse(writer.files.get(ATLAS_KEY)).trips.map((t) => t.id),
+  })
+
+  it('writes nothing for a held trip, builds nothing, and reports the reason', async () => {
+    const writer = memoryWebWriter()
+    const state: TripVisibilityState = { publishWhileLive: false }
+    const { ports, logs, built } = statePorts(writer, state)
+    await publishTrip(OTHER, ports) // seeds trips/index.json and the atlas
+    expect(built).toEqual({ loads: [OTHER], photos: [`trips/${OTHER}`] })
+    const seeded = writer.puts.length
+
+    const result = await publishTrip(TRIP, ports)
+    // the check before the build withholds the trip: no load, no photo encoded
+    expect(built).toEqual({ loads: [OTHER], photos: [`trips/${OTHER}`] })
+    expect(result).toEqual({
+      tripId: TRIP,
+      status: 'hidden',
+      reason: 'held',
+      deletedObjects: 0,
+      indexUpdated: false,
+    })
+    expect(writer.puts.slice(seeded)).toEqual([])
+    expect([...writer.files.keys()].filter((key) => key.startsWith(`trips/${TRIP}/`))).toEqual([])
+    expect(listed(writer)).toEqual({ index: [OTHER], atlas: [OTHER] })
+    expect(logs.find((l) => l.msg === 'held — takedown enforced instead of publish')?.fields).toMatchObject({
+      tripId: TRIP,
+      reason: 'held',
+    })
+  })
+
+  it('publishes the same trip once trip_end has stored endedAt', async () => {
+    const writer = memoryWebWriter()
+    const state: TripVisibilityState = { publishWhileLive: false }
+    const { ports } = statePorts(writer, state)
+    expect((await publishTrip(TRIP, ports)).status).toBe('hidden')
+
+    state.endedAt = at(60)
+    const result = await publishTrip(TRIP, ports)
+    expect(result.status).toBe('live')
+    expect(writer.files.has(`trips/${TRIP}/data.json`)).toBe(true)
+    expect(writer.files.has(`trips/${TRIP}/live.json`)).toBe(true)
+    expect(listed(writer)).toEqual({ index: [TRIP], atlas: [TRIP] })
+  })
+
+  it('publishes the same trip once the owner has released it', async () => {
+    const writer = memoryWebWriter()
+    const state: TripVisibilityState = { publishWhileLive: false }
+    const { ports } = statePorts(writer, state)
+    await publishTrip(TRIP, ports)
+    state.holdReleasedAt = at(30)
+    expect((await publishTrip(TRIP, ports)).status).toBe('live')
+  })
+
+  it('a held trip that is also hidden reports hidden, which outlasts the trip', async () => {
+    const writer = memoryWebWriter()
+    const { ports, logs } = statePorts(writer, { publishWhileLive: false, visibility: 'hidden' })
+    expect(await publishTrip(TRIP, ports)).toMatchObject({ status: 'hidden', reason: 'hidden' })
+    expect(logs.map((l) => l.msg)).toContain('hidden — takedown enforced instead of publish')
+  })
+
+  it('a hold stored during the build wins over the publish that started before it', async () => {
+    const writer = memoryWebWriter()
+    let checks = 0
+    const ports: PublishPorts = {
+      ...portsFor(writer),
+      withheldReason: async (): Promise<WithheldReason | null> => (checks++ === 0 ? null : 'held'),
+    }
+    expect(await publishTrip(TRIP, ports)).toMatchObject({ status: 'hidden', reason: 'held' })
+    expect(writer.puts.filter((p) => p.key.startsWith(`trips/${TRIP}/`))).toEqual([])
   })
 })
 

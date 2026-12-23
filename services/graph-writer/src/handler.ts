@@ -1,7 +1,9 @@
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb'
 import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb'
 import {
+  REQUEST_ID_HEADER,
   TOPICS,
+  batchFields,
   createDdbRevisionStore,
   createGraphClient,
   createLogger,
@@ -12,10 +14,12 @@ import {
   graphConfigFromEnv,
   kafkaConfigFromEnv,
   produceEnvelopes,
+  recordFields,
   resolveSecretEnv,
   type Envelope,
   type GraphClient,
   type KafkaRecord,
+  type Logger,
 } from '@wos/shared'
 import { ensureGraphRules } from './schema.js'
 import { writeEnvelope, type WriterPorts } from './writer.js'
@@ -23,10 +27,18 @@ import { createDdbWriterLedger } from './ledger.js'
 
 const log = createLogger('graph-writer')
 
+/** The writer's ports, with a bot-job producer that also takes headers for the job's record. */
+export type GraphWriterPorts = Omit<WriterPorts, 'produceBotJob'> & {
+  produceBotJob: (envelope: Envelope, headers?: Record<string, string>) => Promise<void>
+}
+
 export interface HandlerDeps {
-  ports: WriterPorts
-  /** Produce records to wos.graphed.v1 once they are in the graph. */
+  ports: GraphWriterPorts
+  /** Produce records to wos.graphed.v1: a trip_delete before the batch is written, the rest once in the graph. */
   forward: (records: KafkaRecord[]) => Promise<void>
+  /** Runs before the first write of each batch, after the trip_deletes are forwarded. */
+  prepare?: () => Promise<void>
+  log?: Logger
 }
 
 /**
@@ -42,27 +54,99 @@ export interface HandlerDeps {
  * events are stored. When a record fails, the ones handled before it are
  * still forwarded and the error is rethrown; the ESM retry sees them as
  * duplicates and forwards them again, which the live-publisher tolerates.
+ *
+ * A trip_delete is the exception: its tombstone is stored and it is
+ * forwarded before any record of the batch is written. The live-publisher's
+ * takedown reads only the ledger, so a deleted trip's page comes down while
+ * the graph is unreachable and the batch is retried. Every retry forwards it
+ * again, and the takedown it repeats changes nothing (live-publisher
+ * README, "Duplicates and cost").
+ *
+ * A bot job carries the `wos-request-id` header of the record that asked for it.
  */
 export function createGraphWriterHandler(deps: HandlerDeps) {
+  const logger = deps.log ?? log
   return async (event: unknown): Promise<void> => {
     const records = decodeKafkaEvent(event as Parameters<typeof decodeKafkaEvent>[0])
+    logger.info('batch', batchFields(records))
+    const takedowns = await forwardTripDeletes(records, deps, logger)
+    const rest = (handled: KafkaRecord[]) => handled.filter((record) => !takedowns.has(record))
     const handled: KafkaRecord[] = []
     try {
+      await deps.prepare?.()
       for (const record of records) {
-        await writeRecord(record, deps.ports)
+        await writeRecord(record, deps.ports, logger)
         handled.push(record)
       }
     } catch (err) {
-      await deps.forward(handled).catch((forwardErr: unknown) =>
-        log.error('forward after a failed record also failed', { err: forwardErr }),
+      logger.error('record failed', { ...recordFields(records[handled.length]!), err })
+      await deps.forward(rest(handled)).catch((forwardErr: unknown) =>
+        logger.error('forward after a failed record also failed', { err: forwardErr }),
       )
       throw err
     }
-    await deps.forward(handled)
+    await deps.forward(rest(handled))
   }
 }
 
-async function writeRecord(record: KafkaRecord, ports: WriterPorts): Promise<void> {
+/**
+ * Store the tombstone of each trip_delete in the batch and forward them, in
+ * batch order, before the batch is written. Returns the records forwarded. A
+ * record that cannot be read is passed over here and fails in the write. A
+ * trip_delete already graphed is forwarded as a duplicate and leaves the
+ * ledger as it is, so a trip the owner restored by hand stays restored
+ * (docs/UNPUBLISH_PLAN.md).
+ */
+async function forwardTripDeletes(
+  records: KafkaRecord[],
+  deps: HandlerDeps,
+  logger: Logger,
+): Promise<Set<KafkaRecord>> {
+  const tripDeletes = records.flatMap((record) => {
+    const envelope = tripDeleteOf(record)
+    return envelope ? [{ record, envelope }] : []
+  })
+  if (tripDeletes.length === 0) return new Set()
+  for (const { record, envelope } of tripDeletes) {
+    try {
+      if (await deps.ports.ledger.hasGraphed(envelope.eventId)) continue
+      await deps.ports.ledger.recordTripDeleted(envelope.tripId!, envelope.createdAt)
+    } catch (err) {
+      logger.error('record failed', { ...recordFields(record, envelope), err })
+      throw err
+    }
+  }
+  await deps.forward(tripDeletes.map(({ record }) => record))
+  for (const { record, envelope } of tripDeletes) {
+    logger.info('trip_delete forwarded', recordFields(record, envelope))
+  }
+  return new Set(tripDeletes.map(({ record }) => record))
+}
+
+/** The envelope of a trip_delete record; undefined for any other record, readable or not. */
+function tripDeleteOf(record: KafkaRecord): Envelope | undefined {
+  let value: unknown
+  try {
+    value = JSON.parse(record.value)
+  } catch {
+    return undefined
+  }
+  const parsed = envelopeSchema.safeParse(value)
+  return parsed.success && parsed.data.type === 'trip_delete' ? parsed.data : undefined
+}
+
+/** Ports for one record: its bot job, if any, carries the record's request id. */
+function portsFor(record: KafkaRecord, ports: GraphWriterPorts): WriterPorts {
+  const requestId = record.headers[REQUEST_ID_HEADER]
+  if (requestId === undefined) return ports
+  return {
+    ...ports,
+    produceBotJob: (envelope) => ports.produceBotJob(envelope, { [REQUEST_ID_HEADER]: requestId }),
+  }
+}
+
+async function writeRecord(record: KafkaRecord, ports: GraphWriterPorts, logger: Logger): Promise<void> {
+  const startedAt = Date.now()
   const parsed: unknown = JSON.parse(record.value)
   if (
     typeof parsed === 'object' &&
@@ -72,15 +156,8 @@ async function writeRecord(record: KafkaRecord, ports: WriterPorts): Promise<voi
     return
   }
   const envelope: Envelope = envelopeSchema.parse(parsed)
-  const outcome = await writeEnvelope(envelope, ports)
-  log.info('processed', {
-    eventId: envelope.eventId,
-    type: envelope.type,
-    tripId: envelope.tripId,
-    outcome,
-    topic: record.topic,
-    offset: record.offset,
-  })
+  const outcome = await writeEnvelope(envelope, portsFor(record, ports))
+  logger.info('processed', { ...recordFields(record, envelope, { startedAt }), outcome })
 }
 
 let cached: HandlerDeps | undefined
@@ -88,14 +165,15 @@ let cached: HandlerDeps | undefined
 // Cold-start seam: WOS_GRAPH_SECRET_ARN / WOS_KAFKA_SECRET_ARN resolve here,
 // not at deploy time (resolveSecretEnv). A failed resolve leaves `cached`
 // unset so the next invocation retries instead of caching a broken container.
+// The uniqueness rules are created before the first write of the container,
+// after the batch's trip_deletes are forwarded, so a graph that does not
+// answer does not hold back a takedown.
 const defaultDeps = async (): Promise<HandlerDeps> => {
   if (!cached) {
     const env = await resolveSecretEnv()
     const graphConfig = graphConfigFromEnv(env)
     const graph: GraphClient = createGraphClient(graphConfig)
-    await ensureGraphRules(graph, graphConfig.mode, (label, err) =>
-      log.error('uniqueness rule not created', { label, err }),
-    )
+    let rules: Promise<void> | undefined
     const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}), {
       marshallOptions: { removeUndefinedValues: true },
     })
@@ -104,15 +182,20 @@ const defaultDeps = async (): Promise<HandlerDeps> => {
         graph,
         ledger: createDdbWriterLedger(ddb, env.WOS_LEDGER_TABLE ?? ''),
         revisions: createDdbRevisionStore(ddb, env.WOS_LEDGER_TABLE ?? ''),
-        produceBotJob: async (envelope) => {
+        produceBotJob: async (envelope, headers) => {
           const producer = await getProducer(kafkaConfigFromEnv(env))
-          await produceEnvelopes(producer, TOPICS.botJobs, [envelope])
+          await produceEnvelopes(producer, TOPICS.botJobs, [envelope], headers)
         },
+        log,
       },
       forward: async (records) => {
         const producer = await getProducer(kafkaConfigFromEnv(env))
         await forwardRecords(producer, TOPICS.graphed, records)
       },
+      prepare: () =>
+        (rules ??= ensureGraphRules(graph, graphConfig.mode, (label, err) =>
+          log.error('uniqueness rule not created', { label, err }),
+        )),
     }
   }
   return cached

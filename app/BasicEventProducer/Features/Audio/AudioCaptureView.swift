@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// "Send an audio recording" — record a bounded voice memo, optionally transcribe
-/// it on-device, and send it all at once.
+/// "Send an audio recording" — record a voice memo of up to 30 minutes,
+/// optionally transcribe it on-device, and send it all at once.
 struct AudioCaptureView: View {
     @Environment(EventStore.self) private var store
     @Environment(EventProducer.self) private var producer
@@ -26,13 +26,17 @@ struct AudioCaptureView: View {
                               systemImage: recorder.isRecording ? "stop.circle.fill" : "record.circle")
                             .foregroundStyle(recorder.isRecording ? .red : .accentColor)
                         Spacer()
-                        Text(timeString(recorder.isRecording ? recorder.elapsed : recorder.recordedDuration))
+                        Text(AudioRecorder.clockWithLimit(recorder.isRecording ? recorder.elapsed
+                                                                               : recorder.recordedDuration))
                             .monospacedDigit()
                             .foregroundStyle(.secondary)
                     }
                 }
                 if recorder.recordedURL != nil && !recorder.isRecording {
-                    Label("Recorded \(timeString(recorder.recordedDuration))", systemImage: "checkmark.circle")
+                    Label(recorder.reachedLimit
+                          ? "Recorded \(AudioRecorder.clock(recorder.recordedDuration)), stopped at the limit"
+                          : "Recorded \(AudioRecorder.clock(recorder.recordedDuration))",
+                          systemImage: "checkmark.circle")
                         .foregroundStyle(.green)
                         .font(.caption)
                 }
@@ -123,12 +127,7 @@ struct AudioCaptureView: View {
             text: text.isEmpty ? nil : text,
             metadata: metadata
         )
-        await producer.trySend(event)
+        producer.submit(event)
         dismiss()
-    }
-
-    private func timeString(_ interval: TimeInterval) -> String {
-        let total = Int(interval)
-        return String(format: "%02d:%02d", total / 60, total % 60)
     }
 }

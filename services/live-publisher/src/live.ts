@@ -1,4 +1,5 @@
 import {
+  batchFields,
   createLogger,
   decodeKafkaEvent,
   envelopeSchema,
@@ -12,6 +13,7 @@ import {
   publishTrip,
   stayOf,
   tripAssetDir,
+  tripPathFor,
   type BuildOptions,
   type PublishPorts,
   type SnapshotStay,
@@ -79,13 +81,20 @@ export interface LivePublisherDeps {
   strays: StraySource
   markers: MarkerStore
   /**
-   * Drop a deleted event's photos from the CDN, which caches them for a year.
-   * The same reference must not start a second invalidation.
+   * Drop a deleted event's files (photos, voice notes, videos), or a deleted
+   * trip's files, from the CDN, which caches them for a year. The same
+   * reference must not start a second invalidation.
    */
   invalidate: (path: string, reference: string) => Promise<void>
   debounceSec: number
   now?: () => Date
   log?: Logger
+  /**
+   * Whether the trip's `trip_start` is stored in the ledger, read before a
+   * trip's first page only. That `trip_start` can hold the trip (PRD §9.3),
+   * so no page is built before it. Absent, every trip counts as started.
+   */
+  tripStarted?: (tripId: string) => Promise<boolean>
 }
 
 interface TouchedTrip {
@@ -97,6 +106,8 @@ interface TouchedTrip {
   revised: boolean
   /** targets of the event_delete records in this batch */
   deleted: string[]
+  /** a trip_delete is in this batch */
+  tripDeleted: boolean
 }
 
 interface Rebuild {
@@ -105,7 +116,7 @@ interface Rebuild {
   rev: number
   /** start of the rebuild, which becomes `lastPublishedAt` */
   nowMs: number
-  /** deleted events whose photos leave the CDN */
+  /** deleted events whose files leave the CDN */
   deleted?: string[]
 }
 
@@ -116,6 +127,8 @@ interface TripRebuild extends Rebuild {
   /** true when `stats` arrived with this batch, so the marker does not hold them yet */
   statsAreNew?: boolean
   stays?: SnapshotStay[]
+  /** the whole trip leaves the CDN */
+  tripDeleted?: boolean
 }
 
 const iso = (ms: number): string => new Date(ms).toISOString()
@@ -124,8 +137,9 @@ const iso = (ms: number): string => new Date(ms).toISOString()
  * The live path (PRD §9.3). The function has two triggers:
  * - Kafka batches from `wos.graphed.v1` (group `wos-live-publisher-graphed`),
  *   where the graph-writer forwards each `wos.events.v1` and `wos.derived.v1`
- *   record unchanged once it is in the graph. A page therefore never renders
- *   without the events that triggered it.
+ *   record unchanged once it is in the graph, and each trip_delete before it
+ *   writes its batch. A page therefore never renders without the events that
+ *   triggered it.
  * - A tick of the one-minute schedule, `FLUSH_PENDING_EVENT`.
  *
  * Per batch, each trip touched gets `data.json` and `live.json` rebuilt
@@ -143,6 +157,21 @@ const iso = (ms: number): string => new Date(ms).toISOString()
  *   leaves the page at once.
  * - a stay, which is added to the page directly; the last one of a trip
  *   arrives seconds after trip_end.
+ * - trip_delete. It can arrive while the trip is still in the graph, or
+ *   while the graph is unreachable. The trip's tombstone is in the ledger and
+ *   withholds it as `deleted`, so `publishTrip` takes the page down without
+ *   reading the graph; then one wildcard invalidation,
+ *   `trip-delete-<tripId>`, drops the trip's files from the CDN.
+ *
+ * Held, hidden and deleted trips: a trip that started with "Publish while
+ * live" off is held until trip_end stores `endedAt` (§9.3), a trip the owner
+ * unpublished is hidden, and a trip removed by trip_delete is deleted. The
+ * publisher core reports each as withheld and writes nothing; the trip still
+ * gets its marker, so its events debounce as usual. A trip with no page yet
+ * waits for its trip_start, because that event can hold it: until
+ * `tripStarted` reports it stored, the trip's batches are skipped and logged
+ * as `waiting for trip_start`. A batch with a trip_delete never waits, since
+ * the final pass can have built a page the live path has no marker for.
  *
  * Two rebuilds of one page can overlap: a tick and a batch, or batches from
  * different partitions that both rewrite the strays. The one that loaded its
@@ -164,7 +193,7 @@ const iso = (ms: number): string => new Date(ms).toISOString()
 export function createLivePublisherHandler(deps: LivePublisherDeps) {
   const log = deps.log ?? defaultLog
   const now = deps.now ?? (() => new Date())
-  const invalidatePhotos = async (pageDir: string, eventIds: string[]): Promise<void> => {
+  const invalidateAssets = async (pageDir: string, eventIds: string[]): Promise<void> => {
     for (const id of new Set(eventIds)) {
       await deps.invalidate(`/${pageDir}/assets/${id}*`, `delete-${id}`)
     }
@@ -200,7 +229,8 @@ export function createLivePublisherHandler(deps: LivePublisherDeps) {
         : {}),
     }
     const result = await publishTrip(tripId, deps.publish, opts)
-    await invalidatePhotos(tripAssetDir(tripId), job.deleted ?? [])
+    await invalidateAssets(tripAssetDir(tripId), job.deleted ?? [])
+    if (job.tripDeleted) await deps.invalidate(`/${tripPathFor(tripId)}*`, `trip-delete-${tripId}`)
 
     // A hidden trip gets its marker too. Capture continues while a trip is
     // hidden, and the fresh marker keeps a burst of events from repeating the
@@ -226,9 +256,10 @@ export function createLivePublisherHandler(deps: LivePublisherDeps) {
     }
 
     if (result.status === 'hidden') {
-      log.info('hidden — takedown enforced, no page regenerated', {
+      log.info(`${result.reason} — takedown enforced, no page regenerated`, {
         tripId,
         trigger: job.trigger,
+        reason: result.reason,
         deletedObjects: result.deletedObjects,
       })
       return
@@ -252,7 +283,7 @@ export function createLivePublisherHandler(deps: LivePublisherDeps) {
       loadRevisions: deps.publish.loadRevisions,
       log,
     })
-    await invalidatePhotos(ATLAS_ASSET_DIR, job.deleted ?? [])
+    await invalidateAssets(ATLAS_ASSET_DIR, job.deleted ?? [])
     const at = iso(job.nowMs)
     if (!(await deps.markers.putIfUnchanged(ATLAS_MARKER, { lastPublishedAt: at }, job.rev))) {
       await deps.markers.markPending(ATLAS_MARKER, at, { releaseClaim: holdsClaim(job) })
@@ -318,12 +349,13 @@ export function createLivePublisherHandler(deps: LivePublisherDeps) {
       throw new Error(`neither a Kafka batch nor a flush tick (${shapeOf(event)})`)
     }
     const records = decodeKafkaEvent(event)
+    log.info('batch', batchFields(records))
     const touched = new Map<string, TouchedTrip>()
     const atlas = { touched: false, revised: false, deleted: [] as string[] }
     const touch = (tripId: string): TouchedTrip => {
       let entry = touched.get(tripId)
       if (!entry) {
-        entry = { hasStart: false, hasEnd: false, stays: [], revised: false, deleted: [] }
+        entry = { hasStart: false, hasEnd: false, stays: [], revised: false, deleted: [], tripDeleted: false }
         touched.set(tripId, entry)
       }
       return entry
@@ -372,12 +404,27 @@ export function createLivePublisherHandler(deps: LivePublisherDeps) {
         const stay = stayOf(envelope)
         if (stay) entry.stays.push(stay)
       }
+      if (envelope.type === 'trip_delete') entry.tripDeleted = true
     }
 
     for (const [tripId, entry] of touched) {
       const marker = (await deps.markers.get({ tripId })) ?? {}
+      // No first page before trip_start is stored, because it can hold the
+      // trip. Its batch bypasses the debounce and builds that page instead.
+      // A trip_delete builds no page and can find one the final pass built.
+      if (
+        marker.lastPublishedAt === undefined &&
+        !entry.hasStart &&
+        !entry.tripDeleted &&
+        deps.tripStarted &&
+        !(await deps.tripStarted(tripId))
+      ) {
+        log.info('waiting for trip_start', { tripId })
+        continue
+      }
       const stats = newestStats(marker.stats, entry.stats)
-      const bypass = entry.hasStart || entry.hasEnd || entry.revised || entry.stays.length > 0
+      const bypass =
+        entry.hasStart || entry.hasEnd || entry.revised || entry.stays.length > 0 || entry.tripDeleted
       const nowMs = now().getTime()
       const ageSec = ageInsideWindow(marker, nowMs)
 
@@ -400,6 +447,7 @@ export function createLivePublisherHandler(deps: LivePublisherDeps) {
         statsAreNew: entry.stats !== undefined,
         stays: entry.stays,
         deleted: entry.deleted,
+        tripDeleted: entry.tripDeleted,
       })
     }
 

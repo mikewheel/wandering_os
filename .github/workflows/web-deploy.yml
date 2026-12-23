@@ -34,7 +34,22 @@ jobs:
           # every web deploy (2026-07-08): the live-publisher then re-seeded a
           # geometry-less stub from trips/index.json, so the map lost its route
           # and stopped centering. Keep BOTH excludes.
-          aws s3 sync web/dist "s3://$WOS_WEB_BUCKET/" --delete --exclude "trips/*" --exclude "atlas/*"
+          #
+          # The first pass uploads the build. index.html follows on its own, so
+          # it never names a script that is not there yet, with no-cache: a
+          # browser may keep the page and asks whether it changed on each load.
+          #
+          # The last pass deletes files the build no longer has, except the
+          # scripts and styles of earlier builds in assets/*. A page left open
+          # across a deploy, or taken from a browser's cache, asks for its own
+          # build's files: MapLibre, for one, fetches its worker file again
+          # whenever it restarts its workers. Each name carries a hash of the
+          # content, so builds do not overwrite each other's files. An
+          # --exclude also skips the upload, so the last pass alone would never
+          # upload a new script.
+          aws s3 sync web/dist "s3://$WOS_WEB_BUCKET/" --exclude "trips/*" --exclude "atlas/*" --exclude "index.html"
+          aws s3 cp web/dist/index.html "s3://$WOS_WEB_BUCKET/index.html" --cache-control "no-cache"
+          aws s3 sync web/dist "s3://$WOS_WEB_BUCKET/" --delete --exclude "trips/*" --exclude "atlas/*" --exclude "index.html" --exclude "assets/*"
           aws cloudfront create-invalidation --distribution-id "$WOS_WEB_DISTRIBUTION" --paths "/*"
         env:
           WOS_WEB_BUCKET: ${{ vars.WOS_WEB_BUCKET }}

@@ -9,14 +9,17 @@
 | Module | What it provides |
 |---|---|
 | [schema.ts](src/schema.ts) | `envelopeSchema`, `uploadedAttachmentSchema`, `uploadRequestSchema`, `CANONICAL_TYPES`, `LEGACY_TYPE_MAP` |
-| [envelope.ts](src/envelope.ts) | `normalizeEnvelope`, `geoOf`, `isBotTrigger`, `isBotEvent`, `localDayOf` |
+| [envelope.ts](src/envelope.ts) | `normalizeEnvelope`, `geoOf`, `isBotTrigger`, `isBotEvent`, `localDayOf`; `holdsPage`, `isHeld`, `withheldReason` and `TRIP_VISIBILITY_FIELDS` for trips held until they end, hidden or deleted |
 | [kafka.ts](src/kafka.ts) | `TOPICS`, the producer, `messageKeyFor`, `forwardRecords`, `decodeKafkaEvent`, `parseEnvelopeRecord` |
 | [graph.ts](src/graph.ts) | `createGraphClient` for AuraDB, Neo4j and Neptune |
 | [tokens.ts](src/tokens.ts) | `mintToken`, `hashToken`, `verifyToken`, `bearerFrom` |
 | [zones.ts](src/zones.ts) | `zoneSchema`, `pointInZone`, `zoneVerdict` |
-| [revisions.ts](src/revisions.ts) | Edits and deletes: `revisionOf`, `reviseEnvelope`, `applyRevisions`, `createDdbRevisionStore` |
+| [revisions.ts](src/revisions.ts) | Edits and deletes: `revisionOf`, `reviseEnvelope`, `applyRevisions`, `createDdbRevisionStore`, which types allow which change (`canEditText`, `canMove`, `canClearPlace`, `canDelete`), and the rule that deletes a bot reply with its question (`revisionFor`, `questionOf`, `withQuestionDelete`) |
+| [tripTombstones.ts](src/tripTombstones.ts) | Deleted trips: `createDdbTripTombstoneStore`, `createMemoryTripTombstoneStore`, `deletedTripIds` |
+| [tripStates.ts](src/tripStates.ts) | `readTripStates`, every trip's `STATE` row in the ledger, for the owner's trip list ([Reading every trip](#reading-every-trip)) |
+| [stays.ts](src/stays.ts) | The window of a stay and the rule that removes one: `stayWindowOf`, `deletedFixTimes`, `holdsDeletedFix` |
 | [secrets.ts](src/secrets.ts) | `resolveSecretEnv` |
-| [ids.ts](src/ids.ts), [geo.ts](src/geo.ts), [logger.ts](src/logger.ts) | `uuidFromSha256` and `newSeq`; `haversineMeters`; a JSON-lines logger |
+| [ids.ts](src/ids.ts), [geo.ts](src/geo.ts), [logger.ts](src/logger.ts) | `uuidFromSha256`, `botReplyIdFor` (the id of the bot's reply to a question) and `newSeq`; `haversineMeters`; [`createLogger`](#logging), a JSON-lines logger, and `childLogger` |
 
 ## The canonical envelope
 
@@ -42,7 +45,7 @@ Every event on the bus and in the archive has this shape, checked by `envelopeSc
 |---|---|---|
 | `schema` | Client | Always `1` |
 | `eventId` | Client | UUID, and the idempotency key everywhere |
-| `type` | Client | One of the 19 event types |
+| `type` | Client | One of the 20 event types |
 | `createdAt` | Client | ISO 8601 with offset. The device clock decides event order |
 | `tzOffsetMin` | Client | Minutes from UTC, −840 to 840, or null |
 | `tripId` | Client | Null for events outside a trip |
@@ -68,32 +71,94 @@ A client that sent a file to S3 ahead of its event names the file in one more to
 - It is read from canonical payloads. In a v0.1.0 payload an `attachment` member is ignored.
 - `uploadRequestSchema` checks the request for an upload link: `{eventId, contentType, bytes}`.
 
-### The 19 event types
+### The 20 event types
 
 | Group | Types |
 |---|---|
 | Captures | `note`, `location`, `location_stream`, `photo`, `video`, `audio`, `sensor_snapshot`, `bluetooth`, `llm_exchange`, `workout` |
 | Trip lifecycle | `trip_start`, `trip_end`, `trip_summary`, `trip_pause`, `trip_resume` |
 | Changes to an earlier event | `event_edit`, `event_delete` |
+| Removal of a whole trip | `trip_delete` |
 | Created by the server | `stay` (a detected stop, from Flink), `bot_reply` (the answer to an `@bot` message) |
 
 `workout` is reserved. Every consumer handles it, and no client sends it. Emitting it needs a client change only, starting in [EventKind.swift](../../app/BasicEventProducer/Models/EventKind.swift).
 
 ### Edits and deletes
 
-`event_edit` replaces the text of an earlier event. `event_delete` removes one from the graph, the published pages and the MCP server. Both name it in `meta.targetEventId`. The archive keeps the original event and its file.
+`event_edit` replaces the text, the time or the place of an earlier event. `event_delete` removes one from the graph, the published pages and the MCP server. Both name it in `meta.targetEventId`. The archive keeps the original event and its file.
 
-| Type of the target | Text can be edited | Can be deleted |
-|---|---|---|
-| `note`, `location`, `photo`, `video`, `audio`, `workout`, `trip_summary` | Yes | Yes |
-| `trip_start` (its text is the trip's name, which cannot be empty) | Yes | No |
-| `trip_end`, `stay`, `event_edit`, `event_delete` | No | No |
-| All others | No | Yes |
+| Field of an `event_edit` | Meaning |
+|---|---|
+| `text` | The new text. `null` leaves the text as it is |
+| `meta.newCreatedAt` | The new capture time, an ISO-8601 instant. The event keeps its `tzOffsetMin`, `seq` and trip |
+| `meta.place` | The new coordinates, `{lat, lon}` in degrees, or `null` to remove the event's own coordinates. Nested, because `geoOf` and Flink read `meta.lat` and `meta.lon` of any envelope |
 
-- The edit with the newest `createdAt` wins, then the highest `seq`. A delete is final.
+The schema refuses an edit that changes none of the three.
+
+| Type of the target | Text can be edited | Can be moved (`canMove`) | Can be deleted |
+|---|---|---|---|
+| `note`, `photo`, `video`, `audio`, `workout` | Yes | Yes | Yes |
+| `location` (its place can be replaced and not removed: `canClearPlace` is false) | Yes | Yes | Yes |
+| `trip_summary` | Yes | No | Yes |
+| `trip_start` (its text is the trip's name, which cannot be empty) | Yes | No | No |
+| `trip_end`, `stay`, `event_edit`, `event_delete`, `trip_delete` | No | No | No |
+| All others | No | No | Yes |
+
+- Text, time and place each come from the newest edit that carries them: the newest `createdAt`, then the highest `seq`. A delete is final.
 - Both may arrive before their target, and repeats are harmless.
-- The merged result is one ledger row per target, `REV#<tripId>` / `<eventId>` (`REV#UNTRIPPED` outside a trip). The API writes it before the event goes to Kafka. The publishers and the graph-writer read it, so a delete takes effect even where the graph lags behind.
+- A `bot_reply` counts as deleted once the question it answers, named in its `meta.replyTo`, has a delete, whether the reply arrived before the delete or after it. Edits of the question leave the reply as it is. Every consumer applies this rule through `revisionFor`, or through `questionOf` and `withQuestionDelete` when it reads the two revisions one at a time.
+- A place set by an edit counts as the event's own coordinates: the event joins the route, and every public surface applies the privacy zones to it. A new place drops the altitude and accuracy of the old one.
+- The merged result is one ledger row per target, `REV#<tripId>` / `<eventId>` (`REV#UNTRIPPED` outside a trip), where text, time and place each keep the stamp of the edit that set them and each is written with its own conditional update. The API writes it before the event goes to Kafka. The publishers and the graph-writer read it, so a delete or a new text takes effect even where the graph lags behind; a new time or place reaches the pages through the graph.
 - Readers of the archive call `applyRevisions` on what they load.
+- Two clients keep a copy of the table's rules, to offer only the changes the API accepts: the app in [EventRevisions.swift](../../app/BasicEventProducer/Models/EventRevisions.swift), for editing and deleting, and the website's owner mode in [ownerRules.ts](../../web/src/lib/ownerRules.ts), for editing, moving and deleting, whose test compares it with this package. Change all three together.
+
+### Deleted trips
+
+`trip_delete` removes a whole trip from the graph, the published pages, the homepage atlas and the MCP server:
+
+```json
+{ "schema": 1, "eventId": "<uuid>", "type": "trip_delete", "createdAt": "2026-07-09T10:00:00Z",
+  "tzOffsetMin": null, "tripId": "sf-ai-week-2026", "streamSessionId": null, "text": null, "meta": {} }
+```
+
+- It needs `tripId`. `text` is null and `meta` is empty, so it carries no device details and no file.
+- It becomes no graph node, cannot be edited or deleted, and is left out of every page.
+- The tombstone is `deletedAt` on the trip's ledger row `TRIP#<tripId>/STATE`, written with `visibility: hidden` by `createDdbTripTombstoneStore`. The produce function writes it before the event goes to Kafka, `just replay` before it sends anything, and the graph-writer when it handles the event. The first time is kept. `withheldReason` answers `'deleted'` for the row, whatever else it holds.
+- Events of the trip that arrive afterwards are accepted and archived, and every consumer ignores them.
+- The S3 archive and the uploaded originals keep the trip. `applyRevisions` drops every event of a trip that has a `trip_delete`, and the `trip_delete` itself, so the archive alone cannot rebuild the trip. `deletedTripIds` names those trips.
+
+### Stays and deleted location points
+
+Flink computes a stay from every event with coordinates between the stay's start and its end, and a stay keeps no list of those events. Deleting one of them removes the whole stay:
+
+| Rule | Detail |
+|---|---|
+| A stay is removed | When the capture time of a deleted event that was captured with coordinates lies between the stay's start and its exact end, both included. An edit that moves the event, or gives it a place or takes it away, changes neither |
+| Exact end | `meta.end` of the `stay` event. A stay without one ends at its start plus `meta.durationMin`, which is rounded to the minute |
+| Where the capture time is kept | `fixT` (epoch ms) on the deleted event's `REV#` row, written once by the graph-writer through `recordDeletedFix` from the event's `EV#` row, which holds the time and whether the event came with coordinates as captured |
+| Events that count | Any type that can be deleted and was captured with coordinates, such as a located photo. Deleting an event captured without coordinates leaves the stay in place |
+
+[stays.ts](src/stays.ts) holds the rule: `stayWindowOf` gives a stay's window, `deletedFixTimes` reads the capture times from ledger rows, `deletedFixTimesIn` reads them from archived envelopes, and `holdsDeletedFix` compares the two. The graph-writer and the publishers both call it.
+
+### Trips held until they end
+
+A `trip_start` with `meta.publishWhileLive: false` holds the trip's public page until the trip ends (PRD §9.3). Without the key, or with `true`, the page publishes while the trip is live.
+
+| Helper | Answers |
+|---|---|
+| `holdsPage(envelope)` | Whether this `trip_start` holds its trip. From it the API and the graph-writer store `publishWhileLive: false` on the trip's `STATE` row in the ledger |
+| `isHeld(state)` | Whether that row holds the trip now: `publishWhileLive` is `false`, and neither `endedAt` nor `holdReleasedAt` is set. `POST /v1/trips/{tripId}/publish` sets `holdReleasedAt` |
+| `withheldReason(state)` | `'deleted'` when the row has `deletedAt`, else `'hidden'`, `'held'` or `null`, for the publishers and the MCP server |
+| `tripStartStored(state)` | Whether the row has `startedAt`, which the API and the graph-writer write with the hold. Before it, the live-publisher builds no first page and the MCP server treats the trip as held. The publishers' rule leaves this case out |
+| `TRIP_VISIBILITY_FIELDS` | The `STATE` fields the rule reads. `TripVisibilityState` is derived from the list, and a reader that projects the row, such as the MCP server's scan, projects these |
+
+### Reading every trip
+
+`readTripStates(ddb, table)` returns the `TRIP#<tripId>/STATE` row of every trip in the ledger, in no particular order. The API's `GET /v1/trips` reads it.
+
+- Each row carries the fields in `TRIP_STATE_FIELDS`: `tripId`, `name`, `status` and `TRIP_VISIBILITY_FIELDS`. A field the visibility rule gains reaches every caller.
+- A row without a string `tripId` is left out. A failing read throws.
+- It is a paginated `Scan` filtered on the key. DynamoDB reads, and bills, the whole table before the filter, so a call costs more as the ledger gains events. [services/api/README.md](../api/README.md#trips) has the cost and the index that would replace the scan.
 
 ## The v0.1.0 shape and golden fixtures
 
@@ -130,12 +195,46 @@ Invalid input throws `EnvelopeError`. The app shows its message to the user, so 
 | `wos.events.v1` | Every event, as a canonical envelope |
 | `wos.derived.v1` | Output of the Flink job: `stay` envelopes and `live_stats.v1` records |
 | `wos.bot.jobs.v1` | Envelopes whose text starts with `@bot` |
-| `wos.graphed.v1` | Every `wos.events.v1` and `wos.derived.v1` record, forwarded unchanged by the graph-writer once stored |
+| `wos.graphed.v1` | Every `wos.events.v1` and `wos.derived.v1` record, forwarded unchanged by the graph-writer once stored, and each `trip_delete` before its batch is written |
 
 - `messageKeyFor` picks the message key: trip id, then device id (`meta.device.idfv`), then event id. Events of one trip therefore share a partition and stay in order.
 - The producer is a singleton per Lambda container, idempotent, and waits for all in-sync replicas.
 - With an API key set it connects over SASL/PLAIN and TLS. Without one it connects in plaintext, for local brokers.
 - `parseEnvelopeRecord` throws on a malformed record, which sends the batch to the dead-letter queue after Lambda's retries.
+
+Record headers:
+
+| Header | Constant | Set by | Meaning |
+|---|---|---|---|
+| `wos-request-id` | `REQUEST_ID_HEADER` | `/v1/produce`; the graph-writer copies it to `wos.graphed.v1` and `wos.bot.jobs.v1` | API Gateway request id of the call that accepted the event |
+| `wos-replay` | `REPLAY_HEADER` | `just replay` | The record was re-produced from the archive. Its presence is the mark. |
+| `wos-source-topic` | `SOURCE_TOPIC_HEADER` | the graph-writer, on `wos.graphed.v1` | Topic the record was first consumed from |
+
+Replayed records and the Flink job's output carry no request id.
+
+## Logging
+
+`createLogger(component)` writes one JSON object per line to standard output, which Lambda sends to the function's log group:
+
+```json
+{"level":"info","component":"graph-writer","msg":"processed","time":"2026-12-21T23:54:23.945Z","eventId":"30135593-…","outcome":"graphed"}
+```
+
+- `childLogger(log, fields)` returns a logger that adds `fields` to every line it writes through `log`, such as the request id of an API request. A field passed to a call wins over a bound one, and a field whose value is `undefined` leaves no key.
+- An `Error` value is written as `name: message`.
+- A log call never throws. A line whose fields cannot be serialized is written with `logError` in place of them, and a sink that throws is ignored.
+- Log ids, types, counts, sizes, Kafka positions and timings. Tokens, request bodies, coordinates, device metadata, IP addresses and user agents stay out of the logs.
+
+Consumers build their fields with two helpers from [kafka.ts](src/kafka.ts), so every service names a record the same way:
+
+| Helper | Fields |
+|---|---|
+| `batchFields(records)` | `count`, `eventIds`, `spans` (one `topic/partition:first-last` per topic-partition), and `requestIds` and `replay` when a record carries those headers |
+| `recordFields(record, envelope?, { startedAt })` | `eventId`, `seq`, `type`, `tripId`, `topic`, `partition`, `offset`, `lagMs` (time since the record was written to Kafka), `tookMs` (time since `startedAt`), `requestId`, `replay` |
+
+Without an envelope, `recordFields` reads the four ids from the record value, so a record that fails validation is still named. Neither helper reads anything else from the value.
+
+[docs/OBSERVABILITY.md](../../docs/OBSERVABILITY.md) lists the lines each service writes.
 
 ## Graph client
 
@@ -165,17 +264,18 @@ Tokens are 32 random bytes in base64url. Only their SHA-256 hashes are stored, a
 
 ## Privacy zones
 
-A zone is an area whose coordinates must never be published.
+A zone is an area whose coordinates must never be published. This one, in [fixtures/zone-app-drawn.json](fixtures/zone-app-drawn.json), is
+what the app's editor writes for a four-point shape with a decoy:
 
 ```json
 {
   "id": "0b8f6d52-3c1e-4a7b-9d20-5e6f7a8b9c0d",
   "name": "Example home",
-  "center": { "lat": 40.0, "lon": -74.0 },
-  "radiusM": 500,
+  "center": { "lat": 40, "lon": -74 },
+  "radiusM": 477,
   "kind": "home",
   "polygon": [[-74.004, 39.997], [-73.996, 39.997], [-73.996, 40.003], [-74.004, 40.003]],
-  "maskTo": { "lat": 40.01, "lon": -74.01, "name": "City center" }
+  "maskTo": { "lat": 40.0015, "lon": -74.002, "name": "City library" }
 }
 ```
 
@@ -188,9 +288,9 @@ A zone is an area whose coordinates must never be published.
 | `mask` | Inside zones that all have `maskTo` | Replace it with the first matching zone's `maskTo` point |
 
 - The boundary counts as inside, and `drop` wins when zones overlap.
-- When `polygon` is present the server uses it and ignores the circle. Clients that only know circles use `center` and `radiusM`, so make the circle cover the polygon.
+- When `polygon` is present the server uses it and ignores the circle. Clients that only know circles use `center` and `radiusM`, so make the circle cover the polygon. The app sets `radiusM` to reach the farthest vertex.
 - Polygon vertices are `[lon, lat]`, as in GeoJSON.
-- For stays, pass `STAY_ZONE_MARGIN_M` (250 m) as the fourth argument, which widens every zone. The phone sends nothing from inside a zone, so time spent there can appear as a stay at the last fix outside it.
+- For stays, pass `STAY_ZONE_MARGIN_M` (250 m) as the fourth argument, which widens every zone. The phone sends no fixes from inside a zone without a decoy, so time spent there can appear as a stay at the last fix outside it.
 
 Zones live in DynamoDB and are edited through [`/v1/privacy-zones`](../api/README.md).
 
@@ -222,6 +322,6 @@ Other variables read here:
 npm test --workspace services/shared
 ```
 
-`kafka.int.test.ts` starts Redpanda and `graph.test.ts` starts Neo4j 5; both skip without Docker. [src/envelope.ts](src/envelope.ts) must keep 100% branch coverage.
+`kafka.int.test.ts` starts Redpanda, `graph.test.ts` starts Neo4j 5, and `revision-store.int.test.ts`, `trip-tombstones.int.test.ts` and `trip-states.int.test.ts` start DynamoDB Local; all five skip without Docker. [src/envelope.ts](src/envelope.ts) must keep 100% branch coverage.
 
 To add an event type, follow the [add-an-event-type skill](../../.claude/skills/add-an-event-type/SKILL.md). It lists every consumer that needs a change.

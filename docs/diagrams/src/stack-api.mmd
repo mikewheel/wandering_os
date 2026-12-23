@@ -29,13 +29,14 @@ flowchart TB
     zonestbl@{ icon: "logos:aws-dynamodb", form: "square", label: "zones table (privacy zones)", h: 48 }
   end
 
-  subgraph p3["3. Health + custom domain"]
+  subgraph p3["3. Health, monitoring + custom domain: every request writes an access-log line"]
     direction LR
     r53@{ icon: "logos:aws-route53", form: "square", label: "api.travel.michaelwheeler.ai", h: 48 }
     acm@{ icon: "logos:aws-certificate-manager", form: "square", label: "ACM cert (WosDnsStack)", h: 48 }
     apigw3@{ icon: "logos:aws-api-gateway", form: "square", label: "wos-api", h: 48 }
     health@{ icon: "logos:aws-lambda", form: "square", label: "HealthFn (no auth)", h: 48 }
     alarm@{ icon: "logos:aws-cloudwatch", form: "square", label: "Api5xxAlarm", h: 48 }
+    accesslog@{ icon: "logos:aws-cloudwatch", form: "square", label: "HttpAccessLogs (30 days)", h: 48 }
   end
 
   subgraph p4["4. Live control: the phone's remote on/off for the Flink job (control plane, not data plane)"]
@@ -47,9 +48,9 @@ flowchart TB
     msf@{ icon: "logos:aws-kinesis", form: "square", label: "wos-stream-intelligence (MSF app, WosFlinkStack)", h: 48 }
   end
 
-  subgraph p5["5. Trips: the phone's publish + unpublish (hide-not-delete) for one trip (owner-only)"]
+  subgraph p5["5. Trips: the owner's trip list, and publish + unpublish (hide-not-delete) for one trip (owner-only)"]
     direction LR
-    ios5@{ icon: "logos:apple", form: "square", label: "iOS capture app", h: 48 }
+    ios5@{ icon: "logos:apple", form: "square", label: "iOS app + web owner mode", h: 48 }
     apigw5@{ icon: "logos:aws-api-gateway", form: "square", label: "wos-api", h: 48 }
     tripsfn@{ icon: "logos:aws-lambda", form: "square", label: "TripsFn (owner-only)", h: 48 }
     tokens5@{ icon: "logos:aws-systems-manager", form: "square", label: "/wos/tokens (sha256)", h: 48 }
@@ -93,16 +94,17 @@ flowchart TB
   acm -. "TLS cert" .-> apigw3
   apigw3 -- "GET /v1/health" --> health
   apigw3 -- "5xx metric" --> alarm
+  apigw3 -- "access log: route, status, latency,<br>Lambda request id; no IP or query string" --> accesslog
 
   ios4 -- "GET + POST /v1/live (owner bearer)" --> apigw4
   apigw4 -- "invokes" --> livefn
   livefn -- "start / stop / describe (kinesisanalytics)<br>flips READY (idle) ⇄ RUNNING (live)" --> msf
   livefn -. "verifies owner token" .-> tokens4
 
-  ios5 -- "POST /v1/trips/{id}/publish<br>DELETE /v1/trips/{id} (owner bearer)" --> apigw5
+  ios5 -- "GET /v1/trips, GET /v1/trips/{id}<br>POST /v1/trips/{id}/publish<br>DELETE /v1/trips/{id} (owner bearer)" --> apigw5
   apigw5 -- "invokes" --> tripsfn
   tripsfn -. "verifies owner token" .-> tokens5
-  tripsfn -- "STATE read · visibility + cooldown writes" --> ledger5
+  tripsfn -- "STATE reads + scan · visibility + cooldown writes" --> ledger5
   tripsfn -- "publish: async invoke (Event) {tripId}" --> publisher
   tripsfn -- "unpublish: delete trips/{id}/*<br>edit trip list + homepage map" --> blog
   tripsfn -- "unpublish: one invalidation /trips/{id}/*" --> cfront

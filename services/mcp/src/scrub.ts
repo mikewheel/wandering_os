@@ -115,9 +115,9 @@ export function rewriteZoneCoords<T>(value: T, zones: PrivacyZone[], marginM = 0
  * `RETURN g.lat AS x, g.lon AS y` (or `collect([g.lat, g.lon])`) would slip
  * past a key-name check. Any ordered pair of numbers in the SAME container
  * that lands inside a zone as (lat, lon) marks the row — false positives are
- * acceptable (the scrub errs private). A determined adversary could still
- * exfiltrate via arithmetic or string casts; query_graph protects against
- * accidental leakage by friendly agents, not adversarial queries.
+ * acceptable (the scrub errs private). The check sees only numbers, and only a
+ * pair inside one container, so `toString(g.lat)` or one coordinate per row
+ * passes it. query_graph answers the owner token only for that reason (§7.1).
  */
 function numericPairInZone(values: unknown[], zones: PrivacyZone[], marginM: number): boolean {
   const nums = values.filter((item): item is number => typeof item === 'number')
@@ -177,10 +177,11 @@ export function scrubRows<T>(rows: T[], zones: PrivacyZone[], marginM = 0): T[] 
  * tripId marks the row — not just `tripId`-named keys — because query_graph
  * callers control column names (`RETURN t.tripId AS x` must not slip past).
  * False positives (prose that exactly equals a hidden trip id) are
- * acceptable: the scrub errs private.
+ * acceptable: the scrub errs private. A key built from a tripId, such as a
+ * Day's `<tripId>#<date>`, counts as a reference to that trip.
  */
 export function containsHiddenTripRef(value: unknown, hidden: ReadonlySet<string>): boolean {
-  if (typeof value === 'string') return hidden.has(value)
+  if (typeof value === 'string') return hidden.has(value) || hidden.has(keyPrefix(value))
   if (Array.isArray(value)) {
     return value.some((item) => containsHiddenTripRef(item, hidden))
   }
@@ -188,6 +189,12 @@ export function containsHiddenTripRef(value: unknown, hidden: ReadonlySet<string
     return Object.values(value).some((item) => containsHiddenTripRef(item, hidden))
   }
   return false
+}
+
+/** The part of a composite key before its first `#`, or the whole string when it has none. */
+function keyPrefix(value: string): string {
+  const hash = value.indexOf('#')
+  return hash === -1 ? value : value.slice(0, hash)
 }
 
 /**
@@ -222,19 +229,28 @@ export interface HiddenTripValues {
 const LOW_ENTROPY_KEY_RE = /^(status|type|tz|tzOffsetMin|mime)$/
 
 /**
- * Numbers are fingerprinted only under the coordinate/instant keys — epoch
- * millis and 6-decimal degrees carry enough entropy to identify a hidden fix,
- * while counts/durations (`durationMin: 30`) would collide with every
- * aggregate a visible-trip query returns.
+ * A withheld trip's `live` status is fingerprinted all the same: the trip in
+ * progress is the one live trip unless an older one never got its
+ * `trip_end`, so `RETURN t.status` would otherwise show that a withheld trip
+ * is under way. Rows of such an older trip that carry `live` drop too.
  */
-const NUMERIC_IDENTIFYING_KEY_RE = /^(t|lat|lon)$/
+const isLiveStatus = (key: string, value: string): boolean => key === 'status' && value === 'live'
+
+/**
+ * Numbers are fingerprinted only under the coordinate/instant keys (`endT` is
+ * the end of a stay) — epoch millis and 6-decimal degrees carry enough
+ * entropy to identify a hidden fix, while counts/durations (`durationMin: 30`)
+ * would collide with every aggregate a visible-trip query returns.
+ */
+const NUMERIC_IDENTIFYING_KEY_RE = /^(t|endT|lat|lon)$/
 
 /**
  * Harvest the identifying values out of the hidden-subgraph rows the server
- * loads (trip properties, INCLUDES'd node properties, covered day dates).
- * Strings are included unless their key is low-entropy (a keyless string —
- * e.g. an array element — is included: errs private); numbers only under
- * t/lat/lon, with arrays inheriting the key of the property that holds them
+ * loads (trip properties, INCLUDES'd node properties, covered days'
+ * properties). Strings are included unless their key is low-entropy (a
+ * keyless string — e.g. an array element — is included: errs private), and a
+ * `live` status is included; numbers only under
+ * t/endT/lat/lon, with arrays inheriting the key of the property that holds them
  * (so `collect(g.t)` fingerprints every element).
  */
 export function collectHiddenTripValues(rows: unknown[]): HiddenTripValues {
@@ -242,7 +258,9 @@ export function collectHiddenTripValues(rows: unknown[]): HiddenTripValues {
   const numbers = new Set<number>()
   const harvest = (value: unknown, key?: string): void => {
     if (typeof value === 'string') {
-      if (key === undefined || !LOW_ENTROPY_KEY_RE.test(key)) strings.add(value)
+      if (key === undefined || !LOW_ENTROPY_KEY_RE.test(key) || isLiveStatus(key, value)) {
+        strings.add(value)
+      }
       return
     }
     if (typeof value === 'number') {
@@ -265,8 +283,8 @@ export function collectHiddenTripValues(rows: unknown[]): HiddenTripValues {
  * Does this row carry any value harvested from a hidden trip's subgraph, at
  * any depth? False positives (a visible row that happens to share a hidden
  * value) are acceptable — the scrub errs private. Like the zone aliasing
- * defense above, this protects against accidental leakage by friendly
- * agents; arithmetic/string-cast exfiltration is out of scope (§7.3).
+ * defense above, it compares stored values, so a value the query computes,
+ * such as `round(g.lat, 4)` or `toUpper(t.name)`, passes it (§7.3).
  */
 export function containsHiddenTripValue(value: unknown, values: HiddenTripValues): boolean {
   if (typeof value === 'string') return values.strings.has(value)

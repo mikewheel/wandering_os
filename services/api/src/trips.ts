@@ -10,7 +10,16 @@ import {
 } from '@aws-sdk/client-s3'
 import { InvokeCommand, LambdaClient } from '@aws-sdk/client-lambda'
 import { CloudFrontClient, CreateInvalidationCommand } from '@aws-sdk/client-cloudfront'
-import { bearerFrom, createLogger, verifyToken, type TokenEntry } from '@wos/shared'
+import {
+  bearerFrom,
+  createLogger,
+  isHeld,
+  readTripStates,
+  verifyToken,
+  withheldReason,
+  type TokenEntry,
+  type WithheldReason,
+} from '@wos/shared'
 import { loadTokensFromSsm } from './auth.js'
 import { error, json, type ApiResult } from './http.js'
 
@@ -49,6 +58,64 @@ const ATLAS_KEY = 'atlas/data.json'
 const ATLAS_CACHE = 'public, max-age=30'
 const ATLAS_WRITE_ATTEMPTS = 3
 
+/** The routes API Gateway sends to this function, as `event.routeKey` names them. */
+const LIST_ROUTE = 'GET /v1/trips'
+const GET_ROUTE = 'GET /v1/trips/{tripId}'
+const PUBLISH_ROUTE = 'POST /v1/trips/{tripId}/publish'
+const UNPUBLISH_ROUTE = 'DELETE /v1/trips/{tripId}'
+const TRIP_PATHS = new Set(['/v1/trips', '/v1/trips/{tripId}', '/v1/trips/{tripId}/publish'])
+
+/**
+ * One trip as `GET /v1/trips` and `GET /v1/trips/{tripId}` give it to the
+ * owner. These fields are all that leaves the STATE row: no time zone, no
+ * summary, no writer pointers or counts.
+ */
+export interface OwnerTrip {
+  tripId: string
+  name: string
+  startedAt: string
+  endedAt: string | null
+  status: 'live' | 'archived'
+  /** Why friends cannot see the trip (shared `withheldReason`), or null when they can. */
+  withheld: Exclude<WithheldReason, 'deleted'> | null
+  holdReleasedAt: string | null
+}
+
+const textOf = (value: unknown): string | null => (typeof value === 'string' ? value : null)
+
+/**
+ * The owner's view of a trip's STATE row, or null for a trip that was
+ * deleted or whose `trip_start` is not stored yet (no `startedAt`).
+ */
+function ownerTripOf(tripId: string, state: Record<string, unknown>): OwnerTrip | null {
+  const withheld = withheldReason(state)
+  const startedAt = textOf(state.startedAt)
+  if (withheld === 'deleted' || startedAt === null) return null
+  return {
+    tripId,
+    name: textOf(state.name) ?? tripId,
+    startedAt,
+    endedAt: textOf(state.endedAt),
+    status: state.status === 'live' ? 'live' : 'archived',
+    withheld,
+    holdReleasedAt: textOf(state.holdReleasedAt),
+  }
+}
+
+/** The time a timestamp names; one that does not parse sorts last. */
+const timeOf = (iso: string): number => {
+  const time = Date.parse(iso)
+  return Number.isNaN(time) ? -Infinity : time
+}
+
+/** Newest start first, by the time it names, whatever its offset; trips that started together by id. */
+function newestFirst(a: OwnerTrip, b: OwnerTrip): number {
+  const at = timeOf(a.startedAt)
+  const bt = timeOf(b.startedAt)
+  if (at !== bt) return at < bt ? 1 : -1
+  return a.tripId < b.tripId ? -1 : a.tripId > b.tripId ? 1 : 0
+}
+
 export interface TripsDeps {
   ddb: DynamoDBDocumentClient
   s3: S3Client
@@ -66,12 +133,20 @@ export interface TripsDeps {
 
 /**
  * Owner-only trips surface (PUBLISH_TRIGGER_PLAN + UNPUBLISH_PLAN, both
- * implemented 2026-07-06), modeled on zones.ts:
+ * implemented 2026-07-06), modeled on zones.ts. It routes on `event.routeKey`:
  *
+ * - `GET /v1/trips` — every trip whose STATE row has `startedAt` and no
+ *   `deletedAt`, newest start first, as `OwnerTrip`s. The ledger is read
+ *   with a Scan (shared `readTripStates`), whose cost grows with the table;
+ *   services/api/README.md has the numbers.
+ * - `GET /v1/trips/{tripId}` — one `OwnerTrip`, from a consistent read, so a
+ *   release made a moment ago shows. 404 for a trip without a STATE row or
+ *   `startedAt`, 410 for a deleted one.
  * - `POST /v1/trips/{tripId}/publish` — clear the hidden flag (un-hide) and
  *   fire the final-pass publisher λ asynchronously (InvocationType Event; the
  *   sharp re-encode runs minutes and must not sit inside the 29 s API window).
- *   202-only feedback by design; the page refreshes on the next poll.
+ *   202-only feedback by design; the page refreshes on the next poll. A trip
+ *   removed by `trip_delete` (a `deletedAt` tombstone) answers 410.
  * - `DELETE /v1/trips/{tripId}` — takedown: set `visibility: 'hidden'` on the
  *   ledger TRIP#<id>/STATE overlay (durable outside the event stream, so it
  *   survives `just replay` like privacy zones), empty `trips/<id>/*` from the
@@ -83,7 +158,8 @@ export interface TripsDeps {
  * DELETE is a **web-visibility verb, not a trip-lifecycle verb** (owner
  * decision, 2026-07-06): hiding a live trip pulls the page but never emits
  * `trip_end` — capture continues to the archive and graph, and the hidden
- * URL hard-404s (no tombstone — a tombstone leaks that the trip existed).
+ * trip's files answer 403 like missing ones (no tombstone page — such a page
+ * leaks that the trip existed).
  * Hidden trips stay archived and re-publishable forever; hard erase is a
  * separate break-glass CLI, deliberately not this endpoint.
  */
@@ -96,20 +172,23 @@ export function createTripsHandler(deps: TripsDeps) {
         new GetCommand({
           TableName: deps.env.ledgerTable,
           Key: { pk: `TRIP#${tripId}`, sk: 'STATE' },
+          ConsistentRead: true, // a hold stored by the trip_start a moment ago is released too
         }),
       )
     ).Item
 
   const publish = async (tripId: string, state: Record<string, unknown>): Promise<ApiResult> => {
+    // A trip_delete is final: nothing brings the page back.
+    if (state.deletedAt !== undefined) return error(410, 'this trip was deleted')
     const triggeredAt =
       typeof state.publishTriggeredAt === 'string' ? Date.parse(state.publishTriggeredAt) : NaN
-    // The cooldown debounces redundant RENDERS only — never a hidden trip.
-    // Publish is the un-hide verb: after publish → unpublish → re-publish
-    // inside 30 s, the deferred-to in-flight publish sees `hidden` and
-    // performs a takedown, so debouncing here would strand the trip hidden
-    // while telling the owner it is publishing.
+    // The cooldown debounces redundant RENDERS only — never a hidden or held
+    // trip. Publish is the un-hide verb: after publish → unpublish →
+    // re-publish inside 30 s, the deferred-to in-flight publish sees `hidden`
+    // and performs a takedown, so debouncing here would strand the trip
+    // hidden while telling the owner it is publishing.
     if (
-      state.visibility !== 'hidden' &&
+      withheldReason(state) === null &&
       Number.isFinite(triggeredAt) &&
       now().getTime() - triggeredAt < PUBLISH_COOLDOWN_SEC * 1000
     ) {
@@ -120,15 +199,28 @@ export function createTripsHandler(deps: TripsDeps) {
 
     // Un-hide + stamp the cooldown in one write. Publish is also the un-hide
     // verb (UNPUBLISH plan step 1): clearing the flag here is what brings a
-    // taken-down page back.
-    await deps.ddb.send(
-      new UpdateCommand({
-        TableName: deps.env.ledgerTable,
-        Key: { pk: `TRIP#${tripId}`, sk: 'STATE' },
-        UpdateExpression: 'SET visibility = :visible, publishTriggeredAt = :now',
-        ExpressionAttributeValues: { ':visible': 'visible', ':now': now().toISOString() },
-      }),
-    )
+    // taken-down page back. It also ends a hold (PRD §9.3), after which the
+    // live-publisher keeps the page current like any other.
+    const release = isHeld(state)
+    try {
+      await deps.ddb.send(
+        new UpdateCommand({
+          TableName: deps.env.ledgerTable,
+          Key: { pk: `TRIP#${tripId}`, sk: 'STATE' },
+          UpdateExpression:
+            'SET visibility = :visible, publishTriggeredAt = :now' +
+            (release ? ', holdReleasedAt = if_not_exists(holdReleasedAt, :now)' : ''),
+          // a trip_delete that landed after the read above keeps the trip hidden
+          ConditionExpression: 'attribute_not_exists(deletedAt)',
+          ExpressionAttributeValues: { ':visible': 'visible', ':now': now().toISOString() },
+        }),
+      )
+    } catch (err) {
+      if ((err as Error).name === 'ConditionalCheckFailedException') {
+        return error(410, 'this trip was deleted')
+      }
+      throw err
+    }
 
     await deps.lambda.send(
       new InvokeCommand({
@@ -137,7 +229,7 @@ export function createTripsHandler(deps: TripsDeps) {
         Payload: Buffer.from(JSON.stringify({ tripId })),
       }),
     )
-    log.info('publish triggered', { tripId })
+    log.info('publish triggered', { tripId, ...(release ? { holdReleased: true } : {}) })
     return json(202, { tripId, status: 'publishing' })
   }
 
@@ -366,27 +458,43 @@ export function createTripsHandler(deps: TripsDeps) {
     })
   }
 
+  const listTrips = async (): Promise<OwnerTrip[]> =>
+    (await readTripStates(deps.ddb, deps.env.ledgerTable))
+      .flatMap((row) => ownerTripOf(row.tripId, row) ?? [])
+      .sort(newestFirst)
+
   return async (event: APIGatewayProxyEventV2): Promise<ApiResult> => {
     try {
+      const route = event.routeKey
       const token = verifyToken(bearerFrom(event.headers ?? {}), await deps.loadTokens())
       if (!token) return error(401, 'missing or invalid bearer token')
-      if (token.role !== 'owner') return error(403, 'trip publishing is owner-only')
+      if (token.role !== 'owner') {
+        return error(403, route.startsWith('GET ') ? 'trips are owner-only' : 'trip publishing is owner-only')
+      }
+
+      if (route === LIST_ROUTE) return json(200, { trips: await listTrips() })
+      if (route !== GET_ROUTE && route !== PUBLISH_ROUTE && route !== UNPUBLISH_ROUTE) {
+        return TRIP_PATHS.has(route.slice(route.indexOf(' ') + 1))
+          ? error(405, 'GET to read, POST …/publish to (re)publish, DELETE to unpublish')
+          : error(404, 'no such route')
+      }
 
       const tripId = event.pathParameters?.tripId
       if (!tripId) return error(404, 'no tripId in path')
-
-      const method = event.requestContext.http.method
-      if (method !== 'POST' && method !== 'DELETE') {
-        return error(405, 'POST …/publish to (re)publish, DELETE to unpublish')
-      }
 
       // A typo must be a 404, not a silent no-op invoke (PUBLISH plan step 1).
       const state = await getState(tripId)
       if (!state) return error(404, `no trip ${tripId}`)
 
+      if (route === GET_ROUTE) {
+        if (withheldReason(state) === 'deleted') return error(410, 'this trip was deleted')
+        const trip = ownerTripOf(tripId, state)
+        return trip ? json(200, trip) : error(404, `no trip ${tripId}`)
+      }
+
       // `return await`, not `return`: a bare returned promise rejects OUTSIDE
       // this try — the 500 path below would never run for sweep failures.
-      return await (method === 'POST' ? publish(tripId, state) : unpublish(tripId, state))
+      return await (route === PUBLISH_ROUTE ? publish(tripId, state) : unpublish(tripId, state))
     } catch (err) {
       log.error('trips failed', { err })
       return error(500, 'internal error')

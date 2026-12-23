@@ -5,8 +5,8 @@ import XCTest
 /// status partitioning and delete-offset mapping behind the Outbox sections.
 final class OutboxSectioningTests: XCTestCase {
 
-    private func event(_ status: EventStatus, type: EventType = .note) -> Event {
-        let event = Event(type: type)
+    private func event(_ status: EventStatus, type: EventType = .note, trip: UUID? = nil) -> Event {
+        let event = Event(type: type, tripId: trip)
         event.status = status
         return event
     }
@@ -66,6 +66,14 @@ final class OutboxSectioningTests: XCTestCase {
         XCTAssertTrue(partition.sent.isEmpty)
     }
 
+    func testADeletedTripsRowsAreAllTucked() {
+        let rows: [OutboxRow] = [.single(event(.pending)), .session(session([.sent, .failed])),
+                                 .single(event(.sent)), .single(event(.sending))]
+        let partition = OutboxSectioning.partition(rows, tripDeleted: true)
+        XCTAssertTrue(partition.active.isEmpty, "none of them is sent any more")
+        XCTAssertEqual(partition.sent.map(\.id), rows.map(\.id))
+    }
+
     // MARK: Delete-offset mapping (offsets index the SAME array a section renders)
 
     func testEventsAtOffsetsResolveSinglesAndExpandSessions() {
@@ -100,5 +108,33 @@ final class OutboxSectioningTests: XCTestCase {
 
     func testEventCountOfNoRowsIsZero() {
         XCTAssertEqual(OutboxSectioning.eventCount(of: []), 0)
+    }
+
+    // MARK: A trip deleted on another device
+
+    /// Its unsent edits and deletions leave "Edits and deletions" for its own
+    /// section, and none of its events counts as pending or goes out with
+    /// "Send all".
+    func testADeletedTripKeepsItsUnsentChangesAndLeavesThePendingCount() {
+        let deleted = UUID()
+        let live = UUID()
+        let photo = event(.failed, type: .photo, trip: deleted)
+        let unsentEdit = event(.pending, type: .eventEdit, trip: deleted)
+        let sentEdit = event(.sent, type: .eventDelete, trip: deleted)
+        let note = event(.pending, type: .note, trip: live)
+        let liveEdit = event(.failed, type: .eventEdit, trip: live)
+        let untripped = event(.sent, type: .note)
+        let events = [photo, unsentEdit, sentEdit, note, liveEdit, untripped]
+
+        XCTAssertEqual(OutboxContents.captures(in: events, deletedTrips: [deleted]).map(\.id),
+                       [photo, unsentEdit, note, untripped].map(\.id))
+        XCTAssertEqual(OutboxContents.changes(in: events, deletedTrips: [deleted]).map(\.id), [liveEdit.id])
+        XCTAssertEqual(OutboxContents.pendingCount(in: events, deletedTrips: [deleted]), 2)
+
+        XCTAssertEqual(OutboxContents.captures(in: events, deletedTrips: []).map(\.id),
+                       [photo, note, untripped].map(\.id))
+        XCTAssertEqual(OutboxContents.changes(in: events, deletedTrips: []).map(\.id),
+                       [unsentEdit, liveEdit].map(\.id))
+        XCTAssertEqual(OutboxContents.pendingCount(in: events, deletedTrips: []), 4)
     }
 }

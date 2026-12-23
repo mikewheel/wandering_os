@@ -41,6 +41,13 @@ final class PrivacyZoneMapOverlayTests: XCTestCase {
         XCTAssertNil(zone(polygon: [[-71.071, 42.3608], [-71.0672, 42.3689]]).polygonCoordinates)
     }
 
+    func testRingWithAMalformedVertexFallsBackToCircle() {
+        // The filter ignores a ring with a vertex that is not a [lon, lat]
+        // pair, so the map draws the circle for it as well.
+        XCTAssertNil(zone(polygon: [[-71.071, 42.3608], [-71.0672], [-71.058, 42.3655]]).polygonCoordinates)
+        XCTAssertNil(zone(polygon: ring.map { $0 + [12] }).polygonCoordinates)
+    }
+
     func testClosedRingIsDrawnVerbatim() throws {
         // A closed ring (first == last) is valid GeoJSON; MapPolygon closes the
         // path itself, so we hand it the vertices as-is.

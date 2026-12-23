@@ -23,7 +23,7 @@ The server side of Wandering OS: seven services and one shared library, each an 
 2. Two consumers read that topic independently:
    - the archiver writes the envelope to S3, the permanent record
    - the graph-writer adds it to the trip graph, then forwards the record to `wos.graphed.v1`
-3. The live-publisher reads `wos.graphed.v1` and rebuilds the trip's public page, at most once per 45 seconds. Because it reads after the graph-writer, the graph always holds the event it is rendering. An event that arrives inside the 45 seconds marks the page pending, and a one-minute schedule rebuilds it.
+3. The live-publisher reads `wos.graphed.v1` and rebuilds the trip's public page, at most once per 45 seconds. Because it reads after the graph-writer, the graph always holds the event it is rendering. An event that arrives inside the 45 seconds marks the page pending, and a one-minute schedule rebuilds it. A `trip_delete` is the exception: the graph-writer forwards it before it writes the batch, and the live-publisher takes the page down at once from the trip's tombstone in the ledger.
 4. When the text starts with `@bot`, the graph-writer also copies the event to `wos.bot.jobs.v1`. The responder asks Claude for a reply and posts it to `/v1/produce`, so the reply goes back through step 1.
 5. While the [Flink job](../flink/README.md) runs, it reads `wos.events.v1` and emits stays and live statistics to `wos.derived.v1`. The graph-writer stores the stays and forwards both kinds, and the live-publisher shows them.
 
@@ -33,11 +33,13 @@ The services coordinate through one DynamoDB table. Each consumer updates only i
 
 | Row (`pk` / `sk`) | Writer | Fields |
 |---|---|---|
-| `EV#<eventId>` / `META` | API | `status` (`received`, then `produced`), `seq`, `receivedAt`, `s3Key` |
+| `EV#<eventId>` / `META` | API | `status` (`received`, then `produced`), `seq`, `receivedAt`, `s3Key`, and the event as captured: `createdAt` and `located` |
 | | archiver | `archivedAt`, `s3EventKey` |
-| | graph-writer | `graphedAt` |
-| `TRIP#<tripId>` / `STATE` | API | name, start and end, `status`, `visibility`, publish and takedown timestamps |
-| | graph-writer | Pointers to the first, last and last-located events; `count_<Label>` |
+| | graph-writer | `graphedAt`; `located` on a row the API wrote before it recorded the flag |
+| `REV#<tripId>` / `<eventId>` | API | The merged edits and deletes of the event: text, time and place, each with the stamp of the edit that set it, and `deletedAt` |
+| | graph-writer | `fixT`, the capture time of a deleted event captured with coordinates |
+| `TRIP#<tripId>` / `STATE` | API | name, start and end, `status`, `visibility`, publish and takedown timestamps, and for a `trip_delete` the tombstone `deletedAt` with `visibility: hidden` |
+| | graph-writer | Pointers to the first, last and last-located events; `count_<Label>`; the tombstone again when it handles a `trip_delete`, as `just replay` does before it sends anything |
 | `TRIP#<tripId>` / `PUBLISH` | live-publisher | Debounce timestamp, the latest Flink statistics, and the mark for a pending rebuild |
 | `ATLAS` / `PUBLISH` | live-publisher | Debounce timestamp and pending mark for the homepage atlas |
 | `ACTIVE` / `TRIP` | API | The current trip, used to fill `tripId` on v0.1.0 events |

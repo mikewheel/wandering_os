@@ -2,20 +2,25 @@ import { execSync } from 'node:child_process'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { GenericContainer, Wait, type StartedTestContainer } from 'testcontainers'
 import { S3Client } from '@aws-sdk/client-s3'
+import { CloudFrontClient } from '@aws-sdk/client-cloudfront'
 import { CreateTableCommand, DynamoDBClient } from '@aws-sdk/client-dynamodb'
 import { DynamoDBDocumentClient, GetCommand, PutCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb'
 import {
   createDdbRevisionStore,
   envelopeSchema,
   hashToken,
+  isHeld,
+  withheldReason,
   type Envelope,
 } from '@wos/shared'
 import { createProduceHandler } from '../src/produce.js'
+import { createTripsHandler } from '../src/trips.js'
 import { apiEvent, multipartBody, parseBody } from './helpers.js'
 
 /**
- * The produce handler against DynamoDB Local, because the ledger's rules live
- * in update and condition expressions that a mocked client never evaluates.
+ * The produce handler and the trips routes against DynamoDB Local, because
+ * the ledger's rules live in update, condition and projection expressions
+ * that a mocked client never evaluates.
  */
 const dockerUp = (() => {
   try {
@@ -66,12 +71,17 @@ describe.skipIf(!dockerUp)('produce ledger (DynamoDB Local)', () => {
     await container?.stop()
   })
 
+  /** Runs as the handler sends, to read what the ledger held before Kafka saw the event. */
+  let atSend: (() => Promise<void>) | undefined
   const post = async (over: Partial<Envelope> & { eventId: string }) => {
     sent = []
     const handler = createProduceHandler({
       s3: new S3Client({}),
       ddb,
-      sendEnvelopes: async (envelopes) => void sent.push(...envelopes),
+      sendEnvelopes: async (envelopes) => {
+        await atSend?.()
+        sent.push(...envelopes)
+      },
       loadTokens: async () => [{ hash: hashToken('owner'), role: 'owner' }],
       env: { assetsBucket: 'assets', ledgerTable: TABLE },
       now: () => new Date((clock += 1000)),
@@ -157,6 +167,81 @@ describe.skipIf(!dockerUp)('produce ledger (DynamoDB Local)', () => {
     expect(await active()).toBeUndefined()
   })
 
+  describe('publish while live', () => {
+    const off = { publishWhileLive: false }
+
+    it('stores the flag from a trip_start sent with the switch off', async () => {
+      await start('t-held', 90, { meta: off })
+      expect(await state('t-held')).toMatchObject({ startedAt: '2026-07-04T16:00:00.000Z', ...off })
+    })
+
+    it('stores no flag for a trip_start without one', async () => {
+      await start('t-open', 91)
+      expect(await state('t-open')).not.toHaveProperty('publishWhileLive')
+      await end('t-open', 92)
+    })
+
+    it('a retried trip_start leaves a stored flag, the release and the end alone', async () => {
+      await start('t-retry', 93, { meta: off })
+      await ddb.send(
+        new UpdateCommand({
+          TableName: TABLE,
+          Key: { pk: 'TRIP#t-retry', sk: 'STATE' },
+          UpdateExpression: 'SET publishWhileLive = :on, holdReleasedAt = :at',
+          ExpressionAttributeValues: { ':on': true, ':at': '2026-07-05T00:00:00.000Z' },
+        }),
+      )
+      await end('t-retry', 94)
+      const before = await state('t-retry')
+      expect(parseBody(await start('t-retry', 93, { meta: off })).duplicate).toBe(true)
+      expect(await state('t-retry')).toEqual(before)
+    })
+
+    it('trip_end keeps the flag and adds endedAt, which ends the hold', async () => {
+      await start('t-ends', 95, { meta: off })
+      expect(isHeld((await state('t-ends'))!)).toBe(true)
+      await end('t-ends', 96)
+      const ended = await state('t-ends')
+      expect(ended).toMatchObject({ ...off, endedAt: '2026-07-08T16:00:00.000Z', status: 'archived' })
+      expect(isHeld(ended!)).toBe(false)
+    })
+
+    it('publish releases a held trip once, and a retried trip_start keeps it released', async () => {
+      await start('t-release', 97, { meta: off })
+      const invoked: unknown[] = []
+      const trips = createTripsHandler({
+        ddb,
+        s3: new S3Client({}),
+        lambda: { send: async (command: unknown) => void invoked.push(command) } as never,
+        cloudFront: new CloudFrontClient({}),
+        loadTokens: async () => [{ hash: hashToken('owner'), role: 'owner' }],
+        env: { ledgerTable: TABLE, webBucket: 'web', distributionId: 'E1', publisherFn: 'publisher' },
+        now: () => new Date((clock += 1000)),
+      })
+      const publish = () =>
+        trips(
+          apiEvent({
+            method: 'POST',
+            path: '/v1/trips/t-release/publish',
+            routeKey: 'POST /v1/trips/{tripId}/publish',
+            pathParameters: { tripId: 't-release' },
+            headers: { authorization: 'Bearer owner' },
+          }),
+        )
+
+      expect((await publish()).statusCode).toBe(202)
+      const released = await state('t-release')
+      expect(released).toMatchObject({ ...off, visibility: 'visible' })
+      expect(released?.holdReleasedAt).toEqual(expect.any(String))
+      expect(isHeld(released!)).toBe(false)
+      expect(invoked).toHaveLength(1)
+
+      await start('t-release', 97, { meta: off })
+      expect(await state('t-release')).toEqual(released)
+      await end('t-release', 98)
+    })
+  })
+
   it('an imported trip never goes live or takes over from the active trip', async () => {
     await start('t-live', 30, { createdAt: '2026-09-01T00:00:00.000Z' })
     const meta = { importedAt: '2026-12-19T00:00:00.000Z' }
@@ -223,6 +308,41 @@ describe.skipIf(!dockerUp)('produce ledger (DynamoDB Local)', () => {
       expect((await revise('event_edit', 62, uuid(60), { text: '  ' })).statusCode).toBe(400)
     })
 
+    it("moves an event inside its trip and leaves the target's own row as received", async () => {
+      await start('t-move', 100, { meta: { importedAt: 'x' } })
+      await end('t-move', 101, { meta: { importedAt: 'x' } })
+      await post({ eventId: uuid(102), tripId: 't-move', createdAt: '2026-07-05T10:00:00.000Z' })
+      const place = { lat: 44.35, lon: -68.21 }
+      const moved = await revise('event_edit', 103, uuid(102), {
+        text: null,
+        meta: { targetEventId: uuid(102), newCreatedAt: '2026-07-05T12:00:00-07:00', place },
+      })
+      expect(moved.statusCode).toBe(202)
+      expect(sent[0]).toMatchObject({ type: 'event_edit', tripId: 't-move', text: null })
+      expect(await createDdbRevisionStore(ddb, TABLE).get('t-move', uuid(102))).toEqual({
+        deleted: false,
+        createdAt: '2026-07-05T19:00:00.000Z',
+        place,
+      })
+      expect(await row(`EV#${uuid(102)}`, 'META')).toMatchObject({
+        createdAt: '2026-07-05T10:00:00.000Z',
+      })
+
+      const late = await revise('event_edit', 104, uuid(102), {
+        text: null,
+        meta: { targetEventId: uuid(102), newCreatedAt: '2026-07-08T16:00:01.000Z' },
+      })
+      expect(late.statusCode).toBe(400)
+      expect(parseBody(late).error).toBe(
+        'meta.newCreatedAt is after the trip, which ended at 2026-07-08T16:00:00.000Z',
+      )
+      expect(sent).toHaveLength(0)
+      expect(await row(`EV#${uuid(104)}`, 'META')).toBeUndefined()
+      expect((await createDdbRevisionStore(ddb, TABLE).get('t-move', uuid(102)))?.createdAt).toBe(
+        '2026-07-05T19:00:00.000Z',
+      )
+    })
+
     it('keeps an edited trip summary when the original is retried', async () => {
       const summary = { eventId: uuid(70), type: 'trip_summary' as const, tripId: 't-name', text: 'v1' }
       await post(summary)
@@ -237,5 +357,162 @@ describe.skipIf(!dockerUp)('produce ledger (DynamoDB Local)', () => {
     await ddb.send(new PutCommand({ TableName: TABLE, Item: { pk: 'ATLAS', sk: 'PUBLISH', x: 1 } }))
     await start('t-other', 80)
     expect(await row('ATLAS', 'PUBLISH')).toMatchObject({ x: 1 })
+  })
+
+  describe('trip_delete', () => {
+    const tripDelete = (tripId: string, n: number, over: Partial<Envelope> = {}) =>
+      post({ eventId: uuid(n), type: 'trip_delete', tripId, createdAt: '2026-12-01T00:00:00.000Z', ...over })
+
+    it('hides the trip with its tombstone and clears the active pointer before Kafka', async () => {
+      await start('t-del', 110, { createdAt: '2026-11-01T00:00:00.000Z' })
+      expect(await active()).toBe('t-del')
+      let before: { state?: Record<string, unknown>; active?: unknown } = {}
+      atSend = async () => {
+        before = { state: await state('t-del'), active: await active() }
+      }
+      try {
+        expect((await tripDelete('t-del', 111)).statusCode).toBe(202)
+      } finally {
+        atSend = undefined
+      }
+      expect(before.state).toMatchObject({
+        tripId: 't-del',
+        name: 'Maine',
+        status: 'live',
+        visibility: 'hidden',
+        deletedAt: '2026-12-01T00:00:00.000Z',
+      })
+      expect(before.active).toBeUndefined()
+      expect(sent).toEqual([expect.objectContaining({ type: 'trip_delete', tripId: 't-del' })])
+    })
+
+    it('keeps the first time through a repeated post and a second trip_delete', async () => {
+      await tripDelete('t-del-twice', 112)
+      expect(parseBody(await tripDelete('t-del-twice', 112)).duplicate).toBe(true)
+      const second = await tripDelete('t-del-twice', 113, { createdAt: '2026-12-05T00:00:00.000Z' })
+      expect(parseBody(second).duplicate).toBe(false)
+      expect((await state('t-del-twice'))?.deletedAt).toBe('2026-12-01T00:00:00.000Z')
+    })
+
+    it('leaves the active pointer of another trip in place', async () => {
+      await start('t-still-active', 114, { createdAt: '2026-11-10T00:00:00.000Z' })
+      await tripDelete('t-del-other', 115)
+      expect(await active()).toBe('t-still-active')
+      await end('t-still-active', 116, { createdAt: '2026-11-11T00:00:00.000Z' })
+    })
+
+    it('accepts a trip the ledger has not seen, and a late trip_start leaves it inactive and deleted', async () => {
+      expect((await tripDelete('t-del-unseen', 117)).statusCode).toBe(202)
+      expect(await state('t-del-unseen')).toEqual({
+        pk: 'TRIP#t-del-unseen',
+        sk: 'STATE',
+        tripId: 't-del-unseen',
+        visibility: 'hidden',
+        deletedAt: '2026-12-01T00:00:00.000Z',
+      })
+      // sent with "Publish while live" off, so the produce function stores its hold too
+      const late = await start('t-del-unseen', 118, {
+        createdAt: '2026-11-20T00:00:00.000Z',
+        meta: { publishWhileLive: false },
+      })
+      expect(late.statusCode).toBe(202)
+      expect(await active()).toBeUndefined()
+      const after = await state('t-del-unseen')
+      expect(after).toMatchObject({
+        name: 'Maine',
+        publishWhileLive: false,
+        visibility: 'hidden',
+        deletedAt: '2026-12-01T00:00:00.000Z',
+      })
+      expect(withheldReason(after)).toBe('deleted')
+    })
+
+    it('still accepts and produces the events of a deleted trip', async () => {
+      await tripDelete('t-del-late', 119)
+      const result = await post({ eventId: uuid(120), tripId: 't-del-late', text: 'still capturing' })
+      expect(result.statusCode).toBe(202)
+      expect(sent).toEqual([expect.objectContaining({ eventId: uuid(120), tripId: 't-del-late' })])
+    })
+  })
+
+  describe('the owner trip list', () => {
+    const trips = (event: ReturnType<typeof apiEvent>) =>
+      createTripsHandler({
+        ddb,
+        s3: new S3Client({}),
+        lambda: { send: async () => ({}) } as never,
+        cloudFront: new CloudFrontClient({}),
+        loadTokens: async () => [{ hash: hashToken('owner'), role: 'owner' }],
+        env: { ledgerTable: TABLE, webBucket: 'web', distributionId: 'E1', publisherFn: 'publisher' },
+        now: () => new Date((clock += 1000)),
+      })(event)
+    const owner = { authorization: 'Bearer owner' }
+    const list = async () =>
+      parseBody(await trips(apiEvent({ method: 'GET', path: '/v1/trips', routeKey: 'GET /v1/trips', headers: owner })))
+        .trips as Record<string, unknown>[]
+    const one = (tripId: string) =>
+      trips(
+        apiEvent({
+          method: 'GET',
+          path: `/v1/trips/${tripId}`,
+          routeKey: 'GET /v1/trips/{tripId}',
+          pathParameters: { tripId },
+          headers: owner,
+        }),
+      )
+    const listed = async (tripId: string) => (await list()).find((trip) => trip.tripId === tripId)
+
+    it('reads a held trip as held, and its release once the owner publishes it', async () => {
+      await start('t-list-held', 130, { createdAt: '2026-12-10T00:00:00.000Z', meta: { publishWhileLive: false } })
+      const held = {
+        tripId: 't-list-held',
+        name: 'Maine',
+        startedAt: '2026-12-10T00:00:00.000Z',
+        endedAt: null,
+        status: 'live',
+        withheld: 'held',
+        holdReleasedAt: null,
+      }
+      expect(parseBody(await one('t-list-held'))).toEqual(held)
+      expect(await listed('t-list-held')).toEqual(held)
+
+      const publish = await trips(
+        apiEvent({
+          method: 'POST',
+          path: '/v1/trips/t-list-held/publish',
+          routeKey: 'POST /v1/trips/{tripId}/publish',
+          pathParameters: { tripId: 't-list-held' },
+          headers: owner,
+        }),
+      )
+      expect(publish.statusCode).toBe(202)
+      const released = parseBody(await one('t-list-held'))
+      expect(released).toEqual({ ...held, withheld: null, holdReleasedAt: expect.any(String) })
+      expect(await listed('t-list-held')).toEqual(released)
+      await end('t-list-held', 131, { createdAt: '2026-12-11T00:00:00.000Z' })
+    })
+
+    it('leaves out a deleted trip and one without a stored trip_start, and lists the rest newest first', async () => {
+      await start('t-list-gone', 132, { createdAt: '2026-12-12T00:00:00.000Z' })
+      await post({ eventId: uuid(133), type: 'trip_delete', tripId: 't-list-gone', createdAt: '2026-12-13T00:00:00.000Z' })
+      // the graph-writer's row for fixes that arrived before their trip_start
+      await ddb.send(
+        new UpdateCommand({
+          TableName: TABLE,
+          Key: { pk: 'TRIP#t-list-early', sk: 'STATE' },
+          UpdateExpression: 'SET tripId = :tripId, lastEventId = :eventId ADD count_Geo :one',
+          ExpressionAttributeValues: { ':tripId': 't-list-early', ':eventId': 'e-early-1', ':one': 1 },
+        }),
+      )
+
+      const all = await list()
+      expect(all.map((trip) => trip.tripId)).not.toContain('t-list-gone')
+      expect(all.map((trip) => trip.tripId)).not.toContain('t-list-early')
+      expect(all.map((trip) => trip.tripId)).toContain('t-list-held')
+      const starts = all.map((trip) => Date.parse(trip.startedAt as string))
+      expect(starts).toEqual([...starts].sort((a, b) => b - a))
+      expect((await one('t-list-gone')).statusCode).toBe(410)
+      expect((await one('t-list-early')).statusCode).toBe(404)
+    })
   })
 })

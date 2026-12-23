@@ -36,6 +36,50 @@ final class CaptureLocationPolicyTests: XCTestCase {
                        .reuse)
     }
 
+    // MARK: A position that tracking holds (trip markers)
+
+    func testAnOldFixIsReusedWhileTrackingHoldsThePosition() {
+        let anHourAgo = now.addingTimeInterval(-3_600)
+        XCTAssertEqual(CaptureLocationPolicy.source(latestFixTimestamp: anHourAgo, positionHeld: true, now: now),
+                       .reuse)
+        XCTAssertEqual(CaptureLocationPolicy.source(latestFixTimestamp: anHourAgo, positionHeld: false, now: now),
+                       .oneShot)
+    }
+
+    func testAHeldPositionWithoutAFixStillNeedsAOneShot() {
+        XCTAssertEqual(CaptureLocationPolicy.source(latestFixTimestamp: nil, positionHeld: true, now: now),
+                       .oneShot)
+    }
+
+    // MARK: Fixes requested for a trip marker
+
+    func testAVagueOrInvalidFixIsNotGoodEnoughForAMarker() {
+        XCTAssertTrue(CaptureLocationPolicy.isAccurateEnoughForMarker(horizontalAccuracy: 8))
+        XCTAssertTrue(CaptureLocationPolicy.isAccurateEnoughForMarker(
+            horizontalAccuracy: CaptureLocationPolicy.maxMarkerAccuracyMeters))
+        XCTAssertFalse(CaptureLocationPolicy.isAccurateEnoughForMarker(horizontalAccuracy: 1_414),
+                       "a cell-tower fix")
+        XCTAssertFalse(CaptureLocationPolicy.isAccurateEnoughForMarker(horizontalAccuracy: -1),
+                       "CoreLocation marks an invalid fix with a negative accuracy")
+    }
+
+    func testAMarkerReusesOnlyAFixAccurateEnough() {
+        let recent = now.addingTimeInterval(-10)
+        let anHourAgo = now.addingTimeInterval(-3_600)
+        XCTAssertEqual(CaptureLocationPolicy.markerSource(latestFixTimestamp: recent, horizontalAccuracy: 8,
+                                                          positionHeld: false, now: now), .reuse)
+        XCTAssertEqual(CaptureLocationPolicy.markerSource(latestFixTimestamp: anHourAgo, horizontalAccuracy: 8,
+                                                          positionHeld: true, now: now), .reuse)
+        XCTAssertEqual(CaptureLocationPolicy.markerSource(latestFixTimestamp: recent, horizontalAccuracy: 1_414,
+                                                          positionHeld: false, now: now), .oneShot,
+                       "a recent cell-tower fix")
+        XCTAssertEqual(CaptureLocationPolicy.markerSource(latestFixTimestamp: anHourAgo, horizontalAccuracy: 1_414,
+                                                          positionHeld: true, now: now), .oneShot,
+                       "a held cell-tower fix")
+        XCTAssertEqual(CaptureLocationPolicy.markerSource(latestFixTimestamp: anHourAgo, horizontalAccuracy: 8,
+                                                          positionHeld: false, now: now), .oneShot)
+    }
+
     // MARK: Privacy (drop zones omit the coords; the event still sends)
 
     private let dropZone = PrivacyZone(name: "West End flat",
@@ -53,13 +97,16 @@ final class CaptureLocationPolicyTests: XCTestCase {
     }
 
     func testInsideMaskZoneMayAttach() {
-        // Mask zones don't drop client-side — coords upload so the server can
-        // relocate them to the decoy (mirrors ZoneFilter/zoneVerdict semantics).
+        // A mask zone the server has confirmed doesn't drop client-side —
+        // coords upload so the server can relocate them to the decoy (mirrors
+        // ZoneFilter/zoneVerdict semantics). Until then the coords are left off.
         let masked = PrivacyZone(name: "Hotel", lat: 49.2900, lon: -123.1330,
                                  radiusM: 400, kind: .lodging,
                                  maskTo: .init(lat: 49.2800, lon: -123.1200, name: "North Station"))
         XCTAssertTrue(CaptureLocationPolicy.mayAttach(lat: 49.2905, lon: -123.1330,
-                                                      filter: ZoneFilter(zones: [masked])))
+                                                      filter: ZoneFilter(zones: [masked], unconfirmed: [])))
+        XCTAssertFalse(CaptureLocationPolicy.mayAttach(lat: 49.2905, lon: -123.1330,
+                                                       filter: ZoneFilter(zones: [masked], unconfirmed: [masked.id])))
     }
 
     func testNoZonesMayAttach() {

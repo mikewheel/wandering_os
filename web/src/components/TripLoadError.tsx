@@ -1,0 +1,171 @@
+import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { publishBody } from '../lib/owner'
+import { REPUBLISH_GIVE_UP_MS, REPUBLISH_LOOK_TIMES_MS, REPUBLISH_WAIT_MS } from '../lib/republish'
+import { loadOwnerToken, OwnerGear, storeOwnerToken, TripAdminActions } from './OwnerMode'
+
+const OWNER_TEXT =
+  'If you unpublished this trip, Re-publish brings it back. It also publishes a trip that has no page yet.'
+const WAITING = 'Re-publish accepted. The trip shows here as soon as its page is ready.'
+const GAVE_UP =
+  `The trip has not come back after ${Math.round(REPUBLISH_WAIT_MS / 60_000)} minutes. ` +
+  'A trip with many photos can take longer to publish.'
+
+export interface TripLoadErrorProps {
+  /** The trip the page's path names. */
+  tripId: string
+  /** API base for owner actions; empty when none is configured. */
+  apiBase: string
+  /**
+   * Loads the trip again and shows it in place of this screen. Rejects while
+   * the trip's data is missing.
+   */
+  reload: () => Promise<void>
+  /** What went wrong, as the page words it for any trip that fails to load. */
+  children: ReactNode
+}
+
+/**
+ * The screen of a trip page whose data failed to load. After Unpublish the
+ * trip's files leave the site, so this is what the trip's own page shows.
+ *
+ * - A visitor sees the failure and the owner gear, where an owner can paste
+ *   a token.
+ * - With a token stored and an API base, the owner also gets Re-publish for
+ *   the trip, which asks first, because the trip may be held or still live.
+ *   Once the API accepts it, the screen calls `reload`, which shows the trip,
+ *   at each time in `REPUBLISH_LOOK_TIMES_MS`. When the last look
+ *   fails, or has not answered by `REPUBLISH_GIVE_UP_MS`, the screen offers
+ *   Try again, which starts the looks over without another publish: a trip
+ *   with many photos can still be publishing, and Lambda retries a failed
+ *   publisher run twice. Re-publish stays, to send the publish again. A
+ *   refused Re-publish shows the API's error in the status line until the
+ *   next press, or until the wait from an earlier accepted Re-publish ends.
+ *
+ * The screen reads the same for a hidden trip as for one that does not
+ * exist, so it tells a visitor nothing about the trip. Unpublish stays on
+ * the trip page, where the owner sees the trip before hiding it: this
+ * screen also shows for a trip that is still public when its data fails to
+ * load, on a network error for example. web/README.md says how to finish a
+ * takedown that stopped halfway.
+ */
+export function TripLoadError({ tripId, apiBase, reload, children }: TripLoadErrorProps) {
+  const [token, setToken] = useState<string | null>(() => loadOwnerToken())
+  const onToken = (t: string | null) => {
+    storeOwnerToken(t)
+    setToken(t)
+  }
+
+  return (
+    <>
+      <div className="load-error-bar">
+        <OwnerGear token={token} onToken={onToken} hint="Unlocks Re-publish for this trip." />
+      </div>
+      <div className="load-state">
+        <div className="load-error-text" role="alert">
+          {children}
+        </div>
+        {token &&
+          (apiBase ? (
+            <OwnerRepublish tripId={tripId} apiBase={apiBase} token={token} reload={reload} />
+          ) : (
+            <p className="load-error-owner">
+              If you unpublished this trip, Re-publish brings it back. This page has no API address
+              to send it to: open the page with ?api=&lt;API base URL&gt;.
+            </p>
+          ))}
+      </div>
+    </>
+  )
+}
+
+interface OwnerRepublishProps {
+  tripId: string
+  apiBase: string
+  token: string
+  reload: () => Promise<void>
+}
+
+/** Re-publish, then the wait for the trip, told in a polite status line. */
+function OwnerRepublish({ tripId, apiBase, token, reload }: OwnerRepublishProps) {
+  const [wait, setWait] = useState<'idle' | 'waiting' | 'gaveUp'>('idle')
+  // Counts accepted Re-publishes: each one starts the looks over.
+  const [round, setRound] = useState(0)
+  // Why the last Re-publish failed, shown until the next press or the end of the looks.
+  const [failure, setFailure] = useState<string | null>(null)
+  const ownerRef = useRef<HTMLDivElement>(null)
+  const reloadRef = useRef(reload)
+  reloadRef.current = reload
+
+  useEffect(() => {
+    if (wait !== 'waiting') return
+    let stopped = false
+    const timers: ReturnType<typeof setTimeout>[] = []
+    const stop = () => {
+      stopped = true
+      timers.forEach(clearTimeout)
+    }
+    const giveUp = () => {
+      if (stopped) return
+      stop()
+      setFailure(null)
+      setWait('gaveUp')
+    }
+    const last = REPUBLISH_LOOK_TIMES_MS.length - 1
+    REPUBLISH_LOOK_TIMES_MS.forEach((at, look) => {
+      timers.push(
+        setTimeout(() => {
+          // A look that finds the trip shows it in place of this screen.
+          reloadRef.current().then(stop, () => {
+            if (look === last) giveUp()
+          })
+        }, at),
+      )
+    })
+    timers.push(setTimeout(giveUp, REPUBLISH_GIVE_UP_MS))
+    return stop
+  }, [wait, round])
+
+  const lookAgain = () => {
+    setFailure(null)
+    setWait('waiting')
+    setRound((r) => r + 1)
+  }
+
+  // A refusal leaves the looks of an earlier accepted Re-publish running.
+  const onPublish = (request: Promise<unknown>) => {
+    setFailure(null)
+    request.then(lookAgain, (err: unknown) =>
+      setFailure(err instanceof Error ? err.message : String(err)),
+    )
+  }
+
+  return (
+    <div className="load-error-owner" ref={ownerRef}>
+      <p>{OWNER_TEXT}</p>
+      <TripAdminActions
+        tripId={tripId}
+        apiBase={apiBase}
+        token={token}
+        offerUnpublish={false}
+        confirmPublish
+        publishBody={publishBody(null)}
+        onPublish={onPublish}
+      />
+      <p className="load-error-status" role="status" data-testid="republish-status">
+        {failure ?? (wait === 'waiting' ? WAITING : wait === 'gaveUp' ? GAVE_UP : '')}
+      </p>
+      {wait === 'gaveUp' && (
+        <button
+          type="button"
+          onClick={() => {
+            // The button leaves the page; focus goes to Re-publish, which stays.
+            ownerRef.current?.querySelector<HTMLButtonElement>('.owner-trip-admin button')?.focus()
+            lookAgain()
+          }}
+        >
+          Try again
+        </button>
+      )}
+    </div>
+  )
+}

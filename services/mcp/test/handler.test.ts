@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import type { APIGatewayProxyEventV2, APIGatewayProxyStructuredResultV2 } from 'aws-lambda'
 import { hashToken, type TokenEntry } from '@wos/shared'
-import { createMcpHandler, type McpHandlerDeps } from '../src/handler.js'
-import { createWosMcpServer } from '../src/server.js'
+import { createMcpHandler, createRoleServerFactory, type McpHandlerDeps } from '../src/handler.js'
+import { cachedWithheldTripSource } from '../src/hiddenTrips.js'
 import { createRateLimiter } from '../src/rate-limit.js'
 
 const FRIEND_TOKEN = 'friend-token-abc'
@@ -29,13 +29,13 @@ function makeDeps(overrides: Partial<McpHandlerDeps> = {}): McpHandlerDeps {
   const logs: unknown[] = []
   return {
     loadTokens: async () => ENTRIES,
-    createServer: () =>
-      createWosMcpServer({
-        graph: { read: async () => [] },
-        zones: { load: async () => [] },
-        hiddenTrips: { load: async () => new Set<string>() },
-        presign: async (key) => `https://stub/${key}`,
-      }),
+    // an empty graph, and a ledger with no trips
+    createServer: createRoleServerFactory({
+      graph: { read: async () => [] },
+      zones: { load: async () => [] },
+      withheldTrips: { load: async () => new Map() },
+      presign: async (key) => `https://stub/${key}`,
+    }),
     log: {
       debug: () => {},
       info: (msg, fields) => logs.push({ msg, fields }),
@@ -160,6 +160,24 @@ describe('MCP Lambda handler auth (§7.1)', () => {
       'get_timeline',
       'get_trip',
       'list_trips',
+      'where_at',
+    ])
+  })
+
+  it('lists query_graph to the owner token only', async () => {
+    const handler = createMcpHandler(makeDeps())
+    const result = await handler(
+      makeEvent({ body: TOOLS_LIST, headers: { authorization: `Bearer ${OWNER_TOKEN}` } }),
+    )
+    expect(result.statusCode).toBe(200)
+    const body = bodyOf(result) as { result: { tools: { name: string }[] } }
+    expect(body.result.tools.map((tool) => tool.name).sort()).toEqual([
+      'get_event',
+      'get_route',
+      'get_stays',
+      'get_timeline',
+      'get_trip',
+      'list_trips',
       'query_graph',
       'where_at',
     ])
@@ -230,7 +248,7 @@ describe('public access tier (WOS_MCP_PUBLIC)', () => {
     expect(deps.__logs.some((entry) => entry.fields?.role === 'public')).toBe(true)
   })
 
-  it('lists the full toolset over the wire anonymously', async () => {
+  it('lists the seven tools over the wire anonymously, without query_graph', async () => {
     const handler = createMcpHandler(makeDeps({ publicAccess: true }))
     const result = await handler(makeEvent({ body: TOOLS_LIST }))
     expect(result.statusCode).toBe(200)
@@ -242,7 +260,6 @@ describe('public access tier (WOS_MCP_PUBLIC)', () => {
       'get_timeline',
       'get_trip',
       'list_trips',
-      'query_graph',
       'where_at',
     ])
   })
@@ -413,5 +430,81 @@ describe('path tolerance (mounted at /mcp behind CloudFront)', () => {
       }),
     )
     expect(result.statusCode).toBe(200)
+  })
+})
+
+describe('the per-role server the Lambda builds (createRoleServerFactory)', () => {
+  const HELD = 'test-held-1'
+  /** In the graph, with no STATE row in the ledger scan yet. */
+  const UNKNOWN = 'test-unknown-1'
+  const OPEN = 'test-open-1'
+  /** A graph whose list_trips answer is a held trip, a trip the scan does not know, and an open trip. */
+  const graph = {
+    read: async (cypher: string) =>
+      cypher.includes('AS eventCount')
+        ? [HELD, UNKNOWN, OPEN].map((tripId) => ({ tripId, name: tripId, status: 'live', eventCount: 1, km: 0 }))
+        : [],
+  }
+  const handler = createMcpHandler(
+    makeDeps({
+      createServer: createRoleServerFactory({
+        graph,
+        zones: { load: async () => [] },
+        withheldTrips: { load: async () => new Map([[HELD, 'held' as const], [OPEN, null]]) },
+        presign: async (key) => `https://stub/${key}`,
+      }),
+      publicAccess: true,
+    }),
+  )
+  const LIST_TRIPS = JSON.stringify({
+    jsonrpc: '2.0',
+    id: 3,
+    method: 'tools/call',
+    params: { name: 'list_trips', arguments: {} },
+  })
+  const listedTrips = async (headers: Record<string, string>): Promise<string[]> => {
+    const result = await handler(makeEvent({ body: LIST_TRIPS, headers }))
+    expect(result.statusCode).toBe(200)
+    const rpc = bodyOf(result) as { result: { content: { text: string }[] } }
+    const { trips } = JSON.parse(rpc.result.content[0]!.text) as { trips: { tripId: string }[] }
+    return trips.map((trip) => trip.tripId)
+  }
+
+  it.each([
+    ['an anonymous caller', {}],
+    ['a friend token', { authorization: `Bearer ${FRIEND_TOKEN}` }],
+  ])('leaves out a held trip and one the ledger does not know for %s', async (_, headers) => {
+    expect(await listedTrips(headers)).toEqual([OPEN])
+  })
+
+  it('shows the owner token a held trip and one the ledger does not know', async () => {
+    expect(await listedTrips({ authorization: `Bearer ${OWNER_TOKEN}` })).toEqual([HELD, UNKNOWN, OPEN])
+  })
+
+  it.each([
+    ['an anonymous caller', {}],
+    ['a friend token', { authorization: `Bearer ${FRIEND_TOKEN}` }],
+    ['the owner token', { authorization: `Bearer ${OWNER_TOKEN}` }],
+  ])('scans the ledger once for a request from %s when the cache is cold', async (_, headers) => {
+    let scans = 0
+    const coldHandler = createMcpHandler(
+      makeDeps({
+        createServer: createRoleServerFactory({
+          graph,
+          zones: { load: async () => [] },
+          withheldTrips: cachedWithheldTripSource({
+            load: async () => {
+              scans += 1
+              return new Map([[HELD, 'held' as const], [OPEN, null]])
+            },
+          }),
+          presign: async (key) => `https://stub/${key}`,
+        }),
+        publicAccess: true,
+      }),
+    )
+    const result = await coldHandler(makeEvent({ body: LIST_TRIPS, headers }))
+    expect(result.statusCode).toBe(200)
+    expect(scans).toBe(1)
   })
 })

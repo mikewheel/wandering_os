@@ -32,6 +32,7 @@ import { createGraphTripSource } from '../../publisher/src/source.js'
 import { dataJsonSchema, liveJsonSchema } from '../../publisher/src/schema.js'
 import { publishTrip } from '../../publisher/src/core.js'
 import { memoryWebWriter } from '../../publisher/test/helpers.js'
+import { hiddenTripsFor } from '../src/hiddenTrips.js'
 import { createWosMcpServer } from '../src/server.js'
 
 /**
@@ -588,11 +589,12 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('July 4th journey e2e',
     const dinerEnvelope = bus.find((e) => e.eventId === E.dinerPhoto.eventId)!
     expect(await writeEnvelope(dinerEnvelope, ports)).toBe('duplicate')
 
-    // ---- Stage 3: the friend-facing MCP server, zones enforced
+    // ---- Stage 3: the friend-facing MCP server, zones enforced. The ledger
+    // shows the trip, which has ended, to friends.
     server = createWosMcpServer({
       graph: harness.graph,
       zones: { load: async () => ZONES },
-      hiddenTrips: { load: async () => new Set<string>() },
+      hiddenTrips: hiddenTripsFor(undefined, { load: async () => new Map([[TRIP, null]]) }),
       presign: async (s3Key) => `https://assets.test/${s3Key}?X-Amz-Expires=900`,
     })
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
@@ -777,12 +779,37 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('July 4th journey e2e',
   })
 
   it('query_graph rows are masked/dropped even via the escape hatch', async () => {
-    const { rows } = (await call('query_graph', {
-      cypher:
-        'MATCH (t:Trip {tripId:$tripId})-[:INCLUDES]->(g:Geo) ' +
-        'RETURN g.eventId AS eventId, g.lat AS lat, g.lon AS lon ORDER BY g.t',
-      params: { tripId: TRIP },
-    })) as { rows: { eventId: string; lat: number; lon: number }[] }
+    // query_graph answers the owner token only
+    const owner = createWosMcpServer({
+      graph: harness.graph,
+      zones: { load: async () => ZONES },
+      hiddenTrips: { load: async () => new Set<string>() },
+      presign: async (s3Key) => `https://assets.test/${s3Key}?X-Amz-Expires=900`,
+      role: 'owner',
+    })
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
+    await owner.connect(serverTransport)
+    const ownerClient = new Client({ name: 'journey-test-owner', version: '0.0.0' })
+    await ownerClient.connect(clientTransport)
+    let result: CallToolResult
+    try {
+      result = (await ownerClient.callTool({
+        name: 'query_graph',
+        arguments: {
+          cypher:
+            'MATCH (t:Trip {tripId:$tripId})-[:INCLUDES]->(g:Geo) ' +
+            'RETURN g.eventId AS eventId, g.lat AS lat, g.lon AS lon ORDER BY g.t',
+          params: { tripId: TRIP },
+        },
+      })) as CallToolResult
+    } finally {
+      await ownerClient.close()
+      await owner.close()
+    }
+    expect(result.isError, JSON.stringify(result.content)).toBeFalsy()
+    const { rows } = JSON.parse((result.content[0] as { text: string }).text) as {
+      rows: { eventId: string; lat: number; lon: number }[]
+    }
     expect(rows.length).toBeGreaterThan(10)
     for (const row of rows) {
       expect(leaks([row.lon, row.lat]), `${row.eventId} leaked ${row.lat},${row.lon}`).toBe(false)

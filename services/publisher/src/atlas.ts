@@ -1,4 +1,4 @@
-import type { Logger, PrivacyZone } from '@wos/shared'
+import type { Logger, PrivacyZone, WithheldReason } from '@wos/shared'
 import {
   ATLAS_ROUTE_POINTS,
   ATLAS_STRAY_TEXT_MAX,
@@ -15,7 +15,8 @@ import { decimate, round6 } from './route.js'
 import { scrubEventCoords } from './scrub.js'
 import { TRIPS_INDEX_KEY, parseTripsIndex } from './tripsIndex.js'
 import { buildPublishedTrip, type WebWriter } from './core.js'
-import type { AssetStore } from './assets.js'
+import { publishEventMedia, type AssetStore, type PublishedMediaFiles } from './assets.js'
+import type { MediaKind } from './media.js'
 import {
   buildWithRevisions,
   deletedAssetKeys,
@@ -23,7 +24,7 @@ import {
   reviseStrays,
   type RevisionLoader,
 } from './revisions.js'
-import type { StraySource, TripLister, TripSource } from './source.js'
+import type { StrayEvent, StraySource, TripLister, TripSource } from './source.js'
 
 /**
  * atlas/data.json — the homepage's single data file (PRD §9.7), maintained
@@ -43,7 +44,7 @@ export const ATLAS_CACHE = 'public, max-age=30'
 /** Bounded optimistic-concurrency budget for the atlas conditional write. */
 export const ATLAS_WRITE_ATTEMPTS = 3
 
-/** Stray photos publish under `atlas/assets/<eventId>.jpg` (+ `.thumb.jpg`). */
+/** Stray photos, voice notes and videos publish under `atlas/assets/`, named as on the trip pages. */
 export const ATLAS_ASSET_DIR = 'atlas'
 
 const EMPTY_GENERATED_AT = '1970-01-01T00:00:00.000Z'
@@ -247,8 +248,8 @@ export interface AtlasStrayPorts {
 /**
  * Regenerate the strays half of atlas/data.json from the untripped events
  * (already whitelisted by the StraySource): zone-scrub every coordinate,
- * publish photo variants under atlas/assets/, keep location-less strays
- * (coords null — they surface temporally). An EMPTY strays set is a valid
+ * publish photo variants, voice notes and videos under atlas/assets/, keep
+ * location-less strays (coords null — they surface temporally). An EMPTY strays set is a valid
  * result — unlike publishTrip, zero events is not an error here. When no
  * atlas object exists yet the create seeds the trips half from
  * trips/index.json (seedTripsFromIndex) so a first stray never publishes an
@@ -257,29 +258,44 @@ export interface AtlasStrayPorts {
 export async function publishAtlasStrays(
   ports: AtlasStrayPorts,
 ): Promise<{ strays: number; changed: boolean }> {
-  const [rows, zones] = await Promise.all([ports.strays.loadStrays(), ports.loadZones()])
+  const zones = await ports.loadZones()
   const encoded = new Map<string, Promise<PublishedAsset | null>>()
   const publishAsset = (id: string, s3Key: string): Promise<PublishedAsset | null> => {
     const asset = encoded.get(id) ?? ports.assets.publishPhoto(ATLAS_ASSET_DIR, id, s3Key)
     encoded.set(id, asset)
     return asset
   }
+  const cleaned = new Map<string, Promise<PublishedMediaFiles | null>>()
+  const publishMedia = (row: StrayEvent, kind: MediaKind): Promise<PublishedMediaFiles | null> => {
+    const files =
+      cleaned.get(row.id) ??
+      publishEventMedia(ports.assets, ATLAS_ASSET_DIR, row.id, row.s3Key, kind, ports.log)
+    cleaned.set(row.id, files)
+    return files
+  }
   const { result: strays, revisions } = await buildWithRevisions(
     async () => (ports.loadRevisions ? ports.loadRevisions(null) : new Map()),
     async (current) => {
+      // read again on each attempt, since a new time or place comes from the rows
+      const rows = await ports.strays.loadStrays()
       const built: AtlasStray[] = []
       for (const row of reviseStrays(rows, current)) {
         const coords = scrubEventCoords(row.lat, row.lon, zones)
         const published =
           row.type === 'photo' && row.s3Key !== null ? await publishAsset(row.id, row.s3Key) : null
+        const files =
+          row.type === 'audio' || row.type === 'video' ? await publishMedia(row, row.type) : null
+        // a video's poster takes the place of a photo
+        const image = published ?? files?.poster ?? null
         built.push({
           eventId: row.id,
           type: row.type,
           t: row.t,
           coords: coords ? [round6(coords.lon), round6(coords.lat)] : null,
           text: row.text === null ? null : row.text.slice(0, ATLAS_STRAY_TEXT_MAX),
-          asset: published?.src ?? null,
-          thumb: published?.thumb ?? null,
+          asset: image?.src ?? null,
+          thumb: image?.thumb ?? null,
+          ...(files ? { media: files.media } : {}),
         })
       }
       return built
@@ -322,10 +338,11 @@ export interface AtlasRebuildPorts extends AtlasStrayPorts {
   trips: TripLister
   source: TripSource
   /**
-   * ledger TRIP#<id>/STATE visibility overlay — absent port/field = visible;
-   * a failing read throws and fails the rebuild (fail closed, see aws.ts)
+   * ledger TRIP#<id>/STATE visibility (hidden, held or deleted) — absent
+   * port/fields = visible; a failing read throws and fails the rebuild (fail
+   * closed, see aws.ts)
    */
-  isTripHidden?: (tripId: string) => Promise<boolean>
+  withheldReason?: (tripId: string) => Promise<WithheldReason | null>
 }
 
 /**
@@ -341,8 +358,8 @@ export async function rebuildAtlas(
   const zones = await ports.loadZones()
   const entries: AtlasTrip[] = []
   for (const tripId of [...new Set(await ports.trips.listTripIds())]) {
-    const hidden = ports.isTripHidden ? await ports.isTripHidden(tripId) : false
-    if (hidden) continue
+    const withheld = ports.withheldReason ? await ports.withheldReason(tripId) : null
+    if (withheld) continue
     try {
       const snapshot = reviseSnapshot(
         await ports.source.load(tripId),

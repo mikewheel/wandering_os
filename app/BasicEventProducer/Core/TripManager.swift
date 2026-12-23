@@ -12,6 +12,17 @@ struct TripRecord: Codable, Equatable, Identifiable {
     var pausedAt: Date?
     /// Location tracking was on when the trip was paused, so resuming restarts it.
     var resumeTracking: Bool?
+    /// The "Publish while live" switch as it stood when the trip started.
+    /// Optional so trips stored by older versions still decode; they published live.
+    let publishWhileLive: Bool?
+    /// When the owner released the hold from the website, as the server
+    /// reported it (`TripStateService`). Optional so trips stored by older
+    /// versions still decode.
+    var holdReleasedAt: Date?
+
+    /// The trip started with Publish while live off and has neither ended nor
+    /// been released, so the server holds its page (PRD §9.3).
+    var isHeld: Bool { publishWhileLive == false && endedAt == nil && holdReleasedAt == nil }
 }
 
 /// Owns the active trip plus a local registry of past trips (used to title
@@ -22,6 +33,9 @@ struct TripRecord: Codable, Equatable, Identifiable {
 final class TripManager {
     private(set) var activeTrip: TripRecord?
     private(set) var pastTrips: [TripRecord]
+    /// Trips the server reported deleted (`TripStateService`), including
+    /// trips that only this phone's events name.
+    private(set) var deletedTripIDs: Set<UUID>
 
     @ObservationIgnored private let defaults: UserDefaults
 
@@ -29,16 +43,18 @@ final class TripManager {
         self.defaults = defaults
         self.activeTrip = Self.decode(TripRecord.self, from: defaults, key: Key.active)
         self.pastTrips = Self.decode([TripRecord].self, from: defaults, key: Key.past) ?? []
+        self.deletedTripIDs = Self.decode(Set<UUID>.self, from: defaults, key: Key.deleted) ?? []
     }
 
     var hasActiveTrip: Bool { activeTrip != nil }
     var isPaused: Bool { activeTrip?.pausedAt != nil }
 
     /// Start a new trip. Any still-active trip is ended first (defensive).
+    /// The trip keeps `publishWhileLive`, the Settings switch at its start.
     @discardableResult
-    func startTrip(named name: String, at date: Date = Date()) -> TripRecord {
+    func startTrip(named name: String, publishWhileLive: Bool = true, at date: Date = Date()) -> TripRecord {
         if activeTrip != nil { endTrip(at: date) }
-        let trip = TripRecord(id: UUID(), name: name, startedAt: date)
+        let trip = TripRecord(id: UUID(), name: name, startedAt: date, publishWhileLive: publishWhileLive)
         activeTrip = trip
         persist()
         return trip
@@ -84,6 +100,35 @@ final class TripManager {
         return .resumed(restartTracking: restartTracking)
     }
 
+    // MARK: State on the server
+
+    /// Records that the owner released the active trip's hold from the
+    /// website. The first release is kept.
+    func releaseHold(of tripId: UUID, at date: Date) {
+        guard activeTrip?.id == tripId, activeTrip?.holdReleasedAt == nil else { return }
+        activeTrip?.holdReleasedAt = date
+        persist()
+    }
+
+    /// Whether the server reported the trip deleted. Its events stay on this
+    /// phone and are not sent.
+    func isDeleted(_ tripId: UUID?) -> Bool {
+        tripId.map(deletedTripIDs.contains) ?? false
+    }
+
+    /// Records that the trip was deleted on another device. The active trip
+    /// ends here, without the `trip_end` that an end on this phone sends, and
+    /// is returned; any other trip is only marked.
+    @discardableResult
+    func markDeleted(_ tripId: UUID, at date: Date = Date()) -> TripRecord? {
+        deletedTripIDs.insert(tripId)
+        guard activeTrip?.id == tripId else {
+            persist()
+            return nil
+        }
+        return endTrip(at: date)
+    }
+
     // MARK: Lookup and renaming
 
     /// Rename an active or past trip. Blank names are ignored.
@@ -98,7 +143,9 @@ final class TripManager {
     }
 
     /// The trip a moment belongs to: the active trip from its start onwards,
-    /// else the latest past trip whose start and end enclose it.
+    /// else the latest past trip whose start and end enclose it. A trip
+    /// deleted on another device counts, so a library item from its dates
+    /// stays on the phone with the trip's other events.
     func trip(on date: Date) -> TripRecord? {
         if let activeTrip, date >= activeTrip.startedAt { return activeTrip }
         return pastTrips
@@ -111,8 +158,13 @@ final class TripManager {
 
     /// Display name for a trip id — active trip, past trip, or nil if unknown.
     func name(for tripId: UUID) -> String? {
-        if activeTrip?.id == tripId { return activeTrip?.name }
-        return pastTrips.last(where: { $0.id == tripId })?.name
+        trip(withId: tripId)?.name
+    }
+
+    /// The active or past trip with this id, or nil when this phone does not know it.
+    func trip(withId tripId: UUID) -> TripRecord? {
+        if activeTrip?.id == tripId { return activeTrip }
+        return pastTrips.last { $0.id == tripId }
     }
 
     /// Default trip name, "<Locality> · <Mon YYYY>" — locality-less fallback "Trip · <Mon YYYY>".
@@ -129,6 +181,7 @@ final class TripManager {
     private func persist() {
         Self.encode(activeTrip, to: defaults, key: Key.active)
         Self.encode(pastTrips, to: defaults, key: Key.past)
+        Self.encode(deletedTripIDs.isEmpty ? nil : deletedTripIDs, to: defaults, key: Key.deleted)
     }
 
     private static func decode<T: Decodable>(_ type: T.Type, from defaults: UserDefaults, key: String) -> T? {
@@ -147,5 +200,6 @@ final class TripManager {
     private enum Key {
         static let active = "trips.active"
         static let past = "trips.past"
+        static let deleted = "trips.deleted"
     }
 }

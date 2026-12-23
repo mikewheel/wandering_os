@@ -21,6 +21,10 @@ test('live mode: follow → scrub back → detach → "Jump to live" reattaches'
   // On load a live trip follows the head.
   await expect(page.getByTestId('live-pill')).toContainText('LIVE · following')
   await expect(counter).toHaveText(`Event ${head} / ${head}`)
+  // The URL names the card right after the page starts to listen for keys, a few
+  // milliseconds after the card shows. A key pressed before that is lost.
+  const headId = live.events[head - 1]!.id
+  await expect(page).toHaveURL(new RegExp(`#e=${headId}$`))
 
   // Arrow back = time-traveling: the pill yields to the reattach chip.
   await page.keyboard.press('ArrowLeft')
@@ -41,7 +45,6 @@ test('live mode: follow → scrub back → detach → "Jump to live" reattaches'
   await expect(page.getByTestId('jump-to-live')).toHaveCount(0)
 
   // The URL hash tracked the head event — brush-link's hash effect.
-  const headId = live.events[head - 1]!.id
   await expect(page).toHaveURL(new RegExp(`#e=${headId}$`))
 })
 
@@ -79,6 +82,25 @@ test('deep link #e=<eventId> restores the event card and map position', async ({
   await expect(page.locator('.wos-marker.is-active')).toHaveCount(1)
 })
 
+// The URL parser reads `\` as `/` and drops tabs, so `/<value>/data.json`
+// names the host evil.example.
+for (const trip of ['\\evil.example', '/\t/evil.example']) {
+  test(`a ?trip= that names another site opens the archived fixture: ${JSON.stringify(trip)}`, async ({ page }) => {
+    const elsewhere: string[] = []
+    await page.route(
+      (url) => url.hostname === 'evil.example',
+      (route) => {
+        elsewhere.push(route.request().url())
+        return route.abort()
+      },
+    )
+    await page.goto(`/?trip=${encodeURIComponent(trip)}`)
+
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText(archived.trip.name)
+    expect(elsewhere).toEqual([])
+  })
+}
+
 test('staleness banner renders for a stale live fixture', async ({ page }) => {
   // Pin ~30 min after sf-live's fixed lastEventAt: past the 15-min staleness
   // caption threshold but within the live-retire ceiling (LIVE_MAX_AGE_MS) —
@@ -93,8 +115,10 @@ test('staleness banner renders for a stale live fixture', async ({ page }) => {
 })
 
 test('owner mode: token unlocks insert-here; the dev-mode POST failure is visible', async ({ page }) => {
-  // Point apiBase at a dead port so the real fetch path fails loudly.
-  await page.goto('/?trip=fixtures/sf-archived&api=http://127.0.0.1:9')
+  // Point apiBase at a path on this origin whose connections are refused, so
+  // the real fetch path fails loudly. A production build takes no other origin.
+  await page.route('**/unreachable-api/**', (route) => route.abort('connectionrefused'))
+  await page.goto('/?trip=fixtures/sf-archived&api=/unreachable-api')
 
   // No affordances before the token.
   await expect(page.getByRole('button', { name: /insert here/i })).toHaveCount(0)
@@ -155,6 +179,48 @@ test('archived trip renders header, prompts and timeline', async ({ page }) => {
   // marker click writer: clicking a marker moves the card
   await page.locator('.wos-marker[data-type="bot_reply"]').first().click()
   await expect(page.getByTestId('event-card')).toHaveAttribute('data-type', 'bot_reply')
+})
+
+test('mobile: the timeline of a live trip fits the screen, and no control covers another', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-07-02T16:45:41.886Z'))
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto('/?trip=fixtures/sf-live')
+
+  /** The controls that a screen of this width cuts off, and the pairs that lie over each other. */
+  const misplaced = (width: number) =>
+    page.locator('.timeline-row').evaluate((row, screen) => {
+      const all = [...row.querySelectorAll('[role="slider"], button, .step-count, .lcd, .live-pill')].map((el) => ({
+        name: el.getAttribute('aria-label') ?? el.textContent,
+        box: el.getBoundingClientRect(),
+      }))
+      const cut = all.filter(({ box }) => box.left < 0 || box.right > screen).map(({ name }) => `${name} is cut off`)
+      const over = all.flatMap((a, i) =>
+        all
+          .slice(i + 1)
+          .filter(
+            (b) =>
+              Math.min(a.box.right, b.box.right) - Math.max(a.box.left, b.box.left) > 1 &&
+              Math.min(a.box.bottom, b.box.bottom) - Math.max(a.box.top, b.box.top) > 1,
+          )
+          .map((b) => `${a.name} and ${b.name} overlap`),
+      )
+      return [...cut, ...over]
+    }, width)
+
+  await expect(page.getByTestId('live-pill')).toBeVisible()
+  for (const width of [320, 375, 402, 599, 600]) {
+    await page.setViewportSize({ width, height: 844 })
+    expect(await misplaced(width), `following, ${width} px`).toEqual([])
+  }
+
+  await page.locator('.scrubber-steps').getByRole('button').first().click()
+  const jump = page.getByTestId('jump-to-live')
+  await expect(jump).toBeVisible()
+  for (const width of [600, 599, 402, 375, 320]) {
+    await page.setViewportSize({ width, height: 844 })
+    expect(await misplaced(width), `behind, ${width} px`).toEqual([])
+    expect((await jump.boundingBox())!.height).toBeGreaterThanOrEqual(44)
+  }
 })
 
 test('mobile: footer "Ask your AI" section stays within the viewport (no h-overflow)', async ({

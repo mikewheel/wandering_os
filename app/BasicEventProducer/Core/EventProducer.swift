@@ -18,8 +18,10 @@ enum ProducerError: LocalizedError {
 ///
 /// Wire format (PRD §3.1/§3.2, envelope v1): `multipart/form-data` with a JSON
 /// `event` part (canonical envelope, built by `EnvelopeBuilder`) and an optional
-/// binary `attachment` part. A 2xx response marks the event `sent`; anything else
-/// keeps it in the outbox. `ResendPolicy` decides what is sent again and when.
+/// binary `attachment` part of up to 4 MiB. A larger file goes to S3 first,
+/// through a link from `/v1/uploads`, and the event then names it in its JSON.
+/// A 2xx response marks the event `sent`; anything else keeps it in the outbox.
+/// `ResendPolicy` decides what is sent again and when.
 @MainActor
 @Observable
 final class EventProducer {
@@ -27,11 +29,21 @@ final class EventProducer {
     typealias Transport = (_ request: URLRequest, _ body: Data, _ hasAttachment: Bool) async throws
         -> (Data, URLResponse)
 
+    /// Largest file sent inside the produce request. API Gateway hands the
+    /// request to Lambda base64-encoded, and Lambda takes 6 MB, so the API
+    /// refuses a larger file part. A larger file goes through an upload link.
+    static let inlineAttachmentLimit = 4 * 1024 * 1024
+
+    /// "Last error" of an event whose upload the owner cancelled.
+    static let uploadCancelledMessage = "Upload cancelled"
+
     private let settings: AppSettings
     private let store: EventStore
 
     private(set) var isFlushing = false
     var lastFlushSummary: String?
+    /// Attachments on their way to an upload link, by event id.
+    private(set) var uploadProgress: [UUID: UploadProgress] = [:]
 
     /// Set by the app so buffered stream fixes flush as a batch before any other
     /// event goes out (PRD §4.3 — piggyback on the same radio wake).
@@ -45,6 +57,10 @@ final class EventProducer {
     /// (PRD §4.5), catching bot replies without waiting for the timer.
     @ObservationIgnored var onDelivered: (() -> Void)?
 
+    /// Set by the app: asks iOS for time to finish a send that no screen waits
+    /// for, in case the user leaves the app first.
+    @ObservationIgnored var keepAwake: ((_ name: String, _ work: Task<Void, Never>) -> Void)?
+
     /// Most events the app puts in one `events` request.
     static let batchSize = 20
 
@@ -55,19 +71,28 @@ final class EventProducer {
     @ObservationIgnored private var stoppedPasses = 0
     @ObservationIgnored private var pausedUntil: Date?
     @ObservationIgnored private var nextPass: Task<Void, Never>?
+    /// Events that automatic passes leave alone until they are released.
+    @ObservationIgnored private var heldIDs: Set<UUID> = []
+    /// Requests carrying fixes that have no answer yet, and the callers of
+    /// `fixesAnswered` waiting for them.
+    @ObservationIgnored private var fixRequestsInFlight = 0
+    @ObservationIgnored private var waitingForFixes: [CheckedContinuation<Void, Never>] = []
     @ObservationIgnored private let network: () -> NetworkStatus
     @ObservationIgnored private let transport: Transport
+    @ObservationIgnored private let uploader: any AttachmentUploading
     @ObservationIgnored private let now: () -> Date
 
     init(settings: AppSettings,
          store: EventStore,
          network: @escaping () -> NetworkStatus,
          transport: @escaping Transport = EventProducer.urlSessionTransport,
+         uploader: any AttachmentUploading = AttachmentUploader.shared,
          now: @escaping () -> Date = { Date() }) {
         self.settings = settings
         self.store = store
         self.network = network
         self.transport = transport
+        self.uploader = uploader
         self.now = now
     }
 
@@ -89,6 +114,30 @@ final class EventProducer {
         scheduleNextPass()
     }
 
+    /// Start delivering a freshly captured event and return at once. The event
+    /// is already saved, so the screen that made it can close while the upload
+    /// runs or waits for the network. Respects the auto-send setting.
+    @discardableResult
+    func submit(_ event: Event) -> Task<Void, Never> {
+        startSend("Send event") { await self.trySend(event) }
+    }
+
+    /// Start a send that no screen waits for. `name` labels the background
+    /// time iOS is asked for.
+    @discardableResult
+    func startSend(_ name: String, _ work: @escaping @MainActor () async -> Void) -> Task<Void, Never> {
+        let task = Task { await work() }
+        keepAwake?(name, task)
+        return task
+    }
+
+    /// Keeps automatic passes away from an event until `release`, while its
+    /// maker still has work to do before it goes out. "Send all" and the Send
+    /// button still send it. Held in memory, so a relaunch lets it go.
+    func hold(_ id: UUID) { heldIDs.insert(id) }
+
+    func release(_ id: UUID) { heldIDs.remove(id) }
+
     /// Force a delivery attempt regardless of the auto-send setting (manual "Send").
     func send(_ event: Event) async {
         if event.type != .locationStream { await flushBufferedFixes?() }
@@ -100,8 +149,19 @@ final class EventProducer {
     /// (off / no endpoint leaves them pending in the Outbox, as with singles).
     func trySendBatch(_ events: [Event]) async {
         guard settings.autoSend else { return }
+        // Delivered in this call, so the fixes are marked as sending before
+        // an automatic pass can pick them up.
         await deliverBatch(events)
         scheduleNextPass()
+    }
+
+    /// Returns once no request carrying fixes is waiting for an answer,
+    /// whether a batch, an automatic pass or a tap sent it, so that an event
+    /// sent next reaches the server after those fixes.
+    func fixesAnswered() async {
+        while fixRequestsInFlight > 0 {
+            await withCheckedContinuation { waitingForFixes.append($0) }
+        }
     }
 
     // MARK: Sending what is waiting
@@ -154,19 +214,28 @@ final class EventProducer {
     }
 
     private func waitingIDs(automatic: Bool) -> [UUID] {
-        guard automatic else { return store.events(matching: [.pending, .failed]).map(\.id) }
+        guard automatic else { return unsent().map(\.id) }
         return policy.due(resendItems(), now: now())
     }
 
+    /// Pending and failed events, oldest first, without those of trips
+    /// deleted on another device.
+    private func unsent() -> [Event] {
+        store.events(matching: [.pending, .failed]).filter { !store.belongsToDeletedTrip($0) }
+    }
+
     /// Splits a pass into requests: fixes, edits and deletions travel up to
-    /// `batchSize` at a time, everything else alone and last.
+    /// `batchSize` at a time, everything else alone and after them. Files that
+    /// go through an upload link come last, so notes and photos go first.
     private func requests(for ids: [UUID]) -> [[UUID]] {
         let events = ids.compactMap(store.event(withId:))
         let batched = events.filter(Self.canBatch).map(\.id)
-        let single = events.filter { !Self.canBatch($0) }.map { [$0.id] }
+        let single = events.filter { !Self.canBatch($0) }
+        let inline = single.filter { !Self.travelsByReference($0) }
+        let byReference = single.filter(Self.travelsByReference)
         return stride(from: 0, to: batched.count, by: Self.batchSize).map {
             Array(batched[$0..<min($0 + Self.batchSize, batched.count)])
-        } + single
+        } + (inline + byReference).map { [$0.id] }
     }
 
     private static func canBatch(_ event: Event) -> Bool {
@@ -182,12 +251,14 @@ final class EventProducer {
     }
 
     private func resendItems() -> [ResendPolicy.Item] {
-        let buffered = bufferedFixIDs?() ?? []
-        return store.events(matching: [.pending, .failed])
-            .filter { !buffered.contains($0.id) }
+        let skipped = (bufferedFixIDs?() ?? []).union(heldIDs)
+        return unsent()
+            .filter { !skipped.contains($0.id) }
             .map {
+                // Once the file is uploaded, the event alone is left to send.
                 ResendPolicy.Item(id: $0.id, createdAt: $0.createdAt, attemptCount: $0.attemptCount,
-                                  isRejected: $0.isRejected, attachmentBytes: $0.blobByteCount,
+                                  isRejected: $0.isRejected,
+                                  attachmentBytes: $0.attachmentUploadKey == nil ? $0.blobByteCount : nil,
                                   notBefore: nextAttemptAt[$0.id])
             }
     }
@@ -217,41 +288,232 @@ final class EventProducer {
         case failed
         /// Not attempted.
         case held
+        /// The file is on its way to an upload link. The event stays `sending`
+        /// until `uploadFinished`, and the pass goes on with the next one.
+        case uploading
     }
 
-    /// Whether an event is still unsent. A capture and an automatic pass can
-    /// reach the same event, and it can be deleted while either waits.
-    private static func isWaiting(_ event: Event) -> Bool {
+    /// Whether an event is still unsent and may go out. A capture and an
+    /// automatic pass can reach the same event, it can be deleted while either
+    /// waits, and its trip can be deleted on another device meanwhile.
+    private func isWaiting(_ event: Event) -> Bool {
         event.isStored && (event.status == .pending || event.status == .failed)
+            && !store.belongsToDeletedTrip(event)
     }
 
     @discardableResult
     private func deliver(_ event: Event) async -> Outcome {
-        guard Self.isWaiting(event) else { return .held }
+        guard isWaiting(event) else { return .held }
         guard let endpoint = settings.produceURL else {
             return hold([event], reason: ProducerError.noEndpoint.localizedDescription)
         }
         // Wi-Fi-only gate for large attachments (§4.4) — no backoff, just wait.
-        if policy.waitsForWiFi(attachmentBytes: event.blobByteCount) {
+        // Once the file is uploaded, the event alone is left to send.
+        if event.attachmentUploadKey == nil, policy.waitsForWiFi(attachmentBytes: event.blobByteCount) {
             return hold([event], reason: "Waiting for Wi-Fi (attachment over 2 MB)")
         }
-        return await exchange([event]) {
-            let (request, body) = try makeRequest(for: event, endpoint: endpoint)
-            return try await transport(request, body, event.hasBlob)
+        if event.attachmentUploadKey == nil, let file = Self.fileToUpload(for: event) {
+            return await startUpload(of: event, file: file)
         }
+        return await exchange([event], hasAttachment: event.hasBlob && event.attachmentUploadKey == nil) {
+            try makeRequest(for: event, endpoint: endpoint)
+        }
+    }
+
+    // MARK: Attachments over the inline limit
+
+    /// The blob file of an event, when it is too large for the produce request.
+    /// Its size comes from the disk, because an upload link is signed for an
+    /// exact length.
+    private static func fileToUpload(for event: Event) -> (url: URL, bytes: Int)? {
+        guard let filename = event.blobFilename, let bytes = BlobStore.shared.fileSize(of: filename),
+              bytes > inlineAttachmentLimit else { return nil }
+        return (BlobStore.shared.url(for: filename), bytes)
+    }
+
+    private static func travelsByReference(_ event: Event) -> Bool {
+        event.attachmentUploadKey != nil || fileToUpload(for: event) != nil
+    }
+
+    /// Whether the event is still uploading its file, which "Cancel upload" stops.
+    func canCancelUpload(_ event: Event) -> Bool {
+        event.isStored && event.status == .sending && event.attachmentUploadKey == nil
+            && Self.fileToUpload(for: event) != nil
+    }
+
+    /// "Cancel upload": stops the upload, and leaves the event in the Outbox
+    /// until Send is tapped.
+    func cancelUpload(_ event: Event) {
+        stopUpload(of: event.id)
+        guard event.isStored, event.status != .sent else { return }
+        event.status = .failed
+        event.lastError = Self.uploadCancelledMessage
+        event.isRejected = true
+        nextAttemptAt.removeValue(forKey: event.id)
+        store.save()
+    }
+
+    /// Stops any upload of the event's file. The app calls it as an event is
+    /// removed from the phone.
+    func stopUpload(of id: UUID) {
+        uploader.cancel(eventID: id)
+        uploadProgress[id] = nil
+    }
+
+    /// Stops the file uploads of a trip deleted on another device. Its unsent
+    /// events stay on the phone, where no pass and no tap sends them. An
+    /// upload that went on across a relaunch belongs to an event that launch
+    /// marked failed, so every unsent event whose file needs a link has its
+    /// upload cancelled; the cancel does nothing where none runs.
+    func stopSending(tripID: UUID) {
+        for event in store.events(matching: [.pending, .failed, .sending])
+        where event.tripId == tripID && event.attachmentUploadKey == nil && Self.fileToUpload(for: event) != nil {
+            stopUpload(of: event.id)
+            if event.status == .sending { event.status = .pending }
+        }
+        store.save()
+    }
+
+    /// The first step for a file over the inline limit: ask `/v1/uploads` for a
+    /// link and hand the file to the uploader. The event goes out once
+    /// `uploadFinished` reports the file in S3.
+    private func startUpload(of event: Event, file: (url: URL, bytes: Int)) async -> Outcome {
+        event.status = .sending
+        event.lastAttemptAt = now()
+        event.isRejected = false
+        store.save()
+        // Still uploading from an earlier attempt, perhaps before a relaunch.
+        if await uploader.activeEventIDs().contains(event.id) { return .uploading }
+
+        var outcome = Outcome.failed
+        var message: String
+        do {
+            guard let endpoint = settings.uploadsURL else { throw ProducerError.noEndpoint }
+            let (request, body) = try makeUploadLinkRequest(for: event, bytes: file.bytes, endpoint: endpoint)
+            let (data, response) = try await Task { [transport] in
+                try await transport(request, body, false)
+            }.value
+            guard let http = response as? HTTPURLResponse else { throw ProducerError.badResponse }
+            if (200..<300).contains(http.statusCode) {
+                guard let link = try? JSONDecoder().decode(UploadLink.self, from: data) else {
+                    throw ProducerError.badResponse
+                }
+                guard Self.awaitsLink(event) else { return .held }
+                let allowsCellular = !settings.wifiOnlyLargeAttachments
+                try uploader.start(AttachmentUpload(eventID: event.id, uploadKey: link.uploadKey,
+                                                    request: link.request(allowsExpensiveNetworkAccess: allowsCellular),
+                                                    file: file.url))
+                uploadProgress[event.id] = UploadProgress(sent: 0, total: Int64(file.bytes))
+                return .uploading
+            }
+            message = Self.errorMessage(from: data, statusCode: http.statusCode)
+            if RetryPolicy.isPermanentRejection(statusCode: http.statusCode) { outcome = .rejected }
+        } catch {
+            message = error.localizedDescription
+        }
+        // A cancel by the owner stays recorded, so the next pass leaves the event alone.
+        guard Self.awaitsLink(event) else { return .held }
+        registerFailure([event], message: message, isRejected: outcome == .rejected)
+        return outcome
+    }
+
+    /// Whether the event still waits for the link it asked for. While the request
+    /// was out, the event may have been deleted, its upload cancelled by the
+    /// owner, or its file reported in S3 by an upload from before a relaunch.
+    private static func awaitsLink(_ event: Event) -> Bool {
+        event.isStored && event.status == .sending && event.attachmentUploadKey == nil
+    }
+
+    /// The uploader's report on a file. A file now in S3 is named in the event,
+    /// which goes out next. Any other end is a failure that the next attempt
+    /// recovers from with a new link. Returns the send it started.
+    @discardableResult
+    func uploadFinished(_ result: AttachmentUploadResult) -> Task<Void, Never>? {
+        uploadProgress[result.eventID] = nil
+        guard let event = store.event(withId: result.eventID), event.status != .sent,
+              // the event is already on its way with this file
+              !(event.status == .sending && event.attachmentUploadKey != nil) else { return nil }
+
+        let message: String
+        switch result.outcome {
+        case .answered(let status) where (200..<300).contains(status):
+            event.attachmentUploadKey = result.uploadKey
+            // Cancelled by the owner meanwhile: the file waits in S3 for a tap on Send.
+            guard !event.isRejected else {
+                store.save()
+                return nil
+            }
+            event.status = .pending
+            store.save()
+            return startSend("Send event") {
+                await self.deliver(event)
+                self.scheduleNextPass()
+            }
+        case .answered(403):
+            // S3 refuses a link after its hour, and earlier once the credentials that signed it
+            // expire; a new link clears both. It also refuses every link while the signing role
+            // lacks its grant, so the message names the answer only.
+            message = "S3 refused the upload (HTTP 403) — will retry with a new link"
+        case .answered(let status):
+            message = "Upload failed with HTTP \(status) — will retry"
+        case .failed(let reason):
+            message = reason
+        case .cancelled:
+            // A cancel by the owner or a deletion is recorded already, and an
+            // upload cut off by a force quit was marked interrupted at launch.
+            guard event.status == .sending else { return nil }
+            message = "Upload stopped — will retry"
+        }
+        // The owner cancelled it: the event waits for a tap on Send.
+        guard !event.isRejected else { return nil }
+        registerFailure([event], message: message, isRejected: false)
+        scheduleNextPass()
+        return nil
+    }
+
+    /// The uploader's report on a running upload. Launch marks every sending
+    /// event failed, so an event whose upload went on across a relaunch shows
+    /// as sending again here, where "Cancel upload" can stop it. A cancelled
+    /// or refused event stays as it is.
+    func uploadProgressed(eventID: UUID, sent: Int64, total: Int64) {
+        guard let event = store.event(withId: eventID) else { return }
+        if event.status != .sending {
+            guard isWaiting(event), !event.isRejected, event.attachmentUploadKey == nil else { return }
+            event.status = .sending
+            store.save()
+        }
+        uploadProgress[eventID] = UploadProgress(sent: sent, total: total)
+    }
+
+    private func makeUploadLinkRequest(for event: Event, bytes: Int, endpoint: URL) throws -> (URLRequest, Data) {
+        struct LinkRequest: Encodable {
+            let eventId: String
+            let contentType: String
+            let bytes: Int
+        }
+        var request = URLRequest(url: endpoint)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        if !settings.authToken.isEmpty {
+            request.setValue("Bearer \(settings.authToken)", forHTTPHeaderField: "Authorization")
+        }
+        // The link is signed for this id, which the event must then carry as it is.
+        let body = try JSONEncoder().encode(LinkRequest(eventId: event.wireID,
+                                                        contentType: event.blobMIMEType ?? "application/octet-stream",
+                                                        bytes: bytes))
+        return (request, body)
     }
 
     /// Deliver attachment-less events as one `events` multipart part (PRD §3.1).
     @discardableResult
     private func deliverBatch(_ batch: [Event]) async -> Outcome {
-        let events = batch.filter(Self.isWaiting)
+        let events = batch.filter(isWaiting)
         guard !events.isEmpty else { return .held }
         guard let endpoint = settings.produceURL else {
             return hold(events, reason: ProducerError.noEndpoint.localizedDescription)
         }
-        let outcome = await exchange(events) {
-            let (request, body) = try makeBatchRequest(for: events, endpoint: endpoint)
-            return try await transport(request, body, false)
+        let outcome = await exchange(events, hasAttachment: false) {
+            try makeBatchRequest(for: events, endpoint: endpoint)
         }
         guard outcome == .rejected, events.count > 1 else { return outcome }
 
@@ -272,8 +534,14 @@ final class EventProducer {
     }
 
     /// Run one request for `events` and record the result on all of them.
-    private func exchange(_ events: [Event],
-                          _ send: () async throws -> (Data, URLResponse)) async -> Outcome {
+    /// The request runs in a task of its own, so cancelling the caller does
+    /// not cancel it: stopping tracking cancels the engine's flush timer, and
+    /// a pause or an end waits for the answer to the batch that timer sent.
+    private func exchange(_ events: [Event], hasAttachment: Bool,
+                          _ buildRequest: () throws -> (URLRequest, Data)) async -> Outcome {
+        let carriesFixes = events.contains { $0.type == .locationStream }
+        if carriesFixes { fixRequestsInFlight += 1 }
+        defer { if carriesFixes { fixRequestAnswered() } }
         for event in events {
             event.status = .sending
             event.lastAttemptAt = now()
@@ -284,8 +552,12 @@ final class EventProducer {
         var outcome = Outcome.failed
         var message: String
         var remoteID: String?
+        var uploadMissing = false
         do {
-            let (data, response) = try await send()
+            let (request, body) = try buildRequest()
+            let (data, response) = try await Task { [transport] in
+                try await transport(request, body, hasAttachment)
+            }.value
             guard let http = response as? HTTPURLResponse else { throw ProducerError.badResponse }
             message = Self.errorMessage(from: data, statusCode: http.statusCode)
             if (200..<300).contains(http.statusCode) {
@@ -293,18 +565,36 @@ final class EventProducer {
                 remoteID = events.count == 1 ? Self.parseRemoteID(from: data) : nil
             } else if RetryPolicy.isPermanentRejection(statusCode: http.statusCode) {
                 outcome = .rejected
+            } else if http.statusCode == 409 {
+                // `upload_missing`: the uploaded file is gone, for example after 7 days in S3.
+                uploadMissing = true
             }
         } catch {
             message = error.localizedDescription
         }
 
         let remaining = events.filter(\.isStored)
+        if uploadMissing {
+            // The next attempt uploads the file again.
+            for event in remaining { event.attachmentUploadKey = nil }
+        }
         if outcome == .delivered {
             markSent(remaining, remoteID: remoteID)
         } else {
             registerFailure(remaining, message: message, isRejected: outcome == .rejected)
         }
         return outcome
+    }
+
+    /// Lets `fixesAnswered` callers go on once the last request carrying fixes
+    /// has its answer. Each checks again, since a pass can start the next
+    /// batch before they run.
+    private func fixRequestAnswered() {
+        fixRequestsInFlight -= 1
+        guard fixRequestsInFlight == 0 else { return }
+        let waiting = waitingForFixes
+        waitingForFixes = []
+        for continuation in waiting { continuation.resume() }
     }
 
     private func markSent(_ events: [Event], remoteID: String?) {
@@ -386,7 +676,9 @@ final class EventProducer {
         body.append(envelopeData)
         appendString("\r\n")
 
-        if let filename = event.blobFilename, let blobData = BlobStore.shared.data(for: filename) {
+        // An uploaded file is named in the envelope and sent no second time.
+        if event.attachmentUploadKey == nil,
+           let filename = event.blobFilename, let blobData = BlobStore.shared.data(for: filename) {
             appendString("--\(boundary)\r\n")
             appendString("Content-Disposition: form-data; name=\"attachment\"; filename=\"\(filename)\"\r\n")
             appendString("Content-Type: \(event.blobMIMEType ?? "application/octet-stream")\r\n\r\n")
@@ -407,3 +699,5 @@ final class EventProducer {
         return nil
     }
 }
+
+extension EventProducer: AttachmentUploadDelegate {}

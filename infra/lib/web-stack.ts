@@ -1,4 +1,4 @@
-import { CfnOutput, Duration, RemovalPolicy, Stack, type StackProps } from 'aws-cdk-lib'
+import { CfnOutput, Duration, Fn, RemovalPolicy, Stack, type StackProps } from 'aws-cdk-lib'
 import type { Construct } from 'constructs'
 import { join } from 'node:path'
 import * as s3 from 'aws-cdk-lib/aws-s3'
@@ -12,6 +12,7 @@ import * as cloudwatch from 'aws-cdk-lib/aws-cloudwatch'
 import * as cwactions from 'aws-cdk-lib/aws-cloudwatch-actions'
 import * as events from 'aws-cdk-lib/aws-events'
 import * as eventTargets from 'aws-cdk-lib/aws-events-targets'
+import * as logs from 'aws-cdk-lib/aws-logs'
 import { applyStandardTags } from './tags.js'
 import { lambdaLogGroup } from './logging.js'
 import { servicesDir } from './bus-stack.js'
@@ -24,6 +25,7 @@ import type { DnsStack } from './dns-stack.js'
 import * as wafv2 from 'aws-cdk-lib/aws-wafv2'
 import * as route53 from 'aws-cdk-lib/aws-route53'
 import * as targets from 'aws-cdk-lib/aws-route53-targets'
+import { CONTENT_SECURITY_POLICY, HSTS_MAX_AGE_SECONDS } from '../../web/src/securityHeaders.js'
 
 export interface WebStackProps extends StackProps {
   config: WosConfig
@@ -35,8 +37,8 @@ export interface WebStackProps extends StackProps {
 }
 
 /**
- * WosWebStack (PRD §5.1/§9): the private blog bucket behind CloudFront (OAC),
- * TTLs per §9.3 (live.json no-cache · data.json 30 s · assets immutable), the
+ * WosWebStack (PRD §5.1/§9): the private blog bucket behind CloudFront (OAC)
+ * with the site's security headers, TTLs per §9.3 (live.json no-cache · data.json 30 s · assets immutable), the
  * live-publisher (consumer group `wos-live-publisher-graphed` on
  * `wos.graphed.v1`, plus a one-minute schedule for pending rebuilds) and the
  * final-pass publisher λ (manual invoke; `just publish` runs the same core
@@ -48,6 +50,11 @@ export class WebStack extends Stack {
   readonly distribution: cloudfront.Distribution
   readonly publisherFn: NodejsFunction
   readonly livePublisherFn: NodejsFunction
+  readonly livePublisherLagAlarm: cloudwatch.Alarm
+  /** Rebuilds of the live-publisher keep failing or timing out. */
+  readonly rebuildFailureAlarm: cloudwatch.Alarm
+  /** The web ACL's name, the `WebACL` dimension of its AWS/WAFV2 metrics. */
+  readonly webAclName: string
 
   constructor(scope: Construct, id: string, props: WebStackProps) {
     super(scope, id, props)
@@ -79,10 +86,29 @@ export class WebStack extends Stack {
       enableAcceptEncodingGzip: true,
       enableAcceptEncodingBrotli: true,
     })
+    // The headers `vite preview` sends in the browser tests, from one module.
+    // Override: the policy's value replaces any such header an S3 object
+    // carries. /mcp answers clients other than browsers and goes without.
+    const securityHeaders = new cloudfront.ResponseHeadersPolicy(this, 'SecurityHeaders', {
+      comment: 'CSP, HSTS, nosniff and referrer policy for the site (web/src/securityHeaders.ts)',
+      securityHeadersBehavior: {
+        contentSecurityPolicy: { contentSecurityPolicy: CONTENT_SECURITY_POLICY, override: true },
+        strictTransportSecurity: {
+          accessControlMaxAge: Duration.seconds(HSTS_MAX_AGE_SECONDS),
+          override: true,
+        },
+        contentTypeOptions: { override: true },
+        referrerPolicy: {
+          referrerPolicy: cloudfront.HeadersReferrerPolicy.STRICT_ORIGIN_WHEN_CROSS_ORIGIN,
+          override: true,
+        },
+      },
+    })
     const behavior = (cachePolicy: cloudfront.ICachePolicy): cloudfront.BehaviorOptions => ({
       origin,
       viewerProtocolPolicy: cloudfront.ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
       cachePolicy,
+      responseHeadersPolicy: securityHeaders,
     })
 
     // Path-style deep links: /trips/<id>/ is a viewer *page*, not an S3 key —
@@ -177,6 +203,9 @@ export class WebStack extends Stack {
         },
       ],
     })
+    // Ref is `name|id|scope`. CloudFormation generates the name, and the
+    // metrics use it in place of the visibility config's metricName.
+    this.webAclName = Fn.select(0, Fn.split('|', webAcl.ref))
 
     const domainReady = props.config.domainReady && props.dns.certificate !== undefined
     this.distribution = new cloudfront.Distribution(this, 'Distribution', {
@@ -270,17 +299,27 @@ export class WebStack extends Stack {
     this.blogBucket.grantReadWrite(this.publisherFn)
     this.blogBucket.grantDelete(this.publisherFn)
     props.core.assetsBucket.grantRead(this.publisherFn)
+    // A voice note or video the cleaner refused is recorded in its original's
+    // tags, which the read grant covers, so later publishes skip the download.
+    const tagOriginals = (): iam.PolicyStatement =>
+      new iam.PolicyStatement({
+        actions: ['s3:PutObjectTagging'],
+        resources: [props.core.assetsBucket.arnForObjects('assets/*')],
+      })
+    this.publisherFn.addToRolePolicy(tagOriginals())
     props.core.archiveBucket.grantRead(this.publisherFn)
     props.core.zonesTable.grantReadData(this.publisherFn)
     props.core.ledgerTable.grantReadData(this.publisherFn) // TRIP#<id>/STATE.visibility
     props.graph.graphSecret?.grantRead(this.publisherFn)
 
     // ---- live-publisher (PRD §9.3): one Kafka trigger and one schedule ----
+    const livePublisherLogs = lambdaLogGroup(this, 'LivePublisherLogs')
     this.livePublisherFn = new NodejsFunction(this, 'LivePublisherFn', {
       entry: join(servicesDir, 'live-publisher', 'src', 'handler.ts'),
       handler: 'handler',
       runtime: lambda.Runtime.NODEJS_22_X,
-      timeout: Duration.minutes(2),
+      // the trip_end batch of a held trip (§9.3) encodes all of its photos
+      timeout: Duration.minutes(5),
       memorySize: 1536,
       // Asynchronous invocations are the schedule's ticks. A tick that fails
       // or waits longer than a minute is dropped, because the next one does
@@ -289,7 +328,7 @@ export class WebStack extends Stack {
       retryAttempts: 0,
       maxEventAge: Duration.minutes(1),
       bundling,
-      logGroup: lambdaLogGroup(this, 'LivePublisherLogs'),
+      logGroup: livePublisherLogs,
       environment: {
         ...environment, // includes WOS_LEDGER_TABLE — TRIP#<id>/PUBLISH marker + visibility
         WOS_DEBOUNCE_SEC: '45', // §16.7 #2 kill-switch lever: raise to 300 under load
@@ -305,15 +344,17 @@ export class WebStack extends Stack {
     this.blogBucket.grantReadWrite(this.livePublisherFn) // read = skipExisting asset HEADs
     this.blogBucket.grantDelete(this.livePublisherFn) // visibility guard residual sweep
     props.core.assetsBucket.grantRead(this.livePublisherFn)
+    this.livePublisherFn.addToRolePolicy(tagOriginals())
     props.core.archiveBucket.grantRead(this.livePublisherFn)
     props.core.zonesTable.grantReadData(this.livePublisherFn)
     props.core.ledgerTable.grantReadWriteData(this.livePublisherFn)
     props.graph.graphSecret?.grantRead(this.livePublisherFn)
 
     // One ESM on wos.graphed.v1, where the graph-writer forwards each record
-    // once it is in the graph, so no page renders ahead of the graph. Same
-    // shape as the KafkaConsumer construct: BASIC_AUTH via the Confluent
-    // secret, failure destination on the DLT queue, OffsetLag alarm.
+    // once it is in the graph, so no page renders ahead of the graph, and each
+    // trip_delete before it writes its batch, so a takedown waits for no graph
+    // write. Same shape as the KafkaConsumer construct: BASIC_AUTH via the
+    // Confluent secret, failure destination on the DLT queue, OffsetLag alarm.
     // (endpoints, group) is the ESM identity, so the group differs from the
     // retired events/derived ESMs' groups.
     props.bus.kafkaSecret.grantRead(this.livePublisherFn)
@@ -338,7 +379,7 @@ export class WebStack extends Stack {
       sourceAccessConfigurations: [{ type: 'BASIC_AUTH', uri: props.bus.kafkaSecret.secretArn }],
       destinationConfig: { onFailure: { destination: props.bus.dlq.queueArn } },
     })
-    new cloudwatch.Alarm(this, 'OffsetLagAlarm', {
+    this.livePublisherLagAlarm = new cloudwatch.Alarm(this, 'OffsetLagAlarm', {
       alarmDescription: 'wos-live-publisher sustained consumer lag (PRD §16.6 #7)',
       metric: new cloudwatch.Metric({
         namespace: 'AWS/Lambda',
@@ -351,7 +392,39 @@ export class WebStack extends Stack {
       evaluationPeriods: 6,
       comparisonOperator: cloudwatch.ComparisonOperator.GREATER_THAN_THRESHOLD,
       treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
-    }).addAlarmAction(new cwactions.SnsAction(props.core.alertTopic))
+    })
+    this.livePublisherLagAlarm.addAlarmAction(new cwactions.SnsAction(props.core.alertTopic))
+
+    // Failed rebuilds. A tick logs `flush failed` for a page whose rebuild
+    // threw, and attempts the page again after about 5, 11, 23 and 47
+    // minutes, then up to six hours apart. A run that uses its five minutes,
+    // a tick or a Kafka batch, ends in Lambda's `Task timed out` line, and a
+    // run that throws, such as a tick whose read of the pending pages fails,
+    // in its `Invoke Error` line. Ticks are asynchronous invocations that are
+    // not retried, so these lines are their only record. The
+    // alarm counts five-minute periods that hold a failure: one failure that
+    // the next attempt repairs, or many pages failing in one tick, fills one
+    // period, and a page that keeps failing fills three within about 15
+    // minutes. With no default value, a period without failures has no data,
+    // which counts as healthy.
+    const rebuildFailures = new logs.MetricFilter(this, 'RebuildFailureFilter', {
+      logGroup: livePublisherLogs,
+      filterPattern: logs.FilterPattern.anyTerm('flush failed', 'Task timed out', 'Invoke Error'),
+      metricNamespace: 'Wos/LivePublisher',
+      metricName: 'RebuildFailures',
+      metricValue: '1',
+    })
+    this.rebuildFailureAlarm = new cloudwatch.Alarm(this, 'RebuildFailureAlarm', {
+      alarmDescription:
+        'the live-publisher failed or timed out in 3 of the last 12 five-minute periods: a page keeps failing to rebuild. See "Scheduled rebuilds keep failing" in docs/OBSERVABILITY.md',
+      metric: rebuildFailures.metric({ statistic: 'Sum', period: Duration.minutes(5) }),
+      threshold: 1,
+      evaluationPeriods: 12,
+      datapointsToAlarm: 3,
+      comparisonOperator: cloudwatch.ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
+      treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
+    })
+    this.rebuildFailureAlarm.addAlarmAction(new cwactions.SnsAction(props.core.alertTopic))
 
     // Pending rebuilds (PRD §9.3): a batch that arrives inside the debounce
     // window marks its page pending instead of rebuilding it, and Kafka does

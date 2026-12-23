@@ -61,6 +61,56 @@ final class ZoneSyncTests: XCTestCase {
         XCTAssertEqual(merged.first?.maskTo, theirs.maskTo)
     }
 
+    // MARK: The boundary merges as one unit
+
+    /// The zone redrawn on another device: a ring with a new pin and radius.
+    private func redrawn(_ zone: PrivacyZone) -> PrivacyZone {
+        var theirs = zone
+        theirs.center = .init(lat: 35.01, lon: 139.01)
+        theirs.polygon = [[139.0, 35.0], [139.02, 35.0], [139.02, 35.02], [139.0, 35.02]]
+        theirs.radiusM = 1600
+        return theirs
+    }
+
+    func testABoundaryChangedOnBothSidesIsThePhonesWholeBoundary() {
+        var sync = synced([zone("a")])
+        let mine = zone("a", radiusM: 600)
+        sync.recordSave(of: mine, replacing: zone("a"))
+        var theirs = redrawn(zone("a"))
+        theirs.name = "Renamed elsewhere"
+
+        let merged = sync.merge(server: [theirs], version: 2, from: url, into: [mine])
+        XCTAssertEqual(merged.first?.radiusM, 600)
+        XCTAssertEqual(merged.first?.center, mine.center, "the pin goes with the radius")
+        XCTAssertNil(merged.first?.polygon, "their ring does not stay with this radius")
+        XCTAssertEqual(merged.first?.name, "Renamed elsewhere")
+    }
+
+    func testARenameHereKeepsTheirWholeBoundary() {
+        var sync = synced([zone("a")])
+        let mine = zone("a", name: "Ryokan")
+        sync.recordSave(of: mine, replacing: zone("a"))
+        let theirs = redrawn(zone("a"))
+
+        let merged = sync.merge(server: [theirs], version: 2, from: url, into: [mine])
+        var expected = theirs
+        expected.name = "Ryokan"
+        XCTAssertEqual(merged, [expected])
+    }
+
+    func testADecoySetHereRidesOnTheirBoundary() {
+        var sync = synced([zone("a")])
+        var mine = zone("a")
+        mine.maskTo = .init(lat: 35.005, lon: 139.005, name: "Station")
+        sync.recordSave(of: mine, replacing: zone("a"))
+        let theirs = redrawn(zone("a"))
+
+        let merged = sync.merge(server: [theirs], version: 2, from: url, into: [mine])
+        var expected = theirs
+        expected.maskTo = mine.maskTo
+        XCTAssertEqual(merged, [expected])
+    }
+
     func testTheOldestBaseIsKeptAcrossSeveralEdits() {
         var sync = synced([zone("a")])
         let first = zone("a", name: "Ryokan")
@@ -145,6 +195,184 @@ final class ZoneSyncTests: XCTestCase {
         let stored = try JSONEncoder().encode(sync)
         XCTAssertEqual(try JSONDecoder().decode(ZoneSync.self, from: stored), sync)
     }
+
+    // MARK: Zones the server may not hold yet
+
+    private let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+    private func after(_ seconds: TimeInterval) -> Date { t0.addingTimeInterval(seconds) }
+
+    /// A phone that synced `zones` long enough before `t0` for all of them to count as confirmed.
+    private func settled(_ zones: [PrivacyZone], version: Int = 1) -> ZoneSync {
+        var sync = ZoneSync()
+        _ = sync.merge(server: zones, version: version, from: url, into: [], now: after(-3600))
+        return sync
+    }
+
+    private func decoy(_ zone: PrivacyZone, lat: Double = 35.002) -> PrivacyZone {
+        var masked = zone
+        masked.maskTo = .init(lat: lat, lon: 139, name: nil)
+        return masked
+    }
+
+    func testAnEditIsUnconfirmedUntilTheServerHasHadItForTheSettleTime() {
+        var sync = settled([zone("home")])
+        XCTAssertEqual(sync.unconfirmedIDs(now: t0), [])
+
+        let masked = decoy(zone("home"))
+        sync.recordSave(of: masked, replacing: zone("home"))
+        XCTAssertEqual(sync.unconfirmedIDs(now: t0), ["home"])
+        XCTAssertEqual(sync.unconfirmedIDs(now: after(86_400)), ["home"], "however long the phone stays offline")
+
+        _ = sync.merge(server: [zone("home")], version: 1, from: url, into: [masked], now: after(86_400))
+        XCTAssertEqual(sync.unconfirmedIDs(now: after(86_400)), ["home"], "fetched, not yet uploaded")
+
+        sync.acknowledge(pushed: [masked], version: 2, local: [masked], now: after(86_400))
+        XCTAssertEqual(sync.pendingCount, 0)
+        XCTAssertEqual(sync.unconfirmedIDs(now: after(86_400 + 119)), ["home"])
+        XCTAssertEqual(sync.unconfirmedIDs(now: after(86_400 + 120)), [])
+        XCTAssertEqual(ZoneSync.settleSeconds, 120, "twice the MCP server's 60 s zone cache")
+    }
+
+    func testAnEditMadeDuringTheUploadStaysUnconfirmed() {
+        var sync = settled([zone("home")])
+        let masked = decoy(zone("home"))
+        sync.recordSave(of: masked, replacing: zone("home"))
+        let moved = decoy(zone("home"), lat: 35.003)
+        sync.acknowledge(pushed: [masked], version: 2, local: [moved], now: t0)
+        XCTAssertEqual(sync.unconfirmedIDs(now: after(3600)), ["home"])
+    }
+
+    func testAnEditTheServerAlreadyHadSettlesFromTheMergeThatFindsIt() {
+        // The upload went through and its reply was lost.
+        var sync = settled([zone("home")])
+        let masked = decoy(zone("home"))
+        sync.recordSave(of: masked, replacing: zone("home"))
+        _ = sync.merge(server: [masked], version: 2, from: url, into: [masked], now: t0)
+        XCTAssertEqual(sync.pendingCount, 0)
+        XCTAssertEqual(sync.unconfirmedIDs(now: after(60)), ["home"])
+        XCTAssertEqual(sync.unconfirmedIDs(now: after(120)), [])
+    }
+
+    func testAZoneNewToThePhoneSettlesBeforeItCounts() {
+        // The first sync after an install, or a zone made on another device.
+        var sync = ZoneSync()
+        let masked = decoy(zone("home"))
+        XCTAssertEqual(sync.merge(server: [masked], version: 3, from: url, into: [], now: t0), [masked])
+        XCTAssertEqual(sync.unconfirmedIDs(now: after(30)), ["home"])
+        XCTAssertEqual(sync.unconfirmedIDs(now: after(120)), [])
+    }
+
+    func testAZoneChangedElsewhereSettlesAgainAndAnUnchangedOneDoesNot() {
+        let masked = decoy(zone("home"))
+        var sync = settled([masked, zone("hotel")])
+        _ = sync.merge(server: [masked, zone("hotel")], version: 1, from: url, into: [masked, zone("hotel")], now: t0)
+        XCTAssertEqual(sync.unconfirmedIDs(now: t0), [], "nothing changed")
+
+        let moved = decoy(zone("home"), lat: 35.003)
+        XCTAssertEqual(sync.merge(server: [moved, zone("hotel")], version: 2, from: url,
+                                  into: [masked, zone("hotel")], now: t0), [moved, zone("hotel")])
+        XCTAssertEqual(sync.unconfirmedIDs(now: after(1)), ["home"], "the MCP server may still hold the old decoy")
+        XCTAssertEqual(sync.unconfirmedIDs(now: after(120)), [])
+    }
+
+    func testAListThatDoesNotFollowFromTheLastSyncSettlesEveryZone() {
+        // Another server, or one that lost its list and got it back: how long
+        // it has held each zone is unknown.
+        let masked = decoy(zone("home"))
+        var moved = settled([masked], version: 3)
+        _ = moved.merge(server: [masked], version: 1, from: "https://other.test/v1/privacy-zones", into: [masked], now: t0)
+        XCTAssertEqual(moved.pendingCount, 0)
+        XCTAssertEqual(moved.unconfirmedIDs(now: after(1)), ["home"])
+        XCTAssertEqual(moved.unconfirmedIDs(now: after(120)), [])
+
+        var restored = settled([masked], version: 3)
+        _ = restored.merge(server: [masked], version: 1, from: url, into: [masked], now: t0)
+        XCTAssertEqual(restored.unconfirmedIDs(now: after(1)), ["home"])
+
+        var emptied = settled([masked], version: 3)
+        _ = emptied.merge(server: [], version: 0, from: url, into: [masked], now: t0)
+        XCTAssertEqual(emptied.unconfirmedIDs(now: after(3600)), ["home"], "pending until it is uploaded again")
+    }
+
+    func testAZoneTheAppCannotReadOnTheServerIsUnconfirmed() {
+        // The server's copy may differ from the phone's in ways this version cannot see.
+        let masked = decoy(zone("home"))
+        var sync = settled([masked, zone("hotel")])
+        _ = sync.merge(server: [zone("hotel")], unreadable: ["home"], version: 2, from: url,
+                       into: [masked, zone("hotel")], now: t0)
+        XCTAssertEqual(sync.unconfirmedIDs(now: after(3600)), ["home"])
+
+        let stored = try? JSONEncoder().encode(sync)
+        let reloaded = stored.flatMap { try? JSONDecoder().decode(ZoneSync.self, from: $0) }
+        XCTAssertEqual(reloaded?.unconfirmedIDs(now: after(3600)), ["home"], "kept across a relaunch")
+
+        // A later version of the app reads it again, unchanged.
+        _ = sync.merge(server: [masked, zone("hotel")], version: 2, from: url,
+                       into: [masked, zone("hotel")], now: after(7200))
+        XCTAssertEqual(sync.unconfirmedIDs(now: after(7200 + 119)), ["home"])
+        XCTAssertEqual(sync.unconfirmedIDs(now: after(7200 + 120)), [])
+    }
+
+    func testASettleTimeFarAheadIsPulledBackAtTheNextSync() {
+        // The phone's clock was a day ahead when the edit was confirmed.
+        var sync = settled([zone("home")])
+        let masked = decoy(zone("home"))
+        sync.recordSave(of: masked, replacing: zone("home"))
+        sync.acknowledge(pushed: [masked], version: 2, local: [masked], now: after(86_400))
+        XCTAssertEqual(sync.unconfirmedIDs(now: t0), ["home"], "the wait never ends early")
+
+        _ = sync.merge(server: [masked], version: 2, from: url, into: [masked], now: t0)
+        XCTAssertEqual(sync.unconfirmedIDs(now: after(119)), ["home"])
+        XCTAssertEqual(sync.unconfirmedIDs(now: after(120)), [])
+    }
+
+    func testSettleTimesRoundTripThroughStorage() throws {
+        var sync = settled([zone("home")])
+        let masked = decoy(zone("home"))
+        sync.recordSave(of: masked, replacing: zone("home"))
+        sync.acknowledge(pushed: [masked], version: 2, local: [masked], now: t0)
+
+        let reloaded = try JSONDecoder().decode(ZoneSync.self, from: JSONEncoder().encode(sync))
+        XCTAssertEqual(reloaded, sync)
+        XCTAssertEqual(reloaded.unconfirmedIDs(now: after(60)), ["home"])
+        XCTAssertEqual(reloaded.unconfirmedIDs(now: after(120)), [])
+    }
+
+    func testAValueStoredBeforeSettleTimesExistedStillDecodes() throws {
+        // `privacyZones.sync` as the build before decoy editing wrote it, with
+        // an edit and a deletion waiting. A value that failed to decode would
+        // start the phone from an empty ZoneSync and lose both.
+        let stored = """
+        {"deletions":["gone"],"edits":{"new":{},"z1":{"base":{"center":{"lat":37.77,"lon":-122.41},\
+        "id":"z1","kind":"lodging","name":"Hotel","radiusM":400}}},\
+        "serverURL":"https:\\/\\/example.test\\/v1\\/privacy-zones","version":5}
+        """
+        let sync = try JSONDecoder().decode(ZoneSync.self, from: Data(stored.utf8))
+        XCTAssertEqual(sync.pendingCount, 3)
+        XCTAssertEqual(sync.version, 5)
+        XCTAssertEqual(sync.serverURL, url)
+        XCTAssertEqual(sync.edits["z1"]?.base?.name, "Hotel")
+        XCTAssertEqual(sync.deletions, ["gone"])
+        XCTAssertEqual(sync.unconfirmedIDs(now: t0), ["z1", "new"])
+        XCTAssertFalse(sync.recordsSettling, "it says nothing about how long the server has had each zone")
+    }
+
+    func testTheFirstMergeAfterAnUpdateOfTheAppSettlesEveryZone() throws {
+        // The build before decoy editing synced version 5 and changed nothing since.
+        let stored = #"{"deletions":[],"edits":{},"serverURL":"https:\/\/example.test\/v1\/privacy-zones","version":5}"#
+        var sync = try JSONDecoder().decode(ZoneSync.self, from: Data(stored.utf8))
+        XCTAssertFalse(sync.recordsSettling)
+
+        let masked = decoy(zone("home"))
+        _ = sync.merge(server: [masked], version: 5, from: url, into: [masked], now: t0)
+        XCTAssertTrue(sync.recordsSettling)
+        XCTAssertEqual(sync.pendingCount, 0)
+        XCTAssertEqual(sync.unconfirmedIDs(now: after(119)), ["home"])
+        XCTAssertEqual(sync.unconfirmedIDs(now: after(120)), [])
+
+        _ = sync.merge(server: [masked], version: 5, from: url, into: [masked], now: after(600))
+        XCTAssertEqual(sync.unconfirmedIDs(now: after(601)), [], "only the first merge")
+    }
 }
 
 /// The store against a scripted server: what it sends, and what it keeps.
@@ -184,6 +412,8 @@ final class PrivacyZoneStoreSyncTests: XCTestCase {
     private let server = FakeServer()
     private var defaults: UserDefaults!
     private var settings: AppSettings!
+    /// The phone's clock, which the tests move.
+    private var clock = Date(timeIntervalSince1970: 1_800_000_000)
 
     override func setUp() async throws {
         defaults = UserDefaults(suiteName: "PrivacyZoneStoreSyncTests-\(UUID().uuidString)")
@@ -192,14 +422,26 @@ final class PrivacyZoneStoreSyncTests: XCTestCase {
     }
 
     private func launch() -> PrivacyZoneStore {
-        PrivacyZoneStore(settings: settings, defaults: defaults) { [server] in try server.respond(to: $0) }
+        PrivacyZoneStore(settings: settings, defaults: defaults,
+                         transport: { [server] in try server.respond(to: $0) },
+                         now: { [unowned self] in clock })
     }
 
     private func wireZone(_ id: String, name: String, kind: String = "home") -> [String: Any] {
         ["id": id, "name": name, "center": ["lat": 42.0, "lon": -71.0], "radiusM": 400, "kind": kind]
     }
 
+    /// A zone as the server stores it.
+    private func wire(_ zone: PrivacyZone) throws -> [String: Any] {
+        try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(zone)) as? [String: Any])
+    }
+
     private let hotel = PrivacyZone(id: "hotel", name: "Hotel", lat: 35, lon: 139, kind: .lodging)
+    /// A 400 m zone at 42, -71 whose decoy is 222 m north of the pin.
+    private let decoyHome = PrivacyZone(id: "home", name: "Home", lat: 42, lon: -71, kind: .home,
+                                        maskTo: .init(lat: 42.002, lon: -71, name: "Station"))
+    /// 111 m north of `decoyHome`'s pin.
+    private let insideHome = (lat: 42.001, lon: -71.0)
 
     func testAZoneMadeOfflineFiltersAtOnceAndUploadsAfterRelaunch() async {
         server.zones = [wireZone("home", name: "Home")]
@@ -299,6 +541,288 @@ final class PrivacyZoneStoreSyncTests: XCTestCase {
 
         XCTAssertEqual(store.zones, [hotel])
         XCTAssertEqual(server.names, ["Hotel"])
+    }
+
+    // MARK: Positions inside a decoy zone
+
+    func testADecoyZoneMadeOfflineDropsUntilTheServerHasHadItForTwoMinutes() async {
+        server.version = 1
+        let store = launch()
+        await store.sync()
+
+        server.isOnline = false
+        store.add(decoyHome)
+        await store.sync()
+        XCTAssertTrue(store.filter.excludes(lat: insideHome.lat, lon: insideHome.lon),
+                      "the server cannot move a position to a decoy it has not been told about")
+        XCTAssertTrue(store.filter.excludes(lat: 42.002, lon: -71), "the decoy lies inside the zone")
+        XCTAssertTrue(store.filter.holdsBack(decoyHome))
+        clock += 6 * 3600
+        XCTAssertTrue(store.filter.excludes(lat: insideHome.lat, lon: insideHome.lon))
+
+        let relaunchedOffline = launch()
+        await relaunchedOffline.sync()
+        XCTAssertTrue(relaunchedOffline.filter.excludes(lat: insideHome.lat, lon: insideHome.lon))
+
+        server.isOnline = true
+        await store.sync()
+        XCTAssertEqual(store.pendingChangeCount, 0)
+        XCTAssertEqual(server.names, ["Home"])
+        XCTAssertTrue(store.filter.excludes(lat: insideHome.lat, lon: insideHome.lon),
+                      "the MCP server may answer from the list it read before the upload")
+
+        clock += 119
+        let relaunched = launch()
+        await relaunched.sync()
+        XCTAssertTrue(relaunched.filter.excludes(lat: insideHome.lat, lon: insideHome.lon),
+                      "the wait is stored with the zones")
+
+        clock += 1
+        for current in [store, relaunched] {
+            XCTAssertFalse(current.filter.excludes(lat: insideHome.lat, lon: insideHome.lon))
+            XCTAssertFalse(current.filter.holdsBack(decoyHome))
+        }
+    }
+
+    func testADecoyZoneFetchedForTheFirstTimeWaitsTwoMinutes() async throws {
+        server.zones = [try wire(decoyHome)]
+        server.version = 4
+        let store = launch()
+        await store.sync()
+        XCTAssertEqual(store.zones, [decoyHome])
+        XCTAssertTrue(store.filter.excludes(lat: insideHome.lat, lon: insideHome.lon))
+        clock += 120
+        XCTAssertFalse(store.filter.excludes(lat: insideHome.lat, lon: insideHome.lon))
+    }
+
+    func testADecoyZoneWaitsTwoMinutesAfterTheFirstSyncOfAnUpdatedApp() async throws {
+        // What the build before decoy editing stored after syncing version 7.
+        // It does not say how long the server has had each zone.
+        defaults.set(try JSONEncoder().encode([decoyHome]), forKey: "privacyZones.list")
+        defaults.set(Data("""
+        {"deletions":[],"edits":{},"serverURL":"https:\\/\\/example.test\\/v1\\/privacy-zones","version":7}
+        """.utf8), forKey: "privacyZones.sync")
+        server.zones = [try wire(decoyHome)]
+        server.version = 7
+        server.isOnline = false
+
+        let store = launch()
+        XCTAssertEqual(store.zones, [decoyHome])
+        XCTAssertTrue(store.filter.excludes(lat: insideHome.lat, lon: insideHome.lon))
+        await store.sync()
+        clock += 3600
+        XCTAssertTrue(store.filter.excludes(lat: insideHome.lat, lon: insideHome.lon), "offline")
+
+        server.isOnline = true
+        await store.sync()
+        XCTAssertEqual(server.puts.count, 0, "nothing to upload")
+        clock += 119
+        XCTAssertTrue(store.filter.excludes(lat: insideHome.lat, lon: insideHome.lon))
+        clock += 1
+        XCTAssertFalse(store.filter.excludes(lat: insideHome.lat, lon: insideHome.lon))
+    }
+
+    func testAnEditWaitingAtAnUpdateOfTheAppIsStillUploaded() async throws {
+        // The same stored value with a rename that had not synced.
+        var renamed = decoyHome
+        renamed.name = "Flat"
+        defaults.set(try JSONEncoder().encode([renamed]), forKey: "privacyZones.list")
+        let base = String(data: try JSONEncoder().encode(decoyHome), encoding: .utf8) ?? ""
+        defaults.set(Data("""
+        {"deletions":[],"edits":{"home":{"base":\(base)}},\
+        "serverURL":"https:\\/\\/example.test\\/v1\\/privacy-zones","version":7}
+        """.utf8), forKey: "privacyZones.sync")
+        server.zones = [try wire(decoyHome)]
+        server.version = 7
+
+        let store = launch()
+        XCTAssertEqual(store.pendingChangeCount, 1)
+        XCTAssertTrue(store.filter.excludes(lat: insideHome.lat, lon: insideHome.lon), "changed and unconfirmed")
+        await store.sync()
+        XCTAssertEqual(server.names, ["Flat"])
+        XCTAssertEqual(store.pendingChangeCount, 0)
+        clock += 120
+        XCTAssertFalse(store.filter.excludes(lat: insideHome.lat, lon: insideHome.lon))
+    }
+
+    func testEveryZoneIsUnconfirmedBeforeTheFirstMerge() async throws {
+        // Zones stored by a version that kept no record of what the server holds.
+        defaults.set(try JSONEncoder().encode([decoyHome]), forKey: "privacyZones.list")
+        server.zones = [try wire(decoyHome)]
+        server.version = 3
+        server.isOnline = false
+
+        let store = launch()
+        await store.sync()
+        clock += 3600
+        XCTAssertTrue(store.filter.excludes(lat: insideHome.lat, lon: insideHome.lon))
+
+        server.isOnline = true
+        await store.sync()
+        XCTAssertEqual(server.puts.count, 0, "the server already had the zone")
+        XCTAssertTrue(store.filter.excludes(lat: insideHome.lat, lon: insideHome.lon),
+                      "how long it has had the zone is unknown")
+        clock += 120
+        XCTAssertFalse(store.filter.excludes(lat: insideHome.lat, lon: insideHome.lon))
+    }
+
+    func testAnotherEndpointHasConfirmedNothing() async throws {
+        server.zones = [try wire(decoyHome)]
+        server.version = 1
+        let store = launch()
+        await store.sync()
+        clock += 120
+        XCTAssertFalse(store.filter.excludes(lat: insideHome.lat, lon: insideHome.lon))
+
+        settings.produceURLString = "https://other.test/v1/produce"
+        XCTAssertTrue(store.filter.excludes(lat: insideHome.lat, lon: insideHome.lon),
+                      "captures now go to a server this phone has not synced with")
+        await store.sync()
+        XCTAssertTrue(store.filter.excludes(lat: insideHome.lat, lon: insideHome.lon))
+        clock += 120
+        XCTAssertFalse(store.filter.excludes(lat: insideHome.lat, lon: insideHome.lon))
+
+        settings.produceURLString = ""
+        XCTAssertTrue(store.filter.excludes(lat: insideHome.lat, lon: insideHome.lon),
+                      "captures wait in the Outbox for an endpoint that has confirmed nothing")
+    }
+
+    func testNoOvernightPromptInsideADecoyZone() async throws {
+        server.zones = [try wire(decoyHome)]
+        server.version = 1
+        let store = launch()
+        await store.sync()
+        clock += 120
+        XCTAssertFalse(store.filter.excludes(lat: insideHome.lat, lon: insideHome.lon))
+
+        // Accepting the prompt would put a zone without a decoy on top, and
+        // positions there would stop being recorded.
+        store.registerOvernightCamp(at: .init(latitude: insideHome.lat, longitude: insideHome.lon), locality: "Boston")
+        XCTAssertNil(store.pendingPrompt)
+
+        store.registerOvernightCamp(at: .init(latitude: 43, longitude: -71), locality: "Concord")
+        XCTAssertEqual(store.pendingPrompt?.locality, "Concord")
+        XCTAssertEqual(store.pendingPrompt?.detectedAt, clock)
+    }
+
+    // MARK: Saving from the editor
+
+    func testASaveFromTheEditorKeepsWhatASyncChangedMeanwhile() async throws {
+        server.zones = [try wire(hotel)]
+        server.version = 1
+        let store = launch()
+        await store.sync()
+        let opened = try XCTUnwrap(store.zones.first)
+
+        // While the editor is open, another device renames the zone.
+        var renamed = hotel
+        renamed.name = "Ryokan"
+        server.zones = [try wire(renamed)]
+        server.version = 2
+        await store.sync()
+        XCTAssertEqual(store.zones, [renamed])
+
+        var edited = opened
+        edited.maskTo = .init(lat: 35.002, lon: 139, name: "Station")
+        store.update(edited, openedWith: opened)
+        var expected = renamed
+        expected.maskTo = edited.maskTo
+        XCTAssertEqual(store.zones, [expected])
+        await store.sync()
+        XCTAssertEqual(server.names, ["Ryokan"])
+        XCTAssertEqual(store.pendingChangeCount, 0)
+    }
+
+    func testASaveFromTheEditorKeepsAZoneDeletedElsewhereMeanwhile() async throws {
+        // As in a merge, a change made here outlives a deletion made elsewhere.
+        server.zones = [try wire(hotel)]
+        server.version = 1
+        let store = launch()
+        await store.sync()
+        let opened = try XCTUnwrap(store.zones.first)
+
+        server.zones = []
+        server.version = 2
+        await store.sync()
+        XCTAssertEqual(store.zones, [])
+
+        var edited = opened
+        edited.name = "Ryokan"
+        store.update(edited, openedWith: opened)
+        XCTAssertEqual(store.zones, [edited])
+        await store.sync()
+        XCTAssertEqual(server.names, ["Ryokan"])
+    }
+
+    func testAnUntouchedSaveLeavesAZoneDeletedElsewhereDeleted() async throws {
+        server.zones = [try wire(hotel)]
+        server.version = 1
+        let store = launch()
+        await store.sync()
+        let opened = try XCTUnwrap(store.zones.first)
+
+        server.zones = []
+        server.version = 2
+        await store.sync()
+
+        store.update(ZoneDraft(editing: opened).zone, openedWith: opened)
+        XCTAssertEqual(store.zones, [])
+        XCTAssertEqual(store.pendingChangeCount, 0)
+        await store.sync()
+        XCTAssertEqual(server.names, [])
+    }
+
+    // MARK: Lists the server refuses
+
+    func testARefusedListShowsTheServersReason() async {
+        server.version = 1
+        let reason = "invalid zones: zones.0.polygon: Too small: expected array to have >=3 items"
+        let store = PrivacyZoneStore(settings: settings, defaults: defaults) { [server] request in
+            guard request.httpMethod == "PUT" else { return try server.respond(to: request) }
+            return (Data(#"{"error":"\#(reason)"}"#.utf8), HTTPURLResponse.stub(400))
+        }
+        store.add(hotel)
+        await store.sync()
+        XCTAssertEqual(store.lastSyncError, "HTTP 400: \(reason)")
+        XCTAssertEqual(store.pendingChangeCount, 1, "the change stays on the phone")
+    }
+
+    func testARefusedFetchShowsTheServersReason() async {
+        let store = PrivacyZoneStore(settings: settings, defaults: defaults) { _ in
+            (Data(#"{"error":"missing or invalid bearer token"}"#.utf8), HTTPURLResponse.stub(401))
+        }
+        await store.sync()
+        XCTAssertEqual(store.lastSyncError, "HTTP 401: missing or invalid bearer token")
+    }
+
+    func testAZoneTheServerWouldRefuseIsNotSaved() async {
+        // One refused zone would block every later upload of the list.
+        server.version = 1
+        let store = launch()
+        await store.sync()
+
+        let unnamed = PrivacyZone(id: "blank", name: "", lat: 35, lon: 139, kind: .home)
+        store.add(unnamed)
+        XCTAssertEqual(store.zones, [])
+
+        store.add(hotel)
+        await store.sync()
+        var broken = hotel
+        broken.maskTo = .init(lat: 35.001, lon: 139, name: "")
+        store.update(broken)
+        XCTAssertEqual(store.zones, [hotel])
+        XCTAssertEqual(store.pendingChangeCount, 0)
+    }
+
+    func testACircleZoneIsUploadedWithItsFiveKeys() async throws {
+        server.version = 1
+        let store = launch()
+        await store.sync()
+        store.add(hotel)
+        await store.sync()
+        let uploaded = try XCTUnwrap((server.puts.last?["zones"] as? [[String: Any]])?.first)
+        XCTAssertEqual(uploaded.keys.sorted(), ["center", "id", "kind", "name", "radiusM"],
+                       "no polygon, no maskTo, no null")
     }
 
     func testAFailedUploadKeepsTheChange() async {

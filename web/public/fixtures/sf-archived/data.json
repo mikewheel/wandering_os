@@ -4,6 +4,7 @@
     "name": "SF · Jun 2026",
     "startedAt": "2026-06-26T16:30:00.000Z",
     "endedAt": "2026-06-26T19:09:14.931Z",
+    "tzOffsetMin": -420,
     "summary": "One long day on foot from Moscone to the piers and back — badge lines, bridge light, a $9 coffee defended on the record, and the discovery that the Yerba Buena lawn is load-bearing infrastructure for conference recovery.",
     "status": "archived",
     "stats": {
@@ -852,6 +853,7 @@
         -122.402127,
         37.783326
       ],
+      "coordsFrom": "route",
       "asset": null,
       "replyTo": null
     },
@@ -865,10 +867,10 @@
         37.785035
       ],
       "asset": {
-        "src": "https://picsum.photos/seed/wos-sf-archived-0/1600/1200",
-        "thumb": "https://picsum.photos/seed/wos-sf-archived-0/320/240",
-        "w": 1600,
-        "h": 1200
+        "src": "assets/53fcfa39-1c55-8849-962c-2ccb499c5009.jpg",
+        "thumb": "assets/53fcfa39-1c55-8849-962c-2ccb499c5009.thumb.jpg",
+        "w": 600,
+        "h": 450
       },
       "replyTo": null
     },
@@ -881,6 +883,7 @@
         -122.396749,
         37.787257
       ],
+      "coordsFrom": "route",
       "asset": null,
       "replyTo": null
     },
@@ -894,10 +897,10 @@
         37.789827
       ],
       "asset": {
-        "src": "https://picsum.photos/seed/wos-sf-archived-1/1200/1600",
-        "thumb": "https://picsum.photos/seed/wos-sf-archived-1/240/320",
-        "w": 1200,
-        "h": 1600
+        "src": "assets/a3570fa7-721c-8384-bba4-446397e65c38.jpg",
+        "thumb": "assets/a3570fa7-721c-8384-bba4-446397e65c38.thumb.jpg",
+        "w": 450,
+        "h": 600
       },
       "replyTo": null
     },
@@ -910,8 +913,15 @@
         -122.390718,
         37.792723
       ],
+      "coordsFrom": "route",
       "asset": null,
-      "replyTo": null
+      "replyTo": null,
+      "media": {
+        "kind": "audio",
+        "src": "assets/1b33443a-801f-8630-a723-21092004bf37.m4a",
+        "durationSec": 3
+      },
+      "transcript": "Okay, note to self on eval harnesses. Everyone grades the final answer and nobody grades how it got there. That is the whole thought. Also, Howard Street is a wind tunnel."
     },
     {
       "id": "62b89419-f537-8751-be01-8703e9ab151a",
@@ -923,10 +933,10 @@
         37.793803
       ],
       "asset": {
-        "src": "https://picsum.photos/seed/wos-sf-archived-2/1600/1067",
-        "thumb": "https://picsum.photos/seed/wos-sf-archived-2/320/213",
-        "w": 1600,
-        "h": 1067
+        "src": "assets/62b89419-f537-8751-be01-8703e9ab151a.jpg",
+        "thumb": "assets/62b89419-f537-8751-be01-8703e9ab151a.thumb.jpg",
+        "w": 600,
+        "h": 400
       },
       "replyTo": null
     },
@@ -940,10 +950,10 @@
         37.798094
       ],
       "asset": {
-        "src": "https://picsum.photos/seed/wos-sf-archived-3/1600/1200",
-        "thumb": "https://picsum.photos/seed/wos-sf-archived-3/320/240",
-        "w": 1600,
-        "h": 1200
+        "src": "assets/ea7bfd84-159e-83c1-af42-62e553ca90fb.jpg",
+        "thumb": "assets/ea7bfd84-159e-83c1-af42-62e553ca90fb.thumb.jpg",
+        "w": 600,
+        "h": 450
       },
       "replyTo": null
     },
@@ -956,6 +966,7 @@
         -122.396132,
         37.798094
       ],
+      "coordsFrom": "route",
       "asset": null,
       "replyTo": "ea7bfd84-159e-83c1-af42-62e553ca90fb"
     },
@@ -968,6 +979,7 @@
         -122.397651,
         37.799724
       ],
+      "coordsFrom": "route",
       "asset": null,
       "replyTo": null
     },
@@ -981,10 +993,10 @@
         37.797605
       ],
       "asset": {
-        "src": "https://picsum.photos/seed/wos-sf-archived-4/1200/1600",
-        "thumb": "https://picsum.photos/seed/wos-sf-archived-4/240/320",
-        "w": 1200,
-        "h": 1600
+        "src": "assets/ae8703d2-14b4-8a10-9f18-b47e73857a0b.jpg",
+        "thumb": "assets/ae8703d2-14b4-8a10-9f18-b47e73857a0b.thumb.jpg",
+        "w": 450,
+        "h": 600
       },
       "replyTo": null
     },
@@ -997,6 +1009,7 @@
         -122.396599,
         37.79322
       ],
+      "coordsFrom": "route",
       "asset": null,
       "replyTo": null
     },
@@ -1026,6 +1039,7 @@
         -122.404736,
         37.786881
       ],
+      "coordsFrom": "route",
       "asset": null,
       "replyTo": null
     },
@@ -1039,10 +1053,10 @@
         37.784671
       ],
       "asset": {
-        "src": "https://picsum.photos/seed/wos-sf-archived-6/1600/1200",
-        "thumb": "https://picsum.photos/seed/wos-sf-archived-6/320/240",
-        "w": 1600,
-        "h": 1200
+        "src": "assets/ea4a0126-95f9-82fa-9145-3c58517da4f6.jpg",
+        "thumb": "assets/ea4a0126-95f9-82fa-9145-3c58517da4f6.thumb.jpg",
+        "w": 600,
+        "h": 450
       },
       "replyTo": null
     },
@@ -1055,6 +1069,7 @@
         -122.402307,
         37.784714
       ],
+      "coordsFrom": "route",
       "asset": null,
       "replyTo": null
     },
@@ -1067,6 +1082,7 @@
         -122.402073,
         37.783293
       ],
+      "coordsFrom": "route",
       "asset": null,
       "replyTo": null
     }

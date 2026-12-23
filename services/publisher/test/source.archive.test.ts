@@ -144,6 +144,103 @@ describe('S3-archive TripSource (PRD §9.2: publishing never requires the graph)
     expect(writer.puts.find((p) => p.key.endsWith('live.json'))?.cacheControl).toContain('no-cache')
   })
 
+  it('the archive alone cannot publish a deleted trip', async () => {
+    const tripDelete = makeEnvelope({ eventId: eid(14), type: 'trip_delete', tripId: TRIP, createdAt: at(700) })
+    const archive = memoryArchive([...envelopes, tripDelete])
+    const source = createArchiveTripSource(archive)
+    await expect(source.load(TRIP)).rejects.toBeInstanceOf(TripNotFoundError)
+    // the other trip in the same archive is untouched
+    await expect(source.load('test-other')).resolves.toMatchObject({ tripId: 'test-other' })
+
+    // graph down and no tombstone to read, as after a lost ledger
+    const downGraph: TripSource = {
+      async load() {
+        throw new Error('Neo.ClientError: connection refused')
+      },
+    }
+    const writer = memoryWebWriter()
+    await expect(
+      publishTrip(TRIP, {
+        source: createFallbackTripSource(downGraph, source),
+        loadZones: async () => [],
+        assets: { publishPhoto: async () => null },
+        writer,
+      }),
+    ).rejects.toBeInstanceOf(TripNotFoundError)
+    expect(writer.puts).toEqual([])
+  })
+
+  it('marks the places it takes from the route, and no other', async () => {
+    const trip = 'test-lent-places-1'
+    const own = { lat: 37.7925, lon: -122.3905 }
+    const source = createArchiveTripSource(
+      memoryArchive([
+        makeEnvelope({ eventId: eid(50), type: 'trip_start', tripId: trip, text: 'Pier', createdAt: at(0) }),
+        makeEnvelope({ eventId: eid(51), type: 'location_stream', tripId: trip, createdAt: at(60), meta: fixes[0]! }),
+        makeEnvelope({ eventId: eid(52), type: 'note', tripId: trip, text: 'no place of its own', createdAt: at(70) }),
+        makeEnvelope({ eventId: eid(53), type: 'photo', tripId: trip, text: 'geotagged', createdAt: at(80), meta: own }),
+        // more than 15 minutes after the last fix
+        makeEnvelope({ eventId: eid(54), type: 'note', tripId: trip, text: 'no fix near', createdAt: at(2000) }),
+      ]),
+    )
+    const writer = memoryWebWriter()
+    await publishTrip(trip, {
+      source,
+      loadZones: async () => [],
+      assets: { publishPhoto: async () => null },
+      writer,
+    })
+    const lonLat = (p: { lat: number; lon: number }) => [p.lon, p.lat]
+    const { events } = dataJsonSchema.parse(writer.files.get(dataKeyFor(trip)))
+    expect(events.map(({ id, coords, coordsFrom }) => [id, coords, coordsFrom])).toEqual([
+      [eid(50), lonLat(fixes[0]!), 'route'],
+      [eid(52), lonLat(fixes[0]!), 'route'],
+      [eid(53), lonLat(own), undefined],
+      [eid(54), null, undefined],
+    ])
+    // the key is left out, not written empty
+    expect(events.filter((event) => 'coordsFrom' in event).map((event) => event.id)).toEqual([eid(50), eid(52)])
+  })
+
+  it('carries the transcript of a voice note, as the graph-writer stores it', () => {
+    const trip = 'test-transcripts-1'
+    const voice = (n: number, meta: Envelope['meta'], type: Envelope['type'] = 'audio') =>
+      makeEnvelope({ eventId: eid(n), type, tripId: trip, text: 'Sound of rain', createdAt: at(n), meta })
+    const snapshot = buildSnapshotFromEnvelopes(trip, [
+      makeEnvelope({ eventId: eid(30), type: 'trip_start', tripId: trip, text: 'Rain', createdAt: at(0) }),
+      voice(31, { s3Key: 'assets/a.m4a', transcript: 'rain on the tent' }),
+      voice(32, { transcript: '' }),
+      voice(33, { transcript: 42 }),
+      voice(34, {}),
+      voice(35, { transcript: 'a note is not a voice note' }, 'note'),
+    ])
+    expect(snapshot.events.map((event) => [event.id, event.transcript])).toEqual([
+      [eid(30), null],
+      [eid(31), 'rain on the tent'],
+      [eid(32), null],
+      [eid(33), null],
+      [eid(34), null],
+      [eid(35), null],
+    ])
+  })
+
+  it('keeps video events, with the key of their file, now that video is a published type', () => {
+    const trip = 'test-videos-1'
+    const snapshot = buildSnapshotFromEnvelopes(trip, [
+      makeEnvelope({ eventId: eid(40), type: 'trip_start', tripId: trip, text: 'Ferry', createdAt: at(0) }),
+      makeEnvelope({
+        eventId: eid(41), type: 'video', tripId: trip, text: 'Ferry leaving', createdAt: at(10),
+        meta: { s3Key: `assets/${eid(41)}/attachment.mp4`, mime: 'video/mp4' },
+      }),
+      makeEnvelope({ eventId: eid(42), type: 'video', tripId: trip, text: 'no file', createdAt: at(20) }),
+    ])
+    expect(snapshot.events.map((event) => [event.id, event.type, event.s3Key])).toEqual([
+      [eid(40), 'trip_start', null],
+      [eid(41), 'video', `assets/${eid(41)}/attachment.mp4`],
+      [eid(42), 'video', null],
+    ])
+  })
+
   it('buildSnapshotFromEnvelopes derives days across the trip-local calendar', () => {
     const trip = 'test-days-1'
     const overnight = [

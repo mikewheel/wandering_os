@@ -40,16 +40,43 @@ describe('AWS adapters', () => {
     await expect(load()).resolves.toEqual([])
   })
 
-  it('visibility loader: hidden flag → true; absent item or field → visible', async () => {
-    const isHidden = createDdbVisibilityLoader(ddb, 'ledger')
-    ddbMock
-      .on(GetCommand)
-      .resolvesOnce({ Item: { pk: 'TRIP#t1', sk: 'STATE', visibility: 'hidden' } })
-      .resolvesOnce({ Item: { pk: 'TRIP#t2', sk: 'STATE' } })
-      .resolvesOnce({}) // no STATE row at all
-    await expect(isHidden('t1')).resolves.toBe(true)
-    await expect(isHidden('t2')).resolves.toBe(false)
-    await expect(isHidden('t3')).resolves.toBe(false)
+  it.each([
+    ['a hidden trip', 'hidden', { visibility: 'hidden' }],
+    ['a held trip', 'held', { publishWhileLive: false }],
+    ['a held trip that has ended', null, { publishWhileLive: false, endedAt: '2026-07-08T16:00:00Z' }],
+    ['a released trip', null, { publishWhileLive: false, holdReleasedAt: '2026-07-05T00:00:00Z' }],
+    ['a trip both held and hidden', 'hidden', { visibility: 'hidden', publishWhileLive: false }],
+    ['a row without either field', null, {}],
+    ['a deleted trip', 'deleted', { visibility: 'hidden', deletedAt: '2026-08-13T15:00:00Z' }],
+    ['a deleted trip with no visibility', 'deleted', { deletedAt: '2026-08-13T15:00:00Z' }],
+    [
+      'a deleted trip set visible by hand',
+      'deleted',
+      { visibility: 'visible', deletedAt: '2026-08-13T15:00:00Z' },
+    ],
+    [
+      'a deleted trip that was held',
+      'deleted',
+      { visibility: 'hidden', publishWhileLive: false, deletedAt: '2026-08-13T15:00:00Z' },
+    ],
+  ])('visibility loader: %s → %s', async (_, reason, fields) => {
+    ddbMock.on(GetCommand).resolves({ Item: { pk: 'TRIP#t1', sk: 'STATE', ...fields } })
+    await expect(createDdbVisibilityLoader(ddb, 'ledger')('t1')).resolves.toBe(reason)
+  })
+
+  it('visibility loader: no STATE row at all → visible', async () => {
+    ddbMock.on(GetCommand).resolves({})
+    await expect(createDdbVisibilityLoader(ddb, 'ledger')('t3')).resolves.toBeNull()
+  })
+
+  it('visibility loader: reads consistently, so trip_start and trip_end batches see their own writes', async () => {
+    ddbMock.on(GetCommand).resolves({})
+    await createDdbVisibilityLoader(ddb, 'ledger')('t1')
+    expect(ddbMock.commandCalls(GetCommand)[0]!.args[0].input).toEqual({
+      TableName: 'ledger',
+      Key: { pk: 'TRIP#t1', sk: 'STATE' },
+      ConsistentRead: true,
+    })
   })
 
   it('visibility loader: a missing ledger table means visible (sibling PR not landed)', async () => {
@@ -58,8 +85,8 @@ describe('AWS adapters', () => {
         name: 'ResourceNotFoundException',
       }),
     )
-    const isHidden = createDdbVisibilityLoader(ddb, 'ledger')
-    await expect(isHidden('t1')).resolves.toBe(false)
+    const withheld = createDdbVisibilityLoader(ddb, 'ledger')
+    await expect(withheld('t1')).resolves.toBeNull()
   })
 
   it('visibility loader: any other read failure throws — never silently all-visible', async () => {
@@ -70,8 +97,8 @@ describe('AWS adapters', () => {
         name: 'ProvisionedThroughputExceededException',
       }),
     )
-    const isHidden = createDdbVisibilityLoader(ddb, 'ledger')
-    await expect(isHidden('t1')).rejects.toThrow('Throughput exceeds')
+    const withheld = createDdbVisibilityLoader(ddb, 'ledger')
+    await expect(withheld('t1')).rejects.toThrow('Throughput exceeds')
   })
 
   it('web writer stamps content type + cache control on JSON puts', async () => {
@@ -278,7 +305,7 @@ describe('publisher λ wiring (manual invoke, PRD §9.2)', () => {
 
   it('wires the visibility guard whenever the ledger table is configured', () => {
     const env = { ...base, WOS_ARCHIVE_BUCKET: 'archive' }
-    expect(portsFromEnv(env).isTripHidden).toBeUndefined()
-    expect(portsFromEnv({ ...env, WOS_LEDGER_TABLE: 'ledger' }).isTripHidden).toBeDefined()
+    expect(portsFromEnv(env).withheldReason).toBeUndefined()
+    expect(portsFromEnv({ ...env, WOS_LEDGER_TABLE: 'ledger' }).withheldReason).toBeDefined()
   })
 })

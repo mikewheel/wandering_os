@@ -4,6 +4,7 @@ import MapKit
 
 struct EventDetailView: View {
     @Environment(EventProducer.self) private var producer
+    @Environment(TripManager.self) private var trips
     @Environment(\.dismiss) private var dismiss
     @Bindable var event: Event
 
@@ -27,6 +28,8 @@ struct EventDetailView: View {
                     }
                     .frame(height: 240)
                     .listRowInsets(EdgeInsets())
+                    // A new place after an edit starts a new map around it.
+                    .id(coordinate.id)
                 }
             }
 
@@ -40,6 +43,7 @@ struct EventDetailView: View {
                 if let sentAt = event.sentAt {
                     LabeledContent("Sent", value: sentAt.formatted(date: .abbreviated, time: .standard))
                 }
+                EventIDRow(event: event)
                 if let remote = event.remoteID {
                     LabeledContent("Remote ID", value: remote)
                 }
@@ -49,7 +53,11 @@ struct EventDetailView: View {
             } header: {
                 Text("Event")
             } footer: {
-                if event.isRejected {
+                if tripDeleted {
+                    Text("This event's trip was deleted on another device, so the event is not sent and changes to it stay on this phone.")
+                } else if event.isRejected, event.lastError == EventProducer.uploadCancelledMessage {
+                    Text("The upload was cancelled and does not restart by itself. Tap Send to send the event again.")
+                } else if event.isRejected {
                     Text("The server refused this event, so it is not resent automatically. Tap Send to try again.")
                 }
             }
@@ -75,13 +83,20 @@ struct EventDetailView: View {
             }
 
             Section {
-                if event.type.canEditText {
+                if producer.canCancelUpload(event) {
+                    Button { producer.cancelUpload(event) } label: {
+                        Label("Cancel upload", systemImage: "xmark.circle")
+                    }
+                }
+                if event.type.canEditText || event.type.canMove {
                     Button { isEditing = true } label: {
                         Label(event.type.editTitle, systemImage: "pencil")
                     }
                 }
-                Button(role: .destructive) { pendingDeletion = PendingDeletion([event]) } label: {
-                    Label(event.type.isRevision ? "Discard change" : "Delete", systemImage: "trash")
+                Button(role: .destructive) {
+                    pendingDeletion = PendingDeletion([event], tripDeleted: tripDeleted)
+                } label: {
+                    Label(event.type.isRevision && !tripDeleted ? "Discard change" : "Delete", systemImage: "trash")
                 }
             }
         }
@@ -94,10 +109,12 @@ struct EventDetailView: View {
                 Button(action: { Task { await producer.send(event) } }) {
                     Label("Send", systemImage: "paperplane")
                 }
-                .disabled(event.status == .sent || event.status == .sending)
+                .disabled(event.status == .sent || event.status == .sending || tripDeleted)
             }
         }
     }
+
+    private var tripDeleted: Bool { trips.isDeleted(event.tripId) }
 
     @ViewBuilder private var attachment: some View {
         if event.isImage,
@@ -110,5 +127,27 @@ struct EventDetailView: View {
         }
         LabeledContent("Type", value: event.blobMIMEType ?? "binary")
         LabeledContent("Size", value: Formatters.byteCount(event.blobByteCount))
+        if let progress = producer.uploadProgress[event.id] {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(progress.label)
+                ProgressView(value: progress.fraction)
+            }
+        }
+    }
+}
+
+/// The event's id as the server's logs carry it, selectable so it can be
+/// copied into a log search.
+struct EventIDRow: View {
+    let event: Event
+
+    var value: String { event.wireID }
+
+    var body: some View {
+        LabeledContent("Event ID") {
+            Text(value)
+                .font(.footnote.monospaced())
+                .textSelection(.enabled)
+        }
     }
 }

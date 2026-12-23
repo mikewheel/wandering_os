@@ -1,5 +1,4 @@
-import maplibregl, { type Map as MLMap } from 'maplibre-gl'
-import 'maplibre-gl/dist/maplibre-gl.css'
+import { maplibregl, type MLMap } from '../lib/maplibre'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { MAP_STYLE_KEY, type ViewerConfig } from '../config'
 import {
@@ -17,9 +16,14 @@ import {
 } from '../lib/atlas'
 import { OSM_RASTER_STYLE, basemapNameOf, flattenBuildings, styleOf } from '../lib/basemap'
 import { typeColor, typeLabel } from '../lib/colors'
-import { formatDateRange, formatDayTime } from '../lib/format'
+import { formatDateRange, formatDayTime, formatDuration } from '../lib/format'
+import { assetUrl, mediaLabel, playableMedia, playerSource } from '../lib/media'
 import { isMousePointer, prefersDirectTap } from '../lib/pointer'
+import type { Media } from '../types'
 import { BasemapSwitcher } from './BasemapSwitcher'
+import { MediaPlayer } from './MediaPlayer'
+import { loadOwnerToken, OwnerGear, storeOwnerToken } from './OwnerMode'
+import { OwnerTripList } from './OwnerTripList'
 
 const POLL_MS = 30_000
 
@@ -27,7 +31,9 @@ const POLL_MS = 30_000
  * The homepage (PRD §9.7): one world map of everything published — every
  * visible trip's route silhouette plus the untripped stray captures. Privacy
  * is enforced upstream (whitelist, zone scrub, strict schema); this view only
- * ever sees what services/publisher let through.
+ * ever sees what services/publisher let through. With the owner token stored,
+ * the owner's hidden and held trips list under the map (OwnerTripList), from
+ * the API rather than the published files.
  */
 
 type StrayOpener = (stray: AtlasStrayEntry) => void
@@ -77,12 +83,41 @@ function addAtlasLayers(map: MLMap, trips: AtlasTripEntry[]): void {
   })
 }
 
+/** The popup's player: the attributes of `MediaPlayer`, set through the DOM like the rest of the popup. */
+function strayPlayer(stray: AtlasStrayEntry, media: Media, assetBase: string): HTMLMediaElement {
+  const poster = stray.thumb ? assetUrl(assetBase, stray.thumb) : null
+  const { src, preload } = playerSource(
+    { ...media, src: assetUrl(assetBase, media.src) },
+    { poster: poster !== null, eager: true },
+  )
+  let player: HTMLMediaElement
+  if (media.kind === 'video') {
+    const video = document.createElement('video')
+    video.setAttribute('playsinline', '')
+    video.width = media.w
+    video.height = media.h
+    if (poster) video.poster = poster
+    player = video
+  } else {
+    player = document.createElement('audio')
+  }
+  player.className = 'media-player atlas-popup-media'
+  player.controls = true
+  player.preload = preload
+  player.src = src
+  player.setAttribute('aria-label', mediaLabel(media.kind, stray.text, stray.t))
+  return player
+}
+
 /** Popup body built with textContent only — stray text can never inject markup. */
-function strayPopupContent(stray: AtlasStrayEntry, assetBase: string): HTMLElement {
+export function strayPopupContent(stray: AtlasStrayEntry, assetBase: string): HTMLElement {
   const root = document.createElement('div')
   root.className = 'atlas-popup-body'
   root.dataset.eventId = stray.eventId
-  if (stray.thumb) {
+  const media = playableMedia(stray.type, stray.media)
+  if (media) {
+    root.appendChild(strayPlayer(stray, media, assetBase))
+  } else if (stray.thumb) {
     const img = document.createElement('img')
     img.src = `${assetBase}${stray.thumb}`
     img.alt = stray.text ?? typeLabel(stray.type)
@@ -300,6 +335,11 @@ export function AtlasView({ config }: { config: ViewerConfig }) {
   const [hoverTripId, setHoverTripId] = useState<string | null>(null)
   const [selectedTripId, setSelectedTripId] = useState<string | null>(null)
   const openStrayRef = useRef<StrayOpener | null>(null)
+  const [ownerToken, setOwnerToken] = useState<string | null>(() => loadOwnerToken())
+  const onToken = (token: string | null) => {
+    storeOwnerToken(token)
+    setOwnerToken(token)
+  }
 
   useEffect(() => {
     let cancelled = false
@@ -345,9 +385,9 @@ export function AtlasView({ config }: { config: ViewerConfig }) {
     return (
       <div className="load-state" role="alert">
         <p className="kicker">Wandering OS</p>
-        <p>No atlas here yet — nothing has been published.</p>
+        <p>Couldn't load the trips. Reload the page to try again.</p>
         <p className="load-hint">
-          Try <a href="?trip=fixtures/sf-archived">the archived fixture</a> or{' '}
+          If none is published yet, try <a href="?trip=fixtures/sf-archived">the archived fixture</a> or{' '}
           <a href="?trip=fixtures/sf-live">the live fixture</a>.
         </p>
       </div>
@@ -363,15 +403,23 @@ export function AtlasView({ config }: { config: ViewerConfig }) {
   }
 
   const { atlas, source } = loaded
+  const assetBase = atlasAssetBase(source, import.meta.env.BASE_URL)
   const colorOf = (tripId: string) =>
     tripStrokeColor(atlas.trips.findIndex((t) => t.id === tripId))
 
   return (
     <div className="viewer atlas">
       <header className="intro atlas-intro">
-        <p className="kicker">
-          Wandering OS{live && <span className="kicker-live"> · ● live now</span>}
-        </p>
+        <div className="intro-top">
+          <p className="kicker">
+            Wandering OS{live && <span className="kicker-live"> · ● live now</span>}
+          </p>
+          <OwnerGear
+            token={ownerToken}
+            onToken={onToken}
+            hint="Lists the hidden and held trips on this page, with Re-publish."
+          />
+        </div>
         <h1 className="trip-name">The Atlas</h1>
         <p className="trip-facts">
           {atlas.trips.length} trip{atlas.trips.length === 1 ? '' : 's'} ·{' '}
@@ -412,6 +460,9 @@ export function AtlasView({ config }: { config: ViewerConfig }) {
             </a>
           )}
         </section>
+        {ownerToken && config.apiBase ? (
+          <OwnerTripList key={ownerToken} apiBase={config.apiBase} token={ownerToken} poll={live} />
+        ) : null}
         <aside className="atlas-panel">
           <section className="atlas-panel-section" aria-label="Trips">
             <h2 className="atlas-panel-heading">Trips</h2>
@@ -457,6 +508,7 @@ export function AtlasView({ config }: { config: ViewerConfig }) {
             )}
             <ul className="atlas-list">
               {straysNewestFirst.map((stray) => {
+                const media = playableMedia(stray.type, stray.media)
                 const body = (
                   <>
                     <span
@@ -468,7 +520,8 @@ export function AtlasView({ config }: { config: ViewerConfig }) {
                         {stray.text ?? typeLabel(stray.type)}
                       </span>
                       <span className="atlas-row-facts">
-                        {typeLabel(stray.type)} · {formatDayTime(stray.t)}
+                        {typeLabel(stray.type)}
+                        {media && ` · ${formatDuration(media.durationSec)}`} · {formatDayTime(stray.t)}
                         {!stray.coords && ' · no location'}
                       </span>
                     </span>
@@ -489,6 +542,15 @@ export function AtlasView({ config }: { config: ViewerConfig }) {
                       <div className="atlas-stray-row atlas-stray-row-static" data-type={stray.type}>
                         {body}
                       </div>
+                    )}
+                    {media && (
+                      <MediaPlayer
+                        media={{ ...media, src: assetUrl(assetBase, media.src) }}
+                        label={mediaLabel(media.kind, stray.text, stray.t)}
+                        poster={stray.thumb ? assetUrl(assetBase, stray.thumb) : null}
+                        eager={false}
+                        className="media-player atlas-stray-media"
+                      />
                     )}
                   </li>
                 )

@@ -5,10 +5,9 @@ Packages and runtimes whose next major version the current version ranges do not
 | Upgrade | From → to | Trial result | Work | Risk |
 |---|---|---|---|---|
 | [Lambda runtime and CI](#nodejs-24-on-lambda-and-in-ci) | Node 22 → 24 | 54 infra tests and `cdk synth` pass, 14 functions on `nodejs24.x` | Replace the runtime and the esbuild target in four stacks, and the Node version in five workflows | Low |
-| [MapLibre GL](#maplibre-gl-6) | 5.24 → 6.23 | Tests pass. Typecheck and build fail: the package has no default export | Change two imports, then check both maps by eye | Medium |
 | [Flink on MSF](#flink-2) | 1.20 → 2.3 | The Flink tests pass on 2.3.0. On a local 2.3.0 cluster the job runs and a 1.20 savepoint restores | Change the versions in Gradle and the stack, the restart metric of the live smoke and the docs, then run three workflows in one sitting. Afterwards 1.20 cannot read the saved state. | Medium |
 
-MapLibre and Flink each need their own change and a manual check.
+Each ships on its own, and Flink needs a manual check.
 
 ## Node.js 24 on Lambda and in CI
 
@@ -22,14 +21,6 @@ Node 22 reaches end of life in April 2027. CDK already offers `NODEJS_24_X`.
 | [package.json](../../package.json) | `"engines": {"node": "^24.15.0 \|\| >=26"}`. jsdom 31 needs 24.15 or later on the 24 line, and neither it nor Vitest 5 supports Node 25. |
 
 Sharp 0.35 and the neo4j driver both support Node 24. The deploy runs the existing end-to-end smoke check.
-
-## MapLibre GL 6
-
-Version 6 ships ES modules without a default export.
-
-1. In [web/src/components/MapView.tsx](../../web/src/components/MapView.tsx) and [AtlasView.tsx](../../web/src/components/AtlasView.tsx), replace `import maplibregl, { type Map as MLMap } from 'maplibre-gl'` with `import * as maplibregl from 'maplibre-gl'`, and keep the type import separate.
-2. Read the [MapLibre 6 changelog](https://github.com/maplibre/maplibre-gl-js/blob/main/CHANGELOG.md) for changed map options, marker and popup behavior, and style handling.
-3. Run `npm run build` and the Playwright tests, then open the homepage and a trip page with `npm run dev`. Check the routes, markers, popups and the stray-capture list, on desktop and phone widths.
 
 ## Flink 2
 

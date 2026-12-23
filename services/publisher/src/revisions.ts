@@ -1,8 +1,18 @@
-import { canDelete, canEditText, haversineMeters, type EventRevision } from '@wos/shared'
+import {
+  canDelete,
+  canEditText,
+  deletedFixTimes,
+  haversineMeters,
+  holdsDeletedFix,
+  revisionFor,
+  type EventRevision,
+  type Place,
+} from '@wos/shared'
 import { assetKeysFor } from './assets.js'
 import {
   nearestFix,
   type SnapshotEvent,
+  type SnapshotStay,
   type StrayEvent,
   type TripSnapshot,
 } from './source.js'
@@ -18,7 +28,7 @@ export const REVISION_ATTEMPTS = 5
 /**
  * Build from the current edits and deletes, then check that none arrived
  * meanwhile. Encoding photos takes minutes, and a page built before a delete
- * must not overwrite the one published after it.
+ * or a move must not overwrite the one published after it.
  */
 export async function buildWithRevisions<T>(
   load: () => Promise<Revisions>,
@@ -39,15 +49,24 @@ function sameRevisions(a: Revisions, b: Revisions): boolean {
   for (const [id, revision] of a) {
     const other = b.get(id)
     if (!other || other.deleted !== revision.deleted || other.text !== revision.text) return false
+    if (other.fixT !== revision.fixT) return false
+    if (other.createdAt !== revision.createdAt || !samePlace(other.place, revision.place)) return false
   }
   return true
 }
 
-function reviseRow<T extends Pick<StrayEvent, 'id' | 'type' | 'text'>>(
+const samePlace = (a: Place | null | undefined, b: Place | null | undefined): boolean =>
+  a === b || (a != null && b != null && a.lat === b.lat && a.lon === b.lon)
+
+/** What `reviseRow` reads of a trip's event or a stray: `replyTo` names a bot reply's question. */
+type RevisableRow = Pick<StrayEvent, 'id' | 'type' | 'text'> & { replyTo?: string | null }
+
+/** The row with its revision applied, or null when it or the question it answers was deleted. */
+function reviseRow<T extends RevisableRow>(
   row: T,
   revisions: Revisions,
 ): T | null {
-  const revision = revisions.get(row.id)
+  const revision = revisionFor(revisions, { eventId: row.id, type: row.type, replyTo: row.replyTo })
   if (!revision) return row
   if (revision.deleted && canDelete(row.type)) return null
   if (revision.text === undefined || !canEditText(row.type)) return row
@@ -55,7 +74,7 @@ function reviseRow<T extends Pick<StrayEvent, 'id' | 'type' | 'text'>>(
   return { ...row, text: revision.text === '' ? null : revision.text }
 }
 
-const reviseRows = <T extends Pick<StrayEvent, 'id' | 'type' | 'text'>>(
+const reviseRows = <T extends RevisableRow>(
   rows: T[],
   revisions: Revisions,
 ): T[] =>
@@ -67,6 +86,34 @@ const reviseRows = <T extends Pick<StrayEvent, 'id' | 'type' | 'text'>>(
 export const reviseStrays = (rows: StrayEvent[], revisions: Revisions): StrayEvent[] =>
   reviseRows(rows, revisions)
 
+/**
+ * The stays in which no deleted event with coordinates was captured
+ * (shared/src/stays.ts). The capture times come from the ledger, from the
+ * deleted fixes still in the snapshot, and from the deletes the archive source
+ * applied. The graph-writer may not have recorded the last two in the ledger
+ * yet. A fix in the snapshot that an edit moved or placed holds the edited
+ * time and place, so its capture time comes from the ledger alone.
+ */
+export function reviseStays(
+  stays: SnapshotStay[],
+  snapshot: TripSnapshot,
+  revisions: Revisions,
+): SnapshotStay[] {
+  const fixTimes = [
+    ...deletedFixTimes(revisions),
+    ...snapshot.track.flatMap((fix) => {
+      const revision = fix.id === undefined ? undefined : revisions.get(fix.id)
+      if (revision?.deleted !== true) return []
+      return revision.createdAt === undefined && revision.place === undefined ? [fix.t] : []
+    }),
+    ...(snapshot.deletedFixTimes ?? []),
+  ]
+  return stays.filter(
+    (stay) =>
+      !holdsDeletedFix({ startT: Date.parse(stay.start), endT: Date.parse(stay.end) }, fixTimes),
+  )
+}
+
 /** The snapshot with edits and deletes applied that the graph may not have yet. */
 export function reviseSnapshot(snapshot: TripSnapshot, revisions: Revisions): TripSnapshot {
   if (revisions.size === 0) return snapshot
@@ -74,6 +121,7 @@ export function reviseSnapshot(snapshot: TripSnapshot, revisions: Revisions): Tr
     id != null && revisions.get(id)?.deleted === true
 
   const track = snapshot.track.filter((fix) => !isDeleted(fix.id))
+  const stays = reviseStays(snapshot.stays, snapshot, revisions)
   const replace = (event: SnapshotEvent): SnapshotEvent => {
     if (!isDeleted(event.anchorId)) return event
     const anchor = nearestFix(track, Date.parse(event.t))
@@ -103,11 +151,12 @@ export function reviseSnapshot(snapshot: TripSnapshot, revisions: Revisions): Tr
               ? meters + haversineMeters(previous.lat, previous.lon, fix.lat, fix.lon)
               : meters
           }, 0),
+    stays,
     events,
-    totalEvents: snapshot.totalEvents - gone.size,
+    totalEvents: snapshot.totalEvents - gone.size - (snapshot.stays.length - stays.length),
   }
 }
 
-/** Web-bucket keys of every photo a deleted event may have published under `pageDir`. */
+/** Web-bucket keys of every file a deleted event may have published under `pageDir`. */
 export const deletedAssetKeys = (pageDir: string, revisions: Revisions): string[] =>
   [...revisions].flatMap(([id, revision]) => (revision.deleted ? assetKeysFor(pageDir, id) : []))

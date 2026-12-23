@@ -17,10 +17,15 @@ import {
   type TokenEntry,
 } from '@wos/shared'
 import { loadTokensFromSsm } from './auth.js'
-import { cachedHiddenTripSource, createLedgerHiddenTripSource } from './hiddenTrips.js'
+import {
+  cachedWithheldTripSource,
+  createLedgerWithheldTripSource,
+  hiddenTripsFor,
+  type WithheldTripSource,
+} from './hiddenTrips.js'
 import { createS3Presigner } from './presign.js'
 import { createRateLimiter, type RateLimiter } from './rate-limit.js'
-import { createWosMcpServer, type WosRole } from './server.js'
+import { createWosMcpServer, type WosMcpDeps, type WosRole } from './server.js'
 import { cachedZoneSource, createDdbZoneSource } from './zones.js'
 
 /**
@@ -197,6 +202,32 @@ export function createMcpHandler(deps: McpHandlerDeps) {
   }
 }
 
+/** What every per-request server shares. */
+export interface RoleServerDeps {
+  graph: WosMcpDeps['graph']
+  zones: WosMcpDeps['zones']
+  withheldTrips: WithheldTripSource
+  presign: WosMcpDeps['presign']
+  log?: Logger
+}
+
+/**
+ * Builds the server for one request in the caller's role: hidden and deleted
+ * trips are withheld from every role, and held trips and trips the ledger
+ * scan does not know from every role but `owner`.
+ */
+export function createRoleServerFactory(deps: RoleServerDeps): (role: WosRole) => McpServer {
+  return (role) =>
+    createWosMcpServer({
+      graph: deps.graph,
+      zones: deps.zones,
+      hiddenTrips: hiddenTripsFor(role, deps.withheldTrips),
+      presign: deps.presign,
+      log: deps.log,
+      role,
+    })
+}
+
 let cached: McpHandlerDeps | undefined
 
 // Cold-start seam: WOS_GRAPH_SECRET_ARN / WOS_ORIGIN_VERIFY_SECRET_ARN resolve
@@ -212,17 +243,18 @@ const defaultDeps = async (): Promise<McpHandlerDeps> => {
     const zones = cachedZoneSource(
       createDdbZoneSource(ddb, env.WOS_ZONES_TABLE ?? ''),
     )
-    // Takedown overlay (UNPUBLISH plan): hidden trips filter out of every
-    // tool; ~60 s cache like the zone loader, fails closed like it too.
-    const hiddenTrips = cachedHiddenTripSource(
-      createLedgerHiddenTripSource(ddb, env.WOS_LEDGER_TABLE ?? ''),
+    // Takedown overlay (UNPUBLISH plan): hidden and deleted trips filter out
+    // of every tool, and held trips (§9.3) and trips the scan does not know
+    // yet out of every tool for friends and anonymous callers; ~60 s cache
+    // like the zone loader, fails closed like it too.
+    const withheldTrips = cachedWithheldTripSource(
+      createLedgerWithheldTripSource(ddb, env.WOS_LEDGER_TABLE ?? ''),
     )
     const presign = createS3Presigner(new S3Client({}), env.WOS_ASSETS_BUCKET ?? '')
     const limit = Number(env.WOS_RATE_LIMIT_PER_HOUR)
     cached = {
       loadTokens: () => loadTokensFromSsm(),
-      createServer: (role) =>
-        createWosMcpServer({ graph, zones, hiddenTrips, presign, log, role }),
+      createServer: createRoleServerFactory({ graph, zones, withheldTrips, presign, log }),
       // §16.7 kill switch #4: unset (the default) = no limiting.
       rateLimiter: Number.isFinite(limit) && limit > 0 ? createRateLimiter(limit) : undefined,
       // Public tier: tokenless requests are served as 'public' when set.

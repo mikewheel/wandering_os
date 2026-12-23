@@ -18,6 +18,9 @@ final class EventStore {
     let context: ModelContext
     @ObservationIgnored private let settings: AppSettings
     @ObservationIgnored private let trips: TripManager
+    /// Called with the id of each event removed from the phone, before its
+    /// file goes. The app stops the event's upload here.
+    @ObservationIgnored var onRemove: ((UUID) -> Void)?
 
     init(context: ModelContext, settings: AppSettings, trips: TripManager) {
         self.context = context
@@ -100,7 +103,9 @@ final class EventStore {
     }
 
     /// Events stuck in `sending` from a previous process (e.g. killed mid-upload)
-    /// go back to `failed` so they retry. Safe: `eventId` is the dedupe key.
+    /// go back to `failed` so they retry. Safe: `eventId` is the dedupe key. An
+    /// event whose file is still uploading through a link turns `sending` again
+    /// at the upload's next progress report or the next attempt.
     func resetInterruptedSends() {
         let stuck = events(matching: [.sending])
         guard !stuck.isEmpty else { return }
@@ -133,25 +138,59 @@ final class EventStore {
     }
 
     private func remove(_ event: Event) {
+        onRemove?(event.id)
         if let filename = event.blobFilename { BlobStore.shared.delete(filename) }
         context.delete(event)
     }
 
     // MARK: Edits and deletions after capture
 
+    /// Whether the event's trip was deleted on another device. Such events
+    /// stay on this phone and are not sent.
+    func belongsToDeletedTrip(_ event: Event) -> Bool {
+        trips.isDeleted(event.tripId)
+    }
+
+    /// Whether a change to the event goes to the server as well: the server
+    /// may have the event, and its trip still exists there.
+    private func serverMayHave(_ event: Event) -> Bool {
+        event.mayHaveReachedServer && !belongsToDeletedTrip(event)
+    }
+
     /// Change an event's text, and the trip's name when the event is its
     /// `trip_start`. Returns the `event_edit` queued for the server, or nil when
-    /// nothing changed or the server cannot have the event yet.
+    /// nothing changed, the server cannot have the event yet or its trip was
+    /// deleted.
     @discardableResult
     func edit(_ event: Event, text: String) -> Event? {
-        let newText = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard event.type.canEditText, newText != event.text ?? "" else { return nil }
-        if event.type == .tripStart {
-            guard !newText.isEmpty else { return nil }
-            if let tripId = event.tripId { trips.renameTrip(tripId, to: newText) }
+        // The place stays as it is, so no privacy zone applies.
+        revise(event, .between(event, text: text, createdAt: event.createdAt, place: event.place),
+               zones: ZoneFilter(zones: []))
+    }
+
+    /// Change an event's text, time or place, and the trip's name when the
+    /// event is its `trip_start`. An event the server may have gets one
+    /// `event_edit` with the changed fields; one never sent changes on the
+    /// phone only and goes out with its new values, and one of a trip deleted
+    /// on another device changes on the phone only. Returns the queued edit,
+    /// or nil when nothing was queued. Empty changes, a field the type does
+    /// not allow, an empty trip name, a time outside the trip and a place
+    /// where `zones` would drop a capture's coordinates change nothing
+    /// (`EventChanges.isAllowed`).
+    @discardableResult
+    func revise(_ event: Event, _ changes: EventChanges, zones: ZoneFilter) -> Event? {
+        let trip = event.tripId.flatMap(trips.trip(withId:))
+        let timeRange = EventTimeEdit.allowedRange(trip: trip, now: Date())
+        guard !changes.isEmpty, changes.isAllowed(for: event, timeRange: timeRange, zones: zones) else { return nil }
+        if event.type == .tripStart, let name = changes.text, let tripId = event.tripId {
+            trips.renameTrip(tripId, to: name)
         }
-        let revision = event.mayHaveReachedServer ? queueRevision(.eventEdit, of: event, text: newText) : nil
-        event.applyText(newText)
+        let revision = serverMayHave(event)
+            ? queueRevision(.eventEdit, of: event, text: changes.text, changing: changes.revisionMetadata)
+            : nil
+        if let text = changes.text { event.applyText(text) }
+        if let createdAt = changes.createdAt { event.createdAt = createdAt }
+        if let place = changes.place { event.applyPlace(place) }
         save()
         return revision
     }
@@ -163,16 +202,18 @@ final class EventStore {
     func deleteEverywhere(_ events: [Event]) -> [Event] {
         var queued: [Event] = []
         for event in events where event.type.canDelete {
-            if event.mayHaveReachedServer { queued.append(queueRevision(.eventDelete, of: event, text: nil)) }
+            if serverMayHave(event) { queued.append(queueRevision(.eventDelete, of: event, text: nil)) }
             remove(event)
         }
         save()
         return queued
     }
 
-    private func queueRevision(_ type: EventType, of target: Event, text: String?) -> Event {
+    /// `changing` holds the `meta` entries of an edit besides `targetEventId`.
+    private func queueRevision(_ type: EventType, of target: Event, text: String?,
+                               changing fields: [String: JSONValue] = [:]) -> Event {
         let revision = insert(type: type, createdAt: Date(), text: text,
-                              metadata: ["targetEventId": .string(target.id.uuidString.lowercased())],
+                              metadata: fields.merging(["targetEventId": .string(target.wireID)]) { _, id in id },
                               trip: .fixed(target.tripId))
         let taken = target.createdAt.formatted(date: .abbreviated, time: .shortened)
         revision.revisionSummary = "\(target.type.label) from \(taken)"
@@ -190,5 +231,27 @@ final class EventStore {
         })
         for event in (try? context.fetch(delivered)) ?? [] { remove(event) }
         save()
+    }
+
+    /// The event of the same trip, or among untripped events, that is
+    /// nearest in time to `event` and has coordinates of its own. The place
+    /// picker starts there for an event without a place. Looks at up to 200
+    /// events on each side.
+    func nearestLocatedEvent(to event: Event) -> Event? {
+        let tripId = event.tripId
+        let id = event.id
+        let at = event.createdAt
+        var before = FetchDescriptor<Event>(
+            predicate: #Predicate { $0.tripId == tripId && $0.id != id && $0.createdAt <= at },
+            sortBy: [SortDescriptor(\.createdAt, order: .reverse)])
+        var after = FetchDescriptor<Event>(
+            predicate: #Predicate { $0.tripId == tripId && $0.id != id && $0.createdAt > at },
+            sortBy: [SortDescriptor(\.createdAt)])
+        before.fetchLimit = 200
+        after.fetchLimit = 200
+        let candidates = [before, after].compactMap { descriptor in
+            ((try? context.fetch(descriptor)) ?? []).first { $0.coordinate != nil }
+        }
+        return candidates.min { abs($0.createdAt.timeIntervalSince(at)) < abs($1.createdAt.timeIntervalSince(at)) }
     }
 }

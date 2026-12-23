@@ -77,6 +77,10 @@ live-smoke:
 replay *ARGS:
     npx tsx tools/src/replay.ts "$@"
 
+# Follow one event (or produce request, or trip) through the ledger and the logs of every stage
+trace *ARGS:
+    npx tsx tools/src/trace.ts "$@"
+
 # Final-pass publish of a trip to the web bucket (--atlas: rebuild the homepage atlas)
 publish *ARGS:
     npx tsx tools/src/publish.ts "$@"
@@ -100,6 +104,10 @@ import-photos *ARGS:
 # Cost Explorer report by stack + unit-economics KPIs (PRD §16.6)
 cost-report:
     tools/bin/cost-report.sh
+
+# Render docs/diagrams/src/*.mmd to docs/diagrams/*.svg, or only the diagrams named (--out <folder> writes elsewhere)
+diagrams *ARGS:
+    npx tsx tools/src/diagrams.ts "$@"
 
 # Build, install, launch on the connected iPhone
 flash CONFIG="Release":

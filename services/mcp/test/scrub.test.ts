@@ -384,6 +384,14 @@ describe('containsHiddenTripRef / dropHiddenTripRows (takedown overlay)', () => 
     expect(dropHiddenTripRows(rows, HIDDEN)).toEqual([{ x: 'other' }])
   })
 
+  it('counts a key made of a hidden tripId, `#` and more, such as a Day key', () => {
+    // `MATCH (d:Day) RETURN d.key AS key, d.tz AS tz` carries the id inside the key
+    expect(containsHiddenTripRef({ key: 'test-hidden-1#2026-07-10', tz: -240 }, HIDDEN)).toBe(true)
+    expect(containsHiddenTripRef('test-visible#2026-07-10', HIDDEN)).toBe(false)
+    expect(containsHiddenTripRef('#test-hidden-1', HIDDEN)).toBe(false)
+    expect(containsHiddenTripRef('test-hidden-12', HIDDEN)).toBe(false)
+  })
+
   it('leaves non-string primitives and clear rows alone', () => {
     expect(containsHiddenTripRef(42, HIDDEN)).toBe(false)
     expect(containsHiddenTripRef(null, HIDDEN)).toBe(false)
@@ -453,6 +461,28 @@ describe('collectHiddenTripValues (harvest of the hidden subgraph)', () => {
     expect(values.numbers.has(-74)).toBe(true)
     expect(values.numbers.has(30)).toBe(false) // durationMin collides with counts
     expect(values.numbers.has(-240)).toBe(false)
+  })
+
+  it('harvests a live status, which marks the trip in progress', () => {
+    const values = collectHiddenTripValues([{ trip: { tripId: 'test-held-1', status: 'live' } }])
+    expect(values.strings.has('live')).toBe(true)
+  })
+
+  it('harvests a covered day’s key and date, and leaves its offset out', () => {
+    const values = collectHiddenTripValues([
+      { days: [{ key: 'test-hidden-1#2026-07-10', date: '2026-07-10', tz: -240 }] },
+    ])
+    expect(values.strings.has('test-hidden-1#2026-07-10')).toBe(true)
+    expect(values.strings.has('2026-07-10')).toBe(true)
+    expect(values.numbers.has(-240)).toBe(false)
+  })
+
+  it('harvests the exact end of a hidden stay, an instant like t', () => {
+    const values = collectHiddenTripValues([
+      { stay: { eventId: 'e-h2', t: 1783080000000, endT: 1783081812000, durationMin: 30 } },
+    ])
+    expect(values.numbers.has(1783081812000)).toBe(true)
+    expect(values.numbers.has(30)).toBe(false)
   })
 
   it('a top-level string without a key context is included (errs private)', () => {

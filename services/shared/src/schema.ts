@@ -31,6 +31,8 @@ export const CANONICAL_TYPES = [
   // archived like any event, so a replay applies them again (revisions.ts).
   'event_edit',
   'event_delete',
+  // Removes a whole trip from the graph, the pages and MCP (tripTombstones.ts).
+  'trip_delete',
 ] as const
 export type CanonicalType = (typeof CANONICAL_TYPES)[number]
 
@@ -70,6 +72,12 @@ export const SEQ_RE = /^[0-9A-HJKMNP-TV-Z]{26}$/
 
 const targetEventIdSchema = z.uuid()
 
+/** The place an `event_edit` gives its target, in degrees. */
+export const placeSchema = z.strictObject({
+  lat: z.number().min(-90).max(90),
+  lon: z.number().min(-180).max(180),
+})
+
 /**
  * The canonical envelope (PRD §3.2). `seq` and `receivedAt` are assigned by
  * the produce λ at receipt; everything else is client-authored. Device
@@ -88,6 +96,19 @@ export const envelopeSchema = z.object({
   seq: z.string().regex(SEQ_RE).optional(),
   receivedAt: isoDateTime.optional(),
 }).superRefine((env, ctx) => {
+  if (env.type === 'trip_delete') {
+    // It names its trip and carries nothing else: no device context, no file.
+    if (env.tripId === null) {
+      ctx.addIssue({ code: 'custom', path: ['tripId'], message: 'trip_delete needs tripId, the trip it deletes' })
+    }
+    if (env.text !== null) {
+      ctx.addIssue({ code: 'custom', path: ['text'], message: 'trip_delete carries no text' })
+    }
+    if (Object.keys(env.meta).length > 0) {
+      ctx.addIssue({ code: 'custom', path: ['meta'], message: 'trip_delete carries an empty meta' })
+    }
+    return
+  }
   if (env.type !== 'event_edit' && env.type !== 'event_delete') return
   if (!targetEventIdSchema.safeParse(env.meta.targetEventId).success) {
     ctx.addIssue({
@@ -96,8 +117,30 @@ export const envelopeSchema = z.object({
       message: `${env.type} needs meta.targetEventId, the UUID of the event it changes`,
     })
   }
-  if (env.type === 'event_edit' && env.text === null) {
-    ctx.addIssue({ code: 'custom', path: ['text'], message: 'event_edit needs text' })
+  if (env.type !== 'event_edit') return
+  // text: null leaves the text; meta.newCreatedAt and meta.place move the target
+  const hasTime = 'newCreatedAt' in env.meta
+  const hasPlace = 'place' in env.meta
+  if (hasTime && !isoDateTime.safeParse(env.meta.newCreatedAt).success) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['meta', 'newCreatedAt'],
+      message: 'meta.newCreatedAt must be an ISO-8601 instant',
+    })
+  }
+  if (hasPlace && env.meta.place !== null && !placeSchema.safeParse(env.meta.place).success) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['meta', 'place'],
+      message: 'meta.place must be {lat, lon} in degrees, or null',
+    })
+  }
+  if (env.text === null && !hasTime && !hasPlace) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['text'],
+      message: 'event_edit needs text, meta.newCreatedAt or meta.place',
+    })
   }
 })
 export type Envelope = z.infer<typeof envelopeSchema>

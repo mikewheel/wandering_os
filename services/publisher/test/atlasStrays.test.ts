@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import type { Envelope, GraphClient } from '@wos/shared'
+import {
+  createLogger,
+  createMemoryRevisionStore,
+  type Envelope,
+  type GraphClient,
+  type WithheldReason,
+} from '@wos/shared'
 import { atlasSchema, type PublishedAsset } from '../src/schema.js'
 import {
   createArchiveStraySource,
@@ -111,6 +117,55 @@ describe('stray sources (untripped events, PUBLISHED_EVENT_TYPES only)', () => {
     expect((queries[0]!.params as { types: string[] }).types).not.toContain('llm_exchange')
   })
 
+  it('both sources name the question a stray reply answers, so a delete of the question takes it along', async () => {
+    const reply = { id: eid(9), type: 'bot_reply', createdAt: at(90), text: 'On the pier.', lat: null, lon: null, s3Key: null }
+    let cypher = ''
+    const graph: GraphClient = {
+      read: async (query) => {
+        cypher = query
+        return [{ ...reply, replyTo: eid(8) }]
+      },
+      transaction: async () => {
+        throw new Error('read-only')
+      },
+      close: async () => {},
+    }
+    const [fromGraph] = await createGraphStraySource(graph).loadStrays()
+    expect(cypher).toContain('REPLIES_TO')
+    expect(fromGraph).toMatchObject({ id: eid(9), replyTo: eid(8) })
+
+    const [fromArchive] = strayEventsFromEnvelopes([
+      makeEnvelope({ eventId: eid(9), type: 'bot_reply', tripId: null, text: 'On the pier.', createdAt: at(90), meta: { replyTo: eid(8) } }),
+    ])
+    expect(fromArchive).toMatchObject({ id: eid(9), replyTo: eid(8) })
+  })
+
+  it('both sources keep untripped videos now that video is a published type', async () => {
+    const rows = strayEventsFromEnvelopes([
+      makeEnvelope({
+        eventId: eid(7), type: 'video', tripId: null, text: 'Ferry leaving', createdAt: at(60),
+        meta: { s3Key: 'assets/ferry.mp4', lat: 37.7955, lon: -122.3937 },
+      }),
+    ])
+    expect(rows).toEqual([
+      { id: eid(7), type: 'video', t: at(60), text: 'Ferry leaving', lat: 37.7955, lon: -122.3937, s3Key: 'assets/ferry.mp4' },
+    ])
+
+    let params: unknown
+    const graph: GraphClient = {
+      read: async (_cypher, p) => {
+        params = p
+        return []
+      },
+      transaction: async () => {
+        throw new Error('read-only')
+      },
+      close: async () => {},
+    }
+    await createGraphStraySource(graph).loadStrays()
+    expect((params as { types: string[] }).types).toContain('video')
+  })
+
   it('falls back to the archive when the graph fails', async () => {
     const broken = { loadStrays: async (): Promise<never> => { throw new Error('graph down') } }
     const rows = await createFallbackStraySource(
@@ -134,6 +189,18 @@ describe('stray sources (untripped events, PUBLISHED_EVENT_TYPES only)', () => {
         strayNote(1),
         makeEnvelope({ eventId: eid(2), type: 'note', tripId: 'test-a' }),
         makeEnvelope({ eventId: eid(3), type: 'note', tripId: 'test-a' }),
+      ]),
+    )
+    expect(await archive.listTripIds()).toEqual(['test-a'])
+  })
+
+  it('the archive lister leaves out a trip with a trip_delete', async () => {
+    const archive = createArchiveTripLister(
+      memoryReader([
+        makeEnvelope({ eventId: eid(2), type: 'note', tripId: 'test-a' }),
+        makeEnvelope({ eventId: eid(3), type: 'note', tripId: 'test-gone' }),
+        makeEnvelope({ eventId: eid(4), type: 'trip_delete', tripId: 'test-gone' }),
+        makeEnvelope({ eventId: eid(5), type: 'note', tripId: 'test-gone' }),
       ]),
     )
     expect(await archive.listTripIds()).toEqual(['test-a'])
@@ -216,6 +283,138 @@ describe('publishAtlasStrays (PRD §9.7)', () => {
     const atlas = atlasSchema.parse(ports.writer.files.get(ATLAS_KEY))
     expect(atlas.strays[0]!.asset).toBe(`assets/${eid(7)}.jpg`)
     expect(atlas.strays[0]!.thumb).toBe(`assets/${eid(7)}.thumb.jpg`)
+  })
+
+  it('publishes stray voice notes under atlas/assets/ with their file', async () => {
+    const calls: string[][] = []
+    const ports = strayPorts(
+      [
+        makeEnvelope({
+          eventId: eid(7), type: 'audio', tripId: null, text: 'Sound of rain', createdAt: at(60),
+          meta: { s3Key: 'assets/rain.m4a', transcript: 'rain on the tent' },
+        }),
+        makeEnvelope({ eventId: eid(8), type: 'audio', tripId: null, createdAt: at(120), meta: { s3Key: 'assets/bad.m4a' } }),
+      ],
+      {
+        assets: {
+          publishPhoto: async () => null,
+          async publishMedia(dir, eventId, s3Key, kind) {
+            calls.push([dir, eventId, s3Key, kind])
+            if (eventId !== eid(7)) return null // a file that cannot be cleaned
+            return { media: { kind: 'audio', src: `assets/${eventId}.m4a`, durationSec: 3.1 }, poster: null }
+          },
+        },
+      },
+    )
+    await publishAtlasStrays(ports)
+    expect(calls).toEqual([
+      [ATLAS_ASSET_DIR, eid(7), 'assets/rain.m4a', 'audio'],
+      [ATLAS_ASSET_DIR, eid(8), 'assets/bad.m4a', 'audio'],
+    ])
+    const atlas = atlasSchema.parse(ports.writer.files.get(ATLAS_KEY))
+    expect(atlas.strays[0]).toMatchObject({
+      text: 'Sound of rain',
+      asset: null,
+      thumb: null,
+      media: { kind: 'audio', src: `assets/${eid(7)}.m4a`, durationSec: 3.1 },
+    })
+    expect(atlas.strays[1]).not.toHaveProperty('media')
+  })
+
+  it('publishes stray videos under atlas/assets/ with their file and poster', async () => {
+    const calls: string[][] = []
+    const lines: Record<string, unknown>[] = []
+    const video = (n: number, text: string, s3Key?: string) =>
+      makeEnvelope({
+        eventId: eid(n), type: 'video', tripId: null, text, createdAt: at(n * 60),
+        meta: s3Key ? { s3Key } : {},
+      })
+    const ports = strayPorts(
+      [
+        video(7, 'Ferry leaving', 'assets/ferry.mp4'),
+        video(8, 'No cover art', 'assets/fog.mp4'),
+        video(9, 'Refused by the cleaner', 'assets/hevc.mov'),
+        video(10, 'No file'),
+      ],
+      {
+        log: createLogger('publisher', (line) => lines.push(JSON.parse(line) as Record<string, unknown>)),
+        assets: {
+          publishPhoto: async () => null,
+          async publishMedia(dir, eventId, s3Key, kind) {
+            calls.push([dir, eventId, s3Key, kind])
+            if (eventId === eid(9)) return null
+            return {
+              media: { kind: 'video', src: `assets/${eventId}.mp4`, durationSec: 42.5, w: 1280, h: 720 },
+              poster:
+                eventId === eid(7)
+                  ? { src: `assets/${eventId}.jpg`, thumb: `assets/${eventId}.thumb.jpg`, w: 1280, h: 720 }
+                  : null,
+            }
+          },
+        },
+      },
+    )
+    await publishAtlasStrays(ports)
+
+    expect(calls).toEqual([
+      [ATLAS_ASSET_DIR, eid(7), 'assets/ferry.mp4', 'video'],
+      [ATLAS_ASSET_DIR, eid(8), 'assets/fog.mp4', 'video'],
+      [ATLAS_ASSET_DIR, eid(9), 'assets/hevc.mov', 'video'],
+    ])
+    const media = (id: string) => ({ kind: 'video', src: `assets/${id}.mp4`, durationSec: 42.5, w: 1280, h: 720 })
+    const atlas = atlasSchema.parse(ports.writer.files.get(ATLAS_KEY))
+    expect(atlas.strays.map(({ eventId, text, asset, thumb, media }) => ({ eventId, text, asset, thumb, media }))).toEqual([
+      { eventId: eid(7), text: 'Ferry leaving', asset: `assets/${eid(7)}.jpg`, thumb: `assets/${eid(7)}.thumb.jpg`, media: media(eid(7)) },
+      { eventId: eid(8), text: 'No cover art', asset: null, thumb: null, media: media(eid(8)) },
+      { eventId: eid(9), text: 'Refused by the cleaner', asset: null, thumb: null, media: undefined },
+      { eventId: eid(10), text: 'No file', asset: null, thumb: null, media: undefined },
+    ])
+    // the store logs why it refused a file; a video without one is logged here
+    expect(lines).toEqual([
+      expect.objectContaining({
+        level: 'warn',
+        msg: 'media publish failed — event publishes without its file',
+        pageDir: ATLAS_ASSET_DIR,
+        eventId: eid(10),
+        kind: 'video',
+        err: 'the event has no file',
+      }),
+      expect.objectContaining({ msg: 'atlas strays regenerated' }),
+    ])
+  })
+
+  it('cleans each stray voice note once, however often the strays are rebuilt', async () => {
+    const revisions = createMemoryRevisionStore()
+    const calls: string[] = []
+    const ports = strayPorts(
+      [
+        strayNote(1),
+        makeEnvelope({ eventId: eid(7), type: 'audio', tripId: null, createdAt: at(120), meta: { s3Key: 'assets/rain.m4a' } }),
+      ],
+      {
+        loadRevisions: (tripId) => revisions.list(tripId),
+        assets: {
+          publishPhoto: async () => null,
+          async publishMedia(_dir, eventId) {
+            calls.push(eventId)
+            // an edit lands while the file is cleaned, so the strays are built again
+            await revisions.record(
+              makeEnvelope({
+                eventId: eid(801), type: 'event_edit', tripId: null, text: 'edited', createdAt: at(1000),
+                meta: { targetEventId: eid(1) },
+              }),
+            )
+            return { media: { kind: 'audio', src: `assets/${eventId}.m4a`, durationSec: 3.1 }, poster: null }
+          },
+        },
+      },
+    )
+    await publishAtlasStrays(ports)
+
+    expect(calls).toEqual([eid(7)])
+    const atlas = atlasSchema.parse(ports.writer.files.get(ATLAS_KEY))
+    expect(atlas.strays.map((stray) => stray.text)).toEqual(['edited', null])
+    expect(atlas.strays[1]!.media).toEqual({ kind: 'audio', src: `assets/${eid(7)}.m4a`, durationSec: 3.1 })
   })
 
   it('truncates stray text to the excerpt budget', async () => {
@@ -321,14 +520,18 @@ describe('publishAtlasStrays creating atlas/data.json fresh seeds the trips half
 // ---------------------------------------------------------------------------
 
 describe('rebuildAtlas (CLI backfill)', () => {
-  const world = () => {
+  const withheld: Record<string, WithheldReason> = { 'test-hidden': 'hidden', 'test-held': 'held' }
+  const world = (more: Envelope[] = []) => {
     const envelopes = [
       makeEnvelope({ eventId: eid(10), type: 'trip_start', tripId: 'test-a', text: 'A · Jul 2026', createdAt: at(0) }),
       makeEnvelope({ eventId: eid(11), type: 'location_stream', tripId: 'test-a', createdAt: at(30), meta: { lat: 37.7833, lon: -122.4021 } }),
       makeEnvelope({ eventId: eid(12), type: 'note', tripId: 'test-a', text: 'inside', createdAt: at(40) }),
       makeEnvelope({ eventId: eid(13), type: 'trip_start', tripId: 'test-hidden', text: 'H · Jul 2026', createdAt: at(100) }),
       makeEnvelope({ eventId: eid(14), type: 'location_stream', tripId: 'test-empty', createdAt: at(50), meta: { lat: 1, lon: 2 } }),
+      makeEnvelope({ eventId: eid(15), type: 'trip_start', tripId: 'test-held', text: 'L · Jul 2026', createdAt: at(200), meta: { publishWhileLive: false } }),
+      makeEnvelope({ eventId: eid(16), type: 'note', tripId: 'test-held', text: 'held', createdAt: at(210) }),
       strayNote(1),
+      ...more,
     ]
     const reader = memoryReader(envelopes)
     const writer = memoryWebWriter()
@@ -346,12 +549,12 @@ describe('rebuildAtlas (CLI backfill)', () => {
         loadZones: async () => [],
         assets: { publishPhoto: async () => null },
         writer,
-        isTripHidden: async (tripId: string) => tripId === 'test-hidden',
+        withheldReason: async (tripId: string) => withheld[tripId] ?? null,
       },
     }
   }
 
-  it('rebuilds every visible trip + all strays; hidden and empty trips are skipped', async () => {
+  it('rebuilds every visible trip + all strays; hidden, held and empty trips are skipped', async () => {
     const { ports, writer } = world()
     const result = await rebuildAtlas(ports)
     expect(result).toEqual({ trips: 1, strays: 1 })
@@ -360,9 +563,23 @@ describe('rebuildAtlas (CLI backfill)', () => {
     expect(atlas.strays.map((s) => s.eventId)).toEqual([eid(1)])
   })
 
+  it('skips a deleted trip, with its tombstone in the ledger or without', async () => {
+    const tripDelete = makeEnvelope({ eventId: eid(17), type: 'trip_delete', tripId: 'test-a', createdAt: at(60) })
+    for (const tombstone of [true, false]) {
+      const { ports, writer } = world([tripDelete])
+      if (tombstone) {
+        ports.withheldReason = async (tripId: string) =>
+          tripId === 'test-a' ? 'deleted' : (withheld[tripId] ?? null)
+      }
+      const result = await rebuildAtlas(ports)
+      expect(result).toEqual({ trips: 0, strays: 1 })
+      expect(atlasSchema.parse(writer.files.get(ATLAS_KEY)).trips).toEqual([])
+    }
+  })
+
   it('a failing visibility read fails the rebuild — never silently all-visible', async () => {
     const { ports } = world()
-    ports.isTripHidden = async () => {
+    ports.withheldReason = async () => {
       throw new Error('ledger read throttled')
     }
     await expect(rebuildAtlas(ports)).rejects.toThrow('ledger read throttled')

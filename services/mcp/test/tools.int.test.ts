@@ -5,12 +5,13 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import { randomUUID } from 'node:crypto'
-import type { Envelope, PrivacyZone } from '@wos/shared'
+import { hashToken, type Envelope, type PrivacyZone, type WithheldReason } from '@wos/shared'
 import { GRAPH_SCHEMA_MD } from '../src/schema-resource.js'
 import { writeEnvelope } from '@wos/graph-writer/src/writer.js'
 import { dockerUp, eid, makeEnvelope, startHarness, type Harness } from '@wos/graph-writer/test/harness.js'
-import { createMcpHandler } from '../src/handler.js'
-import { createWosMcpServer } from '../src/server.js'
+import { createMcpHandler, createRoleServerFactory } from '../src/handler.js'
+import { hiddenTripsFor, type WithheldTripSource } from '../src/hiddenTrips.js'
+import { createWosMcpServer, type WosMcpDeps, type WosRole } from '../src/server.js'
 import { containsZoneCoord } from '../src/scrub.js'
 
 /**
@@ -21,6 +22,8 @@ import { containsZoneCoord } from '../src/scrub.js'
  */
 
 const TRIP = `test-mcp-${randomUUID()}`
+/** A ledger scan that shows TRIP, and no other trip, to friends and anonymous callers. */
+const showsTrip: WithheldTripSource = { load: async () => new Map([[TRIP, null]]) }
 
 const ZONE: PrivacyZone = {
   id: 'z-home',
@@ -83,6 +86,9 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('MCP tools against a se
   let harness: Harness
   let client: Client
   let server: McpServer
+  /** query_graph answers the owner token only. */
+  let ownerClient: Client
+  let ownerServer: McpServer
   const presigned: string[] = []
 
   beforeAll(async () => {
@@ -95,7 +101,7 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('MCP tools against a se
     server = createWosMcpServer({
       graph: harness.graph,
       zones: { load: async () => [ZONE] },
-      hiddenTrips: { load: async () => new Set<string>() },
+      hiddenTrips: hiddenTripsFor(undefined, showsTrip),
       presign: async (s3Key) => {
         presigned.push(s3Key)
         return `https://assets.test/${s3Key}?X-Amz-Signature=stub&X-Amz-Expires=900`
@@ -105,11 +111,25 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('MCP tools against a se
     await server.connect(serverTransport)
     client = new Client({ name: 'int-test', version: '0.0.0' })
     await client.connect(clientTransport)
+
+    ownerServer = createWosMcpServer({
+      graph: harness.graph,
+      zones: { load: async () => [ZONE] },
+      hiddenTrips: { load: async () => new Set<string>() },
+      presign: async (s3Key) => `https://assets.test/${s3Key}`,
+      role: 'owner',
+    })
+    const [ownerClientTransport, ownerServerTransport] = InMemoryTransport.createLinkedPair()
+    await ownerServer.connect(ownerServerTransport)
+    ownerClient = new Client({ name: 'int-test-owner', version: '0.0.0' })
+    await ownerClient.connect(ownerClientTransport)
   })
 
   afterAll(async () => {
     await client?.close()
     await server?.close()
+    await ownerClient?.close()
+    await ownerServer?.close()
     if (harness) {
       await harness.graph.transaction(async (run) => {
         await run(
@@ -125,16 +145,65 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('MCP tools against a se
     }
   })
 
-  const call = async (name: string, args: Record<string, unknown> = {}): Promise<unknown> => {
-    const result = (await client.callTool({ name, arguments: args })) as CallToolResult
+  const call = async (
+    name: string,
+    args: Record<string, unknown> = {},
+    via: Client = client,
+  ): Promise<unknown> => {
+    const result = (await via.callTool({ name, arguments: args })) as CallToolResult
     expect(result.isError, `${name} returned an error: ${JSON.stringify(result.content)}`).toBeFalsy()
     const first = result.content?.[0]
     if (first?.type !== 'text') throw new Error(`${name} returned no text content`)
     return JSON.parse(first.text)
   }
 
-  const callRaw = async (name: string, args: Record<string, unknown>): Promise<CallToolResult> =>
-    (await client.callTool({ name, arguments: args })) as CallToolResult
+  const callRaw = async (
+    name: string,
+    args: Record<string, unknown>,
+    via: Client = client,
+  ): Promise<CallToolResult> => (await via.callTool({ name, arguments: args })) as CallToolResult
+
+  /** A client of the server for one tier over the seeded graph, with the ledger scan the test gives. */
+  const connectAs = async (
+    role: WosRole,
+    ledger: WithheldTripSource,
+    graph: WosMcpDeps['graph'] = harness.graph,
+  ) => {
+    const tierServer = createWosMcpServer({
+      graph,
+      zones: { load: async () => [ZONE] },
+      hiddenTrips: hiddenTripsFor(role, ledger),
+      presign: async (s3Key) => `https://assets.test/${s3Key}`,
+      role,
+    })
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
+    await tierServer.connect(serverTransport)
+    const tierClient = new Client({ name: `int-test-${role}`, version: '0.0.0' })
+    await tierClient.connect(clientTransport)
+    return {
+      client: tierClient,
+      close: async () => {
+        await tierClient.close()
+        await tierServer.close()
+      },
+    }
+  }
+
+  const deleteTrip = (tripId: string) =>
+    harness.graph.transaction(async (run) => {
+      await run(
+        `MATCH (t:Trip {tripId:$tripId}) OPTIONAL MATCH (t)-[:INCLUDES]->(e:Event)
+         DETACH DELETE t, e`,
+        { tripId },
+      )
+      await run(`MATCH (d:Day) WHERE d.key STARTS WITH $prefix DETACH DELETE d`, { prefix: `${tripId}#` })
+    })
+
+  type Stats = { nodes: { label: string; count: number }[]; edges: { type: string; count: number }[] }
+  const readStats = async (via: Client): Promise<Stats> => {
+    const { contents } = await via.readResource({ uri: 'graph://stats' })
+    return JSON.parse((contents[0] as { text: string }).text) as Stats
+  }
 
   it('list_trips reports the live trip with counts and km', async () => {
     const { trips } = (await call('list_trips')) as { trips: Record<string, unknown>[] }
@@ -228,6 +297,63 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('MCP tools against a se
     expect(page2.events[0]).toMatchObject({ lat: null, lon: null })
   })
 
+  it('get_timeline shows a moved event at its new time and place, and no place inside a zone', async () => {
+    const trip = `test-mcp-moved-${randomUUID()}`
+    const outside = { lat: 40.751, lon: -73.991 }
+    const events = [
+      makeEnvelope({ eventId: eid(9130), type: 'trip_start', tripId: trip, createdAt: at(0), text: 'Moved' }),
+      makeEnvelope({ eventId: eid(9131), type: 'location', tripId: trip, createdAt: at(60), meta: { lat: 40.75, lon: -73.99 } }),
+      makeEnvelope({ eventId: eid(9132), type: 'note', tripId: trip, createdAt: at(90), text: 'captured outside', meta: { lat: 40.76, lon: -73.98 } }),
+      makeEnvelope({ eventId: eid(9133), type: 'photo', tripId: trip, createdAt: at(100), text: 'no place yet' }),
+      makeEnvelope({ eventId: eid(9134), type: 'location', tripId: trip, createdAt: at(300), meta: { lat: 40.752, lon: -73.992 } }),
+    ]
+    const edit = (n: number, target: number, meta: Envelope['meta']) =>
+      makeEnvelope({
+        eventId: eid(n), type: 'event_edit', tripId: trip, createdAt: at(400), text: null,
+        meta: { targetEventId: eid(target), ...meta },
+      })
+    const ports = harness.makePorts()
+    const friend = await connectAs('friend', { load: async () => new Map([[trip, null]]) })
+    try {
+      // the photo's edit arrives before the photo, the note's after the note
+      const arrivals = [edit(9136, 9133, { place: outside }), ...events, edit(9135, 9132, { newCreatedAt: at(200), place: INSIDE })]
+      for (const envelope of arrivals) expect(await writeEnvelope(envelope, ports)).toBe('graphed')
+      const { events: timeline } = (await call('get_timeline', { tripId: trip }, friend.client)) as {
+        events: Record<string, unknown>[]
+      }
+      expect(timeline.map(({ eventId, createdAt, lat, lon }) => [eventId, createdAt, lat, lon])).toEqual([
+        [eid(9130), at(0), 40.75, -73.99],
+        [eid(9131), at(60), 40.75, -73.99],
+        [eid(9133), at(100), outside.lat, outside.lon],
+        [eid(9132), at(200), null, null],
+        [eid(9134), at(300), 40.752, -73.992],
+      ])
+      expect(containsZoneCoord(timeline, [ZONE])).toBe(false)
+      const rows = await call(
+        'query_graph',
+        {
+          cypher: `MATCH (:Trip {tripId:'${trip}'})-[:INCLUDES]->(e:Geo) RETURN e.eventId AS eventId, e.lat AS lat, e.lon AS lon`,
+        },
+        ownerClient,
+      ) as { rows: { eventId: string; lat: number | null }[] }
+      // the note moved into the zone is there, without its coordinates
+      expect(rows.rows.find((row) => row.eventId === eid(9132))).toMatchObject({ lat: null })
+      expect(containsZoneCoord(rows, [ZONE])).toBe(false)
+    } finally {
+      await friend.close()
+      await harness.graph.transaction(async (run) => {
+        await run(
+          `MATCH (t:Trip {tripId:$tripId}) OPTIONAL MATCH (t)-[:INCLUDES]->(e:Event)
+           DETACH DELETE t, e`,
+          { tripId: trip },
+        )
+        await run(`MATCH (d:Day) WHERE d.key STARTS WITH $prefix DETACH DELETE d`, {
+          prefix: `${trip}#`,
+        })
+      })
+    }
+  })
+
   it('get_stays returns dwells with duration and nearby event counts', async () => {
     const { stays } = (await call('get_stays', { tripId: TRIP })) as {
       stays: Record<string, unknown>[]
@@ -236,6 +362,45 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('MCP tools against a se
     expect(stays[0]).toMatchObject({ eventId: E.stay, durationMin: 45, startedAt: at(200) })
     // window [t0+200 s, t0+200 s+45 min] contains loc3 (240 s) and noteOutside (250 s)
     expect(stays[0]!.nearbyEvents).toBe(2)
+  })
+
+  it('get_stays counts events up to the exact end of a stay, which its rounded duration passes', async () => {
+    // 10 min 40 s rounds to 11 min; the second note falls between the two ends.
+    const trip = `test-mcp-stay-end-${randomUUID()}`
+    const events = [
+      makeEnvelope({ eventId: eid(9120), type: 'trip_start', tripId: trip, createdAt: at(0), text: 'Stay end' }),
+      makeEnvelope({ eventId: eid(9121), type: 'location', tripId: trip, createdAt: at(60), meta: { lat: 40.75, lon: -73.99 } }),
+      makeEnvelope({ eventId: eid(9122), type: 'note', tripId: trip, createdAt: at(700), text: 'at the exact end' }),
+      makeEnvelope({ eventId: eid(9123), type: 'note', tripId: trip, createdAt: at(710), text: 'after the exact end' }),
+      makeEnvelope({
+        eventId: eid(9124),
+        type: 'stay',
+        tripId: trip,
+        createdAt: at(60),
+        meta: { lat: 40.75, lon: -73.99, start: at(60), end: at(700), durationMin: 11 },
+      }),
+    ]
+    const ports = harness.makePorts()
+    const friend = await connectAs('friend', { load: async () => new Map([[trip, null]]) })
+    try {
+      for (const envelope of events) expect(await writeEnvelope(envelope, ports)).toBe('graphed')
+      const { stays } = (await call('get_stays', { tripId: trip }, friend.client)) as {
+        stays: Record<string, unknown>[]
+      }
+      expect(stays).toEqual([expect.objectContaining({ eventId: eid(9124), durationMin: 11, nearbyEvents: 2 })])
+    } finally {
+      await friend.close()
+      await harness.graph.transaction(async (run) => {
+        await run(
+          `MATCH (t:Trip {tripId:$tripId}) OPTIONAL MATCH (t)-[:INCLUDES]->(e:Event)
+           DETACH DELETE t, e`,
+          { tripId: trip },
+        )
+        await run(`MATCH (d:Day) WHERE d.key STARTS WITH $prefix DETACH DELETE d`, {
+          prefix: `${trip}#`,
+        })
+      })
+    }
   })
 
   it('get_event returns the full node plus a 15-min presigned attachment URL', async () => {
@@ -326,15 +491,60 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('MCP tools against a se
       expect(result.nearbyEvents.map((e) => e.eventId)).not.toContain(smokeId)
       // query_graph: a projection with no label column still withholds it,
       // while the real notes around it still come back.
-      const texts = (await call('query_graph', {
-        cypher: 'MATCH (e:Note) RETURN e.eventId AS id, e.text AS text',
-      })) as { rows: { id: string; text: string }[] }
+      const texts = (await call(
+        'query_graph',
+        { cypher: 'MATCH (e:Note) RETURN e.eventId AS id, e.text AS text' },
+        ownerClient,
+      )) as { rows: { id: string; text: string }[] }
       expect(texts.rows.length).toBeGreaterThan(0)
       expect(texts.rows.map((r) => r.id)).not.toContain(smokeId)
       expect(texts.rows.map((r) => r.text)).not.toContain('wos smoke test — safe to delete')
     } finally {
       await harness.graph.transaction(async (run) => {
         await run(`MATCH (e:Event {eventId:$id}) DETACH DELETE e`, { id: smokeId })
+      })
+    }
+  })
+
+  it('once a question to @bot is deleted, no tool returns its reply, also one stored before the question', async () => {
+    // An untripped reply and its question have different Kafka keys, so a
+    // replay can store the reply first, without its REPLIES_TO edge.
+    const later = (sec: number) => at(30 * 86_400 + sec)
+    const question = makeEnvelope({ eventId: eid(9180), type: 'note', tripId: null, createdAt: later(0), text: '@bot where am I?' })
+    const reply = makeEnvelope({
+      eventId: eid(9181),
+      type: 'bot_reply',
+      tripId: null,
+      createdAt: later(30),
+      text: 'On the pier.',
+      meta: { replyTo: question.eventId },
+    })
+    const deletion = makeEnvelope({
+      eventId: eid(9182),
+      type: 'event_delete',
+      tripId: null,
+      createdAt: later(60),
+      meta: { targetEventId: question.eventId },
+    })
+    const nearby = async (): Promise<unknown[]> => {
+      const result = (await call('where_at', { iso_time: later(30) })) as { nearbyEvents: { eventId: string }[] }
+      return result.nearbyEvents.map((event) => event.eventId)
+    }
+    const ports = harness.makePorts()
+    try {
+      for (const env of [reply, question]) expect(await writeEnvelope(env, ports)).toBe('graphed')
+      expect(await nearby()).toEqual(expect.arrayContaining([question.eventId, reply.eventId]))
+      expect(await writeEnvelope(deletion, ports)).toBe('graphed')
+      const left = await nearby()
+      expect(left).not.toContain(question.eventId)
+      expect(left).not.toContain(reply.eventId)
+      const detail = await callRaw('get_event', { eventId: reply.eventId })
+      expect(detail.isError).toBe(true)
+    } finally {
+      await harness.graph.transaction(async (run) => {
+        await run(`MATCH (e:Event) WHERE e.eventId IN $ids DETACH DELETE e`, {
+          ids: [question.eventId, reply.eventId],
+        })
       })
     }
   })
@@ -352,7 +562,7 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('MCP tools against a se
   })
 
   it('query_graph rejects writes with a friendly error (enforcement #1)', async () => {
-    const result = await callRaw('query_graph', { cypher: "CREATE (n:Evil {x: 1}) RETURN n" })
+    const result = await callRaw('query_graph', { cypher: "CREATE (n:Evil {x: 1}) RETURN n" }, ownerClient)
     expect(result.isError).toBe(true)
     const text = (result.content?.[0] as { text: string }).text
     expect(text).toMatch(/read-only/i)
@@ -371,10 +581,14 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('MCP tools against a se
   })
 
   it('query_graph runs reads, injects LIMIT, and scrubs zone rows', async () => {
-    const result = (await call('query_graph', {
-      cypher: `MATCH (t:Trip {tripId:$tripId})-[:INCLUDES]->(g:Geo) WITH g ORDER BY g.t RETURN g.lat AS lat, g.lon AS lon`,
-      params: { tripId: TRIP },
-    })) as { rows: { lat: number | null; lon: number | null }[]; rowCount: number }
+    const result = (await call(
+      'query_graph',
+      {
+        cypher: `MATCH (t:Trip {tripId:$tripId})-[:INCLUDES]->(g:Geo) WITH g ORDER BY g.t RETURN g.lat AS lat, g.lon AS lon`,
+        params: { tripId: TRIP },
+      },
+      ownerClient,
+    )) as { rows: { lat: number | null; lon: number | null }[]; rowCount: number }
     // S5: all 5 Geo rows return; the in-zone one is a coordinate-less husk
     expect(result.rows).toHaveLength(5)
     expect(result.rows.filter((row) => row.lat === null && row.lon === null)).toHaveLength(1)
@@ -384,12 +598,310 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('MCP tools against a se
   })
 
   it('query_graph scrubs whole-node rows too', async () => {
-    const result = (await call('query_graph', {
-      cypher: `MATCH (t:Trip {tripId:$tripId})-[:INCLUDES]->(g:Geo) RETURN g`,
-      params: { tripId: TRIP },
-    })) as { rows: unknown[] }
+    const result = (await call(
+      'query_graph',
+      { cypher: `MATCH (t:Trip {tripId:$tripId})-[:INCLUDES]->(g:Geo) RETURN g`, params: { tripId: TRIP } },
+      ownerClient,
+    )) as { rows: unknown[] }
     expect(result.rows).toHaveLength(5) // S5: the in-zone node survives, coords nulled
     expect(containsZoneCoord(result.rows, [ZONE])).toBe(false)
+  })
+
+  it('query_graph keeps a hidden trip’s day keys, live status and name from the owner', async () => {
+    // A hidden trip on dates no other seeded trip covers, and a finished
+    // visible trip, both through the real writer. A hidden trip is withheld
+    // from the owner too, and the owner's server runs the real harvest of
+    // the hidden subgraph against the graph.
+    const hiddenTrip = `test-mcp-hidden-${randomUUID()}`
+    const doneTrip = `test-mcp-done-${randomUUID()}`
+    const after = (start: string, sec: number): string =>
+      new Date(Date.parse(start) + sec * 1000).toISOString()
+    const hiddenAt = (sec: number): string => after('2026-08-20T17:00:00.000Z', sec)
+    const doneAt = (sec: number): string => after('2026-05-01T17:00:00.000Z', sec)
+    const events = [
+      makeEnvelope({
+        eventId: eid(9200),
+        type: 'trip_start',
+        tripId: hiddenTrip,
+        createdAt: hiddenAt(0),
+        tzOffsetMin: -480,
+        text: 'Hidden MCP trip',
+      }),
+      makeEnvelope({
+        eventId: eid(9201),
+        type: 'location',
+        tripId: hiddenTrip,
+        createdAt: hiddenAt(60),
+        tzOffsetMin: -480,
+        meta: { lat: 34.05, lon: -118.24 },
+      }),
+      makeEnvelope({
+        eventId: eid(9202),
+        type: 'trip_start',
+        tripId: doneTrip,
+        createdAt: doneAt(0),
+        text: 'Finished MCP trip',
+      }),
+      makeEnvelope({ eventId: eid(9203), type: 'trip_end', tripId: doneTrip, createdAt: doneAt(3600) }),
+    ]
+    const ports = harness.makePorts()
+    for (const envelope of events) expect(await writeEnvelope(envelope, ports)).toBe('graphed')
+    const owner = createWosMcpServer({
+      graph: harness.graph,
+      zones: { load: async () => [ZONE] },
+      hiddenTrips: hiddenTripsFor('owner', { load: async () => new Map([[hiddenTrip, 'hidden' as const]]) }),
+      presign: async (s3Key) => `https://assets.test/${s3Key}`,
+      role: 'owner',
+    })
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
+    await owner.connect(serverTransport)
+    const hiddenOwnerClient = new Client({ name: 'int-test-hidden-owner', version: '0.0.0' })
+    await hiddenOwnerClient.connect(clientTransport)
+    const rows = async (cypher: string): Promise<Record<string, unknown>[]> => {
+      const result = (await hiddenOwnerClient.callTool({
+        name: 'query_graph',
+        arguments: { cypher },
+      })) as CallToolResult
+      expect(result.isError, JSON.stringify(result.content)).toBeFalsy()
+      const text = (result.content[0] as { text: string }).text
+      return (JSON.parse(text) as { rows: Record<string, unknown>[] }).rows
+    }
+    try {
+      const days = await rows('MATCH (d:Day) RETURN d.key AS key, d.tz AS tz')
+      const keys = days.map((row) => String(row.key))
+      expect(keys).toContain(`${doneTrip}#2026-05-01`)
+      expect(keys.filter((key) => key.startsWith(`${hiddenTrip}#`))).toEqual([])
+
+      // TRIP is live too, so its row drops with the hidden trip's
+      const statuses = await rows('MATCH (t:Trip) RETURN t.status AS status, t.tz AS tz')
+      expect(statuses.map((row) => row.status)).toContain('archived')
+      expect(statuses.map((row) => row.status)).not.toContain('live')
+
+      const names = (await rows('MATCH (t:Trip) RETURN t.name AS name')).map((row) => row.name)
+      expect(names).toContain('Finished MCP trip')
+      expect(names).not.toContain('Hidden MCP trip')
+    } finally {
+      await hiddenOwnerClient.close()
+      await owner.close()
+      await harness.graph.transaction(async (run) => {
+        for (const tripId of [hiddenTrip, doneTrip]) {
+          await run(
+            `MATCH (t:Trip {tripId:$tripId}) OPTIONAL MATCH (t)-[:INCLUDES]->(e:Event)
+             DETACH DELETE t, e`,
+            { tripId },
+          )
+          await run(`MATCH (d:Day) WHERE d.key STARTS WITH $prefix DETACH DELETE d`, { prefix: `${tripId}#` })
+        }
+      })
+    }
+  })
+
+  it('a trip the ledger scan does not know reaches the owner and no other tier', async () => {
+    // A trip in the graph whose STATE row is not in the cached scan, as in the
+    // minute after its trip_start. where_at's filter runs in its own query.
+    const newTrip = `test-mcp-new-${randomUUID()}`
+    const newAt = (sec: number): string =>
+      new Date(Date.parse('2026-09-10T17:00:00.000Z') + sec * 1000).toISOString()
+    const fix = eid(9211)
+    const events = [
+      makeEnvelope({ eventId: eid(9210), type: 'trip_start', tripId: newTrip, createdAt: newAt(0), text: 'New MCP trip' }),
+      makeEnvelope({ eventId: fix, type: 'location', tripId: newTrip, createdAt: newAt(60), meta: { lat: 47.6, lon: -122.33 } }),
+    ]
+    const ports = harness.makePorts()
+    for (const envelope of events) expect(await writeEnvelope(envelope, ports)).toBe('graphed')
+    const ledger = { load: async () => new Map([[TRIP, null]]) } // knows TRIP only
+    const friend = await connectAs('friend', ledger)
+    const owner = await connectAs('owner', ledger)
+    try {
+      const tripIds = async (via: Client) =>
+        ((await call('list_trips', {}, via)) as { trips: { tripId: string }[] }).trips.map((t) => t.tripId)
+      expect(await tripIds(friend.client)).toEqual([TRIP])
+      expect(await tripIds(owner.client)).toContain(newTrip)
+
+      type WhereAt = { nearestFix: { eventId: string } | null; nearbyEvents: { eventId: string }[] }
+      const asFriend = (await call('where_at', { iso_time: newAt(60) }, friend.client)) as WhereAt
+      expect(asFriend.nearestFix?.eventId).not.toBe(fix)
+      expect(asFriend.nearbyEvents.map((e) => e.eventId)).not.toContain(fix)
+      const asOwner = (await call('where_at', { iso_time: newAt(60) }, owner.client)) as WhereAt
+      expect(asOwner.nearestFix?.eventId).toBe(fix)
+
+      expect((await callRaw('get_trip', { tripId: newTrip }, friend.client)).isError).toBe(true)
+      expect((await callRaw('get_trip', { tripId: newTrip }, owner.client)).isError).toBeFalsy()
+    } finally {
+      await friend.close()
+      await owner.close()
+      await deleteTrip(newTrip)
+    }
+  })
+
+  it('a friend server built without the list of trips friends may see withholds every trip', async () => {
+    // where_at and graph://stats filter trips in their own queries, here with
+    // an empty list. The owner's answers show what the friend's leave out.
+    const friendServer = createWosMcpServer({
+      graph: harness.graph,
+      zones: { load: async () => [ZONE] },
+      hiddenTrips: { load: async () => new Set<string>() },
+      presign: async (s3Key) => `https://assets.test/${s3Key}`,
+      role: 'friend',
+    })
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
+    await friendServer.connect(serverTransport)
+    const friend = new Client({ name: 'int-test-friend-without-list', version: '0.0.0' })
+    await friend.connect(clientTransport)
+    const seeded = new Set<string>(Object.values(E))
+    type WhereAt = { nearestFix: { eventId: string } | null; nearbyEvents: { eventId: string }[] }
+    try {
+      expect(((await call('list_trips', {}, friend)) as { trips: unknown[] }).trips).toEqual([])
+
+      const asOwner = (await call('where_at', { iso_time: at(120) }, ownerClient)) as WhereAt
+      expect(seeded.has(asOwner.nearestFix?.eventId ?? '')).toBe(true)
+      const asFriend = (await call('where_at', { iso_time: at(120) }, friend)) as WhereAt
+      expect(seeded.has(asFriend.nearestFix?.eventId ?? '')).toBe(false)
+      expect(asFriend.nearbyEvents.filter((event) => seeded.has(event.eventId))).toEqual([])
+
+      const ownerStats = await readStats(ownerClient)
+      expect(ownerStats.nodes.map((row) => row.label)).toContain('Trip')
+      expect(ownerStats.edges.map((row) => row.type)).toContain('INCLUDES')
+      const friendStats = await readStats(friend)
+      expect(friendStats.nodes.map((row) => row.label)).not.toContain('Trip')
+      expect(friendStats.edges.map((row) => row.type)).not.toContain('INCLUDES')
+    } finally {
+      await friend.close()
+      await friendServer.close()
+    }
+  })
+
+  it.each([
+    { trip: 'a held trip', reason: 'held' as const, base: 9220 },
+    { trip: 'a held trip the ledger scan has no row for yet', reason: undefined, base: 9230 },
+  ])('graph://stats leaves out $trip for the friend tier, and the owner counts it', async ({ reason, base }) => {
+    // The friend's counts equal the whole graph's from before the held trip
+    // existed. A stray event, which belongs to no trip, counts throughout.
+    // With no reason, the ledger scan has no STATE row for the trip, as in
+    // the minute after its trip_start.
+    const countOf = (rows: { label: string; count: number }[], label: string): number =>
+      rows.find((row) => row.label === label)?.count ?? 0
+    const heldTrip = `test-mcp-held-${randomUUID()}`
+    const heldAt = (sec: number): string =>
+      new Date(Date.parse('2026-10-01T17:00:00.000Z') + sec * 1000).toISOString()
+    const stray = eid(base)
+    const ports = harness.makePorts()
+    const strayNote = makeEnvelope({
+      eventId: stray,
+      type: 'note',
+      tripId: null,
+      createdAt: heldAt(-60),
+      text: 'stray note',
+    })
+    expect(await writeEnvelope(strayNote, ports)).toBe('graphed')
+    const before = await readStats(ownerClient)
+    // every trip in the graph so far is one friends may see
+    const known = await harness.graph.read('MATCH (t:Trip) RETURN t.tripId AS tripId')
+    const ledger = {
+      load: async () =>
+        new Map<string, WithheldReason | null>([
+          ...known.map((row) => [row.tripId as string, null] as const),
+          ...(reason ? [[heldTrip, reason] as const] : []),
+        ]),
+    }
+    const events = [
+      makeEnvelope({
+        eventId: eid(base + 1),
+        type: 'trip_start',
+        tripId: heldTrip,
+        createdAt: heldAt(0),
+        text: 'Held MCP trip',
+        meta: { publishWhileLive: false },
+      }),
+      makeEnvelope({
+        eventId: eid(base + 2),
+        type: 'location',
+        tripId: heldTrip,
+        createdAt: heldAt(60),
+        meta: { lat: 45.5, lon: -122.68 },
+      }),
+      makeEnvelope({ eventId: eid(base + 3), type: 'note', tripId: heldTrip, createdAt: heldAt(90), text: 'held note' }),
+    ]
+    for (const envelope of events) expect(await writeEnvelope(envelope, ports)).toBe('graphed')
+    const friend = await connectAs('friend', ledger)
+    const owner = await connectAs('owner', ledger)
+    try {
+      expect(countOf(before.nodes, 'Event')).toBeGreaterThan(0)
+      expect(await readStats(friend.client)).toEqual(before)
+      const asOwner = await readStats(owner.client)
+      expect(countOf(asOwner.nodes, 'Trip')).toBe(countOf(before.nodes, 'Trip') + 1)
+      expect(countOf(asOwner.nodes, 'Event')).toBe(countOf(before.nodes, 'Event') + 3)
+    } finally {
+      await friend.close()
+      await owner.close()
+      await deleteTrip(heldTrip)
+      await harness.graph.transaction(async (run) => {
+        await run(`MATCH (e:Event {eventId:$id}) DETACH DELETE e`, { id: stray })
+      })
+    }
+  })
+
+  it('a friend’s graph://stats holds still while a node of a held trip is deleted during the read', async () => {
+    // The owner deletes a held note while a friend's counts are read: the
+    // graph below deletes it as soon as the first count query answers.
+    const heldTrip = `test-mcp-held-${randomUUID()}`
+    const heldAt = (sec: number): string =>
+      new Date(Date.parse('2026-11-01T17:00:00.000Z') + sec * 1000).toISOString()
+    const note = eid(9243)
+    const known = await harness.graph.read('MATCH (t:Trip) RETURN t.tripId AS tripId')
+    const ledger = {
+      load: async () =>
+        new Map<string, WithheldReason | null>([
+          ...known.map((row) => [row.tripId as string, null] as const),
+          [heldTrip, 'held'],
+        ]),
+    }
+    const ports = harness.makePorts()
+    const events = [
+      makeEnvelope({
+        eventId: eid(9241),
+        type: 'trip_start',
+        tripId: heldTrip,
+        createdAt: heldAt(0),
+        text: 'Held MCP trip',
+        meta: { publishWhileLive: false },
+      }),
+      makeEnvelope({
+        eventId: eid(9242),
+        type: 'location',
+        tripId: heldTrip,
+        createdAt: heldAt(60),
+        meta: { lat: 45.5, lon: -122.68 },
+      }),
+      makeEnvelope({ eventId: note, type: 'note', tripId: heldTrip, createdAt: heldAt(90), text: 'held note' }),
+    ]
+    for (const envelope of events) expect(await writeEnvelope(envelope, ports)).toBe('graphed')
+    let deleteNote: (() => Promise<void>) | undefined
+    const graph: WosMcpDeps['graph'] = {
+      read: async (cypher, params) => {
+        const rows = await harness.graph.read(cypher, params)
+        const remove = cypher.includes('labels(') ? deleteNote : undefined
+        if (remove) {
+          deleteNote = undefined
+          await remove()
+        }
+        return rows
+      },
+    }
+    const friend = await connectAs('friend', ledger, graph)
+    try {
+      const steady = await readStats(friend.client)
+      deleteNote = async () => {
+        await harness.graph.transaction(async (run) => {
+          await run(`MATCH (e:Event {eventId:$id}) DETACH DELETE e`, { id: note })
+        })
+      }
+      expect(await readStats(friend.client)).toEqual(steady)
+      expect(deleteNote, 'the note was deleted during the read').toBeUndefined()
+    } finally {
+      await friend.close()
+      await deleteTrip(heldTrip)
+    }
   })
 
   it('resources: graph://schema and graph://stats', async () => {
@@ -397,6 +909,8 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('MCP tools against a se
     const schemaText = (schema.contents[0] as { text: string }).text
     expect(schemaText).toContain('ORDER BY e.t, e.seq')
     expect(schemaText).toContain('TRACK')
+    expect(schemaText).toContain('endT')
+    expect(schemaText).toContain('tzOffsetMin')
 
     const stats = await client.readResource({ uri: 'graph://stats' })
     const parsed = JSON.parse((stats.contents[0] as { text: string }).text) as {
@@ -426,7 +940,7 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('MCP tools against a se
   })
 
   it('ACCEPTANCE §7.4: no output ever contains battery, idfv, or a zone-interior coordinate', async () => {
-    const sweeps: [string, Record<string, unknown>][] = [
+    const sweeps: [string, Record<string, unknown>, Client?][] = [
       ['list_trips', {}],
       ['get_trip', { tripId: TRIP }],
       ['get_route', { tripId: TRIP }],
@@ -435,11 +949,11 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('MCP tools against a se
       ['get_event', { eventId: E.photo }],
       ['get_event', { eventId: E.noteOutside }],
       ['where_at', { iso_time: at(120) }],
-      ['query_graph', { cypher: 'MATCH (e:Event) RETURN e' }],
-      ['query_graph', { cypher: 'MATCH (g:Geo) RETURN g.lat AS lat, g.lon AS lon, g.eventId AS eventId' }],
+      ['query_graph', { cypher: 'MATCH (e:Event) RETURN e' }, ownerClient],
+      ['query_graph', { cypher: 'MATCH (g:Geo) RETURN g.lat AS lat, g.lon AS lon, g.eventId AS eventId' }, ownerClient],
     ]
-    for (const [name, args] of sweeps) {
-      const result = await callRaw(name, args)
+    for (const [name, args, via] of sweeps) {
+      const result = await callRaw(name, args, via)
       const text = JSON.stringify(result.content)
       expect(text, `${name} leaked device metadata`).not.toMatch(/battery|idfv/i)
       const first = result.content?.[0]
@@ -452,24 +966,24 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('MCP tools against a se
     }
   })
 
-  it('public tier end-to-end: an anonymous query_graph call over the λ handler is scrubbed', async () => {
-    // The full wire path a stranger takes once WOS_MCP_PUBLIC is on: no
-    // token, POST /mcp through the Function URL adapter, query_graph against
-    // the real graph — and the zone-interior row still does not exist.
+  it('over the λ handler, query_graph answers the owner token, scrubbed, and no anonymous caller', async () => {
+    // The full wire path with WOS_MCP_PUBLIC on: POST /mcp through the
+    // Function URL adapter, query_graph against the real graph. A stranger
+    // gets the SDK's unknown-tool error; the owner gets rows in which the
+    // zone-interior position still does not exist.
+    const ownerToken = 'test-owner-token'
     const handler = createMcpHandler({
-      loadTokens: async () => [],
-      createServer: (role) =>
-        createWosMcpServer({
-          graph: harness.graph,
-          zones: { load: async () => [ZONE] },
-          hiddenTrips: { load: async () => new Set<string>() },
-          presign: async (s3Key) => `https://assets.test/${s3Key}`,
-          role,
-        }),
+      loadTokens: async () => [{ hash: hashToken(ownerToken), role: 'owner' }],
+      createServer: createRoleServerFactory({
+        graph: harness.graph,
+        zones: { load: async () => [ZONE] },
+        withheldTrips: showsTrip,
+        presign: async (s3Key) => `https://assets.test/${s3Key}`,
+      }),
       publicAccess: true,
       log: { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} },
     })
-    const event = {
+    const request = (headers: Record<string, string>) => ({
       version: '2.0',
       routeKey: '$default',
       rawPath: '/mcp',
@@ -478,6 +992,7 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('MCP tools against a se
         host: 'travel.michaelwheeler.ai',
         'content-type': 'application/json',
         accept: 'application/json, text/event-stream',
+        ...headers,
       },
       requestContext: {
         accountId: 'anonymous',
@@ -511,16 +1026,22 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('MCP tools against a se
         },
       }),
       isBase64Encoded: false,
-    } as APIGatewayProxyEventV2
-    const response = await handler(event)
-    expect(response.statusCode).toBe(200)
-    const rpc = JSON.parse(response.body ?? 'null') as {
-      result: { isError?: boolean; content: { type: string; text: string }[] }
-    }
+    }) as APIGatewayProxyEventV2
+    type Rpc = { result: { isError?: boolean; content: { type: string; text: string }[] } }
+
+    const anonymous = await handler(request({}))
+    expect(anonymous.statusCode).toBe(200)
+    const refused = JSON.parse(anonymous.body ?? 'null') as Rpc
+    expect(refused.result.isError).toBe(true)
+    expect(refused.result.content[0]!.text).toContain('Tool query_graph not found')
+
+    const owner = await handler(request({ authorization: `Bearer ${ownerToken}` }))
+    expect(owner.statusCode).toBe(200)
+    const rpc = JSON.parse(owner.body ?? 'null') as Rpc
     expect(rpc.result.isError).toBeFalsy()
     const parsed = JSON.parse(rpc.result.content[0]!.text) as { rowCount: number; rows: unknown[] }
     // S5: 5 Geo rows, the zone-interior one a coordinate-less husk — the
-    // real position still never leaves, even for an anonymous caller
+    // real position never leaves
     expect(parsed.rows).toHaveLength(5)
     expect(containsZoneCoord(parsed.rows, [ZONE])).toBe(false)
   })

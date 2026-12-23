@@ -3,9 +3,11 @@ import {
   createLogger,
   createMemoryRevisionStore,
   newSeq,
+  withheldReason,
   type Envelope,
   type PrivacyZone,
   type RevisionStore,
+  type TripVisibilityState,
 } from '@wos/shared'
 import {
   buildSnapshotFromEnvelopes,
@@ -63,6 +65,9 @@ export function esmEvent(
   return { records }
 }
 
+/** The fields of a `TRIP#<id>/STATE` row that the live path reads. */
+export type FakeTripState = TripVisibilityState & { startedAt?: string }
+
 export interface FakeWorld {
   deps: LivePublisherDeps
   /** what the graph "contains" — the fake source snapshots this on every load */
@@ -70,6 +75,13 @@ export interface FakeWorld {
   zones: PrivacyZone[]
   /** ledger visibility overlay — tripIds in here read as 'hidden' */
   hidden: Set<string>
+  /**
+   * The ledger's `TRIP#<id>/STATE` rows, written before the event reaches
+   * Kafka. The shared rule reads them for the hold. With `states` given, a
+   * trip counts as started only once its row has `startedAt`; without it,
+   * the handler has no `tripStarted` dependency.
+   */
+  states: Map<string, FakeTripState>
   writer: PublishPorts['writer'] & {
     puts: { key: string; body: unknown; cacheControl: string }[]
     deletes: string[]
@@ -99,12 +111,14 @@ export function fakeWorld(options: {
   store?: Envelope[]
   zones?: PrivacyZone[]
   hidden?: string[]
+  states?: Record<string, FakeTripState>
   debounceSec?: number
   startMs?: number
 } = {}): FakeWorld {
   const store = options.store ?? []
   const zones = options.zones ?? []
   const hidden = new Set(options.hidden ?? [])
+  const states = new Map(Object.entries(options.states ?? {}))
   const clock = {
     now: options.startMs ?? Date.parse('2026-07-02T16:00:00.000Z'),
     advanceSec(sec: number) {
@@ -180,9 +194,22 @@ export function fakeWorld(options: {
       async publishPhoto(_tripId, eventId): Promise<PublishedAsset> {
         return { src: `assets/${eventId}.jpg`, thumb: `assets/${eventId}.thumb.jpg`, w: 1600, h: 1067 }
       },
+      // writes the files it reports, so a test can see a delete remove them
+      async publishMedia(pageDir, eventId, _s3Key, kind) {
+        if (kind === 'audio') {
+          files.set(`${pageDir}/assets/${eventId}.m4a`, 'audio')
+          return { media: { kind, src: `assets/${eventId}.m4a`, durationSec: 3.1 }, poster: null }
+        }
+        const poster = { src: `assets/${eventId}.jpg`, thumb: `assets/${eventId}.thumb.jpg`, w: 1280, h: 720 }
+        files.set(`${pageDir}/${poster.src}`, 'jpeg')
+        files.set(`${pageDir}/${poster.thumb}`, 'jpeg')
+        files.set(`${pageDir}/assets/${eventId}.mp4`, 'video')
+        return { media: { kind, src: `assets/${eventId}.mp4`, durationSec: 42.5, w: 1280, h: 720 }, poster }
+      },
     },
     writer,
-    isTripHidden: async (tripId) => hidden.has(tripId),
+    withheldReason: async (tripId) =>
+      hidden.has(tripId) ? 'hidden' : withheldReason(states.get(tripId)),
     loadRevisions: (tripId) => revisions.list(tripId),
   }
   const invalidations: FakeWorld['invalidations'] = []
@@ -206,12 +233,16 @@ export function fakeWorld(options: {
     debounceSec: options.debounceSec ?? 45,
     now: () => new Date(clock.now),
     log: createLogger('live-publisher', (line) => logs.push(JSON.parse(line))),
+    ...(options.states
+      ? { tripStarted: async (tripId: string) => states.get(tripId)?.startedAt !== undefined }
+      : {}),
   }
   return {
     deps,
     store,
     zones,
     hidden,
+    states,
     writer,
     markers,
     clock,

@@ -1,5 +1,11 @@
 import { describe, expect, it, vi } from 'vitest'
-import { createMemoryRevisionStore, type Envelope, type KafkaRecord } from '@wos/shared'
+import {
+  createLogger,
+  createMemoryRevisionStore,
+  type Envelope,
+  type GraphClient,
+  type KafkaRecord,
+} from '@wos/shared'
 import { createGraphWriterHandler } from '../src/handler.js'
 import type { WriterPorts } from '../src/writer.js'
 import { createMemoryWriterLedger } from '../src/ledger.js'
@@ -103,6 +109,61 @@ describe('graph-writer handler (derived-topic contract, PRD §11.1)', () => {
   })
 })
 
+describe('the hold from publish while live (PRD §9.3)', () => {
+  const tripStart = (eventId: string, meta: Envelope['meta']): Envelope => ({
+    ...note(1),
+    eventId,
+    type: 'trip_start',
+    tripId: 'test-held',
+    text: 'Coast',
+    meta,
+  })
+  const tripEnd: Envelope = {
+    ...note(2),
+    eventId: '0197d2a6-0000-4000-8000-000000000203',
+    type: 'trip_end',
+    tripId: 'test-held',
+    text: null,
+  }
+
+  it('stores the hold in STATE before trip_start is forwarded, as a replay needs', async () => {
+    const { ports } = makePorts()
+    const atForward: unknown[] = []
+    const forward = async () => {
+      atForward.push(await ports.ledger.getTripState('test-held'))
+    }
+    const held = tripStart('0197d2a6-0000-4000-8000-000000000201', { publishWhileLive: false })
+    await createGraphWriterHandler({ ports, forward })(
+      kafkaEvent([JSON.stringify(held)], 'wos.events.v1'),
+    )
+    expect(atForward).toEqual([
+      expect.objectContaining({ startedAt: held.createdAt, publishWhileLive: false }),
+    ])
+  })
+
+  it('keeps the flag through trip_end, which adds endedAt', async () => {
+    const { ports } = makePorts()
+    const held = tripStart('0197d2a6-0000-4000-8000-000000000201', { publishWhileLive: false })
+    await createGraphWriterHandler({ ports, forward: async () => {} })(
+      kafkaEvent([JSON.stringify(held), JSON.stringify(tripEnd)], 'wos.events.v1'),
+    )
+    expect(await ports.ledger.getTripState('test-held')).toMatchObject({
+      publishWhileLive: false,
+      endedAt: tripEnd.createdAt,
+      status: 'archived',
+    })
+  })
+
+  it.each<Envelope['meta']>([{}, { publishWhileLive: true }])('stores no flag for a trip_start with meta %o', async (meta) => {
+    const { ports } = makePorts()
+    const start = tripStart('0197d2a6-0000-4000-8000-000000000202', meta)
+    await createGraphWriterHandler({ ports, forward: async () => {} })(
+      kafkaEvent([JSON.stringify(start)], 'wos.events.v1'),
+    )
+    expect(await ports.ledger.getTripState('test-held')).not.toHaveProperty('publishWhileLive')
+  })
+})
+
 describe('graph-writer forwards stored records to wos.graphed.v1', () => {
   it('forwards every record of the batch, in order, after writing them all', async () => {
     const { ports, runs } = makePorts()
@@ -155,6 +216,25 @@ describe('graph-writer forwards stored records to wos.graphed.v1', () => {
     ).rejects.toThrow(/schema|invalid|expected/i)
   })
 
+  it('forwards a stay it dropped behind a deleted fix', async () => {
+    // The live-publisher reads every forwarded record, so it applies the same rule to stays.
+    const { ports, runs } = makePorts()
+    const fixId = '0197d2a6-0000-4000-8000-000000000778'
+    await ports.revisions.record({
+      ...note(1),
+      eventId: '0197d2a6-0000-4000-8000-000000000779',
+      type: 'event_delete',
+      text: null,
+      meta: { targetEventId: fixId },
+    })
+    await ports.revisions.recordDeletedFix(null, fixId, Date.parse(stay.createdAt) + 60_000)
+    const { batches, forward } = recordForwards(runs)
+    const value = JSON.stringify(stay)
+    await createGraphWriterHandler({ ports, forward })(kafkaEvent([value]))
+    expect(runs.some((cypher) => cypher.includes('MERGE (e:Event'))).toBe(false)
+    expect(batches.flatMap((b) => b.records.map((r) => r.value))).toEqual([value])
+  })
+
   it('forwards a redelivered record again without writing it twice', async () => {
     // A forward lost to a failed produce comes back as a duplicate on retry.
     const { ports, runs } = makePorts()
@@ -166,5 +246,302 @@ describe('graph-writer forwards stored records to wos.graphed.v1', () => {
     await handler(event)
     expect(runs.length).toBe(writes)
     expect(batches.map((b) => b.records.length)).toEqual([1, 1])
+  })
+})
+
+describe('a trip_delete goes to the live-publisher before the graph is touched', () => {
+  const TRIP = 'test-takedown'
+  const tripDelete: Envelope = {
+    ...note(1),
+    eventId: '0197d2a6-0000-4000-8000-000000000301',
+    type: 'trip_delete',
+    tripId: TRIP,
+    createdAt: '2026-06-04T09:00:00.000Z',
+    text: null,
+  }
+  const down = () => new Error('ServiceUnavailable: no routing servers available')
+  /** A graph that refuses every call, as AuraDB does while it is paused. */
+  const unreachable = (calls: string[]): GraphClient => ({
+    read: async () => {
+      calls.push('read')
+      throw down()
+    },
+    transaction: async () => {
+      calls.push('transaction')
+      throw down()
+    },
+    close: async () => {},
+  })
+
+  it('forwards it, its tombstone stored, before any record of the batch is written, then removes the trip', async () => {
+    const { ports, runs } = makePorts()
+    const forwards: { values: string[]; writes: number; deletedAt?: string }[] = []
+    const forward = async (records: KafkaRecord[]) => {
+      const state = await ports.ledger.getTripState(TRIP)
+      forwards.push({ values: records.map((r) => r.value), writes: runs.length, deletedAt: state?.deletedAt })
+    }
+    const values = [JSON.stringify(note(1)), JSON.stringify(tripDelete), JSON.stringify(note(2))]
+    await createGraphWriterHandler({ ports, forward })(kafkaEvent(values, 'wos.events.v1'))
+    expect(forwards).toEqual([
+      { values: [values[1]], writes: 0, deletedAt: tripDelete.createdAt },
+      // the rest once written, without the trip_delete a second time
+      { values: [values[0], values[2]], writes: runs.length, deletedAt: tripDelete.createdAt },
+    ])
+    expect(runs.some((cypher) => cypher.includes('MATCH (t:Trip {tripId:$tripId}) DETACH DELETE t'))).toBe(true)
+  })
+
+  it('duplicate delivery: every retry of a batch the graph refuses forwards it again', async () => {
+    const calls: string[] = []
+    const ledger = createMemoryWriterLedger()
+    const ports: WriterPorts = {
+      graph: unreachable(calls),
+      ledger,
+      revisions: createMemoryRevisionStore(),
+      produceBotJob: async () => {},
+    }
+    const forwarded: string[][] = []
+    const handler = createGraphWriterHandler({
+      ports,
+      forward: async (records) => {
+        forwarded.push(records.map((r) => r.value))
+      },
+    })
+    // the record before it fails first
+    const batch = kafkaEvent([JSON.stringify(note(1)), JSON.stringify(tripDelete)], 'wos.events.v1')
+    for (let delivery = 0; delivery < 3; delivery += 1) {
+      await expect(handler(batch)).rejects.toThrow('ServiceUnavailable')
+    }
+    expect(forwarded.filter((values) => values.length > 0)).toEqual(
+      Array(3).fill([JSON.stringify(tripDelete)]),
+    )
+    expect(calls.length).toBeGreaterThan(0)
+    expect(ledger.trips.get(TRIP)?.deletedAt).toBe(tripDelete.createdAt)
+    expect(ledger.graphed.has(tripDelete.eventId)).toBe(false)
+  })
+
+  it('duplicate delivery of a trip_delete already graphed forwards it and leaves a restored trip restored', async () => {
+    const ledger = createMemoryWriterLedger()
+    const { ports, runs } = makePorts()
+    const { batches, forward } = recordForwards(runs)
+    const handler = createGraphWriterHandler({ ports: { ...ports, ledger }, forward })
+    const batch = kafkaEvent([JSON.stringify(tripDelete)], 'wos.events.v1')
+    await handler(batch)
+    expect(ledger.graphed.has(tripDelete.eventId)).toBe(true)
+    // the owner restores the trip by hand (docs/UNPUBLISH_PLAN.md), then Kafka delivers the old record again
+    ledger.trips.set(TRIP, { tripId: TRIP })
+    await handler(batch)
+    expect(ledger.trips.get(TRIP)?.deletedAt).toBeUndefined()
+    expect(batches.map((b) => b.records.map((r) => r.value))).toEqual([
+      [JSON.stringify(tripDelete)],
+      [],
+      [JSON.stringify(tripDelete)],
+      [],
+    ])
+  })
+
+  it('forwards nothing while the tombstone cannot be stored, so the retry starts over', async () => {
+    const { ports, runs } = makePorts()
+    const { batches, forward } = recordForwards(runs)
+    const throttled: WriterPorts = {
+      ...ports,
+      ledger: {
+        ...ports.ledger,
+        recordTripDeleted: async () => {
+          throw new Error('throttled')
+        },
+      },
+    }
+    await expect(
+      createGraphWriterHandler({ ports: throttled, forward })(
+        kafkaEvent([JSON.stringify(tripDelete)], 'wos.events.v1'),
+      ),
+    ).rejects.toThrow('throttled')
+    expect(batches).toEqual([])
+    expect(runs).toEqual([])
+  })
+
+  it('passes over a record it cannot read, which the write then throws on', async () => {
+    const { ports, runs } = makePorts()
+    const { batches, forward } = recordForwards(runs)
+    await expect(
+      createGraphWriterHandler({ ports, forward })(
+        kafkaEvent(['not json', '{"schema":9}', JSON.stringify(tripDelete)], 'wos.events.v1'),
+      ),
+    ).rejects.toThrow()
+    expect(batches.map((b) => b.records.map((r) => r.value))).toEqual([[JSON.stringify(tripDelete)], []])
+  })
+
+  it('logs trip_delete forwarded with the record fields', async () => {
+    const { ports } = makePorts()
+    const lines: Record<string, unknown>[] = []
+    const log = createLogger('graph-writer', (line) => lines.push(JSON.parse(line) as Record<string, unknown>))
+    await createGraphWriterHandler({ ports, forward: async () => {}, log })(
+      kafkaEvent([JSON.stringify(tripDelete)], 'wos.events.v1'),
+    )
+    expect(lines.map((line) => line.msg)).toEqual(['batch', 'trip_delete forwarded', 'processed'])
+    expect(lines[1]).toMatchObject({
+      eventId: tripDelete.eventId,
+      type: 'trip_delete',
+      tripId: TRIP,
+      topic: 'wos.events.v1',
+      offset: 0,
+    })
+  })
+})
+
+describe('log lines and the request id (docs/OBSERVABILITY.md)', () => {
+  const REQUEST_ID = 'Ix2rChLRIAMEZIw='
+  type Line = Record<string, unknown>
+  const capture = (onLine?: () => void) => {
+    const lines: Line[] = []
+    const log = createLogger('graph-writer', (line) => {
+      onLine?.()
+      lines.push(JSON.parse(line) as Line)
+    })
+    return { lines, log }
+  }
+  const esmEvent = (
+    records: { value: string; headers?: Record<string, string>; timestamp?: number }[],
+    topic = 'wos.events.v1',
+  ) => ({
+    records: {
+      [`${topic}-3`]: records.map((r, i) => ({
+        topic,
+        partition: 3,
+        offset: 1339 + i,
+        timestamp: r.timestamp ?? 0,
+        timestampType: 'CREATE_TIME',
+        key: null,
+        value: Buffer.from(r.value).toString('base64'),
+        headers: Object.entries(r.headers ?? {}).map(([name, value]) => ({
+          [name]: [...Buffer.from(value)],
+        })),
+      })),
+    },
+  })
+  const ask: Envelope = { ...note(5), text: '@bot what was that bridge?' }
+  const botJobSpy = () =>
+    vi.fn(async (_envelope: Envelope, _headers?: Record<string, string>) => {})
+
+  it('names every record of the batch before it writes anything', async () => {
+    const { ports, runs } = makePorts()
+    const writesWhenLogged: number[] = []
+    const { lines, log } = capture(() => writesWhenLogged.push(runs.length))
+    await createGraphWriterHandler({ ports, forward: async () => {}, log })(
+      esmEvent([
+        { value: JSON.stringify(note(1)) },
+        { value: JSON.stringify({ schema: 'live_stats.v1', tripId: 't', kmSoFar: 1.2 }) },
+        { value: JSON.stringify(note(2)) },
+      ]),
+    )
+    expect(lines[0]).toMatchObject({
+      level: 'info',
+      component: 'graph-writer',
+      msg: 'batch',
+      count: 3,
+      eventIds: [note(1).eventId, note(2).eventId],
+      spans: ['wos.events.v1/3:1339-1341'],
+    })
+    expect(writesWhenLogged[0]).toBe(0)
+  })
+
+  it('logs processed per event with the record fields, the outcome and tookMs', async () => {
+    const { ports } = makePorts()
+    const { lines, log } = capture()
+    await createGraphWriterHandler({ ports, forward: async () => {}, log })(
+      esmEvent([
+        {
+          value: JSON.stringify(note(1)),
+          headers: { 'wos-request-id': REQUEST_ID },
+          timestamp: Date.now() - 2000,
+        },
+      ]),
+    )
+    const processed = lines.find((line) => line.msg === 'processed')
+    expect(processed).toMatchObject({
+      eventId: note(1).eventId,
+      type: 'note',
+      tripId: null,
+      topic: 'wos.events.v1',
+      partition: 3,
+      offset: 1339,
+      outcome: 'graphed',
+      requestId: REQUEST_ID,
+    })
+    expect(processed!.lagMs).toBeGreaterThanOrEqual(2000)
+    expect(processed!.tookMs).toBeGreaterThanOrEqual(0)
+  })
+
+  it('passes the request id of an @bot note on to its bot job', async () => {
+    const { ports } = makePorts()
+    const produceBotJob = botJobSpy()
+    await createGraphWriterHandler({ ports: { ...ports, produceBotJob }, forward: async () => {} })(
+      esmEvent([{ value: JSON.stringify(ask), headers: { 'wos-request-id': REQUEST_ID } }]),
+    )
+    expect(produceBotJob).toHaveBeenCalledTimes(1)
+    expect(produceBotJob.mock.calls[0]![0]).toMatchObject({ eventId: ask.eventId })
+    expect(produceBotJob.mock.calls[0]![1]).toEqual({ 'wos-request-id': REQUEST_ID })
+  })
+
+  it('sends a bot job without headers when its record has no request id', async () => {
+    const { ports } = makePorts()
+    const produceBotJob = botJobSpy()
+    await createGraphWriterHandler({ ports: { ...ports, produceBotJob }, forward: async () => {} })(
+      esmEvent([{ value: JSON.stringify(ask) }]),
+    )
+    expect(produceBotJob).toHaveBeenCalledTimes(1)
+    expect(produceBotJob.mock.calls[0]![1]).toBeUndefined()
+  })
+
+  it('a redelivered @bot note sends no second bot job and logs processed as a duplicate', async () => {
+    const { ports } = makePorts()
+    const produceBotJob = botJobSpy()
+    const { lines, log } = capture()
+    const handler = createGraphWriterHandler({
+      ports: { ...ports, produceBotJob },
+      forward: async () => {},
+      log,
+    })
+    const event = esmEvent([{ value: JSON.stringify(ask), headers: { 'wos-request-id': REQUEST_ID } }])
+    await handler(event)
+    await handler(event)
+    expect(produceBotJob).toHaveBeenCalledTimes(1)
+    expect(lines.filter((line) => line.msg === 'processed').map((line) => line.outcome)).toEqual([
+      'graphed',
+      'duplicate',
+    ])
+  })
+
+  it('logs record failed with the failing record before it rethrows', async () => {
+    const { ports } = makePorts()
+    const { lines, log } = capture()
+    const poison = JSON.stringify({ schema: 9, eventId: '0197d2a6-0000-4000-8000-000000000999' })
+    await expect(
+      createGraphWriterHandler({ ports, forward: async () => {}, log })(
+        esmEvent([{ value: JSON.stringify(note(1)) }, { value: poison }]),
+      ),
+    ).rejects.toThrow()
+    expect(lines.map((line) => line.msg)).toEqual(['batch', 'processed', 'record failed'])
+    expect(lines[2]).toMatchObject({
+      level: 'error',
+      eventId: '0197d2a6-0000-4000-8000-000000000999',
+      topic: 'wos.events.v1',
+      partition: 3,
+      offset: 1340,
+      err: expect.stringMatching(/^ZodError/),
+    })
+  })
+
+  it('writes and forwards as usual when the log sink throws', async () => {
+    const { ports, runs } = makePorts()
+    const { batches, forward } = recordForwards(runs)
+    const log = createLogger('graph-writer', () => {
+      throw new Error('EPIPE')
+    })
+    await createGraphWriterHandler({ ports, forward, log })(
+      esmEvent([{ value: JSON.stringify(note(1)) }]),
+    )
+    expect(runs.length).toBeGreaterThan(0)
+    expect(batches.flatMap((b) => b.records)).toHaveLength(1)
   })
 })

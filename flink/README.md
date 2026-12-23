@@ -25,10 +25,13 @@ Execution starts at `main` in [StreamIntelligenceJob.java](src/main/java/dev/wan
 
 Both operators leave out:
 
-- `event_edit` and `event_delete`, which describe other events
+- `event_edit` and `event_delete`, which describe other events, so stays and statistics keep the times and places the events were captured with
+- `trip_delete`, which describes the whole trip and is often sent days after it. Its capture time would move the trip's clocks (see [Order and lateness](#order-and-lateness)) past the events still waiting and release them at once, so that earlier minutes the phone uploads afterwards would be dropped as late.
 - events with neither a trip nor a device id, which Kafka delivers in a different order on every run
 
 Other events without a trip are grouped by device id. They can form stays and produce no stats.
+
+A deleted trip's events that arrive later still pass through both operators. The graph-writer ignores the stays the operators emit for the deleted trip, the live-publisher writes nothing for it, and the trip's operator state stays, as the state of every trip does.
 
 ## Output
 
@@ -56,6 +59,8 @@ Stays are ordinary events, and the [graph-writer](../services/graph-writer/READM
 ```
 
 `eventId` is a hash of the trip, start and end, so the same stay always has the same id and consumers can drop repeats.
+
+The job computes stays from every event with coordinates, including events the owner deletes later. The graph-writer and the publishers apply deletes after the job: a stay is removed when an event with coordinates captured between its `start` and `end` is deleted, whether the delete arrives before or after the stay. [shared](../services/shared/README.md#stays-and-deleted-location-points) has the rule.
 
 #### Silence
 

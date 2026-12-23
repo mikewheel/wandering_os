@@ -1,5 +1,5 @@
 import { GetCommand, UpdateCommand, type DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb'
-import { createLogger } from '@wos/shared'
+import { createDdbTripTombstoneStore, createLogger } from '@wos/shared'
 import type { RecomputedTrip, TripState, WriterLedger } from './writer.js'
 
 const log = createLogger('graph-writer')
@@ -31,6 +31,7 @@ const RECOMPUTED: readonly (keyof RecomputedTrip)[] = [
  * ADDs, so derived-topic stays can't race the events-topic pointer writes.
  */
 export function createDdbWriterLedger(ddb: DynamoDBDocumentClient, table: string): WriterLedger {
+  const tombstones = createDdbTripTombstoneStore(ddb, table)
   return {
     async hasGraphed(eventId) {
       const result = await ddb.send(
@@ -62,14 +63,51 @@ export function createDdbWriterLedger(ddb: DynamoDBDocumentClient, table: string
       }
     },
 
+    async captureOf(eventId) {
+      const { Item } = await ddb.send(
+        new GetCommand({
+          TableName: table,
+          Key: { pk: `EV#${eventId}`, sk: 'META' },
+          ConsistentRead: true,
+        }),
+      )
+      const t = typeof Item?.createdAt === 'string' ? Date.parse(Item.createdAt) : Number.NaN
+      return {
+        ...(Number.isNaN(t) ? {} : { t }),
+        ...(typeof Item?.located === 'boolean' ? { located: Item.located } : {}),
+      }
+    },
+
+    async recordLocated(eventId, located) {
+      try {
+        await ddb.send(
+          new UpdateCommand({
+            TableName: table,
+            Key: { pk: `EV#${eventId}`, sk: 'META' },
+            UpdateExpression: 'SET located = :located',
+            ConditionExpression: 'attribute_exists(pk) AND attribute_not_exists(located)',
+            ExpressionAttributeValues: { ':located': located },
+          }),
+        )
+      } catch (err) {
+        if (!(err instanceof Error && err.name === 'ConditionalCheckFailedException')) throw err
+      }
+    },
+
     async getTripState(tripId) {
       const result = await ddb.send(
-        new GetCommand({ TableName: table, Key: { pk: `TRIP#${tripId}`, sk: 'STATE' } }),
+        new GetCommand({
+          TableName: table,
+          Key: { pk: `TRIP#${tripId}`, sk: 'STATE' },
+          ConsistentRead: true,
+        }),
       )
       if (!result.Item) return undefined
       const { pk: _pk, sk: _sk, ...state } = result.Item
       return state as TripState
     },
+
+    recordTripDeleted: (tripId, at) => tombstones.record(tripId, at),
 
     async updateTripState(changes) {
       const { tripId, ...fields } = changes
@@ -131,28 +169,47 @@ export function createDdbWriterLedger(ddb: DynamoDBDocumentClient, table: string
   }
 }
 
-/** In-memory ledger for tests and replay dry-runs. */
+/**
+ * In-memory ledger for tests and replay dry-runs. `received` stands in for the
+ * API's `EV#` rows; one without `located` is a row from before the API wrote it.
+ */
 export function createMemoryWriterLedger(): WriterLedger & {
   graphed: Set<string>
   trips: Map<string, TripState>
   counts: Map<string, number>
+  received: Map<string, { createdAt: string; located?: boolean }>
 } {
   const graphed = new Set<string>()
   const trips = new Map<string, TripState>()
   const counts = new Map<string, number>()
+  const received = new Map<string, { createdAt: string; located?: boolean }>()
   return {
     graphed,
     trips,
     counts,
+    received,
     async hasGraphed(eventId) {
       return graphed.has(eventId)
     },
     async markGraphed(eventId) {
       graphed.add(eventId)
     },
+    async captureOf(eventId) {
+      const row = received.get(eventId)
+      if (!row) return {}
+      return { t: Date.parse(row.createdAt), ...(row.located === undefined ? {} : { located: row.located }) }
+    },
+    async recordLocated(eventId, located) {
+      const row = received.get(eventId)
+      if (row && row.located === undefined) received.set(eventId, { ...row, located })
+    },
     async getTripState(tripId) {
       const state = trips.get(tripId)
       return state ? structuredClone(state) : undefined
+    },
+    async recordTripDeleted(tripId, at) {
+      const state = trips.get(tripId) ?? { tripId }
+      trips.set(tripId, { ...state, deletedAt: state.deletedAt ?? new Date(at).toISOString() })
     },
     async updateTripState(changes) {
       const existing = trips.get(changes.tripId) ?? { tripId: changes.tripId }

@@ -6,9 +6,10 @@ struct PendingDeletion {
     let events: [Event]
     let confirmation: OutboxDeleteConfirmation
 
-    init(_ events: [Event]) {
+    /// `tripDeleted`: the events belong to a trip deleted on another device.
+    init(_ events: [Event], tripDeleted: Bool = false) {
         self.events = events
-        confirmation = OutboxDeleteConfirmation(events: events)
+        confirmation = OutboxDeleteConfirmation(events: events, tripDeleted: tripDeleted)
     }
 }
 

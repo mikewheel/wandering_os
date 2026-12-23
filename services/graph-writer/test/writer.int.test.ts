@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { haversineMeters } from '@wos/shared'
+import { haversineMeters, isHeld } from '@wos/shared'
 import { writeEnvelope } from '../src/writer.js'
 import { startHarness, makeEnvelope, eid, dockerUp, type Harness } from './harness.js'
 
@@ -194,6 +194,59 @@ describe.skipIf(!dockerUp && !external)('graph-writer vs a real Cypher engine (P
     expect(ports.ledger.counts.get(`${trip}/Stay`)).toBe(1)
   })
 
+  it('a stay dropped behind a deleted fix reaches neither the counter nor the pointer state', async () => {
+    const ports = h.makePorts()
+    const trip = 'test-staycount-2'
+    const at = (min: number) => new Date(Date.UTC(2026, 5, 3, 17, min)).toISOString()
+    const fix = (n: number, min: number) =>
+      makeEnvelope({
+        eventId: eid(n), type: 'location_stream', tripId: trip,
+        createdAt: at(min), meta: { lat: 37.7, lon: -122.4 },
+      })
+    const stay = (n: number, startMin: number, endMin: number) =>
+      makeEnvelope({
+        eventId: eid(n), type: 'stay', tripId: trip, tzOffsetMin: null, createdAt: at(startMin),
+        meta: { lat: 37.7, lon: -122.4, start: at(startMin), end: at(endMin), durationMin: endMin - startMin },
+      })
+    await writeEnvelope(fix(72, 0), ports)
+    await writeEnvelope(fix(73, 10), ports)
+    await writeEnvelope(stay(74, 60, 80), ports)
+    await writeEnvelope(
+      makeEnvelope({
+        eventId: eid(75), type: 'event_delete', tripId: trip,
+        createdAt: at(300), meta: { targetEventId: eid(73) },
+      }),
+      ports,
+    )
+    const before = await ports.ledger.getTripState(trip)
+    const counted: [string, number | undefined][] = []
+    const watching = {
+      ...ports,
+      ledger: {
+        ...ports.ledger,
+        incrementTripCount: async (tripId: string, label: string, by?: number) => {
+          counted.push([label, by])
+          await ports.ledger.incrementTripCount(tripId, label, by)
+        },
+      },
+    }
+
+    expect(await writeEnvelope(stay(76, 0, 20), watching)).toBe('ignored')
+
+    expect(counted).toEqual([])
+    expect(ports.ledger.counts.get(`${trip}/Stay`)).toBe(1)
+    expect(await ports.ledger.getTripState(trip)).toEqual(before)
+    const stays = await h.graph.read(
+      `MATCH (:Trip {tripId:$trip})-[:INCLUDES]->(s:Stay) RETURN s.eventId AS id`,
+      { trip },
+    )
+    expect(stays).toEqual([{ id: eid(74) }])
+    // the next stay, clear of the deleted fix, is counted as before
+    expect(await writeEnvelope(stay(77, 100, 120), watching)).toBe('graphed')
+    expect(counted).toEqual([['Stay', undefined]])
+    expect(ports.ledger.counts.get(`${trip}/Stay`)).toBe(2)
+  })
+
   it('type specials: summary, end, bot_reply REPLIES_TO, stay off the chains', async () => {
     const ports = h.makePorts()
     const trip = 'test-specials-1'
@@ -332,6 +385,39 @@ describe.skipIf(!dockerUp && !external)('graph-writer vs a real Cypher engine (P
     expect(Object.keys(changes[0]!).sort()).toEqual(
       ['lastEventId', 'lastEventSeq', 'lastEventT', 'tripId'],
     )
+  })
+
+  it('a replayed trip_start with publishWhileLive false holds the trip; trip_end ends the hold', async () => {
+    const ports = h.makePorts()
+    const trip = 'test-held-replay'
+    const at = (min: number) => new Date(Date.UTC(2026, 5, 6, 9, min)).toISOString()
+    await writeEnvelope(
+      makeEnvelope({
+        eventId: eid(9120), type: 'trip_start', tripId: trip, text: 'Coast', createdAt: at(0),
+        meta: { publishWhileLive: false },
+      }),
+      ports,
+    )
+    await writeEnvelope(makeEnvelope({ eventId: eid(9121), tripId: trip, createdAt: at(1) }), ports)
+    const held = await ports.ledger.getTripState(trip)
+    expect(held).toMatchObject({ startedAt: at(0), publishWhileLive: false })
+    expect(isHeld(held!)).toBe(true)
+
+    await writeEnvelope(
+      makeEnvelope({ eventId: eid(9122), type: 'trip_end', tripId: trip, createdAt: at(2) }),
+      ports,
+    )
+    const ended = await ports.ledger.getTripState(trip)
+    expect(ended).toMatchObject({ publishWhileLive: false, endedAt: at(2), status: 'archived' })
+    expect(isHeld(ended!)).toBe(false)
+
+    // the flag stays out of the graph, whose node properties come from an allowlist
+    const [row] = await h.graph.read(
+      `MATCH (t:Trip {tripId:$trip}) MATCH (s:Event {eventId:$id})
+       RETURN t.publishWhileLive AS onTrip, s.publishWhileLive AS onEvent`,
+      { trip, id: eid(9120) },
+    )
+    expect(row).toEqual({ onTrip: null, onEvent: null })
   })
 
   it('an imported trip is archived from the start', async () => {

@@ -2,10 +2,10 @@ name: backend · CI (test + cdk synth)
 on:
   workflow_dispatch: {} # manual run — kick off CI by hand when a push/PR didn't trigger it
   pull_request:
-    paths: ["services/**", "infra/**", "tools/**", "package.json", ".github/workflows/backend-ci.yml"]
+    paths: ["services/**", "infra/**", "tools/**", "web/src/securityHeaders.ts", "package.json", "package-lock.json", ".github/workflows/backend-ci.yml"]
   push:
     branches: [main]
-    paths: ["services/**", "infra/**", "tools/**", "package.json", ".github/workflows/backend-ci.yml"]
+    paths: ["services/**", "infra/**", "tools/**", "web/src/securityHeaders.ts", "package.json", "package-lock.json", ".github/workflows/backend-ci.yml"]
 permissions:
   contents: read
 concurrency:

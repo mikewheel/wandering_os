@@ -2,12 +2,16 @@
 
 **Status: implemented (2026-07-06).** Shipped as designed, with the lean
 options adopted on the open decisions: **202-only status feedback** (no
-`GET /v1/trips/{tripId}` status endpoint — `live.json` already carries
-`lastEventAt`), a **simple per-trip cooldown** (30 s, stamped as
+endpoint reports a publish in progress — `live.json` already carries
+`lastEventAt`; `GET /v1/trips/{tripId}` returns the trip's ledger state, such
+as whether it is hidden or held, and nothing of a publish), a **simple
+per-trip cooldown** (30 s, stamped as
 `publishTriggeredAt` on the ledger `TRIP#<id>/STATE` item — no single-flight
-lock; bypassed when the trip is hidden, since publish doubles as the un-hide
-verb and must always clear the flag and invoke), and the §9.3 "Publish while live" toggle kept **separate** (still
-spec'd-unbuilt). The publish POST doubles as the un-hide verb for
+lock; bypassed when the trip is hidden or held, since publish doubles as the
+un-hide verb and as the release of a held trip, and must always clear the flag
+and invoke), and the §9.3 "Publish while live" switch kept **separate**: it
+travels in `trip_start.meta`, and the publishers read the hold from the ledger.
+The publish POST doubles as the un-hide verb for
 [unpublish/takedown](./UNPUBLISH_PLAN.md), which shipped in the same PR on
 the same owner-only trips surface (`services/api/src/trips.ts`).
 
@@ -136,10 +140,10 @@ appears on the phone for free — exactly how gap-fill already works:
    for v1; `live.json` already carries `lastEventAt`.)
 2. **Debounce vs. queue** — simple per-trip cooldown, or a real single-flight
    lock in the ledger? (Lean: cooldown; the final pass is idempotent anyway.)
-3. **"Publish while live" toggle** (PRD §9.3, spec'd but unbuilt) — fold a
-   settings flag that pauses the live-publisher into this same trips surface, or
-   keep it separate? (Lean: separate; it's a consumer-side switch, not an
-   owner-write.)
+3. **"Publish while live" toggle** (PRD §9.3) — fold a settings flag that
+   pauses the live-publisher into this same trips surface, or keep it separate?
+   (Lean: separate; it's a consumer-side switch, not an owner-write. Built that
+   way, with this route's POST releasing a held trip.)
 
 ## What does not change
 

@@ -1,4 +1,10 @@
-import { localDayOf, STAY_ZONE_MARGIN_M, type Logger, type PrivacyZone } from '@wos/shared'
+import {
+  localDayOf,
+  STAY_ZONE_MARGIN_M,
+  type Logger,
+  type PrivacyZone,
+  type WithheldReason,
+} from '@wos/shared'
 import type {
   DataJson,
   LiveJson,
@@ -15,11 +21,18 @@ import {
   upsertTripsIndex,
 } from './tripsIndex.js'
 import { atlasTripEntryFrom, parseAtlas, updateAtlas, upsertAtlasTrip } from './atlas.js'
-import { tripAssetDir, type AssetStore } from './assets.js'
+import {
+  publishEventMedia,
+  tripAssetDir,
+  type AssetStore,
+  type PublishedMediaFiles,
+} from './assets.js'
+import type { MediaKind } from './media.js'
 import {
   buildWithRevisions,
   deletedAssetKeys,
   reviseSnapshot,
+  reviseStays,
   type RevisionLoader,
 } from './revisions.js'
 import type { SnapshotEvent, SnapshotStay, TripSnapshot, TripSource } from './source.js'
@@ -47,6 +60,13 @@ export interface BuildOptions {
   /** stays seen on the bus, which the graph may not have yet */
   newStays?: SnapshotStay[]
   liveStats?: LiveStatsInput
+  /**
+   * Publishes the cleaned file of a voice note or video, with a video's
+   * poster; `null` publishes the event without them. Called for every voice
+   * note and video, with or without an original. Absent, no media is
+   * published.
+   */
+  publishMedia?: (event: SnapshotEvent, kind: MediaKind) => Promise<PublishedMediaFiles | null>
 }
 
 export interface PublishedTripFiles {
@@ -57,7 +77,8 @@ export interface PublishedTripFiles {
 /**
  * The pure center of both publishers (final pass §9.2 and live §9.3):
  * snapshot + zones → scrubbed, simplified, schema-exact data.json/live.json.
- * `publishAsset` is called for each photo that carries an original.
+ * `publishAsset` is called for each photo that carries an original, and
+ * `opts.publishMedia` for each voice note and video.
  */
 export async function buildPublishedTrip(
   snapshot: TripSnapshot,
@@ -93,14 +114,24 @@ export async function buildPublishedTrip(
     const coords = scrubEventCoords(event.lat, event.lon, zones)
     const asset =
       event.type === 'photo' && event.s3Key !== null ? await publishAsset(event) : null
+    const files =
+      (event.type === 'audio' || event.type === 'video') && opts.publishMedia
+        ? await opts.publishMedia(event, event.type)
+        : null
     events.push({
       id: event.id,
       type: event.type,
       t: event.t,
       text: event.text,
       coords: coords ? [round6(coords.lon), round6(coords.lat)] : null,
-      asset,
+      // a zone's decoy keeps the mark, and a dropped place has none
+      ...(coords && event.anchorId != null ? { coordsFrom: 'route' as const } : {}),
+      // a video's poster takes the place of a photo
+      asset: asset ?? files?.poster ?? null,
       replyTo: event.replyTo,
+      // written only with a value, so pages published before stay valid
+      ...(files ? { media: files.media } : {}),
+      ...(event.transcript ? { transcript: event.transcript } : {}),
     })
   }
   if (events.length === 0) {
@@ -129,6 +160,7 @@ export async function buildPublishedTrip(
       name: snapshot.name ?? snapshot.tripId,
       startedAt: snapshot.startedAt ?? events[0]!.t,
       endedAt: status === 'archived' ? endedAt : null,
+      tzOffsetMin: snapshot.tzOffsetMin,
       summary: snapshot.summary,
       status,
       stats,
@@ -195,15 +227,18 @@ export interface PublishPorts {
   assets: AssetStore
   writer: WebWriter
   /**
-   * The ledger `TRIP#<id>/STATE.visibility` takedown overlay (UNPUBLISH plan):
-   * `true` when the trip is hidden. Drives BOTH the publish takedown guard and
-   * the atlas exclusion (§9.7). Absent port, absent field, or a missing table
-   * (older CLI environments without WOS_LEDGER_TABLE) all mean visible — both
-   * λs and `just publish` wire it — but a FAILING read throws and fails the
-   * publish (fail closed): a transient throttle must never silently re-publish
-   * or re-expose an owner-hidden trip on the public atlas.
+   * Why friends may not see the trip, from its ledger `TRIP#<id>/STATE` row:
+   * `deleted` for a trip removed by `trip_delete`, `hidden` for the takedown
+   * overlay (UNPUBLISH plan), `held` for a trip held until it ends (§9.3),
+   * `null` when it is visible. Drives BOTH the
+   * publish takedown guard and the atlas exclusion (§9.7). Absent port,
+   * absent fields, or a missing table (older CLI environments without
+   * WOS_LEDGER_TABLE) all mean visible — both λs and `just publish` wire it —
+   * but a FAILING read throws and fails the publish (fail closed): a
+   * transient throttle must never silently re-publish or re-expose a
+   * withheld trip on the public atlas.
    */
-  isTripHidden?: (tripId: string) => Promise<boolean>
+  withheldReason?: (tripId: string) => Promise<WithheldReason | null>
   /**
    * Edits and deletes from the ledger, applied over the snapshot because the
    * graph-writer may still be behind. Absent in environments without a ledger
@@ -224,12 +259,19 @@ export interface PublishResult {
   routePoints: number
   events: number
   assetsPublished: number
+  /** voice notes and videos published with their file */
+  mediaPublished: number
 }
 
 /** The takedown outcome: nothing was written; residual objects were removed. */
 export interface HiddenTripResult {
   tripId: string
   status: 'hidden'
+  /**
+   * why the trip is withheld: a trip_delete removed it, the owner hid it, or
+   * it is held until it ends
+   */
+  reason: WithheldReason
   deletedObjects: number
   indexUpdated: boolean
 }
@@ -243,7 +285,8 @@ export type PublishOutcome = PublishResult | HiddenTripResult
  *
  * Visibility guard (UNPUBLISH plan step 3, the critical bit): the ledger
  * overlay is read FIRST — and re-read AFTER the slow build, right before the
- * first web write. A hidden trip produces ZERO web writes — instead any
+ * first web write. A withheld trip (hidden by the owner, or held until it
+ * ends, §9.3) produces ZERO web writes — instead any
  * residual `trips/<id>/*` objects are deleted, the trip leaves
  * trips/index.json, AND the trip leaves the homepage atlas (§9.7), so a stray
  * publish (CLI, replayed Kafka batch, manual λ invoke) re-hides rather than
@@ -261,15 +304,17 @@ export type PublishOutcome = PublishResult | HiddenTripResult
  * re-expose an owner-hidden trip.
  *
  * Edits and deletes are read from the ledger the same way, before and after
- * the build. The photos of deleted events leave the web bucket once the new
- * data.json no longer names them.
+ * the build, and a change between the two starts the build over from a fresh
+ * snapshot. The photos and voice notes of deleted events leave the web
+ * bucket once the new data.json no longer names them, and a stay leaves the
+ * page when a deleted event with coordinates was captured inside it.
  */
 export async function publishTrip(
   tripId: string,
   ports: PublishPorts,
   opts: BuildOptions = {},
 ): Promise<PublishOutcome> {
-  const takedown = async (): Promise<HiddenTripResult> => {
+  const takedown = async (reason: WithheldReason): Promise<HiddenTripResult> => {
     const deletedObjects = await ports.writer.deletePrefix(tripPathFor(tripId))
     const { index, changed } = removeFromTripsIndex(
       await ports.writer.getJson(TRIPS_INDEX_KEY),
@@ -292,18 +337,21 @@ export async function publishTrip(
           : { atlas: parseAtlas(existing), changed: false },
       ports.log,
     )
-    ports.log?.info('hidden — takedown enforced instead of publish', {
+    ports.log?.info(`${reason} — takedown enforced instead of publish`, {
       tripId,
+      reason,
       deletedObjects,
       indexUpdated: changed,
       atlasUpdated,
     })
-    return { tripId, status: 'hidden', deletedObjects, indexUpdated: changed }
+    return { tripId, status: 'hidden', reason, deletedObjects, indexUpdated: changed }
   }
+  const withheld = async (): Promise<WithheldReason | null> =>
+    ports.withheldReason ? ports.withheldReason(tripId) : null
 
-  if (ports.isTripHidden ? await ports.isTripHidden(tripId) : false) return takedown()
+  const withheldBefore = await withheld()
+  if (withheldBefore) return takedown(withheldBefore)
 
-  const snapshot = await ports.source.load(tripId)
   const zones = await ports.loadZones()
 
   const assetDir = tripAssetDir(tripId)
@@ -315,20 +363,44 @@ export async function publishTrip(
     encoded.set(event.id, asset)
     return asset
   }
+  // and each voice note and video cleaned once
+  const cleaned = new Map<string, Promise<PublishedMediaFiles | null>>()
+  const publishMedia = (
+    event: SnapshotEvent,
+    kind: MediaKind,
+  ): Promise<PublishedMediaFiles | null> => {
+    const files =
+      cleaned.get(event.id) ??
+      publishEventMedia(ports.assets, assetDir, event.id, event.s3Key, kind, ports.log)
+    cleaned.set(event.id, files)
+    return files
+  }
   const {
     result: { data, live },
     revisions,
   } = await buildWithRevisions(
     async () => (ports.loadRevisions ? ports.loadRevisions(tripId) : new Map()),
-    (current) => buildPublishedTrip(reviseSnapshot(snapshot, current), zones, publishAsset, opts),
+    // Each attempt reads the trip again: the overlay covers text and deletes,
+    // and a new time or place reaches the page through the snapshot.
+    async (current) => {
+      const snapshot = await ports.source.load(tripId)
+      return buildPublishedTrip(reviseSnapshot(snapshot, current), zones, publishAsset, {
+        ...opts,
+        // The graph-writer forwards the stays it drops, so a stay from the bus passes the same check.
+        newStays: reviseStays(opts.newStays ?? [], snapshot, current),
+        publishMedia,
+      })
+    },
   )
   const assetsPublished = data.events.filter((event) => event.asset !== null).length
+  const mediaPublished = data.events.filter((event) => event.media !== undefined).length
 
   // Re-check before writing: an unpublish issued during the minutes-long
   // build above must win — otherwise this publish would silently resurrect
   // the taken-down page (and a retried DELETE used to short-circuit, leaving
   // no API path to remove it again).
-  if (ports.isTripHidden ? await ports.isTripHidden(tripId) : false) return takedown()
+  const withheldAfter = await withheld()
+  if (withheldAfter) return takedown(withheldAfter)
 
   const dataKey = dataKeyFor(tripId)
   const liveKey = liveKeyFor(tripId)
@@ -379,6 +451,7 @@ export async function publishTrip(
     routePoints: data.route.coordinates.length,
     events: data.events.length,
     assetsPublished,
+    mediaPublished,
     indexUpdated,
     atlasUpdated,
   })
@@ -394,5 +467,6 @@ export async function publishTrip(
     routePoints: data.route.coordinates.length,
     events: data.events.length,
     assetsPublished,
+    mediaPublished,
   }
 }

@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import { mockClient } from 'aws-sdk-client-mock'
-import { DynamoDBDocumentClient, GetCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb'
+import { DynamoDBDocumentClient, GetCommand, ScanCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb'
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb'
 import {
   DeleteObjectsCommand,
@@ -50,6 +50,7 @@ const publishEvent = (token?: string) =>
   apiEvent({
     method: 'POST',
     path: `/v1/trips/${TRIP}/publish`,
+    routeKey: 'POST /v1/trips/{tripId}/publish',
     pathParameters: { tripId: TRIP },
     headers: token ? { authorization: `Bearer ${token}` } : {},
   })
@@ -58,6 +59,24 @@ const deleteEvent = (token?: string) =>
   apiEvent({
     method: 'DELETE',
     path: `/v1/trips/${TRIP}`,
+    routeKey: 'DELETE /v1/trips/{tripId}',
+    pathParameters: { tripId: TRIP },
+    headers: token ? { authorization: `Bearer ${token}` } : {},
+  })
+
+const listEvent = (token?: string) =>
+  apiEvent({
+    method: 'GET',
+    path: '/v1/trips',
+    routeKey: 'GET /v1/trips',
+    headers: token ? { authorization: `Bearer ${token}` } : {},
+  })
+
+const getEvent = (token?: string) =>
+  apiEvent({
+    method: 'GET',
+    path: `/v1/trips/${TRIP}`,
+    routeKey: 'GET /v1/trips/{tripId}',
     pathParameters: { tripId: TRIP },
     headers: token ? { authorization: `Bearer ${token}` } : {},
   })
@@ -204,6 +223,110 @@ describe('POST /v1/trips/{tripId}/publish (PUBLISH_TRIGGER_PLAN)', () => {
     const update = ddbMock.commandCalls(UpdateCommand)[0]!.args[0].input
     expect(update.ExpressionAttributeValues).toMatchObject({ ':visible': 'visible' })
     expect(lambdaMock.commandCalls(InvokeCommand)).toHaveLength(1)
+  })
+
+  describe('a deleted trip (trip_delete)', () => {
+    const deleted = stateItem({ visibility: 'hidden', deletedAt: '2026-07-06T17:00:00.000Z' })
+
+    it('410s with no ledger write and no invoke', async () => {
+      ddbMock.on(GetCommand).resolves({ Item: deleted })
+      const result = await createTripsHandler(makeDeps())(publishEvent(OWNER))
+      expect(result.statusCode).toBe(410)
+      expect(parseBody(result)).toEqual({ error: 'this trip was deleted' })
+      expect(ddbMock.commandCalls(UpdateCommand)).toHaveLength(0)
+      expect(lambdaMock.commandCalls(InvokeCommand)).toHaveLength(0)
+    })
+
+    it('410s inside the cooldown too', async () => {
+      const recent = new Date(NOW.getTime() - 10 * 1000).toISOString()
+      ddbMock.on(GetCommand).resolves({ Item: { ...deleted, visibility: 'visible', publishTriggeredAt: recent } })
+      expect((await createTripsHandler(makeDeps())(publishEvent(OWNER))).statusCode).toBe(410)
+    })
+
+    it('un-hides only a trip without a tombstone, so a delete that lands after the read still wins', async () => {
+      ddbMock
+        .on(UpdateCommand)
+        .rejects(Object.assign(new Error('The conditional request failed'), { name: 'ConditionalCheckFailedException' }))
+      const result = await createTripsHandler(makeDeps())(publishEvent(OWNER))
+      expect(result.statusCode).toBe(410)
+      expect(parseBody(result)).toEqual({ error: 'this trip was deleted' })
+      expect(ddbMock.commandCalls(UpdateCommand)[0]!.args[0].input.ConditionExpression).toBe(
+        'attribute_not_exists(deletedAt)',
+      )
+      expect(lambdaMock.commandCalls(InvokeCommand)).toHaveLength(0)
+    })
+
+    it('a failing un-hide write is a 500, not a 410', async () => {
+      ddbMock.on(UpdateCommand).rejects(new Error('throttled'))
+      expect((await createTripsHandler(makeDeps())(publishEvent(OWNER))).statusCode).toBe(500)
+    })
+
+    it('releases a held trip only when no tombstone landed after the read', async () => {
+      ddbMock.on(GetCommand).resolves({ Item: stateItem({ status: 'live', publishWhileLive: false }) })
+      ddbMock
+        .on(UpdateCommand)
+        .rejects(Object.assign(new Error('The conditional request failed'), { name: 'ConditionalCheckFailedException' }))
+      const result = await createTripsHandler(makeDeps())(publishEvent(OWNER))
+      expect(result.statusCode).toBe(410)
+      const update = ddbMock.commandCalls(UpdateCommand)[0]!.args[0].input
+      expect(update.UpdateExpression).toContain('holdReleasedAt = if_not_exists(holdReleasedAt, :now)')
+      expect(update.ConditionExpression).toBe('attribute_not_exists(deletedAt)')
+      expect(lambdaMock.commandCalls(InvokeCommand)).toHaveLength(0)
+    })
+  })
+
+  describe('a trip held until it ends (publishWhileLive false)', () => {
+    const recent = new Date(NOW.getTime() - 10 * 1000).toISOString()
+    const held = { status: 'live', publishWhileLive: false }
+
+    it('releases the hold inside the cooldown and invokes the publisher', async () => {
+      ddbMock.on(GetCommand).resolves({ Item: stateItem({ ...held, publishTriggeredAt: recent }) })
+      const result = await createTripsHandler(makeDeps())(publishEvent(OWNER))
+      expect(result.statusCode).toBe(202)
+      expect(parseBody(result)).toEqual({ tripId: TRIP, status: 'publishing' })
+
+      const update = ddbMock.commandCalls(UpdateCommand)[0]!.args[0].input
+      expect(update.UpdateExpression).toContain('holdReleasedAt = if_not_exists(holdReleasedAt, :now)')
+      expect(update.ExpressionAttributeValues).toMatchObject({ ':now': NOW.toISOString() })
+      expect(lambdaMock.commandCalls(InvokeCommand)).toHaveLength(1)
+    })
+
+    it('releases a trip that is both held and hidden', async () => {
+      ddbMock.on(GetCommand).resolves({ Item: stateItem({ ...held, visibility: 'hidden' }) })
+      await createTripsHandler(makeDeps())(publishEvent(OWNER))
+      const update = ddbMock.commandCalls(UpdateCommand)[0]!.args[0].input
+      expect(update.UpdateExpression).toContain('holdReleasedAt')
+      expect(update.ExpressionAttributeValues).toMatchObject({ ':visible': 'visible' })
+    })
+
+    it.each([
+      ['an ordinary trip', {}],
+      ['a held trip that has ended', { ...held, endedAt: '2026-07-06T17:00:00.000Z' }],
+      ['a released trip', { ...held, holdReleasedAt: '2026-07-06T17:00:00.000Z' }],
+    ])('leaves holdReleasedAt unset for %s', async (_, over) => {
+      ddbMock.on(GetCommand).resolves({ Item: stateItem(over) })
+      await createTripsHandler(makeDeps())(publishEvent(OWNER))
+      const update = ddbMock.commandCalls(UpdateCommand)[0]!.args[0].input
+      expect(update.UpdateExpression).not.toContain('holdReleasedAt')
+    })
+
+    it('debounces a released trip like any other', async () => {
+      ddbMock.on(GetCommand).resolves({
+        Item: stateItem({ ...held, holdReleasedAt: recent, publishTriggeredAt: recent }),
+      })
+      const result = await createTripsHandler(makeDeps())(publishEvent(OWNER))
+      expect(parseBody(result)).toMatchObject({ debounced: true })
+      expect(lambdaMock.commandCalls(InvokeCommand)).toHaveLength(0)
+    })
+
+    it('reads STATE consistently, so a hold stored a moment ago is released', async () => {
+      ddbMock.on(GetCommand).resolves({ Item: stateItem(held) })
+      await createTripsHandler(makeDeps())(publishEvent(OWNER))
+      expect(ddbMock.commandCalls(GetCommand)[0]!.args[0].input).toMatchObject({
+        Key: { pk: `TRIP#${TRIP}`, sk: 'STATE' },
+        ConsistentRead: true,
+      })
+    })
   })
 })
 
@@ -467,31 +590,274 @@ describe('DELETE /v1/trips/{tripId} (UNPUBLISH_PLAN — hide, don’t delete)', 
     expect(JSON.stringify(update.ExpressionAttributeValues)).not.toContain('archived')
     expect(lambdaMock.commandCalls(InvokeCommand)).toHaveLength(0)
   })
+
+  it('still sweeps a deleted trip: the page, one wildcard invalidation, the listings', async () => {
+    // the tombstone hid the trip; no takedown has completed for it yet
+    ddbMock.on(GetCommand).resolves({
+      Item: stateItem({ visibility: 'hidden', deletedAt: '2026-07-06T17:00:00.000Z' }),
+    })
+    s3Mock.on(GetObjectCommand, { Bucket: 'wos-blog', Key: ATLAS_KEY }).resolves({ Body: atlasBody(), ETag: '"a1"' })
+    const handler = createTripsHandler(makeDeps())
+    const result = await handler(deleteEvent(OWNER))
+    expect(result.statusCode).toBe(202)
+    expect(parseBody(result)).toMatchObject({ tripId: TRIP, status: 'hidden', alreadyHidden: true })
+    expect(s3Mock.commandCalls(DeleteObjectsCommand)).toHaveLength(1)
+    expect(cloudFrontMock.commandCalls(CreateInvalidationCommand)[0]!.args[0].input.InvalidationBatch?.Paths).toEqual({
+      Quantity: 1,
+      Items: [`/trips/${TRIP}/*`],
+    })
+    const atlasPut = s3Mock.commandCalls(PutObjectCommand).find((c) => c.args[0].input.Key === ATLAS_KEY)
+    expect(JSON.parse(atlasPut!.args[0].input.Body as string).trips.map((t: { id: string }) => t.id)).toEqual([
+      'other-trip',
+    ])
+    // the tombstone stays; only the completion stamp is written
+    const updates = ddbMock.commandCalls(UpdateCommand).map((c) => c.args[0].input.UpdateExpression)
+    expect(updates).toEqual(['SET takedownCompletedAt = :now'])
+  })
 })
 
-describe('method guard', () => {
-  it('anything but POST-publish/DELETE is 405', async () => {
+/** A STATE row with the fields the writers keep beside the ones the trip list reads. */
+const fullRow = (tripId: string, over: Record<string, unknown> = {}) => ({
+  pk: `TRIP#${tripId}`,
+  sk: 'STATE',
+  tripId,
+  name: `Trip ${tripId}`,
+  status: 'archived',
+  startedAt: '2026-07-02T15:05:00.000Z',
+  tz: -420,
+  summary: 'Fog, then sun.',
+  lastEventId: 'e-9',
+  lastGeoLat: 37.8,
+  lastGeoLon: -122.4,
+  count_Geo: 120,
+  publishTriggeredAt: '2026-07-06T17:00:00.000Z',
+  ...over,
+})
+
+const RELEASED = '2026-07-05T00:00:00.000Z'
+const ENDED = '2026-07-06T17:00:00.000Z'
+
+const tripIdsOf = (result: { body?: string }) =>
+  (parseBody(result).trips as { tripId: string }[]).map((trip) => trip.tripId)
+
+describe('GET /v1/trips (the owner trip list)', () => {
+  it('401s without a token and 403s a friend token, without reading the ledger', async () => {
     const handler = createTripsHandler(makeDeps())
-    const result = await handler(
-      apiEvent({
-        method: 'GET',
-        path: `/v1/trips/${TRIP}`,
-        pathParameters: { tripId: TRIP },
-        headers: { authorization: `Bearer ${OWNER}` },
-      }),
+    expect((await handler(listEvent())).statusCode).toBe(401)
+    const friend = await handler(listEvent(FRIEND))
+    expect(friend.statusCode).toBe(403)
+    expect(parseBody(friend)).toEqual({ error: 'trips are owner-only' })
+    expect(ddbMock.commandCalls(ScanCommand)).toHaveLength(0)
+  })
+
+  it('lists every trip the ledger has started, newest start first, with only the listed fields', async () => {
+    ddbMock
+      .on(ScanCommand)
+      .resolvesOnce({
+        Items: [
+          fullRow('jun-trip', { name: 'Jun', startedAt: '2026-06-01T09:00:00.000Z', endedAt: '2026-06-04T18:00:00.000Z' }),
+        ],
+        LastEvaluatedKey: { pk: 'TRIP#jun-trip', sk: 'STATE' },
+      })
+      .resolvesOnce({
+        Items: [
+          fullRow('jul-trip', {
+            name: 'Jul',
+            visibility: 'hidden',
+            hiddenAt: '2026-07-06T12:00:00.000Z',
+            takedownCompletedAt: '2026-07-06T12:00:05.000Z',
+          }),
+          fullRow('aug-trip', { name: 'Aug', status: 'live', startedAt: '2026-08-01T14:00:00.000Z', publishWhileLive: false }),
+        ],
+      })
+
+    const result = await createTripsHandler(makeDeps())(listEvent(OWNER))
+    expect(result.statusCode).toBe(200)
+    expect(parseBody(result)).toEqual({
+      trips: [
+        { tripId: 'aug-trip', name: 'Aug', startedAt: '2026-08-01T14:00:00.000Z', endedAt: null, status: 'live', withheld: 'held', holdReleasedAt: null },
+        { tripId: 'jul-trip', name: 'Jul', startedAt: '2026-07-02T15:05:00.000Z', endedAt: null, status: 'archived', withheld: 'hidden', holdReleasedAt: null },
+        { tripId: 'jun-trip', name: 'Jun', startedAt: '2026-06-01T09:00:00.000Z', endedAt: '2026-06-04T18:00:00.000Z', status: 'archived', withheld: null, holdReleasedAt: null },
+      ],
+    })
+    expect(ddbMock.commandCalls(ScanCommand).map((call) => call.args[0].input.TableName)).toEqual([
+      'wos-ledger',
+      'wos-ledger',
+    ])
+    // a read: nothing written, nothing published
+    expect(ddbMock.commandCalls(UpdateCommand)).toHaveLength(0)
+    expect(lambdaMock.commandCalls(InvokeCommand)).toHaveLength(0)
+  })
+
+  it('orders by the time each trip started, whatever offset its start was written with', async () => {
+    ddbMock.on(ScanCommand).resolves({
+      Items: [
+        fullRow('utc-1am', { startedAt: '2026-07-03T01:00:00.000Z' }),
+        fullRow('pdt-11pm', { startedAt: '2026-07-02T23:30:00-07:00' }), // 06:30 UTC on Jul 3
+        fullRow('b-same', { startedAt: '2026-06-01T09:00:00.000Z' }),
+        fullRow('a-same', { startedAt: '2026-06-01T09:00:00.000Z' }),
+      ],
+    })
+    const result = await createTripsHandler(makeDeps())(listEvent(OWNER))
+    expect(tripIdsOf(result)).toEqual(['pdt-11pm', 'utc-1am', 'a-same', 'b-same'])
+  })
+
+  it('leaves out a deleted trip and a trip whose trip_start is not stored', async () => {
+    ddbMock.on(ScanCommand).resolves({
+      Items: [
+        fullRow('kept'),
+        fullRow('deleted', { visibility: 'hidden', deletedAt: ENDED }),
+        { tripId: 'deleted-unseen', visibility: 'hidden', deletedAt: ENDED },
+        { tripId: 'early', lastEventId: 'e-1', count_Geo: 12 },
+      ],
+    })
+    expect(tripIdsOf(await createTripsHandler(makeDeps())(listEvent(OWNER)))).toEqual(['kept'])
+  })
+
+  it.each([
+    { trip: 'an ordinary trip', over: {}, withheld: null, holdReleasedAt: null },
+    { trip: 'a hidden trip', over: { visibility: 'hidden' }, withheld: 'hidden', holdReleasedAt: null },
+    { trip: 'a trip published again', over: { visibility: 'visible' }, withheld: null, holdReleasedAt: null },
+    { trip: 'a held trip', over: { status: 'live', publishWhileLive: false }, withheld: 'held', holdReleasedAt: null },
+    {
+      trip: 'a released trip',
+      over: { status: 'live', publishWhileLive: false, holdReleasedAt: RELEASED },
+      withheld: null,
+      holdReleasedAt: RELEASED,
+    },
+    { trip: 'a held trip that ended', over: { publishWhileLive: false, endedAt: ENDED }, withheld: null, holdReleasedAt: null },
+    {
+      trip: 'a held trip that is also hidden',
+      over: { status: 'live', publishWhileLive: false, visibility: 'hidden' },
+      withheld: 'hidden',
+      holdReleasedAt: null,
+    },
+  ])('gives $trip withheld $withheld', async ({ over, withheld, holdReleasedAt }) => {
+    ddbMock.on(ScanCommand).resolves({ Items: [fullRow(TRIP, over)] })
+    const result = await createTripsHandler(makeDeps())(listEvent(OWNER))
+    expect(parseBody(result).trips).toEqual([expect.objectContaining({ tripId: TRIP, withheld, holdReleasedAt })])
+  })
+
+  it('names a trip without a name by its id, and reads any status but live as archived', async () => {
+    ddbMock.on(ScanCommand).resolves({ Items: [fullRow(TRIP, { name: undefined, status: undefined })] })
+    const result = await createTripsHandler(makeDeps())(listEvent(OWNER))
+    expect(parseBody(result).trips).toEqual([expect.objectContaining({ name: TRIP, status: 'archived' })])
+  })
+
+  it('gives an empty list for a ledger without trips', async () => {
+    ddbMock.on(ScanCommand).resolves({ Items: [] })
+    const result = await createTripsHandler(makeDeps())(listEvent(OWNER))
+    expect(result.statusCode).toBe(200)
+    expect(parseBody(result)).toEqual({ trips: [] })
+  })
+
+  it('answers 500 when the ledger cannot be read', async () => {
+    ddbMock.on(ScanCommand).rejects(new Error('throttled'))
+    expect((await createTripsHandler(makeDeps())(listEvent(OWNER))).statusCode).toBe(500)
+  })
+})
+
+describe('GET /v1/trips/{tripId}', () => {
+  it('401s without a token and 403s a friend token, without reading the ledger', async () => {
+    const handler = createTripsHandler(makeDeps())
+    expect((await handler(getEvent())).statusCode).toBe(401)
+    expect((await handler(getEvent(FRIEND))).statusCode).toBe(403)
+    expect(ddbMock.commandCalls(GetCommand)).toHaveLength(0)
+  })
+
+  it('gives the owner the trip with only the listed fields, from a consistent read', async () => {
+    ddbMock.on(GetCommand).resolves({
+      Item: fullRow(TRIP, { name: 'SF · Jul 2026', status: 'live', publishWhileLive: false, holdReleasedAt: RELEASED }),
+    })
+    const result = await createTripsHandler(makeDeps())(getEvent(OWNER))
+    expect(result.statusCode).toBe(200)
+    expect(parseBody(result)).toEqual({
+      tripId: TRIP,
+      name: 'SF · Jul 2026',
+      startedAt: '2026-07-02T15:05:00.000Z',
+      endedAt: null,
+      status: 'live',
+      withheld: null,
+      holdReleasedAt: RELEASED,
+    })
+    // a release the owner made a moment ago is in the answer
+    expect(ddbMock.commandCalls(GetCommand)[0]!.args[0].input).toMatchObject({
+      TableName: 'wos-ledger',
+      Key: { pk: `TRIP#${TRIP}`, sk: 'STATE' },
+      ConsistentRead: true,
+    })
+    expect(ddbMock.commandCalls(UpdateCommand)).toHaveLength(0)
+    expect(lambdaMock.commandCalls(InvokeCommand)).toHaveLength(0)
+  })
+
+  it('reads hidden for a held trip the owner also hid, and no release', async () => {
+    ddbMock.on(GetCommand).resolves({
+      Item: fullRow(TRIP, { status: 'live', publishWhileLive: false, visibility: 'hidden' }),
+    })
+    const result = await createTripsHandler(makeDeps())(getEvent(OWNER))
+    expect(parseBody(result)).toMatchObject({ withheld: 'hidden', holdReleasedAt: null })
+  })
+
+  it('404s a trip the ledger does not have, and one whose trip_start is not stored', async () => {
+    ddbMock
+      .on(GetCommand)
+      .resolvesOnce({})
+      .resolvesOnce({ Item: { pk: `TRIP#${TRIP}`, sk: 'STATE', tripId: TRIP, lastEventId: 'e-1', count_Geo: 12 } })
+    const handler = createTripsHandler(makeDeps())
+    const unknown = await handler(getEvent(OWNER))
+    expect(unknown.statusCode).toBe(404)
+    expect(parseBody(unknown)).toEqual({ error: `no trip ${TRIP}` })
+    const early = await handler(getEvent(OWNER))
+    expect(early.statusCode).toBe(404)
+    expect(parseBody(early)).toEqual({ error: `no trip ${TRIP}` })
+  })
+
+  it('410s a deleted trip', async () => {
+    ddbMock.on(GetCommand).resolves({ Item: fullRow(TRIP, { visibility: 'hidden', deletedAt: ENDED }) })
+    const result = await createTripsHandler(makeDeps())(getEvent(OWNER))
+    expect(result.statusCode).toBe(410)
+    expect(parseBody(result)).toEqual({ error: 'this trip was deleted' })
+  })
+})
+
+describe('routing', () => {
+  const ownerEvent = (routeKey: string, pathParameters?: Record<string, string>) =>
+    apiEvent({
+      method: routeKey.split(' ')[0],
+      path: '/v1/trips',
+      routeKey,
+      pathParameters,
+      headers: { authorization: `Bearer ${OWNER}` },
+    })
+
+  it.each(['PUT /v1/trips/{tripId}', 'POST /v1/trips', 'DELETE /v1/trips/{tripId}/publish'])(
+    'answers 405 to %s, a trips path with another method',
+    async (routeKey) => {
+      const result = await createTripsHandler(makeDeps())(ownerEvent(routeKey, { tripId: TRIP }))
+      expect(result.statusCode).toBe(405)
+      expect(ddbMock.calls()).toHaveLength(0)
+    },
+  )
+
+  it.each(['$default', 'GET /v1/health'])('answers 404 to the route %s', async (routeKey) => {
+    const result = await createTripsHandler(makeDeps())(ownerEvent(routeKey, { tripId: TRIP }))
+    expect(result.statusCode).toBe(404)
+    expect(ddbMock.calls()).toHaveLength(0)
+  })
+
+  it('checks the token before the route', async () => {
+    const result = await createTripsHandler(makeDeps())(
+      apiEvent({ method: 'PUT', path: '/v1/trips', routeKey: 'PUT /v1/trips' }),
     )
-    expect(result.statusCode).toBe(405)
+    expect(result.statusCode).toBe(401)
   })
 
   it('a missing tripId path parameter is a 404, not a crash', async () => {
     const handler = createTripsHandler(makeDeps())
-    const result = await handler(
-      apiEvent({
-        method: 'POST',
-        path: '/v1/trips//publish',
-        headers: { authorization: `Bearer ${OWNER}` },
-      }),
-    )
-    expect(result.statusCode).toBe(404)
+    for (const routeKey of ['POST /v1/trips/{tripId}/publish', 'GET /v1/trips/{tripId}', 'DELETE /v1/trips/{tripId}']) {
+      const result = await handler(ownerEvent(routeKey))
+      expect(result.statusCode).toBe(404)
+    }
+    expect(ddbMock.calls()).toHaveLength(0)
   })
 })

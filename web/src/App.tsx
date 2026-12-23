@@ -1,21 +1,37 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { AtlasView } from './components/AtlasView'
-import { EventCard } from './components/EventCard'
+import { EventCard, type OwnerAction } from './components/EventCard'
 import { FooterPrompts } from './components/FooterPrompts'
 import { HeaderIntro } from './components/HeaderIntro'
 import { LivePill, StalenessBanner } from './components/LiveStatus'
 import { MapView } from './components/MapView'
-import { loadOwnerToken, OwnerGear, storeOwnerToken } from './components/OwnerMode'
+import { DeleteEventDialog, EditEventDialog } from './components/OwnerEdit'
+import { InsertComposer, loadOwnerToken, OwnerGear, storeOwnerToken } from './components/OwnerMode'
 import { TimelineScrubber } from './components/TimelineScrubber'
+import { TripLoadError } from './components/TripLoadError'
 import { MAP_STYLE_KEY, readConfig, type ViewerConfig } from './config'
 import { useBrushLink } from './hooks/useBrushLink'
+import { useRefetchSchedule } from './hooks/useRefetchSchedule'
 import { mappedActiveIndex } from './lib/liveFeed'
 import type { MapPort } from './lib/mapPort'
 import { resolveTripAssets } from './lib/media'
+import {
+  UP_TO_DATE_STATUS,
+  acceptedStatus,
+  applyChanges,
+  catchUpStatus,
+  changeTarget,
+  recordChange,
+  settle,
+  type OwnerChange,
+} from './lib/ownerChanges'
+import { tripIdFromPath } from './lib/republish'
 import { isEffectivelyLive, stalenessMessage } from './lib/staleness'
 import type { LiveInfo, TripData } from './types'
 
 const POLL_MS = 30_000
+/** How long "The public page is up to date." stays in the owner status line. */
+const UP_TO_DATE_MS = 8_000
 
 async function fetchJson<T>(url: string): Promise<T> {
   const res = await fetch(url, { cache: 'no-cache' })
@@ -26,6 +42,18 @@ async function fetchJson<T>(url: string): Promise<T> {
 /** A trip's data.json, with asset paths resolved against the trip's directory `base`. */
 async function fetchTrip(base: string): Promise<TripData> {
   return resolveTripAssets(await fetchJson<TripData>(`${base}/data.json`), `${base}/`)
+}
+
+/** What a trip page needs before it renders: data.json, and live.json when there is one. */
+async function loadTrip(base: string): Promise<{ data: TripData; live: LiveInfo | null }> {
+  const data = await fetchTrip(base)
+  let live: LiveInfo | null = null
+  try {
+    live = await fetchJson<LiveInfo>(`${base}/live.json`)
+  } catch {
+    live = null // live.json is optional; trip.status carries the truth
+  }
+  return { data, live }
 }
 
 /** §4.7: the in-app Blog tab hands the owner token over as ?token= on first load. */
@@ -39,79 +67,193 @@ function adoptQueryToken(): void {
 }
 
 function Viewer({ initial, initialLive, config }: { initial: TripData; initialLive: LiveInfo | null; config: ViewerConfig }) {
-  const [events, setEvents] = useState(initial.events)
+  // The last data.json fetched, and the owner's accepted changes it may not
+  // show yet. The page shows the two combined (lib/ownerChanges.ts).
+  const [data, setData] = useState(initial)
+  const [changes, setChanges] = useState<readonly OwnerChange[]>([])
+  const view = useMemo(() => applyChanges(data, changes), [data, changes])
+  const events = view.events
   const [liveInfo, setLiveInfo] = useState(initialLive)
   const [now, setNow] = useState(() => Date.now())
   const [ownerToken, setOwnerToken] = useState<string | null>(() => loadOwnerToken())
+  const [dialog, setDialog] = useState<OwnerAction | null>(null)
+  const [ownerStatus, setOwnerStatus] = useState('')
+  // Counts requests to focus the card, made once a dialog has closed.
+  const [cardFocus, setCardFocus] = useState(0)
+  const cardRef = useRef<HTMLElement>(null)
+  // The trip map's style, after any basemap switch: the place picker opens on it.
+  const [mapStyle, setMapStyle] = useState(config.styleUrl)
 
   // Best available "last heard from" signal. When live.json 404s, liveInfo is
   // null and lastEventAt is undefined — fall back to trip.endedAt, then the last
   // event's timestamp — so the staleness ceiling still applies (PRD §9.3).
   const lastActivityIso =
     liveInfo?.lastEventAt ??
-    initial.trip.endedAt ??
+    data.trip.endedAt ??
     (events.length ? events[events.length - 1]!.t : null)
-  const isLive = isEffectivelyLive(liveInfo?.status ?? initial.trip.status, lastActivityIso, now)
+  const isLive = isEffectivelyLive(liveInfo?.status ?? data.trip.status, lastActivityIso, now)
   const portRef = useRef<MapPort | null>(null)
   const brush = useBrushLink(events, isLive, portRef)
 
   const brushRef = useRef(brush)
   brushRef.current = brush
-  const eventsRef = useRef(events)
-  eventsRef.current = events
+  // The events on screen, which brush.state.activeIndex points into.
+  const shownRef = useRef(events)
+  shownRef.current = events
+  // The newest data and changes, ahead of the render that shows them.
+  const dataRef = useRef(data)
+  const changesRef = useRef(changes)
+  const isLiveRef = useRef(isLive)
+  isLiveRef.current = isLive
+  const fetches = useRef({ started: 0, applied: 0 })
 
-  // Live mode (PRD §9.3): poll every 30 s, append, keep the brush anchored.
-  // Archived trips never poll.
+  /**
+   * Shows new data and changes. The selected event stays selected wherever it
+   * moved, and when it is gone the next event still in the list shows.
+   * `select` picks an event instead.
+   */
+  const commit = (nextData: TripData, nextChanges: readonly OwnerChange[], live: boolean, select?: string) => {
+    dataRef.current = nextData
+    changesRef.current = nextChanges
+    setData(nextData)
+    setChanges(nextChanges)
+    const nextEvents = applyChanges(nextData, nextChanges).events
+    const { state, sync, nav } = brushRef.current
+    sync(nextEvents.length, mappedActiveIndex(shownRef.current, nextEvents, state.activeIndex), live)
+    const selected = select === undefined ? -1 : nextEvents.findIndex((e) => e.id === select)
+    if (selected !== -1) nav(selected, 'card')
+  }
+
+  /**
+   * Loads data.json again, with live.json on a live trip, and shows the trip,
+   * route, stays and events it holds. The owner's changes it shows settle;
+   * a change it has not shown in time expires, also when the load fails.
+   * `scheduledAt` is when the refetch schedule planned this load.
+   */
+  const refresh = async (scheduledAt = 0) => {
+    const seq = ++fetches.current.started
+    const base = `${import.meta.env.BASE_URL}${config.tripPath}`
+    let fetched: TripData | null = null
+    let live: LiveInfo | null = null
+    try {
+      if (isLiveRef.current) {
+        ;[fetched, live] = await Promise.all([fetchTrip(base), fetchJson<LiveInfo>(`${base}/live.json`)])
+      } else {
+        fetched = await fetchTrip(base)
+      }
+    } catch {
+      // Unreachable mid-trip is a story the staleness banner tells, not an error.
+      fetched = null
+    }
+    // An older load that answers late must not undo a newer one.
+    if (seq < fetches.current.applied) return
+    fetches.current.applied = seq
+    const result = settle(changesRef.current, fetched, Math.max(Date.now(), scheduledAt))
+    if (fetched) {
+      if (live) setLiveInfo(live)
+      commit(fetched, result.pending, live ? live.status === 'live' : brushRef.current.state.live)
+    } else if (result.expired.length > 0) {
+      commit(dataRef.current, result.pending, brushRef.current.state.live)
+    }
+    const status = catchUpStatus(result, fetched !== null)
+    if (status) setOwnerStatus(status)
+  }
+  const refreshRef = useRef(refresh)
+  refreshRef.current = refresh
+
+  // Live mode (PRD §9.3): poll every 30 s, keep the brush anchored.
   useEffect(() => {
     if (!isLive) return
-    const base = `${import.meta.env.BASE_URL}${config.tripPath}`
-    const tick = async () => {
+    const id = setInterval(() => {
       setNow(Date.now())
-      try {
-        const [data, live] = await Promise.all([
-          fetchTrip(base),
-          fetchJson<LiveInfo>(`${base}/live.json`),
-        ])
-        const prev = eventsRef.current
-        const mapped = mappedActiveIndex(prev, data.events, brushRef.current.state.activeIndex)
-        setEvents(data.events)
-        setLiveInfo(live)
-        brushRef.current.sync(data.events.length, mapped, live.status === 'live')
-      } catch {
-        // unreachable mid-trip is a story the staleness banner tells, not an error
-      }
-    }
-    const id = setInterval(tick, POLL_MS)
+      void refreshRef.current()
+    }, POLL_MS)
     return () => clearInterval(id)
-  }, [isLive, config.tripPath])
+  }, [isLive])
+
+  // After an owner change, until the public file shows it. On an archived
+  // trip these are the only loads after the first.
+  useRefetchSchedule(changes, (scheduledAt) => void refreshRef.current(scheduledAt))
+
+  useEffect(() => {
+    if (ownerStatus !== UP_TO_DATE_STATUS) return
+    const id = setTimeout(() => setOwnerStatus(''), UP_TO_DATE_MS)
+    return () => clearTimeout(id)
+  }, [ownerStatus])
+
+  // Runs after the closing dialog has handed focus back, so the card keeps it.
+  useEffect(() => {
+    if (cardFocus > 0) cardRef.current?.focus()
+  }, [cardFocus])
+
+  useEffect(() => {
+    document.title = `${view.trip.name} — Wandering OS`
+  }, [view.trip.name])
 
   const { t0, t1 } = useMemo(() => {
-    const start = Date.parse(initial.trip.startedAt)
+    const start = Date.parse(data.trip.startedAt)
     let end = start
     for (const e of events) end = Math.max(end, Date.parse(e.t))
-    for (const s of initial.stays) end = Math.max(end, Date.parse(s.end))
-    if (initial.trip.endedAt) end = Math.max(end, Date.parse(initial.trip.endedAt))
+    for (const s of data.stays) end = Math.max(end, Date.parse(s.end))
+    if (data.trip.endedAt) end = Math.max(end, Date.parse(data.trip.endedAt))
     if (liveInfo?.lastEventAt) end = Math.max(end, Date.parse(liveInfo.lastEventAt))
     return { t0: start, t1: end }
-  }, [initial, events, liveInfo])
+  }, [data, events, liveInfo])
+
+  const pendingIds = useMemo(() => new Set(changes.map(changeTarget)), [changes])
 
   const staleMsg = isLive && liveInfo ? stalenessMessage(liveInfo.lastEventAt, now) : null
 
   const onToken = (t: string | null) => {
     storeOwnerToken(t)
     setOwnerToken(t)
+    if (!t) setDialog(null)
   }
+
+  /**
+   * Opens the dialog for a card's owner button. A live page stops following,
+   * as it does when a recording plays, so a poll does not replace the card
+   * the dialog was opened from.
+   */
+  const openOwnerDialog = (action: OwnerAction) => {
+    brush.hold()
+    setDialog(action)
+  }
+
+  /**
+   * The API accepted owner changes, the ones one Save made: show them now,
+   * and say so. An inserted note is selected, and `commit` keeps a moved
+   * event selected at its new place in the list. The map eases to a new
+   * place it does not show.
+   */
+  const accept = (accepted: readonly OwnerChange[]) => {
+    const last = accepted.at(-1)
+    if (!last) return
+    const nextChanges = accepted.reduce(recordChange, changesRef.current)
+    const inserted = accepted.find((change) => change.kind === 'insert')
+    commit(dataRef.current, nextChanges, brushRef.current.state.live, inserted && changeTarget(inserted))
+    setDialog(null)
+    setOwnerStatus(acceptedStatus(last))
+    // A deleted card takes its buttons with it, and an inserted note is new.
+    if (accepted.some((change) => change.kind === 'delete' || change.kind === 'insert')) setCardFocus((n) => n + 1)
+    const placed = accepted.find((change) => change.kind === 'place')
+    const port = portRef.current
+    if (placed?.kind === 'place' && placed.coords && port && !port.contains(placed.coords)) port.easeTo(placed.coords)
+  }
+  const acceptOne = (change: OwnerChange) => accept([change])
+  const closeDialog = () => setDialog(null)
+  const target = dialog && dialog.kind !== 'insert' ? events.find((e) => e.id === dialog.eventId) : undefined
 
   return (
     <div className="viewer">
       <HeaderIntro
-        trip={initial.trip}
+        trip={view.trip}
         live={isLive}
         ownerSlot={
           <OwnerGear
             token={ownerToken}
             onToken={onToken}
-            tripId={initial.trip.id}
+            tripId={view.trip.id}
             apiBase={config.apiBase}
           />
         }
@@ -119,13 +261,14 @@ function Viewer({ initial, initialLive, config }: { initial: TripData; initialLi
       <main className="stage">
         <section className="map-cell">
           <MapView
-            route={initial.route}
-            stays={initial.stays}
+            route={data.route}
+            stays={data.stays}
             events={events}
             activeIndex={brush.state.activeIndex}
             styleUrl={config.styleUrl}
             onMarkerClick={(i) => brush.nav(i, 'marker')}
             portRef={portRef}
+            onStyleChange={setMapStyle}
           />
           {staleMsg && <StalenessBanner message={staleMsg} />}
         </section>
@@ -134,17 +277,20 @@ function Viewer({ initial, initialLive, config }: { initial: TripData; initialLi
             events={events}
             activeIndex={brush.state.activeIndex}
             onNav={brush.nav}
-            trip={initial.trip}
-            apiBase={config.apiBase}
-            ownerToken={ownerToken}
+            onHold={brush.hold}
+            owner={ownerToken !== null}
+            onOwnerAction={openOwnerDialog}
+            pendingIds={pendingIds}
+            cardRef={cardRef}
+            status={ownerStatus}
           />
         </section>
       </main>
       <div className="timeline-row">
         <TimelineScrubber
           events={events}
-          stays={initial.stays}
-          routeCount={initial.route.coordinates.length}
+          stays={data.stays}
+          routeCount={data.route.coordinates.length}
           t0={t0}
           t1={t1}
           activeIndex={brush.state.activeIndex}
@@ -153,6 +299,41 @@ function Viewer({ initial, initialLive, config }: { initial: TripData; initialLi
         {isLive && <LivePill following={brush.state.following} onJump={brush.jumpToLive} />}
       </div>
       <FooterPrompts currentTripPath={config.tripPath} mcpUrl={config.mcpUrl} />
+      {ownerToken && dialog?.kind === 'insert' && (
+        <InsertComposer
+          tripId={view.trip.id}
+          tzOffsetMin={view.trip.tzOffsetMin ?? null}
+          before={dialog.before}
+          after={dialog.after}
+          apiBase={config.apiBase}
+          token={ownerToken}
+          onAccepted={acceptOne}
+          onClose={closeDialog}
+        />
+      )}
+      {ownerToken && dialog?.kind === 'edit' && (
+        <EditEventDialog
+          event={target}
+          trip={view.trip}
+          events={events}
+          route={data.route}
+          styleUrl={mapStyle}
+          apiBase={config.apiBase}
+          token={ownerToken}
+          onAccepted={accept}
+          onClose={closeDialog}
+        />
+      )}
+      {ownerToken && dialog?.kind === 'delete' && (
+        <DeleteEventDialog
+          event={target}
+          tripId={view.trip.id}
+          apiBase={config.apiBase}
+          token={ownerToken}
+          onAccepted={acceptOne}
+          onClose={closeDialog}
+        />
+      )}
     </div>
   )
 }
@@ -178,6 +359,8 @@ export default function App() {
   }, [])
   const [loaded, setLoaded] = useState<{ data: TripData; live: LiveInfo | null } | null>(null)
   const [error, setError] = useState<string | null>(null)
+  // Said when a trip comes back in place of its load error after Re-publish.
+  const [announcement, setAnnouncement] = useState('')
   const isAtlas = config.mode === 'atlas'
 
   useEffect(() => {
@@ -186,13 +369,7 @@ export default function App() {
     const base = `${import.meta.env.BASE_URL}${config.tripPath}`
     ;(async () => {
       try {
-        const data = await fetchTrip(base)
-        let live: LiveInfo | null = null
-        try {
-          live = await fetchJson<LiveInfo>(`${base}/live.json`)
-        } catch {
-          live = null // live.json is optional; trip.status carries the truth
-        }
+        const { data, live } = await loadTrip(base)
         if (cancelled) return
         document.title = `${data.trip.name} — Wandering OS`
         setLoaded({ data, live })
@@ -212,15 +389,53 @@ export default function App() {
   // '/' with nothing selecting a trip = the public homepage atlas (PRD §9.7).
   if (isAtlas) return <AtlasView config={config} />
 
+  // The first child on both the error screen of a trip and the trip, so the
+  // element stays put when one replaces the other and screen readers hear it.
+  const announcer = (
+    <p className="visually-hidden" role="status" data-testid="trip-announcer">
+      {announcement}
+    </p>
+  )
+
   if (error) {
-    return (
-      <div className="load-state" role="alert">
+    const tripId = tripIdFromPath(config.tripPath)
+    const failure = (
+      <>
         <p className="kicker">Wandering OS</p>
         <p>{error}</p>
-        <p className="load-hint">
-          Try <a href="?trip=fixtures/sf-archived">the archived fixture</a> or{' '}
-          <a href="?trip=fixtures/sf-live">the live fixture</a>.
-        </p>
+        {tripId === null ? (
+          <p className="load-hint">
+            Try <a href="?trip=fixtures/sf-archived">the archived fixture</a> or{' '}
+            <a href="?trip=fixtures/sf-live">the live fixture</a>.
+          </p>
+        ) : (
+          <p className="load-hint">
+            Reload the page to try again, or see <a href={import.meta.env.BASE_URL}>all trips</a>.
+          </p>
+        )}
+      </>
+    )
+    // A trip page offers owner mode here: after Unpublish this is the trip's own page.
+    if (tripId !== null) {
+      const reload = async () => {
+        const { data, live } = await loadTrip(`${import.meta.env.BASE_URL}${config.tripPath}`)
+        document.title = `${data.trip.name} — Wandering OS`
+        setError(null)
+        setLoaded({ data, live })
+        setAnnouncement(`${data.trip.name} is published again.`)
+      }
+      return (
+        <>
+          {announcer}
+          <TripLoadError tripId={tripId} apiBase={config.apiBase} reload={reload}>
+            {failure}
+          </TripLoadError>
+        </>
+      )
+    }
+    return (
+      <div className="load-state" role="alert">
+        {failure}
       </div>
     )
   }
@@ -232,5 +447,10 @@ export default function App() {
       </div>
     )
   }
-  return <Viewer key={config.tripPath} initial={loaded.data} initialLive={loaded.live} config={config} />
+  return (
+    <>
+      {announcement !== '' ? announcer : null}
+      <Viewer key={config.tripPath} initial={loaded.data} initialLive={loaded.live} config={config} />
+    </>
+  )
 }

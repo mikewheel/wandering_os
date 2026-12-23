@@ -9,6 +9,8 @@ final class EventProducerTests: XCTestCase {
     private var network = NetworkStatus(isOnline: true, isExpensive: false)
     /// Status returned for a request, by its envelopes. Throwing means a network error.
     private var reply: ([[String: Any]]) throws -> Int = { _ in 202 }
+    /// Body returned with each status.
+    private var replyBody = "{}"
     /// Envelopes of every request, in order.
     private var requests: [[[String: Any]]] = []
 
@@ -29,7 +31,7 @@ final class EventProducerTests: XCTestCase {
     private func respond(to body: Data) throws -> (Data, URLResponse) {
         let envelopes = try Self.envelopes(in: body)
         requests.append(envelopes)
-        return (Data("{}".utf8), HTTPURLResponse.stub(try reply(envelopes)))
+        return (Data(replyBody.utf8), HTTPURLResponse.stub(try reply(envelopes)))
     }
 
     /// The `event` or `events` part of a multipart body.
@@ -147,6 +149,50 @@ final class EventProducerTests: XCTestCase {
         XCTAssertEqual(good.status, .sent)
     }
 
+    // MARK: Captures that do not wait for the server
+
+    func testSubmitReturnsBeforeTheServerAnswers() async {
+        // The background session holds an offline attachment like this until the network returns.
+        var answer: CheckedContinuation<Void, Never>?
+        let producer = EventProducer(settings: fixture.settings, store: store,
+                                     network: { [unowned self] in network },
+                                     transport: { _, _, _ in
+                                         await withCheckedContinuation { answer = $0 }
+                                         return (Data("{}".utf8), HTTPURLResponse.stub(202))
+                                     },
+                                     now: { [unowned self] in clock })
+        let photo = store.create(type: .photo)
+
+        let upload = producer.submit(photo)
+        XCTAssertEqual(photo.status, .pending, "saved, and nothing awaited yet")
+        for _ in 0..<1_000 where answer == nil { await Task.yield() }
+        XCTAssertEqual(photo.status, .sending, "the upload is under way and the caller is free")
+
+        answer?.resume()
+        await upload.value
+        XCTAssertEqual(photo.status, .sent)
+    }
+
+    func testSubmitLeavesEventsPendingWithAutoSendOff() async {
+        fixture.settings.autoSend = false
+        let producer = makeProducer()
+        let note = store.create(type: .note, text: "private")
+        await producer.submit(note).value
+        XCTAssertEqual(note.status, .pending)
+        XCTAssertEqual(requests.count, 0)
+    }
+
+    func testSubmitAsksForTimeToFinish() async {
+        let producer = makeProducer()
+        var covered: [(name: String, work: Task<Void, Never>)] = []
+        producer.keepAwake = { covered.append(($0, $1)) }
+
+        let upload = producer.submit(store.create(type: .note, text: "hello"))
+        XCTAssertEqual(covered.map(\.name), ["Send event"])
+        XCTAssertEqual(covered.first?.work, upload, "the time is asked for the send itself")
+        await upload.value
+    }
+
     // MARK: Batches
 
     func testOneBadFixDoesNotHoldBackItsBatch() async {
@@ -172,6 +218,27 @@ final class EventProducerTests: XCTestCase {
         clock += RetryPolicy.maxDelay
         await producer.resendDue()
         XCTAssertEqual(requests.map(\.count), [3, 3])
+    }
+
+    func testAutomaticPassesLeaveHeldEventsAlone() async {
+        let producer = makeProducer()
+        let marker = store.create(type: .tripEnd)
+        producer.hold(marker.id)
+        await producer.resendDue()
+        XCTAssertEqual(requests.count, 0)
+        XCTAssertEqual(marker.status, .pending)
+
+        producer.release(marker.id)
+        await producer.resendDue()
+        XCTAssertEqual(marker.status, .sent)
+    }
+
+    func testSendAllSendsHeldEventsToo() async {
+        let producer = makeProducer()
+        let marker = store.create(type: .tripPause)
+        producer.hold(marker.id)
+        await producer.flushPending()
+        XCTAssertEqual(marker.status, .sent)
     }
 
     func testAutomaticPassesLeaveBufferedFixesAlone() async {
@@ -212,12 +279,71 @@ final class EventProducerTests: XCTestCase {
         XCTAssertEqual(queued.map(\.status), [.sent])
     }
 
+    /// The app checks a new time against the trip first; when the server still
+    /// refuses, the queued edit keeps its reason for the detail screen.
+    func testARefusedMoveKeepsTheServersReason() async throws {
+        let producer = makeProducer()
+        let note = fixture.attempted(.note, text: "Lunch")
+        let edit = try XCTUnwrap(store.revise(note, EventChanges(createdAt: note.createdAt - 60), zones: ZoneFilter(zones: [])))
+        let reason = "meta.newCreatedAt is before the trip, which started at 2026-06-21T00:00:00.000Z"
+        reply = { _ in 400 }
+        replyBody = #"{"error":"\#(reason)"}"#
+
+        await producer.resendDue()
+
+        XCTAssertEqual(requests.flatMap { $0 }.compactMap { $0["type"] as? String }, ["event_edit"])
+        XCTAssertEqual(edit.status, .failed)
+        XCTAssertTrue(edit.isRejected, "not resent on its own")
+        XCTAssertEqual(edit.lastError, reason)
+    }
+
     func testAnEventAlreadySentIsNotSentAgain() async {
         let producer = makeProducer()
         let note = store.create(type: .note, text: "once")
         await producer.resendDue()
         await producer.trySend(note)
         XCTAssertEqual(sentTexts(), ["once"])
+    }
+
+    // MARK: Trips deleted on another device
+
+    func testNothingOfADeletedTripIsSent() async throws {
+        let producer = makeProducer()
+        let trip = fixture.trips.startTrip(named: "Kyoto")
+        let note = store.create(type: .note, text: "pending")
+        let photo = fixture.attempted(.photo, text: "failed", status: .failed)
+        let fixes = [store.create(type: .locationStream), store.create(type: .locationStream)]
+        let edit = try XCTUnwrap(store.edit(fixture.attempted(.note, text: "Old"), text: "New"))
+        fixture.trips.markDeleted(trip.id)
+        let untripped = store.create(type: .note, text: "untripped")
+
+        await producer.trySend(note)
+        await producer.send(photo)
+        await producer.trySendBatch(fixes)
+        clock += RetryPolicy.maxDelay
+        await producer.resendDue()
+        XCTAssertEqual(sentTexts(), ["untripped"])
+        XCTAssertEqual(untripped.status, .sent)
+
+        await producer.flushPending()
+        XCTAssertEqual(producer.lastFlushSummary, "Nothing to send")
+        XCTAssertEqual(requests.count, 1)
+        XCTAssertEqual(([note, photo] + fixes + [edit]).map(\.status),
+                       [.pending, .failed, .pending, .pending, .pending])
+    }
+
+    func testAPassStopsSendingATripDeletedWhileItRuns() async {
+        let producer = makeProducer()
+        let trip = fixture.trips.startTrip(named: "Kyoto")
+        let first = store.create(type: .note, text: "first")
+        let second = store.create(type: .note, text: "second")
+        reply = { [trips = fixture.trips] _ in
+            trips.markDeleted(trip.id)
+            return 202
+        }
+        await producer.flushPending()
+        XCTAssertEqual(sentTexts(), ["first"])
+        XCTAssertEqual([first.status, second.status], [.sent, .pending])
     }
 
     // MARK: Wi-Fi only
