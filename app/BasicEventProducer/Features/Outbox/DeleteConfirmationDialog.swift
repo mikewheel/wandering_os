@@ -15,9 +15,8 @@ struct PendingDeletion {
 
 extension View {
     /// Asks whether to delete the events everywhere or remove them from this phone.
-    func deleteConfirmation(_ pending: Binding<PendingDeletion?>,
-                            onDelete: @escaping () -> Void = {}) -> some View {
-        modifier(DeleteConfirmationDialog(pending: pending, onDelete: onDelete))
+    func deleteConfirmation(_ pending: Binding<PendingDeletion?>) -> some View {
+        modifier(DeleteConfirmationDialog(pending: pending))
     }
 }
 
@@ -25,7 +24,6 @@ private struct DeleteConfirmationDialog: ViewModifier {
     @Environment(EventStore.self) private var store
     @Environment(EventProducer.self) private var producer
     @Binding var pending: PendingDeletion?
-    let onDelete: () -> Void
 
     func body(content: Content) -> some View {
         content.confirmationDialog(
@@ -36,22 +34,16 @@ private struct DeleteConfirmationDialog: ViewModifier {
         ) { deletion in
             if deletion.confirmation.offersDeleteEverywhere {
                 Button(OutboxDeleteConfirmation.deleteEverywhereLabel, role: .destructive) {
-                    onDelete()
                     store.deleteEverywhere(deletion.events)
                     Task { await producer.resendDue() }
                 }
-                Button(deletion.confirmation.removeLabel) { remove(deletion.events) }
+                Button(deletion.confirmation.removeLabel) { store.delete(deletion.events) }
             } else {
-                Button(deletion.confirmation.removeLabel, role: .destructive) { remove(deletion.events) }
+                Button(deletion.confirmation.removeLabel, role: .destructive) { store.delete(deletion.events) }
             }
             Button("Cancel", role: .cancel) {}
         } message: { deletion in
             Text(deletion.confirmation.message)
         }
-    }
-
-    private func remove(_ events: [Event]) {
-        onDelete()
-        for event in events { store.delete(event) }
     }
 }

@@ -15,6 +15,10 @@ struct StreamSessionDetailView: View {
     }
 
     var body: some View {
+        WhileStored(session.events) { details }
+    }
+
+    private var details: some View {
         List {
             Section {
                 Map(initialPosition: .automatic, interactionModes: [.pan, .zoom]) {

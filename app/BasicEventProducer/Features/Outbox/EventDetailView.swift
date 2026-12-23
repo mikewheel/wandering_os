@@ -5,15 +5,13 @@ import MapKit
 struct EventDetailView: View {
     @Environment(EventProducer.self) private var producer
     @Environment(TripManager.self) private var trips
-    @Environment(\.dismiss) private var dismiss
     @Bindable var event: Event
 
     @State private var isEditing = false
     @State private var pendingDeletion: PendingDeletion?
 
     var body: some View {
-        // The screen stays up briefly after its event is deleted.
-        if event.isStored { details } else { Color.clear }
+        WhileStored([event]) { details }
     }
 
     private var details: some View {
@@ -101,7 +99,7 @@ struct EventDetailView: View {
             }
         }
         .sheet(isPresented: $isEditing) { EditEventSheet(event: event) }
-        .deleteConfirmation($pendingDeletion) { dismiss() }
+        .deleteConfirmation($pendingDeletion)
         .navigationTitle(event.type.label)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {

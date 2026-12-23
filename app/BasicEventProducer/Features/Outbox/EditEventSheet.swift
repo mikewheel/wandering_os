@@ -30,6 +30,10 @@ struct EditEventSheet: View {
     }
 
     var body: some View {
+        WhileStored([event]) { sheet }
+    }
+
+    private var sheet: some View {
         NavigationStack {
             Form {
                 if event.type.canEditText { textSection }
