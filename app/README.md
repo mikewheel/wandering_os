@@ -103,10 +103,12 @@ lowercase form the server and its logs use.
   "Interrupted — will retry" after a relaunch has the button too, because iOS may still hold its request. A file of up to 4 MiB travels in
   the same request as its event, so the server may have received both before the cancel; "Delete everywhere" removes the event there.
   Deleting an event also cancels the upload of its file.
-- Within a pass, the deletion of a trip goes first, and events whose file goes through an upload link come last, so a long upload does not
-  hold back notes and photos.
+- Within a pass, the deletion of a trip goes first, then edits and deletions, then location fixes, then the other captures. Events whose
+  file goes through an upload link come last, so a long upload does not hold back notes and photos.
+- After a 5xx for an edit or a deletion, the others go to the end of the pass. Deleting a tracking session queues a deletion for each of its
+  fixes, and a server that fails all of them still gets the captures.
 - Location tracking uploads fixes in batches: at 20 fixes, after 60 s, when another event is captured, and when tracking stops
-  ([BatchPolicy.swift](BasicEventProducer/Core/BatchPolicy.swift)). Edits and deletions go out in batches too.
+  ([BatchPolicy.swift](BasicEventProducer/Core/BatchPolicy.swift)). Edits and deletions go out in batches of their own.
 - A batch succeeds or fails as a whole, and the events of a refused batch are then sent one at a time. An edit or a deletion that has failed
   three times goes alone, so that one the server fails each time does not hold back the rest of its batch.
 - With "Wi-Fi only for large attachments" on, attachments over 2 MB stay `pending` on cellular and go out on Wi-Fi.

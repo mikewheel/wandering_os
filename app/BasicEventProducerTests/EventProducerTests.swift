@@ -201,6 +201,35 @@ final class EventProducerTests: XCTestCase {
         XCTAssertEqual(edit.status, .failed)
     }
 
+    /// Deleting a tracking session queues a deletion for each of its fixes.
+    func testManyDeletionsThatTheServerKeepsFailingHoldBackNoOther() async {
+        let producer = makeProducer()
+        store.deleteEverywhere((0..<50).map { _ in fixture.attempted(.locationStream) })
+        let fix = store.create(type: .locationStream)
+        let note = store.create(type: .note, text: "Behind them")
+        reply = { $0.contains { $0["type"] as? String == "event_delete" } ? 500 : 202 }
+        await producer.resendDue()
+        XCTAssertEqual(requests.map(\.count), [20, 1, 1, 20, 10])
+        XCTAssertEqual([fix.status, note.status], [.sent, .sent])
+    }
+
+    /// Also after three failures, when the edit goes alone.
+    func testCapturesThatTheServerKeepsFailingHoldBackNoEdit() async throws {
+        let producer = makeProducer()
+        let edit = try XCTUnwrap(store.edit(fixture.attempted(.note, text: "Old"), text: "New"))
+        reply = { _ in 503 }
+        for _ in 0..<3 {
+            await producer.resendDue()
+            clock += RetryPolicy.maxDelay
+        }
+        requests = []
+        for index in 0..<3 { store.create(type: .note, text: "\(index)") }
+        reply = { $0.first?["type"] as? String == "event_edit" ? 202 : 503 }
+        await producer.resendDue()
+        XCTAssertEqual(edit.status, .sent)
+        XCTAssertEqual(sentTexts(), ["New", "0", "1"])
+    }
+
     func testServerErrorsBetweenSuccessesDoNotStopAPass() async {
         let producer = makeProducer()
         let notes = (0..<6).map { store.create(type: .note, text: $0.isMultiple(of: 2) ? "bad" : "good") }

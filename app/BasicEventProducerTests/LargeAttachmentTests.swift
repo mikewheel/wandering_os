@@ -161,6 +161,22 @@ final class LargeAttachmentTests: XCTestCase {
         XCTAssertEqual([photo.status, note.status, clip.status], [.sent, .sent, .sending])
     }
 
+    /// After three failures each of the edits goes alone.
+    func testEditsThatTheServerKeepsFailingHoldBackNoUpload() async {
+        let producer = makeProducer()
+        for text in ["First", "Second"] { store.edit(fixture.attempted(.note, text: "Old"), text: text) }
+        produceStatus = 500
+        for _ in 0..<3 {
+            await producer.resendDue()
+            clock += RetryPolicy.maxDelay
+        }
+        sent = []
+        let clip = video(bytes: limit + 1)
+        await producer.resendDue()
+        XCTAssertEqual(paths, ["produce", "uploads", "produce"])
+        XCTAssertEqual(clip.status, .sending)
+    }
+
     // MARK: Retries
 
     func testAFailedProduceAfterTheUploadRetriesWithoutUploadingAgain() async {

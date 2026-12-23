@@ -205,6 +205,13 @@ final class EventProducer {
         await runPass(automatic: true)
     }
 
+    /// One request of a pass.
+    private struct Request {
+        let ids: [UUID]
+        /// Whether it holds edits and deletions of single events.
+        let isRevision: Bool
+    }
+
     private func runPass(automatic: Bool) async {
         guard !isFlushing else { return }
         guard !waitingIDs(automatic: automatic).isEmpty else {
@@ -223,8 +230,9 @@ final class EventProducer {
         var queue = requests(for: waiting)
         var outcomes: [Outcome] = []
         while !queue.isEmpty {
+            let request = queue.removeFirst()
             // Looked up again each time: an event can be deleted while the pass runs.
-            let events = queue.removeFirst().compactMap(store.event(withId:))
+            let events = request.ids.compactMap(store.event(withId:))
             let isTripDeletion = events.first?.type == .tripDelete
             let answers = events.count > 1 ? await deliverBatch(events) : [await deliverFirst(of: events)]
             // The deletion of a trip leads every pass, and one that fails each time must not end them all.
@@ -234,6 +242,10 @@ final class EventProducer {
                 stoppedPasses += 1
                 pausedUntil = now().addingTimeInterval(RetryPolicy.delay(forAttempt: stoppedPasses))
                 break
+            }
+            // The server may fail them all, so the other edits and deletions go last, behind the captures.
+            if request.isRevision, answers.last == .serverError {
+                queue = queue.filter { !$0.isRevision } + queue.filter(\.isRevision)
             }
             queue = tripDeletionsDue(besides: queue) + queue
         }
@@ -264,32 +276,37 @@ final class EventProducer {
     }
 
     /// Splits a pass into requests. The deletion of a trip goes first, since
-    /// the trip's page stays up until the server has it. Fixes, edits and
-    /// deletions of single events follow, up to `batchSize` at a time, then
-    /// everything else alone. Files that go through an upload link come last,
-    /// so notes and photos go before them.
-    private func requests(for ids: [UUID]) -> [[UUID]] {
+    /// the trip's page stays up until the server has it. Edits and deletions of
+    /// single events follow, then fixes, both up to `batchSize` at a time, and
+    /// then everything else alone. Files that go through an upload link come
+    /// last, so notes and photos go before them.
+    private func requests(for ids: [UUID]) -> [Request] {
         let events = ids.compactMap(store.event(withId:))
-        let tripDeletions = events.filter { $0.type == .tripDelete }
-        let batched = events.filter(Self.canBatch).map(\.id)
-        let single = events.filter { $0.type != .tripDelete && !Self.canBatch($0) }
-        let inline = single.filter { !Self.travelsByReference($0) }
-        let byReference = single.filter(Self.travelsByReference)
-        let batches = stride(from: 0, to: batched.count, by: Self.batchSize).map {
-            Array(batched[$0..<min($0 + Self.batchSize, batched.count)])
+        let captures = events.filter { !$0.type.isChange && $0.type != .locationStream }
+        let groups = [events.filter { $0.type == .tripDelete },
+                      events.filter(\.type.isRevision),
+                      events.filter { $0.type == .locationStream },
+                      captures.filter { !Self.travelsByReference($0) },
+                      captures.filter(Self.travelsByReference)]
+        return groups.flatMap { group in
+            let batched = group.filter(Self.canBatch)
+            let batches = stride(from: 0, to: batched.count, by: Self.batchSize).map {
+                Array(batched[$0..<min($0 + Self.batchSize, batched.count)])
+            }
+            let alone = group.filter { !Self.canBatch($0) }.map { [$0] }
+            return (batches + alone).map { Request(ids: $0.map(\.id), isRevision: $0[0].type.isRevision) }
         }
-        return tripDeletions.map { [$0.id] } + batches + (inline + byReference).map { [$0.id] }
     }
 
     /// Deletions of trips that were confirmed, or became due again, since the
     /// pass made its list. A pass can be busy for minutes.
-    private func tripDeletionsDue(besides queue: [[UUID]]) -> [[UUID]] {
+    private func tripDeletionsDue(besides queue: [Request]) -> [Request] {
         // This runs after every request, so it reads the deletions alone: a long backlog takes time to read.
         guard !store.trips.waitingDeletions.isEmpty else { return [] }
-        let queued = Set(queue.joined())
+        let queued = Set(queue.flatMap(\.ids))
         return policy.due(resendItems(among: store.tripDeletions().filter(isWaiting)), now: now())
             .filter { !queued.contains($0) }
-            .map { [$0] }
+            .map { Request(ids: [$0], isRevision: false) }
     }
 
     private static func canBatch(_ event: Event) -> Bool {
