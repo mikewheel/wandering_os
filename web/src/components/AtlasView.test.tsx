@@ -356,15 +356,21 @@ describe('AtlasView owner mode: strays', () => {
     await screen.findByText('Bridge errand. Fog won.')
   }
 
+  // jsdom has none.
+  const scrollIntoView = vi.fn()
+
   beforeEach(() => {
     vi.stubGlobal('localStorage', memoryStorage())
     atlasBody = LONG_ATLAS
     fetchMock.mockClear()
     vi.stubGlobal('fetch', fetchMock)
+    Object.defineProperty(Element.prototype, 'scrollIntoView', { configurable: true, value: scrollIntoView })
   })
   afterEach(() => {
     vi.useRealTimers()
     vi.unstubAllGlobals()
+    Reflect.deleteProperty(Element.prototype, 'scrollIntoView')
+    scrollIntoView.mockReset()
   })
 
   it('offers a visitor no Edit or Delete on the strays', async () => {
@@ -732,6 +738,7 @@ describe('AtlasView owner mode: strays', () => {
         expect(strayStatus()).toMatch(line[kind])
         expect(document.activeElement).toBe(heading())
         expect(focus.mock.calls).toEqual([[{ preventScroll: true }]])
+        expect(scrollIntoView).not.toHaveBeenCalled()
       })
 
       it('leaves the page where it is once a closed edit goes through, also after one that was on the screen', async () => {
@@ -750,7 +757,7 @@ describe('AtlasView owner mode: strays', () => {
       })
 
       it.each(['delete', 'edit'] as const)(
-        'brings the heading into view and gives it the focus when the dialog of the %s was on the screen',
+        'gives the heading the focus, and brings it and the line about the %s into view, when the dialog was on the screen',
         async (kind) => {
           render(<AtlasView config={OWNER_CONFIG} />)
           await advance(0)
@@ -760,12 +767,15 @@ describe('AtlasView owner mode: strays', () => {
           await advance(30_000)
           expect(rowOf('n1')).toBeNull()
 
-          const focus = vi.spyOn(heading(), 'focus')
+          const seen: string[] = []
+          scrollIntoView.mockImplementation(function (this: Element) {
+            seen.push(this.textContent!)
+          })
           await answer(202)
           expect(document.querySelector('[aria-modal="true"]')).toBeNull()
           expect(document.activeElement).toBe(heading())
-          expect(focus.mock.calls).toEqual([[{ preventScroll: false }]])
-          expect(strayStatus()).toMatch(line[kind])
+          // On a phone the line under the heading can lie below the screen when the heading is on it.
+          expect(seen).toEqual(['Stray captures', expect.stringMatching(line[kind])])
         },
       )
     })

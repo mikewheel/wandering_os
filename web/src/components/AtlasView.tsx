@@ -570,6 +570,7 @@ export function AtlasView({ config }: { config: ViewerConfig }) {
   const mapCellRef = useRef<HTMLElement>(null)
   const tripHeadingRef = useRef<HTMLHeadingElement>(null)
   const strayHeadingRef = useRef<HTMLHeadingElement>(null)
+  const strayStatusRef = useRef<HTMLParagraphElement>(null)
   // The strays on the page now, for a request that ends after its stray has left.
   const straysRef = useRef<readonly AtlasStrayEntry[]>([])
   /** Called before an update that can take the control with the focus off the page. The map has the markers and the popup of the strays. */
@@ -636,8 +637,10 @@ export function AtlasView({ config }: { config: ViewerConfig }) {
 
   useEffect(() => {
     if (!headingFocus || !nothingHasFocus()) return
-    const heading = headingFocus.of === 'trips' ? tripHeadingRef : strayHeadingRef
-    heading.current?.focus({ preventScroll: !headingFocus.scroll })
+    const heading = (headingFocus.of === 'trips' ? tripHeadingRef : strayHeadingRef).current
+    heading?.focus({ preventScroll: true })
+    // On a phone the line about the change can lie below the screen when the heading above it is in view.
+    if (headingFocus.scroll) for (const el of [heading, strayStatusRef.current]) el?.scrollIntoView({ block: 'nearest' })
   }, [headingFocus])
 
   if (error) {
@@ -805,7 +808,7 @@ export function AtlasView({ config }: { config: ViewerConfig }) {
             </h2>
             <p className="atlas-panel-hint">Moments logged between trips.</p>
             {owner && (
-              <p className="atlas-stray-status" role="status">
+              <p ref={strayStatusRef} className="atlas-stray-status" role="status">
                 {strayLines.filter(Boolean).join('\n')}
               </p>
             )}
