@@ -528,9 +528,9 @@ that fails to answer three times.
 | Step | Rule | Type |
 | --- | --- | --- |
 | Read | Workouts Health gained since the last read that started after the import's start: the active trip's start when the switch went on, or that moment outside a trip. Turned back on during the trip it was turned off in, by you or because Health could not be read, the import keeps its start | `HealthKitWorkoutSource` |
-| Keep | Saved by an Apple Watch, started inside a trip, with no part of it recorded between the switch going off in that trip and coming back on, and not on the phone yet. Other workouts are not stored | `WorkoutImportPlan` |
+| Keep | Saved by an Apple Watch, started inside a trip that is not marked deleted, with no part of it recorded between the switch going off in that trip and coming back on, and not on the phone yet. Other workouts are not stored | `WorkoutImportPlan` |
 | Event | Id derived from the workout's HealthKit UUID, created at its start, text such as "Ride · 55 min · 18.4 km", `meta` with `activityType`, `durationMin`, `distanceM`, `endedAt`, `indoor` and `source`. No coordinates and no device block | `WorkoutIdentity`, `WorkoutEnvelope` |
-| Route | Read for an outdoor workout added while routes are on, or by the import that turns the workout switch on. Read once, when the watch has saved it: each import looks for it until 24 hours after the workout was added, and the first import after that looks once more and gives it up. A route whose read fails waits like one not saved yet. An import that finds Health locked or out of reach stops reading routes and gives none up | `WorkoutRouteBacklog` |
+| Route | Read for an outdoor workout added while routes are on, or by the import that turns the workout switch on. Read once, when the watch has saved it: each import looks for it, and the first look more than 24 hours after the workout was added is the last. A route whose read fails waits like one not saved yet. An import that finds Health locked or out of reach stops reading routes, and those it did not read keep waiting | `WorkoutRouteBacklog` |
 | Route points | Kept inside the workout's trip, outside its pauses, where the privacy zones would keep a fix the phone took, more than 60 s from the phone's own fixes, removed ones included, and at least 50 m apart, up to 300 per route | `WorkoutRoutePlan` |
 
 - Route points follow the phone's zone rule as it stands at the import: a zone with a decoy drops them until the server has had it for two
@@ -543,7 +543,10 @@ that fails to answer three times.
 - The routes switch shows once the workout switch is on, so the workouts added when the workout switch goes on wait for their routes as if
   routes were on. Turning either switch off cancels the routes not yet read.
 - A route's fixes share one stream session, so the Outbox shows them as one session, and they go out 20 to a request.
-- A workout can be edited and deleted like a note. Deleting it before its route is read also drops the route.
+- A workout can be edited and deleted like a note. Deleting it before its route is read, here or on the website, also drops the route.
+- A workout whose trip is [marked deleted](#a-trip-marked-deleted) counts as outside a trip, and stays out if a deletion that waited is
+  discarded or refused later. Once the server has deleted a trip, the routes still to come to it are dropped. While the deletion waits on
+  the phone they wait too, however long, because the trip can come back.
 - Without access to Health, as in a build without the HealthKit entitlement, the switches turn themselves off and Settings shows the reason.
   The import notes when it went off, as it does when you turn it off, so turned back on during the same trip it leaves out the workouts
   recorded meanwhile. A refusal on the permission sheet looks like no workouts, and the status line says "No workouts found". Settings →

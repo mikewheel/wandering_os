@@ -37,9 +37,12 @@ struct WorkoutRouteBacklog: Codable, Equatable {
         entries.removeAll()
     }
 
-    /// Gives up on the workouts listed more than `patience` before `date`.
-    mutating func removeExpired(at date: Date) {
-        entries.removeAll { date.timeIntervalSince($0.addedAt) > Self.patience }
+    /// Gives up on the workouts listed more than `patience` before `date`, or
+    /// on `workout` alone.
+    mutating func removeExpired(at date: Date, only workout: UUID? = nil) {
+        entries.removeAll {
+            date.timeIntervalSince($0.addedAt) > Self.patience && (workout == nil || $0.sample.uuid == workout)
+        }
     }
 
     // MARK: Persistence

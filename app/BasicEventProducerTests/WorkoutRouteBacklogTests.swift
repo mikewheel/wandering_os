@@ -54,6 +54,19 @@ final class WorkoutRouteBacklogTests: XCTestCase {
         XCTAssertEqual(backlog.entries.map(\.sample), [late])
     }
 
+    func testOneWorkoutIsGivenUpAlone() {
+        var backlog = WorkoutRouteBacklog()
+        let first = workout(), second = workout()
+        backlog.add(first, tripId: tripId, at: listedAt)
+        backlog.add(second, tripId: tripId, at: listedAt)
+
+        backlog.removeExpired(at: listedAt.addingTimeInterval(24 * 3_600), only: first.uuid)
+        XCTAssertEqual(backlog.entries.map(\.sample), [first, second], "it waits like any other")
+
+        backlog.removeExpired(at: listedAt.addingTimeInterval(24 * 3_600 + 1), only: first.uuid)
+        XCTAssertEqual(backlog.entries.map(\.sample), [second])
+    }
+
     func testTheBacklogSurvivesARelaunch() throws {
         let suiteName = "WorkoutRouteBacklogTests-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))

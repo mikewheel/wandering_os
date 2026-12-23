@@ -16,15 +16,14 @@ import Observation
 /// - Each import reads only what Health gained since the last read, by an
 ///   anchor kept in `UserDefaults` and saved after the new events.
 /// - `WorkoutImportPlan` decides each workout's trip. Workouts outside every
-///   trip, or saved by a phone app, are never stored.
+///   trip or in a deleted one, or saved by a phone app, are never stored.
 /// - An outdoor workout added while routes are on, or by the import that
 ///   turns the workout import on, waits in `WorkoutRouteBacklog` until its
-///   route is read. After 24 hours the next import reads it once more and
-///   gives it up, unless Health is locked or out of reach in that import.
+///   route is read. The first look for it after 24 hours is the last.
 ///   Turning either switch off drops the routes still to come.
 ///   Routes are read while their own switch is on, and only for workouts
-///   still on the phone. `WorkoutRoutePlan` picks the points, with the
-///   privacy zones as they are at that moment.
+///   still on the phone and not deleted (`canTakeRoute`). `WorkoutRoutePlan`
+///   picks the points, with the privacy zones as they are at that moment.
 /// - An import runs when the app becomes active, on "Import now", and when
 ///   Health reports a new workout, which can wake the app in the background.
 ///   Health hears back once the new workouts are stored, and their sends go
@@ -233,12 +232,16 @@ final class WorkoutImporter {
         result.added = added.count
 
         var fixes: [Event] = []
-        var triedEveryRoute = true
-        if settings.importWorkoutRoutes { (fixes, triedEveryRoute) = await importRoutes(into: &result) }
-        // After the reads, so a route saved while no import ran is read once more before it is given up.
-        // Reads ended by a locked or unreachable Health leave routes unread, so none is given up then.
-        if triedEveryRoute { updateBacklog { $0.removeExpired(at: now()) } }
-        if settings.importWorkoutRoutes { result.routesWaiting = WorkoutRouteBacklog.load(from: defaults).entries.count }
+        if settings.importWorkoutRoutes {
+            fixes = await importRoutes(into: &result)
+        } else {
+            updateBacklog { $0.removeExpired(at: now()) }
+        }
+        // Asked again, as the owner can turn routes off during the reads.
+        if settings.importWorkoutRoutes {
+            result.routesWaiting = WorkoutRouteBacklog.load(from: defaults).entries
+                .filter { !trips.isDeleted($0.tripId) }.count
+        }
         lastImportAt = now()
         lastSummary = result.summary
         return Stored(workoutIds: added, hasFixes: !fixes.isEmpty)
@@ -297,46 +300,50 @@ final class WorkoutImporter {
 
     // MARK: Routes
 
-    /// Reads the routes still to come and stores the points kept. A workout
-    /// deleted from the Outbox takes its route with it. A route whose read
-    /// fails keeps waiting, and the reads go on to the next. Health locked
-    /// or out of reach fails every read, so it ends the reads, and the
-    /// routes left wait for the next import. Returns the fixes stored, and
-    /// whether every route still to come was tried.
-    private func importRoutes(into result: inout WorkoutImportResult) async -> (fixes: [Event], triedEvery: Bool) {
+    /// Reads the routes still to come, stores the points kept and returns
+    /// them. A route that is missing, or whose read fails, keeps waiting, and
+    /// is given up by the first look more than 24 hours after its workout was
+    /// listed. Health locked or out of reach fails every read, so it ends the
+    /// reads, and the routes left wait for the next import.
+    private func importRoutes(into result: inout WorkoutImportResult) async -> [Event] {
         var fixes: [Event] = []
-        var triedEvery = true
-        for entry in WorkoutRouteBacklog.load(from: defaults).entries {
-            let workout = entry.sample.uuid
-            guard isWaitingForRoute(workout) else { continue }
+        for entry in WorkoutRouteBacklog.load(from: defaults).entries where canTakeRoute(of: entry) {
             let route: [CLLocation]?
             do {
-                route = try await source.route(ofWorkout: workout)
+                route = try await source.route(ofWorkout: entry.sample.uuid)
             } catch {
                 result.routeError = Self.describe(error)
-                // Health locked or out of reach (`WorkoutSourceError`) fails every read;
-                // any other failure counts as this route's own.
-                guard error is WorkoutSourceError else { continue }
-                triedEvery = false
-                break
+                // Any failure but `WorkoutSourceError` counts as this route's own.
+                if error is WorkoutSourceError { break }
+                route = nil
             }
-            // The owner can turn routes off, or delete the workout, during the read.
-            guard let route, isWaitingForRoute(workout) else { continue }
-            fixes += save(route, of: entry)
-            updateBacklog { $0.remove(workout) }
+            // The owner can turn routes off, or delete the workout or its trip, during the read.
+            guard canTakeRoute(of: entry) else { continue }
+            if let route {
+                fixes += save(route, of: entry)
+                updateBacklog { $0.remove(entry.sample.uuid) }
+            } else {
+                updateBacklog { $0.removeExpired(at: now(), only: entry.sample.uuid) }
+            }
         }
         result.routePoints = fixes.count
-        return (fixes, triedEvery)
+        return fixes
     }
 
-    /// True while routes are on, the workout is listed and its event is on
-    /// the phone. A workout gone from the Outbox leaves the list.
-    private func isWaitingForRoute(_ workout: UUID) -> Bool {
-        guard store.event(withId: WorkoutIdentity.eventId(forWorkout: workout)) != nil else {
+    /// Whether the route of a listed workout may be read and stored now:
+    /// routes are on, and neither the workout nor its trip is deleted. A
+    /// workout that is gone from the phone or was deleted on the website, or
+    /// whose trip the server has deleted, leaves the list. One whose trip's
+    /// deletion still waits on the phone stays listed, since that trip can
+    /// come back.
+    private func canTakeRoute(of entry: WorkoutRouteBacklog.Entry) -> Bool {
+        let workout = entry.sample.uuid
+        let event = store.event(withId: WorkoutIdentity.eventId(forWorkout: workout))
+        if event?.deletedOnWebsite ?? true || trips.deletedMark(of: entry.tripId) == .confirmed {
             updateBacklog { $0.remove(workout) }
-            return false
         }
-        return settings.importWorkoutRoutes && WorkoutRouteBacklog.load(from: defaults).contains(workout)
+        return settings.importWorkoutRoutes && !trips.isDeleted(entry.tripId)
+            && WorkoutRouteBacklog.load(from: defaults).contains(workout)
     }
 
     /// Changes the stored list of routes still to come. Read and written

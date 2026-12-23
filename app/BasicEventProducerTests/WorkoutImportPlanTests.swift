@@ -56,6 +56,19 @@ final class WorkoutImportPlanTests: XCTestCase {
         XCTAssertEqual(plan(workout(at: 6_000)), .skip(.outsideTrip), "after the trip ended")
     }
 
+    func testAWorkoutInADeletedTripCountsAsOutsideATrip() throws {
+        trips.startTrip(named: "Kyoto", publishWhileLive: true, at: date(1_000))
+        let kyoto = try XCTUnwrap(trips.endTrip(at: date(5_000)))
+        let run = workout(at: 2_000)
+
+        trips.waitingDeletions = [kyoto.id]
+        XCTAssertEqual(plan(run), .skip(.outsideTrip), "its deletion waits on the phone")
+        trips.waitingDeletions = []
+        XCTAssertEqual(plan(run), .add(to: kyoto), "the deletion was discarded or refused")
+        trips.markDeleted(kyoto.id)
+        XCTAssertEqual(plan(run), .skip(.outsideTrip), "the server has deleted it")
+    }
+
     func testOnlyAppleWatchWorkoutsCount() {
         trips.startTrip(named: "Kyoto", publishWhileLive: true, at: date(10_000))
         XCTAssertEqual(plan(workout(at: 12_000, from: "iPhone18,1")), .skip(.notFromWatch))

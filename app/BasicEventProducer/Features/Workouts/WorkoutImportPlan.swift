@@ -7,8 +7,9 @@ import Foundation
 /// start, the rule library photos follow: the active trip from its start,
 /// paused or not, otherwise the past trip whose span holds the start. A
 /// workout that started before its trip would become the trip's first event,
-/// so it is skipped like one outside every trip. Skipped workouts are not
-/// stored, so nothing about them leaves the phone.
+/// so it is skipped like one outside every trip. A trip marked deleted takes
+/// no workout either. Skipped workouts are not stored, so nothing about them
+/// leaves the phone.
 enum WorkoutImportPlan: Equatable {
     case add(to: TripRecord)
     case skip(SkipReason)
@@ -23,7 +24,7 @@ enum WorkoutImportPlan: Equatable {
         case whileImportOff
         /// Its event is on the phone already.
         case alreadyStored
-        /// It started outside every trip.
+        /// It started outside every trip, or in one that is marked deleted.
         case outsideTrip
     }
 
@@ -43,7 +44,7 @@ enum WorkoutImportPlan: Equatable {
             self = .skip(.whileImportOff)
         } else if isStored(WorkoutIdentity.eventId(forWorkout: sample.uuid)) {
             self = .skip(.alreadyStored)
-        } else if let trip = trips.trip(on: sample.start) {
+        } else if let trip = trips.trip(on: sample.start), !trips.isDeleted(trip.id) {
             self = .add(to: trip)
         } else {
             self = .skip(.outsideTrip)
