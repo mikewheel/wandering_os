@@ -518,6 +518,19 @@ final class EventProducerTests: XCTestCase {
         XCTAssertEqual(requests.map(\.count), [4, 1, 1], "the server went down meanwhile")
     }
 
+    /// The answers to the events of a refused batch count for the pass like any other.
+    func testAServerErrorAtTheEndOfARefusedBatchCounts() async {
+        let producer = makeProducer()
+        for text in ["First", "Second"] { store.edit(fixture.attempted(.note, text: "Old"), text: text) }
+        for text in ["Third", "Fourth"] { store.create(type: .note, text: text) }
+        reply = { batch in
+            if batch.count > 1 { return 400 }
+            return batch[0]["text"] as? String == "First" ? 202 : 503
+        }
+        await producer.resendDue()
+        XCTAssertEqual(sentTexts(), ["First", "Second", "First", "Second", "Third"])
+    }
+
     func testAFailedBatchGoesOutTogetherAgain() async {
         let producer = makeProducer()
         let fixes = (0..<3).map { _ in store.create(type: .locationStream) }

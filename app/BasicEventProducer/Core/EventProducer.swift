@@ -221,10 +221,10 @@ final class EventProducer {
             // Looked up again each time: an event can be deleted while the pass runs.
             let events = queue.removeFirst().compactMap(store.event(withId:))
             let isTripDeletion = events.first?.type == .tripDelete
-            let outcome = events.count > 1 ? await deliverBatch(events) : await deliverFirst(of: events)
+            let answers = events.count > 1 ? await deliverBatch(events) : [await deliverFirst(of: events)]
             // The deletion of a trip leads every pass, and one that fails each time must not end them all.
             if isTripDeletion { continue }
-            outcomes.append(outcome)
+            outcomes += answers
             if automatic, Self.restWouldFail(after: outcomes) {
                 stoppedPasses += 1
                 pausedUntil = now().addingTimeInterval(RetryPolicy.delay(forAttempt: stoppedPasses))
@@ -582,27 +582,27 @@ final class EventProducer {
     }
 
     /// Deliver attachment-less events as one `events` multipart part (PRD §3.1).
+    /// Returns the outcome of each request it made, in order.
     @discardableResult
-    private func deliverBatch(_ batch: [Event]) async -> Outcome {
+    private func deliverBatch(_ batch: [Event]) async -> [Outcome] {
         let events = batch.filter(isWaiting)
-        guard !events.isEmpty else { return .held }
+        guard !events.isEmpty else { return [.held] }
         guard let endpoint = settings.produceURL else {
-            return hold(events, reason: ProducerError.noEndpoint.localizedDescription)
+            return [hold(events, reason: ProducerError.noEndpoint.localizedDescription)]
         }
-        let outcome = await exchange(events, fileOf: nil) {
+        var outcomes = [await exchange(events, fileOf: nil) {
             try makeBatchRequest(for: events, endpoint: endpoint)
-        }
-        guard outcome == .rejected, events.count > 1 else { return outcome }
+        }]
+        guard outcomes == [.rejected], events.count > 1 else { return outcomes }
 
         // The server refuses a batch whole, so send its events one by one to find
         // the one it objects to.
         for event in events where event.isStored { event.isRejected = false }
-        var outcomes: [Outcome] = []
         for event in events {
             outcomes.append(await deliver(event))
-            if Self.restWouldFail(after: outcomes) { return .failed }
+            if Self.restWouldFail(after: outcomes) { break }
         }
-        return .rejected
+        return outcomes
     }
 
     /// Leaves events waiting for an endpoint, the network or Wi-Fi. A refused
