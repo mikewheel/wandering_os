@@ -541,6 +541,30 @@ test.describe('time and place', () => {
     await expect(credit).toBeHidden()
     await expect(dialog.getByRole('textbox', { name: 'Latitude' })).toHaveValue(PHOTO.coords![1].toFixed(6))
   })
+
+  test("owner mode: Tab reaches the place map's credit, and Enter opens it", async ({ page }) => {
+    await serveTiles(page)
+    await mockProduce(page)
+    await openCard(page, 2, `${OWNER_URL}&style=osm`)
+    await page.getByRole('button', { name: 'Edit caption' }).click()
+    const dialog = page.getByRole('dialog', { name: 'Edit caption' })
+    const credit = dialog.getByRole('link', { name: '© OpenStreetMap contributors' })
+    const button = dialog.getByLabel('Toggle attribution')
+    await expect(button).toBeVisible()
+
+    await dialog.getByRole('region', { name: 'Map. Pan so the pin marks the place.' }).focus()
+    await page.keyboard.press('Tab')
+    await expect(button).toBeFocused()
+    await page.keyboard.press('Enter')
+    await expect(credit).toBeVisible()
+    await page.keyboard.press('Tab')
+    await expect(credit).toBeFocused()
+    await page.keyboard.press('Shift+Tab')
+    await page.keyboard.press('Enter')
+    await expect(credit).toBeHidden()
+    await page.keyboard.press('Tab')
+    await expect(dialog.getByRole('textbox', { name: 'Latitude' })).toBeFocused()
+  })
 })
 
 type Finger = { x: number; y: number }
