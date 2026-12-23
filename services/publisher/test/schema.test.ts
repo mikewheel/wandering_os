@@ -249,3 +249,33 @@ describe("the trip's UTC offset", () => {
     }
   })
 })
+
+describe("a bot reply's question", () => {
+  const trip = 'test-reply'
+  const QUESTION = '0197D2A6-0000-4000-8000-00000000000A'
+
+  /** The `replyTo` of each published event, by its id. The reply is `eid(3)` and names `named`. */
+  const repliesOf = async (named: string, asked: boolean) => {
+    const snapshot = buildSnapshotFromEnvelopes(trip, [
+      makeEnvelope({ eventId: eid(1), type: 'trip_start', tripId: trip, text: 'Maine', createdAt: at(0) }),
+      ...(asked
+        ? [makeEnvelope({ eventId: QUESTION, type: 'note', tripId: trip, text: '@bot which bird is this?', createdAt: at(60) })]
+        : []),
+      makeEnvelope({ eventId: eid(3), type: 'bot_reply', tripId: trip, text: 'A heron.', createdAt: at(70), meta: { replyTo: named } }),
+    ])
+    const { data } = await buildPublishedTrip(snapshot, [], async () => null)
+    return new Map(dataJsonSchema.parse(data).events.map((event) => [event.id, event.replyTo]))
+  }
+
+  it('is named with the id that the page lists, also when the reply writes it in another case', async () => {
+    for (const named of [QUESTION, QUESTION.toLowerCase()]) {
+      const replies = await repliesOf(named, true)
+      expect(replies.get(eid(3))).toBe(QUESTION)
+      expect(replies.get(QUESTION)).toBeNull()
+    }
+  })
+
+  it('is left out when the page does not list it', async () => {
+    expect((await repliesOf(QUESTION, false)).get(eid(3))).toBeNull()
+  })
+})

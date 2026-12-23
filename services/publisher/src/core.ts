@@ -1,5 +1,6 @@
 import {
   localDayOf,
+  questionOf,
   STAY_ZONE_MARGIN_M,
   type Logger,
   type PrivacyZone,
@@ -104,6 +105,8 @@ export async function buildPublishedTrip(
     durationMin: stay.durationMin,
   }))
 
+  // a reply's `meta.replyTo` can write the question's id in another case
+  const listed = new Map(snapshot.events.map((event) => [event.id.toLowerCase(), event.id]))
   const events: PublishedEvent[] = []
   for (const event of snapshot.events) {
     const coords = scrubEventCoords(event.lat, event.lon, zones)
@@ -113,6 +116,7 @@ export async function buildPublishedTrip(
       (event.type === 'audio' || event.type === 'video') && opts.publishMedia
         ? await opts.publishMedia(event, event.type)
         : null
+    const question = questionOf(event.type, event.replyTo)
     events.push({
       id: event.id,
       type: event.type,
@@ -123,7 +127,7 @@ export async function buildPublishedTrip(
       ...(coords && event.anchorId != null ? { coordsFrom: 'route' as const } : {}),
       // a video's poster takes the place of a photo
       asset: asset ?? files?.poster ?? null,
-      replyTo: event.replyTo,
+      replyTo: (question === undefined ? undefined : listed.get(question)) ?? null,
       // written only with a value, so pages published before stay valid
       ...(files ? { media: files.media } : {}),
       ...(event.transcript ? { transcript: event.transcript } : {}),
