@@ -84,6 +84,12 @@ export function zoomWithRoomAbove(place: LonLat, px: number): number {
   return above > 0 ? Math.log2(px / above) : 0
 }
 
+/** The same down from a place. It is 0 for one past 85° south. */
+export function zoomWithRoomBelow(place: LonLat, px: number): number {
+  const below = (1 - mercator(place)[1]) * WORLD_PX
+  return below > 0 ? Math.log2(px / below) : 0
+}
+
 /**
  * Where the place picker opens for an event: the place the page shows it at;
  * else the place of the event nearest to it in time, the earlier of two as

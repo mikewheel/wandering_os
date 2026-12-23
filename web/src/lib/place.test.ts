@@ -10,6 +10,7 @@ import {
   samePlace,
   wrapLon,
   zoomWithRoomAbove,
+  zoomWithRoomBelow,
 } from './place'
 
 const ev = (id: string, minute: number, coords: [number, number] | null): Ev => ({
@@ -184,6 +185,27 @@ describe('zoomWithRoomAbove', () => {
   it('is 0 past 85° north, where the map has ended', () => {
     expect(zoomWithRoomAbove([0, 86], 400)).toBe(0)
     expect(zoomWithRoomAbove([0, 90], 400)).toBe(0)
+  })
+})
+
+describe('zoomWithRoomBelow', () => {
+  it('is the zoom at which the world reaches that far down from the place', () => {
+    // At zoom 0, half of its 512 px lie south of the equator.
+    expect(zoomWithRoomBelow([12.5, 0], 256)).toBeCloseTo(0)
+    expect(zoomWithRoomBelow([12.5, 0], 1024)).toBeCloseTo(2)
+  })
+
+  it('grows toward the south, where less of the world is left', () => {
+    const BOTTOM = -85.051129
+    const mcMurdo: [number, number] = [166.67, -77.85]
+    const zoom = zoomWithRoomBelow(mcMurdo, 200)
+    expect(zoom).toBeGreaterThan(zoomWithRoomBelow([166.67, 0], 200))
+    expect(pixelsApart(mcMurdo, [166.67, BOTTOM], zoom)).toBeCloseTo(200, 0)
+  })
+
+  it('is 0 past 85° south, where the map has ended', () => {
+    expect(zoomWithRoomBelow([0, -86], 200)).toBe(0)
+    expect(zoomWithRoomBelow([0, -90], 200)).toBe(0)
   })
 })
 

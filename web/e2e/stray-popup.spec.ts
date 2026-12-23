@@ -204,8 +204,9 @@ for (const viewport of VIEWPORTS) {
   }
 }
 
-/** So far north that little of the world lies above it. */
+/** So far north and so far south that little of the world lies beyond them. */
 const NORTH_PHOTO: AtlasStrayEntry = { ...ofType('photo'), eventId: 'north-photo', coords: [-21.9, 64.1], text: 'A harbor in Iceland' }
+const SOUTH_PHOTO: AtlasStrayEntry = { ...ofType('photo'), eventId: 'south-photo', coords: [166.67, -77.85], text: 'A harbor in Antarctica' }
 
 for (const viewport of [{ width: 375, height: 667 }, { width: 1280, height: 800 }]) {
   for (const who of ['visitor', 'owner'] as const) {
@@ -213,7 +214,7 @@ for (const viewport of [{ width: 375, height: 667 }, { width: 1280, height: 800 
       page,
     }) => {
       await page.setViewportSize(viewport)
-      const strays = [...STRAYS.filter(({ eventId }) => ['note', 'photo', 'upright-photo'].includes(eventId)), NORTH_PHOTO]
+      const strays = [...STRAYS.filter(({ eventId }) => ['note', 'photo', 'upright-photo'].includes(eventId)), NORTH_PHOTO, SOUTH_PHOTO]
       await mockSite(page, () => strays)
       await page.goto(who === 'owner' ? OWNER_URL : VISITOR_URL)
       await expect(page.locator('.atlas-stray-marker')).toHaveCount(strays.length)

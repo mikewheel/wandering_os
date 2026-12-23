@@ -21,7 +21,7 @@ import { formatDateRange, formatDayTime, formatDuration } from '../lib/format'
 import { assetUrl, mediaLabel, playableMedia, playerSource } from '../lib/media'
 import type { OwnerChange } from '../lib/ownerChanges'
 import { eventName } from '../lib/ownerRules'
-import { zoomWithRoomAbove } from '../lib/place'
+import { zoomWithRoomAbove, zoomWithRoomBelow } from '../lib/place'
 import { isMousePointer, prefersDirectTap } from '../lib/pointer'
 import {
   applyStrayChanges,
@@ -228,14 +228,19 @@ function sizePopup(map: MLMap, popup: maplibregl.Popup): number {
  * Eases the map to `coords`, the popup's stray, putting it as far below the
  * center as the popup above it needs. The map stops at the edge of the world,
  * so one that shows most of the world also zooms in, until there is enough of
- * it above the stray.
+ * it above and below the stray.
  */
 function easeToPopup(map: MLMap, coords: [number, number], popupHeight: number): void {
   const above = popupHeight + POPUP_OFFSET + POPUP_TOP
+  const offset = Math.max(0, above - map.getContainer().clientHeight / 2)
+  // MapLibre moves a center that is too near the edge of the world inward, and
+  // then puts it at the offset. Without this much of the world below it, a
+  // stray in the far south would end up below the map.
+  const below = offset + POPUP_MARGIN
   map.easeTo({
     center: coords,
-    zoom: Math.max(map.getZoom(), zoomWithRoomAbove(coords, above)),
-    offset: [0, Math.max(0, above - map.getContainer().clientHeight / 2)],
+    zoom: Math.max(map.getZoom(), zoomWithRoomAbove(coords, above), zoomWithRoomBelow(coords, below)),
+    offset: [0, offset],
     duration: 450,
   })
 }
