@@ -10,6 +10,7 @@ import {
 import { DynamoDBDocumentClient, GetCommand } from '@aws-sdk/lib-dynamodb'
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb'
 import {
+  createDdbTripStartedLoader,
   createDdbVisibilityLoader,
   createDdbZoneLoader,
   createS3ArchiveReader,
@@ -99,6 +100,38 @@ describe('AWS adapters', () => {
     )
     const withheld = createDdbVisibilityLoader(ddb, 'ledger')
     await expect(withheld('t1')).rejects.toThrow('Throughput exceeds')
+  })
+
+  it.each([
+    ['a STATE row with startedAt', true, { Item: { startedAt: '2026-07-04T16:00:00.000Z' } }],
+    ['a STATE row without startedAt', false, { Item: { lastEventId: 'e1' } }],
+    ['no STATE row', false, {}],
+  ])('trip_start loader: %s → started: %s', async (_, started, output) => {
+    ddbMock.on(GetCommand).resolves(output)
+    await expect(createDdbTripStartedLoader(ddb, 'ledger')('t1')).resolves.toBe(started)
+  })
+
+  it('trip_start loader: reads startedAt consistently from the trip’s STATE row', async () => {
+    ddbMock.on(GetCommand).resolves({})
+    await createDdbTripStartedLoader(ddb, 'ledger')('t1')
+    expect(ddbMock.commandCalls(GetCommand)[0]!.args[0].input).toEqual({
+      TableName: 'ledger',
+      Key: { pk: 'TRIP#t1', sk: 'STATE' },
+      ConsistentRead: true,
+      ProjectionExpression: 'startedAt',
+    })
+  })
+
+  it('trip_start loader: a missing ledger table counts as started, as in the visibility loader', async () => {
+    ddbMock.on(GetCommand).rejects(
+      Object.assign(new Error('Requested resource not found'), { name: 'ResourceNotFoundException' }),
+    )
+    await expect(createDdbTripStartedLoader(ddb, 'ledger')('t1')).resolves.toBe(true)
+  })
+
+  it('trip_start loader: any other read failure throws, so the caller retries', async () => {
+    ddbMock.on(GetCommand).rejects(new Error('throttled'))
+    await expect(createDdbTripStartedLoader(ddb, 'ledger')('t1')).rejects.toThrow('throttled')
   })
 
   it('web writer stamps content type + cache control on JSON puts', async () => {

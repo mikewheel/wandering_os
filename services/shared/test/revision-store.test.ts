@@ -10,11 +10,10 @@ import {
 import {
   createDdbRevisionStore,
   createMemoryRevisionStore,
-  DELETED_EVENT_FIELDS,
-  deletedEventOf,
   envelopeSchema,
   type Envelope,
 } from '../src/index.js'
+import { DELETED_EVENT_FIELDS, deletedEventOf } from '../src/revisions.js'
 
 const TARGET = '0197d2a6-aaaa-4bbb-8ccc-ddddeeee0001'
 const SEQ = '01J0000000000000000000000A'

@@ -220,10 +220,11 @@ describe('POST /v1/uploads: the presigned link', () => {
     expect(parseBody(result).uploadKey).toBe(`uploads/${EVENT_ID}/attachment.${ext}`)
   })
 
-  it('uses the eventId exactly as given, so the event must carry the same string', async () => {
-    const upper = EVENT_ID.toUpperCase()
-    const result = await createUploadsHandler(makeDeps())(post({ ...video, eventId: upper }))
-    expect(parseBody(result).uploadKey).toBe(`uploads/${upper}/attachment.mp4`)
+  it('spells the event id in the key in lower case, as the event is stored', async () => {
+    const result = await createUploadsHandler(makeDeps())(
+      post({ ...video, eventId: EVENT_ID.toUpperCase() }),
+    )
+    expect(parseBody(result).uploadKey).toBe(`uploads/${EVENT_ID}/attachment.mp4`)
   })
 })
 

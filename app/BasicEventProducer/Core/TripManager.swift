@@ -33,9 +33,13 @@ struct TripRecord: Codable, Equatable, Identifiable {
 final class TripManager {
     private(set) var activeTrip: TripRecord?
     private(set) var pastTrips: [TripRecord]
-    /// Trips the server reported deleted (`TripStateService`), including
-    /// trips that only this phone's events name.
-    private(set) var deletedTripIDs: Set<UUID>
+    /// Trips deleted for good: the server reported them deleted
+    /// (`TripStateService`) or accepted their deletion from this phone. Some
+    /// of them only this phone's events name.
+    private(set) var confirmedDeletions: Set<UUID>
+    /// Trips whose deletion is queued on this phone and has no final answer.
+    /// `EventStore` sets them from the `trip_delete` events it holds.
+    var waitingDeletions: Set<UUID> = []
 
     @ObservationIgnored private let defaults: UserDefaults
 
@@ -43,7 +47,7 @@ final class TripManager {
         self.defaults = defaults
         self.activeTrip = Self.decode(TripRecord.self, from: defaults, key: Key.active)
         self.pastTrips = Self.decode([TripRecord].self, from: defaults, key: Key.past) ?? []
-        self.deletedTripIDs = Self.decode(Set<UUID>.self, from: defaults, key: Key.deleted) ?? []
+        self.confirmedDeletions = Self.decode(Set<UUID>.self, from: defaults, key: Key.deleted) ?? []
     }
 
     var hasActiveTrip: Bool { activeTrip != nil }
@@ -110,18 +114,23 @@ final class TripManager {
         persist()
     }
 
-    /// Whether the server reported the trip deleted. Its events stay on this
-    /// phone and are not sent.
+    /// The trips marked deleted here, whether the server has the deletion or
+    /// it still waits on this phone.
+    var deletedTripIDs: Set<UUID> { confirmedDeletions.union(waitingDeletions) }
+
+    /// Whether the trip is marked deleted. Its events stay on this phone and
+    /// are not sent.
     func isDeleted(_ tripId: UUID?) -> Bool {
-        tripId.map(deletedTripIDs.contains) ?? false
+        guard let tripId else { return false }
+        return confirmedDeletions.contains(tripId) || waitingDeletions.contains(tripId)
     }
 
-    /// Records that the trip was deleted on another device. The active trip
-    /// ends here, without the `trip_end` that an end on this phone sends, and
-    /// is returned; any other trip is only marked.
+    /// Records that the server has deleted the trip. The active trip ends
+    /// here, without the `trip_end` that an end on this phone sends, and is
+    /// returned; any other trip is only marked.
     @discardableResult
     func markDeleted(_ tripId: UUID, at date: Date = Date()) -> TripRecord? {
-        deletedTripIDs.insert(tripId)
+        confirmedDeletions.insert(tripId)
         guard activeTrip?.id == tripId else {
             persist()
             return nil
@@ -143,9 +152,9 @@ final class TripManager {
     }
 
     /// The trip a moment belongs to: the active trip from its start onwards,
-    /// else the latest past trip whose start and end enclose it. A trip
-    /// deleted on another device counts, so a library item from its dates
-    /// stays on the phone with the trip's other events.
+    /// else the latest past trip whose start and end enclose it. A deleted
+    /// trip counts, so a library item from its dates stays on the phone with
+    /// that trip.
     func trip(on date: Date) -> TripRecord? {
         if let activeTrip, date >= activeTrip.startedAt { return activeTrip }
         return pastTrips
@@ -181,7 +190,7 @@ final class TripManager {
     private func persist() {
         Self.encode(activeTrip, to: defaults, key: Key.active)
         Self.encode(pastTrips, to: defaults, key: Key.past)
-        Self.encode(deletedTripIDs.isEmpty ? nil : deletedTripIDs, to: defaults, key: Key.deleted)
+        Self.encode(confirmedDeletions.isEmpty ? nil : confirmedDeletions, to: defaults, key: Key.deleted)
     }
 
     private static func decode<T: Decodable>(_ type: T.Type, from defaults: UserDefaults, key: String) -> T? {

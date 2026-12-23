@@ -2,8 +2,11 @@ import { describe, expect, it } from 'vitest'
 import {
   createLogger,
   createMemoryRevisionStore,
+  tripStartStored,
+  withheldReason,
   type Envelope,
   type GraphClient,
+  type TripVisibilityState,
   type WithheldReason,
 } from '@wos/shared'
 import { atlasSchema, type PublishedAsset } from '../src/schema.js'
@@ -583,5 +586,73 @@ describe('rebuildAtlas (CLI backfill)', () => {
       throw new Error('ledger read throttled')
     }
     await expect(rebuildAtlas(ports)).rejects.toThrow('ledger read throttled')
+  })
+
+  describe('a trip whose trip_start is not stored', () => {
+    const EARLY = 'test-early'
+    const earlyNote = makeEnvelope({
+      eventId: eid(18), type: 'note', tripId: EARLY, text: 'sent before the trip_start', createdAt: at(300),
+    })
+    /** A rebuild over the graph's trips, with the ledger row of the early one as given. */
+    const rebuild = async (rowOf: () => TripVisibilityState | undefined, index?: unknown) => {
+      const { ports, writer } = world([earlyNote])
+      if (index) await writer.putJson(TRIPS_INDEX_KEY, index, TRIPS_INDEX_CACHE)
+      const lines: Record<string, unknown>[] = []
+      await rebuildAtlas({
+        ...ports,
+        withheldReason: async (tripId) =>
+          tripId === EARLY ? withheldReason(rowOf()) : (withheld[tripId] ?? null),
+        tripStarted: async (tripId) => tripId !== EARLY || tripStartStored(rowOf()),
+        log: createLogger('test', (line) => lines.push(JSON.parse(line) as Record<string, unknown>)),
+      })
+      return {
+        trips: atlasSchema.parse(writer.files.get(ATLAS_KEY)).trips.map((trip) => trip.id),
+        aboutEarly: lines.filter((line) => line.tripId === EARLY).map((line) => line.msg),
+      }
+    }
+
+    it.each([
+      ['no row', undefined],
+      ['a row of the graph-writer', {}],
+    ])('is left out and logged, with %s in the ledger', async (_, row) => {
+      expect(await rebuild(() => row)).toEqual({
+        trips: ['test-a'],
+        aboutEarly: ['atlas rebuild skipped a trip without a trip_start'],
+      })
+    })
+
+    it('is listed once its trip_start is stored', async () => {
+      expect(await rebuild(() => ({ startedAt: at(290) }))).toEqual({
+        trips: [EARLY, 'test-a'],
+        aboutEarly: [],
+      })
+    })
+
+    it('is listed when it has been published', async () => {
+      const index = {
+        trips: [{ id: EARLY, name: EARLY, status: 'live', startedAt: at(300), endedAt: null }],
+      }
+      expect(await rebuild(() => undefined, index)).toEqual({ trips: [EARLY, 'test-a'], aboutEarly: [] })
+    })
+
+    it('stays out when the trip_start and its hold are stored between the two reads of the ledger', async () => {
+      const rows = [undefined, { startedAt: at(290), publishWhileLive: false }]
+      expect((await rebuild(() => rows.shift())).trips).toEqual(['test-a'])
+    })
+
+    it('is left out without a word when it is withheld', async () => {
+      expect(await rebuild(() => ({ visibility: 'hidden', deletedAt: at(310) }))).toEqual({
+        trips: ['test-a'],
+        aboutEarly: [],
+      })
+    })
+
+    it('a failing read of the trip_start fails the rebuild', async () => {
+      const { ports } = world([earlyNote])
+      const tripStarted = async () => {
+        throw new Error('ledger read throttled')
+      }
+      await expect(rebuildAtlas({ ...ports, tripStarted })).rejects.toThrow('ledger read throttled')
+    })
   })
 })

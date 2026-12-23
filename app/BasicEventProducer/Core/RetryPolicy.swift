@@ -13,6 +13,21 @@ enum RetryPolicy {
         [400, 413, 415, 422].contains(statusCode)
     }
 
+    /// Whether the server may have an event sent alone, after an attempt that
+    /// failed with this status. It checks the token and the event before it
+    /// stores anything, so a 4xx answer rules that out.
+    static func mayHaveArrived(statusCode: Int) -> Bool {
+        !(400..<500).contains(statusCode)
+    }
+
+    /// The same after an attempt that ended in this error. Without the
+    /// server's address or a connection to it, nothing was sent. Any other
+    /// error can come after the request has left, with its answer lost.
+    static func mayHaveArrived(after error: Error) -> Bool {
+        guard let code = (error as? URLError)?.code else { return true }
+        return ![.cannotFindHost, .dnsLookupFailed, .cannotConnectToHost].contains(code)
+    }
+
     /// Delay before retry number `attempt` (1-based): random in
     /// `0...min(maxDelay, baseDelay · 2^(attempt-1))` ("full jitter").
     static func delay(forAttempt attempt: Int,

@@ -74,6 +74,9 @@ const inScrubZone = (lat: number, lon: number, zones: PrivacyZone[], marginM: nu
 const marginOf = (record: Rec, marginM: number): number =>
   record.type === 'stay' ? Math.max(marginM, STAY_ZONE_MARGIN_M) : marginM
 
+/** What a fix measured besides its coordinates, in both spellings. It describes the real place, beside a decoy too. */
+const MEASURED_KEYS = ['alt', 'hAcc', 'altitude', 'horizontalAccuracy']
+
 /**
  * §7.3(a)/(d): rewrite key-named coordinates at any depth. Mask zones relocate
  * the pair to the mask target; drop zones null it out — the row's non-spatial
@@ -81,7 +84,8 @@ const marginOf = (record: Rec, marginM: number): number =>
  * public blog already shows a drop-zone note's text with coords:null, so MCP
  * hiding the whole row protected nothing and made friends see less than the
  * public). Only `lat`/`lon` (and the v0.1.0 `latitude`/`longitude`) keys are
- * rewritten — anonymous pairs can't be attributed safely and are left for the
+ * rewritten, and the altitude and accuracy beside them go to null in either
+ * kind of zone — anonymous pairs can't be attributed safely and are left for the
  * drop check in `containsZoneCoord`, which stays the unweakened final gate.
  */
 export function rewriteZoneCoords<T>(value: T, zones: PrivacyZone[], marginM = 0): T {
@@ -106,6 +110,9 @@ export function rewriteZoneCoords<T>(value: T, zones: PrivacyZone[], marginM = 0
       if (typeof out.lon === 'number') out.lon = null
       if (typeof out.latitude === 'number') out.latitude = null
       if (typeof out.longitude === 'number') out.longitude = null
+    }
+    if (verdict.kind !== 'clear') {
+      for (const key of MEASURED_KEYS) if (typeof out[key] === 'number') out[key] = null
     }
   }
   return out as T

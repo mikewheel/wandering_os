@@ -25,9 +25,10 @@ enum ProducerError: LocalizedError {
 @MainActor
 @Observable
 final class EventProducer {
-    /// Carries one request. `hasAttachment` selects the background session.
-    typealias Transport = (_ request: URLRequest, _ body: Data, _ hasAttachment: Bool) async throws
-        -> (Data, URLResponse)
+    /// Carries one request. `fileOf` is the event whose file the body holds,
+    /// and nil when it holds none. A request with a file goes through the
+    /// background session, which knows it by that id.
+    typealias Transport = (_ request: URLRequest, _ body: Data, _ fileOf: UUID?) async throws -> (Data, URLResponse)
 
     /// Largest file sent inside the produce request. API Gateway hands the
     /// request to Lambda base64-encoded, and Lambda takes 6 MB, so the API
@@ -77,8 +78,13 @@ final class EventProducer {
     /// `fixesAnswered` waiting for them.
     @ObservationIgnored private var fixRequestsInFlight = 0
     @ObservationIgnored private var waitingForFixes: [CheckedContinuation<Void, Never>] = []
+    /// Requests that carry a file and have no answer yet, by the event's id.
+    @ObservationIgnored private var fileRequests: [UUID: Task<(Data, URLResponse), Error>] = [:]
     @ObservationIgnored private let network: () -> NetworkStatus
     @ObservationIgnored private let transport: Transport
+    /// Stops the request that carries an event's file, if there is one, also
+    /// one made before a relaunch.
+    @ObservationIgnored private let cancelRequest: (_ fileOf: UUID) -> Void
     @ObservationIgnored private let uploader: any AttachmentUploading
     @ObservationIgnored private let now: () -> Date
 
@@ -86,30 +92,37 @@ final class EventProducer {
          store: EventStore,
          network: @escaping () -> NetworkStatus,
          transport: @escaping Transport = EventProducer.urlSessionTransport,
+         cancelRequest: @escaping (_ fileOf: UUID) -> Void = { BackgroundUploader.shared.cancel(eventID: $0) },
          uploader: any AttachmentUploading = AttachmentUploader.shared,
          now: @escaping () -> Date = { Date() }) {
         self.settings = settings
         self.store = store
         self.network = network
         self.transport = transport
+        self.cancelRequest = cancelRequest
         self.uploader = uploader
         self.now = now
     }
 
     /// Background session for attachments: an in-flight upload survives suspension.
     nonisolated static func urlSessionTransport(_ request: URLRequest, body: Data,
-                                                hasAttachment: Bool) async throws -> (Data, URLResponse) {
-        hasAttachment
-            ? try await BackgroundUploader.shared.upload(request, body: body)
-            : try await URLSession.shared.upload(for: request, from: body)
+                                                fileOf: UUID?) async throws -> (Data, URLResponse) {
+        if let fileOf {
+            try await BackgroundUploader.shared.upload(request, body: body, eventID: fileOf)
+        } else {
+            try await URLSession.shared.upload(for: request, from: body)
+        }
     }
 
     // MARK: Sending one capture
 
     /// Try to deliver a freshly-captured event. Respects the auto-send setting.
     func trySend(_ event: Event) async {
+        let id = event.id
         if event.type != .locationStream { await flushBufferedFixes?() }
         guard settings.autoSend else { return }        // intentionally left pending
+        // A pass can have tried it while the fixes went out. After a failure it waits out its delay.
+        if let retryAt = nextAttemptAt[id], retryAt > now() { return scheduleNextPass() }
         await deliver(event)
         scheduleNextPass()
     }
@@ -193,16 +206,21 @@ final class EventProducer {
 
         await flushBufferedFixes?()
         let waiting = waitingIDs(automatic: automatic)
-        for ids in requests(for: waiting) {
+        var queue = requests(for: waiting)
+        while !queue.isEmpty {
             // Looked up again each time: an event can be deleted while the pass runs.
-            let events = ids.compactMap(store.event(withId:))
+            let events = queue.removeFirst().compactMap(store.event(withId:))
+            let isTripDeletion = events.first?.type == .tripDelete
             let outcome = events.count > 1 ? await deliverBatch(events) : await deliverFirst(of: events)
+            // The deletion of a trip leads every pass, and one that fails each time must not end them all.
+            if isTripDeletion { continue }
+            // The cause is most likely the network or the server, so the rest would fail too.
             if automatic, outcome == .failed {
-                // The cause is most likely the network or the server, so the rest would fail too.
                 stoppedPasses += 1
                 pausedUntil = now().addingTimeInterval(RetryPolicy.delay(forAttempt: stoppedPasses))
                 break
             }
+            queue = tripDeletionsDue(besides: queue) + queue
         }
         let sent = waiting.filter { store.event(withId: $0)?.status == .sent }.count
         lastFlushSummary = "Sent \(sent) • \(waiting.count - sent) still pending"
@@ -215,27 +233,41 @@ final class EventProducer {
 
     private func waitingIDs(automatic: Bool) -> [UUID] {
         guard automatic else { return unsent().map(\.id) }
-        return policy.due(resendItems(), now: now())
+        return policy.due(resendItems(among: unsent()), now: now())
     }
 
-    /// Pending and failed events, oldest first, without those of trips
-    /// deleted on another device.
+    /// Pending and failed events that may go out, oldest first.
     private func unsent() -> [Event] {
-        store.events(matching: [.pending, .failed]).filter { !store.belongsToDeletedTrip($0) }
+        store.events(matching: [.pending, .failed]).filter(store.maySend)
     }
 
-    /// Splits a pass into requests: fixes, edits and deletions travel up to
-    /// `batchSize` at a time, everything else alone and after them. Files that
-    /// go through an upload link come last, so notes and photos go first.
+    /// Splits a pass into requests. The deletion of a trip goes first, since
+    /// the trip's page stays up until the server has it. Fixes, edits and
+    /// deletions of single events follow, up to `batchSize` at a time, then
+    /// everything else alone. Files that go through an upload link come last,
+    /// so notes and photos go before them.
     private func requests(for ids: [UUID]) -> [[UUID]] {
         let events = ids.compactMap(store.event(withId:))
+        let tripDeletions = events.filter { $0.type == .tripDelete }
         let batched = events.filter(Self.canBatch).map(\.id)
-        let single = events.filter { !Self.canBatch($0) }
+        let single = events.filter { $0.type != .tripDelete && !Self.canBatch($0) }
         let inline = single.filter { !Self.travelsByReference($0) }
         let byReference = single.filter(Self.travelsByReference)
-        return stride(from: 0, to: batched.count, by: Self.batchSize).map {
+        let batches = stride(from: 0, to: batched.count, by: Self.batchSize).map {
             Array(batched[$0..<min($0 + Self.batchSize, batched.count)])
-        } + (inline + byReference).map { [$0.id] }
+        }
+        return tripDeletions.map { [$0.id] } + batches + (inline + byReference).map { [$0.id] }
+    }
+
+    /// Deletions of trips that were confirmed, or became due again, since the
+    /// pass made its list. A pass can be busy for minutes.
+    private func tripDeletionsDue(besides queue: [[UUID]]) -> [[UUID]] {
+        // This runs after every request, so it reads the deletions alone: a long backlog takes time to read.
+        guard !store.trips.waitingDeletions.isEmpty else { return [] }
+        let queued = Set(queue.joined())
+        return policy.due(resendItems(among: store.tripDeletions().filter(isWaiting)), now: now())
+            .filter { !queued.contains($0) }
+            .map { [$0] }
     }
 
     private static func canBatch(_ event: Event) -> Bool {
@@ -250,9 +282,9 @@ final class EventProducer {
                      pausedUntil: pausedUntil)
     }
 
-    private func resendItems() -> [ResendPolicy.Item] {
+    private func resendItems(among events: [Event]) -> [ResendPolicy.Item] {
         let skipped = (bufferedFixIDs?() ?? []).union(heldIDs)
-        return unsent()
+        return events
             .filter { !skipped.contains($0.id) }
             .map {
                 // Once the file is uploaded, the event alone is left to send.
@@ -267,7 +299,7 @@ final class EventProducer {
         guard !isFlushing else { return }   // the running pass schedules when it ends
         nextPass?.cancel()
         nextPass = nil
-        guard let date = policy.nextPass(resendItems(), now: now()) else { return }
+        guard let date = policy.nextPass(resendItems(among: unsent()), now: now()) else { return }
         let delay = date.timeIntervalSince(now())
         nextPass = Task { [weak self] in
             try? await Task.sleep(for: .seconds(delay))
@@ -295,10 +327,9 @@ final class EventProducer {
 
     /// Whether an event is still unsent and may go out. A capture and an
     /// automatic pass can reach the same event, it can be deleted while either
-    /// waits, and its trip can be deleted on another device meanwhile.
+    /// waits, and its trip can be deleted meanwhile.
     private func isWaiting(_ event: Event) -> Bool {
-        event.isStored && (event.status == .pending || event.status == .failed)
-            && !store.belongsToDeletedTrip(event)
+        event.isStored && (event.status == .pending || event.status == .failed) && store.maySend(event)
     }
 
     @discardableResult
@@ -306,6 +337,11 @@ final class EventProducer {
         guard isWaiting(event) else { return .held }
         guard let endpoint = settings.produceURL else {
             return hold([event], reason: ProducerError.noEndpoint.localizedDescription)
+        }
+        // The error of an attempt without a network does not say whether the request
+        // left, and the owner can discard a trip's deletion only until it may have.
+        if event.type == .tripDelete, !network().isOnline {
+            return hold([event], reason: "Waiting for a network connection")
         }
         // Wi-Fi-only gate for large attachments (§4.4) — no backoff, just wait.
         // Once the file is uploaded, the event alone is left to send.
@@ -315,7 +351,7 @@ final class EventProducer {
         if event.attachmentUploadKey == nil, let file = Self.fileToUpload(for: event) {
             return await startUpload(of: event, file: file)
         }
-        return await exchange([event], hasAttachment: event.hasBlob && event.attachmentUploadKey == nil) {
+        return await exchange([event], fileOf: event.hasBlob && event.attachmentUploadKey == nil ? event.id : nil) {
             try makeRequest(for: event, endpoint: endpoint)
         }
     }
@@ -353,21 +389,35 @@ final class EventProducer {
         store.save()
     }
 
-    /// Stops any upload of the event's file. The app calls it as an event is
-    /// removed from the phone.
+    /// Stops any upload of the event's file, inside the produce request or
+    /// through a link. The app calls it as an event is removed from the phone.
     func stopUpload(of id: UUID) {
+        fileRequests[id]?.cancel()
+        cancelRequest(id)
         uploader.cancel(eventID: id)
         uploadProgress[id] = nil
     }
 
-    /// Stops the file uploads of a trip deleted on another device. Its unsent
-    /// events stay on the phone, where no pass and no tap sends them. An
-    /// upload that went on across a relaunch belongs to an event that launch
-    /// marked failed, so every unsent event whose file needs a link has its
-    /// upload cancelled; the cancel does nothing where none runs.
+    /// "Delete trip", once the owner has confirmed: queues the `trip_delete`,
+    /// stops the trip's uploads and sends the deletion, beside a pass that is
+    /// already running. With auto-send off it waits for "Send all". Returns
+    /// the send it started, or nil when the trip cannot be deleted.
+    @discardableResult
+    func deleteTrip(_ tripID: UUID) -> Task<Void, Never>? {
+        guard let deletion = store.deleteTrip(tripID) else { return nil }
+        stopSending(tripID: tripID)
+        return startSend("Delete trip") { await self.trySend(deletion) }
+    }
+
+    /// Stops the file uploads of a deleted trip, those that wait for the
+    /// network included. Its unsent events stay on the phone, where no pass
+    /// and no tap sends them. An upload that went on across a relaunch belongs
+    /// to an event that launch marked failed, so every unsent event whose file
+    /// is not uploaded has its upload cancelled; the cancel does nothing where
+    /// none runs.
     func stopSending(tripID: UUID) {
         for event in store.events(matching: [.pending, .failed, .sending])
-        where event.tripId == tripID && event.attachmentUploadKey == nil && Self.fileToUpload(for: event) != nil {
+        where event.tripId == tripID && event.hasBlob && event.attachmentUploadKey == nil {
             stopUpload(of: event.id)
             if event.status == .sending { event.status = .pending }
         }
@@ -382,8 +432,10 @@ final class EventProducer {
         event.lastAttemptAt = now()
         event.isRejected = false
         store.save()
+        let running = await uploader.activeEventIDs()
+        guard Self.awaitsLink(event) else { return .held }
         // Still uploading from an earlier attempt, perhaps before a relaunch.
-        if await uploader.activeEventIDs().contains(event.id) { return .uploading }
+        if running.contains(event.id) { return .uploading }
 
         var outcome = Outcome.failed
         var message: String
@@ -391,7 +443,7 @@ final class EventProducer {
             guard let endpoint = settings.uploadsURL else { throw ProducerError.noEndpoint }
             let (request, body) = try makeUploadLinkRequest(for: event, bytes: file.bytes, endpoint: endpoint)
             let (data, response) = try await Task { [transport] in
-                try await transport(request, body, false)
+                try await transport(request, body, nil)
             }.value
             guard let http = response as? HTTPURLResponse else { throw ProducerError.badResponse }
             if (200..<300).contains(http.statusCode) {
@@ -417,9 +469,9 @@ final class EventProducer {
         return outcome
     }
 
-    /// Whether the event still waits for the link it asked for. While the request
-    /// was out, the event may have been deleted, its upload cancelled by the
-    /// owner, or its file reported in S3 by an upload from before a relaunch.
+    /// Whether the event still waits for its link. Meanwhile the event may have
+    /// been removed, its upload stopped, or its file reported in S3 by an
+    /// upload from before a relaunch.
     private static func awaitsLink(_ event: Event) -> Bool {
         event.isStored && event.status == .sending && event.attachmentUploadKey == nil
     }
@@ -512,7 +564,7 @@ final class EventProducer {
         guard let endpoint = settings.produceURL else {
             return hold(events, reason: ProducerError.noEndpoint.localizedDescription)
         }
-        let outcome = await exchange(events, hasAttachment: false) {
+        let outcome = await exchange(events, fileOf: nil) {
             try makeBatchRequest(for: events, endpoint: endpoint)
         }
         guard outcome == .rejected, events.count > 1 else { return outcome }
@@ -537,11 +589,14 @@ final class EventProducer {
     /// The request runs in a task of its own, so cancelling the caller does
     /// not cancel it: stopping tracking cancels the engine's flush timer, and
     /// a pause or an end waits for the answer to the batch that timer sent.
-    private func exchange(_ events: [Event], hasAttachment: Bool,
+    private func exchange(_ events: [Event], fileOf: UUID?,
                           _ buildRequest: () throws -> (URLRequest, Data)) async -> Outcome {
         let carriesFixes = events.contains { $0.type == .locationStream }
         if carriesFixes { fixRequestsInFlight += 1 }
         defer { if carriesFixes { fixRequestAnswered() } }
+        // The deletion of a trip travels alone.
+        let tripDeletion = events.first { $0.type == .tripDelete }
+        let wasUnsent = tripDeletion?.tripDeletionState == .unsent
         for event in events {
             event.status = .sending
             event.lastAttemptAt = now()
@@ -553,13 +608,16 @@ final class EventProducer {
         var message: String
         var remoteID: String?
         var uploadMissing = false
+        var mayHaveArrived = true
         do {
             let (request, body) = try buildRequest()
-            let (data, response) = try await Task { [transport] in
-                try await transport(request, body, hasAttachment)
-            }.value
+            let answer = Task { [transport] in try await transport(request, body, fileOf) }
+            if let fileOf { fileRequests[fileOf] = answer }
+            defer { if let fileOf { fileRequests[fileOf] = nil } }
+            let (data, response) = try await answer.value
             guard let http = response as? HTTPURLResponse else { throw ProducerError.badResponse }
             message = Self.errorMessage(from: data, statusCode: http.statusCode)
+            mayHaveArrived = RetryPolicy.mayHaveArrived(statusCode: http.statusCode)
             if (200..<300).contains(http.statusCode) {
                 outcome = .delivered
                 remoteID = events.count == 1 ? Self.parseRemoteID(from: data) : nil
@@ -571,17 +629,26 @@ final class EventProducer {
             }
         } catch {
             message = error.localizedDescription
+            mayHaveArrived = RetryPolicy.mayHaveArrived(after: error)
         }
 
         let remaining = events.filter(\.isStored)
+        // Removed or stopped meanwhile (`stopUpload`), so the way the request
+        // ended says nothing about the network or the server.
+        if outcome != .delivered, !remaining.contains(where: { $0.status == .sending }) { return .held }
         if uploadMissing {
             // The next attempt uploads the file again.
             for event in remaining { event.attachmentUploadKey = nil }
         }
         if outcome == .delivered {
+            if let tripDeletion { store.removeTrip(deletedBy: tripDeletion) }
             markSent(remaining, remoteID: remoteID)
         } else {
             registerFailure(remaining, message: message, isRejected: outcome == .rejected)
+        }
+        if let tripDeletion {
+            if outcome == .failed, wasUnsent, !mayHaveArrived { store.markUnsent(tripDeletion) }
+            store.refreshWaitingDeletions()
         }
         return outcome
     }

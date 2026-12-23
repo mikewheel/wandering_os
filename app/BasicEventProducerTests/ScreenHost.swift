@@ -1,0 +1,189 @@
+import SwiftData
+import SwiftUI
+import XCTest
+@testable import BasicEventProducer
+
+/// Shows a screen of the app in a window, with the services it reads, and
+/// does what the owner would. A press calls what UIKit calls for a tap on the
+/// view SwiftUI draws the button with.
+@MainActor
+final class ScreenHost {
+    let fixture: StoreFixture
+    let producer: EventProducer
+    let location = LocationService()
+    let engine: LocationStreamEngine
+    let zones: PrivacyZoneStore
+    let tripState: TripStateService
+    let server: Server
+    private var window: UIWindow?
+
+    /// Accepts every event while the phone is online.
+    @MainActor
+    final class Server {
+        var isOnline = true
+        /// The body of each request, in order.
+        private(set) var requests: [String] = []
+
+        func accept(_ body: Data) -> (Data, URLResponse) {
+            requests.append(String(decoding: body, as: UTF8.self))
+            return (Data("{}".utf8), HTTPURLResponse.stub(202))
+        }
+    }
+
+    private final class NoTripStates: TripStateFetching {
+        func state(of tripId: UUID) async throws -> TripServerState { throw TripStateError.notConfigured }
+    }
+
+    init() throws {
+        let fixture = try StoreFixture()
+        fixture.settings.produceURLString = "https://example.test/v1/produce"
+        let server = Server()
+        let zones = PrivacyZoneStore(settings: fixture.settings, defaults: fixture.defaults,
+                                     transport: { _ in throw URLError(.notConnectedToInternet) })
+        let producer = EventProducer(settings: fixture.settings, store: fixture.store,
+                                     network: { NetworkStatus(isOnline: server.isOnline, isExpensive: false) },
+                                     transport: { _, body, _ in server.accept(body) })
+        let engine = LocationStreamEngine(settings: fixture.settings, store: fixture.store, producer: producer,
+                                          zones: zones)
+        tripState = TripStateService(trips: fixture.trips, client: NoTripStates(), tracking: engine,
+                                     producer: producer, defaults: fixture.defaults)
+        self.fixture = fixture
+        self.server = server
+        self.zones = zones
+        self.producer = producer
+        self.engine = engine
+    }
+
+    // MARK: The window
+
+    func show(_ content: some View) async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = UIHostingController(rootView: content
+            .environment(fixture.settings)
+            .environment(fixture.trips)
+            .environment(fixture.store)
+            .environment(producer)
+            .environment(location)
+            .environment(engine)
+            .environment(zones)
+            .environment(tripState)
+            .modelContainer(fixture.store.context.container))
+        window.makeKeyAndVisible()
+        self.window = window
+        await settle { false }
+    }
+
+    func close() {
+        window?.isHidden = true
+        window = nil
+    }
+
+    /// Lets SwiftUI draw until `done`, for up to `seconds`.
+    func settle(_ seconds: TimeInterval = 0.6, until done: () -> Bool) async {
+        let end = Date() + seconds
+        while !done(), Date() < end { try? await Task.sleep(for: .milliseconds(20)) }
+    }
+
+    /// The rows in each section of the list on screen.
+    var rowCounts: [Int] {
+        guard let list = views(UICollectionView.self).first else { return [] }
+        return (0..<list.numberOfSections).map(list.numberOfItems(inSection:))
+    }
+
+    // MARK: What the owner does
+
+    /// Types into the first text field on screen.
+    func type(_ text: String) async throws {
+        await settle(10) { !views(UITextView.self).isEmpty }
+        try XCTUnwrap(views(UITextView.self).first, "no text field").insertText(text)
+    }
+
+    /// The buttons at the end of the navigation bars, from both places a
+    /// navigation item keeps them. On iOS 26.5 SwiftUI's own are in the groups.
+    private var barButtons: [UIBarButtonItem] {
+        var buttons: [UIBarButtonItem] = []
+        for bar in views(UINavigationBar.self) {
+            for item in bar.items ?? [] {
+                buttons += item.rightBarButtonItems ?? []
+                for group in item.trailingItemGroups { buttons += group.barButtonItems }
+            }
+        }
+        return buttons
+    }
+
+    /// Waits for the button at the end of the navigation bar to be enabled.
+    @discardableResult
+    func barButton(_ title: String) async throws -> UIBarButtonItem {
+        var button: UIBarButtonItem? { barButtons.first { $0.title == title } }
+        await settle(10) { button?.isEnabled == true }
+        let found = try XCTUnwrap(button, "no button “\(title)”")
+        XCTAssertTrue(found.isEnabled, "“\(title)” is disabled")
+        return found
+    }
+
+    func pressBarButton(_ title: String) async throws {
+        let button = try await barButton(title)
+        UIApplication.shared.sendAction(try XCTUnwrap(button.action), to: button.target, from: button, for: nil)
+    }
+
+    /// Waits for a row of the form to be drawn.
+    @discardableResult
+    func form(withRow row: IndexPath) async throws -> UICollectionView {
+        var list: UICollectionView? { views(UICollectionView.self).first { $0.cellForItem(at: row) != nil } }
+        await settle(10) { list != nil }
+        return try XCTUnwrap(list, "no row \(row)")
+    }
+
+    /// Presses the button that makes up a row of the form.
+    func press(row: IndexPath) async throws {
+        let list = try await form(withRow: row)
+        list.delegate?.collectionView?(list, performPrimaryActionForItemAt: row)
+    }
+
+    /// How many menus the screen offers.
+    var menuCount: Int { menuButtons.count }
+
+    private var menuButtons: [UIButton] { views(UIButton.self).filter { $0.menu != nil } }
+
+    /// Opens a menu, the topmost being 0, and picks an entry. SwiftUI makes
+    /// the entries as the menu opens.
+    func pick(_ entry: String, fromMenu index: Int) async throws {
+        await settle(10) { menuCount > index }
+        let topDown = menuButtons.sorted { $0.convert(CGPoint.zero, to: nil).y < $1.convert(CGPoint.zero, to: nil).y }
+        let button = try XCTUnwrap(topDown.dropFirst(index).first, "no menu \(index)")
+        var entries: [UIMenuElement] { button.menu?.children ?? [] }
+        button.sendActions(for: .menuActionTriggered)
+        await settle(10) { !entries.isEmpty }
+        let picked = try XCTUnwrap(entries.first { $0.title == entry } as? UIAction, "no entry “\(entry)”")
+        picked.performWithSender(button, target: nil)
+    }
+
+    private var presented: UIViewController? { window?.rootViewController?.presentedViewController }
+
+    /// Waits for the dialog with this title.
+    @discardableResult
+    func dialog(_ title: String) async throws -> UIAlertController {
+        await settle(10) { presented?.title == title && presented?.isBeingPresented == false }
+        let dialog = try XCTUnwrap(presented as? UIAlertController, "no dialog “\(title)”")
+        XCTAssertEqual(dialog.title, title)
+        return dialog
+    }
+
+    /// Presses a button of the dialog with this title, and waits for the
+    /// dialog to close.
+    func answer(_ title: String, with button: String) async throws {
+        let dialog = try await dialog(title)
+        let action = try XCTUnwrap(dialog.actions.first { $0.title == button }, "no button “\(button)”")
+        // UIKit's own, which closes the dialog and then runs the action.
+        let press = NSSelectorFromString("_dismissWithAction:")
+        XCTAssertTrue(dialog.responds(to: press))
+        dialog.perform(press, with: action)
+        await settle(10) { presented !== dialog }
+    }
+
+    private func views<V: UIView>(_ type: V.Type) -> [V] {
+        func search(_ view: UIView) -> [V] { (view as? V).map { [$0] } ?? view.subviews.flatMap(search) }
+        return window.map(search) ?? []
+    }
+}

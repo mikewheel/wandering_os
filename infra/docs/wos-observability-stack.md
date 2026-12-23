@@ -28,6 +28,7 @@ Open it at `https://us-east-1.console.aws.amazon.com/cloudwatch/home?region=us-e
 | 7 | The 50 newest errors and warnings of all functions, with Lambda's `Task timed out` and `Invoke Error` lines |
 
 - The labels are the component names of the log lines, such as `graph-writer`.
+- The write time is the time per event: `tookMs` divided by `runSize`, because location fixes that the graph-writer stores in one transaction each carry the time of the whole transaction. [OBSERVABILITY.md](../../docs/OBSERVABILITY.md#how-fast-the-graph-writer-stores-events) has a query for the mean.
 - CloudFront publishes its metrics in `us-east-1` with the dimension `Region: Global`, which the metric methods of `Distribution` leave out, so the stack names both.
 - The WAF metrics use the web ACL's name, which CloudFormation generates. WosWebStack exposes it as `webAclName`.
 - The log widgets run Logs Insights queries when the dashboard loads, at $0.005 per GB scanned.
