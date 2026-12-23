@@ -38,16 +38,20 @@ Open work in priority order: sections first, then items within each section. Eac
    - on a `test-` trip, move a note to another time and a photo to another place, and try a spot inside a privacy zone, as pull request 137 lists;
    - on a `test-` trip, release a held trip from the website and see the Blog tab open its page with LIVE, as pull request 140 lists.
 3. **The production checks that wait for your trip** · Claude. The backend and the website can go back to their versions of 2026-12-22 until the archive holds an event that the old version cannot read: a `trip_delete`, or an edit that changes only a time or a place. Such an edit of yours, on the website or the phone, ends that too. Left until after the trip:
-   - the `trip_delete` steps in pull requests 122, 124, 139 and 140, and a delete of each hidden `test-` trip that the checks left in the homepage's owner list;
+   - the `trip_delete` steps in pull requests 122, 124, 139 and 140, and a delete of the three hidden trips the checks left: `test-held-202612230707`, `test-live-202612230901` and `test-move-202612230643`, which has no `trip_start` and so is missing from the owner list;
    - an edit of a time alone and of a place alone, on the website;
    - `flink-deploy.yml` between trips, so that Flink stops counting a `trip_delete` as activity.
 
-   Finished when they pass and the owner list names no `test-` trip.
+   Finished when they pass and the three test trips are deleted.
 
 ## Privacy and security
 
 1. **Drop `blob:` workers from the Content-Security-Policy** · Claude. `worker-src` and `child-src` in web/src/securityHeaders.ts allow `blob:` because MapLibre GL 5 starts its map workers from blob: URLs. Production serves MapLibre GL 6, which loads its worker from a file on the site, and the website of 2026-12-22 needs `blob:` while going back to it stays possible. Finished when both directives are `'self'` alone, with securityHeaders.test.ts and the blob: worker test in web/e2e/csp.spec.ts changed to match.
 2. **MCP gives out a location captured outside every trip** · Claude. `where_at` in services/mcp/src/server.ts answers with events that belong to no trip, to anyone. The website shows such notes and photos as stray captures and leaves out a `location`, so MCP tells friends of a place the site does not publish. Privacy zones still apply. The graph holds one such event, from 2026-07-04. Finished when friends and anonymous callers get from `where_at` what the homepage shows, with a test.
+
+## Live pages
+
+1. **A live page falls behind on a fast drive** · Claude. The graph-writer (services/graph-writer/src/writer.ts) stores one event at a time, each in about ten round trips to the graph in Belgium, which takes 0.9 s. A note or photo waits for the location fixes sent before it, and only then do the page's own 45-second wait and one-minute schedule begin. A walk stays well within that rate. A drive above about 50 km/h (30 mph) with the default Stroll profile, a fix every 12 m, sends fixes faster than they are stored. Transit, a fix every 100 m, keeps up at any speed on a road. A backlog of 1,000 fixes, as after hours without signal, takes a quarter of an hour. Finished when a batch of fixes is stored in a few round trips, with both chains still right for late events, and a test trip in production shows the new rate.
 
 ## The iPhone app
 
@@ -146,7 +150,7 @@ Open work in priority order: sections first, then items within each section. Eac
 
 ## Done recently
 
-- 2026-12-23 · The backend and the website run everything merged up to pull request 144, checked in production with test trips. The three July pages were published again, and "Maiden Voyage" plays its voice note
+- 2026-12-23 · The website runs everything merged up to pull request 155 and the backend everything up to 144, checked in production with a live test trip and with saves from owner mode. The three July pages were published again, and "Maiden Voyage" plays its voice note
 - 2026-12-23 · Four Lucid diagrams show what their sources in docs/diagrams/src show
 - 2026-12-23 · On a phone the timeline of a live trip has the full width, with the LIVE pill below it. The pill used to cover Next, and Prev was cut off
 - 2026-12-23 · In the app's Blog tab the buttons at the end of the edit dialog stay above the tab bar, where a tap on Save or Cancel used to reach the bar instead. A field that the keyboard would cover scrolls into view
