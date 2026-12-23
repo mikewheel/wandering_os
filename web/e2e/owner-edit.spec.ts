@@ -391,11 +391,16 @@ test.describe('time and place', () => {
   })
 
   test('owner mode: the time field fills its column on a phone', async ({ page }) => {
-    // On an iPhone, Safari gives this field sizes of its own. WebKit here does not.
     await mockProduce(page)
     await openCard(page, 2)
     await page.getByRole('button', { name: 'Edit caption' }).click()
     const dialog = page.getByRole('dialog', { name: 'Edit caption' })
+    // Safari on an iPhone adds the field's padding and border to its width, whatever the page's
+    // styles say. No browser on a computer does, so this rule stands in for it.
+    await page.evaluate(() => {
+      const styles = [...document.styleSheets].find((sheet) => sheet.href?.startsWith(location.origin))!
+      styles.insertRule("input[type='datetime-local'] { box-sizing: content-box !important }", styles.cssRules.length)
+    })
     for (const width of [320, 375, 402]) {
       await page.setViewportSize({ width, height: 754 })
       // The dialog follows the window a moment later, 16 px from either side.
