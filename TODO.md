@@ -40,7 +40,7 @@ Open work in priority order: sections first, then items within each section. Eac
 3. **The production checks that wait for your trip** · Claude. The backend and the website can go back to their versions of 2026-12-22 until the archive holds an event that the old version cannot read: a `trip_delete`, or an edit that changes only a time or a place. Such an edit of yours, on the website or the phone, ends that too. Left until after the trip:
    - the `trip_delete` steps in pull requests 122, 124, 139 and 140, and a delete of the three hidden trips the checks left: `test-held-202612230707`, `test-live-202612230901` and `test-move-202612230643`, which has no `trip_start` and so is missing from the owner list;
    - an edit of a time alone and of a place alone, on the website;
-   - the backend deploy, then the website deploy, of what has merged since, with the checks that pull requests 142, 146, 151, 158 and 159 list;
+   - the backend deploy, then the website deploy, of what has merged since, with the checks that pull requests 142, 146, 151, 158, 159 and 161 list;
    - `flink-deploy.yml` between trips, so that Flink stops counting a `trip_delete` as activity.
 
    Finished when they pass and the three test trips are deleted.
@@ -48,7 +48,7 @@ Open work in priority order: sections first, then items within each section. Eac
 ## Privacy and security
 
 1. **Drop `blob:` workers from the Content-Security-Policy** · Claude. `worker-src` and `child-src` in web/src/securityHeaders.ts allow `blob:` because MapLibre GL 5 starts its map workers from blob: URLs. Production serves MapLibre GL 6, which loads its worker from a file on the site, and the website of 2026-12-22 needs `blob:` while going back to it stays possible. Finished when both directives are `'self'` alone, with securityHeaders.test.ts and the blob: worker test in web/e2e/csp.spec.ts changed to match.
-2. **MCP gives out a location captured outside every trip** · Claude. `where_at` in services/mcp/src/server.ts answers with events that belong to no trip, to anyone. The website shows such notes and photos as stray captures and leaves out a `location`, so MCP tells friends of a place the site does not publish. Privacy zones still apply. The graph holds one such event, from 2026-07-04. Finished when friends and anonymous callers get from `where_at` what the homepage shows, with a test.
+2. **MCP tells friends that a privacy zone hides a place** · Claude. `get_event` and the counts of `get_trip` keep the graph's `Geo` label of an event whose coordinates a zone removed, so a friend or an anonymous caller can tell that a zone hides where it was. The coordinates stay out. Events outside the trips no longer show it. Finished when an event of a trip loses the label with its coordinates in both answers, with a test.
 
 ## Live pages
 
@@ -106,7 +106,6 @@ Open work in priority order: sections first, then items within each section. Eac
 
 1. **Let Claude write to trips through MCP** · Decide. Owner-only tools to add notes, link events and import photos, all going through `/v1/produce`. `@bot` would also gain access to the graph.
 2. **Other model providers for the app** · Decide. Plan: [APPLE_FOUNDATION_MODELS_PROVIDERS.md](docs/plans/APPLE_FOUNDATION_MODELS_PROVIDERS.md).
-3. **A stay can go missing between two pages of `get_timeline`** · Claude. The query in services/mcp/src/server.ts sorts a stay after the location point with the same time, and the next page's cursor starts past both, so a stay at the end of a page is left out. Pages of the default size lose none on the three July trips. Finished when the sort and the cursor use the same order, with a test.
 
 ## Without a schedule
 
@@ -148,10 +147,12 @@ Open work in priority order: sections first, then items within each section. Eac
       - Cons: a missed step breaks main until the next CI run on main shows it.
 
    Recommended: option 1, because several sessions merge into main and a fresh CI run costs less than a red main.
-6. **MCP reads the ledger with its own scan** · Claude. services/mcp/src/ledgerScan.ts reads the trips and the deleted events in one pass over the ledger, and `readTripStates` in services/shared, which the trips API uses, reads the trips. Finished when one reader serves both without a second scan for MCP, or the item is dropped.
 
 ## Done recently
 
+- 2026-12-23 · Of the events outside every trip, MCP shows friends the stray captures that the homepage shows, and as much of each. Before, it also gave out a location
+- 2026-12-23 · In MCP a timeline neither loses nor repeats an event between two pages, a route keeps its last point, and a query of the owner returns nothing of a trip that is deleted while it runs
+- 2026-12-23 · MCP and the trips API read trips and deletes from the ledger through one reader, and the smoke test after a deploy fails when MCP does not return its event
 - 2026-12-23 · A live page keeps up with a fast drive: the graph-writer stores 25 location fixes in 0.35 s, where they took 25 s, and a note or photo in 0.3 s, where it took 0.9 s
 - 2026-12-23 · A trip taken down while another trip, its own page or the homepage map is being written stays down. Before, a write that had read the list earlier could put it back
 - 2026-12-23 · The API checks every event of a request before it stores any of them, so a refused batch leaves nothing behind, and it stores event ids in lower case, so the file of a deleted photo leaves the site however its id was written
