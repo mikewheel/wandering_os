@@ -419,7 +419,7 @@ export function createProduceHandler(deps: ProduceDeps) {
   }
 
   /** Write an event's rows. A repeat of the event writes only what is missing. */
-  const store = async ({ envelope, target }: Checked, s3Key?: string): Promise<Stored> => {
+  const store = async ({ envelope, legacy, target }: Checked, s3Key?: string): Promise<Stored> => {
     const outcome = await ledger.putEventIfAbsent(envelope, { s3Key })
     if (outcome.kind !== 'created') {
       // Duplicate POST — restore the ORIGINAL receipt identifiers so replays
@@ -427,6 +427,9 @@ export function createProduceHandler(deps: ProduceDeps) {
       // (the responder keys its inbox rows on it).
       envelope.seq = outcome.seq ?? envelope.seq
       envelope.receivedAt = outcome.receivedAt ?? envelope.receivedAt
+      // A v0.1.0 event names no trip, and another one may be active by now. A
+      // delete goes by the trip in the row, so the event is sent under it.
+      if (legacy && outcome.tripId !== undefined) envelope.tripId = outcome.tripId
     }
     // Everything below is idempotent — run it on every path so a crash between
     // the conditional put and these writes is repaired by the retry.
