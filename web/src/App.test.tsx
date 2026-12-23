@@ -6,6 +6,7 @@ import liveInfoFile from '../public/fixtures/sf-live/live.json'
 import App from './App'
 import { OWNER_TOKEN_KEY } from './components/OwnerMode'
 import { OVERLAY_TTL_MS, PRIVACY_ZONE_STATUS, ROUTE_PLACE_STATUS, UP_TO_DATE_STATUS } from './lib/ownerChanges'
+import { waitToConfirm } from './test-confirm'
 import type { Ev, LiveInfo, TripData } from './types'
 
 /**
@@ -176,14 +177,11 @@ const removeButton = () => screen.queryByRole('button', { name: 'Remove place' }
 /** Presses the edit dialog's Remove place, for `saveEdit`. */
 const removePlace = () => fireEvent.click(removeButton()!)
 
-/**
- * Deletes the event on screen with its Delete button and the dialog's Delete,
- * pressed half a second after the question opens, when a person has read it.
- */
+/** Deletes the event on screen with its Delete button and the dialog's Delete. */
 async function deleteCard(button: string) {
   fireEvent.click(screen.getByRole('button', { name: button }))
   const dialog = screen.getByRole('alertdialog', { name: `${button.replace('Delete', 'Delete this')}?` })
-  await advance(500)
+  waitToConfirm()
   await act(async () => fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' })))
   await advance(0)
   expect(screen.queryByRole('alertdialog')).toBeNull()
