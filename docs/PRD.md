@@ -231,13 +231,13 @@ Client `eventId` = UUIDv4 (dedupe only). Server assigns a **ULID** `seq` at rece
    section menu of a trip that has ended; the menu of the trip under way says
    to end it first. The question names the trip and counts its events on the
    phone, those never sent, and those the server has not confirmed.
-   Confirming queues one `trip_delete`, which goes out like any other event,
-   and marks the trip deleted as in item 8. The trip's events leave the
-   phone, files included, once the server accepts the `trip_delete`; one
-   saved into the trip after the confirmation stays. A refusal brings the
-   trip back as it was, and so does discarding the `trip_delete` while the
-   server cannot have it. After an attempt that may have arrived it cannot be
-   discarded, because a deleted trip has no undo.
+   Confirming queues one `trip_delete`, which goes out ahead of everything
+   else that waits, and marks the trip deleted as in item 8. The trip's
+   events leave the phone, files included, once the server accepts the
+   `trip_delete`; one saved into the trip after the confirmation stays. A
+   refusal brings the trip back as it was, and so does discarding the
+   `trip_delete` while the server cannot have it. After an attempt that may
+   have arrived it cannot be discarded, because a deleted trip has no undo.
 10. **A capture saved after its trip was deleted**: a capture belongs to the
     trip under way when it is saved. With none under way, it belongs to the
     one under way when its screen opened if that trip is marked deleted, and

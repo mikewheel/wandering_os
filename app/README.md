@@ -77,7 +77,8 @@ lowercase form the server and its logs use.
   when a retry delay ends while the app is running. [ResendPolicy.swift](BasicEventProducer/Core/ResendPolicy.swift) picks the events.
 - After each failure the event waits a random delay of up to 5 s, doubling per failure to a 5-minute ceiling
   ([RetryPolicy.swift](BasicEventProducer/Core/RetryPolicy.swift)). Relaunching the app clears the delay.
-- An automatic pass stops at the first network or server failure, and the whole queue waits before the next pass.
+- An automatic pass stops at the first network or server failure, and the whole queue waits before the next pass. The failed deletion of a
+  trip does not stop it.
 - The server's answer decides what happens next:
 
   | Answer | Automatic resend |
@@ -95,7 +96,8 @@ lowercase form the server and its logs use.
   produce request after a successful upload is retried without uploading the file again.
 - "Cancel upload" on the detail screen stops a file upload and marks the event failed. It waits for Send or "Send all", which upload the file
   from the start. Deleting the event also cancels its upload.
-- Within a pass, events whose file goes through an upload link come last, so a long upload does not hold back notes and photos.
+- Within a pass, the deletion of a trip goes first, and events whose file goes through an upload link come last, so a long upload does not
+  hold back notes and photos.
 - Location tracking uploads fixes in batches: at 20 fixes, after 60 s, when another event is captured, and when tracking stops
   ([BatchPolicy.swift](BasicEventProducer/Core/BatchPolicy.swift)). A batch succeeds or fails as a whole; the events of a refused batch are then
   sent one at a time.
@@ -204,8 +206,8 @@ The question ([TripDeleteConfirmation.swift](BasicEventProducer/Features/Outbox/
 events on the phone, those never sent, and those the server has not confirmed. "Delete trip" then:
 
 1. queues one `trip_delete` event with the trip's id and no text, metadata or device context. It is listed under "Edits and deletions" with
-   the trip's name, and goes out under the rules in [Sending and retrying](#sending-and-retrying), so with auto-send off it waits for
-   "Send all" or its Send button;
+   the trip's name, and goes out ahead of everything else that waits, under the rules in [Sending and retrying](#sending-and-retrying). With
+   auto-send off it waits for "Send all" or its Send button;
 2. marks the trip deleted and stops the uploads of its files ([A trip marked deleted](#a-trip-marked-deleted)). The trip's events stay in the
    Outbox until the server has the deletion.
 

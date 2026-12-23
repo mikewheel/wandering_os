@@ -196,9 +196,11 @@ final class EventProducer {
         for ids in requests(for: waiting) {
             // Looked up again each time: an event can be deleted while the pass runs.
             let events = ids.compactMap(store.event(withId:))
+            let isTripDeletion = events.first?.type == .tripDelete
             let outcome = events.count > 1 ? await deliverBatch(events) : await deliverFirst(of: events)
-            if automatic, outcome == .failed {
-                // The cause is most likely the network or the server, so the rest would fail too.
+            // The cause is most likely the network or the server, so the rest would fail too. The
+            // deletion of a trip leads every pass, and one that fails each time must not end them all.
+            if automatic, outcome == .failed, !isTripDeletion {
                 stoppedPasses += 1
                 pausedUntil = now().addingTimeInterval(RetryPolicy.delay(forAttempt: stoppedPasses))
                 break
@@ -223,18 +225,22 @@ final class EventProducer {
         store.events(matching: [.pending, .failed]).filter(store.maySend)
     }
 
-    /// Splits a pass into requests: fixes, edits and deletions travel up to
-    /// `batchSize` at a time, everything else alone and after them. Files that
-    /// go through an upload link come last, so notes and photos go first.
+    /// Splits a pass into requests. The deletion of a trip goes first, since
+    /// the trip's page stays up until the server has it. Fixes, edits and
+    /// deletions of single events follow, up to `batchSize` at a time, then
+    /// everything else alone. Files that go through an upload link come last,
+    /// so notes and photos go before them.
     private func requests(for ids: [UUID]) -> [[UUID]] {
         let events = ids.compactMap(store.event(withId:))
+        let tripDeletions = events.filter { $0.type == .tripDelete }
         let batched = events.filter(Self.canBatch).map(\.id)
-        let single = events.filter { !Self.canBatch($0) }
+        let single = events.filter { $0.type != .tripDelete && !Self.canBatch($0) }
         let inline = single.filter { !Self.travelsByReference($0) }
         let byReference = single.filter(Self.travelsByReference)
-        return stride(from: 0, to: batched.count, by: Self.batchSize).map {
+        let batches = stride(from: 0, to: batched.count, by: Self.batchSize).map {
             Array(batched[$0..<min($0 + Self.batchSize, batched.count)])
-        } + (inline + byReference).map { [$0.id] }
+        }
+        return tripDeletions.map { [$0.id] } + batches + (inline + byReference).map { [$0.id] }
     }
 
     private static func canBatch(_ event: Event) -> Bool {

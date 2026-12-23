@@ -207,6 +207,34 @@ final class TripDeletionTests: XCTestCase {
         XCTAssertTrue(requests.contains { $0.hasPrefix("{") && $0.contains("trip_delete") }, "not in an `events` batch")
     }
 
+    func testTheDeletionGoesAheadOfWhatWasWaiting() async throws {
+        let trip = endedTrip()
+        store.edit(fixture.attempted(.note, text: "Old"), text: "New")
+        store.create(type: .note, text: "Untripped")
+        photo(text: "Untripped photo", status: .pending)
+        _ = try await deleteOffline(trip)
+
+        await producer.resendDue()
+
+        XCTAssertEqual(sentTypes, ["trip_delete", "event_edit", "note", "photo"])
+    }
+
+    /// The deletion is the first request of a pass, so a server that keeps
+    /// failing it must not keep everything else on the phone.
+    func testADeletionThatKeepsFailingHoldsUpNothing() async throws {
+        let trip = endedTrip()
+        reply = { $0.first?["type"] as? String == "trip_delete" ? 500 : 202 }
+        await producer.deleteTrip(trip.id)?.value
+        let note = store.create(type: .note, text: "Untripped")
+        clock += RetryPolicy.maxDelay
+
+        await producer.resendDue()
+
+        XCTAssertEqual(sentTypes, ["trip_delete", "trip_delete", "note"])
+        XCTAssertEqual(note.status, .sent)
+        XCTAssertEqual(deletions.map(\.tripDeletionState), [.unanswered])
+    }
+
     func testWithAutoSendOffTheDeletionWaitsForSendAll() async throws {
         fixture.settings.autoSend = false
         let trip = endedTrip()
