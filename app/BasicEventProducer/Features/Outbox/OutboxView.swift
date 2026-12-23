@@ -16,12 +16,16 @@ struct OutboxView: View {
     /// Sent sections the user opened this visit — collapsed by default,
     /// deliberately not persisted.
     @State private var expandedSent: Set<String> = []
+    /// The sent sections that are open as a visit starts.
+    private let openSections: Set<String>
     /// Events awaiting the delete confirmation.
     @State private var pendingDeletion: PendingDeletion?
     /// A sent section's events awaiting the batch "Clear sent" confirmation.
     @State private var pendingClear: [Event]?
     /// The trip awaiting the "Delete trip…" confirmation.
     @State private var tripQuestion: TripDeleteConfirmation?
+
+    init(openSections: Set<String> = []) { self.openSections = openSections }
 
     var body: some View {
         NavigationStack {
@@ -112,7 +116,7 @@ struct OutboxView: View {
         // NavigationStack — it fires on every tab re-selection but NOT on
         // pushes within the stack, so opening a session detail keeps the
         // expansion and only a fresh visit starts collapsed (PRD §4.1).
-        .onAppear { expandedSent = [] }
+        .onAppear { expandedSent = openSections }
         // Once per launch for each trip, so a trip deleted on another device is marked.
         .task { await tripState.checkPastTrips(Set(events.compactMap(\.tripId))) }
     }

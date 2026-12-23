@@ -15,7 +15,7 @@ final class ScreenHost {
     let zones: PrivacyZoneStore
     let tripState: TripStateService
     let server: Server
-    private(set) var window: UIWindow?
+    private var window: UIWindow?
 
     /// Accepts every event while the phone is online.
     @MainActor
@@ -83,6 +83,12 @@ final class ScreenHost {
     func settle(_ seconds: TimeInterval = 0.6, until done: () -> Bool) async {
         let end = Date() + seconds
         while !done(), Date() < end { try? await Task.sleep(for: .milliseconds(20)) }
+    }
+
+    /// The rows in each section of the list on screen.
+    var rowCounts: [Int] {
+        guard let list = views(UICollectionView.self).first else { return [] }
+        return (0..<list.numberOfSections).map(list.numberOfItems(inSection:))
     }
 
     // MARK: What the owner does

@@ -28,12 +28,12 @@ final class RemovedEventScreenTests: XCTestCase {
 
     // MARK: Helpers
 
-    /// An ended trip with a sent note and a sent stream of three fixes.
+    /// An ended trip with a sent note and, before it, a sent stream of three fixes.
     private func endedTrip() -> (trip: TripRecord, note: Event, fixes: [Event]) {
         let trip = fixture.trips.startTrip(named: "Kyoto")
         let note = fixture.attempted(.note, text: "Tea house")
         let session = UUID()
-        let fixes = (0..<3).map { index in
+        let fixes = (1...3).map { index in
             let fix = store.create(type: .locationStream,
                                    createdAt: Date(timeIntervalSinceNow: -Double(index)),
                                    metadata: ["lat": .double(35 + Double(index) / 100), "lon": .double(135)],
@@ -150,11 +150,20 @@ final class RemovedEventScreenTests: XCTestCase {
         XCTAssertFalse(screen.sheetShown)
     }
 
-    func testTheOutboxStaysUp() async throws {
+    /// The trip's section is open, so its rows are on screen as the events go.
+    func testTheOutboxDropsTheRows() async throws {
+        _ = fixture.attempted(.note, text: "No trip")
         let (trip, _, _) = endedTrip()
-        try await host.show(OutboxView())
-        try await delete(trip)
-        await host.settle(1) { false }
-        XCTAssertNotNil(host.window?.rootViewController)
+        try await host.show(OutboxView(openSections: [trip.id.uuidString]))
+        await host.settle(10) { host.rowCounts == [1, 2, 0] }
+        XCTAssertEqual(host.rowCounts, [1, 2, 0], "the trip controls, the trip's note and session, the other note")
+
+        let deletion = try XCTUnwrap(store.deleteTrip(trip.id))
+        await host.settle(10) { host.rowCounts.count == 4 }
+        XCTAssertEqual(host.rowCounts, [1, 1, 2, 0], "the deletion has a row of its own while it waits")
+
+        await host.producer.send(deletion)
+        await host.settle(10) { host.rowCounts.count == 2 }
+        XCTAssertEqual(host.rowCounts, [1, 0])
     }
 }
