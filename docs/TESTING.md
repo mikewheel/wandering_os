@@ -32,7 +32,7 @@ Suites that need a missing tool are skipped, so check the skipped count before t
 | `exiftool` (`brew install exiftool`) | `services/publisher/test/assets.exif.test.ts`, `services/publisher/test/media.exif.test.ts`, `tools/test/import-photos.exif.test.ts`, `tools/test/import-photos.prepare.test.ts` |
 | `just` (`brew install just`), `sips` (part of macOS) | One test each in `tools/test/import-photos.prepare.test.ts` |
 
-To run the `graph-writer`, `mcp` and `publisher` suites against your own Neo4j, set `WOS_GRAPH_URI`, `WOS_GRAPH_USER` and `WOS_GRAPH_PASSWORD`. They write trips whose ids start with `test-` and delete them afterwards.
+To run the `graph-writer`, `mcp` and `publisher` suites against your own Neo4j, set `WOS_GRAPH_URI`, `WOS_GRAPH_USER` and `WOS_GRAPH_PASSWORD`. They write trips whose ids start with `test-`, and at the end of each file they remove what it wrote. A run that is cut off leaves its trips behind.
 
 ## Where to start reading
 
