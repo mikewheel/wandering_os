@@ -109,8 +109,8 @@ function Viewer({ initial, initialLive, config }: { initial: TripData; initialLi
 
   /**
    * Shows new data and changes. The selected event stays selected wherever it
-   * moved, and when it is gone the event now at its place shows. `select`
-   * picks an event instead.
+   * moved, and when it is gone the next event still in the list shows.
+   * `select` picks an event instead.
    */
   const commit = (nextData: TripData, nextChanges: readonly OwnerChange[], live: boolean, select?: string) => {
     dataRef.current = nextData

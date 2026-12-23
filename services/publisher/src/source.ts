@@ -43,7 +43,10 @@ export interface SnapshotEvent {
   text: string | null
   lat: number | null
   lon: number | null
-  /** the fix this event borrowed its place from, when it has none of its own */
+  /**
+   * The fix whose place this event borrows, set only when the event has no
+   * coordinates of its own. The page marks such a place (`coordsFrom`).
+   */
   anchorId?: string | null
   s3Key: string | null
   replyTo: string | null
@@ -101,7 +104,9 @@ const str = (v: unknown): string | null => (typeof v === 'string' ? v : null)
  * Reads the projection the graph-writer maintains (PRD §6): route from the
  * trip's :Geo members, km from the writer-computed TRACK edge weights, content
  * events with coords from self or the AT anchor, and for a bot reply its
- * question, from REPLIES_TO or else the `replyTo` the reply node keeps.
+ * question, from REPLIES_TO or else the `replyTo` the reply node keeps. An
+ * event with coordinates of its own keeps them and has no `anchorId`, also
+ * when graph writes that overlapped left it an AT edge.
  * Queries stay inside the openCypher common subset (aura + neptune).
  */
 export function createGraphTripSource(graph: GraphClient): TripSource {
@@ -142,7 +147,8 @@ export function createGraphTripSource(graph: GraphClient): TripSource {
          WITH e, g, q ORDER BY e.t, e.seq
          RETURN e.eventId AS id, e.type AS type, e.createdAt AS createdAt,
                 e.text AS text, coalesce(e.lat, g.lat) AS lat,
-                coalesce(e.lon, g.lon) AS lon, g.eventId AS anchorId,
+                coalesce(e.lon, g.lon) AS lon,
+                CASE WHEN e.lat IS NULL OR e.lon IS NULL THEN g.eventId END AS anchorId,
                 e.s3Key AS s3Key, coalesce(q.eventId, e.replyTo) AS replyTo,
                 e.transcript AS transcript`,
         { tripId, types: [...PUBLISHED_EVENT_TYPES] },

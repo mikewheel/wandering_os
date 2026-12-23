@@ -80,9 +80,12 @@ describe('live-publisher page regeneration (PRD §9.3)', () => {
     await handler(esmEvent([{ value: seed()[3]! }]))
 
     const data = dataJsonSchema.parse(world.writer.files.get(`trips/${TRIP}/data.json`))
-    // the 37.785 fix is inside the zone → dropped; the note anchored to it → null coords
+    // the 37.785 fix is inside the zone → dropped; the note anchored to it → null coords, and no
+    // mark that its place came from the route
     expect(data.route.coordinates).toEqual([[-122.4021, 37.7833]])
-    expect(data.events.find((e) => e.id === eid(4))?.coords).toBeNull()
+    const note = data.events.find((e) => e.id === eid(4))
+    expect(note?.coords).toBeNull()
+    expect(note).not.toHaveProperty('coordsFrom')
     expect(JSON.stringify(data)).not.toContain('37.785,')
     liveJsonSchema.parse(world.writer.files.get(`trips/${TRIP}/live.json`))
   })

@@ -72,9 +72,9 @@ export function pixelsApart(a: LonLat, b: LonLat, zoom: number): number {
 }
 
 /**
- * Where the place picker opens for an event: its own place; else the place of
- * the event nearest to it in time, the earlier of two as near; else the start
- * of the route. Null when nothing on the page has a place.
+ * Where the place picker opens for an event: the place the page shows it at;
+ * else the place of the event nearest to it in time, the earlier of two as
+ * near; else the start of the route. Null when nothing on the page has a place.
  */
 export function initialPickerCenter(event: Ev, events: readonly Ev[], route: LineString): LonLat | null {
   if (event.coords) return event.coords

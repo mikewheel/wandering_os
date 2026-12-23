@@ -61,6 +61,35 @@ describe('edits and deletes on the live path', () => {
     expect(events.at(-1)!.coords).toEqual([place.lon, place.lat])
   })
 
+  it('marks the place the route lends an event, until an edit gives it one of its own', async () => {
+    const fix = makeEnvelope({
+      eventId: eid(5), type: 'location_stream', tripId: TRIP, createdAt: at(5), meta: { lat: 44.31, lon: -68.21 },
+    })
+    const world = fakeWorld({ store: [...seed(), fix] })
+    const handler = createLivePublisherHandler(world.deps)
+    const note = () =>
+      (world.dataWrites(TRIP).at(-1) as { events: { id: string }[] }).events.find((event) => event.id === eid(2))
+    const setPlace = async (n: number, sec: number, place: { lat: number; lon: number } | null) => {
+      const change = makeEnvelope({
+        eventId: eid(n), type: 'event_edit', tripId: TRIP, text: null, createdAt: at(sec),
+        meta: { targetEventId: eid(2), place },
+      })
+      world.store.push(change)
+      await world.revisions.record(change)
+      await handler(esmEvent([{ value: change }]))
+    }
+
+    await handler(esmEvent([{ value: seed()[1] }]))
+    expect(note()).toMatchObject({ coords: [-68.21, 44.31], coordsFrom: 'route' })
+
+    await setPlace(15, 60, { lat: 44.3, lon: -68.2 })
+    expect(note()).toMatchObject({ coords: [-68.2, 44.3] })
+    expect(note()).not.toHaveProperty('coordsFrom')
+
+    await setPlace(16, 70, null)
+    expect(note()).toMatchObject({ coords: [-68.21, 44.31], coordsFrom: 'route' })
+  })
+
   it('a delete leaves the page and the CDN, and a duplicate reuses the same invalidation', async () => {
     const world = fakeWorld({ store: seed() })
     const handler = createLivePublisherHandler(world.deps)

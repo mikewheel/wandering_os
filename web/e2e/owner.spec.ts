@@ -413,3 +413,19 @@ test('owner mode: the gear and its panel have 44 px controls on a phone', async 
   await expect(home).toBeFocused()
   expect((await home.boundingBox())!.height).toBeGreaterThanOrEqual(44)
 })
+
+test('owner mode: a whole minute is a new time in the desktop engines, whose pickers set seconds', async ({ page }) => {
+  // The note was taken at 11:03:41. On the iPhone this value keeps the note's
+  // seconds: `pickerSetsSeconds` (src/lib/tripTime.ts) asks for a CSS property
+  // that Chromium and desktop WebKit do not know.
+  const note = archived.events[8]!
+  await mockApi(page)
+  await page.goto(`${OWNER_URL}#e=${note.id}`)
+  await page.getByRole('button', { name: 'Edit note' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Edit note' })
+  const time = dialog.getByLabel('Time', { exact: true })
+  await expect(time).toHaveValue('2026-06-26T11:03:41')
+  await expect(dialog.getByRole('button', { name: 'Save' })).toBeDisabled()
+  await time.fill('2026-06-26T11:03')
+  await expect(dialog.getByRole('button', { name: 'Save' })).toBeEnabled()
+})

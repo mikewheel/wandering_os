@@ -3,7 +3,12 @@ import { haversineMeters, type Envelope } from '@wos/shared'
 import { writeEnvelope } from '../../graph-writer/src/writer.js'
 import { startHarness, dockerUp, type Harness } from '../../graph-writer/test/harness.js'
 import type { AssetStore } from '../src/assets.js'
-import { createGraphStraySource, createGraphTripSource } from '../src/source.js'
+import {
+  buildSnapshotFromEnvelopes,
+  createGraphStraySource,
+  createGraphTripSource,
+  type TripSource,
+} from '../src/source.js'
 import { dataJsonSchema, liveJsonSchema } from '../src/schema.js'
 import { publishTrip, dataKeyFor, liveKeyFor } from '../src/core.js'
 import { at, eid, makeEnvelope, memoryWebWriter } from './helpers.js'
@@ -14,6 +19,7 @@ const STAYS_TRIP = 'test-wb6-golden-stays'
 const MOVED_TRIP = 'test-wb6-golden-moved'
 const CAPTURED_TRIP = 'test-wb6-golden-captured'
 const REPLIES_TRIP = 'test-wb6-golden-replies'
+const PLACES_TRIP = 'test-wb6-golden-places'
 
 const fixes = [
   { lat: 37.7833, lon: -122.4021 },
@@ -77,7 +83,7 @@ describe.skipIf(!dockerUp && !external)('publisher golden vs a seeded graph (PRD
   afterAll(async () => {
     // test- prefix + teardown (CLAUDE.md graph rule)
     await h?.graph.transaction(async (run) => {
-      for (const tripId of [TRIP, STAYS_TRIP, MOVED_TRIP, CAPTURED_TRIP, REPLIES_TRIP]) {
+      for (const tripId of [TRIP, STAYS_TRIP, MOVED_TRIP, CAPTURED_TRIP, REPLIES_TRIP, PLACES_TRIP]) {
         await run(
           `MATCH (t:Trip {tripId:$tripId})
            OPTIONAL MATCH (t)-[:INCLUDES]->(e:Event)
@@ -151,11 +157,12 @@ describe.skipIf(!dockerUp && !external)('publisher golden vs a seeded graph (PRD
       [eid(1), eid(7), eid(9), eid(10), eid(14), eid(15), eid(8), eid(12), eid(13)],
     )
     const byId = new Map(data.events.map((e) => [e.id, e]))
-    // the photo inherited its coords from the AT-anchored 120 s fix
-    expect(byId.get(eid(7))?.coords).toEqual([fixes[1]!.lon, fixes[1]!.lat])
+    // the photo inherited its coords from the AT-anchored 120 s fix, and says so
+    expect(byId.get(eid(7))).toMatchObject({ coords: [fixes[1]!.lon, fixes[1]!.lat], coordsFrom: 'route' })
     expect(byId.get(eid(7))?.asset).toMatchObject({ src: `assets/${eid(7)}.jpg`, w: 1600, h: 1067 })
     expect(byId.get(eid(10))?.replyTo).toBe(eid(9))
     expect(byId.get(eid(8))?.coords).toEqual([-122.3905, 37.7925])
+    expect(byId.get(eid(8))).not.toHaveProperty('coordsFrom')
     // the voice note's transcript comes from its node; the file from the store
     expect(byId.get(eid(14))).toMatchObject({
       text: 'Sound of rain',
@@ -170,6 +177,7 @@ describe.skipIf(!dockerUp && !external)('publisher golden vs a seeded graph (PRD
       t: at(540),
       text: 'Ferry leaving',
       coords: [-122.3905, 37.7925], // AT-anchored to the geo note 60 s later
+      coordsFrom: 'route',
       asset: { src: `assets/${eid(15)}.jpg`, thumb: `assets/${eid(15)}.thumb.jpg`, w: 320, h: 240 },
       replyTo: null,
       media: { kind: 'video', src: `assets/${eid(15)}.mp4`, durationSec: 3, w: 320, h: 240 },
@@ -253,8 +261,8 @@ describe.skipIf(!dockerUp && !external)('publisher golden vs a seeded graph (PRD
         stats: meta.stats,
         route,
         // the file names hold the event ids, which differ between the two trips
-        events: events.map(({ type, t, text, coords, asset, media }) => ({
-          type, t, text, coords, poster: asset !== null, file: media?.kind ?? null,
+        events: events.map(({ type, t, text, coords, coordsFrom, asset, media }) => ({
+          type, t, text, coords, coordsFrom, poster: asset !== null, file: media?.kind ?? null,
         })),
       }
     }
@@ -270,6 +278,63 @@ describe.skipIf(!dockerUp && !external)('publisher golden vs a seeded graph (PRD
     expect(fromMoves.route.coordinates).toContainEqual([pier.lon, pier.lat])
     // the moved video keeps its file and poster
     expect(fromMoves.events[3]).toMatchObject({ coords: [wharf.lon, wharf.lat], poster: true, file: 'video' })
+    // a place set by an edit is the event's own; the others come from the route
+    expect(fromMoves.events.map((event) => event.coordsFrom)).toEqual([
+      'route', 'route', undefined, undefined, 'route',
+    ])
+  })
+
+  it('marks the places it takes from the route as the archive source does, and no own place', async () => {
+    const own = { lat: 37.7925, lon: -122.3905 }
+    const pier = { lat: 37.7955, lon: -122.3937 }
+    const setPlace = (n: number, target: number, place: { lat: number; lon: number } | null) =>
+      makeEnvelope({
+        eventId: eid(n), type: 'event_edit', tripId: PLACES_TRIP, text: null, createdAt: at(500),
+        meta: { targetEventId: eid(target), place },
+      })
+    const seed = [
+      makeEnvelope({ eventId: eid(110), type: 'trip_start', tripId: PLACES_TRIP, text: 'Places', createdAt: at(0) }),
+      makeEnvelope({ eventId: eid(111), type: 'location_stream', tripId: PLACES_TRIP, createdAt: at(60), meta: fixes[0]! }),
+      makeEnvelope({ eventId: eid(112), type: 'note', tripId: PLACES_TRIP, text: 'borrows', createdAt: at(65) }),
+      makeEnvelope({ eventId: eid(113), type: 'note', tripId: PLACES_TRIP, text: 'geotagged', createdAt: at(100), meta: own }),
+      makeEnvelope({ eventId: eid(114), type: 'note', tripId: PLACES_TRIP, text: 'given a place', createdAt: at(200) }),
+      makeEnvelope({ eventId: eid(115), type: 'note', tripId: PLACES_TRIP, text: 'place removed', createdAt: at(210), meta: own }),
+      setPlace(116, 114, pier),
+      setPlace(117, 115, null),
+    ]
+    const ports = h.makePorts()
+    for (const envelope of seed) await writeEnvelope(envelope, ports)
+
+    const graph = createGraphTripSource(h.graph)
+    const archive: TripSource = { load: async (tripId) => buildSnapshotFromEnvelopes(tripId, seed) }
+    const eventsFrom = async (source: TripSource) => {
+      const writer = memoryWebWriter()
+      await publishTrip(PLACES_TRIP, { source, loadZones: async () => [], assets, writer })
+      return dataJsonSchema.parse(writer.files.get(dataKeyFor(PLACES_TRIP))).events
+    }
+    const fromGraph = await eventsFrom(graph)
+    expect(fromGraph.map(({ text, coords, coordsFrom }) => [text, coords, coordsFrom])).toEqual([
+      ['Places', [fixes[0]!.lon, fixes[0]!.lat], 'route'],
+      ['borrows', [fixes[0]!.lon, fixes[0]!.lat], 'route'],
+      ['geotagged', [own.lon, own.lat], undefined],
+      ['given a place', [pier.lon, pier.lat], undefined],
+      ['place removed', [pier.lon, pier.lat], 'route'], // from the note 10 s earlier, now a fix
+    ])
+    expect(await eventsFrom(archive)).toEqual(fromGraph)
+
+    // Graph writes that overlap can leave an AT edge on an event with its own
+    // coordinates. They decide: the place is its own, and a delete of the fix
+    // leaves it where it is.
+    await h.graph.transaction((run) =>
+      run(
+        `MATCH (e:Event {eventId:$note}) MATCH (g:Event {eventId:$fix})
+         CREATE (e)-[:AT {dtSec: 40.0}]->(g)`,
+        { note: eid(113), fix: eid(111) },
+      ),
+    )
+    const { events } = await graph.load(PLACES_TRIP)
+    expect(events.find((event) => event.id === eid(113))).toMatchObject({ ...own, anchorId: null })
+    expect(await eventsFrom(graph)).toEqual(fromGraph)
   })
 
   it('publishes the exact end of a stay, which its rounded duration misses', async () => {
