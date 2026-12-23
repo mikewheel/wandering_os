@@ -19,11 +19,18 @@ if (!Number.isInteger(port) || port < 1 || port > 65535) {
 const origin = `http://127.0.0.1:${port}`
 
 /**
+ * What draws MapLibre's WebGL in headless Chromium. CI's Linux runners have no
+ * GPU, so SwiftShader draws there, on the processor. On a Mac the GPU draws
+ * through Metal, because SwiftShader blocks a page for seconds while its map
+ * starts, long enough for an assertion to time out on a busy computer.
+ */
+const WEBGL = process.platform === 'darwin' ? '--use-angle=metal' : '--enable-unsafe-swiftshader'
+
+/**
  * E2E against `vite preview` + the committed fixtures (PRD §15, web row), in
  * Chromium and WebKit, the engine of Safari and of the iPhone app's Blog tab.
- * In Chromium, `--enable-unsafe-swiftshader` keeps MapLibre's WebGL alive in
- * headless CI, and UNRESOLVED_PRODUCTION leaves the production site and its
- * API unresolved.
+ * In Chromium, UNRESOLVED_PRODUCTION leaves the production site and its API
+ * unresolved.
  */
 export default defineConfig({
   testDir: './e2e',
@@ -38,7 +45,7 @@ export default defineConfig({
       name: 'chromium',
       use: {
         browserName: 'chromium',
-        launchOptions: { args: ['--enable-unsafe-swiftshader', UNRESOLVED_PRODUCTION] },
+        launchOptions: { args: [WEBGL, UNRESOLVED_PRODUCTION] },
       },
     },
     {
@@ -47,9 +54,6 @@ export default defineConfig({
       testIgnore: [
         // tests of Chromium's own switches and error texts
         '**/harness.spec.ts',
-        // Playwright's WebKit hands a route no multipart request body, and
-        // the mock API of these tests reads the events from it
-        '**/owner-edit.spec.ts',
       ],
     },
   ],

@@ -1,6 +1,8 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { OwnerChange } from '../lib/ownerChanges'
+import { waitToConfirm } from '../test-confirm'
+import { sentEvent } from '../test-produce'
 import type { Ev, LineString, TripMeta } from '../types'
 import { DeleteEventDialog, EditEventDialog } from './OwnerEdit'
 
@@ -50,6 +52,8 @@ const PHOTO = ev('53fcfa39-1c55-8849-962c-2ccb499c5009', 'photo', 'Badge pickup 
 const START = ev('7c1facac-6669-8141-8c85-f63be14b15bb', 'trip_start', null)
 /** A photo with a place, taken at 9:41:05 trip time (UTC−07:00). */
 const PLACED: Ev = { ...PHOTO, t: '2026-06-26T16:41:05.250Z', coords: [-122.399972, 37.785035] }
+/** The same photo with no place of its own, at the one the route lends it. */
+const LENT: Ev = { ...PLACED, coordsFrom: 'route' }
 const EDIT_NOTE = 'The page and the AI tools show the new text. The private archive keeps the original.'
 const MOVE_NOTE = 'The page and the AI tools show the new text, time and place. The private archive keeps the original.'
 
@@ -57,20 +61,20 @@ type FetchArgs = [url: string, init: RequestInit]
 const fetchMock = vi.fn<(...args: FetchArgs) => Promise<Response>>()
 
 beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   fetchMock.mockReset()
   fetchMock.mockImplementation(async () => new Response('{"duplicate":false}', { status: 202 }))
   vi.stubGlobal('fetch', fetchMock)
 })
 afterEach(() => {
+  vi.useRealTimers()
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
 })
 
 /** The envelope of the `call`th request. */
 async function sent(call = 0): Promise<Record<string, unknown> & { eventId: string; meta: Record<string, unknown> }> {
-  const init = fetchMock.mock.calls[call]?.[1]
-  const part = (init?.body as FormData).get('event') as Blob
-  return JSON.parse(await part.text())
+  return sentEvent(fetchMock.mock.calls[call]?.[1])
 }
 
 /** A response the test sends by hand, standing in for a request in flight. */
@@ -295,6 +299,7 @@ describe('EditEventDialog', () => {
     const { onAccepted } = renderEdit()
     fireEvent.click(screen.getByRole('button', { name: 'Delete photo…' }))
     const confirm = screen.getByRole('alertdialog', { name: 'Delete this photo?' })
+    waitToConfirm()
     await act(async () => fireEvent.click(within(confirm).getByRole('button', { name: 'Delete' })))
     expect(await sent()).toMatchObject({ type: 'event_delete', text: null, meta: { targetEventId: PHOTO.id } })
     expect(onAccepted).toHaveBeenCalledWith([{ kind: 'delete', eventId: PHOTO.id, acceptedAt: expect.any(Number) }])
@@ -379,6 +384,32 @@ describe('EditEventDialog: time and place', () => {
     expect(onAccepted).toHaveBeenCalledWith([
       { kind: 'time', eventId: PLACED.id, t: '2026-06-26T16:41:00.250Z', acceptedAt: expect.any(Number) },
     ])
+  })
+
+  it("keeps the event's own seconds on the iPhone, whose picker sets whole minutes", async () => {
+    // WebKit on iOS is told by this property.
+    vi.stubGlobal('CSS', { supports: (property: string) => property === '-webkit-touch-callout' })
+    renderEdit(PLACED)
+    setTime('2026-06-26T10:41')
+    expect(save().disabled).toBe(false)
+    // Back at the photo's own minute: no change.
+    setTime('2026-06-26T09:41')
+    expect(save().disabled).toBe(true)
+    setTime('2026-06-26T10:41')
+    await act(async () => fireEvent.click(save()))
+    expect((await sent()).meta).toEqual({ targetEventId: PLACED.id, newCreatedAt: '2026-06-26T17:41:05.250Z' })
+  })
+
+  it("counts the event's own minute as no change in the hour that comes twice when summer time ends", () => {
+    vi.stubGlobal('CSS', { supports: (property: string) => property === '-webkit-touch-callout' })
+    // The page has no offset. New York turned its clocks back from 2 AM to 1 AM, and the photo is from after that.
+    const late: Ev = { ...PLACED, t: '2026-11-01T06:41:05.250Z' }
+    renderEdit(late, { ...TRIP, startedAt: '2026-10-31T12:00:00.000Z', endedAt: '2026-11-02T12:00:00.000Z', tzOffsetMin: null })
+    expect(time().value).toBe('2026-11-01T01:41:05.000')
+    expect(described(time())).toBe('Your time zone (UTC−05:00).')
+    setTime('2026-11-01T01:41')
+    expect(described(time())).toBe('Your time zone (UTC−05:00).')
+    expect(save().disabled).toBe(true)
   })
 
   it('saves a new caption on a photo whose time lies outside the trip, and leaves its time alone', async () => {
@@ -488,6 +519,52 @@ describe('EditEventDialog: time and place', () => {
     ])
   })
 
+  describe('a place the route lends the event', () => {
+    const removeButton = () => screen.queryByRole('button', { name: 'Remove place' })
+    const followsRoute = () => screen.queryByText(/^The event has no place of its own, so it follows the route\./)
+
+    it('has no Remove place, and says that the event follows the route', () => {
+      renderEdit(LENT)
+      expect(latitude().value).toBe('37.785035')
+      expect(removeButton()).toBeNull()
+      expect(described(latitude())).toBe(followsRoute()?.textContent)
+    })
+
+    it("has Remove place for the event's own place, and on a page without the mark", () => {
+      renderEdit(PLACED)
+      expect(removeButton()).toBeTruthy()
+      expect(followsRoute()).toBeNull()
+    })
+
+    it('counts two empty fields as no change, and saves the other fields', async () => {
+      const { onAccepted } = renderEdit(LENT)
+      fireEvent.change(latitude(), { target: { value: '' } })
+      fireEvent.change(longitude(), { target: { value: '' } })
+      expect(save().disabled).toBe(true)
+      type('Corrected caption')
+      await act(async () => fireEvent.click(save()))
+      expect((await sent()).meta).toEqual({ targetEventId: LENT.id })
+      expect(onAccepted.mock.calls[0]?.[0]).toMatchObject([{ kind: 'text', eventId: LENT.id }])
+    })
+
+    it('takes a new place, which becomes its own', async () => {
+      const { onAccepted } = renderEdit(LENT)
+      fireEvent.paste(latitude(), { clipboardData: { getData: () => '37.8024, -122.4058' } })
+      expect(followsRoute()).toBeNull()
+      await act(async () => fireEvent.click(save()))
+      expect((await sent()).meta).toEqual({ targetEventId: LENT.id, place: { lat: 37.8024, lon: -122.4058 } })
+      expect(onAccepted).toHaveBeenCalledWith([
+        {
+          kind: 'place',
+          eventId: LENT.id,
+          coords: [-122.4058, 37.8024],
+          from: LENT.coords,
+          acceptedAt: expect.any(Number),
+        },
+      ])
+    })
+  })
+
   it('keeps Save off while a coordinate field names no place', () => {
     renderEdit(PLACED)
     type('Corrected caption')
@@ -563,6 +640,7 @@ describe('DeleteEventDialog', () => {
   it('sends one event_delete and reports the change', async () => {
     const respond = respondLater()
     const { onAccepted, onClose } = renderDelete()
+    waitToConfirm()
     fireEvent.click(deleteButton())
     fireEvent.click(deleteButton())
     expect(deleteButton().textContent).toBe('Deleting…')
@@ -586,6 +664,7 @@ describe('DeleteEventDialog', () => {
       async () => new Response('{"error":"missing or invalid bearer token"}', { status: 401 }),
     )
     const { onAccepted } = renderDelete()
+    waitToConfirm()
     await act(async () => fireEvent.click(deleteButton()))
     expect(screen.getByRole('alert').textContent).toBe(
       'Delete failed: missing or invalid bearer token. Check the owner token in the gear menu.',

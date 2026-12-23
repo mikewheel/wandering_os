@@ -57,10 +57,24 @@ export function samePlace(a: LonLat | null, b: LonLat | null): boolean {
   return Math.abs(a[0] - b[0]) <= PLACE_TOLERANCE_DEG && Math.abs(a[1] - b[1]) <= PLACE_TOLERANCE_DEG
 }
 
+/** A place on the flat world map, with both axes from 0 to 1. */
+const mercator = ([lon, lat]: LonLat): [number, number] => [
+  (lon + 180) / 360,
+  0.5 - Math.log(Math.tan(Math.PI / 4 + (lat * Math.PI) / 360)) / (2 * Math.PI),
+]
+
+/** How far apart two places are on a map at `zoom`, in CSS pixels. MapLibre draws the world 512 px wide at zoom 0. */
+export function pixelsApart(a: LonLat, b: LonLat, zoom: number): number {
+  const [ax, ay] = mercator(a)
+  const [bx, by] = mercator(b)
+  const across = Math.abs(ax - bx)
+  return Math.hypot(Math.min(across, 1 - across), ay - by) * 512 * 2 ** zoom
+}
+
 /**
- * Where the place picker opens for an event: its own place; else the place of
- * the event nearest to it in time, the earlier of two as near; else the start
- * of the route. Null when nothing on the page has a place.
+ * Where the place picker opens for an event: the place the page shows it at;
+ * else the place of the event nearest to it in time, the earlier of two as
+ * near; else the start of the route. Null when nothing on the page has a place.
  */
 export function initialPickerCenter(event: Ev, events: readonly Ev[], route: LineString): LonLat | null {
   if (event.coords) return event.coords

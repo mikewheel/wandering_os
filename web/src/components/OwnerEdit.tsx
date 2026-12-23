@@ -4,7 +4,7 @@ import { buildDeleteEnvelope, buildEditEnvelope, postEvent, type DeleteEnvelope,
 import type { OwnerChange } from '../lib/ownerChanges'
 import { canClearPlace, canMove, deleteLabel, deleteTitle, editLabel, fieldLabel } from '../lib/ownerRules'
 import { initialPickerCenter, samePlace, type LonLat } from '../lib/place'
-import { fromLocalInputValue, readerTime, timeProblem, toLocalInputValue, zoneLabel } from '../lib/tripTime'
+import { pickedTime, readerTime, timeProblem, toLocalInputValue, zoneLabel } from '../lib/tripTime'
 import type { Ev, LineString, TripMeta } from '../types'
 import { ConfirmDialog } from './ConfirmDialog'
 import { Dialog } from './Dialog'
@@ -88,6 +88,7 @@ function EditForm({
   const [opened] = useState(() => ({
     time: toLocalInputValue(event.t, offset),
     coords: event.coords,
+    lent: event.coordsFrom === 'route',
     center: initialPickerCenter(event, events, route),
   }))
   const [draft, setDraft] = useState(initial)
@@ -114,7 +115,8 @@ function EditForm({
 
   // A value that names the same instant, such as one without its ":00"
   // seconds, is no change.
-  const pickedT = movable ? fromLocalInputValue(timeDraft, offset, event.t) : null
+  const now = Date.now()
+  const pickedT = movable ? pickedTime(timeDraft, event.t, trip, now) : null
   const timeChanged =
     movable && pickedT !== null && timeDraft !== opened.time && Date.parse(pickedT) !== Date.parse(event.t)
   const timeIssue = !movable
@@ -122,18 +124,20 @@ function EditForm({
     : pickedT === null
       ? 'Enter a date and time.'
       : timeChanged
-        ? timeProblem(pickedT, trip, Date.now())
+        ? timeProblem(pickedT, trip, now)
         : null
   const shownT = pickedT ?? event.t
   const reader = readerTime(shownT, offset)
   const zoneNote = `${zoneLabel(offset, shownT)}.${reader ? ` On the page it shows as ${reader}, your local time.` : ''}`
 
+  // A place the route lends is not the event's to remove.
+  const canRemovePlace = canClearPlace(event.type) && !opened.lent
   const placeChanged =
     movable &&
     placeDraft !== 'invalid' &&
     !samePlace(placeDraft, opened.coords) &&
     !samePlace(placeDraft, event.coords) &&
-    (placeDraft !== null || canClearPlace(event.type))
+    (placeDraft !== null || canRemovePlace)
   const placeIssue = movable && placeDraft === 'invalid'
 
   const changed = textChanged || timeChanged || placeChanged
@@ -249,7 +253,8 @@ function EditForm({
                 route={route}
                 styleUrl={styleUrl}
                 color={typeColor(event.type)}
-                canRemove={canClearPlace(event.type)}
+                canRemove={canRemovePlace}
+                lent={opened.lent}
                 disabled={busy}
                 onChange={setPlaceDraft}
               />

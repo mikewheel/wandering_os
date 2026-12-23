@@ -692,6 +692,24 @@ button:disabled {
 .live-chip:hover {
   background: rgba(62, 184, 165, 0.1);
 }
+@media (max-width: 899px), (pointer: coarse) {
+  .live-chip {
+    min-height: 44px;
+  }
+}
+/* On a phone the timeline's buttons and clocks need the full width, so the
+   pill goes below them. */
+@media (max-width: 599px) {
+  .timeline-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0.7rem;
+  }
+  .live-pill,
+  .live-chip {
+    align-self: center;
+  }
+}
 
 /* ---------- owner mode ---------- */
 
@@ -815,6 +833,8 @@ button:disabled {
   display: grid;
   place-items: center;
   padding: 1rem;
+  /* The app's tab bar covers the end of its web view. */
+  padding-bottom: calc(1rem + var(--viewport-covered, 0px));
 }
 .composer {
   width: min(480px, 100%);
@@ -849,9 +869,11 @@ button:disabled {
      and a scroll that reaches its end stops there. The shell stops the page
      itself from scrolling while a dialog is open. */
   max-height: calc(100vh - 2rem);
-  max-height: calc(min(var(--viewport-height, 100dvh), 100dvh) - 2rem);
+  max-height: calc(min(var(--viewport-height, 100dvh), 100dvh) - var(--viewport-covered, 0px) - 2rem);
   overflow-y: auto;
   overscroll-behavior: contain;
+  /* A field scrolled into view keeps its focus ring clear of the edge. */
+  scroll-padding-block: 1rem;
 }
 .dialog:focus-visible {
   /* The panel takes focus only when none of its controls can. */
@@ -862,6 +884,8 @@ button:disabled {
   font-family: var(--serif);
   font-weight: 500;
   font-size: 1.17rem;
+  /* It can hold a trip's name, which can be one long word. */
+  overflow-wrap: anywhere;
 }
 .dialog-form {
   display: grid;
@@ -877,6 +901,11 @@ button:disabled {
 /* Delete sits apart from Save and Cancel, at the start of the row. */
 .dialog-delete {
   margin-right: auto;
+}
+/* A confirmation's button, until it takes presses (components/ConfirmDialog.tsx). */
+.dialog button[aria-disabled='true'] {
+  opacity: 0.35;
+  cursor: default;
 }
 .dialog-hint {
   font-size: 0.8rem;
@@ -920,6 +949,10 @@ button:disabled {
 .place-map-canvas {
   width: 100%;
   height: 100%;
+}
+/* MapLibre's hint on two fingers, white on a veil of 40% black, which is too pale over a light map. */
+.place-map .maplibregl-cooperative-gesture-screen {
+  background: rgb(0 0 0 / 0.6);
 }
 /* Inside the map's rounded frame, where an outer outline would be cut off. */
 .place-map .maplibregl-canvas:focus-visible {
@@ -1233,6 +1266,7 @@ button:disabled {
 .atlas-owner-name {
   font-size: 0.95rem;
   line-height: 1.35;
+  overflow-wrap: anywhere;
 }
 .atlas-owner .owner-trip-admin {
   border-top: none;

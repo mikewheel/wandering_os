@@ -399,6 +399,16 @@ describe('WosApiStack (PRD §5.4/§5.6)', () => {
     expect(functionBehind(routeKey)).toMatch(new RegExp(`^${fn}[0-9A-F]{8}$`))
   })
 
+  // Most use 114 to 120 MB with their libraries loaded, and Lambda gives a
+  // function without a setting 128 MB.
+  it('gives every function at least 256 MB', () => {
+    const functions = Object.entries(templates.api!.findResources('AWS::Lambda::Function'))
+    expect(functions).toHaveLength(8)
+    for (const [id, fn] of functions) {
+      expect(fn.Properties.MemorySize ?? 128, id).toBeGreaterThanOrEqual(256)
+    }
+  })
+
   it('sends the four trips routes through one integration', () => {
     const routes = Object.values(templates.api!.findResources('AWS::ApiGatewayV2::Route'))
     const targets = [

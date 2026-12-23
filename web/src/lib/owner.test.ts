@@ -1,5 +1,6 @@
 import { envelopeSchema } from '@wos/shared'
 import { describe, expect, it, vi } from 'vitest'
+import { sentEvent } from '../test-produce'
 import {
   buildDeleteEnvelope,
   buildEditEnvelope,
@@ -8,6 +9,7 @@ import {
   OwnerRequestError,
   postEvent,
   postInsert,
+  publishBody,
   requestPublish,
   requestTrips,
   requestUnpublish,
@@ -97,7 +99,7 @@ describe('buildInsertEnvelope', () => {
 describe('postInsert', () => {
   const envelope: InsertEnvelope = buildInsertEnvelope(draft)
 
-  it('POSTs multipart with the JSON envelope as the `event` part + bearer token', async () => {
+  it('POSTs multipart with the JSON envelope as the `event` field + bearer token', async () => {
     const fetchImpl = vi.fn(async () => new Response('{"eventId":"x"}', { status: 202 }))
     await postInsert({ apiBase: 'https://api.example.com/', token: 'tok-1', envelope, fetchImpl })
 
@@ -106,10 +108,7 @@ describe('postInsert', () => {
     expect(url).toBe('https://api.example.com/v1/produce')
     expect(init.method).toBe('POST')
     expect((init.headers as Record<string, string>).Authorization).toBe('Bearer tok-1')
-    const form = init.body as FormData
-    const part = form.get('event') as Blob
-    expect(part).toBeInstanceOf(Blob)
-    expect(JSON.parse(await part.text())).toEqual(envelope)
+    expect(sentEvent(init)).toEqual(envelope)
   })
 
   it('fails loudly when no apiBase is configured (fixtures/dev mode)', async () => {
@@ -271,7 +270,7 @@ describe('postEvent', () => {
   const apiBase = 'https://api.example.com'
   const answer = (status: number, body: string) => vi.fn<typeof fetch>(async () => new Response(body, { status }))
 
-  it('POSTs the envelope as the multipart part `event` with the bearer token, and returns the 202 body', async () => {
+  it('POSTs the envelope as the multipart field `event` with the bearer token, and returns the 202 body', async () => {
     const fetchImpl = answer(202, JSON.stringify({ eventId: EDIT_ID, duplicate: false, seq: SEQ }))
     const result = await postEvent({ apiBase: `${apiBase}/`, token: TOKEN, envelope: edit, fetchImpl })
     expect(result).toEqual({ eventId: EDIT_ID, duplicate: false, seq: SEQ })
@@ -281,9 +280,7 @@ describe('postEvent', () => {
     expect(url).toBe('https://api.example.com/v1/produce')
     expect(init.method).toBe('POST')
     expect((init.headers as Record<string, string>).Authorization).toBe(`Bearer ${TOKEN}`)
-    const part = (init.body as FormData).get('event') as Blob
-    expect(part).toBeInstanceOf(Blob)
-    expect(JSON.parse(await part.text())).toEqual(edit)
+    expect(sentEvent(init)).toEqual(edit)
   })
 
   // The dialogs keep the envelope for a retry; OwnerEdit.test.tsx and OwnerMode.test.tsx check that.
@@ -296,12 +293,7 @@ describe('postEvent', () => {
 
     await expect(postEvent(opts)).rejects.toThrow()
     await expect(postEvent(opts)).resolves.toEqual({ eventId: DELETE_ID, duplicate: true, seq: SEQ })
-    const sent = await Promise.all(
-      fetchImpl.mock.calls.map(async ([, init]) => {
-        const part = (init?.body as FormData).get('event') as Blob
-        return (JSON.parse(await part.text()) as OwnerEnvelope).eventId
-      }),
-    )
+    const sent = fetchImpl.mock.calls.map(([, init]) => sentEvent<OwnerEnvelope>(init).eventId)
     expect(sent).toEqual([DELETE_ID, DELETE_ID])
   })
 
@@ -680,6 +672,34 @@ describe('requestTrips (the owner trip list)', () => {
     const offline = await requestTrips({ ...opts, fetchImpl }).catch((err: unknown) => err)
     expect((offline as Error).message).toMatch(/Couldn't reach the API/)
     expect(offline).not.toBeInstanceOf(OwnerRequestError)
+  })
+})
+
+describe('publishBody', () => {
+  const trip = (over: Partial<OwnerTrip>): OwnerTrip => ({
+    tripId: 't1',
+    name: 'Lisbon',
+    startedAt: '2026-12-18T09:00:00.000Z',
+    endedAt: null,
+    status: 'live',
+    withheld: null,
+    holdReleasedAt: null,
+    ...over,
+  })
+
+  it('says what publishing does to a trip that is held, live or ended', () => {
+    expect(publishBody(trip({ withheld: 'held' }))).toBe(
+      'It is held until it ends. Publishing shows it on the site now, while it is live, and the hold cannot be put back.',
+    )
+    // the API reads a trip that is both hidden and held as hidden
+    expect(publishBody(trip({ withheld: 'hidden' }))).toBe('It will show on the site while it is live.')
+    expect(publishBody(trip({ withheld: 'hidden', status: 'archived', endedAt: '2026-12-20T09:00:00.000Z' }))).toBe(
+      'It will show on the site.',
+    )
+  })
+
+  it('covers both for a trip the page knows nothing about', () => {
+    expect(publishBody(null)).toBe('It will show on the site at once, even if it is still live.')
   })
 })
 

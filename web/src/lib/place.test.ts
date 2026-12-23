@@ -5,6 +5,7 @@ import {
   initialPickerCenter,
   parseCoordinate,
   parseLatLonPair,
+  pixelsApart,
   round6,
   samePlace,
   wrapLon,
@@ -143,6 +144,24 @@ describe('samePlace', () => {
     expect(samePlace([-122.4058, 37.8024], [-122.405801, 37.802409])).toBe(true)
     expect(samePlace([-122.4058, 37.8024], [-122.4058, 37.80242])).toBe(false)
     expect(samePlace([-122.4058, 37.8024], [-122.40582, 37.8024])).toBe(false)
+  })
+})
+
+describe('pixelsApart', () => {
+  it('measures on a world that is 512 px wide at zoom 0 and doubles with each zoom', () => {
+    expect(pixelsApart([0, 0], [90, 0], 0)).toBeCloseTo(128)
+    expect(pixelsApart([0, 0], [90, 0], 3)).toBeCloseTo(1024)
+    expect(pixelsApart([12.5, 41.9], [12.5, 41.9], 15)).toBe(0)
+  })
+
+  it('stretches latitudes away from the equator, as the map does', () => {
+    const atEquator = pixelsApart([0, 0], [0, 0.01], 15)
+    expect(pixelsApart([0, 0], [0.01, 0], 15)).toBeCloseTo(atEquator)
+    expect(pixelsApart([0, 60], [0, 60.01], 15) / atEquator).toBeCloseTo(2, 2)
+  })
+
+  it('goes the short way round the world', () => {
+    expect(pixelsApart([179.9, 0], [-179.9, 0], 0)).toBeCloseTo((0.2 / 360) * 512)
   })
 })
 

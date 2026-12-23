@@ -170,6 +170,38 @@ describe('S3-archive TripSource (PRD §9.2: publishing never requires the graph)
     expect(writer.puts).toEqual([])
   })
 
+  it('marks the places it takes from the route, and no other', async () => {
+    const trip = 'test-lent-places-1'
+    const own = { lat: 37.7925, lon: -122.3905 }
+    const source = createArchiveTripSource(
+      memoryArchive([
+        makeEnvelope({ eventId: eid(50), type: 'trip_start', tripId: trip, text: 'Pier', createdAt: at(0) }),
+        makeEnvelope({ eventId: eid(51), type: 'location_stream', tripId: trip, createdAt: at(60), meta: fixes[0]! }),
+        makeEnvelope({ eventId: eid(52), type: 'note', tripId: trip, text: 'no place of its own', createdAt: at(70) }),
+        makeEnvelope({ eventId: eid(53), type: 'photo', tripId: trip, text: 'geotagged', createdAt: at(80), meta: own }),
+        // more than 15 minutes after the last fix
+        makeEnvelope({ eventId: eid(54), type: 'note', tripId: trip, text: 'no fix near', createdAt: at(2000) }),
+      ]),
+    )
+    const writer = memoryWebWriter()
+    await publishTrip(trip, {
+      source,
+      loadZones: async () => [],
+      assets: { publishPhoto: async () => null },
+      writer,
+    })
+    const lonLat = (p: { lat: number; lon: number }) => [p.lon, p.lat]
+    const { events } = dataJsonSchema.parse(writer.files.get(dataKeyFor(trip)))
+    expect(events.map(({ id, coords, coordsFrom }) => [id, coords, coordsFrom])).toEqual([
+      [eid(50), lonLat(fixes[0]!), 'route'],
+      [eid(52), lonLat(fixes[0]!), 'route'],
+      [eid(53), lonLat(own), undefined],
+      [eid(54), null, undefined],
+    ])
+    // the key is left out, not written empty
+    expect(events.filter((event) => 'coordsFrom' in event).map((event) => event.id)).toEqual([eid(50), eid(52)])
+  })
+
   it('carries the transcript of a voice note, as the graph-writer stores it', () => {
     const trip = 'test-transcripts-1'
     const voice = (n: number, meta: Envelope['meta'], type: Envelope['type'] = 'audio') =>

@@ -52,7 +52,7 @@ Both resolve a relative value with the URL parser on a placeholder origin (`path
 
 After Unpublish a trip's files leave the site, and its page shows the load error. `App` renders the error inside `TripLoadError` when the path names a trip (`tripIdFromPath` in [lib/republish.ts](lib/republish.ts)), and passes it `reload`, which loads the trip and replaces the screen with `Viewer`. `reload` also sets the text of a visually hidden live region (`trip-announcer`) that `App` renders first on both screens, so the same element announces the trip.
 
-1. A token stored and an API base set: `TripLoadError` renders `TripAdminActions`, which is also in `components/OwnerMode.tsx`, with `offerUnpublish={false}`.
+1. A token stored and an API base set: `TripLoadError` renders `TripAdminActions`, which is also in `components/OwnerMode.tsx`, with `offerUnpublish={false}` and with `confirmPublish` and `publishBody`, as the screen does not know whether the trip is held.
 2. `TripAdminActions` hands each Re-publish request to `onPublish` and shows no note of its own. `TripLoadError` shows a refusal in its status line until the next press, or until the wait from an earlier accepted Re-publish ends.
 3. Once the API accepts a Re-publish, `TripLoadError` calls `reload` at each time in `REPUBLISH_LOOK_TIMES_MS`, counted from the acceptance, until one call succeeds. A call that has not answered does not hold back the next. The status line (`role="status"`) says what is happening.
 4. When the last call fails, or has not answered by `REPUBLISH_GIVE_UP_MS`, the screen shows Try again, which starts the looks over without a request. An accepted Re-publish starts them over too.
@@ -65,7 +65,7 @@ Signing out in the gear, or a successful `reload`, unmounts the part that waits,
 
 1. `OwnerTripList` asks `requestTrips` ([lib/owner.ts](lib/owner.ts)) for `GET /v1/trips` when it mounts. It asks again every `OWNER_LIST_POLL_MS` while `poll` is set, which `AtlasView` does while a trip on the atlas is live, and while an accepted Re-publish waits for the next answer.
 2. It renders nothing while the first request is out, when the first request fails, and until an answer lists a withheld trip. A later failure keeps the list on screen. An `OwnerRequestError` with status 401 or 403 replaces the list with its message, and the list stops asking.
-3. Each row renders `TripAdminActions` with `offerUnpublish={false}`, an `onPublish` handler, as `TripLoadError` does, and `describedBy` set to the id of the trip's name, so each Re-publish is described by its trip. The row's status line (`role="status"`) shows the outcome: accepted until the next answer to the list, refused until the next press.
+3. Each row renders `TripAdminActions` with `offerUnpublish={false}`, an `onPublish` handler, as `TripLoadError` does, and `describedBy` set to the id of the trip's name, so each Re-publish is described by its trip. `confirmPublish` is set, and `publishBody(trip)` in `lib/owner.ts` gives the question's text. The row's status line (`role="status"`) shows the outcome: accepted until the next answer to the list, refused until the next press.
 4. The section's own status line, under the heading, names the trips that the newest answer lists with `withheld: null` and the one before withheld. Once a withheld trip has been listed, the section stays when the list empties, and says so.
 5. When an answer removes the row that holds focus, the browser leaves focus on `<body>`, and the list moves it to its heading (`tabIndex={-1}`). Focus outside the list stays where it is.
 
@@ -76,19 +76,20 @@ In `styles.css` the list takes the `owner` area of the atlas grid, under the map
 `Viewer` keeps two things: `data`, the last `data.json` it fetched, and `changes`, the owner's edits, moves, deletes and inserted notes that the API has accepted. It renders `applyChanges(data, changes)` from [lib/ownerChanges.ts](lib/ownerChanges.ts), so a change shows as soon as the API answers.
 
 1. A button on the card calls `onOwnerAction`, and `Viewer` opens the matching dialog. Dialogs find their event by id. A fetch that moves the event while a dialog is open leaves the dialog on the same event, and one that removes it makes the dialog say the event is no longer on the page.
-2. The dialog sends the event with `postEvent` ([lib/owner.ts](lib/owner.ts)) and reports the accepted changes: one for an insert or a delete, and one per changed field (`text`, `time`, `place`) for an edit, all with the same `acceptedAt`. `Viewer` adds them with `recordChange` and sets the status line. After an insert it selects the new note, and a moved event stays selected at its new index, as every `commit` keeps the selected event; after a delete or an insert it moves focus to the card; after a place change the map eases to the place if it is off screen.
+2. The dialog sends the event with `postEvent` ([lib/owner.ts](lib/owner.ts)) and reports the accepted changes: one for an insert or a delete, and one per changed field (`text`, `time`, `place`) for an edit, all with the same `acceptedAt`. `Viewer` adds them with `recordChange` and sets the status line. After an insert it selects the new note, and a moved event stays selected at its new index, as every `commit` keeps the selected event, or selects the next one still in the list when it is gone; after a delete or an insert it moves focus to the card; after a place change the map eases to the place if it is off screen.
 3. [hooks/useRefetchSchedule.ts](hooks/useRefetchSchedule.ts) fetches `data.json` at each of `REFETCH_DELAYS_MS` after the newest change. Every fetch, from the schedule or the live poll, replaces `data` and runs `settle`, which drops the changes the file shows and expires those it has not shown within `OVERLAY_TTL_MS`. A fetch that started earlier than the last one applied is ignored when it answers.
 
-A time change settles when the file has the same instant. A place change carries `from`, where the file showed the event when the change was saved, and `superseded`, the picks of the place changes it replaced before the file showed them, which `recordChange` fills in. `settle` reads the file's coordinates for the event:
+A delete hides the event and the bot's reply to it, and settles when the file has neither. A time change settles when the file has the same instant. A place change carries `from`, where the file showed the event when the change was saved, and `superseded`, the picks of the place changes it replaced before the file showed them, which `recordChange` fills in. On the page, an event with a place change has no `coordsFrom`: a new place is its own. `settle` reads the file's place of the event:
 
 | The file shows | Before `OVERLAY_TTL_MS` | Once `OVERLAY_TTL_MS` is up |
 |---|---|---|
+| A place marked `coordsFrom: "route"`, wherever it is | Settled for a removal, pending for a pick | Settled for a removal, expired for a pick: the event has no place of its own yet |
 | The pick, within 0.00001° | Settled | Settled |
-| `from` | Pending | In `unmoved`: the change has not reached the file, or a privacy zone kept the place, or the route lends the event the same point after a removal |
+| `from` | Pending | In `unmoved`: the change has not reached the file, or a privacy zone kept the place, or the file is from before `coordsFrom` and the route lends the event the same point after a removal |
 | A superseded pick | Pending | In `unmoved` for a pick. Expired for a removal, since the superseded pick is the event's own place. |
 | Another place | Settled, and in `elsewhere` for a pick, since the privacy-zone scrub publishes a pick inside a mask zone as its decoy and one inside a drop zone as no place. Pending when the change superseded another, whose pick the place can stand for. | Settled, and in `elsewhere` for a pick |
 
-`catchUpStatus` says why for `unmoved` and `elsewhere`. Its line for `expired` and `unmoved` points to Re-publish, since `data.json` does not tell a change that has not reached it from one that left the place as it was.
+`catchUpStatus` says why for `unmoved` and `elsewhere`. Its line for `unmoved` points to Re-publish as the one for `expired` does, since `data.json` does not tell a change that has not reached it from one that left the place as it was.
 
 ### Time and place in the edit dialog
 
@@ -96,10 +97,12 @@ A time change settles when the file has the same instant. A place change carries
 
 | Part | Code |
 |---|---|
-| The time field's value, and the instant it names | `toLocalInputValue` and `fromLocalInputValue` in [lib/tripTime.ts](lib/tripTime.ts), at `trip.tzOffsetMin`, or in the browser's zone when the page has none (`null`) |
+| The time field's value, and the time it gives the event | `toLocalInputValue` and `pickedTime` in [lib/tripTime.ts](lib/tripTime.ts), at `trip.tzOffsetMin`, or in the browser's zone when the page has none (`null`) |
+| A value without seconds | `pickerSetsSeconds` in `lib/tripTime.ts` tells WebKit on iOS, whose picker sets whole minutes, from the other browsers by a CSS property. There the event keeps its own seconds; elsewhere the value names :00. |
 | The note under the field | `zoneLabel` and `readerTime` in `lib/tripTime.ts` |
 | Times the API refuses | `timeProblem` in `lib/tripTime.ts`: before the trip's start, after its end, or in the future |
-| The map and the coordinate fields | [components/PlacePicker.tsx](components/PlacePicker.tsx). Its map is a second MapLibre map, removed when the dialog closes. It opens on the trip map's style, which `MapView` reports to `Viewer` with `onStyleChange` after a basemap switch. Only moves that carry an `originalEvent`, the owner's own, change the place; the picker's own `jumpTo` and `easeTo` do not. |
+| The map and the coordinate fields | [components/PlacePicker.tsx](components/PlacePicker.tsx). Its map is a second MapLibre map, removed when the dialog closes. It opens on the trip map's style, which `MapView` reports to `Viewer` with `onStyleChange` after a basemap switch. Only the owner's own moves, which carry an `originalEvent`, change the place. A zoom keeps it, and so does the picker's own `jumpTo`. |
+| Remove place, or the line that the event follows the route | `canRemove` and `lent` of `PlacePicker`, from `canClearPlace(type)` and the event's `coordsFrom` when the dialog opened |
 | Where the picker opens, typed and pasted coordinates, rounding, comparing places | [lib/place.ts](lib/place.ts) |
 | The request | `buildEditEnvelope` in `lib/owner.ts` leaves out the keys of fields that stay, and sends `text: null` when the text stays |
 
@@ -124,7 +127,7 @@ The page draws its own dialogs. The iPhone app's Blog tab answers the browser's 
 | Component | Use |
 |---|---|
 | [components/Dialog.tsx](components/Dialog.tsx) | The shell of a modal: a backdrop and a titled panel. Give it a `role` (`dialog` or `alertdialog`), a `title` and the content. |
-| [components/ConfirmDialog.tsx](components/ConfirmDialog.tsx) | A confirmation on that shell: one paragraph, a confirm button and Cancel. `onConfirm` returns a promise; the dialog shows a busy label while it is pending and the error if it rejects. |
+| [components/ConfirmDialog.tsx](components/ConfirmDialog.tsx) | A confirmation on that shell: one paragraph, a confirm button and Cancel, which has focus on open. The confirm button takes a press that starts `CONFIRM_DELAY_MS` (half a second) or more after the dialog opens, as the second press of a double-click on the opener can land on it. An earlier press starts the delay again. `onConfirm` returns a promise; the dialog shows a busy label while it is pending and the error if it rejects. |
 
 What the shell does:
 
@@ -138,7 +141,8 @@ What the shell does:
 | A request in flight | While `busy` disables the focused control, focus waits on the panel, then returns to the control |
 | Placement | A child of `<body>`, through a portal. Submit and touch events stop at the backdrop, so a form or a swipe area around the component that renders the dialog does not see them. |
 | Page behind | Does not scroll while any dialog is open (`overflow: hidden` on `<html>`). A scrollbar that takes up width keeps its space, so the page does not shift sideways. `overscroll-behavior: none` on `<html>` stops the bounce that WebKit allows on a pinch-zoomed page, so a pull at the top cannot reach the Blog tab's pull-to-refresh. The first dialog to open sets these, and the last to close puts back the page's own values. |
-| Size | The backdrop covers the visual viewport, which the phone keyboard and pinch zoom make smaller than the window. Its size is capped at the window's, so it shrinks as soon as the window does. The panel is at most that height less 2 rem and scrolls inside, so its buttons stay above the keyboard. Buttons are at least 44 px high below 900 px and on touch screens of any width. |
+| Size | The backdrop covers the visual viewport, which the phone keyboard and pinch zoom make smaller than the window. Its size is capped at the window's, so it shrinks as soon as the window does. The panel is at most that height less 2 rem and scrolls inside, so its buttons stay above the keyboard. The Blog tab's tab bar floats over the end of the web view, and the panel ends above it: the bar's height is the visual viewport's less the root's `clientHeight`. Buttons are at least 44 px high below 900 px and on touch screens of any width. |
+| Keyboard over a field | When the viewport gets shorter, the field in use scrolls back into view. A pinch zoom scrolls nothing. |
 
 To add a dialog:
 
@@ -182,7 +186,7 @@ An event with a playable file has `media` ([types.ts](types.ts)); `resolveTripAs
 | URL parameters and defaults | `config.ts` |
 | AI prompts in the footer | `PROMPTS` in `components/FooterPrompts.tsx` |
 | Dialog behavior and look | `components/Dialog.tsx`, and the dialogs section of `styles.css` |
-| Unpublish confirmation text | `TripAdminActions` in `components/OwnerMode.tsx` |
+| Unpublish and Publish now confirmation texts | `TripAdminActions` in `components/OwnerMode.tsx`, and `publishBody` in `lib/owner.ts` for what publishing does |
 | Which cards the owner can edit, move or delete, and the button labels | `lib/ownerRules.ts`, which mirrors `services/shared/src/revisions.ts`; its test compares the two |
 | Edit and delete dialog texts | `components/OwnerEdit.tsx` |
 | The place picker's map, pin and coordinate fields | `components/PlacePicker.tsx`, and its section of `styles.css` |
@@ -205,7 +209,7 @@ Everything in `lib/` is plain TypeScript with no React. Most files have a unit t
 | `colors.ts` | Event colors and labels |
 | `focusTrap.ts` | The controls Tab stops on inside a dialog, and where each Tab press moves focus |
 | `format.ts` | Dates, times and lengths |
-| `liveFeed.ts` | Finds the selected event again after a fetch replaces the list |
+| `liveFeed.ts` | Finds the selected event again, or the next one still there, after a fetch or an owner change replaces the list |
 | `maplibre.ts` | MapLibre for the components, with its stylesheet loaded and the URL of its worker file set. MapLibre 6 needs that URL before it builds a map, so components import MapLibre from here rather than from `maplibre-gl`. |
 | `mapPort.ts` | Interface between the selection hook and the map |
 | `markerDiff.ts` | The marker adds, moves, relabels and removes that take the map to a new event list |
@@ -219,6 +223,6 @@ Everything in `lib/` is plain TypeScript with no React. Most files have a unit t
 | `staleness.ts` | Whether a trip still counts as live, and the banner text |
 | `timeline.ts` | Timeline layout, hit testing and clock formats |
 | `tripIndex.ts` | Loads the footer's trip list |
-| `tripTime.ts` | The edit dialog's time field: wall-clock values at a UTC offset or in the browser's zone, the zone note, and the times the API refuses |
+| `tripTime.ts` | The edit dialog's time field: wall-clock values at a UTC offset or in the browser's zone, whether the browser's picker sets seconds, the zone note, and the times the API refuses |
 
 `types.ts` has the shapes of `data.json` and `live.json`. To show a new event type, add it to `EvType` there; the compiler then points to the missing entries in `lib/colors.ts` and `lib/ownerRules.ts`.

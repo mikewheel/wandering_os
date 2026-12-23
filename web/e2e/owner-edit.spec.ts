@@ -2,16 +2,19 @@ import type { Page } from '@playwright/test'
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { pixelsApart } from '../src/lib/place'
 import type { TripData } from '../src/types'
 import { expect, test } from './harness'
+import { NO_EVENT, producedEvent, type Envelope } from './produce'
 
 /**
  * Editing and deleting events from owner mode, against a mocked API and a
  * data.json the test publishes by hand. `?api=/mock-api` keeps the requests
  * on the preview server's origin, where `page.route` answers them.
  *
- * sf-archived has 16 cards; card 2 is a geotagged photo, card 3 a note, and
- * card 9 a note taken at 11:03:41 trip time (UTC−07:00).
+ * sf-archived has 16 cards; card 2 is a photo with a place of its own, card 3
+ * a note, card 7 a photo whose caption asks the bot something, card 8 the
+ * bot's reply, and card 9 a note taken at 11:03:41 trip time (UTC−07:00).
  */
 
 const fixturesDir = join(dirname(fileURLToPath(import.meta.url)), '..', 'public', 'fixtures')
@@ -21,17 +24,20 @@ const OWNER_URL = '/?trip=fixtures/sf-archived&api=/mock-api&token=owner-secret'
 const START = archived.events[0]!
 const PHOTO = archived.events[1]!
 const NOTE = archived.events[2]!
+const QUESTION = archived.events[6]!
+const REPLY = archived.events[7]!
 const FERRY = archived.events[8]!
 const CARDS = archived.events.length
 
 interface Sent {
   authorization: string | undefined
-  envelope: Record<string, unknown> & { meta: Record<string, unknown> }
+  /** Null for a form that the API finds no event in. */
+  envelope: Envelope | null
 }
 
 /**
  * Answers `POST /v1/produce` with `answer` (a 202 by default) and returns the
- * list of envelopes sent, read from the multipart `event` part.
+ * list of requests. A form the API finds no event in gets its 400.
  */
 async function mockProduce(
   page: Page,
@@ -40,10 +46,9 @@ async function mockProduce(
   const sent: Sent[] = []
   await page.route('**/mock-api/v1/produce', async (route) => {
     const request = route.request()
-    const body = request.postDataBuffer()?.toString('utf8') ?? ''
-    const json = /\r\n\r\n(\{[\s\S]*\})\r\n--/.exec(body)?.[1] ?? '{}'
-    sent.push({ authorization: request.headers()['authorization'], envelope: JSON.parse(json) })
-    const { status, body: reply } = answer()
+    const envelope = await producedEvent(request)
+    sent.push({ authorization: request.headers()['authorization'], envelope })
+    const { status, body: reply } = envelope ? answer() : { status: 400, body: NO_EVENT }
     await route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(reply) })
   })
   return sent
@@ -190,6 +195,36 @@ test('owner mode: a deleted photo leaves the card, its marker and the line at on
   await expect(counter(page)).toHaveText(`Event 2 / ${CARDS - 1}`)
 })
 
+test("owner mode: a deleted question takes the bot's reply off the page with it", async ({ page }) => {
+  expect(REPLY).toMatchObject({ type: 'bot_reply', replyTo: QUESTION.id })
+  const sent = await mockProduce(page)
+  const site = await servePublished(
+    page,
+    withEvents(
+      archived.events.filter((e) => e !== QUESTION && e !== REPLY),
+      { trip: { ...archived.trip, stats: { ...archived.trip.stats, events: archived.trip.stats.events - 2 } } },
+    ),
+  )
+  await openCard(page, 7)
+  await expect(page.locator('.trip-facts')).toContainText(`${archived.trip.stats.events} events`)
+  await page.getByRole('button', { name: 'Delete photo' }).click()
+  await page.getByRole('alertdialog', { name: 'Delete this photo?' }).getByRole('button', { name: 'Delete' }).click()
+
+  await expect(counter(page)).toHaveText(`Event 7 / ${CARDS - 2}`)
+  await expect(card(page)).toContainText(FERRY.text!)
+  await expect(markers(page)).toHaveCount(CARDS - 2)
+  await expect(page.locator('.trip-facts')).toContainText(`${archived.trip.stats.events - 2} events`)
+  // The API gets one delete, for the question.
+  expect(sent.map((s) => s.envelope)).toEqual([
+    expect.objectContaining({ type: 'event_delete', meta: { targetEventId: QUESTION.id } }),
+  ])
+
+  site.publish()
+  await expect(ownerStatus(page)).toHaveText('The public page is up to date.', { timeout: 20_000 })
+  await expect(counter(page)).toHaveText(`Event 7 / ${CARDS - 2}`)
+  await expect(page.locator('.trip-facts')).toContainText(`${archived.trip.stats.events - 2} events`)
+})
+
 test('owner mode: a refused edit keeps the dialog open with the reason and the text', async ({ page }) => {
   await mockProduce(page, () => ({ status: 400, body: { error: 'a trip_end event cannot be edited' } }))
   await openCard(page, 3)
@@ -290,7 +325,7 @@ test.describe('time and place', () => {
     const dialog = page.getByRole('dialog', { name: 'Edit note' })
     const time = dialog.getByLabel('Time', { exact: true })
     await time.fill('2026-06-26T10:30:00')
-    // Chromium holds a time at :00 without its seconds, as the HTML spec writes it.
+    // The field holds a time at :00 without its seconds, as the HTML spec writes it.
     await expect(time).toHaveValue('2026-06-26T10:30')
     await dialog.getByRole('button', { name: 'Save' }).click()
 
@@ -335,6 +370,38 @@ test.describe('time and place', () => {
         return box ? Math.hypot(box.x - before.x, box.y - before.y) : 0
       })
       .toBeGreaterThan(20)
+  })
+
+  test("owner mode: Remove place is for a photo's own place, and its place then follows the route", async ({ page }) => {
+    const sent = await mockProduce(page)
+    // The route's point nearest the photo's time is the spot it had.
+    const site = await servePublished(
+      page,
+      withEvents(archived.events.map((e) => (e.id === PHOTO.id ? { ...e, coordsFrom: 'route' } : e))),
+    )
+    await openCard(page, 2)
+    await expect(markers(page)).toHaveCount(CARDS)
+
+    const edit = page.getByRole('button', { name: 'Edit caption' })
+    await edit.click()
+    const dialog = page.getByRole('dialog', { name: 'Edit caption' })
+    const removePlace = dialog.getByRole('button', { name: 'Remove place' })
+    const followsRoute = dialog.getByText('The event has no place of its own, so it follows the route.')
+    await expect(followsRoute).toHaveCount(0)
+    await removePlace.click()
+    await dialog.getByRole('button', { name: 'Save' }).click()
+    await expect(dialog).toHaveCount(0)
+    await expect(markers(page)).toHaveCount(CARDS - 1)
+    expect(sent.map((s) => s.envelope)).toEqual([
+      expect.objectContaining({ type: 'event_edit', text: null, meta: { targetEventId: PHOTO.id, place: null } }),
+    ])
+
+    site.publish()
+    await expect(ownerStatus(page)).toHaveText('The public page is up to date.', { timeout: 20_000 })
+    await expect(markers(page)).toHaveCount(CARDS)
+    await edit.click()
+    await expect(followsRoute).toBeVisible()
+    await expect(removePlace).toHaveCount(0)
   })
 
   test('owner mode: the map goes to a new place it does not show', async ({ page }) => {
@@ -387,6 +454,142 @@ test.describe('time and place', () => {
   })
 })
 
+type Finger = { x: number; y: number }
+
+/** The middle of a box, in whole pixels, as a click carries them. */
+const middleOf = (box: { x: number; y: number; width: number; height: number }): Finger => ({
+  x: Math.round(box.x + box.width / 2),
+  y: Math.round(box.y + box.height / 2),
+})
+
+/** The place in the edit dialog's fields. */
+const pickedPlace = async (page: Page): Promise<[number, number]> => [
+  Number(await page.getByRole('textbox', { name: 'Longitude' }).inputValue()),
+  Number(await page.getByRole('textbox', { name: 'Latitude' }).inputValue()),
+]
+
+/** The place map's zoom, its center, and the place at a point of the page. */
+const mapView = (page: Page, at: Finger) =>
+  page.evaluate(({ x, y }) => {
+    const { map } = (window as unknown as { __wosPicker: { map: import('maplibre-gl').Map } }).__wosPicker
+    const box = map.getCanvas().getBoundingClientRect()
+    return {
+      zoom: map.getZoom(),
+      center: map.getCenter().toArray(),
+      there: map.unproject([x - box.x, y - box.y]).toArray(),
+    }
+  }, at)
+
+test.describe('fingers on the place map', () => {
+  test.skip(({ browserName }) => browserName !== 'chromium', 'swipes and pinches go through the Chrome DevTools Protocol')
+
+  // With isMobile, Chromium scrolls from touches as a phone does.
+  test.use({ viewport: { width: 402, height: 754 }, hasTouch: true, isMobile: true })
+
+  /** Puts the fingers down and moves each in a straight line. Playwright's own touchscreen only taps. */
+  async function moveFingers(page: Page, from: Finger[], to: Finger[]) {
+    const devtools = await page.context().newCDPSession(page)
+    const steps = 12
+    const at = (step: number) =>
+      from.map(({ x, y }, id) => ({
+        id,
+        x: x + ((to[id]!.x - x) * step) / steps,
+        y: y + ((to[id]!.y - y) * step) / steps,
+      }))
+    await devtools.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: at(0) })
+    for (let step = 1; step <= steps; step += 1) {
+      await devtools.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: at(step) })
+    }
+    await devtools.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+    await devtools.detach()
+  }
+
+  /** Opens the photo's edit dialog, and gives the middle of its map once the dialog is still. */
+  async function openPicker(page: Page) {
+    await openCard(page, 2)
+    await page.getByRole('button', { name: 'Edit caption' }).click()
+    const dialog = page.getByRole('dialog', { name: 'Edit caption' })
+    const map = dialog.getByRole('region', { name: 'Map. Pan so the pin marks the place.' })
+    await map.click({ trial: true })
+    return {
+      dialog,
+      latitude: dialog.getByRole('textbox', { name: 'Latitude' }),
+      middle: middleOf((await map.boundingBox())!),
+      scrolled: () => dialog.evaluate((node) => node.scrollTop),
+    }
+  }
+
+  test('owner mode: a swipe that starts on the place map scrolls the dialog and keeps the place', async ({ page }) => {
+    const sent = await mockProduce(page)
+    const { dialog, latitude, middle, scrolled } = await openPicker(page)
+    await moveFingers(page, [middle], [{ ...middle, y: middle.y - 200 }])
+
+    await expect.poll(scrolled).toBeGreaterThan(100)
+    await expect(latitude).toHaveValue(PHOTO.coords![1].toFixed(6))
+    await dialog.getByRole('textbox', { name: 'Caption' }).fill('A corrected caption')
+    await dialog.getByRole('button', { name: 'Save' }).click()
+    await expect(dialog).toHaveCount(0)
+    expect(sent.map((s) => s.envelope)).toEqual([
+      expect.objectContaining({ text: 'A corrected caption', meta: { targetEventId: PHOTO.id } }),
+    ])
+  })
+
+  test('owner mode: two fingers move the place map, also as they drift apart, and a tap picks a point', async ({
+    page,
+  }) => {
+    const { latitude, middle, scrolled } = await openPicker(page)
+    const top = await scrolled()
+    const y = middle.y + 40
+    await moveFingers(
+      page,
+      [{ x: middle.x - 40, y }, { x: middle.x + 40, y }],
+      [{ x: middle.x - 46, y: y - 80 }, { x: middle.x + 46, y: y - 80 }],
+    )
+    await expect(latitude).not.toHaveValue(PHOTO.coords![1].toFixed(6))
+    expect(pixelsApart(PHOTO.coords!, await pickedPlace(page), 15)).toBeGreaterThan(70)
+    expect(await scrolled()).toBe(top)
+
+    const spot = { x: middle.x + 50, y: middle.y + 50 }
+    const { there } = await mapView(page, spot)
+    const moved = await latitude.inputValue()
+    await page.touchscreen.tap(spot.x, spot.y)
+    await expect(latitude).not.toHaveValue(moved)
+    expect(pixelsApart(there, await pickedPlace(page), 15)).toBeLessThan(1)
+  })
+
+  test('owner mode: a pinch zooms the place map and keeps the place', async ({ page }) => {
+    const sent = await mockProduce(page)
+    const { dialog, middle } = await openPicker(page)
+    // The thumb rests while the other finger moves out, which takes the middle between them along.
+    const thumb = { ...middle, x: middle.x - 40 }
+    await moveFingers(page, [thumb, { ...middle, x: middle.x + 40 }], [thumb, { ...middle, x: middle.x + 130 }])
+
+    await expect.poll(async () => (await mapView(page, middle)).zoom).toBeGreaterThan(15.5)
+    await expect.poll(async () => (await mapView(page, middle)).center[0]).toBeCloseTo(PHOTO.coords![0], 6)
+    expect(await pickedPlace(page)).toEqual(PHOTO.coords)
+    await dialog.getByRole('textbox', { name: 'Caption' }).fill('A corrected caption')
+    await dialog.getByRole('button', { name: 'Save' }).click()
+    await expect(dialog).toHaveCount(0)
+    expect(sent.map((s) => s.envelope)).toEqual([
+      expect.objectContaining({ text: 'A corrected caption', meta: { targetEventId: PHOTO.id } }),
+    ])
+  })
+})
+
+test('owner mode: a double-click on the place map picks the point of the first click', async ({ page }) => {
+  await openCard(page, 2)
+  await page.getByRole('button', { name: 'Edit caption' }).click()
+  const map = page.getByRole('region', { name: 'Map. Pan so the pin marks the place.' })
+  await map.click({ trial: true })
+  const middle = middleOf((await map.boundingBox())!)
+  const spot = { x: middle.x + 60, y: middle.y + 40 }
+  const { there } = await mapView(page, spot)
+
+  await page.mouse.dblclick(spot.x, spot.y)
+  expect(pixelsApart(PHOTO.coords!, await pickedPlace(page), 15)).toBeGreaterThan(50)
+  expect(pixelsApart(there, await pickedPlace(page), 15)).toBeLessThan(1)
+})
+
 test.describe('on a phone', () => {
   test.use({ viewport: { width: 375, height: 667 } })
 
@@ -404,6 +607,47 @@ test.describe('on a phone', () => {
       expect(box.x, name).toBeGreaterThanOrEqual(0)
       expect(box.x + box.width, name).toBeLessThanOrEqual(375)
     }
+  })
+
+  test("owner mode: the edit dialog's buttons stay above the app's tab bar", async ({ page }) => {
+    // The app's tab bar floats over the end of its web view, and WebKit takes
+    // it off the root's clientHeight. No browser here has one.
+    const BAR_PX = 83
+    await mockProduce(page)
+    await openCard(page, 2)
+    await page.evaluate((bar) => {
+      Object.defineProperty(document.documentElement, 'clientHeight', { get: () => window.innerHeight - bar })
+    }, BAR_PX)
+
+    await page.getByRole('button', { name: 'Edit caption' }).click()
+    const edit = page.getByRole('dialog', { name: 'Edit caption' })
+    await edit.evaluate((panel) => panel.scrollTo(0, panel.scrollHeight))
+    for (const name of ['Delete photo…', 'Save', 'Cancel']) {
+      const box = (await edit.getByRole('button', { name }).boundingBox())!
+      expect(box.y + box.height, name).toBeLessThanOrEqual(667 - BAR_PX)
+    }
+    // The backdrop still covers the page behind the bar.
+    expect(await edit.locator('..').boundingBox()).toEqual({ x: 0, y: 0, width: 375, height: 667 })
+  })
+
+  test('owner mode: a field stays in view when the keyboard makes the edit dialog shorter', async ({ page }) => {
+    await mockProduce(page)
+    await openCard(page, 2)
+    await page.getByRole('button', { name: 'Edit caption' }).click()
+    const edit = page.getByRole('dialog', { name: 'Edit caption' })
+    const latitude = edit.getByLabel('Latitude')
+    await edit.evaluate((panel) => panel.scrollTo(0, panel.scrollHeight))
+    await latitude.focus()
+
+    // No keyboard opens here. A shorter window changes the dialog the same way.
+    await page.setViewportSize({ width: 375, height: 351 })
+    await expect
+      .poll(async () => {
+        const panel = (await edit.boundingBox())!
+        const field = (await latitude.boundingBox())!
+        return field.y > panel.y && field.y + field.height < panel.y + panel.height
+      })
+      .toBe(true)
   })
 
   test('owner mode: Delete in the edit dialog asks over it, and confirming closes both', async ({ page }) => {

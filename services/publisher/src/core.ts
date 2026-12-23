@@ -124,6 +124,8 @@ export async function buildPublishedTrip(
       t: event.t,
       text: event.text,
       coords: coords ? [round6(coords.lon), round6(coords.lat)] : null,
+      // a zone's decoy keeps the mark, and a dropped place has none
+      ...(coords && event.anchorId != null ? { coordsFrom: 'route' as const } : {}),
       // a video's poster takes the place of a photo
       asset: asset ?? files?.poster ?? null,
       replyTo: event.replyTo,
