@@ -209,6 +209,12 @@ describe('WosObservabilityStack (PRD §16.6)', () => {
     expect(widgets[0]!.properties.annotations?.horizontal?.map((line) => line.value)).toContain(1000)
   })
 
+  it('charts the write time of one event, since fixes stored together each log the time of their transaction', () => {
+    const widgets = dashboardBody().widgets.filter((widget) => widget.properties.title === 'Graph writes, p95 (ms)')
+    expect(widgets).toHaveLength(1)
+    expect(widgets[0]!.properties.query).toContain('pct(tookMs / coalesce(runSize, 1), 95) as writeMs')
+  })
+
   it('names CloudFront and WAF metrics by the dimensions AWS publishes them under', () => {
     const metrics = dashboardBody().widgets.flatMap((widget) => widget.properties.metrics ?? [])
     const cloudFront = metrics.filter((metric) => metric[0] === 'AWS/CloudFront')

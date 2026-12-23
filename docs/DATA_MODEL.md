@@ -137,6 +137,8 @@ The graph-writer keeps the last event of each chain in the trip's ledger row, so
 (fix 9)─TRACK {dtSec: 9.4, meters: 12.6}→(fix 10)
 ```
 
+Fixes that arrive together and in order are appended in one transaction, with the same nodes and links.
+
 An event that arrives late is spliced between its neighbours, in both chains, in one transaction:
 
 ```text

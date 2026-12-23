@@ -40,7 +40,7 @@ Open work in priority order: sections first, then items within each section. Eac
 3. **The production checks that wait for your trip** · Claude. The backend and the website can go back to their versions of 2026-12-22 until the archive holds an event that the old version cannot read: a `trip_delete`, or an edit that changes only a time or a place. Such an edit of yours, on the website or the phone, ends that too. Left until after the trip:
    - the `trip_delete` steps in pull requests 122, 124, 139 and 140, and a delete of the three hidden trips the checks left: `test-held-202612230707`, `test-live-202612230901` and `test-move-202612230643`, which has no `trip_start` and so is missing from the owner list;
    - an edit of a time alone and of a place alone, on the website;
-   - the backend deploy, then the website deploy, of what has merged since, with the checks that pull requests 142, 146, 151 and 159 list;
+   - the backend deploy, then the website deploy, of what has merged since, with the checks that pull requests 142, 146, 151, 158 and 159 list;
    - `flink-deploy.yml` between trips, so that Flink stops counting a `trip_delete` as activity.
 
    Finished when they pass and the three test trips are deleted.
@@ -52,7 +52,7 @@ Open work in priority order: sections first, then items within each section. Eac
 
 ## Live pages
 
-1. **A live page falls behind on a fast drive** · Claude. The graph-writer (services/graph-writer/src/writer.ts) stores one event at a time, each in about ten round trips to the graph in Belgium, which takes 0.9 s. A note or photo waits for the location fixes sent before it, and only then do the page's own 45-second wait and one-minute schedule begin. A walk stays well within that rate. A drive above about 50 km/h (30 mph) with the default Stroll profile, a fix every 12 m, sends fixes faster than they are stored. Transit, a fix every 100 m, keeps up at any speed on a road. A backlog of 1,000 fixes, as after hours without signal, takes a quarter of an hour. Finished when a batch of fixes is stored in a few round trips, with both chains still right for late events, and a test trip in production shows the new rate.
+1. **A backlog that arrives late is stored one fix at a time** · Claude. The graph-writer (services/graph-writer/src/runs.ts) stores a run of location fixes in one go only at the end of a trip. When a newer event is already in the graph, such as a note added on the website while the phone had no signal, each fix of the backlog is put in its place by itself, which takes about 0.4 s. A backlog of 1,000 fixes then takes about seven minutes. Finished when a run of late fixes is stored in a few round trips too, with both chains still right, or the item is dropped.
 
 ## The iPhone app
 
@@ -89,6 +89,7 @@ Open work in priority order: sections first, then items within each section. Eac
 2. **Self-hosted Kafka** (`kafkaMode=selfhost`) · Decide. Specified in the PRD; the code throws an error. The Basic cluster costs $1 to $8 a month, so there is little to save.
 3. **More memory for six API functions** · Claude. UploadsFn, ConsumeFn, ZonesFn, TripsFn, DependencyCheckFn and LiveFn use 114 to 120 MB of their 128 MB. Pull request 149 gives each 256 MB and waits for the backend deploy after your trip. Finished when they have it in production.
 4. **A higher limit on Lambda runs** · You. The account may run 10 Lambda functions at once. The archive replay of 2026-12-19 reached that, and Lambda held back 171 runs. The phone's uploads share the same 10, so a full `just replay` during a live trip can delay them. Finished when you have asked for more under Service Quotas (Lambda, "Concurrent executions"), which is free, or decided that 10 is enough. GETTING_STARTED §17 says what to set afterwards.
+5. **Tests on a graph of your own** · Claude. With `WOS_GRAPH_URI` set, the graph-writer's Neo4j tests leave about 185 trips in the graph, although docs/TESTING.md says that the suites delete theirs. A second run then fails, and so do two tests of MCP. The Neo4j tests in services/shared/test/graph.test.ts have five seconds each, which a busy machine misses. CI starts a new container for each file and is not affected. Finished when a second run on the same graph passes and those tests have more time.
 
 ## Look and feel
 
@@ -151,6 +152,7 @@ Open work in priority order: sections first, then items within each section. Eac
 
 ## Done recently
 
+- 2026-12-23 · A live page keeps up with a fast drive: the graph-writer stores 25 location fixes in 0.35 s, where they took 25 s, and a note or photo in 0.3 s, where it took 0.9 s
 - 2026-12-23 · A trip taken down while another trip, its own page or the homepage map is being written stays down. Before, a write that had read the list earlier could put it back
 - 2026-12-23 · The API checks every event of a request before it stores any of them, so a refused batch leaves nothing behind, and it stores event ids in lower case, so the file of a deleted photo leaves the site however its id was written
 - 2026-12-23 · `just publish --atlas` leaves out a trip whose start has not arrived, which may still hold the trip until it ends

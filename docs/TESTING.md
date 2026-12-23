@@ -62,6 +62,7 @@ Kafka can deliver a message more than once, and EventBridge can do the same with
 |---|---|---|
 | archiver | [handler.test.ts](../services/archiver/test/handler.test.ts) | Overwrites the same S3 key |
 | graph-writer | [handler.test.ts](../services/graph-writer/test/handler.test.ts) | Changes nothing |
+| graph-writer, location fixes stored together | [runs.int.test.ts](../services/graph-writer/test/runs.int.test.ts) | Changes nothing, also for a fix that is twice in one batch and for a batch delivered again in other pieces |
 | graph-writer, a `trip_delete` | [handler.test.ts](../services/graph-writer/test/handler.test.ts) | Writes the same tombstone and forwards the `trip_delete` again, also while the graph is unreachable |
 | graph-writer, a reply to a deleted question | [replies.int.test.ts](../services/graph-writer/test/replies.int.test.ts) | Changes nothing |
 | live-publisher, Kafka batch | [duplicate.test.ts](../services/live-publisher/test/duplicate.test.ts) | Writes identical files |
@@ -80,10 +81,16 @@ The same suites check that an unparseable record throws, so Lambda retries it an
 
 ### Late events land in the right place
 
-- [splice.property.int.test.ts](../services/graph-writer/test/splice.property.int.test.ts) inserts events in random order and compares the result with sorted insertion. It also gives events random new times through edits, delivered in random order among the events or after all of them, and compares the result with the trip captured at those times. Each case is then replayed into the kept graph and compared again.
+- [splice.property.int.test.ts](../services/graph-writer/test/splice.property.int.test.ts) inserts events in random order and compares the result with sorted insertion. It also gives events random new times through edits, delivered in random order among the events or after all of them, and compares the result with the trip captured at those times. Each case is then replayed into the kept graph and compared again, and delivered in Kafka batches of several sizes.
+- [runs.int.test.ts](../services/graph-writer/test/runs.int.test.ts) delivers a trip in batches in which location fixes are stored together, in eight orders of arrival, among edits, deletes and stays, and with a crash after every step of a run. The whole graph and the ledger have to equal those of one event per batch.
+- [cut-short.int.test.ts](../services/graph-writer/test/cut-short.int.test.ts) commits every statement on its own, as Neptune does, stops a write after each of them, and expects the redelivery to repair the trip.
 - [revisions.int.test.ts](../services/graph-writer/test/revisions.int.test.ts) compares a trip with edits, moves and deletes, delivered before, after and among their targets, with the trip captured at the final text, times and places.
 - [replies.int.test.ts](../services/graph-writer/test/replies.int.test.ts) compares a trip whose question to `@bot` was deleted, with the reply arriving before or after the delete and among late uploads, with the trip in which the question was never asked.
 - [StayPointDetectorTest.java](../flink/src/test/java/dev/wanderingos/flink/StayPointDetectorTest.java) and [LiveStatsTest.java](../flink/src/test/java/dev/wanderingos/flink/LiveStatsTest.java) deliver location batches late and expect the same stays and statistics.
+
+### A distant graph keeps up with a drive
+
+The database can be on another continent, so a write takes as long as its round trips. [round-trips.test.ts](../services/graph-writer/test/round-trips.test.ts) counts them and fails when 25 location fixes in a batch, or one event at the end of its trip, take more than three. [graph.test.ts](../services/shared/test/graph.test.ts) checks that the statements of a transaction leave without waiting, run in the order they were issued, and commit only when all of them succeeded.
 
 ### Private data stays private
 
