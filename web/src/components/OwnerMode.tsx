@@ -40,9 +40,9 @@ export interface TripAdminActionsProps {
   token: string
   /** Offer Unpublish beside Re-publish. Defaults to true. */
   offerUnpublish?: boolean
-  /** Re-publish asks first, because it may put the trip on the site while it is live. */
+  /** Re-publish asks first, for a trip that friends may not see now. */
   confirmPublish?: boolean
-  /** What that question says publishing does. Defaults to a trip that is known to be live. */
+  /** What that question says publishing does. Defaults to what it does to a live trip. */
   publishBody?: string
   /**
    * Gets each Re-publish request as it is sent. The page shows how the
@@ -61,8 +61,8 @@ export interface TripAdminActionsProps {
  * load-error screen of a trip page they offer Re-publish alone, and the
  * screen reports each request it gets through `onPublish`.
  *
- * Re-publish of a trip that may be held until it ends asks first
- * (`confirmPublish`): publishing releases the hold.
+ * Re-publish of a trip that friends do not see asks first
+ * (`confirmPublish`): it shows them the trip, and ends a hold for good.
  *
  * The confirmations are in-page `ConfirmDialog`s. The Blog tab's web view
  * answers the browser's own confirm, alert and prompt boxes without showing

@@ -88,8 +88,15 @@ const republishButton = (name: string) => within(rowOf(name)).getByRole('button'
 /** The section's own status line, outside the rows. */
 const sectionStatus = () => within(section()).getAllByRole('status').find((line) => line.closest('li') === null)!
 
+const question = (name: string) => screen.getByRole('alertdialog', { name: `Publish ${name} now?` })
+
+/** Presses a row's Re-publish and answers its question with Publish now. A refused publish leaves the question open. */
 async function republish(name: string) {
-  await act(async () => fireEvent.click(within(rowOf(name)).getByRole('button', { name: 'Re-publish' })))
+  if (!screen.queryByRole('alertdialog')) {
+    fireEvent.click(republishButton(name))
+    waitToConfirm()
+  }
+  await act(async () => fireEvent.click(within(question(name)).getByRole('button', { name: 'Publish now' })))
 }
 
 describe('OwnerTripList', () => {
@@ -361,45 +368,38 @@ describe('OwnerTripList', () => {
   })
 })
 
-describe('OwnerTripList: a held trip', () => {
-  const publishDialog = (name: string) => screen.getByRole('alertdialog', { name: `Publish ${name} now?` })
-
-  it('asks before Re-publish, and Cancel sends nothing', async () => {
+describe('OwnerTripList: the question before Re-publish', () => {
+  it.each([
+    [
+      'held until it ends',
+      HELD,
+      'It is held until it ends. Publishing shows it on the site now, while it is live, and the hold cannot be put back.',
+    ],
+    [
+      'hidden and still live',
+      { ...HIDDEN, status: 'live', endedAt: null } as const,
+      'It will show on the site while it is live.',
+    ],
+    ['hidden and ended', HIDDEN, 'It will show on the site.'],
+  ])('names a trip that is %s and says what publishing does, and Cancel sends nothing', async (_what, trip, body) => {
+    listAnswer = { trips: [trip] }
     await renderList()
-    fireEvent.click(republishButton('Lisbon'))
+    fireEvent.click(republishButton(trip.name))
 
-    expect(publishDialog('Lisbon').textContent).toContain('It will show on the site while it is live.')
-    fireEvent.click(within(publishDialog('Lisbon')).getByRole('button', { name: 'Cancel' }))
+    expect(question(trip.name).querySelector('p')!.textContent).toBe(body)
+    fireEvent.click(within(question(trip.name)).getByRole('button', { name: 'Cancel' }))
     expect(screen.queryByRole('alertdialog')).toBeNull()
     expect(publishCalls()).toEqual([])
-    expect(within(rowOf('Lisbon')).getByRole('status').textContent).toBe('')
-    expect(document.activeElement).toBe(republishButton('Lisbon'))
+    expect(within(rowOf(trip.name)).getByRole('status').textContent).toBe('')
+    expect(document.activeElement).toBe(republishButton(trip.name))
   })
 
   it('publishes once the owner confirms, and says the trip is being published', async () => {
     await renderList()
-    fireEvent.click(republishButton('Lisbon'))
-    waitToConfirm()
-    await act(async () => fireEvent.click(within(publishDialog('Lisbon')).getByRole('button', { name: 'Publish now' })))
+    await republish('Lisbon')
 
     expect(publishCalls().map(([url]) => url)).toEqual([`${API}/v1/trips/lisbon-dec-2026/publish`])
     expect(screen.queryByRole('alertdialog')).toBeNull()
     expect(within(rowOf('Lisbon')).getByRole('status').textContent).toBe(ACCEPTED)
-  })
-
-  it('asks before Re-publish of a hidden trip that is still live, which can be held as well', async () => {
-    listAnswer = { trips: [{ ...HIDDEN, status: 'live', endedAt: null }] }
-    await renderList()
-    fireEvent.click(republishButton('SF · Jul 2026'))
-
-    expect(publishDialog('SF · Jul 2026')).toBeTruthy()
-    expect(publishCalls()).toEqual([])
-  })
-
-  it('re-publishes a hidden trip that has ended with one press', async () => {
-    await renderList()
-    await republish('SF · Jul 2026')
-    expect(screen.queryByRole('alertdialog')).toBeNull()
-    expect(publishCalls()).toHaveLength(1)
   })
 })

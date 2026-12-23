@@ -1,11 +1,10 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { publishBody } from '../lib/owner'
 import { REPUBLISH_GIVE_UP_MS, REPUBLISH_LOOK_TIMES_MS, REPUBLISH_WAIT_MS } from '../lib/republish'
 import { loadOwnerToken, OwnerGear, storeOwnerToken, TripAdminActions } from './OwnerMode'
 
 const OWNER_TEXT =
   'If you unpublished this trip, Re-publish brings it back. It also publishes a trip that has no page yet.'
-/** The screen does not know whether the trip is held. */
-const PUBLISH_BODY = 'If it is held until it ends, it will show on the site while it is live.'
 const WAITING = 'Re-publish accepted. The trip shows here as soon as its page is ready.'
 const GAVE_UP =
   `The trip has not come back after ${Math.round(REPUBLISH_WAIT_MS / 60_000)} minutes. ` +
@@ -32,7 +31,7 @@ export interface TripLoadErrorProps {
  * - A visitor sees the failure and the owner gear, where an owner can paste
  *   a token.
  * - With a token stored and an API base, the owner also gets Re-publish for
- *   the trip, which asks first, because the trip may be held until it ends.
+ *   the trip, which asks first, because the trip may be held or still live.
  *   Once the API accepts it, the screen calls `reload`, which shows the trip,
  *   at each time in `REPUBLISH_LOOK_TIMES_MS`. When the last look
  *   fails, or has not answered by `REPUBLISH_GIVE_UP_MS`, the screen offers
@@ -149,7 +148,7 @@ function OwnerRepublish({ tripId, apiBase, token, reload }: OwnerRepublishProps)
         token={token}
         offerUnpublish={false}
         confirmPublish
-        publishBody={PUBLISH_BODY}
+        publishBody={publishBody(null)}
         onPublish={onPublish}
       />
       <p className="load-error-status" role="status" data-testid="republish-status">

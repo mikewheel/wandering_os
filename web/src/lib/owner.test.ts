@@ -8,7 +8,7 @@ import {
   OwnerRequestError,
   postEvent,
   postInsert,
-  publishNeedsConfirm,
+  publishBody,
   requestPublish,
   requestTrips,
   requestUnpublish,
@@ -684,7 +684,7 @@ describe('requestTrips (the owner trip list)', () => {
   })
 })
 
-describe('publishNeedsConfirm', () => {
+describe('publishBody', () => {
   const trip = (over: Partial<OwnerTrip>): OwnerTrip => ({
     tripId: 't1',
     name: 'Lisbon',
@@ -696,15 +696,19 @@ describe('publishNeedsConfirm', () => {
     ...over,
   })
 
-  it('asks before a Re-publish unless the trip is hidden and has ended', () => {
-    const ended = { status: 'archived', endedAt: '2026-12-20T09:00:00.000Z' } as const
-    expect(publishNeedsConfirm(trip({ ...ended, withheld: 'hidden' }))).toBe(false)
-    expect(publishNeedsConfirm(trip({ withheld: 'held' }))).toBe(true)
+  it('says what publishing does to a trip that is held, live or ended', () => {
+    expect(publishBody(trip({ withheld: 'held' }))).toBe(
+      'It is held until it ends. Publishing shows it on the site now, while it is live, and the hold cannot be put back.',
+    )
     // the API reads a trip that is both hidden and held as hidden
-    expect(publishNeedsConfirm(trip({ withheld: 'hidden' }))).toBe(true)
-    // an imported trip is archived from its start; a hold still keeps it
-    expect(publishNeedsConfirm(trip({ ...ended, withheld: 'held' }))).toBe(true)
-    expect(publishNeedsConfirm(trip({ withheld: null }))).toBe(true)
+    expect(publishBody(trip({ withheld: 'hidden' }))).toBe('It will show on the site while it is live.')
+    expect(publishBody(trip({ withheld: 'hidden', status: 'archived', endedAt: '2026-12-20T09:00:00.000Z' }))).toBe(
+      'It will show on the site.',
+    )
+  })
+
+  it('covers both for a trip the page knows nothing about', () => {
+    expect(publishBody(null)).toBe('It will show on the site at once, even if it is still live.')
   })
 })
 

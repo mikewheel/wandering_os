@@ -114,9 +114,9 @@ test('a hidden trip: the owner re-publishes it from its page, and it shows witho
   await expect(announcer).toHaveText('')
   await announcer.evaluate((el) => el.setAttribute('data-before-republish', ''))
 
-  // The trip may be held until it ends, so Re-publish asks; Cancel sends nothing.
+  // The trip may still be live, so Re-publish asks; Cancel sends nothing.
   await republish.click()
-  await expect(question(page)).toContainText('If it is held until it ends, it will show on the site while it is live.')
+  await expect(question(page)).toContainText('It will show on the site at once, even if it is still live.')
   await question(page).getByRole('button', { name: 'Cancel' }).click()
   await expect(question(page)).toHaveCount(0)
   expect(calls).toEqual([])

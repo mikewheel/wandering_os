@@ -5,8 +5,8 @@ import { expect, test } from './harness'
 /**
  * The homepage in owner mode (PRD §9.7). With the owner token stored, the
  * atlas lists the trips friends do not see, from `GET /v1/trips` on the API
- * mocked at `/mock-api`, and each offers Re-publish, which asks first for a
- * held trip. A visitor's homepage sends the API nothing.
+ * mocked at `/mock-api`, and each offers Re-publish, which asks first. A
+ * visitor's homepage sends the API nothing.
  */
 
 const HELD = {
@@ -111,6 +111,9 @@ test('the owner sees the hidden and held trips under the map, and re-publishes o
   expect(calls).toEqual([{ method: 'GET', path: '/mock-api/v1/trips', authorization: 'Bearer owner-secret' }])
 
   await hidden.getByRole('button', { name: 'Re-publish' }).click()
+  const question = page.getByRole('alertdialog', { name: `Publish ${HIDDEN.name} now?` })
+  await expect(question).toContainText('It will show on the site.')
+  await question.getByRole('button', { name: 'Publish now' }).click()
   await expect(hidden.getByRole('status')).toHaveText('Re-publish accepted. The trip is being published.')
   expect(calls.filter((call) => call.method !== 'GET')).toEqual([
     { method: 'POST', path: `/mock-api/v1/trips/${HIDDEN.tripId}/publish`, authorization: 'Bearer owner-secret' },
@@ -124,7 +127,7 @@ test('Re-publish of a held trip asks first, and Cancel sends nothing', async ({ 
   const dialog = heldQuestion(page)
 
   await republish.click()
-  await expect(dialog).toContainText('It will show on the site while it is live.')
+  await expect(dialog).toContainText('the hold cannot be put back')
   await dialog.getByRole('button', { name: 'Cancel' }).click()
   await expect(dialog).toHaveCount(0)
   await expect(republish).toBeFocused()
@@ -172,6 +175,32 @@ test.describe('on a phone', () => {
     await page.mouse.click(x, y)
     await expect(dialog).toHaveCount(0)
     expect(sent(calls)).toEqual([HELD_PUBLISH])
+  })
+
+  test('a double-tap on Cancel does not publish the trip whose Re-publish lies under it', async ({ page }) => {
+    const calls = await mockApi(page)
+    await page.goto('/?api=/mock-api&token=owner-secret')
+    const list = page.getByRole('region', { name: 'Hidden and held trips' })
+    const other = list.getByRole('listitem').filter({ hasText: HIDDEN.name }).getByRole('button', { name: 'Re-publish' })
+    const republish = heldRow(page).getByRole('button', { name: 'Re-publish' })
+    const cancel = heldQuestion(page).getByRole('button', { name: 'Cancel' })
+
+    // Scroll until the question's Cancel opens over the other trip's button.
+    await republish.click()
+    const over = (await cancel.boundingBox())!
+    await cancel.click()
+    await expect(heldQuestion(page)).toHaveCount(0)
+    const under = (await other.boundingBox())!
+    await page.evaluate((by) => window.scrollBy(0, by), under.y - over.y)
+    await republish.click()
+    const x = Math.max(over.x, under.x) + 10
+    const y = over.y + over.height / 2
+    await page.mouse.click(x, y)
+    await expect(heldQuestion(page)).toHaveCount(0)
+    await page.mouse.click(x, y)
+
+    await expect(page.getByRole('alertdialog', { name: `Publish ${HIDDEN.name} now?` })).toBeVisible()
+    expect(sent(calls)).toEqual([])
   })
 
   test('the list sits between the map and the published trips, and its links and Re-publish are 44 px high', async ({

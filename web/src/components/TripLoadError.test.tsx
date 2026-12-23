@@ -172,11 +172,11 @@ describe('TripLoadError for the owner, with an API base', () => {
     expect(publishCalls()).toHaveLength(1)
   })
 
-  it('asks before it publishes, as the trip may be held until it ends, and Cancel sends nothing', async () => {
+  it('asks before it publishes, as the trip may still be live, and Cancel sends nothing', async () => {
     renderScreen({ token: 'owner-secret' })
     fireEvent.click(republish())
 
-    expect(question().textContent).toContain('If it is held until it ends, it will show on the site while it is live.')
+    expect(question().textContent).toContain('It will show on the site at once, even if it is still live.')
     fireEvent.click(within(question()).getByRole('button', { name: 'Cancel' }))
     expect(screen.queryByRole('alertdialog')).toBeNull()
     expect(document.activeElement).toBe(republish())
