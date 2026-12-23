@@ -9,6 +9,7 @@ import {
   OwnerRequestError,
   postEvent,
   postInsert,
+  publishBody,
   requestPublish,
   requestTrips,
   requestUnpublish,
@@ -671,6 +672,34 @@ describe('requestTrips (the owner trip list)', () => {
     const offline = await requestTrips({ ...opts, fetchImpl }).catch((err: unknown) => err)
     expect((offline as Error).message).toMatch(/Couldn't reach the API/)
     expect(offline).not.toBeInstanceOf(OwnerRequestError)
+  })
+})
+
+describe('publishBody', () => {
+  const trip = (over: Partial<OwnerTrip>): OwnerTrip => ({
+    tripId: 't1',
+    name: 'Lisbon',
+    startedAt: '2026-12-18T09:00:00.000Z',
+    endedAt: null,
+    status: 'live',
+    withheld: null,
+    holdReleasedAt: null,
+    ...over,
+  })
+
+  it('says what publishing does to a trip that is held, live or ended', () => {
+    expect(publishBody(trip({ withheld: 'held' }))).toBe(
+      'It is held until it ends. Publishing shows it on the site now, while it is live, and the hold cannot be put back.',
+    )
+    // the API reads a trip that is both hidden and held as hidden
+    expect(publishBody(trip({ withheld: 'hidden' }))).toBe('It will show on the site while it is live.')
+    expect(publishBody(trip({ withheld: 'hidden', status: 'archived', endedAt: '2026-12-20T09:00:00.000Z' }))).toBe(
+      'It will show on the site.',
+    )
+  })
+
+  it('covers both for a trip the page knows nothing about', () => {
+    expect(publishBody(null)).toBe('It will show on the site at once, even if it is still live.')
   })
 })
 

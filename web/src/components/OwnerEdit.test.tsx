@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { OwnerChange } from '../lib/ownerChanges'
+import { waitToConfirm } from '../test-confirm'
 import { sentEvent } from '../test-produce'
 import type { Ev, LineString, TripMeta } from '../types'
 import { DeleteEventDialog, EditEventDialog } from './OwnerEdit'
@@ -58,11 +59,13 @@ type FetchArgs = [url: string, init: RequestInit]
 const fetchMock = vi.fn<(...args: FetchArgs) => Promise<Response>>()
 
 beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   fetchMock.mockReset()
   fetchMock.mockImplementation(async () => new Response('{"duplicate":false}', { status: 202 }))
   vi.stubGlobal('fetch', fetchMock)
 })
 afterEach(() => {
+  vi.useRealTimers()
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
 })
@@ -294,6 +297,7 @@ describe('EditEventDialog', () => {
     const { onAccepted } = renderEdit()
     fireEvent.click(screen.getByRole('button', { name: 'Delete photo…' }))
     const confirm = screen.getByRole('alertdialog', { name: 'Delete this photo?' })
+    waitToConfirm()
     await act(async () => fireEvent.click(within(confirm).getByRole('button', { name: 'Delete' })))
     expect(await sent()).toMatchObject({ type: 'event_delete', text: null, meta: { targetEventId: PHOTO.id } })
     expect(onAccepted).toHaveBeenCalledWith([{ kind: 'delete', eventId: PHOTO.id, acceptedAt: expect.any(Number) }])
@@ -562,6 +566,7 @@ describe('DeleteEventDialog', () => {
   it('sends one event_delete and reports the change', async () => {
     const respond = respondLater()
     const { onAccepted, onClose } = renderDelete()
+    waitToConfirm()
     fireEvent.click(deleteButton())
     fireEvent.click(deleteButton())
     expect(deleteButton().textContent).toBe('Deleting…')
@@ -585,6 +590,7 @@ describe('DeleteEventDialog', () => {
       async () => new Response('{"error":"missing or invalid bearer token"}', { status: 401 }),
     )
     const { onAccepted } = renderDelete()
+    waitToConfirm()
     await act(async () => fireEvent.click(deleteButton()))
     expect(screen.getByRole('alert').textContent).toBe(
       'Delete failed: missing or invalid bearer token. Check the owner token in the gear menu.',

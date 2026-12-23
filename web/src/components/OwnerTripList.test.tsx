@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { formatDateRange } from '../lib/format'
 import type { OwnerTrip } from '../lib/owner'
+import { waitToConfirm } from '../test-confirm'
 import { OWNER_LIST_POLL_MS, OwnerTripList } from './OwnerTripList'
 
 const API = 'https://api.example.com'
@@ -87,8 +88,15 @@ const republishButton = (name: string) => within(rowOf(name)).getByRole('button'
 /** The section's own status line, outside the rows. */
 const sectionStatus = () => within(section()).getAllByRole('status').find((line) => line.closest('li') === null)!
 
+const question = (name: string) => screen.getByRole('alertdialog', { name: `Publish ${name} now?` })
+
+/** Presses a row's Re-publish and answers its question with Publish now. A refused publish leaves the question open. */
 async function republish(name: string) {
-  await act(async () => fireEvent.click(within(rowOf(name)).getByRole('button', { name: 'Re-publish' })))
+  if (!screen.queryByRole('alertdialog')) {
+    fireEvent.click(republishButton(name))
+    waitToConfirm()
+  }
+  await act(async () => fireEvent.click(within(question(name)).getByRole('button', { name: 'Publish now' })))
 }
 
 describe('OwnerTripList', () => {
@@ -274,12 +282,12 @@ describe('OwnerTripList', () => {
   it('clears the note of a row when its Re-publish is pressed again', async () => {
     publishAnswer = { status: 500, body: { error: 'internal error' } }
     await renderList()
-    await republish('Lisbon')
-    expect(within(rowOf('Lisbon')).getByRole('status').textContent).toBe('Publish failed: internal error')
+    await republish('SF · Jul 2026')
+    expect(within(rowOf('SF · Jul 2026')).getByRole('status').textContent).toBe('Publish failed: internal error')
 
     publishAnswer = { status: 202, body: { status: 'publishing' } }
-    await republish('Lisbon')
-    expect(within(rowOf('Lisbon')).getByRole('status').textContent).toBe(ACCEPTED)
+    await republish('SF · Jul 2026')
+    expect(within(rowOf('SF · Jul 2026')).getByRole('status').textContent).toBe(ACCEPTED)
   })
 
   it('asks for the list every 30 s while `poll` is set, and keeps the list it has when a request fails', async () => {
@@ -357,5 +365,41 @@ describe('OwnerTripList', () => {
 
     await advance(5 * OWNER_LIST_POLL_MS)
     expect(listCalls()).toHaveLength(1)
+  })
+})
+
+describe('OwnerTripList: the question before Re-publish', () => {
+  it.each([
+    [
+      'held until it ends',
+      HELD,
+      'It is held until it ends. Publishing shows it on the site now, while it is live, and the hold cannot be put back.',
+    ],
+    [
+      'hidden and still live',
+      { ...HIDDEN, status: 'live', endedAt: null } as const,
+      'It will show on the site while it is live.',
+    ],
+    ['hidden and ended', HIDDEN, 'It will show on the site.'],
+  ])('names a trip that is %s and says what publishing does, and Cancel sends nothing', async (_what, trip, body) => {
+    listAnswer = { trips: [trip] }
+    await renderList()
+    fireEvent.click(republishButton(trip.name))
+
+    expect(question(trip.name).querySelector('p')!.textContent).toBe(body)
+    fireEvent.click(within(question(trip.name)).getByRole('button', { name: 'Cancel' }))
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    expect(publishCalls()).toEqual([])
+    expect(within(rowOf(trip.name)).getByRole('status').textContent).toBe('')
+    expect(document.activeElement).toBe(republishButton(trip.name))
+  })
+
+  it('publishes once the owner confirms, and says the trip is being published', async () => {
+    await renderList()
+    await republish('Lisbon')
+
+    expect(publishCalls().map(([url]) => url)).toEqual([`${API}/v1/trips/lisbon-dec-2026/publish`])
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    expect(within(rowOf('Lisbon')).getByRole('status').textContent).toBe(ACCEPTED)
   })
 })

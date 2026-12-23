@@ -82,6 +82,14 @@ async function tabTo(page: Page, target: Locator): Promise<void> {
   throw new Error('Tab did not reach the control')
 }
 
+/** The question of Re-publish, on a page that does not know whether its trip is held. */
+const question = (page: Page) => page.getByRole('alertdialog', { name: 'Publish this trip now?' })
+/** Presses Re-publish and answers its question with Publish now. */
+async function publishNow(page: Page): Promise<void> {
+  await page.getByRole('button', { name: 'Re-publish' }).click()
+  await question(page).getByRole('button', { name: 'Publish now' }).click()
+}
+
 const tripHeading = (page: Page) => page.getByRole('heading', { level: 1, name: archived.trip.name })
 
 test('a hidden trip: the owner re-publishes it from its page, and it shows without a reload', async ({
@@ -105,8 +113,17 @@ test('a hidden trip: the owner re-publishes it from its page, and it shows witho
   const announcer = page.getByTestId('trip-announcer')
   await expect(announcer).toHaveText('')
   await announcer.evaluate((el) => el.setAttribute('data-before-republish', ''))
+
+  // The trip may still be live, so Re-publish asks; Cancel sends nothing.
   await republish.click()
+  await expect(question(page)).toContainText('It will show on the site at once, even if it is still live.')
+  await question(page).getByRole('button', { name: 'Cancel' }).click()
+  await expect(question(page)).toHaveCount(0)
+  expect(calls).toEqual([])
+
+  await publishNow(page)
   await expect(page.getByTestId('republish-status')).toHaveText(WAITING)
+  await expect(question(page)).toHaveCount(0)
   expect(calls).toEqual([PUBLISH_CALL])
 
   // The page looks again on its own; the trip is published after the first look.
@@ -165,6 +182,12 @@ test('a hidden trip: an owner pastes the token in the gear and re-publishes, all
   const republish = page.getByRole('button', { name: 'Re-publish' })
   await tabTo(page, republish)
   await page.keyboard.press('Enter')
+  await expect(question(page).getByRole('button', { name: 'Cancel' })).toBeFocused()
+  const confirmButton = question(page).getByRole('button', { name: 'Publish now' })
+  await page.keyboard.press('Shift+Tab')
+  await expect(confirmButton).toBeFocused()
+  await expect(confirmButton).toBeEnabled()
+  await page.keyboard.press('Enter')
   await expect(page.getByTestId('republish-status')).toHaveText(WAITING)
   await expect(republish).toBeFocused()
   expect(calls).toEqual([PUBLISH_CALL])
@@ -178,7 +201,9 @@ test("a hidden trip: a refused Re-publish shows the API's error until the next p
   const calls = await mockApi(page, 404, { error: `no trip ${TRIP_ID}` })
   await page.goto(OWNER_PAGE)
 
-  await page.getByRole('button', { name: 'Re-publish' }).click()
+  await publishNow(page)
+  await expect(question(page).getByRole('alert')).toHaveText(`Publish failed: no trip ${TRIP_ID}`)
+  await question(page).getByRole('button', { name: 'Cancel' }).click()
   const status = page.getByTestId('republish-status')
   await expect(status).toHaveText(`Publish failed: no trip ${TRIP_ID}`)
   await expect(page.locator('.load-error-owner').getByRole('status')).toHaveCount(1)
@@ -195,7 +220,7 @@ test('a hidden trip: after two minutes the page says so, and Try again looks aga
   const trip = await hiddenTrip(page)
   const calls = await mockApi(page)
   await page.goto(OWNER_PAGE)
-  await page.getByRole('button', { name: 'Re-publish' }).click()
+  await publishNow(page)
   const status = page.getByTestId('republish-status')
   await expect(status).toHaveText(WAITING)
 

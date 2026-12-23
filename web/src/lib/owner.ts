@@ -426,3 +426,12 @@ export async function requestTrips(opts: RequestTripsOptions): Promise<OwnerTrip
   if (!Array.isArray(body.trips)) throw new Error('Trip list failed: the API sent no list of trips')
   return body.trips.flatMap((row: unknown) => ownerTripOf(row) ?? [])
 }
+
+/** What the question before Re-publish says publishing does. Null is a trip that the page knows nothing about. */
+export function publishBody(trip: OwnerTrip | null): string {
+  if (trip === null) return 'It will show on the site at once, even if it is still live.'
+  if (trip.withheld === 'held') {
+    return 'It is held until it ends. Publishing shows it on the site now, while it is live, and the hold cannot be put back.'
+  }
+  return trip.status === 'live' ? 'It will show on the site while it is live.' : 'It will show on the site.'
+}
