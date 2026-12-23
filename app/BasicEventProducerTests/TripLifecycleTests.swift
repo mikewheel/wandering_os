@@ -278,6 +278,24 @@ final class TripLifecycleTests: XCTestCase {
         XCTAssertEqual(requests, [["location_stream"], ["trip_end"]])
     }
 
+    /// A route can hold hundreds of points, and the server takes them after
+    /// the end as well as before it.
+    func testATripEndDoesNotWaitForTheRouteOfAWorkout() async throws {
+        answerLater = "location_stream"
+        store.create(type: .locationStream, metadata: ["source": "apple_watch"], capturedHere: false)
+        let pass = Task { await producer.resendDue() }
+        await yield { heldAnswer != nil }
+
+        let ending = lifecycle.end()
+        await yield { !requests.isEmpty }
+        XCTAssertEqual(requests, [["trip_end"]])
+
+        heldAnswer?.resume()
+        await pass.value
+        await ending?.value
+        XCTAssertEqual(requests, [["trip_end"], ["location_stream"]])
+    }
+
     func testAnAutomaticPassLeavesTheTripEndUntilTheLastFixesAreIn() async throws {
         trackWithASlowLastBatch()
         let ending = lifecycle.end()

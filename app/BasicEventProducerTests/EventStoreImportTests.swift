@@ -139,9 +139,10 @@ final class EventStoreImportTests: XCTestCase {
         store.create(type: .locationStream, createdAt: start + 30,
                      metadata: ["latitude": .double(35.6), "source": .string("apple_watch")], capturedHere: false)
         store.create(type: .note, createdAt: start + 70, text: "Lunch")
+        store.create(type: .locationStream, createdAt: start + 90, metadata: ["profile": "source"])
         store.create(type: .locationStream, createdAt: start + 200)
 
-        XCTAssertEqual(store.phoneFixTimes(from: start, to: start + 120), [start, start + 60])
+        XCTAssertEqual(store.phoneFixTimes(from: start, to: start + 120), [start, start + 60, start + 90])
     }
 
     func testTheStretchesOfThePhonesTrackDeletedEverywhereAreKept() {

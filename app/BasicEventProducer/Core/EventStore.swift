@@ -190,15 +190,14 @@ final class EventStore {
     }
 
     /// When the fixes this phone took from `start` to `end` were made, oldest
-    /// first. Fixes another device recorded carry `source` in their metadata
-    /// and are left out.
+    /// first. Fixes another device recorded are left out.
     func phoneFixTimes(from start: Date, to end: Date) -> [Date] {
         let fix = EventType.locationStream.rawValue
         let descriptor = FetchDescriptor<Event>(predicate: #Predicate {
             $0.typeRaw == fix && $0.createdAt >= start && $0.createdAt <= end
         }, sortBy: [SortDescriptor(\.createdAt)])
         return ((try? context.fetch(descriptor)) ?? [])
-            .filter(Self.isPhoneFix)
+            .filter(\.isPhoneFix)
             .map(\.createdAt)
     }
 
@@ -216,16 +215,10 @@ final class EventStore {
     /// within it of one of the stretch's fixes.
     static let removedTrackGap = 2 * WorkoutRoutePlan.overlapWindow
 
-    /// A `location_stream` fix this phone took. Fixes another device
-    /// recorded carry `source` in their metadata.
-    private static func isPhoneFix(_ event: Event) -> Bool {
-        event.type == .locationStream && event.metadata["source"] == nil
-    }
-
     /// Records the stretches of the phone's track that `events` hold.
     private func keepPhoneTrack(of events: [Event]) {
         var stretches: [DateInterval] = []
-        for time in events.filter(Self.isPhoneFix).map(\.createdAt).sorted() {
+        for time in events.filter(\.isPhoneFix).map(\.createdAt).sorted() {
             if let last = stretches.last, time.timeIntervalSince(last.end) <= Self.removedTrackGap {
                 stretches[stretches.count - 1].end = time
             } else {

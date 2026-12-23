@@ -26,9 +26,10 @@ extension LocationStreamEngine: TripTracking {}
 /// no longer keeps the app running.
 ///
 /// A pause or an end stops tracking. Its marker goes out once the fixes that
-/// tracking still held, and any fixes already on their way, have an answer,
-/// so the server has them first. Fixes whose send failed are retried after
-/// their backoff and can reach the server after the marker.
+/// tracking still held, and any others the phone took that are already on
+/// their way, have an answer, so the server has them first. Fixes whose send
+/// failed are retried after their backoff and can reach the server after the
+/// marker. So can the route of a workout, which no marker waits for.
 ///
 /// A marker carries the phone's place when one can be had (PRD §4.11):
 /// 1. the newest fix in hand, when it is at most `CaptureLocationPolicy.maxFixAge`

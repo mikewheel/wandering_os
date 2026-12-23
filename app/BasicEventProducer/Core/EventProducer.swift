@@ -86,8 +86,8 @@ final class EventProducer {
     /// Events whose upload the owner cancelled, until a tap sends them again.
     /// A pass or a send that had one in hand before the cancel leaves it out.
     @ObservationIgnored private var cancelledIDs: Set<UUID> = []
-    /// Requests carrying fixes that have no answer yet, and the callers of
-    /// `fixesAnswered` waiting for them.
+    /// Requests carrying fixes the phone took that have no answer yet, and the
+    /// callers of `fixesAnswered` waiting for them.
     @ObservationIgnored private var fixRequestsInFlight = 0
     @ObservationIgnored private var waitingForFixes: [CheckedContinuation<Void, Never>] = []
     /// Requests that carry a file and have no answer yet, by the event's id.
@@ -181,9 +181,10 @@ final class EventProducer {
         scheduleNextPass()
     }
 
-    /// Returns once no request carrying fixes is waiting for an answer,
-    /// whether a batch, an automatic pass or a tap sent it, so that an event
-    /// sent next reaches the server after those fixes.
+    /// Returns once no request carrying fixes the phone took is waiting for an
+    /// answer, whether a batch, an automatic pass or a tap sent it, so that an
+    /// event sent next reaches the server after those fixes. It does not wait
+    /// for the route of a workout, which can take many requests.
     func fixesAnswered() async {
         while fixRequestsInFlight > 0 {
             await withCheckedContinuation { waitingForFixes.append($0) }
@@ -277,17 +278,21 @@ final class EventProducer {
 
     /// Splits a pass into requests. The deletion of a trip goes first, since
     /// the trip's page stays up until the server has it. Edits and deletions of
-    /// single events follow, then fixes, both up to `batchSize` at a time, and
-    /// then everything else alone. Files that go through an upload link come
-    /// last, so notes and photos go before them.
+    /// single events follow, then the fixes the phone took, both up to
+    /// `batchSize` at a time, and then the other captures, each alone. Those
+    /// whose file goes through an upload link come after the rest, so notes and
+    /// photos go before them. The routes of workouts go last, `batchSize`
+    /// points at a time, because one route can take 15 requests.
     private func requests(for ids: [UUID]) -> [Request] {
         let events = ids.compactMap(store.event(withId:))
+        let fixes = Dictionary(grouping: events.filter { $0.type == .locationStream }, by: \.isPhoneFix)
         let captures = events.filter { !$0.type.isChange && $0.type != .locationStream }
         let groups = [events.filter { $0.type == .tripDelete },
                       events.filter(\.type.isRevision),
-                      events.filter { $0.type == .locationStream },
+                      fixes[true, default: []],
                       captures.filter { !Self.travelsByReference($0) },
-                      captures.filter(Self.travelsByReference)]
+                      captures.filter(Self.travelsByReference),
+                      fixes[false, default: []]]
         return groups.flatMap { group in
             let batched = group.filter(Self.canBatch)
             let batches = stride(from: 0, to: batched.count, by: Self.batchSize).map {
@@ -652,9 +657,9 @@ final class EventProducer {
     /// a pause or an end waits for the answer to the batch that timer sent.
     private func exchange(_ events: [Event], fileOf: UUID?,
                           _ buildRequest: () throws -> (URLRequest, Data)) async -> Outcome {
-        let carriesFixes = events.contains { $0.type == .locationStream }
-        if carriesFixes { fixRequestsInFlight += 1 }
-        defer { if carriesFixes { fixRequestAnswered() } }
+        let carriesPhoneFixes = events.contains(where: \.isPhoneFix)
+        if carriesPhoneFixes { fixRequestsInFlight += 1 }
+        defer { if carriesPhoneFixes { fixRequestAnswered() } }
         // Read now, because the owner can discard an edit, or edit the event, while it is on its way.
         let edits = events.compactMap(EventEdit.init)
         // No edit changes an event that travels in a batch.
@@ -737,8 +742,8 @@ final class EventProducer {
     }
 
     /// Lets `fixesAnswered` callers go on once the last request carrying fixes
-    /// has its answer. Each checks again, since a pass can start the next
-    /// batch before they run.
+    /// the phone took has its answer. Each checks again, since a pass can start
+    /// the next batch before they run.
     private func fixRequestAnswered() {
         fixRequestsInFlight -= 1
         guard fixRequestsInFlight == 0 else { return }

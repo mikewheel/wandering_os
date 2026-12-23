@@ -151,14 +151,18 @@ final class LargeAttachmentTests: XCTestCase {
         XCTAssertEqual(clip.status, .sent)
     }
 
-    func testUploadsGoLastInAPass() async {
+    /// Only the route of an imported workout goes after them.
+    func testUploadsGoLastAmongTheCapturesOfAPass() async throws {
         let producer = makeProducer()
+        let point = store.create(type: .locationStream, metadata: ["source": "apple_watch"], capturedHere: false)
         let clip = video(bytes: limit + 1)
         let photo = store.create(type: .photo, blob: (Data(count: 1_000), "image/jpeg", "jpg"))
         let note = store.create(type: .note, text: "after the clip")
         await producer.resendDue()
-        XCTAssertEqual(paths, ["produce", "produce", "uploads"])
-        XCTAssertEqual([photo.status, note.status, clip.status], [.sent, .sent, .sending])
+        XCTAssertEqual(paths, ["produce", "produce", "uploads", "produce"])
+        XCTAssertEqual(try produceRequests.map { try Self.envelope(in: $0)["type"] as? String },
+                       ["photo", "note", "location_stream"])
+        XCTAssertEqual([photo.status, note.status, clip.status, point.status], [.sent, .sent, .sending, .sent])
     }
 
     /// After three failures each of the edits goes alone.

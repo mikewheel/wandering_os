@@ -679,6 +679,83 @@ final class EventProducerTests: XCTestCase {
         XCTAssertEqual(buffered.status, .pending)
     }
 
+    // MARK: The route of a workout
+
+    /// Points of a route as the import stores them, older than everything else.
+    @discardableResult
+    private func route(points count: Int) -> [Event] {
+        store.savingOnce {
+            (0..<count).map { index in
+                store.create(type: .locationStream, createdAt: clock + Double(index),
+                             metadata: ["latitude": .double(35), "source": "apple_watch"], capturedHere: false)
+            }
+        }
+    }
+
+    private static func isOfARoute(_ envelopes: [[String: Any]]) -> Bool {
+        envelopes.contains { ($0["meta"] as? [String: Any])?["source"] as? String == "apple_watch" }
+    }
+
+    func testEverythingElseThatWaitsGoesBeforeARoute() async {
+        let producer = makeProducer()
+        let points = route(points: 300)
+        store.edit(fixture.attempted(.note, text: "Old"), text: "New")
+        store.create(type: .locationStream)
+        store.create(type: .workout, text: "Ride")
+        store.create(type: .note, text: "Tea house")
+        store.create(type: .photo, blob: (Data("jpeg".utf8), "image/jpeg", "jpg"))
+
+        await producer.resendDue()
+
+        XCTAssertEqual(requests.map { $0.map { $0["type"] as? String } },
+                       [["event_edit"], ["location_stream"], ["workout"], ["note"], ["photo"]]
+                           + Array(repeating: Array(repeating: "location_stream", count: 20), count: 15))
+        XCTAssertEqual(requests.map(Self.isOfARoute), Array(repeating: false, count: 5) + Array(repeating: true, count: 15))
+        XCTAssertEqual(Set(points.map(\.status)), [.sent])
+    }
+
+    func testARouteThatTheServerKeepsFailingHoldsNothingBack() async {
+        let producer = makeProducer()
+        let points = route(points: 60)
+        reply = { Self.isOfARoute($0) ? 503 : 202 }
+        for text in ["First", "Second", "Third"] {
+            let note = store.create(type: .note, text: text)
+            await producer.resendDue()
+            XCTAssertEqual(note.status, .sent, text)
+            clock += RetryPolicy.maxDelay
+        }
+
+        reply = { _ in 202 }
+        await producer.resendDue()
+        XCTAssertEqual(Set(points.map(\.status)), [.sent])
+    }
+
+    /// A pass that sends a route can be busy for a minute on a slow network.
+    func testACaptureGoesOutWhileARouteIsOnItsWay() async {
+        var answer: CheckedContinuation<Void, Never>?
+        let producer = EventProducer(settings: fixture.settings, store: store,
+                                     network: { [unowned self] in network },
+                                     transport: { [unowned self] _, body, _ in
+                                         if answer == nil { await withCheckedContinuation { answer = $0 } }
+                                         return try respond(to: body)
+                                     },
+                                     now: { [unowned self] in clock })
+        let points = route(points: 40)
+        let pass = Task { await producer.resendDue() }
+        await waitUntil("the route is on its way") { answer != nil }
+
+        let note = store.create(type: .note, text: "Tea house")
+        let photo = store.create(type: .photo, blob: (Data("jpeg".utf8), "image/jpeg", "jpg"))
+        await producer.trySend(note)
+        await producer.trySend(photo)
+        XCTAssertEqual([note.status, photo.status], [.sent, .sent])
+        XCTAssertEqual(points.first?.status, .sending)
+
+        answer?.resume()
+        await pass.value
+        XCTAssertEqual(Set(points.map(\.status)), [.sent])
+    }
+
     // MARK: Edits, deletions and events removed mid-flight
 
     func testQueuedDeletionsGoOutAsBatches() async {

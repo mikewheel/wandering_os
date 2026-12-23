@@ -107,8 +107,9 @@ lowercase form the server and its logs use.
   "Interrupted — will retry" after a relaunch has the button too, because iOS may still hold its request. A file of up to 4 MiB travels in
   the same request as its event, so the server may have received both before the cancel; "Delete everywhere" removes the event there.
   Deleting an event also cancels the upload of its file.
-- Within a pass, the deletion of a trip goes first, then edits and deletions, then location fixes, then the other captures. Events whose
-  file goes through an upload link come last, so a long upload does not hold back notes and photos.
+- Within a pass, the deletion of a trip goes first, then edits and deletions, then the location fixes the phone took, then the other
+  captures. Among these, events whose file goes through an upload link come last, so a long upload does not hold back notes and photos. The
+  routes of [Apple Watch workouts](#apple-watch-workouts) go at the very end, because one route can take 15 requests.
 - After a 5xx for an edit or a deletion, the others go to the end of the pass. Deleting a tracking session queues a deletion for each of its
   fixes, and a server that fails all of them still gets the captures.
 - Location tracking uploads fixes in batches: at 20 fixes, after 60 s, when another event is captured, and when tracking stops
@@ -218,12 +219,13 @@ An answer can be from before an edit that the server accepted while the question
 
 - Pausing sends `trip_pause` and stops location tracking. Resuming sends `trip_resume` and restarts tracking if it was on.
 - Ending sends `trip_summary` when a summary was written, then `trip_end`, and stops tracking. The End sheet closes at once.
-- A pause or an end waits until the server has answered the fixes that tracking still held and any fixes already on their way. The app asks
-  iOS for background time to finish, because tracking no longer keeps it running.
+- A pause or an end waits until the server has answered the fixes that tracking still held and any other fixes the phone took that are
+  already on their way. The app asks iOS for background time to finish, because tracking no longer keeps it running.
 - The order matters for `trip_end`: the live-publisher rebuilds the page on it and skips rebuilds for the next 45 s, so fixes that arrive in
-  that time show only after a later rebuild or the final "Re-publish". Fixes can still arrive after the marker in two cases:
+  that time show only after a later rebuild or the final "Re-publish". Fixes can still arrive after the marker in three cases:
   - fixes whose send failed go out again after their backoff;
-  - with auto-send off, the fixes stay `pending` until you send them, while `trip_end` goes out at once.
+  - with auto-send off, the fixes stay `pending` until you send them, while `trip_end` goes out at once;
+  - the marker does not wait for the route of a workout.
 - Tracking switched on with no trip active runs until you switch it off or the app stops.
 - The pause survives a relaunch. Captures made meanwhile still belong to the trip, and tracking stays off until you resume.
 
@@ -546,7 +548,8 @@ that fails to answer three times.
   import kept no record of the pauses whose markers it removed, so a route can fill those pauses.
 - The routes switch shows once the workout switch is on, so the workouts added when the workout switch goes on wait for their routes as if
   routes were on. Turning either switch off cancels the routes not yet read.
-- A route's fixes share one stream session, so the Outbox shows them as one session, and they go out 20 to a request.
+- A route's fixes share one stream session, so the Outbox shows them as one session. They go out 20 to a request, after everything else that
+  waits.
 - A workout can be edited, moved and deleted like a note, here and on the website. An edit can give it a place of its own. Reading the workout
   again from Health leaves the event as it is, and its route keeps the times and positions the watch recorded. Deleting the workout before its
   route is read also drops the route.
