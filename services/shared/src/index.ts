@@ -45,12 +45,9 @@ export {
   collectRevisions,
   createDdbRevisionStore,
   createMemoryRevisionStore,
-  DELETED_EVENT_FIELDS,
-  deletedEventOf,
   isRevision,
   questionOf,
   reviseEnvelope,
-  REVISION_PK_PREFIX,
   revisionFor,
   revisionOf,
   withQuestionDelete,
@@ -66,7 +63,12 @@ export {
   deletedTripIds,
   type TripTombstoneStore,
 } from './tripTombstones.js'
-export { readTripStates, TRIP_STATE_FIELDS, type TripStateRow } from './tripStates.js'
+export {
+  readTripsAndDeletes,
+  readTripStates,
+  TRIP_STATE_FIELDS,
+  type TripStateRow,
+} from './tripStates.js'
 export {
   deletedFixTimes,
   deletedFixTimesIn,

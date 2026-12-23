@@ -78,6 +78,7 @@ describe.skipIf(!dockerUp)('readTripStates (DynamoDB Local)', () => {
     // other rows that carry the same attributes stay out
     await put({ pk: 'TRIP#test-held', sk: 'PUBLISH', tripId: 'test-held', status: 'live', visibility: 'hidden' })
     await put({ pk: 'ACTIVE', sk: 'TRIP', tripId: 'test-held', since: started })
+    await put({ pk: 'REV#test-open', sk: 'e-open-3', deletedAt: started })
     // events, about 1.2 MB of them, so the scan reads more than one page
     const pad = 'x'.repeat(40_000)
     for (let i = 0; i < 30; i += 1) {
