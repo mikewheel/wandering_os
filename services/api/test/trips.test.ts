@@ -498,6 +498,14 @@ describe('DELETE /v1/trips/{tripId} (UNPUBLISH_PLAN — hide, don’t delete)', 
     return file
   }
 
+  const writesOf = (key: string) =>
+    s3Mock.commandCalls(PutObjectCommand).filter((call) => call.args[0].input.Key === key)
+  /** The writes that mark the takedown as complete. */
+  const stamps = () =>
+    ddbMock
+      .commandCalls(UpdateCommand)
+      .filter((call) => call.args[0].input.UpdateExpression?.includes('takedownCompletedAt'))
+
   it.each([
     ['trips/index.json', 'PreconditionFailed'],
     ['trips/index.json', 'ConditionalRequestConflict'],
@@ -525,15 +533,9 @@ describe('DELETE /v1/trips/{tripId} (UNPUBLISH_PLAN — hide, don’t delete)', 
           if (contested) file.write(file.list)
         },
       })
-      const stamps = () =>
-        ddbMock
-          .commandCalls(UpdateCommand)
-          .filter((call) => call.args[0].input.UpdateExpression?.includes('takedownCompletedAt'))
       const handler = createTripsHandler(makeDeps())
       expect((await handler(deleteEvent(OWNER))).statusCode).toBe(500)
-      expect(
-        s3Mock.commandCalls(PutObjectCommand).filter((call) => call.args[0].input.Key === key),
-      ).toHaveLength(3)
+      expect(writesOf(key)).toHaveLength(3)
       expect(stamps()).toHaveLength(0)
 
       contested = false
@@ -541,6 +543,20 @@ describe('DELETE /v1/trips/{tripId} (UNPUBLISH_PLAN — hide, don’t delete)', 
       expect((await handler(deleteEvent(OWNER))).statusCode).toBe(202)
       expect(file.list.trips.map((trip) => trip.id)).toEqual(['other-trip'])
       expect(stamps()).toHaveLength(1)
+    },
+  )
+
+  it.each(['trips/index.json', ATLAS_KEY])(
+    'answers 500 without the completion stamp when S3 refuses the write of %s for another reason',
+    async (key) => {
+      storedList(key, { trips: [OTHER_ENTRY, INDEX_ENTRY] })
+      s3Mock
+        .on(PutObjectCommand, { Key: key })
+        .rejects(Object.assign(new Error('Please reduce your request rate.'), { name: 'SlowDown' }))
+      const handler = createTripsHandler(makeDeps())
+      expect((await handler(deleteEvent(OWNER))).statusCode).toBe(500)
+      expect(writesOf(key)).toHaveLength(1)
+      expect(stamps()).toHaveLength(0)
     },
   )
 
