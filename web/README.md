@@ -346,7 +346,7 @@ Run these in `web/`.
 Each spec runs in Chromium and in WebKit, the engine of Safari and of the iPhone app's Blog tab. WebKit leaves out:
 
 - `harness.spec.ts`, which tests Chromium's switches (`playwright.config.ts`)
-- the swipes, two-finger drags and pinches in `owner-edit.spec.ts`, which reach the page through the Chrome DevTools Protocol, as Playwright itself can only tap
+- the swipes, two-finger drags and pinches in `owner-edit.spec.ts` and `stray-popup.spec.ts`, which reach the page through the Chrome DevTools Protocol ([e2e/fingers.ts](e2e/fingers.ts)), as Playwright itself can only tap
 - the keyboard test in `republish.spec.ts`: WebKit's Tab key skips buttons, as Safari's does by default
 - on Linux, the voice note and video tests in `media.spec.ts`. WebKit there plays media through GStreamer, which requests the files differently. CI runs that spec in WebKit on a Mac as well.
 

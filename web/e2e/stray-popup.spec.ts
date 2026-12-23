@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { AtlasStrayEntry } from '../src/lib/atlas'
+import { moveFingers } from './fingers'
 import { expect, test } from './harness'
 import { serveTiles } from './tiles'
 
@@ -268,12 +269,24 @@ async function mockLatePhoto(page: Page): Promise<() => void> {
   return send
 }
 
-test('a picture that arrives after the reader has dragged the map leaves the map where it is', async ({ page }) => {
+/** Opens the photo's popup, whose picture is still on its way, and gives what sends it and waits until it is in the popup. */
+async function openLatePhoto(page: Page): Promise<() => Promise<void>> {
   const send = await mockLatePhoto(page)
   await page.goto(VISITOR_URL)
   await rowOf(page, 'late-photo').click()
   await expect(closeButton(page)).toBeFocused()
   await mapAtRest(page)
+  const heightOf = async () => (await popupOf(page).boundingBox())!.height
+  const before = await heightOf()
+  return async () => {
+    send()
+    await expect.poll(heightOf).toBeGreaterThan(before)
+    await mapAtRest(page)
+  }
+}
+
+test('a picture that arrives after the reader has dragged the map leaves the map where it is', async ({ page }) => {
+  const sendPicture = await openLatePhoto(page)
   const opened = await mapCenter(page)
   const canvas = (await page.locator('.map-canvas').boundingBox())!
   await page.mouse.move(canvas.x + 60, canvas.y + 300)
@@ -284,12 +297,70 @@ test('a picture that arrives after the reader has dragged the map leaves the map
   const dragged = await mapCenter(page)
   expect(dragged[0]).toBeLessThan(opened[0])
 
-  const heightOf = async () => (await popupOf(page).boundingBox())!.height
-  const before = await heightOf()
-  send()
-  await expect.poll(heightOf).toBeGreaterThan(before)
-  await mapAtRest(page)
+  await sendPicture()
   expect(await mapCenter(page)).toEqual(dragged)
+})
+
+/** A point of the map on a phone, below the popup and above the trip card. */
+const freePoint = async (page: Page) => {
+  const { x, y } = (await page.locator('.map-canvas').boundingBox())!
+  return { x: x + 30, y: y + 220 }
+}
+
+/** Zooms before the picture arrives. With the picture the popup is whole, at the zoom that the reader chose. */
+async function zoomBeforePicture(page: Page, zoom: () => Promise<void>): Promise<void> {
+  const sendPicture = await openLatePhoto(page)
+  const opened = await mapZoom(page)
+  await zoom()
+  await expect.poll(() => mapZoom(page)).not.toBe(opened)
+  await mapAtRest(page)
+  const zoomed = await mapZoom(page)
+
+  await sendPicture()
+  expect(await faults(page)).toEqual([])
+  expect(await mapZoom(page)).toBeCloseTo(zoomed, 5)
+}
+
+const ZOOMS: Record<string, (page: Page) => Promise<void>> = {
+  'the plus button': (page) => page.locator('.maplibregl-ctrl-zoom-in').click(),
+  'the minus button': (page) => page.locator('.maplibregl-ctrl-zoom-out').click(),
+  'the wheel': async (page) => {
+    const { x, y } = await freePoint(page)
+    await page.mouse.move(x, y)
+    await page.mouse.wheel(0, 200)
+  },
+}
+for (const [how, zoom] of Object.entries(ZOOMS)) {
+  test(`a picture that arrives after the reader has zoomed with ${how} brings the whole popup into view`, async ({ page }) => {
+    await page.setViewportSize({ width: 375, height: 667 })
+    await zoomBeforePicture(page, () => zoom(page))
+  })
+}
+
+test.describe('fingers on the map', () => {
+  test.skip(({ browserName }) => browserName !== 'chromium', 'swipes and pinches go through the Chrome DevTools Protocol')
+  test.use({ viewport: { width: 375, height: 667 }, hasTouch: true, isMobile: true })
+
+  test('a picture that arrives after a pinch brings the whole popup into view', async ({ page }) => {
+    await zoomBeforePicture(page, async () => {
+      // The thumb rests while the other finger moves out, which takes the middle between them along.
+      const thumb = await freePoint(page)
+      await moveFingers(page, [thumb, { ...thumb, x: thumb.x + 60 }], [thumb, { ...thumb, x: thumb.x + 200 }])
+    })
+  })
+
+  test('a picture that arrives after a finger has dragged the map leaves the map where it is', async ({ page }) => {
+    const sendPicture = await openLatePhoto(page)
+    const opened = await mapCenter(page)
+    const finger = await freePoint(page)
+    await moveFingers(page, [finger], [{ ...finger, x: finger.x + 150 }])
+    await mapAtRest(page)
+    const dragged = await mapCenter(page)
+    expect(dragged[0]).toBeLessThan(opened[0])
+
+    await sendPicture()
+    expect(await mapCenter(page)).toEqual(dragged)
+  })
 })
 
 test('a picture that arrives after its popup has closed leaves the map where it is', async ({ page }) => {

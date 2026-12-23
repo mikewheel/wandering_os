@@ -399,25 +399,32 @@ function AtlasMap({
       const owner = root.querySelector<HTMLElement>('.atlas-popup-owner')!
 
       let height = 0
+      // What the reader has done to the map since it last eased to the popup. A move is a drag, a zoom or an arrow key.
+      let dragged = false
       let movedByHand = false
       const ease = () => {
+        dragged = false
         movedByHand = false
         easeToPopup(map, coords, height)
       }
-      // The popup or the map has a new size. The map stays where the reader has moved it since the popup opened.
-      // A popup grows when its thumbnail loads or the owner's buttons arrive.
+      // The popup has a new size, as when its thumbnail loads or the owner's buttons arrive. The map stays where the
+      // reader has dragged it.
       const fit = () => {
         const before = height
         height = sizePopup(map, shown)
-        if (height !== before && !movedByHand) ease()
+        if (height !== before && !dragged) ease()
       }
-      // The map changes its size when a phone is turned.
+      // The map has a new size, as when a phone is turned. It stays where the reader has moved it.
       const fitMap = () => {
         height = sizePopup(map, shown)
         if (!movedByHand) ease()
       }
       const noteMove = (e: { originalEvent?: unknown }) => {
         if (e.originalEvent) movedByHand = true
+      }
+      // MapLibre also reports a pinch as a drag, once the middle between the fingers moves.
+      const noteDrag = ({ originalEvent: e }: { originalEvent?: MouseEvent | TouchEvent }) => {
+        if (!(e && 'touches' in e && e.touches.length > 1)) dragged = true
       }
       popupShownRef.current = { stray, root, fit }
       onPopupRef.current({ eventId: stray.eventId, slot: owner })
@@ -436,6 +443,7 @@ function AtlasMap({
       const picture = root.querySelector('.atlas-popup-thumb')
       picture?.addEventListener('load', fit)
       map.on('resize', fitMap)
+      map.on('dragstart', noteDrag)
       map.on('movestart', noteMove)
       // A zoom with a mouse wheel can start its move without the reader's event.
       map.on('wheel', noteMove)
@@ -443,6 +451,7 @@ function AtlasMap({
         sizes.disconnect()
         picture?.removeEventListener('load', fit)
         map.off('resize', fitMap)
+        map.off('dragstart', noteDrag)
         map.off('movestart', noteMove)
         map.off('wheel', noteMove)
         // The focus was in the popup, which has left the page.
