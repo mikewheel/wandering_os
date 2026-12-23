@@ -2,10 +2,10 @@ name: backend · CI (test + cdk synth)
 on:
   workflow_dispatch: {} # manual run — kick off CI by hand when a push/PR didn't trigger it
   pull_request:
-    paths: ["services/**", "infra/**", "tools/**", "web/src/securityHeaders.ts", "package.json", "package-lock.json", ".github/workflows/backend-ci.yml"]
+    paths: ["services/**", "infra/**", "tools/**", "bootstrap/**", "justfile", "web/src/securityHeaders.ts", "package.json", "package-lock.json", "tsconfig.base.json", ".github/workflows/backend-ci.yml"]
   push:
     branches: [main]
-    paths: ["services/**", "infra/**", "tools/**", "web/src/securityHeaders.ts", "package.json", "package-lock.json", ".github/workflows/backend-ci.yml"]
+    paths: ["services/**", "infra/**", "tools/**", "bootstrap/**", "justfile", "web/src/securityHeaders.ts", "package.json", "package-lock.json", "tsconfig.base.json", ".github/workflows/backend-ci.yml"]
 permissions:
   contents: read
 concurrency:
@@ -28,8 +28,9 @@ jobs:
       - run: npm ci
       # exiftool backs the EXIF-strip proofs (PRD §15) — without it the
       # publisher/tools EXIF suites self-skip and the scrub row goes unproven.
-      - name: install exiftool
-        run: sudo apt-get update && sudo apt-get install -y libimage-exiftool-perl
+      # One test of the tools runs a recipe of the justfile with `just`.
+      - name: install exiftool and just
+        run: sudo apt-get update && sudo apt-get install -y libimage-exiftool-perl just
       - run: npm run typecheck --workspaces --if-present
       # --coverage makes each workspace's vitest thresholds (PRD §15) actually
       # CI-blocking — without it they were declared but never checked (S11).
