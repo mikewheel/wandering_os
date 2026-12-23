@@ -127,7 +127,7 @@ The publisher writes a change into `data.json` within a minute or two, and the p
 1. On the API's `202`, the page draws the change over the last `data.json` it fetched: the new text, time or place, the event gone, or the inserted note, selected. A deleted question to `@bot` takes the reply off the page with it, as the publisher does. The card says "updating the public page…", and the status line under it says when the public page should catch up.
 2. The page fetches `data.json` again 5, 12, 25, 40, 60, 90, 120, 150 and 180 seconds after the newest change (`REFETCH_DELAYS_MS` in [src/lib/ownerChanges.ts](src/lib/ownerChanges.ts)). On an archived trip, which does not poll, these are the only fetches after the first.
 3. Each fetch drops the changes that the file shows. A delete counts once the file has neither the event nor a bot reply to it. Once no change is left, the status line says "The public page is up to date."
-4. A change the file has not shown three minutes after the API accepted it (`OVERLAY_TTL_MS`) leaves the page, and the status line says so. **Re-publish** in the gear panel runs the full publisher, which applies every edit and delete the API holds.
+4. A change the file has not shown three minutes after the API accepted it (`OVERLAY_TTL_MS`) leaves the page. If the file then shows another text, time or place than it did when the change was sent, a newer edit made on the phone replaced the change, and it is done. The status line counts the other changes until a later fetch shows them; the page of a live trip fetches every 30 seconds. **Re-publish** in the gear panel runs the full publisher, which applies every edit and delete the API holds.
 
 A refused change keeps its dialog open with the API's reason. A `401` or `403` adds "Check the owner token in the gear menu." A `5xx` says trying again is safe, since the server may have stored the change before it failed. A request that cannot reach the API says the same, since the connection may have dropped after the API stored the change.
 
@@ -147,7 +147,7 @@ The types that `canMove` allows in `services/shared/src/revisions.ts` can take a
 After Save, a moved event takes its new position in the list and stays selected, and the map eases to a new place it does not show. The page counts a change as published when `data.json` shows it:
 
 - A new time: the same instant.
-- A new place: coordinates within 0.00001° of the pick, without the route's mark. The publisher passes every place through the privacy-zone scrub, which shows a mask zone's decoy, or no place inside a drop zone. When the file shows the event at another place without the mark, neither the pick nor one it had before, the status line says "A privacy zone covers that spot, so the public page shows a different place."
+- A new place: coordinates within 0.00001° of the pick, without the route's mark. The publisher passes every place through the privacy-zone scrub, which shows a mask zone's decoy, or no place inside a drop zone. When the file shows the event at another place without the mark, neither the pick nor one it had before, the change is done, and the status line says "The public page shows a different place. A privacy zone may cover the one you picked, or a newer edit replaced it."
 - A place corrected before the file shows the first pick: the corrected pick. Any other place without the mark counts only after three minutes, since it can be the first pick's decoy.
 - A removed place: no place, or one the file marks as the route's, also when that is the spot the event had.
 
@@ -160,7 +160,7 @@ A new place that the file has not shown after three minutes leaves the page. Whi
 
 In two cases the file shows that the change has not reached it, and the status line says "The public page does not show 1 change yet. Reload to check, or Re-publish from the gear menu.":
 
-- After a pick, the file still marks the event's place as the route's.
+- After a pick for an event without a place of its own, the file still marks the event's place as the route's. If the event had its own place, the mark means that a newer edit removed it, and the change is done.
 - After a Remove place that replaced a pick the file did not show yet, the file shows that pick, the event's own place.
 
 The editor and the card can show different clock times for one event: the card shows the reader's zone. A trip that crosses time zones has one offset, the one its start recorded.
@@ -240,7 +240,7 @@ With a token stored and an API address, each stray in the homepage's "Stray capt
 - Both send `tripId: null`, and the API files the change under the stray.
 - A stray's popup opens above the stray, and the map eases to put the stray as low as the popup needs to fit. In a map shorter than the popup, as on a small phone, the popup's top is cut off and the buttons at its bottom stay in view.
 - An accepted edit shows at once in the row, the popup and the marker's label, as the atlas would show it: the first 200 characters, or the type's name for an empty text. A deleted stray leaves the list, the map and the count, and focus moves to the "Stray captures" heading, under which a line names the stray and says the public homepage drops it within two minutes.
-- A change stays on the page until an atlas the page reads shows it ([src/lib/strayChanges.ts](src/lib/strayChanges.ts)). The page reads the atlas again only while a trip on it is live, and then drops a change that no atlas has shown within 3 minutes, as a trip page does, so a newer edit made on the phone shows. The line under the heading then counts the missing changes, as in "The public homepage does not show 1 change yet. Reload to check.", and goes once an atlas shows them all. If a reload does not show a change, `just publish --atlas` rebuilds the atlas with every edit and delete.
+- A change stays on the page until an atlas the page reads shows it ([src/lib/strayChanges.ts](src/lib/strayChanges.ts)). The page reads the atlas again only while a trip on it is live, and then drops a change that no atlas has shown within 3 minutes, as a trip page does, so a newer edit made on the phone shows. The line under the heading then counts the missing changes, as in "The public homepage does not show 1 change yet. Reload to check.", and goes once an atlas shows them all. An edit counts as missing while the atlas has the text it had when the edit was sent; another text means that a newer edit replaced it. If a reload does not show a change, `just publish --atlas` rebuilds the atlas with every edit and delete.
 
 ## Configuration
 

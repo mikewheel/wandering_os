@@ -23,7 +23,12 @@ const stray = (eventId: string, text: string | null): AtlasStrayEntry => ({
 
 const STRAYS = [stray('n1', 'Oakland ferry dock'), stray('n2', 'Bridge errand')]
 const LONG = 'The ferry left without me, so I counted pelicans instead. '.repeat(6)
-const edit = (eventId: string, text: string): OwnerChange => ({ kind: 'text', eventId, text, acceptedAt: 1 })
+/** An edit made while the atlas showed `from`, by default the text in STRAYS. */
+const edit = (
+  eventId: string,
+  text: string,
+  from = STRAYS.find((s) => s.eventId === eventId)?.text ?? '',
+): OwnerChange => ({ kind: 'text', eventId, text, from, acceptedAt: 1 })
 const removal = (eventId: string): OwnerChange => ({ kind: 'delete', eventId, acceptedAt: 1 })
 /** The settlement of changes the atlas shows. */
 const NOTHING = { pending: [], expired: [] }
@@ -73,8 +78,8 @@ describe('applyStrayChanges', () => {
 describe('recordStrayChange', () => {
   it('adds an accepted change to those on the page, and keeps the expired ones of other strays', () => {
     const changes = { pending: [edit('n1', 'first')], expired: [removal('n2')] }
-    expect(recordStrayChange(changes, edit('n1', 'second'))).toEqual({
-      pending: [edit('n1', 'second')],
+    expect(recordStrayChange(changes, edit('n1', 'second', 'first'))).toEqual({
+      pending: [{ ...edit('n1', 'second'), superseded: ['first'] }],
       expired: [removal('n2')],
     })
   })
@@ -82,7 +87,7 @@ describe('recordStrayChange', () => {
   it('drops the expired changes that the new one replaces', () => {
     const expired = [edit('n1', 'first'), removal('n2')]
     expect(recordStrayChange({ pending: [], expired }, edit('n1', 'second'))).toEqual({
-      pending: [edit('n1', 'second')],
+      pending: [{ ...edit('n1', 'second'), superseded: ['first'] }],
       expired: [removal('n2')],
     })
     expect(recordStrayChange({ pending: [], expired }, removal('n1'))).toEqual({
@@ -119,11 +124,40 @@ describe('settleStrayChanges', () => {
   })
 
   it('expires a change the atlas has not shown within OVERLAY_TTL_MS, as a trip page does', () => {
-    // the phone edited the note again, and the atlas shows the phone's text
     const changes = [edit('n1', 'From the homepage'), removal('n2')]
-    const fetched = [stray('n1', 'From the phone'), stray('n2', 'Bridge errand')]
-    expect(settleStrayChanges(fetched, changes, 1 + OVERLAY_TTL_MS - 1)).toEqual({ pending: changes, expired: [] })
-    expect(settleStrayChanges(fetched, changes, 1 + OVERLAY_TTL_MS)).toEqual({ pending: [], expired: changes })
+    expect(settleStrayChanges(STRAYS, changes, 1 + OVERLAY_TTL_MS - 1)).toEqual({ pending: changes, expired: [] })
+    expect(settleStrayChanges(STRAYS, changes, 1 + OVERLAY_TTL_MS)).toEqual({ pending: [], expired: changes })
+  })
+
+  describe('an edit that a newer one made on the phone replaced', () => {
+    const fromThePhone = [stray('n1', 'From the phone')]
+    const ttl = 1 + OVERLAY_TTL_MS
+
+    it.each<[string, OwnerChange, AtlasStrayEntry[]]>([
+      ['a note', edit('n1', 'From the homepage'), fromThePhone],
+      ['a note the phone cleared', edit('n1', 'From the homepage'), [stray('n1', null)]],
+      ['a cleared note the phone wrote again', edit('n1', ''), fromThePhone],
+      ['a caption the stray did not have', edit('n1', 'From the homepage', ''), fromThePhone],
+    ])('stays on the page for as long as any other, and is then done: %s', (_what, change, fetched) => {
+      // The atlas may show an older edit first, so a third text ends nothing early.
+      expect(settleStrayChanges(fetched, [change], ttl - 1)).toEqual({ pending: [change], expired: [] })
+      expect(settleStrayChanges(fetched, [change], ttl)).toEqual(NOTHING)
+    })
+
+    it('is no longer missing once an atlas read after it expired shows the newer text', () => {
+      const { expired } = settleStrayChanges(STRAYS, [edit('n1', 'From the homepage')], ttl)
+      expect(expired).toHaveLength(1)
+      expect(settleStrayChanges(fromThePhone, expired, ttl + 30_000)).toEqual(NOTHING)
+    })
+
+    it("is missing while the atlas shows the text it had, cut to the excerpt, or one of the homepage's own", () => {
+      const long = edit('n1', 'Shorter', LONG.slice(0, 200))
+      expect(settleStrayChanges([stray('n1', LONG.slice(0, 200))], [long], ttl).expired).toEqual([long])
+      const second = recordStrayChange({ pending: [edit('n1', LONG)], expired: [] }, edit('n1', 'Second')).pending
+      expect(settleStrayChanges([stray('n1', LONG.slice(0, 200))], second, ttl).expired).toEqual(second)
+      expect(settleStrayChanges(STRAYS, second, ttl).expired).toEqual(second)
+      expect(settleStrayChanges(fromThePhone, second, ttl)).toEqual(NOTHING)
+    })
   })
 
   it('settles a change that the atlas shows only after OVERLAY_TTL_MS', () => {

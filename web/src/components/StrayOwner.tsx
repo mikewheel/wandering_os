@@ -114,7 +114,7 @@ export function StrayOwnerActions({
   }
 
   const saved = (text: string) => {
-    onAccepted({ kind: 'text', eventId: stray.eventId, text, acceptedAt: Date.now() })
+    onAccepted({ kind: 'text', eventId: stray.eventId, text, from: stray.text ?? '', acceptedAt: Date.now() })
     setMessage(SAVED)
   }
 

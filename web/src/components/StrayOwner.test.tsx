@@ -276,7 +276,13 @@ describe('StrayOwnerActions', () => {
       meta: { targetEventId: 'n1' },
     })
     expect(onAccepted).toHaveBeenCalledTimes(1)
-    expect(onAccepted.mock.calls[0]![0]).toMatchObject({ kind: 'text', eventId: 'n1', text: 'Ferry to Oakland, then home.' })
+    expect(onAccepted.mock.calls[0]![0]).toEqual({
+      kind: 'text',
+      eventId: 'n1',
+      text: 'Ferry to Oakland, then home.',
+      from: EXCERPT,
+      acceptedAt: expect.any(Number),
+    })
     expect(screen.queryByRole('dialog')).toBeNull()
     expect(status().textContent).toBe('Saved. The public homepage shows it within two minutes.')
     expect(document.activeElement).toBe(editButton())

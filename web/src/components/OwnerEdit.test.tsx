@@ -188,6 +188,7 @@ describe('EditEventDialog', () => {
         kind: 'text',
         eventId: PHOTO.id,
         text: 'Corrected caption',
+        from: 'Badge pickup at Moscone',
         acceptedAt: expect.any(Number),
       },
     ])
@@ -199,7 +200,7 @@ describe('EditEventDialog', () => {
     type('San Francisco, one day', 'Trip name')
     await act(async () => fireEvent.click(save()))
     expect(await sent()).toMatchObject({ text: 'San Francisco, one day', meta: { targetEventId: START.id } })
-    expect(onAccepted.mock.calls[0]?.[0]).toMatchObject([{ kind: 'text', eventId: START.id }])
+    expect(onAccepted.mock.calls[0]?.[0]).toMatchObject([{ kind: 'text', eventId: START.id, from: 'SF · Jun 2026' }])
   })
 
   it('shows a refusal in an alert, keeps the text, and turns Save back on', async () => {
@@ -382,7 +383,7 @@ describe('EditEventDialog: time and place', () => {
 
     expect((await sent()).meta).toEqual({ targetEventId: PLACED.id, newCreatedAt: '2026-06-26T16:41:00.250Z' })
     expect(onAccepted).toHaveBeenCalledWith([
-      { kind: 'time', eventId: PLACED.id, t: '2026-06-26T16:41:00.250Z', acceptedAt: expect.any(Number) },
+      expect.objectContaining({ kind: 'time', eventId: PLACED.id, t: '2026-06-26T16:41:00.250Z' }),
     ])
   })
 
@@ -460,7 +461,13 @@ describe('EditEventDialog: time and place', () => {
     expect(envelope.text).toBeNull()
     expect(envelope.meta).toEqual({ targetEventId: PLACED.id, newCreatedAt: '2026-06-26T17:41:05.250Z' })
     expect(onAccepted).toHaveBeenCalledWith([
-      { kind: 'time', eventId: PLACED.id, t: '2026-06-26T17:41:05.250Z', acceptedAt: expect.any(Number) },
+      {
+        kind: 'time',
+        eventId: PLACED.id,
+        t: '2026-06-26T17:41:05.250Z',
+        from: '2026-06-26T16:41:05.250Z',
+        acceptedAt: expect.any(Number),
+      },
     ])
   })
 
@@ -479,6 +486,7 @@ describe('EditEventDialog: time and place', () => {
         eventId: PLACED.id,
         coords: [-122.4058, 37.8024],
         from: [-122.399972, 37.785035],
+        lent: false,
         acceptedAt: expect.any(Number),
       },
     ])
@@ -515,7 +523,7 @@ describe('EditEventDialog: time and place', () => {
 
     expect((await sent()).meta).toEqual({ targetEventId: PLACED.id, place: null })
     expect(onAccepted).toHaveBeenCalledWith([
-      { kind: 'place', eventId: PLACED.id, coords: null, from: PLACED.coords, acceptedAt: expect.any(Number) },
+      expect.objectContaining({ kind: 'place', eventId: PLACED.id, coords: null, from: PLACED.coords }),
     ])
   })
 
@@ -559,6 +567,7 @@ describe('EditEventDialog: time and place', () => {
           eventId: LENT.id,
           coords: [-122.4058, 37.8024],
           from: LENT.coords,
+          lent: true,
           acceptedAt: expect.any(Number),
         },
       ])

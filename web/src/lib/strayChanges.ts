@@ -1,15 +1,16 @@
 import type { AtlasStrayEntry } from './atlas'
-import { OVERLAY_TTL_MS, recordChange, type OwnerChange } from './ownerChanges'
+import { OVERLAY_TTL_MS, recordChange, replaces, valueShown, type OwnerChange } from './ownerChanges'
 
 /**
  * The owner's accepted edits and deletes of strays, shown on the homepage
  * before the atlas shows them. The atlas is rebuilt within about two minutes
  * of a change, and the homepage reads it again only while a trip is live.
  * Each atlas the page reads drops the changes it shows, and those it has not
- * shown within `OVERLAY_TTL_MS`, as on a trip page: the page then shows what
- * the atlas has, a newer edit made on the phone for one, and says how many
- * changes the atlas lacks until an atlas shows them. A page that reads no
- * newer atlas keeps a change until it reloads.
+ * shown within `OVERLAY_TTL_MS`, as on a trip page. The page then shows what
+ * the atlas has. An edit is done when that is another text than the atlas had
+ * when the edit was sent, as a newer edit made on the phone replaced it. The
+ * page counts the other changes until an atlas shows them. A page that reads
+ * no newer atlas keeps a change until it reloads.
  *
  * The rules mirror how the publisher builds a stray (services/publisher:
  * `reviseRow` in revisions.ts and the stray excerpt in atlas.ts).
@@ -51,12 +52,16 @@ export interface StraySettlement {
 /** Adds an accepted change. It replaces older changes of the same stray as `recordChange` does, expired ones too. */
 export function recordStrayChange({ pending, expired }: StraySettlement, change: OwnerChange): StraySettlement {
   return {
-    pending: recordChange(pending, change),
-    expired: recordChange(expired, change).filter((kept) => kept !== change),
+    pending: recordChange(pending, change, expired),
+    expired: expired.filter((older) => !replaces(change, older)),
   }
 }
 
-/** Sorts the changes the fetched strays do not show by age. Those they show are done. */
+/**
+ * Sorts the changes the fetched strays do not show by age. Those they show
+ * are done, and so is one that a newer edit has replaced once it is
+ * `OVERLAY_TTL_MS` old.
+ */
 export function settleStrayChanges(
   fetched: readonly AtlasStrayEntry[],
   changes: readonly OwnerChange[],
@@ -64,20 +69,23 @@ export function settleStrayChanges(
 ): StraySettlement {
   const result: StraySettlement = { pending: [], expired: [] }
   for (const change of changes) {
-    if (shows(fetched, change)) continue
-    const unshown = now - change.acceptedAt < OVERLAY_TTL_MS ? result.pending : result.expired
+    const shown = shows(fetched, change)
+    const ended = now - change.acceptedAt >= OVERLAY_TTL_MS
+    if (shown === 'yes' || (shown === 'replaced' && ended)) continue
+    const unshown = ended ? result.expired : result.pending
     unshown.push(change)
   }
   return result
 }
 
-/** Whether the fetched strays show an edit or a delete, the two changes a stray can have. */
-function shows(fetched: readonly AtlasStrayEntry[], change: OwnerChange): boolean {
-  if (change.kind !== 'text' && change.kind !== 'delete') return true
+/** What the fetched strays show of an edit or a delete, the two changes a stray can have. */
+function shows(fetched: readonly AtlasStrayEntry[], change: OwnerChange): 'yes' | 'not yet' | 'replaced' {
+  if (change.kind !== 'text' && change.kind !== 'delete') return 'yes'
   const stray = fetched.find((s) => s.eventId === change.eventId)
-  if (change.kind === 'delete') return stray === undefined
   // an edit of a stray that has left the atlas has nothing left to show
-  return stray === undefined || stray.text === strayExcerpt(change.text)
+  if (stray === undefined) return 'yes'
+  if (change.kind === 'delete') return 'not yet'
+  return valueShown(change.text, change, (text) => strayExcerpt(text) === stray.text)
 }
 
 /** What the line under "Stray captures" says of the expired changes, or null while there are none. */

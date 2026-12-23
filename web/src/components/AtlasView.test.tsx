@@ -494,6 +494,9 @@ describe('AtlasView owner mode: strays', () => {
 
       await advance(30_000)
       expect(within(rowOf('n1')!).getByText('From the phone.')).toBeTruthy()
+      // The homepage's edit was replaced, so the homepage lacks no change.
+      expect(rowStatus('n1')).toBe('')
+      expect(strayStatus()).toBe('')
     })
 
     /** The line under the "Stray captures" heading. */
@@ -533,6 +536,23 @@ describe('AtlasView owner mode: strays', () => {
       // The next change the API accepts takes the line's place.
       await editNote('Once more.')
       expect(rowStatus('n1')).toBe(SAVED)
+      expect(strayStatus()).toBe('')
+    })
+
+    it('counts an expired edit no longer once the atlas shows a newer one made on the phone', async () => {
+      render(<AtlasView config={OWNER_CONFIG} />)
+      await advance(0)
+      await editNote('From the homepage.')
+      await advance(OVERLAY_TTL_MS)
+      expect(strayStatus()).toBe(NOT_SHOWN)
+
+      atlasBody = {
+        ...LONG_ATLAS,
+        trips: [LIVE_TRIP],
+        strays: LONG_ATLAS.strays.map((s) => (s.eventId === 'n1' ? { ...s, text: 'From the phone.' } : s)),
+      }
+      await advance(30_000)
+      expect(within(rowOf('n1')!).getByText('From the phone.')).toBeTruthy()
       expect(strayStatus()).toBe('')
     })
 

@@ -22,8 +22,11 @@ import {
   catchUpStatus,
   changeTarget,
   recordChange,
+  replaces,
   settle,
+  unshownStatus,
   type OwnerChange,
+  type Unshown,
 } from './lib/ownerChanges'
 import { tripIdFromPath } from './lib/republish'
 import { isEffectivelyLive, stalenessMessage } from './lib/staleness'
@@ -77,7 +80,10 @@ function Viewer({ initial, initialLive, config }: { initial: TripData; initialLi
   const [now, setNow] = useState(() => Date.now())
   const [ownerToken, setOwnerToken] = useState<string | null>(() => loadOwnerToken())
   const [dialog, setDialog] = useState<OwnerAction | null>(null)
+  // The status line speaks for the last change, and else for the changes that
+  // left the page before the public file showed them.
   const [ownerStatus, setOwnerStatus] = useState('')
+  const [unshown, setUnshown] = useState<Unshown>({ expired: [], unmoved: [], checked: true })
   // Counts requests to focus the card, made once a dialog has closed.
   const [cardFocus, setCardFocus] = useState(0)
   const cardRef = useRef<HTMLElement>(null)
@@ -103,6 +109,7 @@ function Viewer({ initial, initialLive, config }: { initial: TripData; initialLi
   // The newest data and changes, ahead of the render that shows them.
   const dataRef = useRef(data)
   const changesRef = useRef(changes)
+  const unshownRef = useRef(unshown)
   const isLiveRef = useRef(isLive)
   isLiveRef.current = isLive
   const fetches = useRef({ started: 0, applied: 0 })
@@ -124,11 +131,17 @@ function Viewer({ initial, initialLive, config }: { initial: TripData; initialLi
     if (selected !== -1) nav(selected, 'card')
   }
 
+  const commitUnshown = (next: Unshown) => {
+    unshownRef.current = next
+    setUnshown(next)
+  }
+
   /**
    * Loads data.json again, with live.json on a live trip, and shows the trip,
-   * route, stays and events it holds. The owner's changes it shows settle;
-   * a change it has not shown in time expires, also when the load fails.
-   * `scheduledAt` is when the refetch schedule planned this load.
+   * route, stays and events it holds. The owner's changes it shows settle,
+   * those that had left the page unshown too. A change it has not shown in
+   * time leaves the page, also when the load fails. `scheduledAt` is when the
+   * refetch schedule planned this load.
    */
   const refresh = async (scheduledAt = 0) => {
     const seq = ++fetches.current.started
@@ -148,15 +161,20 @@ function Viewer({ initial, initialLive, config }: { initial: TripData; initialLi
     // An older load that answers late must not undo a newer one.
     if (seq < fetches.current.applied) return
     fetches.current.applied = seq
-    const result = settle(changesRef.current, fetched, Math.max(Date.now(), scheduledAt))
+    const before = [...unshownRef.current.expired, ...unshownRef.current.unmoved]
+    const result = settle([...before, ...changesRef.current], fetched, Math.max(Date.now(), scheduledAt))
+    const { pending, expired, unmoved } = result
+    const oneMore = [...expired, ...unmoved].some((change) => !before.includes(change))
     if (fetched) {
       if (live) setLiveInfo(live)
-      commit(fetched, result.pending, live ? live.status === 'live' : brushRef.current.state.live)
-    } else if (result.expired.length > 0) {
-      commit(dataRef.current, result.pending, brushRef.current.state.live)
+      commit(fetched, pending, live ? live.status === 'live' : brushRef.current.state.live)
+    } else if (oneMore) {
+      commit(dataRef.current, pending, brushRef.current.state.live)
     }
-    const status = catchUpStatus(result, fetched !== null)
-    if (status) setOwnerStatus(status)
+    // A failed load says nothing of the changes that had left before it.
+    if (fetched || oneMore) commitUnshown({ expired, unmoved, checked: fetched !== null })
+    const status = oneMore ? '' : catchUpStatus(result)
+    if (status !== null) setOwnerStatus(status)
   }
   const refreshRef = useRef(refresh)
   refreshRef.current = refresh
@@ -229,7 +247,11 @@ function Viewer({ initial, initialLive, config }: { initial: TripData; initialLi
   const accept = (accepted: readonly OwnerChange[]) => {
     const last = accepted.at(-1)
     if (!last) return
-    const nextChanges = accepted.reduce(recordChange, changesRef.current)
+    const { expired, unmoved, checked } = unshownRef.current
+    const left = [...expired, ...unmoved]
+    const nextChanges = accepted.reduce((next, change) => recordChange(next, change, left), changesRef.current)
+    const stands = (older: OwnerChange) => !accepted.some((change) => replaces(change, older))
+    commitUnshown({ expired: expired.filter(stands), unmoved: unmoved.filter(stands), checked })
     const inserted = accepted.find((change) => change.kind === 'insert')
     commit(dataRef.current, nextChanges, brushRef.current.state.live, inserted && changeTarget(inserted))
     setDialog(null)
@@ -284,7 +306,7 @@ function Viewer({ initial, initialLive, config }: { initial: TripData; initialLi
             onOwnerAction={openOwnerDialog}
             pendingIds={pendingIds}
             cardRef={cardRef}
-            status={ownerStatus}
+            status={ownerStatus || (unshownStatus(unshown) ?? '')}
           />
         </section>
       </main>

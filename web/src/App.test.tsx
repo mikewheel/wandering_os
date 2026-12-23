@@ -6,7 +6,7 @@ import liveInfoFile from '../public/fixtures/sf-live/live.json'
 import App from './App'
 import { OWNER_TOKEN_KEY } from './components/OwnerMode'
 import type { OwnerTrip } from './lib/owner'
-import { OVERLAY_TTL_MS, PRIVACY_ZONE_STATUS, ROUTE_PLACE_STATUS, UP_TO_DATE_STATUS } from './lib/ownerChanges'
+import { ELSEWHERE_STATUS, OVERLAY_TTL_MS, ROUTE_PLACE_STATUS, UP_TO_DATE_STATUS } from './lib/ownerChanges'
 import { REPUBLISH_LOOK_TIMES_MS } from './lib/republish'
 import { waitToConfirm } from './test-confirm'
 import type { Ev, LiveInfo, TripData } from './types'
@@ -273,6 +273,21 @@ describe('Viewer after an owner change', () => {
     )
   })
 
+  it('counts no change as missing when a newer edit made on the phone replaced it', async () => {
+    await openTrip(`${OWNER_PAGE}#e=${PHOTO.id}`)
+    await editCard('Edit caption', 'Caption', CAPTION)
+
+    site.published = withText(archived, PHOTO.id, 'From the phone.')
+    await advance(150_000)
+    expect(cardText()).toContain(CAPTION)
+    expect(pendingNote()).not.toBeNull()
+
+    await advance(OVERLAY_TTL_MS - 150_000)
+    expect(cardText()).toContain('From the phone.')
+    expect(pendingNote()).toBeNull()
+    expect(ownerStatus()).toBe(UP_TO_DATE_STATUS)
+  })
+
   it('takes a change off the page at 3 minutes when data.json cannot be loaded', async () => {
     await openTrip(`${OWNER_PAGE}#e=${NOTE.id}`)
     await editCard('Edit note', 'Note', NOTE_TEXT)
@@ -340,7 +355,7 @@ describe('Viewer after an owner change', () => {
     expect(cardText()).toContain(FERRY.text!)
   })
 
-  it('says a privacy zone moved a new place when the page shows it somewhere else', async () => {
+  it('says so when the page shows a new place somewhere else', async () => {
     await openTrip(`${OWNER_PAGE}#e=${PHOTO.id}`)
     await saveEdit('Edit caption', enterPlace([-122.4058, 37.8024]))
     expect(pendingNote()).not.toBeNull()
@@ -350,7 +365,7 @@ describe('Viewer after an owner change', () => {
     site.published = withCoords(archived, PHOTO.id, [-122.41, 37.79])
     await advance(5_000)
     expect(pendingNote()).toBeNull()
-    expect(ownerStatus()).toBe(PRIVACY_ZONE_STATUS)
+    expect(ownerStatus()).toBe(ELSEWHERE_STATUS)
   })
 
   it("is up to date once the page marks a removed place as the route's, also at the same spot", async () => {
@@ -602,6 +617,65 @@ describe('Viewer on a live trip', () => {
     site.folder = '/fixtures/sf-live'
     site.published = live
     site.live = liveInfoFile as LiveInfo
+  })
+
+  describe('changes that the page has not shown for 3 minutes', () => {
+    const POLL_MS = 30_000
+    const NOT_SHOWN = (changes: string) =>
+      `The public page does not show ${changes} yet. Reload to check, or Re-publish from the gear menu.`
+    const SAVED = 'Saved. The public page updates within a minute.'
+
+    /** Opens the live page and saves a caption that data.json has not shown for 3 minutes. */
+    async function leaveUnshown() {
+      await openTrip('/?trip=fixtures/sf-live&api=/mock-api')
+      await editCard('Edit caption', 'Caption', CAPTION)
+      await advance(OVERLAY_TTL_MS)
+      expect(cardText()).toContain(HEAD.text!)
+      expect(ownerStatus()).toBe(NOT_SHOWN('1 change'))
+    }
+
+    it.each([
+      ['the change', CAPTION],
+      ['a newer edit made on the phone', 'From the phone.'],
+    ])('are no longer counted once a poll shows %s', async (_what, text) => {
+      await leaveUnshown()
+      site.published = withText(live, HEAD.id, text)
+      await advance(POLL_MS)
+      expect(cardText()).toContain(text)
+      expect(ownerStatus()).toBe(UP_TO_DATE_STATUS)
+      await advance(POLL_MS)
+      expect(ownerStatus()).toBe('')
+    })
+
+    it('are counted through a poll that fails, and again after a newer change has settled', async () => {
+      await leaveUnshown()
+      site.failing = true
+      await advance(POLL_MS)
+      expect(ownerStatus()).toBe(NOT_SHOWN('1 change'))
+      site.failing = false
+
+      fireEvent.click(navButton('Previous event'))
+      const other = live.events[live.events.length - 2]!
+      expect(other.type).toBe('note')
+      await editCard('Edit note', 'Note', NOTE_TEXT)
+      expect(ownerStatus()).toBe(SAVED)
+      await advance(5_000)
+      expect(ownerStatus()).toBe(SAVED)
+      site.published = withText(live, other.id, NOTE_TEXT)
+      await advance(POLL_MS)
+      expect(ownerStatus()).toBe(NOT_SHOWN('1 change'))
+    })
+
+    it('are no longer counted once the owner changes the event again', async () => {
+      await leaveUnshown()
+      await editCard('Edit caption', 'Caption', 'Second try.')
+      expect(ownerStatus()).toBe(SAVED)
+      site.published = withText(live, HEAD.id, 'Second try.')
+      await advance(POLL_MS)
+      expect(ownerStatus()).toBe(UP_TO_DATE_STATUS)
+      await advance(POLL_MS)
+      expect(ownerStatus()).toBe('')
+    })
   })
 
   it('keeps the card an owner dialog is open for when a poll brings a newer event', async () => {

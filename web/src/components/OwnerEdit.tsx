@@ -170,12 +170,13 @@ function EditForm({
       setBusy(false)
       return
     }
-    const acceptedAt = Date.now()
+    const accepted = { eventId: event.id, acceptedAt: Date.now() }
     const changes: OwnerChange[] = []
-    if (fields.text !== null) changes.push({ kind: 'text', eventId: event.id, text: fields.text, acceptedAt })
-    if (fields.t !== undefined) changes.push({ kind: 'time', eventId: event.id, t: fields.t, acceptedAt })
+    if (fields.text !== null) changes.push({ kind: 'text', ...accepted, text: fields.text, from: initial })
+    if (fields.t !== undefined) changes.push({ kind: 'time', ...accepted, t: fields.t, from: event.t })
     if (fields.place !== undefined) {
-      changes.push({ kind: 'place', eventId: event.id, coords: fields.place, from: event.coords, acceptedAt })
+      const lent = event.coordsFrom === 'route'
+      changes.push({ kind: 'place', ...accepted, coords: fields.place, from: event.coords, lent })
     }
     onAccepted(changes)
     if (mountedRef.current) onClose()
