@@ -1,3 +1,5 @@
+import SwiftData
+import SwiftUI
 import XCTest
 @testable import BasicEventProducer
 
@@ -43,6 +45,12 @@ final class InboxDeletionTests: XCTestCase {
     private func tripState() -> TripStateService {
         TripStateService(trips: trips, client: server, tracking: NoTracking(), producer: producer,
                          defaults: fixture.defaults)
+    }
+
+    /// Shows a tab of the app.
+    private func show(_ tab: some View, in host: ScreenHost, asking service: TripStateService) async throws {
+        try await host.show(tab.environment(inbox).environment(store).environment(producer).environment(trips)
+            .environment(service).modelContainer(store.context.container))
     }
 
     /// Ends the running app and starts it again on the same phone.
@@ -139,7 +147,7 @@ final class InboxDeletionTests: XCTestCase {
         try receive([question, ask("No trip")].map(reply))
         server.answers[kyoto.id] = .success(.deleted)
 
-        await tripState().checkPastTrips([kyoto.id])
+        await tripState().checkPastTrips([kyoto.id], for: .inbox)
 
         XCTAssertEqual(texts, ["Re: @bot No trip?"])
         XCTAssertEqual(try storedTexts(), ["Re: @bot No trip?"])
@@ -161,7 +169,7 @@ final class InboxDeletionTests: XCTestCase {
         let host = try ScreenHost()
         defer { host.close() }
 
-        try await host.show(InboxView().environment(inbox).environment(store).environment(tripState()))
+        try await show(InboxView(), in: host, asking: tripState())
         await host.settle(10) { texts.count == 1 }
         XCTAssertEqual(server.asked, [kyoto.id])
         XCTAssertEqual(texts, ["Re: @bot No trip?"])
@@ -172,6 +180,34 @@ final class InboxDeletionTests: XCTestCase {
         XCTAssertEqual(server.asked, [kyoto.id, osaka])
         XCTAssertEqual(texts, ["Re: @bot No trip?"])
         XCTAssertEqual(try storedTexts(), ["Re: @bot No trip?"])
+    }
+
+    /// The Inbox's question can stay without an answer, or come before the
+    /// deletion. The Outbox asks for itself when it opens after that.
+    func testTheOutboxAsksAboutATripThatTheInboxHasAskedAbout() async throws {
+        let kyoto = trips.startTrip(named: "Kyoto")
+        let osaka = trips.startTrip(named: "Osaka")
+        trips.endTrip()
+        try receive([kyoto, osaka].map { reply(to: fixture.attempted(.note, text: "@bot \($0.name)?", in: $0)) })
+        let unsent = [kyoto, osaka].map { store.create(type: .note, text: "Unsent", trip: .fixed($0.id)) }
+        let service = tripState()
+        let host = try ScreenHost()
+        defer { host.close() }
+
+        // No answer about Kyoto, and Osaka is not deleted yet.
+        server.answers[osaka.id] = .success(.unknown)
+        try await show(InboxView(), in: host, asking: service)
+        await host.settle(10) { server.asked.count == 2 }
+        XCTAssertEqual(Set(server.asked), [kyoto.id, osaka.id])
+        XCTAssertEqual(texts.count, 2)
+
+        server.answers = [kyoto.id: .success(.deleted), osaka.id: .success(.deleted)]
+        try await show(OutboxView(), in: host, asking: service)
+        await host.settle(10) { texts.isEmpty }
+        XCTAssertEqual(trips.deletedTripIDs, [kyoto.id, osaka.id])
+        XCTAssertEqual(texts, [])
+        await producer.flushPending()
+        XCTAssertEqual(unsent.map(\.status), [.pending, .pending], "no event of a deleted trip is sent")
     }
 
     // MARK: The question is deleted

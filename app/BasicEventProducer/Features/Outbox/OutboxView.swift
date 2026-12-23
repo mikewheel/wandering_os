@@ -118,8 +118,8 @@ struct OutboxView: View {
         // pushes within the stack, so opening a session detail keeps the
         // expansion and only a fresh visit starts collapsed (PRD §4.1).
         .onAppear { expandedSent = openSections }
-        // Once per launch for each trip, so a trip deleted on another device is marked.
-        .task { await tripState.checkPastTrips(Set(events.compactMap(\.tripId))) }
+        // So that a trip deleted on another device is marked.
+        .task { await tripState.checkPastTrips(Set(events.compactMap(\.tripId)), for: .outbox) }
     }
 
     private var captures: [Event] { OutboxContents.captures(in: events, deletedTrips: trips.deletedTripIDs) }

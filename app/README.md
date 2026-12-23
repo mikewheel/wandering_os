@@ -271,7 +271,7 @@ owner released or deleted a trip on the website.
 | Trip | Asked |
 | --- | --- |
 | The active trip | When the app comes to the foreground, when a launch starts tracking again, when the network returns during tracking, when the Blog tab opens, and on the Blog tab's pull to refresh |
-| Each other trip that an event in the Outbox or a reply in the Inbox names | When that tab opens, once per launch |
+| Each other trip that an event in the Outbox or a reply in the Inbox names | When that tab opens, until the tab has had one answer about the trip since launch |
 
 | Answer | On the phone |
 | --- | --- |
@@ -358,7 +358,7 @@ Settings → Media quality decides what a photo or video becomes before it is st
 | `POST <produce URL>`, multipart part `events` (JSON array), no file parts | During tracking, and when unsent events go out | Deliver up to 20 location fixes, edits or deletions |
 | `GET <consume URL>?cursor=<id>&limit=50` | On foreground, when the Inbox opens, 2 s after a successful send, every 120 s during a trip | Fetch bot replies |
 | `GET`, `PUT …/v1/privacy-zones` | At launch, on foreground, when the network returns, and after each zone edit | Sync privacy zones |
-| `GET …/v1/trips/<tripId>` | On foreground, when a launch starts tracking again, when the network returns during tracking, when the Blog tab opens or refreshes, and once per launch for each other trip in the Outbox or the Inbox | Learn whether the owner released or deleted the trip on the website |
+| `GET …/v1/trips/<tripId>` | On foreground, when a launch starts tracking again, when the network returns during tracking, when the Blog tab opens or refreshes, and when the Outbox or the Inbox opens, for each other trip it has no answer about yet | Learn whether the owner released or deleted the trip on the website |
 | `GET`, `POST …/v1/live` | When Settings opens, and when the switch changes | Read, start or stop the [Flink job](../flink/README.md) |
 | `GET <blog URL>/?trip=trips/<tripId>` | Blog tab | Show the active trip, or the site home page when no trip is active or the server holds the trip's page |
 

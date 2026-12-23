@@ -52,8 +52,8 @@ struct InboxView: View {
         // pushes within the stack, so drilling into a reply keeps the
         // expansion and only a fresh visit starts collapsed (PRD §4.5).
         .onAppear { earlierExpanded = false }
-        // Once per launch for each trip, so the replies about a trip deleted on another device leave.
-        .task(id: replyTrips) { await tripState.checkPastTrips(replyTrips) }
+        // So that the replies about a trip deleted on another device leave.
+        .task(id: replyTrips) { await tripState.checkPastTrips(replyTrips, for: .inbox) }
     }
 
     private var replyTrips: Set<UUID> { Set(inbox.items.compactMap(\.tripId)) }

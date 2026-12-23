@@ -20,6 +20,9 @@ import Observation
 @MainActor
 @Observable
 final class TripStateService {
+    /// The screens that ask about past trips when they open.
+    enum Screen { case outbox, inbox }
+
     /// Names of active trips deleted on another device that the owner has not
     /// been told about yet, oldest first. Kept across launches.
     private(set) var unannouncedDeletions: [String]
@@ -32,8 +35,9 @@ final class TripStateService {
     @ObservationIgnored private let now: () -> Date
     /// The check of the active trip under way, which a second caller waits for.
     @ObservationIgnored private var activeCheck: Task<Void, Never>?
-    /// Past trips asked about since launch.
-    @ObservationIgnored private var askedPastTrips: Set<UUID> = []
+    /// Past trips that each screen has an answer about since launch, or waits
+    /// for one.
+    @ObservationIgnored private var askedPastTrips: [Screen: Set<UUID>] = [:]
 
     init(trips: TripManager, client: any TripStateFetching, tracking: any TripTracking,
          producer: EventProducer, defaults: UserDefaults = .standard, now: @escaping () -> Date = Date.init) {
@@ -66,20 +70,23 @@ final class TripStateService {
         await checkActiveTrip()
     }
 
-    /// Asks once per launch about each of these trips, except the active
-    /// trip and trips already known to be deleted, and marks the ones the
-    /// server reports deleted. The Outbox calls it with the trips its events
-    /// name, and the Inbox with those of its replies.
-    func checkPastTrips(_ tripIds: Set<UUID>) async {
-        let unasked = tripIds.subtracting(askedPastTrips)
+    /// Asks about each of these trips, except the active trip and trips
+    /// already known to be deleted, and marks the ones the server reports
+    /// deleted. The Outbox calls it with the trips its events name, and the
+    /// Inbox with those of its replies. A screen asks about a trip until it has
+    /// had one answer since launch. The other screen's answer does not count,
+    /// because the trip can have been deleted since.
+    func checkPastTrips(_ tripIds: Set<UUID>, for screen: Screen) async {
+        let unasked = tripIds.subtracting(askedPastTrips[screen, default: []])
             .filter { $0 != trips.activeTrip?.id && !trips.isDeleted($0) }
             .sorted { $0.uuidString < $1.uuidString }
         guard !unasked.isEmpty else { return }
-        askedPastTrips.formUnion(unasked)
+        askedPastTrips[screen, default: []].formUnion(unasked)
         // A task of its own, so that leaving the screen does not cancel the requests.
         await Task {
             for tripId in unasked {
-                if case .deleted? = try? await client.state(of: tripId) { tripDeleted(tripId) }
+                let isAnswered = await check(tripId)
+                if !isAnswered { askedPastTrips[screen]?.remove(tripId) }
             }
         }.value
     }
@@ -91,8 +98,10 @@ final class TripStateService {
         defaults.set(unannouncedDeletions, forKey: Key.unannounced)
     }
 
-    private func check(_ tripId: UUID) async {
-        guard let state = try? await client.state(of: tripId) else { return }
+    /// Returns whether the server answered.
+    @discardableResult
+    private func check(_ tripId: UUID) async -> Bool {
+        guard let state = try? await client.state(of: tripId) else { return false }
         switch state {
         case .found(let trip):
             if let releasedAt = trip.holdReleasedAt { trips.releaseHold(of: tripId, at: releasedAt) }
@@ -101,6 +110,7 @@ final class TripStateService {
         case .unknown:
             break
         }
+        return true
     }
 
     /// Marks the trip deleted and stops sending its events. If it is still
