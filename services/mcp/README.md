@@ -137,7 +137,7 @@ Of the events captured outside a trip, `public` and `friend` get those the homep
 |---|---|
 | `get_event` | A stray's type, time, place and the first 200 characters of its text, with a link when its file is an image. Any other event outside the trips, such as a location point, answers as an unknown id |
 | `where_at` | Ranks the strays among the events of the visible trips, each with its type, time, place and the same excerpt. The nearest position comes from a visible trip |
-| `graph://stats` | Of the events outside the trips, counts the strays |
+| `graph://stats` | Of the events outside the trips, counts the strays, under `Event` and the label of their type. With `Geo` among them, the count would tell how many places a privacy zone hides |
 
 ### Deleted events
 

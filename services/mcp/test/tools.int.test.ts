@@ -972,7 +972,7 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('MCP tools against a se
       { type: 'note', text: 'at home', meta: INSIDE },
       { type: 'photo', meta: { ...place, s3Key: 'assets/outside/pier.jpg', mime: 'image/jpeg' } },
       { type: 'audio', meta: { s3Key: 'assets/outside/voice.m4a', mime: 'audio/mp4', transcript: 'a voice' } },
-      { type: 'video', text: 'ferry', meta: { ...place, importedAt: outsideAt(0) } },
+      { type: 'video', text: 'ferry', meta: { ...place, importedAt: outsideAt(0), chapter: true } },
       { type: 'workout', text: 'a swim', meta: { ...place, activityType: 'swimming' } },
       { type: 'note', text: 'wos smoke test', meta: { smoke: true } },
       { type: 'bot_reply', text: 'So it seems.', meta: { replyTo: eid(9254) } },
@@ -1058,16 +1058,17 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('MCP tools against a se
       expect(nearestFix?.eventId).toBe(outsideIds[0])
     })
 
-    it('graph://stats counts the strays alone for a friend, and every event for the owner', async () => {
+    it('graph://stats counts the strays alone for a friend, each by its type, and every event for the owner', async () => {
+      // With Geo among them, the counts would tell that a zone hides the place of one stray.
       const { client: friend, close } = await connectAs('friend', showsTrip)
       try {
         const before = { friend: await countsOf(friend), owner: await countsOf(ownerClient) }
         await removeOutside()
         expect(beyond(before.friend, await countsOf(friend))).toEqual({
-          Event: 8, Note: 2, Reply: 2, Photo: 1, Audio: 1, Video: 1, Workout: 1, Geo: 5, Imported: 1, REPLIES_TO: 1,
+          Event: 8, Note: 2, Reply: 2, Photo: 1, Audio: 1, Video: 1, Workout: 1, REPLIES_TO: 1,
         })
         expect(beyond(before.owner, await countsOf(ownerClient))).toMatchObject({
-          Event: 16, Note: 3, Reply: 3, Location: 2, Llm: 1, Stay: 1, Synthetic: 2, REPLIES_TO: 3,
+          Event: 16, Note: 3, Reply: 3, Location: 2, Llm: 1, Stay: 1, Synthetic: 2, Geo: 9, Imported: 1, REPLIES_TO: 3,
         })
       } finally {
         await close()

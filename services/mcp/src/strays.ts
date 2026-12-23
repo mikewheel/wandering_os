@@ -17,10 +17,18 @@ export const isStrayCypher = (node: string): string =>
   `(${node}.type IN $strayTypes AND NOT ${node}:Synthetic)`
 
 /**
- * What the homepage shows of a stray, besides its file. Its labels stay out
- * with the rest of the node, because `Geo` on an event without coordinates
- * tells that a privacy zone removed them.
+ * The labels that tell more of a stray than its type. The homepage shows none
+ * of them, so `get_event` leaves them out and `graph://stats` does not count
+ * them: a `Geo` for a stray without coordinates would tell that a privacy
+ * zone removed them.
  */
+const UNSHOWN_LABELS = ['Geo', 'Imported', 'Derived']
+
+/** Cypher: whether the label in `label` tells no more of a stray than its type. */
+export const isStrayLabelCypher = (label: string): string =>
+  `NOT ${label} IN ${JSON.stringify(UNSHOWN_LABELS)}`
+
+/** What the homepage shows of a stray, besides its file. */
 export const strayView = ({ eventId, type, createdAt, text, lat, lon }: Row): Row => ({
   eventId,
   type,

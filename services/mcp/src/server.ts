@@ -27,7 +27,7 @@ import type { Presigner } from './presign.js'
 import type { ZoneSource } from './zones.js'
 import type { HiddenTripSource } from './hiddenTrips.js'
 import { isFix, type DeletedEventSource, type DeletedNode } from './deletedEvents.js'
-import { isStray, isStrayCypher, strayView } from './strays.js'
+import { isStray, isStrayCypher, isStrayLabelCypher, strayView } from './strays.js'
 
 /**
  * Access tiers. `public` (anonymous, behind the WOS_MCP_PUBLIC flag) and
@@ -723,10 +723,10 @@ export function createWosMcpServer(deps: WosMcpDeps): McpServer {
         // Friends and anonymous callers get the counts of the graph without
         // the trips withheld from them, each with the nodes it includes or
         // covers, without the events outside every trip that are no strays,
-        // and without the edges that touch any of these. Each count is one
-        // query that looks up the trip of every node it counts; totals less a
-        // second read of the withheld share would count a withheld node
-        // deleted between the two reads.
+        // and without the edges that touch any of these. A stray counts by
+        // its type alone. Each count is one query that looks up the trip of
+        // every node it counts; totals less a second read of the withheld
+        // share would count a withheld node deleted between the two reads.
         const params = await shownParams()
         // A node's trip is the node itself when the node is a Trip, else the
         // Trip that includes or covers it.
@@ -737,6 +737,7 @@ export function createWosMcpServer(deps: WosMcpDeps): McpServer {
              WITH n, CASE WHEN n:Trip THEN n.tripId ELSE t.tripId END AS trip
              WHERE ${nodeShown('n', 'trip')}
              UNWIND labels(n) AS label
+             WITH trip, label WHERE trip IS NOT NULL OR ${isStrayLabelCypher('label')}
              WITH label, count(*) AS count
              RETURN label, count ORDER BY label`,
             params,
