@@ -713,11 +713,9 @@ describe('AtlasView owner mode: strays', () => {
     describe('when a poll takes a stray off the page while its request runs', () => {
       const heading = () => within(strayList()).getByRole('heading', { name: 'Stray captures' })
       const send = { delete: () => deleteStray('n1', 'Delete note'), edit: () => editNote('Gulls on every post.') }
+      const line = { delete: /^Deleted: “Oakland ferry dock at dusk/, edit: /^Saved: “Oakland ferry dock at dusk/ }
 
-      it.each([
-        ['delete', /^Deleted: “Oakland ferry dock at dusk/],
-        ['edit', /^Saved: “Oakland ferry dock at dusk/],
-      ] as const)('leaves the page where it is once a closed %s goes through', async (kind, line) => {
+      it.each(['delete', 'edit'] as const)('leaves the page where it is once a closed %s goes through', async (kind) => {
         render(<AtlasView config={OWNER_CONFIG} />)
         await advance(0)
         const answer = holdAnswer()
@@ -731,7 +729,7 @@ describe('AtlasView owner mode: strays', () => {
         expect(document.activeElement).toBe(heading())
 
         await answer(202)
-        expect(strayStatus()).toMatch(line)
+        expect(strayStatus()).toMatch(line[kind])
         expect(document.activeElement).toBe(heading())
         expect(focus.mock.calls).toEqual([[{ preventScroll: true }]])
       })
@@ -767,6 +765,7 @@ describe('AtlasView owner mode: strays', () => {
           expect(document.querySelector('[aria-modal="true"]')).toBeNull()
           expect(document.activeElement).toBe(heading())
           expect(focus.mock.calls).toEqual([[{ preventScroll: false }]])
+          expect(strayStatus()).toMatch(line[kind])
         },
       )
     })

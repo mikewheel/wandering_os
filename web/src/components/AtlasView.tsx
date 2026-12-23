@@ -570,6 +570,8 @@ export function AtlasView({ config }: { config: ViewerConfig }) {
   const mapCellRef = useRef<HTMLElement>(null)
   const tripHeadingRef = useRef<HTMLHeadingElement>(null)
   const strayHeadingRef = useRef<HTMLHeadingElement>(null)
+  // The strays on the page now, for a request that ends after its stray has left.
+  const straysRef = useRef<readonly AtlasStrayEntry[]>([])
   /** Called before an update that can take the control with the focus off the page. The map has the markers and the popup of the strays. */
   const keepFocus = () => {
     const holds = (part: Element | null | undefined) => focusHolder(part) === 'part'
@@ -661,17 +663,19 @@ export function AtlasView({ config }: { config: ViewerConfig }) {
 
   const { source } = loaded
   const atlas = shownAtlas ?? loaded.atlas
+  straysRef.current = atlas.strays
   const assetBase = atlasAssetBase(source, import.meta.env.BASE_URL)
   const colorOf = (tripId: string) =>
     tripStrokeColor(atlas.trips.findIndex((t) => t.id === tripId))
   const owner = ownerToken && config.apiBase ? { token: ownerToken, apiBase: config.apiBase } : null
-  // The row says that an edit is saved. The line under the heading speaks for a delete, whose row
-  // leaves, and for an edit whose dialog was closed, as it said that the edit was being saved.
+  // The row says that an edit is saved. The line under the heading speaks for a change whose row has
+  // left, and for an edit whose dialog was closed, as it said that the edit was being saved.
   const onStrayAccepted = (stray: AtlasStrayEntry, change: OwnerChange, onScreen: boolean) => {
     keepFocus()
     commitStrayChanges(recordStrayChange(strayChangesRef.current, change))
     if (change.kind !== 'delete') {
-      setStrayOutcome(onScreen ? '' : straySavedStatus(stray))
+      const listed = straysRef.current.some((s) => s.eventId === stray.eventId)
+      setStrayOutcome(onScreen && listed ? '' : straySavedStatus(stray))
       return
     }
     setStrayOutcome(strayDeletedStatus(stray))
