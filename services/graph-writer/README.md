@@ -143,7 +143,7 @@ The API has an edit or delete in the ledger before it answers, and every publish
 
 | While the graph is unreachable | Result |
 |---|---|
-| Each delivery of the batch | Fails on its first graph write. The driver repeats a write for 30 to 70 seconds, and a new Lambda container spends as long on each of three [uniqueness rules](#idempotency) before it. The handler then forwards the batch's `event_edit` and `event_delete` records, logs `revision forwarded` for each, and the batch is retried |
+| Each delivery of the batch | Fails on its first graph write. The driver repeats a write for 30 to 70 seconds, and a new Lambda container spends as long on a [uniqueness rule](#idempotency) before it. The handler then forwards the batch's `event_edit` and `event_delete` records, logs `revision forwarded` for each, and the batch is retried |
 | Each repeated forward | The live-publisher rebuilds the page from the archive and the ledger, which gives the same page, and CloudFront answers its invalidation for a deleted event with the one it made for the same reference ([live-publisher](../live-publisher/README.md#duplicates-and-cost)) |
 | The graph answers before the retries end | The batch is written and forwarded as a whole, the edits and deletes once more. That rebuild has what the writer recorded on the way, such as the capture time of a deleted event that the API could not store |
 | The retries end | The batch goes to the dead-letter queue. The pages keep the changes, because every later publish reads the ledger too, and MCP withholds what was deleted. A replay that covers the batch ([GETTING_STARTED.md](../../docs/GETTING_STARTED.md) §18.5) brings the changes into the graph, where MCP finds the edits |
@@ -223,7 +223,7 @@ On AuraDB, [src/schema.ts](src/schema.ts) creates a uniqueness rule for events, 
 | Error | Meaning |
 |---|---|
 | A constraint violation | The graph already holds duplicates: clear it and replay |
-| An error that says the driver could not reach the server | The graph could not be reached, as while AuraDB is paused. Rules created earlier stay in place, and the next Lambda container tries again |
+| An error that says the driver could not reach the server | The graph could not be reached, as while AuraDB is paused. The other rules are not tried, because an attempt lasts half a minute or more. Rules created earlier stay in place, and the next Lambda container tries again |
 
 Setting `graphedAt` requires the row to exist. If the row has been deleted, the stamp is dropped and logged.
 
