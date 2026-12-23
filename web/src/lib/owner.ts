@@ -259,7 +259,11 @@ export class OwnerRequestError extends Error {
 /** What a page shows of a failure. */
 export const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err))
 
-/** Whether the API can have carried out a request that failed: its answer was lost, or the server failed on the way. */
+/**
+ * Whether the API can have carried out a request that failed: its answer was
+ * lost, or the server failed on the way. A request that was never sent, as on a
+ * page without an API address, counts too.
+ */
 export const canHaveGoneThrough = (err: unknown): boolean => !(err instanceof OwnerRequestError) || err.status >= 500
 
 /** Whether the API refused a request because its trip was deleted. */
