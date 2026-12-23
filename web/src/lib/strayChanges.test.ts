@@ -1,3 +1,4 @@
+import { STRAY_TEXT_MAX as SHARED_STRAY_TEXT_MAX } from '@wos/shared'
 import { describe, expect, it } from 'vitest'
 import type { AtlasStrayEntry } from './atlas'
 import { OVERLAY_TTL_MS, type OwnerChange } from './ownerChanges'
@@ -48,8 +49,11 @@ const INSERT: OwnerChange = {
 }
 
 describe('strayExcerpt', () => {
+  it('keeps as much of a text as the publisher does', () => {
+    expect(STRAY_TEXT_MAX).toBe(SHARED_STRAY_TEXT_MAX)
+  })
+
   it('keeps the atlas excerpt of the text, and reads an empty text as none', () => {
-    expect(STRAY_TEXT_MAX).toBe(200)
     expect(strayExcerpt('Short')).toBe('Short')
     expect(strayExcerpt(LONG)).toBe(LONG.slice(0, 200))
     expect(strayExcerpt('')).toBeNull()

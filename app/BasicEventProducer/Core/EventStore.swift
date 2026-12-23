@@ -8,16 +8,21 @@ import SwiftData
 @MainActor
 @Observable
 final class EventStore {
-    /// The trip recorded on a new event.
+    /// The trip recorded on a new event. `create` has no default for it: a late
+    /// capture saved without its deleted trip would go out.
     enum TripStamp {
+        /// The trip under way, for tracked fixes and trip markers.
         case active
+        /// The trip of a capture whose screen opened during the given trip
+        /// (`TripManager.tripForCapture`).
+        case capture(openedDuring: UUID?)
         /// A given trip, or none.
         case fixed(UUID?)
     }
 
     let context: ModelContext
     @ObservationIgnored private let settings: AppSettings
-    @ObservationIgnored private let trips: TripManager
+    @ObservationIgnored let trips: TripManager
     /// Called with the id of each event removed from the phone, before its
     /// file goes. The app stops the event's upload here.
     @ObservationIgnored var onRemove: ((UUID) -> Void)?
@@ -26,6 +31,7 @@ final class EventStore {
         self.context = context
         self.settings = settings
         self.trips = trips
+        refreshWaitingDeletions()
     }
 
     /// Create an event from in-memory bytes (or no blob at all).
@@ -36,7 +42,7 @@ final class EventStore {
                 metadata: [String: JSONValue]? = nil,
                 streamSessionId: UUID? = nil,
                 tzOffsetMin: Int? = nil,
-                trip: TripStamp = .active,
+                trip: TripStamp,
                 blob: (data: Data, mimeType: String, fileExtension: String)? = nil) -> Event {
         var blobFilename: String?
         var blobMIME: String?
@@ -62,7 +68,7 @@ final class EventStore {
                 text: String? = nil,
                 metadata: [String: JSONValue]? = nil,
                 tzOffsetMin: Int? = nil,
-                trip: TripStamp = .active) -> Event {
+                trip: TripStamp) -> Event {
         var blobFilename: String?
         var blobBytes: Int?
         if let adopted = try? BlobStore.shared.adopt(fileAt: fileURL) {
@@ -76,15 +82,17 @@ final class EventStore {
         return event
     }
 
-    private func insert(type: EventType, createdAt: Date, text: String?,
-                        metadata: [String: JSONValue]?, streamSessionId: UUID? = nil,
-                        tzOffsetMin: Int? = nil, trip: TripStamp = .active,
-                        blobFilename: String? = nil, blobMIME: String? = nil, blobBytes: Int? = nil) -> Event {
+    /// Adds an event without saving it.
+    func insert(type: EventType, createdAt: Date, text: String?,
+                metadata: [String: JSONValue]?, streamSessionId: UUID? = nil,
+                tzOffsetMin: Int? = nil, trip: TripStamp,
+                blobFilename: String? = nil, blobMIME: String? = nil, blobBytes: Int? = nil) -> Event {
         var meta = metadata ?? [:]
         // An edit or deletion is not a capture, so the phone's state says nothing about it.
-        if settings.attachDeviceContext, !type.isRevision { meta["device"] = .object(DeviceContext.snapshot()) }
+        if settings.attachDeviceContext, !type.isChange { meta["device"] = .object(DeviceContext.snapshot()) }
         let tripId: UUID? = switch trip {
         case .active: trips.activeTrip?.id
+        case .capture(let opened): trips.tripForCapture(openedDuring: opened)
         case .fixed(let id): id
         }
         let event = Event(type: type, createdAt: createdAt, text: text,
@@ -93,6 +101,7 @@ final class EventStore {
                           streamSessionId: streamSessionId,
                           tzOffsetMin: tzOffsetMin ?? EnvelopeBuilder.tzOffsetMinutes(at: createdAt),
                           blobFilename: blobFilename, blobMIMEType: blobMIME, blobByteCount: blobBytes)
+        event.savedAfterTripDeletion = !type.isChange && trips.isDeleted(tripId)
         context.insert(event)
         return event
     }
@@ -132,12 +141,18 @@ final class EventStore {
     }
 
     /// Remove the copy on this phone.
-    func delete(_ event: Event) {
-        remove(event)
+    func delete(_ event: Event) { delete([event]) }
+
+    /// Remove the copies on this phone. The deletion of a trip stays once the
+    /// server may have it, and discarding one before that brings the trip back.
+    func delete(_ events: [Event]) {
+        for event in events where event.isStored && event.canBeRemoved { remove(event) }
         save()
+        refreshWaitingDeletions()
     }
 
-    private func remove(_ event: Event) {
+    /// Removes the event and its file without saving.
+    func remove(_ event: Event) {
         onRemove?(event.id)
         if let filename = event.blobFilename { BlobStore.shared.delete(filename) }
         context.delete(event)
@@ -145,16 +160,12 @@ final class EventStore {
 
     // MARK: Edits and deletions after capture
 
-    /// Whether the event's trip was deleted on another device. Such events
-    /// stay on this phone and are not sent.
-    func belongsToDeletedTrip(_ event: Event) -> Bool {
-        trips.isDeleted(event.tripId)
-    }
-
     /// Whether a change to the event goes to the server as well: the server
-    /// may have the event, and its trip still exists there.
+    /// may have the event, and its trip still exists there. A change made while
+    /// the trip's deletion waits is queued and stays here with the trip, so
+    /// that it can go out if the trip comes back.
     private func serverMayHave(_ event: Event) -> Bool {
-        event.mayHaveReachedServer && !belongsToDeletedTrip(event)
+        event.mayHaveReachedServer && !(event.tripId.map(trips.confirmedDeletions.contains) ?? false)
     }
 
     /// Change an event's text, and the trip's name when the event is its
@@ -171,11 +182,11 @@ final class EventStore {
     /// Change an event's text, time or place, and the trip's name when the
     /// event is its `trip_start`. An event the server may have gets one
     /// `event_edit` with the changed fields; one never sent changes on the
-    /// phone only and goes out with its new values, and one of a trip deleted
-    /// on another device changes on the phone only. Returns the queued edit,
-    /// or nil when nothing was queued. Empty changes, a field the type does
-    /// not allow, an empty trip name, a time outside the trip and a place
-    /// where `zones` would drop a capture's coordinates change nothing
+    /// phone only and goes out with its new values, and one of a trip the
+    /// server deleted changes on the phone only. Returns the queued edit, or
+    /// nil when nothing was queued. Empty changes, a field the type does not
+    /// allow, an empty trip name, a time outside the trip and a place where
+    /// `zones` would drop a capture's coordinates change nothing
     /// (`EventChanges.isAllowed`).
     @discardableResult
     func revise(_ event: Event, _ changes: EventChanges, zones: ZoneFilter) -> Event? {
@@ -201,7 +212,7 @@ final class EventStore {
     @discardableResult
     func deleteEverywhere(_ events: [Event]) -> [Event] {
         var queued: [Event] = []
-        for event in events where event.type.canDelete {
+        for event in events where event.isStored && event.type.canDelete {
             if serverMayHave(event) { queued.append(queueRevision(.eventDelete, of: event, text: nil)) }
             remove(event)
         }
@@ -220,14 +231,15 @@ final class EventStore {
         return revision
     }
 
-    /// Forget edits and deletions the server has accepted. Runs at launch,
-    /// before any view can hold one.
+    /// Forget edits and deletions the server has accepted, deletions of trips
+    /// included. Runs at launch, before any view can hold one.
     func removeDeliveredRevisions() {
         let sent = EventStatus.sent.rawValue
         let edit = EventType.eventEdit.rawValue
         let delete = EventType.eventDelete.rawValue
+        let tripDelete = EventType.tripDelete.rawValue
         let delivered = FetchDescriptor<Event>(predicate: #Predicate {
-            $0.statusRaw == sent && ($0.typeRaw == edit || $0.typeRaw == delete)
+            $0.statusRaw == sent && ($0.typeRaw == edit || $0.typeRaw == delete || $0.typeRaw == tripDelete)
         })
         for event in (try? context.fetch(delivered)) ?? [] { remove(event) }
         save()

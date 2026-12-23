@@ -36,12 +36,17 @@ final class Event {
     var sentAt: Date?
     /// Consecutive failed delivery attempts — drives exponential backoff (§4.4).
     var attemptCount: Int = 0
-    /// The server refused the event for good, so only a tap sends it again.
+    /// The server refused the event for good. Only a tap sends it again, and a
+    /// refused deletion of a trip is not sent again at all.
     var isRejected: Bool = false
 
-    /// For an edit or deletion, the event it changes, as the Outbox names it.
-    /// Stays on the phone.
+    /// For an edit or deletion, the event it changes, as the Outbox names it,
+    /// and for the deletion of a trip, the trip's name. Stays on the phone.
     var revisionSummary: String?
+    /// The event was saved when its trip was already marked deleted, such as
+    /// a photo from the library, so the owner's confirmation did not count it.
+    /// The event stays on the phone when the server accepts that deletion.
+    var savedAfterTripDeletion: Bool = false
 
     init(type: EventType,
          createdAt: Date = Date(),

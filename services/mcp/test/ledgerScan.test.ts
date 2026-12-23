@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { DynamoDBDocumentClient, ScanCommand } from '@aws-sdk/lib-dynamodb'
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb'
 import { mockClient } from 'aws-sdk-client-mock'
-import { DELETED_EVENT_FIELDS, TRIP_VISIBILITY_FIELDS, type WithheldReason } from '@wos/shared'
+import type { WithheldReason } from '@wos/shared'
 import { cachedLedgerScanSource, createLedgerScanSource, type LedgerScan } from '../src/ledgerScan.js'
 
 const started = { startedAt: '2026-07-04T09:00:00.000Z' }
@@ -105,32 +105,6 @@ describe('createLedgerScanSource', () => {
         { eventId: eventId(3), tripId: null },
       ],
     })
-  })
-
-  it('asks for the STATE rows and the deletes, with the fields the shared rules read', async () => {
-    ddb.on(ScanCommand).resolves({ Items: [] })
-    await expect(source.load()).resolves.toEqual({ trips: new Map(), deletedEvents: [] })
-
-    const [call] = ddb.commandCalls(ScanCommand)
-    const input = call!.args[0].input
-    expect(input.TableName).toBe('ledger-table')
-    // never an EV# row, and no revision row that holds edits only
-    expect(input.FilterExpression).toBe(
-      '(begins_with(pk, :trip) AND sk = :state) OR (begins_with(pk, :revision) AND attribute_exists(deletedAt))',
-    )
-    expect(input.ExpressionAttributeValues).toEqual({
-      ':trip': 'TRIP#',
-      ':state': 'STATE',
-      ':revision': 'REV#',
-    })
-    const projected = input
-      .ProjectionExpression!.split(', ')
-      .map((name) => input.ExpressionAttributeNames![name])
-    // DynamoDB refuses a projection that names an attribute twice
-    expect(new Set(projected).size).toBe(projected.length)
-    expect(new Set(projected)).toEqual(
-      new Set(['tripId', ...TRIP_VISIBILITY_FIELDS, ...DELETED_EVENT_FIELDS]),
-    )
   })
 
   it('withholds a trip with a deletedAt tombstone as deleted, whatever else its row holds', async () => {

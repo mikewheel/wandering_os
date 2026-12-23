@@ -1,6 +1,17 @@
 import { execSync } from 'node:child_process'
 import { Neo4jContainer, type StartedNeo4jContainer } from '@testcontainers/neo4j'
-import { createGraphClient, createMemoryRevisionStore, newSeq, type Envelope, type GraphClient } from '@wos/shared'
+import {
+  createGraphClient,
+  createLogger,
+  createMemoryRevisionStore,
+  newSeq,
+  oneAtATime,
+  runTransactionWork,
+  type Envelope,
+  type GraphClient,
+  type RunFn,
+} from '@wos/shared'
+import { createGraphWriterHandler, type GraphWriterPorts } from '../src/handler.js'
 import { createMemoryWriterLedger } from '../src/ledger.js'
 import type { TripState, WriterPorts } from '../src/writer.js'
 
@@ -59,6 +70,131 @@ export async function startHarness(): Promise<Harness> {
       await container?.stop()
     },
   }
+}
+
+/** What a trigger hands the Lambda for one batch: the envelopes as consecutive records of one partition. */
+export const kafkaBatch = (envelopes: Envelope[], topic = 'wos.events.v1') => ({
+  records: {
+    [`${topic}-0`]: envelopes.map((envelope, offset) => ({
+      topic,
+      partition: 0,
+      offset,
+      timestamp: 0,
+      timestampType: 'CREATE_TIME',
+      key: Buffer.from(envelope.tripId ?? envelope.eventId).toString('base64'),
+      value: Buffer.from(JSON.stringify(envelope)).toString('base64'),
+      headers: [],
+    })),
+  },
+})
+
+/** Run the envelopes through the handler in batches of `size`; returns its `processed` lines and the ids it forwards. */
+export async function deliverInBatches(ports: GraphWriterPorts, envelopes: Envelope[], size: number) {
+  const processed: Record<string, unknown>[] = []
+  const forwarded: string[] = []
+  const handler = createGraphWriterHandler({
+    ports,
+    forward: async (records) => {
+      forwarded.push(...records.map((record) => (JSON.parse(record.value) as Envelope).eventId))
+    },
+    log: createLogger('graph-writer', (line) => {
+      const fields = JSON.parse(line) as Record<string, unknown>
+      if (fields.msg === 'processed') processed.push(fields)
+    }),
+  })
+  for (let from = 0; from < envelopes.length; from += size) {
+    await handler(kafkaBatch(envelopes.slice(from, from + size)))
+  }
+  return { processed, forwarded }
+}
+
+/**
+ * A graph a long way off that answers every query with no rows. It keeps the
+ * statements and counts the round trips: statements issued without waiting are
+ * answered together, and BEGIN and COMMIT take one each.
+ */
+export function distantGraph(): {
+  graph: GraphClient
+  roundTrips: () => number
+  statements: string[]
+} {
+  let roundTrips = 0
+  const statements: string[] = []
+  let unanswered: (() => void)[] = []
+  const answer = () => {
+    roundTrips += 1
+    const arrived = unanswered
+    unanswered = []
+    for (const resolve of arrived) resolve()
+  }
+  const run: RunFn = (cypher) =>
+    new Promise((resolve) => {
+      statements.push(cypher)
+      if (unanswered.length === 0) setImmediate(answer)
+      unanswered.push(() => resolve([]))
+    })
+  return {
+    graph: {
+      read: run,
+      transaction: async (work) => {
+        await run('BEGIN')
+        const result = await runTransactionWork(run, work)
+        await run('COMMIT')
+        return result
+      },
+      close: async () => {},
+    },
+    roundTrips: () => roundTrips,
+    statements,
+  }
+}
+
+/**
+ * The harness graph with every statement committed on its own, as Neptune does
+ * (shared/src/graph.ts). It fails once `limit` statements have run, which
+ * leaves the graph as a Lambda that dies at that point does.
+ */
+export function statementByStatement(
+  graph: GraphClient,
+  limit = Infinity,
+): { graph: GraphClient; statements: () => number } {
+  let count = 0
+  const send: RunFn = async (cypher, params) => {
+    const rows = await graph.transaction((run) => run(cypher, params))
+    count += 1
+    if (count >= limit) throw new Error('cut short')
+    return rows
+  }
+  return {
+    graph: {
+      read: graph.read,
+      transaction: (work) => runTransactionWork(oneAtATime(send), work),
+      close: () => graph.close(),
+    },
+    statements: () => count,
+  }
+}
+
+export interface TripGraph {
+  nodes: { id: string; labels: string[]; props: Record<string, unknown> }[]
+  edges: { from: string; type: string; to: string; props: Record<string, unknown> }[]
+}
+
+/** A trip's whole graph: its nodes with their labels and properties, and every edge out of them with its own. */
+export async function readGraph(graph: GraphClient, tripId: string): Promise<TripGraph> {
+  const nodesOfTrip = `MATCH (:Trip {tripId:$tripId})-[:INCLUDES|COVERS*0..1]->(n) WITH DISTINCT n`
+  const id = (node: string) => `coalesce(${node}.eventId, ${node}.key, ${node}.tripId)`
+  const nodes = (await graph.read(
+    `${nodesOfTrip} RETURN ${id('n')} AS id, labels(n) AS labels, properties(n) AS props ORDER BY id`,
+    { tripId },
+  )) as unknown as TripGraph['nodes']
+  const edges = (await graph.read(
+    `${nodesOfTrip} MATCH (n)-[r]->(m)
+     RETURN ${id('n')} AS from, type(r) AS type, ${id('m')} AS to, properties(r) AS props
+     ORDER BY from, type, to`,
+    { tripId },
+  )) as unknown as TripGraph['edges']
+  return { nodes: nodes.map((node) => ({ ...node, labels: [...node.labels].sort() })), edges }
 }
 
 /**

@@ -62,6 +62,7 @@ Kafka can deliver a message more than once, and EventBridge can do the same with
 |---|---|---|
 | archiver | [handler.test.ts](../services/archiver/test/handler.test.ts) | Overwrites the same S3 key |
 | graph-writer | [handler.test.ts](../services/graph-writer/test/handler.test.ts) | Changes nothing |
+| graph-writer, location fixes stored together | [runs.int.test.ts](../services/graph-writer/test/runs.int.test.ts) | Changes nothing, also for a fix that is twice in one batch and for a batch delivered again in other pieces |
 | graph-writer, a `trip_delete` | [handler.test.ts](../services/graph-writer/test/handler.test.ts) | Writes the same tombstone and forwards the `trip_delete` again, also while the graph is unreachable |
 | graph-writer, a reply to a deleted question | [replies.int.test.ts](../services/graph-writer/test/replies.int.test.ts) | Changes nothing |
 | live-publisher, Kafka batch | [duplicate.test.ts](../services/live-publisher/test/duplicate.test.ts) | Writes identical files |
@@ -80,10 +81,16 @@ The same suites check that an unparseable record throws, so Lambda retries it an
 
 ### Late events land in the right place
 
-- [splice.property.int.test.ts](../services/graph-writer/test/splice.property.int.test.ts) inserts events in random order and compares the result with sorted insertion. It also gives events random new times through edits, delivered in random order among the events or after all of them, and compares the result with the trip captured at those times. Each case is then replayed into the kept graph and compared again.
+- [splice.property.int.test.ts](../services/graph-writer/test/splice.property.int.test.ts) inserts events in random order and compares the result with sorted insertion. It also gives events random new times through edits, delivered in random order among the events or after all of them, and compares the result with the trip captured at those times. Each case is then replayed into the kept graph and compared again, and delivered in Kafka batches of several sizes.
+- [runs.int.test.ts](../services/graph-writer/test/runs.int.test.ts) delivers a trip in batches in which location fixes are stored together, in eight orders of arrival, among edits, deletes and stays, and with a crash after every step of a run. The whole graph and the ledger have to equal those of one event per batch.
+- [cut-short.int.test.ts](../services/graph-writer/test/cut-short.int.test.ts) commits every statement on its own, as Neptune does, stops a write after each of them, and expects the redelivery to repair the trip.
 - [revisions.int.test.ts](../services/graph-writer/test/revisions.int.test.ts) compares a trip with edits, moves and deletes, delivered before, after and among their targets, with the trip captured at the final text, times and places.
 - [replies.int.test.ts](../services/graph-writer/test/replies.int.test.ts) compares a trip whose question to `@bot` was deleted, with the reply arriving before or after the delete and among late uploads, with the trip in which the question was never asked.
 - [StayPointDetectorTest.java](../flink/src/test/java/dev/wanderingos/flink/StayPointDetectorTest.java) and [LiveStatsTest.java](../flink/src/test/java/dev/wanderingos/flink/LiveStatsTest.java) deliver location batches late and expect the same stays and statistics.
+
+### A distant graph keeps up with a drive
+
+The database can be on another continent, so a write takes as long as its round trips. [round-trips.test.ts](../services/graph-writer/test/round-trips.test.ts) counts them and fails when 25 location fixes in a batch, or one event at the end of its trip, take more than three. [graph.test.ts](../services/shared/test/graph.test.ts) checks that the statements of a transaction leave without waiting, run in the order they were issued, and commit only when all of them succeeded.
 
 ### Private data stays private
 
@@ -92,13 +99,14 @@ The same suites check that an unparseable record throws, so Lambda retries it an
 | [api/test/produce.test.ts](../services/api/test/produce.test.ts) | The produce log lines hold ids, counts and the request id, and no token, request body, coordinates, device metadata, IP address or user agent |
 | [mcp/test/scrub.test.ts](../services/mcp/test/scrub.test.ts) | Zones and device metadata are removed from query results, including coordinates returned under another name |
 | [mcp/test/cypher-guard.test.ts](../services/mcp/test/cypher-guard.test.ts) | Custom queries are read-only, with a row limit and a timeout |
-| [mcp/test/server-hidden.test.ts](../services/mcp/test/server-hidden.test.ts) | A hidden trip looks the same as one that does not exist |
+| [mcp/test/server-hidden.test.ts](../services/mcp/test/server-hidden.test.ts) | A hidden trip looks the same as one that does not exist. `query_graph` drops the rows of a deleted trip that leaves the graph during the call, and of an event that reaches a hidden trip just before the query |
 | [mcp/test/server-held.test.ts](../services/mcp/test/server-held.test.ts) | To friends and anonymous callers, a trip held until it ends, or one the ledger has no row for, looks the same as one that does not exist. The owner sees it |
 | [mcp/test/server-deleted.test.ts](../services/mcp/test/server-deleted.test.ts) | A deleted trip looks the same as one that does not exist to every tool on every tier, and to the owner's `query_graph` for stored values, while the graph still holds it and after |
 | [mcp/test/server-deleted-events.int.test.ts](../services/mcp/test/server-deleted-events.int.test.ts) | With a delete in the ledger only, every tool on every tier answers as it does once the graph-writer has applied the delete: without the event, the bot replies to it and the stays around it. An event of a type that cannot be deleted stays. The stay around an event whose time was edited goes once the ledger has its capture time, and one around an event whose only place came from an edit is left out until then |
 | [mcp/test/server-deleted-events.test.ts](../services/mcp/test/server-deleted-events.test.ts) | Every tool fails while the server cannot tell which events are deleted. `query_graph` drops the rows of a deleted event that leaves the graph during the call |
 | [mcp/test/server-roles.test.ts](../services/mcp/test/server-roles.test.ts) | Friends and anonymous callers get seven tools, and a call to `query_graph` reaches no graph. The owner gets eight |
 | [mcp/test/server-stats.test.ts](../services/mcp/test/server-stats.test.ts) | `graph://stats` for friends and anonymous callers leaves out the trips withheld from them |
+| [mcp/test/server-strays.test.ts](../services/mcp/test/server-strays.test.ts), [mcp/test/tools.int.test.ts](../services/mcp/test/tools.int.test.ts) | Of the events outside every trip, friends and anonymous callers get the ones in the homepage file the publisher writes, with the same text and place, and `graph://stats` counts those alone, by their type. The others look the same as events that do not exist. The owner sees all of them |
 | [mcp/test/server-fail-closed.test.ts](../services/mcp/test/server-fail-closed.test.ts) | A server for friends, anonymous callers or no role, built without the list of trips they may see, withholds every trip from every tool and from `graph://stats`, and logs a warning. The owner's server sees every trip that is not hidden |
 | [api/test/trips.test.ts](../services/api/test/trips.test.ts) | The owner trip list answers the owner token alone, and holds each trip's id, name, dates, status and withheld reason, nothing else of its ledger row. One event's text answers the owner token alone, with six fields |
 | [web/e2e/owner-trips.spec.ts](../web/e2e/owner-trips.spec.ts) | A visitor's homepage asks the API for nothing and lists no hidden or held trip |
@@ -128,6 +136,8 @@ The same suites check that an unparseable record throws, so Lambda retries it an
 | [live-publisher/test/trip-delete-graph-down.test.ts](../services/live-publisher/test/trip-delete-graph-down.test.ts), [graph-writer/test/handler.test.ts](../services/graph-writer/test/handler.test.ts) | With the graph unreachable, the graph-writer writes the tombstone and forwards the `trip_delete` before it touches the graph, on every retry of the batch, and the live-publisher takes the page down. The retries repeat one CloudFront invalidation request, which CloudFront answers with the first invalidation |
 | [tools/test/replay.test.ts](../tools/test/replay.test.ts), [tools/test/replay-deleted-trips.test.ts](../tools/test/replay-deleted-trips.test.ts) | A replay writes the tombstone of every archived `trip_delete`, also outside `--trip` and `--since`, before it sends anything, and leaves out the other events of deleted trips |
 | [TripStateTests.swift](../app/BasicEventProducerTests/TripStateTests.swift), [EventProducerTests.swift](../app/BasicEventProducerTests/EventProducerTests.swift) | A phone whose trip `GET /v1/trips/{tripId}` reports deleted stops recording it without sending `trip_end`, and sends none of the trip's events afterwards, its last fixes included. A failure, a `404` or no network leaves the trip as it was |
+| [TripDeletionTests.swift](../app/BasicEventProducerTests/TripDeletionTests.swift), [TripDeleteConfirmationTests.swift](../app/BasicEventProducerTests/TripDeleteConfirmationTests.swift), [TripDeletionScreenTests.swift](../app/BasicEventProducerTests/TripDeletionScreenTests.swift) | Once the owner confirms, the app queues one `trip_delete` for the trip the question names, only if that trip has ended, and sends it as the JSON the server's schema takes. The trip's events stay on the phone until the server accepts it, through failures and relaunches, and none of them is sent, a photo that iOS holds until the network returns included. A refusal, or a discard while the server cannot have it, brings the trip back. The question counts the events the server may not have |
+| [LateCaptureTests.swift](../app/BasicEventProducerTests/LateCaptureTests.swift), [LateCaptureScreenTests.swift](../app/BasicEventProducerTests/LateCaptureScreenTests.swift), [LibraryCapturePlanTests.swift](../app/BasicEventProducerTests/LibraryCapturePlanTests.swift) | A capture saved after the trip its screen opened during was deleted stays on the phone with that trip, from every capture screen. After a normal end, or with another trip under way, it goes out as usual |
 
 ### Large attachments reach the right event
 
@@ -157,7 +167,7 @@ The TypeScript suites sign links offline and mock S3, and the app's suite uses a
 | Suite | Covers |
 |---|---|
 | `services/api` | Every route: `produce`, `uploads`, `consume`, `zones`, `trips`, `live` |
-| `services/mcp` | Tools, prompts, roles, rate limiting, presigned links, hidden and held trips, deleted events, the ledger scan |
+| `services/mcp` | Tools, prompts, roles, rate limiting, presigned links, hidden and held trips, events outside trips, deleted events, the ledger scan |
 | `services/publisher` | Page schema, photos, homepage map, publishing from the S3 archive when the graph is down |
 | `services/live-publisher` | 45-second debounce, scheduled rebuilds of pending pages, a tick and a batch rebuilding one page, live statistics, hidden trips, trips held until they end |
 | `services/responder` | Triggers, context, interview mode, the daily cap, the sign-in to Anthropic and the check that runs before a reply slot is reserved. Anthropic is a stub of the SDK or a stand-in for `api.anthropic.com`, and STS and DynamoDB are mocked. |

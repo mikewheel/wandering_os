@@ -11,13 +11,14 @@
 | [schema.ts](src/schema.ts) | `envelopeSchema`, `uploadedAttachmentSchema`, `uploadRequestSchema`, `CANONICAL_TYPES`, `LEGACY_TYPE_MAP` |
 | [envelope.ts](src/envelope.ts) | `normalizeEnvelope`, `geoOf`, `isBotTrigger`, `isBotEvent`, `localDayOf`; `holdsPage`, `isHeld`, `withheldReason` and `TRIP_VISIBILITY_FIELDS` for trips held until they end, hidden or deleted |
 | [kafka.ts](src/kafka.ts) | `TOPICS`, the producer, `messageKeyFor`, `forwardRecords`, `decodeKafkaEvent`, `parseEnvelopeRecord` |
-| [graph.ts](src/graph.ts) | `createGraphClient` for AuraDB, Neo4j and Neptune |
+| [graph.ts](src/graph.ts) | `createGraphClient` for AuraDB, Neo4j and Neptune; `runTransactionWork` and `oneAtATime`, which keep [the statements of a transaction](#statements-of-a-transaction) in order, also for a stand-in graph in a test |
 | [tokens.ts](src/tokens.ts) | `mintToken`, `hashToken`, `verifyToken`, `bearerFrom` |
 | [zones.ts](src/zones.ts) | `zoneSchema`, `pointInZone`, `zoneVerdict` |
-| [revisions.ts](src/revisions.ts) | Edits and deletes: `revisionOf`, `reviseEnvelope`, `applyRevisions`, `createDdbRevisionStore`, `deletedEventOf` for a scan of the ledger, which types allow which change (`canEditText`, `canMove`, `canClearPlace`, `canDelete`), and the rule that deletes a bot reply with its question (`revisionFor`, `questionOf`, `withQuestionDelete`) |
+| [revisions.ts](src/revisions.ts) | Edits and deletes: `revisionOf`, `reviseEnvelope`, `applyRevisions`, `createDdbRevisionStore`, which types allow which change (`canEditText`, `canMove`, `canClearPlace`, `canDelete`), and the rule that deletes a bot reply with its question (`revisionFor`, `questionOf`, `withQuestionDelete`) |
 | [tripTombstones.ts](src/tripTombstones.ts) | Deleted trips: `createDdbTripTombstoneStore`, `createMemoryTripTombstoneStore`, `deletedTripIds` |
-| [tripStates.ts](src/tripStates.ts) | `readTripStates`, every trip's `STATE` row in the ledger, for the owner's trip list ([Reading every trip](#reading-every-trip)) |
+| [tripStates.ts](src/tripStates.ts) | Every trip's `STATE` row and every deleted event in the ledger, from one scan: `readTripsAndDeletes` and `readTripStates` ([Reading every trip](#reading-every-trip)) |
 | [stays.ts](src/stays.ts) | The window of a stay and the rule that removes one: `stayWindowOf`, `deletedFixTimes`, `holdsDeletedFix` |
+| [strays.ts](src/strays.ts) | What the public sees of single events, for the publisher and the MCP server: `PUBLISHED_EVENT_TYPES`, `isPublishedType`, and `strayExcerpt` for the text of an event outside every trip. The website has a copy of the excerpt's length in [strayChanges.ts](../../web/src/lib/strayChanges.ts), whose test compares it with this package |
 | [secrets.ts](src/secrets.ts) | `resolveSecretEnv` |
 | [ids.ts](src/ids.ts), [geo.ts](src/geo.ts), [logger.ts](src/logger.ts) | `uuidFromSha256`, `botReplyIdFor` (the id of the bot's reply to a question) and `newSeq`; `haversineMeters`; [`createLogger`](#logging), a JSON-lines logger, and `childLogger` |
 
@@ -115,7 +116,7 @@ The schema refuses an edit that changes none of the three.
 - Both may arrive before their target, and repeats are harmless.
 - A `bot_reply` counts as deleted once the question it answers, named in its `meta.replyTo`, has a delete, whether the reply arrived before the delete or after it. Edits of the question leave the reply as it is. Every consumer applies this rule through `revisionFor`, or through `questionOf` and `withQuestionDelete` when it reads the two revisions one at a time.
 - A place set by an edit counts as the event's own coordinates: the event joins the route, and every public surface applies the privacy zones to it. A new place drops the altitude and accuracy of the old one.
-- The merged result is one ledger row per target, `REV#<tripId>` / `<eventId>` (`REV#UNTRIPPED` outside a trip), where text, time and place each keep the stamp of the edit that set them and each is written with its own conditional update. The API writes it before the event goes to Kafka. The publishers and the graph-writer read it, so a delete or a new text takes effect even where the graph lags behind; a new time or place reaches the pages through the graph. The MCP server reads the deletes there with `deletedEventOf`, and gets every edit through the graph.
+- The merged result is one ledger row per target, `REV#<tripId>` / `<eventId>` (`REV#UNTRIPPED` outside a trip), where text, time and place each keep the stamp of the edit that set them and each is written with its own conditional update. The API writes it before the event goes to Kafka. The publishers and the graph-writer read it, so a delete or a new text takes effect even where the graph lags behind; a new time or place reaches the pages through the graph. The MCP server reads the deletes there with [`readTripsAndDeletes`](#reading-every-trip), and gets every edit through the graph.
 - Readers of the archive call `applyRevisions` on what they load.
 - Two clients keep a copy of the table's rules, to offer only the changes the API accepts: the app in [EventRevisions.swift](../../app/BasicEventProducer/Models/EventRevisions.swift), for editing and deleting, and the website's owner mode in [ownerRules.ts](../../web/src/lib/ownerRules.ts), for editing, moving and deleting, whose test compares it with this package. Change all three together.
 
@@ -129,6 +130,7 @@ The schema refuses an edit that changes none of the three.
 ```
 
 - It needs `tripId`. `text` is null and `meta` is empty, so it carries no device details and no file.
+- The schema takes it for any trip. The app ([app/README.md](../../app/README.md#deleting-a-trip)) and the website's owner mode ([web/README.md](../../web/README.md#delete-a-trip)) offer it only for a trip that has ended.
 - It becomes no graph node, cannot be edited or deleted, and is left out of every page.
 - The tombstone is `deletedAt` on the trip's ledger row `TRIP#<tripId>/STATE`, written with `visibility: hidden` by `createDdbTripTombstoneStore`. The produce function writes it before the event goes to Kafka, `just replay` before it sends anything, and the graph-writer when it handles the event. The first time is kept. `withheldReason` answers `'deleted'` for the row, whatever else it holds.
 - Events of the trip that arrive afterwards are accepted and archived, and every consumer ignores them.
@@ -161,11 +163,14 @@ A `trip_start` with `meta.publishWhileLive: false` holds the trip's public page 
 
 ### Reading every trip
 
-`readTripStates(ddb, table)` returns the `TRIP#<tripId>/STATE` row of every trip in the ledger, in no particular order. The API's `GET /v1/trips` reads it.
+`readTripsAndDeletes(ddb, table)` returns two lists from one scan of the ledger, each in no particular order:
 
-- Each row carries the fields in `TRIP_STATE_FIELDS`: `tripId`, `name`, `status` and `TRIP_VISIBILITY_FIELDS`. A field the visibility rule gains reaches every caller.
-- A row without a string `tripId` is left out. A failing read throws.
-- It is a paginated `Scan` filtered on the key. DynamoDB reads, and bills, the whole table before the filter, so a call costs more as the ledger gains events. [services/api/README.md](../api/README.md#trips) has the cost and the index that would replace the scan.
+- `trips`: the `TRIP#<tripId>/STATE` row of every trip, with the fields in `TRIP_STATE_FIELDS`: `tripId`, `name`, `status` and `TRIP_VISIBILITY_FIELDS`. A field the visibility rule gains reaches every caller. A row without a string `tripId` is left out
+- `deletedEvents`: every event with an `event_delete`, with its trip, its `fixT`, and the time and place an edit gave it
+
+The MCP server keeps the result for 60 seconds. `readTripStates(ddb, table)` returns the trips alone, for the API's `GET /v1/trips`. A failing read throws.
+
+The scan is paginated and filtered on the key. DynamoDB reads, and bills, the whole table before the filter, so the deletes add nothing to its cost, and a call costs more as the ledger gains events. [services/api/README.md](../api/README.md#trips) has the cost and the index that would replace the scan for the trip list.
 
 ## The v0.1.0 shape and golden fixtures
 
@@ -254,6 +259,27 @@ Without an envelope, `recordFields` reads the four ids from the record value, so
 
 Keep queries to the subset of openCypher both support, without APOC procedures. Writes use `MERGE`, so a partly applied Neptune write is safe to retry.
 
+### Statements of a transaction
+
+The statements passed to `run` take effect in the order they were issued, whether or not the caller awaits them. On AuraDB the ones issued without waiting share a round trip, so await an answer only when a later statement depends on it:
+
+```ts
+await graph.transaction(async (run) => {
+  const [last] = await run(`MATCH … RETURN e.eventId AS eventId`, { tripId })
+  void run(`MERGE (e:Event {eventId:$eventId})`, { eventId })
+  void run(`MATCH … MERGE (p)-[:NEXT]->(e)`, { predId: last?.eventId, eventId })
+})
+```
+
+| Case | Result |
+|---|---|
+| A statement is still open when the function returns | The transaction waits for it before it commits |
+| A statement fails | The later ones do not run. They and the transaction reject with its error, also when the caller did not look at it |
+| AuraDB asks for a retry | The function runs again from the start, so it leaves variables outside it unchanged |
+| A statement is issued after the transaction has ended | It rejects, and nothing is sent |
+
+An `async` helper that awaits an answer has to be awaited too: its promise rejects when a statement fails, and Node ends the process on a rejection that nobody handles.
+
 ## Tokens
 
 Tokens are 32 random bytes in base64url. Only their SHA-256 hashes are stored, as a JSON list in the SSM parameter `/wos/tokens`:
@@ -264,7 +290,7 @@ Tokens are 32 random bytes in base64url. Only their SHA-256 hashes are stored, a
 
 | Role | Access |
 |---|---|
-| `owner` | Every API route, and MCP including links to video and audio files |
+| `owner` | Every API route, and MCP including `query_graph`, links to video and audio files, held trips and every event outside the trips |
 | `friend` | MCP only |
 
 `verifyToken` compares in constant time and skips expired entries. An `expiresAt` it cannot parse counts as expired. Manage tokens with `just mint-token`, `just list-tokens` and `just revoke-token`.

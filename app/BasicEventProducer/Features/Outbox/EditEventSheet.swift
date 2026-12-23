@@ -30,6 +30,10 @@ struct EditEventSheet: View {
     }
 
     var body: some View {
+        WhileStored([event]) { sheet }
+    }
+
+    private var sheet: some View {
         NavigationStack {
             Form {
                 if event.type.canEditText { textSection }
@@ -134,16 +138,16 @@ struct EditEventSheet: View {
     }
 
     private var placeNote: String? {
-        Self.placeNote(for: changes.place, effect: placeEffect, inTrip: event.tripId != nil, tripDeleted: tripDeleted)
+        Self.placeNote(for: changes.place, effect: placeEffect, inTrip: event.tripId != nil, tripMark: tripMark)
     }
 
     /// The line under the place: where the page puts an event without a
     /// place, or what the zones do with a new one. `place` is nil while the
     /// place is unchanged.
     static func placeNote(for place: EventChanges.Place?, effect: PlaceEdit.ZoneEffect?,
-                          inTrip: Bool, tripDeleted: Bool) -> String? {
+                          inTrip: Bool, tripMark: TripDeletedMark?) -> String? {
         // A deleted trip has no page, so only the reasons a spot cannot be chosen remain.
-        if tripDeleted {
+        if tripMark == .confirmed {
             guard let effect, !effect.allowsPick else { return nil }
             return effect.message
         }
@@ -155,20 +159,26 @@ struct EditEventSheet: View {
         !changes.isEmpty && changes.isAllowed(for: event, timeRange: timeRange, zones: zoneStore.filter)
     }
 
-    private var tripDeleted: Bool { trips.isDeleted(event.tripId) }
+    private var tripMark: TripDeletedMark? { trips.deletedMark(for: event) }
 
     private var outcome: String {
-        Self.outcome(mayHaveReachedServer: event.mayHaveReachedServer, tripDeleted: tripDeleted)
+        Self.outcome(mayHaveReachedServer: event.mayHaveReachedServer, tripMark: tripMark)
     }
 
     /// Where a saved change goes.
-    static func outcome(mayHaveReachedServer: Bool, tripDeleted: Bool) -> String {
-        if tripDeleted {
-            return "This event's trip was deleted on another device, so the change stays on this phone."
+    static func outcome(mayHaveReachedServer: Bool, tripMark: TripDeletedMark?) -> String {
+        switch tripMark {
+        case .confirmed:
+            return "This event's trip was deleted, so the change stays on this phone."
+        case .waiting:
+            return "This event's trip is being deleted. If the trip comes back, " + (mayHaveReachedServer
+                ? "the published page and the AI tools will show the change."
+                : "the event goes out with the change.")
+        case nil:
+            return mayHaveReachedServer
+                ? "The published page and the AI tools will show the change. The private archive keeps the original."
+                : "This event has not been sent yet. It goes out with the change."
         }
-        return mayHaveReachedServer
-            ? "The published page and the AI tools will show the change. The private archive keeps the original."
-            : "This event has not been sent yet. It goes out with the change."
     }
 
     /// Where the map starts: the place in the sheet or the event's own, else

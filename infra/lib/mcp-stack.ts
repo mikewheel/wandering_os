@@ -71,8 +71,9 @@ export class McpStack extends Stack {
       WOS_ASSETS_BUCKET: props.core.assetsBucket.bucketName,
       WOS_TOKENS_PARAM: props.core.tokensParam.parameterName,
       // anonymous callers (owner's public-by-intent decision) get the seven
-      // tools friends get; query_graph (§7.1) and presigned links to non-image
-      // files (services/mcp/src/server.ts) stay owner-only
+      // tools friends get; query_graph (§7.1), presigned links to non-image
+      // files, held trips, and events outside the trips that the homepage does
+      // not show (services/mcp/src/server.ts) stay owner-only
       WOS_MCP_PUBLIC: props.config.mcpPublic ? 'true' : 'false',
       // ARNs, not values: resolved at cold start (services/shared secrets.ts) —
       // deploy-time {{resolve:secretsmanager:…}} refs go stale (2026-07-05)

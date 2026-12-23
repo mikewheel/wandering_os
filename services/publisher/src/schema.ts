@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { PUBLISHED_EVENT_TYPES, STRAY_TEXT_MAX } from '@wos/shared'
 
 /**
  * The published-trip contract (PRD §9.2 data.json + §9.3 live.json), mirrored
@@ -9,29 +10,8 @@ import { z } from 'zod'
  * from leaking onto friend-facing surfaces (CLAUDE.md invariant).
  */
 
-/**
- * Content-event types that publish (§9.2): note, photo, audio, video,
- * workout, bot_reply and the trip markers, pause and resume included.
- * Location fixes, sensor readings, Bluetooth and `llm_exchange` stay off the
- * pages (JULY4 S7, docs/DATA_MODEL.md). A voice note or video publishes with
- * a cleaned copy of its file (media.ts). Adding a type here exposes it on
- * every published trip at its next publish, and among the homepage strays,
- * so an addition is a privacy decision.
- */
-export const PUBLISHED_EVENT_TYPES = [
-  'note',
-  'photo',
-  'audio',
-  'video',
-  'workout',
-  'bot_reply',
-  'trip_start',
-  'trip_end',
-  'trip_summary',
-  'trip_pause',
-  'trip_resume',
-] as const
-export type PublishedEventType = (typeof PUBLISHED_EVENT_TYPES)[number]
+/** The published types, for trip pages and strays alike, are shared with the MCP server (shared/src/strays.ts). */
+export { PUBLISHED_EVENT_TYPES, type PublishedEventType } from '@wos/shared'
 
 const isoDateTime = z.iso.datetime({ offset: true })
 
@@ -186,8 +166,8 @@ export type TripsIndex = z.infer<typeof tripsIndexSchema>
 /** A trip's atlas route budget — a silhouette, not the full ≤2,000-pt line. */
 export const ATLAS_ROUTE_POINTS = 100
 
-/** Stray text is an excerpt, never the full note. */
-export const ATLAS_STRAY_TEXT_MAX = 200
+/** Stray text is an excerpt, never the full note (`strayExcerpt` in shared/src/strays.ts). */
+export const ATLAS_STRAY_TEXT_MAX = STRAY_TEXT_MAX
 
 /** [west, south, east, north] over the already-scrubbed coordinates. */
 export const bboxSchema = z.tuple([

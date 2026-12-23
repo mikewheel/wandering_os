@@ -40,26 +40,31 @@ Open work in priority order: sections first, then items within each section. Eac
 3. **The production checks that wait for your trip** · Claude. The backend and the website can go back to their versions of 2026-12-22 until the archive holds an event that the old version cannot read: a `trip_delete`, or an edit that changes only a time or a place. Such an edit of yours, on the website or the phone, ends that too. Left until after the trip:
    - the `trip_delete` steps in pull requests 122, 124, 139 and 140, and a delete of the three hidden trips the checks left: `test-held-202612230707`, `test-live-202612230901` and `test-move-202612230643`, which has no `trip_start` and so is missing from the owner list;
    - an edit of a time alone and of a place alone, on the website;
-   - the backend deploy, then the website deploy, of what has merged since, with the checks that pull requests 142, 146, 151 and 159 list;
-   - `flink-deploy.yml` between trips, so that Flink stops counting a `trip_delete` as activity.
+   - the backend deploy, then the website deploy, of what has merged since, with the checks that pull requests 142, 146, 151, 158, 159 and 161 list;
+   - `flink-deploy.yml` between trips, so that Flink stops counting a `trip_delete` as activity;
+   - `just flash` with the app changes that have merged since, with the checks that pull request 153 lists.
 
    Finished when they pass and the three test trips are deleted.
 
 ## Privacy and security
 
 1. **Drop `blob:` workers from the Content-Security-Policy** · Claude. `worker-src` and `child-src` in web/src/securityHeaders.ts allow `blob:` because MapLibre GL 5 starts its map workers from blob: URLs. Production serves MapLibre GL 6, which loads its worker from a file on the site, and the website of 2026-12-22 needs `blob:` while going back to it stays possible. Finished when both directives are `'self'` alone, with securityHeaders.test.ts and the blob: worker test in web/e2e/csp.spec.ts changed to match.
-2. **MCP gives out a location captured outside every trip** · Claude. `where_at` in services/mcp/src/server.ts answers with events that belong to no trip, to anyone. The website shows such notes and photos as stray captures and leaves out a `location`, so MCP tells friends of a place the site does not publish. Privacy zones still apply. The graph holds one such event, from 2026-07-04. Finished when friends and anonymous callers get from `where_at` what the homepage shows, with a test.
 
 ## Live pages
 
-1. **A live page falls behind on a fast drive** · Claude. The graph-writer (services/graph-writer/src/writer.ts) stores one event at a time, each in about ten round trips to the graph in Belgium, which takes 0.9 s. A note or photo waits for the location fixes sent before it, and only then do the page's own 45-second wait and one-minute schedule begin. A walk stays well within that rate. A drive above about 50 km/h (30 mph) with the default Stroll profile, a fix every 12 m, sends fixes faster than they are stored. Transit, a fix every 100 m, keeps up at any speed on a road. A backlog of 1,000 fixes, as after hours without signal, takes a quarter of an hour. Finished when a batch of fixes is stored in a few round trips, with both chains still right for late events, and a test trip in production shows the new rate.
+1. **A backlog that arrives late is stored one fix at a time** · Claude. The graph-writer (services/graph-writer/src/runs.ts) stores a run of location fixes in one go only at the end of a trip. When a newer event is already in the graph, such as a note added on the website while the phone had no signal, each fix of the backlog is put in its place by itself, which takes about 0.4 s. A backlog of 1,000 fixes then takes about seven minutes. Finished when a run of late fixes is stored in a few round trips too, with both chains still right, or the item is dropped.
 
 ## The iPhone app
 
 1. **Apple Watch workouts** · Claude. The server accepts a `workout` event and shows it on trip pages, and the app never sends one. The app imports the workouts the watch records during a trip, each as a card, with its GPS route added to the trip's line where the phone has no fixes of its own. Route points pass the same filters as the phone's fixes (trip span, pauses, privacy zones). Workouts outside a trip are skipped. Finished when the import is merged and the first `just flash` with HealthKit has run with you present: Xcode creates the app's own signing profile, and you allow Health access on the phone.
 2. **Prepare videos after the capture screen closes** · Claude. "Preparing video…" holds the capture screen until the 720p conversion ends, which may take several seconds for a minute of 4K. Finished when the phone's timings are known and, if the wait is long, the screen closes at Send while the Outbox shows the conversion.
-3. **A capture saved as its trip is deleted becomes a stray** · Claude. The app stamps a capture's trip when it is saved. If the phone learns that the active trip was deleted while a capture screen is open, the capture is saved with no trip, sent, and published among the homepage's strays. Finished when such a capture stays with the deleted trip, with a test. Pull request 121 changes the same capture screens.
-4. **Tracking stays off after the app is closed during a trip** · Claude. Swiping the app closed, a restart of the phone, or iOS ending the app stops location tracking, and the next launch leaves it off: only the "Track location" switch and Resume start it (LocationStreamEngine.swift). The trip's line then has a gap until someone notices. Finished when a launch during an active, unpaused trip starts tracking again if it was on, with a test, and iOS may relaunch the app in the background for it.
+3. **Tracking stays off after the app is closed during a trip** · Claude. Swiping the app closed, a restart of the phone, or iOS ending the app stops location tracking, and the next launch leaves it off: only the "Track location" switch and Resume start it (LocationStreamEngine.swift). The trip's line then has a gap until someone notices. Finished when a launch during an active, unpaused trip starts tracking again if it was on, with a test, and iOS may relaunch the app in the background for it.
+4. **Small faults of the Outbox and the Inbox** · Claude. Finished when each is fixed, with a test where one can catch it:
+   - `@bot`'s replies about a deleted trip stay in the Inbox;
+   - after Cancel on the swipe-delete of a trip's only unsent event, the trip's section stays in the Outbox without a row until the list refreshes;
+   - on iOS 26 the toolbar cuts "3 pending" to "3 pe…";
+   - a photo or voice note of up to 4 MB that waits for the network shows "Sending…" and cannot be cancelled, except by deleting it;
+   - a batch of edits or deletions that the server keeps answering with a 5xx ends each automatic pass it is part of, so the notes and photos wait for a pass without it.
 
 ## Backfill past places
 
@@ -68,14 +73,13 @@ Open work in priority order: sections first, then items within each section. Eac
 
 ## Editing trips
 
-1. **Delete a whole trip from the phone** · Claude. The website deletes a trip that has ended (pull request 142). The app cannot yet: it needs a Delete action, refused for a live trip, that also deals with the trip's copy on the phone. Finished when the owner can delete an ended trip from the phone.
-2. **The bot's reply to a deleted stray question** · Claude. On the homepage a deleted question to `@bot` leaves at once, and its reply stays among the strays until the page reads an atlas built after the delete, because the atlas does not say which question a reply belongs to. The question before a delete does not mention the reply either, on the homepage and on trip pages. Finished when both leave together and the question names the reply, with tests.
-3. **The phone does not learn of edits made on the website** · Claude. The Outbox keeps the text, time and place the phone sent, and the website can now change all three. A later edit on the phone starts from the phone's copy, and its text wins, because revisions are ordered by the editing device's clock. Finished when the phone shows the text, time and place the server has, and an edit on the phone starts from them.
-4. **A refused edit stays on the phone** · Claude. When the server refuses an `event_edit`, the app shows its reason under "Edits and deletions" and keeps the new text, time or place, so the phone's copy no longer matches the page. Finished when a refused edit puts the phone's copy back, or offers to, with a test.
-5. **A publish can put an old time or place back** · Claude. A publish reads the graph, and a time or place that was just edited reaches the graph seconds later, or only through `just replay` when the graph was paused. Re-publish pressed right after such an edit can write the old place over the new one, and an ended trip is not rebuilt again. Finished when a publish applies the edits in the ledger (`REV#` rows) to what it reads, with a test.
-6. **An edit or delete while the graph is paused** · Claude. AuraDB pauses after 3 days without use. A photo or note deleted meanwhile stays on its page until `just replay`. After an edit of a deleted event's time or place, its page and MCP can also show a stay around it, or leave out one that remains, until the graph has the delete. Finished when the page follows the ledger while the graph is paused, and the API stores an event's capture time with its delete, with tests.
-7. **A question holds the page while its request runs** · Claude. After Publish now, Unpublish or Delete, the website's dialog waits for the API, for up to 35 seconds on a weak connection. Cancel is off meanwhile, and the page behind does not scroll. Finished when the dialog can be closed during the request and the page then reports the outcome, with a test.
-8. **Small faults of owner mode** · Claude. Finished when each is fixed, with a test:
+1. **The bot's reply to a deleted stray question** · Claude. On the homepage a deleted question to `@bot` leaves at once, and its reply stays among the strays until the page reads an atlas built after the delete, because the atlas does not say which question a reply belongs to. The question before a delete does not mention the reply either, on the homepage and on trip pages. Finished when both leave together and the question names the reply, with tests.
+2. **The phone does not learn of edits made on the website** · Claude. The Outbox keeps the text, time and place the phone sent, and the website can now change all three. A later edit on the phone starts from the phone's copy, and its text wins, because revisions are ordered by the editing device's clock. Finished when the phone shows the text, time and place the server has, and an edit on the phone starts from them.
+3. **A refused edit stays on the phone** · Claude. When the server refuses an `event_edit`, the app shows its reason under "Edits and deletions" and keeps the new text, time or place, so the phone's copy no longer matches the page. Finished when a refused edit puts the phone's copy back, or offers to, with a test.
+4. **A publish can put an old time or place back** · Claude. A publish reads the graph, and a time or place that was just edited reaches the graph seconds later, or only through `just replay` when the graph was paused. Re-publish pressed right after such an edit can write the old place over the new one, and an ended trip is not rebuilt again. Finished when a publish applies the edits in the ledger (`REV#` rows) to what it reads, with a test.
+5. **An edit or delete while the graph is paused** · Claude. AuraDB pauses after 3 days without use. A photo or note deleted meanwhile stays on its page until `just replay`. After an edit of a deleted event's time or place, its page and MCP can also show a stay around it, or leave out one that remains, until the graph has the delete. Finished when the page follows the ledger while the graph is paused, and the API stores an event's capture time with its delete, with tests.
+6. **A question holds the page while its request runs** · Claude. After Publish now, Unpublish or Delete, the website's dialog waits for the API, for up to 35 seconds on a weak connection. Cancel is off meanwhile, and the page behind does not scroll. Finished when the dialog can be closed during the request and the page then reports the outcome, with a test.
+7. **Small faults of owner mode** · Claude. Finished when each is fixed, with a test:
    - the gear's Re-publish asks nothing on a page that was loaded before the trip was hidden elsewhere, so one tap publishes it again;
    - after Delete trip… in the gear, the page behind it still offers to edit the trip's cards, and a change that was waiting ends in the advice to Re-publish;
    - Enter held down on a confirm button counts again with each repeat, so a press that came too early still confirms;
@@ -89,6 +93,7 @@ Open work in priority order: sections first, then items within each section. Eac
 2. **Self-hosted Kafka** (`kafkaMode=selfhost`) · Decide. Specified in the PRD; the code throws an error. The Basic cluster costs $1 to $8 a month, so there is little to save.
 3. **More memory for six API functions** · Claude. UploadsFn, ConsumeFn, ZonesFn, TripsFn, DependencyCheckFn and LiveFn use 114 to 120 MB of their 128 MB. Pull request 149 gives each 256 MB and waits for the backend deploy after your trip. Finished when they have it in production.
 4. **A higher limit on Lambda runs** · You. The account may run 10 Lambda functions at once. The archive replay of 2026-12-19 reached that, and Lambda held back 171 runs. The phone's uploads share the same 10, so a full `just replay` during a live trip can delay them. Finished when you have asked for more under Service Quotas (Lambda, "Concurrent executions"), which is free, or decided that 10 is enough. GETTING_STARTED §17 says what to set afterwards.
+5. **Tests on a graph of your own** · Claude. With `WOS_GRAPH_URI` set, the graph-writer's Neo4j tests leave about 185 trips in the graph, although docs/TESTING.md says that the suites delete theirs. A second run then fails, and so do two tests of MCP. The Neo4j tests in services/shared/test/graph.test.ts have five seconds each, which a busy machine misses. CI starts a new container for each file and is not affected. Finished when a second run on the same graph passes and those tests have more time.
 
 ## Look and feel
 
@@ -105,7 +110,6 @@ Open work in priority order: sections first, then items within each section. Eac
 
 1. **Let Claude write to trips through MCP** · Decide. Owner-only tools to add notes, link events and import photos, all going through `/v1/produce`. `@bot` would also gain access to the graph.
 2. **Other model providers for the app** · Decide. Plan: [APPLE_FOUNDATION_MODELS_PROVIDERS.md](docs/plans/APPLE_FOUNDATION_MODELS_PROVIDERS.md).
-3. **A stay can go missing between two pages of `get_timeline`** · Claude. The query in services/mcp/src/server.ts sorts a stay after the location point with the same time, and the next page's cursor starts past both, so a stay at the end of a page is left out. Pages of the default size lose none on the three July trips. Finished when the sort and the cursor use the same order, with a test.
 
 ## Without a schedule
 
@@ -147,10 +151,16 @@ Open work in priority order: sections first, then items within each section. Eac
       - Cons: a missed step breaks main until the next CI run on main shows it.
 
    Recommended: option 1, because several sessions merge into main and a fresh CI run costs less than a red main.
-6. **MCP reads the ledger with its own scan** · Claude. services/mcp/src/ledgerScan.ts reads the trips and the deleted events in one pass over the ledger, and `readTripStates` in services/shared, which the trips API uses, reads the trips. Finished when one reader serves both without a second scan for MCP, or the item is dropped.
 
 ## Done recently
 
+- 2026-12-23 · The app deletes a trip that has ended, from its section in the Outbox, after a question that names it and counts its events
+- 2026-12-23 · A capture saved after its trip was deleted stays on the phone with that trip. Before, it went out without a trip and showed among the homepage's stray captures
+- 2026-12-23 · MCP leaves out the altitude and accuracy of an event inside a privacy zone. Before, `get_event` gave them out beside the empty place or the decoy
+- 2026-12-23 · Of the events outside every trip, MCP shows friends the stray captures that the homepage shows, and as much of each. Before, it also gave out a location
+- 2026-12-23 · In MCP a timeline neither loses nor repeats an event between two pages, a route keeps its last point, and a query of the owner returns nothing of a trip that is deleted while it runs
+- 2026-12-23 · MCP and the trips API read trips and deletes from the ledger through one reader, and the smoke test after a deploy fails when MCP does not return its event
+- 2026-12-23 · A live page keeps up with a fast drive: the graph-writer stores 25 location fixes in 0.35 s, where they took 25 s, and a note or photo in 0.3 s, where it took 0.9 s
 - 2026-12-23 · A trip taken down while another trip, its own page or the homepage map is being written stays down. Before, a write that had read the list earlier could put it back
 - 2026-12-23 · The API checks every event of a request before it stores any of them, so a refused batch leaves nothing behind, and it stores event ids in lower case, so the file of a deleted photo leaves the site however its id was written
 - 2026-12-23 · `just publish --atlas` leaves out a trip whose start has not arrived, which may still hold the trip until it ends

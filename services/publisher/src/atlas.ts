@@ -1,7 +1,6 @@
-import { questionOf, type Logger, type PrivacyZone, type WithheldReason } from '@wos/shared'
+import { questionOf, strayExcerpt, type Logger, type PrivacyZone, type WithheldReason } from '@wos/shared'
 import {
   ATLAS_ROUTE_POINTS,
-  ATLAS_STRAY_TEXT_MAX,
   atlasStraySchema,
   atlasTripSchema,
   type Atlas,
@@ -283,7 +282,7 @@ export async function publishAtlasStrays(
           type: row.type,
           t: row.t,
           coords: coords ? [round6(coords.lon), round6(coords.lat)] : null,
-          text: row.text === null ? null : row.text.slice(0, ATLAS_STRAY_TEXT_MAX),
+          text: strayExcerpt(row.text),
           asset: image?.src ?? null,
           thumb: image?.thumb ?? null,
           ...(replyTo === undefined ? {} : { replyTo }),

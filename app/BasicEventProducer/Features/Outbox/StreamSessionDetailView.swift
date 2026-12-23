@@ -3,8 +3,8 @@ import MapKit
 
 /// A whole location-stream session: polyline of every fix with the latest fix
 /// highlighted, plus footer stats (fixes, duration, km, avg hAcc) — PRD §4.2.
-/// The fixes of a trip deleted on another device read "Trip deleted" in place
-/// of their delivery status, as in the Outbox.
+/// The fixes of a deleted trip read "Trip deleted" in place of their delivery
+/// status, as in the Outbox.
 struct StreamSessionDetailView: View {
     @Environment(TripManager.self) private var trips
     private let session: StreamSessionGroup
@@ -15,6 +15,10 @@ struct StreamSessionDetailView: View {
     }
 
     var body: some View {
+        WhileStored(session.events) { details }
+    }
+
+    private var details: some View {
         List {
             Section {
                 Map(initialPosition: .automatic, interactionModes: [.pan, .zoom]) {

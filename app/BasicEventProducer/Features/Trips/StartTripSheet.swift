@@ -73,7 +73,7 @@ struct StartTripSheet: View {
         guard !trips.hasActiveTrip else { return nil }
         let trip = trips.startTrip(named: name, publishWhileLive: settings.publishWhileLive)
         // Created after startTrip so the marker itself carries the new tripId.
-        return store.create(type: .tripStart, text: trip.name, metadata: metadata(for: trip))
+        return store.create(type: .tripStart, text: trip.name, metadata: metadata(for: trip), trip: .active)
     }
 
     /// The `trip_start` metadata. A trip started with Publish while live off
