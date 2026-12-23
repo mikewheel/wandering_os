@@ -5,7 +5,6 @@ import {
   haversineMeters,
   newSeq,
   type Envelope,
-  type GraphClient,
   type Logger,
 } from '@wos/shared'
 import { writeEnvelope, type TripState, type WriterPorts } from '../src/writer.js'
@@ -17,6 +16,7 @@ import {
   seededRandom,
   shuffled,
   startHarness,
+  statementByStatement,
   type Harness,
 } from './harness.js'
 
@@ -417,22 +417,6 @@ describe.skipIf(!dockerUp && !external)('edits and deletes in the graph', () => 
       )
       return relative({ graph: await readTrip(h, tripId), pointers: Object.fromEntries(pointers) }, idBase)
     }
-    /** A client that commits each statement on its own and throws once `limit` have run. */
-    const statementByStatement = (limit = Infinity) => {
-      let count = 0
-      const graph: GraphClient = {
-        read: h.graph.read,
-        close: () => h.graph.close(),
-        transaction: (fn) =>
-          fn(async (cypher, params) => {
-            const rows = await h.graph.transaction((run) => run(cypher, params))
-            count += 1
-            if (count >= limit) throw new Error('cut short')
-            return rows
-          }),
-      }
-      return { graph, statements: () => count }
-    }
 
     const refPorts = h.makePorts()
     for (const env of trip(698_000, 'test-move-cut-ref', 24 * 60 + 40, place)) {
@@ -441,7 +425,7 @@ describe.skipIf(!dockerUp && !external)('edits and deletes in the graph', () => 
     const want = await stateOf(698_000, 'test-move-cut-ref', refPorts)
     expect(JSON.stringify(want)).toContain('{"e":"3","g":"8","dtSec":720}')
 
-    const whole = statementByStatement()
+    const whole = statementByStatement(h.graph)
     const wholePorts = h.makePorts()
     for (const env of trip(698_100, 'test-move-cut-whole', 38 * 60 + 5, captured)) {
       await writeEnvelope(stamp(env), wholePorts)
@@ -455,7 +439,7 @@ describe.skipIf(!dockerUp && !external)('edits and deletes in the graph', () => 
       const ports = h.makePorts()
       for (const env of trip(idBase, tripId, 38 * 60 + 5, captured)) await writeEnvelope(stamp(env), ports)
       const change = changeOf(idBase, tripId)
-      const cut = { ...ports, graph: statementByStatement(limit).graph }
+      const cut = { ...ports, graph: statementByStatement(h.graph, limit).graph }
       await expect(writeEnvelope(change, cut)).rejects.toThrow('cut short')
       expect(await writeEnvelope(change, ports)).toBe('graphed')
       expect([limit, await stateOf(idBase, tripId, ports)]).toEqual([limit, want])
