@@ -2,6 +2,8 @@ import type { Page } from '@playwright/test'
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { pixelsApart } from '../src/lib/place'
+import { eventName } from '../src/lib/ownerRules'
 import type { TripData } from '../src/types'
 import { expect, test } from './harness'
 import { readCall, type ApiCall } from './produce'
@@ -27,7 +29,8 @@ const HIDDEN = {
   holdReleasedAt: null,
 }
 
-const DELETE_FAILED = 'Delete failed: HTTP 503 from the server. Trying again is safe.'
+/** What owner mode makes of a 503 from `POST /v1/produce`. */
+const BROKEN = 'HTTP 503 from the server. Trying again is safe.'
 
 /** Mocks the API: `reads` are the bodies of its GET answers by path. The rest waits for `answer`. */
 async function heldApi(page: Page, reads: Record<string, object> = {}) {
@@ -53,6 +56,13 @@ async function heldApi(page: Page, reads: Record<string, object> = {}) {
     },
   }
 }
+
+/** The place at the pin of the edit dialog's map. */
+const pinnedPlace = (page: Page): Promise<[number, number]> =>
+  page.evaluate(() => {
+    const { map } = (window as unknown as { __wosPicker: { map: import('maplibre-gl').Map } }).__wosPicker
+    return map.getCenter().toArray()
+  })
 
 const scrollY = (page: Page) => page.evaluate(() => window.scrollY)
 /** Turns the wheel over the page until it has scrolled. */
@@ -146,7 +156,7 @@ test('the list of hidden trips: a delete goes on after its question is closed, a
   await expect(page.getByRole('alertdialog')).toHaveCount(0)
   await scrollsAgain(page)
   await api.answer(503)
-  await expect(row.getByRole('status')).toHaveText(DELETE_FAILED)
+  await expect(row.getByRole('status')).toHaveText(`Delete failed: ${BROKEN}`)
 
   // The retry sends the same event, so an API that has it reads a duplicate.
   await row.getByRole('button', { name: 'Delete…' }).click()
@@ -178,7 +188,7 @@ test("a hidden trip's page: a delete goes on after its question is closed, and t
 
   await deleteAndLeave()
   await api.answer(503)
-  await expect(page.getByTestId('republish-status')).toHaveText(DELETE_FAILED)
+  await expect(page.getByTestId('republish-status')).toHaveText(`Delete failed: ${BROKEN}`)
 
   await deleteAndLeave()
   await api.answer(202, { duplicate: false })
@@ -186,4 +196,95 @@ test("a hidden trip's page: a delete goes on after its question is closed, and t
   await expect(owner.getByRole('link', { name: 'Go to the homepage' })).toBeFocused()
   expect(api.calls).toHaveLength(2)
   expect(api.calls[1]).toEqual(api.calls[0])
+})
+
+test("a trip's page: an edit goes on after its dialog is closed, and a failed one comes back as it was left", async ({
+  page,
+}) => {
+  const photo = archived.events[1]!
+  const caption = 'Badge pickup at Moscone, with the lanyard counted twice.'
+  const place: [number, number] = [-122.4058, 37.8024]
+  const api = await heldApi(page)
+  await page.goto(`${TRIP_URL}#e=${photo.id}`)
+  const card = page.locator('.card-pane')
+  const status = card.getByRole('status')
+  const edit = card.getByRole('button', { name: 'Edit caption' })
+  const form = page.getByRole('dialog', { name: 'Edit caption' })
+
+  await edit.click()
+  await form.getByRole('textbox', { name: 'Caption' }).fill(caption)
+  await form.getByRole('textbox', { name: 'Latitude' }).fill(String(place[1]))
+  await form.getByRole('textbox', { name: 'Longitude' }).fill(String(place[0]))
+  await form.getByRole('button', { name: 'Save' }).click()
+  await form.getByRole('button', { name: 'Close' }).click()
+  await expect(form).toHaveCount(0)
+  await expect(edit).toBeFocused()
+  await expect(status).toHaveText(`Saving ${eventName(photo)}…`)
+
+  // The page can be used, and the button shows the request that runs in place of a new form.
+  await scrollsAgain(page)
+  await edit.click()
+  await expect(form.getByRole('button', { name: 'Saving…' })).toBeDisabled()
+  await page.keyboard.press('Escape')
+  await expect(form).toHaveCount(0)
+  await card.getByRole('button', { name: 'Next event' }).click()
+  await api.answer(503)
+  await expect(status).toHaveText(`Edit of ${eventName(photo)} failed: ${BROKEN}`)
+
+  // The form still has the text and the place, on its map too.
+  await card.getByRole('button', { name: 'Previous event' }).click()
+  await edit.click()
+  await expect(status).toHaveText('')
+  await expect(form.getByRole('alert')).toHaveText(`Edit failed: ${BROKEN}`)
+  await expect(form.getByRole('textbox', { name: 'Caption' })).toHaveValue(caption)
+  await expect(form.getByRole('textbox', { name: 'Latitude' })).toHaveValue(String(place[1]))
+  expect(pixelsApart(await pinnedPlace(page), place, 14)).toBeLessThan(2)
+  await form.getByRole('button', { name: 'Save' }).click()
+  await form.getByRole('button', { name: 'Close' }).click()
+  await card.getByRole('button', { name: 'Next event' }).click()
+  await api.answer(202, { duplicate: false })
+  await expect(status).toHaveText('Saved. The public page updates within a minute.')
+  await expect(page.getByTestId('event-counter')).toHaveText(/^Event 3 /)
+  await card.getByRole('button', { name: 'Previous event' }).click()
+  await expect(page.getByTestId('event-card')).toContainText(caption)
+  expect(api.calls).toHaveLength(2)
+  expect(api.calls[0]!.event).toMatchObject({
+    type: 'event_edit',
+    text: caption,
+    meta: { targetEventId: photo.id, place: { lat: place[1], lon: place[0] } },
+  })
+  expect(api.calls[1]).toEqual(api.calls[0])
+})
+
+test("a trip's page: a delete asked in the edit dialog takes the dialog along, and comes back over it", async ({ page }) => {
+  const photo = archived.events[1]!
+  const api = await heldApi(page)
+  await page.goto(`${TRIP_URL}#e=${photo.id}`)
+  const card = page.locator('.card-pane')
+  const status = card.getByRole('status')
+  const form = page.getByRole('dialog', { name: 'Edit caption' })
+  const question = page.getByRole('alertdialog', { name: 'Delete this photo?' })
+  const ask = async () => {
+    await card.getByRole('button', { name: 'Edit caption' }).click()
+    await form.getByRole('button', { name: 'Delete photo…' }).click()
+  }
+
+  await ask()
+  await question.getByRole('button', { name: 'Delete' }).click()
+  await question.getByRole('button', { name: 'Close' }).click()
+  await expect(question).toHaveCount(0)
+  await expect(form).toHaveCount(0)
+  await expect(status).toHaveText(`Deleting ${eventName(photo)}…`)
+  await api.answer(503)
+  await expect(status).toHaveText(`Delete of ${eventName(photo)} failed: ${BROKEN}`)
+
+  // A click reaches the question only when it lies over the form.
+  await ask()
+  await expect(question.getByRole('alert')).toHaveText(`Delete failed: ${BROKEN}`)
+  await question.getByRole('button', { name: 'Cancel' }).click()
+  await expect(question).toHaveCount(0)
+  await form.getByRole('button', { name: 'Cancel' }).click()
+  await expect(form).toHaveCount(0)
+  await expect(status).toHaveText('')
+  expect(api.calls).toHaveLength(1)
 })

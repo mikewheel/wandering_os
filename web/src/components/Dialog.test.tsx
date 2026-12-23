@@ -559,6 +559,34 @@ describe('Dialog off the screen', () => {
     expect(document.activeElement).toBe(note())
   })
 
+  it('comes back on top of a dialog that opened since', () => {
+    // As a question does over the form it is asked from, when it was closed before the form opened.
+    const pair = (hidden: boolean, form: boolean) => (
+      <>
+        <Dialog role="alertdialog" title="Delete this note?" hidden={hidden} onClose={onClose}>
+          <button type="button">Cancel</button>
+        </Dialog>
+        {form && (
+          <Dialog role="dialog" title="Edit note" onClose={vi.fn()}>
+            <button type="button">Delete note…</button>
+          </Dialog>
+        )}
+      </>
+    )
+    const { rerender } = render(pair(true, false))
+    rerender(pair(true, true))
+    rerender(pair(false, true))
+    const question = screen.getByRole('alertdialog')
+    expect(screen.getByRole('dialog').compareDocumentPosition(question)).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
+    expect(document.activeElement).toBe(within(question).getByRole('button', { name: 'Cancel' }))
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+    expect(onClose).toHaveBeenCalledTimes(1)
+    rerender(pair(true, true))
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Delete note…' }))
+    rerender(pair(true, false))
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
   it('comes back busy on the control that is not disabled', () => {
     const { rerender } = showTyped()
     rerender(<HidingHost hidden={false} busy />)

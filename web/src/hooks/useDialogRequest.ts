@@ -37,6 +37,7 @@ export function useDialogRequest(host: DialogHost) {
   const inFlight = useRef(false)
   // Closed while the request ran, ahead of the render that hides the dialog.
   const away = useRef(false)
+  // When the last failure showed in the dialog, unless the page has said it.
   const failedAt = useRef(0)
   const mounted = useMounted()
   // The newest callbacks: a request can outlive the render that sent it.
@@ -58,7 +59,7 @@ export function useDialogRequest(host: DialogHost) {
       inFlight.current = false
       if (!mounted.current) return
       const message = messageOf(err)
-      failedAt.current = Date.now()
+      failedAt.current = away.current ? 0 : Date.now()
       setError(message)
       setBusy(false)
       if (away.current) hostRef.current.onFail?.(message)

@@ -1,6 +1,7 @@
 import {
   useEffect,
   useId,
+  useLayoutEffect,
   useRef,
   type ReactNode,
   type RefObject,
@@ -125,6 +126,16 @@ export function Dialog({
   const wasBusyRef = useRef(false)
   const onCloseRef = useRef(onClose)
   onCloseRef.current = onClose
+
+  // The last child of <body> is drawn on top. A dialog that comes back can
+  // have one after it that opened since.
+  useLayoutEffect(() => {
+    const backdrop = backdropRef.current
+    if (!backdrop || hidden) return
+    const isBefore = (panel: HTMLElement) =>
+      (backdrop.compareDocumentPosition(panel) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
+    if (openPanels.some(isBefore)) document.body.append(backdrop)
+  }, [hidden])
 
   // Focus in on open, back to the opener on close.
   useEffect(() => {

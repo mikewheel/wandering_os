@@ -86,27 +86,36 @@ function respondLater() {
   return (res: Response) => act(async () => respond(res))
 }
 
-/** The bot's reply to PHOTO. */
-const REPLY: Ev = { ...ev('0e6a4a5e-8a43-4a5c-8f0f-6b1a2c3d4e5f', 'bot_reply', 'At the west entrance.'), replyTo: PHOTO.id }
+/** What a page is told of its dialog. */
+const hostMocks = () => ({ onClose: vi.fn(), onLeave: vi.fn(), onFail: vi.fn<(message: string) => void>() })
+/** How the page shows its dialog: without its event once that has left the page, and off the screen. */
+interface Shown {
+  gone?: boolean
+  hidden?: boolean
+}
 
-function renderEdit(event: Ev | undefined = PHOTO, trip: TripMeta = TRIP, events: Ev[] = [START, PLACED]) {
+function renderEdit(event: Ev = PHOTO, trip: TripMeta = TRIP) {
   const onAccepted = vi.fn<(changes: OwnerChange[]) => void>()
-  const onClose = vi.fn()
-  const dialogFor = (shown: Ev | undefined) => (
+  const onDelete = vi.fn()
+  const host = hostMocks()
+  const dialogFor = ({ gone = false, hidden = false }: Shown = {}) => (
     <EditEventDialog
-      event={shown}
+      event={event}
+      gone={gone}
       trip={trip}
-      events={events}
+      events={[START, PLACED]}
       route={ROUTE}
       styleUrl="osm"
       apiBase={API}
       token={TOKEN}
       onAccepted={onAccepted}
-      onClose={onClose}
+      onDelete={onDelete}
+      hidden={hidden}
+      {...host}
     />
   )
-  const utils = render(dialogFor(event))
-  return { onAccepted, onClose, rerender: (next: Ev | undefined) => utils.rerender(dialogFor(next)) }
+  const utils = render(dialogFor())
+  return { ...host, onAccepted, onDelete, rerender: (shown: Shown) => utils.rerender(dialogFor(shown)) }
 }
 
 const editDialog = (name = 'Edit caption') => screen.getByRole('dialog', { name })
@@ -171,7 +180,8 @@ describe('EditEventDialog', () => {
 
     expect(save().textContent).toBe('Saving…')
     expect(save().disabled).toBe(true)
-    expect((screen.getByRole('button', { name: 'Cancel' }) as HTMLButtonElement).disabled).toBe(true)
+    expect(screen.queryByRole('button', { name: 'Cancel' })).toBeNull()
+    expect((screen.getByRole('button', { name: 'Close' }) as HTMLButtonElement).disabled).toBe(false)
 
     await respond(new Response('{"duplicate":false}', { status: 202 }))
 
@@ -263,63 +273,48 @@ describe('EditEventDialog', () => {
 
   it('says so when the event leaves the page while the dialog is open', () => {
     const { rerender, onClose } = renderEdit()
-    rerender(undefined)
+    rerender({ gone: true })
     expect(editDialog().textContent).toContain('This event is no longer on the page.')
     expect(screen.queryByRole('textbox')).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Close' }))
     expect(onClose).toHaveBeenCalledTimes(1)
   })
 
-  it('offers Delete for a type that can be deleted, and none for the trip start', () => {
-    renderEdit()
-    expect(screen.getByRole('button', { name: 'Delete photo…' })).toBeTruthy()
-    render(
-      <EditEventDialog
-        event={START}
-        trip={TRIP}
-        events={[START]}
-        route={ROUTE}
-        styleUrl="osm"
-        apiBase={API}
-        token={TOKEN}
-        onAccepted={vi.fn()}
-        onClose={vi.fn()}
-      />,
-    )
+  it('offers Delete for a type that can be deleted, with the focus on the pressed button, and none for the trip start', () => {
+    const { onDelete } = renderEdit()
+    const remove = screen.getByRole('button', { name: 'Delete photo…' })
+    fireEvent.click(remove)
+    expect(onDelete).toHaveBeenCalledTimes(1)
+    expect(document.activeElement).toBe(remove)
+    expect(editDialog()).toBeTruthy()
+    cleanup()
+    renderEdit(START)
     expect(within(screen.getByRole('dialog', { name: 'Rename trip' })).queryByRole('button', { name: /Delete/ })).toBeNull()
   })
 
-  it('opens the delete confirmation over the form, and Escape closes only the confirmation', () => {
-    renderEdit()
-    fireEvent.click(screen.getByRole('button', { name: 'Delete photo…' }))
-    const confirm = screen.getByRole('alertdialog', { name: 'Delete this photo?' })
-    expect(document.activeElement).toBe(within(confirm).getByRole('button', { name: 'Cancel' }))
+  it.each(['Close', 'Escape'])('leaves the screen at %s while the edit runs, and hands the page its failure', async (by) => {
+    const respond = respondLater()
+    const { rerender, onClose, onLeave, onFail } = renderEdit()
+    type('Corrected caption')
+    fireEvent.click(save())
+    if (by === 'Escape') fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+    else fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+    expect(onLeave).toHaveBeenCalledTimes(1)
+    rerender({ hidden: true })
+    expect(screen.queryByRole('dialog')).toBeNull()
 
-    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
-    expect(screen.queryByRole('alertdialog')).toBeNull()
-    expect(editDialog()).toBeTruthy()
-    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Delete photo…' }))
-  })
+    // The event can leave the page meanwhile.
+    rerender({ hidden: true, gone: true })
+    await respond(new Response('{"error":"nope"}', { status: 400 }))
+    expect(onFail).toHaveBeenCalledWith('Edit failed: nope')
+    expect(onClose).not.toHaveBeenCalled()
 
-  it("says that the bot's reply goes too when the form's Delete asks about a question the page shows answered", () => {
-    const question = () => screen.getByRole('alertdialog', { name: 'Delete this photo?' }).textContent
-    renderEdit(PHOTO, TRIP, [START, PHOTO, REPLY])
-    fireEvent.click(screen.getByRole('button', { name: 'Delete photo…' }))
-    expect(question()).toContain(REPLY_NOTE)
-    cleanup()
-    renderEdit(PHOTO, TRIP, [START, PHOTO, { ...REPLY, replyTo: START.id }])
-    fireEvent.click(screen.getByRole('button', { name: 'Delete photo…' }))
-    expect(question()).not.toContain('reply')
-  })
-
-  it('reports a delete confirmed from the form', async () => {
-    const { onAccepted } = renderEdit()
-    fireEvent.click(screen.getByRole('button', { name: 'Delete photo…' }))
-    const confirm = screen.getByRole('alertdialog', { name: 'Delete this photo?' })
-    waitToConfirm()
-    await act(async () => fireEvent.click(within(confirm).getByRole('button', { name: 'Delete' })))
-    expect(await sent()).toMatchObject({ type: 'event_delete', text: null, meta: { targetEventId: PHOTO.id } })
-    expect(onAccepted).toHaveBeenCalledWith([{ kind: 'delete', eventId: PHOTO.id, acceptedAt: expect.any(Number) }])
+    rerender({})
+    expect(field().value).toBe('Corrected caption')
+    expect(screen.getByRole('alert').textContent).toBe('Edit failed: nope')
+    await act(async () => fireEvent.click(save()))
+    expect((await sent(1)).eventId).toBe((await sent(0)).eventId)
+    expect(onClose).toHaveBeenCalledTimes(1)
   })
 })
 
@@ -633,20 +628,22 @@ describe('EditEventDialog: time and place', () => {
 
 function renderDelete(replied = false) {
   const onAccepted = vi.fn<(change: OwnerChange) => void>()
-  const onClose = vi.fn()
-  const dialogFor = (event: Ev | undefined) => (
+  const host = hostMocks()
+  const dialogFor = ({ gone = false, hidden = false }: Shown = {}) => (
     <DeleteEventDialog
-      event={event}
+      event={PHOTO}
+      gone={gone}
       replied={replied}
       tripId={TRIP.id}
       apiBase={API}
       token={TOKEN}
       onAccepted={onAccepted}
-      onClose={onClose}
+      hidden={hidden}
+      {...host}
     />
   )
-  const utils = render(dialogFor(PHOTO))
-  return { onAccepted, onClose, rerender: (event: Ev | undefined) => utils.rerender(dialogFor(event)) }
+  const utils = render(dialogFor())
+  return { ...host, onAccepted, rerender: (shown: Shown) => utils.rerender(dialogFor(shown)) }
 }
 
 const confirmDialog = () => screen.getByRole('alertdialog', { name: 'Delete this photo?' })
@@ -718,11 +715,25 @@ describe('DeleteEventDialog', () => {
 
   it('says so when the event leaves the page while it asks', () => {
     const { onClose, rerender } = renderDelete()
-    rerender(undefined)
+    rerender({ gone: true })
     const gone = screen.getByRole('dialog', { name: 'Delete this photo?' })
     expect(gone.textContent).toContain('This event is no longer on the page.')
     expect(within(gone).queryByRole('button', { name: 'Delete' })).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Close' }))
     expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the question for the answer when the event leaves the page while its delete runs', async () => {
+    const respond = respondLater()
+    const { onLeave, onFail, rerender } = renderDelete()
+    waitToConfirm()
+    fireEvent.click(deleteButton())
+    fireEvent.click(within(confirmDialog()).getByRole('button', { name: 'Close' }))
+    expect(onLeave).toHaveBeenCalledTimes(1)
+    rerender({ hidden: true, gone: true })
+    await respond(new Response('{"error":"nope"}', { status: 400 }))
+    expect(onFail).toHaveBeenCalledWith('Delete failed: nope')
+    rerender({ gone: true })
+    expect(within(confirmDialog()).getByRole('alert').textContent).toBe('Delete failed: nope')
   })
 })

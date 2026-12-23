@@ -75,16 +75,16 @@ describe('EventCard in owner mode', () => {
     expect(screen.queryByRole('group', { name: 'Owner actions' })).toBeNull()
   })
 
-  it('reports the event id of an edit or a delete, with focus on the pressed button', () => {
+  it('reports the event of an edit or a delete, with focus on the pressed button', () => {
     const { onOwnerAction } = renderCard(1)
     const edit = screen.getByRole('button', { name: 'Edit caption' })
     fireEvent.click(edit)
-    expect(onOwnerAction).toHaveBeenLastCalledWith({ kind: 'edit', eventId: 'photo' })
+    expect(onOwnerAction).toHaveBeenLastCalledWith({ kind: 'edit', event: EVENTS[1] })
     expect(document.activeElement).toBe(edit)
 
     const remove = screen.getByRole('button', { name: 'Delete photo' })
     fireEvent.click(remove)
-    expect(onOwnerAction).toHaveBeenLastCalledWith({ kind: 'delete', eventId: 'photo' })
+    expect(onOwnerAction).toHaveBeenLastCalledWith({ kind: 'delete', event: EVENTS[1] })
     expect(document.activeElement).toBe(remove)
   })
 

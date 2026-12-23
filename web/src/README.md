@@ -31,12 +31,11 @@ main.tsx
         ├── TimelineScrubber    event dots, true-time strip, clock readouts
         ├── LivePill        "LIVE · following" or "Jump to live"
         ├── FooterPrompts   AI prompts, MCP command, trip list
-        └── the owner dialog open, one at a time:
+        └── the owner dialogs, one on the screen, or a delete over an edit:
             ├── InsertComposer      owner's backdated note
             ├── EditEventDialog     a note, caption, summary or trip name; a time and place
-            │   ├── PlacePicker         a small map with a fixed pin, and coordinate fields
-            │   └── DeleteEventDialog   Delete from inside the edit dialog
-            └── DeleteEventDialog   "Delete this photo?"
+            │   └── PlacePicker         a small map with a fixed pin, and coordinate fields
+            └── DeleteEventDialog   "Delete this photo?", from the card or the edit dialog
 ```
 
 `OwnerGear`, `TripAdminActions` and `InsertComposer` are in `components/OwnerMode.tsx`, `EditEventDialog` and `DeleteEventDialog` in `components/OwnerEdit.tsx`, and `StrayOwnerActions` and `StrayEditDialog` in `components/StrayOwner.tsx`; `PlacePicker` is in `components/PlacePicker.tsx`; `StalenessBanner` and `LivePill` are in `components/LiveStatus.tsx`; `VoiceNoteBody`, `VideoBody` and `MediaPlayer` are in `components/MediaPlayer.tsx`. The other components have a file each. `ConfirmDialog` is built on `Dialog`, the shell for [modal dialogs](#dialogs), as are the owner dialogs.
@@ -95,13 +94,15 @@ With a token and an API base, `AtlasView` renders `StrayOwnerActions` ([componen
 
 `Viewer` keeps two things: `data`, the last `data.json` it fetched, and `changes`, the owner's edits, moves, deletes and inserted notes that the API has accepted. It renders `applyChanges(data, changes)` from [lib/ownerChanges.ts](lib/ownerChanges.ts), so a change shows as soon as the API answers.
 
-1. A button on the card calls `onOwnerAction`, and `Viewer` opens the matching dialog. Dialogs find their event by id. A fetch that moves the event while a dialog is open leaves the dialog on the same event, and one that removes it makes the dialog say the event is no longer on the page.
-2. The dialog sends the event with `postEvent` ([lib/owner.ts](lib/owner.ts)) and reports the accepted changes: one for an insert or a delete, and one per changed field (`text`, `time`, `place`) for an edit, all with the same `acceptedAt`. `Viewer` adds them with `recordChange` and sets the status line. After an insert it selects the new note, and a moved event stays selected at its new index, as every `commit` keeps the selected event, or selects the next one still in the list when it is gone; after a delete or an insert it moves focus to the card; after a place change the map eases to the place if it is off screen.
+1. A button on the card calls `onOwnerAction`, and `Viewer` opens the matching dialog. Dialogs find their event by id. A fetch that moves the event while a dialog is open leaves the dialog on the same event, and one that removes it makes the dialog say the event is no longer on the page, unless its request was sent (`gone`).
+2. The dialog sends the event with `postEvent` ([lib/owner.ts](lib/owner.ts)) and reports the accepted changes: one for an insert or a delete, and one per changed field (`text`, `time`, `place`) for an edit, all with the same `acceptedAt`. `Viewer` adds them with `recordChange` and sets the status line. After an insert it selects the new note, and a moved event stays selected at its new index, as every `commit` keeps the selected event, or selects the next one still in the list when it is gone; after a delete or an insert it moves focus to the card; after a place change the map eases to the place if it is off screen. When the dialog was closed before the answer, the selection, the map and the focus stay, except for a focus that was on the deleted card's buttons.
 3. [hooks/useRefetchSchedule.ts](hooks/useRefetchSchedule.ts) fetches `data.json` at each of `REFETCH_DELAYS_MS` after the newest change. Every fetch, from the schedule or the live poll, replaces `data` and runs `settle`, which drops the changes the file shows and expires those it has not shown within `OVERLAY_TTL_MS`. `Viewer` keeps the expired ones aside (`unshown`) and looks for them in each later file; `unshownStatus` counts them in the status line when no newer change has a line there. A fetch that started earlier than the last one applied is ignored when it answers.
 
-`OwnerGear` keeps `TripAdminActions` mounted while its panel is closed, and passes on what they have to say meanwhile (`onTripStatus`): which request runs, and how the last one went. `Viewer` shows it in the card's status line, above the line on the owner's changes.
+[hooks/useOwnerDialogs.ts](hooks/useOwnerDialogs.ts) keeps the dialogs, one for each button of an event or a gap. A dialog closed while its request runs stays mounted off the screen, and after a failure until the owner has gone back to it, so it holds what they typed and the envelope for a retry. `linesOf` gives the card's status line what these dialogs' requests are doing.
 
-When `OwnerGear` reports that the trip is deleted (`onTripDeleted`), `Viewer` keeps rendering `applyChanges(data, changes)`, closes the dialog, renders the card without owner mode, stops the refetches and ignores a fetch that is still out.
+`OwnerGear` keeps `TripAdminActions` mounted while its panel is closed, and passes on what they have to say meanwhile (`onTripStatus`): which request runs, and how the last one went. `Viewer` shows it in the card's status line, above the lines on the events.
+
+When `OwnerGear` reports that the trip is deleted (`onTripDeleted`), `Viewer` keeps rendering `applyChanges(data, changes)`, closes the dialogs, renders the card without owner mode, stops the refetches, and ignores a fetch and an owner request that are still out.
 
 A delete hides the event and the bot's reply to it, and settles when the file has neither. A text, time or place change carries `from`, what the file showed when the change was sent, and `superseded`, the values of the changes it replaced before the file showed them, which `recordChange` fills in. A text or time change settles when the file has the same text or instant. Once `OVERLAY_TTL_MS` is up it also settles when the file has a value other than `from` and `superseded` (`valueShown`): a newer edit made on the phone replaced it. Before that, such a value can be an older edit on its way through.
 
@@ -155,6 +156,7 @@ The page draws its own dialogs. The iPhone app's Blog tab answers the browser's 
 | [components/Dialog.tsx](components/Dialog.tsx) | The shell of a modal: a backdrop and a titled panel. Give it a `role` (`dialog` or `alertdialog`), a `title` and the content. |
 | [components/ConfirmDialog.tsx](components/ConfirmDialog.tsx) | A confirmation on that shell: one paragraph, a confirm button and Cancel, which has focus on open. `subject` adds a line under the title that says which item it is about, such as a note's first words and time (`eventName` in `lib/ownerRules.ts`). The confirm button takes a press that starts `CONFIRM_DELAY_MS` (half a second) or more after the dialog opens, as the second press of a double-click on the opener can land on it. An earlier press starts the delay again. The delay runs in steps of 50 ms (`DELAY_STEP_MS`), so a stretch in which the page is busy passes one step, and a press that waited for the page comes too early. The repeats of a held Enter or Space press neither button. `onConfirm` returns a promise; the dialog shows a busy label while it is pending and the error if it rejects. With `onLeave` it has Close in the place of Cancel meanwhile. |
 | [hooks/useDialogRequest.ts](hooks/useDialogRequest.ts) | The request behind a dialog's main button, for `ConfirmDialog` and the owner's forms. `send` runs one request at a time and calls `onClose` when it succeeds; `busy` and `error` say how it goes. A dialog that is closed while the request runs calls `onLeave`, and `onFail` if the request then fails. |
+| [hooks/useOwnerDialogs.ts](hooks/useOwnerDialogs.ts) | The dialogs of a page that has several, such as one for each event. `hostOf` gives a dialog its `DialogHost` props, and `linesOf` says what the requests of the closed ones are doing. |
 
 What the shell does:
 
@@ -165,7 +167,7 @@ What the shell does:
 | Tab | Tab and Shift+Tab, with or without Option, move to the next or previous control and wrap at the ends. The shell moves focus on every press, since Safari's own Tab skips buttons and links. [lib/focusTrap.ts](lib/focusTrap.ts) has the rules. |
 | Escape | Calls `onClose`, also while `busy` is set |
 | Off the screen | `hidden` takes the dialog off the page and keeps its content mounted. It lets go of the focus, the keys, the page and `aria-modal` until it shows again. |
-| A dialog over a dialog | A dialog can open another, such as a confirmation over a form. Tab and Escape act on the one that opened last. |
+| A dialog over a dialog | A dialog can open another, such as a confirmation over a form. Tab and Escape act on the one that opened last, which is drawn on top. One that comes back on the screen counts as opened again. |
 | A request in flight | While `busy` disables the focused control, focus waits on the panel, then returns to the control |
 | Placement | A child of `<body>`, through a portal. Submit and touch events stop at the backdrop, so a form or a swipe area around the component that renders the dialog does not see them. |
 | Page behind | Does not scroll while any dialog is open (`overflow: hidden` on `<html>`). A scrollbar that takes up width keeps its space, so the page does not shift sideways. `overscroll-behavior: none` on `<html>` stops the bounce that WebKit allows on a pinch-zoomed page, so a pull at the top cannot reach the Blog tab's pull-to-refresh. The first dialog to open sets these, and the last to close puts back the page's own values. |

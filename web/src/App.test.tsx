@@ -7,8 +7,10 @@ import App from './App'
 import { OWNER_TOKEN_KEY } from './components/OwnerMode'
 import type { OwnerTrip } from './lib/owner'
 import { ELSEWHERE_STATUS, OVERLAY_TTL_MS, ROUTE_PLACE_STATUS, UP_TO_DATE_STATUS } from './lib/ownerChanges'
+import { eventName } from './lib/ownerRules'
 import { REPUBLISH_LOOK_TIMES_MS } from './lib/republish'
 import { waitToConfirm } from './test-confirm'
+import { sentEvent } from './test-produce'
 import type { Ev, LiveInfo, TripData } from './types'
 
 /**
@@ -475,6 +477,274 @@ describe('Viewer after an owner change', () => {
   })
 })
 
+describe('Viewer: a dialog closed while its request runs', () => {
+  const SAVED = 'Saved. The public page updates within a minute.'
+  const press = (name: string) => fireEvent.click(screen.getByRole('button', { name }))
+  /** Presses a button of the dialog on the screen. */
+  const answerDialog = (name: string) => {
+    const dialog = [...screen.queryAllByRole('dialog'), ...screen.queryAllByRole('alertdialog')].at(-1)!
+    fireEvent.click(within(dialog).getByRole('button', { name }))
+  }
+  const dialogs = () => [...screen.queryAllByRole('dialog'), ...screen.queryAllByRole('alertdialog')]
+  const caption = () => screen.getByRole('textbox', { name: 'Caption' }) as HTMLTextAreaElement
+  /** The events that the API got. */
+  const produced = () =>
+    fetchMock.mock.calls.filter(([url]) => url.endsWith('/v1/produce')).map(([, init]) => sentEvent(init))
+  /** Saves a new caption for the photo on the card, and closes the dialog while the request runs. */
+  const saveAndLeave = async (text = CAPTION) => {
+    press('Edit caption')
+    fireEvent.change(caption(), { target: { value: text } })
+    answerDialog('Save')
+    await advance(0)
+    answerDialog('Close')
+    expect(dialogs()).toEqual([])
+  }
+  /** Confirms the delete of the event on the card, and closes the question while the request runs. */
+  const deleteAndLeave = async (button: string) => {
+    press(button)
+    waitToConfirm()
+    answerDialog('Delete')
+    await advance(0)
+    answerDialog('Close')
+    expect(dialogs()).toEqual([])
+  }
+
+  it('says what is saved, leaves the page to the owner, and shows the edit once the API has it', async () => {
+    await openTrip(`${OWNER_PAGE}#e=${PHOTO.id}`)
+    const answer = holdEvent()
+    await saveAndLeave()
+    expect(ownerStatus()).toBe(`Saving ${eventName(PHOTO)}…`)
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Edit caption' }))
+    expect(cardText()).toContain(PHOTO.text!)
+
+    fireEvent.keyDown(document.body, { key: 'ArrowRight' })
+    expect(cardText()).toContain(NOTE.text!)
+    await answer.accept()
+    expect(ownerStatus()).toBe(SAVED)
+    expect(cardText()).toContain(NOTE.text!)
+    fireEvent.click(navButton('Previous event'))
+    expect(cardText()).toContain(CAPTION)
+    expect(pendingNote()).not.toBeNull()
+  })
+
+  it('shows the running request again at the next press, which sends nothing', async () => {
+    await openTrip(`${OWNER_PAGE}#e=${PHOTO.id}`)
+    const answer = holdEvent()
+    await saveAndLeave()
+    press('Edit caption')
+    expect(dialogs()).toHaveLength(1)
+    expect(caption().value).toBe(CAPTION)
+    expect((screen.getByRole('button', { name: 'Saving…' }) as HTMLButtonElement).disabled).toBe(true)
+    expect(ownerStatus()).toBe('')
+    fireEvent.submit(caption().form!)
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+    expect(dialogs()).toEqual([])
+    expect(ownerStatus()).toBe(`Saving ${eventName(PHOTO)}…`)
+
+    // On the screen again when the answer comes, it closes as an edit always does.
+    press('Edit caption')
+    await answer.accept()
+    expect(dialogs()).toEqual([])
+    expect(ownerStatus()).toBe(SAVED)
+    expect(produced()).toHaveLength(1)
+  })
+
+  it('names the event that an edit failed for, and keeps the text for a retry with the same event', async () => {
+    await openTrip(`${OWNER_PAGE}#e=${PHOTO.id}`)
+    const answer = holdEvent()
+    await saveAndLeave()
+    fireEvent.click(navButton('Next event'))
+    await answer.drop()
+    expect(ownerStatus()).toMatch(`Edit of ${eventName(PHOTO)}: couldn't reach the API`)
+    expect(cardText()).toContain(NOTE.text!)
+
+    site.heldEvent = null
+    fireEvent.click(navButton('Previous event'))
+    expect(cardText()).toContain(PHOTO.text!)
+    press('Edit caption')
+    expect(caption().value).toBe(CAPTION)
+    expect(within(dialogs()[0]!).getByRole('alert').textContent).toMatch(/^Edit: couldn't reach the API/)
+    expect(ownerStatus()).toBe('')
+    answerDialog('Save')
+    await advance(0)
+    expect(dialogs()).toEqual([])
+    expect(ownerStatus()).toBe(SAVED)
+    expect(cardText()).toContain(CAPTION)
+    expect(produced()).toHaveLength(2)
+    expect(produced()[1]).toEqual(produced()[0])
+  })
+
+  it('forgets the text of a failed edit once the owner cancels it', async () => {
+    await openTrip(`${OWNER_PAGE}#e=${PHOTO.id}`)
+    const answer = holdEvent()
+    await saveAndLeave()
+    await answer.drop()
+    press('Edit caption')
+    answerDialog('Cancel')
+    expect(ownerStatus()).toBe('')
+    press('Edit caption')
+    expect(caption().value).toBe(PHOTO.text)
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('takes a deleted event off the page, and gives the card the focus only when it had the button with it', async () => {
+    await openTrip(`${OWNER_PAGE}#e=${NOTE.id}`)
+    let answer = holdEvent()
+    await deleteAndLeave('Delete note')
+    expect(ownerStatus()).toBe(`Deleting ${eventName(NOTE)}…`)
+    fireEvent.click(navButton('Previous event'))
+    navButton('Previous event').focus()
+    await answer.accept()
+    expect(counterText()).toBe('Event 2 / 15')
+    expect(ownerStatus()).toBe('Deleted. The public page updates within a minute.')
+    expect(document.activeElement).toBe(navButton('Previous event'))
+
+    answer = holdEvent()
+    await deleteAndLeave('Delete photo')
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Delete photo' }))
+    await answer.accept()
+    expect(counterText()).toBe('Event 2 / 14')
+    expect(document.activeElement).toBe(screen.getByTestId('event-card'))
+  })
+
+  describe("the edit dialog's Delete", () => {
+    const openFormAndAsk = () => {
+      press('Edit caption')
+      fireEvent.change(caption(), { target: { value: CAPTION } })
+      answerDialog('Delete photo…')
+      expect(dialogs()).toHaveLength(2)
+    }
+
+    it('asks over the form, and goes back to it on Cancel', async () => {
+      await openTrip(`${OWNER_PAGE}#e=${PHOTO.id}`)
+      openFormAndAsk()
+      answerDialog('Cancel')
+      expect(dialogs()).toHaveLength(1)
+      expect(caption().value).toBe(CAPTION)
+      expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Delete photo…' }))
+    })
+
+    it('takes the form along when the question is closed, and asks again with the reason it failed', async () => {
+      await openTrip(`${OWNER_PAGE}#e=${PHOTO.id}`)
+      openFormAndAsk()
+      waitToConfirm()
+      const answer = holdEvent()
+      answerDialog('Delete')
+      await advance(0)
+      answerDialog('Close')
+      expect(dialogs()).toEqual([])
+      expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Edit caption' }))
+      await answer.drop()
+      expect(ownerStatus()).toMatch(`Delete of ${eventName(PHOTO)}: couldn't reach the API`)
+
+      // The question comes back over a form that opened since.
+      openFormAndAsk()
+      const question = screen.getByRole('alertdialog')
+      expect(within(question).getByRole('alert').textContent).toMatch(/^Delete: couldn't reach the API/)
+      expect(screen.getByRole('dialog').compareDocumentPosition(question)).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
+      waitToConfirm()
+      site.heldEvent = null
+      answerDialog('Delete')
+      await advance(0)
+      expect(dialogs()).toEqual([])
+      expect(counterText()).toBe('Event 2 / 15')
+      expect(document.activeElement).toBe(screen.getByTestId('event-card'))
+      expect(produced()).toHaveLength(2)
+      expect(produced()[1]).toEqual(produced()[0])
+    })
+  })
+
+  it('says in an edit dialog opened since that a delete took its event off the page', async () => {
+    await openTrip(`${OWNER_PAGE}#e=${PHOTO.id}`)
+    const answer = holdEvent()
+    await deleteAndLeave('Delete photo')
+    press('Edit caption')
+    fireEvent.change(caption(), { target: { value: CAPTION } })
+    await answer.accept()
+    expect(dialogs()).toHaveLength(1)
+    expect(dialogs()[0]!.textContent).toContain('This event is no longer on the page.')
+    answerDialog('Close')
+    expect(document.activeElement).toBe(screen.getByTestId('event-card'))
+  })
+
+  it('inserts a note without leaving the card that the owner has moved to', async () => {
+    const note = () => screen.getByRole('textbox', { name: 'Backdated note' }) as HTMLTextAreaElement
+    const insertAndLeave = async () => {
+      press('+ insert here (after this card)')
+      fireEvent.change(note(), { target: { value: 'The missing quarter hour.' } })
+      answerDialog('Insert')
+      await advance(0)
+      answerDialog('Close')
+      expect(dialogs()).toEqual([])
+    }
+    // Halfway between card 2 at 16:34:00 and card 3 at 16:39:03.
+    const at = /the note at Jun 26 · \d+:36\s[AP]M/
+    await openTrip(`${OWNER_PAGE}#e=${PHOTO.id}`)
+    let answer = holdEvent()
+    await insertAndLeave()
+    expect(ownerStatus()).toMatch(new RegExp(`^Inserting ${at.source}…$`))
+    await answer.drop()
+    expect(ownerStatus()).toMatch(new RegExp(`^Insert of ${at.source}: couldn't reach the API`))
+
+    press('+ insert here (after this card)')
+    expect(note().value).toBe('The missing quarter hour.')
+    answer = holdEvent()
+    answerDialog('Insert')
+    await advance(0)
+    answerDialog('Close')
+    fireEvent.click(navButton('Previous event'))
+    expect(counterText()).toBe('Event 1 / 16')
+    await answer.accept()
+    expect(counterText()).toBe('Event 1 / 17')
+    expect(ownerStatus()).toBe('Inserted. The public page updates within a few minutes.')
+    expect(produced()[1]).toEqual(produced()[0])
+  })
+
+  it('leaves the dialog that the owner has open since, and says how each request went', async () => {
+    await openTrip(`${OWNER_PAGE}#e=${PHOTO.id}`)
+    const edit = holdEvent()
+    await saveAndLeave()
+    fireEvent.click(navButton('Next event'))
+    const removal = holdEvent()
+    await deleteAndLeave('Delete note')
+    expect(ownerStatus()).toBe(`Saving ${eventName(PHOTO)}…\nDeleting ${eventName(NOTE)}…`)
+
+    fireEvent.click(navButton('Next event'))
+    press('Edit caption')
+    fireEvent.change(caption(), { target: { value: 'Canyon light.' } })
+    caption().focus()
+    await edit.accept()
+    expect(ownerStatus()).toBe(`Deleting ${eventName(NOTE)}…\n${SAVED}`)
+    await removal.accept()
+    expect(ownerStatus()).toBe('Deleted. The public page updates within a minute.')
+    expect(dialogs()).toHaveLength(1)
+    expect(caption().value).toBe('Canyon light.')
+    expect(document.activeElement).toBe(caption())
+  })
+
+  it("drops an edit's failure with its event", async () => {
+    await openTrip(`${OWNER_PAGE}#e=${PHOTO.id}`)
+    const answer = holdEvent()
+    await saveAndLeave()
+    await answer.drop()
+    expect(ownerStatus()).toMatch(/^Edit of /)
+    site.heldEvent = null
+    await deleteCard('Delete photo')
+    expect(ownerStatus()).toBe('Deleted. The public page updates within a minute.')
+  })
+
+  it('says nothing more of a request once the owner has signed out', async () => {
+    await openTrip(`${OWNER_PAGE}#e=${PHOTO.id}`)
+    const answer = holdEvent()
+    await saveAndLeave()
+    press('Owner mode (on)')
+    press('Sign out')
+    await answer.drop()
+    expect(document.querySelectorAll('.card-pane [role="status"]')).toHaveLength(0)
+    expect(dialogs()).toEqual([])
+  })
+})
+
 describe('Viewer: deleting the trip from the gear', () => {
   const askToDelete = () => {
     fireEvent.click(screen.getByRole('button', { name: 'Owner mode (on)' }))
@@ -528,6 +798,27 @@ describe('Viewer: deleting the trip from the gear', () => {
     await deleteTrip()
     expect(ownerParts()).toEqual([])
     expect(document.body.textContent).not.toMatch(/The public page/)
+  })
+
+  it('says and shows nothing of an edit that the API accepts after the delete', async () => {
+    await openTrip(`${OWNER_PAGE}#e=${PHOTO.id}`)
+    const edit = holdEvent()
+    fireEvent.click(screen.getByRole('button', { name: 'Edit caption' }))
+    fireEvent.change(screen.getByRole('textbox', { name: 'Caption' }), { target: { value: CAPTION } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await advance(0)
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+    expect(ownerStatus()).toBe(`Saving ${eventName(PHOTO)}…`)
+    site.heldEvent = null
+    await deleteTrip()
+    expect(ownerParts()).toEqual([])
+
+    await edit.accept()
+    expect(ownerParts()).toEqual([])
+    expect(cardText()).toContain(PHOTO.text!)
+    expect(loads()).toBe(1)
+    await advance(OVERLAY_TTL_MS)
+    expect(loads()).toBe(1)
   })
 
   it('keeps the page as it is when a load that was on its way answers after the delete', async () => {

@@ -893,8 +893,8 @@ describe('InsertComposer', () => {
 
   function renderComposer(tzOffsetMin?: number | null) {
     const onAccepted = vi.fn<(change: OwnerChange) => void>()
-    const onClose = vi.fn()
-    render(
+    const host = { onClose: vi.fn(), onLeave: vi.fn(), onFail: vi.fn<(message: string) => void>() }
+    const composerFor = (hidden: boolean) => (
       <InsertComposer
         tripId={TRIP_ID}
         tzOffsetMin={tzOffsetMin}
@@ -903,10 +903,12 @@ describe('InsertComposer', () => {
         apiBase={API}
         token="owner-secret"
         onAccepted={onAccepted}
-        onClose={onClose}
-      />,
+        hidden={hidden}
+        {...host}
+      />
     )
-    return { onAccepted, onClose }
+    const { rerender } = render(composerFor(false))
+    return { ...host, onAccepted, hide: (hidden: boolean) => rerender(composerFor(hidden)) }
   }
 
   const composer = () => screen.getByRole('dialog', { name: 'Insert a backdated note' })
@@ -1000,5 +1002,26 @@ describe('InsertComposer', () => {
     fireEvent.click(within(composer()).getByRole('button', { name: 'Cancel' }))
     expect(onClose).toHaveBeenCalledTimes(1)
     expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('leaves the screen at Close while the insert runs, and comes back with the note after a failure', async () => {
+    let refuse!: () => void
+    fetchMock.mockImplementationOnce(
+      () => new Promise((resolve) => (refuse = () => resolve(new Response('{"error":"nope"}', { status: 400 })))),
+    )
+    const { hide, onClose, onLeave, onFail } = renderComposer()
+    fireEvent.change(noteField(), { target: { value: 'The missing quarter hour' } })
+    fireEvent.click(insertButton())
+    fireEvent.click(within(composer()).getByRole('button', { name: 'Close' }))
+    expect(onLeave).toHaveBeenCalledTimes(1)
+    hide(true)
+    expect(screen.queryByRole('dialog')).toBeNull()
+    await act(async () => refuse())
+    expect(onFail).toHaveBeenCalledWith('Insert failed: nope')
+    expect(onClose).not.toHaveBeenCalled()
+
+    hide(false)
+    expect(noteField().value).toBe('The missing quarter hour')
+    expect(within(composer()).getByRole('alert').textContent).toBe('Insert failed: nope')
   })
 })

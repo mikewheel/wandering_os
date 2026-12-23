@@ -152,6 +152,7 @@ export function StrayOwnerActions({
       {deleting && (
         <DeleteEventDialog
           event={strayEvent(stray)}
+          gone={false}
           replied={replied}
           tripId={null}
           apiBase={apiBase}

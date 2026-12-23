@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent, type Ref } from 'react'
-import { useDialogRequest } from '../hooks/useDialogRequest'
+import { useDialogRequest, type DialogHost } from '../hooks/useDialogRequest'
 import { homeHref } from '../lib/atlas'
 import { nothingHasFocus } from '../lib/focusTrap'
 import { formatTime } from '../lib/format'
@@ -478,7 +478,7 @@ export function OwnerGear({
   )
 }
 
-export interface InsertComposerProps {
+export interface InsertComposerProps extends Required<DialogHost> {
   tripId: string
   /** The trip's UTC offset in minutes, which the note carries; null or absent when the page has none. */
   tzOffsetMin?: number | null
@@ -488,8 +488,6 @@ export interface InsertComposerProps {
   token: string
   /** The API accepted the note. */
   onAccepted: (change: OwnerChange) => void
-  /** Cancel or Escape was pressed, or the note was accepted. The caller unmounts the dialog. */
-  onClose: () => void
 }
 
 /**
@@ -506,10 +504,10 @@ export function InsertComposer({
   apiBase,
   token,
   onAccepted,
-  onClose,
+  ...host
 }: InsertComposerProps) {
   const [text, setText] = useState('')
-  const { busy, error, send, close } = useDialogRequest({ onClose })
+  const { busy, error, send, close } = useDialogRequest(host)
   // The envelope of the last attempt. The same note sends it again, so a
   // retry after a lost answer reaches the API as a duplicate.
   const sentRef = useRef<InsertEnvelope | null>(null)
@@ -553,7 +551,14 @@ export function InsertComposer({
   }
 
   return (
-    <Dialog role="dialog" title="Insert a backdated note" describedBy={contextId} busy={busy} onClose={close}>
+    <Dialog
+      role="dialog"
+      title="Insert a backdated note"
+      describedBy={contextId}
+      busy={busy}
+      hidden={host.hidden}
+      onClose={close}
+    >
       <form ref={formRef} className="dialog-form" onSubmit={submit}>
         <p id={contextId} className="composer-context">
           Between {formatTime(before.t)} and {formatTime(after.t)} — this note will be timestamped{' '}
@@ -577,8 +582,8 @@ export function InsertComposer({
           <button type="submit" disabled={busy || note === ''}>
             {busy ? 'Inserting…' : 'Insert'}
           </button>
-          <button type="button" disabled={busy} onClick={close}>
-            Cancel
+          <button type="button" onClick={close}>
+            {busy ? 'Close' : 'Cancel'}
           </button>
         </div>
       </form>

@@ -11,10 +11,14 @@ import { TimelineScrubber } from './components/TimelineScrubber'
 import { TripLoadError, type ShowTrip } from './components/TripLoadError'
 import { MAP_STYLE_KEY, readConfig, type ViewerConfig } from './config'
 import { useBrushLink } from './hooks/useBrushLink'
+import { useOwnerDialogs, type OwnerDialog } from './hooks/useOwnerDialogs'
 import { useRefetchSchedule } from './hooks/useRefetchSchedule'
+import { nothingHasFocus } from './lib/focusTrap'
+import { formatDayTime } from './lib/format'
 import { mappedActiveIndex } from './lib/liveFeed'
 import type { MapPort } from './lib/mapPort'
 import { resolveTripAssets } from './lib/media'
+import { midpointIso } from './lib/owner'
 import {
   UP_TO_DATE_STATUS,
   acceptedStatus,
@@ -29,6 +33,7 @@ import {
   type OwnerChange,
   type Unshown,
 } from './lib/ownerChanges'
+import { eventName } from './lib/ownerRules'
 import { tripIdFromPath } from './lib/republish'
 import { isEffectivelyLive, stalenessMessage } from './lib/staleness'
 import type { LiveInfo, TripData } from './types'
@@ -70,6 +75,10 @@ function adoptQueryToken(): void {
   history.replaceState(null, '', url.toString())
 }
 
+/** The dialog of a card's button. A gap goes by the event before it. */
+const dialogKey = (action: OwnerAction): string =>
+  `${action.kind} ${action.kind === 'insert' ? action.before.id : action.event.id}`
+
 interface ViewerProps {
   initial: TripData
   initialLive: LiveInfo | null
@@ -88,7 +97,7 @@ function Viewer({ initial, initialLive, config, initialStatus }: ViewerProps) {
   const [liveInfo, setLiveInfo] = useState(initialLive)
   const [now, setNow] = useState(() => Date.now())
   const [ownerToken, setOwnerToken] = useState<string | null>(() => loadOwnerToken())
-  const [dialog, setDialog] = useState<OwnerAction | null>(null)
+  const dialogs = useOwnerDialogs(dialogKey)
   // The status line speaks for the last change, and else for the changes that
   // left the page before the public file showed them.
   const [ownerStatus, setOwnerStatus] = useState(initialStatus)
@@ -97,8 +106,8 @@ function Viewer({ initial, initialLive, config, initialStatus }: ViewerProps) {
   const [tripStatus, setTripStatus] = useState('')
   // The API accepted a delete of the trip. The page keeps what it shows, to read, and stops being the owner's.
   const [tripDeleted, setTripDeleted] = useState(false)
-  // Counts requests to focus the card, made once a dialog has closed.
-  const [cardFocus, setCardFocus] = useState(0)
+  // The last wish to focus the card once a dialog has closed: in any case, or when no control has the focus.
+  const [cardFocus, setCardFocus] = useState<{ always: boolean } | null>(null)
   const cardRef = useRef<HTMLElement>(null)
   // The trip map's style, after any basemap switch: the place picker opens on it.
   const [mapStyle, setMapStyle] = useState(config.styleUrl)
@@ -215,7 +224,7 @@ function Viewer({ initial, initialLive, config, initialStatus }: ViewerProps) {
 
   // Runs after the closing dialog has handed focus back, so the card keeps it.
   useEffect(() => {
-    if (cardFocus > 0) cardRef.current?.focus()
+    if (cardFocus && (cardFocus.always || nothingHasFocus())) cardRef.current?.focus()
   }, [cardFocus])
 
   useEffect(() => {
@@ -239,7 +248,7 @@ function Viewer({ initial, initialLive, config, initialStatus }: ViewerProps) {
   const onToken = (t: string | null) => {
     storeOwnerToken(t)
     setOwnerToken(t)
-    if (!t) setDialog(null)
+    if (!t) dialogs.clear()
   }
 
   /**
@@ -249,42 +258,123 @@ function Viewer({ initial, initialLive, config, initialStatus }: ViewerProps) {
    */
   const openOwnerDialog = (action: OwnerAction) => {
     brush.hold()
-    setDialog(action)
+    dialogs.open(action)
   }
 
   /**
    * The API accepted owner changes, the ones one Save made: show them now,
    * and say so. An inserted note is selected, and `commit` keeps a moved
    * event selected at its new place in the list. The map eases to a new
-   * place it does not show.
+   * place it does not show. When the dialog was closed before, the owner can
+   * be anywhere on the page, so the selection, the map and the focus stay.
    */
-  const accept = (accepted: readonly OwnerChange[]) => {
+  const accept = (accepted: readonly OwnerChange[], key: string) => {
     const last = accepted.at(-1)
-    if (!last) return
+    const onScreen = dialogs.isShown(key)
+    dialogs.close(key)
+    if (!last || tripDeletedRef.current) return
     const { expired, unmoved, checked } = unshownRef.current
     const left = [...expired, ...unmoved]
     const nextChanges = accepted.reduce((next, change) => recordChange(next, change, left), changesRef.current)
     const stands = (older: OwnerChange) => !accepted.some((change) => replaces(change, older))
     commitUnshown({ expired: expired.filter(stands), unmoved: unmoved.filter(stands), checked })
     const inserted = accepted.find((change) => change.kind === 'insert')
-    commit(dataRef.current, nextChanges, brushRef.current.state.live, inserted && changeTarget(inserted))
-    setDialog(null)
+    const hadFocus = !nothingHasFocus()
+    const select = onScreen && inserted ? changeTarget(inserted) : undefined
+    commit(dataRef.current, nextChanges, brushRef.current.state.live, select)
     setOwnerStatus(acceptedStatus(last))
     // A deleted card takes its buttons with it, and an inserted note is new.
-    if (accepted.some((change) => change.kind === 'delete' || change.kind === 'insert')) setCardFocus((n) => n + 1)
+    const cardChanges = accepted.some((change) => change.kind === 'delete' || change.kind === 'insert')
+    if (cardChanges && (onScreen || hadFocus)) setCardFocus({ always: onScreen })
     const placed = accepted.find((change) => change.kind === 'place')
     const port = portRef.current
-    if (placed?.kind === 'place' && placed.coords && port && !port.contains(placed.coords)) port.easeTo(placed.coords)
+    if (onScreen && placed?.kind === 'place' && placed.coords && port && !port.contains(placed.coords)) {
+      port.easeTo(placed.coords)
+    }
   }
-  const acceptOne = (change: OwnerChange) => accept([change])
-  const closeDialog = () => setDialog(null)
   const onTripDeleted = () => {
     tripDeletedRef.current = true
     setTripDeleted(true)
-    setDialog(null)
+    dialogs.clear()
   }
-  const target = dialog && dialog.kind !== 'insert' ? events.find((e) => e.id === dialog.eventId) : undefined
+
+  const shownEvent = (id: string) => events.find((e) => e.id === id)
   const changeStatus = tripDeleted ? '' : ownerStatus || (unshownStatus(unshown) ?? '')
+  const ownerLines = [
+    tripStatus,
+    ...dialogs.linesOf((action) => action.kind === 'insert' || shownEvent(action.event.id) !== undefined),
+    changeStatus,
+  ]
+
+  const renderDialog = (dialog: OwnerDialog<OwnerAction>, token: string) => {
+    const { key, action } = dialog
+    const request = { apiBase: config.apiBase, token }
+    if (action.kind === 'insert') {
+      const { before, after } = action
+      return (
+        <InsertComposer
+          key={key}
+          {...request}
+          {...dialogs.hostOf(dialog, `the note at ${formatDayTime(midpointIso(before.t, after.t))}`)}
+          tripId={view.trip.id}
+          tzOffsetMin={view.trip.tzOffsetMin ?? null}
+          before={before}
+          after={after}
+          onAccepted={(change) => accept([change], key)}
+        />
+      )
+    }
+    const current = shownEvent(action.event.id)
+    const event = current ?? action.event
+    const kept = dialogs.hostOf(dialog, event.type === 'trip_start' ? "the trip's name" : eventName(event))
+    // The button that opened the dialog leaves with the event. The card then takes the focus.
+    const closeGone = () => {
+      kept.onClose()
+      setCardFocus({ always: false })
+    }
+    const host = current ? kept : { ...kept, onClose: closeGone }
+    if (action.kind === 'edit') {
+      return (
+        <EditEventDialog
+          key={key}
+          {...request}
+          {...host}
+          event={event}
+          gone={!current}
+          trip={view.trip}
+          events={events}
+          route={data.route}
+          styleUrl={mapStyle}
+          onAccepted={(changes) => accept(changes, key)}
+          onDelete={() => dialogs.open({ kind: 'delete', event })}
+        />
+      )
+    }
+    // Once the delete is sent, an edit dialog under the question has nothing to edit.
+    const closeEditDialog = () => {
+      const edit = dialogKey({ kind: 'edit', event })
+      if (dialogs.isShown(key) && dialogs.isShown(edit)) dialogs.close(edit)
+    }
+    return (
+      <DeleteEventDialog
+        key={key}
+        {...request}
+        {...host}
+        event={event}
+        gone={!current}
+        replied={events.some((e) => repliesTo(e, event.id))}
+        tripId={view.trip.id}
+        onAccepted={(change) => {
+          closeEditDialog()
+          accept([change], key)
+        }}
+        onLeave={() => {
+          closeEditDialog()
+          host.onLeave()
+        }}
+      />
+    )
+  }
 
   return (
     <div className="viewer">
@@ -328,7 +418,7 @@ function Viewer({ initial, initialLive, config, initialStatus }: ViewerProps) {
             onOwnerAction={openOwnerDialog}
             pendingIds={pendingIds}
             cardRef={cardRef}
-            status={ownerToken === null ? '' : [tripStatus, changeStatus].filter((line) => line !== '').join('\n')}
+            status={ownerToken === null ? '' : ownerLines.filter((line) => line !== '').join('\n')}
           />
         </section>
       </main>
@@ -345,42 +435,7 @@ function Viewer({ initial, initialLive, config, initialStatus }: ViewerProps) {
         {isLive && <LivePill following={brush.state.following} onJump={brush.jumpToLive} />}
       </div>
       <FooterPrompts currentTripPath={config.tripPath} mcpUrl={config.mcpUrl} />
-      {ownerToken && dialog?.kind === 'insert' && (
-        <InsertComposer
-          tripId={view.trip.id}
-          tzOffsetMin={view.trip.tzOffsetMin ?? null}
-          before={dialog.before}
-          after={dialog.after}
-          apiBase={config.apiBase}
-          token={ownerToken}
-          onAccepted={acceptOne}
-          onClose={closeDialog}
-        />
-      )}
-      {ownerToken && dialog?.kind === 'edit' && (
-        <EditEventDialog
-          event={target}
-          trip={view.trip}
-          events={events}
-          route={data.route}
-          styleUrl={mapStyle}
-          apiBase={config.apiBase}
-          token={ownerToken}
-          onAccepted={accept}
-          onClose={closeDialog}
-        />
-      )}
-      {ownerToken && dialog?.kind === 'delete' && (
-        <DeleteEventDialog
-          event={target}
-          replied={events.some((e) => repliesTo(e, dialog.eventId))}
-          tripId={view.trip.id}
-          apiBase={config.apiBase}
-          token={ownerToken}
-          onAccepted={acceptOne}
-          onClose={closeDialog}
-        />
-      )}
+      {ownerToken && dialogs.dialogs.map((dialog) => renderDialog(dialog, ownerToken))}
     </div>
   )
 }

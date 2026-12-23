@@ -1,8 +1,8 @@
 import { useId, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
-import { useDialogRequest } from '../hooks/useDialogRequest'
+import { useDialogRequest, type DialogHost } from '../hooks/useDialogRequest'
 import { typeColor } from '../lib/colors'
 import { buildDeleteEnvelope, buildEditEnvelope, postEvent, type DeleteEnvelope, type EditEnvelope } from '../lib/owner'
-import { repliesTo, type OwnerChange } from '../lib/ownerChanges'
+import type { OwnerChange } from '../lib/ownerChanges'
 import { canClearPlace, canMove, deleteLabel, deleteTitle, editLabel, eventName, fieldLabel } from '../lib/ownerRules'
 import { initialPickerCenter, samePlace, type LonLat } from '../lib/place'
 import { pickedTime, readerTime, timeProblem, toLocalInputValue, zoneLabel } from '../lib/tripTime'
@@ -19,14 +19,17 @@ const LEAVES_NOTE = 'It leaves the page, the map and the AI tools.'
 const REPLY_NOTE = "The bot's reply to it is deleted too."
 const FINAL_NOTE = 'This cannot be undone from the website or the app. The private archive keeps the original.'
 
-export interface EditEventDialogProps {
-  /** The event, looked up by id on each render; undefined once it has left the page. */
-  event: Ev | undefined
+/** The event of a dialog, which a fetch or another change can take off the page while the dialog is open. */
+interface DialogEvent {
+  /** The event as the page has it now, or as it was when it left. */
+  event: Ev
+  /** The event has left the page. */
+  gone: boolean
+}
+
+export interface EditEventDialogProps extends DialogEvent, Required<DialogHost> {
   trip: TripMeta
-  /**
-   * The events on the page. The place picker opens near the nearest one in
-   * time, and Delete says whether the bot's reply goes too.
-   */
+  /** The events on the page. The place picker opens near the nearest one in time. */
   events: readonly Ev[]
   /** The trip's route, which the place picker draws. */
   route: LineString
@@ -34,34 +37,24 @@ export interface EditEventDialogProps {
   styleUrl: string
   apiBase: string
   token: string
-  /**
-   * The API accepted the edit: one change for each field it changed, with one
-   * `acceptedAt`. Or a delete confirmed from this dialog.
-   */
+  /** The API accepted the edit: one change for each field it changed, with one `acceptedAt`. */
   onAccepted: (changes: OwnerChange[]) => void
-  /** Cancel or Escape was pressed, or the edit was accepted. The caller unmounts the dialog. */
-  onClose: () => void
+  /** Delete was pressed. The caller asks in a dialog over this one. */
+  onDelete: () => void
 }
 
 /**
  * Edits one event: the text of a note, a caption, a summary, or the trip's
  * name on its trip_start card; and, for a type that can move, its time and
- * place. One Save sends one `event_edit` with every field that changed. For
- * a type that can be deleted it also offers Delete, which asks in a second
- * dialog over this one.
+ * place. One Save sends one `event_edit` with every field that changed. It
+ * also offers Delete for a type that can be deleted.
  *
  * The time field shows and reads the clock at the trip's UTC offset, or in
  * the browser's zone on a page without one, and the note beneath names it.
  */
-export function EditEventDialog(props: EditEventDialogProps) {
-  const [opened] = useState(props.event)
-  const title = (opened && editLabel(opened.type)) ?? 'Edit'
-  if (!props.event) return <GoneDialog title={title} onClose={props.onClose} />
-  return <EditForm {...props} event={props.event} title={title} />
-}
-
-function EditForm({
+export function EditEventDialog({
   event,
+  gone,
   trip,
   events,
   route,
@@ -69,9 +62,9 @@ function EditForm({
   apiBase,
   token,
   onAccepted,
-  onClose,
-  title,
-}: EditEventDialogProps & { event: Ev; title: string }) {
+  onDelete,
+  ...host
+}: EditEventDialogProps) {
   const initial = (event.type === 'trip_start' ? trip.name : event.text) ?? ''
   const movable = canMove(event.type)
   const offset = trip.tzOffsetMin ?? null
@@ -86,8 +79,7 @@ function EditForm({
   const [draft, setDraft] = useState(initial)
   const [timeDraft, setTimeDraft] = useState(opened.time)
   const [placeDraft, setPlaceDraft] = useState<PickedPlace>(opened.coords)
-  const { busy, error, send, close } = useDialogRequest({ onClose })
-  const [confirmingDelete, setConfirmingDelete] = useState(false)
+  const { busy, error, send, close } = useDialogRequest(host)
   // The envelope of the last attempt, and the fields it carries. The same
   // fields send it again, so a retry after a lost answer reaches the API as a
   // duplicate.
@@ -98,6 +90,9 @@ function EditForm({
   const timeId = useId()
   const zoneId = useId()
   const timeProblemId = useId()
+  const title = editLabel(event.type) ?? 'Edit'
+  // Once an edit was sent, the form stays to say what became of it.
+  if (gone && !sentRef.current) return <GoneDialog title={title} onClose={host.onClose} />
 
   const text = draft.trim()
   const textChanged = text !== initial.trim() && !(event.type === 'trip_start' && text === '')
@@ -169,7 +164,7 @@ function EditForm({
   }
 
   return (
-    <Dialog role="dialog" title={title} describedBy={noteId} busy={busy} onClose={close}>
+    <Dialog role="dialog" title={title} describedBy={noteId} busy={busy} hidden={host.hidden} onClose={close}>
       {/* The dialog checks the time itself. The browser's own check of the time
           field's min and max would block a caption edit on an event whose
           time lies outside the trip. */}
@@ -255,7 +250,7 @@ function EditForm({
               onClick={(e) => {
                 // Safari does not focus a clicked button; the confirmation returns focus here.
                 e.currentTarget.focus()
-                setConfirmingDelete(true)
+                onDelete()
               }}
             >
               {removal}…
@@ -264,29 +259,16 @@ function EditForm({
           <button type="submit" disabled={busy || !changed || blocked}>
             {busy ? 'Saving…' : 'Save'}
           </button>
-          <button type="button" disabled={busy} onClick={close}>
-            Cancel
+          <button type="button" onClick={close}>
+            {busy ? 'Close' : 'Cancel'}
           </button>
         </div>
       </form>
-      {confirmingDelete && (
-        <DeleteEventDialog
-          event={event}
-          replied={events.some((e) => repliesTo(e, event.id))}
-          tripId={trip.id}
-          apiBase={apiBase}
-          token={token}
-          onAccepted={(change) => onAccepted([change])}
-          onClose={() => setConfirmingDelete(false)}
-        />
-      )}
     </Dialog>
   )
 }
 
-export interface DeleteEventDialogProps {
-  /** The event, looked up by id on each render; undefined once it has left the page. */
-  event: Ev | undefined
+export interface DeleteEventDialogProps extends DialogEvent, DialogHost {
   /** The page shows the bot's reply to the event, which a delete takes along. */
   replied: boolean
   /** The event's trip; null for a stray, an event outside any trip. */
@@ -295,26 +277,25 @@ export interface DeleteEventDialogProps {
   token: string
   /** The API accepted the delete. */
   onAccepted: (change: OwnerChange) => void
-  /** Cancel or Escape was pressed, or the delete was accepted. The caller unmounts the dialog. */
-  onClose: () => void
 }
 
 /** Asks before deleting one event, which it names by its first words and time, and sends the delete. */
 export function DeleteEventDialog({
   event,
+  gone,
   replied,
   tripId,
   apiBase,
   token,
   onAccepted,
-  onClose,
+  ...host
 }: DeleteEventDialogProps) {
-  const [opened] = useState(event)
   // Built on the first press and kept, so a retry after a lost answer
   // reaches the API as a duplicate.
   const envelopeRef = useRef<DeleteEnvelope | null>(null)
-  const title = (opened && deleteTitle(opened.type)) ?? 'Delete this event?'
-  if (!event) return <GoneDialog title={title} onClose={onClose} />
+  const title = deleteTitle(event.type) ?? 'Delete this event?'
+  // Once a delete was sent, the question stays to say what became of it.
+  if (gone && !envelopeRef.current) return <GoneDialog title={title} onClose={host.onClose} />
 
   const confirm = async () => {
     envelopeRef.current ??= buildDeleteEnvelope({ tripId, targetEventId: event.id, now: new Date() })
@@ -330,12 +311,12 @@ export function DeleteEventDialog({
       confirmLabel="Delete"
       busyLabel="Deleting…"
       onConfirm={confirm}
-      onClose={onClose}
+      {...host}
     />
   )
 }
 
-/** Stands in for a dialog whose event a later fetch no longer has. */
+/** Stands in for a dialog whose event has left the page. */
 function GoneDialog({ title, onClose }: { title: string; onClose: () => void }) {
   const messageId = useId()
   return (
