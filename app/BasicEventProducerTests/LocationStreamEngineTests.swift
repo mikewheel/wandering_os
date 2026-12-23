@@ -3,8 +3,8 @@ import XCTest
 @testable import BasicEventProducer
 
 /// The app's location tracking, with a stand-in for CoreLocation: what it
-/// records, what it does without permission or without the privacy zones, and
-/// when a launch starts it again.
+/// records, what it does without permission or without the privacy zones,
+/// when a launch starts it again, and what a launch by Health does.
 @MainActor
 final class LocationStreamEngineTests: XCTestCase {
     private var app: TrackingApp!
@@ -197,6 +197,55 @@ final class LocationStreamEngineTests: XCTestCase {
         XCTAssertEqual(app.fixture.allEvents.map(\.latitude), [35.1])
     }
 
+    // MARK: A launch by Health
+
+    /// The app, with the workout import on, as Health launches it in the
+    /// background for a workout of the trip under way.
+    private func launchedForAWorkout() -> TrackingApp {
+        let workout = WorkoutSample(uuid: UUID(), activity: .hike, start: Date(), end: Date(timeIntervalSinceNow: 1_500),
+                                    activeSeconds: 1_440, distanceMeters: 5_230, indoor: false,
+                                    timeZoneIdentifier: "Asia/Tokyo", sourceProductType: "Watch7,1")
+        return app.relaunched { $0.health.batches = [.success(WorkoutBatch(samples: [workout], anchor: nil))] }
+    }
+
+    func testALaunchForAWorkoutImportsItAndTrackingGoesOn() async {
+        await app.workouts.setEnabled(true)
+        app.engine.start()
+
+        app = launchedForAWorkout()
+        XCTAssertTrue(app.health.isObserving, "before anything that waits")
+        XCTAssertTrue(app.engine.isStreaming)
+        await app.health.workoutSaved()
+        XCTAssertEqual(app.fixture.allEvents.map(\.type), [.workout])
+        XCTAssertEqual(app.fixture.allEvents.map(\.tripId), [app.trips.activeTrip?.id])
+        XCTAssertTrue(app.engine.isStreaming)
+    }
+
+    func testALaunchForAWorkoutLeavesTrackingOffDuringAPause() async {
+        await app.workouts.setEnabled(true)
+        app.engine.start()
+        app.lifecycle.pause()
+
+        app = launchedForAWorkout()
+        await app.health.workoutSaved()
+        XCTAssertEqual(app.fixture.allEvents.filter { $0.type == .workout }.map(\.tripId), [app.trips.activeTrip?.id])
+        XCTAssertFalse(app.engine.isStreaming)
+        XCTAssertEqual(app.location.backgroundSessions, 0)
+    }
+
+    func testALaunchWatchesHealthOnlyWhileTheImportIsOn() async {
+        app = app.relaunched()
+        XCTAssertFalse(app.health.isObserving, "never switched on")
+
+        await app.workouts.setEnabled(true)
+        app = app.relaunched()
+        XCTAssertTrue(app.health.isObserving)
+
+        await app.workouts.setEnabled(false)
+        app = app.relaunched()
+        XCTAssertFalse(app.health.isObserving, "switched off")
+    }
+
     // MARK: A launch that leaves tracking off
 
     /// Tracking is off after this launch. It stays off at the next one too,
@@ -325,7 +374,7 @@ final class LocationStreamEngineTests: XCTestCase {
     }
 
     /// The suite runs inside the app, whose delegate `BasicEventProducerApp`
-    /// connects to the engine. Without a trip, a launch clears the stored
+    /// connects to `LaunchWork`. Without a trip, a launch clears the stored
     /// switch, which no other code does while tracking is off.
     func testTheAppConnectsItsLaunchToTheEngine() throws {
         let stored = UserDefaults.standard
@@ -350,6 +399,8 @@ private final class TrackingApp {
     let engine: LocationStreamEngine
     let server = FakeTripServer()
     let tripState: TripStateService
+    let health = FakeWorkoutSource()
+    let workouts: WorkoutImporter
     /// The question about the trip that the launch put to `server`.
     private(set) var questionAtLaunch: Task<Void, Never>?
 
@@ -371,6 +422,8 @@ private final class TrackingApp {
                                       zones: zones, defaults: fixture.defaults, host: location.host)
         tripState = TripStateService(trips: fixture.trips, store: fixture.store, client: server, tracking: engine,
                                      producer: producer, defaults: fixture.defaults)
+        workouts = WorkoutImporter(settings: fixture.settings, trips: fixture.trips, store: fixture.store,
+                                   producer: producer, source: health, zones: zones, defaults: fixture.defaults)
     }
 
     /// The app after it was closed, or ended by iOS, and launched again.
@@ -378,7 +431,8 @@ private final class TrackingApp {
     func relaunched(_ change: (TrackingApp) -> Void = { _ in }) -> TrackingApp {
         let app = TrackingApp(StoreFixture(relaunching: fixture))
         change(app)
-        app.questionAtLaunch = app.engine.restartAfterLaunch(during: app.trips, asking: app.tripState)
+        app.questionAtLaunch = LaunchWork.begin(workouts: app.workouts, tracking: app.engine,
+                                                trips: app.trips, tripState: app.tripState)
         return app
     }
 

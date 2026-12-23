@@ -21,12 +21,11 @@ each service, and every view reads them through SwiftUI's `@Environment`. During
 - `PrivacyZoneStore` syncs the zone list with the server.
 - `ConnectivityMonitor` starts watching the network.
 - `InboxService` starts its polling timer.
-- `WorkoutImporter` starts watching Health for new workouts, when the workout import is on.
 
 [App/AppDelegate.swift](BasicEventProducer/App/AppDelegate.swift) runs at every launch, also when iOS launches the app in the background and no
-view appears. It starts location tracking again when the app stopped during a trip with tracking on
-([Tracking after a relaunch](#tracking-after-a-relaunch)). It also receives iOS's wake-up when the uploads of a closed app finish, and passes it
-to `AttachmentUploader`.
+view appears. Its `LaunchWork` first has `WorkoutImporter` watch Health for new workouts, when the workout import is on, and then starts
+location tracking again when the app stopped during a trip with tracking on ([Tracking after a relaunch](#tracking-after-a-relaunch)). The
+delegate also receives iOS's wake-up when the uploads of a closed app finish, and passes it to `AttachmentUploader`.
 
 [App/RootView.swift](BasicEventProducer/App/RootView.swift) then shows five tabs. Each time the app comes to the foreground, it
 resends what is due, syncs privacy zones, polls for replies, imports new workouts and asks the server about the
@@ -267,6 +266,10 @@ paused at the launch starts it too, unless privacy zones may be missing at that 
 | A swipe in the app switcher, or a restart of the phone | You, by opening it. Nothing is recorded until then |
 | iOS, for example for memory, or a crash | iOS, in the background, for the next position |
 
+- iOS also launches the app in the background for a new workout, while the [workout import](#apple-watch-workouts) is on, and when an upload
+  ends. Tracking then follows the same rules. After a crash, or when iOS ended the app, positions arrive at once, because iOS kept the
+  tracking session. After a restart of the phone there is none, so the first position arrives when you open the app, and tracking then goes on
+  off screen.
 - Every launch begins a new tracking session with its own `streamSessionId`. The trip's page joins the last position before the gap and the
   first one after it with a straight line.
 - A session begins with a position at most 60 s old. CoreLocation can first hand over the last one it knew, from before the app was closed.
@@ -629,7 +632,7 @@ for iOS's location manager there, so each test answers the requests for a positi
 | Edits, deletions | `EventRevisionTests`, `ServerValuesTests` (accepted, refused and discarded edits), `EventDraftTests` (the edit sheet while its event changes), `EventTimeEditTests`, `PlaceEditTests`, `OutboxDeleteConfirmationTests` |
 | Stores saved before `Event` gained an attribute | `EarlierStoreTests` |
 | Privacy zones | `ZoneFilterTests`, `ZoneSyncTests`, `PolygonZoneTests`, `ZoneGeometryTests`, `PrivacyZoneStoreTests`, `PrivacyZoneEditorTests`, `PrivacyZoneMapOverlayTests`, `MissingZonesScreenTests` (screens of a phone that cannot read its zones) |
-| Location | `LocationServiceTests`, `LocationScreenTests` ("Capture location now" when no fix comes), `CaptureLocationPolicyTests`, `LocationStreamEngineTests` (tracking, and what a launch does with it) |
+| Location | `LocationServiceTests`, `LocationScreenTests` ("Capture location now" when no fix comes), `CaptureLocationPolicyTests`, `LocationStreamEngineTests` (tracking, what a launch does with it, and a launch for a new workout) |
 | Library photos and videos | `MediaOriginTests`, `LibraryCapturePlanTests` |
 | Video preparation and length, voice-note length | `VideoOptimizerTests` (re-encodes a clip it writes with an iPhone's metadata), `VideoLengthTests`, `AudioRecorderTests` |
 | Trips, tabs, live mode | `TripManagerTests`, `TripPauseTests`, `TripLifecycleTests`, `PublishWhileLiveTests`, `OutboxSectioningTests`, `OutboxScreenTests` (deleting an unsent event with a swipe, the count of waiting events), `EventDetailTests`, `InboxReadStateTests`, `BlogURLTests`, `BlogWebViewTests`, `LiveModeTests` |

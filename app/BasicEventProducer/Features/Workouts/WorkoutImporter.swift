@@ -103,7 +103,8 @@ final class WorkoutImporter {
     }
 
     /// Imports each time Health gains a workout, with the app in the
-    /// background too. Called at launch; does nothing while the switch is off.
+    /// background too. Called at every launch (`LaunchWork`); does nothing
+    /// while the switch is off.
     func startObserving() {
         guard settings.importWorkouts, source.isAvailable else { return }
         source.observe { [weak self] in

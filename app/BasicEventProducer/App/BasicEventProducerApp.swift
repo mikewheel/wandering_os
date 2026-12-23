@@ -58,8 +58,6 @@ struct BasicEventProducerApp: App {
         }
         let workouts = WorkoutImporter(settings: settings, trips: trips, store: store, producer: producer,
                                        source: HealthKitWorkoutSource(), zones: zones)
-        // HealthKit wakes the app for a new workout only while this runs from launch.
-        workouts.startObserving()
 
         self.container = container
         self.connectivity = connectivity
@@ -77,7 +75,9 @@ struct BasicEventProducerApp: App {
                                                             tripState: tripState))
         _workouts = State(initialValue: workouts)
 
-        appDelegate.onLaunch = { streamEngine.restartAfterLaunch(during: trips, asking: tripState) }
+        appDelegate.onLaunch = {
+            LaunchWork.begin(workouts: workouts, tracking: streamEngine, trips: trips, tripState: tripState)
+        }
     }
 
     var body: some Scene {
