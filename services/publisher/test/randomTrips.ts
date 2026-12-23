@@ -42,7 +42,7 @@ interface Options {
   tripId: string | null
   /** The first eventId's number; the trip uses fewer than 100. */
   idBase: number
-  /** Include what older archive objects hold: ids in capitals, and events without `seq`. */
+  /** Include what older archive objects hold: ids in capitals, and an event without `seq`. */
   archived?: boolean
 }
 
@@ -64,8 +64,7 @@ export function randomTrip(seed: number, { tripId, idBase, archived = false }: O
   }
   const events: Envelope[] = []
   const add = (type: CanonicalType, over: Partial<Envelope> = {}) => {
-    const seq = archived && random() < 0.1 ? { seq: undefined } : {}
-    events.push(makeEnvelope({ eventId: nextId(), type, tripId, createdAt: moment(), ...seq, ...over }))
+    events.push(makeEnvelope({ eventId: nextId(), type, tripId, createdAt: moment(), ...over }))
   }
   const missing = eid(idBase + 99)
   const anyId = () => pick([...events.map((env) => env.eventId), missing])
@@ -95,21 +94,27 @@ export function randomTrip(seed: number, { tripId, idBase, archived = false }: O
     }
   }
 
+  // One at most: nothing orders two events of one moment that both lack `seq`.
+  if (archived && random() < 0.5) pick(events).seq = undefined
+
   const revisions: Envelope[] = []
   for (let n = 1 + below(8); n > 0; n -= 1) {
     const targetEventId = anyId().toLowerCase()
+    const target = events.find((env) => env.eventId.toLowerCase() === targetEventId)?.type
     // some are made in the same second, where the order of receipt decides
     const over = { eventId: nextId(), tripId, createdAt: at(10_000 + below(4)) }
     if (random() < 0.3) {
       revisions.push(makeEnvelope({ ...over, type: 'event_delete', meta: { targetEventId } }))
       continue
     }
+    // No edit takes the place of a `location` or the name of a trip: the API refuses
+    // both, and after an earlier edit a source and the ledger would differ on them.
     const change = {
       ...(random() < 0.5 ? { newCreatedAt: moment() } : {}),
-      ...(random() < 0.5 ? { place: random() < 0.3 ? null : place() } : {}),
+      ...(random() < 0.5 ? { place: target !== 'location' && random() < 0.3 ? null : place() } : {}),
     }
-    const text =
-      Object.keys(change).length === 0 || random() < 0.4 ? pick(['', 'edited', 'edited again']) : null
+    const texts = ['edited', 'edited again', ...(target === 'trip_start' ? [] : [''])]
+    const text = Object.keys(change).length === 0 || random() < 0.4 ? pick(texts) : null
     revisions.push(makeEnvelope({ ...over, type: 'event_edit', text, meta: { targetEventId, ...change } }))
   }
   return { tripId, events, revisions }
