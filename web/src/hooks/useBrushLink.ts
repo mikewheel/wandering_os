@@ -26,7 +26,7 @@ export interface BrushLink {
   jumpToLive: () => void
   /** A voice note or video on the active card started playing, or an owner dialog opened from it: stop following, keep the card. */
   hold: () => void
-  /** Live poll landed: new event count, where the active event went, live?. */
+  /** A fetch or an owner change replaced the event list; the arguments are the `sync` action's. */
   sync: (count: number, mappedIndex: number | null, live: boolean) => void
 }
 
