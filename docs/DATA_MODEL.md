@@ -285,17 +285,19 @@ Publishing the trip again rebuilds `data.json` with the current privacy zones:
   "events": [
     { "id": "7d4e2f81-…", "type": "photo", "t": "2026-07-11T14:12:19.734Z",
       "text": "Dead calm at Long Wharf", "coords": [-71.050410, 42.360120],
+      "coordsFrom": "route",
       "asset": { "src": "assets/7d4e2f81-….jpg",
                  "thumb": "assets/7d4e2f81-….thumb.jpg", "w": 1600, "h": 1200 },
       "replyTo": null },
     { "id": "b6e09c2d-…", "type": "bot_reply", "t": "2026-07-11T14:15:41.007Z",
       "text": "Flat water this early usually stays through midmorning. …",
-      "coords": null, "asset": null, "replyTo": "5b8c3d92-…" }
+      "coords": [-71.050120, 42.360480], "coordsFrom": "route",
+      "asset": null, "replyTo": "5b8c3d92-…" }
   ]
 }
 ```
 
-`stats.events` counts everything captured, including fixes. The `events` array holds only published types.
+`stats.events` counts everything captured, including fixes. The `events` array holds only published types. The photo and the reply have no coordinates of their own: theirs come from the fix each has an `AT` edge to, and `coordsFrom` says so.
 
 ### The next day: fixing a caption, the photo's time and place, and deleting a note
 
@@ -313,7 +315,7 @@ Captures stay editable, in the app and on the trip page in owner mode. Edits and
 
 1. The API merges each into a ledger row for its target, then sends it to Kafka. Text, time and place each keep the newest edit that set them. A new time more than five minutes in the future or outside the trip is refused with `400`.
 2. The live-publisher rebuilds the page at once from the graph and those rows. A deleted photo, voice note or video also leaves the blog bucket and the CloudFront cache. The deleted note is the question to `@bot` from 10:14, so its reply leaves the page with it.
-3. The graph-writer changes the caption on the photo's node. It moves the node to 10:09:30 local time and gives it the new coordinates: the photo becomes `:Geo`, joins the route at its new time, and stops borrowing its place through `AT`. It removes the note's reply, then the note, each time linking the neighbours to each other. A reply that reaches it after the delete is not written.
+3. The graph-writer changes the caption on the photo's node. It moves the node to 10:09:30 local time and gives it the new coordinates: the photo becomes `:Geo`, joins the route at its new time, and stops borrowing its place through `AT`, so its entry in `data.json` loses `coordsFrom`. It removes the note's reply, then the note, each time linking the neighbours to each other. A reply that reaches it after the delete is not written.
 4. The archiver stores the three events. The original note, its reply and the photo stay in the private archive, and a replay ends with the same result.
 
 Deleting the fix from 12:50 removes the lunch stay as well, because Flink computed the stay from that fix. The graph-writer writes the fix's capture time to its ledger row as `fixT`, taken from the fix's `EV#` row, which keeps the time and whether the event came with coordinates as captured. A stay arriving later, from a running Flink job or a replay, is dropped when it encloses that time, and the publishers apply the same check. Moving an event leaves the stays as Flink computed them.
@@ -458,6 +460,7 @@ The index `gsi1` has two uses:
 | `atlas/assets/` | Photos, voice notes, videos and video posters of events outside any trip | 1 year |
 
 - Coordinates are `[longitude, latitude]`, rounded to six decimals.
+- An event in `data.json` has `coordsFrom: "route"` when its coordinates are those of the nearest fix. An event with its own coordinates, or with none, has no such key.
 - A trip that never ended keeps the status `live`. The viewer stops showing it as live six hours after `lastEventAt`.
 - The [schemas](../services/publisher/src/schema.ts) reject unknown keys, so a new envelope field cannot reach a page by accident.
 

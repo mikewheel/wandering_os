@@ -576,7 +576,7 @@ Pull from the graph (AuraDB by default, D-3; S3+ledger fallback so publishing ne
   "stays":  [{"coords":[lon,lat],"start","end","durationMin"}],
   "events": [{"id","type":"photo","t","text","coords":[lon,lat],
               "asset":{"src","thumb","w","h"},"replyTo":null}, …,
-             {"id","type":"audio","t","text","coords":[lon,lat],"asset":null,"replyTo":null,
+             {"id","type":"audio","t","text","coords":[lon,lat],"coordsFrom":"route","asset":null,"replyTo":null,
               "media":{"kind":"audio","src","durationSec"},"transcript"}, …,
              {"id","type":"video","t","text","coords":[lon,lat],
               "asset":{"src","thumb","w","h"},"replyTo":null,
@@ -586,6 +586,8 @@ Pull from the graph (AuraDB by default, D-3; S3+ledger fallback so publishing ne
 `asset.src`, `asset.thumb` and `media.src` are paths relative to the trip's directory (`assets/<eventId>.jpg`, `assets/<eventId>.m4a`, `assets/<eventId>.mp4`). The viewer resolves them against that directory as it fetches `data.json` (`web/src/lib/media.ts`), so a photo or a recording loads at `/trips/<id>/` and at `/?trip=trips/<id>`. For a video, `media` is `{"kind":"video","src","durationSec","w","h"}` (`w` and `h` are the display size) and `asset` is the poster, or `null` for a video without cover art or with cover art that cannot be decoded.
 
 `media` and `transcript` are written only when the event has them, so files published before stay valid. The caption of a voice note or video is `text`; `transcript` is the transcript the app made of the recording (graph property `transcript`, from `meta.transcript`).
+
+`coordsFrom: "route"` marks `coords` that an event without coordinates of its own borrows from its `AT` Geo, or in the archive fallback from the nearest fix, so that owner mode offers Remove place only for a place the event has (§9.4). It is written only then: an own place, a missing one and files published before carry no mark. The zone scrub treats a borrowed place like any other; the mask target keeps the mark, and a dropped place loses it, so the mark says nothing about a zone.
 
 `trip.tzOffsetMin` is the trip's UTC offset in minutes as its `trip_start` recorded it (null when unknown), for a client that shows times in the trip's local time. `events` = content events (note/photo/audio/video/workout/bot_reply/markers, where markers now include `trip_pause`/`trip_resume`); raw Geo ticks, sensor, bluetooth excluded; **`video` publishes** (decision, 2026-12-22): a clip appears on its trip at the trip's next publish, and among the homepage strays when it has no trip; every content event gets coords from itself or its `AT` Geo, and times and coords follow any edit (§3.2). **`llm_exchange` is deliberately excluded** (decision, JULY4 report S7): notes to the on-device LLM are internal deliberation, owner-context only — adding a type to the whitelist retroactively exposes it on every republish, so treat additions as privacy decisions.
 

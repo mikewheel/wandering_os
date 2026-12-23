@@ -206,6 +206,32 @@ describe('pause/resume + workout publish (JULY4 report S6/S9)', () => {
   })
 })
 
+describe('the mark of a place from the route', () => {
+  const note = {
+    id: 'e1',
+    type: 'note',
+    t: '2026-07-08T00:52:13.859Z',
+    text: 'Sound of rain',
+    coords: [-122.4, 37.785],
+    asset: null,
+    replyTo: null,
+  }
+
+  it('is optional and has one value', () => {
+    expect(publishedEventSchema.parse(note)).toEqual(note)
+    const marked = { ...note, coordsFrom: 'route' }
+    expect(publishedEventSchema.parse(marked)).toEqual(marked)
+    for (const coordsFrom of ['zone', 'phone', '', true, null]) {
+      expect(publishedEventSchema.safeParse({ ...note, coordsFrom }).success).toBe(false)
+    }
+  })
+
+  it('goes with a place: an event without coordinates carries none', () => {
+    expect(publishedEventSchema.safeParse({ ...note, coords: null }).success).toBe(true)
+    expect(publishedEventSchema.safeParse({ ...note, coords: null, coordsFrom: 'route' }).success).toBe(false)
+  })
+})
+
 describe("the trip's UTC offset", () => {
   it('is published in data.json, for the time editor, and null when unknown', async () => {
     const trip = 'test-tz-offset'
