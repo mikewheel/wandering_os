@@ -11,16 +11,18 @@ struct AudioCaptureView: View {
     @Environment(\.dismiss) private var dismiss
     @OpenedTrip private var openedTrip
 
-    @State private var recorder: AudioRecorder
+    @State private var recorder = AudioRecorder()
     @State private var caption = ""
     @State private var includeLocation = true
     @State private var transcript = ""
     @State private var isTranscribing = false
     @State private var isSending = false
 
-    /// `recorder` can bring a recording already made.
-    init(recorder: AudioRecorder? = nil) {
-        _recorder = State(initialValue: recorder ?? AudioRecorder())
+    init() {}
+
+    /// A screen that holds a recording already made.
+    init(recorder: AudioRecorder) {
+        _recorder = State(initialValue: recorder)
     }
 
     var body: some View {
