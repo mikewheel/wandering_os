@@ -37,6 +37,9 @@ describe('round trips to a distant graph', () => {
     ['a fix', fix(10, 6), 3],
     ['a note', event(11, 'note', 6), 3],
     ['the first event of a new day', event(12, 'note', MIDNIGHT), 3],
+    ['the first event of a new trip', event(18, 'trip_start', 6, { tripId: 'test-round-trips-new' }), 3],
+    ['a summary of the trip', event(19, 'trip_summary', 6), 3],
+    ['a reply of the bot', event(20, 'bot_reply', 6, { meta: { replyTo: eid(3) } }), 3],
     ['the end of the trip', event(13, 'trip_end', 6), 3],
     ['a late fix, which reads its neighbours first', fix(14, 3), 4],
     ['a late note', event(15, 'note', 3), 4],
@@ -67,7 +70,7 @@ describe('round trips to a distant graph', () => {
 
   // The answer to `MATCH (a), (b)` carries a notice about the cartesian product, 1 kB each time.
   // In a run of 25 fixes they add up to another round trip on an idle connection.
-  it('no write matches two unconnected nodes in one clause', async () => {
+  it('no statement that stores an event matches two unconnected nodes in one clause', async () => {
     const { ports, statements } = start()
     for (const env of [
       event(1, 'trip_start', 0),

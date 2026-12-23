@@ -275,9 +275,9 @@ const linkEndOf = ({ eventId, t, lat, lon }: Neighbor): LinkEnd => ({
 
 /**
  * Link two events in a chain, with the time between them and, on `TRACK`, the
- * distance. Each is matched in a clause of its own, as in every statement of a
- * write: when one clause names both, the server adds a kilobyte of notice about
- * a cartesian product to its answer.
+ * distance. Each is matched in a clause of its own, as in every statement that
+ * stores an event: when one clause names both, the server adds a kilobyte of
+ * notice about a cartesian product to its answer.
  */
 function link(run: RunFn, edge: 'NEXT' | 'TRACK', from: LinkEnd, to: LinkEnd): void {
   const track = edge === 'TRACK'
