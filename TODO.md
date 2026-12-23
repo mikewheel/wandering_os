@@ -154,6 +154,7 @@ Open work in priority order: sections first, then items within each section. Eac
 
 ## Done recently
 
+- 2026-12-23 · The alarm on failing page rebuilds also fires when the live-publisher does not start, as after a deploy with a broken bundle, or runs out of memory, and the dashboard lists such runs of every function
 - 2026-12-23 · The app deletes a trip that has ended, from its section in the Outbox, after a question that names it and counts its events
 - 2026-12-23 · A capture saved after its trip was deleted stays on the phone with that trip. Before, it went out without a trip and showed among the homepage's stray captures
 - 2026-12-23 · MCP leaves out the altitude and accuracy of an event inside a privacy zone. Before, `get_event` gave them out beside the empty place or the decoy
