@@ -9,7 +9,7 @@ Open work in priority order: sections first, then items within each section. Eac
 | Published site (travel.michaelwheeler.ai) | Works. Three trips from July. |
 | API (`/v1/health`) | Works. Reports Kafka, graph and triggers as true. |
 | Kafka | New Basic cluster on AWS us-east-1, created with Terraform. |
-| Graph database (AuraDB) | New Free instance, rebuilt from S3. It runs in Belgium, about 90 ms per query from AWS. Free instances pause after 3 days without use and are deleted after 30 days paused. While it is paused, events still reach the S3 archive, but Lambda sends the graph-writer's failed batches to the dead-letter queue after 10 retries, and those events reach the graph and the pages only through `just replay`. |
+| Graph database (AuraDB) | New Free instance, rebuilt from S3. It runs in Belgium, about 90 ms per query from AWS. Free instances pause after 3 days without use and are deleted after 30 days paused. While it is paused, events still reach the S3 archive, and an edit, a delete or a publish builds the page from there. Lambda sends the graph-writer's failed batches to the dead-letter queue after 10 retries, and new captures in them reach the graph and a live page only through `just replay`. |
 | MCP server, `@bot` | Work. `@bot` signs in to Anthropic as its AWS role; no Anthropic key is stored. |
 | Live pages, edits, pauses | Deployed, not yet tried on a real trip. |
 | Flink | Deployed and stopped. Start it for a trip with `just live-up`. |
@@ -22,8 +22,8 @@ Open work in priority order: sections first, then items within each section. Eac
 
 ## Trying it on a real trip
 
-1. **Try the new behavior in production** · You. Start a short trip, then check that:
-   - a stay and live statistics appear while Flink runs (`just live-up`, then `just live-down`);
+1. **Try the new behavior in production** · You. On the morning of the trip, open https://api.travel.michaelwheeler.ai/v1/health: it should say `"graph":true` with a `checkedAt` of the last half hour. Then run `just live-up`, start the trip and check that:
+   - a stay and live statistics appear while Flink runs (stop it afterwards with `just live-down`);
    - a note sent outside a trip appears under "Stray Captures" within a minute;
    - an edited caption and a deleted photo on a live trip reach the page within a minute, and the photo's address stops working, both from the phone and from the website's owner mode;
    - on the website in the Blog tab, the edit dialog stays above the keyboard and the tab bar, and a pull inside an open dialog does not reload the page;
@@ -37,14 +37,12 @@ Open work in priority order: sections first, then items within each section. Eac
    - record a 20-second video and send it: the capture screen shows "Preparing video…", the Outbox shows the upload and then sent, and the clip plays on its trip page. Pull request 123 lists the other upload checks, such as leaving the app or locking the phone during an upload;
    - on a `test-` trip, move a note to another time and a photo to another place, and try a spot inside a privacy zone, as pull request 137 lists;
    - on a `test-` trip, release a held trip from the website and see the Blog tab open its page with LIVE, as pull request 140 lists.
-3. **The production checks that wait for your trip** · Claude. The backend and the website can go back to their versions of 2026-12-22 until the archive holds an event that the old version cannot read: a `trip_delete`, or an edit that changes only a time or a place. Such an edit of yours, on the website or the phone, ends that too. Left until after the trip:
-   - the `trip_delete` steps in pull requests 122, 124, 139, 140 and 163, and a delete of the three hidden trips the checks left: `test-held-202612230707`, `test-live-202612230901` and `test-move-202612230643`, which has no `trip_start` and so is missing from the owner list;
-   - an edit of a time alone and of a place alone, on the website;
-   - the backend deploy, then the website deploy, of what has merged since, with the checks that each pull request lists;
-   - `flink-deploy.yml` between trips, so that Flink stops counting a `trip_delete` as activity;
-   - `just flash` with the app changes that have merged since, with the checks that each pull request lists.
+3. **The last deploys before your trip** · Claude. Production runs everything merged up to pull request 163. Left:
+   - the backend, then the website, with what has merged since, and the checks that each pull request lists;
+   - `just flash` with the app changes that have merged since, and their checks on the phone;
+   - Node 26 on Lambda and Flink 2.3 for the stream job, each in a deploy of its own.
 
-   Finished when they pass and the three test trips are deleted.
+   Finished when they run and their checks pass.
 
 ## Privacy and security
 
@@ -124,8 +122,7 @@ Open work in priority order: sections first, then items within each section. Eac
 
 1. **Major upgrades** · Claude. Node 22 on Lambda reaches end of life in April 2027. Plan: [MAJOR_UPGRADES_PLAN.md](docs/plans/MAJOR_UPGRADES_PLAN.md). The Flink job's source already builds on 2.3; the switch itself waits until no trip is live, and `flink-ci` should then build the JAR too (`./gradlew test shadowJar`), with the docs that name its command.
 2. **Self-hosted Kafka** (`kafkaMode=selfhost`) · Decide. Specified in the PRD; the code throws an error. The Basic cluster costs $1 to $8 a month, so there is little to save.
-3. **More memory for six API functions** · Claude. UploadsFn, ConsumeFn, ZonesFn, TripsFn, DependencyCheckFn and LiveFn use 114 to 120 MB of their 128 MB. Pull request 149 gives each 256 MB and waits for the backend deploy after your trip. Finished when they have it in production.
-4. **A higher limit on Lambda runs** · You. The account may run 10 Lambda functions at once. The archive replay of 2026-12-19 reached that, and Lambda held back 171 runs. The phone's uploads share the same 10, so a full `just replay` during a live trip can delay them. Finished when you have asked for more under Service Quotas (Lambda, "Concurrent executions"), which is free, or decided that 10 is enough. GETTING_STARTED §17 says what to set afterwards.
+3. **A higher limit on Lambda runs** · You. The account may run 10 Lambda functions at once. The archive replay of 2026-12-19 reached that, and Lambda held back 171 runs. The phone's uploads share the same 10, so a full `just replay` during a live trip can delay them. Finished when you have asked for more under Service Quotas (Lambda, "Concurrent executions"), which is free, or decided that 10 is enough. GETTING_STARTED §17 says what to set afterwards.
 
 ## Look and feel
 
@@ -179,6 +176,8 @@ Open work in priority order: sections first, then items within each section. Eac
 
 ## Done recently
 
+- 2026-12-23 · The backend, the stream job and the website run everything merged up to pull request 163. Test trips on the real site passed the checks of each pull request, and the three July trips were published again
+- 2026-12-23 · Six API functions have 256 MB of memory instead of 128 MB
 - 2026-12-23 · Re-publish in the gear asks first when the trip was hidden on another device or in another tab. Before, one tap made it public again
 - 2026-12-23 · Every question and edit form of the website can be closed while its request runs. The page works meanwhile, and says what is running and how it went
 - 2026-12-23 · On the homepage the bot's reply leaves with its deleted question, and the question before the delete says so
