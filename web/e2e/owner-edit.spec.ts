@@ -3,9 +3,11 @@ import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { pixelsApart } from '../src/lib/place'
+import { SECOND_FINGER_MS } from '../src/lib/touchHint'
 import type { TripData } from '../src/types'
 import { expect, test } from './harness'
 import { NO_EVENT, producedEvent, type Envelope } from './produce'
+import { serveTiles } from './tiles'
 
 /**
  * Editing and deleting events from owner mode, against a mocked API and a
@@ -273,6 +275,55 @@ test('owner mode: keys stay in the edit dialog, and Escape hands focus back', as
   expect(sent).toEqual([])
 })
 
+/**
+ * The controls that take focus while they lie outside the open dialog of the
+ * role `role`, or on a page without one. The arrows above the iPhone's
+ * keyboard focus a control as `focus()` does, without a key press.
+ */
+const focusableOutside = (page: Page, role?: 'dialog' | 'alertdialog') =>
+  page.evaluate((role) => {
+    const dialog = role && document.querySelector(`[role="${role}"]`)
+    const controls = document.querySelectorAll<HTMLElement>('a[href], button, input, select, summary, textarea, [tabindex]')
+    const before = document.activeElement as HTMLElement
+    const reached = [...controls].filter((control) => {
+      if (dialog && dialog.contains(control)) return false
+      control.focus()
+      return document.activeElement === control
+    })
+    before.focus()
+    return reached.map((control) => control.getAttribute('aria-label') ?? control.textContent)
+  }, role)
+
+test('owner mode: nothing behind an open dialog takes focus, the dialog under a confirmation included', async ({
+  page,
+}) => {
+  await mockProduce(page)
+  await openCard(page, 2)
+  expect(await focusableOutside(page)).toContain('Basemap style')
+
+  const editButton = page.getByRole('button', { name: 'Edit caption' })
+  await editButton.click()
+  const edit = page.getByRole('dialog', { name: 'Edit caption' })
+  await expect(edit.getByRole('textbox', { name: 'Caption' })).toBeFocused()
+  expect(await focusableOutside(page, 'dialog')).toEqual([])
+
+  const deleteButton = edit.getByRole('button', { name: 'Delete photo…' })
+  await deleteButton.click()
+  const confirm = page.getByRole('alertdialog', { name: 'Delete this photo?' })
+  await expect(confirm.getByRole('button', { name: 'Cancel' })).toBeFocused()
+  expect(await focusableOutside(page, 'alertdialog')).toEqual([])
+
+  await confirm.getByRole('button', { name: 'Cancel' }).click()
+  await expect(confirm).toHaveCount(0)
+  await expect(deleteButton).toBeFocused()
+  expect(await focusableOutside(page, 'dialog')).toEqual([])
+
+  await edit.getByRole('button', { name: 'Cancel' }).click()
+  await expect(edit).toHaveCount(0)
+  await expect(editButton).toBeFocused()
+  expect(await focusableOutside(page)).toContain('Basemap style')
+})
+
 test.describe('time and place', () => {
   // The dialog shows trip time; the reader's own time beneath it is New York's.
   test.use({ timezoneId: 'America/New_York' })
@@ -337,6 +388,32 @@ test.describe('time and place', () => {
         meta: { targetEventId: FERRY.id, newCreatedAt: '2026-06-26T17:30:00.469Z' },
       }),
     ])
+  })
+
+  test('owner mode: the time field fills its column on a phone', async ({ page }) => {
+    await mockProduce(page)
+    await openCard(page, 2)
+    await page.getByRole('button', { name: 'Edit caption' }).click()
+    const dialog = page.getByRole('dialog', { name: 'Edit caption' })
+    // Safari on an iPhone adds the field's padding and border to its width, whatever the page's
+    // styles say. No browser on a computer does, so this rule stands in for it.
+    await page.evaluate(() => {
+      const styles = [...document.styleSheets].find((sheet) => sheet.href?.startsWith(location.origin))!
+      styles.insertRule("input[type='datetime-local'] { box-sizing: content-box !important }", styles.cssRules.length)
+    })
+    for (const width of [320, 375, 402]) {
+      await page.setViewportSize({ width, height: 754 })
+      // The dialog follows the window a moment later, 16 px from either side.
+      await expect.poll(async () => (await dialog.boundingBox())!.width).toBe(width - 32)
+      const [caption, time] = await dialog.evaluate((panel) =>
+        ['textarea', 'input[type="datetime-local"]'].map((field) => {
+          const box = panel.querySelector(field)!.getBoundingClientRect()
+          return { x: box.x, width: box.width }
+        }),
+      )
+      expect(time, `${width} px`).toEqual(caption)
+      expect(await dialog.evaluate((panel) => panel.scrollWidth - panel.clientWidth), `${width} px, scrolls sideways by`).toBe(0)
+    }
   })
 
   test('owner mode: a photo given a new place moves its marker', async ({ page }) => {
@@ -452,6 +529,48 @@ test.describe('time and place', () => {
       )
       .toBe('dark')
   })
+
+  test("owner mode: the place map's credit starts folded, and its button opens and folds it", async ({ page }) => {
+    await serveTiles(page)
+    await mockProduce(page)
+    await openCard(page, 2, `${OWNER_URL}&style=osm`)
+    await page.getByRole('button', { name: 'Edit caption' }).click()
+    const dialog = page.getByRole('dialog', { name: 'Edit caption' })
+    const credit = dialog.locator('.maplibregl-ctrl-attrib a')
+    const button = dialog.getByLabel('Toggle attribution')
+
+    await expect(credit).toHaveText('© OpenStreetMap contributors')
+    await expect(credit).toBeHidden()
+    await button.click()
+    await expect(credit).toBeVisible()
+    await button.click()
+    await expect(credit).toBeHidden()
+    await expect(dialog.getByRole('textbox', { name: 'Latitude' })).toHaveValue(PHOTO.coords![1].toFixed(6))
+  })
+
+  test("owner mode: Tab reaches the place map's credit, and Enter opens it", async ({ page }) => {
+    await serveTiles(page)
+    await mockProduce(page)
+    await openCard(page, 2, `${OWNER_URL}&style=osm`)
+    await page.getByRole('button', { name: 'Edit caption' }).click()
+    const dialog = page.getByRole('dialog', { name: 'Edit caption' })
+    const credit = dialog.getByRole('link', { name: '© OpenStreetMap contributors' })
+    const button = dialog.getByLabel('Toggle attribution')
+    await expect(button).toBeVisible()
+
+    await dialog.getByRole('region', { name: 'Map. Pan so the pin marks the place.' }).focus()
+    await page.keyboard.press('Tab')
+    await expect(button).toBeFocused()
+    await page.keyboard.press('Enter')
+    await expect(credit).toBeVisible()
+    await page.keyboard.press('Tab')
+    await expect(credit).toBeFocused()
+    await page.keyboard.press('Shift+Tab')
+    await page.keyboard.press('Enter')
+    await expect(credit).toBeHidden()
+    await page.keyboard.press('Tab')
+    await expect(dialog.getByRole('textbox', { name: 'Latitude' })).toBeFocused()
+  })
 })
 
 type Finger = { x: number; y: number }
@@ -480,6 +599,47 @@ const mapView = (page: Page, at: Finger) =>
     }
   }, at)
 
+/** Opens the photo's edit dialog, and gives the middle of its map once the dialog is still. */
+async function openPicker(page: Page) {
+  await openCard(page, 2)
+  await page.getByRole('button', { name: 'Edit caption' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Edit caption' })
+  const map = dialog.getByRole('region', { name: 'Map. Pan so the pin marks the place.' })
+  await map.click({ trial: true })
+  return {
+    dialog,
+    map,
+    latitude: dialog.getByRole('textbox', { name: 'Latitude' }),
+    middle: middleOf((await map.boundingBox())!),
+    scrolled: () => dialog.evaluate((node) => node.scrollTop),
+  }
+}
+
+/** How much of the hint on two fingers the map shows now, from 0 to 1. */
+const hintOpacity = (page: Page) =>
+  page
+    .locator('.place-map .maplibregl-cooperative-gesture-screen')
+    .evaluate((hint) => Number(getComputedStyle(hint).opacity))
+
+test.describe('one finger on the place map', () => {
+  test.use({ viewport: { width: 402, height: 754 }, hasTouch: true })
+
+  test('owner mode: a slow tap, whose finger rolls a little, brings up no hint', async ({ page }) => {
+    const { map, middle } = await openPicker(page)
+    const finger = (x: number) => {
+      const touches = [{ identifier: 0, clientX: x, clientY: middle.y }]
+      return { touches, targetTouches: touches, changedTouches: touches }
+    }
+    await map.dispatchEvent('touchstart', finger(middle.x))
+    // For longer than the hint waits for a second finger.
+    await page.waitForTimeout(SECOND_FINGER_MS + 50)
+    await map.dispatchEvent('touchmove', finger(middle.x + 2))
+    // A hint would show in full by then, and for a second or more.
+    await page.waitForTimeout(150)
+    expect(await hintOpacity(page)).toBe(0)
+  })
+})
+
 test.describe('fingers on the place map', () => {
   test.skip(({ browserName }) => browserName !== 'chromium', 'swipes and pinches go through the Chrome DevTools Protocol')
 
@@ -502,21 +662,6 @@ test.describe('fingers on the place map', () => {
     }
     await devtools.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
     await devtools.detach()
-  }
-
-  /** Opens the photo's edit dialog, and gives the middle of its map once the dialog is still. */
-  async function openPicker(page: Page) {
-    await openCard(page, 2)
-    await page.getByRole('button', { name: 'Edit caption' }).click()
-    const dialog = page.getByRole('dialog', { name: 'Edit caption' })
-    const map = dialog.getByRole('region', { name: 'Map. Pan so the pin marks the place.' })
-    await map.click({ trial: true })
-    return {
-      dialog,
-      latitude: dialog.getByRole('textbox', { name: 'Latitude' }),
-      middle: middleOf((await map.boundingBox())!),
-      scrolled: () => dialog.evaluate((node) => node.scrollTop),
-    }
   }
 
   test('owner mode: a swipe that starts on the place map scrolls the dialog and keeps the place', async ({ page }) => {
@@ -574,6 +719,49 @@ test.describe('fingers on the place map', () => {
       expect.objectContaining({ text: 'A corrected caption', meta: { targetEventId: PHOTO.id } }),
     ])
   })
+
+  test('owner mode: the hint on two fingers waits for a late second finger, and goes when one lands', async ({ page }) => {
+    await page.clock.install()
+    const { middle } = await openPicker(page)
+    // From here on the page's timers run only when the test says so, however long its steps take.
+    await page.clock.pauseAt(Date.now() + 1000)
+    const devtools = await page.context().newCDPSession(page)
+    const touch = (type: 'touchStart' | 'touchMove' | 'touchEnd', touchPoints: (Finger & { id: number })[]) =>
+      devtools.send('Input.dispatchTouchEvent', { type, touchPoints })
+    const opacity = () => hintOpacity(page)
+
+    /**
+     * One finger lands and drags the map for `ms`, with a move every 20 ms.
+     * Nothing scrolls sideways, so each move reaches the page, as each does on
+     * an iPhone. Gives where the finger is, and the most that the hint showed.
+     */
+    const drag = async (ms: number) => {
+      const finger = { id: 0, x: middle.x - 100, y: middle.y }
+      await touch('touchStart', [finger])
+      let most = 0
+      for (let t = 0; t < ms; t += 20) {
+        finger.x += 8
+        await touch('touchMove', [finger])
+        await page.clock.runFor(20)
+        most = Math.max(most, await opacity())
+      }
+      return { finger, most }
+    }
+    const second = { id: 1, x: middle.x, y: middle.y + 60 }
+
+    const short = await drag(180)
+    expect(short.most, 'while a second finger may still land').toBe(0)
+    await touch('touchStart', [short.finger, second])
+    await page.clock.runFor(1000)
+    expect(await opacity(), 'once it has landed').toBe(0)
+    await touch('touchEnd', [])
+
+    const long = await drag(400)
+    await expect.poll(opacity, 'one finger alone').toBe(1)
+    await touch('touchStart', [long.finger, second])
+    expect(await opacity(), 'a second finger after all').toBe(0)
+    await touch('touchEnd', [])
+  })
 })
 
 test('owner mode: a double-click on the place map picks the point of the first click', async ({ page }) => {
@@ -607,6 +795,32 @@ test.describe('on a phone', () => {
       expect(box.x, name).toBeGreaterThanOrEqual(0)
       expect(box.x + box.width, name).toBeLessThanOrEqual(375)
     }
+  })
+
+  test("owner mode: a tap just beside the place map's credit button is the button's", async ({ page }) => {
+    await serveTiles(page)
+    await mockProduce(page)
+    await openCard(page, 2, `${OWNER_URL}&style=osm`)
+    await page.getByRole('button', { name: 'Edit caption' }).click()
+    const dialog = page.getByRole('dialog', { name: 'Edit caption' })
+    const credit = dialog.getByRole('link', { name: '© OpenStreetMap contributors' })
+    const button = dialog.getByLabel('Toggle attribution')
+    await button.click({ trial: true })
+
+    const box = (await button.boundingBox())!
+    const above = { x: box.x + box.width / 2, y: box.y - 8 }
+    const before = { x: box.x - 8, y: box.y + box.height / 2 }
+    for (const beside of [above, before]) {
+      await page.mouse.click(beside.x, beside.y)
+      await expect(credit).toBeVisible()
+      // The open credit ends beside the button, and its last letters are still the link's.
+      const { width, height } = (await credit.boundingBox())!
+      await credit.click({ trial: true, position: { x: width - 2, y: height / 2 } })
+      await button.click()
+      await expect(credit).toBeHidden()
+    }
+    // On the map itself, a tap moves the place.
+    expect(await pickedPlace(page)).toEqual(PHOTO.coords)
   })
 
   test("owner mode: the edit dialog's buttons stay above the app's tab bar", async ({ page }) => {

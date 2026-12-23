@@ -144,6 +144,7 @@ aws dynamodb get-item --table-name "$WOS_LEDGER_TABLE" \
 | `OffsetLagAlarm` (responder) | WosBotStack | same | Bot replies are late |
 | `OffsetLagAlarm` (live-publisher) | WosWebStack | same | Trip pages are out of date |
 | `RebuildFailureAlarm` | WosWebStack | The live-publisher logged `flush failed`, or a run of it [failed as a whole](#lines-of-a-failed-run), in 3 of the last 12 five-minute periods | A trip page or the homepage map keeps failing to rebuild, or live-publisher runs keep timing out, throwing or failing to start |
+| `PublishFailureAlarm` | WosWebStack | Lambda dropped a publish after three failed runs | [A publish has no effect](#a-publish-has-no-effect): one that the website or the app asked for did not happen |
 | `Api5xxAlarm` | WosApiStack | More than 5 server errors in each of three 5-minute periods | Uploads are failing |
 | `BillingAlarm` | WosCoreStack | Estimated AWS charges exceed $150 | Spend is far above normal |
 
@@ -305,6 +306,25 @@ A trip held until it ends gets its first page from the live-publisher's `trip_en
    The route invokes the final-pass publisher, which has five minutes to build the whole page and encode every photo again. `published` in the `publisher` log confirms it.
 3. For a trip with too many photos to encode in five minutes, `Task timed out` appears in the `publisher` log instead. Run `just publish --trip <tripId>`, which has no time limit and skips photos already in the blog bucket.
 4. Purge `wos-events-dlt` to clear `DltDepthAlarm`.
+
+### A publish has no effect
+
+**Re-publish** on the site, and the release of a held trip, start the final-pass publisher and answer at once. When its run fails, Lambda runs it again after one minute and once more two minutes later. Then it drops the publish, which raises `PublishFailureAlarm`.
+
+1. List the failed runs of the last hour:
+
+   ```bash
+   GROUP=$(aws logs describe-log-groups --log-group-name-prefix WosWebStack-PublisherLogs \
+     --query 'logGroups[0].logGroupName' --output text)
+   aws logs filter-log-events --log-group-name "$GROUP" \
+     --start-time $(( ($(date +%s) - 3600) * 1000 )) \
+     --filter-pattern '?"Task timed out" ?"Invoke Error" ?"Init Error" ?"Uncaught Exception" ?"Runtime exited"' \
+     --query 'events[].message' --output text
+   ```
+
+   [Lines of a failed run](#lines-of-a-failed-run) explains each one.
+2. Fix the cause. A trip with too many photos to encode in five minutes logs `Task timed out`. Publish it with `just publish --trip <tripId>`, which has no time limit.
+3. Press **Re-publish** again. Nothing but an edit or a delete rebuilds the page of an ended trip otherwise.
 
 ### Scheduled rebuilds keep failing
 

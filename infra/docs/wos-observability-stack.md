@@ -19,7 +19,7 @@ Open it at `https://us-east-1.console.aws.amazon.com/cloudwatch/home?region=us-e
 
 | Row | Widgets |
 | --- | --- |
-| 1 | The state of all nine alarms |
+| 1 | The state of all ten alarms |
 | 2 | API requests, 4xx and 5xx; API latency p50 and p95, and the time in the function; the produce function's errors, throttles and duration |
 | 3 | Lag and errors of the four Kafka consumers, with the lag alarm's threshold; the dead-letter queue; the graph-writer's p95 write time and delay, from its `processed` lines without replays |
 | 4 | Errors of the other nine functions; p95 duration of the consumers and the publisher; concurrent executions and throttles across the account |

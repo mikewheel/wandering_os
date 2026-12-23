@@ -82,6 +82,7 @@ export class ObservabilityStack extends Stack {
       bot.responder.offsetLagAlarm,
       web.livePublisherLagAlarm,
       web.rebuildFailureAlarm,
+      web.publishFailureAlarm,
       api.alarms.api5xx,
       core.billingAlarm,
     ]
