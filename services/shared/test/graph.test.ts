@@ -1,4 +1,5 @@
 import { execSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { Neo4jContainer, type StartedNeo4jContainer } from '@testcontainers/neo4j'
 import { createGraphClient, graphConfigFromEnv, type GraphClient } from '../src/index.js'
@@ -104,6 +105,7 @@ describe('NeptuneClient (openCypher HTTPS + SigV4)', () => {
     vi.stubGlobal('fetch', fetchMock)
     vi.stubEnv('AWS_ACCESS_KEY_ID', 'AKIATEST')
     vi.stubEnv('AWS_SECRET_ACCESS_KEY', 'secret')
+    vi.stubEnv('AWS_SESSION_TOKEN', undefined)
   })
 
   afterAll(() => {
@@ -113,6 +115,7 @@ describe('NeptuneClient (openCypher HTTPS + SigV4)', () => {
 
   afterEach(() => {
     fetchMock.mockReset()
+    vi.useRealTimers()
   })
 
   const ok = (payload: unknown) =>
@@ -139,6 +142,29 @@ describe('NeptuneClient (openCypher HTTPS + SigV4)', () => {
     expect(headers.authorization).toContain('us-west-2/neptune-db')
     expect(headers['x-amz-date']).toBeDefined()
     expect(headers.host).toBe('cluster.example.com:8182')
+  })
+
+  it('signs a fixed request at a fixed time with the expected SigV4 signature', async () => {
+    vi.setSystemTime(new Date('2026-07-04T12:00:00Z'))
+    ok({ results: [] })
+    const graph = createGraphClient({
+      mode: 'neptune',
+      uri: 'https://cluster.example.com:8182',
+      region: 'us-west-2',
+    })
+    await graph.read('RETURN 1 AS n', { p: 1 })
+    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit]
+    const headers = init.headers as Record<string, string>
+    const body = JSON.stringify({ query: 'RETURN 1 AS n', parameters: { p: 1 } })
+    expect(headers['x-amz-date']).toBe('20260704T120000Z')
+    expect(headers['x-amz-content-sha256']).toBe(createHash('sha256').update(body).digest('hex'))
+    // The SigV4 signature of this request, key and time, computed with node:crypto.
+    // A fault in the signer's SHA-256 or HMAC changes it.
+    expect(headers.authorization).toBe(
+      'AWS4-HMAC-SHA256 Credential=AKIATEST/20260704/us-west-2/neptune-db/aws4_request, ' +
+        'SignedHeaders=content-type;host;x-amz-content-sha256;x-amz-date, ' +
+        'Signature=8006b255cedc31f441281743dda9c22cada4390fbcd249681b6190b36b0fccef',
+    )
   })
 
   it('defaults the port and region when the config omits them', async () => {
