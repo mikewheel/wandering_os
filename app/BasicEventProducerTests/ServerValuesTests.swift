@@ -292,15 +292,36 @@ final class ServerValuesTests: XCTestCase {
         XCTAssertEqual([refused, waiting].map(\.status), [.failed, .sent])
     }
 
+    /// Attempts that end without a verdict on the edit, which is then tried again.
+    private let failures: [() throws -> Int] = [{ throw URLError(.notConnectedToInternet) }, { 503 }, { 401 }]
+
     func testAnEditThatDidNotGetThroughStaysOnTop() async throws {
         let note = sentNote()
         let captured = shown(note)
         let change = EventChanges(text: "Noodles")
         let edit = try revise(note, change)
-        for failure in [{ throw URLError(.notConnectedToInternet) }, { 503 }, { 401 }] as [() throws -> Int] {
+        for failure in failures {
             reply = { _ in try failure() }
             await producer.send(edit)
             XCTAssertEqual(edit.status, .failed)
+            XCTAssertEqual(shown(note), values(of: captured, after: [change]))
+        }
+    }
+
+    func testARefusedEditThatDoesNotGetThroughAgainWaitsAndShows() async throws {
+        for failure in failures {
+            let note = sentNote()
+            let captured = shown(note)
+            let change = EventChanges(text: "Noodles", createdAt: earlier, place: .nowhere)
+            let edit = try revise(note, change)
+            await settle(edit, as: .refused)
+            XCTAssertEqual(shown(note), captured)
+
+            reply = { _ in try failure() }
+            await producer.send(edit)
+
+            XCTAssertEqual(edit.status, .failed)
+            XCTAssertFalse(edit.isRejected, "it goes out again by itself")
             XCTAssertEqual(shown(note), values(of: captured, after: [change]))
         }
     }
