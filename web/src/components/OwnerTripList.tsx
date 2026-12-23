@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react'
-import { focusHolder, nothingHasFocus } from '../lib/focusTrap'
+import { focusHolder, nothingHasFocus, type FocusHolder } from '../lib/focusTrap'
 import { formatTripDates } from '../lib/format'
 import {
   failureOf,
@@ -112,7 +112,7 @@ export function OwnerTripList({ apiBase, token, poll = false }: OwnerTripListPro
   const sectionRef = useRef<HTMLElement>(null)
   const headingRef = useRef<HTMLHeadingElement>(null)
   // What had focus when an answer or a delete redrew the section.
-  const hadFocusRef = useRef<ReturnType<typeof focusHolder>>(null)
+  const hadFocusRef = useRef<FocusHolder>(null)
   const headingId = useId()
 
   useEffect(() => {

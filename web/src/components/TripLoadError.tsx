@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
-import { nothingHasFocus } from '../lib/focusTrap'
+import { focusHolder, type FocusHolder } from '../lib/focusTrap'
 import { formatTripDates } from '../lib/format'
 import {
   failureOf,
@@ -12,7 +12,7 @@ import {
 } from '../lib/owner'
 import { REPUBLISH_GIVE_UP_MS, REPUBLISH_LOOK_TIMES_MS, REPUBLISH_WAIT_MS } from '../lib/republish'
 import {
-  HomeLink,
+  DeletedTripNote,
   loadOwnerToken,
   OwnerGear,
   storeOwnerToken,
@@ -143,8 +143,8 @@ interface OwnerRepublishProps {
 function OwnerRepublish({ tripId, apiBase, token, reload, onTripDeleted }: OwnerRepublishProps) {
   // The trip as the API has it: undefined until it answers, null when the request fails.
   const [trip, setTrip] = useState<OwnerTrip | null | undefined>(undefined)
-  // The API answered that the trip was deleted.
-  const [gone, setGone] = useState(false)
+  // The API answered that the trip was deleted, when `held` had the focus.
+  const [gone, setGone] = useState<{ held: FocusHolder } | null>(null)
   // The owner deleted the trip on this screen.
   const [deleted, setDeleted] = useState(false)
   const [wait, setWait] = useState<'idle' | 'waiting' | 'gaveUp'>('idle')
@@ -157,27 +157,21 @@ function OwnerRepublish({ tripId, apiBase, token, reload, onTripDeleted }: Owner
   // A question is open, or its request is out.
   const [asking, setAsking] = useState(false)
   const ownerRef = useRef<HTMLDivElement>(null)
-  const homeRef = useRef<HTMLAnchorElement>(null)
-  const askingRef = useRef(asking)
-  askingRef.current = asking
-  // Focus was on the buttons, or in a question over them, when the API said that the trip was deleted.
-  const hadFocusRef = useRef(false)
   const reloadRef = useRef(reload)
   reloadRef.current = reload
 
   useEffect(() => {
     let stopped = false
     setTrip(undefined)
-    setGone(false)
+    setGone(null)
     requestTrip({ apiBase, token, tripId }).then(
       (answer) => {
         if (!stopped) setTrip(answer)
       },
       (err: unknown) => {
         if (stopped) return
-        hadFocusRef.current = askingRef.current || (ownerRef.current?.contains(document.activeElement) ?? false)
         setTrip(null)
-        setGone(err instanceof OwnerRequestError && err.status === 410)
+        if (err instanceof OwnerRequestError && err.status === 410) setGone({ held: focusHolder(ownerRef.current) })
       },
     )
     return () => {
@@ -186,7 +180,7 @@ function OwnerRepublish({ tripId, apiBase, token, reload, onTripDeleted }: Owner
   }, [apiBase, token, tripId])
 
   // A layout effect, so that the hint to reload and the line about the delete change in one paint.
-  const tripDeleted = gone || deleted
+  const tripDeleted = gone !== null || deleted
   useLayoutEffect(() => {
     if (!tripDeleted) return
     onTripDeleted(true)
@@ -235,15 +229,6 @@ function OwnerRepublish({ tripId, apiBase, token, reload, onTripDeleted }: Owner
     show(failure?.action === 'delete' ? failureOf(failure.message, TRIP_ACTIONS.delete.name, 'the trip') : null)
   }, [show, asking, deleted, failure])
 
-  // The buttons leave with the line that says so, and browsers leave their
-  // focus on <body>. A question gives its focus back to its button first.
-  const showsGone = gone && !asking
-  useEffect(() => {
-    if (!showsGone || !hadFocusRef.current) return
-    hadFocusRef.current = false
-    if (nothingHasFocus()) homeRef.current?.focus()
-  }, [showsGone])
-
   const lookAgain = () => {
     setFailure(null)
     setWait('waiting')
@@ -268,11 +253,11 @@ function OwnerRepublish({ tripId, apiBase, token, reload, onTripDeleted }: Owner
     setWait('idle')
   }
 
-  if (showsGone) {
+  if (gone && !asking) {
     return (
       <div className="load-error-owner">
         <p role="status">
-          This trip was deleted. <HomeLink ref={homeRef} />
+          <DeletedTripNote text="This trip was deleted." held={gone.held} />
         </p>
       </div>
     )

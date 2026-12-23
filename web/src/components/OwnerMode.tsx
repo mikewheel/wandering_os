@@ -1,7 +1,7 @@
-import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent, type Ref } from 'react'
+import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
 import { useDialogRequest, type DialogHost } from '../hooks/useDialogRequest'
 import { homeHref } from '../lib/atlas'
-import { focusHolder, nothingHasFocus } from '../lib/focusTrap'
+import { focusHolder, nothingHasFocus, type FocusHolder } from '../lib/focusTrap'
 import { formatTime } from '../lib/format'
 import {
   buildInsertEnvelope,
@@ -160,8 +160,8 @@ export function TripAdminActions({
   const [left, setLeft] = useState(false)
   // A Re-publish that asked nothing is out.
   const [publishing, setPublishing] = useState(false)
-  // The API accepted a delete.
-  const [deleted, setDeleted] = useState(false)
+  // The API accepted a delete, when `held` had the focus.
+  const [deleted, setDeleted] = useState<{ held: FocusHolder } | null>(null)
   // An Unpublish was sent, and the trip may be hidden, until the API accepts a Re-publish.
   const [unpublished, setUnpublished] = useState(false)
   const [note, setNote] = useState<{ text: string; failed: boolean } | null>(null)
@@ -171,9 +171,6 @@ export function TripAdminActions({
   // A second press can come before the render that shows the first.
   const publishingRef = useRef(false)
   const rowRef = useRef<HTMLDivElement>(null)
-  const homeRef = useRef<HTMLAnchorElement>(null)
-  // What had focus when the API accepted the delete.
-  const hadFocusRef = useRef<ReturnType<typeof focusHolder>>(null)
 
   const running = publishing ? 'publish' : left ? asked : null
 
@@ -199,16 +196,6 @@ export function TripAdminActions({
     onStatus(status)
     return () => onStatus('')
   }, [onStatus, status])
-
-  // The row's buttons leave with the delete, and a question gives its focus
-  // back to one of them. The link that replaces them takes the focus they had.
-  // The owner can have scrolled on since they closed the question.
-  useEffect(() => {
-    if (!deleted || asking) return
-    const had = hadFocusRef.current
-    hadFocusRef.current = null
-    if (had && nothingHasFocus()) homeRef.current?.focus({ preventScroll: had === 'part' })
-  }, [deleted, asking])
 
   /** Sends a request, which the page hears of, and waits for the answer. The caller shows a rejection. */
   const send = async (action: TripAction, request: Promise<unknown>) => {
@@ -252,8 +239,7 @@ export function TripAdminActions({
   const deleteTrip = async () => {
     deleteEnvelopeRef.current ??= buildTripDeleteEnvelope({ tripId, now: new Date() })
     await send('delete', postEvent({ apiBase, token, envelope: deleteEnvelopeRef.current }))
-    hadFocusRef.current = focusHolder(rowRef.current)
-    setDeleted(true)
+    setDeleted({ held: focusHolder(rowRef.current) })
     onDeleted?.()
   }
 
@@ -292,9 +278,9 @@ export function TripAdminActions({
 
   return (
     <div ref={rowRef} className="owner-trip-admin">
-      {deleted ? (
+      {deleted && !asking ? (
         <p className="owner-hint" role="status">
-          {DELETED_NOTE} <HomeLink ref={homeRef} />
+          <DeletedTripNote text={DELETED_NOTE} held={deleted.held} />
         </p>
       ) : (
         <>
@@ -347,12 +333,27 @@ export function TripAdminActions({
   )
 }
 
-/** The way on from the page of a trip that is deleted. */
-export function HomeLink({ ref }: { ref?: Ref<HTMLAnchorElement> }) {
+/**
+ * Stands in for the buttons of a trip that is deleted: `text`, and a link to
+ * the homepage. The link takes the focus that a button or a question over the
+ * buttons had (`held`), unless the owner has moved it since. The page scrolls
+ * to the link only from a question, as the owner can have scrolled on after
+ * they closed one.
+ */
+export function DeletedTripNote({ text, held }: { text: string; held: FocusHolder }) {
+  const linkRef = useRef<HTMLAnchorElement>(null)
+  useEffect(() => {
+    if (held && nothingHasFocus()) linkRef.current?.focus({ preventScroll: held === 'part' })
+    // Once: the note mounts when the buttons leave.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
   return (
-    <a ref={ref} className="home-link" href={homeHref(location.search, import.meta.env.BASE_URL)}>
-      Go to the homepage
-    </a>
+    <>
+      {text}{' '}
+      <a ref={linkRef} className="home-link" href={homeHref(location.search, import.meta.env.BASE_URL)}>
+        Go to the homepage
+      </a>
+    </>
   )
 }
 
