@@ -352,8 +352,7 @@ test('owner mode: the dialogs over an event keep the focus when a poll takes the
 
   await poll(live.events.slice(0, -1))
   const note = page.getByRole('dialog', { name: 'Delete this photo?' })
-  await expect(note).toContainText('This event is no longer on the page.')
-  await expect(note.getByRole('button', { name: 'Close' })).toBeFocused()
+  await expect(note.getByText('This event is no longer on the page.')).toBeFocused()
 
   await poll(live.events)
   await expect(question.getByRole('button', { name: 'Cancel' })).toBeFocused()

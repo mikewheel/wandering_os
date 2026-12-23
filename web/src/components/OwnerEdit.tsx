@@ -330,12 +330,17 @@ export function DeleteEventDialog({
   )
 }
 
-/** Stands in for a dialog whose event has left the page. */
+/**
+ * Stands in for a dialog whose event has left the page. It can come while the
+ * owner types in that dialog, so the focus goes to its text: on the button, the
+ * next space would close it and drop what they typed.
+ */
 export function GoneDialog({ title, onClose }: { title: string; onClose: () => void }) {
   const messageId = useId()
+  const messageRef = useRef<HTMLParagraphElement>(null)
   return (
-    <Dialog role="dialog" title={title} describedBy={messageId} onClose={onClose}>
-      <p id={messageId} className="composer-context">
+    <Dialog role="dialog" title={title} describedBy={messageId} initialFocus={messageRef} onClose={onClose}>
+      <p ref={messageRef} id={messageId} tabIndex={-1} className="composer-context">
         {GONE}
       </p>
       <div className="composer-row">
