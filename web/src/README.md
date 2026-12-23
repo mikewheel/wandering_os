@@ -15,7 +15,8 @@ main.tsx
     │   │   └── TripAdminActions    Re-publish, and Delete… for a hidden trip that has ended, one per trip
     │   ├── BasemapSwitcher
     │   ├── MediaPlayer     a stray voice note's or video's player
-    │   └── StrayOwnerActions   Edit and Delete for a stray, in its row and in its popup
+    │   ├── StrayOwnerActions   Edit and Delete for a stray, in its row and in its popup
+    │   └── StrayDialogs        the dialogs behind those buttons
     │       ├── StrayEditDialog     the stray's whole text
     │       └── DeleteEventDialog   "Delete this note?"
     └── Viewer              trip page: fetched data, owner changes, polling, owner token, selected event
@@ -38,7 +39,7 @@ main.tsx
             └── DeleteEventDialog   "Delete this photo?", from the card or the edit dialog
 ```
 
-`OwnerGear`, `TripAdminActions` and `InsertComposer` are in `components/OwnerMode.tsx`, `EditEventDialog` and `DeleteEventDialog` in `components/OwnerEdit.tsx`, and `StrayOwnerActions` and `StrayEditDialog` in `components/StrayOwner.tsx`; `PlacePicker` is in `components/PlacePicker.tsx`; `StalenessBanner` and `LivePill` are in `components/LiveStatus.tsx`; `VoiceNoteBody`, `VideoBody` and `MediaPlayer` are in `components/MediaPlayer.tsx`. The other components have a file each. `ConfirmDialog` is built on `Dialog`, the shell for [modal dialogs](#dialogs), as are the owner dialogs.
+`OwnerGear`, `TripAdminActions` and `InsertComposer` are in `components/OwnerMode.tsx`, `EditEventDialog` and `DeleteEventDialog` in `components/OwnerEdit.tsx`, and `StrayOwnerActions`, `StrayDialogs` and `StrayEditDialog` in `components/StrayOwner.tsx`; `PlacePicker` is in `components/PlacePicker.tsx`; `StalenessBanner` and `LivePill` are in `components/LiveStatus.tsx`; `VoiceNoteBody`, `VideoBody` and `MediaPlayer` are in `components/MediaPlayer.tsx`. The other components have a file each. `ConfirmDialog` is built on `Dialog`, the shell for [modal dialogs](#dialogs), as are the owner dialogs.
 
 ## Settings from the address
 
@@ -85,10 +86,10 @@ In `styles.css` the list takes the `owner` area of the atlas grid, under the map
 With a token and an API base, `AtlasView` renders `StrayOwnerActions` ([components/StrayOwner.tsx](components/StrayOwner.tsx)) under each stray's row, and in the popup of the stray whose popup is open.
 
 1. `strayPopupContent` ends the popup with an empty `.atlas-popup-owner` element. `AtlasMap` reports the open popup's stray and that element through `onPopup`, and `AtlasView` renders the stray's buttons into it with a portal. The popup opens above its stray, and `AtlasMap` eases the map to put the stray as far below the centre as the popup needs to fit (`popupShift`), again each time a `ResizeObserver` sees the popup change size. In a map shorter than the popup, the popup's top is cut off and its buttons stay in view.
-2. Edit asks `requestEvent` ([lib/owner.ts](lib/owner.ts)) for `GET /v1/events/<id>` and opens `StrayEditDialog` on the answer's text, unless focus has moved to a control outside the stray's buttons. Delete opens `DeleteEventDialog` with `tripId={null}`.
+2. Edit asks `requestEvent` ([lib/owner.ts](lib/owner.ts)) for `GET /v1/events/<id>` and opens `StrayEditDialog` on the answer's text, unless focus has moved to a control outside the stray's buttons. Delete opens `DeleteEventDialog` with `tripId={null}`. `StrayDialogs` draws both for the whole page, from the list that [hooks/useOwnerDialogs.ts](hooks/useOwnerDialogs.ts) keeps, so a request outlasts the popup it was sent from. While its dialog is closed, the line under the "Stray captures" heading says how it goes (`linesOf`), and the stray's buttons have the same next to them without the name.
 3. `AtlasView` keeps the accepted changes (`recordStrayChange`) and renders `applyStrayChanges` from [lib/strayChanges.ts](lib/strayChanges.ts) over the fetched atlas, for the list, the count, the markers and the popup. An edit changes the open popup's text in place (`refreshStrayPopup`), which keeps its player and its buttons, and a delete closes it. A delete also hides the bot's reply to the stray, and settles when the atlas has neither (`leavesWith` in [lib/ownerChanges.ts](lib/ownerChanges.ts), shared with the trip page).
 4. Each poll of the atlas, unless a newer one has answered before it, drops the changes it shows, and those it has not shown within `OVERLAY_TTL_MS` (`settleStrayChanges`). The page keeps the second kind aside until an atlas shows them, or another text than `from`, and the line under the "Stray captures" heading says how many there are (`strayCatchUpStatus`). A row's "Saved" line goes with the change (`editPending`).
-5. After a delete, focus moves to the "Stray captures" heading (`tabIndex={-1}`) when it was left on `<body>`, and the line under the heading names the stray and says it is deleted, in place of the count of missing changes until one more change expires.
+5. After a delete, focus moves to the "Stray captures" heading (`tabIndex={-1}`) when it was left on `<body>`, and the line under the heading names the stray and says it is deleted, in place of the count of missing changes until one more change expires. An edit that goes through behind a closed dialog gets a line there too.
 
 ## Owner changes on a trip page
 
@@ -154,7 +155,7 @@ The page draws its own dialogs. The iPhone app's Blog tab answers the browser's 
 | Component | Use |
 |---|---|
 | [components/Dialog.tsx](components/Dialog.tsx) | The shell of a modal: a backdrop and a titled panel. Give it a `role` (`dialog` or `alertdialog`), a `title` and the content. |
-| [components/ConfirmDialog.tsx](components/ConfirmDialog.tsx) | A confirmation on that shell: one paragraph, a confirm button and Cancel, which has focus on open. `subject` adds a line under the title that says which item it is about, such as a note's first words and time (`eventName` in `lib/ownerRules.ts`). The confirm button takes a press that starts `CONFIRM_DELAY_MS` (half a second) or more after the dialog opens, as the second press of a double-click on the opener can land on it. An earlier press starts the delay again. The delay runs in steps of 50 ms (`DELAY_STEP_MS`), so a stretch in which the page is busy passes one step, and a press that waited for the page comes too early. The repeats of a held Enter or Space press neither button. `onConfirm` returns a promise; the dialog shows a busy label while it is pending and the error if it rejects. With `onLeave` it has Close in the place of Cancel meanwhile. |
+| [components/ConfirmDialog.tsx](components/ConfirmDialog.tsx) | A confirmation on that shell: one paragraph, a confirm button and Cancel, which has focus on open. `subject` adds a line under the title that says which item it is about, such as a note's first words and time (`eventName` in `lib/ownerRules.ts`). The confirm button takes a press that starts `CONFIRM_DELAY_MS` (half a second) or more after the dialog opens, as the second press of a double-click on the opener can land on it. An earlier press starts the delay again. The delay runs in steps of 50 ms (`DELAY_STEP_MS`), so a stretch in which the page is busy passes one step, and a press that waited for the page comes too early. The repeats of a held Enter or Space press neither button. `onConfirm` returns a promise; the dialog shows a busy label while it is pending, with Close in the place of Cancel, and the error if it rejects. |
 | [hooks/useDialogRequest.ts](hooks/useDialogRequest.ts) | The request behind a dialog's main button, for `ConfirmDialog` and the owner's forms. `send` runs one request at a time and calls `onClose` when it succeeds; `busy` and `error` say how it goes. A dialog that is closed while the request runs calls `onLeave`, and `onFail` if the request then fails. |
 | [hooks/useOwnerDialogs.ts](hooks/useOwnerDialogs.ts) | The dialogs of a page that has several, such as one for each event. `hostOf` gives a dialog its `DialogHost` props, and `linesOf` says what the requests of the closed ones are doing. |
 

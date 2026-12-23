@@ -16,8 +16,11 @@ export interface OwnerDialog<A> {
   /** One for each button: a second press finds the dialog of the first. */
   key: string
   action: A
-  /** Set while the dialog is off the screen: what the page says of its request. */
-  away: { line: string; failed: boolean } | null
+  /**
+   * Set while the dialog is off the screen: what the page says of its
+   * request. `line` names the event, and `note` goes next to its buttons.
+   */
+  away: { line: string; note: string; failed: boolean } | null
 }
 
 /**
@@ -37,26 +40,32 @@ export function useOwnerDialogs<A extends { kind: DialogKind }>(keyOf: (action: 
   const setAway = (key: string, away: OwnerDialog<A>['away']) =>
     commit(listRef.current.map((dialog) => (dialog.key === key ? { ...dialog, away } : dialog)))
   const close = (key: string) => commit(listRef.current.filter((dialog) => dialog.key !== key))
+  const resume = (key: string): boolean => {
+    const kept = listRef.current.some((dialog) => dialog.key === key)
+    if (kept) setAway(key, null)
+    return kept
+  }
 
   return {
     dialogs,
+    /** Shows the dialog kept from an earlier press again. False when there is none. */
+    resume,
     /** Shows the dialog for an action: the one kept from an earlier press, or a new one. */
     open: (action: A) => {
       const key = keyOf(action)
-      if (listRef.current.some((dialog) => dialog.key === key)) setAway(key, null)
-      else commit([...listRef.current, { key, action, away: null }])
+      if (!resume(key)) commit([...listRef.current, { key, action, away: null }])
     },
     close,
     clear: () => commit([]),
     isShown: (key: string): boolean => listRef.current.some((dialog) => dialog.key === key && dialog.away === null),
     /** What a dialog takes from the page. `subject` names what its request is about. */
-    hostOf: ({ key, action, away }: OwnerDialog<A>, subject: string): Required<DialogHost> => {
+    hostOf: ({ key, action, away }: OwnerDialog<A>, subject: string): DialogHost => {
       const { name, running } = WORDS[action.kind]
       return {
         hidden: away !== null,
         onClose: () => close(key),
-        onLeave: () => setAway(key, { line: `${running} ${subject}…`, failed: false }),
-        onFail: (message) => setAway(key, { line: failureOf(message, name, subject), failed: true }),
+        onLeave: () => setAway(key, { line: `${running} ${subject}…`, note: `${running}…`, failed: false }),
+        onFail: (message) => setAway(key, { line: failureOf(message, name, subject), note: message, failed: true }),
       }
     },
     /**
@@ -67,3 +76,5 @@ export function useOwnerDialogs<A extends { kind: DialogKind }>(keyOf: (action: 
       dialogs.flatMap(({ action, away }) => (away && (!away.failed || offers(action)) ? away.line : [])),
   }
 }
+
+export type OwnerDialogs<A extends { kind: DialogKind }> = ReturnType<typeof useOwnerDialogs<A>>

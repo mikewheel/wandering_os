@@ -478,7 +478,7 @@ export function OwnerGear({
   )
 }
 
-export interface InsertComposerProps extends Required<DialogHost> {
+export interface InsertComposerProps extends DialogHost {
   tripId: string
   /** The trip's UTC offset in minutes, which the note carries; null or absent when the page has none. */
   tzOffsetMin?: number | null

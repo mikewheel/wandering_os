@@ -8,17 +8,16 @@ const UNREAD_MS = 500
 /** How a page keeps a dialog whose request can outlast it. */
 export interface DialogHost {
   /** The dialog is off the screen. The page hides it after `onLeave`, and shows it to go on with it. */
-  hidden?: boolean
+  hidden: boolean
   /** The dialog is done: its request went through, or it was closed with none running. The caller unmounts it. */
   onClose: () => void
   /**
    * The dialog was closed while its request runs, which goes on. The caller
-   * hides the dialog and says what is running. Without this the dialog stays
-   * open until the request has settled.
+   * hides the dialog and says what is running.
    */
-  onLeave?: () => void
+  onLeave: () => void
   /** The request of a dialog that is off the screen failed. The caller says so. */
-  onFail?: (message: string) => void
+  onFail: (message: string) => void
 }
 
 /**
@@ -62,7 +61,7 @@ export function useDialogRequest(host: DialogHost) {
       failedAt.current = away.current ? 0 : Date.now()
       setError(message)
       setBusy(false)
-      if (away.current) hostRef.current.onFail?.(message)
+      if (away.current) hostRef.current.onFail(message)
       return
     }
     inFlight.current = false
@@ -72,11 +71,11 @@ export function useDialogRequest(host: DialogHost) {
   const close = () => {
     const { onClose, onLeave, onFail } = hostRef.current
     if (inFlight.current) {
-      if (!onLeave) return
       away.current = true
       onLeave()
-    } else if (error !== null && onFail && Date.now() - failedAt.current < UNREAD_MS) {
-      onLeave?.()
+    } else if (error !== null && Date.now() - failedAt.current < UNREAD_MS) {
+      failedAt.current = 0
+      onLeave()
       onFail(error)
     } else {
       onClose()

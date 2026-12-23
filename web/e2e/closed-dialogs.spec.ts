@@ -1,10 +1,10 @@
-import type { Page } from '@playwright/test'
+import type { Locator, Page } from '@playwright/test'
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { pixelsApart } from '../src/lib/place'
 import { eventName } from '../src/lib/ownerRules'
-import type { TripData } from '../src/types'
+import type { EvType, TripData } from '../src/types'
 import { expect, test } from './harness'
 import { readCall, type ApiCall } from './produce'
 
@@ -28,6 +28,14 @@ const HIDDEN = {
   withheld: 'hidden',
   holdReleasedAt: null,
 }
+
+/** The strays of the sample atlas, which the homepage shows. */
+const strays = (
+  JSON.parse(readFileSync(join(fixturesDir, 'atlas', 'data.json'), 'utf8')) as {
+    strays: { eventId: string; type: EvType; t: string; text: string }[]
+  }
+).strays
+const HOME_URL = '/?api=/mock-api&token=owner-secret'
 
 /** What owner mode makes of a 503 from `POST /v1/produce`. */
 const BROKEN = 'HTTP 503 from the server. Trying again is safe.'
@@ -65,16 +73,18 @@ const pinnedPlace = (page: Page): Promise<[number, number]> =>
   })
 
 const scrollY = (page: Page) => page.evaluate(() => window.scrollY)
-/** Turns the wheel over the page until it has scrolled. */
-const scrollsAgain = async (page: Page) => {
-  await page.mouse.move(20, 300)
+/** Turns the wheel over the page, or over `part` of it, until the page has scrolled. Over a map it zooms the map. */
+const scrollsAgain = async (page: Page, part?: Locator) => {
+  if (part) await part.hover()
+  else await page.mouse.move(20, 300)
   const before = await scrollY(page)
+  const turn = before > 0 ? -400 : 400
   await expect
     .poll(async () => {
-      await page.mouse.wheel(0, 400)
+      await page.mouse.wheel(0, turn)
       return scrollY(page)
     })
-    .toBeGreaterThan(before)
+    .not.toBe(before)
 }
 
 test.beforeEach(async ({ page }) => {
@@ -141,7 +151,7 @@ test('the list of hidden trips: a delete goes on after its question is closed, a
   page,
 }) => {
   const api = await heldApi(page, { '/v1/trips': { trips: [HIDDEN] } })
-  await page.goto('/?api=/mock-api&token=owner-secret')
+  await page.goto(HOME_URL)
   const list = page.getByRole('region', { name: 'Hidden and held trips' })
   const row = list.getByRole('listitem')
   const question = page.getByRole('alertdialog', { name: `Delete ${TRIP.name}?` })
@@ -287,4 +297,94 @@ test("a trip's page: a delete asked in the edit dialog takes the dialog along, a
   await expect(form).toHaveCount(0)
   await expect(status).toHaveText('')
   expect(api.calls).toHaveLength(1)
+})
+
+test("a stray on the homepage: a delete asked in the popup goes on after both are closed, and the list says how it went", async ({
+  page,
+}) => {
+  const photo = strays.find((s) => s.type === 'photo')!
+  const api = await heldApi(page, { '/v1/trips': { trips: [] } })
+  await page.goto(HOME_URL)
+  const list = page.getByRole('region', { name: 'Stray captures' })
+  const row = list.locator(`li[data-event-id="${photo.eventId}"]`)
+  const line = list.locator('.atlas-stray-status')
+  const popup = page.locator('.atlas-popup')
+  const question = page.getByRole('alertdialog', { name: 'Delete this photo?' })
+  const confirmAndLeave = async () => {
+    await question.getByRole('button', { name: 'Delete' }).click()
+    await question.getByRole('button', { name: 'Close' }).click()
+    await expect(question).toHaveCount(0)
+  }
+
+  await row.getByRole('button', { name: photo.text }).click()
+  await popup.getByRole('button', { name: 'Delete photo' }).click()
+  await confirmAndLeave()
+  await expect(popup.getByText('Deleting…')).toBeVisible()
+  await expect(line).toHaveText(`Deleting ${eventName(photo)}…`)
+  // A tap beside the popup closes it.
+  await page.getByRole('region', { name: 'Atlas map' }).click({ position: { x: 6, y: 80 } })
+  await expect(popup).toHaveCount(0)
+  await scrollsAgain(page, list)
+  await api.answer(503)
+  await expect(line).toHaveText(`Delete of ${eventName(photo)} failed: ${BROKEN}`)
+  await expect(row.getByText(`Delete failed: ${BROKEN}`)).toBeVisible()
+
+  // The button in the row leads back to the question, and the retry sends the same event.
+  await row.getByRole('button', { name: 'Delete photo' }).click()
+  await expect(question.getByRole('alert')).toHaveText(`Delete failed: ${BROKEN}`)
+  await expect(line).toHaveText('')
+  await confirmAndLeave()
+  await expect(row.getByRole('button', { name: 'Delete photo' })).toBeFocused()
+
+  // The row takes the focus along when it goes, and the page stays where the owner has scrolled to.
+  await page.evaluate(() => window.scrollTo(0, 0))
+  await api.answer(202, { duplicate: false })
+  await expect(row).toHaveCount(0)
+  await expect(line).toHaveText(`Deleted: ${eventName(photo)}. The public homepage drops it within two minutes.`)
+  await expect(list.getByRole('heading', { name: 'Stray captures' })).toBeFocused()
+  expect(await scrollY(page)).toBe(0)
+  expect(api.calls).toHaveLength(2)
+  expect(api.calls[0]!.event).toMatchObject({ type: 'event_delete', tripId: null, meta: { targetEventId: photo.eventId } })
+  expect(api.calls[1]).toEqual(api.calls[0])
+})
+
+test('a stray on the homepage: an edit goes on after its dialog is closed, and a failed one comes back as it was left', async ({
+  page,
+}) => {
+  const note = strays.find((s) => s.type === 'note')!
+  const text = 'Oakland ferry dock, and the last boat out.'
+  const whole = { eventId: note.eventId, tripId: null, type: 'note', text: note.text, edited: false, deleted: false }
+  const api = await heldApi(page, { '/v1/trips': { trips: [] }, [`/v1/events/${note.eventId}`]: whole })
+  await page.goto(HOME_URL)
+  const list = page.getByRole('region', { name: 'Stray captures' })
+  const row = list.locator(`li[data-event-id="${note.eventId}"]`)
+  const line = list.locator('.atlas-stray-status')
+  const edit = row.getByRole('button', { name: 'Edit note' })
+  const form = page.getByRole('dialog', { name: 'Edit note' })
+
+  await edit.click()
+  await form.getByRole('textbox', { name: 'Note' }).fill(text)
+  await form.getByRole('button', { name: 'Save' }).click()
+  await form.getByRole('button', { name: 'Close' }).click()
+  await expect(form).toHaveCount(0)
+  await expect(edit).toBeFocused()
+  await expect(row.getByText('Saving…')).toBeVisible()
+  await edit.click()
+  await expect(form.getByRole('button', { name: 'Saving…' })).toBeDisabled()
+  await page.keyboard.press('Escape')
+  await expect(form).toHaveCount(0)
+  await api.answer(503)
+  await expect(line).toHaveText(`Edit of ${eventName(note)} failed: ${BROKEN}`)
+
+  await edit.click()
+  await expect(form.getByRole('textbox', { name: 'Note' })).toHaveValue(text)
+  await form.getByRole('button', { name: 'Save' }).click()
+  await form.getByRole('button', { name: 'Close' }).click()
+  await api.answer(202, { duplicate: false })
+  await expect(row).toContainText(text)
+  await expect(row.getByRole('status')).toHaveText('Saved. The public homepage shows it within two minutes.')
+  await expect(line).toHaveText(`Saved: ${eventName(note)}. The public homepage shows it within two minutes.`)
+  expect(api.calls).toHaveLength(2)
+  expect(api.calls[0]!.event).toMatchObject({ type: 'event_edit', tripId: null, text, meta: { targetEventId: note.eventId } })
+  expect(api.calls[1]).toEqual(api.calls[0])
 })

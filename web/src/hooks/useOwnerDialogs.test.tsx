@@ -46,14 +46,17 @@ describe('useOwnerDialogs', () => {
     ['insert', 'Inserting “tide”…', 'Insert of “tide” failed: HTTP 502'],
     ['edit', 'Saving “tide”…', 'Edit of “tide” failed: HTTP 502'],
     ['delete', 'Deleting “tide”…', 'Delete of “tide” failed: HTTP 502'],
-  ] as const)('says that an %s runs, and then why it failed', (kind, running, failed) => {
-    const { open, leave, lines, fail } = renderDialogs()
+  ] as const)('says that an %s runs, and then why it failed, with and without the name', (kind, running, failed) => {
+    const { at, open, leave, lines, fail } = renderDialogs()
     const key = `${kind} tide`
     open({ kind, id: 'tide' })
     leave(key)
     expect(lines()).toEqual([running])
-    fail(key, failed.replace(' of “tide”', ''))
+    expect(at(key).dialog.away?.note).toBe(running.replace(' “tide”', ''))
+    const message = failed.replace(' of “tide”', '')
+    fail(key, message)
     expect(lines()).toEqual([failed])
+    expect(at(key).dialog.away?.note).toBe(message)
   })
 
   it('drops the failure of a dialog whose button has left the page, and keeps what runs', () => {
@@ -83,6 +86,24 @@ describe('useOwnerDialogs', () => {
     expect(keys()).toEqual(['edit tide'])
     expect(shown()).toEqual(['edit tide'])
     expect(lines()).toEqual([])
+  })
+
+  it('goes on with a dialog kept for an earlier press, and says when there is none', () => {
+    const { result, at, keys, open, leave, shown } = renderDialogs()
+    const resume = (key: string) => {
+      let kept = false
+      act(() => void (kept = result.current.resume(key)))
+      return kept
+    }
+    expect(resume('edit tide')).toBe(false)
+    expect(keys()).toEqual([])
+
+    open({ kind: 'edit', id: 'tide' })
+    leave('edit tide')
+    expect(resume('edit tide')).toBe(true)
+    expect(shown()).toEqual(['edit tide'])
+    act(() => at('edit tide').host.onClose())
+    expect(resume('edit tide')).toBe(false)
   })
 
   it('keeps one dialog for each kind and event, and closes them one by one or all at once', () => {

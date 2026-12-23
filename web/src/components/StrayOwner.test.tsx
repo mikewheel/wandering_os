@@ -1,11 +1,14 @@
+import { useState } from 'react'
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { useOwnerDialogs } from '../hooks/useOwnerDialogs'
 import type { AtlasStrayEntry } from '../lib/atlas'
 import { formatDayTime } from '../lib/format'
 import type { OwnerChange } from '../lib/ownerChanges'
+import { eventName } from '../lib/ownerRules'
 import { waitToConfirm } from '../test-confirm'
 import { sentEvent } from '../test-produce'
-import { StrayOwnerActions } from './StrayOwner'
+import { StrayDialogs, strayDialogKey, StrayOwnerActions, type StrayAction } from './StrayOwner'
 
 const API = 'https://api.example.com'
 const TOKEN = 'owner-secret'
@@ -54,25 +57,58 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-/** Renders the buttons on a page that draws an accepted edit over the atlas. */
-function renderActions(stray: AtlasStrayEntry = NOTE) {
-  const onAccepted = vi.fn<(change: OwnerChange) => void>()
-  render(
-    <>
-      <span id="stray-name">{stray.text}</span>
-      <StrayOwnerActions
-        stray={stray}
-        replied={false}
-        apiBase={API}
-        token={TOKEN}
-        onAccepted={onAccepted}
-        editPending
-        describedBy="stray-name"
-      />
-    </>,
-  )
-  return { onAccepted }
+interface StrayPageProps {
+  strays: AtlasStrayEntry[]
+  onAccepted: (stray: AtlasStrayEntry, change: OwnerChange, onScreen: boolean) => void
+  onGone: () => void
 }
+
+/** A page with each stray's buttons, the dialogs they open, and a text field. It says an accepted edit is pending. */
+function StrayPage({ strays, onAccepted, onGone }: StrayPageProps) {
+  const dialogs = useOwnerDialogs<StrayAction>(strayDialogKey)
+  const [edited, setEdited] = useState<string | null>(null)
+  const request = { apiBase: API, token: TOKEN }
+  return (
+    <>
+      <input aria-label="Owner token" />
+      <ul>
+        {strays.map((stray) => (
+          <li key={stray.eventId} aria-label={stray.eventId}>
+            <span id={`name-${stray.eventId}`}>{stray.text}</span>
+            <StrayOwnerActions
+              stray={stray}
+              dialogs={dialogs}
+              {...request}
+              editPending={edited === stray.eventId}
+              describedBy={`name-${stray.eventId}`}
+            />
+          </li>
+        ))}
+      </ul>
+      <output>{dialogs.linesOf(() => true)}</output>
+      <StrayDialogs
+        dialogs={dialogs}
+        strays={strays}
+        {...request}
+        onAccepted={(stray, change, onScreen) => {
+          if (change.kind === 'text') setEdited(stray.eventId)
+          onAccepted(stray, change, onScreen)
+        }}
+        onGone={onGone}
+      />
+    </>
+  )
+}
+
+function renderStrays(...strays: AtlasStrayEntry[]) {
+  const onAccepted = vi.fn<StrayPageProps['onAccepted']>()
+  const onGone = vi.fn()
+  const pageWith = (listed: AtlasStrayEntry[]) => <StrayPage strays={listed} onAccepted={onAccepted} onGone={onGone} />
+  const { rerender } = render(pageWith(strays))
+  return { onAccepted, onGone, list: (...listed: AtlasStrayEntry[]) => rerender(pageWith(listed)) }
+}
+
+const renderActions = (stray: AtlasStrayEntry = NOTE) => renderStrays(stray)
 
 /** The envelope of the `call`th request to /v1/produce. */
 const sent = (call = 0) => sentEvent<Record<string, unknown> & { eventId: string }>(produce.mock.calls[call]![1])
@@ -85,7 +121,10 @@ function answerLater(mock: typeof eventLookup) {
 }
 
 const editButton = () => screen.getByRole('button', { name: /^(Edit note|Loading…)$/ })
-const status = () => screen.getByRole('status')
+/** What the stray's own line says. */
+const status = () => within(screen.getByRole('list')).getByRole('status')
+/** What the page says of the requests whose dialogs are off the screen. */
+const pageLine = () => document.querySelector('output')!.textContent
 const editDialog = () => screen.getByRole('dialog', { name: 'Edit note' })
 const noteField = () => within(editDialog()).getByRole('textbox', { name: 'Note' }) as HTMLTextAreaElement
 
@@ -101,7 +140,7 @@ describe('StrayOwnerActions', () => {
     const group = screen.getByRole('group', { name: 'Owner actions' })
     const buttons = within(group).getAllByRole('button')
     expect(buttons.map((b) => b.textContent)).toEqual(['Edit note', 'Delete note'])
-    for (const button of buttons) expect(button.getAttribute('aria-describedby')).toBe('stray-name')
+    for (const button of buttons) expect(button.getAttribute('aria-describedby')).toBe('name-n1')
     expect(status().textContent).toBe('')
   })
 
@@ -181,28 +220,7 @@ describe('StrayOwnerActions', () => {
     const press = (stray: AtlasStrayEntry, name: string) =>
       act(async () => fireEvent.click(buttonsOf(stray).getByRole('button', { name })))
 
-    /** Two strays, and a text field elsewhere on the page. */
-    function renderTwo() {
-      render(
-        <>
-          <input aria-label="Owner token" />
-          <ul>
-            {[NOTE, OTHER].map((stray) => (
-              <li key={stray.eventId} aria-label={stray.eventId}>
-                <StrayOwnerActions
-                  stray={stray}
-                  replied={false}
-                  apiBase={API}
-                  token={TOKEN}
-                  onAccepted={vi.fn()}
-                  editPending={false}
-                />
-              </li>
-            ))}
-          </ul>
-        </>,
-      )
-    }
+    const renderTwo = () => renderStrays(NOTE, OTHER)
 
     it('leaves the question before a delete alone', async () => {
       const answer = answerLater(eventLookup)
@@ -285,13 +303,17 @@ describe('StrayOwnerActions', () => {
       meta: { targetEventId: 'n1' },
     })
     expect(onAccepted).toHaveBeenCalledTimes(1)
-    expect(onAccepted.mock.calls[0]![0]).toEqual({
-      kind: 'text',
-      eventId: 'n1',
-      text: 'Ferry to Oakland, then home.',
-      from: EXCERPT,
-      acceptedAt: expect.any(Number),
-    })
+    expect(onAccepted).toHaveBeenCalledWith(
+      NOTE,
+      {
+        kind: 'text',
+        eventId: 'n1',
+        text: 'Ferry to Oakland, then home.',
+        from: EXCERPT,
+        acceptedAt: expect.any(Number),
+      },
+      true,
+    )
     expect(screen.queryByRole('dialog')).toBeNull()
     expect(status().textContent).toBe('Saved. The public homepage shows it within two minutes.')
     expect(document.activeElement).toBe(editButton())
@@ -373,7 +395,107 @@ describe('StrayOwnerActions', () => {
 
     expect(sent()).toMatchObject({ type: 'event_delete', tripId: null, text: null, meta: { targetEventId: 'n1' } })
     expect(onAccepted).toHaveBeenCalledTimes(1)
-    expect(onAccepted.mock.calls[0]![0]).toMatchObject({ kind: 'delete', eventId: 'n1' })
+    expect(onAccepted).toHaveBeenCalledWith(NOTE, expect.objectContaining({ kind: 'delete', eventId: 'n1' }), true)
     expect(eventLookup).not.toHaveBeenCalled()
+  })
+
+  it("says that the bot's reply goes too, for a question whose reply is listed", () => {
+    renderStrays(NOTE, { ...REPLY, replyTo: NOTE.eventId })
+    fireEvent.click(screen.getByRole('button', { name: 'Delete note' }))
+    expect(screen.getByRole('alertdialog').textContent).toContain("The bot's reply to it is deleted too.")
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Delete reply' }))
+    expect(screen.getByRole('alertdialog').textContent).not.toContain('deleted too')
+  })
+
+  describe('closed while the request runs', () => {
+    const SHORT = 'Ferry to Oakland.'
+    /** What the stray's buttons have next to them. */
+    const note = () => screen.getByRole('listitem', { name: NOTE.eventId }).querySelector('.atlas-stray-owner')!.lastChild!.textContent
+    /** Saves a new text for the note, and closes the editor before the answer, which the function returned gives. */
+    async function saveAndLeave() {
+      await openEditor()
+      fireEvent.change(noteField(), { target: { value: SHORT } })
+      const answer = answerLater(produce)
+      await act(async () => fireEvent.click(within(editDialog()).getByRole('button', { name: 'Save' })))
+      fireEvent.click(within(editDialog()).getByRole('button', { name: 'Close' }))
+      expect(screen.queryByRole('dialog')).toBeNull()
+      return answer
+    }
+
+    it('saves the text, which the page hears of', async () => {
+      const { onAccepted } = renderActions()
+      const answer = await saveAndLeave()
+      expect(pageLine()).toBe(`Saving ${eventName(NOTE)}…`)
+      expect(note()).toBe('Saving…')
+      expect(document.activeElement).toBe(editButton())
+      await answer(json(202, { duplicate: false }))
+      expect(pageLine()).toBe('')
+      expect(note()).toBe('Saved. The public homepage shows it within two minutes.')
+      expect(onAccepted).toHaveBeenCalledWith(NOTE, expect.objectContaining({ kind: 'text', text: SHORT }), false)
+    })
+
+    it('shows the same editor at the next press of Edit, which asks the API for nothing', async () => {
+      const { onAccepted } = renderActions()
+      const answer = await saveAndLeave()
+      await act(async () => fireEvent.click(editButton()))
+      expect(noteField().value).toBe(SHORT)
+      expect(within(editDialog()).getByRole('button', { name: 'Saving…' })).toBeTruthy()
+      fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+      await answer(json(503, {}))
+      expect(pageLine()).toBe(`Edit of ${eventName(NOTE)} failed: HTTP 503 from the server. Trying again is safe.`)
+      expect(note()).toBe('Edit failed: HTTP 503 from the server. Trying again is safe.')
+
+      await act(async () => fireEvent.click(editButton()))
+      expect(eventLookup).toHaveBeenCalledTimes(1)
+      expect(noteField().value).toBe(SHORT)
+      expect(within(editDialog()).getByRole('alert').textContent).toBe(
+        'Edit failed: HTTP 503 from the server. Trying again is safe.',
+      )
+      await act(async () => fireEvent.click(within(editDialog()).getByRole('button', { name: 'Save' })))
+      expect(sent(1)).toEqual(sent(0))
+      expect(onAccepted).toHaveBeenCalledWith(NOTE, expect.objectContaining({ kind: 'text', text: SHORT }), true)
+    })
+
+    it('deletes the stray, or says why not, and the next press sends the same event', async () => {
+      const { onAccepted } = renderActions()
+      const press = () => fireEvent.click(screen.getByRole('button', { name: 'Delete note' }))
+      const confirm = async () => {
+        waitToConfirm()
+        const answer = answerLater(produce)
+        await act(async () => fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Delete' })))
+        fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Close' }))
+        expect(screen.queryByRole('alertdialog')).toBeNull()
+        expect(pageLine()).toBe(`Deleting ${eventName(NOTE)}…`)
+        expect(note()).toBe('Deleting…')
+        return answer
+      }
+      press()
+      let answer = await confirm()
+      await answer(json(503, {}))
+      expect(pageLine()).toMatch(`Delete of ${eventName(NOTE)} failed: HTTP 503`)
+      expect(note()).toMatch(/^Delete failed: HTTP 503/)
+      press()
+      expect(note()).toBe('')
+      expect(within(screen.getByRole('alertdialog')).getByRole('alert').textContent).toMatch(/^Delete failed: HTTP 503/)
+      answer = await confirm()
+      await answer(json(202, { duplicate: false }))
+      expect(sent(1)).toEqual(sent(0))
+      expect(onAccepted).toHaveBeenCalledWith(NOTE, expect.objectContaining({ kind: 'delete' }), false)
+    })
+  })
+
+  it.each([
+    ['editor', () => openEditor()],
+    ['question', async () => void fireEvent.click(screen.getByRole('button', { name: 'Delete note' }))],
+  ])('says in an open %s that the stray has left the page', async (_name, open) => {
+    const { list, onGone } = renderActions()
+    await open()
+    list()
+    expect(screen.getByRole('dialog').textContent).toContain('This event is no longer on the page.')
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(onGone).toHaveBeenCalledTimes(1)
+    expect(produce).not.toHaveBeenCalled()
   })
 })

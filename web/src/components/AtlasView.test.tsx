@@ -320,6 +320,13 @@ describe('AtlasView owner mode: strays', () => {
   }
   /** What `atlas/data.json` holds. */
   let atlasBody: object
+  /** The API's next answer to an event, which the test gives. */
+  let heldAnswer: Promise<Response> | null = null
+  const holdAnswer = () => {
+    let respond!: (res: Response) => void
+    heldAnswer = new Promise((resolve) => (respond = resolve))
+    return (status: number) => act(async () => respond(new Response('{"duplicate":false}', { status })))
+  }
   const fetchMock = vi.fn(async (url: string, _init?: RequestInit) => {
     if (url === '/atlas/data.json') return { ok: true, status: 200, json: async () => atlasBody } as unknown as Response
     if (url === `${API}/v1/trips`) return new Response(JSON.stringify({ trips: [] }), { status: 200 })
@@ -327,7 +334,11 @@ describe('AtlasView owner mode: strays', () => {
       const answer = { eventId: 'n1', tripId: null, type: 'note', text: FULL_TEXT, edited: false, deleted: false }
       return new Response(JSON.stringify(answer), { status: 200 })
     }
-    if (url === `${API}/v1/produce`) return new Response(JSON.stringify({ duplicate: false }), { status: 202 })
+    if (url === `${API}/v1/produce`) {
+      const held = heldAnswer
+      heldAnswer = null
+      return held ?? new Response(JSON.stringify({ duplicate: false }), { status: 202 })
+    }
     return { ok: false, status: 404 } as unknown as Response
   })
   const strayList = () => screen.getByRole('region', { name: 'Stray captures' })
@@ -418,6 +429,83 @@ describe('AtlasView owner mode: strays', () => {
     )
     expect(note.getAttribute('role')).toBe('status')
     expect(document.activeElement).toBe(within(strayList()).getByRole('heading', { name: 'Stray captures' }))
+  })
+
+  describe('a dialog closed while its request runs', () => {
+    const heading = () => within(strayList()).getByRole('heading', { name: 'Stray captures' })
+    /** The line under the heading. */
+    const line = () => within(strayList()).getAllByRole('status').find((el) => el.closest('li') === null)!.textContent
+    const button = (eventId: string, name: string) => within(rowOf(eventId)!).getByRole('button', { name })
+    const closeDialog = () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+      expect(screen.queryByRole('dialog')).toBeNull()
+      expect(screen.queryByRole('alertdialog')).toBeNull()
+    }
+    const NAME = `“Bridge errand. Fog won.” · ${formatDayTime(stray('p1').t)}`
+
+    beforeEach(async () => {
+      await renderOwner()
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    })
+
+    it('says under the heading what is saved, and that it is, as the row does', async () => {
+      const answer = holdAnswer()
+      await act(async () => fireEvent.click(button('n1', 'Edit note')))
+      fireEvent.change(screen.getByRole('textbox', { name: 'Note' }), { target: { value: 'Gulls on every post.' } })
+      await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Save' })))
+      closeDialog()
+      expect(line()).toMatch(/^Saving “Oakland ferry dock at dusk, .+” · .+…$/)
+      expect(within(rowOf('n1')!).queryByText('Gulls on every post.')).toBeNull()
+
+      await answer(202)
+      expect(line()).toMatch(/^Saved: “Oakland .+” · .+\. The public homepage shows it within two minutes\.$/)
+      expect(within(rowOf('n1')!).getByText('Gulls on every post.')).toBeTruthy()
+      expect(within(rowOf('n1')!).getByRole('status').textContent).toBe(
+        'Saved. The public homepage shows it within two minutes.',
+      )
+    })
+
+    it.each([
+      ['the heading, when the button of the stray had it', () => {}, heading],
+      ['where the owner has moved it', () => button('n1', 'Edit note').focus(), () => button('n1', 'Edit note')],
+    ])('deletes the stray, and leaves the focus on %s', async (_case, move, focused) => {
+      const answer = holdAnswer()
+      await deleteStray('p1', 'Delete photo')
+      closeDialog()
+      expect(document.activeElement).toBe(button('p1', 'Delete photo'))
+      expect(line()).toBe(`Deleting ${NAME}…`)
+      move()
+      await answer(202)
+      expect(rowOf('p1')).toBeNull()
+      expect(line()).toBe(`Deleted: ${NAME}. The public homepage drops it within two minutes.`)
+      expect(document.activeElement).toBe(focused())
+    })
+
+    it('says why it failed until the dialog shows again, beside what became of the change before', async () => {
+      await deleteStray('a1', 'Delete voice note')
+      const answer = holdAnswer()
+      await deleteStray('p1', 'Delete photo')
+      closeDialog()
+      await answer(503)
+      const [failed, before] = line()!.split('\n')
+      expect(failed).toBe(`Delete of ${NAME} failed: HTTP 503 from the server. Trying again is safe.`)
+      expect(before).toMatch(/^Deleted: “Sound of rain”/)
+
+      fireEvent.click(button('p1', 'Delete photo'))
+      expect(screen.getByRole('alert').textContent).toMatch(/^Delete failed: HTTP 503/)
+      expect(line()).toBe(before)
+    })
+
+    it('says nothing after a sign-out', async () => {
+      const answer = holdAnswer()
+      await deleteStray('p1', 'Delete photo')
+      closeDialog()
+      fireEvent.click(screen.getByRole('button', { name: 'Owner mode (on)' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Sign out' }))
+      await answer(503)
+      expect(within(strayList()).queryByRole('status')).toBeNull()
+      expect(screen.queryByRole('alertdialog')).toBeNull()
+    })
   })
 
   describe('a question to the bot', () => {

@@ -27,7 +27,7 @@ interface DialogEvent {
   gone: boolean
 }
 
-export interface EditEventDialogProps extends DialogEvent, Required<DialogHost> {
+export interface EditEventDialogProps extends DialogEvent, DialogHost {
   trip: TripMeta
   /** The events on the page. The place picker opens near the nearest one in time. */
   events: readonly Ev[]
@@ -317,7 +317,7 @@ export function DeleteEventDialog({
 }
 
 /** Stands in for a dialog whose event has left the page. */
-function GoneDialog({ title, onClose }: { title: string; onClose: () => void }) {
+export function GoneDialog({ title, onClose }: { title: string; onClose: () => void }) {
   const messageId = useId()
   return (
     <Dialog role="dialog" title={title} describedBy={messageId} onClose={onClose}>

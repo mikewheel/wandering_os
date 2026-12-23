@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import { StrictMode, useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { DialogHost } from '../hooks/useDialogRequest'
 import { waitToConfirm } from '../test-confirm'
 import { CONFIRM_DELAY_MS, ConfirmDialog } from './ConfirmDialog'
 
@@ -21,6 +22,9 @@ function deferred() {
   })
   return { promise, resolve, reject }
 }
+
+/** A page that keeps the question on the screen. */
+const HOST: DialogHost = { hidden: false, onClose: () => {}, onLeave: () => {}, onFail: () => {} }
 
 /** Renders the question on a page that hides it when it is closed while its request runs. */
 function renderConfirm(onConfirm: () => Promise<void> = async () => {}) {
@@ -87,7 +91,7 @@ describe('ConfirmDialog', () => {
         confirmLabel="Delete"
         busyLabel="Deleting…"
         onConfirm={async () => {}}
-        onClose={vi.fn()}
+        {...HOST}
       />,
     )
     const asked = screen.getByRole('alertdialog', { name: 'Delete this note?' })
@@ -318,6 +322,7 @@ describe('ConfirmDialog', () => {
           confirmLabel="Unpublish"
           busyLabel="Hiding…"
           onConfirm={async () => {}}
+          {...HOST}
           onClose={onClose}
         />
       </StrictMode>,

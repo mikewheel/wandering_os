@@ -1496,6 +1496,8 @@ video.atlas-stray-media {
   margin: -0.4rem 0 0.7rem;
   font-size: 0.9rem;
   color: var(--ink-dim);
+  /* A line for each request that runs or failed, and one for the last change. */
+  white-space: pre-line;
 }
 .atlas-stray-owner-status:empty,
 .atlas-stray-status:empty {

@@ -61,7 +61,7 @@ export function ConfirmDialog({
   // Presses that started too early.
   const [early, setEarly] = useState(0)
   const { busy, error, send, close } = useDialogRequest(host)
-  const { hidden, onLeave } = host
+  const { hidden } = host
   // Whether the button took presses when the current one started. Null for one
   // that starts with no pointer or key, as a screen reader's does.
   const startedArmedRef = useRef<boolean | null>(null)
@@ -132,8 +132,8 @@ export function ConfirmDialog({
         >
           {busy ? busyLabel : confirmLabel}
         </button>
-        <button type="button" ref={cancelRef} disabled={busy && !onLeave} onClick={close}>
-          {busy && onLeave ? 'Close' : 'Cancel'}
+        <button type="button" ref={cancelRef} onClick={close}>
+          {busy ? 'Close' : 'Cancel'}
         </button>
       </div>
     </Dialog>

@@ -108,16 +108,17 @@ Below 900 px and on touch screens, the gear, the controls in its panel, the link
 
 ### Closing a dialog while its request runs
 
-On a weak connection an answer can take the full 35 seconds. While a request runs, the dialogs of a trip page and the confirmations about a trip have **Close** in place of Cancel. Close and Escape take the dialog off the page, and the request goes on. The page says what is running and how it went:
+On a weak connection an answer can take the full 35 seconds. While a request runs, the dialog that sent it has **Close** in place of Cancel. Close and Escape take the dialog off the page, and the request goes on. The page says what is running and how it went:
 
 | The dialog of | Where the page says it |
 |---|---|
 | Edit, Delete or **+ insert here** on a card | The status line under the card, which names the event by its first words and time |
+| Edit or Delete under a stray | The line under the "Stray captures" heading, which names the stray, and next to the stray's buttons in the list and the popup |
 | Re-publish, Unpublish or Delete trip… in the gear panel | The panel, or the status line under the card while the panel is closed |
 | Re-publish or Delete… in the homepage's list | The trip's row, or the line under the list's heading once the row has left |
 | Re-publish or Delete trip… on a hidden trip's page | The status line under the buttons, or the one under the card when the trip comes back |
 
-- The button of an event or a gap shows its dialog again, with the request that runs or why it failed, and with the text, time and place as they were left. A retry that changes none of them sends the same event. The status line keeps a failure until the dialog shows again or the event leaves the page.
+- The button of an event, a gap or a stray shows its dialog again, with the request that runs or why it failed, and with the text, time and place as they were left. A retry that changes none of them sends the same event. The status line keeps a failure until the dialog shows again or the event leaves the page.
 - A trip's button reads "Publishing…", "Hiding…" or "Deleting…" until the answer is in, and none of the trip's buttons takes a press meanwhile. A failure stays until the trip's next request.
 - A change that goes through behind a closed dialog shows on the page, and leaves the selected card, the map and the focus where they are.
 - Closing a delete asked in the edit dialog closes both.
