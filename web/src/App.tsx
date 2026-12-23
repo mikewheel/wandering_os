@@ -114,6 +114,8 @@ function Viewer({ initial, initialLive, config, initialStatus }: ViewerProps) {
   const [unshown, setUnshown] = useState<Unshown>({ expired: [], unmoved: [], checked: true })
   // What the gear's trip actions have to say while its panel is closed.
   const [tripStatus, setTripStatus] = useState('')
+  // When the API accepted the last Re-publish from the gear.
+  const [publishedAt, setPublishedAt] = useState<number | null>(null)
   // The trip is deleted, from the gear or before. The page keeps what it shows, to read, and stops being the owner's.
   const [tripDeleted, setTripDeleted] = useState(false)
   // The last wish to focus the card once a dialog has closed: in any case, or when no control has the focus.
@@ -222,9 +224,13 @@ function Viewer({ initial, initialLive, config, initialStatus }: ViewerProps) {
     return () => clearInterval(id)
   }, [isLive])
 
-  // After an owner change, until the public file shows it. On an archived
-  // trip these are the only loads after the first.
-  useRefetchSchedule(tripDeleted ? [] : changes, (scheduledAt) => void refreshRef.current(scheduledAt))
+  // After an owner change, until the public file shows it, and after a
+  // Re-publish. On an archived trip these are the only loads after the first.
+  useRefetchSchedule(
+    tripDeleted ? [] : changes,
+    tripDeleted ? null : publishedAt,
+    (scheduledAt) => void refreshRef.current(scheduledAt),
+  )
 
   useEffect(() => {
     if (ownerStatus !== UP_TO_DATE_STATUS) return
@@ -429,6 +435,7 @@ function Viewer({ initial, initialLive, config, initialStatus }: ViewerProps) {
             tripId={view.trip.id}
             tripName={view.trip.name}
             ended={view.trip.status === 'archived'}
+            onTripPublished={() => setPublishedAt(Date.now())}
             onTripDeleted={onTripDeleted}
             onTripStatus={setTripStatus}
             apiBase={config.apiBase}

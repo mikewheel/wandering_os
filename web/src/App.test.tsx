@@ -6,7 +6,13 @@ import liveInfoFile from '../public/fixtures/sf-live/live.json'
 import App from './App'
 import { OWNER_TOKEN_KEY } from './components/OwnerMode'
 import type { OwnerTrip } from './lib/owner'
-import { ELSEWHERE_STATUS, OVERLAY_TTL_MS, ROUTE_PLACE_STATUS, UP_TO_DATE_STATUS } from './lib/ownerChanges'
+import {
+  ELSEWHERE_STATUS,
+  OVERLAY_TTL_MS,
+  REFETCH_DELAYS_MS,
+  ROUTE_PLACE_STATUS,
+  UP_TO_DATE_STATUS,
+} from './lib/ownerChanges'
 import { eventName } from './lib/ownerRules'
 import { REPUBLISH_LOOK_TIMES_MS } from './lib/republish'
 import { waitToConfirm } from './test-confirm'
@@ -160,6 +166,17 @@ afterEach(() => {
   vi.unstubAllGlobals()
   fetchMock.mockClear()
   window.history.replaceState(null, '', '/')
+})
+
+/** A trip that friends see, as the API has it. */
+const ownerTrip = ({ trip }: TripData): OwnerTrip => ({
+  tripId: trip.id,
+  name: trip.name,
+  startedAt: trip.startedAt,
+  endedAt: trip.endedAt,
+  status: trip.status,
+  withheld: null,
+  holdReleasedAt: null,
 })
 
 /** Moves the clock on and lets the loads it sets off answer. */
@@ -1179,18 +1196,60 @@ describe('Viewer: deleting the trip from the gear', () => {
   })
 })
 
+describe('App after Re-publish from the gear', () => {
+  const PHONE_TEXT = 'Changed on the phone.'
+  const loads = () => fetchMock.mock.calls.filter(([url]) => url === `${site.folder}/data.json`).length
+  /** Opens the gear and re-publishes the trip, which friends see. */
+  async function republish() {
+    site.ownerTrip = ownerTrip(archived)
+    fireEvent.click(screen.getByRole('button', { name: 'Owner mode (on)' }))
+    await advance(0)
+    fireEvent.click(screen.getByRole('button', { name: 'Re-publish' }))
+    await advance(0)
+  }
+
+  it('loads the page of a trip that has ended again, until three minutes after', async () => {
+    await openTrip(`${OWNER_PAGE}#e=${PHOTO.id}`)
+    await republish()
+    expect(screen.getByText('Publishing… the page refreshes shortly.')).toBeTruthy()
+    expect(loads()).toBe(1)
+
+    site.published = withText(archived, PHOTO.id, PHONE_TEXT)
+    await advance(REFETCH_DELAYS_MS[0]!)
+    expect(cardText()).toContain(PHONE_TEXT)
+    await advance(10 * 60_000)
+    expect(loads()).toBe(1 + REFETCH_DELAYS_MS.length)
+  })
+
+  it('counts a change as missing no longer once the page shows it', async () => {
+    await openTrip(`${OWNER_PAGE}#e=${PHOTO.id}`)
+    await editCard('Edit caption', 'Caption', CAPTION)
+    await advance(OVERLAY_TTL_MS)
+    expect(ownerStatus()).toContain('The public page does not show 1 change yet.')
+
+    await republish()
+    site.published = withText(archived, PHOTO.id, CAPTION)
+    await advance(REFETCH_DELAYS_MS[0]!)
+    expect(cardText()).toContain(CAPTION)
+    expect(ownerStatus()).toBe(UP_TO_DATE_STATUS)
+  })
+
+  it('loads nothing more when the trip is then deleted', async () => {
+    await openTrip(`${OWNER_PAGE}#e=${PHOTO.id}`)
+    await republish()
+    fireEvent.click(screen.getByRole('button', { name: 'Delete trip…' }))
+    waitToConfirm()
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Delete trip' }))
+    await advance(0)
+    await advance(OVERLAY_TTL_MS)
+    expect(loads()).toBe(1)
+  })
+})
+
 describe("App on a hidden trip's page, while Re-publish looks for the trip", () => {
   const TRIP = 'test-sf'
   const PUBLISHED: TripData = { ...archived, trip: { ...archived.trip, id: TRIP } }
-  const HIDDEN: OwnerTrip = {
-    tripId: TRIP,
-    name: archived.trip.name,
-    startedAt: archived.trip.startedAt,
-    endedAt: archived.trip.endedAt,
-    status: 'archived',
-    withheld: 'hidden',
-    holdReleasedAt: null,
-  }
+  const HIDDEN: OwnerTrip = { ...ownerTrip(archived), tripId: TRIP, withheld: 'hidden' }
   const press = async (button: HTMLElement) => {
     fireEvent.click(button)
     await advance(0)
