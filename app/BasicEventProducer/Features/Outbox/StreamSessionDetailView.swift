@@ -45,11 +45,7 @@ struct StreamSessionDetailView: View {
                 ForEach(session.events) { event in
                     NavigationLink { EventDetailView(event: event) } label: {
                         HStack {
-                            if trips.isDeleted(event.tripId) {
-                                TripDeletedLabel()
-                            } else {
-                                StatusBadge(status: event.status)
-                            }
+                            EventStatusLabel(event: event, tripDeleted: trips.isDeleted(event.tripId))
                             Text(event.createdAt.formatted(date: .omitted, time: .standard))
                             Spacer()
                             if let accuracy = event.horizontalAccuracy {

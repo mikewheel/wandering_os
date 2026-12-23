@@ -10,8 +10,11 @@ import {
   resolveSecretEnv,
 } from '@wos/shared'
 import {
+  GRAPH_WAIT_MS,
   createArchiveStraySource,
   createArchiveTripSource,
+  createComparingStraySource,
+  createComparingTripSource,
   createDdbTripStartedLoader,
   createDdbVisibilityLoader,
   createDdbZoneLoader,
@@ -61,13 +64,15 @@ export function depsFromEnv(
   const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}), {
     marshallOptions: { removeUndefinedValues: true },
   })
+  const loadRevisions = createDdbRevisionStore(ddb, ledgerTable).list
 
   const graphConfigured =
     env.WOS_GRAPH_URI !== undefined || env.WOS_NEPTUNE_ENDPOINT !== undefined
   let source: TripSource | undefined
   let strays: StraySource | undefined
+  let afterOutage: LivePublisherDeps['afterOutage']
   if (graphConfigured) {
-    const graph = createGraphClient(graphConfigFromEnv(env))
+    const graph = createGraphClient(graphConfigFromEnv(env), { giveUpAfterMs: GRAPH_WAIT_MS })
     source = createGraphTripSource(graph)
     strays = createGraphStraySource(graph)
   }
@@ -75,6 +80,12 @@ export function depsFromEnv(
     const reader = createS3ArchiveReader(s3, env.WOS_ARCHIVE_BUCKET)
     const archive = createArchiveTripSource(reader)
     const archiveStrays = createArchiveStraySource(reader)
+    if (source && strays) {
+      afterOutage = {
+        source: createComparingTripSource(source, archive, loadRevisions, log),
+        strays: createComparingStraySource(strays, archiveStrays, loadRevisions, log),
+      }
+    }
     source = source ? createFallbackTripSource(source, archive, log) : archive
     strays = strays ? createFallbackStraySource(strays, archiveStrays, log) : archiveStrays
   }
@@ -93,10 +104,11 @@ export function depsFromEnv(
       // leave the atlas — absent fields/table = visible; a failing read throws
       // (fail closed).
       withheldReason: createDdbVisibilityLoader(ddb, ledgerTable),
-      loadRevisions: createDdbRevisionStore(ddb, ledgerTable).list,
+      loadRevisions,
       log,
     },
     strays,
+    ...(afterOutage ? { afterOutage } : {}),
     markers: createDdbMarkerStore(ddb, ledgerTable),
     invalidate: async (path, reference) => {
       await cloudFront.send(

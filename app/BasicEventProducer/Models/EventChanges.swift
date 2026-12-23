@@ -26,11 +26,13 @@ struct EventChanges: Equatable {
 
     /// The fields of an edit that differ from the event and that its type
     /// allows to change. A trip's name that would become empty is left out.
-    /// Two places that agree to the picker's 6 decimals are the same place.
+    /// White space around the text makes no difference, and two places that
+    /// agree to the picker's 6 decimals are the same place.
     static func between(_ event: Event, text: String, createdAt: Date, place: Place) -> EventChanges {
         var changes = EventChanges()
         let newText = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if event.type.canEditText, newText != event.text ?? "", !(event.type == .tripStart && newText.isEmpty) {
+        let oldText = (event.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if event.type.canEditText, newText != oldText, !(event.type == .tripStart && newText.isEmpty) {
             changes.text = newText
         }
         guard event.type.canMove else { return changes }
@@ -44,8 +46,9 @@ struct EventChanges: Equatable {
     /// Whether the event's type allows every field, a trip keeps a name, a
     /// new time lies in `timeRange` (`EventTimeEdit.allowedRange`), and a new
     /// place lies where a capture would keep its coordinates
-    /// (`PlaceEdit.zoneEffect`).
+    /// (`PlaceEdit.zoneEffect`). An event deleted on the website takes no edit.
     func isAllowed(for event: Event, timeRange: ClosedRange<Date>, zones: ZoneFilter) -> Bool {
+        if event.deletedOnWebsite { return false }
         if let text, !event.type.canEditText || (event.type == .tripStart && text.isEmpty) { return false }
         if createdAt != nil || place != nil, !event.type.canMove { return false }
         if case .nowhere? = place, !event.type.canClearPlace { return false }
@@ -75,10 +78,34 @@ struct EventChanges: Equatable {
     }
 }
 
-extension Event {
-    /// The event's own place, from the coordinates in its metadata.
-    var place: EventChanges.Place {
-        guard let latitude, let longitude else { return .nowhere }
-        return .at(latitude: latitude, longitude: longitude)
+extension EventChanges {
+    /// What an `event_edit` on this phone changes, read back from its text and
+    /// its `revisionMetadata`.
+    init(edit: Event) {
+        let meta = edit.metadata
+        text = edit.text
+        if case .string(let time)? = meta["newCreatedAt"] { createdAt = Formatters.iso8601.date(from: time) }
+        if meta["place"] == .null {
+            place = .nowhere
+        } else if case .object(let point)? = meta["place"],
+                  let latitude = point["lat"]?.doubleValue, let longitude = point["lon"]?.doubleValue {
+            place = .at(latitude: latitude, longitude: longitude)
+        }
     }
+}
+
+extension EventChanges.Place {
+    /// An event's own place, from the coordinates in its metadata.
+    init(metadata: [String: JSONValue]) {
+        guard let latitude = metadata["latitude"]?.doubleValue, let longitude = metadata["longitude"]?.doubleValue else {
+            self = .nowhere
+            return
+        }
+        self = .at(latitude: latitude, longitude: longitude)
+    }
+}
+
+extension Event {
+    /// The event's own place.
+    var place: EventChanges.Place { EventChanges.Place(metadata: metadata) }
 }

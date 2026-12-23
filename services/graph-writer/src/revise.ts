@@ -4,7 +4,6 @@ import {
   canDelete,
   canEditText,
   canMove,
-  haversineMeters,
   localDayOf,
   type CanonicalType,
   type Envelope,
@@ -14,7 +13,14 @@ import {
   type RunFn,
 } from '@wos/shared'
 import { anchorNode, anchorToNearestFix } from './anchors.js'
-import { findNeighbors, spliceNode, takeFirst, wireDay, type ChainNode } from './chains.js'
+import {
+  findNeighbors,
+  spliceNodes,
+  takeFirst,
+  unlinkNode,
+  wireDay,
+  type ChainNode,
+} from './chains.js'
 import { labelForType } from './labels.js'
 import type { RecomputedTrip, WriterPorts } from './writer.js'
 
@@ -34,15 +40,8 @@ interface DeleteOutcome {
   refused?: boolean
   type?: CanonicalType
   recomputed?: RecomputedTrip
-  fixT?: number
+  fixT?: number | null
   staysRemoved?: string[]
-}
-
-interface ChainEnd {
-  eventId: string
-  t: number
-  lat: number
-  lon: number
 }
 
 /**
@@ -100,14 +99,16 @@ async function deleteReplies(
 /**
  * Remove an event's node as its delete would, whether or not the node is in
  * the graph: the spines are rejoined, its anchors move and the trip's pointers
- * are recomputed. Used for a bot reply whose question has a delete.
+ * are recomputed. Used for a bot reply whose question has a delete. A reply
+ * has no coordinates, so no stay goes with it, and the question's row in the
+ * ledger stands for both.
  */
 export async function removeEvent(
   tripId: string | null,
   eventId: string,
   ports: WriterPorts,
 ): Promise<void> {
-  await deleteTarget(tripId, eventId, { deleted: true }, ports)
+  await deleteTarget(tripId, eventId, { deleted: true, fixT: null }, ports)
 }
 
 /** Whether the merged revision gives its target a new time or place. */
@@ -160,14 +161,17 @@ async function editTarget(
 
 /**
  * Returns false when the target's type cannot be deleted. A target captured
- * with coordinates takes the stays around it along (shared/src/stays.ts). Its
- * capture time goes to the ledger before any stay is looked for: a stay stored
+ * with coordinates takes the stays around it along (shared/src/stays.ts). The
+ * ledger holds its capture time before any stay is looked for: a stay stored
  * at the same moment by the derived-topic trigger then reads the time after
- * its own commit, so one side or the other removes it. Time and coordinates
- * come from the event as the API received it, because Flink computed the
+ * its own commit, so one side or the other removes it.
+ *
+ * The API stores that time with the delete. Where the ledger still lacks it,
+ * it is stored here, from the event as the API received it: Flink computed the
  * stays from events as captured, and the node holds any later edit. The node
- * stands in for a row without them; an older row gets `located` before an
- * edit first changes the node's place (moveTarget, writeEnvelope).
+ * stands in for an `EV#` row without the time or `located`; an older row gets
+ * `located` before an edit first changes the node's place (moveTarget,
+ * writeEnvelope).
  */
 async function deleteTarget(
   tripId: string | null,
@@ -175,28 +179,30 @@ async function deleteTarget(
   revision: EventRevision,
   ports: WriterPorts,
 ): Promise<boolean> {
-  const capture = await ports.ledger.captureOf(eventId)
+  const capture = revision.fixT === undefined ? await ports.ledger.captureOf(eventId) : undefined
   const outcome = await ports.graph.transaction(async (run): Promise<DeleteOutcome> => {
     const target = await findTarget(run, tripId, eventId)
     const type = target?.type
     if (type !== undefined && !canDelete(type)) return { refused: true }
-    // A redelivered delete finds the node gone and the time already stored.
     let fixT = revision.fixT
-    if (target && (capture.located ?? coordinatesOf(target) !== null)) {
-      fixT = capture.t ?? target.t
+    if (target && capture) {
+      const located = capture.located ?? coordinatesOf(target) !== null
+      fixT = located ? (capture.t ?? target.t) : null
       await ports.revisions.recordDeletedFix(tripId, eventId, fixT)
     }
+    const removeStays = async () =>
+      typeof fixT === 'number' ? await removeStaysAround(run, tripId, fixT) : []
     if (tripId === null) {
       if (type !== undefined) await removeNode(run, eventId)
-      return { fixT, staysRemoved: fixT === undefined ? [] : await removeStaysAround(run, null, fixT) }
+      return { fixT, staysRemoved: await removeStays() }
     }
     if (target) {
-      await rejoinSpines(run, tripId, eventId)
+      await unlinkNode(run, tripId, nodeOf(eventId, target))
       await reanchor(run, tripId, eventId)
       await removeEmptyDay(run, eventId)
       await removeNode(run, eventId)
     }
-    const staysRemoved = fixT === undefined ? [] : await removeStaysAround(run, tripId, fixT)
+    const staysRemoved = await removeStays()
     // Recomputed even when the node is already gone: a crash after the graph
     // transaction leaves the ledger pointing to a node that no longer exists.
     return { recomputed: await recomputeTrip(run, tripId), type, fixT, staysRemoved }
@@ -206,7 +212,7 @@ async function deleteTarget(
     if (outcome.recomputed) await ports.ledger.replaceRecomputed(tripId, outcome.recomputed)
     if (outcome.type) await ports.ledger.incrementTripCount(tripId, labelForType(outcome.type), -1)
   }
-  await recordRemovedStays(ports, { tripId, eventId }, outcome.staysRemoved ?? [], outcome.fixT)
+  await recordRemovedStays(ports, { tripId, eventId }, outcome.staysRemoved ?? [], outcome.fixT ?? undefined)
   return true
 }
 
@@ -254,10 +260,8 @@ export async function moveTarget(
       { eventId },
     )
     await run(`MATCH (:Event {eventId:$eventId})-[r:AT]->(:Event) DELETE r`, { eventId })
-    await rejoinSpines(run, tripId, eventId)
-    for (const edge of ['NEXT', 'TRACK'] as const) {
-      await run(`MATCH (:Event {eventId:$eventId})-[r:${edge}]-(:Event) DELETE r`, { eventId })
-    }
+    const before = nodeOf(eventId, target)
+    await unlinkNode(run, tripId, before)
     await run(`MATCH (:Trip)-[f:FIRST]->(:Event {eventId:$eventId}) DELETE f`, { eventId })
     const offset = tzOffsetMin ?? target.tzOffsetMin
     const day =
@@ -265,10 +269,9 @@ export async function moveTarget(
     await leaveDay(run, eventId, `${tripId}#${day}`)
 
     await setPosition(run, eventId, createdAt, t, place)
-    const geo = place === undefined ? coordinatesOf(target) : place
-    const node: ChainNode = { eventId, t, seq: target.seq ?? '', geo }
+    const node: ChainNode = { ...before, t, geo: place === undefined ? before.geo : place }
     const neighbors = await findNeighbors(run, tripId, node)
-    spliceNode(run, node, neighbors)
+    spliceNodes(run, [node], neighbors)
     if (!neighbors.pred) takeFirst(run, tripId, eventId)
     wireDay(run, tripId, eventId, day, offset ?? state?.tz ?? null)
     // The events anchored to the node take the nearest other fix before their
@@ -287,6 +290,14 @@ export async function moveTarget(
 
 const coordinatesOf = (target: Target): Place | null =>
   target.lat !== null && target.lon !== null ? { lat: target.lat, lon: target.lon } : null
+
+/** The target as the trip's chains hold it. */
+const nodeOf = (eventId: string, target: Target): ChainNode => ({
+  eventId,
+  t: target.t,
+  seq: target.seq ?? '',
+  geo: coordinatesOf(target),
+})
 
 /** The new time, and the new place when there is one; altitude and accuracy went with the old place. */
 async function setPosition(
@@ -438,44 +449,6 @@ export async function removeTrip(graph: GraphClient, tripId: string): Promise<nu
       return removedBy(attached) + removedBy(trip)
     }))
   )
-}
-
-async function rejoinSpines(run: RunFn, tripId: string, eventId: string): Promise<void> {
-  for (const edge of ['NEXT', 'TRACK'] as const) {
-    const [before] = (await run(
-      `MATCH (p:Event)-[:${edge}]->(:Event {eventId:$eventId})
-       RETURN p.eventId AS eventId, p.t AS t, p.lat AS lat, p.lon AS lon LIMIT 1`,
-      { eventId },
-    )) as unknown as ChainEnd[]
-    const [after] = (await run(
-      `MATCH (:Event {eventId:$eventId})-[:${edge}]->(s:Event)
-       RETURN s.eventId AS eventId, s.t AS t, s.lat AS lat, s.lon AS lon LIMIT 1`,
-      { eventId },
-    )) as unknown as ChainEnd[]
-    if (before && after) {
-      const track = edge === 'TRACK'
-      await run(
-        `MATCH (p:Event {eventId:$before}), (s:Event {eventId:$after})
-         MERGE (p)-[r:${edge}]->(s) SET r.dtSec = $dtSec${track ? ', r.meters = $meters' : ''}`,
-        {
-          before: before.eventId,
-          after: after.eventId,
-          dtSec: (after.t - before.t) / 1000,
-          ...(track
-            ? { meters: haversineMeters(before.lat, before.lon, after.lat, after.lon) }
-            : {}),
-        },
-      )
-    }
-    if (edge === 'NEXT' && after) {
-      await run(
-        `MATCH (t:Trip {tripId:$tripId})-[:FIRST]->(:Event {eventId:$eventId})
-         MATCH (s:Event {eventId:$after})
-         MERGE (t)-[:FIRST]->(s)`,
-        { tripId, eventId, after: after.eventId },
-      )
-    }
-  }
 }
 
 /** Events that borrowed their place from the deleted fix take the next nearest one. */

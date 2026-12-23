@@ -400,17 +400,18 @@ describe('a tick and a batch that rebuild one page at the same time', () => {
     }
     const tickLoads = gate()
     const batchEnds = gate()
+    // Lambda gives every invocation five minutes, and a tick's claim lasts as long
+    const context = { getRemainingTimeInMillis: () => 300_000 }
     let tick!: Promise<void>
     world.duringNextLoad(async () => {
       world.duringNextLoad(async () => {
         tickLoads.open()
         await batchEnds.opened
       })
-      // Lambda gives the tick five minutes, and its claim lasts as long
-      tick = handler(FLUSH_PENDING_EVENT, { getRemainingTimeInMillis: () => 300_000 })
+      tick = handler(FLUSH_PENDING_EVENT, context)
       await tickLoads.opened
     })
-    await handler(batch)
+    await handler(batch, context)
     // the batch lost its write to the claim, which stays while the tick rebuilds
     expect((await world.markers.get(page))?.retryAt).toBe(nowIso(world, 300))
     batchEnds.open()

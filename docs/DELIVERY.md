@@ -140,11 +140,14 @@ npx tsx tools/src/replay.ts --dry-run   # needs WOS_ARCHIVE_BUCKET, GETTING_STAR
 
 CloudFormation undoes a stack update by itself when the update fails partway.
 
-A revert that removes a whole stack, such as WosObservabilityStack, needs one more step. `cdk deploy --all` leaves a stack that has left the app in place, and while its imports remain, the stacks it reads from cannot drop their exports, so their deploy fails and rolls back. Delete the stack before dispatching the deploy:
+Going back needs one more step when the older version lacks something that the deployed dashboard reads: a function, a table, an alarm, or the whole WosObservabilityStack. This holds for a revert and for an older deploy that runs again. CloudFormation refuses to drop an export while WosObservabilityStack imports it, and that stack deploys last. The run then stops partway, with the older code in the stacks before the failure and the newer code in the others. Delete the dashboard's stack before dispatching the deploy:
 
 ```bash
 aws cloudformation delete-stack --stack-name WosObservabilityStack
+aws cloudformation wait stack-delete-complete --stack-name WosObservabilityStack
 ```
+
+The stack holds the dashboard and a saved query, and the next deploy of a version that has it creates it again.
 
 ## 6. Deploying from a laptop
 

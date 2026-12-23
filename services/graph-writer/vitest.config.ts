@@ -10,7 +10,9 @@ export default defineConfig({
       include: ['src/**/*.ts'],
       thresholds: {
         lines: 80,
-        // PRD §15: 100% branch coverage on splice chain rewiring
+        // PRD §15: every branch of the code that links the chains and labels the nodes
+        'src/chains.ts': { branches: 100 },
+        'src/runs.ts': { branches: 100 },
         'src/labels.ts': { branches: 100 },
       },
     },

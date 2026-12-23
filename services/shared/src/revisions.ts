@@ -41,10 +41,24 @@ export interface EventRevision {
   place?: Place | null
   /**
    * Capture time, in epoch ms, of a deleted event that was captured with
-   * coordinates. The graph-writer records it, and a stay whose window holds
-   * it is removed (stays.ts).
+   * coordinates, and null for one captured without. A stay whose window holds
+   * the time is removed (stays.ts). The API stores it with the delete. Absent
+   * while the ledger does not know, until the graph-writer has the event.
    */
-  fixT?: number
+  fixT?: number | null
+  /**
+   * The capture time of a deleted event, stored in place of `fixT` when the
+   * event's `EV#` row does not say whether it came with coordinates.
+   */
+  captureT?: number
+}
+
+/** An event as it was captured, as far as its `EV#` row in the ledger tells. Edits leave that row alone. */
+export interface Capture {
+  /** epoch ms */
+  t?: number
+  /** Whether the event came with coordinates. Absent on a row from before the API recorded it. */
+  located?: boolean
 }
 
 const EDITABLE: ReadonlySet<CanonicalType> = new Set<CanonicalType>([
@@ -136,24 +150,41 @@ const withPlace = (meta: Envelope['meta'], place: Place | null): Envelope['meta'
   return place === null ? rest : { ...rest, lat: place.lat, lon: place.lon }
 }
 
+/** What the edits of an event change about it. */
+export type EventChanges = Pick<EventRevision, 'text' | 'createdAt' | 'place'>
+
 /**
- * The event with its merged revision applied, or null when it was deleted.
- * A revision its type does not allow has no effect, and neither does an edit
- * that would leave a trip without a name or take a `location` event's place.
+ * What a merged revision changes about an event of this type, or null when it
+ * deletes the event. A revision the type does not allow has no effect, and
+ * neither does an edit that would leave a trip without a name or take a
+ * `location` event's place.
  */
-export function reviseEnvelope(env: Envelope, revision: EventRevision | undefined): Envelope | null {
-  if (!revision) return env
-  if (revision.deleted && canDelete(env.type)) return null
-  let revised = env
+export function changesTo(
+  type: CanonicalType,
+  revision: EventRevision | undefined,
+): EventChanges | null {
+  if (!revision) return {}
+  if (revision.deleted && canDelete(type)) return null
   const { text, createdAt, place } = revision
-  const keepsName = env.type === 'trip_start' && text?.trim() === ''
-  if (text !== undefined && canEditText(env.type) && !keepsName) revised = { ...revised, text }
-  if (!canMove(env.type)) return revised
-  if (createdAt !== undefined) revised = { ...revised, createdAt }
-  if (place !== undefined && (place !== null || canClearPlace(env.type))) {
-    revised = { ...revised, meta: withPlace(revised.meta, place) }
+  const keepsName = type === 'trip_start' && text?.trim() === ''
+  const keepsPlace = place === null && !canClearPlace(type)
+  return {
+    ...(text !== undefined && canEditText(type) && !keepsName ? { text } : {}),
+    ...(createdAt !== undefined && canMove(type) ? { createdAt } : {}),
+    ...(place !== undefined && canMove(type) && !keepsPlace ? { place } : {}),
   }
-  return revised
+}
+
+/** The event with its merged revision applied (`changesTo`), or null when it was deleted. */
+export function reviseEnvelope(env: Envelope, revision: EventRevision | undefined): Envelope | null {
+  const changes = changesTo(env.type, revision)
+  if (changes === null) return null
+  const { place, ...fields } = changes
+  return {
+    ...env,
+    ...fields,
+    ...(place === undefined ? {} : { meta: withPlace(env.meta, place) }),
+  }
 }
 
 interface Stamp {
@@ -257,15 +288,19 @@ export function applyRevisions(all: Envelope[]): Envelope[] {
  * sk = the target's eventId. The produce Lambda writes them before the event
  * reaches Kafka, so a consumer that runs ahead of the graph-writer, and the
  * MCP server while the graph lags, still hide a deleted event. Text, time and
- * place each keep the stamp of the edit that set them. The graph-writer adds
- * `fixT` to the row of a deleted event that was captured with coordinates.
- * Reads are strongly consistent.
+ * place each keep the stamp of the edit that set them. A delete carries what
+ * the API knows of its target's capture, and the graph-writer adds `fixT`
+ * where that leaves it open. Reads are strongly consistent.
  */
 export interface RevisionStore {
-  /** Merge one event_edit or event_delete. Repeats and late arrivals are harmless. */
-  record(env: Envelope): Promise<void>
-  /** Store the capture time, in epoch ms, of a deleted event that had coordinates. The first value is kept. */
-  recordDeletedFix(tripId: string | null, eventId: string, t: number): Promise<void>
+  /**
+   * Merge one event_edit or event_delete. Repeats and late arrivals are
+   * harmless. `capture` is that of the event a delete names; the first value
+   * stored is kept.
+   */
+  record(env: Envelope, capture?: Capture): Promise<void>
+  /** Store the `fixT` of a deleted event: null when it came without coordinates. The first value is kept. */
+  recordDeletedFix(tripId: string | null, eventId: string, t: number | null): Promise<void>
   get(tripId: string | null, eventId: string): Promise<EventRevision | undefined>
   /** every revision in a trip, or of untripped events when tripId is null */
   list(tripId: string | null): Promise<Map<string, EventRevision>>
@@ -286,6 +321,15 @@ const FIELD_COLUMNS: Record<EditField, { value: string; at: string; seq: string 
   place: { value: 'place', at: 'placeEditedAt', seq: 'placeEditSeq' },
 }
 
+/** What a delete's row says of its target's capture. */
+type CaptureFields = Pick<EventRevision, 'fixT' | 'captureT'>
+
+const captureFields = ({ t, located }: Capture = {}): CaptureFields => {
+  if (located === false) return { fixT: null }
+  if (t === undefined) return {}
+  return located ? { fixT: t } : { captureT: t }
+}
+
 const fromItem = (item: Record<string, unknown>): EventRevision => {
   const place = placeOf(item.place)
   return {
@@ -293,15 +337,13 @@ const fromItem = (item: Record<string, unknown>): EventRevision => {
     ...(typeof item.text === 'string' ? { text: item.text } : {}),
     ...(typeof item.newCreatedAt === 'string' ? { createdAt: item.newCreatedAt } : {}),
     ...(place === undefined ? {} : { place }),
-    ...(typeof item.fixT === 'number' ? { fixT: item.fixT } : {}),
+    ...(typeof item.fixT === 'number' || item.fixT === null ? { fixT: item.fixT } : {}),
+    ...(typeof item.captureT === 'number' ? { captureT: item.captureT } : {}),
   }
 }
 
-/**
- * A deleted event, with the time and place an edit gave it and its `fixT`, where
- * its row in the store has them.
- */
-export interface DeletedEvent extends Omit<EventRevision, 'deleted' | 'text'> {
+/** A deleted event, with what its row in the store says of its capture. */
+export interface DeletedEvent extends CaptureFields {
   /** lowercased, as the store keys it */
   eventId: string
   /** null for an event outside a trip */
@@ -309,14 +351,7 @@ export interface DeletedEvent extends Omit<EventRevision, 'deleted' | 'text'> {
 }
 
 /** The attributes `deletedEventOf` reads, for the projection of a scan. */
-export const DELETED_EVENT_FIELDS: readonly string[] = [
-  'pk',
-  'sk',
-  'deletedAt',
-  'fixT',
-  FIELD_COLUMNS.createdAt.value,
-  FIELD_COLUMNS.place.value,
-]
+export const DELETED_EVENT_FIELDS: readonly string[] = ['pk', 'sk', 'deletedAt', 'fixT', 'captureT']
 
 /**
  * The deleted event a scanned ledger row stands for, or undefined for every
@@ -328,25 +363,34 @@ export function deletedEventOf(item: Record<string, unknown>): DeletedEvent | un
   if (typeof pk !== 'string' || typeof sk !== 'string' || !pk.startsWith(REVISION_PK_PREFIX)) {
     return undefined
   }
-  const { deleted, text: _text, ...revision } = fromItem(item)
+  const { deleted, fixT, captureT } = fromItem(item)
   if (!deleted) return undefined
   const trip = pk.slice(REVISION_PK_PREFIX.length)
-  return { eventId: sk, tripId: trip === UNTRIPPED ? null : trip, ...revision }
+  return {
+    eventId: sk,
+    tripId: trip === UNTRIPPED ? null : trip,
+    ...(fixT === undefined ? {} : { fixT }),
+    ...(captureT === undefined ? {} : { captureT }),
+  }
 }
 
 export function createDdbRevisionStore(ddb: DynamoDBDocumentClient, table: string): RevisionStore {
   return {
-    async record(env) {
+    async record(env, capture) {
       const revision = revisionOf(env)
       if (!revision) return
       const Key = { pk: revisionPk(env.tripId), sk: revision.targetEventId }
       if (revision.kind === 'delete') {
+        const fields = Object.entries({ deletedAt: revision.at, ...captureFields(capture) })
+        const sets = fields.map(([name]) => `${name} = if_not_exists(${name}, :${name})`)
         await ddb.send(
           new UpdateCommand({
             TableName: table,
             Key,
-            UpdateExpression: 'SET deletedAt = if_not_exists(deletedAt, :at)',
-            ExpressionAttributeValues: { ':at': revision.at },
+            UpdateExpression: `SET ${sets.join(', ')}`,
+            ExpressionAttributeValues: Object.fromEntries(
+              fields.map(([name, value]) => [`:${name}`, value]),
+            ),
           }),
         )
         return
@@ -427,26 +471,31 @@ export function createDdbRevisionStore(ddb: DynamoDBDocumentClient, table: strin
 /** In-memory store for tests and dry runs. */
 export function createMemoryRevisionStore(): RevisionStore {
   const recorded = new Map<string, Envelope[]>()
-  const fixTimes = new Map<string, Map<string, number>>()
+  const captured = new Map<string, Map<string, CaptureFields>>()
+  const keepFirst = (tripId: string | null, eventId: string, fields: CaptureFields): void => {
+    const pk = revisionPk(tripId)
+    const rows = captured.get(pk) ?? new Map<string, CaptureFields>()
+    rows.set(eventId, { ...fields, ...rows.get(eventId) })
+    captured.set(pk, rows)
+  }
   const inTrip = (tripId: string | null): Map<string, EventRevision> => {
     const pk = revisionPk(tripId)
     const merged = collectRevisions(recorded.get(pk) ?? [])
-    for (const [eventId, fixT] of fixTimes.get(pk) ?? []) {
-      merged.set(eventId, { ...(merged.get(eventId) ?? { deleted: false }), fixT })
+    for (const [eventId, fields] of captured.get(pk) ?? []) {
+      merged.set(eventId, { ...(merged.get(eventId) ?? { deleted: false }), ...fields })
     }
     return merged
   }
   return {
-    async record(env) {
-      if (!isRevision(env)) return
+    async record(env, capture) {
+      const revision = revisionOf(env)
+      if (!revision) return
       const pk = revisionPk(env.tripId)
       recorded.set(pk, [...(recorded.get(pk) ?? []), structuredClone(env)])
+      if (revision.kind === 'delete') keepFirst(env.tripId, revision.targetEventId, captureFields(capture))
     },
     async recordDeletedFix(tripId, eventId, t) {
-      const pk = revisionPk(tripId)
-      const times = fixTimes.get(pk) ?? new Map<string, number>()
-      if (!times.has(eventId.toLowerCase())) times.set(eventId.toLowerCase(), t)
-      fixTimes.set(pk, times)
+      keepFirst(tripId, eventId.toLowerCase(), { fixT: t })
     },
     async get(tripId, eventId) {
       return inTrip(tripId).get(eventId.toLowerCase())

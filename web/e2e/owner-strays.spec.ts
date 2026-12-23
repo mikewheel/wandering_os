@@ -21,6 +21,7 @@ interface Stray {
   t: string
   coords: [number, number] | null
   text: string | null
+  replyTo?: string
 }
 const atlas = JSON.parse(readFileSync(join(fixturesDir, 'atlas', 'data.json'), 'utf8')) as {
   trips: unknown[]
@@ -35,6 +36,21 @@ const EXCERPT = FULL_TEXT.slice(0, 200)
 const PHOTO_CAPTION =
   `${PHOTO.text} The tower came out of the fog at four, the ferry to Sausalito ran full both ways, ` +
   'and the bikes stood three deep at the stern until the light went flat over the water and the bridge.'
+/** A question to the bot, and the bot's reply, which the atlas marks with its question. */
+const QUESTION: Stray = {
+  ...NOTE,
+  eventId: '1b2c3d4e-5f60-4718-8293-a4b5c6d7e8f9',
+  text: '@bot which ferry is this?',
+  coords: [-122.3, 37.81],
+}
+const REPLY: Stray = {
+  ...QUESTION,
+  eventId: '2c3d4e5f-6071-4829-93a4-b5c6d7e8f90a',
+  type: 'bot_reply',
+  text: 'The one to Alameda.',
+  coords: [-122.32, 37.79],
+  replyTo: QUESTION.eventId,
+}
 const OWNER_URL = '/?api=/mock-api&token=owner-secret'
 
 /**
@@ -42,14 +58,18 @@ const OWNER_URL = '/?api=/mock-api&token=owner-secret'
  * writes a long note, and answers the API: the owner's trip list (empty), a
  * stray's whole text, and `POST /v1/produce` with 202, or with the API's 400
  * when it carries no event. With `photoCaption`, the photo has that caption,
- * and the atlas its excerpt. Returns the calls of /v1/produce.
+ * and the atlas its excerpt. The atlas lists the strays of `more` too. Returns
+ * the calls of /v1/produce.
  */
-async function mockSiteAndApi(page: Page, { photoCaption }: { photoCaption?: string } = {}): Promise<ApiCall[]> {
+async function mockSiteAndApi(
+  page: Page,
+  { photoCaption, more = [] }: { photoCaption?: string; more?: Stray[] } = {},
+): Promise<ApiCall[]> {
   const wholeTexts = new Map([[NOTE.eventId, FULL_TEXT]])
   if (photoCaption !== undefined) wholeTexts.set(PHOTO.eventId, photoCaption)
   const served = {
     ...atlas,
-    strays: atlas.strays.map((s) => {
+    strays: [...atlas.strays, ...more].map((s) => {
       const whole = wholeTexts.get(s.eventId)
       return whole === undefined ? s : { ...s, text: whole.slice(0, 200) }
     }),
@@ -101,11 +121,7 @@ async function openPhotoPopup(page: Page): Promise<Locator> {
   return popup
 }
 
-/**
- * Whether `part` of the popup lies within the map. The map eases to the
- * stray, as far below its centre as the popup above it needs to fit, or, in a
- * map shorter than the popup, as the owner's buttons at its bottom need.
- */
+/** Whether `part` of the popup lies within the map, which eases until the whole popup does. */
 async function inMap(page: Page, part: Locator): Promise<boolean> {
   const map = (await page.getByRole('region', { name: 'Atlas map' }).boundingBox())!
   const box = (await part.boundingBox())!
@@ -236,6 +252,31 @@ test('the owner deletes a stray from its map popup, after a confirmation', async
   await expect(page.locator('.trip-facts')).toContainText(`${atlas.strays.length - 1} stray captures`)
   expect(sent).toHaveLength(1)
   expect(sent[0]!.event).toMatchObject({ type: 'event_delete', tripId: null, meta: { targetEventId: PHOTO.eventId } })
+})
+
+test('a deleted question to the bot takes the reply along, with its marker and its open popup', async ({ page }) => {
+  const sent = await mockSiteAndApi(page, { more: [QUESTION, REPLY] })
+  await page.goto(OWNER_URL)
+  const markers = page.locator('.atlas-stray-marker')
+  const located = atlas.strays.filter((s) => s.coords !== null).length
+  await expect(markers).toHaveCount(located + 2)
+
+  await rowOf(page, REPLY.text!).getByRole('button', { name: new RegExp(REPLY.text!) }).click()
+  const popup = page.locator('.atlas-popup')
+  await expect(popup).toContainText(REPLY.text!)
+
+  await rowOf(page, QUESTION.text!).getByRole('button', { name: 'Delete note' }).click()
+  const question = page.getByRole('alertdialog', { name: 'Delete this note?' })
+  await expect(question).toContainText("The bot's reply to it is deleted too.")
+  await question.getByRole('button', { name: 'Delete' }).click()
+
+  await expect(rowOf(page, QUESTION.text!)).toHaveCount(0)
+  await expect(rowOf(page, REPLY.text!)).toHaveCount(0)
+  await expect(popup).toHaveCount(0)
+  await expect(markers).toHaveCount(located)
+  await expect(page.locator('.trip-facts')).toContainText(`${atlas.strays.length} stray captures`)
+  expect(sent).toHaveLength(1)
+  expect(sent[0]!.event).toMatchObject({ type: 'event_delete', tripId: null, meta: { targetEventId: QUESTION.eventId } })
 })
 
 test('a visitor gets no Edit or Delete on the strays', async ({ page }) => {

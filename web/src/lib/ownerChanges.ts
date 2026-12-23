@@ -1,4 +1,5 @@
 import type { Ev, TripData } from '../types'
+import type { EditFields } from './owner'
 import { samePlace, type LonLat } from './place'
 
 /**
@@ -7,8 +8,11 @@ import { samePlace, type LonLat } from './place'
  * The page renders `applyChanges(fetched, changes)`: the last data.json it
  * fetched, with the owner's accepted changes on top, so a change shows as soon
  * as the API answers `202`. Each later fetch settles the changes the public
- * file shows. A change the file has not shown within `OVERLAY_TTL_MS` expires,
- * and the page goes back to what the file says.
+ * file shows. A change the file has not shown within `OVERLAY_TTL_MS` leaves
+ * the page, which goes back to what the file says. When the file then shows
+ * another text, time or place than it did when the change was sent, a newer
+ * edit made on the phone replaced the change, and it is done. The rest have
+ * expired: the page counts them until a later file shows them.
  *
  * Text edits and deletes follow the publisher's rules (`reviseSnapshot` in
  * services/publisher/src/revisions.ts), which delete the bot's reply to a
@@ -20,25 +24,23 @@ import { samePlace, type LonLat } from './place'
  * one event, with the same `acceptedAt`.
  */
 
+/** A new value for a field of an event. */
+interface Revision<T> {
+  eventId: string
+  /** What the public file showed when the change was sent. */
+  from: T
+  /** The values of the changes it replaced before the file showed them, oldest first. `recordChange` sets it. */
+  superseded?: readonly T[]
+  acceptedAt: number
+}
+
 export type OwnerChange =
   /** An edit. `text` is what was sent; the publisher shows `''` as no text. */
-  | { kind: 'text'; eventId: string; text: string; acceptedAt: number }
+  | ({ kind: 'text'; text: string } & Revision<string>)
   /** A new time, an ISO-8601 instant. The event moves to its place in time order. */
-  | { kind: 'time'; eventId: string; t: string; acceptedAt: number }
-  /**
-   * A new place, or null to remove the event's own place. `from` is where the
-   * public file showed the event when the change was saved. `superseded`
-   * holds the places of the changes it replaced before the file showed them,
-   * oldest first; `recordChange` sets it.
-   */
-  | {
-      kind: 'place'
-      eventId: string
-      coords: LonLat | null
-      from: LonLat | null
-      superseded?: readonly (LonLat | null)[]
-      acceptedAt: number
-    }
+  | ({ kind: 'time'; t: string } & Revision<string>)
+  /** A new place, or null to remove the event's own place. `lent` says that the route had lent the event `from`. */
+  | ({ kind: 'place'; coords: LonLat | null; lent?: boolean } & Revision<LonLat | null>)
   /** A delete. The bot's reply to the event leaves the page with it. */
   | { kind: 'delete'; eventId: string; acceptedAt: number }
   /** A gap-fill note, shown at once with no coordinates. */
@@ -49,11 +51,11 @@ export const OVERLAY_TTL_MS = 180_000
 
 /**
  * When the page fetches data.json again, in ms after the API accepted the
- * newest change. The live-publisher rebuilds a trip's page as soon as an edit
- * or a delete arrives, and CloudFront keeps data.json for up to 30 s. An
- * inserted note can also wait out the publisher's 45-second debounce and its
- * one-minute schedule. The last fetch comes at `OVERLAY_TTL_MS`, so it settles
- * or expires every change.
+ * newest change or a Re-publish from the gear. The live-publisher rebuilds a
+ * trip's page as soon as an edit or a delete arrives, and CloudFront keeps
+ * data.json for up to 30 s. An inserted note can also wait out the publisher's
+ * 45-second debounce and its one-minute schedule. The last fetch comes at
+ * `OVERLAY_TTL_MS`, so it settles or expires every change.
  */
 export const REFETCH_DELAYS_MS: readonly number[] = [
   5_000, 12_000, 25_000, 40_000, 60_000, 90_000, 120_000, 150_000, OVERLAY_TTL_MS,
@@ -63,31 +65,46 @@ export const REFETCH_DELAYS_MS: readonly number[] = [
 export const changeTarget = (change: OwnerChange): string =>
   change.kind === 'insert' ? change.event.id : change.eventId
 
-/**
- * Adds an accepted change. It replaces an older change of the same kind for
- * the same event, and a delete replaces every change for its event. A place
- * change that replaces one the public file does not show yet keeps that one's
- * `from`, the place the file may still show, and adds that one's place to
- * `superseded`, as the file may show it next.
- */
-export function recordChange(changes: readonly OwnerChange[], change: OwnerChange): OwnerChange[] {
-  const target = changeTarget(change)
-  const kept = changes.filter(
-    (old) => changeTarget(old) !== target || (change.kind !== 'delete' && old.kind !== change.kind),
-  )
-  if (change.kind !== 'place') return [...kept, change]
-  const older = changes.find((old) => old.kind === 'place' && old.eventId === change.eventId)
-  if (older?.kind !== 'place') return [...kept, change]
-  return [...kept, { ...change, from: older.from, superseded: [...(older.superseded ?? []), older.coords] }]
-}
+/** Whether a change takes the place of an older one: one of the same kind to the same event, or any by a delete. */
+export const replaces = (change: OwnerChange, older: OwnerChange): boolean =>
+  changeTarget(older) === changeTarget(change) && (change.kind === 'delete' || older.kind === change.kind)
 
 /**
- * Whether a delete of `eventId` takes this event off the page: the event
- * itself, and a `bot_reply` to it. The reply is matched as `questionOf` in
- * services/shared/src/revisions.ts does.
+ * Adds an accepted change to the ones that wait, without those it replaces.
+ * `left` holds the changes that have left the page unshown. A text, time or
+ * place that replaces one the public file has not shown keeps that one's
+ * `from`, which the file may still show, and adds its value to `superseded`,
+ * as the file may show it next.
  */
-const leavesWith = (event: Ev, eventId: string): boolean =>
-  event.id === eventId || (event.type === 'bot_reply' && event.replyTo?.toLowerCase() === eventId.toLowerCase())
+export function recordChange(
+  changes: readonly OwnerChange[],
+  change: OwnerChange,
+  left: readonly OwnerChange[] = [],
+): OwnerChange[] {
+  const older = [...left, ...changes].find((old) => old.kind === change.kind && replaces(change, old))
+  return [...changes.filter((old) => !replaces(change, old)), older ? takeOver(change, older) : change]
+}
+
+function takeOver(change: OwnerChange, older: OwnerChange): OwnerChange {
+  if (change.kind === 'text' && older.kind === 'text') {
+    return { ...change, from: older.from, superseded: [...(older.superseded ?? []), older.text] }
+  }
+  if (change.kind === 'time' && older.kind === 'time') {
+    return { ...change, from: older.from, superseded: [...(older.superseded ?? []), older.t] }
+  }
+  if (change.kind === 'place' && older.kind === 'place') {
+    return { ...change, from: older.from, lent: older.lent, superseded: [...(older.superseded ?? []), older.coords] }
+  }
+  return change
+}
+
+/** Whether the event is a bot reply to `eventId`, matched as `questionOf` in services/shared/src/revisions.ts does. */
+export const repliesTo = (event: Pick<Ev, 'type' | 'replyTo'>, eventId: string): boolean =>
+  event.type === 'bot_reply' && event.replyTo?.toLowerCase() === eventId.toLowerCase()
+
+/** Whether a delete of `eventId` takes this event off a page: the event itself, and the bot's reply to it. */
+export const leavesWith = (event: Pick<Ev, 'id' | 'type' | 'replyTo'>, eventId: string): boolean =>
+  event.id === eventId || repliesTo(event, eventId)
 
 /** The fetched data with the changes applied, in the order they were accepted. */
 export function applyChanges(data: TripData, changes: readonly OwnerChange[]): TripData {
@@ -155,13 +172,14 @@ export function applyChanges(data: TripData, changes: readonly OwnerChange[]): T
 export interface Settlement {
   /** Changes the public file does not show yet. They stay on the page. */
   pending: OwnerChange[]
-  /** Changes the public file shows. */
+  /** Changes the public file shows, and those that a newer edit made elsewhere replaced. */
   settled: OwnerChange[]
   /** Changes the public file has not shown within `OVERLAY_TTL_MS`. They leave the page. */
   expired: OwnerChange[]
   /**
    * Settled place changes that the public file shows at a place other than
-   * the one picked: a privacy zone published its decoy, or no place.
+   * the one picked: a privacy zone published its decoy, or no place, or a
+   * newer edit moved the event.
    */
   elsewhere: OwnerChange[]
   /**
@@ -183,13 +201,13 @@ export function settle(changes: readonly OwnerChange[], fetched: TripData | null
   for (const change of changes) {
     const ending = now - change.acceptedAt >= OVERLAY_TTL_MS
     const shown = fetched ? shows(fetched, change, changes) : 'not yet'
-    if (shown === 'yes') {
+    if (shown === 'yes' || (shown === 'replaced' && ending)) {
       result.settled.push(change)
     } else if (shown === 'elsewhere' && (ending || !replacedPlaces(change))) {
       // A place other than the pick and the earlier ones is a privacy zone's
-      // work, or for a removed place the route's, in a file from before
-      // `coordsFrom`. After a correction it can also stand for the replaced
-      // pick, so it counts once the overlay ends.
+      // work or a newer edit's, or for a removed place the route's, in a file
+      // from before `coordsFrom`. After a correction it can also stand for the
+      // replaced pick, so it counts once the overlay ends.
       result.settled.push(change)
       if (change.kind === 'place' && change.coords !== null) result.elsewhere.push(change)
     } else if (!ending) {
@@ -205,20 +223,46 @@ export function settle(changes: readonly OwnerChange[], fetched: TripData | null
 
 const replacedPlaces = (change: OwnerChange): boolean => change.kind === 'place' && (change.superseded?.length ?? 0) > 0
 
+/** Whether the page shows an event, whose text is `text` there, with every field of an edit. */
+export function showsEdit(event: Ev, text: string, sent: EditFields): boolean {
+  if (sent.text !== null && sent.text !== text) return false
+  if (sent.t !== undefined && Date.parse(sent.t) !== Date.parse(event.t)) return false
+  if (sent.place === undefined) return true
+  const own = event.coordsFrom === 'route' ? null : event.coords
+  return samePlace(sent.place, own)
+}
+
 /**
- * What the fetched file shows of a change: the change itself, or not yet.
- * A place that the file marks as the route's (`coordsFrom`) shows a removal,
- * and says that a pick has not arrived. For any other place the file can also
- * show the event at an earlier place or elsewhere. The earlier place is
- * `from`, or for a pick also a pick the change replaced. A removal is not yet
- * shown while the file shows a pick it replaced: that pick is the event's own
- * place, which the removal takes away.
+ * What a file shows of a new text or time: the new value, an earlier one
+ * (not yet), or a third one, which a newer edit made elsewhere gave the
+ * event. The file can also show an older edit from elsewhere first, so a
+ * third value ends a change only once the overlay does. `shown` tells
+ * whether the file shows a value.
+ */
+export function valueShown(
+  value: string,
+  { from, superseded = [] }: Pick<Revision<string>, 'from' | 'superseded'>,
+  shown: (value: string) => boolean,
+): 'yes' | 'not yet' | 'replaced' {
+  if (shown(value)) return 'yes'
+  return [from, ...superseded].some(shown) ? 'not yet' : 'replaced'
+}
+
+/**
+ * What the fetched file shows of a change: the change itself, not yet, or a
+ * newer edit in its place. A place that the file marks as the route's
+ * (`coordsFrom`) shows a removal, and says that a pick has not arrived or,
+ * for an event that had a place of its own, that a newer edit removed it. For
+ * any other place the file can also show the event at an earlier place or
+ * elsewhere. The earlier place is `from`, or for a pick also a pick the change
+ * replaced. A removal is not yet shown while the file shows a pick it
+ * replaced: that pick is the event's own place, which the removal takes away.
  */
 function shows(
   fetched: TripData,
   change: OwnerChange,
   changes: readonly OwnerChange[],
-): 'yes' | 'not yet' | 'earlier' | 'elsewhere' {
+): 'yes' | 'not yet' | 'replaced' | 'earlier' | 'elsewhere' {
   const yes = (shown: boolean) => (shown ? 'yes' : 'not yet')
   if (change.kind === 'insert') return yes(fetched.events.some((e) => e.id === change.event.id))
   if (change.kind === 'delete') return yes(!fetched.events.some((e) => leavesWith(e, change.eventId)))
@@ -226,16 +270,21 @@ function shows(
   // An edit of an event that has left the page has nothing left to show,
   // unless the event is a note still waiting to be inserted.
   if (!target) return yes(!changes.some((c) => c.kind === 'insert' && c.event.id === change.eventId))
-  if (change.kind === 'time') return yes(Date.parse(target.t) === Date.parse(change.t))
+  if (change.kind === 'time') return valueShown(change.t, change, (t) => Date.parse(t) === Date.parse(target.t))
   if (change.kind === 'place') {
-    if (target.coordsFrom === 'route') return yes(change.coords === null)
+    const superseded = change.superseded ?? []
+    if (target.coordsFrom === 'route') {
+      if (change.coords === null) return 'yes'
+      const hadNone = change.lent || change.from === null || superseded.includes(null)
+      return hadNone ? 'not yet' : 'replaced'
+    }
     if (samePlace(target.coords, change.coords)) return 'yes'
     if (samePlace(target.coords, change.from)) return 'earlier'
-    if (!(change.superseded ?? []).some((place) => samePlace(target.coords, place))) return 'elsewhere'
+    if (!superseded.some((place) => samePlace(target.coords, place))) return 'elsewhere'
     return change.coords === null ? 'not yet' : 'earlier'
   }
-  if (target.type === 'trip_start') return yes(fetched.trip.name === change.text)
-  return yes((target.text ?? '') === change.text)
+  const text = target.type === 'trip_start' ? fetched.trip.name : (target.text ?? '')
+  return valueShown(change.text, change, (value) => value === text)
 }
 
 const ACCEPTED_STATUS: Record<OwnerChange['kind'], string> = {
@@ -250,7 +299,8 @@ const ACCEPTED_STATUS: Record<OwnerChange['kind'], string> = {
 export const UP_TO_DATE_STATUS = 'The public page is up to date.'
 
 /** What the status line says when the public file shows a picked place somewhere else. */
-export const PRIVACY_ZONE_STATUS = 'A privacy zone covers that spot, so the public page shows a different place.'
+export const ELSEWHERE_STATUS =
+  'The public page shows a different place. A privacy zone may cover the one you picked, or a newer edit replaced it.'
 
 /** What the status line says when the public file still shows an earlier place for a pick once the overlay ends. */
 export const PLACE_NOT_SHOWN_STATUS =
@@ -270,11 +320,22 @@ export const ROUTE_PLACE_STATUS =
 export const acceptedStatus = (change: OwnerChange): string => ACCEPTED_STATUS[change.kind]
 
 /**
- * What the status line says after a fetch, or null to leave it as it is.
- * `checked` is false when the fetch failed.
+ * What the status line says after a fetch, or null to leave it as it is. An
+ * empty line makes room for `unshownStatus`.
  */
-export function catchUpStatus(result: Settlement, checked: boolean): string | null {
-  const count = result.expired.length
+export function catchUpStatus({ pending, settled, elsewhere, expired, unmoved }: Settlement): string | null {
+  // Said as soon as the place settles, as the change then leaves the overlay.
+  if (elsewhere.length > 0) return ELSEWHERE_STATUS
+  if (settled.length === 0 || pending.length > 0) return null
+  return expired.length + unmoved.length > 0 ? '' : UP_TO_DATE_STATUS
+}
+
+/** Changes that left the page before the public file showed them. `checked` is false when it could not be loaded. */
+export type Unshown = Pick<Settlement, 'expired' | 'unmoved'> & { checked: boolean }
+
+/** What the status line says of the changes that left the page, or null while there are none. */
+export function unshownStatus({ expired, unmoved, checked }: Unshown): string | null {
+  const count = expired.length
   if (count > 0) {
     const changes = `${count} ${count === 1 ? 'change' : 'changes'}`
     const lead = checked
@@ -282,10 +343,7 @@ export function catchUpStatus(result: Settlement, checked: boolean): string | nu
       : `The public page could not be checked for ${changes}.`
     return `${lead} Reload to check, or Re-publish from the gear menu.`
   }
-  const unmoved = result.unmoved[0]
-  if (unmoved?.kind === 'place') return unmoved.coords === null ? ROUTE_PLACE_STATUS : PLACE_NOT_SHOWN_STATUS
-  // Said as soon as the place settles, as the change then leaves the overlay.
-  if (result.elsewhere.length > 0) return PRIVACY_ZONE_STATUS
-  if (result.settled.length > 0 && result.pending.length === 0) return UP_TO_DATE_STATUS
-  return null
+  const place = unmoved[0]
+  if (place?.kind !== 'place') return null
+  return place.coords === null ? ROUTE_PLACE_STATUS : PLACE_NOT_SHOWN_STATUS
 }

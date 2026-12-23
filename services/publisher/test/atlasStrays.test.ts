@@ -9,7 +9,7 @@ import {
   type TripVisibilityState,
   type WithheldReason,
 } from '@wos/shared'
-import { atlasSchema, type PublishedAsset } from '../src/schema.js'
+import { atlasSchema, type AtlasTrip, type PublishedAsset } from '../src/schema.js'
 import {
   createArchiveStraySource,
   createArchiveTripLister,
@@ -18,6 +18,7 @@ import {
   createGraphTripLister,
   strayEventsFromEnvelopes,
   type ArchiveReader,
+  type StrayEvent,
 } from '../src/source.js'
 import {
   ATLAS_ASSET_DIR,
@@ -25,6 +26,7 @@ import {
   ATLAS_KEY,
   publishAtlasStrays,
   rebuildAtlas,
+  upsertAtlasTrip,
   type AtlasStrayPorts,
 } from '../src/atlas.js'
 import { TRIPS_INDEX_CACHE, TRIPS_INDEX_KEY } from '../src/tripsIndex.js'
@@ -82,8 +84,8 @@ describe('stray sources (untripped events, PUBLISHED_EVENT_TYPES only)', () => {
     const source = createArchiveStraySource(
       memoryReader([strayNote(1), makeEnvelope({ eventId: eid(2), type: 'note', tripId: 'test-t' })]),
     )
-    const rows = await source.loadStrays()
-    expect(rows.map((r) => r.id)).toEqual([eid(1)])
+    const { strays } = await source.loadStrays()
+    expect(strays.map((r) => r.id)).toEqual([eid(1)])
   })
 
   it('the graph source reads standalone Event nodes (no incoming INCLUDES)', async () => {
@@ -96,6 +98,7 @@ describe('stray sources (untripped events, PUBLISHED_EVENT_TYPES only)', () => {
             id: eid(1),
             type: 'note',
             createdAt: at(60),
+            seq: 'a1',
             text: 'stray 1',
             lat: 37.7833,
             lon: -122.4021,
@@ -108,9 +111,9 @@ describe('stray sources (untripped events, PUBLISHED_EVENT_TYPES only)', () => {
       },
       close: async () => {},
     }
-    const rows = await createGraphStraySource(graph).loadStrays()
-    expect(rows).toEqual([
-      { id: eid(1), type: 'note', t: at(60), text: 'stray 1', lat: 37.7833, lon: -122.4021, s3Key: null },
+    const { strays } = await createGraphStraySource(graph).loadStrays()
+    expect(strays).toEqual([
+      { id: eid(1), type: 'note', t: at(60), seq: 'a1', text: 'stray 1', lat: 37.7833, lon: -122.4021, s3Key: null },
     ])
     expect(queries[0]!.cypher).toContain('INCLUDES')
     // Synthetic (smoke) nodes are excluded in the query itself so they never
@@ -133,7 +136,7 @@ describe('stray sources (untripped events, PUBLISHED_EVENT_TYPES only)', () => {
       },
       close: async () => {},
     }
-    const [fromGraph] = await createGraphStraySource(graph).loadStrays()
+    const [fromGraph] = (await createGraphStraySource(graph).loadStrays()).strays
     expect(cypher).toContain('REPLIES_TO')
     expect(fromGraph).toMatchObject({ id: eid(9), replyTo: eid(8) })
 
@@ -146,12 +149,12 @@ describe('stray sources (untripped events, PUBLISHED_EVENT_TYPES only)', () => {
   it('both sources keep untripped videos now that video is a published type', async () => {
     const rows = strayEventsFromEnvelopes([
       makeEnvelope({
-        eventId: eid(7), type: 'video', tripId: null, text: 'Ferry leaving', createdAt: at(60),
+        eventId: eid(7), type: 'video', tripId: null, text: 'Ferry leaving', createdAt: at(60), seq: 'a7',
         meta: { s3Key: 'assets/ferry.mp4', lat: 37.7955, lon: -122.3937 },
       }),
     ])
     expect(rows).toEqual([
-      { id: eid(7), type: 'video', t: at(60), text: 'Ferry leaving', lat: 37.7955, lon: -122.3937, s3Key: 'assets/ferry.mp4' },
+      { id: eid(7), type: 'video', t: at(60), seq: 'a7', text: 'Ferry leaving', lat: 37.7955, lon: -122.3937, s3Key: 'assets/ferry.mp4' },
     ])
 
     let params: unknown
@@ -169,13 +172,30 @@ describe('stray sources (untripped events, PUBLISHED_EVENT_TYPES only)', () => {
     expect((params as { types: string[] }).types).toContain('video')
   })
 
-  it('falls back to the archive when the graph fails', async () => {
+  it('falls back to the archive when the graph fails, and says so', async () => {
     const broken = { loadStrays: async (): Promise<never> => { throw new Error('graph down') } }
-    const rows = await createFallbackStraySource(
-      broken,
-      createArchiveStraySource(memoryReader([strayNote(1)])),
-    ).loadStrays()
-    expect(rows.map((r) => r.id)).toEqual([eid(1)])
+    const archive = createArchiveStraySource(memoryReader([strayNote(1)]))
+    const loaded = await createFallbackStraySource(broken, archive).loadStrays()
+    expect(loaded.strays.map((r) => r.id)).toEqual([eid(1)])
+    expect(loaded.fromFallback).toBe(true)
+
+    const { fromFallback } = await publishAtlasStrays(
+      strayPorts([], { strays: createFallbackStraySource(broken, archive) }),
+    )
+    expect(fromFallback).toBe(true)
+  })
+
+  it('says nothing of a fallback when the graph answered, or when the archive is the only source', async () => {
+    const graph = { loadStrays: async () => ({ strays: strayEventsFromEnvelopes([strayNote(1)]) }) }
+    const archive = createArchiveStraySource(memoryReader([strayNote(1)]))
+    for (const strays of [createFallbackStraySource(graph, archive), archive]) {
+      expect(await strays.loadStrays()).not.toHaveProperty('fromFallback')
+      expect(await publishAtlasStrays(strayPorts([], { strays }))).toEqual({
+        strays: 1,
+        changed: true,
+        fromFallback: false,
+      })
+    }
   })
 
   it('trip listers: graph returns tripIds; archive derives distinct non-null ids', async () => {
@@ -452,6 +472,94 @@ describe('publishAtlasStrays (PRD §9.7)', () => {
     const second = await publishAtlasStrays(ports)
     expect(second.changed).toBe(false)
     expect(ports.writer.puts.filter((p) => p.key === ATLAS_KEY)).toHaveLength(1)
+  })
+
+  describe("the bot's reply to a stray question", () => {
+    const question = strayNote(1, { text: '@bot where am I?' })
+    const replyTo = (id: string) =>
+      makeEnvelope({
+        eventId: eid(2), type: 'bot_reply', tripId: null, text: 'On the pier.', createdAt: at(70), meta: { replyTo: id },
+      })
+    const publishedStrays = async (ports: ReturnType<typeof strayPorts>) => {
+      await publishAtlasStrays(ports)
+      return atlasSchema.parse(ports.writer.files.get(ATLAS_KEY)).strays
+    }
+
+    it('names the question, and no other stray has the key', async () => {
+      const strays = await publishedStrays(strayPorts([question, replyTo(eid(1)), strayNote(3)]))
+      expect(strays.map((stray) => [stray.eventId, stray.replyTo])).toEqual([
+        [eid(1), undefined],
+        [eid(2), eid(1)],
+        [eid(3), undefined],
+      ])
+      expect(strays.map((stray) => 'replyTo' in stray)).toEqual([false, true, false])
+    })
+
+    it('names it by the id the atlas lists, in whichever case the reply wrote it', async () => {
+      const id = '7C1FACAC-6669-8141-8C85-F63BE14B15BB'
+      const strays = await publishedStrays(strayPorts([{ ...question, eventId: id }, replyTo(id.toLowerCase())]))
+      expect(strays[1]!.replyTo).toBe(id)
+    })
+
+    it.each<[string, Envelope[]]>([
+      ['a trip', [{ ...question, tripId: 'test-trip-1' }]],
+      ['a trip that is held', [
+        makeEnvelope({ eventId: eid(5), type: 'trip_start', tripId: 'test-held', text: 'L', createdAt: at(0), meta: { publishWhileLive: false } }),
+        { ...question, tripId: 'test-held' },
+      ]],
+      ['a type that is not published', [{ ...question, type: 'llm_exchange' }]],
+      ['no source', []],
+    ])('does not name a question of %s', async (_where, envelopes) => {
+      const ports = strayPorts([...envelopes, replyTo(eid(1)), strayNote(3)])
+      const strays = await publishedStrays(ports)
+      expect(strays.map((stray) => stray.eventId)).toEqual([eid(2), eid(3)])
+      expect(strays[0]).not.toHaveProperty('replyTo')
+      expect(JSON.stringify(ports.writer.files.get(ATLAS_KEY))).not.toContain(eid(1))
+    })
+
+    it('leaves with a deleted question, and does not name one that only the source knows is gone', async () => {
+      const revisions = createMemoryRevisionStore()
+      const ports = strayPorts([question, replyTo(eid(1))], { loadRevisions: (tripId) => revisions.list(tripId) })
+      expect(await publishedStrays(ports)).toHaveLength(2)
+      await revisions.record(
+        makeEnvelope({ eventId: eid(802), type: 'event_delete', tripId: null, createdAt: at(900), meta: { targetEventId: eid(1) } }),
+      )
+      expect(await publishedStrays(ports)).toEqual([])
+
+      // the graph has dropped the question, and the ledger has no delete of it
+      const reply: StrayEvent = {
+        id: eid(2), type: 'bot_reply', t: at(70), seq: null, text: 'On the pier.', lat: null, lon: null, s3Key: null, replyTo: eid(1),
+      }
+      const strays = await publishedStrays(
+        strayPorts([], { strays: { loadStrays: async () => ({ strays: [reply] }) } }),
+      )
+      expect(strays).toHaveLength(1)
+      expect(strays[0]).not.toHaveProperty('replyTo')
+    })
+
+    it('is the only stray that names one, whatever the source gives the others', async () => {
+      const [asked, answer] = strayEventsFromEnvelopes([question, replyTo(eid(1))])
+      const note: StrayEvent = { ...asked!, id: eid(3), replyTo: eid(1) }
+      const strays = await publishedStrays(
+        strayPorts([], { strays: { loadStrays: async () => ({ strays: [asked!, answer!, note] }) } }),
+      )
+      expect(strays.filter((stray) => stray.replyTo !== undefined).map((stray) => stray.eventId)).toEqual([eid(2)])
+    })
+
+    it('keeps the name through a publish of a trip, and a second run writes nothing', async () => {
+      const ports = strayPorts([question, replyTo(eid(1))])
+      const strays = await publishedStrays(ports)
+      expect((await publishAtlasStrays(ports)).changed).toBe(false)
+
+      const trip: AtlasTrip = {
+        id: 'test-trip-1', name: 'A · Jul 2026', status: 'live', startedAt: at(0), endedAt: null,
+        bbox: null, route: null, counts: { events: 1, photos: 0 },
+      }
+      const { atlas } = upsertAtlasTrip(ports.writer.files.get(ATLAS_KEY), trip.id, trip, at(1000))
+      expect(atlas.strays).toEqual(strays)
+      expect(atlas.strays[1]!.replyTo).toBe(eid(1))
+      expect(upsertAtlasTrip(atlas, trip.id, trip, at(2000)).changed).toBe(false)
+    })
   })
 })
 

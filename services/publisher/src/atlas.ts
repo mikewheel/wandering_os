@@ -1,4 +1,4 @@
-import { strayExcerpt, type Logger, type PrivacyZone, type WithheldReason } from '@wos/shared'
+import { questionOf, strayExcerpt, type Logger, type PrivacyZone, type WithheldReason } from '@wos/shared'
 import {
   ATLAS_ROUTE_POINTS,
   atlasStraySchema,
@@ -8,14 +8,12 @@ import {
   type AtlasTrip,
   type DataJson,
   type LonLat,
-  type PublishedAsset,
 } from './schema.js'
 import { decimate, round6 } from './route.js'
 import { scrubEventCoords } from './scrub.js'
 import { TRIPS_INDEX_KEY, parseTripsIndex } from './tripsIndex.js'
 import { buildPublishedTrip, type WebWriter } from './core.js'
-import { publishEventMedia, type AssetStore, type PublishedMediaFiles } from './assets.js'
-import type { MediaKind } from './media.js'
+import { createPageFiles, type AssetStore } from './assets.js'
 import {
   buildWithRevisions,
   deletedAssetKeys,
@@ -23,7 +21,7 @@ import {
   reviseStrays,
   type RevisionLoader,
 } from './revisions.js'
-import type { StrayEvent, StraySource, TripLister, TripSource } from './source.js'
+import type { StraySource, TripLister, TripSource } from './source.js'
 import { updateJson } from './updateJson.js'
 
 /**
@@ -234,44 +232,45 @@ export interface AtlasStrayPorts {
  * Regenerate the strays half of atlas/data.json from the untripped events
  * (already whitelisted by the StraySource): zone-scrub every coordinate,
  * publish photo variants, voice notes and videos under atlas/assets/, keep
- * location-less strays (coords null — they surface temporally). An EMPTY strays set is a valid
- * result — unlike publishTrip, zero events is not an error here. When no
- * atlas object exists yet the create seeds the trips half from
- * trips/index.json (seedTripsFromIndex) so a first stray never publishes an
- * empty-trips homepage over already-published trips.
+ * location-less strays (coords null — they surface temporally). A bot reply
+ * names the question it answers when that is a stray in the same atlas. An
+ * EMPTY strays set is a valid result — unlike publishTrip, zero events is not
+ * an error here. When no atlas object exists yet the create seeds the trips
+ * half from trips/index.json (seedTripsFromIndex) so a first stray never
+ * publishes an empty-trips homepage over already-published trips.
+ * `fromFallback` is that of the strays it wrote, as in PublishResult.
  */
 export async function publishAtlasStrays(
   ports: AtlasStrayPorts,
-): Promise<{ strays: number; changed: boolean }> {
+): Promise<{ strays: number; changed: boolean; fromFallback: boolean }> {
   const zones = await ports.loadZones()
-  const encoded = new Map<string, Promise<PublishedAsset | null>>()
-  const publishAsset = (id: string, s3Key: string): Promise<PublishedAsset | null> => {
-    const asset = encoded.get(id) ?? ports.assets.publishPhoto(ATLAS_ASSET_DIR, id, s3Key)
-    encoded.set(id, asset)
-    return asset
-  }
-  const cleaned = new Map<string, Promise<PublishedMediaFiles | null>>()
-  const publishMedia = (row: StrayEvent, kind: MediaKind): Promise<PublishedMediaFiles | null> => {
-    const files =
-      cleaned.get(row.id) ??
-      publishEventMedia(ports.assets, ATLAS_ASSET_DIR, row.id, row.s3Key, kind, ports.log)
-    cleaned.set(row.id, files)
-    return files
-  }
-  const { result: strays, revisions } = await buildWithRevisions(
+  const pageFiles = createPageFiles(ports.assets, ATLAS_ASSET_DIR, ports.log)
+  const {
+    result: { strays, fromFallback },
+    revisions,
+  } = await buildWithRevisions(
     async () => (ports.loadRevisions ? ports.loadRevisions(null) : new Map()),
     async (current) => {
-      // read again on each attempt, since a new time or place comes from the rows
-      const rows = await ports.strays.loadStrays()
+      // read again on each attempt, for what arrived while the last one built
+      const loaded = await ports.strays.loadStrays()
+      const rows = reviseStrays(loaded.strays, current)
+      // a reply's `meta.replyTo` can write the question's id in another case
+      const listed = new Map(rows.map((row) => [row.id.toLowerCase(), row.id]))
       const built: AtlasStray[] = []
-      for (const row of reviseStrays(rows, current)) {
+      for (const row of rows) {
         const coords = scrubEventCoords(row.lat, row.lon, zones)
         const published =
-          row.type === 'photo' && row.s3Key !== null ? await publishAsset(row.id, row.s3Key) : null
+          row.type === 'photo' && row.s3Key !== null
+            ? await pageFiles.photo(row.id, row.s3Key)
+            : null
         const files =
-          row.type === 'audio' || row.type === 'video' ? await publishMedia(row, row.type) : null
+          row.type === 'audio' || row.type === 'video'
+            ? await pageFiles.media(row.id, row.s3Key, row.type)
+            : null
         // a video's poster takes the place of a photo
         const image = published ?? files?.poster ?? null
+        const question = questionOf(row.type, row.replyTo)
+        const replyTo = question === undefined ? undefined : listed.get(question)
         built.push({
           eventId: row.id,
           type: row.type,
@@ -280,11 +279,13 @@ export async function publishAtlasStrays(
           text: strayExcerpt(row.text),
           asset: image?.src ?? null,
           thumb: image?.thumb ?? null,
+          ...(replyTo === undefined ? {} : { replyTo }),
           ...(files ? { media: files.media } : {}),
         })
       }
-      return built
+      return { strays: built, fromFallback: loaded.fromFallback ?? false }
     },
+    pageFiles.made,
   )
 
   const { changed } = await updateAtlas(
@@ -312,7 +313,7 @@ export async function publishAtlasStrays(
   const purge = deletedAssetKeys(ATLAS_ASSET_DIR, revisions)
   if (purge.length > 0) await ports.writer.deleteKeys(purge)
   ports.log?.info('atlas strays regenerated', { strays: strays.length, changed })
-  return { strays: strays.length, changed }
+  return { strays: strays.length, changed, fromFallback }
 }
 
 // ---------------------------------------------------------------------------

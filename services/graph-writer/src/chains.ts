@@ -5,7 +5,9 @@ import { haversineMeters, type RunFn } from '@wos/shared'
  * event, `TRACK` over the events with coordinates, `FIRST`, and the day. An
  * event at the end of its trip is appended to the last ones, which the ledger
  * remembers. One that arrives late is spliced in between its neighbours in
- * the graph, and a moved event is linked again the same way (revise.ts).
+ * the graph, alone or with others that have the same neighbours. A moved event
+ * (revise.ts), and the last event when it is sent again, are linked again the
+ * same way.
  *
  * The functions that return nothing issue their statements without waiting
  * for the answers (`GraphClient.transaction`).
@@ -38,14 +40,21 @@ export interface TripPointers {
  * The pointers an event moves. It becomes the last event, and the last located
  * one, when it is at or after the present one by `(t, seq)`, and the first
  * event when it is before the present one.
+ *
+ * The last event itself, sent again, does not move `lastEventId`, and is
+ * spliced in like a late one, because its links can be missing. On a replay
+ * into a kept graph, an edit or a delete takes the pointers from the graph
+ * (revise.ts), and they can name an event that the replay has yet to send and
+ * that is not linked to what has arrived meanwhile.
  */
 export function movedPointers(pointers: TripPointers, node: ChainNode): TripPointers {
   const { eventId, t, seq, geo } = node
   const moved: TripPointers = {}
   if (
-    pointers.lastEventT === undefined ||
-    t > pointers.lastEventT ||
-    (t === pointers.lastEventT && seq >= (pointers.lastEventSeq ?? ''))
+    eventId !== pointers.lastEventId &&
+    (pointers.lastEventT === undefined ||
+      t > pointers.lastEventT ||
+      (t === pointers.lastEventT && seq >= (pointers.lastEventSeq ?? '')))
   ) {
     moved.lastEventId = eventId
     moved.lastEventT = t
@@ -78,17 +87,15 @@ export function movedPointers(pointers: TripPointers, node: ChainNode): TripPoin
 /**
  * Append an event at the end of its trip: `NEXT` from the last event, and
  * `TRACK` from the last located one when it has coordinates. A trip's only
- * event is its `FIRST`. After a crash between the pointer write and
- * `graphedAt` the event is already the last one itself; its links are in the
- * graph, and one more would make it its own successor.
+ * event is its `FIRST`.
  */
 export function appendNode(run: RunFn, tripId: string, node: ChainNode, last: TripPointers): void {
   if (last.lastEventId === undefined) {
     mergeFirst(run, tripId, node.eventId)
-  } else if (last.lastEventId !== node.eventId) {
+  } else {
     link(run, 'NEXT', { eventId: last.lastEventId, t: last.lastEventT! }, node)
   }
-  if (node.geo && last.lastGeoEventId !== undefined && last.lastGeoEventId !== node.eventId) {
+  if (node.geo && last.lastGeoEventId !== undefined) {
     const lastFix = { lat: last.lastGeoLat!, lon: last.lastGeoLon! }
     link(run, 'TRACK', { eventId: last.lastGeoEventId, t: last.lastGeoEventT!, geo: lastFix }, node)
   }
@@ -125,10 +132,51 @@ export async function findNeighbors(
   return { pred, succ, geoPred, geoSucc }
 }
 
-/** Splice the node between its neighbours in `NEXT`, and in `TRACK` when it has coordinates. */
-export function spliceNode(run: RunFn, node: ChainNode, neighbors: Neighbors): void {
-  spliceChain(run, 'NEXT', node, neighbors.pred, neighbors.succ)
-  if (node.geo) spliceChain(run, 'TRACK', node, neighbors.geoPred, neighbors.geoSucc)
+/** The order of the chains, by `(t, seq)`. */
+const byTime = (a: Pick<ChainNode, 't' | 'seq'>, b: Pick<ChainNode, 't' | 'seq'>): number =>
+  a.t - b.t || (a.seq < b.seq ? -1 : a.seq > b.seq ? 1 : 0)
+
+/**
+ * Whether the node lies between the neighbours that `findNeighbors` returned
+ * for another one. No other event of the trip lies there, so the two nodes
+ * have the same neighbours, in `NEXT` and in `TRACK`.
+ */
+export const liesBetween = (node: ChainNode, { pred, succ }: Neighbors): boolean =>
+  (!pred || byTime(pred, node) < 0) && (!succ || byTime(node, succ) < 0)
+
+/**
+ * Splice nodes that have the same neighbours between those, in the order of
+ * `(t, seq)`: in `NEXT`, and the ones with coordinates in `TRACK`.
+ *
+ * The neighbours were found for the first node, so it is the only one that the
+ * graph can hold already. Its old edges go: on a replay into a kept graph, one
+ * of them can pass over an event that arrived since.
+ */
+export function spliceNodes(run: RunFn, nodes: ChainNode[], neighbors: Neighbors): void {
+  dropEdges(run, nodes[0]!.eventId)
+  const ordered = [...nodes].sort(byTime)
+  const located = ordered.filter((node) => node.geo)
+  spliceChain(run, 'NEXT', ordered, neighbors.pred, neighbors.succ)
+  if (located.length > 0) spliceChain(run, 'TRACK', located, neighbors.geoPred, neighbors.geoSucc)
+}
+
+/**
+ * Take a node out of the chains, and link the events on either side of it by
+ * time. During a replay into a kept graph, events that arrived since can lie
+ * between the node and the ones its edges lead to.
+ */
+export async function unlinkNode(run: RunFn, tripId: string, node: ChainNode): Promise<void> {
+  const { pred, succ, geoPred, geoSucc } = await findNeighbors(run, tripId, node)
+  dropEdges(run, node.eventId)
+  spliceChain(run, 'NEXT', [], pred, succ)
+  if (node.geo) spliceChain(run, 'TRACK', [], geoPred, geoSucc)
+}
+
+/** Delete the edges an event has in the chains. */
+function dropEdges(run: RunFn, eventId: string): void {
+  for (const edge of ['NEXT', 'TRACK'] as const) {
+    void run(`MATCH (:Event {eventId:$eventId})-[r:${edge}]-(:Event) DELETE r`, { eventId })
+  }
 }
 
 /** Point the trip's `FIRST` at the node. */
@@ -233,7 +281,7 @@ async function neighborQuery(
 
 /**
  * The splice (§6.2): delete the edges out of pred and into succ, then wire
- * pred→node→succ with recomputed weights, and distances on `TRACK`. In an
+ * pred→nodes→succ with recomputed weights, and distances on `TRACK`. In an
  * intact chain the edge deleted is the one between pred and succ. A replay
  * into a kept graph sends the two ends of a gap before the events in it, and
  * the fast path links those ends to each other from the reset pointers; the
@@ -242,7 +290,7 @@ async function neighborQuery(
 function spliceChain(
   run: RunFn,
   edge: 'NEXT' | 'TRACK',
-  node: ChainNode,
+  nodes: ChainNode[],
   pred: Neighbor | undefined,
   succ: Neighbor | undefined,
 ): void {
@@ -256,8 +304,12 @@ function spliceChain(
       succId: succ.eventId,
     })
   }
-  if (pred) link(run, edge, linkEndOf(pred), node)
-  if (succ) link(run, edge, node, linkEndOf(succ))
+  const chain: LinkEnd[] = [
+    ...(pred ? [linkEndOf(pred)] : []),
+    ...nodes,
+    ...(succ ? [linkEndOf(succ)] : []),
+  ]
+  for (let i = 1; i < chain.length; i += 1) link(run, edge, chain[i - 1]!, chain[i]!)
 }
 
 interface LinkEnd {

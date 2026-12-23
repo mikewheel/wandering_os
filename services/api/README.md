@@ -12,7 +12,7 @@ Each file in [src/](src/) exports `handler`, plus a `create…Handler(deps)` fac
 |---|---|---|
 | `POST /v1/produce` | [produce.ts](src/produce.ts) | Reads and writes the assets bucket, writes the ledger table and `wos.events.v1` |
 | `POST /v1/uploads` | [uploads.ts](src/uploads.ts) | Signs a link that writes one object under `uploads/` in the assets bucket |
-| `GET /v1/consume` | [consume.ts](src/consume.ts) | Reads the inbox table |
+| `GET /v1/consume` | [consume.ts](src/consume.ts) | Reads the inbox table, and the ledger table to leave out replies that were deleted |
 | `GET`, `PUT /v1/privacy-zones` | [zones.ts](src/zones.ts) | Reads and writes the zones table |
 | `GET`, `POST /v1/live` | [live.ts](src/live.ts) | Reads, starts and stops the Flink application |
 | `GET /v1/trips` | [trips.ts](src/trips.ts) | Scans the ledger table for every trip's row |
@@ -84,7 +84,7 @@ The app keeps an event in its outbox until it gets a `202`, so retries are norma
 | Ledger row on retry | Result |
 |---|---|
 | `produced` | `202` with `duplicate: true` and the original `seq`. Nothing goes to Kafka |
-| `received` (the first attempt failed before Kafka) | The event is produced with its original `seq` and `receivedAt` |
+| `received` (the first attempt failed before Kafka) | The event is produced with its original `seq` and `receivedAt`, and a v0.1.0 event under the trip that was active at the first attempt |
 
 ### Editing and deleting an event
 
@@ -98,7 +98,7 @@ Both are events, so they are archived and replayed like any other:
 { "type": "event_delete", "text": null,                "meta": { "targetEventId": "7c1d2e3f-…" }, "…": "…" }
 ```
 
-The handler checks that the target's type allows each change, files the event under the target's trip, and stores the result in the ledger before it goes to Kafka. The publishers read a new text or a delete from there on every run, and the MCP server reads a delete within about a minute, without waiting for the graph. The `EV#` row of every event keeps its `createdAt` and whether it came with coordinates (`located`) as received, whatever later edits change. [shared](../shared/README.md#edits-and-deletes) lists the rules.
+The handler checks that the target's type allows each change, files the event under the target's trip, and stores the result in the ledger before it goes to Kafka. The publishers read the edits and deletes from there on every run, and the MCP server reads the deletes within about a minute, without waiting for the graph. The `EV#` row of every event keeps its `createdAt` and whether it came with coordinates (`located`) as received, whatever later edits change. A delete stores both with itself, which decides [the stays that go with the event](../shared/README.md#stays-and-deleted-location-points). [shared](../shared/README.md#edits-and-deletes) lists the rules.
 
 | Request | Response |
 |---|---|
@@ -109,23 +109,36 @@ The handler checks that the target's type allows each change, files the event un
 
 ### Reading an event
 
-**`GET /v1/events/{eventId}`** returns an event's current text, which the website's editor starts from. The homepage atlas keeps only the first 200 characters of a stray's text.
+**`GET /v1/events/{eventId}`** returns an event's current text, time and place. It has two readers:
+
+- the website's editor, because the homepage atlas keeps only the first 200 characters of a stray's text
+- the app's event screen, because the event may have been changed on the website
 
 ```json
-{ "eventId": "7c1d2e3f-…", "tripId": null, "type": "note", "text": "The whole note, as last edited", "edited": true, "deleted": false }
+{ "eventId": "7c1d2e3f-…", "tripId": null, "type": "note", "text": "The whole note, as last edited",
+  "createdAt": "2026-07-04T16:00:00.000Z", "place": { "lat": 37.795, "lon": -122.393 },
+  "edited": true, "deleted": false }
 ```
 
-The text is the newest edit's, from the event's revision row in the ledger, else the archived envelope's, read from the key in `s3EventKey` on the `EV#` row. Both rows are read with a consistent read, so an edit accepted a moment earlier shows. The id in the path may be in upper or lower case. A revision counts where readers apply it (shared `reviseEnvelope`): a text edit of a type whose text can change, other than a blank trip name, and a delete of a type that can be deleted.
+| Field | Value |
+|---|---|
+| `text` | The newest edit's, else the archived envelope's. Null for an event without text |
+| `createdAt` | The newest edit's time, else the captured one, in UTC |
+| `place` | The newest edit's, else the archived envelope's coordinates. Null for an event without a place |
+| `edited` | `true` when `text` comes from an edit |
+
+The edits come from the event's revision row in the ledger, the captured time from its `EV#` row, and the archived envelope from the key in `s3EventKey` on that row. A row that `just replay --reset` wrote after the ledger was lost holds nothing of the event, and the envelope then gives its type, trip and time too. Both rows are read with a consistent read, so an edit accepted a moment earlier shows. The id in the path may be in upper or lower case. A revision counts where readers apply it (shared `reviseEnvelope`): a text edit of a type whose text can change, other than a blank trip name, a move of a type that can move, and a delete of a type that can be deleted.
 
 | Case | Response |
 |---|---|
-| An edited event | `200` with the edit's text and `edited: true` |
-| A deleted event | `200` with `text: null` and `deleted: true` |
+| A deleted event | `200` with `text: null`, `place: null` and `deleted: true` |
 | No `EV#` row | `404 no event <id>` |
 | The archiver has not stored the event yet | `409 not archived yet`. Asking again a few seconds later works |
+| The same, with an edited text | `200`, without `place` unless an edit set it |
+| The archived envelope cannot be read | `500 internal error`. When an edit set the text and only the place is missing, `200` without `place` |
 | The event's trip was deleted | `410 this trip was deleted` |
 
-The response carries these six fields alone, so no device metadata leaves the archive.
+The response carries these eight fields alone. The coordinates are all it holds of the archived `meta`, so no device metadata leaves the archive.
 
 ### Deleting a trip
 
@@ -232,6 +245,8 @@ curl -sS https://api.travel.michaelwheeler.ai/v1/uploads \
 
 Pass `nextCursor` back to get newer items. With nothing new, `items` is empty and `nextCursor` repeats your cursor. `limit` is 1 to 50.
 
+A reply is left out once the reply itself, its question or its trip has been deleted. `nextCursor` moves past it, so a page can hold fewer items than `limit`, or none, while newer replies follow.
+
 ## Privacy zones
 
 `GET /v1/privacy-zones` returns `{zones, version}`. `PUT` replaces the whole list, so a client with an old copy could erase newer zones. Guard against that with the version:
@@ -291,7 +306,7 @@ curl -sS https://api.travel.michaelwheeler.ai/v1/trips -H "Authorization: Bearer
 
 The response carries no other field of the ledger row.
 
-**`GET /v1/trips/{tripId}`** returns the same object for one trip. It reads the row with a consistent read, so a release made a moment earlier shows. A trip without `startedAt` answers `404`, and a deleted trip `410 this trip was deleted`. The app asks it about the active trip and about the trips its Outbox holds, to learn that the owner released or deleted one on the website ([app/README.md](../../app/README.md#a-trip-released-or-deleted-on-the-website)).
+**`GET /v1/trips/{tripId}`** returns the same object for one trip. It reads the row with a consistent read, so a release made a moment earlier shows. A trip without `startedAt` answers `404`, and a deleted trip `410 this trip was deleted`. The app asks it about the active trip and about the trips that the events in its Outbox and the replies in its Inbox name, to learn that the owner released, renamed or deleted one on the website ([app/README.md](../../app/README.md#a-trip-released-renamed-or-deleted-on-the-website)). The website asks it about the trip on the page: the owner's gear when its panel opens and before Re-publish publishes, and a hidden trip's page when it opens.
 
 **Cost.** The list reads the ledger with a paginated `Scan` ([`readTripStates`](../shared/README.md#reading-every-trip)). DynamoDB reads and bills the whole table before the filter keeps the `STATE` rows, and the table gains a row per event, so each request costs more as events arrive.
 
@@ -335,7 +350,7 @@ Repeat the request after a failure; it runs the whole sweep again. The archive a
 |---|---|---|
 | `WOS_TOKENS_PARAM` | All except health | SSM parameter with token hashes. Defaults to `/wos/tokens` |
 | `WOS_ASSETS_BUCKET` | produce, uploads | Attachments bucket |
-| `WOS_LEDGER_TABLE` | produce, trips, health, dependencies | Ledger table |
+| `WOS_LEDGER_TABLE` | produce, consume, trips, health, dependencies | Ledger table |
 | `WOS_KAFKA_BROKERS` | produce, dependencies | Comma-separated bootstrap servers |
 | `WOS_KAFKA_SECRET_ARN` | produce, dependencies | Secret with the Confluent API key |
 | `WOS_GRAPH_MODE`, `WOS_GRAPH_SECRET_ARN` | dependencies | Graph connection. In `neptune` mode the graph is not checked |

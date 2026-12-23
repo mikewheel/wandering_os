@@ -748,6 +748,63 @@ describe.skipIf(!dockerUp && !external)('edits and deletes in the graph', () => 
     expect(await readTrip(h, tripId)).toEqual(before)
   })
 
+  describe('the events on either side of a deleted or moved one', () => {
+    const cases: [string, number][] = [
+      ['delete', 318_000],
+      ['move', 319_000],
+    ]
+    const start = (how: string, idBase: number, tripId: string) => ({
+      located: (n: number, minute: number) =>
+        stamp(
+          makeEnvelope({
+            eventId: eid(idBase + n),
+            type: 'location',
+            tripId,
+            createdAt: at(minute),
+            meta: { lat: 44.3 + n * 0.001, lon: -68.2 - n * 0.001 },
+          }),
+        ),
+      change: (n: number, target: Envelope, minute: number) =>
+        stamp(
+          how === 'delete'
+            ? del(idBase + n, tripId, target.eventId)
+            : move(idBase + n, tripId, target.eventId, { minute }),
+        ),
+      expectChains: async (order: number[]) => {
+        const ids = order.map((n) => eid(idBase + n))
+        const links = ids.slice(1).map((b, i) => ({ a: ids[i], b }))
+        const trip = await readTrip(h, tripId)
+        expect(trip.next.map(({ a, b }) => ({ a, b }))).toEqual(links)
+        expect(trip.track.map(({ a, b }) => ({ a, b }))).toEqual(links)
+        expect(trip.first).toEqual([{ id: ids[0] }])
+      },
+    })
+
+    it.each(cases)('are linked after a new %s during a replay into a kept graph', async (how, idBase) => {
+      // The first new event takes the fast path from the reset pointers, so no
+      // edge leads from it to the target. The last one is spliced in behind the
+      // target. Both lie beside it in time when the delete or the move arrives.
+      const tripId = `test-rev-beside-replay-${how}`
+      const { located, change, expectChains } = start(how, idBase, tripId)
+      const kept = [located(1, 0), located(2, 10), located(3, 20), located(4, 60)]
+      const since = [located(5, 15), located(6, 50), located(7, 25)]
+      const ports = h.makePorts()
+      for (const env of kept) await writeEnvelope(env, ports)
+      await resetForReplay(ports, tripId)
+      for (const env of [...since, change(8, kept[2]!, 5), ...kept]) await writeEnvelope(env, ports)
+      await expectChains(how === 'delete' ? [1, 2, 5, 7, 6, 4] : [1, 3, 2, 5, 7, 6, 4])
+    })
+
+    it.each(cases)('are linked in the order of receipt after a %s among events of one time', async (how, idBase) => {
+      const tripId = `test-rev-beside-tie-${how}`
+      const { located, change, expectChains } = start(how, idBase + 100, tripId)
+      const events = [located(1, 0), located(2, 10), located(3, 10), located(4, 10), located(5, 20)]
+      const ports = h.makePorts()
+      for (const env of [...events, change(6, events[2]!, 15)]) await writeEnvelope(env, ports)
+      await expectChains(how === 'delete' ? [1, 2, 4, 5] : [1, 2, 4, 3, 5])
+    })
+  })
+
   it('never turns an edit into a bot job or a node', async () => {
     const ports = h.makePorts()
     await writeEnvelope(stamp(edit(305_000, null, eid(305_001), '@bot hello')), ports)
@@ -960,7 +1017,7 @@ describe.skipIf(!dockerUp && !external)('edits and deletes in the graph', () => 
       }
       expect((await readTrip(h, s.tripId)).stays.map((stay) => stay.id)).toEqual([s.stay.eventId])
       // only an event that had coordinates leaves a capture time behind
-      expect(await ports.revisions.get(s.tripId, note!.eventId)).toEqual({ deleted: true })
+      expect(await ports.revisions.get(s.tripId, note!.eventId)).toEqual({ deleted: true, fixT: null })
       expect(await ports.revisions.get(s.tripId, closing!.eventId)).toEqual({
         deleted: true,
         fixT: tOf(closing!),
@@ -1031,7 +1088,7 @@ describe.skipIf(!dockerUp && !external)('edits and deletes in the graph', () => 
       })
       // given a place inside the stay, captured without one
       expect(await remove(51, unlocated)).toEqual({
-        fixT: undefined,
+        fixT: null,
         stays: [s.stay.eventId, later.eventId],
       })
       // moved out of the stay, captured inside it
@@ -1069,9 +1126,84 @@ describe.skipIf(!dockerUp && !external)('edits and deletes in the graph', () => 
         return { fixT: (await ports.revisions.get(s.tripId, env.eventId))?.fixT, left }
       }
       const ids = stays.map((stay) => stay.eventId)
-      expect(await remove(50, unlocated)).toEqual({ fixT: undefined, left: ids })
-      expect(await remove(51, late)).toEqual({ fixT: undefined, left: ids })
+      expect(await remove(50, unlocated)).toEqual({ fixT: null, left: ids })
+      expect(await remove(51, late)).toEqual({ fixT: null, left: ids })
       expect(await remove(52, placeless)).toEqual({ fixT: tOf(placeless), left: [ids[0], ids[2]] })
+    })
+
+    describe('a delete that brings the capture time, as the API records it', () => {
+      const stayIds = async (s: Stop) => (await readTrip(h, s.tripId)).stays.map((stay) => stay.id)
+      const recordAsApi = async (deletion: Envelope, target: Envelope, ports: Ports) => {
+        await ports.revisions.record(deletion, { t: tOf(target), located: geoOf(target) !== null })
+        return deletion
+      }
+
+      it('decides by it, whatever edits did to the node, and reads no row of the event', async () => {
+        const s = stop(620_000)
+        const ports = h.makePorts()
+        const photo = s.others[4]! // located, inside the stay
+        const note = s.others[3]! // not located, inside the stay
+        for (const env of [...s.others, s.deleted, s.stay]) await deliver(stamp(env), ports)
+        const place = { lat: 44.3001, lon: -68.2001 }
+        await deliver(stamp(move(s.idBase + 40, s.tripId, note.eventId, { place })), ports)
+        await deliver(stamp(move(s.idBase + 41, s.tripId, photo.eventId, { minute: 200, place: null })), ports)
+
+        const captureOf = () => Promise.reject(new Error('the row was read'))
+        const unread: WriterPorts = { ...ports, ledger: { ...ports.ledger, captureOf } }
+        for (const [n, target, left] of [
+          [50, note, [s.stay.eventId]],
+          [51, photo, []],
+        ] as const) {
+          const deletion = await recordAsApi(stamp(del(s.idBase + n, s.tripId, target.eventId)), target, ports)
+          expect(await deliver(deletion, ports, unread)).toBe('graphed')
+          expect(await stayIds(s)).toEqual(left)
+        }
+      })
+
+      it('takes the stay also while the event is missing from the graph', async () => {
+        const s = stop(621_000)
+        const ref = await referenceFor(s)
+        const ports = h.makePorts()
+        for (const env of [...s.others, s.stay]) await deliver(stamp(env), ports)
+        await deliver(await recordAsApi(stamp(s.deletion), s.deleted, ports), ports)
+        expect(await stayIds(s)).toEqual([])
+        expect(await deliver(stamp(s.deleted), ports)).toBe('ignored')
+        await expectSameAsReference(s, ports, ref)
+      })
+
+      it('keeps out a stay that arrives before the delete does', async () => {
+        const s = stop(622_000)
+        const ref = await referenceFor(s)
+        const ports = h.makePorts()
+        for (const env of [...s.others, s.deleted]) await deliver(stamp(env), ports)
+        const deletion = await recordAsApi(stamp(s.deletion), s.deleted, ports)
+        expect(await deliver(stamp(s.stay), ports)).toBe('ignored')
+        await deliver(deletion, ports)
+        await expectSameAsReference(s, ports, ref)
+      })
+    })
+
+    it('a deleted event that arrives after its delete completes the row, with or without coordinates', async () => {
+      const s = stop(623_000)
+      const ports = h.makePorts()
+      const [, , , note, photo] = s.others
+      const early = [note!, photo!].map((env, i) => stamp(del(s.idBase + 40 + i, s.tripId, env.eventId)))
+      for (const env of early) await deliver(env, ports)
+      expect(await ports.revisions.get(s.tripId, note!.eventId)).toEqual({ deleted: true })
+      for (const env of s.others.filter((other) => other !== photo)) await deliver(stamp(env), ports)
+      expect(await deliver(stamp(s.stay), ports)).toBe('graphed') // the note alone leaves it
+      expect(await deliver(stamp(photo!), ports)).toBe('ignored')
+
+      const rows = [
+        [note!.eventId, { deleted: true, fixT: null }],
+        [photo!.eventId, { deleted: true, fixT: tOf(photo!) }],
+      ]
+      expect([...(await ports.revisions.list(s.tripId))].sort()).toEqual(rows)
+      expect((await readTrip(h, s.tripId)).stays).toEqual([])
+      // a replay sends the events and the deletes again
+      ports.ledger.graphed.clear()
+      for (const env of [...early, note!, photo!]) await deliver(stamp(env), ports)
+      expect([...(await ports.revisions.list(s.tripId))].sort()).toEqual(rows)
     })
 
     it('the exact end decides, to the second', async () => {

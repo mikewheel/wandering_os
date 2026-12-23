@@ -52,8 +52,8 @@ struct RootView: View {
                 inbox.markVisibleRead()
             }
         }
-        // At launch too: the active trip may have been released or deleted
-        // on the website meanwhile.
+        // At launch too: the active trip may have been released, renamed or
+        // deleted on the website meanwhile.
         .onChange(of: scenePhase, initial: true) { _, phase in
             if phase == .active { Task { await tripState.checkActiveTrip() } }
         }

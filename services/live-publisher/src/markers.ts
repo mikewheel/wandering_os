@@ -13,16 +13,27 @@ import type { LiveStatsRecord } from './stats.js'
  * `TRIP#<tripId>/PUBLISH`, beside the trip's `STATE` row; the homepage map's
  * is `ATLAS/PUBLISH`.
  */
-export interface PublishMarker extends PublishedState {
-  /**
-   * When the page fell behind: the first batch the debounce skipped, or the
-   * start of a rebuild whose marker write was lost.
-   */
-  pendingSince?: string
-  /** Earliest time of the next scheduled rebuild attempt. */
-  retryAt?: string
+export interface PublishMarker extends PublishedState, Partial<PendingMark> {
   /** Raised by every write to the row. A row written before `rev` existed has none. */
   rev?: number
+}
+
+/** The part of a marker that says its page is behind. */
+export interface PendingMark {
+  /**
+   * When the page fell behind: the first batch the debounce skipped, or the
+   * start of a rebuild whose marker write was lost, or that read the archive
+   * because the graph did not answer.
+   */
+  pendingSince: string
+  /** Earliest time of the next scheduled rebuild attempt. */
+  retryAt?: string
+  /**
+   * The page was built from the archive because the graph did not answer. The
+   * next scheduled rebuild compares the two, because a graph that answers
+   * again can lack events of the outage.
+   */
+  fromArchive?: boolean
 }
 
 /** The part of a marker that a finished rebuild writes. */
@@ -30,7 +41,10 @@ export interface PublishedState {
   lastPublishedAt?: string
   headEventId?: string
   stats?: LiveStatsRecord
-  /** Set once trip_end was seen, so that later pages stay archived while the graph lags. */
+  /**
+   * The trip's end, from its trip_end or from the page of a rebuild. It keeps
+   * later pages archived while the graph lacks the trip_end.
+   */
   endedAt?: string
 }
 
@@ -65,26 +79,34 @@ export interface MarkerStore {
   mergeStats(tripId: string, stats: LiveStatsRecord): Promise<void>
   /**
    * Records that the page is behind: sets `pendingSince` unless it is set,
-   * and lists the row for `listPending`. `endedAt` keeps a trip end whose
-   * marker write was lost. `releaseClaim` removes `retryAt`, for the tick
-   * that holds the claim and has finished its rebuild.
+   * and lists the row for `listPending`. `endedAt` and `fromArchive` keep what
+   * a rebuild found whose marker write was lost. `releaseClaim` removes
+   * `retryAt`, so that the next tick can rebuild the page. Callers use it once
+   * the rebuild that took the claim is over.
    */
   markPending(
     key: MarkerKey,
     at: string,
-    extra?: { endedAt?: string; releaseClaim?: boolean },
+    extra?: { endedAt?: string; fromArchive?: boolean; releaseClaim?: boolean },
   ): Promise<void>
   /**
-   * Reserves a pending row for one scheduled rebuild by setting `retryAt`.
-   * Returns the new `rev`, or `false` when the row changed since it was read.
+   * Sets `retryAt` on a pending row, which reserves it until then for one
+   * scheduled rebuild. Returns the new `rev`, or `false` when the row changed
+   * since it was read.
    */
   claimFlush(key: MarkerKey, retryAt: string, readRev: number): Promise<number | false>
   /**
-   * Replaces the row with `state`, which clears `pendingSince`, `retryAt` and
-   * the index keys. Returns `false`, and writes nothing, when the row changed
+   * Replaces the row with `state`. That clears `pendingSince`, `retryAt` and
+   * the index keys, unless `pending` is given for a page that was rebuilt and
+   * is still behind. Returns `false`, and writes nothing, when the row changed
    * since it was read.
    */
-  putIfUnchanged(key: MarkerKey, state: PublishedState, readRev: number): Promise<boolean>
+  putIfUnchanged(
+    key: MarkerKey,
+    state: PublishedState,
+    readRev: number,
+    pending?: PendingMark,
+  ): Promise<boolean>
   /** Rows marked pending, from the index. It can trail the table by a moment. */
   listPending(): Promise<MarkerKey[]>
 }
@@ -103,6 +125,15 @@ const publishedState = (state: PublishedState): PublishedState => ({
   ...(state.headEventId !== undefined ? { headEventId: state.headEventId } : {}),
   ...(state.stats !== undefined ? { stats: state.stats } : {}),
   ...(state.endedAt !== undefined ? { endedAt: state.endedAt } : {}),
+})
+
+/** What a row carries while its page is pending: the mark, and the index keys that list it. */
+const pendingFields = (pk: string, { pendingSince, retryAt, fromArchive }: PendingMark) => ({
+  pendingSince,
+  ...(retryAt !== undefined ? { retryAt } : {}),
+  ...(fromArchive ? { fromArchive } : {}),
+  gsi1pk: PENDING_INDEX_PK,
+  gsi1sk: pk,
 })
 
 const conditionFailed = (err: unknown): boolean =>
@@ -153,8 +184,7 @@ export function createDdbMarkerStore(
       }
     },
 
-    async markPending(key, at, extra) {
-      const endedAt = extra?.endedAt
+    async markPending(key, at, { endedAt, fromArchive, releaseClaim } = {}) {
       await ddb.send(
         new UpdateCommand({
           TableName: table,
@@ -162,7 +192,8 @@ export function createDdbMarkerStore(
           UpdateExpression:
             'SET pendingSince = if_not_exists(pendingSince, :at), gsi1pk = :pending, gsi1sk = :pk' +
             (endedAt !== undefined ? ', endedAt = :endedAt' : '') +
-            (extra?.releaseClaim ? ' REMOVE retryAt' : '') +
+            (fromArchive ? ', fromArchive = :fromArchive' : '') +
+            (releaseClaim ? ' REMOVE retryAt' : '') +
             ' ADD rev :one',
           ExpressionAttributeValues: {
             ':at': at,
@@ -170,6 +201,7 @@ export function createDdbMarkerStore(
             ':pk': pkOf(key),
             ':one': 1,
             ...(endedAt !== undefined ? { ':endedAt': endedAt } : {}),
+            ...(fromArchive ? { ':fromArchive': true } : {}),
           },
         }),
       )
@@ -194,13 +226,18 @@ export function createDdbMarkerStore(
       }
     },
 
-    async putIfUnchanged(key, state, readRev) {
+    async putIfUnchanged(key, state, readRev, pending) {
       const { ConditionExpression, values } = unchangedSince(readRev)
       try {
         await ddb.send(
           new PutCommand({
             TableName: table,
-            Item: { ...rowKey(key), ...publishedState(state), rev: readRev + 1 },
+            Item: {
+              ...rowKey(key),
+              ...publishedState(state),
+              ...(pending ? pendingFields(pkOf(key), pending) : {}),
+              rev: readRev + 1,
+            },
             ConditionExpression,
             ...(readRev === 0 ? {} : { ExpressionAttributeValues: values }),
           }),
@@ -262,16 +299,17 @@ export function createMemoryMarkerStore(): MarkerStore & { rows: Map<string, Mar
         rows.set(pk, { ...row, stats: structuredClone(stats), rev: revOf(pk) + 1 })
       }
     },
-    async markPending(key, at, extra) {
+    async markPending(key, at, { endedAt, fromArchive, releaseClaim } = {}) {
       const pk = pkOf(key)
       const { retryAt, ...row } = rows.get(pk) ?? {}
       rows.set(pk, {
         ...row,
-        ...(retryAt !== undefined && !extra?.releaseClaim ? { retryAt } : {}),
+        ...(retryAt !== undefined && !releaseClaim ? { retryAt } : {}),
         pendingSince: row.pendingSince ?? at,
         gsi1pk: PENDING_INDEX_PK,
         gsi1sk: pk,
-        ...(extra?.endedAt !== undefined ? { endedAt: extra.endedAt } : {}),
+        ...(endedAt !== undefined ? { endedAt } : {}),
+        ...(fromArchive ? { fromArchive } : {}),
         rev: revOf(pk) + 1,
       })
     },
@@ -281,10 +319,14 @@ export function createMemoryMarkerStore(): MarkerStore & { rows: Map<string, Mar
       rows.set(pk, { ...rows.get(pk), retryAt, rev: readRev + 1 })
       return readRev + 1
     },
-    async putIfUnchanged(key, state, readRev) {
+    async putIfUnchanged(key, state, readRev, pending) {
       const pk = pkOf(key)
       if (revOf(pk) !== readRev) return false
-      rows.set(pk, { ...structuredClone(publishedState(state)), rev: readRev + 1 })
+      rows.set(pk, {
+        ...structuredClone(publishedState(state)),
+        ...(pending ? pendingFields(pk, pending) : {}),
+        rev: readRev + 1,
+      })
       return true
     },
     async listPending() {

@@ -214,7 +214,7 @@ describe('WosObservabilityStack (PRD §16.6)', () => {
     const alarms = Object.entries(templates).flatMap(([stack, template]) =>
       Object.keys(template.findResources('AWS::CloudWatch::Alarm')).map((id) => [stack, id]),
     )
-    expect(alarms).toHaveLength(9)
+    expect(alarms).toHaveLength(10)
     expect(shown).toHaveLength(alarms.length)
     const missing = alarms
       .filter(([, id]) => !shown.some((arn) => arn.includes(`ExportsOutputFnGetAtt${id}Arn`)))
@@ -483,6 +483,24 @@ describe('WosApiStack (PRD §5.4/§5.6)', () => {
         'HttpApiDELETEv1tripstripIdTripsIntegrationPermission5D3E036E',
       ]),
     )
+  })
+
+  // Both leave out what the owner has deleted, which the ledger knows.
+  it.each([
+    ['api', 'ConsumeFn'],
+    ['bot', 'ResponderFn'],
+  ])('lets the %s stack\'s %s read the ledger, and change nothing in it', (stack, name) => {
+    const template = templates[stack]!
+    const [, fn] = Object.entries(template.findResources('AWS::Lambda::Function')).find(([id]) => id.startsWith(name))!
+    expect(JSON.stringify(fn.Properties.Environment.Variables.WOS_LEDGER_TABLE)).toContain('LedgerTable')
+    const roleId = fn.Properties.Role['Fn::GetAtt'][0] as string
+    const actions = Object.values(template.findResources('AWS::IAM::Policy'))
+      .filter((policy) => JSON.stringify(policy.Properties.Roles).includes(`"${roleId}"`))
+      .flatMap((policy) => policy.Properties.PolicyDocument.Statement as { Action: string | string[]; Resource: unknown }[])
+      .filter((statement) => JSON.stringify(statement.Resource).includes('LedgerTable'))
+      .flatMap((statement) => statement.Action)
+    expect(actions).toContain('dynamodb:GetItem')
+    expect(actions.filter((action) => /Put|Update|Delete|Write/.test(action))).toEqual([])
   })
 
   it('gives the trips λ its exact statement list, and lets API Gateway invoke it on its own paths only', () => {
@@ -1029,6 +1047,28 @@ describe('WosMcpStack / WosBotStack / WosWebStack / WosFlinkStack (PRD §5.1)', 
       ComparisonOperator: 'GreaterThanOrEqualToThreshold',
       EvaluationPeriods: 12,
       DatapointsToAlarm: 3,
+      TreatMissingData: 'notBreaching',
+    })
+    expect(JSON.stringify(alarms[0]!.Properties.AlarmActions)).toContain('CostAlerts')
+  })
+
+  it('web stack: a publish that Lambda gives up on raises an alarm', () => {
+    // The API starts the publisher asynchronously and answers 202, so the caller never hears of a failure.
+    const web = templates.web!
+    const [publisherId] = Object.entries(web.findResources('AWS::Lambda::Function')).find(
+      ([id]) => id.startsWith('PublisherFn'),
+    )!
+    const alarms = Object.values(web.findResources('AWS::CloudWatch::Alarm')).filter(
+      (alarm) => alarm.Properties.MetricName === 'AsyncEventsDropped',
+    )
+    expect(alarms).toHaveLength(1)
+    expect(alarms[0]!.Properties).toMatchObject({
+      Namespace: 'AWS/Lambda',
+      Dimensions: [{ Name: 'FunctionName', Value: { Ref: publisherId } }],
+      Statistic: 'Sum',
+      Threshold: 1,
+      ComparisonOperator: 'GreaterThanOrEqualToThreshold',
+      EvaluationPeriods: 1,
       TreatMissingData: 'notBreaching',
     })
     expect(JSON.stringify(alarms[0]!.Properties.AlarmActions)).toContain('CostAlerts')

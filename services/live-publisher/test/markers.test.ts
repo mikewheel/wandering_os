@@ -1,6 +1,8 @@
-import { beforeEach, describe, expect, it } from 'vitest'
+import { createServer, type AddressInfo, type Socket } from 'node:net'
+import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mockClient } from 'aws-sdk-client-mock'
 import { ConditionalCheckFailedException, DynamoDBClient } from '@aws-sdk/client-dynamodb'
+import { GetObjectCommand, ListObjectsV2Command, S3Client } from '@aws-sdk/client-s3'
 import {
   DynamoDBDocumentClient,
   GetCommand,
@@ -11,6 +13,8 @@ import {
 } from '@aws-sdk/lib-dynamodb'
 import { ATLAS_MARKER, createDdbMarkerStore, createMemoryMarkerStore } from '../src/markers.js'
 import { depsFromEnv } from '../src/handler.js'
+import type { LivePublisherDeps } from '../src/live.js'
+import { eid, makeEnvelope } from './helpers.js'
 import { describeMarkerStore } from './markerContract.js'
 
 const ddbMock = mockClient(DynamoDBDocumentClient)
@@ -132,6 +136,25 @@ describe('DynamoDB marker store: what each function sends', () => {
     })
   })
 
+  it('markPending that notes a page from the archive sets the field in the same update', async () => {
+    ddbMock.on(UpdateCommand).resolves({})
+    await store.markPending(ATLAS_MARKER, '2026-07-02T16:00:30.000Z', { fromArchive: true })
+
+    expect(ddbMock.commandCalls(UpdateCommand)[0]!.args[0].input).toEqual({
+      TableName: 'ledger',
+      Key: { pk: 'ATLAS', sk: 'PUBLISH' },
+      UpdateExpression:
+        'SET pendingSince = if_not_exists(pendingSince, :at), gsi1pk = :pending, gsi1sk = :pk, fromArchive = :fromArchive ADD rev :one',
+      ExpressionAttributeValues: {
+        ':at': '2026-07-02T16:00:30.000Z',
+        ':pending': 'PUBLISH#PENDING',
+        ':pk': 'ATLAS',
+        ':one': 1,
+        ':fromArchive': true,
+      },
+    })
+  })
+
   it('putIfUnchanged puts the whole row, one rev on, if rev is still the one read', async () => {
     ddbMock.on(PutCommand).resolves({})
     await expect(
@@ -158,6 +181,44 @@ describe('DynamoDB marker store: what each function sends', () => {
       },
       ConditionExpression: 'rev = :readRev',
       ExpressionAttributeValues: { ':readRev': 4 },
+    })
+  })
+
+  it('putIfUnchanged of a page that is still behind puts the mark and its index keys in the same write', async () => {
+    ddbMock.on(PutCommand).resolves({})
+    const state = { lastPublishedAt: '2026-07-02T16:01:00.000Z' }
+    await store.putIfUnchanged(TRIP, state, 4, {
+      pendingSince: '2026-07-02T16:00:30.000Z',
+      retryAt: '2026-07-02T16:06:00.000Z',
+      // other fields of a marker as read; the row must not keep them
+      ...{ rev: 99, headEventId: 'e8' },
+    })
+    await store.putIfUnchanged(ATLAS_MARKER, state, 4, { pendingSince: '2026-07-02T16:00:30.000Z' })
+
+    const [trip, atlas] = ddbMock.commandCalls(PutCommand).map((call) => call.args[0].input)
+    expect(trip).toEqual({
+      TableName: 'ledger',
+      Item: {
+        pk: 'TRIP#t1',
+        sk: 'PUBLISH',
+        lastPublishedAt: '2026-07-02T16:01:00.000Z',
+        pendingSince: '2026-07-02T16:00:30.000Z',
+        retryAt: '2026-07-02T16:06:00.000Z',
+        gsi1pk: 'PUBLISH#PENDING',
+        gsi1sk: 'TRIP#t1',
+        rev: 5,
+      },
+      ConditionExpression: 'rev = :readRev',
+      ExpressionAttributeValues: { ':readRev': 4 },
+    })
+    expect(atlas!.Item).toStrictEqual({
+      pk: 'ATLAS',
+      sk: 'PUBLISH',
+      lastPublishedAt: '2026-07-02T16:01:00.000Z',
+      pendingSince: '2026-07-02T16:00:30.000Z',
+      gsi1pk: 'PUBLISH#PENDING',
+      gsi1sk: 'ATLAS',
+      rev: 5,
     })
   })
 
@@ -298,8 +359,65 @@ describe('live-publisher λ wiring (PRD §9.3)', () => {
     })
     expect(deps.debounceSec).toBe(300)
     expect(deps.publish.source).toBeDefined()
+    expect(deps.afterOutage).toBeDefined()
     expect(deps.publish.withheldReason).toBeDefined()
     expect(deps.tripStarted).toBeDefined()
     expect(deps.markers).toBeDefined()
+  })
+
+  describe('with one note of a trip in the archive', () => {
+    const s3Mock = mockClient(S3Client)
+    const note = makeEnvelope({ eventId: eid(1), tripId: 't1', text: 'from the archive' })
+    beforeEach(() => {
+      s3Mock.reset()
+      s3Mock
+        .on(ListObjectsV2Command)
+        .resolves({ Contents: [{ Key: `events/2026/07/02/${note.eventId}/event.json` }] })
+      s3Mock.on(GetObjectCommand).resolves({
+        Body: { transformToString: async () => JSON.stringify(note) } as never,
+      })
+    })
+    afterAll(() => s3Mock.restore())
+
+    /** Loads the strays and the trip through the wired sources. */
+    const load = ({ strays, publish: { source } }: LivePublisherDeps, sources = { strays, source }) =>
+      Promise.all([sources.strays.loadStrays(), sources.source.load('t1')])
+
+    it('waits five seconds for a graph that does not answer, then reads the archive as the fallback', async () => {
+      const sockets: Socket[] = []
+      const silent = createServer((socket) => void sockets.push(socket.on('error', () => {})))
+      await new Promise<void>((resolve) => silent.listen(0, '127.0.0.1', resolve))
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      try {
+        const deps = depsFromEnv({
+          ...base,
+          WOS_ARCHIVE_BUCKET: 'archive',
+          WOS_GRAPH_URI: `bolt://127.0.0.1:${(silent.address() as AddressInfo).port}`,
+        })
+        const loaded = vi.fn()
+        void Promise.all([load(deps), load(deps, deps.afterOutage)]).then(loaded, loaded)
+        await vi.advanceTimersByTimeAsync(4_900)
+        expect(loaded).not.toHaveBeenCalled()
+        await vi.advanceTimersByTimeAsync(200)
+        const fallback = [
+          { strays: [], fromFallback: true },
+          { events: [{ text: 'from the archive' }], fromFallback: true },
+        ]
+        expect(loaded.mock.lastCall?.[0]).toMatchObject([fallback, fallback])
+      } finally {
+        vi.useRealTimers()
+        for (const socket of sockets) socket.destroy()
+        silent.close()
+      }
+    })
+
+    it('reads the archive as the only source when no graph is configured', async () => {
+      const deps = depsFromEnv({ ...base, WOS_ARCHIVE_BUCKET: 'archive' })
+      const [strays, trip] = await load(deps)
+      expect(strays).toEqual({ strays: [] })
+      expect(trip).toMatchObject({ events: [{ text: 'from the archive' }] })
+      expect(trip).not.toHaveProperty('fromFallback')
+      expect(deps).not.toHaveProperty('afterOutage')
+    })
   })
 })

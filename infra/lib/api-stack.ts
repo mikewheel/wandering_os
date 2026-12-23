@@ -158,10 +158,12 @@ export class ApiStack extends Stack {
       logGroup: lambdaLogGroup(this, 'ConsumeLogs'),
       environment: {
         WOS_INBOX_TABLE: props.core.inboxTable.tableName,
+        WOS_LEDGER_TABLE: props.core.ledgerTable.tableName,
         WOS_TOKENS_PARAM: props.core.tokensParam.parameterName,
       },
     })
     props.core.inboxTable.grantReadData(consumeFn)
+    props.core.ledgerTable.grantReadData(consumeFn) // what was deleted since a reply
     props.core.tokensParam.grantRead(consumeFn)
 
     const zonesFn = new NodejsFunction(this, 'ZonesFn', {
@@ -184,7 +186,7 @@ export class ApiStack extends Stack {
     // trip list and single-trip read (ledger STATE rows), publish trigger
     // (async invoke of the final-pass publisher) + takedown (hidden overlay,
     // trips/<id>/* sweep, one wildcard invalidation), and the read of one
-    // event's current text for the website's editor.
+    // event's current text, time and place for the website's editor and the app.
     const tripsFn = new NodejsFunction(this, 'TripsFn', {
       entry: join(servicesDir, 'api', 'src', 'trips.ts'),
       handler: 'handler',
@@ -238,8 +240,9 @@ export class ApiStack extends Stack {
         resources: [props.web.distribution.distributionArn],
       }),
     )
-    // GET /v1/events/{eventId} reads an archived envelope's text. The bucket
-    // is S3-managed encrypted, so no key grant goes with it.
+    // GET /v1/events/{eventId} reads an archived envelope's text and
+    // coordinates. The bucket is S3-managed encrypted, so no key grant goes
+    // with it.
     tripsFn.addToRolePolicy(
       new iam.PolicyStatement({
         actions: ['s3:GetObject'],

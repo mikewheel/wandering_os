@@ -43,6 +43,7 @@ export {
 } from './media.js'
 export { MAX_ROUTE_POINTS, decimate, round6 } from './route.js'
 export {
+  GRAPH_WAIT_MS,
   TripNotFoundError,
   buildSnapshotFromEnvelopes,
   createArchiveStraySource,
@@ -57,6 +58,7 @@ export {
   stayOf,
   strayEventsFromEnvelopes,
   type ArchiveReader,
+  type LoadedStrays,
   type SnapshotEvent,
   type SnapshotStay,
   type StrayEvent,
@@ -66,6 +68,7 @@ export {
   type TripSnapshot,
   type TripSource,
 } from './source.js'
+export { createComparingStraySource, createComparingTripSource } from './compare.js'
 export {
   assetKeyFor,
   assetKeysFor,

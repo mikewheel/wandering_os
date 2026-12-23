@@ -1,4 +1,4 @@
-import { envelopeSchema } from '@wos/shared'
+import { envelopeSchema, type WithheldReason } from '@wos/shared'
 import { describe, expect, it, vi } from 'vitest'
 import { sentEvent } from '../test-produce'
 import {
@@ -8,6 +8,8 @@ import {
   buildInsertEnvelope,
   buildTripDeleteEnvelope,
   midpointIso,
+  failureOf,
+  goesBetween,
   OwnerRequestError,
   postEvent,
   postInsert,
@@ -17,6 +19,7 @@ import {
   requestTrip,
   requestTrips,
   requestUnpublish,
+  saysTripDeleted,
   tripHasEnded,
   type InsertEnvelope,
   type OwnerEnvelope,
@@ -68,6 +71,27 @@ describe('midpointIso', () => {
 
   it('rejects garbage timestamps', () => {
     expect(() => midpointIso('nope', '2026-07-02T13:40:00.000Z')).toThrow(/unparseable/)
+  })
+})
+
+describe('goesBetween', () => {
+  const at = (time: string) => ({ t: `2026-07-02T${time}Z` })
+  const note = '2026-07-02T12:22:00.000Z'
+
+  it('finds a note in the gap that has its time, wider or narrower than the one it was written for', () => {
+    expect(goesBetween(note, at('11:04:00.000'), at('13:40:00.000'))).toBe(true)
+    expect(goesBetween(note, at('08:00:00.000'), at('13:40:00.000'))).toBe(true)
+    expect(goesBetween(note, at('12:21:59.999'), at('12:22:00.001'))).toBe(true)
+  })
+
+  it('leaves it out of the gaps before and after', () => {
+    expect(goesBetween(note, at('08:00:00.000'), at('11:04:00.000'))).toBe(false)
+    expect(goesBetween(note, at('13:40:00.000'), at('14:00:00.000'))).toBe(false)
+  })
+
+  it('counts a neighbor at the same time, as between two events of one moment', () => {
+    expect(goesBetween(note, at('12:22:00.000'), at('12:22:00.000'))).toBe(true)
+    expect(goesBetween(note, at('11:04:00.000'), at('12:22:00.000'))).toBe(true)
   })
 })
 
@@ -141,7 +165,7 @@ describe('postInsert', () => {
     })
     await expect(
       postInsert({ apiBase: 'https://api.example.com', token: 't', envelope, fetchImpl }),
-    ).rejects.toThrow(/Couldn't reach the API/)
+    ).rejects.toThrow(/^Insert: couldn't reach the API/)
   })
 })
 
@@ -470,13 +494,13 @@ describe('postEvent', () => {
     },
   )
 
-  it('says a retry is safe when the API cannot be reached, since the request may have got through', async () => {
+  it('names the action and says a retry is safe when the API cannot be reached, since the request may have got through', async () => {
     const fetchImpl = vi.fn<typeof fetch>(async () => {
       throw new TypeError('fetch failed')
     })
     const failure = await messageOf(postEvent({ apiBase, token: TOKEN, envelope: removal, fetchImpl }))
     expect(failure).toBe(
-      "Couldn't reach the API at https://api.example.com — if the request got through, trying again is safe.",
+      "Delete: couldn't reach the API at https://api.example.com — if the request got through, trying again is safe.",
     )
     expect(failure).not.toContain(TOKEN)
   })
@@ -501,7 +525,7 @@ describe('postEvent', () => {
       expect(outcome).toBe('pending')
       await vi.advanceTimersByTimeAsync(1)
       expect((outcome as Error).message).toBe(
-        'No answer from the API at https://api.example.com in 35 s — the request may still have gone through, and trying again is safe.',
+        'Edit: no answer from the API at https://api.example.com in 35 s — the request may still have gone through, and trying again is safe.',
       )
       await run
       expect(vi.getTimerCount()).toBe(0)
@@ -582,7 +606,8 @@ describe('trip admin: requestPublish / requestUnpublish (owner-only trips surfac
     const fetchImpl = vi.fn(async () => {
       throw new TypeError('fetch failed')
     })
-    await expect(requestUnpublish({ ...opts, fetchImpl })).rejects.toThrow(/Couldn't reach the API/)
+    await expect(requestPublish({ ...opts, fetchImpl })).rejects.toThrow(/^Publish: couldn't reach the API/)
+    await expect(requestUnpublish({ ...opts, fetchImpl })).rejects.toThrow(/^Unpublish: couldn't reach the API/)
   })
 
   it('gives up after 35 s without an answer, and says the request may have gone through', async () => {
@@ -607,7 +632,7 @@ describe('trip admin: requestPublish / requestUnpublish (owner-only trips surfac
       await vi.advanceTimersByTimeAsync(1)
       expect(outcome).toBeInstanceOf(Error)
       expect((outcome as Error).message).toBe(
-        'No answer from the API at https://api.example.com/ in 35 s — the request may still have gone through, and trying again is safe.',
+        'Unpublish: no answer from the API at https://api.example.com/ in 35 s — the request may still have gone through, and trying again is safe.',
       )
       await run
     } finally {
@@ -624,6 +649,43 @@ describe('trip admin: requestPublish / requestUnpublish (owner-only trips surfac
     } finally {
       vi.useRealTimers()
     }
+  })
+})
+
+describe('a page that is left while an owner request runs', () => {
+  const opts = { apiBase: 'https://api.example.com', token: TOKEN }
+  /** Whether the browser is told to go on with the request that `send` makes. */
+  const outlivesThePage = async (send: (fetchImpl: typeof fetch) => Promise<unknown>): Promise<boolean> => {
+    const fetchImpl = vi.fn<typeof fetch>(async () => new Response('{}', { status: 202 }))
+    // The empty body is no answer to a read; the request is what counts here.
+    await send(fetchImpl).catch(() => {})
+    expect(fetchImpl).toHaveBeenCalledTimes(1)
+    return fetchImpl.mock.calls[0]![1]?.keepalive === true
+  }
+  const edit = (text: string) =>
+    buildEditEnvelope({ tripId: TRIP_ID, targetEventId: PHOTO_ID, text, now: NOW, newId: () => EDIT_ID })
+
+  it('ends no change with the page', async () => {
+    const trip = { ...opts, tripId: TRIP_ID }
+    const envelope = edit('Corrected caption')
+    expect(await outlivesThePage((fetchImpl) => postEvent({ ...opts, envelope, fetchImpl }))).toBe(true)
+    expect(await outlivesThePage((fetchImpl) => requestPublish({ ...trip, fetchImpl }))).toBe(true)
+    expect(await outlivesThePage((fetchImpl) => requestUnpublish({ ...trip, fetchImpl }))).toBe(true)
+  })
+
+  it('lets what the page only reads go with it', async () => {
+    expect(await outlivesThePage((fetchImpl) => requestTrip({ ...opts, tripId: TRIP_ID, fetchImpl }))).toBe(false)
+    expect(await outlivesThePage((fetchImpl) => requestTrips({ ...opts, fetchImpl }))).toBe(false)
+    expect(await outlivesThePage((fetchImpl) => requestEvent({ ...opts, eventId: PHOTO_ID, fetchImpl }))).toBe(false)
+  })
+
+  // The browser refuses to send more than 64 KiB that way, and it counts bytes.
+  it.each([
+    { name: 'a long note', text: 'a'.repeat(30_000), outlives: true },
+    { name: 'a text near the limit', text: 'a'.repeat(40_000), outlives: false },
+    { name: 'a text of 60,000 bytes in 20,000 characters', text: '海'.repeat(20_000), outlives: false },
+  ])('asks for it only within what the browser sends: $name', async ({ text, outlives }) => {
+    expect(await outlivesThePage((fetchImpl) => postEvent({ ...opts, envelope: edit(text), fetchImpl }))).toBe(outlives)
   })
 })
 
@@ -685,9 +747,14 @@ describe('requestTrips (the owner trip list)', () => {
     expect(await requestTrips({ ...opts, fetchImpl })).toEqual([HIDDEN])
   })
 
-  it('reads an unknown status as archived, an unknown reason as not withheld, and a missing name as the id', async () => {
+  it('leaves out a trip that the answer does not say friends see or not', async () => {
+    const fetchImpl = answer({ trips: [{ ...HELD, withheld: 'embargoed' }, HIDDEN, { ...PUBLIC, withheld: undefined }] })
+    expect(await requestTrips({ ...opts, fetchImpl })).toEqual([HIDDEN])
+  })
+
+  it('reads an unknown status as archived, and a missing name as the id', async () => {
     const fetchImpl = answer({
-      trips: [{ tripId: 't-1', startedAt: HIDDEN.startedAt, status: 'paused', withheld: 'deleted' }],
+      trips: [{ tripId: 't-1', startedAt: HIDDEN.startedAt, status: 'paused', withheld: null }],
     })
     expect(await requestTrips({ ...opts, fetchImpl })).toEqual([
       {
@@ -749,7 +816,7 @@ describe('requestTrips (the owner trip list)', () => {
     await expect(requestTrips({ ...opts, apiBase: '', fetchImpl })).rejects.toThrow(/No API endpoint/)
     expect(fetchImpl).not.toHaveBeenCalled()
     const offline = await requestTrips({ ...opts, fetchImpl }).catch((err: unknown) => err)
-    expect((offline as Error).message).toMatch(/Couldn't reach the API/)
+    expect((offline as Error).message).toMatch(/^Trip list: couldn't reach the API/)
     expect(offline).not.toBeInstanceOf(OwnerRequestError)
   })
 })
@@ -817,6 +884,13 @@ describe('requestEvent (one event\'s current text)', () => {
       `Loading the text failed: no event ${STRAY_ID}`,
     )
   })
+
+  it('names what it was loading when the API cannot be reached', async () => {
+    const fetchImpl = vi.fn(async () => {
+      throw new TypeError('fetch failed')
+    })
+    expect(await messageOf(requestEvent({ ...opts, fetchImpl }))).toMatch(/^Loading the text: couldn't reach the API/)
+  })
 })
 
 describe('requestTrip (one trip of the owner list)', () => {
@@ -842,6 +916,21 @@ describe('requestTrip (one trip of the owner list)', () => {
     expect(init.cache).toBe('no-store')
     expect((init.headers as Record<string, string>).Authorization).toBe('Bearer tok-1')
   })
+
+  // The key of a reason that the API gains is missing here, which fails the type check.
+  const REASONS: Record<Exclude<WithheldReason, 'deleted'>, true> = { hidden: true, held: true }
+  it.each([null, ...Object.keys(REASONS)])('reads why friends do not see the trip: %s', async (withheld) => {
+    expect((await requestTrip({ ...opts, fetchImpl: answer({ ...HELD, withheld }) })).withheld).toBe(withheld)
+  })
+
+  it.each([['another reason', 'embargoed'], ['a deleted trip', 'deleted'], ['no reason', undefined], ['no text', false]])(
+    'fails when the answer does not say whether friends see the trip: %s',
+    async (_case, withheld) => {
+      await expect(requestTrip({ ...opts, fetchImpl: answer({ ...HELD, withheld }) })).rejects.toThrow(
+        'Reading the trip failed: the API sent no trip',
+      )
+    },
+  )
 
   it('fails on an answer that is not a trip, and carries the status of a refusal', async () => {
     await expect(requestTrip({ ...opts, fetchImpl: answer({ name: 'no id' }) })).rejects.toThrow(
@@ -891,6 +980,16 @@ describe('what the site knows of a trip in the owner list', () => {
   })
 })
 
+describe('failureOf', () => {
+  it.each([
+    ['Delete failed: HTTP 502', 'Delete of the trip failed: HTTP 502'],
+    ["Delete: couldn't reach the API at X", "Delete of the trip: couldn't reach the API at X"],
+    ['No API endpoint configured', 'Delete of the trip: No API endpoint configured'],
+  ])('says what the action was about: %s', (message, named) => {
+    expect(failureOf(message, 'Delete', 'the trip')).toBe(named)
+  })
+})
+
 describe('OwnerRequestError', () => {
   it('is the Error a refused trip admin request rejects with, with its status', async () => {
     const fetchImpl = vi.fn(
@@ -906,5 +1005,15 @@ describe('OwnerRequestError', () => {
     expect(gone).toBeInstanceOf(Error)
     expect((gone as OwnerRequestError).status).toBe(410)
     expect((gone as Error).message).toBe('Publish failed: this trip was deleted')
+  })
+})
+
+describe('saysTripDeleted', () => {
+  it.each([
+    ['a 410', new OwnerRequestError('Publish failed: this trip was deleted', 410), true],
+    ['another refusal', new OwnerRequestError('Publish failed: forbidden', 403), false],
+    ['no answer', new Error("Publish: couldn't reach the API at X"), false],
+  ])('reads %s', (_case, err, deleted) => {
+    expect(saysTripDeleted(err)).toBe(deleted)
   })
 })

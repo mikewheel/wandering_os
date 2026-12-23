@@ -9,14 +9,16 @@ const edit = (eventId: string, acceptedAt: number): OwnerChange => ({
   kind: 'text',
   eventId,
   text: 'Corrected caption',
+  from: 'Badge pickup',
   acceptedAt,
 })
 
-/** Renders the hook with a list of changes that a test can replace. */
-function schedule(initial: OwnerChange[]) {
+/** Renders the hook with a list of changes and the time of a Re-publish that a test can replace. */
+function schedule(initial: OwnerChange[], publishedAt: number | null = null) {
   const refetch = vi.fn<(scheduledAt: number) => void>()
-  const hook = renderHook(({ changes }) => useRefetchSchedule(changes, refetch), {
-    initialProps: { changes: initial },
+  const initialProps: { changes: OwnerChange[]; publishedAt?: number | null } = { changes: initial, publishedAt }
+  const hook = renderHook(({ changes, publishedAt }) => useRefetchSchedule(changes, publishedAt ?? null, refetch), {
+    initialProps,
   })
   return { refetch, ...hook }
 }
@@ -86,11 +88,28 @@ describe('useRefetchSchedule', () => {
     expect(refetch.mock.calls.slice(calls).map(([at]) => at)).toEqual([START + 30_000 + (REFETCH_DELAYS_MS[0] ?? 0)])
   })
 
+  it('fetches after a Re-publish with no change waiting', () => {
+    const { refetch } = schedule([], START)
+    vi.advanceTimersByTime(10 * 60_000)
+    expect(refetch.mock.calls.map(([at]) => at)).toEqual(REFETCH_DELAYS_MS.map((delay) => START + delay))
+  })
+
+  it('goes on after a Re-publish once a newer change is settled', () => {
+    const { refetch, rerender } = schedule([edit('photo', START + 1_000)], START)
+    vi.advanceTimersByTime(1_000 + (REFETCH_DELAYS_MS[0] ?? 0))
+    expect(refetch.mock.calls.map(([at]) => at)).toEqual([START + 1_000 + (REFETCH_DELAYS_MS[0] ?? 0)])
+    rerender({ changes: [], publishedAt: START })
+    vi.advanceTimersByTime(10 * 60_000)
+    expect(refetch.mock.calls.slice(1).map(([at]) => at)).toEqual(
+      REFETCH_DELAYS_MS.slice(1).map((delay) => START + delay),
+    )
+  })
+
   it('uses the newest refetch callback without starting over', () => {
     const first = vi.fn<(scheduledAt: number) => void>()
     const second = vi.fn<(scheduledAt: number) => void>()
     const changes = [edit('photo', START)]
-    const { rerender } = renderHook(({ refetch }) => useRefetchSchedule(changes, refetch), {
+    const { rerender } = renderHook(({ refetch }) => useRefetchSchedule(changes, null, refetch), {
       initialProps: { refetch: first },
     })
     vi.advanceTimersByTime(1_000)

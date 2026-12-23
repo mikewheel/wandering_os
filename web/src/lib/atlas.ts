@@ -36,6 +36,8 @@ export interface AtlasStrayEntry {
   text: string | null
   asset: string | null
   thumb: string | null
+  /** the stray a bot reply answers; null in atlases published before the key existed */
+  replyTo: string | null
   /** a voice note's or video's playable file; `src` is relative to the atlas directory */
   media: Media | null
 }
@@ -87,7 +89,7 @@ function parseTrip(row: unknown): AtlasTripEntry | null {
 }
 
 function parseStray(row: unknown): AtlasStrayEntry | null {
-  const { eventId, type, t, coords, text, asset, thumb, media } = (row ?? {}) as Record<string, unknown>
+  const { eventId, type, t, coords, text, asset, thumb, replyTo, media } = (row ?? {}) as Record<string, unknown>
   const id = str(eventId)
   const at = str(t)
   if (!id || !at || !isEvType(type)) return null
@@ -99,6 +101,7 @@ function parseStray(row: unknown): AtlasStrayEntry | null {
     text: str(text),
     asset: str(asset),
     thumb: str(thumb),
+    replyTo: str(replyTo),
     media: readMedia(media),
   }
 }

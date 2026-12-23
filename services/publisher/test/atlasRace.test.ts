@@ -32,6 +32,7 @@ const strayRow = (n: number): StrayEvent => ({
   id: `e-stray-${n}`,
   type: 'note',
   t: at(n * 60),
+  seq: null,
   text: `stray ${n}`,
   lat: null,
   lon: null,
@@ -39,7 +40,7 @@ const strayRow = (n: number): StrayEvent => ({
 })
 
 const strayPorts = (writer: WebWriter): AtlasStrayPorts => ({
-  strays: { loadStrays: async () => [strayRow(1)] },
+  strays: { loadStrays: async () => ({ strays: [strayRow(1)] }) },
   loadZones: async () => [],
   assets: { publishPhoto: async () => null },
   writer,
@@ -54,14 +55,15 @@ const snapshot = (): TripSnapshot => ({
   status: 'live',
   tzOffsetMin: -420,
   track: [
-    { lat: 37.7833, lon: -122.4021, t: Date.parse(at(5)) },
-    { lat: 37.785, lon: -122.4, t: Date.parse(at(60)) },
+    { id: 'f1', type: 'location', lat: 37.7833, lon: -122.4021, t: Date.parse(at(5)), seq: null },
+    { id: 'f2', type: 'location', lat: 37.785, lon: -122.4, t: Date.parse(at(60)), seq: null },
   ],
   trackMeters: 264,
   stays: [],
   events: [
-    { id: 'e1', type: 'note', t: at(10), text: 'hello', lat: null, lon: null, s3Key: null, replyTo: null },
+    { id: 'e1', type: 'note', t: at(10), seq: null, text: 'hello', lat: null, lon: null, s3Key: null, replyTo: null },
   ],
+  others: [],
   totalEvents: 3,
 })
 
@@ -162,7 +164,7 @@ describe('a rebuild of the atlas with another writer at work', () => {
         }),
       },
       withheldReason: async (tripId: string) => (hidden.has(tripId) ? ('hidden' as const) : null),
-      strays: { loadStrays: async () => [] },
+      strays: { loadStrays: async () => ({ strays: [] }) },
       trips: { listTripIds: async () => [FIRST, SECOND] },
     } satisfies AtlasRebuildPorts & PublishPorts
     /** The rebuild, with `rival` at work once it has loaded FIRST and turns to SECOND. */

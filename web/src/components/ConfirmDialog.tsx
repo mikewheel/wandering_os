@@ -1,4 +1,5 @@
-import { useEffect, useId, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react'
+import { useDialogRequest, type DialogHost } from '../hooks/useDialogRequest'
 import { Dialog } from './Dialog'
 
 /**
@@ -16,7 +17,7 @@ export const CONFIRM_DELAY_MS = 500
  */
 const DELAY_STEP_MS = 50
 
-export interface ConfirmDialogProps {
+export interface ConfirmDialogProps extends DialogHost {
   title: string
   /**
    * The item the question is about, on a line of its own, where the title
@@ -33,14 +34,16 @@ export interface ConfirmDialogProps {
    * rejects the dialog stays open and shows the error's message.
    */
   onConfirm: () => Promise<void>
-  /** Cancel or Escape was pressed, or `onConfirm` resolved. The caller unmounts the dialog. */
-  onClose: () => void
 }
 
 /**
  * Asks before an action that is hard to take back. Cancel has focus on open,
  * so a stray Enter or Space does not confirm, and the confirm button takes
- * only a press that starts `CONFIRM_DELAY_MS` later.
+ * only a press that starts `CONFIRM_DELAY_MS` later. A key held down is one
+ * press, which starts when the key goes down.
+ *
+ * While `onConfirm` is pending, Close stands in the place of Cancel. It and
+ * Escape take the dialog off the screen and leave `onConfirm` to go on.
  */
 export function ConfirmDialog({
   title,
@@ -49,7 +52,7 @@ export function ConfirmDialog({
   confirmLabel,
   busyLabel,
   onConfirm,
-  onClose,
+  ...host
 }: ConfirmDialogProps) {
   const subjectId = useId()
   const bodyId = useId()
@@ -57,24 +60,16 @@ export function ConfirmDialog({
   const [armed, setArmed] = useState(false)
   // Presses that started too early.
   const [early, setEarly] = useState(0)
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  // Refs, because a second press or an unmount can come before the next render.
-  const inFlightRef = useRef(false)
-  const mountedRef = useRef(true)
+  const { busy, error, send, close } = useDialogRequest(host)
+  const { hidden } = host
   // Whether the button took presses when the current one started. Null for one
   // that starts with no pointer or key, as a screen reader's does.
   const startedArmedRef = useRef<boolean | null>(null)
 
-  useEffect(() => {
-    mountedRef.current = true
-    return () => {
-      mountedRef.current = false
-    }
-  }, [])
-
+  // Runs again when the dialog comes back on the screen.
   useEffect(() => {
     setArmed(false)
+    if (hidden) return
     let steps = CONFIRM_DELAY_MS / DELAY_STEP_MS
     let id: ReturnType<typeof setTimeout>
     const wait = () => {
@@ -86,33 +81,20 @@ export function ConfirmDialog({
     }
     wait()
     return () => clearTimeout(id)
-  }, [early])
+  }, [early, hidden])
 
   const startPress = () => {
     startedArmedRef.current = armed
   }
+  const startKeyPress = (e: KeyboardEvent) => {
+    if (!e.repeat) startPress()
+  }
 
-  const runConfirm = async () => {
+  const confirm = () => {
     const counts = startedArmedRef.current ?? armed
     startedArmedRef.current = null
-    if (!counts) {
-      setEarly((n) => n + 1)
-      return
-    }
-    if (inFlightRef.current) return
-    inFlightRef.current = true
-    setBusy(true)
-    setError(null)
-    try {
-      await onConfirm()
-    } catch (err) {
-      if (!mountedRef.current) return
-      inFlightRef.current = false
-      setError(err instanceof Error ? err.message : String(err))
-      setBusy(false)
-      return
-    }
-    if (mountedRef.current) onClose()
+    if (counts) void send(onConfirm)
+    else setEarly((n) => n + 1)
   }
 
   return (
@@ -121,8 +103,9 @@ export function ConfirmDialog({
       title={title}
       describedBy={subject === undefined ? bodyId : `${subjectId} ${bodyId}`}
       busy={busy}
+      hidden={hidden}
       initialFocus={cancelRef}
-      onClose={onClose}
+      onClose={close}
     >
       {subject !== undefined && (
         <p id={subjectId} className="dialog-subject">
@@ -137,22 +120,27 @@ export function ConfirmDialog({
           {error}
         </p>
       )}
-      <div className="composer-row">
+      <div className="composer-row" onKeyDown={ignoreRepeat}>
         {/* aria-disabled, as `disabled` would take the button out of the Tab order. */}
         <button
           type="button"
           disabled={busy}
           aria-disabled={!armed || undefined}
           onPointerDown={startPress}
-          onKeyDown={startPress}
-          onClick={runConfirm}
+          onKeyDown={startKeyPress}
+          onClick={confirm}
         >
           {busy ? busyLabel : confirmLabel}
         </button>
-        <button type="button" ref={cancelRef} disabled={busy} onClick={onClose}>
-          Cancel
+        <button type="button" ref={cancelRef} onClick={close}>
+          {busy ? 'Close' : 'Cancel'}
         </button>
       </div>
     </Dialog>
   )
+}
+
+/** A held key repeats, and the browser would click the focused button at each repeat of Enter. */
+export function ignoreRepeat(e: KeyboardEvent): void {
+  if (e.repeat && (e.key === 'Enter' || e.key === ' ')) e.preventDefault()
 }
