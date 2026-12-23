@@ -776,6 +776,8 @@ button:disabled {
   /* The form's grid stretches the field over its column. Safari on an iPhone
      would add the padding and the border to a width of 100%. */
   width: auto;
+  /* The date and time that Chromium draws need more than the column of the narrowest phone. */
+  min-width: 0;
   /* The browser's own date picker and its icon, drawn for a dark page. */
   color-scheme: dark;
 }

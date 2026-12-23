@@ -412,6 +412,7 @@ test.describe('time and place', () => {
         }),
       )
       expect(time, `${width} px`).toEqual(caption)
+      expect(await dialog.evaluate((panel) => panel.scrollWidth - panel.clientWidth), `${width} px, scrolls sideways by`).toBe(0)
     }
   })
 
