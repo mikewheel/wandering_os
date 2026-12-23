@@ -74,30 +74,9 @@ export interface TripAdminActionsProps {
    * the page removes the actions, so a page that redraws itself waits for it.
    */
   onAsking?: (asking: boolean) => void
-  /**
-   * Keeps what was sent for the trip, for actions that a closing panel
-   * unmounts. Left out, the actions keep it while they are mounted.
-   */
-  record?: TripActionRecord
   /** Id of the element that names the trip, for a page that lists several. */
   describedBy?: string
 }
-
-/** What the actions have sent for a trip, kept by a parent that outlives `TripAdminActions`. */
-export interface TripActionRecord {
-  /**
-   * The `trip_delete`, built on the first confirmed delete and sent again by
-   * each retry, so the API reads a retry as a duplicate. It counts only for
-   * the trip it names.
-   */
-  deleteEnvelope: TripDeleteEnvelope | null
-  /** The API accepted the envelope. */
-  deleteAccepted: boolean
-  /** The trip an Unpublish was sent for, until the API accepts a Re-publish. */
-  unpublished: string | null
-}
-
-const newActionRecord = (): TripActionRecord => ({ deleteEnvelope: null, deleteAccepted: false, unpublished: null })
 
 const DELETE_TRIP_NOTE =
   'Its page, its homepage entry and its answers in MCP go. The private archive keeps its events. ' +
@@ -122,8 +101,9 @@ const DELETED_NOTE = "Deleted. The trip's page and its homepage entry go within 
  *   confirmation. The envelope is built once, so a retry reaches the API as
  *   a duplicate. Once the API accepts it, the row says so and links to the
  *   homepage in place of its buttons.
- * - A parent that unmounts the actions keeps the envelope, whether the API
- *   accepted it, and the Unpublish in `record`.
+ *
+ * The actions remember what they sent for as long as they are mounted, and
+ * a parent gives each trip a `key` of its own.
  *
  * The confirmations are in-page `ConfirmDialog`s. The Blog tab's web view
  * answers the browser's own confirm, alert and prompt boxes without showing
@@ -143,23 +123,22 @@ export function TripAdminActions({
   onPublish,
   onDeleted,
   onAsking,
-  record: keptRecord,
   describedBy,
 }: TripAdminActionsProps) {
-  const ownRecordRef = useRef(newActionRecord())
-  const record = keptRecord ?? ownRecordRef.current
   const [publishing, setPublishing] = useState(false)
   const [confirming, setConfirming] = useState<'publish' | 'unpublish' | 'delete' | null>(null)
-  const [deleted, setDeleted] = useState(() => record.deleteAccepted && record.deleteEnvelope?.tripId === tripId)
-  // An Unpublish was sent, and the trip may be hidden.
-  const [unpublished, setUnpublished] = useState(() => record.unpublished === tripId)
+  // The API accepted a delete.
+  const [deleted, setDeleted] = useState(false)
+  // An Unpublish was sent, and the trip may be hidden, until the API accepts a Re-publish.
+  const [unpublished, setUnpublished] = useState(false)
   const [note, setNote] = useState<string | null>(null)
+  // The `trip_delete`, built on the first confirmed delete and sent again by
+  // each retry, so the API reads a retry as a duplicate.
+  const deleteEnvelopeRef = useRef<TripDeleteEnvelope | null>(null)
   const publishRef = useRef<HTMLButtonElement>(null)
   const homeRef = useRef<HTMLAnchorElement>(null)
   // Re-publish had focus when its request started.
   const hadFocusRef = useRef(false)
-  // The API accepted a delete sent from these actions, rather than before they mounted.
-  const deletedHereRef = useRef(false)
 
   // Transient status: linger long enough to read, then get out of the way.
   useEffect(() => {
@@ -178,18 +157,13 @@ export function TripAdminActions({
     if (active === null || active === document.body) publishRef.current?.focus()
   }, [publishing])
 
-  const noteUnpublished = (sent: boolean) => {
-    record.unpublished = sent ? tripId : null
-    setUnpublished(sent)
-  }
-
   /** Sends the publish. The caller shows a rejection. */
   const sendPublish = async () => {
     setNote(null)
     const request = requestPublish({ apiBase, token, tripId })
     onPublish?.(request)
     await request
-    noteUnpublished(false)
+    setUnpublished(false)
     if (!onPublish) setNote('Publishing… the page refreshes shortly.')
   }
 
@@ -217,26 +191,21 @@ export function TripAdminActions({
 
   // The row's buttons leave with the delete; the link that replaces them takes focus.
   useEffect(() => {
-    if (deleted && deletedHereRef.current) homeRef.current?.focus()
+    if (deleted) homeRef.current?.focus()
   }, [deleted])
 
   // In the dialogs below, a rejection is the dialog's to show; it stays open for another try.
   const unpublish = async () => {
     setNote(null)
-    noteUnpublished(true)
+    setUnpublished(true)
     await requestUnpublish({ apiBase, token, tripId })
     setNote('Unpublished — hidden from the web and MCP. Re-publish brings it back.')
   }
 
   const deleteTrip = async () => {
     setNote(null)
-    if (record.deleteEnvelope?.tripId !== tripId) {
-      record.deleteEnvelope = buildTripDeleteEnvelope({ tripId, now: new Date() })
-      record.deleteAccepted = false
-    }
-    await postEvent({ apiBase, token, envelope: record.deleteEnvelope })
-    record.deleteAccepted = true
-    deletedHereRef.current = true
+    deleteEnvelopeRef.current ??= buildTripDeleteEnvelope({ tripId, now: new Date() })
+    await postEvent({ apiBase, token, envelope: deleteEnvelopeRef.current })
     setDeleted(true)
     onDeleted?.()
   }
@@ -364,15 +333,27 @@ export function OwnerGear({
   hint?: string
 }) {
   const [open, setOpen] = useState(false)
+  // The trip's actions stay mounted once the panel has opened, as they remember what they sent.
+  const [opened, setOpened] = useState(false)
   const [draft, setDraft] = useState('')
   const gearRef = useRef<HTMLButtonElement>(null)
-  // The panel unmounts the trip's admin actions when it closes; what they sent outlives it.
-  const recordRef = useRef(newActionRecord())
   // The control that had focus leaves with the panel; focus goes back to the gear.
   const close = () => {
     setOpen(false)
     gearRef.current?.focus()
   }
+  const tripActions = opened && token && tripId && apiBase !== undefined && (
+    <TripAdminActions
+      key={tripId}
+      tripId={tripId}
+      tripName={tripName}
+      ended={ended}
+      publishBody={publishBody({ withheld: 'hidden', status: ended ? 'archived' : 'live' })}
+      onDeleted={onTripDeleted}
+      apiBase={apiBase}
+      token={token}
+    />
+  )
 
   return (
     <div className="owner-gear">
@@ -383,68 +364,64 @@ export function OwnerGear({
         aria-label={token ? 'Owner mode (on)' : 'Owner mode'}
         aria-expanded={open}
         title="Owner mode"
-        onClick={() => setOpen((o) => !o)}
+        onClick={(e) => {
+          // Safari does not focus a clicked button, and a closed panel would keep the focus of its controls.
+          e.currentTarget.focus()
+          setOpen((o) => !o)
+          setOpened(true)
+        }}
       >
         ⚙{token && <span className="gear-dot" aria-hidden="true" />}
       </button>
-      {open && (
+      {(open || tripActions) && (
         <div
           className="owner-panel"
+          hidden={!open}
           onKeyDown={(e) => {
             // React also delivers the keys of a dialog opened from the panel
             // here; Escape in the dialog closes only the dialog.
             if (e.key === 'Escape' && e.currentTarget.contains(e.target as Node)) close()
           }}
         >
-          <form
-            className="owner-token-form"
-            onSubmit={(e: FormEvent) => {
-              e.preventDefault()
-              const t = draft.trim()
-              onToken(t === '' ? null : t)
-              setDraft('')
-              close()
-            }}
-          >
-            <label htmlFor="owner-token">Owner token</label>
-            <input
-              id="owner-token"
-              type="password"
-              value={draft}
-              autoComplete="off"
-              placeholder={token ? '•••••• (saved)' : 'paste token'}
-              onChange={(e) => setDraft(e.target.value)}
-            />
-            <div className="owner-panel-row">
-              <button type="submit">Save</button>
-              {token && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    onToken(null)
-                    close()
-                  }}
-                >
-                  Sign out
-                </button>
-              )}
-            </div>
-            <p className="owner-hint">{hint}</p>
-          </form>
-          {/* A sibling of the token form: a dialog opened from here sends the form no events. */}
-          {token && tripId && apiBase !== undefined && (
-            <TripAdminActions
-              key={tripId}
-              tripId={tripId}
-              tripName={tripName}
-              ended={ended}
-              publishBody={publishBody({ withheld: 'hidden', status: ended ? 'archived' : 'live' })}
-              onDeleted={onTripDeleted}
-              apiBase={apiBase}
-              token={token}
-              record={recordRef.current}
-            />
+          {open && (
+            <form
+              className="owner-token-form"
+              onSubmit={(e: FormEvent) => {
+                e.preventDefault()
+                const t = draft.trim()
+                onToken(t === '' ? null : t)
+                setDraft('')
+                close()
+              }}
+            >
+              <label htmlFor="owner-token">Owner token</label>
+              <input
+                id="owner-token"
+                type="password"
+                value={draft}
+                autoComplete="off"
+                placeholder={token ? '•••••• (saved)' : 'paste token'}
+                onChange={(e) => setDraft(e.target.value)}
+              />
+              <div className="owner-panel-row">
+                <button type="submit">Save</button>
+                {token && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onToken(null)
+                      close()
+                    }}
+                  >
+                    Sign out
+                  </button>
+                )}
+              </div>
+              <p className="owner-hint">{hint}</p>
+            </form>
           )}
+          {/* A sibling of the token form: a dialog opened from here sends the form no events. */}
+          {tripActions}
         </div>
       )}
     </div>

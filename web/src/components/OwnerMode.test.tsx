@@ -478,7 +478,7 @@ describe('TripAdminActions: Delete trip', () => {
     expect(deleteDialog()).toBeTruthy()
   })
 
-  describe('from the gear, whose panel unmounts the actions when it closes', () => {
+  describe('from the gear, once its panel has closed and opened again', () => {
     const gear = () => screen.getByRole('button', { name: /^Owner mode/ })
     const renderGear = (tripId = TRIP) => (
       <OwnerGear token="owner-secret" onToken={vi.fn()} tripId={tripId} tripName={NAME} ended apiBase={API} />

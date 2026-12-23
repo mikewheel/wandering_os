@@ -779,6 +779,10 @@ button:disabled {
   gap: 0.55rem;
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
 }
+/* A closed panel keeps the trip's actions, out of sight. */
+.owner-panel[hidden] {
+  display: none;
+}
 .owner-token-form {
   display: grid;
   gap: 0.55rem;
