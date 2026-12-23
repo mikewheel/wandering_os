@@ -1,17 +1,32 @@
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { OwnerTrip } from '../lib/owner'
 import type { OwnerChange } from '../lib/ownerChanges'
 import { waitToConfirm } from '../test-confirm'
 import { sentEvent } from '../test-produce'
 import type { Ev } from '../types'
-import { InsertComposer, OwnerGear, TripAdminActions, type TripAction } from './OwnerMode'
+import { InsertComposer, OwnerGear, TripAdminActions, type PublishCheck, type TripAction } from './OwnerMode'
 
 const API = 'https://api.example.com'
 const TRIP = 'sf-jul-2026'
 const UNPUBLISHED = 'Unpublished — hidden from the web and MCP. Re-publish brings it back.'
 
 type FetchArgs = [url: string, init: RequestInit]
+/** The requests that change something. */
 const fetchMock = vi.fn<(...args: FetchArgs) => Promise<Response>>()
+/** `GET /v1/trips/<id>`, which the gear asks about its trip. */
+const tripLookup = vi.fn<(...args: FetchArgs) => Promise<Response>>()
+/** A trip that friends see, and that has ended. */
+const PUBLIC: OwnerTrip = {
+  tripId: TRIP,
+  name: 'Lisbon',
+  startedAt: '2026-07-01T09:00:00.000Z',
+  endedAt: '2026-07-04T18:00:00.000Z',
+  status: 'archived',
+  withheld: null,
+  holdReleasedAt: null,
+}
+const lookedUp = (trip: Partial<OwnerTrip> = {}) => new Response(JSON.stringify({ ...PUBLIC, ...trip }), { status: 200 })
 /** The browser's own confirm box, which the Blog tab's web view answers with Cancel. */
 let nativeConfirm: ReturnType<typeof vi.spyOn>
 
@@ -19,7 +34,9 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   fetchMock.mockReset()
   fetchMock.mockImplementation(async () => new Response('{"status":"hidden"}', { status: 202 }))
-  vi.stubGlobal('fetch', fetchMock)
+  tripLookup.mockReset()
+  tripLookup.mockImplementation(async () => lookedUp())
+  vi.stubGlobal('fetch', (url: string, init: RequestInit) => (init.method === 'GET' ? tripLookup : fetchMock)(url, init))
   nativeConfirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
 })
 afterEach(() => {
@@ -28,11 +45,13 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
+const press = (button: HTMLElement) => act(async () => fireEvent.click(button))
+
 /** Renders the gear signed in on a trip page and opens its panel. */
-function openGear(token: string | null = 'owner-secret') {
+async function openGear(token: string | null = 'owner-secret') {
   const onToken = vi.fn()
   render(<OwnerGear token={token} onToken={onToken} tripId={TRIP} apiBase={API} />)
-  fireEvent.click(screen.getByRole('button', { name: /^Owner mode/ }))
+  await press(screen.getByRole('button', { name: /^Owner mode/ }))
   return { onToken }
 }
 
@@ -40,8 +59,8 @@ const unpublishButton = () => screen.getByRole('button', { name: 'Unpublish' })
 const dialog = () => screen.getByRole('alertdialog', { name: 'Unpublish this trip?' })
 
 describe('OwnerGear: Unpublish', () => {
-  it('asks in an in-page dialog and sends nothing until it is confirmed', () => {
-    openGear()
+  it('asks in an in-page dialog and sends nothing until it is confirmed', async () => {
+    await openGear()
     fireEvent.click(unpublishButton())
 
     expect(dialog().textContent).toContain(
@@ -53,8 +72,8 @@ describe('OwnerGear: Unpublish', () => {
     expect(nativeConfirm).not.toHaveBeenCalled()
   })
 
-  it('Cancel sends nothing and returns focus to the Unpublish button', () => {
-    openGear()
+  it('Cancel sends nothing and returns focus to the Unpublish button', async () => {
+    await openGear()
     fireEvent.click(unpublishButton())
     fireEvent.click(within(dialog()).getByRole('button', { name: 'Cancel' }))
 
@@ -67,7 +86,7 @@ describe('OwnerGear: Unpublish', () => {
   it('Confirm sends DELETE /v1/trips/<id> once, then shows the status note', async () => {
     let respond!: (res: Response) => void
     fetchMock.mockImplementation(() => new Promise<Response>((resolve) => (respond = resolve)))
-    openGear()
+    await openGear()
     fireEvent.click(unpublishButton())
     waitToConfirm()
     fireEvent.click(within(dialog()).getByRole('button', { name: 'Unpublish' }))
@@ -93,7 +112,7 @@ describe('OwnerGear: Unpublish', () => {
     fetchMock.mockImplementation(
       async () => new Response('{"error":"trip publishing is owner-only"}', { status: 403 }),
     )
-    openGear()
+    await openGear()
     fireEvent.click(unpublishButton())
     waitToConfirm()
     await act(async () => {
@@ -107,7 +126,7 @@ describe('OwnerGear: Unpublish', () => {
   })
 
   it('clears an older status note when the request starts', async () => {
-    openGear()
+    await openGear()
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: 'Re-publish' }))
     })
@@ -121,8 +140,8 @@ describe('OwnerGear: Unpublish', () => {
     expect(screen.queryByRole('status')).toBeNull()
   })
 
-  it('keeps the dialog out of the token form, so nothing in it can submit the form', () => {
-    const { onToken } = openGear()
+  it('keeps the dialog out of the token form, so nothing in it can submit the form', async () => {
+    const { onToken } = await openGear()
     const opener = unpublishButton()
     fireEvent.click(opener)
 
@@ -137,7 +156,7 @@ describe('OwnerGear: Unpublish', () => {
 
 describe('OwnerGear: panel', () => {
   it('Re-publish posts at once, without a confirmation', async () => {
-    openGear()
+    await openGear()
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: 'Re-publish' }))
     })
@@ -153,9 +172,9 @@ describe('OwnerGear: panel', () => {
   it('takes no press on a trip action while a Re-publish is in flight, and leaves the focus on it', async () => {
     let respond!: (res: Response) => void
     fetchMock.mockImplementation(() => new Promise<Response>((resolve) => (respond = resolve)))
-    openGear()
+    await openGear()
     const republish = screen.getByRole('button', { name: 'Re-publish' })
-    fireEvent.click(republish)
+    await press(republish)
 
     expect(republish.textContent).toBe('Publishing…')
     for (const button of [republish, unpublishButton()]) {
@@ -174,7 +193,7 @@ describe('OwnerGear: panel', () => {
 
   it('shows a failed Re-publish in the status note until the next press', async () => {
     fetchMock.mockImplementationOnce(async () => new Response('<html>bad</html>', { status: 502 }))
-    openGear()
+    await openGear()
     const republish = screen.getByRole('button', { name: 'Re-publish' })
     await act(async () => fireEvent.click(republish))
     act(() => void vi.advanceTimersByTime(60_000))
@@ -185,15 +204,15 @@ describe('OwnerGear: panel', () => {
   })
 
   it('takes away the note about an accepted request after a few seconds', async () => {
-    openGear()
+    await openGear()
     await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Re-publish' })))
     expect(screen.getByRole('status')).toBeTruthy()
     act(() => void vi.advanceTimersByTime(8_000))
     expect(screen.queryByRole('status')).toBeNull()
   })
 
-  it('Save stores the trimmed token and closes the panel', () => {
-    const { onToken } = openGear(null)
+  it('Save stores the trimmed token and closes the panel', async () => {
+    const { onToken } = await openGear(null)
     fireEvent.change(screen.getByLabelText('Owner token'), { target: { value: '  tok-1  ' } })
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
 
@@ -202,14 +221,14 @@ describe('OwnerGear: panel', () => {
     expect(screen.queryByLabelText('Owner token')).toBeNull()
   })
 
-  it('Sign out clears the token', () => {
-    const { onToken } = openGear()
+  it('Sign out clears the token', async () => {
+    const { onToken } = await openGear()
     fireEvent.click(screen.getByRole('button', { name: 'Sign out' }))
     expect(onToken).toHaveBeenCalledWith(null)
   })
 
-  it('offers the trip actions only when signed in', () => {
-    openGear(null)
+  it('offers the trip actions only when signed in', async () => {
+    await openGear(null)
     expect(screen.queryByRole('button', { name: 'Unpublish' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Re-publish' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Sign out' })).toBeNull()
@@ -219,8 +238,8 @@ describe('OwnerGear: panel', () => {
 describe('OwnerGear: keyboard', () => {
   const gear = () => screen.getByRole('button', { name: /^Owner mode/ })
 
-  it('closes the panel on Escape and gives focus back to the gear', () => {
-    openGear()
+  it('closes the panel on Escape and gives focus back to the gear', async () => {
+    await openGear()
     const field = screen.getByLabelText('Owner token')
     field.focus()
     fireEvent.keyDown(field, { key: 'Escape' })
@@ -229,8 +248,8 @@ describe('OwnerGear: keyboard', () => {
     expect(document.activeElement).toBe(gear())
   })
 
-  it('leaves Escape in the Unpublish dialog to the dialog', () => {
-    openGear()
+  it('leaves Escape in the Unpublish dialog to the dialog', async () => {
+    await openGear()
     fireEvent.click(unpublishButton())
     fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
 
@@ -239,8 +258,8 @@ describe('OwnerGear: keyboard', () => {
     expect(document.activeElement).toBe(unpublishButton())
   })
 
-  it('gives focus back to the gear after Save', () => {
-    openGear(null)
+  it('gives focus back to the gear after Save', async () => {
+    await openGear(null)
     fireEvent.change(screen.getByLabelText('Owner token'), { target: { value: 'tok-1' } })
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
 
@@ -248,8 +267,8 @@ describe('OwnerGear: keyboard', () => {
     expect(document.activeElement).toBe(gear())
   })
 
-  it('gives focus back to the gear after Sign out', () => {
-    openGear()
+  it('gives focus back to the gear after Sign out', async () => {
+    await openGear()
     fireEvent.click(screen.getByRole('button', { name: 'Sign out' }))
 
     expect(screen.queryByLabelText('Owner token')).toBeNull()
@@ -258,8 +277,8 @@ describe('OwnerGear: keyboard', () => {
 })
 
 describe('OwnerGear: hint', () => {
-  it('says what the token unlocks on a trip page', () => {
-    openGear(null)
+  it('says what the token unlocks on a trip page', async () => {
+    await openGear(null)
     expect(screen.getByText('Unlocks Edit, Delete and “+ insert here” on the cards.')).toBeTruthy()
   })
 
@@ -280,6 +299,8 @@ describe('TripAdminActions for a page that reports the requests itself', () => {
         apiBase={API}
         token="owner-secret"
         offerUnpublish={false}
+        confirmPublish={async () => 'publish'}
+        publishBody=""
         onRequest={onRequest}
         {...props}
       />,
@@ -296,7 +317,7 @@ describe('TripAdminActions for a page that reports the requests itself', () => {
     let respond!: (res: Response) => void
     fetchMock.mockImplementation(() => new Promise<Response>((resolve) => (respond = resolve)))
     const { onRequest } = renderActions()
-    fireEvent.click(screen.getByRole('button', { name: 'Re-publish' }))
+    await press(screen.getByRole('button', { name: 'Re-publish' }))
 
     expect(screen.getByRole('button', { name: 'Publishing…' })).toBeTruthy()
     expect(onRequest).toHaveBeenCalledTimes(1)
@@ -336,7 +357,17 @@ describe('TripAdminActions: Delete trip', () => {
   function renderDelete(props: Partial<Parameters<typeof TripAdminActions>[0]> = {}) {
     const onDeleted = vi.fn()
     render(
-      <TripAdminActions tripId={TRIP} tripName={NAME} apiBase={API} token="owner-secret" ended onDeleted={onDeleted} {...props} />,
+      <TripAdminActions
+        tripId={TRIP}
+        tripName={NAME}
+        apiBase={API}
+        token="owner-secret"
+        ended
+        confirmPublish
+        publishBody=""
+        onDeleted={onDeleted}
+        {...props}
+      />,
     )
     return { onDeleted }
   }
@@ -459,9 +490,9 @@ describe('TripAdminActions: Delete trip', () => {
     expect(screen.getAllByRole('button').map((b) => b.textContent)).toEqual(['Re-publish', 'Delete…'])
   })
 
-  it('reaches the delete from the gear on a trip page', () => {
+  it('reaches the delete from the gear on a trip page', async () => {
     render(<OwnerGear token="owner-secret" onToken={vi.fn()} tripId={TRIP} tripName={NAME} ended apiBase={API} />)
-    fireEvent.click(screen.getByRole('button', { name: /^Owner mode/ }))
+    await press(screen.getByRole('button', { name: /^Owner mode/ }))
     fireEvent.click(deleteButton())
     expect(deleteDialog()).toBeTruthy()
   })
@@ -471,9 +502,9 @@ describe('TripAdminActions: Delete trip', () => {
     const renderGear = (tripId = TRIP) => (
       <OwnerGear token="owner-secret" onToken={vi.fn()} tripId={tripId} tripName={NAME} ended apiBase={API} />
     )
-    const reopen = () => {
-      fireEvent.click(gear())
-      fireEvent.click(gear())
+    const reopen = async () => {
+      await press(gear())
+      await press(gear())
     }
     const confirmDelete = () => {
       waitToConfirm()
@@ -483,12 +514,12 @@ describe('TripAdminActions: Delete trip', () => {
     it('sends the same eventId from a retry after the panel closed', async () => {
       fetchMock.mockRejectedValueOnce(new TypeError('Failed to fetch')).mockResolvedValueOnce(accepted(true))
       render(renderGear())
-      fireEvent.click(gear())
+      await press(gear())
       fireEvent.click(deleteButton())
       await confirmDelete()
       fireEvent.click(within(deleteDialog()).getByRole('button', { name: 'Cancel' }))
 
-      reopen()
+      await reopen()
       fireEvent.click(deleteButton())
       await confirmDelete()
 
@@ -501,27 +532,29 @@ describe('TripAdminActions: Delete trip', () => {
     it('still says the trip is deleted when the panel opens again, and offers none of its actions', async () => {
       fetchMock.mockResolvedValueOnce(accepted())
       render(renderGear())
-      fireEvent.click(gear())
+      await press(gear())
       fireEvent.click(deleteButton())
       await confirmDelete()
 
-      reopen()
+      await reopen()
       expect(screen.getByRole('status').textContent).toBe(`${DELETED} Go to the homepage`)
       expect(screen.queryByRole('button', { name: /^(Re-publish|Unpublish|Delete trip…)$/ })).toBeNull()
       // the link took focus when the delete was accepted, and does not take it again
       expect(document.activeElement).not.toBe(screen.getByRole('link', { name: 'Go to the homepage' }))
       expect(fetchMock).toHaveBeenCalledTimes(1)
+      // The API has nothing more to say about a deleted trip.
+      expect(tripLookup).toHaveBeenCalledTimes(1)
     })
 
     it("builds a new trip_delete for another trip, and keeps no other trip's", async () => {
       fetchMock.mockResolvedValue(accepted())
       const { rerender } = render(renderGear())
-      fireEvent.click(gear())
+      await press(gear())
       fireEvent.click(deleteButton())
       await confirmDelete()
 
       rerender(renderGear('test-porto'))
-      reopen()
+      await reopen()
       fireEvent.click(deleteButton())
       await confirmDelete()
 
@@ -544,6 +577,7 @@ describe('TripAdminActions: Re-publish of a trip that may be held', () => {
         token="owner-secret"
         offerUnpublish={false}
         confirmPublish
+        publishBody="It will show on the site while it is live."
         onRequest={onRequest}
         {...props}
       />,
@@ -618,13 +652,13 @@ describe('OwnerGear: Re-publish after Unpublish', () => {
   const gear = () => screen.getByRole('button', { name: /^Owner mode/ })
   const republish = () => screen.getByRole('button', { name: 'Re-publish' })
   const question = () => screen.queryByRole('alertdialog', { name: `Publish ${NAME} now?` })
-  const press = (button: HTMLElement) => act(async () => fireEvent.click(button))
   const methods = () => fetchMock.mock.calls.map(([, init]) => init.method)
 
   /** Opens the gear on the trip's page and hides the trip; the API answers the Unpublish with `answer`. */
   async function unpublishFromGear({ ended, answer }: { ended: boolean; answer?: Response }) {
+    tripLookup.mockImplementation(async () => lookedUp(ended ? {} : { status: 'live', endedAt: null }))
     render(<OwnerGear token="owner-secret" onToken={vi.fn()} tripId={TRIP} tripName={NAME} ended={ended} apiBase={API} />)
-    fireEvent.click(gear())
+    await press(gear())
     if (answer) fetchMock.mockResolvedValueOnce(answer)
     fireEvent.click(unpublishButton())
     waitToConfirm()
@@ -642,8 +676,8 @@ describe('OwnerGear: Re-publish after Unpublish', () => {
     expect(question()!.querySelector('p')!.textContent).toBe(body)
     fireEvent.click(within(question()!).getByRole('button', { name: 'Cancel' }))
 
-    fireEvent.click(gear())
-    fireEvent.click(gear())
+    await press(gear())
+    await press(gear())
     await press(republish())
     expect(question()).not.toBeNull()
     expect(methods()).toEqual(['DELETE'])
@@ -669,12 +703,344 @@ describe('OwnerGear: Re-publish after Unpublish', () => {
   })
 })
 
+describe('OwnerGear: a trip that has changed since its page loaded', () => {
+  const GONE = 'This trip was deleted.'
+  const HELD_BODY =
+    'It is held until it ends. Publishing shows it on the site now, while it is live, and the hold cannot be put back.'
+  const UNKNOWN_BODY = 'It will show on the site at once, even if it is still live.'
+  const gear = () => screen.getByRole('button', { name: /^Owner mode/ })
+  const republish = () => screen.getByRole('button', { name: 'Re-publish' })
+  const question = () => screen.queryByRole('alertdialog', { name: 'Publish Lisbon now?' })
+  const body = () => question()!.querySelector('p')!.textContent
+  const cancel = () => fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Cancel' }))
+  /** What the owner's requests changed, in order. */
+  const sent = () => fetchMock.mock.calls.map(([url, init]) => `${init.method} ${url.replace(API, '')}`)
+  const PUBLISH = `POST /v1/trips/${TRIP}/publish`
+  const panel = () => document.querySelector('.owner-panel')!
+  const home = () => screen.getByRole('link', { name: 'Go to the homepage' })
+
+  /** Opens the gear of a public trip's page, which shows what the gear has to say while the panel is closed. */
+  async function openGearOf({ ended = true, open = true } = {}) {
+    const onTripDeleted = vi.fn()
+    const onToken = vi.fn()
+    let page = ''
+    const gearWith = (token: string | null) => (
+      <OwnerGear
+        token={token}
+        onToken={onToken}
+        tripId={TRIP}
+        tripName="Lisbon"
+        ended={ended}
+        apiBase={API}
+        onTripDeleted={onTripDeleted}
+        onTripStatus={(status) => (page = status)}
+      />
+    )
+    const { rerender } = render(gearWith('owner-secret'))
+    if (open) await press(gear())
+    return { onTripDeleted, page: () => page, signOut: () => rerender(gearWith(null)) }
+  }
+  /** Holds the API's next answer about the trip. */
+  function lookupLater() {
+    let answer!: (res: Response) => void
+    tripLookup.mockImplementationOnce(() => new Promise<Response>((resolve) => (answer = resolve)))
+    return (res: Response) => act(async () => answer(res))
+  }
+  const gone = () => new Response('{"error":"this trip was deleted"}', { status: 410 })
+  const wait = (ms: number) => act(async () => void vi.advanceTimersByTime(ms))
+
+  it('asks the API about the trip as the panel opens and before each publish, and publishes a trip that friends see', async () => {
+    await openGearOf()
+    expect(tripLookup).toHaveBeenCalledTimes(1)
+    const [url, init] = tripLookup.mock.calls[0]!
+    expect(url).toBe(`${API}/v1/trips/${TRIP}`)
+    expect(init.cache).toBe('no-store')
+    expect((init.headers as Record<string, string>).Authorization).toBe('Bearer owner-secret')
+
+    await press(republish())
+    await press(republish())
+    expect(tripLookup).toHaveBeenCalledTimes(3)
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    expect(sent()).toEqual([PUBLISH, PUBLISH])
+
+    await press(gear())
+    await press(gear())
+    expect(tripLookup).toHaveBeenCalledTimes(4)
+  })
+
+  it.each<[string, Partial<OwnerTrip>, string]>([
+    ['hidden while it is live', { withheld: 'hidden', status: 'live', endedAt: null }, 'It will show on the site while it is live.'],
+    ['hidden after it ended', { withheld: 'hidden' }, 'It will show on the site.'],
+    ['held', { withheld: 'held', status: 'live', endedAt: null }, HELD_BODY],
+  ])('asks before it publishes a trip that is now %s, though friends saw it when the panel opened', async (_case, now, text) => {
+    await openGearOf()
+    tripLookup.mockImplementation(async () => lookedUp(now))
+    await press(republish())
+    expect(body()).toBe(text)
+    expect(document.activeElement).toBe(within(question()!).getByRole('button', { name: 'Cancel' }))
+    cancel()
+    expect(document.activeElement).toBe(republish())
+    expect(sent()).toEqual([])
+
+    await press(republish())
+    waitToConfirm()
+    await press(within(question()!).getByRole('button', { name: 'Publish now' }))
+    expect(sent()).toEqual([PUBLISH])
+  })
+
+  it.each<[string, () => Promise<Response>]>([
+    ['cannot be reached', async () => Promise.reject(new TypeError('Failed to fetch'))],
+    ['refuses the token', async () => new Response('{"error":"missing or invalid bearer token"}', { status: 401 })],
+    ['does not know the trip', async () => new Response(`{"error":"no trip ${TRIP}"}`, { status: 404 })],
+    ['fails', async () => new Response('<html>bad gateway</html>', { status: 502 })],
+    ['answers without a trip', async () => new Response('{}', { status: 200 })],
+  ])('asks when the API %s, whatever it said before', async (_case, answer) => {
+    await openGearOf()
+    tripLookup.mockImplementation(answer)
+    await press(republish())
+    expect(body()).toBe(UNKNOWN_BODY)
+    expect(sent()).toEqual([])
+    // The actions stay: the page's own word on whether the trip has ended counts again.
+    expect(screen.getByText('Delete trip…')).toBeTruthy()
+  })
+
+  it('waits five seconds for a slow API, then asks, and the question takes the answer that comes later', async () => {
+    await openGearOf()
+    const answer = lookupLater()
+    await press(republish())
+    await wait(4_999)
+    expect(question()).toBeNull()
+    await wait(1)
+    expect(body()).toBe(UNKNOWN_BODY)
+    await answer(lookedUp({ withheld: 'held', status: 'live', endedAt: null }))
+    expect(body()).toBe(HELD_BODY)
+    expect(sent()).toEqual([])
+  })
+
+  it('says that it checks, and takes no other press meanwhile', async () => {
+    await openGearOf()
+    const answer = lookupLater()
+    const button = republish()
+    await press(button)
+    expect([...panel().querySelectorAll('.owner-trip-admin button')].map((b) => b.textContent)).toEqual([
+      'Checking…',
+      'Unpublish',
+      'Delete trip…',
+    ])
+    expect(document.activeElement).toBe(button)
+    for (const other of [button, unpublishButton(), screen.getByRole('button', { name: 'Delete trip…' })]) {
+      expect(other.getAttribute('aria-disabled')).toBe('true')
+      await press(other)
+    }
+    expect(tripLookup).toHaveBeenCalledTimes(2)
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    await answer(lookedUp())
+    expect(sent()).toEqual([PUBLISH])
+  })
+
+  it('goes on with the publish of a trip that friends see after the panel has closed', async () => {
+    const { page } = await openGearOf()
+    const answer = lookupLater()
+    await press(republish())
+    await press(gear())
+    expect(page()).toBe('Checking whether friends see the trip…')
+    await answer(lookedUp())
+    expect(sent()).toEqual([PUBLISH])
+    expect(page()).toBe('Publishing… the page refreshes shortly.')
+  })
+
+  const UNASKED = 'Not published yet. Friends may not see this trip now, so Re-publish in the gear menu asks first. Press it again.'
+  it('opens no question once the panel has closed, and says that nothing was published', async () => {
+    const { page } = await openGearOf()
+    const answer = lookupLater()
+    await press(republish())
+    await press(gear())
+    act(() => gear().blur())
+    await answer(lookedUp({ withheld: 'hidden' }))
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    await wait(60_000)
+    expect(page()).toBe(UNASKED)
+
+    await press(gear())
+    tripLookup.mockImplementation(async () => lookedUp({ withheld: 'hidden' }))
+    await press(republish())
+    expect(question()).not.toBeNull()
+    expect(sent()).toEqual([])
+  })
+
+  it('opens no question over the token that the owner is typing', async () => {
+    await openGearOf()
+    const answer = lookupLater()
+    await press(republish())
+    const field = screen.getByLabelText('Owner token')
+    act(() => field.focus())
+    await answer(lookedUp({ withheld: 'hidden' }))
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    expect(document.activeElement).toBe(field)
+    expect(within(panel() as HTMLElement).getByRole('status').textContent).toBe(UNASKED)
+    expect(sent()).toEqual([])
+  })
+
+  it('opens the question when a tap on the page has taken the focus from the button', async () => {
+    await openGearOf()
+    const answer = lookupLater()
+    await press(republish())
+    act(() => (document.activeElement as HTMLElement).blur())
+    await answer(lookedUp({ withheld: 'hidden' }))
+    expect(question()).not.toBeNull()
+  })
+
+  it('publishes nothing once the owner has signed out', async () => {
+    const { signOut } = await openGearOf()
+    const answer = lookupLater()
+    await press(republish())
+    signOut()
+    await answer(lookedUp())
+    expect(sent()).toEqual([])
+  })
+
+  it('offers Delete trip… once the API says that the trip has ended, and not before', async () => {
+    tripLookup.mockImplementation(async () => lookedUp({ status: 'live', endedAt: null }))
+    await openGearOf({ ended: false })
+    expect(screen.queryByRole('button', { name: 'Delete trip…' })).toBeNull()
+    expect(screen.getByText('To delete this trip, end it on the phone first.')).toBeTruthy()
+
+    tripLookup.mockImplementation(async () => lookedUp())
+    await press(gear())
+    await press(gear())
+    expect(screen.getByRole('button', { name: 'Delete trip…' })).toBeTruthy()
+  })
+
+  it('goes by the newest request, in whatever order the answers come', async () => {
+    const answerOlder = lookupLater()
+    await openGearOf()
+    tripLookup.mockImplementation(async () => lookedUp({ withheld: 'held', status: 'live', endedAt: null }))
+    await press(republish())
+    expect(body()).toBe(HELD_BODY)
+    await answerOlder(lookedUp())
+    expect(body()).toBe(HELD_BODY)
+    expect(sent()).toEqual([])
+  })
+
+  it('counts Enter held down on Re-publish as one press', async () => {
+    await openGearOf()
+    /** The browser clicks the button at each key down that the page lets through. */
+    const enter = async (repeat: boolean) => {
+      if (fireEvent.keyDown(republish(), { key: 'Enter', repeat })) await press(republish())
+    }
+    await enter(false)
+    await enter(true)
+    await enter(true)
+    expect(sent()).toEqual([PUBLISH])
+  })
+
+  describe('deleted elsewhere', () => {
+    const saysGone = () => {
+      expect(panel().querySelector('.owner-trip-admin')!.textContent).toBe(`${GONE} Go to the homepage`)
+      expect(screen.queryByRole('button', { name: /^(Re-publish|Unpublish|Delete trip…|Checking…)$/ })).toBeNull()
+    }
+
+    it('says so as the panel opens, offers nothing, and leaves the focus', async () => {
+      tripLookup.mockImplementation(async () => gone())
+      const { onTripDeleted } = await openGearOf()
+      saysGone()
+      expect(onTripDeleted).toHaveBeenCalledTimes(1)
+      expect(document.activeElement).toBe(gear())
+
+      // It is final, so the gear asks no more.
+      await press(gear())
+      await press(gear())
+      saysGone()
+      expect(tripLookup).toHaveBeenCalledTimes(1)
+    })
+
+    it('says so at a press on Re-publish, publishes nothing, and gives the focus to the link', async () => {
+      const { onTripDeleted } = await openGearOf()
+      tripLookup.mockImplementation(async () => gone())
+      await press(republish())
+      saysGone()
+      expect(screen.queryByRole('alertdialog')).toBeNull()
+      expect(document.activeElement).toBe(home())
+      expect(onTripDeleted).toHaveBeenCalledTimes(1)
+      expect(sent()).toEqual([])
+    })
+
+    it('says so once the question is closed whose publish the API refuses for it', async () => {
+      const { onTripDeleted } = await openGearOf()
+      tripLookup.mockImplementation(async () => lookedUp({ withheld: 'hidden' }))
+      await press(republish())
+      fetchMock.mockImplementation(async () => gone())
+      waitToConfirm()
+      await press(within(question()!).getByRole('button', { name: 'Publish now' }))
+      expect(within(question()!).getByRole('alert').textContent).toBe('Publish failed: this trip was deleted')
+      expect(onTripDeleted).toHaveBeenCalledTimes(1)
+      await wait(1_000)
+      cancel()
+      saysGone()
+      expect(document.activeElement).toBe(home())
+    })
+
+    it('says so when the API refuses the publish of a trip that it had listed as public', async () => {
+      const { onTripDeleted } = await openGearOf()
+      fetchMock.mockImplementation(async () => gone())
+      await press(republish())
+      saysGone()
+      expect(document.activeElement).toBe(home())
+      expect(onTripDeleted).toHaveBeenCalledTimes(1)
+    })
+
+    it('leaves an open question until it is closed', async () => {
+      const answer = lookupLater()
+      await openGearOf()
+      await press(unpublishButton())
+      await answer(gone())
+      expect(dialog()).toBeTruthy()
+      cancel()
+      saysGone()
+      expect(document.activeElement).toBe(home())
+    })
+
+    it('says so on the page while the panel is closed', async () => {
+      const answer = lookupLater()
+      const { page, onTripDeleted } = await openGearOf()
+      await press(gear())
+      await answer(gone())
+      expect(page()).toBe(GONE)
+      expect(onTripDeleted).toHaveBeenCalledTimes(1)
+      await press(gear())
+      expect(page()).toBe('')
+      saysGone()
+    })
+  })
+})
+
+describe('TripAdminActions: a check before Re-publish', () => {
+  it.each<[PublishCheck, string[], number]>([
+    ['publish', [`${API}/v1/trips/${TRIP}/publish`], 0],
+    ['ask', [], 1],
+    ['gone', [], 0],
+  ])('goes by the answer "%s"', async (answer, urls, questions) => {
+    render(
+      <TripAdminActions
+        tripId={TRIP}
+        apiBase={API}
+        token="owner-secret"
+        confirmPublish={async () => answer}
+        publishBody="It will show on the site."
+      />,
+    )
+    await press(screen.getByRole('button', { name: 'Re-publish' }))
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(urls)
+    expect(screen.queryAllByRole('alertdialog')).toHaveLength(questions)
+    expect(screen.getByText('Re-publish')).toBeTruthy()
+  })
+})
+
 describe('TripAdminActions: a question closed while its request runs', () => {
   const NAME = 'Lisbon'
   const FAILED = new Response('<html>bad gateway</html>', { status: 502 })
   const buttons = () => within(screen.getByTestId('trip-actions')).getAllByRole('button') as HTMLButtonElement[]
   const labels = () => buttons().map((b) => b.textContent)
-  const press = (button: HTMLElement) => act(async () => fireEvent.click(button))
   /** The question of each button, its confirm button, and what the buttons read while its request runs. */
   const QUESTIONS = {
     'Re-publish': { title: `Publish ${NAME} now?`, confirm: 'Publish now', running: ['Publishing…', 'Unpublish', 'Delete trip…'] },
@@ -694,6 +1060,7 @@ describe('TripAdminActions: a question closed while its request runs', () => {
           token="owner-secret"
           ended
           confirmPublish
+          publishBody=""
           onAsking={onAsking}
         />
       </div>,
@@ -799,10 +1166,9 @@ describe('TripAdminActions: a question closed while its request runs', () => {
 
 describe('OwnerGear: what the page says while the panel is closed', () => {
   const gear = () => screen.getByRole('button', { name: /^Owner mode/ })
-  const press = (button: HTMLElement) => act(async () => fireEvent.click(button))
 
   /** The gear on a page that shows what the gear has to say. */
-  function renderGear() {
+  async function renderGear() {
     let page = ''
     render(
       <OwnerGear
@@ -815,7 +1181,7 @@ describe('OwnerGear: what the page says while the panel is closed', () => {
         onTripStatus={(status) => (page = status)}
       />,
     )
-    fireEvent.click(gear())
+    await press(gear())
     return { page: () => page }
   }
   function answerLater() {
@@ -830,7 +1196,7 @@ describe('OwnerGear: what the page says while the panel is closed', () => {
   }
 
   it('hands the page the line about a running request, and how it went', async () => {
-    const { page } = renderGear()
+    const { page } = await renderGear()
     const answer = answerLater()
     await confirmUnpublish()
     await press(screen.getByRole('button', { name: 'Close' }))
@@ -850,7 +1216,7 @@ describe('OwnerGear: what the page says while the panel is closed', () => {
   })
 
   it('hands over the line about a Re-publish that takes one press', async () => {
-    const { page } = renderGear()
+    const { page } = await renderGear()
     const answer = answerLater()
     await press(screen.getByRole('button', { name: 'Re-publish' }))
     await press(gear())
@@ -862,7 +1228,7 @@ describe('OwnerGear: what the page says while the panel is closed', () => {
   })
 
   it('says on the page that the trip is deleted, and leaves the focus on the gear', async () => {
-    const { page } = renderGear()
+    const { page } = await renderGear()
     const answer = answerLater()
     fireEvent.click(screen.getByRole('button', { name: 'Delete trip…' }))
     waitToConfirm()

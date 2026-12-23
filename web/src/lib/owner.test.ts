@@ -18,6 +18,7 @@ import {
   requestTrip,
   requestTrips,
   requestUnpublish,
+  saysTripDeleted,
   tripHasEnded,
   type InsertEnvelope,
   type OwnerEnvelope,
@@ -925,5 +926,15 @@ describe('OwnerRequestError', () => {
     expect(gone).toBeInstanceOf(Error)
     expect((gone as OwnerRequestError).status).toBe(410)
     expect((gone as Error).message).toBe('Publish failed: this trip was deleted')
+  })
+})
+
+describe('saysTripDeleted', () => {
+  it.each([
+    ['a 410', new OwnerRequestError('Publish failed: this trip was deleted', 410), true],
+    ['another refusal', new OwnerRequestError('Publish failed: forbidden', 403), false],
+    ['no answer', new Error("Publish: couldn't reach the API at X"), false],
+  ])('reads %s', (_case, err, deleted) => {
+    expect(saysTripDeleted(err)).toBe(deleted)
   })
 })

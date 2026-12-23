@@ -104,7 +104,7 @@ function Viewer({ initial, initialLive, config, initialStatus }: ViewerProps) {
   const [unshown, setUnshown] = useState<Unshown>({ expired: [], unmoved: [], checked: true })
   // What the gear's trip actions have to say while its panel is closed.
   const [tripStatus, setTripStatus] = useState('')
-  // The API accepted a delete of the trip. The page keeps what it shows, to read, and stops being the owner's.
+  // The trip is deleted, from the gear or before. The page keeps what it shows, to read, and stops being the owner's.
   const [tripDeleted, setTripDeleted] = useState(false)
   // The last wish to focus the card once a dialog has closed: in any case, or when no control has the focus.
   const [cardFocus, setCardFocus] = useState<{ always: boolean } | null>(null)
@@ -119,7 +119,7 @@ function Viewer({ initial, initialLive, config, initialStatus }: ViewerProps) {
     liveInfo?.lastEventAt ??
     data.trip.endedAt ??
     (events.length ? events[events.length - 1]!.t : null)
-  const isLive = isEffectivelyLive(liveInfo?.status ?? data.trip.status, lastActivityIso, now)
+  const isLive = !tripDeleted && isEffectivelyLive(liveInfo?.status ?? data.trip.status, lastActivityIso, now)
   const portRef = useRef<MapPort | null>(null)
   const brush = useBrushLink(events, isLive, portRef)
 

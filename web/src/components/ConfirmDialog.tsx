@@ -141,6 +141,6 @@ export function ConfirmDialog({
 }
 
 /** A held key repeats, and the browser would click the focused button at each repeat of Enter. */
-function ignoreRepeat(e: KeyboardEvent): void {
+export function ignoreRepeat(e: KeyboardEvent): void {
   if (e.repeat && (e.key === 'Enter' || e.key === ' ')) e.preventDefault()
 }

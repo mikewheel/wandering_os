@@ -243,6 +243,9 @@ export class OwnerRequestError extends Error {
 /** What a page shows of a failure. */
 export const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err))
 
+/** Whether the API refused a request because its trip was deleted. */
+export const saysTripDeleted = (err: unknown): boolean => err instanceof OwnerRequestError && err.status === 410
+
 /**
  * A failure's message with what the action was about after its name, for a
  * page that shows it apart from the question: "Delete of the trip failed: …".

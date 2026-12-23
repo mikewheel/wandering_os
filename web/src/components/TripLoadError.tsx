@@ -4,14 +4,15 @@ import { formatTripDates } from '../lib/format'
 import {
   failureOf,
   messageOf,
-  OwnerRequestError,
   publishBody,
   requestTrip,
+  saysTripDeleted,
   tripHasEnded,
   type OwnerTrip,
 } from '../lib/owner'
 import { REPUBLISH_GIVE_UP_MS, REPUBLISH_LOOK_TIMES_MS, REPUBLISH_WAIT_MS } from '../lib/republish'
 import {
+  DELETED_BEFORE_NOTE,
   DeletedTripNote,
   loadOwnerToken,
   OwnerGear,
@@ -171,7 +172,7 @@ function OwnerRepublish({ tripId, apiBase, token, reload, onTripDeleted }: Owner
       (err: unknown) => {
         if (stopped) return
         setTrip(null)
-        if (err instanceof OwnerRequestError && err.status === 410) setGone({ held: focusHolder(ownerRef.current) })
+        if (saysTripDeleted(err)) setGone({ held: focusHolder(ownerRef.current) })
       },
     )
     return () => {
@@ -257,7 +258,7 @@ function OwnerRepublish({ tripId, apiBase, token, reload, onTripDeleted }: Owner
     return (
       <div className="load-error-owner">
         <p role="status">
-          <DeletedTripNote text="This trip was deleted." held={gone.held} />
+          <DeletedTripNote text={DELETED_BEFORE_NOTE} held={gone.held} />
         </p>
       </div>
     )

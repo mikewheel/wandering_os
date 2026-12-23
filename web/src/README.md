@@ -21,8 +21,10 @@ main.tsx
     │       └── DeleteEventDialog   "Delete this note?"
     └── Viewer              trip page: fetched data, owner changes, polling, owner token, selected event
         ├── HeaderIntro     name, dates, stats, summary
-        │   └── OwnerGear       token entry, re-publish, unpublish, delete trip
-        │       └── ConfirmDialog   "Unpublish this trip?", "Delete SF · Jul 2026?"
+        │   └── OwnerGear       token entry
+        │       └── GearTripActions     asks the API about the trip
+        │           └── TripAdminActions    Re-publish, Unpublish, and Delete trip… for a trip that has ended
+        │               └── ConfirmDialog   "Unpublish this trip?", "Delete SF · Jul 2026?"
         ├── MapView         route, stays, event markers
         │   └── BasemapSwitcher
         ├── StalenessBanner "Last heard from Mike 2h 14m ago"
@@ -39,7 +41,7 @@ main.tsx
             └── DeleteEventDialog   "Delete this photo?", from the card or the edit dialog
 ```
 
-`OwnerGear`, `TripAdminActions` and `InsertComposer` are in `components/OwnerMode.tsx`, `EditEventDialog` and `DeleteEventDialog` in `components/OwnerEdit.tsx`, and `StrayOwnerActions`, `StrayDialogs` and `StrayEditDialog` in `components/StrayOwner.tsx`; `PlacePicker` is in `components/PlacePicker.tsx`; `StalenessBanner` and `LivePill` are in `components/LiveStatus.tsx`; `VoiceNoteBody`, `VideoBody` and `MediaPlayer` are in `components/MediaPlayer.tsx`. The other components have a file each. `ConfirmDialog` is built on `Dialog`, the shell for [modal dialogs](#dialogs), as are the owner dialogs.
+`OwnerGear`, `GearTripActions`, `TripAdminActions` and `InsertComposer` are in `components/OwnerMode.tsx`, `EditEventDialog` and `DeleteEventDialog` in `components/OwnerEdit.tsx`, and `StrayOwnerActions`, `StrayDialogs` and `StrayEditDialog` in `components/StrayOwner.tsx`; `PlacePicker` is in `components/PlacePicker.tsx`; `StalenessBanner` and `LivePill` are in `components/LiveStatus.tsx`; `VoiceNoteBody`, `VideoBody` and `MediaPlayer` are in `components/MediaPlayer.tsx`. The other components have a file each. `ConfirmDialog` is built on `Dialog`, the shell for [modal dialogs](#dialogs), as are the owner dialogs.
 
 ## Settings from the address
 
@@ -56,7 +58,7 @@ Both resolve a relative value with the URL parser on a placeholder origin (`path
 
 After Unpublish a trip's files leave the site, and its page shows the load error. `App` renders the error inside `TripLoadError` when the path names a trip (`tripIdFromPath` in [lib/republish.ts](lib/republish.ts)), and passes it `reload`, which loads the trip and resolves to a function that replaces the screen with `Viewer`. That function also sets the text of a visually hidden live region (`trip-announcer`) that `App` renders first on both screens, so the same element announces the trip.
 
-1. A token stored and an API base set: `TripLoadError` renders `TripAdminActions`, which is also in `components/OwnerMode.tsx`, with `offerUnpublish={false}`. It asks `requestTrip` ([lib/owner.ts](lib/owner.ts)) for `GET /v1/trips/<id>` and passes on the trip's name and dates, `ended` (`tripHasEnded`), and the text of the question before Re-publish (`confirmPublish`), which `publishBody` words for the answer, or for no answer yet.
+1. A token stored and an API base set: `TripLoadError` renders `TripAdminActions`, which is also in `components/OwnerMode.tsx`, with `offerUnpublish={false}`. It asks `requestTrip` ([lib/owner.ts](lib/owner.ts)) for `GET /v1/trips/<id>` and passes on the trip's name and dates, `ended` (`tripHasEnded`), and the text of the question that Re-publish always asks here (`confirmPublish={true}`), which `publishBody` words for the answer, or for no answer yet.
 2. `TripAdminActions` hands each request to `onRequest` and shows no note of its own. `TripLoadError` shows why one failed in its status line until the next request, or until the wait from an earlier accepted Re-publish ends.
 3. Once the API accepts a Re-publish, `TripLoadError` calls `reload` at each time in `REPUBLISH_LOOK_TIMES_MS`, counted from the acceptance, until one call succeeds. A call that has not answered does not hold back the next. The status line (`role="status"`) says what is happening. A trip found while a confirmation is open or its request runs (`onAsking`) shows after that, as the screen holds the confirmation and says how the request went. The function from `reload` takes why a delete failed, for the status line of `Viewer` (`initialStatus`).
 4. When the last call fails, or has not answered by `REPUBLISH_GIVE_UP_MS`, the screen shows Try again, which starts the looks over without a request. An accepted Re-publish starts them over too.
@@ -73,7 +75,7 @@ When `requestTrip` answers 410, a line that the trip was deleted and a link to t
 
 1. `OwnerTripList` asks `requestTrips` ([lib/owner.ts](lib/owner.ts)) for `GET /v1/trips` when it mounts. It asks again every `OWNER_LIST_POLL_MS` while `poll` is set, which `AtlasView` does while a trip on the atlas is live, and while an accepted Re-publish waits for the next answer.
 2. It renders nothing while the first request is out, when the first request fails, and until an answer lists a withheld trip. A later failure keeps the list on screen. An `OwnerRequestError` with status 401 or 403 replaces the list with its message, and the list stops asking.
-3. Each row renders `TripAdminActions` with `offerUnpublish={false}`, an `onRequest` handler, as `TripLoadError` does, and `describedBy` set to the id of the trip's name, so each Re-publish and Delete… is described by its trip. `tripDates` puts the dates that the row shows (`formatTripDates`) in the confirmations, since trips can share a name. `confirmPublish` is set, `publishBody(trip)` in `lib/owner.ts` gives the question's text, and `ended` is set for a hidden trip that has ended, which gets Delete…. The row's status line (`role="status"`) shows the outcome: an accepted Re-publish until the next answer to the list, and a Re-publish or a delete that failed until the trip's next request.
+3. Each row renders `TripAdminActions` with `offerUnpublish={false}`, an `onRequest` handler, as `TripLoadError` does, and `describedBy` set to the id of the trip's name, so each Re-publish and Delete… is described by its trip. `tripDates` puts the dates that the row shows (`formatTripDates`) in the confirmations, since trips can share a name. `confirmPublish` is `true`, `publishBody(trip)` in `lib/owner.ts` gives the question's text, and `ended` is set for a hidden trip that has ended, which gets Delete…. The row's status line (`role="status"`) shows the outcome: an accepted Re-publish until the next answer to the list, and a Re-publish or a delete that failed until the trip's next request.
 4. The section's own status line, under the heading, names the trips that the newest answer lists with `withheld: null` and the one before withheld. It also says a failure whose row has left, with the trip's name (`failureOf`). Once a withheld trip has been listed, the section stays when the list empties, and says so.
 5. An answer that arrives while a row's confirmation is open or its request runs (`onAsking`) waits until both are over: the row holds the confirmation, and says how the request went.
 6. When an answer removes the row that holds focus, the browser leaves focus on `<body>`, and the list moves it to its heading (`tabIndex={-1}`). Focus outside the list stays where it is.
@@ -101,9 +103,14 @@ With a token and an API base, `AtlasView` renders `StrayOwnerActions` ([componen
 
 [hooks/useOwnerDialogs.ts](hooks/useOwnerDialogs.ts) keeps the dialogs, one for each button of an event or a gap. A dialog closed while its request runs stays mounted off the screen, and after a failure until the owner has gone back to it, so it holds what they typed and the envelope for a retry. `linesOf` gives the card's status line what these dialogs' requests are doing.
 
-`OwnerGear` keeps `TripAdminActions` mounted while its panel is closed, and passes on what they have to say meanwhile (`onTripStatus`): which request runs, and how the last one went. `Viewer` shows it in the card's status line, above the lines on the events.
+`OwnerGear` renders `GearTripActions` for the trip, and keeps it mounted while its panel is closed:
 
-When `OwnerGear` reports that the trip is deleted (`onTripDeleted`), `Viewer` keeps rendering `applyChanges(data, changes)`, closes the dialogs, renders the card without owner mode, stops the refetches, and ignores a fetch and an owner request that are still out.
+- It asks `requestTrip` when the panel opens. The answer gives `TripAdminActions` its `ended` and `publishBody`.
+- Its `confirmPublish` is a check that each press on Re-publish waits for. The check asks `requestTrip` again and resolves to `publish` when `withheld` is null, `ask` for a trip that friends do not see or no answer within `CHECK_WAIT_MS`, and `gone` after a 410.
+- After a 410 from any of the trip's requests (`saysTripDeleted`), `DeletedTripNote` replaces `TripAdminActions` once no question is open.
+- What the actions have to say while the panel is closed goes to `Viewer` (`onTripStatus`): which request runs, and how the last one went. The card's status line shows it above the lines on the events.
+
+When `OwnerGear` reports that the trip is deleted (`onTripDeleted`), after a delete from the panel or a 410, `Viewer` keeps rendering `applyChanges(data, changes)`, closes the dialogs, renders the card without owner mode, stops the refetches and the live poll, and ignores a fetch and an owner request that are still out.
 
 A delete hides the event and the bot's reply to it, and settles when the file has neither. A text, time or place change carries `from`, what the file showed when the change was sent, and `superseded`, the values of the changes it replaced before the file showed them, which `recordChange` fills in. A text or time change settles when the file has the same text or instant. Once `OVERLAY_TTL_MS` is up it also settles when the file has a value other than `from` and `superseded` (`valueShown`): a newer edit made on the phone replaced it. Before that, such a value can be an older edit on its way through.
 
@@ -225,6 +232,7 @@ An event with a playable file has `media` ([types.ts](types.ts)); `resolveTripAs
 | Edit and delete dialog texts | `components/OwnerEdit.tsx` |
 | The place picker's map, pin and coordinate fields | `components/PlacePicker.tsx`, and its section of `styles.css` |
 | Status line texts, and how long the page waits for the public file | `lib/ownerChanges.ts` |
+| The gear panel, the trip's buttons and questions, and how long Re-publish waits for its check | `components/OwnerMode.tsx` |
 | Error screen of a trip page, and its owner text | `components/TripLoadError.tsx` |
 | The homepage's list of hidden and held trips, its texts, and how often it asks the API | `components/OwnerTripList.tsx` |
 | Edit and Delete for strays, and their texts | `components/StrayOwner.tsx` |
@@ -249,7 +257,7 @@ Everything in `lib/` is plain TypeScript with no React. Most files have a unit t
 | `mapPort.ts` | Interface between the selection hook and the map |
 | `markerDiff.ts` | The marker adds, moves, relabels and removes that take the map to a new event list |
 | `media.ts` | Resolves the photo, poster and recording paths in a trip's `data.json` against the trip's folder; reads `media` and `transcript`; the players' source, `preload` and label |
-| `owner.ts` | Owner requests: insert, edit (text, time, place), delete, trip delete, publish, unpublish, the trip list, one trip, and one event's whole text. A refused request throws `OwnerRequestError`, which carries the status, and `failureOf` adds to its message what the action was about. Also which trips may be deleted, and what the question before Re-publish says. |
+| `owner.ts` | Owner requests: insert, edit (text, time, place), delete, trip delete, publish, unpublish, the trip list, one trip, and one event's whole text. A refused request throws `OwnerRequestError`, which carries the status; `saysTripDeleted` reads a 410, and `failureOf` adds to the message what the action was about. Also which trips may be deleted, and what the question before Re-publish says. |
 | `ownerChanges.ts` | The owner's accepted changes drawn over the fetched trip, when they settle or expire, and the status line texts |
 | `ownerRules.ts` | Which cards the owner can edit, move or delete, the button labels, and an event's name in a question or status line |
 | `place.ts` | Coordinates typed or pasted into the place picker, rounding to six decimals, comparing places, and where the picker opens |

@@ -95,7 +95,7 @@ Click the gear on the homepage or a trip page and paste an owner token, created 
 | Change an event's time or place | **Time** and **Place** in the edit dialog of a note, photo, voice note, video or workout | The same `event_edit`, with `meta.newCreatedAt` for a new time and `meta.place` (`{lat, lon}`, or `null` to remove the event's own place). One Save sends one event with the fields that changed, and `text: null` when the text stays. |
 | Delete an event | **Delete …** under the card, or in its edit dialog, then **Delete** in the confirmation | `POST /v1/produce` with an `event_delete`. The confirmation names the event by its first words and time, and says so when the bot's reply to it goes too. The event leaves the page, the map and the MCP tools; the archive keeps it. |
 | List the hidden and held trips | The homepage, under the map | `GET /v1/trips` |
-| Re-publish, or bring back a hidden trip | Gear panel, the page of the hidden trip, or the homepage's list. The last two ask first, with **Publish now**, and so does the gear panel after an Unpublish. | `POST /v1/trips/<id>/publish` |
+| Re-publish, or bring back a hidden trip | Gear panel, the page of the hidden trip, or the homepage's list. A trip that friends do not see asks first, with **Publish now**. | `POST /v1/trips/<id>/publish` |
 | Unpublish | Gear panel, then **Unpublish** in the confirmation | `DELETE /v1/trips/<id>`. Hides the trip from the website and MCP and keeps the archived events. |
 | Delete a trip that has ended | **Delete trip…** in the gear panel or on the page of a hidden trip, or **Delete…** in the homepage's list, then **Delete trip** in the confirmation | `POST /v1/produce` with a `trip_delete`. The trip's page, its homepage entry and its MCP answers go; the archive keeps its events. |
 | Edit or delete a stray | **Edit …** or **Delete …** under the stray in the homepage's list, or in its map popup | `GET /v1/events/<id>` for the whole text, then `POST /v1/produce` with an `event_edit` or `event_delete` |
@@ -183,6 +183,21 @@ In two cases the file shows that the change has not reached it, and the status l
 
 The editor and the card can show different clock times for one event: the card shows the reader's zone. A trip that crosses time zones has one offset, the one its start recorded.
 
+### Re-publish from the gear panel
+
+A trip can be hidden or deleted on another device while its page is open. The gear asks `GET /v1/trips/<id>` about the trip when its panel opens, and again at each press on **Re-publish**. The button reads "Checking…" for up to 5 seconds (`CHECK_WAIT_MS` in [src/components/OwnerMode.tsx](src/components/OwnerMode.tsx)), and then:
+
+| The answer | Re-publish |
+|---|---|
+| Friends see the trip | Publishes |
+| The trip is hidden or held | Asks first. The question says what publishing does, as on [a hidden trip's page](#bring-back-a-hidden-trip). |
+| None in 5 seconds, or a refusal such as a `403` | Asks first, and says that the trip will show at once, even if it is still live |
+| `410`: the trip was deleted | Goes, with the other buttons. The panel says "This trip was deleted." with a link to the homepage, and the page behind stays to read, as after [a delete from the gear](#delete-a-trip). |
+
+- After an Unpublish from the gear, Re-publish asks without the check until the API has accepted a publish: an Unpublish that failed can still have hidden the trip.
+- The question opens only while the panel is open and no control outside the trip's buttons has the focus. Otherwise a note in the panel, or in the status line under the card, says that nothing was published.
+- The newest answer also decides whether the panel offers **Delete trip…**.
+
 ### Delete a trip
 
 **Delete trip…** sends a `trip_delete` for the trip. It is offered for a trip that has ended: in the gear panel of a published trip's page, on the page a hidden trip shows the owner, and as **Delete…** for a hidden trip in the homepage's list.
@@ -191,7 +206,7 @@ The editor and the card can show different clock times for one event: the card s
 - The confirmation names the trip, with its dates in the homepage's list and on a hidden trip's page, and says that its page, its homepage entry and its MCP answers go, that the private archive keeps its events, and that this cannot be undone. Its button reads **Delete trip**.
 - The envelope is built on the first confirmed press and sent again on a retry, so a repeat after a failure reaches the API as a duplicate. A refusal stays in the dialog, with "Check the owner token in the gear menu." for a `401` or `403`.
 - After the API's `202`, the gear panel and the hidden trip's page say the trip is deleted and its page goes within a minute, with a link to the homepage, which takes focus. The homepage's list drops the row at once and gives the trip's name and dates in the line under its heading.
-- The page behind the gear stays to read until the reader leaves it, with the owner's changes it showed. The owner's buttons and any open dialog go, the status line says nothing of changes that wait for the public page, and the page fetches `data.json` no more.
+- The page behind the gear stays to read until the reader leaves it, with the owner's changes it showed. The owner's buttons and any open dialog go, the status line says nothing of changes that wait for the public page, the page no longer counts as live, and it fetches `data.json` no more.
 - The gear keeps the envelope, and whether the API accepted it, while the page is open, so a panel closed and opened again still says the trip is deleted, and a retry from it sends the same envelope.
 
 docs/UNPUBLISH_PLAN.md describes a restore from the archive.

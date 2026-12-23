@@ -145,7 +145,9 @@ for (const reader of ['a visitor', 'the owner']) {
 
 test("the owner's dialogs on a trip page keep long words in their boxes", async ({ page }) => {
   await serveLongTrip(page)
-  await mockApi(page)
+  const { id: tripId, startedAt, endedAt } = archived.trip
+  const shown = { tripId, name: NAME, startedAt, endedAt, status: 'archived', withheld: null }
+  await mockApi(page, { [`GET /v1/trips/${tripId}`]: () => ({ status: 200, json: shown }) })
   await page.goto(`/?trip=fixtures/sf-archived${OWNER}#e=${archived.events[2]!.id}`)
 
   await page.getByRole('button', { name: 'Edit note' }).click()

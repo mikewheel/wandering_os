@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
 import { useDialogRequest, type DialogHost } from '../hooks/useDialogRequest'
+import { useMounted } from '../hooks/useMounted'
 import { homeHref } from '../lib/atlas'
 import { focusHolder, nothingHasFocus, type FocusHolder } from '../lib/focusTrap'
 import { formatTime } from '../lib/format'
@@ -13,13 +14,17 @@ import {
   postInsert,
   publishBody,
   requestPublish,
+  requestTrip,
   requestUnpublish,
+  saysTripDeleted,
+  tripHasEnded,
   type InsertEnvelope,
+  type OwnerTrip,
   type TripDeleteEnvelope,
 } from '../lib/owner'
 import type { OwnerChange } from '../lib/ownerChanges'
 import type { Ev } from '../types'
-import { ConfirmDialog } from './ConfirmDialog'
+import { ConfirmDialog, ignoreRepeat } from './ConfirmDialog'
 import { Dialog } from './Dialog'
 
 export const OWNER_TOKEN_KEY = 'wos.ownerToken'
@@ -50,6 +55,14 @@ export const TRIP_ACTIONS: Record<TripAction, { name: string; running: string; r
   unpublish: { name: 'Unpublish', running: 'Hiding…', runningOnPage: 'Hiding the trip…' },
   delete: { name: 'Delete', running: 'Deleting…', runningOnPage: 'Deleting the trip…' },
 }
+/** The same for the check before a Re-publish. */
+const CHECK = { running: 'Checking…', runningOnPage: 'Checking whether friends see the trip…' }
+
+/**
+ * What a press on Re-publish leads to: the publish, for a trip that friends
+ * see; the question before it; or neither, as the trip is deleted.
+ */
+export type PublishCheck = 'publish' | 'ask' | 'gone'
 
 export interface TripAdminActionsProps {
   tripId: string
@@ -62,12 +75,12 @@ export interface TripAdminActionsProps {
   /** Offer Unpublish beside Re-publish. Defaults to true. */
   offerUnpublish?: boolean
   /**
-   * Re-publish asks first, for a trip that friends may not see now. Without
-   * this it asks after an Unpublish only.
+   * Whether Re-publish asks first: `true` for a trip that friends may not
+   * see, or a check that each press waits for.
    */
-  confirmPublish?: boolean
-  /** What that question says publishing does. Defaults to what it does to a live trip. */
-  publishBody?: string
+  confirmPublish: true | (() => Promise<PublishCheck>)
+  /** What that question says publishing does. */
+  publishBody: string
   /**
    * Whether the trip has ended. A trip that has ended gets Delete; a trip
    * that is live or held until it ends gets a line saying to end it on the
@@ -83,6 +96,8 @@ export interface TripAdminActionsProps {
   onRequest?: (action: TripAction, request: Promise<unknown>) => void
   /** The API accepted the trip_delete. */
   onDeleted?: () => void
+  /** The API refused a request because the trip was deleted before. */
+  onGone?: () => void
   /**
    * One of the questions has opened, or has closed and its request has
    * settled. The page would take the question away with the actions, and the
@@ -103,6 +118,9 @@ const DELETE_TRIP_NOTE =
   'Its page, its homepage entry and its answers in MCP go. The private archive keeps its events. ' +
   'This cannot be undone.'
 const DELETED_NOTE = "Deleted. The trip's page and its homepage entry go within a minute."
+export const DELETED_BEFORE_NOTE = 'This trip was deleted.'
+const NOT_ASKED_NOTE =
+  'Not published yet. Friends may not see this trip now, so Re-publish in the gear menu asks first. Press it again.'
 /** How long the note about an accepted request stays. */
 const NOTE_MS = 8_000
 
@@ -117,10 +135,14 @@ const NOTE_MS = 8_000
  * `onRequest`.
  *
  * - Re-publish of a trip that friends do not see asks first: it shows them
- *   the trip, and ends a hold for good. The page says so (`confirmPublish`),
- *   or an Unpublish was sent from here, even one that failed, which can be
- *   after it hid the trip. The button can lie under the Cancel of another
+ *   the trip, and ends a hold for good. The page decides (`confirmPublish`),
+ *   and an Unpublish sent from here asks too, even one that failed, which can
+ *   be after it hid the trip. The button can lie under the Cancel of another
  *   question, where the second tap of a double-tap lands.
+ * - A page can have each press check first. The question then opens only
+ *   while the buttons are on the screen and the focus is on them or nowhere,
+ *   as the owner may have gone on to something else. Otherwise a note says
+ *   that nothing was published.
  * - Delete, for a trip that has ended, sends a `trip_delete` after a
  *   confirmation. The envelope is built once, so a retry reaches the API as
  *   a duplicate. Once the API accepts it, the row says so and links to the
@@ -147,10 +169,11 @@ export function TripAdminActions({
   offerUnpublish = true,
   ended,
   deleteLabel = 'Delete trip…',
-  confirmPublish = false,
-  publishBody = 'It will show on the site while it is live.',
+  confirmPublish,
+  publishBody,
   onRequest,
   onDeleted,
+  onGone,
   onAsking,
   onStatus,
   describedBy,
@@ -158,25 +181,28 @@ export function TripAdminActions({
   // The action whose question is open, or was closed while its request runs (`left`).
   const [asked, setAsked] = useState<TripAction | null>(null)
   const [left, setLeft] = useState(false)
-  // A Re-publish that asked nothing is out.
-  const [publishing, setPublishing] = useState(false)
+  // What runs without a question: the check before a Re-publish, or the Re-publish after it.
+  const [direct, setDirect] = useState<'check' | 'publish' | null>(null)
   // The API accepted a delete, when `held` had the focus.
   const [deleted, setDeleted] = useState<{ held: FocusHolder } | null>(null)
   // An Unpublish was sent, and the trip may be hidden, until the API accepts a Re-publish.
   const [unpublished, setUnpublished] = useState(false)
-  const [note, setNote] = useState<{ text: string; failed: boolean } | null>(null)
+  // `stays` until the next request, for what the owner has to know.
+  const [note, setNote] = useState<{ text: string; stays: boolean } | null>(null)
   // The `trip_delete`, built on the first confirmed delete and sent again by
   // each retry, so the API reads a retry as a duplicate.
   const deleteEnvelopeRef = useRef<TripDeleteEnvelope | null>(null)
   // A second press can come before the render that shows the first.
-  const publishingRef = useRef(false)
+  const directRef = useRef(false)
   const rowRef = useRef<HTMLDivElement>(null)
+  const mountedRef = useMounted()
 
-  const running = publishing ? 'publish' : left ? asked : null
+  const running = direct ? 'publish' : left ? asked : null
+  const progress = direct === 'check' ? CHECK : running && TRIP_ACTIONS[running]
 
   // Transient status: linger long enough to read, then get out of the way.
   useEffect(() => {
-    if (!note || note.failed) return
+    if (!note || note.stays) return
     const id = setTimeout(() => setNote(null), NOTE_MS)
     return () => clearTimeout(id)
   }, [note])
@@ -190,22 +216,22 @@ export function TripAdminActions({
     return () => onAskingRef.current?.(false)
   }, [asking])
 
-  const status = deleted ? DELETED_NOTE : running ? TRIP_ACTIONS[running].runningOnPage : (note?.text ?? '')
-  useEffect(() => {
-    if (!onStatus || status === '') return
-    onStatus(status)
-    return () => onStatus('')
-  }, [onStatus, status])
+  usePageStatus(onStatus, deleted ? DELETED_NOTE : (progress?.runningOnPage ?? note?.text ?? ''))
 
   /** Sends a request, which the page hears of, and waits for the answer. The caller shows a rejection. */
   const send = async (action: TripAction, request: Promise<unknown>) => {
     setNote(null)
     onRequest?.(action, request)
-    await request
+    try {
+      await request
+    } catch (err) {
+      if (saysTripDeleted(err)) onGone?.()
+      throw err
+    }
   }
   /** The note about a request. A page that hears of the requests shows its own. */
-  const say = (text: string, failed = false) => {
-    if (!onRequest) setNote({ text, failed })
+  const say = (text: string, stays = false) => {
+    if (!onRequest) setNote({ text, stays })
   }
   // The page can say it beside what became of the owner's changes to the events, where "Delete failed" is unclear.
   const sayFailed = (action: TripAction, message: string) =>
@@ -217,17 +243,34 @@ export function TripAdminActions({
     say('Publishing… the page refreshes shortly.')
   }
 
-  const publish = async () => {
-    if (publishingRef.current) return
-    publishingRef.current = true
-    setPublishing(true)
-    try {
-      await sendPublish()
-    } catch (err) {
-      sayFailed('publish', messageOf(err))
+  /** The owner has closed the panel that holds the actions, or has gone on to another control. */
+  const movedOn = () => {
+    const row = rowRef.current
+    return !row || row.closest('[hidden]') !== null || !(nothingHasFocus() || focusHolder(row) === 'part')
+  }
+
+  const republish = async () => {
+    // An Unpublish sent from here can still take effect after a check.
+    if (confirmPublish === true || unpublished) {
+      setAsked('publish')
+      return
     }
-    publishingRef.current = false
-    setPublishing(false)
+    if (directRef.current) return
+    directRef.current = true
+    setNote(null)
+    setDirect('check')
+    const answer = await confirmPublish()
+    // A sign-out takes the actions away.
+    if (!mountedRef.current) return
+    if (answer === 'publish') {
+      setDirect('publish')
+      await sendPublish().catch((err: unknown) => sayFailed('publish', messageOf(err)))
+    } else if (answer === 'ask') {
+      if (movedOn()) say(NOT_ASKED_NOTE, true)
+      else setAsked('publish')
+    }
+    directRef.current = false
+    setDirect(null)
   }
 
   const unpublish = async () => {
@@ -270,7 +313,7 @@ export function TripAdminActions({
         if (running === null) press()
       }}
     >
-      {running === action ? TRIP_ACTIONS[action].running : label}
+      {progress && running === action ? progress.running : label}
     </button>
   )
   const ask = (action: TripAction) => () => setAsked(action)
@@ -284,8 +327,8 @@ export function TripAdminActions({
         </p>
       ) : (
         <>
-          <div className="owner-panel-row">
-            {button('publish', 'Re-publish', confirmPublish || unpublished ? ask('publish') : publish)}
+          <div className="owner-panel-row" onKeyDown={ignoreRepeat}>
+            {button('publish', 'Re-publish', () => void republish())}
             {offerUnpublish && button('unpublish', 'Unpublish', ask('unpublish'))}
             {ended === true && button('delete', deleteLabel, ask('delete'), 'owner-btn-danger')}
           </div>
@@ -333,6 +376,15 @@ export function TripAdminActions({
   )
 }
 
+/** Hands the page a status to show, for as long as it takes one and the status stands. */
+function usePageStatus(onStatus: ((status: string) => void) | undefined, status: string): void {
+  useEffect(() => {
+    if (!onStatus || status === '') return
+    onStatus(status)
+    return () => onStatus('')
+  }, [onStatus, status])
+}
+
 /**
  * Stands in for the buttons of a trip that is deleted: `text`, and a link to
  * the homepage. The link takes the focus that a button or a question over the
@@ -357,6 +409,128 @@ export function DeletedTripNote({ text, held }: { text: string; held: FocusHolde
   )
 }
 
+/** How long a press on Re-publish waits to hear about the trip. A cold API takes up to 3 s. */
+const CHECK_WAIT_MS = 5_000
+
+interface GearTripActionsProps {
+  tripId: string
+  tripName?: string
+  /** Whether the trip has ended, as the page has it. The API's answer goes before it. */
+  ended?: boolean
+  apiBase: string
+  token: string
+  /** The panel is open. */
+  open: boolean
+  /** The trip is deleted: the API accepted the delete, or says that it was deleted before. */
+  onDeleted?: () => void
+  /** Gets what the actions have to say while the panel is closed (`onStatus` of `TripAdminActions`). */
+  onStatus?: (status: string) => void
+}
+
+/**
+ * The trip's actions in the gear panel. The page got the trip's public files,
+ * and the owner can have hidden or deleted the trip since, on another device
+ * or in another tab. So the gear asks the API about the trip:
+ *
+ * - As the panel opens, for whether the trip has ended.
+ * - At each press on Re-publish, which publishes at once only if friends see
+ *   the trip now. It asks first for any other trip, and when no answer comes
+ *   within `CHECK_WAIT_MS`. The question says what publishing does to the
+ *   trip as the newest answer has it.
+ *
+ * A 410 says that the trip was deleted. A note takes the place of the actions
+ * once no question is open.
+ */
+function GearTripActions({ tripId, tripName, ended, apiBase, token, open, onDeleted, onStatus }: GearTripActionsProps) {
+  // The trip as the newest answer has it. Null until one comes, and when the newest request got none.
+  const [trip, setTrip] = useState<OwnerTrip | null>(null)
+  // The API says that the trip was deleted before, when `held` had the focus.
+  const [gone, setGone] = useState<{ held: FocusHolder } | null>(null)
+  const [asking, setAsking] = useState(false)
+  const rowRef = useRef<HTMLDivElement>(null)
+  const requests = useRef({ sent: 0, applied: 0 })
+  // A delete is final: the gear says it once and asks no more.
+  const deletedRef = useRef(false)
+  const mountedRef = useMounted()
+  const pageStatus = open ? undefined : onStatus
+  const showsGone = gone !== null && !asking
+  usePageStatus(pageStatus, showsGone ? DELETED_BEFORE_NOTE : '')
+
+  const onDeletedHere = () => {
+    deletedRef.current = true
+    onDeleted?.()
+  }
+  const onGone = () => {
+    if (deletedRef.current || !mountedRef.current) return
+    setGone({ held: focusHolder(rowRef.current) })
+    onDeletedHere()
+  }
+
+  /** The trip as the API has it now, `gone` for a deleted one, or null without an answer. */
+  const lookUp = async (): Promise<OwnerTrip | 'gone' | null> => {
+    const request = ++requests.current.sent
+    let answer: OwnerTrip | null = null
+    try {
+      answer = await requestTrip({ apiBase, token, tripId })
+    } catch (err) {
+      if (saysTripDeleted(err)) {
+        onGone()
+        return 'gone'
+      }
+    }
+    // An older request that answers late must not undo a newer one.
+    if (mountedRef.current && request > requests.current.applied) {
+      requests.current.applied = request
+      setTrip(answer)
+    }
+    return answer
+  }
+
+  useEffect(() => {
+    if (open && !deletedRef.current) void lookUp()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open])
+
+  const check = async (): Promise<PublishCheck> => {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const late = new Promise<null>((resolve) => {
+      timer = setTimeout(() => resolve(null), CHECK_WAIT_MS)
+    })
+    const answer = await Promise.race([lookUp(), late])
+    clearTimeout(timer)
+    if (answer === 'gone') return 'gone'
+    // The question says what it can of a trip that has not been heard of.
+    if (answer === null && mountedRef.current) setTrip(null)
+    return answer?.withheld === null ? 'publish' : 'ask'
+  }
+
+  return (
+    <div ref={rowRef}>
+      {showsGone ? (
+        <div className="owner-trip-admin">
+          <p className="owner-hint" role="status">
+            <DeletedTripNote text={DELETED_BEFORE_NOTE} held={gone.held} />
+          </p>
+        </div>
+      ) : (
+        <TripAdminActions
+          tripId={tripId}
+          tripName={tripName}
+          ended={trip ? tripHasEnded(trip) : ended}
+          confirmPublish={check}
+          publishBody={publishBody(trip)}
+          onDeleted={onDeletedHere}
+          onGone={onGone}
+          onAsking={setAsking}
+          onStatus={pageStatus}
+          apiBase={apiBase}
+          token={token}
+        />
+      )}
+    </div>
+  )
+}
+
 /** Gear icon → paste the owner token (kept in browser storage, PRD §9.4). */
 export function OwnerGear({
   token,
@@ -375,9 +549,9 @@ export function OwnerGear({
   tripId?: string
   /** The current trip's name, for the confirmations. */
   tripName?: string
-  /** Whether the current trip has ended, which offers Delete (see `TripAdminActions`). */
+  /** Whether the current trip has ended, which offers Delete, until the API says (see `GearTripActions`). */
   ended?: boolean
-  /** The API accepted a delete of the current trip. */
+  /** The current trip is deleted: from the gear, or before, as the API says. */
   onTripDeleted?: () => void
   /** Gets what the trip's actions have to say while the panel is closed (`onStatus` of `TripAdminActions`). */
   onTripStatus?: (status: string) => void
@@ -396,14 +570,14 @@ export function OwnerGear({
     gearRef.current?.focus()
   }
   const tripActions = opened && token && tripId && apiBase !== undefined && (
-    <TripAdminActions
+    <GearTripActions
       key={tripId}
       tripId={tripId}
       tripName={tripName}
       ended={ended}
-      publishBody={publishBody({ withheld: 'hidden', status: ended ? 'archived' : 'live' })}
+      open={open}
       onDeleted={onTripDeleted}
-      onStatus={open ? undefined : onTripStatus}
+      onStatus={onTripStatus}
       apiBase={apiBase}
       token={token}
     />

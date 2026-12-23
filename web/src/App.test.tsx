@@ -832,6 +832,42 @@ describe('Viewer: deleting the trip from the gear', () => {
     expect(ownerParts()).toEqual([])
   })
 
+  describe('when the API tells the gear that the trip was deleted before', () => {
+    const openGear = async (tripId: string) => {
+      site.deletedTrip = tripId
+      fireEvent.click(screen.getByRole('button', { name: 'Owner mode (on)' }))
+      await advance(0)
+      expect(screen.getByText(/^This trip was deleted\./)).toBeTruthy()
+      expect(screen.queryByRole('button', { name: 'Re-publish' })).toBeNull()
+    }
+
+    it("leaves the trip to read, without the owner's buttons, and asks for data.json no more", async () => {
+      await openTrip(`${OWNER_PAGE}#e=${PHOTO.id}`)
+      await editCard('Edit caption', 'Caption', CAPTION)
+      await openGear(archived.trip.id)
+      expect(ownerParts()).toEqual([])
+      expect(pendingNote()).toBeNull()
+      const before = loads()
+      await advance(OVERLAY_TTL_MS)
+      expect(loads()).toBe(before)
+      expect(cardText()).toContain(CAPTION)
+    })
+
+    it('follows a live trip no longer', async () => {
+      vi.setSystemTime(Date.parse('2026-07-02T16:45:41.886Z'))
+      site.folder = '/fixtures/sf-live'
+      site.published = liveFile as unknown as TripData
+      site.live = liveInfoFile as LiveInfo
+      await openTrip('/?trip=fixtures/sf-live&api=/mock-api')
+      expect(screen.getByTestId('live-pill')).toBeTruthy()
+      await openGear(liveFile.trip.id)
+      expect(screen.queryByTestId('live-pill')).toBeNull()
+      const before = loads()
+      await advance(60_000)
+      expect(loads()).toBe(before)
+    })
+  })
+
   describe('while the panel is closed', () => {
     const gear = () => screen.getByRole('button', { name: 'Owner mode (on)' })
     const DELETED = "Deleted. The trip's page and its homepage entry go within a minute."
