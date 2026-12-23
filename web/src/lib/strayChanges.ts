@@ -12,12 +12,13 @@ import { leavesWith, OVERLAY_TTL_MS, recordChange, replaces, valueShown, type Ow
  * page counts the other changes until an atlas shows them. A page that reads
  * no newer atlas keeps a change until it reloads.
  *
- * The rules mirror how the publisher builds a stray (services/publisher:
- * `reviseRow` in revisions.ts and the stray excerpt in atlas.ts). A deleted
- * question takes the bot's reply along, which the atlas marks with `replyTo`.
+ * The rules mirror how the publisher builds a stray (`reviseRow` in
+ * services/publisher/src/revisions.ts and `strayExcerpt` in
+ * services/shared/src/strays.ts). A deleted question takes the bot's reply
+ * along, which the atlas marks with `replyTo`.
  */
 
-/** How much of a stray's text the atlas keeps (`ATLAS_STRAY_TEXT_MAX` in services/publisher/src/schema.ts). */
+/** How much of a stray's text the atlas keeps (`STRAY_TEXT_MAX` in services/shared/src/strays.ts). */
 export const STRAY_TEXT_MAX = 200
 
 /** A stray's text as the atlas shows it after an edit: an excerpt, and an empty text as none. */
