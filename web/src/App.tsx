@@ -227,8 +227,8 @@ function Viewer({ initial, initialLive, config, initialStatus }: ViewerProps) {
   }, [isLive])
 
   // After an owner change, until the public file shows it, after a Re-publish,
-  // and after a request whose answer was lost, which the file can have. On an
-  // archived trip these are the only loads after the first.
+  // and after a request whose answer was lost, as the file may show its change.
+  // On an archived trip these are the only loads after the first.
   useRefetchSchedule(
     tripDeleted ? [] : changes,
     tripDeleted ? [] : [publishedAt, dialogs.unansweredAt],
