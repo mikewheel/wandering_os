@@ -118,8 +118,11 @@ final class EventProducer {
 
     /// Try to deliver a freshly-captured event. Respects the auto-send setting.
     func trySend(_ event: Event) async {
+        let id = event.id
         if event.type != .locationStream { await flushBufferedFixes?() }
         guard settings.autoSend else { return }        // intentionally left pending
+        // A pass can have tried it while the fixes went out. After a failure it waits out its delay.
+        if let retryAt = nextAttemptAt[id], retryAt > now() { return scheduleNextPass() }
         await deliver(event)
         scheduleNextPass()
     }

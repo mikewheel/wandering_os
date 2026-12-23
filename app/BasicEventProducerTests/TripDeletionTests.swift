@@ -364,6 +364,30 @@ final class TripDeletionTests: XCTestCase {
         XCTAssertEqual(sent.compactMap { $0["eventId"] as? String }, [first.wireID, third.wireID])
     }
 
+    /// The fixes that tracking holds go out before the deletion, and a pass reaches it meanwhile.
+    func testADeletionThatAPassTriedMeanwhileWaitsOutItsDelay() async {
+        store.create(type: .note, text: "Untripped")
+        let trip = endedTrip()
+        var noteAnswer: CheckedContinuation<Void, Never>?
+        var fixesAnswer: CheckedContinuation<Void, Never>?
+        beforeAnswer = { envelopes in
+            guard envelopes.first?["text"] as? String == "Untripped" else { return }
+            await withCheckedContinuation { noteAnswer = $0 }
+        }
+        reply = { $0.first?["type"] as? String == "trip_delete" ? 503 : 202 }
+        let pass = Task { await producer.resendDue() }
+        await waitUntil("the pass waits for the note's answer") { noteAnswer != nil }
+        producer.flushBufferedFixes = { await withCheckedContinuation { fixesAnswer = $0 } }
+        let send = producer.deleteTrip(trip.id)
+        await waitUntil("the send waits for the fixes") { fixesAnswer != nil }
+        noteAnswer?.resume()
+        await pass.value
+        fixesAnswer?.resume()
+        await send?.value
+
+        XCTAssertEqual(sentTypes, ["note", "trip_delete"])
+    }
+
     /// A deletion that waits for the network is due again as soon as it was held.
     func testSendAllWithoutANetworkEndsWhileADeletionWaits() async throws {
         let trip = endedTrip()
