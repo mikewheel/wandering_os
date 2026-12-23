@@ -54,6 +54,24 @@ final class MissingZonesScreenTests: XCTestCase {
         XCTAssertEqual(after?.place, .at(latitude: 35, longitude: 135))
     }
 
+    func testATripMarkerIsSavedWithoutAPlaceUntilTheListIsComplete() async throws {
+        host.fixture.settings.produceURLString = ""
+        host.fixture.trips.startTrip(named: "Kyoto")
+        host.location.latest = CLLocation(latitude: 35, longitude: 135)
+        let pauseOrResume = IndexPath(item: 1, section: 0)
+        try await host.show(NavigationStack { List { TripStatusSection() } })
+        try await host.press(row: pauseOrResume)
+        await host.settle(10) { host.fixture.trips.isPaused }
+        await host.settle { false }
+
+        host.zones.confirmList()
+        try await host.press(row: pauseOrResume)
+        var resume: Event? { host.fixture.allEvents.first { $0.type == .tripResume } }
+        await host.settle(10) { resume?.place != .nowhere }
+        XCTAssertEqual(host.fixture.allEvents.first { $0.type == .tripPause }?.place, .nowhere)
+        XCTAssertEqual(resume?.place, .at(latitude: 35, longitude: 135))
+    }
+
     func testTheLocationScreenTakesNoPositionUntilTheListIsComplete() async throws {
         host.fixture.settings.produceURLString = ""
         let capture = IndexPath(item: 0, section: 0)
