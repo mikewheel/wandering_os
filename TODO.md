@@ -87,7 +87,7 @@ Open work in priority order: sections first, then items within each section. Eac
 
 1. **Major upgrades** · Claude. Node 22 on Lambda reaches end of life in April 2027. Plan: [MAJOR_UPGRADES_PLAN.md](docs/plans/MAJOR_UPGRADES_PLAN.md). The Flink job's source already builds on 2.3; the switch itself waits until no trip is live, and `flink-ci` should then build the JAR too (`./gradlew test shadowJar`), with the docs that name its command.
 2. **Self-hosted Kafka** (`kafkaMode=selfhost`) · Decide. Specified in the PRD; the code throws an error. The Basic cluster costs $1 to $8 a month, so there is little to save.
-3. **More browser tests in WebKit** · Claude. The iPhone app's Blog tab runs WebKit, and CI's WebKit run leaves out web/e2e/owner-edit.spec.ts (owner-mode edits, deletes, inserts, and time and place changes), because Playwright's WebKit hands a route no multipart body and the spec's mock API reads one. On Linux it also skips the voice note and video request tests, because WebKit plays media through GStreamer there. Finished when those specs run in WebKit in CI, for example with a mock API served on the preview origin.
+3. **The player tests in Safari's engine on CI** · Claude. The browser tests of voice note and video requests (web/e2e/media.spec.ts) skip WebKit on Linux, which plays media through GStreamer, so CI runs them in Chromium alone. They pass in WebKit on a Mac. Finished when web-ci runs them in WebKit on a macOS runner.
 4. **Lucid pages behind their sources** · Claude. Four Lucid originals lack recent changes to their `.mmd` sources: c4-containers, story-fanout and stack-graph still say that the graph-writer forwards every record to `wos.graphed.v1` after it is stored, though a `trip_delete` goes first, and the test map lacks the rows that pull request 143 changed. Finished when the Lucid pages match the sources in docs/diagrams/src.
 
 ## Look and feel
@@ -148,6 +148,11 @@ Open work in priority order: sections first, then items within each section. Eac
 
 - 2026-12-23 · A swipe over the small map in the website's edit dialog scrolls the dialog, where it used to give the event another place. Two fingers move the map
 - 2026-12-23 · Re-publish of a trip that is held until it ends asks first, in the homepage's list and on the trip's own page, and a double-tap no longer answers a question by accident
+- 2026-12-23 · Owner mode on the website can save: the API refused every insert, edit and delete, because the page sent the event as a file. The browser tests now read the form with the API's own parser
+- 2026-12-23 · The browser tests of owner-mode edits, deletes and inserts run in WebKit too, the engine of the app's Blog tab
+- 2026-12-23 · A web deploy keeps the scripts of earlier builds and has browsers check the page for changes on each load, so a page kept from before a deploy still works
+- 2026-12-23 · The footer of a trip page lists the published trips alone, without the two sample trips, one of which read as live
+- 2026-12-23 · A trip page or homepage that fails to load tells a visitor to reload it, and a trip page links to the homepage instead of to the sample trips
 - 2026-12-23 · `just diagrams` renders the architecture diagrams the same way every time, so a changed SVG means a changed source, and the test map lists the app's newer test suites
 - 2026-12-22 · The app asks the server about its trips: the Blog tab opens a held trip's page once the trip is released, and a trip deleted on another device stops recording and shows as deleted in the Outbox (merged; installed after the backend deploy)
 - 2026-12-22 · Deleting a question to `@bot` deletes its reply, also a reply stored before the question or by an older version, and a deleted trip's page comes down while the graph is paused (merged; deploys after the real-trip test)

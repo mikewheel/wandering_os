@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, within } from '@testing-librar
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { OwnerChange } from '../lib/ownerChanges'
 import { waitToConfirm } from '../test-confirm'
+import { sentEvent } from '../test-produce'
 import type { Ev } from '../types'
 import { InsertComposer, OwnerGear, TripAdminActions } from './OwnerMode'
 
@@ -456,10 +457,8 @@ describe('InsertComposer', () => {
   const composer = () => screen.getByRole('dialog', { name: 'Insert a backdated note' })
   const noteField = () => screen.getByRole('textbox', { name: 'Backdated note' }) as HTMLTextAreaElement
   const insertButton = () => within(composer()).getByRole('button', { name: /^Insert/ }) as HTMLButtonElement
-  const sentEnvelope = async (call = 0) => {
-    const part = (fetchMock.mock.calls[call]?.[1].body as FormData).get('event') as Blob
-    return JSON.parse(await part.text()) as { eventId: string } & Record<string, unknown>
-  }
+  const sentEnvelope = async (call = 0) =>
+    sentEvent<{ eventId: string } & Record<string, unknown>>(fetchMock.mock.calls[call]?.[1])
 
   it('opens on the dialog shell, on the note field', () => {
     renderComposer()

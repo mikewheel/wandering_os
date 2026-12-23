@@ -15,7 +15,7 @@
  * - The trip list: `GET /v1/trips`, every trip with whether friends see it,
  *   for the homepage's list of hidden and held trips.
  *
- * Events go to `<apiBase>/v1/produce` as the multipart `event` part.
+ * Events go to `<apiBase>/v1/produce` as the multipart field `event`.
  */
 
 import type { LonLat } from './place'
@@ -300,7 +300,9 @@ const VERBS: Record<OwnerEnvelope['type'], string> = {
 }
 
 /**
- * POST the envelope as the multipart `event` part. The API answers a repeated
+ * POST the envelope as the multipart field `event`. It has to be a string: the
+ * browser gives a Blob a file name, and the API takes a part with a file name
+ * for an attachment and refuses the request. The API answers a repeated
  * `eventId` as a duplicate, so sending the same envelope again after a
  * failure is safe. Throws an Error with a human-readable message on any
  * failure — in fixtures/dev mode there is no API behind `apiBase`, and the
@@ -309,7 +311,7 @@ const VERBS: Record<OwnerEnvelope['type'], string> = {
 export async function postEvent(opts: PostEventOptions): Promise<ProduceResult> {
   const verb = VERBS[opts.envelope.type]
   const form = new FormData()
-  form.append('event', new Blob([JSON.stringify(opts.envelope)], { type: 'application/json' }), 'event.json')
+  form.append('event', JSON.stringify(opts.envelope))
   return ownerRequest(opts, '/v1/produce', { method: 'POST', body: form }, (status, reason) => {
     if (status === 401 || status === 403) return `${verb} failed: ${reason}. Check the owner token in the gear menu.`
     // The produce function's own 500 text mentions an outbox, which the page does not have.
