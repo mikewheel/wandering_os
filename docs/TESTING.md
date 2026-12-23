@@ -91,6 +91,16 @@ The same suites check that an unparseable record throws, so Lambda retries it an
 - [replies.int.test.ts](../services/graph-writer/test/replies.int.test.ts) compares a trip whose question to `@bot` was deleted, with the reply arriving before or after the delete and among late uploads, with the trip in which the question was never asked.
 - [StayPointDetectorTest.java](../flink/src/test/java/dev/wanderingos/flink/StayPointDetectorTest.java) and [LiveStatsTest.java](../flink/src/test/java/dev/wanderingos/flink/LiveStatsTest.java) deliver location batches late and expect the same stays and statistics.
 
+### The phone shows what the server has
+
+| Test | Checks |
+|---|---|
+| [ServerValuesTests.swift](../app/BasicEventProducerTests/ServerValuesTests.swift) | An event on the phone goes back to the server's text, time and place, and a trip to its name, when an edit is refused or discarded, with the edits that still wait on top. Each pair of edits, of one field or of two, is accepted, refused and discarded in both orders. The refusal of a batch counts for none of its events, and a refused edit that is sent again and accepted brings its change back. An event whose upload is unconfirmed goes out with the changes of its unsent edits, those of a refused one included, and once it is confirmed it goes back to what the server stored |
+| [EventStateTests.swift](../app/BasicEventProducerTests/EventStateTests.swift), [EventStateScreenTests.swift](../app/BasicEventProducerTests/EventStateScreenTests.swift) | An event's screen asks `GET /v1/events/{eventId}`, and the event takes the text, time and place that changed on the website, with the phone's waiting edits on top. An answer from before an edit that was accepted meanwhile is dropped. An event deleted on the website says so, takes no edit, and leaves the phone without queueing anything. An unedited event keeps its values to the last digit, and a failure changes nothing |
+| [TripStateTests.swift](../app/BasicEventProducerTests/TripStateTests.swift) | A trip under way or past, and its `trip_start`, take the name that `GET /v1/trips/{tripId}` answers. A rename made on the phone stays on top while it waits, and a name from before it was accepted is dropped |
+| [EventDraftTests.swift](../app/BasicEventProducerTests/EventDraftTests.swift) | When the event changes while the edit sheet is open, an untouched field takes the new value, a touched one keeps what the owner entered, and Save sends only the fields the owner changed |
+| [EarlierStoreTests.swift](../app/BasicEventProducerTests/EarlierStoreTests.swift) | A store saved before the event had these attributes opens with its events |
+
 ### A page shows the edits and deletes that the graph lacks
 
 The publishers lay the ledger's edits and deletes over the trip they load.
@@ -120,7 +130,7 @@ The database can be on another continent, so a write takes as long as its round 
 | [mcp/test/server-stats.test.ts](../services/mcp/test/server-stats.test.ts) | `graph://stats` for friends and anonymous callers leaves out the trips withheld from them |
 | [mcp/test/server-strays.test.ts](../services/mcp/test/server-strays.test.ts), [mcp/test/tools.int.test.ts](../services/mcp/test/tools.int.test.ts) | Of the events outside every trip, friends and anonymous callers get the ones in the homepage file the publisher writes, with the same text and place, and `graph://stats` counts those alone, by their type. The others look the same as events that do not exist. The owner sees all of them |
 | [mcp/test/server-fail-closed.test.ts](../services/mcp/test/server-fail-closed.test.ts) | A server for friends, anonymous callers or no role, built without the list of trips they may see, withholds every trip from every tool and from `graph://stats`, and logs a warning. The owner's server sees every trip that is not hidden |
-| [api/test/trips.test.ts](../services/api/test/trips.test.ts) | The owner trip list answers the owner token alone, and holds each trip's id, name, dates, status and withheld reason, nothing else of its ledger row. One event's text answers the owner token alone, with six fields |
+| [api/test/trips.test.ts](../services/api/test/trips.test.ts) | The owner trip list answers the owner token alone, and holds each trip's id, name, dates, status and withheld reason, nothing else of its ledger row. One event answers the owner token alone, with eight fields: its text, time and place, and none of its device metadata |
 | [web/e2e/owner-trips.spec.ts](../web/e2e/owner-trips.spec.ts) | A visitor's homepage asks the API for nothing and lists no hidden or held trip |
 | [live-publisher/test/held.test.ts](../services/live-publisher/test/held.test.ts) | A held trip has no files and no entry in the trip list or on the homepage map until `trip_end` or a release |
 | [publisher/test/atlasStrays.test.ts](../services/publisher/test/atlasStrays.test.ts) | A rebuild of the homepage map leaves out hidden, held and deleted trips, and an unpublished trip whose `trip_start` has not arrived, also when that `trip_start` arrives with a hold while the rebuild reads the ledger |

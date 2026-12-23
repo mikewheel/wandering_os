@@ -36,7 +36,7 @@ CloudFormation adds a random suffix to each log group name, so search by prefix.
 | `uploads` | `WosApiStack-UploadsLogs` | `upload link issued`, `uploads failed` |
 | `consume` | `WosApiStack-ConsumeLogs` | `consume failed` |
 | `zones` | `WosApiStack-ZonesLogs` | `zones replaced`, `zones failed` |
-| `trips` | `WosApiStack-TripsLogs` | `publish triggered`, with `holdReleased: true` when it released a held trip; `publish debounced`, `hidden`, `trips failed` |
+| `trips` | `WosApiStack-TripsLogs` | `publish triggered`, with `holdReleased: true` when it released a held trip; `publish debounced`, `hidden`, `trips failed`; `archived envelope unreadable`, a warning that an event with an edited text was answered without its place |
 | `live` | `WosApiStack-LiveLogs` | `live start requested`, `live stop requested`, `live failed` |
 | `dependencies` | `WosApiStack-DependencyCheckLogs` | `dependencies ok`, or an error naming what failed |
 | `archiver` | `WosBusStack-ArchiverLogs` | `archived` |

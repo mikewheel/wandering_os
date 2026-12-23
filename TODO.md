@@ -96,9 +96,7 @@ Open work in priority order: sections first, then items within each section. Eac
 
 ## Editing trips
 
-1. **The phone does not learn of edits made on the website** · Claude. The Outbox keeps the text, time and place the phone sent, and the website can now change all three. A later edit on the phone starts from the phone's copy, and its text wins, because revisions are ordered by the editing device's clock. Finished when the phone shows the text, time and place the server has, and an edit on the phone starts from them.
-2. **A refused edit stays on the phone** · Claude. When the server refuses an `event_edit`, the app shows its reason under "Edits and deletions" and keeps the new text, time or place, so the phone's copy no longer matches the page. Finished when a refused edit puts the phone's copy back, or offers to, with a test.
-3. **Small faults of owner mode** · Claude. Finished when each is fixed, with a test:
+1. **Small faults of owner mode** · Claude. Finished when each is fixed, with a test:
    - when a live page takes away the card or the row whose button has the keyboard focus, the next Tab starts at the top of the page;
    - an insert whose answer was lost keeps saying that it couldn't reach the API after the page shows the note;
    - a failed insert keeps its status line until a reload or a sign-out once the event before its gap has left the page;
@@ -166,6 +164,7 @@ Open work in priority order: sections first, then items within each section. Eac
 
 ## Done recently
 
+- 2026-12-23 · The phone shows the text, time and place that an event has after an edit on the website, and an edit on the phone starts from them. An edit that the server refuses is taken back on the phone
 - 2026-12-23 · The website's Content-Security-Policy lets the map start its workers only from the site's own files. `blob:` workers, which MapLibre 5 needed, are blocked
 - 2026-12-23 · The backend, the stream job and the website run everything merged up to pull request 163. Test trips on the real site passed the checks of each pull request, and the three July trips were published again
 - 2026-12-23 · Six API functions have 256 MB of memory instead of 128 MB

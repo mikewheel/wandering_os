@@ -150,7 +150,7 @@ The publisher writes a change into `data.json` within a minute or two, and the p
 
 A refused change keeps its dialog open with the API's reason after the action's name, such as "Edit failed: a trip needs a name". A `401` or `403` adds "Check the owner token in the gear menu." A `5xx` says trying again is safe, since the server may have stored the change before it failed. A request that cannot reach the API or gets no answer says the same after the action's name, as in "Edit: couldn't reach the API at …", since the API may have stored the change.
 
-Readers see a change once the publisher has written it and CloudFront's copy of `data.json` has expired, which takes up to 30 seconds more. The app's Outbox keeps its own copy of an event, so an edit made on the website does not change the text, time or place shown there.
+Readers see a change once the publisher has written it and CloudFront's copy of `data.json` has expired, which takes up to 30 seconds more. The app shows it once the event's screen opens there and asks the API ([app/README.md](../app/README.md#an-event-edited-or-deleted-on-the-website)).
 
 ### Time and place
 

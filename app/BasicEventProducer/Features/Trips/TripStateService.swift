@@ -11,6 +11,8 @@ import Observation
 ///   active trip held until its end, so the Blog tab opens the trip's page and
 ///   the badge reads LIVE. `withheld` alone decides nothing: a held trip that
 ///   the owner also hid reads `hidden` and is still held.
+/// - **Renamed:** the trip and its `trip_start` take the server's name, unless
+///   a rename made on this phone still waits.
 /// - **Deleted** (HTTP 410, PRD §3.2): the trip is marked deleted, and the
 ///   producer sends none of its unsent events. An active trip also stops
 ///   recording as an end on this phone stops it, without `trip_end` or a
@@ -28,6 +30,7 @@ final class TripStateService {
     private(set) var unannouncedDeletions: [String]
 
     @ObservationIgnored private let trips: TripManager
+    @ObservationIgnored private let store: EventStore
     @ObservationIgnored private let client: any TripStateFetching
     @ObservationIgnored private let tracking: any TripTracking
     @ObservationIgnored private let producer: EventProducer
@@ -39,9 +42,10 @@ final class TripStateService {
     /// for one.
     @ObservationIgnored private var askedPastTrips: [Screen: Set<UUID>] = [:]
 
-    init(trips: TripManager, client: any TripStateFetching, tracking: any TripTracking,
+    init(trips: TripManager, store: EventStore, client: any TripStateFetching, tracking: any TripTracking,
          producer: EventProducer, defaults: UserDefaults = .standard, now: @escaping () -> Date = Date.init) {
         self.trips = trips
+        self.store = store
         self.client = client
         self.tracking = tracking
         self.producer = producer
@@ -71,11 +75,11 @@ final class TripStateService {
     }
 
     /// Asks about each of these trips, except the active trip and trips
-    /// already known to be deleted, and marks the ones the server reports
-    /// deleted. The Outbox calls it with the trips its events name, and the
-    /// Inbox with those of its replies. A screen asks about a trip until it has
-    /// had one answer since launch. The other screen's answer does not count,
-    /// because the trip can have been deleted since.
+    /// already known to be deleted, and applies the answers. The Outbox calls
+    /// it with the trips its events name, and the Inbox with those of its
+    /// replies. A screen asks about a trip until it has had one answer since
+    /// launch. The other screen's answer does not count, because the trip can
+    /// have been deleted since.
     func checkPastTrips(_ tripIds: Set<UUID>, for screen: Screen) async {
         let unasked = tripIds.subtracting(askedPastTrips[screen, default: []])
             .filter { $0 != trips.activeTrip?.id && !trips.isDeleted($0) }
@@ -101,10 +105,15 @@ final class TripStateService {
     /// Returns whether the server answered.
     @discardableResult
     private func check(_ tripId: UUID) async -> Bool {
+        let renames = store.acceptedRenames(of: tripId)
         guard let state = try? await client.state(of: tripId) else { return false }
         switch state {
         case .found(let trip):
             if let releasedAt = trip.holdReleasedAt { trips.releaseHold(of: tripId, at: releasedAt) }
+            // An answer can be from before a rename accepted while it was on its way.
+            if let name = trip.name, name != trip.tripId, store.acceptedRenames(of: tripId) == renames {
+                store.serverAnswered(name: name, ofTrip: tripId)
+            }
         case .deleted:
             tripDeleted(tripId)
         case .unknown:
@@ -113,10 +122,11 @@ final class TripStateService {
         return true
     }
 
-    /// Marks the trip deleted and stops sending its events. If it is still
-    /// the active trip, it ends and tracking stops; a trip that ended on this
-    /// phone while the answer was on its way is only marked.
-    private func tripDeleted(_ tripId: UUID) {
+    /// Marks the trip deleted and stops sending its events, as an answer about
+    /// one of its events does too (`EventStateService`). If it is still the
+    /// active trip, it ends and tracking stops; a trip that ended on this phone
+    /// while the answer was on its way is only marked.
+    func tripDeleted(_ tripId: UUID) {
         let ended = trips.markDeleted(tripId, at: now())
         producer.stopSending(tripID: tripId)
         guard let ended else { return }

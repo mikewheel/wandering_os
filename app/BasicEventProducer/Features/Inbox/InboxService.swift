@@ -37,8 +37,8 @@ struct InboxItem: Codable, Identifiable, Equatable {
 /// The consume / pull side (PRD §4.5): polls
 /// `GET <consume>?cursor=<ulid>&limit=50` → `{items: [envelope…], nextCursor}`,
 /// persists the cursor and items, and tracks an unread count for the tab badge.
-/// A reply leaves once the app knows that the server has deleted its trip, or
-/// has accepted this phone's deletion of its question.
+/// A reply leaves once the app knows that the server has deleted its trip or
+/// its question.
 ///
 /// Poll triggers: app foreground, shortly after each successful send, and every
 /// 2 minutes while a trip is active.
@@ -59,8 +59,8 @@ final class InboxService {
     @ObservationIgnored private var periodicTask: Task<Void, Never>?
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let file: URL
-    /// Events whose deletion the server has accepted, the latest last. A reply
-    /// to one of them can still be on its way.
+    /// Events that the server has deleted, as far as this phone knows, the
+    /// latest last. A reply to one of them can still be on its way.
     @ObservationIgnored private var deletedEvents: [UUID]
 
     /// Cap on retained items so the on-disk archive stays small.
@@ -82,6 +82,7 @@ final class InboxService {
         removeDeleted()
         trips.onDeleted = { [weak self] in self?.removeDeleted() }
         producer.onEventsDeleted = { [weak self] in self?.eventsDeleted($0) }
+        store.onDeletedOnWebsite = { [weak self] in self?.eventsDeleted([$0]) }
         startPeriodicPolling()
     }
 
@@ -166,8 +167,8 @@ final class InboxService {
 
     // MARK: Deleted trips and questions
 
-    /// The server has accepted the deletion of these events. The replies to
-    /// them leave, and one that arrives later stays out.
+    /// The server has deleted these events. The replies to them leave, and one
+    /// that arrives later stays out.
     private func eventsDeleted(_ ids: [UUID]) {
         deletedEvents = (deletedEvents + ids).suffix(Self.maxStoredItems)
         defaults.set(deletedEvents.map(\.uuidString), forKey: Key.deletedEvents)

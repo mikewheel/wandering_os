@@ -187,7 +187,7 @@ struct OutboxView: View {
                                     store.delete(OutboxSectioning.events(of: row))
                                 }
                                 .tint(.gray)
-                                if OutboxSectioning.events(of: row).allSatisfy(\.type.canDelete) {
+                                if OutboxDeleteConfirmation(events: OutboxSectioning.events(of: row)).offersDeleteEverywhere {
                                     Button("Delete everywhere") {
                                         pendingDeletion = PendingDeletion(OutboxSectioning.events(of: row))
                                     }
@@ -320,7 +320,7 @@ struct EventRow: View {
                 if let problem { Text(problem).font(.caption).foregroundStyle(.red) }
             }
             Spacer(minLength: 8)
-            if tripDeleted { TripDeletedLabel() } else { StatusBadge(status: event.status) }
+            EventStatusLabel(event: event, tripDeleted: tripDeleted)
         }
     }
 

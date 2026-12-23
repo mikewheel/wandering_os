@@ -336,8 +336,8 @@ private final class TrackingApp {
         })
         engine = LocationStreamEngine(settings: fixture.settings, store: fixture.store, producer: producer,
                                       zones: zones, defaults: fixture.defaults, host: location.host)
-        tripState = TripStateService(trips: fixture.trips, client: server, tracking: engine, producer: producer,
-                                     defaults: fixture.defaults)
+        tripState = TripStateService(trips: fixture.trips, store: fixture.store, client: server, tracking: engine,
+                                     producer: producer, defaults: fixture.defaults)
     }
 
     /// The app after it was closed, or ended by iOS, and launched again.

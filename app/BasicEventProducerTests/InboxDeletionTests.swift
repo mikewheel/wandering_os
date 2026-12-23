@@ -3,8 +3,8 @@ import SwiftUI
 import XCTest
 @testable import BasicEventProducer
 
-/// A reply leaves the Inbox once the server has deleted its trip, or its
-/// question from this phone.
+/// A reply leaves the Inbox once the app knows that the server has deleted its
+/// trip or its question.
 @MainActor
 final class InboxDeletionTests: XCTestCase {
     private var fixture: StoreFixture!
@@ -43,7 +43,7 @@ final class InboxDeletionTests: XCTestCase {
     }
 
     private func tripState() -> TripStateService {
-        TripStateService(trips: trips, client: server, tracking: NoTracking(), producer: producer,
+        TripStateService(trips: trips, store: store, client: server, tracking: NoTracking(), producer: producer,
                          defaults: fixture.defaults)
     }
 
@@ -240,6 +240,30 @@ final class InboxDeletionTests: XCTestCase {
         await resend()
         XCTAssertFalse(deletion.isStored)
         XCTAssertEqual(texts, [])
+    }
+
+    /// The phone learns it when the question's screen opens.
+    func testAReplyLeavesOnceTheAppLearnsThatTheWebsiteDeletedItsQuestion() async throws {
+        let questions = [ask("Deleted"), ask("Kept")]
+        let late = reply(to: questions[0])
+        try receive(questions.map(reply))
+        let website = FakeEventServer()
+        website.answers = zip(questions, [true, false]).map { question, deleted in
+            .success(.found(OwnerEvent(eventId: question.wireID, text: question.text, createdAt: question.createdAt,
+                                       place: .nowhere, deleted: deleted)))
+        }
+        let events = EventStateService(store: store, client: website, tripState: tripState())
+        for question in questions {
+            let learned = await events.check(question)
+            XCTAssertTrue(learned)
+        }
+        XCTAssertEqual(texts, ["Re: @bot Kept?"])
+        XCTAssertEqual(try storedTexts(), ["Re: @bot Kept?"])
+        XCTAssertTrue(questions[0].isStored, "the question stays on the phone")
+
+        relaunch()
+        try receive([late])
+        XCTAssertEqual(texts, ["Re: @bot Kept?"], "a reply that was on its way")
     }
 
     // MARK: Replies that arrive later

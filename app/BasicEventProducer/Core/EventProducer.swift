@@ -620,10 +620,14 @@ final class EventProducer {
 
         // The server refuses a batch whole, so send its events one by one to find
         // the one it objects to.
-        for event in events where event.isStored { event.isRejected = false }
         for event in events {
             outcomes.append(await deliver(event))
-            if Self.restWouldFail(after: outcomes) { break }
+            if Self.restWouldFail(after: outcomes) {
+                // The rest wait for the next pass, and an edit among them that was refused before shows again.
+                store.showWaitingEdits()
+                store.save()
+                break
+            }
         }
         return outcomes
     }
@@ -637,6 +641,7 @@ final class EventProducer {
             event.lastError = reason
             event.isRejected = false
         }
+        showTargets(ofEditsIn: events)
         store.save()
         return .held
     }
@@ -650,6 +655,14 @@ final class EventProducer {
         let carriesFixes = events.contains { $0.type == .locationStream }
         if carriesFixes { fixRequestsInFlight += 1 }
         defer { if carriesFixes { fixRequestAnswered() } }
+        // Read now, because the owner can discard an edit, or edit the event, while it is on its way.
+        let edits = events.compactMap(EventEdit.init)
+        // No edit changes an event that travels in a batch.
+        let single = events.count == 1 ? events[0] : nil
+        let carried = single.map(ServerValues.init)
+        let subjects = Set(edits.map(\.targetID)).union(single.map { [$0.id] } ?? [])
+        store.requestLeft(about: subjects)
+        defer { store.requestAnswered(about: subjects) }
         // The deletion of a trip travels alone.
         let tripDeletion = events.first { $0.type == .tripDelete }
         let wasUnsent = tripDeletion?.tripDeletionState == .unsent
@@ -665,6 +678,7 @@ final class EventProducer {
         var outcome = Outcome.failed
         var message: String
         var remoteID: String?
+        var isFirstCopy = false
         var uploadMissing = false
         var mayHaveArrived = true
         var wasStopped = false
@@ -684,6 +698,7 @@ final class EventProducer {
             if (200..<300).contains(http.statusCode) {
                 outcome = .delivered
                 remoteID = events.count == 1 ? Self.parseRemoteID(from: data) : nil
+                isFirstCopy = Self.isFirstCopy(answer: data)
             } else if RetryPolicy.isPermanentRejection(statusCode: http.statusCode) {
                 outcome = .rejected
             } else if http.statusCode == 409 {
@@ -707,11 +722,12 @@ final class EventProducer {
         }
         if outcome == .delivered {
             if let tripDeletion { store.removeTrip(deletedBy: tripDeletion) }
+            if isFirstCopy, let single, let carried { store.serverStored(single, as: carried) }
             // Before the save: if the app stops in between, the deletion goes out and is reported again.
             if !deletedIDs.isEmpty { onEventsDeleted?(deletedIDs) }
-            markSent(remaining, remoteID: remoteID)
+            markSent(remaining, accepting: edits, remoteID: remoteID)
         } else {
-            registerFailure(remaining, message: message, isRejected: outcome == .rejected)
+            registerFailure(remaining, message: message, isRejected: outcome == .rejected, inBatch: events.count > 1)
         }
         if let tripDeletion {
             if outcome == .failed, wasUnsent, !mayHaveArrived { store.markUnsent(tripDeletion) }
@@ -731,7 +747,8 @@ final class EventProducer {
         for continuation in waiting { continuation.resume() }
     }
 
-    private func markSent(_ events: [Event], remoteID: String?) {
+    /// `edits`: those the request carried, an edit discarded meanwhile included.
+    private func markSent(_ events: [Event], accepting edits: [EventEdit], remoteID: String?) {
         for event in events {
             event.status = .sent
             event.sentAt = now()
@@ -741,6 +758,9 @@ final class EventProducer {
             if let remoteID { event.remoteID = remoteID }
             nextAttemptAt.removeValue(forKey: event.id)
         }
+        store.serverAccepted(edits)
+        // A refused edit leaves its event once the server has confirmed the event.
+        store.showServerValues(of: Set(events.filter { $0.serverValuesJSON != nil }.map(\.id)))
         store.save()
         stoppedPasses = 0
         pausedUntil = nil
@@ -748,18 +768,27 @@ final class EventProducer {
     }
 
     /// Failure bookkeeping: exponential backoff + jitter (§4.4). Events from one
-    /// request share a delay, so they go out as one batch again.
-    private func registerFailure(_ events: [Event], message: String, isRejected: Bool) {
+    /// request share a delay, so they go out as one batch again. The refusal of
+    /// a batch decides nothing about any one of its events: `deliverBatch`
+    /// sends them again one by one.
+    private func registerFailure(_ events: [Event], message: String, isRejected: Bool, inBatch: Bool = false) {
         for event in events {
             event.status = .failed
             event.lastError = message
             event.attemptCount += 1
-            event.isRejected = isRejected
+            event.isRejected = isRejected && !inBatch
         }
         let retryAt = now().addingTimeInterval(
             RetryPolicy.delay(forAttempt: events.map(\.attemptCount).max() ?? 0))
         for event in events { nextAttemptAt[event.id] = retryAt }
+        if !(isRejected && inBatch) { showTargets(ofEditsIn: events) }
         store.save()
+    }
+
+    /// Shows what the edits among these events change, now that they wait or
+    /// are refused. The caller saves.
+    private func showTargets(ofEditsIn events: [Event]) {
+        store.showServerValues(of: Set(events.compactMap(EventEdit.init).map(\.targetID)))
     }
 
     /// Prefer the server's actionable `{"error": "…"}` message over a bare code.
@@ -823,6 +852,15 @@ final class EventProducer {
 
         appendString("--\(boundary)--\r\n")
         return (request, body)
+    }
+
+    /// Whether the server had no copy of the event yet. It keeps the first one
+    /// that reaches it, and calls any other a duplicate. A copy that follows an
+    /// attempt the server noted but could not pass on is called a duplicate
+    /// too, although the server keeps that one.
+    private static func isFirstCopy(answer data: Data) -> Bool {
+        let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        return object?["duplicate"] as? Bool == false
     }
 
     /// Best-effort extraction of a server-assigned id from a JSON response.

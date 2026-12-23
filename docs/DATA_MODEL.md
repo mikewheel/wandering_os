@@ -322,6 +322,8 @@ Captures stay editable, in the app and on the trip page in owner mode. Edits and
 5. The archiver stores the three events. The original note, its reply and the photo stay in the private archive, and a replay ends with the same result.
 6. The phone that sent the delete takes the reply out of its Inbox once the API has accepted it.
 
+The phone shows an edit made on it at once, and stores the server's text, time and place beside the event until the server has answered. If the API refuses the edit, or the owner discards it, the event on the phone goes back to them. An edit or a delete made on the website reaches the phone when the event's screen opens there and asks `GET /v1/events/{eventId}`. [app/README.md](../app/README.md#an-edited-event-on-the-phone) has the rules.
+
 Deleting the fix from 12:50 removes the lunch stay as well, because Flink computed the stay from that fix. The API stores the fix's capture time with the delete, as `fixT` on its `REV#` row. It comes from the fix's `EV#` row, which keeps the time and whether the event came with coordinates as captured. A stay arriving later, from a running Flink job or a replay, is dropped when it encloses that time, and the publishers and the MCP server apply the same check. Moving an event leaves the stays as Flink computed them.
 
 ### Later: deleting the whole trip
