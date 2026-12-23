@@ -126,6 +126,8 @@ just revoke-token --label ada                              # or --hash <prefix>
 | MCP `query_graph`, a read-only Cypher query | no | no | yes |
 | MCP links to images | yes | yes | yes |
 | MCP links to video and audio | no | no | yes |
+| MCP reads of held trips | no | no | yes |
+| MCP reads of events outside every trip | those on the homepage | those on the homepage | yes |
 
 - Friend tokens add an expiry, individual revocation and a label in the logs.
 - MCP answers an invalid token with 401, even though anonymous access is allowed.

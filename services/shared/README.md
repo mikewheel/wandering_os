@@ -261,7 +261,7 @@ Tokens are 32 random bytes in base64url. Only their SHA-256 hashes are stored, a
 
 | Role | Access |
 |---|---|
-| `owner` | Every API route, and MCP including links to video and audio files |
+| `owner` | Every API route, and MCP including `query_graph`, links to video and audio files, held trips and every event outside the trips |
 | `friend` | MCP only |
 
 `verifyToken` compares in constant time and skips expired entries. An `expiresAt` it cannot parse counts as expired. Manage tokens with `just mint-token`, `just list-tokens` and `just revoke-token`.

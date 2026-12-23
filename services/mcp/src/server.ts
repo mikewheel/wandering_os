@@ -32,8 +32,9 @@ import { isStray, isStrayCypher, isStrayLabelCypher, strayView } from './strays.
 /**
  * Access tiers. `public` (anonymous, behind the WOS_MCP_PUBLIC flag) and
  * `friend` (tokened — the trusted tier) have identical read powers; `owner`
- * additionally gets `query_graph` and presigned URLs for non-image
- * attachments. The §7.3 privacy scrub applies to every tier alike.
+ * additionally gets `query_graph`, presigned URLs for non-image attachments,
+ * held trips and every event outside the trips. The §7.3 privacy scrub applies
+ * to every tier alike.
  */
 export type WosRole = 'owner' | 'friend' | 'public'
 

@@ -476,7 +476,7 @@ Confirm the alert email subscription too. AWS sends the confirmation link to `al
 |---|---|---|---|
 | Trip pages, `live.json` | read | read | read, insert notes, re-publish, unpublish, delete an ended trip |
 | Homepage | read | read | read, plus the hidden and held trips, with re-publish and delete, and edits and deletes of strays |
-| MCP (`/mcp`) | read | read | read, plus links to video and audio files |
+| MCP (`/mcp`) | read | read | read, plus `query_graph`, links to video and audio files, the held trips, and every event outside the trips |
 | `GET /v1/health` | yes | yes | yes |
 | `POST /v1/produce` | 401 | 403 | yes |
 | `POST /v1/uploads` | 401 | 403 | yes |
