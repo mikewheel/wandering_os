@@ -531,6 +531,21 @@ final class EventProducerTests: XCTestCase {
         XCTAssertEqual(sentTexts(), ["First", "Second", "First", "Second", "Third"])
     }
 
+    /// The server answers a batch as a whole, so an edit that it fails each time
+    /// would keep the deletion beside it on the phone.
+    func testAnEditThatTheServerKeepsFailingLeavesItsBatch() async throws {
+        let producer = makeProducer()
+        let edit = try XCTUnwrap(store.edit(fixture.attempted(.note, text: "Old"), text: "New"))
+        let deletion = try XCTUnwrap(store.deleteEverywhere([fixture.attempted(.note, text: "Gone")]).first)
+        reply = { $0.contains { $0["type"] as? String == "event_edit" } ? 500 : 202 }
+        for _ in 0..<4 {
+            await producer.resendDue()
+            clock += RetryPolicy.maxDelay
+        }
+        XCTAssertEqual(requests.map(\.count), [2, 2, 2, 1, 1])
+        XCTAssertEqual([edit.status, deletion.status], [.failed, .sent])
+    }
+
     func testAFailedBatchGoesOutTogetherAgain() async {
         let producer = makeProducer()
         let fixes = (0..<3).map { _ in store.create(type: .locationStream) }

@@ -105,8 +105,9 @@ lowercase form the server and its logs use.
 - Within a pass, the deletion of a trip goes first, and events whose file goes through an upload link come last, so a long upload does not
   hold back notes and photos.
 - Location tracking uploads fixes in batches: at 20 fixes, after 60 s, when another event is captured, and when tracking stops
-  ([BatchPolicy.swift](BasicEventProducer/Core/BatchPolicy.swift)). A batch succeeds or fails as a whole; the events of a refused batch are then
-  sent one at a time.
+  ([BatchPolicy.swift](BasicEventProducer/Core/BatchPolicy.swift)). Edits and deletions go out in batches too.
+- A batch succeeds or fails as a whole, and the events of a refused batch are then sent one at a time. An edit or a deletion that has failed
+  three times goes alone, so that one the server fails each time does not hold back the rest of its batch.
 - With "Wi-Fi only for large attachments" on, attachments over 2 MB stay `pending` on cellular and go out on Wi-Fi.
   "Send all" respects this too. A file upload that started on Wi-Fi waits while the phone is on cellular, and once the file is uploaded the
   event itself goes out on any network. An upload keeps the network rule it started with, so after the toggle is turned off, "Cancel upload"

@@ -69,6 +69,11 @@ final class EventProducer {
     /// Most events the app puts in one `events` request.
     static let batchSize = 20
 
+    /// Failures after which an edit or a deletion goes out alone. The server
+    /// answers a batch as a whole, so one that it fails each time would keep
+    /// the rest of its batch on the phone.
+    private static let failuresBeforeLeavingBatch = 3
+
     /// Earliest next automatic retry per event (exponential backoff + jitter).
     /// In-memory on purpose: a relaunch retries immediately, which is fine.
     @ObservationIgnored private var nextAttemptAt: [UUID: Date] = [:]
@@ -288,7 +293,8 @@ final class EventProducer {
     }
 
     private static func canBatch(_ event: Event) -> Bool {
-        !event.hasBlob && (event.type == .locationStream || event.type.isRevision)
+        !event.hasBlob && (event.type == .locationStream
+            || (event.type.isRevision && event.attemptCount < failuresBeforeLeavingBatch))
     }
 
     private var policy: ResendPolicy {
