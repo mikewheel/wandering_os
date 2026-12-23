@@ -95,12 +95,16 @@ In `anthropic sign-in failed`, `requestId` is the id of the STS or Anthropic req
 
 The lines hold ids, types, counts, sizes, Kafka positions and timings. Tokens, request bodies, coordinates, device metadata, IP addresses and user agents stay out of them; a test in [services/api](../services/api/test/produce.test.ts) fails when a produce line holds one.
 
-To see how fast the graph-writer stores events, run this in Logs Insights on its log group. A run's lines share one `tookMs`, which `runSize` divides among them:
+## How fast the graph-writer stores events
+
+Run this in Logs Insights on the graph-writer's log group. Location fixes [stored together](../services/graph-writer/README.md#runs-of-location-fixes) share one `tookMs`, which the query divides by `runSize`:
 
 ```
 filter msg = "processed" and outcome = "graphed"
 | stats count(*) as events, sum(tookMs / coalesce(runSize, 1)) / count(*) as msPerEvent, max(runSize) as largestRun by bin(5m)
 ```
+
+`by type` in place of `by bin(5m)` gives each event type a row of its own. For a single trip, `just trace <tripId>` prints every `processed` line with its `tookMs` and, for fixes stored together, their `runSize`.
 
 ## The ledger
 
