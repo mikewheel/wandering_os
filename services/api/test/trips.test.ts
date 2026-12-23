@@ -1101,7 +1101,8 @@ describe('GET /v1/events/{eventId}', () => {
     ledgerHas({ receipt: receipt() })
     archiveHas(archived({ meta: { latitude: 37.795, longitude: -122.393, horizontalAccuracy: 5, altitude: 12 } }))
     const result = await createTripsHandler(makeDeps())(readEvent(OWNER))
-    expect(parseBody(result)).toMatchObject({ place: { lat: 37.795, lon: -122.393 } })
+    // neither the altitude nor the accuracy leaves the archive
+    expect(parseBody(result).place).toEqual({ lat: 37.795, lon: -122.393 })
   })
 
   it('gives the captured time in UTC, whatever offset the client sent', async () => {
