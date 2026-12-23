@@ -3,6 +3,7 @@ import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { MAP_STYLE_KEY, type ViewerConfig } from '../config'
 import { useOwnerDialogs } from '../hooks/useOwnerDialogs'
+import { useRefetchSchedule } from '../hooks/useRefetchSchedule'
 import {
   anyLive,
   atlasAssetBase,
@@ -612,28 +613,36 @@ export function AtlasView({ config }: { config: ViewerConfig }) {
     }
   }, [])
 
-  // Live somewhere → poll the atlas every 30 s (§9.3 pattern); otherwise once.
-  // A failed poll returns null and we keep the last-good atlas on screen —
-  // fixtures never replace real data mid-session.
-  const live = loaded !== null && anyLive(loaded.atlas)
   const polls = useRef({ started: 0, applied: 0 })
+  /**
+   * Loads the atlas again. A failed load returns null and we keep the
+   * last-good atlas on screen — fixtures never replace real data mid-session.
+   */
+  const poll = async () => {
+    const seq = ++polls.current.started
+    const result = await loadAtlasData(import.meta.env.BASE_URL, fetch, { poll: true })
+    // An older poll that answers late must not undo a newer one.
+    if (!result || seq < polls.current.applied) return
+    polls.current.applied = seq
+    keepFocus()
+    setLoaded({ ...result, atlas: retireSilentTrips(result.atlas, Date.now()) })
+    const { pending, expired } = strayChangesRef.current
+    const unshown = settleStrayChanges(result.atlas.strays, [...expired, ...pending], Date.now())
+    commitStrayChanges(unshown)
+    if (unshown.expired.some((change) => !expired.includes(change))) setStrayOutcome('')
+  }
+  const pollRef = useRef(poll)
+  pollRef.current = poll
+
+  // Live somewhere → poll the atlas every 30 s (§9.3 pattern); otherwise once,
+  // and for a while after a request whose answer was lost, which it can have.
+  const live = loaded !== null && anyLive(loaded.atlas)
   useEffect(() => {
     if (!live) return
-    const id = setInterval(async () => {
-      const seq = ++polls.current.started
-      const result = await loadAtlasData(import.meta.env.BASE_URL, fetch, { poll: true })
-      // An older poll that answers late must not undo a newer one.
-      if (!result || seq < polls.current.applied) return
-      polls.current.applied = seq
-      keepFocus()
-      setLoaded({ ...result, atlas: retireSilentTrips(result.atlas, Date.now()) })
-      const { pending, expired } = strayChangesRef.current
-      const unshown = settleStrayChanges(result.atlas.strays, [...expired, ...pending], Date.now())
-      commitStrayChanges(unshown)
-      if (unshown.expired.some((change) => !expired.includes(change))) setStrayOutcome('')
-    }, POLL_MS)
+    const id = setInterval(() => void pollRef.current(), POLL_MS)
     return () => clearInterval(id)
   }, [live])
+  useRefetchSchedule([], [dialogs.unansweredAt], () => void pollRef.current())
 
   const activeTripId = selectedTripId ?? hoverTripId
   const activeTrip = useMemo(
