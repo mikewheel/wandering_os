@@ -98,6 +98,7 @@ The publishers lay the ledger's edits and deletes over the trip they load.
 - [overlay.test.ts](../services/publisher/test/overlay.test.ts) makes 400 random trips with edits, moves and deletes, and as many sets of events outside every trip. However many of those a trip had applied when it was loaded, the result has to equal the trip built from the revised events.
 - [golden.int.test.ts](../services/publisher/test/golden.int.test.ts) does the same for a few random trips against Neo4j, before and after the graph-writer has applied the rest.
 - [handler.test.ts](../services/graph-writer/test/handler.test.ts) and [revisions-graph-down.test.ts](../services/live-publisher/test/revisions-graph-down.test.ts) take the graph away. The graph-writer forwards the edits and deletes of the batch it cannot write, and the live-publisher rebuilds the trip's page and the homepage with them from the archive, and removes a deleted photo from the bucket and from CloudFront.
+- [archiveStays.test.ts](../services/publisher/test/archiveStays.test.ts) rebuilds a page from the archive, which has no stays. The page has to keep those it showed, except one around a deleted fix or inside a new privacy zone.
 
 ### A distant graph keeps up with a drive
 

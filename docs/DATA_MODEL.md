@@ -245,7 +245,7 @@ After five minutes without movement the app stops GPS until motion resumes. The 
 
 - A stay gets `INCLUDES` and `ON` edges and joins neither chain. Its node keeps `endT`, the epoch milliseconds of `end`.
 - Its id is computed from the trip, start and end, so processing the same fixes again gives the same stay.
-- Stays are not archived. They can be recomputed from the archived fixes.
+- Stays are not archived. They can be recomputed from the archived fixes, and a page rebuilt from the archive keeps those it shows.
 - The live-publisher adds a stay to the page as soon as it arrives. The last one of a trip comes seconds after `trip_end`.
 - Deleting an event that was captured with coordinates between a stay's start and end removes the stay from the graph and the pages. Moving an event leaves the stays as Flink computed them.
 

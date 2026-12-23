@@ -5,12 +5,13 @@ import {
   type PrivacyZone,
   type WithheldReason,
 } from '@wos/shared'
-import type {
-  DataJson,
-  LiveJson,
-  PublishedAsset,
-  PublishedEvent,
-  PublishedStats,
+import {
+  storedStaysSchema,
+  type DataJson,
+  type LiveJson,
+  type PublishedAsset,
+  type PublishedEvent,
+  type PublishedStats,
 } from './schema.js'
 import { decimate, round6 } from './route.js'
 import { scrubEventCoords, scrubTrackPoints } from './scrub.js'
@@ -269,6 +270,27 @@ export interface HiddenTripResult {
 export type PublishOutcome = PublishResult | HiddenTripResult
 
 /**
+ * The trip with the stays that its page shows and its source lacks. Without
+ * them an edit made while the graph is paused would take every stay off the
+ * page, until the next publish from the graph. They go through the deletes and
+ * the privacy zones again like the stays of the source.
+ */
+async function withStaysOfPage(snapshot: TripSnapshot, writer: WebWriter): Promise<TripSnapshot> {
+  if (!snapshot.staysIncomplete) return snapshot
+  const page = storedStaysSchema.safeParse(await writer.getJson(dataKeyFor(snapshot.tripId)))
+  const held = new Set(snapshot.stays.map((stay) => stay.start))
+  const missing = (page.data?.stays ?? []).filter((stay) => !held.has(stay.start))
+  return {
+    ...snapshot,
+    stays: [
+      ...snapshot.stays,
+      ...missing.map(({ coords: [lon, lat], ...stay }) => ({ ...stay, lat, lon })),
+    ],
+    totalEvents: snapshot.totalEvents + missing.length,
+  }
+}
+
+/**
  * Publish one trip (PRD §9.2): pull → scrub → simplify → re-encode assets →
  * overwrite `trips/<tripId>/{data,live}.json`. Idempotent by key overwrite —
  * re-publishing a trip replaces it.
@@ -357,7 +379,7 @@ export async function publishTrip(
     async () => (ports.loadRevisions ? ports.loadRevisions(tripId) : new Map()),
     // Each attempt reads the trip again, for what arrived while the last one built.
     async (current) => {
-      const snapshot = await ports.source.load(tripId)
+      const snapshot = await withStaysOfPage(await ports.source.load(tripId), ports.writer)
       return buildPublishedTrip(
         reviseSnapshot(snapshot, current),
         zones,

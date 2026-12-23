@@ -134,7 +134,7 @@ just publish --atlas
 | --- | --- |
 | `--trip <id>` | Publishes one trip |
 | `--atlas` | Rebuilds the homepage map from every trip that is not hidden, held or deleted, and every event outside a trip. A trip whose `trip_start` has not arrived is left out and logged, unless it has been published |
-| `--from-archive` | Reads only the S3 archive |
+| `--from-archive` | Reads only the S3 archive. It has no stays, so a trip's page keeps those it shows |
 
 - It reads from the graph when `WOS_GRAPH_URI` is set and falls back to the archive when `WOS_ARCHIVE_BUCKET` is set. Set at least one.
 - It refuses to run without `WOS_ZONES_TABLE`, so a page never goes out without the privacy zones applied.

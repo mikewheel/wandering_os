@@ -1,12 +1,15 @@
 import { describe, expect, it } from 'vitest'
 import { TOPICS, createLogger, geoOf, type Envelope, type GraphClient, type KafkaRecord } from '@wos/shared'
 import {
+  createArchiveStraySource,
+  createArchiveTripSource,
   createFallbackStraySource,
   createFallbackTripSource,
   createGraphStraySource,
   createGraphTripSource,
   dataJsonSchema,
   atlasSchema,
+  type ArchiveReader,
 } from '@wos/publisher'
 import { createGraphWriterHandler } from '../../graph-writer/src/handler.js'
 import { createMemoryWriterLedger } from '../../graph-writer/src/ledger.js'
@@ -37,14 +40,28 @@ const refuse = async (): Promise<never> => {
 }
 const unreachable: GraphClient = { read: refuse, transaction: refuse, close: async () => {} }
 
-/** The live-publisher over a graph that refuses every call and the archive in `world.store`. */
+/** The archive of what is in `store`. The archiver does not read the topic of Flink's stays. */
+function archiveOf(store: Envelope[]): ArchiveReader {
+  const keyOf = (env: Envelope) => `events/${env.eventId}/event.json`
+  return {
+    async *listEventKeys() {
+      yield* store.filter((env) => env.type !== 'stay').map(keyOf)
+    },
+    get: async (key) => JSON.stringify(store.find((env) => keyOf(env) === key)),
+  }
+}
+
+/** The live-publisher over a graph that refuses every call, with the archive of `world.store`. */
 function publisherOver(world: ReturnType<typeof fakeWorld>) {
-  const { publish, strays } = world.deps
+  const archive = archiveOf(world.store)
   const log = createLogger('live-publisher', () => {})
   return createLivePublisherHandler({
     ...world.deps,
-    publish: { ...publish, source: createFallbackTripSource(createGraphTripSource(unreachable), publish.source, log) },
-    strays: createFallbackStraySource(createGraphStraySource(unreachable), strays, log),
+    publish: {
+      ...world.deps.publish,
+      source: createFallbackTripSource(createGraphTripSource(unreachable), createArchiveTripSource(archive), log),
+    },
+    strays: createFallbackStraySource(createGraphStraySource(unreachable), createArchiveStraySource(archive), log),
   })
 }
 
@@ -90,13 +107,16 @@ describe('edits and deletes while the graph is unreachable', () => {
         captured(3, 'photo', 90, { text: 'harbor', meta: { s3Key: 'assets/3.jpg' } }),
         captured(4, 'note', 120, { text: 'coffee' }),
         captured(5, 'stay', 30, { meta: { ...HARBOR, start: at(30), end: at(600), durationMin: 10 } }),
+        captured(6, 'stay', 700, { meta: { ...PIER, start: at(700), end: at(1300), durationMin: 10 } }),
       ],
     })
-    const live = publisherOver(world)
-    await live(esmEvent([{ value: world.store[3]! }]))
+    // the page as it was before the pause
+    await createLivePublisherHandler(world.deps)(esmEvent([{ value: world.store[3]! }]))
     await world.writer.putJson(`trips/${TRIP}/assets/${eid(3)}.jpg`, 'jpeg', 'immutable')
     const pageOf = (body: unknown) => dataJsonSchema.parse(body)
-    expect(pageOf(world.dataWrites(TRIP)[0]).events.map((event) => event.id)).toEqual([eid(1), eid(3), eid(4)])
+    const before = pageOf(world.dataWrites(TRIP)[0])
+    expect(before.events.map((event) => event.id)).toEqual([eid(1), eid(3), eid(4)])
+    expect(before.stays.map((stay) => stay.start)).toEqual([at(30), at(700)])
 
     const forwarded = await send(world, [
       change(50, 'event_delete', 3),
@@ -104,6 +124,7 @@ describe('edits and deletes while the graph is unreachable', () => {
       change(52, 'event_delete', 2),
     ])
     expect(forwarded).toHaveLength(11)
+    const live = publisherOver(world)
     for (const records of forwarded) await live(asBatch(records))
 
     const [, page, ...repeats] = world.dataWrites(TRIP).map(pageOf)
@@ -112,9 +133,12 @@ describe('edits and deletes while the graph is unreachable', () => {
       [eid(1), at(0), [PIER.lon, PIER.lat]],
       [eid(4), at(40), [PIER.lon, PIER.lat]],
     ])
-    // the route is the note alone, and the stay around the deleted fix went with it
+    // the route is the note alone
     expect(page!.route.coordinates).toEqual([[PIER.lon, PIER.lat]])
-    expect(page!.stays).toEqual([])
+    // the stay around the deleted fix went with it, and the page keeps the other, which the archive lacks
+    expect(page!.stays).toEqual([
+      { coords: [PIER.lon, PIER.lat], start: at(700), end: at(1300), durationMin: 10 },
+    ])
     expect([...world.writer.files.keys()].filter((key) => key.includes(eid(3)))).toEqual([])
 
     // each retry costs one rebuild with the same result, and repeats the requests to the CDN

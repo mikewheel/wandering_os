@@ -164,7 +164,7 @@ npm test --workspace services/live-publisher
 | [test/hidden.test.ts](test/hidden.test.ts) | Taken-down trips |
 | [test/held.test.ts](test/held.test.ts) | Trips held until they end, and batches that arrive before `trip_start` |
 | [test/revisions.test.ts](test/revisions.test.ts) | Edits and deletes, `coordsFrom` when an edit gives an event a place or removes it, and the replies to a deleted question on a trip page and the atlas, with the delete delivered twice |
-| [test/revisions-graph-down.test.ts](test/revisions-graph-down.test.ts) | Edits and deletes that the graph-writer forwards from a batch the graph refuses, on every retry, for a trip page and for the homepage. The page is rebuilt from the archive with the changes, and every retry writes the same page and sends CloudFront the same requests |
+| [test/revisions-graph-down.test.ts](test/revisions-graph-down.test.ts) | Edits and deletes that the graph-writer forwards from a batch the graph refuses, on every retry, for a trip page and for the homepage. The page is rebuilt from the archive with the changes and the stays it had, and every retry writes the same page and sends CloudFront the same requests |
 | [test/trip-delete.test.ts](test/trip-delete.test.ts) | Deleted trips: duplicates, the takedown inside the window with the trip's voice notes and videos, later records and a pending page on a tick |
 | [test/trip-delete-graph-down.test.ts](test/trip-delete-graph-down.test.ts) | A `trip_delete` that the graph-writer forwards from a batch the graph refuses, on every retry, takes the page down. Every takedown sends CloudFront the same request, which makes one invalidation |
 | [test/stays.test.ts](test/stays.test.ts) | Stays |

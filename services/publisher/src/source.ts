@@ -77,6 +77,11 @@ export interface TripSnapshot {
   trackMeters: number
   stays: SnapshotStay[]
   /**
+   * Set by a source that does not hold every stay of the trip. Flink's stays
+   * are in the graph and not in the archive.
+   */
+  staysIncomplete?: boolean
+  /**
    * Capture times, in epoch ms, of deleted events with coordinates that the
    * source has already left out of `track`. The archive source fills it.
    */
@@ -371,7 +376,7 @@ export function createArchiveTripSource(reader: ArchiveReader): TripSource {
         const envelope = envelopeSchema.parse(JSON.parse(await reader.get(key)))
         if (envelope.tripId === tripId) envelopes.push(envelope)
       }
-      return buildSnapshotFromEnvelopes(tripId, envelopes)
+      return { ...buildSnapshotFromEnvelopes(tripId, envelopes), staysIncomplete: true }
     },
   }
 }
