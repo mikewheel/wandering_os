@@ -418,6 +418,14 @@ describe('a page after an outage in which the graph-writer gave events up', () =
     expect(await world.markers.listPending()).toEqual([])
   })
 
+  it('keeps the strays when a batch without one rebuilds the homepage', async () => {
+    const world = await afterLongOutage([strayNote(2)])
+    world.clock.advanceSec(3 * 3600) // the last tick's claim is over
+    await world.handler(batchOf(seed()[1]))
+    expect(strayIds(world)).toEqual([eid(101), eid(102)])
+    expect(await world.markers.listPending()).toEqual([])
+  })
+
   it('stays archived when an edit rebuilds it from a graph that lacks the trip_end', async () => {
     const world = await afterLongOutage(givenUp)
     await ticksFor(world, 3)
@@ -512,15 +520,14 @@ describe('an event that arrives while its page waits for the graph', () => {
   })
 
   it('makes the page current when its batch finds the graph', async () => {
-    const { world } = await afterThreeHours([...seed(), strayNote(1)])
+    const { world } = await afterThreeHours(seed())
     world.graph.silent = false
     world.clock.advanceSec(50)
     world.store.push(note(3))
     await world.handler(batchOf(note(3)))
     expect(shownIds(world)).toEqual([eid(1), eid(2), eid(3)])
-    // the homepage too, which every batch rebuilds while it is pending
     expect(await world.markers.listPending()).toEqual([])
-    expect(world.archiveReads).toHaveLength(4)
+    expect(world.archiveReads).toHaveLength(2)
   })
 })
 
@@ -672,6 +679,51 @@ describe('the homepage while the graph is silent', () => {
     expect(strayIds(world)).toEqual([eid(101), eid(102)])
     expect(await world.markers.get(ATLAS_MARKER)).toEqual({ lastPublishedAt: nowIso(world), rev: 3 })
     expect(await world.markers.listPending()).toEqual([])
+  })
+
+  /** When the handler rebuilt the homepage: minutes since `fromMs`, and what started the rebuild. */
+  const homepageBuilds = async (world: OutageWorld, run: () => Promise<void>) => {
+    const fromMs = world.clock.now
+    const builds: [minute: number, trigger: unknown][] = []
+    const { log } = world.deps
+    const info = log!.info
+    log!.info = (msg, fields) => {
+      if (msg === 'atlas strays regenerated' && fields?.trigger) {
+        builds.push([(world.clock.now - fromMs) / 60_000, fields.trigger])
+      }
+      info(msg, fields)
+    }
+    await run()
+    log!.info = info
+    return builds
+  }
+
+  it('is tried at growing intervals while a live trip sends its statistics every minute', async () => {
+    const world = outageWorld({ store: [...seed(), strayNote(1)] })
+    const builds = await homepageBuilds(world, async () => {
+      await world.handler(batchOf(strayNote(1)))
+      for (let minute = 1; minute <= 60; minute += 1) {
+        world.clock.advanceSec(30)
+        const stats = { schema: 'live_stats.v1', tripId: TRIP, windowEnd: at(minute * 60), km: minute / 10 }
+        await world.handler(batchOf(stats), LAMBDA)
+        await tickAfter(world, 30)
+      }
+    })
+    expect(builds.map(([minute]) => minute)).toEqual([0, 1, 2, 4, 8, 16, 32])
+  })
+
+  it('keeps the claim of a tick through a batch without a stray, inside the window and after it', async () => {
+    const world = outageWorld({ store: [...seed(), strayNote(1)] })
+    await world.handler(batchOf(strayNote(1)))
+    await tickAfter(world, 3 * 3600)
+    const marker = await world.markers.get(ATLAS_MARKER)
+    expect(marker?.retryAt).toBe(nowIso(world, 3 * 3600))
+
+    for (const sec of [10, 60]) {
+      world.clock.advanceSec(sec)
+      await world.handler(batchOf(seed()[1]))
+      expect(await world.markers.get(ATLAS_MARKER)).toEqual(marker)
+    }
   })
 
   it('loses a stray that is deleted meanwhile, and does not get it back from a graph without the delete', async () => {

@@ -75,6 +75,8 @@ A tick works through the pending pages:
 4. Rebuild through the same code as a Kafka batch, with the trip end and the statistics from the marker.
 5. Write the marker, without the pending fields when the page is current.
 
+A batch that brings nothing for the homepage takes steps 2 to 5 for the homepage.
+
 A skipped change reaches the page after the rest of the window plus one interval of the schedule: within about 1 minute 45 seconds. A rebuild by a tick starts a new window.
 
 ### Two writers for one page
@@ -92,11 +94,11 @@ A batch rebuilds without claiming the page, so a tick that finds the page pendin
 
 ### Failed rebuilds
 
-A rebuild that throws on a tick is logged as `flush failed`, and the tick goes on to the next page. The page keeps its claim, so the next attempt waits until `retryAt`.
+A rebuild of a pending page that throws is logged as `flush failed`. A tick then goes on to the next page, and a batch ends as usual. The page keeps its claim, so the next attempt waits until `retryAt`.
 
 The claim lasts as long as the page has been pending, between one minute and six hours, and at least as long as the invocation can still run, which is up to the function's five-minute timeout. A page that cannot be rebuilt is attempted about 1, 6, 12, 24, 48 … minutes after the skip, with the wait doubling until it reaches six hours.
 
-A Kafka batch ignores `retryAt`: the next event for the page rebuilds it.
+A Kafka batch with an event for the page ignores `retryAt` and rebuilds it.
 
 ### Pages built from the archive
 
@@ -128,7 +130,7 @@ A batch with an event for the page reads the graph alone, which spares a read of
 
 ### Events outside a trip
 
-A note, photo, voice note, video or other event of a published type without a trip id belongs on the homepage map. Its marker is `ATLAS` / `PUBLISH`, with the same fields. A skipped update marks the homepage pending, and the first tick or batch after the window rebuilds it. Edits and deletes are not held back.
+A note, photo, voice note, video or other event of a published type without a trip id belongs on the homepage map. Its marker is `ATLAS` / `PUBLISH`, with the same fields. A skipped update marks the homepage pending, and [the first tick or batch](#pending-rebuilds) after the window rebuilds it. Edits and deletes are not held back.
 
 ### Live statistics
 
