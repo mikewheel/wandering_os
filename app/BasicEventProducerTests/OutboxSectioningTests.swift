@@ -110,6 +110,23 @@ final class OutboxSectioningTests: XCTestCase {
         XCTAssertEqual(OutboxSectioning.eventCount(of: []), 0)
     }
 
+    // MARK: What a row says about a failure
+
+    @MainActor
+    func testARowSaysWhyAnEditWasRefusedAndWhyATripsDeletionHasNotGoneOut() {
+        func problem(_ type: EventType, isRejected: Bool) -> String? {
+            let event = event(.failed, type: type)
+            event.isRejected = isRejected
+            event.lastError = "The server's reason"
+            return EventRow(event: event).problem
+        }
+        XCTAssertEqual(problem(.tripDelete, isRejected: false), "The server's reason", "the whole trip waits for it")
+        XCTAssertEqual(problem(.tripDelete, isRejected: true), "The server's reason")
+        XCTAssertEqual(problem(.eventEdit, isRejected: true), "The server's reason")
+        XCTAssertNil(problem(.eventEdit, isRejected: false), "it is sent again by itself")
+        XCTAssertNil(problem(.note, isRejected: true))
+    }
+
     // MARK: A deleted trip
 
     /// Its unsent edits and deletions leave "Edits and deletions" for its own

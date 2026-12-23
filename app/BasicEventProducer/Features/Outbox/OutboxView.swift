@@ -318,7 +318,7 @@ struct EventRow: View {
 
     /// Why an edit or deletion was refused, or why a trip's deletion, which
     /// holds the whole trip back, has not gone out.
-    private var problem: String? {
+    var problem: String? {
         guard event.type == .tripDelete || (event.type.isRevision && event.isRejected) else { return nil }
         return event.lastError
     }

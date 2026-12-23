@@ -17,9 +17,10 @@ final class ScreenHost {
     let server: Server
     private(set) var window: UIWindow?
 
-    /// Accepts every event.
+    /// Accepts every event while the phone is online.
     @MainActor
     final class Server {
+        var isOnline = true
         /// The body of each request, in order.
         private(set) var requests: [String] = []
 
@@ -40,7 +41,7 @@ final class ScreenHost {
         let zones = PrivacyZoneStore(settings: fixture.settings, defaults: fixture.defaults,
                                      transport: { _ in throw URLError(.notConnectedToInternet) })
         let producer = EventProducer(settings: fixture.settings, store: fixture.store,
-                                     network: { NetworkStatus(isOnline: true, isExpensive: false) },
+                                     network: { NetworkStatus(isOnline: server.isOnline, isExpensive: false) },
                                      transport: { _, body, _ in server.accept(body) })
         let engine = LocationStreamEngine(settings: fixture.settings, store: fixture.store, producer: producer,
                                           zones: zones)
@@ -123,6 +124,47 @@ final class ScreenHost {
     func press(row: IndexPath) async throws {
         let list = try await form(withRow: row)
         list.delegate?.collectionView?(list, performPrimaryActionForItemAt: row)
+    }
+
+    /// How many menus the screen offers.
+    var menuCount: Int { menuButtons.count }
+
+    private var menuButtons: [UIButton] { views(UIButton.self).filter { $0.menu != nil } }
+
+    /// Opens a menu, the topmost being 0, and picks an entry. SwiftUI makes
+    /// the entries as the menu opens.
+    func pick(_ entry: String, fromMenu index: Int) async throws {
+        await settle(10) { menuCount > index }
+        let topDown = menuButtons.sorted { $0.convert(CGPoint.zero, to: nil).y < $1.convert(CGPoint.zero, to: nil).y }
+        let button = try XCTUnwrap(topDown.dropFirst(index).first, "no menu \(index)")
+        var entries: [UIMenuElement] { button.menu?.children ?? [] }
+        button.sendActions(for: .menuActionTriggered)
+        await settle(10) { !entries.isEmpty }
+        let picked = try XCTUnwrap(entries.first { $0.title == entry } as? UIAction, "no entry “\(entry)”")
+        picked.performWithSender(button, target: nil)
+    }
+
+    private var presented: UIViewController? { window?.rootViewController?.presentedViewController }
+
+    /// Waits for the dialog with this title.
+    @discardableResult
+    func dialog(_ title: String) async throws -> UIAlertController {
+        await settle(10) { presented?.title == title && presented?.isBeingPresented == false }
+        let dialog = try XCTUnwrap(presented as? UIAlertController, "no dialog “\(title)”")
+        XCTAssertEqual(dialog.title, title)
+        return dialog
+    }
+
+    /// Presses a button of the dialog with this title, and waits for the
+    /// dialog to close.
+    func answer(_ title: String, with button: String) async throws {
+        let dialog = try await dialog(title)
+        let action = try XCTUnwrap(dialog.actions.first { $0.title == button }, "no button “\(button)”")
+        // UIKit's own, which closes the dialog and then runs the action.
+        let press = NSSelectorFromString("_dismissWithAction:")
+        XCTAssertTrue(dialog.responds(to: press))
+        dialog.perform(press, with: action)
+        await settle(10) { presented !== dialog }
     }
 
     private func views<V: UIView>(_ type: V.Type) -> [V] {
