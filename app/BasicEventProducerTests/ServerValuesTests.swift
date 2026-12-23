@@ -567,6 +567,30 @@ final class ServerValuesTests: XCTestCase {
         }
     }
 
+    /// The first edit is accepted while the event is unconfirmed, and the event
+    /// then goes out with a second edit's change. The server keeps the accepted
+    /// edit over the values it stored the event with.
+    func testAnEditAcceptedBeforeItsEventStaysUnderALaterOne() async throws {
+        for (first, second) in [(EventChanges(text: "Tea"), EventChanges(text: "Noodles")),
+                                (EventChanges(createdAt: Date(timeIntervalSince1970: 1_781_990_000.25)),
+                                 EventChanges(createdAt: Date(timeIntervalSince1970: 1_781_980_000.5))),
+                                (EventChanges(place: .at(latitude: 35.0394, longitude: 135.7292)), EventChanges(place: .nowhere))] {
+            for fate in [Fate.refused, .discarded] {
+                let note = unconfirmedNote()
+                let captured = shown(note)
+                await settle(try revise(note, first), as: .accepted)
+                let later = try revise(note, second)
+                reply = { _ in 202 }
+
+                await producer.send(note)
+                await settle(later, as: fate)
+
+                XCTAssertEqual(shown(note), values(of: captured, after: [first]), "\(first), then \(second), \(fate)")
+                XCTAssertEqual(note.serverValuesJSON == nil, fate == .discarded)
+            }
+        }
+    }
+
     // MARK: Text that was not there
 
     func testACaptionThatIsRefusedOrClearedLeavesNoText() async throws {

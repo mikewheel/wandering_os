@@ -782,7 +782,9 @@ final class EventProducer {
     }
 
     /// Whether the server had no copy of the event yet. It keeps the first one
-    /// that reaches it, and calls any other a duplicate.
+    /// that reaches it, and calls any other a duplicate. A copy that follows an
+    /// attempt the server noted but could not pass on is called a duplicate
+    /// too, although the server keeps that one.
     private static func isFirstCopy(answer data: Data) -> Bool {
         let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
         return object?["duplicate"] as? Bool == false

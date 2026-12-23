@@ -180,6 +180,8 @@ an edit is unsent the event stores the server's values beside its own, and
 - An event whose upload is unconfirmed goes out again as the phone shows it, with the changes of its unsent edits. A refused edit leaves such
   an event only once the server has confirmed the event. A server without an earlier copy stores the event with those changes, and they stay
   when an edit is refused or discarded.
+- After an attempt whose answer was lost, or that the server noted but could not pass on, the phone cannot tell which copy the server has. It
+  assumes the earlier one. The event's screen shows the server's text and place the next time it opens.
 - An event never sent, and one of a trip the server has deleted, changes on the phone only and stores no second set of values.
 
 ### An event edited or deleted on the website

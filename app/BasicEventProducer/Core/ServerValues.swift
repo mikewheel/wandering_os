@@ -7,6 +7,8 @@ import SwiftData
 /// their way on top. When the server refuses an edit, or the owner discards
 /// one, the event goes back to them. A refused edit stays on an event that the
 /// server has not confirmed, because that event goes out again as it shows.
+/// Such an event also keeps them once an edit of it is accepted, because the
+/// server puts that edit on top of the copy it gets later.
 struct ServerValues: Codable, Equatable {
     /// One value, and when the accepted edit that set it was made. The server
     /// merges each field on its own and keeps the newest edit of it, whatever
@@ -27,6 +29,9 @@ struct ServerValues: Codable, Equatable {
     /// The metadata entries of the event's fix (`PlaceEdit.fixKeys`), which
     /// hold its place.
     var fix: Field<[String: JSONValue]>
+
+    /// Whether an accepted edit set one of them.
+    var holdAnAcceptedEdit: Bool { text.editedAt != nil || createdAt.editedAt != nil || fix.editedAt != nil }
 
     /// Adds an edit made on this phone.
     mutating func take(_ edit: EventEdit) {
@@ -179,7 +184,7 @@ extension EventStore {
             .filter { $0.serverValuesJSON != nil }
         guard !settled.isEmpty else { return }
         let edited = Set(unsentEdits().map(\.targetID))
-        for event in settled where !edited.contains(event.id) { event.serverValues = nil }
+        for event in settled where !edited.contains(event.id) { dropServerValues(of: event) }
         save()
     }
 
@@ -223,11 +228,17 @@ extension EventStore {
             if shown.text != event.text { event.text = shown.text }
             if shown.createdAt != event.createdAt { event.createdAt = shown.createdAt }
             if shown.metadata != event.metadata { event.metadata = shown.metadata }
-            if edits.isEmpty, requestsInFlight[id] == nil { event.serverValues = nil }
+            if edits.isEmpty, requestsInFlight[id] == nil { dropServerValues(of: event) }
             if event.type == .tripStart, let tripId = event.tripId, let name = event.text, trips.name(for: tripId) != name {
                 trips.renameTrip(tripId, to: name)
             }
         }
+    }
+
+    /// The event has no unsent edit, and no request about it is on its way.
+    private func dropServerValues(of event: Event) {
+        if event.status != .sent, event.serverValues?.holdAnAcceptedEdit == true { return }
+        event.serverValues = nil
     }
 
     /// Shows every waiting edit on its event. A refused edit is off a confirmed
