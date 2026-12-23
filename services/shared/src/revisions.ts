@@ -270,7 +270,13 @@ export interface RevisionStore {
   list(tripId: string | null): Promise<Map<string, EventRevision>>
 }
 
-const revisionPk = (tripId: string | null): string => `REV#${tripId ?? 'UNTRIPPED'}`
+/** Every row of the store has a pk that starts with this. */
+export const REVISION_PK_PREFIX = 'REV#'
+
+/** What follows the prefix in the rows of events outside a trip. */
+const UNTRIPPED = 'UNTRIPPED'
+
+const revisionPk = (tripId: string | null): string => `${REVISION_PK_PREFIX}${tripId ?? UNTRIPPED}`
 
 /** Row attributes of each edit field: the value and the stamp of the edit that set it. */
 const FIELD_COLUMNS: Record<EditField, { value: string; at: string; seq: string }> = {
@@ -287,6 +293,49 @@ const fromItem = (item: Record<string, unknown>): EventRevision => {
     ...(typeof item.newCreatedAt === 'string' ? { createdAt: item.newCreatedAt } : {}),
     ...(place === undefined ? {} : { place }),
     ...(typeof item.fixT === 'number' ? { fixT: item.fixT } : {}),
+  }
+}
+
+/** A deleted event, as its row in the store describes it. */
+export interface DeletedEvent {
+  /** lowercased, as the store keys it */
+  eventId: string
+  /** null for an event outside a trip */
+  tripId: string | null
+  /** `EventRevision.fixT`, once the graph-writer has recorded it */
+  fixT?: number
+  /** An edit set the event's time or place, so its graph node no longer holds those it was captured with. */
+  moved: boolean
+}
+
+/** The attributes `deletedEventOf` reads, for the projection of a scan. */
+export const DELETED_EVENT_FIELDS: readonly string[] = [
+  'pk',
+  'sk',
+  'deletedAt',
+  'fixT',
+  FIELD_COLUMNS.createdAt.value,
+  FIELD_COLUMNS.place.value,
+]
+
+/**
+ * The deleted event a scanned ledger row stands for, or undefined for every
+ * other row: a scan of the table finds the deletes of all trips at once, where
+ * `RevisionStore.list` reads one trip.
+ */
+export function deletedEventOf(item: Record<string, unknown>): DeletedEvent | undefined {
+  const { pk, sk } = item
+  if (typeof pk !== 'string' || typeof sk !== 'string' || !pk.startsWith(REVISION_PK_PREFIX)) {
+    return undefined
+  }
+  const { deleted, fixT, createdAt, place } = fromItem(item)
+  if (!deleted) return undefined
+  const trip = pk.slice(REVISION_PK_PREFIX.length)
+  return {
+    eventId: sk,
+    tripId: trip === UNTRIPPED ? null : trip,
+    ...(fixT === undefined ? {} : { fixT }),
+    moved: createdAt !== undefined || place !== undefined,
   }
 }
 
