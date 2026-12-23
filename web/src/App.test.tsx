@@ -923,9 +923,11 @@ describe('Viewer: deleting the trip from the gear', () => {
     const answerLoad = holdNextLoad()
     await advance(5_000)
     await deleteTrip()
-    await answerLoad(archived)
+    await answerLoad(withText(archived, NOTE.id, 'Changed elsewhere.'))
     expect(cardText()).toContain(CAPTION)
     expect(ownerParts()).toEqual([])
+    fireEvent.click(navButton('Next event'))
+    expect(cardText()).toContain(NOTE.text!)
   })
 
   describe('when the API tells the gear that the trip was deleted before', () => {
@@ -1256,6 +1258,9 @@ describe('Viewer on a live trip', () => {
       await leaveUnshown()
       await editCard('Edit caption', 'Caption', 'Second try.')
       expect(ownerStatus()).toBe(SAVED)
+      // The page does not show the second edit either.
+      await advance(OVERLAY_TTL_MS)
+      expect(ownerStatus()).toBe(NOT_SHOWN('1 change'))
       site.published = withText(live, HEAD.id, 'Second try.')
       await advance(POLL_MS)
       expect(ownerStatus()).toBe(UP_TO_DATE_STATUS)

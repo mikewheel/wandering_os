@@ -686,7 +686,20 @@ describe('TripLoadError: a Re-publish that the API refuses because the trip was 
     expect(document.activeElement).toBe(screen.getByRole('link', { name: 'Go to the homepage' }))
   })
 
-  it('stops looking for the trip, and does not show what an earlier look finds', async () => {
+  it('looks for the trip no more', async () => {
+    await renderOwnerScreen()
+    await publishNow()
+    await runLooks(1)
+    fetchMock.mockImplementation(async () => refusal())
+    await publishNow()
+    fireEvent.click(within(question()).getByRole('button', { name: 'Cancel' }))
+    await advance(10 * 60_000)
+
+    expectGone()
+    expect(reload).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not show the trip that an earlier look finds', async () => {
     const look = lookInFlight()
     reload.mockReturnValueOnce(look.promise)
     await renderOwnerScreen()
@@ -696,10 +709,8 @@ describe('TripLoadError: a Re-publish that the API refuses because the trip was 
     await publishNow()
     fireEvent.click(within(question()).getByRole('button', { name: 'Cancel' }))
     await act(async () => look.resolve(show))
-    await advance(10 * 60_000)
 
     expectGone()
-    expect(reload).toHaveBeenCalledTimes(1)
     expect(show).not.toHaveBeenCalled()
   })
 })
