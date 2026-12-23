@@ -127,6 +127,35 @@ export function describeMarkerStore(name: string, setup: () => Promise<MarkerHar
       expect(await store.listPending()).toEqual([])
     })
 
+    it('keeps the note that a page is from the archive until a rebuild makes the page current', async () => {
+      const mark = { pendingSince: at(0), fromArchive: true }
+      expect(await store.putIfUnchanged(TRIP, { lastPublishedAt: at(0) }, 0, mark)).toBe(true)
+      expect(await store.get(TRIP)).toEqual({ lastPublishedAt: at(0), ...mark, rev: 1 })
+
+      // a skipped batch and the claim of a tick leave it in place
+      await store.markPending(TRIP, at(10), { releaseClaim: true })
+      expect(await store.claimFlush(TRIP, at(120), 2)).toBe(3)
+      expect(await store.get(TRIP)).toEqual({ lastPublishedAt: at(0), ...mark, retryAt: at(120), rev: 3 })
+
+      expect(await store.putIfUnchanged(TRIP, { lastPublishedAt: at(60) }, 3)).toBe(true)
+      expect(await store.get(TRIP)).toEqual({ lastPublishedAt: at(60), rev: 4 })
+    })
+
+    it('markPending can note that a page is from the archive, after a lost marker write', async () => {
+      await store.markPending(TRIP, at(0))
+      await store.markPending(TRIP, at(10), { fromArchive: true, endedAt: at(5), releaseClaim: true })
+      expect(await store.get(TRIP)).toEqual({
+        pendingSince: at(0),
+        fromArchive: true,
+        endedAt: at(5),
+        rev: 2,
+      })
+
+      // the page of a later rebuild can be the one on the site or not, so its lost write keeps the note
+      await store.markPending(TRIP, at(20), { fromArchive: false })
+      expect(await store.get(TRIP)).toMatchObject({ fromArchive: true, rev: 3 })
+    })
+
     it('putIfUnchanged that finds the row changed stores no mark either', async () => {
       await store.putIfUnchanged(TRIP, { lastPublishedAt: at(0) }, 0)
       const mark = { pendingSince: at(20), retryAt: at(120) }

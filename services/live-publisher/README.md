@@ -58,13 +58,14 @@ The graph-writer forwards an `event_delete` also from a batch that it cannot wri
 
 ### Pending rebuilds
 
-Lambda commits a batch's offsets when the handler returns, so a skipped batch does not come back. These fields on the marker record that the page is behind. A rebuild clears them, except when [the graph did not answer](#pages-built-from-the-archive):
+Lambda commits a batch's offsets when the handler returns, so a skipped batch does not come back. These fields on the marker record that the page is behind. The rebuild that makes the page current clears them:
 
 | Field | Meaning |
 |---|---|
 | `pendingSince` | When the page fell behind: the first skipped batch, or the start of a rebuild whose marker write was lost or that read the archive because the graph did not answer. It keeps its first value while the page is pending |
 | `gsi1pk`, `gsi1sk` | `PUBLISH#PENDING` and the row's `pk`. They list the row in the ledger index `gsi1`, where one query finds every pending page |
 | `retryAt` | Earliest time of the next scheduled attempt, set by a tick |
+| `fromArchive` | The page [was built from the archive](#pages-built-from-the-archive) because the graph did not answer |
 
 A tick works through the pending pages:
 
@@ -101,7 +102,7 @@ A Kafka batch ignores `retryAt`: the next event for the page rebuilds it.
 
 `publishTrip` and `publishAtlasStrays` read the S3 archive when the graph does not answer. The archiver and the graph-writer read the bus separately, so the archive can lack events that the graph already has. This matters most at `trip_end`, after which no event rebuilds the page.
 
-The page from the archive is published, and one marker write records it as built and as pending. New events debounce as usual, and ticks build the page again:
+The page from the archive is published, and one marker write records it as built, pending and `fromArchive`. New events debounce as usual, and ticks build the page again:
 
 | Built by | Next attempt |
 |---|---|
@@ -110,13 +111,20 @@ The page from the archive is published, and one marker write records it as built
 
 A batch for the page shortens the wait. After the window it rebuilds the page at once. Inside the window its skip removes `retryAt`, so the first tick after the window rebuilds the page.
 
-These end the wait:
+The wait also ends when the trip is hidden or deleted, which takes the page down. A page is current at once where the archive is the only source, as in Neptune mode. The final-pass publisher and `just publish` leave the marker alone.
 
-- **The graph answers**, to a tick or a batch. The page then shows what the graph holds, and events that the graph-writer gave up on during the outage are missing until `just replay`.
-- **The graph answers that it has no such trip.** The page comes from the archive and is current.
-- **The trip is hidden or deleted.** The page is taken down.
+### Once the graph answers again
 
-A page is current as well where the archive is the only source, as in Neptune mode. The final-pass publisher and `just publish` leave the marker alone.
+The graph-writer retries a batch for about ten minutes and [gives it up](../graph-writer/README.md#edits-and-deletes-while-the-graph-is-unreachable). After a longer outage the graph answers and lacks those events until `just replay` has run. A tick that builds a `fromArchive` page therefore reads the graph and the archive, lays the ledger's edits and deletes over both, and compares their events ([compare.ts](../publisher/src/compare.ts)):
+
+| The graph | The page is built from | Marker |
+|---|---|---|
+| Has every event of the archive | The graph | Current |
+| Lacks events of the archive | The archive. The log says `primary trip source lacks archived events — falling back to the S3 archive` with their number, or `primary stray source …` for the homepage | Current. The batches that bring these events into the graph, on a retry or from the replay, build the page from it |
+| Lacks events, and has some that the archiver has yet to store | The archive, with the same line | Pending. The next attempt comes at the end of the claim |
+| Has no such trip | The archive | Current |
+
+A batch reads the graph alone, which spares a read of the whole archive for every rebuild of a live trip. After a long outage its page lacks the events that the graph-writer gave up, until the replay.
 
 ### Events outside a trip
 
@@ -181,7 +189,7 @@ npm test --workspace services/live-publisher
 | [test/schedule.test.ts](test/schedule.test.ts) | Ticks: duplicates, a tick and a batch on one page, failed rebuilds, unknown events |
 | [test/debounce.test.ts](test/debounce.test.ts) | The timing rules and the pending mark |
 | [test/conflict.test.ts](test/conflict.test.ts) | A marker that changes while its page is rebuilt |
-| [test/graph-outage.test.ts](test/graph-outage.test.ts) | Pages built from the archive while the graph is silent: duplicates, the build from the graph that follows, the waits over two days of silence, new events meanwhile, lost marker writes, the homepage and trips that are taken down |
+| [test/graph-outage.test.ts](test/graph-outage.test.ts) | Pages built from the archive while the graph is silent: duplicates, the build from the graph that follows, a graph that lacks events after a long outage, the waits over two days of silence, new events meanwhile, lost marker writes, the homepage and trips that are taken down |
 | [test/atlas.test.ts](test/atlas.test.ts) | Events outside a trip |
 | [test/hidden.test.ts](test/hidden.test.ts) | Taken-down trips |
 | [test/held.test.ts](test/held.test.ts) | Trips held until they end, and batches that arrive before `trip_start` |

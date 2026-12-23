@@ -2,14 +2,20 @@ import { describe, expect, it } from 'vitest'
 import type { Envelope } from '@wos/shared'
 import {
   ATLAS_KEY,
+  TRIPS_INDEX_KEY,
   TripNotFoundError,
   atlasSchema,
+  buildSnapshotFromEnvelopes,
   createArchiveStraySource,
   createArchiveTripSource,
+  createComparingStraySource,
+  createComparingTripSource,
   createFallbackStraySource,
   createFallbackTripSource,
   dataJsonSchema,
   liveJsonSchema,
+  strayEventsFromEnvelopes,
+  tripsIndexSchema,
   type ArchiveReader,
 } from '@wos/publisher'
 import { FLUSH_PENDING_EVENT, createLivePublisherHandler } from '../src/live.js'
@@ -40,10 +46,16 @@ type Options = Parameters<typeof fakeWorld>[0] & {
   unarchived?: Envelope[]
 }
 
-/** A world whose graph is silent at first. Its store is what the graph holds. */
+/** A world whose graph is silent at first. The graph holds what is in the store, except for `graph.lacks`. */
 function outageWorld({ unarchived = [], ...options }: Options = {}) {
   const world = fakeWorld(options)
-  const graph = { silent: true, isNew: false }
+  const graph = {
+    silent: true,
+    isNew: false,
+    /** ids of the events that the graph-writer gave up, until a replay */
+    lacks: new Set<string>(),
+  }
+  const held = () => world.store.filter((env) => !graph.lacks.has(env.eventId))
   const missing = new Set(unarchived.map((env) => env.eventId))
   /** when the archive was read, one entry for each build from it */
   const archiveReads: number[] = []
@@ -65,23 +77,26 @@ function outageWorld({ unarchived = [], ...options }: Options = {}) {
   const reachable = () => {
     if (graph.silent) throw new Error('ServiceUnavailable: no answer after 5000 ms')
   }
-  const { publish, strays } = world.deps
+  const { publish } = world.deps
+  const loadRevisions = publish.loadRevisions!
   const graphTrips = {
     load: async (tripId: string) => {
       reachable()
       if (graph.isNew) throw new TripNotFoundError(tripId)
-      return publish.source.load(tripId)
+      return buildSnapshotFromEnvelopes(tripId, held())
     },
   }
   const graphStrays = {
     loadStrays: async () => {
       reachable()
-      return strays.loadStrays()
+      return { strays: strayEventsFromEnvelopes(held()) }
     },
   }
   return {
     ...world,
     graph,
+    /** Ids of the events in the store that the archiver has not stored yet. */
+    unarchived: missing,
     archiveReads,
     /** Runs `fn` once, inside the next build from the archive, after the list of its events was read. */
     duringNextArchiveRead(fn: () => Promise<void>) {
@@ -91,6 +106,10 @@ function outageWorld({ unarchived = [], ...options }: Options = {}) {
       ...world.deps,
       publish: { ...publish, source: createFallbackTripSource(graphTrips, archive.trips) },
       strays: createFallbackStraySource(graphStrays, archive.strays),
+      afterOutage: {
+        source: createComparingTripSource(graphTrips, archive.trips, loadRevisions),
+        strays: createComparingStraySource(graphStrays, archive.strays, loadRevisions),
+      },
     }),
     /** The handler of a deployment that has no graph. */
     archiveOnlyHandler: createLivePublisherHandler({
@@ -114,6 +133,11 @@ const nowIso = (world: OutageWorld, plusSec = 0): string =>
 const tickAfter = async (world: OutageWorld, sec: number): Promise<void> => {
   world.clock.advanceSec(sec)
   await world.handler(FLUSH_PENDING_EVENT)
+}
+
+/** One tick a minute, for this many hours. */
+const ticksFor = async (world: OutageWorld, hours: number): Promise<void> => {
+  for (let minute = 0; minute < hours * 60; minute += 1) await tickAfter(world, 60)
 }
 
 /** Every consumer ships a duplicate-delivery test before its handler logic (PRD §5.5). */
@@ -165,6 +189,7 @@ describe('a page built from the archive while the graph is silent', () => {
       lastPublishedAt: nowIso(world),
       headEventId: eid(2),
       pendingSince: nowIso(world),
+      fromArchive: true,
       rev: 1,
     })
     expect(await world.markers.listPending()).toEqual([{ tripId: TRIP }])
@@ -177,7 +202,7 @@ describe('a page built from the archive while the graph is silent', () => {
     expect(shownIds(world)).toEqual([eid(1), eid(2), eid(3)])
     expect(await markerOf(world)).toEqual({ lastPublishedAt: nowIso(world), headEventId: eid(3), rev: 3 })
     expect(await world.markers.listPending()).toEqual([])
-    expect(world.archiveReads).toHaveLength(1)
+    expect(world.archiveReads).toHaveLength(2) // the tick compared the two
   })
 
   it('is archived in both builds after trip_end, and has the last captures and statistics after the second', async () => {
@@ -195,6 +220,7 @@ describe('a page built from the archive while the graph is silent', () => {
       endedAt: at(300),
       stats: expect.objectContaining({ km: 3.2 }) as unknown,
       pendingSince: nowIso(world),
+      fromArchive: true,
       rev: 1,
     })
 
@@ -213,23 +239,20 @@ describe('a page built from the archive while the graph is silent', () => {
     await world.handler(batchOf(late))
     const builtAt = nowIso(world)
 
-    const oneTickAMinute = async (hours: number) => {
-      for (let minute = 0; minute < hours * 60; minute += 1) await tickAfter(world, 60)
-    }
-    await oneTickAMinute(48)
+    await ticksFor(world, 48)
     const waitsMin = world.archiveReads.slice(1).map((ms, i) => (ms - world.archiveReads[i]!) / 60_000)
     expect(waitsMin).toEqual([1, 1, 2, 4, 8, 16, 32, 64, 128, 256, ...Array(6).fill(360)])
     expect((await markerOf(world))?.pendingSince).toBe(builtAt)
     expect(shownIds(world)).toEqual([eid(1), eid(2)])
 
     world.graph.silent = false
-    await oneTickAMinute(6)
+    await ticksFor(world, 6)
     expect(shownIds(world)).toEqual([eid(1), eid(2), eid(3)])
     expect(await world.markers.listPending()).toEqual([])
 
     // the graph answered, and no tick builds the page again
     const writes = world.dataWrites(TRIP).length
-    await oneTickAMinute(12)
+    await ticksFor(world, 12)
     expect(world.dataWrites(TRIP)).toHaveLength(writes)
   })
 
@@ -245,6 +268,7 @@ describe('a page built from the archive while the graph is silent', () => {
       headEventId: eid(2),
       pendingSince: builtAt,
       retryAt: nowIso(world, 300),
+      fromArchive: true,
       rev: 3, // the batch, the claim and the tick's rebuild
     })
 
@@ -303,6 +327,100 @@ describe('a page built from the archive while the graph is silent', () => {
   })
 })
 
+/**
+ * The graph-writer retries a batch for about ten minutes and gives it up. After
+ * a longer outage the graph answers and lacks those events until `just replay`.
+ * No batch with them reaches the live-publisher before that.
+ */
+describe('a page after an outage in which the graph-writer gave events up', () => {
+  const end = makeEnvelope({ eventId: eid(9), type: 'trip_end', tripId: TRIP, createdAt: at(300) })
+  const givenUp = [note(3), end, strayNote(2)]
+
+  /**
+   * The trip's page and the homepage, built from the archive since the outage
+   * began. Then came the captures in `lost`, and the graph has answered again
+   * after three hours.
+   */
+  const afterLongOutage = async (lost: Envelope[]) => {
+    const before = [...seed(), strayNote(1)]
+    const world = outageWorld({ store: before })
+    await world.handler(batchOf(...before))
+    world.store.push(...lost)
+    for (const { eventId } of lost) world.graph.lacks.add(eventId)
+    await ticksFor(world, 3)
+    world.graph.silent = false
+    return world
+  }
+
+  /** The trip's status in each of the files that name it. */
+  const statuses = ({ writer }: OutageWorld): string[] => {
+    const index = tripsIndexSchema.parse(writer.files.get(TRIPS_INDEX_KEY))
+    const atlas = atlasSchema.parse(writer.files.get(ATLAS_KEY))
+    const live = liveJsonSchema.parse(writer.files.get(`trips/${TRIP}/live.json`))
+    const data = dataJsonSchema.parse(writer.files.get(`trips/${TRIP}/data.json`))
+    return [data.trip, live, ...index.trips, ...atlas.trips].map((entry) => entry.status)
+  }
+
+  it('keeps those events and the end of the trip, and is current after one tick', async () => {
+    const world = await afterLongOutage(givenUp)
+    const complete = () => {
+      expect(shownIds(world)).toEqual([eid(1), eid(2), eid(3), eid(9)])
+      expect(strayIds(world)).toEqual([eid(101), eid(102)])
+      expect(statuses(world)).toEqual(Array(4).fill('archived'))
+    }
+    complete()
+
+    const reads = world.archiveReads.length
+    await ticksFor(world, 12)
+    complete()
+    expect(await world.markers.listPending()).toEqual([])
+    expect(world.archiveReads).toHaveLength(reads + 2) // the trip's page and the homepage, once each
+
+    // a replay puts the events in the graph and on the live-publisher's topic
+    world.graph.lacks.clear()
+    await world.handler(batchOf(...givenUp))
+    complete()
+    expect(world.archiveReads).toHaveLength(reads + 2)
+  })
+
+  it('stays pending while the archive lacks an event of the graph as well', async () => {
+    const world = await afterLongOutage([note(3)])
+    const newest = note(4)
+    world.unarchived.add(newest.eventId)
+    world.store.push(newest)
+    await ticksFor(world, 3)
+    expect(shownIds(world)).toEqual([eid(1), eid(2), eid(3)])
+    expect(await markerOf(world)).toMatchObject({ fromArchive: true })
+    expect(await world.markers.listPending()).toEqual([{ tripId: TRIP }])
+
+    world.unarchived.clear()
+    await ticksFor(world, 6)
+    expect(shownIds(world)).toEqual([eid(1), eid(2), eid(3), eid(4)])
+    expect(await world.markers.listPending()).toEqual([])
+  })
+
+  it('keeps everything when the graph that answers is a new one without events', async () => {
+    const world = await afterLongOutage([])
+    for (const { eventId } of world.store) world.graph.lacks.add(eventId)
+    await ticksFor(world, 3)
+    expect(shownIds(world)).toEqual([eid(1), eid(2)])
+    expect(strayIds(world)).toEqual([eid(101)])
+    expect(await world.markers.listPending()).toEqual([])
+  })
+
+  it('has only what the graph has after the next batch, which does not read the archive', async () => {
+    const world = await afterLongOutage([note(3)])
+    await ticksFor(world, 3)
+    expect(shownIds(world)).toEqual([eid(1), eid(2), eid(3)])
+
+    const reads = world.archiveReads.length
+    world.store.push(note(4))
+    await world.handler(batchOf(note(4)))
+    expect(shownIds(world)).toEqual([eid(1), eid(2), eid(4)])
+    expect(world.archiveReads).toHaveLength(reads)
+  })
+})
+
 describe('an event that arrives while its page waits for the graph', () => {
   /** An outage of three hours, at whose end a tick has built the page and claimed it for three more. */
   const afterThreeHours = async (store: Envelope[]) => {
@@ -355,13 +473,14 @@ describe('an event that arrives while its page waits for the graph', () => {
       lastPublishedAt: nowIso(world),
       headEventId: eid(3),
       pendingSince: builtAt,
+      fromArchive: true,
       rev: 4, // the batch, the claim, the tick's rebuild and this batch
     })
 
     // the graph took the event a moment ago, so the next tick asks it again
     world.graph.silent = false
     await tickAfter(world, 50)
-    expect(world.archiveReads).toHaveLength(3)
+    expect(world.archiveReads).toHaveLength(4)
     expect(await world.markers.listPending()).toEqual([])
   })
 
@@ -387,7 +506,7 @@ describe('a build from the archive that loses its marker write', () => {
       world.clock.advanceSec(2)
     })
     await world.handler(batchOf(late))
-    expect(await markerOf(world)).toEqual({ pendingSince: nowIso(world, -2), rev: 2 })
+    expect(await markerOf(world)).toEqual({ pendingSince: nowIso(world, -2), fromArchive: true, rev: 2 })
     expect(world.logs).toContainEqual(expect.objectContaining({ msg: 'rebuild left pending', trigger: 'kafka' }))
 
     world.graph.silent = false
@@ -456,6 +575,7 @@ describe('the homepage while the graph is silent', () => {
     expect(await world.markers.get(ATLAS_MARKER)).toEqual({
       lastPublishedAt: nowIso(world),
       pendingSince: nowIso(world),
+      fromArchive: true,
       rev: 1,
     })
     expect(await world.markers.listPending()).toEqual([ATLAS_MARKER])

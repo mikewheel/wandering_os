@@ -68,6 +68,7 @@ export {
   type TripSnapshot,
   type TripSource,
 } from './source.js'
+export { createComparingStraySource, createComparingTripSource } from './compare.js'
 export {
   assetKeyFor,
   assetKeysFor,

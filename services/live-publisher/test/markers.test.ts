@@ -136,6 +136,25 @@ describe('DynamoDB marker store: what each function sends', () => {
     })
   })
 
+  it('markPending that notes a page from the archive sets the field in the same update', async () => {
+    ddbMock.on(UpdateCommand).resolves({})
+    await store.markPending(ATLAS_MARKER, '2026-07-02T16:00:30.000Z', { fromArchive: true })
+
+    expect(ddbMock.commandCalls(UpdateCommand)[0]!.args[0].input).toEqual({
+      TableName: 'ledger',
+      Key: { pk: 'ATLAS', sk: 'PUBLISH' },
+      UpdateExpression:
+        'SET pendingSince = if_not_exists(pendingSince, :at), gsi1pk = :pending, gsi1sk = :pk, fromArchive = :fromArchive ADD rev :one',
+      ExpressionAttributeValues: {
+        ':at': '2026-07-02T16:00:30.000Z',
+        ':pending': 'PUBLISH#PENDING',
+        ':pk': 'ATLAS',
+        ':one': 1,
+        ':fromArchive': true,
+      },
+    })
+  })
+
   it('putIfUnchanged puts the whole row, one rev on, if rev is still the one read', async () => {
     ddbMock.on(PutCommand).resolves({})
     await expect(
@@ -340,6 +359,7 @@ describe('live-publisher λ wiring (PRD §9.3)', () => {
     })
     expect(deps.debounceSec).toBe(300)
     expect(deps.publish.source).toBeDefined()
+    expect(deps.afterOutage).toBeDefined()
     expect(deps.publish.withheldReason).toBeDefined()
     expect(deps.tripStarted).toBeDefined()
     expect(deps.markers).toBeDefined()
@@ -360,8 +380,8 @@ describe('live-publisher λ wiring (PRD §9.3)', () => {
     afterAll(() => s3Mock.restore())
 
     /** Loads the strays and the trip through the wired sources. */
-    const load = ({ strays, publish }: LivePublisherDeps) =>
-      Promise.all([strays.loadStrays(), publish.source.load('t1')])
+    const load = ({ strays, publish: { source } }: LivePublisherDeps, sources = { strays, source }) =>
+      Promise.all([sources.strays.loadStrays(), sources.source.load('t1')])
 
     it('waits five seconds for a graph that does not answer, then reads the archive as the fallback', async () => {
       const sockets: Socket[] = []
@@ -375,14 +395,15 @@ describe('live-publisher λ wiring (PRD §9.3)', () => {
           WOS_GRAPH_URI: `bolt://127.0.0.1:${(silent.address() as AddressInfo).port}`,
         })
         const loaded = vi.fn()
-        void load(deps).then(loaded, loaded)
+        void Promise.all([load(deps), load(deps, deps.afterOutage)]).then(loaded, loaded)
         await vi.advanceTimersByTimeAsync(4_900)
         expect(loaded).not.toHaveBeenCalled()
         await vi.advanceTimersByTimeAsync(200)
-        expect(loaded.mock.lastCall?.[0]).toMatchObject([
+        const fallback = [
           { strays: [], fromFallback: true },
           { events: [{ text: 'from the archive' }], fromFallback: true },
-        ])
+        ]
+        expect(loaded.mock.lastCall?.[0]).toMatchObject([fallback, fallback])
       } finally {
         vi.useRealTimers()
         for (const socket of sockets) socket.destroy()
@@ -391,10 +412,12 @@ describe('live-publisher λ wiring (PRD §9.3)', () => {
     })
 
     it('reads the archive as the only source when no graph is configured', async () => {
-      const [strays, trip] = await load(depsFromEnv({ ...base, WOS_ARCHIVE_BUCKET: 'archive' }))
+      const deps = depsFromEnv({ ...base, WOS_ARCHIVE_BUCKET: 'archive' })
+      const [strays, trip] = await load(deps)
       expect(strays).toEqual({ strays: [] })
       expect(trip).toMatchObject({ events: [{ text: 'from the archive' }] })
       expect(trip).not.toHaveProperty('fromFallback')
+      expect(deps).not.toHaveProperty('afterOutage')
     })
   })
 })

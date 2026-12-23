@@ -18,6 +18,7 @@ import {
   type PublishPorts,
   type SnapshotStay,
   type StraySource,
+  type TripSource,
 } from '@wos/publisher'
 import { isLiveStatsRecord, liveStatsRecordSchema, newestStats, type LiveStatsRecord } from './stats.js'
 import {
@@ -80,11 +81,23 @@ export function debounceSecFromEnv(
   return Number.isFinite(parsed) && parsed >= 0 ? parsed : DEFAULT_DEBOUNCE_SEC
 }
 
+/** Where a rebuild reads the events of a trip page and of the homepage. */
+interface EventSources {
+  source: TripSource
+  strays: StraySource
+}
+
 export interface LivePublisherDeps {
   /** the same ports the final-pass publisher uses — one core, two cadences */
   publish: PublishPorts
   /** untripped events for the atlas strays (graph primary, archive fallback) */
   strays: StraySource
+  /**
+   * The sources for a tick whose page was built from the archive because the
+   * graph did not answer. They compare the graph with the archive
+   * (publisher/src/compare.ts). Absent when only one of the two is configured.
+   */
+  afterOutage?: EventSources
   markers: MarkerStore
   /**
    * Drop a deleted event's files (photos, voice notes, videos), or a deleted
@@ -196,6 +209,14 @@ const iso = (ms: number): string => new Date(ms).toISOString()
  * pending, so that a tick builds it again. Where the archive is the only
  * source, its pages are current.
  *
+ * The graph-writer gives a batch up after about ten minutes of retries, so
+ * after a longer outage the graph lacks events until `just replay` has run.
+ * `fromArchive` on the marker makes the tick compare the two sources. The page
+ * comes from the graph if that has every event of the archive, and otherwise
+ * from the archive. It is current then, unless the archive lacks events of the
+ * graph as well. A batch reads the graph alone once that answers, so its page
+ * lacks the given-up events until the replay.
+ *
  * A tick claims a page before it rebuilds it. The claim sets `retryAt`, and
  * ticks leave the page alone until then. A rebuild that makes the page
  * current ends the claim, and so does a lost marker write. The claim stays
@@ -230,6 +251,12 @@ export function createLivePublisherHandler(deps: LivePublisherDeps) {
   /** How log lines name a page. */
   const nameOf = (key: MarkerKey) => ('tripId' in key ? { tripId: key.tripId } : { page: 'atlas' })
 
+  /** A tick compares the graph with the archive for a page that was built from the archive. */
+  const sourcesOf = ({ retryAt, marker }: Rebuild): EventSources =>
+    retryAt !== undefined && marker.fromArchive && deps.afterOutage
+      ? deps.afterOutage
+      : { source: deps.publish.source, strays: deps.strays }
+
   /**
    * Writes the marker of a page that was rebuilt. With `fromFallback` the page
    * stays pending, and `pendingSince` keeps its first value. A tick keeps its
@@ -249,12 +276,18 @@ export function createLivePublisherHandler(deps: LivePublisherDeps) {
     const { marker, retryAt } = job
     const at = iso(job.nowMs)
     const page = { ...nameOf(key), trigger: job.trigger }
-    const pending = fromFallback ? { pendingSince: marker.pendingSince ?? at, retryAt } : undefined
     const state = { ...built, lastPublishedAt: at }
-    const stored = await deps.markers.putIfUnchanged(key, state, marker.rev ?? 0, pending)
+    const mark = { pendingSince: marker.pendingSince ?? at, retryAt }
+    const stored = await deps.markers.putIfUnchanged(
+      key,
+      state,
+      marker.rev ?? 0,
+      fromFallback ? { ...mark, fromArchive: true } : undefined,
+    )
     if (!stored) {
       await deps.markers.markPending(key, at, {
         endedAt: built.endedAt,
+        fromArchive: fromFallback,
         releaseClaim: retryAt !== undefined,
       })
       // A claim still on the row is another tick's. Once that tick has
@@ -265,8 +298,8 @@ export function createLivePublisherHandler(deps: LivePublisherDeps) {
       }
       log.info('rebuild left pending', page)
     }
-    if (pending) {
-      log.info('built from the archive, will be built again', { ...page, ...(stored ? pending : {}) })
+    if (fromFallback) {
+      log.info('built from the archive, will be built again', { ...page, ...(stored ? mark : {}) })
     }
     return stored
   }
@@ -286,7 +319,8 @@ export function createLivePublisherHandler(deps: LivePublisherDeps) {
           }
         : {}),
     }
-    const result = await publishTrip(tripId, deps.publish, opts)
+    const { source } = sourcesOf(job)
+    const result = await publishTrip(tripId, { ...deps.publish, source }, opts)
     await invalidateAssets(tripAssetDir(tripId), job.deleted ?? [])
     if (job.tripDeleted) await deps.invalidate(`/${tripPathFor(tripId)}*`, `trip-delete-${tripId}`)
 
@@ -326,7 +360,7 @@ export function createLivePublisherHandler(deps: LivePublisherDeps) {
 
   const rebuildStrays = async (job: Rebuild): Promise<void> => {
     const { fromFallback, ...result } = await publishAtlasStrays({
-      strays: deps.strays,
+      strays: sourcesOf(job).strays,
       loadZones: deps.publish.loadZones,
       assets: deps.publish.assets,
       writer: deps.publish.writer,

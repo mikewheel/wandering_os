@@ -28,6 +28,12 @@ export interface PendingMark {
   pendingSince: string
   /** Earliest time of the next scheduled rebuild attempt. */
   retryAt?: string
+  /**
+   * The page was built from the archive because the graph did not answer. The
+   * next scheduled rebuild compares the two, because a graph that answers
+   * again can lack events of the outage.
+   */
+  fromArchive?: boolean
 }
 
 /** The part of a marker that a finished rebuild writes. */
@@ -70,15 +76,15 @@ export interface MarkerStore {
   mergeStats(tripId: string, stats: LiveStatsRecord): Promise<void>
   /**
    * Records that the page is behind: sets `pendingSince` unless it is set,
-   * and lists the row for `listPending`. `endedAt` keeps a trip end whose
-   * marker write was lost. `releaseClaim` removes `retryAt`, so that the next
-   * tick can rebuild the page. Callers use it once the rebuild that took the
-   * claim is over.
+   * and lists the row for `listPending`. `endedAt` and `fromArchive` keep what
+   * a rebuild found whose marker write was lost. `releaseClaim` removes
+   * `retryAt`, so that the next tick can rebuild the page. Callers use it once
+   * the rebuild that took the claim is over.
    */
   markPending(
     key: MarkerKey,
     at: string,
-    extra?: { endedAt?: string; releaseClaim?: boolean },
+    extra?: { endedAt?: string; fromArchive?: boolean; releaseClaim?: boolean },
   ): Promise<void>
   /**
    * Reserves a pending row for one scheduled rebuild by setting `retryAt`.
@@ -118,9 +124,10 @@ const publishedState = (state: PublishedState): PublishedState => ({
 })
 
 /** What a row carries while its page is pending: the mark, and the index keys that list it. */
-const pendingFields = (pk: string, { pendingSince, retryAt }: PendingMark) => ({
+const pendingFields = (pk: string, { pendingSince, retryAt, fromArchive }: PendingMark) => ({
   pendingSince,
   ...(retryAt !== undefined ? { retryAt } : {}),
+  ...(fromArchive ? { fromArchive } : {}),
   gsi1pk: PENDING_INDEX_PK,
   gsi1sk: pk,
 })
@@ -173,8 +180,7 @@ export function createDdbMarkerStore(
       }
     },
 
-    async markPending(key, at, extra) {
-      const endedAt = extra?.endedAt
+    async markPending(key, at, { endedAt, fromArchive, releaseClaim } = {}) {
       await ddb.send(
         new UpdateCommand({
           TableName: table,
@@ -182,7 +188,8 @@ export function createDdbMarkerStore(
           UpdateExpression:
             'SET pendingSince = if_not_exists(pendingSince, :at), gsi1pk = :pending, gsi1sk = :pk' +
             (endedAt !== undefined ? ', endedAt = :endedAt' : '') +
-            (extra?.releaseClaim ? ' REMOVE retryAt' : '') +
+            (fromArchive ? ', fromArchive = :fromArchive' : '') +
+            (releaseClaim ? ' REMOVE retryAt' : '') +
             ' ADD rev :one',
           ExpressionAttributeValues: {
             ':at': at,
@@ -190,6 +197,7 @@ export function createDdbMarkerStore(
             ':pk': pkOf(key),
             ':one': 1,
             ...(endedAt !== undefined ? { ':endedAt': endedAt } : {}),
+            ...(fromArchive ? { ':fromArchive': true } : {}),
           },
         }),
       )
@@ -287,16 +295,17 @@ export function createMemoryMarkerStore(): MarkerStore & { rows: Map<string, Mar
         rows.set(pk, { ...row, stats: structuredClone(stats), rev: revOf(pk) + 1 })
       }
     },
-    async markPending(key, at, extra) {
+    async markPending(key, at, { endedAt, fromArchive, releaseClaim } = {}) {
       const pk = pkOf(key)
       const { retryAt, ...row } = rows.get(pk) ?? {}
       rows.set(pk, {
         ...row,
-        ...(retryAt !== undefined && !extra?.releaseClaim ? { retryAt } : {}),
+        ...(retryAt !== undefined && !releaseClaim ? { retryAt } : {}),
         pendingSince: row.pendingSince ?? at,
         gsi1pk: PENDING_INDEX_PK,
         gsi1sk: pk,
-        ...(extra?.endedAt !== undefined ? { endedAt: extra.endedAt } : {}),
+        ...(endedAt !== undefined ? { endedAt } : {}),
+        ...(fromArchive ? { fromArchive } : {}),
         rev: revOf(pk) + 1,
       })
     },

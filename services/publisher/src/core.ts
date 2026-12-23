@@ -252,7 +252,7 @@ export interface PublishResult {
   assetsPublished: number
   /** voice notes and videos published with their file */
   mediaPublished: number
-  /** the graph did not answer, and the page was built from the archive (`TripSnapshot`) */
+  /** the page was built from the archive and can lack events of the graph (`TripSnapshot`) */
   fromFallback: boolean
 }
 

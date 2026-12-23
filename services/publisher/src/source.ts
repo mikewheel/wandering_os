@@ -82,8 +82,9 @@ export interface TripSnapshot {
    */
   staysIncomplete?: boolean
   /**
-   * Set by `createFallbackTripSource` when the primary source did not answer.
-   * The snapshot can then lack events that the primary has.
+   * Set on a snapshot of the fallback source that can lack events of the
+   * primary: the primary did not answer (`createFallbackTripSource`), or a
+   * comparison found such events (`createComparingTripSource`).
    */
   fromFallback?: boolean
   /**
@@ -437,7 +438,7 @@ export interface StrayEvent {
 
 export interface LoadedStrays {
   strays: StrayEvent[]
-  /** As in `TripSnapshot`, set by `createFallbackStraySource`. */
+  /** As in `TripSnapshot`. */
   fromFallback?: boolean
 }
 
