@@ -16,7 +16,7 @@ The CloudWatch dashboard [`wos-overview`](https://us-east-1.console.aws.amazon.c
 | Other functions | Errors of the other functions; p95 duration of the Kafka consumers and the publisher; concurrent executions and throttles across the account |
 | Edge | The MCP function URL; requests the WAF allowed and blocked; CloudFront requests and 5xx rate |
 | Flink, ledger and spend | Flink KPUs and restarts; the ledger's capacity units; estimated AWS charges against the budget and the billing alarm |
-| Errors and warnings | The 50 newest error and warning lines of all functions, with Lambda's `Task timed out` and `Invoke Error` lines |
+| Errors and warnings | The 50 newest error and warning lines of all functions, with [the lines of a run that failed as a whole](#lines-of-a-failed-run) |
 
 WosObservabilityStack defines it, together with the saved query [`WosTrace`](#following-one-event) ([stack page](../infra/docs/wos-observability-stack.md)). The two log widgets run Logs Insights queries each time the dashboard loads, at $0.005 per GB scanned.
 
@@ -66,6 +66,17 @@ aws logs filter-log-events --log-group-name "$GROUP" \
 ```
 
 To follow one event through the system, run `just trace <eventId>`.
+
+### Lines of a failed run
+
+A run that fails as a whole leaves no JSON line of the function. Lambda or the Node.js runtime writes one instead, without a `level`:
+
+| Line | The run |
+|---|---|
+| `Task timed out` | used its whole time limit |
+| `Invoke Error` | threw. The line holds the error |
+| `Init Error` (Node.js 26), `Uncaught Exception` (Node.js 22) | did not start, because a module failed to load. The line holds the error |
+| `Runtime exited` | ended with its process, by an unhandled promise rejection or for want of memory (`signal: killed`) |
 
 ## Following one event
 
@@ -134,7 +145,7 @@ aws dynamodb get-item --table-name "$WOS_LEDGER_TABLE" \
 | `OffsetLagAlarm` (graph-writer) | WosGraphStack | same | Events are reaching the graph late |
 | `OffsetLagAlarm` (responder) | WosBotStack | same | Bot replies are late |
 | `OffsetLagAlarm` (live-publisher) | WosWebStack | same | Trip pages are out of date |
-| `RebuildFailureAlarm` | WosWebStack | A `flush failed`, `Task timed out` or `Invoke Error` line of the live-publisher in 3 of the last 12 five-minute periods | A trip page or the homepage map keeps failing to rebuild, or live-publisher runs keep timing out or throwing |
+| `RebuildFailureAlarm` | WosWebStack | The live-publisher logged `flush failed`, or a run of it [failed as a whole](#lines-of-a-failed-run), in 3 of the last 12 five-minute periods | A trip page or the homepage map keeps failing to rebuild, or live-publisher runs keep timing out, throwing or failing to start |
 | `Api5xxAlarm` | WosApiStack | More than 5 server errors in each of three 5-minute periods | Uploads are failing |
 | `BillingAlarm` | WosCoreStack | Estimated AWS charges exceed $150 | Spend is far above normal |
 
@@ -146,12 +157,12 @@ The other alarms treat missing data as healthy, because the pipeline is idle bet
 aws cloudwatch describe-alarms --state-value ALARM --query 'MetricAlarms[].AlarmName'
 ```
 
-`RebuildFailureAlarm` reads a metric filter on the live-publisher's log group, which counts `flush failed`, `Task timed out` and `Invoke Error` lines. A tick drops a failed run, with no message in `wos-events-dlt`, so these lines are the only record of it.
+`RebuildFailureAlarm` reads a metric filter on the live-publisher's log group, which counts `flush failed` and [the lines of a failed run](#lines-of-a-failed-run). A tick drops a failed run, with no message in `wos-events-dlt`, so these lines are the only record of it.
 
 - One failure that the next attempt repairs, or many pages failing in one tick, fills one five-minute period and sends nothing.
 - A page that keeps failing is attempted again after about 5 and 11 minutes, so the alarm fires about 15 minutes after its first failure. Kafka batches that keep timing out raise it in the same time, before their record reaches `wos-events-dlt`.
 - It returns to OK about an hour after the failures become sparse, which happens while a failing page's attempts are hours apart. The page's ledger marker shows whether it is still pending.
-- A tick that throws before it reaches a page leaves Lambda's `Invoke Error` line and no `flush failed`. [Scheduled rebuilds keep failing](#scheduled-rebuilds-keep-failing) shows how to find all three lines.
+- A function that does not start, such as after a deploy with a broken bundle, fails every run, so the alarm fires within about 15 minutes. [Scheduled rebuilds keep failing](#scheduled-rebuilds-keep-failing) shows how to find the lines.
 
 ## Cost alerts
 
@@ -273,7 +284,7 @@ aws lambda invoke --function-name "$FN" /dev/stdout
    | `waiting for trip_start` | The trip has no page, and its `trip_start` has not reached the server. The `trip_start` batch builds the first page with every event before it. Look for the `trip_start` in the app's Outbox |
    | `rebuild left pending` | Two rebuilds of the page overlapped. The schedule rebuilds it again within about two minutes |
    | `flush failed` | A scheduled rebuild threw; see [Scheduled rebuilds keep failing](#scheduled-rebuilds-keep-failing) |
-   | `Invoke Error`, `Task timed out` | Lambda's lines for a run that threw or ran out of time. For a tick, see [Scheduled rebuilds keep failing](#scheduled-rebuilds-keep-failing). A Kafka batch that keeps failing also leaves a record in the [dead-letter queue](#dead-letter-queue) |
+   | [The lines of a failed run](#lines-of-a-failed-run) | For a tick, see [Scheduled rebuilds keep failing](#scheduled-rebuilds-keep-failing). A Kafka batch that keeps failing also leaves a record in the [dead-letter queue](#dead-letter-queue) |
 
 2. With no such lines, check that the graph-writer logged `processed` for the event. The live-publisher sees an event only after the graph-writer has stored it, except a `trip_delete`, which the graph-writer sends before it writes the batch and logs as `trip_delete forwarded`.
 3. Read the ledger row `pk=TRIP#<tripId>`, `sk=PUBLISH`. `lastPublishedAt` is the last rebuild, `pendingSince` is set while a rebuild is due, and `retryAt` is the earliest time of the next scheduled attempt.
@@ -299,7 +310,7 @@ A trip held until it ends gets its first page from the live-publisher's `trip_en
 
 ### Scheduled rebuilds keep failing
 
-Every minute the schedule invokes the live-publisher, which rebuilds the pages marked pending. A run with nothing to do logs only Lambda's own `START`, `END` and `REPORT` lines. A rebuild that throws logs `flush failed` with `tripId`, or `page: "atlas"` for the homepage map, and the schedule tries again at doubling intervals, up to six hours apart. The published page stays as it was. `RebuildFailureAlarm` fires when `flush failed`, `Task timed out` or `Invoke Error` lines appear in 3 of 12 five-minute periods.
+Every minute the schedule invokes the live-publisher, which rebuilds the pages marked pending. A run with nothing to do logs only Lambda's own `START`, `END` and `REPORT` lines. A rebuild that throws logs `flush failed` with `tripId`, or `page: "atlas"` for the homepage map, and the schedule tries again at doubling intervals, up to six hours apart. The published page stays as it was. `RebuildFailureAlarm` fires when such lines, or [those of a failed run](#lines-of-a-failed-run), appear in 3 of 12 five-minute periods.
 
 1. List the failures of the last day:
 
@@ -308,7 +319,7 @@ Every minute the schedule invokes the live-publisher, which rebuilds the pages m
      --query 'logGroups[0].logGroupName' --output text)
    aws logs filter-log-events --log-group-name "$GROUP" \
      --start-time $(( ($(date +%s) - 86400) * 1000 )) \
-     --filter-pattern '?"flush failed" ?"Invoke Error" ?"Task timed out"' \
+     --filter-pattern '?"flush failed" ?"Task timed out" ?"Invoke Error" ?"Init Error" ?"Uncaught Exception" ?"Runtime exited"' \
      --query 'events[].message' --output text
    ```
 
@@ -317,6 +328,8 @@ Every minute the schedule invokes the live-publisher, which rebuilds the pages m
    | `flush failed` | The function | The rebuild of one page threw. `err` holds the error, and the tick went on to the next page |
    | `Invoke Error` | Lambda | The run threw outside a page's rebuild, and the function logged nothing about it: the query for pending pages, a marker read or a claim failed, or the function could not read its secrets. The line holds the error. The pages the run did not reach wait for a run that succeeds. A Kafka batch that threw writes the same line, and a batch that keeps failing also leaves a record in `wos-events-dlt` |
    | `Task timed out` | Lambda | The run used its five minutes, usually on a rebuild from the S3 archive while the graph does not answer, or on the `trip_end` batch of a held trip with hundreds of photos. Photos already in the blog bucket are skipped, so the retried batch resumes where the run stopped |
+   | `Init Error`, `Uncaught Exception` | Lambda | The function does not start, so no page rebuilds. After a deploy, [roll it back](DELIVERY.md#5-rollback) |
+   | `Runtime exited` | Lambda | The process ended during the run. `signal: killed` means that it needed more than its 1536 MB |
 
 2. For a `flush failed` line, read the marker of its page: the ledger row `pk=TRIP#<tripId>` or `pk=ATLAS`, with `sk=PUBLISH`. `pendingSince` is when the page fell behind, and `retryAt` is the earliest next attempt.
 3. Fix the cause. `/v1/health` shows whether the graph is reachable.
