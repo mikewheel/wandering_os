@@ -158,7 +158,7 @@ export function wireDay(
 }
 
 /** File the event under its local day. A new day belongs to the trip from the statement that creates it. */
-function fileUnderDay(
+export function fileUnderDay(
   run: RunFn,
   tripId: string,
   eventId: string,
@@ -184,7 +184,7 @@ function fileUnderDay(
  * so none waits for an answer. They change nothing for a day that is in its
  * place, and repair a chain that a crash left without it.
  */
-function placeDay(run: RunFn, tripId: string, day: string): void {
+export function placeDay(run: RunFn, tripId: string, day: string): void {
   const params = { tripId, day, dayKey: dayKeyOf(tripId, day) }
   void run(
     `MATCH (:Trip {tripId:$tripId})-[:COVERS]->(p:Day)-[r:NEXT]->(s:Day)

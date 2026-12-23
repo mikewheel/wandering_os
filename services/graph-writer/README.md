@@ -6,7 +6,7 @@ A Lambda function that turns the event stream into a graph of trips, days and ev
 
 ## Entry point
 
-`handler` in [src/handler.ts](src/handler.ts) decodes a Kafka batch, forwards its `trip_delete` records to the live-publisher, and calls `writeEnvelope` in [src/writer.ts](src/writer.ts) for each record.
+`handler` in [src/handler.ts](src/handler.ts) decodes a Kafka batch, forwards its `trip_delete` records to the live-publisher, and calls `writeEnvelope` in [src/writer.ts](src/writer.ts) for each record. Consecutive location fixes go to `writeFixes` in [src/runs.ts](src/runs.ts), which can [store them together](#runs-of-location-fixes).
 
 | | |
 |---|---|
@@ -72,8 +72,22 @@ The database can be on another continent, about 90 ms away, and a write takes as
 |---|---|
 | An event at the end of its trip, a stay, or an event without a trip | 3 |
 | A late event | 4 |
+| A run of location fixes, up to a whole batch | 3 |
 
 An edit, a move or a delete waits for what it reads step by step and takes more.
+
+### Runs of location fixes
+
+On a drive the app sends fixes faster than the graph can commit them one by one. `writeFixes` stores consecutive fixes in one transaction, a run. Every fix in a run:
+
+- is a `location` or `location_stream` event with coordinates that asks the bot nothing
+- belongs to the same trip, which is not deleted, and follows the fix before it in the batch with no other record in between
+- is new to the graph, occurs once, and has no edit or delete in the ledger
+- lies at or after the fix before it by `(t, seq)`; the first, at or after the trip's last event
+
+`writeEnvelope` handles every other record in its turn, so the order of the batch is kept.
+
+The transaction holds the statements `writeEnvelope` issues for each fix, in the same order, with those for the `:Trip` node and the place of a day issued once. After the commit the ledger gets the trip's pointers in one update, then `count_Location` rises by the size of the run, then every fix gets its `graphedAt`. The graph and the ledger end as if the fixes had been written one at a time.
 
 ## Edits and deletes
 
@@ -158,13 +172,13 @@ A `trip_delete` goes first instead: before the batch is written, the handler sto
 
 | Failure | Handling |
 |---|---|
-| A record fails | The records before it are forwarded, then the error is rethrown and the ESM retries the batch |
+| A record fails | The records before it are forwarded, then the error is rethrown and the ESM retries the batch. A run fails as a whole, so none of its fixes is forwarded |
 | The forward fails | The handler throws and the ESM retries. Records already in the graph come back as `duplicate` and are forwarded again |
 | The tombstone or the forward of a `trip_delete` fails | The handler throws before it writes anything, and the ESM retries the batch |
 
 ## Logs and the request id
 
-The handler logs a `batch` line with every event id before it writes, `trip_delete forwarded` for each `trip_delete` it forwards ahead of the batch, a `processed` line per event with its `outcome` and `tookMs`, and `record failed` with the record's offset before it rethrows. A delete that takes bot replies along logs `replies removed`, and one that takes stays along logs `stays removed`. A bot job carries the `wos-request-id` header of the `@bot` event's record, so the responder's lines name the same produce request. [OBSERVABILITY.md](../../docs/OBSERVABILITY.md#following-one-event) lists the fields.
+The handler logs a `batch` line with every event id before it writes, `trip_delete forwarded` for each `trip_delete` it forwards ahead of the batch, a `processed` line per event with its `outcome` and `tookMs`, and `record failed` with the record's offset before it rethrows. The lines of a run carry its size as `runSize` and the time of the whole run as `tookMs`; a run that fails is named by its first record. A delete that takes bot replies along logs `replies removed`, and one that takes stays along logs `stays removed`. A bot job carries the `wos-request-id` header of the `@bot` event's record, so the responder's lines name the same produce request. [OBSERVABILITY.md](../../docs/OBSERVABILITY.md#following-one-event) lists the fields.
 
 ## Idempotency
 
@@ -173,7 +187,8 @@ The handler logs a `batch` line with every event id before it writes, `trip_dele
 | Crash point | Handling |
 |---|---|
 | After the graph commit, before `graphedAt` | On redelivery the event is already the head of the chain, so the fast path skips the edge writes and avoids a self-loop |
-| After the count, before `graphedAt` | The redelivery counts the event again |
+| After a run commits, before every fix has its `graphedAt` | The pointers are written before any mark, so no fix counts as graphed that the chain does not know. The redelivery writes the fixes without a mark again, alone or in other runs. The pointers have passed all but the last of them, which are spliced into the places they already have |
+| After the count, before `graphedAt` | The redelivery counts the event, or each fix of the run, again |
 | Between two statements on Neptune, which commits each on its own | Every statement can be repeated, and the redelivery issues them all again, those that place a new day included |
 | Around the bot job | The job is produced before `graphedAt` is set, so a redelivery repeats the job. The responder deduplicates it |
 | During an edit, move or delete | Every step can be repeated, and the pointers are computed from the graph. A question's replies are removed before the question. A move unlinks and links the node on every run, so a redelivery ends in the same graph, also after a move that stopped between two statements on Neptune. The events anchored to a moved fix keep that anchor until each has taken the nearest other fix |
@@ -235,7 +250,9 @@ npm test --workspace services/graph-writer
 
 - The `*.int.test.ts` files need Docker for a Neo4j 5 container, or `WOS_GRAPH_URI`.
 - [test/schema.int.test.ts](test/schema.int.test.ts) writes the same events from six overlapping runs of the writer.
-- [test/splice.property.int.test.ts](test/splice.property.int.test.ts) inserts the same trip in order, reversed and in three shuffles, and checks that the `NEXT`, `TRACK` and `AT` edges match each time. It also delivers random new times as edits, shuffled with the events or after all of them, and compares the chains with those of the trip captured at the final times. Each case is then replayed into the kept graph and checked again. Run it after any change to the splice.
+- [test/splice.property.int.test.ts](test/splice.property.int.test.ts) inserts the same trip in order, reversed and in three shuffles, and checks that the `NEXT`, `TRACK` and `AT` edges match each time. It also delivers random new times as edits, shuffled with the events or after all of them, and compares the chains with those of the trip captured at the final times. Each case is then replayed into the kept graph and checked again, and delivered through the handler in batches of several sizes. Run it after any change to the splice.
+- [test/runs.int.test.ts](test/runs.int.test.ts) delivers a trip in batches of several sizes and compares its whole graph and its ledger with those of one event per batch: in eight orders of arrival over four days, with duplicates, with edits, deletes and stays around the fixes, with a `trip_delete` in the batch, and with crashes at every ledger write followed by a redelivery with other batch boundaries.
+- [test/runs.test.ts](test/runs.test.ts) checks which fixes form a run, what a run writes to the ledger, its log lines, and what is forwarded when a record fails.
 - [test/round-trips.test.ts](test/round-trips.test.ts) counts the round trips of each kind of write with a graph that answers everything issued so far at once, and checks that no statement matches two unconnected nodes in one clause, which would lengthen every answer.
 - [test/cut-short.int.test.ts](test/cut-short.int.test.ts) commits every statement on its own, as Neptune does, stops a write after each of them, delivers the batch again and compares the whole graph.
 - [test/revisions.int.test.ts](test/revisions.int.test.ts) compares a trip with edits, moves and deletes to one that never needed them, in several orders of arrival, and checks that a replay gives the same trip, also into a kept graph with two late or moved events in one gap. A move is also delivered twice, interrupted before the ledger write, cut short after each of its statements with every statement committed on its own, followed by a text edit and followed by a delete, and a moved fix hands the events anchored to it to the nearest fix. For stays it delivers the fix, its delete and the stay in all six orders, interleaves the delete with a stay being stored, and replays with Flink stopped and running, with the graph kept or lost, and after the ledger was lost.

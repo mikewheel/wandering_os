@@ -113,7 +113,7 @@ export interface WriterPorts {
 export type WriteOutcome = 'graphed' | 'duplicate' | 'ignored'
 
 /** The event as the trip's chains see it. */
-const chainNodeOf = (env: Envelope): ChainNode => ({
+export const chainNodeOf = (env: Envelope): ChainNode => ({
   eventId: env.eventId,
   t: Date.parse(env.createdAt),
   seq: env.seq ?? '',
@@ -376,7 +376,7 @@ function mergeEventNode(run: RunFn, env: Envelope): void {
 }
 
 /** The event's node, as one of its trip's. */
-function includeEvent(run: RunFn, tripId: string, env: Envelope): void {
+export function includeEvent(run: RunFn, tripId: string, env: Envelope): void {
   mergeEventNode(run, env)
   void run(
     `MATCH (t:Trip {tripId:$tripId}) MATCH (e:Event {eventId:$eventId})
@@ -390,7 +390,7 @@ const startStatus = (env: Envelope, state: TripState): 'live' | 'archived' =>
   isImported(env) || state.endedAt !== undefined ? 'archived' : 'live'
 
 /** The trip's node, with what a start, end or summary says about the trip. */
-function ensureTrip(run: RunFn, env: Envelope, state: TripState): void {
+export function ensureTrip(run: RunFn, env: Envelope, state: TripState): void {
   void run(`MERGE (t:Trip {tripId:$tripId})`, { tripId: env.tripId })
   if (env.type === 'trip_start') {
     void run(

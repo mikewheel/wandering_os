@@ -51,6 +51,7 @@ describe.skipIf(!dockerUp && !external)('a write cut short after any of its stat
       'a note moved to a new day between two others',
       [event(6, 'event_edit', at(5, 18), { meta: { targetEventId: eid(720_003), newCreatedAt: at(1, 18) } })],
     ],
+    ['a run of fixes that goes on past midnight', [fix(7, at(3, 6, 50)), fix(8, at(3, 7, 10)), fix(9, at(3, 7, 20))]],
   ])('%s is repaired on redelivery', async (_, batch) => {
     const setUp = async () => {
       await removeTrip(h.graph, TRIP)

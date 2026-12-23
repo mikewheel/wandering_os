@@ -40,7 +40,7 @@ CloudFormation adds a random suffix to each log group name, so search by prefix.
 | `live` | `WosApiStack-LiveLogs` | `live start requested`, `live stop requested`, `live failed` |
 | `dependencies` | `WosApiStack-DependencyCheckLogs` | `dependencies ok`, or an error naming what failed |
 | `archiver` | `WosBusStack-ArchiverLogs` | `archived` |
-| `graph-writer` | `WosGraphStack-GraphWriterLogs` | `processed`, with `outcome` `graphed`, `duplicate`, or `ignored` for an event that was deleted, answers a deleted question or belongs to a deleted trip; `replies removed`, with the `replyIds`, when the delete of a question to `@bot` removes its replies; `trip_delete forwarded`, when it sends a `trip_delete` to the live-publisher before it writes the batch, and `trip removed`, with the number of graph nodes removed (`nodes`), once it has removed the trip |
+| `graph-writer` | `WosGraphStack-GraphWriterLogs` | `processed`, with `outcome` `graphed`, `duplicate`, or `ignored` for an event that was deleted, answers a deleted question or belongs to a deleted trip, and `runSize` for [location fixes stored together](../services/graph-writer/README.md#runs-of-location-fixes); `replies removed`, with the `replyIds`, when the delete of a question to `@bot` removes its replies; `trip_delete forwarded`, when it sends a `trip_delete` to the live-publisher before it writes the batch, and `trip removed`, with the number of graph nodes removed (`nodes`), once it has removed the trip |
 | `live-publisher` | `WosWebStack-LivePublisherLogs` | `regenerated`, `debounced`, `hidden`, `held`, `deleted`, `waiting for trip_start`, `rebuild left pending`, `flush failed`. `trigger` is `kafka` for a rebuild started by events and `schedule` for one started by the one-minute schedule |
 | `publisher` | `WosWebStack-PublisherLogs` | `published`, `asset publish failed`, `media publish failed`, `media refusal not recorded`, `video poster failed`, `stale media removed`; `media refused earlier` (info) for a voice note or video that an earlier publish refused; `hidden`, `held` or `deleted` for a trip it took down instead of publishing. The live-publisher writes the same lines to its own log group |
 | `responder` | `WosBotStack-ResponderLogs` | `anthropic sign-in confirmed` or `anthropic sign-in failed` from the sign-in check, and `anthropic sign-in failed` from a job that failed on the sign-in; `job processed`, with `outcome` `replied`, `interviewed`, `no_gaps`, `capped` or `skipped_…` |
@@ -76,7 +76,7 @@ In the console, the saved Logs Insights query `WosTrace` runs the same search ov
 | `produce` | `request` before it writes anything; one `accepted` per event; `rejected` for a `400`, `409`, `413` or `415`; `produce failed` for a `500` | `requestId` on every line. `eventIds` on `request`, `rejected` and `produce failed`. `accepted` has `eventId`, `type`, `tripId`, `seq`, `duplicate`, `produced` (sent to Kafka by this request), and `targetEventId` for an edit or delete or `replyTo` for a bot reply. `rejected` has `status` and `reason`, the message the app shows |
 | `archiver`, `graph-writer`, `responder`, `live-publisher` | `batch`, before the first record | `count`, `eventIds`, `spans` (one `topic/partition:first-last` per partition), and `requestIds` and `replay: true` when a record carries those headers |
 | `archiver` | `archived` per record | Record fields, `key` |
-| `graph-writer` | `trip_delete forwarded` per `trip_delete`, before the batch is written; `processed` per record | Record fields; `outcome` on `processed` |
+| `graph-writer` | `trip_delete forwarded` per `trip_delete`, before the batch is written; `processed` per record | Record fields; `outcome` on `processed`, and `runSize`, the number of fixes stored in the same transaction, when there are several |
 | `responder` | `job processed` per job | Record fields, `outcome`, `replyEventId` |
 | `archiver`, `graph-writer`, `responder` | `record failed`, before the handler rethrows | Record fields, `err` |
 
@@ -87,13 +87,20 @@ The record fields come from `recordFields` in [services/shared](../services/shar
 | `eventId`, `seq`, `type`, `tripId` | The event. For a record that fails validation they are read from the record value when it has them |
 | `topic`, `partition`, `offset` | The record's place in Kafka |
 | `lagMs` | Time since the record was written to Kafka |
-| `tookMs` | Time the handler spent on the record |
+| `tookMs` | Time the handler spent on the record. On a graph-writer line with `runSize`, the time of the whole run |
 | `requestId` | API Gateway request id of the `/v1/produce` call that accepted the event, from the record's `wos-request-id` header. The graph-writer copies the header to `wos.graphed.v1` and to bot jobs. Replayed records and the Flink job's stays have none |
 | `replay` | `true` for a record that `just replay` sent |
 
 In `anthropic sign-in failed`, `requestId` is the id of the STS or Anthropic request that failed.
 
 The lines hold ids, types, counts, sizes, Kafka positions and timings. Tokens, request bodies, coordinates, device metadata, IP addresses and user agents stay out of them; a test in [services/api](../services/api/test/produce.test.ts) fails when a produce line holds one.
+
+To see how fast the graph-writer stores events, run this in Logs Insights on its log group. A run's lines share one `tookMs`, which `runSize` divides among them:
+
+```
+filter msg = "processed" and outcome = "graphed"
+| stats count(*) as events, sum(tookMs / coalesce(runSize, 1)) / count(*) as msPerEvent, max(runSize) as largestRun by bin(5m)
+```
 
 ## The ledger
 

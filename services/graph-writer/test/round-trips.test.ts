@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import { createMemoryRevisionStore, type Envelope } from '@wos/shared'
+import { createGraphWriterHandler } from '../src/handler.js'
 import { createMemoryWriterLedger } from '../src/ledger.js'
 import { writeEnvelope, type WriterPorts } from '../src/writer.js'
-import { distantGraph, eid, makeEnvelope } from './harness.js'
+import { distantGraph, eid, kafkaBatch, makeEnvelope } from './harness.js'
 
 /**
  * AuraDB is a long way from the Lambda, so what a write takes is counted in
@@ -49,7 +50,23 @@ describe('round trips to a distant graph', () => {
     expect(await taken(() => writeEnvelope(env, ports))).toBeLessThanOrEqual(most)
   })
 
+  it.each<[string, Envelope[], number]>([
+    ['25 fixes', Array.from({ length: 25 }, (_, i) => fix(20 + i, 6 + i)), 3],
+    ['25 fixes over midnight', Array.from({ length: 25 }, (_, i) => fix(20 + i, MIDNIGHT - 12 + i)), 3],
+    [
+      '24 fixes with a note in the middle',
+      Array.from({ length: 25 }, (_, i) => (i === 12 ? event(20 + i, 'note', 6 + i) : fix(20 + i, 6 + i))),
+      9,
+    ],
+  ])('a batch of %s', async (_, batch, most) => {
+    const { ports, taken } = start()
+    for (const earlier of [event(1, 'trip_start', 0), fix(2, 1)]) await writeEnvelope(earlier, ports)
+    const handler = createGraphWriterHandler({ ports, forward: async () => {} })
+    expect(await taken(() => handler(kafkaBatch(batch)))).toBeLessThanOrEqual(most)
+  })
+
   // The answer to `MATCH (a), (b)` carries a notice about the cartesian product, 1 kB each time.
+  // In a run of 25 fixes they add up to another round trip on an idle connection.
   it('no write matches two unconnected nodes in one clause', async () => {
     const { ports, statements } = start()
     for (const env of [

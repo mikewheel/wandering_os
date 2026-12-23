@@ -122,8 +122,9 @@ export class GraphStack extends Stack {
       alertTopic: props.core.alertTopic,
       environment,
       memorySize: 1024,
-      // Each event takes several round trips to the graph, up to a second when
-      // the database is on another continent. A batch that times out is retried whole.
+      // With the database on another continent, 25 location fixes in order take
+      // about half a second, and 25 other events about ten. A batch that times
+      // out is retried whole.
       batchSize: 25,
       timeout: Duration.minutes(5),
       ...(vpc ? { vpc } : {}),
