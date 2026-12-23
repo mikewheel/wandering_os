@@ -1578,6 +1578,14 @@ video.atlas-stray-media {
   font-size: 1.1rem;
   padding: 0 0.4rem;
 }
+@media (max-width: 899px), (pointer: coarse) {
+  /* A touch target around the small button. A player has buttons of its own in that corner. */
+  .atlas-popup:not(:has(.atlas-popup-media)) .maplibregl-popup-close-button::before {
+    content: '';
+    position: absolute;
+    inset: -12px -10px;
+  }
+}
 /* In a popup as high as the map allows, a tall photo or video shrinks first,
    and then the capture scrolls above the owner's buttons. */
 .atlas-popup-body,

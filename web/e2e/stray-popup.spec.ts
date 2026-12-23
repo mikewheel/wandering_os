@@ -396,6 +396,24 @@ test('the focus goes back to the row or the marker that a popup was opened from'
   await expect(rowOf(page, 'note')).not.toBeFocused()
 })
 
+test("a tap just beside a popup's close button closes it on a phone, unless it lands on a player", async ({ page }) => {
+  await page.setViewportSize({ width: 393, height: 740 })
+  await mockSite(page)
+  await page.goto(VISITOR_URL)
+  const tapBeside = async () => {
+    await mapAtRest(page)
+    const box = (await closeButton(page).boundingBox())!
+    await page.mouse.click(box.x - 8, box.y + box.height + 8)
+  }
+  // An iPhone draws a video's volume button there.
+  await openPopup(page, 'upright-video', 'list', false)
+  await tapBeside()
+  await expect(popupOf(page)).toHaveCount(1)
+  await openPopup(page, 'photo', 'list', false)
+  await tapBeside()
+  await expect(popupOf(page)).toHaveCount(0)
+})
+
 /**
  * Serves `first`, and `next` each time the page loads the atlas again, which
  * it does every 30 s while a trip is live. The sample live trip is for 6
