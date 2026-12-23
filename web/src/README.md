@@ -87,7 +87,7 @@ In `styles.css` the list takes the `owner` area of the atlas grid, under the map
 
 | Behavior | Detail |
 |---|---|
-| Place | Above its stray. The map eases once to put the stray as far below the center as the popup needs, and leaves the top 44 px (`POPUP_TOP`) to the basemap menu. |
+| Place | Above its stray. The map eases once to put the stray as far below the center as the popup needs, and leaves the top 44 px (`POPUP_TOP`) to the basemap menu. A map that shows most of the world also zooms in, until there is enough of the world above the stray (`zoomWithRoomAbove` in [lib/place.ts](lib/place.ts)). |
 | Height | At most what the map has room for, which `fitPopup` hands to `styles.css` as `--popup-room`. A tall photo or video shrinks first, down to 6 rem. Then the capture (`.atlas-popup-capture`) scrolls, and the owner's buttons stay in view below it. While it scrolls it has a tab stop, since Safari gives a scrolling element none. |
 | Later changes | It fits again when a `ResizeObserver` sees the popup change size, as when a thumbnail loads or the owner's buttons arrive, when the map changes size, and after an edit of its text. |
 | What it lies over | The basemap menu, the zoom buttons and the trip card (`z-index`) |
@@ -252,7 +252,7 @@ Everything in `lib/` is plain TypeScript with no React. Most files have a unit t
 | `owner.ts` | Owner requests: insert, edit (text, time, place), delete, trip delete, publish, unpublish, the trip list, one trip, and one event's whole text. A refused request throws `OwnerRequestError`, which carries the status. Also which trips may be deleted, and what the question before Re-publish says. |
 | `ownerChanges.ts` | The owner's accepted changes drawn over the fetched trip, when they settle or expire, and the status line texts |
 | `ownerRules.ts` | Which cards the owner can edit, move or delete, the button labels, and an event's name in a question or status line |
-| `place.ts` | Coordinates typed or pasted into the place picker, rounding to six decimals, comparing places, and where the picker opens |
+| `place.ts` | Coordinates typed or pasted into the place picker, rounding to six decimals, comparing places, where the picker opens, and the zoom that has room for a popup above a place |
 | `pointer.ts` | Mouse or touch, so a tap on a trip opens it directly |
 | `republish.ts` | The trip a `trips/<id>` path names, and when the page looks for a re-published trip |
 | `staleness.ts` | Whether a trip still counts as live, and the banner text |

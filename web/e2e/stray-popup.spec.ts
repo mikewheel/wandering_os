@@ -188,6 +188,32 @@ for (const viewport of VIEWPORTS) {
   }
 }
 
+/** So far north that little of the world lies above it. */
+const NORTH_PHOTO: AtlasStrayEntry = { ...ofType('photo'), eventId: 'north-photo', coords: [-21.9, 64.1], text: 'A harbor in Iceland' }
+
+for (const viewport of [{ width: 375, height: 667 }, { width: 1280, height: 800 }]) {
+  for (const who of ['visitor', 'owner'] as const) {
+    test(`${viewport.width} px wide, with the whole world on the map: ${who === 'owner' ? "the owner's" : "a visitor's"} popup is whole`, async ({
+      page,
+    }) => {
+      await page.setViewportSize(viewport)
+      const strays = [...STRAYS.filter(({ eventId }) => ['note', 'photo', 'upright-photo'].includes(eventId)), NORTH_PHOTO]
+      await mockSite(page, () => strays)
+      await page.goto(who === 'owner' ? OWNER_URL : VISITOR_URL)
+      await expect(page.locator('.atlas-stray-marker')).toHaveCount(strays.length)
+
+      const found: string[] = []
+      for (const { eventId } of strays) {
+        // The homepage opens about this far out once its trips lie on two continents.
+        await page.evaluate(() => (window as never as { __wos: { map: MapProbe } }).__wos.map.jumpTo({ center: [0, 20], zoom: 0 }))
+        await openPopup(page, eventId, 'list', who === 'owner')
+        for (const fault of await faults(page)) found.push(`${eventId} ${fault}`)
+      }
+      expect(found).toEqual([])
+    })
+  }
+}
+
 test('a trip card pinned on a narrow map lies under the popup', async ({ page }) => {
   await page.setViewportSize({ width: 500, height: 700 })
   await mockSite(page)

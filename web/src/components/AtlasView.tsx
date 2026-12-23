@@ -21,6 +21,7 @@ import { formatDateRange, formatDayTime, formatDuration } from '../lib/format'
 import { assetUrl, mediaLabel, playableMedia, playerSource } from '../lib/media'
 import type { OwnerChange } from '../lib/ownerChanges'
 import { eventName } from '../lib/ownerRules'
+import { zoomWithRoomAbove } from '../lib/place'
 import { isMousePointer, prefersDirectTap } from '../lib/pointer'
 import {
   applyStrayChanges,
@@ -203,9 +204,10 @@ const POPUP_TOP = 44
 /**
  * Fits the open popup into the map: its height stops at what the map has room
  * for, and the map eases to `coords`, the popup's stray, putting it as far
- * below the center as the popup above it needs. A part of the popup that
- * scrolls takes focus, so that keys can scroll it: Safari gives such a part
- * no tab stop of its own.
+ * below the center as the popup above it needs. The map stops at the edge of
+ * the world, so one that shows most of the world also zooms in, until there is
+ * enough of it above the stray. A part of the popup that scrolls takes focus,
+ * so that keys can scroll it: Safari gives such a part no tab stop of its own.
  */
 function fitPopup(map: MLMap, popup: maplibregl.Popup, coords: [number, number]): void {
   const mapHeight = map.getContainer().clientHeight
@@ -214,8 +216,13 @@ function fitPopup(map: MLMap, popup: maplibregl.Popup, coords: [number, number])
   const capture = el.querySelector<HTMLElement>('.atlas-popup-capture')!
   if (capture.scrollHeight > capture.clientHeight) capture.tabIndex = 0
   else capture.removeAttribute('tabindex')
-  const shift = Math.max(0, el.offsetHeight + POPUP_OFFSET + POPUP_TOP - mapHeight / 2)
-  map.easeTo({ center: coords, offset: [0, shift], duration: 450 })
+  const above = el.offsetHeight + POPUP_OFFSET + POPUP_TOP
+  map.easeTo({
+    center: coords,
+    zoom: Math.max(map.getZoom(), zoomWithRoomAbove(coords, above)),
+    offset: [0, Math.max(0, above - mapHeight / 2)],
+    duration: 450,
+  })
 }
 
 interface AtlasMapProps {

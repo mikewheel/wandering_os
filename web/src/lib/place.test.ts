@@ -9,6 +9,7 @@ import {
   round6,
   samePlace,
   wrapLon,
+  zoomWithRoomAbove,
 } from './place'
 
 const ev = (id: string, minute: number, coords: [number, number] | null): Ev => ({
@@ -162,6 +163,27 @@ describe('pixelsApart', () => {
 
   it('goes the short way round the world', () => {
     expect(pixelsApart([179.9, 0], [-179.9, 0], 0)).toBeCloseTo((0.2 / 360) * 512)
+  })
+})
+
+describe('zoomWithRoomAbove', () => {
+  it('is the zoom at which the world reaches that far up from the place', () => {
+    // At zoom 0, half of its 512 px lie north of the equator.
+    expect(zoomWithRoomAbove([12.5, 0], 256)).toBeCloseTo(0)
+    expect(zoomWithRoomAbove([12.5, 0], 1024)).toBeCloseTo(2)
+  })
+
+  it('grows toward the north, where less of the world is left', () => {
+    const TOP = 85.051129
+    const reykjavik: [number, number] = [-21.9, 64.1]
+    const zoom = zoomWithRoomAbove(reykjavik, 400)
+    expect(zoom).toBeGreaterThan(zoomWithRoomAbove([-21.9, 0], 400))
+    expect(pixelsApart(reykjavik, [-21.9, TOP], zoom)).toBeCloseTo(400, 0)
+  })
+
+  it('is 0 past 85° north, where the map has ended', () => {
+    expect(zoomWithRoomAbove([0, 86], 400)).toBe(0)
+    expect(zoomWithRoomAbove([0, 90], 400)).toBe(0)
   })
 })
 
