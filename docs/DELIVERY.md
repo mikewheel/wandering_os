@@ -118,7 +118,25 @@ Revert the commit, merge the revert and dispatch the same deploy workflow.
 | Viewer | The site matches the reverted build |
 | Flink JAR | Run `just live-down` first. The old code runs from the next `just live-up`. |
 
-A revert that narrows the event schema in `services/shared/src/schema.ts` breaks the readers of the archive once the archive holds an event that only the newer schema accepts. `just replay` and the publisher's archive fallbacks parse every `events/…/event.json` and fail on the first event the older schema refuses. From that point on, fix forward instead of reverting.
+GitHub can also run an earlier deploy again, which goes back within minutes while the revert waits for CI. It deploys the same commit as the first time, with that commit's workflow file, up to 30 days after the first run:
+
+```bash
+gh run list --workflow web-deploy.yml --status success --limit 5 \
+  --json databaseId,headSha,startedAt --jq '.[] | "\(.databaseId) \(.headSha[0:8]) \(.startedAt)"'
+gh run rerun <run id>
+```
+
+Merge the revert as well, or the next deploy of `main` brings the change back.
+
+When a revert covers both the viewer and the backend, dispatch `web-deploy.yml` first and `backend-deploy.yml` after it. The newer viewer calls routes and sends edits that the older backend refuses. An event that the older archiver cannot read fails its whole batch of up to 100 events, and those events are then missing from S3.
+
+A revert that narrows the event schema in `services/shared/src/schema.ts` breaks the readers of the archive once the archive holds an event that only the newer schema accepts. `just replay` and the publisher's archive fallbacks parse every `events/…/event.json` and fail on the first event the older schema refuses. From that point on, fix forward instead of reverting. A dry run of the older replay shows whether that point has passed. It reads every archived event and sends nothing:
+
+```bash
+git worktree add ../wandering_os-previous <commit to go back to>
+cd ../wandering_os-previous && npm ci
+npx tsx tools/src/replay.ts --dry-run   # needs WOS_ARCHIVE_BUCKET, GETTING_STARTED §18.1
+```
 
 CloudFormation undoes a stack update by itself when the update fails partway.
 
