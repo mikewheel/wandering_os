@@ -42,6 +42,17 @@ export function graphConfigFromEnv(env: Record<string, string | undefined> = pro
   throw new Error(`WOS_GRAPH_MODE must be aura|neptune, got ${mode as string}`)
 }
 
+export interface GraphClientOptions {
+  /**
+   * How long to try to reach the server, in milliseconds (aura only). It
+   * limits each attempt to connect and the time in which a call is tried
+   * again. The last try can start a few seconds after that. A query that was
+   * sent is not cut short, also when the server has gone silent. Without the
+   * option, a call waits for 30 seconds or more.
+   */
+  giveUpAfterMs?: number
+}
+
 export type RunFn = (
   cypher: string,
   params?: Record<string, unknown>,
@@ -126,7 +137,7 @@ class AuraClient implements GraphClient {
   private driver: Driver
   private database?: string
 
-  constructor(config: GraphConfig) {
+  constructor(config: GraphConfig, { giveUpAfterMs }: GraphClientOptions) {
     this.driver = neo4j.driver(
       config.uri,
       neo4j.auth.basic(config.user ?? 'neo4j', config.password ?? ''),
@@ -134,6 +145,13 @@ class AuraClient implements GraphClient {
         disableLosslessIntegers: true,
         // All rows at once: a result fetched in parts is still open when the next statement runs.
         fetchSize: -1,
+        ...(giveUpAfterMs === undefined
+          ? {}
+          : {
+              connectionTimeout: giveUpAfterMs,
+              connectionAcquisitionTimeout: giveUpAfterMs,
+              maxTransactionRetryTime: giveUpAfterMs,
+            }),
       },
     )
     this.database = config.database
@@ -224,6 +242,6 @@ class NeptuneClient implements GraphClient {
   }
 }
 
-export function createGraphClient(config: GraphConfig): GraphClient {
-  return config.mode === 'aura' ? new AuraClient(config) : new NeptuneClient(config)
+export function createGraphClient(config: GraphConfig, options: GraphClientOptions = {}): GraphClient {
+  return config.mode === 'aura' ? new AuraClient(config, options) : new NeptuneClient(config)
 }

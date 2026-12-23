@@ -158,10 +158,12 @@ export class ApiStack extends Stack {
       logGroup: lambdaLogGroup(this, 'ConsumeLogs'),
       environment: {
         WOS_INBOX_TABLE: props.core.inboxTable.tableName,
+        WOS_LEDGER_TABLE: props.core.ledgerTable.tableName,
         WOS_TOKENS_PARAM: props.core.tokensParam.parameterName,
       },
     })
     props.core.inboxTable.grantReadData(consumeFn)
+    props.core.ledgerTable.grantReadData(consumeFn) // what was deleted since a reply
     props.core.tokensParam.grantRead(consumeFn)
 
     const zonesFn = new NodejsFunction(this, 'ZonesFn', {

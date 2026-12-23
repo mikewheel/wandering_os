@@ -144,6 +144,9 @@ describe.skipIf(!dockerUp && !external)('a bot reply goes with its question', ()
   const countsOf = (s: Scenario, ports: Ports) =>
     ['Photo', 'Reply'].map((label) => ports.ledger.counts.get(`${s.tripId}/${label}`) ?? 0)
 
+  /** The events with a row of edits or deletes. The reply has none: its question's row stands for it. */
+  const revisedIds = async (s: Scenario, ports: Ports) => [...(await ports.revisions.list(s.tripId)).keys()]
+
   const stored = (ids: string[]) =>
     h.graph.read(`MATCH (e:Event) WHERE e.eventId IN $ids RETURN e.eventId AS id ORDER BY id`, { ids })
 
@@ -186,6 +189,7 @@ describe.skipIf(!dockerUp && !external)('a bot reply goes with its question', ()
     expect(countsOf(s, ports)).toEqual([1, 1])
     expect(await writeEnvelope(stamp(s.deletion), ports)).toBe('graphed')
     expect(countsOf(s, ports)).toEqual([0, 0])
+    expect(await revisedIds(s, ports)).toEqual([s.question.eventId])
     await expectSameAsReference(s, ports)
   })
 
@@ -195,6 +199,7 @@ describe.skipIf(!dockerUp && !external)('a bot reply goes with its question', ()
     for (const env of [...s.others, s.question, s.deletion]) await writeEnvelope(stamp(env), ports)
     expect(await writeEnvelope(stamp(s.reply), ports)).toBe('ignored')
     expect(ports.ledger.counts.has(`${s.tripId}/Reply`)).toBe(false)
+    expect(await revisedIds(s, ports)).toEqual([s.question.eventId])
     await expectSameAsReference(s, ports)
   })
 

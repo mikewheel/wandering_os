@@ -43,6 +43,7 @@ export {
 } from './media.js'
 export { MAX_ROUTE_POINTS, decimate, round6 } from './route.js'
 export {
+  GRAPH_WAIT_MS,
   TripNotFoundError,
   buildSnapshotFromEnvelopes,
   createArchiveStraySource,

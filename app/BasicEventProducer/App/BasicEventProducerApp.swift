@@ -43,9 +43,12 @@ struct BasicEventProducerApp: App {
         }
         producer.bufferedFixIDs = { [weak streamEngine] in streamEngine?.bufferedFixIDs ?? [] }
         producer.keepAwake = { name, work in BackgroundTime.cover(name, work) }
-        connectivity.onImprovement = { [weak producer, weak zones] in
+        let tripState = TripStateService(trips: trips, client: TripStateClient(settings: settings),
+                                         tracking: streamEngine, producer: producer)
+        connectivity.onImprovement = { [weak producer, weak zones, weak tripState] in
             Task { await producer?.resendDue() }
             Task { await zones?.sync() }
+            Task { await tripState?.checkTrackedTrip() }
         }
         let inbox = InboxService(settings: settings, trips: trips)
         producer.onDelivered = { [weak inbox] in
@@ -63,8 +66,9 @@ struct BasicEventProducerApp: App {
         _zones = State(initialValue: zones)
         _inbox = State(initialValue: inbox)
         _liveMode = State(initialValue: LiveModeService(settings: settings))
-        _tripState = State(initialValue: TripStateService(trips: trips, client: TripStateClient(settings: settings),
-                                                          tracking: streamEngine, producer: producer))
+        _tripState = State(initialValue: tripState)
+
+        appDelegate.onLaunch = { streamEngine.restartAfterLaunch(during: trips, asking: tripState) }
     }
 
     var body: some Scene {

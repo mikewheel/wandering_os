@@ -10,6 +10,7 @@ import {
   resolveSecretEnv,
 } from '@wos/shared'
 import {
+  GRAPH_WAIT_MS,
   createArchiveStraySource,
   createArchiveTripSource,
   createDdbTripStartedLoader,
@@ -67,7 +68,7 @@ export function depsFromEnv(
   let source: TripSource | undefined
   let strays: StraySource | undefined
   if (graphConfigured) {
-    const graph = createGraphClient(graphConfigFromEnv(env))
+    const graph = createGraphClient(graphConfigFromEnv(env), { giveUpAfterMs: GRAPH_WAIT_MS })
     source = createGraphTripSource(graph)
     strays = createGraphStraySource(graph)
   }

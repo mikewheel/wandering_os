@@ -15,7 +15,10 @@ const UNIQUE = [
 /**
  * Create the uniqueness rules if the database lacks them. Neptune has none. A
  * rule is refused when the graph already holds duplicates; that is reported,
- * and the others are still created.
+ * and the others are still created. When no server answers, the others are left
+ * out: the driver repeats each attempt for half a minute or more, and the edits
+ * and deletes of the batch reach the live-publisher only after the batch has
+ * failed as well.
  */
 export async function ensureGraphRules(
   graph: GraphClient,
@@ -32,6 +35,16 @@ export async function ensureGraphRules(
       )
     } catch (err) {
       onError(label, err)
+      if (!fromDatabase(err)) return
     }
   }
+}
+
+/**
+ * Whether the database refused the statement. An error of the driver itself
+ * has a code of another form, such as `ServiceUnavailable`.
+ */
+function fromDatabase(err: unknown): boolean {
+  const { code } = err as { code?: unknown }
+  return typeof code === 'string' && code.startsWith('Neo.')
 }

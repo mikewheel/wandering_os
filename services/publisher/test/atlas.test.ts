@@ -333,14 +333,15 @@ const snapshot = (over: Partial<TripSnapshot> = {}): TripSnapshot => ({
   status: 'live',
   tzOffsetMin: -420,
   track: [
-    { lat: 37.7833, lon: -122.4021, t: Date.parse(at(5)) },
-    { lat: 37.785, lon: -122.4, t: Date.parse(at(60)) },
+    { id: 'f1', type: 'location', lat: 37.7833, lon: -122.4021, t: Date.parse(at(5)), seq: null },
+    { id: 'f2', type: 'location', lat: 37.785, lon: -122.4, t: Date.parse(at(60)), seq: null },
   ],
   trackMeters: 264,
   stays: [],
   events: [
-    { id: 'e1', type: 'note', t: at(10), text: 'hello', lat: null, lon: null, s3Key: null, replyTo: null },
+    { id: 'e1', type: 'note', t: at(10), seq: null, text: 'hello', lat: null, lon: null, s3Key: null, replyTo: null },
   ],
+  others: [],
   totalEvents: 3,
   ...over,
 })

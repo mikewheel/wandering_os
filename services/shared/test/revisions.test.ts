@@ -6,6 +6,7 @@ import {
   canDelete,
   canEditText,
   canMove,
+  changesTo,
   collectRevisions,
   envelopeSchema,
   isBotEvent,
@@ -14,7 +15,10 @@ import {
   revisionFor,
   revisionOf,
   withQuestionDelete,
+  type CanonicalType,
   type Envelope,
+  type EventChanges,
+  type EventRevision,
   type JsonValue,
 } from '../src/index.js'
 
@@ -196,6 +200,42 @@ describe('which types can move', () => {
 
   it('lets every movable type lose its place except a location, which is a place', () => {
     expect(CANONICAL_TYPES.filter(canClearPlace)).toEqual(['note', 'photo', 'video', 'audio', 'workout'])
+  })
+})
+
+describe('what a merged revision changes about an event', () => {
+  const text = 'new'
+  const createdAt = '2026-07-02T11:00:00.000Z'
+  const place = { lat: 1, lon: 2 }
+  const edited: EventRevision = { deleted: false, text, createdAt, place }
+
+  it.each<[CanonicalType, EventChanges]>([
+    ['photo', { text, createdAt, place }],
+    ['location', { text, createdAt, place }],
+    ['trip_start', { text }],
+    ['trip_summary', { text }],
+    ['trip_end', {}],
+    ['location_stream', {}],
+    ['bot_reply', {}],
+    ['stay', {}],
+  ])('of a %s, what the type allows', (type, changes) => {
+    expect(changesTo(type, edited)).toEqual(changes)
+  })
+
+  it('leaves a trip its name and a location its place', () => {
+    expect(changesTo('trip_start', { deleted: false, text: ' ' })).toEqual({})
+    expect(changesTo('note', { deleted: false, text: '' })).toEqual({ text: '' })
+    expect(changesTo('location', { deleted: false, place: null })).toEqual({})
+    expect(changesTo('note', { deleted: false, place: null })).toEqual({ place: null })
+  })
+
+  it('is null for a deleted event, unless its type cannot be deleted', () => {
+    expect(changesTo('note', { ...edited, deleted: true, fixT: null })).toBeNull()
+    expect(changesTo('trip_start', { ...edited, deleted: true })).toEqual({ text })
+  })
+
+  it('is nothing for an event without a revision', () => {
+    expect(changesTo('note', undefined)).toEqual({})
   })
 })
 
