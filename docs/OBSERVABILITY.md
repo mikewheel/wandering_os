@@ -20,6 +20,8 @@ The CloudWatch dashboard [`wos-overview`](https://us-east-1.console.aws.amazon.c
 
 WosObservabilityStack defines it, together with the saved query [`WosTrace`](#following-one-event) ([stack page](../infra/docs/wos-observability-stack.md)). The two log widgets run Logs Insights queries each time the dashboard loads, at $0.005 per GB scanned.
 
+Location fixes that share a transaction each count with the time of the whole transaction in the graph-writer's p95 write time. [How fast the graph-writer stores events](#how-fast-the-graph-writer-stores-events) has a query for the time per event.
+
 ## Logs
 
 Every Lambda writes one JSON object per line through [`createLogger(component)`](../services/shared/src/logger.ts):
