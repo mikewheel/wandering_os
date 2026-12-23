@@ -20,7 +20,7 @@ Turns one trip into the static files behind its public page: JSON for the map an
 ```bash
 just publish --trip <id>                  # one trip
 just publish --trip <id> --from-archive   # skip the graph
-just publish --atlas                      # rebuild the homepage map from every trip
+just publish --atlas                      # rebuild the homepage map from every visible trip
 ```
 
 ## How a publish works
@@ -33,8 +33,9 @@ just publish --atlas                      # rebuild the homepage map from every 
 6. **Publish files** ([assets.ts](src/assets.ts)). Photos are re-encoded to 1,600 px and 320 px JPEGs. Voice notes and videos are copied into clean `.m4a` and `.mp4` files ([media.ts](src/media.ts)), and a video's cover art is re-encoded like a photo as its poster. A photo that fails is published with `asset: null`, and a voice note or video whose file fails is published without `media`.
 7. **Check again** for edits, deletes and a takedown that arrived during the run. A new text, time, place or delete starts over from step 3, with the trip loaded again.
 8. **Write** `data.json` and `live.json`, remove the files of deleted events, then update the trip list and the atlas.
+9. **Check visibility a last time.** A trip that was hidden during step 8 is taken down as in step 1.
 
-A trip without publishable events throws. If visibility, zones, edits or deletes cannot be read, the publish fails and nothing is written.
+A trip without publishable events throws. If visibility, zones, edits or deletes cannot be read, the publish fails before step 8 and the page stays as it was. A visibility read that fails in step 9 fails the publish with the new page in place, and the next run checks again.
 
 ## Output contract
 
@@ -141,9 +142,14 @@ A republished file keeps its key, and CloudFront and browsers cache it for up to
 
 A browser that fetched a file before keeps its copy until the year runs out. Nothing on the server can clear it.
 
-### Concurrent writes to the atlas
+### Concurrent writes to the trip list and the atlas
 
-The publisher writes the trips half of `atlas/data.json` and the live-publisher writes the strays half. Each write is conditional on the ETag it read, and retries up to three times.
+`trips/index.json` and `atlas/data.json` list every visible trip, so publishes of different trips, the live-publisher's strays, `just publish --atlas` and the API's `DELETE /v1/trips/{tripId}` change the same files.
+
+- Each write sends the ETag of its read as `If-Match` ([src/updateJson.ts](src/updateJson.ts)). When another write came first, the file is read and changed again. A publish that started before another trip was taken down therefore keeps that trip off the list.
+- A takedown hides the trip in the ledger before it changes any file. A publish of the same trip that is writing at that moment finds it hidden after its last write, and takes it down again.
+- `just publish --atlas` loads every trip before it writes the map. It asks the ledger again at the write, so a trip taken down in the meantime stays off the map. An entry that a publish added or changed in the meantime stays as that publish wrote it, with the privacy zones it read when it began. After adding a zone, publish each trip it covers again.
+- After three lost writes the publish fails. Lambda runs a Kafka batch and an asynchronous publish again. `just publish` prints the error, and you run it again.
 
 ## What friends never see
 
@@ -156,6 +162,7 @@ The publisher writes the trips half of `atlas/data.json` and the live-publisher 
 | Deleted trips | Taken down like a hidden trip, and left out of an atlas rebuild, also when it lists trips from the archive. The live-publisher also clears `/trips/<id>/*` from CloudFront |
 | Stays around a deleted event with coordinates | Left out: the stay's place was computed from that event |
 | A trip started with "Publish while live" off | Held: no files, and no entry in the trip list or the atlas, until `trip_end` or `POST /v1/trips/{tripId}/publish`. Its rule is `isHeld` in [shared](../shared/README.md) |
+| A trip whose `trip_start` has not arrived, which can still hold it | The live-publisher waits for the `trip_start`. `just publish --atlas` leaves the trip out and logs `atlas rebuild skipped a trip without a trip_start`, unless `trips/index.json` lists it, which means it has been published. The rule is `tripStartStored` in [shared](../shared/README.md) |
 | Location points, sensor readings, Bluetooth, `llm_exchange` | Absent from `PUBLISHED_EVENT_TYPES` |
 | GPS and camera details in photos and video posters | Re-encoding discards all metadata, after applying the rotation |
 | Location, device details and dates in voice notes and videos | Copying the sound and picture into a new file leaves them behind, timed location tracks included |
@@ -172,7 +179,7 @@ Set in [infra/lib/web-stack.ts](../../infra/lib/web-stack.ts). For the CLI, expo
 | `WOS_WEB_BUCKET` | Yes | Blog bucket |
 | `WOS_ASSETS_BUCKET` | Yes | Original photos, voice notes and videos |
 | `WOS_ZONES_TABLE` | Yes | Privacy zones table |
-| `WOS_LEDGER_TABLE` | Lambda | Visibility, holds, edits and deletes. Without it the CLI publishes hidden and held trips too, and sees only the edits and deletes the graph has |
+| `WOS_LEDGER_TABLE` | Lambda | Visibility, holds, stored `trip_start`s, edits and deletes. Without it the CLI publishes hidden and held trips too, lists trips on the map ahead of their `trip_start`, and sees only the edits and deletes the graph has |
 | `WOS_ARCHIVE_BUCKET` | This or a graph | Event archive |
 | `WOS_GRAPH_SECRET_ARN` | This, the next row, or the archive | Secret with the AuraDB address and credentials (Lambda) |
 | `WOS_GRAPH_URI`, `WOS_GRAPH_USER`, `WOS_GRAPH_PASSWORD` | | Direct graph connection (CLI) |

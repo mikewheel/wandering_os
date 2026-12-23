@@ -14,7 +14,7 @@ import { ATLAS_KEY } from '../src/atlas.js'
 import { atlasSchema } from '../src/schema.js'
 import { TRIPS_INDEX_KEY, removeFromTripsIndex, upsertTripsIndex } from '../src/tripsIndex.js'
 import type { TripSnapshot } from '../src/source.js'
-import { at, memoryWebWriter } from './helpers.js'
+import { at, beforeWriting, memoryWebWriter, sweepTrip, type MemoryWebWriter } from './helpers.js'
 
 const TRIP = 'test-hidden-1'
 
@@ -45,6 +45,12 @@ const portsFor = (
   assets: { publishPhoto: async () => null },
   writer,
   ...(hidden !== undefined ? { withheldReason: async () => (hidden ? 'hidden' : null) } : {}),
+})
+
+/** The trips on the two public lists. */
+const listed = (writer: MemoryWebWriter) => ({
+  index: (writer.files.get(TRIPS_INDEX_KEY) as { trips: { id: string }[] }).trips.map((t) => t.id),
+  atlas: atlasSchema.parse(writer.files.get(ATLAS_KEY)).trips.map((t) => t.id),
 })
 
 /**
@@ -115,6 +121,27 @@ describe('publishTrip visibility guard (hide, don’t delete)', () => {
     const index = writer.files.get(TRIPS_INDEX_KEY) as { trips: { id: string }[] }
     expect(index.trips.find((t) => t.id === TRIP)).toBeUndefined()
   })
+
+  it.each([`trips/${TRIP}/data.json`, `trips/${TRIP}/live.json`, TRIPS_INDEX_KEY, ATLAS_KEY])(
+    'an unpublish that finishes right before the publish writes %s still takes down',
+    async (key) => {
+      // The DELETE sweeps the page and both lists once. Whatever the publish
+      // writes after that sweep has to go too.
+      const writer = memoryWebWriter()
+      let hidden = false
+      const unpublish = async () => {
+        hidden = true
+        await sweepTrip(writer, TRIP)
+      }
+      const result = await publishTrip(TRIP, {
+        ...portsFor(beforeWriting(writer, key, unpublish)),
+        withheldReason: async () => (hidden ? 'hidden' : null),
+      })
+      expect(result).toMatchObject({ status: 'hidden', reason: 'hidden' })
+      expect([...writer.files.keys()].filter((file) => file.startsWith(`trips/${TRIP}/`))).toEqual([])
+      expect(listed(writer)).toEqual({ index: [], atlas: [] })
+    },
+  )
 
   it('a deleted trip is taken down: the ledger loader answers deleted for its tombstone', async () => {
     const writer = memoryWebWriter()
@@ -202,10 +229,6 @@ describe('publishTrip holds a trip until it ends', () => {
     }
     return { ports, logs, built }
   }
-  const listed = (writer: ReturnType<typeof memoryWebWriter>) => ({
-    index: (writer.files.get(TRIPS_INDEX_KEY) as { trips: { id: string }[] }).trips.map((t) => t.id),
-    atlas: atlasSchema.parse(writer.files.get(ATLAS_KEY)).trips.map((t) => t.id),
-  })
 
   it('writes nothing for a held trip, builds nothing, and reports the reason', async () => {
     const writer = memoryWebWriter()

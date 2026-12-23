@@ -78,11 +78,10 @@ describe('createDeletedEventSource', () => {
     await failed
   })
 
-  it('looks for the replies to a deleted event, and for an id as the client may have spelled it', async () => {
+  it('looks for the replies to a deleted event, and for an id that an older archive object holds in capitals', async () => {
     const read = vi.fn().mockResolvedValue([])
     await createDeletedEventSource({ read }, ledgerOf([], [deletedNote])).load()
     const [, params] = read.mock.calls[0]! as [string, { deleted: string[]; ids: string[] }]
-    // the ledger lowercases the id of a delete; a node keeps the spelling it was sent with
     expect(params.deleted).toEqual([NOTE, NOTE.toUpperCase()])
     expect(params.ids).toEqual([
       NOTE,

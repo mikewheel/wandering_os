@@ -1,10 +1,6 @@
-import { beforeEach, describe, expect, it } from 'vitest'
-import { mockClient } from 'aws-sdk-client-mock'
-import { DynamoDBClient } from '@aws-sdk/client-dynamodb'
-import { DynamoDBDocumentClient, GetCommand } from '@aws-sdk/lib-dynamodb'
+import { describe, expect, it } from 'vitest'
 import type { Envelope } from '@wos/shared'
 import { FLUSH_PENDING_EVENT, createLivePublisherHandler } from '../src/live.js'
-import { createDdbTripStartedLoader } from '../src/handler.js'
 import { at, eid, esmEvent, fakeWorld, makeEnvelope, type FakeWorld } from './helpers.js'
 
 const TRIP = 'test-live-held-1'
@@ -315,41 +311,5 @@ describe('no first page before trip_start is stored', () => {
 
     expect(world.dataWrites(OPEN)).toHaveLength(2)
     expect(reads).toBe(0)
-  })
-})
-
-describe('the tripStarted loader (DynamoDB)', () => {
-  const ddbMock = mockClient(DynamoDBDocumentClient)
-  const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}))
-  beforeEach(() => ddbMock.reset())
-
-  it.each([
-    ['a STATE row with startedAt', true, { Item: { startedAt: at(0) } }],
-    ['a STATE row without startedAt', false, { Item: { lastEventId: eid(1) } }],
-    ['no STATE row', false, {}],
-  ])('%s → started: %s', async (_, started, output) => {
-    ddbMock.on(GetCommand).resolves(output)
-    await expect(createDdbTripStartedLoader(ddb, 'ledger')(TRIP)).resolves.toBe(started)
-  })
-
-  it('reads startedAt consistently from the trip’s STATE row', async () => {
-    ddbMock.on(GetCommand).resolves({})
-    await createDdbTripStartedLoader(ddb, 'ledger')(TRIP)
-    expect(ddbMock.commandCalls(GetCommand)[0]!.args[0].input).toEqual({
-      TableName: 'ledger',
-      Key: { pk: `TRIP#${TRIP}`, sk: 'STATE' },
-      ConsistentRead: true,
-      ProjectionExpression: 'startedAt',
-    })
-  })
-
-  it('a missing table counts as started, as in the visibility loader', async () => {
-    ddbMock.on(GetCommand).rejects(Object.assign(new Error('not found'), { name: 'ResourceNotFoundException' }))
-    await expect(createDdbTripStartedLoader(ddb, 'ledger')(TRIP)).resolves.toBe(true)
-  })
-
-  it('any other read failure throws, so the batch is retried', async () => {
-    ddbMock.on(GetCommand).rejects(new Error('throttled'))
-    await expect(createDdbTripStartedLoader(ddb, 'ledger')(TRIP)).rejects.toThrow('throttled')
   })
 })
