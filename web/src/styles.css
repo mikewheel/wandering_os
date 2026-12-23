@@ -73,6 +73,36 @@ button:disabled {
   outline-offset: 2px;
 }
 
+/* Every text that a person wrote or a server sent. It can hold a link or a
+   word wider than a phone, which breaks where the line ends. `anywhere` lets a
+   grid column get narrower than the word; `break-word` does not. */
+.trip-name,
+.trip-summary,
+.trip-switcher li,
+.load-state p,
+.card-note,
+.card figcaption,
+.audio-caption,
+.transcript-text,
+.bot-quote,
+.bot-reply,
+.owner-status,
+.owner-hint,
+.dialog-title,
+.dialog-subject,
+.composer-error,
+.atlas-row-name,
+.atlas-trip-card-name,
+.atlas-popup-text,
+.atlas-owner-name,
+.atlas-owner-left,
+.atlas-owner-status,
+.atlas-owner-refused,
+.atlas-stray-status,
+.atlas-stray-owner-status {
+  overflow-wrap: anywhere;
+}
+
 /* ---------- load / error states ---------- */
 
 .load-state {
@@ -888,14 +918,11 @@ button:disabled {
   font-family: var(--serif);
   font-weight: 500;
   font-size: 1.17rem;
-  /* It can hold a trip's name, which can be one long word. */
-  overflow-wrap: anywhere;
 }
 /* What a confirmation is about: a note's first words and time, or a trip's dates. */
 .dialog-subject {
   margin: 0;
   font-size: 0.95rem;
-  overflow-wrap: anywhere;
 }
 .dialog-form {
   display: grid;
@@ -1276,7 +1303,6 @@ button:disabled {
 .atlas-owner-name {
   font-size: 0.95rem;
   line-height: 1.35;
-  overflow-wrap: anywhere;
 }
 .atlas-owner .owner-trip-admin {
   border-top: none;

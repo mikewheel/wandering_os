@@ -216,7 +216,7 @@ An event with a playable file has `media` ([types.ts](types.ts)); `resolveTripAs
 | Edit and Delete for strays, and their texts | `components/StrayOwner.tsx` |
 | How long the page waits for a re-published trip | `REPUBLISH_LOOK_TIMES_MS` and `REPUBLISH_GIVE_UP_MS` in `lib/republish.ts` |
 
-`styles.css` is the only stylesheet. Its variables are at the top, followed by one commented section per area of the page. The layout switches to a single column below 900 px.
+`styles.css` is the only stylesheet. Its variables are at the top, followed by one commented section per area of the page. One rule near the top breaks a long word in each text that a person wrote or a server sent. A new text of that kind needs its class in the rule and a check in `e2e/long-words.spec.ts`. The layout switches to a single column below 900 px.
 
 ## Libraries
 
