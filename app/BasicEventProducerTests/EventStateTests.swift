@@ -164,8 +164,8 @@ final class EventStateServiceTests: XCTestCase {
                                      (Data("{}".utf8), HTTPURLResponse.stub(produceStatus))
                                  })
         tracking.producer = producer
-        tripState = TripStateService(trips: fixture.trips, client: FakeTripServer(), tracking: tracking,
-                                     producer: producer, defaults: fixture.defaults)
+        tripState = TripStateService(trips: fixture.trips, store: fixture.store, client: FakeTripServer(),
+                                     tracking: tracking, producer: producer, defaults: fixture.defaults)
         service = EventStateService(store: fixture.store, client: server, tripState: tripState)
     }
 

@@ -52,7 +52,7 @@ struct BasicEventProducerApp: App {
         producer.onDelivered = { [weak inbox] in
             inbox?.pollSoon()
         }
-        let tripState = TripStateService(trips: trips, client: TripStateClient(settings: settings),
+        let tripState = TripStateService(trips: trips, store: store, client: TripStateClient(settings: settings),
                                          tracking: streamEngine, producer: producer)
 
         self.container = container

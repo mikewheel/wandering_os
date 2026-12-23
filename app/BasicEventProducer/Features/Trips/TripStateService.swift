@@ -10,6 +10,8 @@ import Observation
 ///   active trip held until its end, so the Blog tab opens the trip's page and
 ///   the badge reads LIVE. `withheld` alone decides nothing: a held trip that
 ///   the owner also hid reads `hidden` and is still held.
+/// - **Renamed:** the trip and its `trip_start` take the server's name, unless
+///   a rename made on this phone still waits.
 /// - **Deleted** (HTTP 410, PRD §3.2): the trip is marked deleted, and the
 ///   producer sends none of its unsent events. An active trip also stops
 ///   recording as an end on this phone stops it, without `trip_end` or a
@@ -24,6 +26,7 @@ final class TripStateService {
     private(set) var unannouncedDeletions: [String]
 
     @ObservationIgnored private let trips: TripManager
+    @ObservationIgnored private let store: EventStore
     @ObservationIgnored private let client: any TripStateFetching
     @ObservationIgnored private let tracking: any TripTracking
     @ObservationIgnored private let producer: EventProducer
@@ -34,9 +37,10 @@ final class TripStateService {
     /// Past trips asked about since launch.
     @ObservationIgnored private var askedPastTrips: Set<UUID> = []
 
-    init(trips: TripManager, client: any TripStateFetching, tracking: any TripTracking,
+    init(trips: TripManager, store: EventStore, client: any TripStateFetching, tracking: any TripTracking,
          producer: EventProducer, defaults: UserDefaults = .standard, now: @escaping () -> Date = Date.init) {
         self.trips = trips
+        self.store = store
         self.client = client
         self.tracking = tracking
         self.producer = producer
@@ -58,9 +62,8 @@ final class TripStateService {
     }
 
     /// Asks once per launch about each of these trips, except the active
-    /// trip and trips already known to be deleted, and marks the ones the
-    /// server reports deleted. The Outbox calls it with the trips its events
-    /// name.
+    /// trip and trips already known to be deleted, and applies the answers. The
+    /// Outbox calls it with the trips its events name.
     func checkPastTrips(_ tripIds: Set<UUID>) async {
         let unasked = tripIds.subtracting(askedPastTrips)
             .filter { $0 != trips.activeTrip?.id && !trips.isDeleted($0) }
@@ -69,9 +72,7 @@ final class TripStateService {
         askedPastTrips.formUnion(unasked)
         // A task of its own, so that leaving the Outbox does not cancel the requests.
         await Task {
-            for tripId in unasked {
-                if case .deleted? = try? await client.state(of: tripId) { tripDeleted(tripId) }
-            }
+            for tripId in unasked { await check(tripId) }
         }.value
     }
 
@@ -83,10 +84,15 @@ final class TripStateService {
     }
 
     private func check(_ tripId: UUID) async {
+        let renames = store.acceptedRenames(of: tripId)
         guard let state = try? await client.state(of: tripId) else { return }
         switch state {
         case .found(let trip):
             if let releasedAt = trip.holdReleasedAt { trips.releaseHold(of: tripId, at: releasedAt) }
+            // An answer can be from before a rename accepted while it was on its way.
+            if let name = trip.name, name != trip.tripId, store.acceptedRenames(of: tripId) == renames {
+                store.serverAnswered(name: name, ofTrip: tripId)
+            }
         case .deleted:
             tripDeleted(tripId)
         case .unknown:

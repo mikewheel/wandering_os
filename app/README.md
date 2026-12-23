@@ -44,7 +44,7 @@ resends what is due, syncs privacy zones, polls for replies and asks the server 
 | `Core/` | Storage (`EventStore`, `BlobStore`), upload (`EventProducer`, `BackgroundUploader`, `AttachmentUploader`, `BackgroundTime`, `EnvelopeBuilder`, `BatchPolicy`, `ResendPolicy`, `RetryPolicy`, `ConnectivityMonitor`), settings, trips, deleting a trip (`TripDeletion`), live mode, privacy-zone geometry, the fields of the edit sheet (`EventDraft`), the new time and place of an edit (`EventTimeEdit`, `PlaceEdit`), what the server has for an edited event (`ServerValues`) |
 | `Features/Notes`, `Media`, `Audio`, `Bluetooth`, `Sensors`, `LLM` | One capture screen each, with the service that reads the hardware or model. `Media` also prepares videos (`VideoOptimizer`, `VideoLength`) |
 | `Features/Location` | Single fixes, continuous tracking (`LocationStreamEngine`), tracking profiles, the "Include Location" option on other captures |
-| `Features/Trips` | Start, pause, resume and end (`TripLifecycle`), "I'm staying here", the server's answer on whether a trip was released or deleted (`TripStateService`, `TripStateClient`), and the trip that was under way when a capture screen opened (`OpenedTrip`) |
+| `Features/Trips` | Start, pause, resume and end (`TripLifecycle`), "I'm staying here", the server's answer on a trip's name and on whether it was released or deleted (`TripStateService`, `TripStateClient`), and the trip that was under way when a capture screen opened (`OpenedTrip`) |
 | `Features/PrivacyZones` | Zone map, zone editor, server sync (`PrivacyZoneStore`, and the merge in `ZoneSync`) |
 | `Features/Outbox`, `Inbox`, `Blog`, `Settings` | The remaining tabs. `Outbox` holds the event's screen, the edit sheet and the server's answer on what became of an event (`EventStateService`, `EventStateClient`) |
 
@@ -265,10 +265,10 @@ events on the phone, those never sent, and those the server has not confirmed. "
 
 [TripDeletion.swift](BasicEventProducer/Core/TripDeletion.swift) holds these rules.
 
-### A trip released or deleted on the website
+### A trip released, renamed or deleted on the website
 
 [TripStateService.swift](BasicEventProducer/Features/Trips/TripStateService.swift) learns from `GET …/v1/trips/<tripId>` whether the
-owner released or deleted a trip on the website.
+owner released, renamed or deleted a trip on the website.
 
 | Trip | Asked |
 | --- | --- |
@@ -278,7 +278,8 @@ owner released or deleted a trip on the website.
 | Answer | On the phone |
 | --- | --- |
 | 200 with `holdReleasedAt` | A held active trip is released: the Blog tab opens the trip's own page, and the badge reads LIVE |
-| 200 without `holdReleasedAt` | Nothing. A held trip that the owner also hid reads `withheld: "hidden"` and stays held |
+| 200 without `holdReleasedAt` | A held trip stays held. One that the owner also hid reads `withheld: "hidden"` |
+| 200 with another `name` | The trip takes the name, and so does its `trip_start`. A rename made on this phone stays on top while it waits. A name read before the server accepted such a rename is dropped, and the next question brings the current one |
 | 410 | The trip is [marked deleted](#a-trip-marked-deleted). An active trip ends and tracking stops, as with End, but neither `trip_end` nor `trip_summary` is sent. An alert says once that the trip was deleted on another device, and shows at the next launch if the app closed before it could |
 | 404, any other answer, or no network | Nothing |
 
@@ -360,7 +361,7 @@ Settings → Media quality decides what a photo or video becomes before it is st
 | `GET <consume URL>?cursor=<id>&limit=50` | On foreground, when the Inbox opens, 2 s after a successful send, every 120 s during a trip | Fetch bot replies |
 | `GET`, `PUT …/v1/privacy-zones` | At launch, on foreground, when the network returns, and after each zone edit | Sync privacy zones |
 | `GET …/v1/events/<eventId>` | When the screen of a sent event opens, and when the server accepts an edit of the event while it is open | Learn whether the owner edited or deleted the event on the website |
-| `GET …/v1/trips/<tripId>` | On foreground, when the Blog tab opens or refreshes, and once per launch for each other trip in the Outbox | Learn whether the owner released or deleted the trip on the website |
+| `GET …/v1/trips/<tripId>` | On foreground, when the Blog tab opens or refreshes, and once per launch for each other trip in the Outbox | Learn whether the owner released, renamed or deleted the trip on the website |
 | `GET`, `POST …/v1/live` | When Settings opens, and when the switch changes | Read, start or stop the [Flink job](../flink/README.md) |
 | `GET <blog URL>/?trip=trips/<tripId>` | Blog tab | Show the active trip, or the site home page when no trip is active or the server holds the trip's page |
 
@@ -492,7 +493,7 @@ does, for tests of what a screen does and says.
 | Video preparation and length, voice-note length | `VideoOptimizerTests` (re-encodes a clip it writes with an iPhone's metadata), `VideoLengthTests`, `AudioRecorderTests` |
 | Trips, tabs, live mode | `TripManagerTests`, `TripPauseTests`, `TripLifecycleTests`, `PublishWhileLiveTests`, `OutboxSectioningTests`, `EventDetailTests`, `InboxReadStateTests`, `BlogURLTests`, `BlogWebViewTests`, `LiveModeTests` |
 | Events edited or deleted on the website | `EventStateTests` (`EventStateClientTests`, `EventStateServiceTests`), `EventStateScreenTests` |
-| Trips released or deleted on the website | `TripStateTests` (`TripStateClientTests`, `TripStateServiceTests`) |
+| Trips released, renamed or deleted on the website | `TripStateTests` (`TripStateClientTests`, `TripStateServiceTests`) |
 | Deleting a trip | `TripDeletionTests`, `TripDeleteConfirmationTests`, `TripDeletionScreenTests` (from the Outbox's menu to the dialog's answer), `RemovedEventScreenTests` (screens left open on events that are removed) |
 | Captures saved after their trip was deleted | `LateCaptureTests`, `LateCaptureScreenTests` (every capture screen) |
 | AI prompts | `ModelChoiceTests`, `ReasoningEffortTests`, `AppSettingsLLMTests` |

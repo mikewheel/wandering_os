@@ -48,8 +48,8 @@ final class ScreenHost {
                                      transport: { _, body, _ in server.accept(body) })
         let engine = LocationStreamEngine(settings: fixture.settings, store: fixture.store, producer: producer,
                                           zones: zones)
-        tripState = TripStateService(trips: fixture.trips, client: NoTripStates(), tracking: engine,
-                                     producer: producer, defaults: fixture.defaults)
+        tripState = TripStateService(trips: fixture.trips, store: fixture.store, client: NoTripStates(),
+                                     tracking: engine, producer: producer, defaults: fixture.defaults)
         eventState = EventStateService(store: fixture.store, client: events, tripState: tripState)
         self.fixture = fixture
         self.server = server

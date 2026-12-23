@@ -74,6 +74,7 @@ extension ServerValues {
 /// is on its way, and an event removed from the phone cannot be read.
 struct EventEdit {
     let targetID: UUID
+    let tripID: UUID?
     let madeAt: Date
     let changes: EventChanges
     /// Neither accepted nor refused: the edit is on its way, or will be.
@@ -84,6 +85,7 @@ struct EventEdit {
         guard event.type == .eventEdit, case .string(let target)? = event.metadata["targetEventId"],
               let targetID = UUID(uuidString: target) else { return nil }
         self.targetID = targetID
+        tripID = event.tripId
         madeAt = event.createdAt
         changes = EventChanges(edit: event)
         isWaiting = event.status != .sent && !event.isRejected
@@ -109,13 +111,46 @@ extension EventStore {
         if answer.deleted {
             event.deletedOnWebsite = true
             event.serverValues = nil
+            save()
         } else {
-            var values = event.serverValues ?? ServerValues(event)
-            values.take(answer)
-            event.serverValues = values
-            showServerValues(of: [event.id])
+            update(event) { $0.take(answer) }
         }
+    }
+
+    /// The name the server has for a trip now. A rename still on its way stays
+    /// on top. Once the trip's `trip_start` has left the phone, a waiting edit
+    /// of the text of an event this phone no longer has can be that rename.
+    func serverAnswered(name: String, ofTrip tripId: UUID) {
+        guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        if let start = tripStart(of: tripId) {
+            update(start) { $0.text.value = name }
+        } else if !unsentEdits().contains(where: {
+            $0.tripID == tripId && $0.isWaiting && $0.changes.text != nil && event(withId: $0.targetID) == nil
+        }) {
+            trips.renameTrip(tripId, to: name)
+        }
+    }
+
+    /// How many renames of the trip the server has accepted since launch, as
+    /// far as its `trip_start` is on this phone (`acceptedEdits`).
+    func acceptedRenames(of tripId: UUID) -> Int {
+        tripStart(of: tripId).flatMap { acceptedEdits[$0.id] } ?? 0
+    }
+
+    /// Changes what the server has for an event, and then what the event shows.
+    private func update(_ event: Event, _ change: (inout ServerValues) -> Void) {
+        guard serverMayHave(event) else { return }
+        var values = event.serverValues ?? ServerValues(event)
+        change(&values)
+        event.serverValues = values
+        showServerValues(of: [event.id])
         save()
+    }
+
+    private func tripStart(of id: UUID) -> Event? {
+        let (type, tripId) = (EventType.tripStart.rawValue, Optional(id))
+        let starts = FetchDescriptor<Event>(predicate: #Predicate { $0.typeRaw == type && $0.tripId == tripId })
+        return (try? context.fetch(starts))?.first(where: \.isStored)
     }
 
     /// The server has accepted these edits. The caller saves this together with

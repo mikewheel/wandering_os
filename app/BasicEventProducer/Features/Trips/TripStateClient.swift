@@ -4,6 +4,8 @@ import Foundation
 /// services/api/src/trips.ts), with the fields the app reads.
 struct OwnerTrip: Decodable, Equatable {
     let tripId: String
+    /// The trip's current name, or its id when the server has none.
+    var name: String? = nil
     /// Why friends cannot see the trip: `hidden`, `held`, or nil.
     let withheld: String?
     /// When the owner released the trip's hold from the website, or nil.
