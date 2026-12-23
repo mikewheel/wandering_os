@@ -58,14 +58,8 @@ Open work in priority order: sections first, then items within each section. Eac
 
 1. **Apple Watch workouts** · Claude. The server accepts a `workout` event and shows it on trip pages, and the app never sends one. The app imports the workouts the watch records during a trip, each as a card, with its GPS route added to the trip's line where the phone has no fixes of its own. Route points pass the same filters as the phone's fixes (trip span, pauses, privacy zones). Workouts outside a trip are skipped. Finished when the import is merged and the first `just flash` with HealthKit has run with you present: Xcode creates the app's own signing profile, and you allow Health access on the phone.
 2. **Prepare videos after the capture screen closes** · Claude. "Preparing video…" holds the capture screen until the 720p conversion ends, which may take several seconds for a minute of 4K. Finished when the phone's timings are known and, if the wait is long, the screen closes at Send while the Outbox shows the conversion.
-3. **Small faults of the Outbox and the Inbox** · Claude. Finished when each is fixed, with a test where one can catch it:
-   - `@bot`'s replies about a deleted trip stay in the Inbox;
-   - after Cancel on the swipe-delete of a trip's only unsent event, the trip's section stays in the Outbox without a row until the list refreshes;
-   - on iOS 26 the toolbar cuts "3 pending" to "3 pe…";
-   - a photo or voice note of up to 4 MB that waits for the network shows "Sending…" and cannot be cancelled, except by deleting it;
-   - a batch of edits or deletions that the server keeps answering with a 5xx ends each automatic pass it is part of, so the notes and photos wait for a pass without it.
-4. **Places while the phone cannot read its privacy zones** · Claude. When the list of zones stored on the phone cannot be read, tracking waits until a sync has brought them back. A single location, the place attached to a note or a photo and the trip's markers do not wait: they are sent with no zone applied, and the Privacy zones screen says "No zones yet". Finished when they leave the place out until the zones are back and the screen says why, with a test.
-5. **The battery saver for stops never lasts** · Decide. When the phone has been still for five minutes, the app stops recording positions and waits for movement, which the code calls camping (LocationStreamEngine.swift). iOS usually answers that wait at once with the last position it knows, the app takes it for movement, and recording goes on. So camping saves no battery, and the question it leads to after a night's stay cannot come. Finished when the app does what PRD §4.3 says about a stop, with a test.
+3. **Places while the phone cannot read its privacy zones** · Claude. When the list of zones stored on the phone cannot be read, tracking waits until a sync has brought them back. A single location, the place attached to a note or a photo and the trip's markers do not wait: they are sent with no zone applied, and the Privacy zones screen says "No zones yet". Finished when they leave the place out until the zones are back and the screen says why, with a test.
+4. **The battery saver for stops never lasts** · Decide. When the phone has been still for five minutes, the app stops recording positions and waits for movement, which the code calls camping (LocationStreamEngine.swift). iOS usually answers that wait at once with the last position it knows, the app takes it for movement, and recording goes on. So camping saves no battery, and the question it leads to after a night's stay cannot come. Finished when the app does what PRD §4.3 says about a stop, with a test.
 
    Background:
    - **Recorded positions** make the trip's line. iOS pauses them by itself while the phone is at rest and goes on when it moves, which saves battery without camping.
@@ -85,7 +79,7 @@ Open work in priority order: sections first, then items within each section. Eac
 
    Recommended: option 1, because iOS already pauses at rest and a whole line is what a trip is recorded for. The battery use on your next trip shows whether that is enough.
 
-6. **Nothing says that tracking has stopped** · Decide. When you swipe the app closed during a trip, iOS does not start it again for the next position. The trip's line has a gap until you open the app, and the phone gives no sign of it. Finished when the chosen behavior works, with a test.
+5. **Nothing says that tracking has stopped** · Decide. When you swipe the app closed during a trip, iOS does not start it again for the next position. The trip's line has a gap until you open the app, and the phone gives no sign of it. Finished when the chosen behavior works, with a test.
 
    Background:
    - **Tracking** goes on while other apps are in front, and iOS starts the app again when it has ended the app itself. After a swipe in the app switcher it waits until you open the app.
@@ -179,6 +173,7 @@ Open work in priority order: sections first, then items within each section. Eac
 
 ## Done recently
 
+- 2026-12-23 · Outbox and Inbox: `@bot`'s replies about a deleted trip or question leave the Inbox, a small photo or voice note that waits for the network can be cancelled, a request that the server keeps failing no longer holds the others back, and the toolbar shows the whole count
 - 2026-12-23 · Re-publish in the gear asks first when the trip was hidden on another device or in another tab. Before, one tap made it public again
 - 2026-12-23 · Every question and edit form of the website can be closed while its request runs. The page works meanwhile, and says what is running and how it went
 - 2026-12-23 · On the homepage the bot's reply leaves with its deleted question, and the question before the delete says so
