@@ -34,7 +34,8 @@ export async function fetchTripHeader(read: RunFn, tripId: string): Promise<Cont
 /**
  * The last `limit` trip events (excluding the asking event and derived
  * stays), ascending. Coordinates come from the node itself or its AT anchor
- * (§8.1: "coords from node or AT anchor").
+ * (§8.1: "coords from node or AT anchor"). Of several anchors, which graph
+ * writes that overlapped can leave, the nearest in time counts.
  */
 export async function fetchRecentEvents(
   read: RunFn,
@@ -45,11 +46,13 @@ export async function fetchRecentEvents(
   const rows = await read(
     `MATCH (t:Trip {tripId:$tripId})-[:INCLUDES]->(e:Event)
      WHERE e.eventId <> $excludeEventId AND NOT e:Stay
-     OPTIONAL MATCH (e)-[:AT]->(g:Geo)
+     WITH e ORDER BY e.t DESC, e.seq DESC LIMIT ${Math.trunc(limit)}
+     OPTIONAL MATCH (e)-[at:AT]->(g:Geo)
+     WITH e, g, at.dtSec AS anchorSec ORDER BY anchorSec, g.t, g.eventId
+     WITH e, head(collect(g)) AS g
      RETURN e.type AS type, e.t AS t, e.text AS text,
             coalesce(e.lat, g.lat) AS lat, coalesce(e.lon, g.lon) AS lon
-     ORDER BY e.t DESC, e.seq DESC
-     LIMIT ${Math.trunc(limit)}`,
+     ORDER BY e.t DESC, e.seq DESC`,
     { tripId, excludeEventId },
   )
   return rows
