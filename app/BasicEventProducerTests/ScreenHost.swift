@@ -14,7 +14,10 @@ final class ScreenHost {
     let engine: LocationStreamEngine
     let zones: PrivacyZoneStore
     let tripState: TripStateService
+    let eventState: EventStateService
     let server: Server
+    /// Says what the server has for the events whose screens open.
+    let events = FakeEventServer()
     private var window: UIWindow?
 
     /// Accepts every event while the phone is online.
@@ -47,8 +50,9 @@ final class ScreenHost {
                                      transport: { _, body, _ in server.accept(body) })
         let engine = LocationStreamEngine(settings: fixture.settings, store: fixture.store, producer: producer,
                                           zones: zones)
-        tripState = TripStateService(trips: fixture.trips, client: NoTripStates(), tracking: engine,
-                                     producer: producer, defaults: fixture.defaults)
+        tripState = TripStateService(trips: fixture.trips, store: fixture.store, client: NoTripStates(),
+                                     tracking: engine, producer: producer, defaults: fixture.defaults)
+        eventState = EventStateService(store: fixture.store, client: events, tripState: tripState)
         self.fixture = fixture
         self.server = server
         self.zones = zones
@@ -70,6 +74,7 @@ final class ScreenHost {
             .environment(engine)
             .environment(zones)
             .environment(tripState)
+            .environment(eventState)
             .modelContainer(fixture.store.context.container))
         window.makeKeyAndVisible()
         self.window = window
@@ -93,6 +98,46 @@ final class ScreenHost {
         return (0..<list.numberOfSections).map(list.numberOfItems(inSection:))
     }
 
+    /// Draws the screen at a text size of the phone's settings.
+    func setTextSize(_ size: UIContentSizeCategory) { window?.traitOverrides.preferredContentSizeCategory = size }
+
+    // MARK: What the screen says
+
+    /// The labels VoiceOver reads on screen, and whether each control can be
+    /// used. UIKit makes them once accessibility is on for the process.
+    var spoken: [(label: String, isEnabled: Bool)] {
+        _ = Self.accessibility
+        func read(_ object: NSObject) -> [(label: String, isEnabled: Bool)] {
+            let label = object.accessibilityLabel ?? ""
+            let own = label.isEmpty ? [] : [(label, !object.accessibilityTraits.contains(.notEnabled))]
+            let count = object.accessibilityElementCount()
+            let parts = count > 0 && count != NSNotFound
+                ? (0..<count).compactMap { object.accessibilityElement(at: $0) as? NSObject }
+                : (object as? UIView)?.subviews ?? []
+            return own + parts.flatMap(read)
+        }
+        return window.map(read) ?? []
+    }
+
+    /// Waits for a label with these words.
+    func says(_ words: String) async -> Bool {
+        await settle(10) { spoken.contains { $0.label.contains(words) } }
+        return spoken.contains { $0.label.contains(words) }
+    }
+
+    /// Turned on by the first test that reads the screen.
+    private static let accessibility: Void = {
+        guard let turnOn = dlsym(dlopen("/usr/lib/libAccessibility.dylib", RTLD_NOW),
+                                 "_AXSApplicationAccessibilitySetEnabled") else { return }
+        unsafeBitCast(turnOn, to: (@convention(c) (Bool) -> Void).self)(true)
+    }()
+
+    /// What the first text field on screen holds.
+    var enteredText: String? { views(UITextView.self).first?.text }
+
+    /// The time on the first date picker on screen.
+    var pickedTime: Date? { views(UIDatePicker.self).first?.date }
+
     // MARK: What the owner does
 
     /// Types into the first text field on screen.
@@ -105,14 +150,28 @@ final class ScreenHost {
     /// navigation item keeps them. On iOS 26.5 SwiftUI's own are in the groups.
     private var barButtons: [UIBarButtonItem] {
         var buttons: [UIBarButtonItem] = []
-        for bar in views(UINavigationBar.self) {
-            for item in bar.items ?? [] {
-                buttons += item.rightBarButtonItems ?? []
-                for group in item.trailingItemGroups { buttons += group.barButtonItems }
-            }
+        for item in navigationItems {
+            buttons += item.rightBarButtonItems ?? []
+            for group in item.trailingItemGroups { buttons += group.barButtonItems }
         }
         return buttons
     }
+
+    /// Whether the button at the end of the navigation bar is enabled, or nil
+    /// when there is none.
+    func isBarButtonEnabled(_ title: String) -> Bool? { barButtons.first { $0.title == title }?.isEnabled }
+
+    /// What stands at the start of the navigation bars.
+    var leadingBarItems: [UIBarButtonItem] {
+        var found: [UIBarButtonItem] = []
+        for item in navigationItems {
+            found += item.leftBarButtonItems ?? []
+            for group in item.leadingItemGroups { found += group.barButtonItems }
+        }
+        return found
+    }
+
+    private var navigationItems: [UINavigationItem] { views(UINavigationBar.self).flatMap { $0.items ?? [] } }
 
     /// Waits for the button at the end of the navigation bar to be enabled.
     @discardableResult
@@ -141,6 +200,25 @@ final class ScreenHost {
     func press(row: IndexPath) async throws {
         let list = try await form(withRow: row)
         list.delegate?.collectionView?(list, performPrimaryActionForItemAt: row)
+    }
+
+    /// Follows the link that makes up a row of a list.
+    func follow(row: IndexPath) async throws {
+        let list = try await form(withRow: row)
+        list.selectItem(at: row, animated: false, scrollPosition: [])
+        list.delegate?.collectionView?(list, didSelectItemAt: row)
+    }
+
+    /// Swipes a row to the left and presses a button that this uncovers.
+    func swipe(_ row: IndexPath, andPress title: String) async throws {
+        let list = try await form(withRow: row)
+        // UIKit's own, which asks SwiftUI for the buttons as a swipe begins.
+        let buttons = NSSelectorFromString("_trailingSwipeActionsConfigurationForIndexPath:")
+        XCTAssertTrue(list.collectionViewLayout.responds(to: buttons))
+        let swiped = list.collectionViewLayout.perform(buttons, with: row)?.takeUnretainedValue()
+        let actions = (swiped as? UISwipeActionsConfiguration)?.actions ?? []
+        let button = try XCTUnwrap(actions.first { $0.title == title }, "no button “\(title)”")
+        button.handler(button, list) { _ in }
     }
 
     /// How many menus the screen offers.

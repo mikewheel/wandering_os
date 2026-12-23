@@ -39,6 +39,16 @@ extension EventType {
 
     /// A `location` event is a position, so it can move but not lose its place.
     var canClearPlace: Bool { canMove && self != .location }
+
+    /// The metadata entries that follow the text: a note's length figures and
+    /// a trip's name.
+    func metadata(derivedFrom text: String) -> [String: JSONValue] {
+        switch self {
+        case .note: return NoteMetrics.metadata(for: text)
+        case .tripStart: return ["name": .string(text)]
+        default: return [:]
+        }
+    }
 }
 
 extension Event {
@@ -46,14 +56,16 @@ extension Event {
     /// arrived, for example when the reply was lost.
     var mayHaveReachedServer: Bool { status != .pending || lastAttemptAt != nil }
 
+    /// The event that an `event_delete` removes. Nil for every other type.
+    var deletedEventID: UUID? {
+        guard type == .eventDelete, case .string(let id)? = metadata["targetEventId"] else { return nil }
+        return UUID(uuidString: id)
+    }
+
     /// Replace the text, along with the metadata derived from it.
     func applyText(_ newText: String) {
         text = newText.isEmpty ? nil : newText
-        switch type {
-        case .note: metadata.merge(NoteMetrics.metadata(for: newText)) { _, new in new }
-        case .tripStart: metadata["name"] = .string(newText)
-        default: break
-        }
+        metadata.merge(type.metadata(derivedFrom: newText)) { _, new in new }
     }
 
     /// Replace the coordinates, or remove them, along with the readings of

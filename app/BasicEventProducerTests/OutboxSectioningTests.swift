@@ -2,7 +2,7 @@ import XCTest
 @testable import BasicEventProducer
 
 /// PRD §4.1: unsent work stays prominent, sent history tucks away — the
-/// status partitioning and delete-offset mapping behind the Outbox sections.
+/// status partitioning behind the Outbox sections, and the events of a row.
 final class OutboxSectioningTests: XCTestCase {
 
     private func event(_ status: EventStatus, type: EventType = .note, trip: UUID? = nil) -> Event {
@@ -74,29 +74,13 @@ final class OutboxSectioningTests: XCTestCase {
         XCTAssertEqual(partition.sent.map(\.id), rows.map(\.id))
     }
 
-    // MARK: Delete-offset mapping (offsets index the SAME array a section renders)
+    // MARK: The events behind a row
 
-    func testEventsAtOffsetsResolveSinglesAndExpandSessions() {
-        let a = event(.pending)
-        let fixes = session([.sent, .sent], id: "s1")
-        let b = event(.failed)
-        let rows: [OutboxRow] = [.single(a), .session(fixes), .single(b)]
-
-        let hit = OutboxSectioning.events(at: IndexSet([1, 2]), in: rows)
-
-        XCTAssertEqual(hit.map(\.id), fixes.events.map(\.id) + [b.id])
-    }
-
-    func testEventsAtSingleOffsetResolvesOneEvent() {
-        let a = event(.pending)
-        let b = event(.failed)
-        let rows: [OutboxRow] = [.single(a), .single(b)]
-        XCTAssertEqual(OutboxSectioning.events(at: IndexSet(integer: 0), in: rows).map(\.id), [a.id])
-    }
-
-    func testEventsAtOutOfRangeOffsetsAreIgnored() {
-        let rows: [OutboxRow] = [.single(event(.pending))]
-        XCTAssertTrue(OutboxSectioning.events(at: IndexSet(integer: 5), in: rows).isEmpty)
+    func testARowStandsForItsEventOrForEveryFixOfItsSession() {
+        let note = event(.pending)
+        let fixes = session([.sent, .pending], id: "s1")
+        XCTAssertEqual(OutboxSectioning.events(of: .single(note)).map(\.id), [note.id])
+        XCTAssertEqual(OutboxSectioning.events(of: .session(fixes)).map(\.id), fixes.events.map(\.id))
     }
 
     // MARK: Event counting ("Sent · N" counts events, not rows)

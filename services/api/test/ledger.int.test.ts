@@ -4,7 +4,7 @@ import { GenericContainer, Wait, type StartedTestContainer } from 'testcontainer
 import { S3Client, type GetObjectCommand } from '@aws-sdk/client-s3'
 import { CloudFrontClient } from '@aws-sdk/client-cloudfront'
 import { CreateTableCommand, DynamoDBClient } from '@aws-sdk/client-dynamodb'
-import { DynamoDBDocumentClient, GetCommand, PutCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb'
+import { DeleteCommand, DynamoDBDocumentClient, GetCommand, PutCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb'
 import {
   createDdbRevisionStore,
   envelopeSchema,
@@ -774,6 +774,8 @@ describe.skipIf(!dockerUp)('produce ledger (DynamoDB Local)', () => {
         tripId: null,
         type: 'note',
         text: long,
+        createdAt: '2026-07-04T16:00:00.000Z',
+        place: null,
         edited: false,
         deleted: false,
       })
@@ -793,7 +795,38 @@ describe.skipIf(!dockerUp)('produce ledger (DynamoDB Local)', () => {
         createdAt: '2026-12-02T00:00:00.000Z',
         meta: { targetEventId: uuid(140) },
       })
-      expect(parseBody(await read(uuid(140)))).toMatchObject({ text: null, edited: false, deleted: true })
+      expect(parseBody(await read(uuid(140)))).toMatchObject({ text: null, place: null, edited: false, deleted: true })
+    })
+
+    it('gives the time and place of the newest edit of each, and null once an edit removes the place', async () => {
+      const photo = { eventId: uuid(147), type: 'photo' as const }
+      await post({ ...photo, text: 'Ferry dock', meta: { latitude: 37.795, longitude: -122.393 } })
+      await archiveSent()
+      const edit = (n: number, createdAt: string, meta: Envelope['meta']) =>
+        post({ eventId: uuid(n), type: 'event_edit', createdAt, meta: { targetEventId: uuid(147), ...meta } })
+      expect(parseBody(await read(uuid(147)))).toMatchObject({
+        createdAt: '2026-07-04T16:00:00.000Z',
+        place: { lat: 37.795, lon: -122.393 },
+      })
+
+      await edit(148, '2026-12-02T00:00:00.000Z', { place: { lat: 37.808, lon: -122.41 } })
+      // older than the edit that is stored, so only its time counts
+      await edit(149, '2026-12-01T00:00:00.000Z', {
+        newCreatedAt: '2026-07-04T17:30:00.000+02:00',
+        place: { lat: 37.75, lon: -122.45 },
+      })
+      expect(parseBody(await read(uuid(147)))).toMatchObject({
+        text: 'Ferry dock',
+        createdAt: '2026-07-04T15:30:00.000Z',
+        place: { lat: 37.808, lon: -122.41 },
+        edited: false,
+      })
+
+      await edit(150, '2026-12-03T00:00:00.000Z', { place: null })
+      expect(parseBody(await read(uuid(147)))).toMatchObject({
+        createdAt: '2026-07-04T15:30:00.000Z',
+        place: null,
+      })
     })
 
     it('reads an event whose client sent its id in capitals, before and after an edit', async () => {
@@ -813,6 +846,24 @@ describe.skipIf(!dockerUp)('produce ledger (DynamoDB Local)', () => {
         meta: { targetEventId: sentId },
       })
       await expectBoth({ text: 'edited since', edited: true })
+    })
+
+    it('reads an event whose row a replay wrote after the ledger was lost', async () => {
+      const Key = { pk: `EV#${uuid(151)}`, sk: 'META' }
+      await post({ eventId: uuid(151), text: 'kept in the archive' })
+      await ddb.send(new DeleteCommand({ TableName: TABLE, Key }))
+      expect((await read(uuid(151))).statusCode).toBe(404)
+      // what `just replay --reset` does to the row of each event it sends
+      await ddb.send(new UpdateCommand({ TableName: TABLE, Key, UpdateExpression: 'REMOVE graphedAt' }))
+      expect((await read(uuid(151))).statusCode).toBe(409)
+      await archiveSent()
+      const answer = await read(uuid(151))
+      expect(answer.statusCode).toBe(200)
+      expect(parseBody(answer)).toMatchObject({
+        type: 'note',
+        text: 'kept in the archive',
+        createdAt: '2026-07-04T16:00:00.000Z',
+      })
     })
 
     it('410s an event of a deleted trip', async () => {
