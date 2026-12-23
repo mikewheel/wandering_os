@@ -24,11 +24,11 @@ struct LocationCaptureView: View {
                         if isCapturing { ProgressView() }
                     }
                 }
-                .disabled(isCapturing)
+                .disabled(isCapturing || !zoneStore.areKnown)
             } header: {
                 Text("Single point")
             } footer: {
-                Text("Grabs one timestamped GPS fix and sends it.")
+                Text(zoneStore.areKnown ? "Grabs one timestamped GPS fix and sends it." : ZoneFilter.incompleteNotice)
             }
 
             Section {

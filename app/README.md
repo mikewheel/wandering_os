@@ -181,7 +181,7 @@ marker carries is accurate to 100 m, so a vaguer fix in hand counts as no fix:
 | The newest fix in hand is at most 60 s old | That fix |
 | Tracking is camped, or CoreLocation reports the phone at rest | The newest fix, whatever its age |
 | Anything else: tracking off, a resume, an older fix while moving | A new fix, if one arrives within 15 s and is accurate to 100 m |
-| The fix is inside a privacy zone that drops coordinates | None |
+| The fix is inside a privacy zone that drops coordinates, or privacy zones may be missing on the phone | None |
 
 - Automatic sends leave the marker alone until its place is known and the last fixes are sent, with no screen waiting. A summary waits with
   its `trip_end` and goes out just before it. "Send all" sends them at once, without the place.
@@ -418,8 +418,14 @@ server, and while no server is set, every decoy zone counts as one the server ma
 
 ### Zones the phone cannot read
 
-The phone may be unable to read a zone it stored, for example because an older version of the app was installed. Location tracking then stays
-off until the phone has all of its zones again. The Privacy zones screen says what is missing:
+The phone may be unable to read a zone it stored, for example because an older version of the app was installed. Until it has all of its zones
+again, it saves no position:
+
+- Location tracking stays off, and "Capture location now" is disabled.
+- Other captures and trip markers are saved and sent without a place. A library photo or video also loses the position in its file.
+- An edit cannot give an event a new place.
+
+The Privacy zones screen says what is missing:
 
 | Missing | What brings it back |
 | --- | --- |
@@ -427,7 +433,7 @@ off until the phone has all of its zones again. The Privacy zones screen says wh
 | A zone or a change that the server had not confirmed | You. Add or change the zone again, then tap "The list is complete" |
 | Any zone, when the server's list does not go on from the phone's last sync: another server, or one that lost its list | You, in the same way |
 
-- The zones that the phone can still read keep working, and their waiting edits are uploaded.
+- The zones that the phone can still read stay in the list, and their waiting edits are uploaded.
 - With no server set, the screen asks you to check the list at once.
 
 ## Settings and local data

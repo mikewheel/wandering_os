@@ -93,12 +93,13 @@ final class PrivacyZoneStore {
         return nil
     }
 
-    /// Nothing starts tracking until the phone has every zone.
+    /// Until the phone has every zone, tracking stays off and `filter` drops
+    /// every position.
     var areKnown: Bool { gap == nil }
 
     /// The capture filter: the zones, and those among them that drop
     /// positions even with a decoy.
-    var filter: ZoneFilter { ZoneFilter(zones: zones, unconfirmed: unconfirmedIDs) }
+    var filter: ZoneFilter { ZoneFilter(zones: zones, unconfirmed: unconfirmedIDs, isComplete: areKnown) }
 
     private var unconfirmedIDs: Set<String> {
         // What `pending` knows is about the server it last merged with. Before

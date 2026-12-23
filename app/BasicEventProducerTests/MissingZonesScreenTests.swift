@@ -1,3 +1,4 @@
+import CoreLocation
 import SwiftUI
 import XCTest
 @testable import BasicEventProducer
@@ -30,5 +31,44 @@ final class MissingZonesScreenTests: XCTestCase {
         try await host.show(NavigationStack { PrivacyZonesView() })
         XCTAssertEqual(host.zones.gap, .unread)
         XCTAssertEqual(host.rowCounts.first, 1, "no button")
+    }
+
+    /// Writes a note with "Include Location" on.
+    private func sendNote(_ text: String) async throws -> Event? {
+        try await host.show(NavigationStack { NoteComposerView() })
+        try await host.type(text)
+        try await host.pressBarButton("Send")
+        var note: Event? { host.fixture.allEvents.first { $0.text == text } }
+        await host.settle(10) { note != nil }
+        return note
+    }
+
+    func testANoteIsSavedWithoutAPlaceUntilTheListIsComplete() async throws {
+        host.fixture.settings.produceURLString = ""
+        host.location.latest = CLLocation(latitude: 35, longitude: 135)
+        let before = try await sendNote("Before")
+        XCTAssertEqual(before?.place, .nowhere)
+
+        host.zones.confirmList()
+        let after = try await sendNote("After")
+        XCTAssertEqual(after?.place, .at(latitude: 35, longitude: 135))
+    }
+
+    func testTheLocationScreenTakesNoPositionUntilTheListIsComplete() async throws {
+        host.fixture.settings.produceURLString = ""
+        let capture = IndexPath(item: 0, section: 0)
+        try await host.show(NavigationStack { LocationCaptureView() })
+        try await host.press(row: capture)
+        await host.settle { host.location.hasPendingOneShot }
+        XCTAssertFalse(host.location.hasPendingOneShot)
+
+        host.zones.confirmList()
+        await host.settle { false }
+        try await host.press(row: capture)
+        await host.settle(10) { host.location.hasPendingOneShot }
+        host.location.locationManager(CLLocationManager(),
+                                      didUpdateLocations: [CLLocation(latitude: 35, longitude: 135)])
+        await host.settle(10) { !host.fixture.allEvents.isEmpty }
+        XCTAssertEqual(host.fixture.allEvents.map(\.place), [.at(latitude: 35, longitude: 135)])
     }
 }

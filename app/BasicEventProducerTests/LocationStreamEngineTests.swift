@@ -118,13 +118,21 @@ final class LocationStreamEngineTests: XCTestCase {
         XCTAssertEqual(app.engine.sessionDroppedCount, 1)
     }
 
-    func testResumeWaitsForTheZones() {
+    func testResumeWaitsForTheZones() async {
         app.engine.start()
         app.lifecycle.pause()
         damageTheStoredZones()
         app = app.relaunched()
-        app.lifecycle.resume()
+        app.fixInHand = CLLocation(latitude: 35.0, longitude: TrackingApp.longitude)
+        await app.lifecycle.resume()?.value
         assertNoTrackingWithoutTheZones("Resume")
+        XCTAssertEqual(app.lastMarker?.type, .tripResume)
+        XCTAssertNil(app.lastMarker?.latitude, "the phone may be inside a zone that is missing")
+
+        app.zones.confirmList()
+        await app.lifecycle.pause()?.value
+        XCTAssertEqual(app.lastMarker?.type, .tripPause)
+        XCTAssertEqual(app.lastMarker?.latitude, 35.0)
     }
 
     // MARK: A launch that starts tracking again
@@ -345,7 +353,11 @@ private final class TrackingApp {
     /// The question about the trip that the launch put to `server`.
     private(set) var questionAtLaunch: Task<Void, Never>?
 
+    /// The phone's position when a trip marker is made.
+    var fixInHand: CLLocation?
+
     var trips: TripManager { fixture.trips }
+    var lastMarker: Event? { fixture.allEvents.last { [.tripPause, .tripResume].contains($0.type) } }
 
     init(_ fixture: StoreFixture) {
         self.fixture = fixture
@@ -372,7 +384,7 @@ private final class TrackingApp {
 
     var lifecycle: TripLifecycle {
         TripLifecycle(trips: trips, store: fixture.store, producer: producer, tracking: engine,
-                      latestFix: { nil }, requestFix: { nil }, filter: { [zones] in zones.filter })
+                      latestFix: { self.fixInHand }, requestFix: { nil }, filter: { [zones] in zones.filter })
     }
 }
 

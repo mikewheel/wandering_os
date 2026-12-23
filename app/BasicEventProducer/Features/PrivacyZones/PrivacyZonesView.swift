@@ -81,7 +81,7 @@ struct PrivacyZonesView: View {
                 Button("The list is complete") { zoneStore.confirmList() }
             }
         } footer: {
-            Text("Until then location tracking stays off.")
+            Text("Until then location tracking stays off, and captures are saved without a place.")
         }
     }
 

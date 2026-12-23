@@ -726,6 +726,17 @@ final class PrivacyZoneStoreSyncTests: XCTestCase {
         await assertTheOwnerHasToCheck(launch(), lost: [.init(id: "hotel")], "no sync will bring it back")
     }
 
+    func testNoPlaceIsUsedUntilThePhoneHasEveryZone() async {
+        let store = await launchWithoutItsZones([wireZone("home", name: "Home")]) { $0.add(hotel) }
+        XCTAssertTrue(store.filter.excludes(lat: 0, lon: 0), "any place may lie in a zone that is missing")
+        server.isOnline = true
+        await store.sync()
+        XCTAssertTrue(store.filter.excludes(lat: 0, lon: 0), "the hotel is still missing")
+
+        store.confirmList()
+        XCTAssertFalse(store.filter.excludes(lat: 0, lon: 0))
+    }
+
     func testTheScreenSaysWhatHasToHappen() {
         let cause = "This phone could not read all of its privacy zones."
         XCTAssertEqual(PrivacyZoneStore.Gap.unread.explanation, cause + " They are back once a sync has brought every zone.")
