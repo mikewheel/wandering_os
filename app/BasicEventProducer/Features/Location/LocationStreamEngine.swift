@@ -19,6 +19,36 @@ final class LocationStreamEngine: NSObject, @preconcurrency CLLocationManagerDel
         case camped
     }
 
+    /// One live update from CoreLocation.
+    struct Update {
+        let fix: CLLocation?
+        /// Updates are held back because the phone is at rest.
+        let isStationary: Bool
+    }
+
+    /// The CoreLocation calls that need the owner's permission, replaced in
+    /// `LocationStreamEngineTests`.
+    struct Host {
+        var authorization: @MainActor (CLLocationManager) -> CLAuthorizationStatus
+        var requestAuthorization: @MainActor (CLLocationManager) -> Void
+        /// Keeps updates coming in the background until the returned closure runs.
+        var beginBackgroundSession: @MainActor () -> @MainActor () -> Void
+        var liveUpdates: @MainActor (CLLocationUpdate.LiveConfiguration) -> any AsyncSequence<Update, any Error>
+
+        static var coreLocation: Host {
+            Host(authorization: { $0.authorizationStatus },
+                 requestAuthorization: { $0.requestWhenInUseAuthorization() },
+                 beginBackgroundSession: {
+                     let session = CLBackgroundActivitySession()
+                     return { session.invalidate() }
+                 },
+                 liveUpdates: { configuration in
+                     CLLocationUpdate.liveUpdates(configuration)
+                         .map { Update(fix: $0.location, isStationary: $0.stationary) }
+                 })
+        }
+    }
+
     private(set) var phase: Phase = .idle
     private(set) var sessionFixCount = 0
     private(set) var bufferedCount = 0
@@ -60,10 +90,11 @@ final class LocationStreamEngine: NSObject, @preconcurrency CLLocationManagerDel
     @ObservationIgnored private let store: EventStore
     @ObservationIgnored private let producer: EventProducer
     @ObservationIgnored private let zones: PrivacyZoneStore
+    @ObservationIgnored private let host: Host
 
     @ObservationIgnored private var updatesTask: Task<Void, Never>?
     @ObservationIgnored private var flushTimerTask: Task<Void, Never>?
-    @ObservationIgnored private var backgroundSession: CLBackgroundActivitySession?
+    @ObservationIgnored private var endBackgroundSession: (@MainActor () -> Void)?
     @ObservationIgnored private var buffer: [Event] = []
     @ObservationIgnored private var oldestBufferedAt: Date?
     @ObservationIgnored private var lastEmitted: CLLocation?
@@ -78,11 +109,13 @@ final class LocationStreamEngine: NSObject, @preconcurrency CLLocationManagerDel
     /// the background-location flags the PRD asks for.
     @ObservationIgnored private let wakeManager = CLLocationManager()
 
-    init(settings: AppSettings, store: EventStore, producer: EventProducer, zones: PrivacyZoneStore) {
+    init(settings: AppSettings, store: EventStore, producer: EventProducer, zones: PrivacyZoneStore,
+         host: Host = .coreLocation) {
         self.settings = settings
         self.store = store
         self.producer = producer
         self.zones = zones
+        self.host = host
         super.init()
         wakeManager.delegate = self
     }
@@ -91,8 +124,8 @@ final class LocationStreamEngine: NSObject, @preconcurrency CLLocationManagerDel
 
     func start() {
         guard phase == .idle else { return }
-        let status = wakeManager.authorizationStatus
-        if status == .notDetermined { wakeManager.requestWhenInUseAuthorization() }
+        let status = host.authorization(wakeManager)
+        if status == .notDetermined { host.requestAuthorization(wakeManager) }
         if status == .denied || status == .restricted {
             lastError = LocationError.denied.errorDescription
             return
@@ -106,7 +139,7 @@ final class LocationStreamEngine: NSObject, @preconcurrency CLLocationManagerDel
         lowSpeedSince = nil
         phase = .streaming
 
-        backgroundSession = CLBackgroundActivitySession()
+        endBackgroundSession = host.beginBackgroundSession()
         wakeManager.allowsBackgroundLocationUpdates = true
         wakeManager.showsBackgroundLocationIndicator = true
 
@@ -124,8 +157,8 @@ final class LocationStreamEngine: NSObject, @preconcurrency CLLocationManagerDel
         flushTimerTask?.cancel()
         flushTimerTask = nil
         stopCampMonitoring()
-        backgroundSession?.invalidate()
-        backgroundSession = nil
+        endBackgroundSession?()
+        endBackgroundSession = nil
         wakeManager.allowsBackgroundLocationUpdates = false
         phase = .idle
         isStationary = false
@@ -149,12 +182,12 @@ final class LocationStreamEngine: NSObject, @preconcurrency CLLocationManagerDel
         let configuration = settings.locationProfile.liveConfiguration
         updatesTask?.cancel()
         isStationary = false
-        updatesTask = Task { [weak self] in
+        updatesTask = Task { [weak self, host] in
             do {
-                for try await update in CLLocationUpdate.liveUpdates(configuration) {
+                for try await update in host.liveUpdates(configuration) {
                     guard let self, self.phase == .streaming, !Task.isCancelled else { break }
-                    self.isStationary = update.stationary
-                    guard let fix = update.location else { continue }
+                    self.isStationary = update.isStationary
+                    guard let fix = update.fix else { continue }
                     self.handle(fix)
                 }
             } catch {
