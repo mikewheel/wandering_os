@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { DynamoDBDocumentClient, PutCommand } from '@aws-sdk/lib-dynamodb'
+import { DynamoDBDocumentClient, GetCommand, PutCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb'
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb'
 import { GetWebIdentityTokenCommand, STSClient } from '@aws-sdk/client-sts'
 import { WorkloadIdentityError } from '@anthropic-ai/sdk/lib/credentials/types'
@@ -181,6 +181,7 @@ const coldStart = async (anthropic: FakeAnthropic) => {
   vi.stubEnv('WOS_GRAPH_MODE', 'aura')
   vi.stubEnv('WOS_GRAPH_URI', 'bolt://localhost:7687')
   vi.stubEnv('WOS_INBOX_TABLE', 'wos-inbox')
+  vi.stubEnv('WOS_LEDGER_TABLE', 'wos-ledger')
   vi.stubEnv('WOS_ZONES_TABLE', 'wos-zones')
   vi.stubGlobal('fetch', anthropic.fetch)
   const lines: string[] = []
@@ -249,6 +250,22 @@ describe('the deployed entry point', () => {
       expect.objectContaining({ step: 'token-exchange', status: 401 }),
     ])
     expect(ddbMock.calls()).toHaveLength(0)
+    expect(anthropic.to('/v1/messages')).toHaveLength(0)
+  })
+
+  it('ends the job of a question that the ledger table has as deleted, before the daily counter', async () => {
+    stsMock.on(GetWebIdentityTokenCommand).resolves({ WebIdentityToken: 'jwt-1' })
+    ddbMock.on(GetCommand).resolves({})
+    ddbMock
+      .on(GetCommand, { TableName: 'wos-ledger', Key: { pk: 'REV#UNTRIPPED', sk: job.eventId } })
+      .resolves({ Item: { deletedAt: '2026-06-28T21:00:00.000Z' } })
+    const anthropic = fakeAnthropic()
+    const { handler: coldHandler, named } = await coldStart(anthropic)
+
+    await coldHandler(kafkaEvent([JSON.stringify(job)]))
+
+    expect(named('job processed')).toEqual([expect.objectContaining({ outcome: 'skipped_deleted' })])
+    expect(ddbMock.commandCalls(UpdateCommand)).toHaveLength(0)
     expect(anthropic.to('/v1/messages')).toHaveLength(0)
   })
 })
