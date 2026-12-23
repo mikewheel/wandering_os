@@ -1586,6 +1586,12 @@ video.atlas-stray-media {
     inset: -12px -10px;
   }
 }
+@media (max-width: 374px) {
+  /* The map's zoom buttons lie right beside a popup on a phone this narrow. */
+  .atlas-popup:not(:has(.atlas-popup-media)) .maplibregl-popup-close-button::before {
+    inset: -12px 0 -12px -20px;
+  }
+}
 /* In a popup as high as the map allows, a tall photo or video shrinks first,
    and then the capture scrolls above the owner's buttons. */
 .atlas-popup-body,

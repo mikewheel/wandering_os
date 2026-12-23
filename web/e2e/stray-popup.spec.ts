@@ -466,6 +466,26 @@ test("a tap just beside a popup's close button closes it on a phone, unless it l
   await expect(popupOf(page)).toHaveCount(0)
 })
 
+test('a tap on what a popup leaves in view of the zoom-out button zooms out on a narrow phone', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 568 })
+  await mockSite(page)
+  await page.goto(OWNER_URL)
+  await openPopup(page, 'photo', 'list', true)
+  await mapAtRest(page)
+  const popup = (await popupOf(page).locator('.maplibregl-popup-content').boundingBox())!
+  const zoomOut = (await page.getByRole('button', { name: 'Zoom out' }).boundingBox())!
+  const close = (await closeButton(page).boundingBox())!
+  const middle = close.y + close.height / 2
+  expect(middle).toBeGreaterThan(zoomOut.y)
+  expect(middle).toBeLessThan(zoomOut.y + zoomOut.height)
+  expect(popup.x + popup.width).toBeGreaterThan(zoomOut.x)
+
+  const opened = await mapZoom(page)
+  await page.mouse.click((popup.x + popup.width + zoomOut.x + zoomOut.width) / 2, middle)
+  await expect.poll(() => mapZoom(page)).toBeLessThan(opened)
+  await expect(popupOf(page)).toHaveCount(1)
+})
+
 /**
  * Serves `first`, and `next` each time the page loads the atlas again, which
  * it does every 30 s while a trip is live. The sample live trip is for 6
