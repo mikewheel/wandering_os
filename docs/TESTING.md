@@ -29,9 +29,10 @@ Suites that need a missing tool are skipped, so check the skipped count before t
 | Tool | Suites |
 |---|---|
 | Docker | Neo4j: `services/shared`, `graph-writer`, `mcp`, `publisher`. Redpanda: `services/shared`. DynamoDB Local: `services/api`, `services/live-publisher`, `services/mcp`, `services/shared`. The first run pulls images and can take several minutes. |
-| `exiftool` (`brew install exiftool`) | `services/publisher/test/assets.exif.test.ts`, `services/publisher/test/media.exif.test.ts`, `tools/test/import-photos.exif.test.ts` |
+| `exiftool` (`brew install exiftool`) | `services/publisher/test/assets.exif.test.ts`, `services/publisher/test/media.exif.test.ts`, `tools/test/import-photos.exif.test.ts`, `tools/test/import-photos.prepare.test.ts` |
+| `just` (`brew install just`), `sips` (part of macOS) | One test each in `tools/test/import-photos.prepare.test.ts` |
 
-To run the `graph-writer`, `mcp` and `publisher` suites against your own Neo4j, set `WOS_GRAPH_URI`, `WOS_GRAPH_USER` and `WOS_GRAPH_PASSWORD`. They write trips whose ids start with `test-` and delete them afterwards.
+To run the `graph-writer`, `mcp` and `publisher` suites against your own Neo4j, set `WOS_GRAPH_URI`, `WOS_GRAPH_USER` and `WOS_GRAPH_PASSWORD`. They write trips whose ids start with `test-`, and at the end of each file they remove what it wrote. A run that is cut off leaves its trips behind.
 
 ## Where to start reading
 
@@ -196,7 +197,7 @@ npm test --workspaces --if-present -- --coverage
 
 | Workflow | Runs |
 |---|---|
-| [backend-ci.yml](../.github/workflows/backend-ci.yml) | Type check, all workspace tests with coverage, `cdk synth`. Docker and exiftool are available. |
+| [backend-ci.yml](../.github/workflows/backend-ci.yml) | Type check, all workspace tests with coverage, `cdk synth`. Docker, exiftool and `just` are available. |
 | [web-ci.yml](../.github/workflows/web-ci.yml) | Unit tests, build, Playwright; the voice note and video tests also on macOS |
 | [flink-ci.yml](../.github/workflows/flink-ci.yml) | Flink tests |
 | [app-ci.yml](../.github/workflows/app-ci.yml) | Simulator build and unit tests, on pull requests |

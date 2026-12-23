@@ -16,27 +16,14 @@ const external = process.env.WOS_GRAPH_URI !== undefined
 const BASE = Date.UTC(2026, 7, 10, 15, 0, 0)
 const at = (minutes: number): string => new Date(BASE + minutes * 60_000).toISOString()
 
-/** Trips of this file share the prefix, so a run against an external database can remove them. */
 const PREFIX = 'test-del-'
 
 describe.skipIf(!dockerUp && !external)('trip_delete in the graph', () => {
   let h: Harness
-  const untrippedIds: string[] = []
   beforeAll(async () => {
     h = await startHarness()
   })
   afterAll(async () => {
-    if (h && external) {
-      await h.graph.transaction(async (run) => {
-        await run(
-          `MATCH (t:Trip) WHERE t.tripId STARTS WITH $prefix
-           OPTIONAL MATCH (t)-[:INCLUDES|COVERS]->(n) DETACH DELETE n, t`,
-          { prefix: PREFIX },
-        )
-        await run(`MATCH (d:Day) WHERE d.key STARTS WITH $prefix DETACH DELETE d`, { prefix: PREFIX })
-        await run(`MATCH (e:Event) WHERE e.eventId IN $ids DETACH DELETE e`, { ids: untrippedIds })
-      })
-    }
     await h?.stop()
   })
 
@@ -255,7 +242,6 @@ describe.skipIf(!dockerUp && !external)('trip_delete in the graph', () => {
       makeEnvelope({ eventId: eid(801_200), type: 'note', text: 'stray', createdAt: at(30) }),
       makeEnvelope({ eventId: eid(801_201), type: 'location', createdAt: at(31), meta: { lat: 44.3, lon: -68.2 } }),
     ]
-    untrippedIds.push(...untripped.map((env) => env.eventId))
     const removals: unknown[] = []
     const log: Logger = {
       debug: () => {},
@@ -283,7 +269,7 @@ describe.skipIf(!dockerUp && !external)('trip_delete in the graph', () => {
       `MATCH (e:Event) WHERE e.eventId IN $ids
        OPTIONAL MATCH (t:Trip)-[:INCLUDES]->(e)
        RETURN e.eventId AS id, t IS NULL AS untripped ORDER BY id`,
-      { ids: untrippedIds.slice(-2) },
+      { ids: untripped.map((env) => env.eventId) },
     )
     expect(strays).toEqual(untripped.map((env) => ({ id: env.eventId, untripped: true })))
 

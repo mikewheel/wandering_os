@@ -14,9 +14,6 @@ describe.skipIf(!dockerUp && !external)('uniqueness rules on a new database', ()
     await ensureGraphRules(h.graph, 'aura')
   }, 120_000)
   afterAll(async () => {
-    await h?.graph.transaction((run) =>
-      run('MATCH (n) WHERE n.tripId = $tripId OR n.key STARTS WITH $tripId DETACH DELETE n', { tripId }),
-    )
     await h?.stop()
   })
 

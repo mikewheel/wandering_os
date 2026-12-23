@@ -26,7 +26,7 @@ Every alarm emails the alert address in infra/lib/config.ts through the `CostAle
 | `DependencyAlarm` | WosApiStack | The 30-minute check of Kafka, the graph and the Kafka triggers fails twice in an hour, or does not run |
 | `DltDepthAlarm` | WosBusStack | The `wos-events-dlt` queue holds a failed message |
 | `OffsetLagAlarm` (4) | One per Kafka consumer: archiver, graph-writer, responder, live-publisher | The consumer is more than 1000 messages behind for 30 minutes |
-| `RebuildFailureAlarm` | WosWebStack | The live-publisher logs `flush failed`, `Task timed out` or `Invoke Error` in 3 of the last 12 five-minute periods |
+| `RebuildFailureAlarm` | WosWebStack | The live-publisher logs `flush failed`, or a run of it times out, throws or does not start, in 3 of the last 12 five-minute periods |
 | `Api5xxAlarm` | WosApiStack | The API returns more than 5 server errors in each 5-minute period for 15 minutes |
 | `BillingAlarm` | WosCoreStack | Estimated AWS charges pass $150 |
 

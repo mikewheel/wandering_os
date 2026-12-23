@@ -26,7 +26,6 @@ describe.skipIf(!dockerUp && !external)('a write cut short after any of its stat
     h = await startHarness()
   })
   afterAll(async () => {
-    if (h) await removeTrip(h.graph, TRIP)
     await h?.stop()
   })
 

@@ -17,7 +17,6 @@ const external = process.env.WOS_GRAPH_URI !== undefined
 const BASE = Date.UTC(2026, 7, 21, 14, 0, 0)
 const at = (minutes: number): string => new Date(BASE + minutes * 60_000).toISOString()
 
-/** Trips of this file share the prefix, so a run against an external database can remove them. */
 const PREFIX = 'test-reply-'
 
 /** Everything the writer maintains for a trip, in a form two trips can be compared by. */
@@ -65,22 +64,10 @@ const relative = (snapshot: unknown, idBase: number): unknown =>
 
 describe.skipIf(!dockerUp && !external)('a bot reply goes with its question', () => {
   let h: Harness
-  const untrippedIds: string[] = []
   beforeAll(async () => {
     h = await startHarness()
   })
   afterAll(async () => {
-    if (h && external) {
-      await h.graph.transaction(async (run) => {
-        await run(
-          `MATCH (t:Trip) WHERE t.tripId STARTS WITH $prefix
-           OPTIONAL MATCH (t)-[:INCLUDES|COVERS]->(n) DETACH DELETE n, t`,
-          { prefix: PREFIX },
-        )
-        await run(`MATCH (d:Day) WHERE d.key STARTS WITH $prefix DETACH DELETE d`, { prefix: PREFIX })
-        await run(`MATCH (e:Event) WHERE e.eventId IN $ids DETACH DELETE e`, { ids: untrippedIds })
-      })
-    }
     await h?.stop()
   })
 
@@ -383,7 +370,6 @@ describe.skipIf(!dockerUp && !external)('a bot reply goes with its question', ()
         createdAt: at(620),
         meta: { targetEventId: question.eventId },
       })
-      untrippedIds.push(question.eventId, eid(base + 1), eid(base + 2))
       return { question, replies: [reply(1), reply(2)], deletion }
     }
     const edges = (ids: string[]) =>
@@ -454,7 +440,6 @@ describe.skipIf(!dockerUp && !external)('a bot reply goes with its question', ()
       const u = untripped(912_000)
       // the responder derives the reply's id from the question's
       const reply = { ...u.replies[0]!, eventId: botReplyIdFor(u.question.eventId) }
-      untrippedIds.push(reply.eventId)
       const ports = h.makePorts()
       for (const env of [u.question, reply]) await writeEnvelope(stamp(env), ports)
       await h.graph.transaction(async (run) => {
