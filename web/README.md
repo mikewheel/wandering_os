@@ -145,8 +145,8 @@ The types that `canMove` allows in `services/shared/src/revisions.ts` can take a
 After Save, a moved event takes its new position in the list and stays selected, and the map eases to a new place it does not show. The page counts a change as published when `data.json` shows it:
 
 - A new time: the same instant.
-- A new place: coordinates within 0.00001° of the pick. The publisher passes every place through the privacy-zone scrub, which shows a mask zone's decoy, or no place inside a drop zone. When the file shows the event somewhere other than the pick and the places it had before, the status line says "A privacy zone covers that spot, so the public page shows a different place."
-- A place corrected before the file shows the first pick: the corrected pick. Any other place counts only after three minutes, since it can be the first pick's decoy.
+- A new place: coordinates within 0.00001° of the pick, without the route's mark. The publisher passes every place through the privacy-zone scrub, which shows a mask zone's decoy, or no place inside a drop zone. When the file shows the event at another place without the mark, neither the pick nor one it had before, the status line says "A privacy zone covers that spot, so the public page shows a different place."
+- A place corrected before the file shows the first pick: the corrected pick. Any other place without the mark counts only after three minutes, since it can be the first pick's decoy.
 - A removed place: no place, or one the file marks as the route's, also when that is the spot the event had.
 
 A new place that the file has not shown after three minutes leaves the page. While the file still shows an earlier place without the route's mark, the status line says why it can, and points to Re-publish for a change that has not reached the file:
