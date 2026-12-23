@@ -3,7 +3,10 @@ import MapKit
 
 /// A whole location-stream session: polyline of every fix with the latest fix
 /// highlighted, plus footer stats (fixes, duration, km, avg hAcc) — PRD §4.2.
+/// The fixes of a deleted trip read "Trip deleted" in place of their delivery
+/// status, as in the Outbox.
 struct StreamSessionDetailView: View {
+    @Environment(TripManager.self) private var trips
     private let session: StreamSessionGroup
 
     /// Leaves out fixes deleted from their own detail screen since the Outbox built the session.
@@ -12,6 +15,10 @@ struct StreamSessionDetailView: View {
     }
 
     var body: some View {
+        WhileStored(session.events) { details }
+    }
+
+    private var details: some View {
         List {
             Section {
                 Map(initialPosition: .automatic, interactionModes: [.pan, .zoom]) {
@@ -38,7 +45,11 @@ struct StreamSessionDetailView: View {
                 ForEach(session.events) { event in
                     NavigationLink { EventDetailView(event: event) } label: {
                         HStack {
-                            StatusBadge(status: event.status)
+                            if trips.isDeleted(event.tripId) {
+                                TripDeletedLabel()
+                            } else {
+                                StatusBadge(status: event.status)
+                            }
                             Text(event.createdAt.formatted(date: .omitted, time: .standard))
                             Spacer()
                             if let accuracy = event.horizontalAccuracy {

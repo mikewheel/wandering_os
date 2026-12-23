@@ -36,6 +36,8 @@ export interface AtlasStrayEntry {
   text: string | null
   asset: string | null
   thumb: string | null
+  /** the stray a bot reply answers; null in atlases published before the key existed */
+  replyTo: string | null
   /** a voice note's or video's playable file; `src` is relative to the atlas directory */
   media: Media | null
 }
@@ -87,7 +89,7 @@ function parseTrip(row: unknown): AtlasTripEntry | null {
 }
 
 function parseStray(row: unknown): AtlasStrayEntry | null {
-  const { eventId, type, t, coords, text, asset, thumb, media } = (row ?? {}) as Record<string, unknown>
+  const { eventId, type, t, coords, text, asset, thumb, replyTo, media } = (row ?? {}) as Record<string, unknown>
   const id = str(eventId)
   const at = str(t)
   if (!id || !at || !isEvType(type)) return null
@@ -99,6 +101,7 @@ function parseStray(row: unknown): AtlasStrayEntry | null {
     text: str(text),
     asset: str(asset),
     thumb: str(thumb),
+    replyTo: str(replyTo),
     media: readMedia(media),
   }
 }
@@ -173,6 +176,18 @@ export function tripHref(id: string, source: AtlasSource): string {
   return source === 'published'
     ? `/trips/${encodeURIComponent(id)}/`
     : `?trip=fixtures/${encodeURIComponent(id)}`
+}
+
+/**
+ * The homepage's address from a trip page: the base path, which shows the
+ * atlas, with the page's other query settings (`?api=`, `?style=`) and
+ * without `?trip=`.
+ */
+export function homeHref(search: string, baseUrl: string): string {
+  const params = new URLSearchParams(search)
+  params.delete('trip')
+  const query = params.toString()
+  return query === '' ? baseUrl : `${baseUrl}?${query}`
 }
 
 /** Stray asset, thumb and media paths are relative to the atlas directory that served them. */

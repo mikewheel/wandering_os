@@ -3,6 +3,8 @@ import { haversineMeters, type Envelope } from '@wos/shared'
 import {
   TripNotFoundError,
   buildSnapshotFromEnvelopes,
+  createArchiveStraySource,
+  createArchiveTripLister,
   createArchiveTripSource,
   createFallbackTripSource,
   type ArchiveReader,
@@ -107,6 +109,17 @@ describe('S3-archive TripSource (PRD §9.2: publishing never requires the graph)
     await expect(source.load('test-nope')).rejects.toBeInstanceOf(TripNotFoundError)
   })
 
+  it('has no name and no start for a trip whose trip_start is not archived, as the graph has none', async () => {
+    const trip = 'test-startless-1'
+    const snapshot = await createArchiveTripSource(
+      memoryArchive([
+        makeEnvelope({ eventId: eid(60), type: 'location_stream', tripId: trip, createdAt: at(0), meta: fixes[0]! }),
+        makeEnvelope({ eventId: eid(61), type: 'note', tripId: trip, text: 'coffee', createdAt: at(60) }),
+      ]),
+    ).load(trip)
+    expect(snapshot).toMatchObject({ name: null, startedAt: null })
+  })
+
   it('publishes end-to-end from the archive alone (graph down)', async () => {
     const downGraph: TripSource = {
       async load() {
@@ -170,6 +183,38 @@ describe('S3-archive TripSource (PRD §9.2: publishing never requires the graph)
     expect(writer.puts).toEqual([])
   })
 
+  it('marks the places it takes from the route, and no other', async () => {
+    const trip = 'test-lent-places-1'
+    const own = { lat: 37.7925, lon: -122.3905 }
+    const source = createArchiveTripSource(
+      memoryArchive([
+        makeEnvelope({ eventId: eid(50), type: 'trip_start', tripId: trip, text: 'Pier', createdAt: at(0) }),
+        makeEnvelope({ eventId: eid(51), type: 'location_stream', tripId: trip, createdAt: at(60), meta: fixes[0]! }),
+        makeEnvelope({ eventId: eid(52), type: 'note', tripId: trip, text: 'no place of its own', createdAt: at(70) }),
+        makeEnvelope({ eventId: eid(53), type: 'photo', tripId: trip, text: 'geotagged', createdAt: at(80), meta: own }),
+        // more than 15 minutes after the last fix
+        makeEnvelope({ eventId: eid(54), type: 'note', tripId: trip, text: 'no fix near', createdAt: at(2000) }),
+      ]),
+    )
+    const writer = memoryWebWriter()
+    await publishTrip(trip, {
+      source,
+      loadZones: async () => [],
+      assets: { publishPhoto: async () => null },
+      writer,
+    })
+    const lonLat = (p: { lat: number; lon: number }) => [p.lon, p.lat]
+    const { events } = dataJsonSchema.parse(writer.files.get(dataKeyFor(trip)))
+    expect(events.map(({ id, coords, coordsFrom }) => [id, coords, coordsFrom])).toEqual([
+      [eid(50), lonLat(fixes[0]!), 'route'],
+      [eid(52), lonLat(fixes[0]!), 'route'],
+      [eid(53), lonLat(own), undefined],
+      [eid(54), null, undefined],
+    ])
+    // the key is left out, not written empty
+    expect(events.filter((event) => 'coordsFrom' in event).map((event) => event.id)).toEqual([eid(50), eid(52)])
+  })
+
   it('carries the transcript of a voice note, as the graph-writer stores it', () => {
     const trip = 'test-transcripts-1'
     const voice = (n: number, meta: Envelope['meta'], type: Envelope['type'] = 'audio') =>
@@ -221,5 +266,67 @@ describe('S3-archive TripSource (PRD §9.2: publishing never requires the graph)
     const snapshot = buildSnapshotFromEnvelopes(trip, overnight)
     expect(snapshot.tzOffsetMin).toBe(-420)
     expect(snapshot.events).toHaveLength(3)
+  })
+})
+
+describe('reading the archive', () => {
+  /** 100 notes of the trip and 100 outside every trip. */
+  const many = Array.from({ length: 200 }, (_, i) =>
+    makeEnvelope({ eventId: eid(1000 + i), tripId: i % 2 ? null : TRIP, text: `note ${i}`, createdAt: at(i) }),
+  )
+
+  /** Answers each request after `delayMs`, and counts the requests. */
+  const slowArchive = (all: Envelope[], delayMs: (key: string) => number = () => 1) => {
+    const archive = memoryArchive(all)
+    const requests = { sent: 0, open: 0, mostOpen: 0 }
+    const reader: ArchiveReader = {
+      listEventKeys: () => archive.listEventKeys(),
+      async get(key) {
+        requests.sent += 1
+        requests.open += 1
+        requests.mostOpen = Math.max(requests.mostOpen, requests.open)
+        await new Promise((resolve) => setTimeout(resolve, delayMs(key)))
+        requests.open -= 1
+        return archive.get(key)
+      },
+    }
+    return { reader, requests }
+  }
+
+  it.each<[string, (reader: ArchiveReader) => Promise<unknown[]>, number]>([
+    ['a trip', async (reader) => (await createArchiveTripSource(reader).load(TRIP)).events, 100],
+    ['the strays', (reader) => createArchiveStraySource(reader).loadStrays(), 100],
+    ['the list of trips', (reader) => createArchiveTripLister(reader).listTripIds(), 1],
+  ])('asks for twenty-five events at a time to load %s', async (_, load, found) => {
+    const { reader, requests } = slowArchive(many)
+    expect(await load(reader)).toHaveLength(found)
+    expect(requests).toEqual({ sent: 200, open: 0, mostOpen: 25 })
+  })
+
+  it('gives the same trip whatever order the answers come in', async () => {
+    // Nothing but the order of the keys tells the last two apart.
+    const twins = [14, 15].map((n) =>
+      makeEnvelope({ eventId: eid(n), tripId: TRIP, text: `twin ${n}`, createdAt: at(550), seq: undefined }),
+    )
+    const all = [...envelopes, ...twins]
+    // the later the event, the sooner its answer
+    const { reader } = slowArchive(all, (key) => 50 - 3 * Number(key.split('/')[4]!.slice(-2)))
+    const trip = await createArchiveTripSource(reader).load(TRIP)
+    expect(trip).toEqual(await createArchiveTripSource(memoryArchive(all)).load(TRIP))
+    expect(trip.events.map((event) => event.id).slice(-3)).toEqual([eid(14), eid(15), eid(10)])
+  })
+
+  it('fails with the first event it cannot read, and asks for no more', async () => {
+    const { reader, requests } = slowArchive(many)
+    const load = createArchiveTripSource({
+      ...reader,
+      get: async (key) => {
+        if (key.includes(eid(1010))) throw new Error('access denied')
+        return reader.get(key)
+      },
+    }).load(TRIP)
+    await expect(load).rejects.toThrow('access denied')
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(requests).toMatchObject({ sent: 24, open: 0 })
   })
 })

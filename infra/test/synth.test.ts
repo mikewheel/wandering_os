@@ -3,9 +3,26 @@ import { describe, expect, it, beforeAll } from 'vitest'
 import { Match, Template } from 'aws-cdk-lib/assertions'
 import { makeApp, type WosApp } from '../lib/app.js'
 import { SAVED_TRACE_QUERY } from '../../tools/src/trace-query.js'
+import { SECURITY_HEADERS } from '../../web/src/securityHeaders.js'
 
 let wos: WosApp
 let templates: Record<string, Template>
+
+/**
+ * One line of each way a run can fail outside the function's own logging, as
+ * Lambda and the Node.js 22 and 26 runtimes write them.
+ */
+const FAILED_RUNS = [
+  '2026-07-05T18:22:11.482Z 4d05e6fa-8f1c-4c0a-9d5e-0e6f1f9a2b3c Task timed out after 300.00 seconds',
+  // the handler threw
+  '2026-07-05T18:22:11.482Z\t4d05e6fa-8f1c-4c0a-9d5e-0e6f1f9a2b3c\tERROR\tInvoke Error \t{"errorType":"TypeError","errorMessage":"…"}',
+  // the module does not load, on Node.js 22 and on Node.js 26
+  '2026-07-05T18:22:11.482Z\tundefined\tERROR\tUncaught Exception \t{"errorType":"Error","errorMessage":"Could not load the \\"sharp\\" module"}',
+  '2026-07-05T18:22:11.482Z\t-\tERROR\tInit Error \t{"errorType":"Error","errorMessage":"Could not load the \\"sharp\\" module"}',
+  // out of memory, an unhandled rejection, a promise that never settles
+  'RequestId: 4d05e6fa-8f1c-4c0a-9d5e-0e6f1f9a2b3c Error: Runtime exited with error: signal: killed\nRuntime.ExitError',
+  'RequestId: 4d05e6fa-8f1c-4c0a-9d5e-0e6f1f9a2b3c Error: Runtime exited without providing a reason\nRuntime.ExitError',
+]
 
 beforeAll(() => {
   wos = makeApp()
@@ -184,7 +201,7 @@ describe('WosObservabilityStack (PRD §16.6)', () => {
     const alarms = Object.entries(templates).flatMap(([stack, template]) =>
       Object.keys(template.findResources('AWS::CloudWatch::Alarm')).map((id) => [stack, id]),
     )
-    expect(alarms).toHaveLength(9)
+    expect(alarms).toHaveLength(10)
     expect(shown).toHaveLength(alarms.length)
     const missing = alarms
       .filter(([, id]) => !shown.some((arn) => arn.includes(`ExportsOutputFnGetAtt${id}Arn`)))
@@ -207,6 +224,20 @@ describe('WosObservabilityStack (PRD §16.6)', () => {
     expect(widgets).toHaveLength(1)
     expect(widgets[0]!.properties.metrics!.filter((metric) => metric.includes('OffsetLag'))).toHaveLength(4)
     expect(widgets[0]!.properties.annotations?.horizontal?.map((line) => line.value)).toContain(1000)
+  })
+
+  it('charts the write time of one event, since fixes stored together each log the time of their transaction', () => {
+    const widgets = dashboardBody().widgets.filter((widget) => widget.properties.title === 'Graph writes, p95 (ms)')
+    expect(widgets).toHaveLength(1)
+    expect(widgets[0]!.properties.query).toContain('pct(tookMs / coalesce(runSize, 1), 95) as writeMs')
+  })
+
+  it('lists the runs that failed outside the function, whose lines carry no level', () => {
+    const widgets = dashboardBody().widgets.filter((widget) => widget.properties.title?.startsWith('Errors and warnings'))
+    expect(widgets).toHaveLength(1)
+    const terms = [...widgets[0]!.properties.query!.matchAll(/or @message like "([^"]+)"/g)].map(([, term]) => term!)
+    const unlisted = FAILED_RUNS.filter((line) => !terms.some((term) => line.includes(term)))
+    expect(unlisted, 'failures the widget does not list').toEqual([])
   })
 
   it('names CloudFront and WAF metrics by the dimensions AWS publishes them under', () => {
@@ -359,16 +390,19 @@ describe('WosBusStack (PRD §5.2/§5.5)', () => {
 })
 
 describe('WosApiStack (PRD §5.4/§5.6)', () => {
-  it('exposes exactly the ten v1 routes', () => {
+  it('exposes exactly the thirteen v1 routes', () => {
     const routes = templates.api!.findResources('AWS::ApiGatewayV2::Route')
     const keys = Object.values(routes).map((r) => r.Properties.RouteKey)
     expect(keys.sort()).toEqual(
       [
         'DELETE /v1/trips/{tripId}',
         'GET /v1/consume',
+        'GET /v1/events/{eventId}',
         'GET /v1/health',
         'GET /v1/live',
         'GET /v1/privacy-zones',
+        'GET /v1/trips',
+        'GET /v1/trips/{tripId}',
         'POST /v1/live',
         'POST /v1/produce',
         'POST /v1/trips/{tripId}/publish',
@@ -396,13 +430,125 @@ describe('WosApiStack (PRD §5.4/§5.6)', () => {
     ['GET /v1/consume', 'ConsumeFn'],
     ['GET /v1/privacy-zones', 'ZonesFn'],
     ['PUT /v1/privacy-zones', 'ZonesFn'],
+    ['GET /v1/trips', 'TripsFn'],
+    ['GET /v1/trips/{tripId}', 'TripsFn'],
     ['POST /v1/trips/{tripId}/publish', 'TripsFn'],
     ['DELETE /v1/trips/{tripId}', 'TripsFn'],
+    ['GET /v1/events/{eventId}', 'TripsFn'],
     ['GET /v1/health', 'HealthFn'],
     ['GET /v1/live', 'LiveFn'],
     ['POST /v1/live', 'LiveFn'],
   ])('sends %s to %s', (routeKey, fn) => {
     expect(functionBehind(routeKey)).toMatch(new RegExp(`^${fn}[0-9A-F]{8}$`))
+  })
+
+  // Most use 114 to 120 MB with their libraries loaded, and Lambda gives a
+  // function without a setting 128 MB.
+  it('gives every function at least 256 MB', () => {
+    const functions = Object.entries(templates.api!.findResources('AWS::Lambda::Function'))
+    expect(functions).toHaveLength(8)
+    for (const [id, fn] of functions) {
+      expect(fn.Properties.MemorySize ?? 128, id).toBeGreaterThanOrEqual(256)
+    }
+  })
+
+  it('sends the five routes of the trips λ through one integration', () => {
+    const routes = Object.values(templates.api!.findResources('AWS::ApiGatewayV2::Route'))
+    const targets = [
+      'GET /v1/trips',
+      'GET /v1/trips/{tripId}',
+      'POST /v1/trips/{tripId}/publish',
+      'DELETE /v1/trips/{tripId}',
+      'GET /v1/events/{eventId}',
+    ].map((key) => JSON.stringify(routes.find((r) => r.Properties.RouteKey === key)?.Properties.Target))
+    expect(new Set(targets).size).toBe(1)
+  })
+
+  // CDK creates a shared integration under the first route that uses it, so
+  // declaring a trips route ahead of the publish route renames the deployed
+  // integration, and CloudFormation replaces it.
+  it('keeps the logical ids of the deployed trips integration, routes and invoke permissions', () => {
+    const ids = (type: string) =>
+      Object.keys(templates.api!.findResources(type)).filter((id) => id.includes('v1trips'))
+    expect(ids('AWS::ApiGatewayV2::Integration')).toEqual(['HttpApiPOSTv1tripstripIdpublishTripsIntegrationF23CB6A7'])
+    expect(ids('AWS::ApiGatewayV2::Route')).toEqual(
+      expect.arrayContaining(['HttpApiPOSTv1tripstripIdpublishC8CF0F19', 'HttpApiDELETEv1tripstripIdACC1322E']),
+    )
+    expect(ids('AWS::Lambda::Permission')).toEqual(
+      expect.arrayContaining([
+        'HttpApiPOSTv1tripstripIdpublishTripsIntegrationPermission57F8DAD1',
+        'HttpApiDELETEv1tripstripIdTripsIntegrationPermission5D3E036E',
+      ]),
+    )
+  })
+
+  // Both leave out what the owner has deleted, which the ledger knows.
+  it.each([
+    ['api', 'ConsumeFn'],
+    ['bot', 'ResponderFn'],
+  ])('lets the %s stack\'s %s read the ledger, and change nothing in it', (stack, name) => {
+    const template = templates[stack]!
+    const [, fn] = Object.entries(template.findResources('AWS::Lambda::Function')).find(([id]) => id.startsWith(name))!
+    expect(JSON.stringify(fn.Properties.Environment.Variables.WOS_LEDGER_TABLE)).toContain('LedgerTable')
+    const roleId = fn.Properties.Role['Fn::GetAtt'][0] as string
+    const actions = Object.values(template.findResources('AWS::IAM::Policy'))
+      .filter((policy) => JSON.stringify(policy.Properties.Roles).includes(`"${roleId}"`))
+      .flatMap((policy) => policy.Properties.PolicyDocument.Statement as { Action: string | string[]; Resource: unknown }[])
+      .filter((statement) => JSON.stringify(statement.Resource).includes('LedgerTable'))
+      .flatMap((statement) => statement.Action)
+    expect(actions).toContain('dynamodb:GetItem')
+    expect(actions.filter((action) => /Put|Update|Delete|Write/.test(action))).toEqual([])
+  })
+
+  it('gives the trips λ its exact statement list, and lets API Gateway invoke it on its own paths only', () => {
+    const fns = templates.api!.findResources('AWS::Lambda::Function')
+    const [tripsId, trips] = Object.entries(fns).find(
+      ([, fn]) => fn.Properties.Environment?.Variables?.WOS_PUBLISHER_FN !== undefined,
+    )!
+    const roleId = trips.Properties.Role['Fn::GetAtt'][0] as string
+    const statements = Object.values(templates.api!.findResources('AWS::IAM::Policy'))
+      .filter((policy) => JSON.stringify(policy.Properties.Roles).includes(`"${roleId}"`))
+      .flatMap((policy) => policy.Properties.PolicyDocument.Statement as { Action: string | string[]; Effect: string }[])
+    // the ledger read-write grant already holds dynamodb:Scan, which the list needs
+    expect(statements.map((s) => [s.Effect, [s.Action].flat().sort()])).toEqual([
+      [
+        'Allow',
+        [
+          'dynamodb:BatchGetItem',
+          'dynamodb:BatchWriteItem',
+          'dynamodb:ConditionCheckItem',
+          'dynamodb:DeleteItem',
+          'dynamodb:DescribeTable',
+          'dynamodb:GetItem',
+          'dynamodb:PutItem',
+          'dynamodb:Query',
+          'dynamodb:Scan',
+          'dynamodb:UpdateItem',
+        ],
+      ],
+      ['Allow', ['dynamodb:GetRecords', 'dynamodb:GetShardIterator']],
+      ['Allow', ['ssm:DescribeParameters', 'ssm:GetParameter', 'ssm:GetParameterHistory', 'ssm:GetParameters']],
+      ['Allow', ['lambda:InvokeFunction']],
+      ['Allow', ['s3:DeleteObject']],
+      ['Allow', ['s3:ListBucket']],
+      ['Allow', ['s3:GetObject', 's3:PutObject']],
+      ['Allow', ['cloudfront:CreateInvalidation']],
+      ['Allow', ['s3:GetObject']],
+    ])
+
+    const invokePaths = Object.values(templates.api!.findResources('AWS::Lambda::Permission'))
+      .filter((permission) => JSON.stringify(permission.Properties.FunctionName).includes(`"${tripsId}"`))
+      .map((permission) => {
+        const parts = permission.Properties.SourceArn['Fn::Join'][1] as unknown[]
+        return parts[parts.length - 1]
+      })
+    expect(invokePaths.sort()).toEqual([
+      '/*/*/v1/events/{eventId}',
+      '/*/*/v1/trips',
+      '/*/*/v1/trips/{tripId}',
+      '/*/*/v1/trips/{tripId}',
+      '/*/*/v1/trips/{tripId}/publish',
+    ])
   })
 
   it('lets the site call the API from a browser (owner mode), and no other origin', () => {
@@ -567,6 +713,24 @@ describe('WosApiStack (PRD §5.4/§5.6)', () => {
     expect(vars.WOS_TOKENS_PARAM).toBeDefined()
     expect(vars.WOS_WEB_BUCKET).toBeDefined()
     expect(vars.WOS_DISTRIBUTION_ID).toBeDefined()
+    expect(JSON.stringify(vars.WOS_ARCHIVE_BUCKET)).toContain('ArchiveBucket')
+  })
+
+  it('lets the trips λ read archived events and nothing else of the archive', () => {
+    const fns = templates.api!.findResources('AWS::Lambda::Function')
+    const trips = Object.values(fns).find(
+      (fn) => fn.Properties.Environment?.Variables?.WOS_PUBLISHER_FN !== undefined,
+    )!
+    const roleId = trips.Properties.Role['Fn::GetAtt'][0] as string
+    const archive = Object.values(templates.api!.findResources('AWS::IAM::Policy'))
+      .filter((policy) => JSON.stringify(policy.Properties.Roles).includes(`"${roleId}"`))
+      .flatMap((policy) => policy.Properties.PolicyDocument.Statement as { Action: unknown; Resource: unknown }[])
+      .filter((statement) => JSON.stringify(statement.Resource).includes('ArchiveBucket'))
+    expect(archive).toHaveLength(1)
+    expect(archive[0]!.Action).toBe('s3:GetObject')
+    const resource = archive[0]!.Resource as { 'Fn::Join': [string, unknown[]] }
+    expect(Array.isArray(resource)).toBe(false) // one resource
+    expect(resource['Fn::Join'][1].at(-1)).toBe('/events/*')
   })
 
   it('trips λ grants are least-privilege: exact publisher ARN, trips/* only, one distribution', () => {
@@ -850,18 +1014,20 @@ describe('WosMcpStack / WosBotStack / WosWebStack / WosFlinkStack (PRD §5.1)', 
     )!
     const logGroup = livePublisher.Properties.LoggingConfig.LogGroup
 
-    // a page whose rebuild threw, a run that used its five minutes, or a run
-    // that threw, such as a tick whose read of the pending pages failed
     web.resourceCountIs('AWS::Logs::MetricFilter', 1)
     web.hasResourceProperties('AWS::Logs::MetricFilter', {
       LogGroupName: logGroup,
-      FilterPattern: '?"flush failed" ?"Task timed out" ?"Invoke Error"',
       MetricTransformations: [
         { MetricNamespace: 'Wos/LivePublisher', MetricName: 'RebuildFailures', MetricValue: '1' },
       ],
     })
-    // no default value: a period without a failure has no data point
     const [filter] = Object.values(web.findResources('AWS::Logs::MetricFilter'))
+    // any of the quoted terms: a page whose rebuild threw, and each way a run can fail outside the function's own log
+    const terms = [...(filter!.Properties.FilterPattern as string).matchAll(/\?"([^"]+)"/g)].map(([, term]) => term!)
+    expect(terms.map((term) => `?"${term}"`).join(' ')).toBe(filter!.Properties.FilterPattern)
+    const uncounted = ['"msg":"flush failed"', ...FAILED_RUNS].filter((line) => !terms.some((term) => line.includes(term)))
+    expect(uncounted, 'failures the filter does not count').toEqual([])
+    // no default value: a period without a failure has no data point
     expect(filter!.Properties.MetricTransformations[0]).not.toHaveProperty('DefaultValue')
 
     // A failure the next attempt repairs fills one period. A page that keeps
@@ -881,6 +1047,60 @@ describe('WosMcpStack / WosBotStack / WosWebStack / WosFlinkStack (PRD §5.1)', 
       TreatMissingData: 'notBreaching',
     })
     expect(JSON.stringify(alarms[0]!.Properties.AlarmActions)).toContain('CostAlerts')
+  })
+
+  it('web stack: a publish that Lambda gives up on raises an alarm', () => {
+    // The API starts the publisher asynchronously and answers 202, so the caller never hears of a failure.
+    const web = templates.web!
+    const [publisherId] = Object.entries(web.findResources('AWS::Lambda::Function')).find(
+      ([id]) => id.startsWith('PublisherFn'),
+    )!
+    const alarms = Object.values(web.findResources('AWS::CloudWatch::Alarm')).filter(
+      (alarm) => alarm.Properties.MetricName === 'AsyncEventsDropped',
+    )
+    expect(alarms).toHaveLength(1)
+    expect(alarms[0]!.Properties).toMatchObject({
+      Namespace: 'AWS/Lambda',
+      Dimensions: [{ Name: 'FunctionName', Value: { Ref: publisherId } }],
+      Statistic: 'Sum',
+      Threshold: 1,
+      ComparisonOperator: 'GreaterThanOrEqualToThreshold',
+      EvaluationPeriods: 1,
+      TreatMissingData: 'notBreaching',
+    })
+    expect(JSON.stringify(alarms[0]!.Properties.AlarmActions)).toContain('CostAlerts')
+  })
+
+  it('web stack: both publishers may read and write the tags of originals under assets/, and no other tag in the assets bucket', () => {
+    // A voice note or video the cleaner refused is recorded in its original's tags.
+    const web = templates.web!
+    const publishers = Object.values(web.findResources('AWS::Lambda::Function')).filter(
+      (fn) => fn.Properties.Environment?.Variables?.WOS_ASSETS_BUCKET !== undefined,
+    )
+    expect(publishers).toHaveLength(2)
+    for (const fn of publishers) {
+      const roleId = fn.Properties.Role['Fn::GetAtt'][0] as string
+      const onAssets = Object.values(web.findResources('AWS::IAM::Policy'))
+        .filter((policy) => policy.Properties.Roles.some((role: { Ref?: string }) => role.Ref === roleId))
+        .flatMap(
+          (policy) =>
+            policy.Properties.PolicyDocument.Statement as {
+              Effect: string
+              Action: string | string[]
+              Resource: unknown
+            }[],
+        )
+        .filter((statement) => JSON.stringify(statement.Resource).includes('AssetsBucket'))
+      // GetObjectTagging comes with the read grant
+      expect(onAssets.flatMap((statement) => [statement.Action].flat())).toContain('s3:GetObject*')
+      const tagging = onAssets.filter((statement) =>
+        [statement.Action].flat().some((action) => action.includes('Tagging')),
+      )
+      expect(tagging).toHaveLength(1)
+      expect(tagging[0]).toMatchObject({ Effect: 'Allow', Action: 's3:PutObjectTagging' })
+      expect([tagging[0]!.Resource].flat()).toHaveLength(1)
+      expect(JSON.stringify(tagging[0]!.Resource)).toMatch(/AssetsBucket.*"\/assets\/\*"/)
+    }
   })
 
   it('trips/index.json rides the mutable 30 s class, ordered before immutable trips/*', () => {
@@ -1057,6 +1277,50 @@ describe('path-style trip deep links (/trips/<id>/ serves the viewer shell)', ()
     expect(fns).toHaveLength(1)
     expect(fns[0]!.Properties.FunctionCode).toContain('/index.html')
     expect(fns[0]!.Properties.FunctionConfig.Runtime).toBe('cloudfront-js-2.0')
+  })
+})
+
+describe('security headers (web/src/securityHeaders.ts)', () => {
+  const policies = () => templates.web!.findResources('AWS::CloudFront::ResponseHeadersPolicy')
+
+  it('CloudFront sends the headers that vite preview sends, and no others', () => {
+    expect(Object.keys(policies())).toHaveLength(1)
+    const config = Object.values(policies())[0]!.Properties.ResponseHeadersPolicyConfig
+    expect(Object.keys(config).sort()).toEqual(['Comment', 'Name', 'SecurityHeadersConfig'])
+    const {
+      ContentSecurityPolicy: csp,
+      StrictTransportSecurity: hsts,
+      ContentTypeOptions: nosniff,
+      ReferrerPolicy: referrer,
+      ...others
+    } = config.SecurityHeadersConfig
+    expect(others).toEqual({})
+    // the policy's value replaces any such header an object in the bucket carries
+    for (const header of [csp, hsts, nosniff, referrer]) expect(header.Override).toBe(true)
+    expect(hsts.IncludeSubdomains).toBeUndefined()
+    expect(hsts.Preload).toBeUndefined()
+    expect({
+      'Content-Security-Policy': csp.ContentSecurityPolicy,
+      'Strict-Transport-Security': `max-age=${hsts.AccessControlMaxAgeSec}`,
+      'X-Content-Type-Options': 'nosniff',
+      'Referrer-Policy': referrer.ReferrerPolicy,
+    }).toEqual(SECURITY_HEADERS)
+  })
+
+  it("every behavior sends them except those of /mcp's origin", () => {
+    type Behavior = { PathPattern?: string; TargetOriginId: string; ResponseHeadersPolicyId?: unknown }
+    const dist = Object.values(templates.web!.findResources('AWS::CloudFront::Distribution'))[0]!
+    const config = dist.Properties.DistributionConfig
+    const policy = { Ref: Object.keys(policies())[0] }
+    const behaviors: Behavior[] = [config.DefaultCacheBehavior, ...config.CacheBehaviors]
+    // The MCP function answers clients other than browsers.
+    const mcpOrigin = behaviors.find((b) => b.PathPattern === 'mcp*')?.TargetOriginId
+    expect(mcpOrigin).toBeDefined()
+    for (const b of behaviors) {
+      const path = b.PathPattern ?? 'the default behavior'
+      if (b.TargetOriginId === mcpOrigin) expect(b.ResponseHeadersPolicyId, path).toBeUndefined()
+      else expect(b.ResponseHeadersPolicyId, path).toEqual(policy)
+    }
   })
 })
 

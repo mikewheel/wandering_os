@@ -4,15 +4,14 @@ import MapKit
 
 struct EventDetailView: View {
     @Environment(EventProducer.self) private var producer
-    @Environment(\.dismiss) private var dismiss
+    @Environment(TripManager.self) private var trips
     @Bindable var event: Event
 
     @State private var isEditing = false
     @State private var pendingDeletion: PendingDeletion?
 
     var body: some View {
-        // The screen stays up briefly after its event is deleted.
-        if event.isStored { details } else { Color.clear }
+        WhileStored([event]) { details }
     }
 
     private var details: some View {
@@ -27,13 +26,15 @@ struct EventDetailView: View {
                     }
                     .frame(height: 240)
                     .listRowInsets(EdgeInsets())
+                    // A new place after an edit starts a new map around it.
+                    .id(coordinate.id)
                 }
             }
 
             Section {
                 LabeledContent("Type", value: event.type.label)
                 if let target = event.revisionSummary {
-                    LabeledContent("Changes", value: target)
+                    LabeledContent(event.type == .tripDelete ? "Trip" : "Changes", value: target)
                 }
                 LabeledContent("Status", value: event.status.label)
                 LabeledContent("Created", value: event.createdAt.formatted(date: .abbreviated, time: .standard))
@@ -50,7 +51,11 @@ struct EventDetailView: View {
             } header: {
                 Text("Event")
             } footer: {
-                if event.isRejected, event.lastError == EventProducer.uploadCancelledMessage {
+                if let deletion = event.tripDeletionState {
+                    Text(deletion.explanation)
+                } else if let tripMark {
+                    Text(tripMark.eventNote)
+                } else if event.isRejected, event.lastError == EventProducer.uploadCancelledMessage {
                     Text("The upload was cancelled and does not restart by itself. Tap Send to send the event again.")
                 } else if event.isRejected {
                     Text("The server refused this event, so it is not resent automatically. Tap Send to try again.")
@@ -83,18 +88,22 @@ struct EventDetailView: View {
                         Label("Cancel upload", systemImage: "xmark.circle")
                     }
                 }
-                if event.type.canEditText {
+                if event.type.canEditText || event.type.canMove {
                     Button { isEditing = true } label: {
                         Label(event.type.editTitle, systemImage: "pencil")
                     }
                 }
-                Button(role: .destructive) { pendingDeletion = PendingDeletion([event]) } label: {
-                    Label(event.type.isRevision ? "Discard change" : "Delete", systemImage: "trash")
+                if event.tripDeletionState != .accepted {
+                    Button(role: .destructive) {
+                        pendingDeletion = PendingDeletion([event], tripMark: tripMark)
+                    } label: {
+                        Label(deleteLabel, systemImage: "trash")
+                    }
                 }
             }
         }
         .sheet(isPresented: $isEditing) { EditEventSheet(event: event) }
-        .deleteConfirmation($pendingDeletion) { dismiss() }
+        .deleteConfirmation($pendingDeletion)
         .navigationTitle(event.type.label)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -102,9 +111,17 @@ struct EventDetailView: View {
                 Button(action: { Task { await producer.send(event) } }) {
                     Label("Send", systemImage: "paperplane")
                 }
-                .disabled(event.status == .sent || event.status == .sending)
+                .disabled(event.status == .sent || event.status == .sending || tripMark != nil
+                    || event.tripDeletionState == .refused)
             }
         }
+    }
+
+    private var tripMark: TripDeletedMark? { trips.deletedMark(for: event) }
+
+    private var deleteLabel: String {
+        if event.type == .tripDelete { return "Discard deletion" }
+        return event.type.isRevision && tripMark != .confirmed ? "Discard change" : "Delete"
     }
 
     @ViewBuilder private var attachment: some View {

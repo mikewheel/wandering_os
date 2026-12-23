@@ -1,6 +1,6 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { StrictMode, useRef, useState, type FormEvent } from 'react'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { StrictMode, useLayoutEffect, useRef, useState, type FormEvent } from 'react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Dialog } from './Dialog'
 
 // Tests set styles on <html> as a page would. Unmount first, so that a dialog
@@ -343,13 +343,13 @@ describe('Dialog', () => {
     expect(screen.getByRole('dialog')).toBeTruthy()
   })
 
-  it('ignores Escape while busy', () => {
+  it('closes on Escape while busy too, as a request can take half a minute', () => {
     const onClose = vi.fn()
     const { rerender } = openDialog({ onClose })
     rerender(<Host busy onClose={onClose} />)
-    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
-    expect(onClose).not.toHaveBeenCalled()
     expect(screen.getByRole('dialog').getAttribute('aria-busy')).toBe('true')
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+    expect(onClose).toHaveBeenCalledTimes(1)
   })
 
   it('holds focus on the dialog while its controls are disabled, then hands it back', () => {
@@ -493,6 +493,341 @@ describe('Dialog opened from another dialog', () => {
   })
 })
 
+describe('Dialog off the screen', () => {
+  const root = document.documentElement
+  const onClose = vi.fn()
+  beforeEach(() => onClose.mockReset())
+
+  function HidingHost({ hidden, busy = false, card = true }: { hidden: boolean; busy?: boolean; card?: boolean }) {
+    return (
+      <>
+        {card && <button type="button">Open</button>}
+        <Dialog role="dialog" title="Edit note" hidden={hidden} busy={busy} onClose={onClose}>
+          <textarea aria-label="Note" disabled={busy} />
+          <button type="button">Close</button>
+        </Dialog>
+      </>
+    )
+  }
+  const note = () => within(screen.getByRole('dialog', { name: 'Edit note' })).getByRole('textbox') as HTMLTextAreaElement
+
+  /** Shows the dialog from its focused opener, with a text typed into it. */
+  function showTyped() {
+    const { rerender } = render(<HidingHost hidden />)
+    const opener = screen.getByRole('button', { name: 'Open' })
+    opener.focus()
+    rerender(<HidingHost hidden={false} />)
+    fireEvent.change(note(), { target: { value: 'Low tide at noon' } })
+    return { opener, rerender }
+  }
+
+  it('gives back the focus, the keys and the page', () => {
+    const { opener, rerender } = showTyped()
+    expect(document.activeElement).toBe(note())
+    expect(root.style.overflow).toBe('hidden')
+
+    rerender(<HidingHost hidden />)
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(document.querySelector('[aria-modal]')).toBeNull() // which turns off the card's arrow keys
+    expect(document.activeElement).toBe(opener)
+    expect(root.style.overflow).toBe('')
+    expect(fireEvent.keyDown(opener, { key: 'Tab' })).toBe(true) // left to the browser
+    fireEvent.keyDown(opener, { key: 'Escape' })
+    expect(onClose).not.toHaveBeenCalled()
+  })
+
+  it('lets go of the focus when its opener has left the page', () => {
+    const { rerender } = showTyped()
+    rerender(<HidingHost hidden card={false} />)
+    expect(document.activeElement).toBe(document.body)
+  })
+
+  it('comes back as it was, with the focus and the keys', () => {
+    const { opener, rerender } = showTyped()
+    rerender(<HidingHost hidden />)
+    rerender(<HidingHost hidden={false} />)
+    expect(note().value).toBe('Low tide at noon')
+    expect(document.activeElement).toBe(note())
+    fireEvent.keyDown(note(), { key: 'Escape' })
+    expect(onClose).toHaveBeenCalledTimes(1)
+    rerender(<HidingHost hidden />)
+    expect(document.activeElement).toBe(opener)
+  })
+
+  it('leaves the focus alone when it turns busy or idle out of sight', () => {
+    const { opener, rerender } = showTyped()
+    rerender(<HidingHost hidden={false} busy />)
+    rerender(<HidingHost hidden busy />)
+    expect(document.activeElement).toBe(opener)
+    rerender(<HidingHost hidden />)
+    expect(document.activeElement).toBe(opener)
+    rerender(<HidingHost hidden={false} />)
+    expect(document.activeElement).toBe(note())
+  })
+
+  it('comes back on top of a dialog that opened since', () => {
+    // As a question does over the form it is asked from, when it was closed before the form opened.
+    const pair = (hidden: boolean, form: boolean) => (
+      <>
+        <Dialog role="alertdialog" title="Delete this note?" hidden={hidden} onClose={onClose}>
+          <button type="button">Cancel</button>
+        </Dialog>
+        {form && (
+          <Dialog role="dialog" title="Edit note" onClose={vi.fn()}>
+            <button type="button">Delete note…</button>
+          </Dialog>
+        )}
+      </>
+    )
+    const { rerender } = render(pair(true, false))
+    rerender(pair(true, true))
+    rerender(pair(false, true))
+    const question = screen.getByRole('alertdialog')
+    expect(screen.getByRole('dialog').compareDocumentPosition(question)).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
+    expect(document.activeElement).toBe(within(question).getByRole('button', { name: 'Cancel' }))
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+    expect(onClose).toHaveBeenCalledTimes(1)
+    rerender(pair(true, true))
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Delete note…' }))
+    rerender(pair(true, false))
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('comes back busy on the control that is not disabled', () => {
+    const { rerender } = showTyped()
+    rerender(<HidingHost hidden={false} busy />)
+    rerender(<HidingHost hidden busy />)
+    rerender(<HidingHost hidden={false} busy />)
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Close' }))
+  })
+})
+
+describe('Dialog that takes the place of another in one update', () => {
+  type Shown = 'form' | 'question' | 'note'
+
+  /**
+   * An edit form, the question of a delete that opened from it, and the note
+   * that stands in for either once the event has left the page. The form
+   * waits off the screen under the note, with what is typed into it.
+   */
+  function Page({ shown, card = true }: { shown: Shown[]; card?: boolean }) {
+    const has = (dialog: Shown) => shown.includes(dialog)
+    return (
+      <>
+        {card && <button type="button">Edit note</button>}
+        {(has('form') || has('question')) && (
+          <Dialog role="dialog" title="Edit note" hidden={has('note') && !has('question')} onClose={vi.fn()}>
+            <textarea aria-label="Note" />
+            <button type="button">Delete note…</button>
+          </Dialog>
+        )}
+        {has('question') && !has('note') && (
+          <Dialog role="alertdialog" title="Delete this note?" onClose={vi.fn()}>
+            <button type="button">Cancel</button>
+          </Dialog>
+        )}
+        {has('note') && (
+          <Dialog role="dialog" title="Gone" onClose={vi.fn()}>
+            <button type="button">Close</button>
+          </Dialog>
+        )}
+      </>
+    )
+  }
+
+  const opener = () => screen.getByRole('button', { name: 'Edit note' })
+  const deleteButton = () => screen.getByRole('button', { name: 'Delete note…' })
+  const close = () => screen.getByRole('button', { name: 'Close' })
+
+  /** Opens the dialogs one after the other, each from its focused opener. */
+  function open(...dialogs: Shown[]) {
+    const { rerender } = render(<Page shown={[]} />)
+    const show = (...shown: Shown[]) => rerender(<Page shown={shown} />)
+    const showWithoutCard = (...shown: Shown[]) => rerender(<Page shown={shown} card={false} />)
+    opener().focus()
+    show('form')
+    if (dialogs.includes('question')) {
+      deleteButton().focus()
+      show('form', 'question')
+    }
+    return { show, showWithoutCard }
+  }
+
+  it('keeps the focus, and gives it to the opener of the dialog before it on close', () => {
+    const { show } = open('form', 'question')
+    show('form', 'question', 'note')
+    expect(document.activeElement).toBe(close())
+    show('form')
+    expect(document.activeElement).toBe(deleteButton())
+  })
+
+  it('hands the opener on again when the first dialog comes back', () => {
+    const { show } = open('form', 'question')
+    show('form', 'question', 'note')
+    show('form', 'question')
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Cancel' }))
+    show('form')
+    expect(document.activeElement).toBe(deleteButton())
+    show()
+    expect(document.activeElement).toBe(opener())
+  })
+
+  it('remembers the opener of a dialog that waits off the screen', () => {
+    const { show } = open('form')
+    show('form', 'note')
+    expect(document.activeElement).toBe(close())
+    show('form')
+    expect(document.activeElement).toBe(screen.getByRole('textbox', { name: 'Note' }))
+    show()
+    expect(document.activeElement).toBe(opener())
+  })
+
+  it('passes over an opener that left with the dialog it was in', () => {
+    const { show } = open('form', 'question')
+    show('note')
+    expect(document.activeElement).toBe(close())
+    show()
+    expect(document.activeElement).toBe(opener())
+  })
+
+  it('has no opener when it opens later with the focus nowhere', () => {
+    const { show } = open('form')
+    show()
+    opener().blur()
+    show('form')
+    show()
+    expect(document.activeElement).toBe(document.body)
+  })
+
+  it('leaves the focus to the page when no opener is left', () => {
+    const { showWithoutCard } = open('form', 'question')
+    showWithoutCard('note')
+    expect(document.activeElement).toBe(close())
+    showWithoutCard()
+    expect(document.activeElement).toBe(document.body)
+  })
+})
+
+describe('Dialog and the focus of what lies behind it', () => {
+  // jsdom focuses an element inside an inert one. Browsers do not.
+  beforeEach(() => {
+    const { focus } = HTMLElement.prototype
+    vi.spyOn(HTMLElement.prototype, 'focus').mockImplementation(function (this: HTMLElement, options) {
+      if (this.closest('[inert]') === null) focus.call(this, options)
+    })
+  })
+  afterEach(() => {
+    cleanup()
+    vi.restoreAllMocks()
+  })
+
+  it('lets nothing on the page take focus while it is open, and hands focus back on close', () => {
+    // The arrows above the iPhone's keyboard move focus without a key press,
+    // so the Tab handler hears nothing of them.
+    const { opener } = openDialog()
+    opener.focus()
+    expect(document.activeElement).toBe(field())
+    save().focus()
+    expect(document.activeElement).toBe(save())
+
+    fireEvent.click(cancel())
+    expect(document.activeElement).toBe(opener)
+  })
+
+  it('puts the dialog under a confirmation behind it too', () => {
+    const { opener, edit } = openNested()
+    const note = screen.getByLabelText('Note')
+    const deleteButton = screen.getByRole('button', { name: 'Delete' })
+    for (const behind of [note, opener]) {
+      behind.focus()
+      expect(document.activeElement).toBe(deleteButton)
+    }
+
+    // Back in the edit dialog, which still has the page behind it.
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Delete note…' }))
+    opener.focus()
+    expect(document.activeElement).not.toBe(opener)
+    note.focus()
+    expect(document.activeElement).toBe(note)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+    expect(edit()).toBeNull()
+    expect(document.activeElement).toBe(opener)
+  })
+
+  it('hands focus back to the page when both dialogs close in the same update', () => {
+    const { opener, edit, confirm } = openNested()
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
+    expect(confirm()).toBeNull()
+    expect(edit()).toBeNull()
+    expect(document.activeElement).toBe(opener)
+  })
+
+  it('frees the page under StrictMode, which runs each effect twice', () => {
+    render(
+      <StrictMode>
+        <Host />
+      </StrictMode>,
+    )
+    const opener = screen.getByRole('button', { name: 'Open' })
+    opener.focus()
+    fireEvent.click(opener)
+    opener.focus()
+    expect(document.activeElement).toBe(field())
+    fireEvent.click(cancel())
+    expect(document.activeElement).toBe(opener)
+    expect(document.querySelector('[inert]')).toBeNull()
+  })
+
+  it('starts in the update that draws the dialog and ends in the one that takes it away', () => {
+    // A passive effect would run after the paint: a dialog that shows would
+    // lack focus, and a tap on a page that shows no dialog would do nothing.
+    const drawn: string[] = []
+    function Page() {
+      const [open, setOpen] = useState(false)
+      const openerRef = useRef<HTMLButtonElement>(null)
+      useLayoutEffect(() => {
+        const page = openerRef.current?.closest('[inert]') ? 'inert' : 'free'
+        drawn.push(`page ${page}, focus in ${document.activeElement?.getAttribute('aria-label') ?? 'the page'}`)
+      })
+      return (
+        <>
+          <button type="button" ref={openerRef} onClick={() => setOpen(true)}>
+            Open
+          </button>
+          {open && (
+            <Dialog role="dialog" title="Rename trip" onClose={() => setOpen(false)}>
+              <input aria-label="Trip name" />
+            </Dialog>
+          )}
+        </>
+      )
+    }
+    render(<Page />)
+    fireEvent.click(screen.getByRole('button', { name: 'Open' }))
+    fireEvent.keyDown(field(), { key: 'Escape' })
+    expect(drawn).toEqual([
+      'page free, focus in the page',
+      'page inert, focus in Trip name',
+      'page free, focus in the page',
+    ])
+  })
+
+  it('leaves inert what the page itself had made inert', () => {
+    const banner = document.createElement('div')
+    banner.setAttribute('inert', '')
+    document.body.append(banner)
+    try {
+      openDialog()
+      fireEvent.click(cancel())
+      expect(Array.from(document.querySelectorAll('[inert]'))).toEqual([banner])
+    } finally {
+      banner.remove()
+    }
+  })
+})
+
 describe('Dialog and the page behind it', () => {
   const root = document.documentElement
 
@@ -508,39 +843,106 @@ describe('Dialog and the page behind it', () => {
     expect(root.style.getPropertyValue('overscroll-behavior')).toBe('contain')
   })
 
-  it('fits the backdrop to the visual viewport, which the phone keyboard shrinks', () => {
-    // A phone in portrait: the keyboard opens, and later the visible part of
-    // the page pans down under pinch zoom.
-    const viewport = Object.assign(new EventTarget(), {
-      offsetLeft: 0,
-      offsetTop: 0,
-      width: 375,
-      height: 667,
+  describe('in a browser with a visual viewport', () => {
+    // A phone in portrait. jsdom lays nothing out: `clientHeight` is 0 there,
+    // and it has no `scrollIntoView`.
+    const page = { clientHeight: 667 }
+    const scrollIntoView = vi.fn()
+    let viewport: EventTarget & Record<'offsetLeft' | 'offsetTop' | 'width' | 'height' | 'scale', number>
+
+    beforeEach(() => {
+      page.clientHeight = 667
+      viewport = Object.assign(new EventTarget(), {
+        offsetLeft: 0,
+        offsetTop: 0,
+        width: 375,
+        height: 667,
+        scale: 1,
+      })
+      Object.defineProperty(window, 'visualViewport', { configurable: true, value: viewport })
+      Object.defineProperty(root, 'clientHeight', { configurable: true, get: () => page.clientHeight })
+      Object.defineProperty(Element.prototype, 'scrollIntoView', {
+        configurable: true,
+        value: scrollIntoView,
+      })
     })
-    Object.defineProperty(window, 'visualViewport', { configurable: true, value: viewport })
-    const removeListener = vi.spyOn(viewport, 'removeEventListener')
-    try {
-      openDialog()
+
+    afterEach(() => {
+      cleanup()
+      Reflect.deleteProperty(window, 'visualViewport')
+      Reflect.deleteProperty(root, 'clientHeight')
+      Reflect.deleteProperty(Element.prototype, 'scrollIntoView')
+      scrollIntoView.mockReset()
+    })
+
+    const change = (to: Partial<Record<'offsetLeft' | 'offsetTop' | 'width' | 'height' | 'scale', number>>) => {
+      const type = 'height' in to ? 'resize' : 'scroll'
+      Object.assign(viewport, to)
+      viewport.dispatchEvent(new Event(type))
+    }
+    const fitted = (...sides: string[]) => {
       const backdrop = screen.getByRole('dialog').parentElement!
-      const fitted = () =>
-        ['top', 'left', 'width', 'height'].map((side) =>
-          backdrop.style.getPropertyValue(`--viewport-${side}`),
-        )
-      expect(fitted()).toEqual(['0px', '0px', '375px', '667px'])
+      return sides.map((side) => backdrop.style.getPropertyValue(`--viewport-${side}`))
+    }
 
-      viewport.height = 351
-      viewport.dispatchEvent(new Event('resize'))
-      expect(fitted()).toEqual(['0px', '0px', '375px', '351px'])
+    it('fits the backdrop to what the phone keyboard and pinch zoom leave visible', () => {
+      const removeListener = vi.spyOn(viewport, 'removeEventListener')
+      openDialog()
+      expect(fitted('top', 'left', 'width', 'height')).toEqual(['0px', '0px', '375px', '667px'])
 
-      Object.assign(viewport, { offsetLeft: 40.5, offsetTop: 120, width: 187.5, height: 175.5 })
-      viewport.dispatchEvent(new Event('scroll'))
-      expect(fitted()).toEqual(['120px', '40.5px', '187.5px', '175.5px'])
+      change({ height: 351 })
+      expect(fitted('top', 'left', 'width', 'height')).toEqual(['0px', '0px', '375px', '351px'])
+
+      change({ width: 187.5, height: 175.5, scale: 2 })
+      change({ offsetLeft: 40.5, offsetTop: 120 })
+      expect(fitted('top', 'left', 'width', 'height')).toEqual(['120px', '40.5px', '187.5px', '175.5px'])
 
       fireEvent.click(cancel())
       expect(removeListener.mock.calls.map(([type]) => type).sort()).toEqual(['resize', 'scroll'])
-    } finally {
-      Reflect.deleteProperty(window, 'visualViewport')
-    }
+    })
+
+    it("keeps clear of the app's tab bar, which covers the end of its web view", () => {
+      // The Blog tab: the web view is 758 px high, the bar covers the last 83,
+      // and only the root's clientHeight leaves them out.
+      page.clientHeight = 675
+      viewport.height = 758
+      openDialog()
+      expect(fitted('height', 'covered')).toEqual(['758px', '83px'])
+
+      // The keyboard covers the bar.
+      change({ height: 420 })
+      expect(fitted('height', 'covered')).toEqual(['420px', '0px'])
+
+      // Under a pinch zoom the bar takes fewer of the page's pixels.
+      change({ height: 379, scale: 2 })
+      expect(fitted('height', 'covered')).toEqual(['379px', '41.5px'])
+    })
+
+    it('scrolls the field in use back into view when the keyboard opens over it', () => {
+      openDialog()
+      const field = screen.getByRole('textbox')
+      field.focus()
+      scrollIntoView.mockClear()
+
+      change({ height: 351 })
+      expect(scrollIntoView.mock.contexts).toEqual([field])
+      expect(scrollIntoView).toHaveBeenCalledWith({ block: 'nearest' })
+
+      // Closing the keyboard, a pinch and a pan of the zoomed page leave the
+      // dialog where it is scrolled to.
+      scrollIntoView.mockClear()
+      change({ height: 667 })
+      change({ width: 187.4, height: 333.3, scale: 2 })
+      change({ offsetTop: 100 })
+      expect(scrollIntoView).not.toHaveBeenCalled()
+    })
+
+    it('scrolls nothing for a keyboard that opens for a field outside the dialog', () => {
+      openDialog()
+      ;(document.activeElement as HTMLElement).blur()
+      change({ height: 351 })
+      expect(scrollIntoView).not.toHaveBeenCalled()
+    })
   })
 
   it('leaves the backdrop to the window where the browser has no visual viewport', () => {

@@ -205,11 +205,28 @@ class StayRulesTest {
 
     @Test
     void editsAndDeletesAreNotActivity() throws Exception {
-        Trip trip = new Trip("edited").stream("S1").fixes(0, 8, 0);
-        // Written the next day. Counted as activity, they would make every later fix late.
+        // Written the next day, while the phone still holds the trip's first minutes. Counted as
+        // activity, either type would release the fixes before it at once, and the minutes the
+        // phone sends afterwards would arrive too late for the stay.
+        Trip trip = new Trip("edited").stream("S1").fixes(4, 8, 0);
         trip.event("event_edit", 1_500).event("event_delete", 1_501);
         trip.eventAt("event_edit", 1_502, 5_000);
-        trip.fixes(9, 14, 0).end(15);
+        trip.uploadedAt(1_503).fixes(0, 3, 0).fixes(9, 14, 0).end(15);
+
+        List<JsonNode> stays = staysOf(trip);
+
+        assertEquals(1, stays.size());
+        assertStay(stays.get(0), trip.iso(0), trip.iso(14));
+    }
+
+    @Test
+    void aTripDeleteIsNotActivity() throws Exception {
+        // The trip is deleted days later, while the phone still holds its first minutes. Counted
+        // as activity, the delete would release the fixes before it at once, and the minutes the
+        // phone sends afterwards would arrive too late for the stay.
+        Trip trip = new Trip("deleted").stream("S1").fixes(4, 8, 0);
+        trip.event("trip_delete", 5_000);
+        trip.uploadedAt(5_001).fixes(0, 3, 0).fixes(9, 14, 0).end(15);
 
         List<JsonNode> stays = staysOf(trip);
 

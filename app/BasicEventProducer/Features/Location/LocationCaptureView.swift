@@ -10,6 +10,7 @@ struct LocationCaptureView: View {
     @Environment(LocationStreamEngine.self) private var engine
     @Environment(PrivacyZoneStore.self) private var zoneStore
     @Environment(TripManager.self) private var trips
+    @OpenedTrip private var openedTrip
 
     @State private var isCapturing = false
 
@@ -42,7 +43,7 @@ struct LocationCaptureView: View {
                 if trips.isPaused {
                     Text("Tracking is off while the trip is paused. Resume the trip on the Capture tab to track again.")
                 } else {
-                    Text("Distance-based capture on the \(settings.locationProfile.label) profile; fixes upload as one batch per minute. Pausing or ending a trip stops tracking. Change the profile in Settings while idle.")
+                    Text("Distance-based capture on the \(settings.locationProfile.label) profile; fixes upload as one batch per minute. Pausing or ending a trip stops tracking. If you swipe the app closed during a trip, tracking stops until you open the app again. Change the profile in Settings while idle.")
                 }
             }
 
@@ -107,7 +108,8 @@ struct LocationCaptureView: View {
                 location.lastError = "Inside a privacy zone — fix not captured."
                 return
             }
-            let event = store.create(type: .location, metadata: LocationService.metadata(for: fix))
+            let event = store.create(type: .location, metadata: LocationService.metadata(for: fix),
+                                     trip: .capture(openedDuring: openedTrip))
             producer.submit(event)
         } catch {
             location.lastError = error.localizedDescription

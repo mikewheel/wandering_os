@@ -5,6 +5,7 @@ import * as lambda from 'aws-cdk-lib/aws-lambda'
 import * as logs from 'aws-cdk-lib/aws-logs'
 import { SAVED_TRACE_QUERY } from '../../tools/src/trace-query.js'
 import { applyStandardTags } from './tags.js'
+import { FAILED_RUN_LINES } from './logging.js'
 import { MSF_APP_NAME } from './flink-stack.js'
 import type { WosConfig } from './config.js'
 import type { CoreStack } from './core-stack.js'
@@ -81,6 +82,7 @@ export class ObservabilityStack extends Stack {
       bot.responder.offsetLagAlarm,
       web.livePublisherLagAlarm,
       web.rebuildFailureAlarm,
+      web.publishFailureAlarm,
       api.alarms.api5xx,
       core.billingAlarm,
     ]
@@ -156,7 +158,7 @@ export class ObservabilityStack extends Stack {
         logGroupNames: [graph.writer.fn.logGroup.logGroupName],
         queryLines: [
           'filter msg = "processed" and not ispresent(replay)',
-          'stats pct(tookMs, 95) as writeMs, pct(lagMs, 95) as delayMs by bin(5m)',
+          'stats pct(tookMs / coalesce(runSize, 1), 95) as writeMs, pct(lagMs, 95) as delayMs by bin(5m)',
         ],
       }),
     )
@@ -280,7 +282,7 @@ export class ObservabilityStack extends Stack {
         logGroupNames,
         queryLines: [
           'fields @timestamp, @log, @message',
-          'filter level in ["error", "warn", "ERROR", "WARN"] or @message like "Task timed out" or @message like "Invoke Error"',
+          `filter level in ["error", "warn", "ERROR", "WARN"]${FAILED_RUN_LINES.map((line) => ` or @message like "${line}"`).join('')}`,
           'filter @message not like "switched default partitioner"',
           'sort @timestamp desc',
           'limit 50',

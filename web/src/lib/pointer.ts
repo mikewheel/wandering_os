@@ -11,9 +11,9 @@ export const isMousePointer = (pointerType: string): boolean => pointerType === 
 /**
  * A coarse pointer (touch) has no hover affordance to preview a route before
  * opening it, so tapping a route on the map should open the trip directly
- * rather than only surfacing the mouse-oriented trip card. Injectable
- * matchMedia keeps it unit-testable and SSR/jsdom-safe (matchMedia absent →
- * false, i.e. behave like a hover-capable device).
+ * rather than only surfacing the mouse-oriented trip card. Where the browser
+ * has no `matchMedia` the answer is false, as for a device that can hover.
+ * `matchMedia` is injectable for unit tests.
  */
 export const prefersDirectTap = (
   matchMedia: ((query: string) => { matches: boolean }) | undefined =

@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { PUBLISHED_EVENT_TYPES, STRAY_TEXT_MAX } from '@wos/shared'
 
 /**
  * The published-trip contract (PRD §9.2 data.json + §9.3 live.json), mirrored
@@ -9,29 +10,8 @@ import { z } from 'zod'
  * from leaking onto friend-facing surfaces (CLAUDE.md invariant).
  */
 
-/**
- * Content-event types that publish (§9.2): note, photo, audio, video,
- * workout, bot_reply and the trip markers, pause and resume included.
- * Location fixes, sensor readings, Bluetooth and `llm_exchange` stay off the
- * pages (JULY4 S7, docs/DATA_MODEL.md). A voice note or video publishes with
- * a cleaned copy of its file (media.ts). Adding a type here exposes it on
- * every published trip at its next publish, and among the homepage strays,
- * so an addition is a privacy decision.
- */
-export const PUBLISHED_EVENT_TYPES = [
-  'note',
-  'photo',
-  'audio',
-  'video',
-  'workout',
-  'bot_reply',
-  'trip_start',
-  'trip_end',
-  'trip_summary',
-  'trip_pause',
-  'trip_resume',
-] as const
-export type PublishedEventType = (typeof PUBLISHED_EVENT_TYPES)[number]
+/** The published types, for trip pages and strays alike, are shared with the MCP server (shared/src/strays.ts). */
+export { PUBLISHED_EVENT_TYPES, type PublishedEventType } from '@wos/shared'
 
 const isoDateTime = z.iso.datetime({ offset: true })
 
@@ -83,19 +63,31 @@ export const publishedMediaSchema = z.discriminatedUnion('kind', [
 ])
 export type PublishedMedia = z.infer<typeof publishedMediaSchema>
 
-export const publishedEventSchema = z.strictObject({
-  id: z.string().min(1),
-  type: z.enum(PUBLISHED_EVENT_TYPES),
-  t: isoDateTime,
-  text: z.string().nullable(),
-  coords: lonLatSchema.nullable(),
-  asset: publishedAssetSchema.nullable(),
-  replyTo: z.string().nullable(),
-  /** written only when the event has a playable file */
-  media: publishedMediaSchema.optional(),
-  /** the transcript of a voice note or video, written only when there is one */
-  transcript: z.string().min(1).optional(),
-})
+export const publishedEventSchema = z
+  .strictObject({
+    id: z.string().min(1),
+    type: z.enum(PUBLISHED_EVENT_TYPES),
+    t: isoDateTime,
+    text: z.string().nullable(),
+    coords: lonLatSchema.nullable(),
+    /**
+     * Written when `coords` is the route's fix nearest the event's time, as
+     * the event has no place of its own. Left out for a place of its own.
+     */
+    coordsFrom: z.literal('route').optional(),
+    asset: publishedAssetSchema.nullable(),
+    replyTo: z.string().nullable(),
+    /** written only when the event has a playable file */
+    media: publishedMediaSchema.optional(),
+    /** the transcript of a voice note or video, written only when there is one */
+    transcript: z.string().min(1).optional(),
+  })
+  // On an event without coordinates the mark would tell a reader that a
+  // privacy zone dropped a point of the route near the event's time.
+  .refine((event) => event.coords !== null || event.coordsFrom === undefined, {
+    path: ['coordsFrom'],
+    message: 'coordsFrom needs coords',
+  })
 export type PublishedEvent = z.infer<typeof publishedEventSchema>
 
 export const publishedStaySchema = z.strictObject({
@@ -106,12 +98,21 @@ export const publishedStaySchema = z.strictObject({
 })
 export type PublishedStay = z.infer<typeof publishedStaySchema>
 
+/** The stays of a stored `data.json`, whatever version wrote the rest of it. */
+export const storedStaysSchema = z.object({ stays: z.array(publishedStaySchema) })
+
 export const dataJsonSchema = z.strictObject({
   trip: z.strictObject({
     id: z.string().min(1),
     name: z.string().min(1),
     startedAt: isoDateTime,
     endedAt: isoDateTime.nullable(),
+    /**
+     * UTC offset of the trip's local time in minutes, as its trip_start
+     * recorded it, null when unknown; for a client that shows times in the
+     * trip's local time. Optional, so a page published without it stays valid.
+     */
+    tzOffsetMin: z.number().int().min(-840).max(840).nullable().optional(),
     summary: z.string().nullable(),
     status: z.enum(['live', 'archived']),
     stats: publishedStatsSchema,
@@ -168,8 +169,8 @@ export type TripsIndex = z.infer<typeof tripsIndexSchema>
 /** A trip's atlas route budget — a silhouette, not the full ≤2,000-pt line. */
 export const ATLAS_ROUTE_POINTS = 100
 
-/** Stray text is an excerpt, never the full note. */
-export const ATLAS_STRAY_TEXT_MAX = 200
+/** Stray text is an excerpt, never the full note (`strayExcerpt` in shared/src/strays.ts). */
+export const ATLAS_STRAY_TEXT_MAX = STRAY_TEXT_MAX
 
 /** [west, south, east, north] over the already-scrubbed coordinates. */
 export const bboxSchema = z.tuple([
@@ -209,6 +210,12 @@ export const atlasStraySchema = z.strictObject({
    */
   asset: z.string().min(1).nullable(),
   thumb: z.string().min(1).nullable(),
+  /**
+   * The eventId of the stray that a `bot_reply` answers. Written only while
+   * the atlas lists that stray, so it names no event that is not published
+   * here. Optional for the reason given at `media`.
+   */
+  replyTo: z.string().min(1).optional(),
   /**
    * Written only when the stray has a playable file. Optional so that strays
    * stored before the key existed stay valid: parseAtlas drops any stray that

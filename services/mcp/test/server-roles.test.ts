@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
+import { hiddenTripsFor } from '../src/hiddenTrips.js'
 import { createWosMcpServer, type WosRole } from '../src/server.js'
+import { ledgerOf, noDeletes } from './ledger.js'
 
 /**
  * §7.1 by tier. `query_graph` answers the owner only: its scrub compares
@@ -11,6 +13,9 @@ import { createWosMcpServer, type WosRole } from '../src/server.js'
  * the pipeline un-re-encoded, so their embedded device + GPS metadata was
  * never stripped. friend and the anonymous public tier get image links only.
  */
+
+/** A ledger with no trips: the events these tests read belong to none. */
+const noTrips = ledgerOf([])
 
 const SEVEN_TOOLS = [
   'get_event',
@@ -33,7 +38,8 @@ async function connect(role: WosRole | undefined) {
       },
     },
     zones: { load: async () => [] },
-    hiddenTrips: { load: async () => new Set<string>() },
+    deletedEvents: noDeletes,
+    hiddenTrips: hiddenTripsFor(role, noTrips),
     presign: async (key) => `https://stub/${key}`,
     role,
   })
@@ -158,7 +164,8 @@ async function callGetEvent(
   const server = createWosMcpServer({
     graph: { read: async () => [row] },
     zones: { load: async () => [] },
-    hiddenTrips: { load: async () => new Set<string>() },
+    deletedEvents: noDeletes,
+    hiddenTrips: hiddenTripsFor(role, noTrips),
     presign: async (key) => {
       presigned.push(key)
       return `https://stub/${key}`

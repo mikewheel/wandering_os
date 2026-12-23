@@ -11,9 +11,9 @@ Each workflow runs when a change touches its paths or its own file, and can also
 | Workflow | Paths | Runs on | Checks |
 |---|---|---|---|
 | [app-ci.yml](../.github/workflows/app-ci.yml) | `app/**` | pull requests | Simulator build and unit tests on macOS |
-| [backend-ci.yml](../.github/workflows/backend-ci.yml) | `services/**`, `infra/**`, `tools/**`, `package.json`, `package-lock.json` | pull requests, `main` | Type check, all workspace tests with coverage thresholds, `cdk synth` |
+| [backend-ci.yml](../.github/workflows/backend-ci.yml) | `services/**`, `infra/**`, `tools/**`, `bootstrap/**`, `justfile`, `web/src/securityHeaders.ts`, `package.json`, `package-lock.json`, `tsconfig.base.json` | pull requests, `main` | Type check, all workspace tests with coverage thresholds, `cdk synth` |
 | [flink-ci.yml](../.github/workflows/flink-ci.yml) | `flink/**` | pull requests, `main` | Gradle tests and the JAR build on Java 17 |
-| [web-ci.yml](../.github/workflows/web-ci.yml) | `web/**`, `package.json`, `package-lock.json` | pull requests, `main` | Unit tests, build, Playwright |
+| [web-ci.yml](../.github/workflows/web-ci.yml) | `web/**`, `services/api/src/multipart.ts`, `package.json`, `package-lock.json`, `tsconfig.base.json` | pull requests, `main` | Unit tests, build, Playwright; the voice note and video tests also on macOS |
 
 A new push to a pull request cancels the run in progress. Runs on `main` always finish.
 
@@ -41,7 +41,7 @@ CDK does not remember context values between runs. A deploy without `confluentBo
 
 ### web-deploy.yml
 
-Builds the viewer, syncs `web/dist` to the site bucket and invalidates CloudFront. The sync deletes files that are no longer in the build, except `trips/*` and `atlas/*`, which the publishers write, and the MapLibre worker files of earlier builds, which pages left open across a deploy still load ([web/README.md](../web/README.md#deploy)).
+Builds the viewer, syncs `web/dist` to the site bucket and invalidates CloudFront. The sync deletes files that are no longer in the build, except `trips/*` and `atlas/*`, which the publishers write, and the scripts and styles of earlier builds in `assets/*`, which pages left open across a deploy still load. Browsers check `index.html` for changes on each load ([web/README.md](../web/README.md#deploy)).
 
 ### flink-deploy.yml
 
@@ -120,13 +120,36 @@ Revert the commit, merge the revert and dispatch the same deploy workflow.
 | Viewer | The site matches the reverted build |
 | Flink JAR | Run `just live-down` first. The old code runs from the next `just live-up`. |
 
+GitHub can also run an earlier deploy again, which goes back within minutes while the revert waits for CI. It deploys the same commit as the first time, with that commit's workflow file, up to 30 days after the first run:
+
+```bash
+gh run list --workflow web-deploy.yml --status success --limit 5 \
+  --json databaseId,headSha,startedAt --jq '.[] | "\(.databaseId) \(.headSha[0:8]) \(.startedAt)"'
+gh run rerun <run id>
+```
+
+Merge the revert as well, or the next deploy of `main` brings the change back.
+
+When a revert covers both the viewer and the backend, dispatch `web-deploy.yml` first and `backend-deploy.yml` after it. The newer viewer calls routes and sends edits that the older backend refuses. An event that the older archiver cannot read fails its whole batch of up to 100 events, and those events are then missing from S3.
+
+A revert that narrows the event schema in `services/shared/src/schema.ts` breaks the readers of the archive once the archive holds an event that only the newer schema accepts. `just replay` and the publisher's archive fallbacks parse every `events/…/event.json` and fail on the first event the older schema refuses. From that point on, fix forward instead of reverting. A dry run of the older replay shows whether that point has passed. It reads every archived event and sends nothing:
+
+```bash
+git worktree add ../wandering_os-previous <commit to go back to>
+cd ../wandering_os-previous && npm ci
+npx tsx tools/src/replay.ts --dry-run   # needs WOS_ARCHIVE_BUCKET, GETTING_STARTED §18.1
+```
+
 CloudFormation undoes a stack update by itself when the update fails partway.
 
-A revert that removes a whole stack, such as WosObservabilityStack, needs one more step. `cdk deploy --all` leaves a stack that has left the app in place, and while its imports remain, the stacks it reads from cannot drop their exports, so their deploy fails and rolls back. Delete the stack before dispatching the deploy:
+Going back needs one more step when the older version lacks something that the deployed dashboard reads: a function, a table, an alarm, or the whole WosObservabilityStack. This holds for a revert and for an older deploy that runs again. CloudFormation refuses to drop an export while WosObservabilityStack imports it, and that stack deploys last. The run then stops partway, with the older code in the stacks before the failure and the newer code in the others. Delete the dashboard's stack before dispatching the deploy:
 
 ```bash
 aws cloudformation delete-stack --stack-name WosObservabilityStack
+aws cloudformation wait stack-delete-complete --stack-name WosObservabilityStack
 ```
+
+The stack holds the dashboard and a saved query, and the next deploy of a version that has it creates it again.
 
 ### Reverting a Flink version upgrade
 

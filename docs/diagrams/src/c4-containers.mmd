@@ -68,7 +68,7 @@ flowchart LR
     f_tevents -->|"wos-archiver"| f_arch
     f_tevents --> f_gw
     f_tevents -.-> f_flink
-    f_gw -->|"each record, once stored"| f_tgraphed
+    f_gw -->|"each record once stored, trip_delete first, edits and deletes also when the write fails"| f_tgraphed
     f_tderived --> f_gw
     f_tgraphed --> f_live
     f_arch -->|"event.json"| f_archive

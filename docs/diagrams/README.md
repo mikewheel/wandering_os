@@ -23,9 +23,9 @@ Each detailed diagram has a Mermaid copy and, where the table links one, a Lucid
 | WosFlinkStack | The Managed Flink app, its JAR path, its runtime properties | [SVG](stack-flink.svg) | [Bus API Graph Flink](https://lucid.app/lucidchart/69e080f4-2a6e-4cf2-bd0f-838216f4ec28/edit), page 4 |
 | WosMcpStack | The MCP Lambda and the origin-verify lock behind CloudFront | [SVG](stack-mcp.svg) | [MCP Bot Web DNS](https://lucid.app/lucidchart/3fda6a1c-035a-40d4-8ff1-23e0f6067513/edit), page 1 |
 | WosBotStack | The responder, its sign-in to Anthropic, its secrets, and the reply path | [SVG](stack-bot.svg) | [MCP Bot Web DNS](https://lucid.app/lucidchart/3fda6a1c-035a-40d4-8ff1-23e0f6067513/edit), page 2 |
-| WosWebStack | CloudFront behaviors, the blog bucket, WAF, both publishers | [SVG](stack-web.svg) | [MCP Bot Web DNS](https://lucid.app/lucidchart/3fda6a1c-035a-40d4-8ff1-23e0f6067513/edit), page 3 |
+| WosWebStack | CloudFront behaviors and their security headers, the blog bucket, WAF, both publishers | [SVG](stack-web.svg) | [MCP Bot Web DNS](https://lucid.app/lucidchart/3fda6a1c-035a-40d4-8ff1-23e0f6067513/edit), page 3 |
 | WosDnsStack | The hosted zone, the certificate, the two-phase domain rollout | [SVG](stack-dns.svg) | [MCP Bot Web DNS](https://lucid.app/lucidchart/3fda6a1c-035a-40d4-8ff1-23e0f6067513/edit), page 4 |
-| WosObservabilityStack | The dashboard, the saved trace query, and what they read from each stack | [SVG](stack-observability.svg) | none |
+| WosObservabilityStack | The dashboard, the saved trace query, and what they read from each stack | [SVG](stack-observability.svg) | [Core and CI](https://lucid.app/lucidchart/cb335955-49f0-48f7-9fc0-c55ce5c1f303/edit), page 3 |
 | Data story: capture | From a tap on the phone to an event on the bus | [SVG](story-capture.svg) | [Data Story](https://lucid.app/lucidchart/68c93fac-9628-477a-939c-082979bd8fc0/edit), page 1 |
 | Data story: fan-out | One event reaching the archive, the graph, Flink, and the live page | [SVG](story-fanout.svg) | [Data Story](https://lucid.app/lucidchart/68c93fac-9628-477a-939c-082979bd8fc0/edit), page 2 |
 | Data story: graph and published shapes | The graph model and the files friends' browsers read | [SVG](story-graph-shapes.svg) | [Data Story](https://lucid.app/lucidchart/68c93fac-9628-477a-939c-082979bd8fc0/edit), page 3 |
@@ -43,12 +43,14 @@ Each detailed diagram has a Mermaid copy and, where the table links one, a Lucid
 Edit the `.mmd` source in [src/](src/), then run:
 
 ```bash
-npx -y -p @mermaid-js/mermaid-cli@11.16.0 -p @mermaid-js/layout-elk@0.2.2 mmdc \
-  -i docs/diagrams/src/<name>.mmd -o docs/diagrams/<name>.svg --iconPacks @iconify-json/logos
+just diagrams <name>    # docs/diagrams/src/<name>.mmd to docs/diagrams/<name>.svg
+just diagrams           # every diagram
 ```
 
-- The logos come from the [Iconify "logos" set](https://icon-sets.iconify.design/logos/), loaded by `--iconPacks`. GitHub's own Mermaid rendering can't load it, so the docs embed the rendered SVGs.
-- Keep the two versions together. Other combinations draw a question mark in place of each logo, or move the layout.
+- Render on a Mac, where renders are reproducible: an unchanged source renders to the same bytes, so after a render `git status` lists only the SVGs whose sources changed. Commit each source with its SVG.
+- Mermaid sizes text with the machine's fonts, and the diagrams ask for Trebuchet MS, which macOS ships. A render on Linux lays the diagrams out differently because of its fonts, so commit only SVGs rendered on a Mac.
+- [`just diagrams`](../../tools/README.md#diagrams) pins every package that shapes the output and the icon set, seeds the frames Mermaid draws behind icons, and renames the random ids Iconify gives each icon.
+- The logos come from the [Iconify "logos" set](https://icon-sets.iconify.design/logos/). GitHub's own Mermaid rendering can't load it, so the docs embed the rendered SVGs.
 - The comment at the top of each `.mmd` file names its Lucid page. Change both copies together.
 - The [regenerate-diagrams](../../.claude/skills/regenerate-diagrams/SKILL.md) skill covers the same steps.
 

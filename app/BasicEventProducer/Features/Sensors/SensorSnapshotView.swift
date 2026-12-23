@@ -6,6 +6,7 @@ struct SensorSnapshotView: View {
     @Environment(EventStore.self) private var store
     @Environment(EventProducer.self) private var producer
     @Environment(\.dismiss) private var dismiss
+    @OpenedTrip private var openedTrip
 
     @State private var service = SensorSnapshotService()
     @State private var isCapturing = false
@@ -51,7 +52,8 @@ struct SensorSnapshotView: View {
     }
 
     private func send() {
-        let event = store.create(type: .sensorSnapshot, metadata: snapshot)
+        let event = store.create(type: .sensorSnapshot, metadata: snapshot,
+                                 trip: .capture(openedDuring: openedTrip))
         producer.submit(event)
         dismiss()
     }

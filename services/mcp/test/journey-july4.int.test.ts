@@ -32,7 +32,9 @@ import { createGraphTripSource } from '../../publisher/src/source.js'
 import { dataJsonSchema, liveJsonSchema } from '../../publisher/src/schema.js'
 import { publishTrip } from '../../publisher/src/core.js'
 import { memoryWebWriter } from '../../publisher/test/helpers.js'
+import { hiddenTripsFor } from '../src/hiddenTrips.js'
 import { createWosMcpServer } from '../src/server.js'
+import { ledgerOf, noDeletes } from './ledger.js'
 
 /**
  * July 4th end-to-end journey (the route, verbatim from the field plan):
@@ -588,11 +590,13 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('July 4th journey e2e',
     const dinerEnvelope = bus.find((e) => e.eventId === E.dinerPhoto.eventId)!
     expect(await writeEnvelope(dinerEnvelope, ports)).toBe('duplicate')
 
-    // ---- Stage 3: the friend-facing MCP server, zones enforced
+    // ---- Stage 3: the friend-facing MCP server, zones enforced. The ledger
+    // shows the trip, which has ended, to friends.
     server = createWosMcpServer({
       graph: harness.graph,
       zones: { load: async () => ZONES },
-      hiddenTrips: { load: async () => new Set<string>() },
+      deletedEvents: noDeletes,
+      hiddenTrips: hiddenTripsFor(undefined, ledgerOf([[TRIP, null]])),
       presign: async (s3Key) => `https://assets.test/${s3Key}?X-Amz-Expires=900`,
     })
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
@@ -604,19 +608,7 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('July 4th journey e2e',
   afterAll(async () => {
     await client?.close()
     await server?.close()
-    if (harness) {
-      await harness.graph.transaction(async (run) => {
-        await run(
-          `MATCH (t:Trip {tripId:$tripId}) OPTIONAL MATCH (t)-[:INCLUDES]->(e:Event)
-           DETACH DELETE t, e`,
-          { tripId: TRIP },
-        )
-        await run(`MATCH (d:Day) WHERE d.key STARTS WITH $prefix DETACH DELETE d`, {
-          prefix: `${TRIP}#`,
-        })
-      })
-      await harness.stop()
-    }
+    await harness?.stop()
   })
 
   const call = async (name: string, args: Record<string, unknown> = {}): Promise<unknown> => {
@@ -781,6 +773,7 @@ describe.skipIf(!dockerUp && !process.env.WOS_GRAPH_URI)('July 4th journey e2e',
     const owner = createWosMcpServer({
       graph: harness.graph,
       zones: { load: async () => ZONES },
+      deletedEvents: noDeletes,
       hiddenTrips: { load: async () => new Set<string>() },
       presign: async (s3Key) => `https://assets.test/${s3Key}?X-Amz-Expires=900`,
       role: 'owner',

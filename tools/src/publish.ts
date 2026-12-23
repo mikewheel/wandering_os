@@ -11,12 +11,14 @@
  * `--atlas` (PRD §9.7) force-rebuilds the FULL homepage atlas — every
  * visible trip plus every untripped stray — for the one-time backfill of
  * data published before the atlas existed (per-trip publishes and the
- * live-publisher keep it current afterwards).
+ * live-publisher keep it current afterwards). A trip whose trip_start has not
+ * arrived is left out until it has been published.
  *
  * Env: WOS_WEB_BUCKET, WOS_ASSETS_BUCKET, WOS_ZONES_TABLE (required);
  * WOS_GRAPH_URI/USER/PASSWORD or WOS_NEPTUNE_ENDPOINT (graph source);
- * WOS_ARCHIVE_BUCKET (fallback source); WOS_LEDGER_TABLE (hidden, held and
- * deleted trips, edits and deletes; optional); WOS_WEB_URL (pretty URL printing).
+ * WOS_ARCHIVE_BUCKET (fallback source); WOS_LEDGER_TABLE (hidden, held,
+ * deleted and not yet started trips, edits and deletes; optional);
+ * WOS_WEB_URL (pretty URL printing).
  */
 import { S3Client } from '@aws-sdk/client-s3'
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb'
@@ -29,9 +31,11 @@ import {
   type GraphClient,
 } from '@wos/shared'
 import {
+  GRAPH_WAIT_MS,
   createArchiveStraySource,
   createArchiveTripLister,
   createArchiveTripSource,
+  createDdbTripStartedLoader,
   createDdbVisibilityLoader,
   createDdbZoneLoader,
   createFallbackStraySource,
@@ -147,7 +151,9 @@ export async function publish(argv: string[]): Promise<void> {
   let strays: StraySource | undefined
   let trips: TripLister | undefined
   if (graphConfigured) {
-    graph = createGraphClient(graphConfigFromEnv(env))
+    // With no archive to read instead, the graph gets the driver's full wait.
+    const limits = env.WOS_ARCHIVE_BUCKET ? { giveUpAfterMs: GRAPH_WAIT_MS } : {}
+    graph = createGraphClient(graphConfigFromEnv(env), limits)
     source = createGraphTripSource(graph)
     strays = createGraphStraySource(graph)
     trips = createGraphTripLister(graph)
@@ -178,6 +184,9 @@ export async function publish(argv: string[]): Promise<void> {
   const withheldReason = env.WOS_LEDGER_TABLE
     ? createDdbVisibilityLoader(ddb, env.WOS_LEDGER_TABLE)
     : undefined
+  const tripStarted = env.WOS_LEDGER_TABLE
+    ? createDdbTripStartedLoader(ddb, env.WOS_LEDGER_TABLE)
+    : undefined
   const loadRevisions = env.WOS_LEDGER_TABLE
     ? createDdbRevisionStore(ddb, env.WOS_LEDGER_TABLE).list
     : undefined
@@ -194,6 +203,7 @@ export async function publish(argv: string[]): Promise<void> {
         assets: createS3AssetStore({ s3, assetsBucket, webBucket, skipExisting: true, log }),
         writer,
         withheldReason,
+        tripStarted,
         ...(loadRevisions ? { loadRevisions } : {}),
         log,
       })
@@ -234,8 +244,11 @@ export async function publish(argv: string[]): Promise<void> {
 
 const invokedDirectly = process.argv[1]?.endsWith('publish.ts')
 if (invokedDirectly) {
-  publish(process.argv.slice(2)).catch((err) => {
-    console.error(err instanceof Error ? err.message : err)
-    process.exitCode = 1
-  })
+  publish(process.argv.slice(2))
+    .catch((err) => {
+      console.error(err instanceof Error ? err.message : err)
+      process.exitCode = 1
+    })
+    // The driver leaves the connection of a graph that never answered open, which keeps the process alive.
+    .finally(() => setTimeout(() => process.exit(), 1_000).unref())
 }

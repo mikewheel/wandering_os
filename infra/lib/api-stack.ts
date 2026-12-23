@@ -62,6 +62,12 @@ const ACCESS_LOG_FORMAT = {
   integrationError: '$context.integrationErrorMessage',
 }
 
+/**
+ * Memory for every function here but ProduceFn. With their libraries loaded
+ * most use 114 to 120 MB, close to Lambda's default of 128 MB.
+ */
+const API_MEMORY_MB = 256
+
 /** WosApiStack (PRD §5.1): HTTP API + produce/uploads/consume/zones/health λs. */
 export class ApiStack extends Stack {
   readonly httpApi: apigwv2.HttpApi
@@ -126,6 +132,7 @@ export class ApiStack extends Stack {
       handler: 'handler',
       runtime: lambda.Runtime.NODEJS_22_X,
       timeout: Duration.seconds(10),
+      memorySize: API_MEMORY_MB,
       bundling,
       logGroup: lambdaLogGroup(this, 'UploadsLogs'),
       environment: {
@@ -146,14 +153,17 @@ export class ApiStack extends Stack {
       handler: 'handler',
       runtime: lambda.Runtime.NODEJS_22_X,
       timeout: Duration.seconds(10),
+      memorySize: API_MEMORY_MB,
       bundling,
       logGroup: lambdaLogGroup(this, 'ConsumeLogs'),
       environment: {
         WOS_INBOX_TABLE: props.core.inboxTable.tableName,
+        WOS_LEDGER_TABLE: props.core.ledgerTable.tableName,
         WOS_TOKENS_PARAM: props.core.tokensParam.parameterName,
       },
     })
     props.core.inboxTable.grantReadData(consumeFn)
+    props.core.ledgerTable.grantReadData(consumeFn) // what was deleted since a reply
     props.core.tokensParam.grantRead(consumeFn)
 
     const zonesFn = new NodejsFunction(this, 'ZonesFn', {
@@ -161,6 +171,7 @@ export class ApiStack extends Stack {
       handler: 'handler',
       runtime: lambda.Runtime.NODEJS_22_X,
       timeout: Duration.seconds(10),
+      memorySize: API_MEMORY_MB,
       bundling,
       logGroup: lambdaLogGroup(this, 'ZonesLogs'),
       environment: {
@@ -172,13 +183,16 @@ export class ApiStack extends Stack {
     props.core.tokensParam.grantRead(zonesFn)
 
     // Owner-only trips surface (PUBLISH_TRIGGER_PLAN + UNPUBLISH_PLAN):
-    // publish trigger (async invoke of the final-pass publisher) + takedown
-    // (hidden overlay, trips/<id>/* sweep, one wildcard invalidation).
+    // trip list and single-trip read (ledger STATE rows), publish trigger
+    // (async invoke of the final-pass publisher) + takedown (hidden overlay,
+    // trips/<id>/* sweep, one wildcard invalidation), and the read of one
+    // event's current text for the website's editor.
     const tripsFn = new NodejsFunction(this, 'TripsFn', {
       entry: join(servicesDir, 'api', 'src', 'trips.ts'),
       handler: 'handler',
       runtime: lambda.Runtime.NODEJS_22_X,
       timeout: Duration.seconds(29), // API GW sync limit; the sweep lists+deletes pages
+      memorySize: API_MEMORY_MB,
       bundling,
       logGroup: lambdaLogGroup(this, 'TripsLogs'),
       environment: {
@@ -187,9 +201,10 @@ export class ApiStack extends Stack {
         WOS_WEB_BUCKET: props.web.blogBucket.bucketName,
         WOS_DISTRIBUTION_ID: props.web.distribution.distributionId,
         WOS_PUBLISHER_FN: props.web.publisherFn.functionName,
+        WOS_ARCHIVE_BUCKET: props.core.archiveBucket.bucketName,
       },
     })
-    props.core.ledgerTable.grantReadWriteData(tripsFn) // STATE read + visibility/cooldown writes
+    props.core.ledgerTable.grantReadWriteData(tripsFn) // STATE reads and Scan + visibility/cooldown writes
     props.core.tokensParam.grantRead(tripsFn)
     // Least privilege on exactly the publisher ARN — no wildcard.
     props.web.publisherFn.grantInvoke(tripsFn)
@@ -225,12 +240,21 @@ export class ApiStack extends Stack {
         resources: [props.web.distribution.distributionArn],
       }),
     )
+    // GET /v1/events/{eventId} reads an archived envelope's text. The bucket
+    // is S3-managed encrypted, so no key grant goes with it.
+    tripsFn.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ['s3:GetObject'],
+        resources: [props.core.archiveBucket.arnForObjects('events/*')],
+      }),
+    )
 
     const healthFn = new NodejsFunction(this, 'HealthFn', {
       entry: join(servicesDir, 'api', 'src', 'health.ts'),
       handler: 'handler',
       runtime: lambda.Runtime.NODEJS_22_X,
       timeout: Duration.seconds(5),
+      memorySize: API_MEMORY_MB,
       bundling,
       logGroup: lambdaLogGroup(this, 'HealthLogs'),
       environment: {
@@ -249,6 +273,7 @@ export class ApiStack extends Stack {
       runtime: lambda.Runtime.NODEJS_22_X,
       timeout: Duration.seconds(60),
       retryAttempts: 0, // one error per failed check keeps the alarm threshold meaningful
+      memorySize: API_MEMORY_MB,
       bundling,
       logGroup: lambdaLogGroup(this, 'DependencyCheckLogs'),
       environment: {
@@ -296,6 +321,7 @@ export class ApiStack extends Stack {
       handler: 'handler',
       runtime: lambda.Runtime.NODEJS_22_X,
       timeout: Duration.seconds(10),
+      memorySize: API_MEMORY_MB,
       bundling,
       logGroup: lambdaLogGroup(this, 'LiveLogs'),
       environment: {
@@ -374,6 +400,8 @@ export class ApiStack extends Stack {
       methods: [apigwv2.HttpMethod.PUT, apigwv2.HttpMethod.GET],
       integration: new HttpLambdaIntegration('ZonesIntegration', zonesFn),
     })
+    // The publish route stays first: CDK creates the shared integration under
+    // the first route that uses it, and its logical id follows that route.
     const tripsIntegration = new HttpLambdaIntegration('TripsIntegration', tripsFn)
     this.httpApi.addRoutes({
       path: '/v1/trips/{tripId}/publish',
@@ -382,7 +410,17 @@ export class ApiStack extends Stack {
     })
     this.httpApi.addRoutes({
       path: '/v1/trips/{tripId}',
-      methods: [apigwv2.HttpMethod.DELETE],
+      methods: [apigwv2.HttpMethod.GET, apigwv2.HttpMethod.DELETE],
+      integration: tripsIntegration,
+    })
+    this.httpApi.addRoutes({
+      path: '/v1/trips',
+      methods: [apigwv2.HttpMethod.GET],
+      integration: tripsIntegration,
+    })
+    this.httpApi.addRoutes({
+      path: '/v1/events/{eventId}',
+      methods: [apigwv2.HttpMethod.GET],
       integration: tripsIntegration,
     })
     this.httpApi.addRoutes({

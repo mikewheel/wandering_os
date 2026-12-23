@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import type { Envelope, RunFn } from '@wos/shared'
+import { botReplyIdFor, type Envelope, type RunFn } from '@wos/shared'
 import type { ReplyRequest } from '../src/provider.js'
 import {
   SYSTEM_PROMPT,
@@ -47,6 +47,7 @@ const makePorts = (overrides: Partial<ResponderPorts> = {}) => {
     provider,
     fetchImage: vi.fn(async () => ({ mediaType: 'image/jpeg' as const, base64: 'aW1n' })),
     reserveDailySlot: vi.fn(async () => true),
+    isDeleted: vi.fn(async () => false),
     claimCapNotice: vi.fn(async () => false),
     listInboxAskedGaps: vi.fn(async () => []),
     loadZones: vi.fn(async () => []),
@@ -129,6 +130,23 @@ describe('guards (PRD §8.2)', () => {
     expect(ports.emitReply).not.toHaveBeenCalled()
   })
 
+  it('skips a question that was deleted before its turn, by itself or with its trip, and spends no slot', async () => {
+    const { ports, provider } = makePorts({ isDeleted: vi.fn(async () => true) })
+    expect(await respond(asking({}), ports)).toBe('skipped_deleted')
+    expect(ports.isDeleted).toHaveBeenCalledWith('trip-1', asking({}).eventId)
+    expect(ports.reserveDailySlot).not.toHaveBeenCalled()
+    expect(ports.claimCapNotice).not.toHaveBeenCalled()
+    expect(provider.reply).not.toHaveBeenCalled()
+    expect(ports.emitReply).not.toHaveBeenCalled()
+  })
+
+  it('asks the ledger about triggers only', async () => {
+    const { ports } = makePorts()
+    await respond(asking({ text: 'just a note' }), ports)
+    await respond(asking({ type: 'bot_reply' }), ports)
+    expect(ports.isDeleted).not.toHaveBeenCalled()
+  })
+
   it('stops at the daily cap — slot refused → no provider call, no reply', async () => {
     const { ports, provider } = makePorts({ reserveDailySlot: vi.fn(async () => false) })
     const outcome = await respond(asking({}), ports)
@@ -200,6 +218,8 @@ describe('normal replies (PRD §8.1)', () => {
     await respond(asking({}), first.ports)
     await respond(asking({}), second.ports)
     expect(first.emitted[0]!.eventId).toBe(second.emitted[0]!.eventId)
+    // the graph-writer finds the reply by this id when the question is deleted
+    expect(first.emitted[0]!.eventId).toBe(botReplyIdFor(asking({}).eventId))
   })
 
   it('skips the image for non-image attachments and untripped asks still get replies', async () => {

@@ -3,6 +3,7 @@ import {
   createLogger,
   createMemoryRevisionStore,
   type Envelope,
+  type GraphClient,
   type KafkaRecord,
 } from '@wos/shared'
 import { createGraphWriterHandler } from '../src/handler.js'
@@ -76,6 +77,15 @@ const makePorts = (): { ports: WriterPorts; runs: string[] } => {
       produceBotJob: async () => {},
     },
   }
+}
+
+/** A graph that refuses every call, as AuraDB does while it is paused. */
+const unreachable = (calls: string[] = []): GraphClient => {
+  const refuse = (call: string) => async () => {
+    calls.push(call)
+    throw new Error('ServiceUnavailable: no routing servers available')
+  }
+  return { read: refuse('read'), transaction: refuse('transaction'), close: async () => {} }
 }
 
 describe('graph-writer handler (derived-topic contract, PRD §11.1)', () => {
@@ -245,6 +255,232 @@ describe('graph-writer forwards stored records to wos.graphed.v1', () => {
     await handler(event)
     expect(runs.length).toBe(writes)
     expect(batches.map((b) => b.records.length)).toEqual([1, 1])
+  })
+})
+
+describe('a trip_delete goes to the live-publisher before the graph is touched', () => {
+  const TRIP = 'test-takedown'
+  const tripDelete: Envelope = {
+    ...note(1),
+    eventId: '0197d2a6-0000-4000-8000-000000000301',
+    type: 'trip_delete',
+    tripId: TRIP,
+    createdAt: '2026-06-04T09:00:00.000Z',
+    text: null,
+  }
+
+  it('forwards it, its tombstone stored, before any record of the batch is written, then removes the trip', async () => {
+    const { ports, runs } = makePorts()
+    const forwards: { values: string[]; writes: number; deletedAt?: string }[] = []
+    const forward = async (records: KafkaRecord[]) => {
+      const state = await ports.ledger.getTripState(TRIP)
+      forwards.push({ values: records.map((r) => r.value), writes: runs.length, deletedAt: state?.deletedAt })
+    }
+    const values = [JSON.stringify(note(1)), JSON.stringify(tripDelete), JSON.stringify(note(2))]
+    await createGraphWriterHandler({ ports, forward })(kafkaEvent(values, 'wos.events.v1'))
+    expect(forwards).toEqual([
+      { values: [values[1]], writes: 0, deletedAt: tripDelete.createdAt },
+      // the rest once written, without the trip_delete a second time
+      { values: [values[0], values[2]], writes: runs.length, deletedAt: tripDelete.createdAt },
+    ])
+    expect(runs.some((cypher) => cypher.includes('MATCH (t:Trip {tripId:$tripId}) DETACH DELETE t'))).toBe(true)
+  })
+
+  it('duplicate delivery: every retry of a batch the graph refuses forwards it again', async () => {
+    const calls: string[] = []
+    const ledger = createMemoryWriterLedger()
+    const ports: WriterPorts = {
+      graph: unreachable(calls),
+      ledger,
+      revisions: createMemoryRevisionStore(),
+      produceBotJob: async () => {},
+    }
+    const forwarded: string[][] = []
+    const handler = createGraphWriterHandler({
+      ports,
+      forward: async (records) => {
+        forwarded.push(records.map((r) => r.value))
+      },
+    })
+    // the record before it fails first
+    const batch = kafkaEvent([JSON.stringify(note(1)), JSON.stringify(tripDelete)], 'wos.events.v1')
+    for (let delivery = 0; delivery < 3; delivery += 1) {
+      await expect(handler(batch)).rejects.toThrow('ServiceUnavailable')
+    }
+    expect(forwarded.filter((values) => values.length > 0)).toEqual(
+      Array(3).fill([JSON.stringify(tripDelete)]),
+    )
+    expect(calls.length).toBeGreaterThan(0)
+    expect(ledger.trips.get(TRIP)?.deletedAt).toBe(tripDelete.createdAt)
+    expect(ledger.graphed.has(tripDelete.eventId)).toBe(false)
+  })
+
+  it('duplicate delivery of a trip_delete already graphed forwards it and leaves a restored trip restored', async () => {
+    const ledger = createMemoryWriterLedger()
+    const { ports, runs } = makePorts()
+    const { batches, forward } = recordForwards(runs)
+    const handler = createGraphWriterHandler({ ports: { ...ports, ledger }, forward })
+    const batch = kafkaEvent([JSON.stringify(tripDelete)], 'wos.events.v1')
+    await handler(batch)
+    expect(ledger.graphed.has(tripDelete.eventId)).toBe(true)
+    // the owner restores the trip by hand (docs/UNPUBLISH_PLAN.md), then Kafka delivers the old record again
+    ledger.trips.set(TRIP, { tripId: TRIP })
+    await handler(batch)
+    expect(ledger.trips.get(TRIP)?.deletedAt).toBeUndefined()
+    expect(batches.map((b) => b.records.map((r) => r.value))).toEqual([
+      [JSON.stringify(tripDelete)],
+      [],
+      [JSON.stringify(tripDelete)],
+      [],
+    ])
+  })
+
+  it('forwards nothing while the tombstone cannot be stored, so the retry starts over', async () => {
+    const { ports, runs } = makePorts()
+    const { batches, forward } = recordForwards(runs)
+    const throttled: WriterPorts = {
+      ...ports,
+      ledger: {
+        ...ports.ledger,
+        recordTripDeleted: async () => {
+          throw new Error('throttled')
+        },
+      },
+    }
+    await expect(
+      createGraphWriterHandler({ ports: throttled, forward })(
+        kafkaEvent([JSON.stringify(tripDelete)], 'wos.events.v1'),
+      ),
+    ).rejects.toThrow('throttled')
+    expect(batches).toEqual([])
+    expect(runs).toEqual([])
+  })
+
+  it('passes over a record it cannot read, which the write then throws on', async () => {
+    const { ports, runs } = makePorts()
+    const { batches, forward } = recordForwards(runs)
+    await expect(
+      createGraphWriterHandler({ ports, forward })(
+        kafkaEvent(['not json', '{"schema":9}', JSON.stringify(tripDelete)], 'wos.events.v1'),
+      ),
+    ).rejects.toThrow()
+    expect(batches.map((b) => b.records.map((r) => r.value))).toEqual([[JSON.stringify(tripDelete)], []])
+  })
+
+  it('logs trip_delete forwarded with the record fields', async () => {
+    const { ports } = makePorts()
+    const lines: Record<string, unknown>[] = []
+    const log = createLogger('graph-writer', (line) => lines.push(JSON.parse(line) as Record<string, unknown>))
+    await createGraphWriterHandler({ ports, forward: async () => {}, log })(
+      kafkaEvent([JSON.stringify(tripDelete)], 'wos.events.v1'),
+    )
+    expect(lines.map((line) => line.msg)).toEqual(['batch', 'trip_delete forwarded', 'processed'])
+    expect(lines[1]).toMatchObject({
+      eventId: tripDelete.eventId,
+      type: 'trip_delete',
+      tripId: TRIP,
+      topic: 'wos.events.v1',
+      offset: 0,
+    })
+  })
+})
+
+describe('the edits and deletes of a batch that cannot be written go to the live-publisher all the same', () => {
+  const revision = (n: number, over: Partial<Envelope>): Envelope => ({
+    ...note(n),
+    eventId: `0197d2a6-0000-4000-8000-00000000040${n}`,
+    text: null,
+    ...over,
+  })
+  const edit = revision(1, { type: 'event_edit', text: 'fixed', meta: { targetEventId: note(1).eventId } })
+  const move = revision(2, { type: 'event_edit', meta: { targetEventId: note(1).eventId, place: null } })
+  const deletion = revision(3, { type: 'event_delete', meta: { targetEventId: note(2).eventId } })
+  const json = (envelopes: Envelope[]) => envelopes.map((env) => JSON.stringify(env))
+  const lines: Record<string, unknown>[] = []
+  const log = createLogger('graph-writer', (line) => lines.push(JSON.parse(line) as Record<string, unknown>))
+  /** The handler over `graph`, and what each delivery forwarded. */
+  const over = (graph: GraphClient, prepare?: () => Promise<void>) => {
+    const { ports } = makePorts()
+    const forwarded: string[][] = []
+    const forward = async (records: KafkaRecord[]) => {
+      forwarded.push(records.map((record) => record.value))
+    }
+    lines.length = 0
+    const handler = createGraphWriterHandler({ ports: { ...ports, graph }, forward, prepare, log })
+    return { handler, forwarded, ports }
+  }
+
+  it('duplicate delivery: every retry of a batch the graph refuses forwards the same ones, in batch order', async () => {
+    const { handler, forwarded, ports } = over(unreachable())
+    const batch = kafkaEvent(json([note(1), edit, note(2), move, deletion]), 'wos.events.v1')
+    for (let delivery = 0; delivery < 3; delivery += 1) {
+      await expect(handler(batch)).rejects.toThrow('ServiceUnavailable')
+    }
+    expect(forwarded).toEqual(Array(3).fill(json([edit, move, deletion])))
+    for (const env of [edit, move, deletion]) expect(await ports.ledger.hasGraphed(env.eventId)).toBe(false)
+  })
+
+  it('forwards them after the records stored before the failure, the one that failed included', async () => {
+    const down = unreachable()
+    const { ports: up } = makePorts()
+    let calls = 0
+    const { handler, forwarded } = over({
+      ...up.graph,
+      // the graph stops answering after the first note
+      transaction: (work) => ((calls += 1) === 1 ? up.graph : down).transaction(work),
+      read: (cypher, params) => (calls === 0 ? up.graph : down).read(cypher, params),
+    })
+    await expect(
+      handler(kafkaEvent(json([note(1), deletion, note(2), edit]), 'wos.events.v1')),
+    ).rejects.toThrow('ServiceUnavailable')
+    expect(forwarded).toEqual([json([note(1), deletion, edit])])
+  })
+
+  it('forwards them again with the whole batch once it is written', async () => {
+    const down = unreachable()
+    const { ports: up } = makePorts()
+    let graph = down
+    const { handler, forwarded } = over({
+      transaction: (work) => graph.transaction(work),
+      read: (cypher, params) => graph.read(cypher, params),
+      close: async () => {},
+    })
+    const batch = [note(1), edit, deletion]
+    await expect(handler(kafkaEvent(json(batch), 'wos.events.v1'))).rejects.toThrow('ServiceUnavailable')
+    graph = up.graph
+    await handler(kafkaEvent(json(batch), 'wos.events.v1'))
+    expect(forwarded).toEqual([json([edit, deletion]), json(batch)])
+  })
+
+  it('forwards them when the batch fails before its first write, or on a record nobody can read', async () => {
+    const { ports } = makePorts()
+    const unprepared = over(ports.graph, async () => {
+      throw new Error('no connection')
+    })
+    await expect(unprepared.handler(kafkaEvent(json([note(1), edit]), 'wos.events.v1'))).rejects.toThrow('no connection')
+    expect(unprepared.forwarded).toEqual([json([edit])])
+
+    const poisoned = over(ports.graph)
+    const values = ['not json', '{"schema":9}', ...json([deletion, note(1)])]
+    await expect(poisoned.handler(kafkaEvent(values, 'wos.events.v1'))).rejects.toThrow()
+    expect(poisoned.forwarded).toEqual([json([deletion])])
+  })
+
+  it('names each one it forwarded ahead of the graph in the log, and none that it wrote', async () => {
+    const failing = over(unreachable())
+    await expect(failing.handler(kafkaEvent(json([note(1), deletion]), 'wos.events.v1'))).rejects.toThrow()
+    expect(lines.map((line) => line.msg)).toEqual(['batch', 'record failed', 'revision forwarded'])
+    expect(lines[2]).toMatchObject({
+      level: 'info',
+      eventId: deletion.eventId,
+      type: 'event_delete',
+      topic: 'wos.events.v1',
+      offset: 1,
+    })
+
+    const { ports } = makePorts()
+    await over(ports.graph).handler(kafkaEvent(json([note(1), deletion]), 'wos.events.v1'))
+    expect(lines.map((line) => line.msg)).not.toContain('revision forwarded')
   })
 })
 

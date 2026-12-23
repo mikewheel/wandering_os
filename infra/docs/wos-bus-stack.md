@@ -11,7 +11,7 @@ The cluster is a Confluent Cloud Basic cluster in AWS `us-east-1`. CloudFormatio
 | `wos.events.v1` | 6 | `/v1/produce`, `just replay` | archiver, graph-writer, Flink |
 | `wos.derived.v1` | 3 | Flink | graph-writer |
 | `wos.bot.jobs.v1` | 3 | graph-writer | responder |
-| `wos.graphed.v1` | 6 | graph-writer: each record of the two topics above, once stored | live-publisher |
+| `wos.graphed.v1` | 6 | graph-writer: each record of `wos.events.v1` and `wos.derived.v1`, once stored; a `trip_delete` before its batch is written, and an edit or delete also when that write fails | live-publisher |
 
 ## Resources
 

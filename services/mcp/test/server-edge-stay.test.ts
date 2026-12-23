@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import type { PrivacyZone } from '@wos/shared'
+import { hiddenTripsFor } from '../src/hiddenTrips.js'
 import { createWosMcpServer, type WosRole } from '../src/server.js'
+import { ledgerOf, noDeletes } from './ledger.js'
 
 /**
  * A night inside a privacy zone is recorded at the last fix outside it. The two
@@ -12,6 +14,7 @@ const ZONE: PrivacyZone = {
   id: 'z', name: 'hotel', kind: 'lodging', center: { lat: 40.7, lon: -74 }, radiusM: 400,
 }
 const AT_DOOR = { lat: 40.7 + 430 / 111_195, lon: -74 }
+const TRIP = 'T'
 
 async function call(
   rows: Record<string, unknown>[],
@@ -22,7 +25,9 @@ async function call(
   const server = createWosMcpServer({
     graph: { read: async () => rows },
     zones: { load: async () => [ZONE] },
-    hiddenTrips: { load: async () => new Set<string>() },
+    deletedEvents: noDeletes,
+    // the ledger shows the trip these tests ask about
+    hiddenTrips: hiddenTripsFor(role, ledgerOf([[TRIP, null]])),
     presign: async (key) => `https://stub/${key}`,
     role,
   })
@@ -40,7 +45,7 @@ async function call(
 
 describe('stays at the edge of a zone', () => {
   it('get_stays keeps the dwell without its coordinates', async () => {
-    const out = await call([{ eventId: 's', ...AT_DOOR, durationMin: 600 }], 'get_stays', { tripId: 'T' })
+    const out = await call([{ eventId: 's', ...AT_DOOR, durationMin: 600 }], 'get_stays', { tripId: TRIP })
     expect(out.stays).toEqual([{ eventId: 's', lat: null, lon: null, durationMin: 600 }])
   })
 

@@ -10,11 +10,11 @@ struct LibraryCaptureSection: View {
         Section {
             LabeledContent("Date", value: dateText)
             LabeledContent("Place", value: placeText)
-            LabeledContent("Trip", value: plan.trip?.name ?? "No trip")
+            LabeledContent("Trip", value: plan.tripText)
         } header: {
             Text("Will be saved as")
         } footer: {
-            Text("The date and place come from the photo or video. The trip is the one under way on that date.")
+            Text(plan.footerText)
         }
         .task(id: plan.place) {
             locality = nil
@@ -42,6 +42,30 @@ struct LibraryCaptureSection: View {
         case .missing: return "None in the file"
         case .switchedOff: return "Not included"
         case .privacyZone: return "Left out (privacy zone)"
+        }
+    }
+}
+
+extension LibraryCapturePlan {
+    var tripText: String {
+        guard let trip else { return "No trip" }
+        switch tripMark {
+        case .waiting: return "\(trip.name) (being deleted)"
+        case .confirmed: return "\(trip.name) (deleted)"
+        case nil: return trip.name
+        }
+    }
+
+    /// Where the values come from, and whether the item is sent.
+    var footerText: String {
+        let source = "The date and place come from the photo or video. The trip is the one under way on that date."
+        switch tripMark {
+        case .waiting:
+            return source + " It is being deleted, so the item stays on this phone and is sent only if the trip comes back."
+        case .confirmed:
+            return source + " It was deleted, so the item stays on this phone and is not sent."
+        case nil:
+            return source
         }
     }
 }

@@ -14,10 +14,11 @@ final class LibraryCapturePlanTests: XCTestCase {
 
     /// `unconfirmed` lists the zones the server may not have; nil means all of them.
     private func plan(_ origin: MediaOrigin, includeLocation: Bool = true,
-                      zones: [PrivacyZone] = [], unconfirmed: Set<String>? = nil) -> LibraryCapturePlan {
+                      zones: [PrivacyZone] = [], unconfirmed: Set<String>? = nil,
+                      openedDuring: UUID? = nil) -> LibraryCapturePlan {
         let filter = unconfirmed.map { ZoneFilter(zones: zones, unconfirmed: $0) } ?? ZoneFilter(zones: zones)
         return LibraryCapturePlan(origin: origin, includeLocation: includeLocation,
-                                  filter: filter, trips: trips,
+                                  filter: filter, trips: trips, openedDuring: openedDuring,
                                   now: now, timeZone: TimeZone(secondsFromGMT: -4 * 3600)!)
     }
 
@@ -53,6 +54,64 @@ final class LibraryCapturePlanTests: XCTestCase {
         XCTAssertEqual(trip(at: 60_000), active.id)
         XCTAssertEqual(trip(at: 1_500), past.id)
         XCTAssertNil(trip(at: 30_000))
+    }
+
+    /// An item from the dates of a trip deleted on another device joins that
+    /// trip, whose events stay on the phone. Without a trip it would go out
+    /// and show among the homepage's strays.
+    func testAnItemFromADeletedTripsDatesJoinsThatTrip() {
+        let deleted = trips.startTrip(named: "Kyoto", at: Date(timeIntervalSince1970: 1_000))
+        trips.endTrip(at: Date(timeIntervalSince1970: 2_000))
+        let kept = trips.startTrip(named: "Osaka", at: Date(timeIntervalSince1970: 3_000))
+        trips.endTrip(at: Date(timeIntervalSince1970: 4_000))
+        trips.markDeleted(deleted.id)
+        func planned(at seconds: TimeInterval) -> LibraryCapturePlan {
+            plan(MediaOrigin(takenAt: Date(timeIntervalSince1970: seconds), tzOffsetMin: 0))
+        }
+
+        XCTAssertEqual(planned(at: 1_500).trip?.id, deleted.id)
+        XCTAssertEqual(planned(at: 1_500).tripMark, .confirmed)
+        XCTAssertEqual(planned(at: 3_500).trip?.id, kept.id)
+        XCTAssertNil(planned(at: 3_500).tripMark)
+        XCTAssertNil(planned(at: 5_000).tripMark, "no trip")
+    }
+
+    /// An item saved while the trip's deletion waits goes out if the trip
+    /// comes back.
+    func testTheScreenSaysWhetherTheItemIsSent() {
+        trips.startTrip(named: "Kyoto", at: Date(timeIntervalSince1970: 1_000))
+        let id = trips.endTrip(at: Date(timeIntervalSince1970: 2_000))!.id
+        func screen() -> LibraryCapturePlan {
+            plan(MediaOrigin(takenAt: Date(timeIntervalSince1970: 1_500), tzOffsetMin: 0))
+        }
+        let source = "The date and place come from the photo or video. The trip is the one under way on that date."
+        XCTAssertEqual(screen().tripText, "Kyoto")
+        XCTAssertEqual(screen().footerText, source)
+
+        trips.waitingDeletions = [id]
+        XCTAssertEqual(screen().tripText, "Kyoto (being deleted)")
+        XCTAssertEqual(screen().footerText,
+                       source + " It is being deleted, so the item stays on this phone and is sent only if the trip comes back.")
+
+        trips.markDeleted(id)
+        XCTAssertEqual(screen().tripText, "Kyoto (deleted)")
+        XCTAssertEqual(screen().footerText, source + " It was deleted, so the item stays on this phone and is not sent.")
+
+        XCTAssertEqual(plan(MediaOrigin(takenAt: Date(timeIntervalSince1970: 5_000), tzOffsetMin: 0)).tripText, "No trip")
+    }
+
+    /// The current time stands in for its date, as for a camera capture, so it
+    /// also stays with a trip deleted while the screen was open.
+    func testAnItemWithoutADateStaysWithTheTripDeletedMeanwhile() {
+        let trip = trips.startTrip(named: "Kyoto", at: now.addingTimeInterval(-10))
+        trips.markDeleted(trip.id, at: now.addingTimeInterval(-5))
+
+        let late = plan(MediaOrigin(), openedDuring: trip.id)
+        XCTAssertEqual(late.trip?.id, trip.id)
+        XCTAssertEqual(late.tripMark, .confirmed)
+        XCTAssertNil(plan(MediaOrigin()).trip, "opened with no trip")
+        XCTAssertNil(plan(MediaOrigin(takenAt: now, tzOffsetMin: 0), openedDuring: trip.id).trip,
+                     "a date of its own decides")
     }
 
     func testPrivacyZonesAndTheSwitchWithholdThePlace() {

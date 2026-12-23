@@ -151,6 +151,16 @@ describe('atlas contract (atlas.v1, friend-facing, CLAUDE.md privacy invariant)'
     ).toBe(false)
   })
 
+  it('a bot reply may name the stray it answers, and one stored without the key stays valid', () => {
+    const reply = stray({ eventId: 'e-stray-2', type: 'bot_reply' })
+    expect(atlasStraySchema.parse(reply)).toEqual(reply)
+    const named = { ...reply, replyTo: 'e-stray-1' }
+    expect(atlasStraySchema.parse(named)).toEqual(named)
+    for (const replyTo of ['', null, 7]) {
+      expect(atlasStraySchema.safeParse({ ...reply, replyTo }).success).toBe(false)
+    }
+  })
+
   it('location-less strays are valid (coords null) and text is capped', () => {
     expect(atlasStraySchema.safeParse(stray({ coords: null })).success).toBe(true)
     expect(
@@ -263,16 +273,19 @@ describe('upsertAtlasTrip', () => {
     expect(atlas.strays).toEqual([stray()])
   })
 
-  it('keeps stored strays with and without a playable file', () => {
+  it('keeps stored strays with and without a playable file, and a reply with and without its question', () => {
     const voiceNote = stray({
       eventId: 'e-stray-2',
       type: 'audio',
       t: at(20),
       media: { kind: 'audio', src: 'assets/e-stray-2.m4a', durationSec: 10.7 },
     })
-    const stored = { schema: 'atlas.v1', generatedAt: GEN, trips: [], strays: [stray(), voiceNote] }
+    const older = stray({ eventId: 'e-stray-3', type: 'bot_reply', t: at(30) })
+    const reply = stray({ eventId: 'e-stray-4', type: 'bot_reply', t: at(40), replyTo: 'e-stray-1' })
+    const strays = [stray(), voiceNote, older, reply]
+    const stored = { schema: 'atlas.v1', generatedAt: GEN, trips: [], strays }
     const { atlas } = upsertAtlasTrip(stored, 'test-trip-1', tripEntry(), GEN_LATER)
-    expect(atlas.strays).toEqual([stray(), voiceNote])
+    expect(atlas.strays).toEqual(strays)
   })
 
   it('salvages valid entries from a corrupt or foreign object', () => {
@@ -320,14 +333,15 @@ const snapshot = (over: Partial<TripSnapshot> = {}): TripSnapshot => ({
   status: 'live',
   tzOffsetMin: -420,
   track: [
-    { lat: 37.7833, lon: -122.4021, t: Date.parse(at(5)) },
-    { lat: 37.785, lon: -122.4, t: Date.parse(at(60)) },
+    { id: 'f1', type: 'location', lat: 37.7833, lon: -122.4021, t: Date.parse(at(5)), seq: null },
+    { id: 'f2', type: 'location', lat: 37.785, lon: -122.4, t: Date.parse(at(60)), seq: null },
   ],
   trackMeters: 264,
   stays: [],
   events: [
-    { id: 'e1', type: 'note', t: at(10), text: 'hello', lat: null, lon: null, s3Key: null, replyTo: null },
+    { id: 'e1', type: 'note', t: at(10), seq: null, text: 'hello', lat: null, lon: null, s3Key: null, replyTo: null },
   ],
+  others: [],
   totalEvents: 3,
   ...over,
 })

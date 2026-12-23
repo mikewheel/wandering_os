@@ -1,6 +1,8 @@
 import { maplibregl, type MLMap } from '../lib/maplibre'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { MAP_STYLE_KEY, type ViewerConfig } from '../config'
+import { useOwnerDialogs } from '../hooks/useOwnerDialogs'
 import {
   anyLive,
   atlasAssetBase,
@@ -16,12 +18,26 @@ import {
 } from '../lib/atlas'
 import { OSM_RASTER_STYLE, basemapNameOf, flattenBuildings, styleOf } from '../lib/basemap'
 import { typeColor, typeLabel } from '../lib/colors'
+import { nothingHasFocus } from '../lib/focusTrap'
 import { formatDateRange, formatDayTime, formatDuration } from '../lib/format'
 import { assetUrl, mediaLabel, playableMedia, playerSource } from '../lib/media'
+import type { OwnerChange } from '../lib/ownerChanges'
+import { eventName } from '../lib/ownerRules'
+import { zoomWithRoomAbove, zoomWithRoomBelow } from '../lib/place'
 import { isMousePointer, prefersDirectTap } from '../lib/pointer'
+import {
+  applyStrayChanges,
+  recordStrayChange,
+  settleStrayChanges,
+  strayCatchUpStatus,
+  type StraySettlement,
+} from '../lib/strayChanges'
 import type { Media } from '../types'
 import { BasemapSwitcher } from './BasemapSwitcher'
 import { MediaPlayer } from './MediaPlayer'
+import { loadOwnerToken, OwnerGear, storeOwnerToken } from './OwnerMode'
+import { OwnerTripList } from './OwnerTripList'
+import { StrayDialogs, strayDialogKey, StrayOwnerActions, type StrayAction } from './StrayOwner'
 
 const POLL_MS = 30_000
 
@@ -29,10 +45,29 @@ const POLL_MS = 30_000
  * The homepage (PRD §9.7): one world map of everything published — every
  * visible trip's route silhouette plus the untripped stray captures. Privacy
  * is enforced upstream (whitelist, zone scrub, strict schema); this view only
- * ever sees what services/publisher let through.
+ * ever sees what services/publisher let through. With the owner token stored,
+ * the owner's hidden and held trips list under the map (OwnerTripList), from
+ * the API rather than the published files, and each stray gets Edit and
+ * Delete in its row and its popup (StrayOwnerActions). An accepted change
+ * shows at once, and stays on the page until an atlas the page reads shows
+ * it or, unshown, for `OVERLAY_TTL_MS`. A line under "Stray captures" then
+ * says how many changes the public homepage lacks, until an atlas shows
+ * them. The page reads the atlas again only while a trip is live.
  */
 
-type StrayOpener = (stray: AtlasStrayEntry) => void
+/** Opens a stray's popup. When it closes, the focus goes back to `opener`, the row or the marker that was pressed. */
+type StrayOpener = (stray: AtlasStrayEntry, opener: HTMLElement) => void
+
+/** The stray whose popup is open, and the popup's element for the owner buttons. */
+interface OpenPopup {
+  eventId: string
+  slot: HTMLElement
+}
+
+const strayDeletedStatus = (stray: AtlasStrayEntry): string =>
+  `Deleted: ${eventName(stray)}. The public homepage drops it within two minutes.`
+const straySavedStatus = (stray: AtlasStrayEntry): string =>
+  `Saved: ${eventName(stray)}. The public homepage shows it within two minutes.`
 
 const NO_TRIP = '__none__'
 
@@ -101,37 +136,117 @@ function strayPlayer(stray: AtlasStrayEntry, media: Media, assetBase: string): H
   player.controls = true
   player.preload = preload
   player.src = src
-  player.setAttribute('aria-label', mediaLabel(media.kind, stray.text, stray.t))
   return player
 }
 
-/** Popup body built with textContent only — stray text can never inject markup. */
+/**
+ * Popup body built with textContent only — stray text can never inject markup.
+ * The capture comes first, in an element that scrolls when the map has too
+ * little room for it, named for when it takes focus. An empty element follows,
+ * which owner mode fills with Edit and Delete.
+ */
 export function strayPopupContent(stray: AtlasStrayEntry, assetBase: string): HTMLElement {
   const root = document.createElement('div')
   root.className = 'atlas-popup-body'
   root.dataset.eventId = stray.eventId
+  const capture = document.createElement('div')
+  capture.className = 'atlas-popup-capture'
+  capture.setAttribute('role', 'group')
+  capture.setAttribute('aria-label', typeLabel(stray.type))
+  root.appendChild(capture)
   const media = playableMedia(stray.type, stray.media)
   if (media) {
-    root.appendChild(strayPlayer(stray, media, assetBase))
+    capture.appendChild(strayPlayer(stray, media, assetBase))
   } else if (stray.thumb) {
     const img = document.createElement('img')
     img.src = `${assetBase}${stray.thumb}`
-    img.alt = stray.text ?? typeLabel(stray.type)
     img.className = 'atlas-popup-thumb'
+    // for the least height that styles.css gives it
+    img.addEventListener('load', () => {
+      img.style.setProperty('--width', String(img.naturalWidth))
+      img.style.setProperty('--height', String(img.naturalHeight))
+    })
     img.addEventListener('error', () => img.remove())
-    root.appendChild(img)
-  }
-  if (stray.text) {
-    const text = document.createElement('p')
-    text.className = 'atlas-popup-text'
-    text.textContent = stray.text
-    root.appendChild(text)
+    capture.appendChild(img)
   }
   const meta = document.createElement('p')
   meta.className = 'atlas-popup-meta'
   meta.textContent = `${typeLabel(stray.type)} · ${formatDayTime(stray.t)}`
-  root.appendChild(meta)
+  capture.appendChild(meta)
+  const owner = document.createElement('div')
+  owner.className = 'atlas-popup-owner'
+  root.appendChild(owner)
+  refreshStrayPopup(root, stray)
   return root
+}
+
+/**
+ * Sets what the popup shows of the stray's text: the text above the time, the
+ * thumbnail's alt text and the player's label. An open popup takes an edit in
+ * place, which keeps its player playing and its owner buttons in focus.
+ */
+export function refreshStrayPopup(root: HTMLElement, stray: AtlasStrayEntry): void {
+  let text = root.querySelector<HTMLElement>('.atlas-popup-text')
+  if (stray.text) {
+    if (!text) {
+      text = document.createElement('p')
+      text.className = 'atlas-popup-text'
+      root.querySelector('.atlas-popup-meta')!.before(text)
+    }
+    text.textContent = stray.text
+  } else {
+    text?.remove()
+  }
+  root.querySelector('.atlas-popup-thumb')?.setAttribute('alt', stray.text ?? typeLabel(stray.type))
+  const media = playableMedia(stray.type, stray.media)
+  if (media) {
+    root.querySelector('.atlas-popup-media')?.setAttribute('aria-label', mediaLabel(media.kind, stray.text, stray.t))
+  }
+}
+
+const strayMarkerLabel = (stray: AtlasStrayEntry): string =>
+  `Stray ${typeLabel(stray.type).toLowerCase()}${stray.text ? `: ${stray.text.slice(0, 80)}` : ''}`
+
+/** A stray popup's distance above its stray, and the stray's least distance from the map's bottom, in px. */
+const POPUP_OFFSET = 14
+const POPUP_MARGIN = 10
+/** The part of the map's top that the popup leaves to the basemap menu, in px. */
+const POPUP_TOP = 44
+
+/**
+ * Stops the open popup's height at what the map has room for, and returns the
+ * height. A part of the popup that scrolls takes focus, so that keys can
+ * scroll it: Safari gives such a part no tab stop of its own.
+ */
+function sizePopup(map: MLMap, popup: maplibregl.Popup): number {
+  const el = popup.getElement()
+  const room = map.getContainer().clientHeight - POPUP_TOP - POPUP_OFFSET - POPUP_MARGIN
+  el.style.setProperty('--popup-room', `${room}px`)
+  const capture = el.querySelector<HTMLElement>('.atlas-popup-capture')!
+  if (capture.scrollHeight > capture.clientHeight) capture.tabIndex = 0
+  else capture.removeAttribute('tabindex')
+  return el.offsetHeight
+}
+
+/**
+ * Eases the map to `coords`, the popup's stray, putting it as far below the
+ * center as the popup above it needs. The map stops at the edge of the world,
+ * so one that shows most of the world also zooms in, until there is enough of
+ * it above and below the stray.
+ */
+function easeToPopup(map: MLMap, coords: [number, number], popupHeight: number): void {
+  const above = popupHeight + POPUP_OFFSET + POPUP_TOP
+  const offset = Math.max(0, above - map.getContainer().clientHeight / 2)
+  // MapLibre moves a center that is too near the edge of the world inward, and
+  // then puts it at the offset. Without this much of the world below it, a
+  // stray in the far south would end up below the map.
+  const below = offset + POPUP_MARGIN
+  map.easeTo({
+    center: coords,
+    zoom: Math.max(map.getZoom(), zoomWithRoomAbove(coords, above), zoomWithRoomBelow(coords, below)),
+    offset: [0, offset],
+    duration: 450,
+  })
 }
 
 interface AtlasMapProps {
@@ -143,13 +258,28 @@ interface AtlasMapProps {
   onTripSelect: (tripId: string | null) => void
   /** parent hands back an imperative opener so the panel can drive popups */
   openStrayRef: React.MutableRefObject<StrayOpener | null>
+  /** A stray's popup opened, or the popup closed. */
+  onPopup: (open: OpenPopup | null) => void
 }
 
-function AtlasMap({ atlas, source, styleUrl, activeTripId, onTripHover, onTripSelect, openStrayRef }: AtlasMapProps) {
+function AtlasMap({
+  atlas,
+  source,
+  styleUrl,
+  activeTripId,
+  onTripHover,
+  onTripSelect,
+  openStrayRef,
+  onPopup,
+}: AtlasMapProps) {
   const containerRef = useRef<HTMLDivElement>(null)
   const mapRef = useRef<MLMap | null>(null)
   const markersRef = useRef(new Map<string, maplibregl.Marker>())
   const popupRef = useRef<maplibregl.Popup | null>(null)
+  // The stray the open popup shows, the popup's content, and what fits it into the map.
+  const popupShownRef = useRef<{ stray: AtlasStrayEntry; root: HTMLElement; fit: () => void } | null>(null)
+  const onPopupRef = useRef(onPopup)
+  onPopupRef.current = onPopup
   const atlasRef = useRef(atlas)
   atlasRef.current = atlas
   const [failed, setFailed] = useState(false)
@@ -241,14 +371,81 @@ function AtlasMap({ atlas, source, styleUrl, activeTripId, onTripHover, onTripSe
       }
     })
 
-    openStrayRef.current = (stray) => {
+    openStrayRef.current = (stray, opener) => {
       if (!stray.coords) return
-      const popup =
-        popupRef.current ??
-        new maplibregl.Popup({ closeButton: true, offset: 14, maxWidth: '280px', className: 'atlas-popup' })
-      popupRef.current = popup
-      popup.setLngLat(stray.coords).setDOMContent(strayPopupContent(stray, assetBase)).addTo(map)
-      map.easeTo({ center: stray.coords, duration: 450 })
+      const coords = stray.coords
+      let popup = popupRef.current
+      if (!popup) {
+        popup = new maplibregl.Popup({
+          anchor: 'bottom',
+          closeButton: true,
+          offset: POPUP_OFFSET,
+          maxWidth: '280px',
+          className: 'atlas-popup',
+          // focus moves below, once the map is in view
+          focusAfterOpen: false,
+        })
+        popup.on('close', () => {
+          popupShownRef.current = null
+          onPopupRef.current(null)
+        })
+        popupRef.current = popup
+      }
+      const shown = popup
+      const root = strayPopupContent(stray, assetBase)
+      // addTo first closes a popup that is open, which reports it closed.
+      shown.setLngLat(coords).setDOMContent(root).addTo(map)
+      const owner = root.querySelector<HTMLElement>('.atlas-popup-owner')!
+
+      let height = 0
+      let movedByHand = false
+      const ease = () => {
+        movedByHand = false
+        easeToPopup(map, coords, height)
+      }
+      // The popup has a new size, as when its thumbnail loads or the owner's buttons arrive.
+      const fit = () => {
+        const before = height
+        height = sizePopup(map, shown)
+        if (height !== before) ease()
+      }
+      // The map has a new size, as when a phone is turned. It stays where the reader has moved it since.
+      const fitMap = () => {
+        height = sizePopup(map, shown)
+        if (!movedByHand) ease()
+      }
+      const noteMove = (e: { originalEvent?: unknown }) => {
+        if (e.originalEvent) movedByHand = true
+      }
+      popupShownRef.current = { stray, root, fit }
+      onPopupRef.current({ eventId: stray.eventId, slot: owner })
+      fit()
+      // On a phone the list that the stray was opened from lies below the map.
+      // Focus alone does not bring the popup into view there: Safari on an
+      // iPhone scrolls to no button that a script focuses.
+      map.getContainer().scrollIntoView({ block: 'nearest' })
+      shown.getElement().querySelector<HTMLElement>('.maplibregl-popup-close-button')!.focus({ preventScroll: true })
+      const sizes = new ResizeObserver(fit)
+      sizes.observe(root)
+      // A popup as high as the map allows keeps its size when a line appears
+      // under the owner's buttons or its picture arrives. Its capture may then
+      // have to scroll.
+      sizes.observe(owner)
+      const picture = root.querySelector('.atlas-popup-thumb')
+      picture?.addEventListener('load', fit)
+      map.on('resize', fitMap)
+      map.on('movestart', noteMove)
+      // A zoom with a mouse wheel can start its move without the reader's event.
+      map.on('wheel', noteMove)
+      shown.once('close', () => {
+        sizes.disconnect()
+        picture?.removeEventListener('load', fit)
+        map.off('resize', fitMap)
+        map.off('movestart', noteMove)
+        map.off('wheel', noteMove)
+        // The focus was in the popup, which has left the page.
+        if (document.activeElement === document.body && opener.isConnected) opener.focus({ preventScroll: true })
+      })
     }
 
     return () => {
@@ -269,19 +466,21 @@ function AtlasMap({ atlas, source, styleUrl, activeTripId, onTripHover, onTripSe
     if (!map) return
     const markers = markersRef.current
     for (const stray of atlas.strays) {
-      if (markers.has(stray.eventId) || !stray.coords) continue
+      const marker = markers.get(stray.eventId)
+      // an owner's edit changes the text
+      marker?.getElement().setAttribute('aria-label', strayMarkerLabel(stray))
+      if (marker || !stray.coords) continue
       const el = document.createElement('button')
       el.type = 'button'
       el.className = 'wos-marker atlas-stray-marker'
       el.dataset.type = stray.type
       el.style.setProperty('--marker-color', typeColor(stray.type))
-      el.setAttribute(
-        'aria-label',
-        `Stray ${typeLabel(stray.type).toLowerCase()}${stray.text ? `: ${stray.text.slice(0, 80)}` : ''}`,
-      )
+      el.setAttribute('aria-label', strayMarkerLabel(stray))
       el.addEventListener('click', (ev) => {
         ev.stopPropagation()
-        openStrayRef.current?.(stray)
+        // the stray as the page shows it now, after any edit
+        const current = atlasRef.current.strays.find((s) => s.eventId === stray.eventId)
+        if (current) openStrayRef.current?.(current, el)
       })
       markers.set(
         stray.eventId,
@@ -296,6 +495,20 @@ function AtlasMap({ atlas, source, styleUrl, activeTripId, onTripHover, onTripSe
       }
     }
   }, [atlas, openStrayRef])
+
+  // The open popup follows its stray: an edit changes its text, and a delete closes it.
+  useEffect(() => {
+    const shown = popupShownRef.current
+    if (!shown) return
+    const current = atlas.strays.find((s) => s.eventId === shown.stray.eventId)
+    if (!current) {
+      popupRef.current?.remove()
+    } else if (current.text !== shown.stray.text) {
+      refreshStrayPopup(shown.root, current)
+      shown.stray = current
+      shown.fit()
+    }
+  }, [atlas])
 
   // Poll refresh: push the latest routes into the live geojson source.
   useEffect(() => {
@@ -331,6 +544,31 @@ export function AtlasView({ config }: { config: ViewerConfig }) {
   const [hoverTripId, setHoverTripId] = useState<string | null>(null)
   const [selectedTripId, setSelectedTripId] = useState<string | null>(null)
   const openStrayRef = useRef<StrayOpener | null>(null)
+  const [ownerToken, setOwnerToken] = useState<string | null>(() => loadOwnerToken())
+  const dialogs = useOwnerDialogs<StrayAction>(strayDialogKey)
+  const onToken = (token: string | null) => {
+    storeOwnerToken(token)
+    setOwnerToken(token)
+    if (!token) dialogs.clear()
+  }
+  // The owner's accepted edits and deletes of strays that the atlas may not show yet.
+  const [strayChanges, setStrayChanges] = useState<StraySettlement>({ pending: [], expired: [] })
+  // The newest of them, ahead of the render that shows them.
+  const strayChangesRef = useRef(strayChanges)
+  const commitStrayChanges = (changes: StraySettlement) => {
+    strayChangesRef.current = changes
+    setStrayChanges(changes)
+  }
+  // What became of the owner's last change, where its row does not say it. It
+  // replaces the line about expired changes until one more expires.
+  const [strayOutcome, setStrayOutcome] = useState('')
+  // Set when the buttons that had the focus can have left with their stray. The heading takes the focus
+  // when no control has it. A page that the owner has scrolled on since they closed the dialog stays
+  // where it is.
+  const [headingFocus, setHeadingFocus] = useState<{ scroll: boolean } | null>(null)
+  const [popup, setPopup] = useState<OpenPopup | null>(null)
+  const strayHeadingRef = useRef<HTMLHeadingElement>(null)
+  const strayIds = useId()
 
   useEffect(() => {
     let cancelled = false
@@ -353,11 +591,20 @@ export function AtlasView({ config }: { config: ViewerConfig }) {
   // A failed poll returns null and we keep the last-good atlas on screen —
   // fixtures never replace real data mid-session.
   const live = loaded !== null && anyLive(loaded.atlas)
+  const polls = useRef({ started: 0, applied: 0 })
   useEffect(() => {
     if (!live) return
     const id = setInterval(async () => {
+      const seq = ++polls.current.started
       const result = await loadAtlasData(import.meta.env.BASE_URL, fetch, { poll: true })
-      if (result) setLoaded({ ...result, atlas: retireSilentTrips(result.atlas, Date.now()) })
+      // An older poll that answers late must not undo a newer one.
+      if (!result || seq < polls.current.applied) return
+      polls.current.applied = seq
+      setLoaded({ ...result, atlas: retireSilentTrips(result.atlas, Date.now()) })
+      const { pending, expired } = strayChangesRef.current
+      const unshown = settleStrayChanges(result.atlas.strays, [...expired, ...pending], Date.now())
+      commitStrayChanges(unshown)
+      if (unshown.expired.some((change) => !expired.includes(change))) setStrayOutcome('')
     }, POLL_MS)
     return () => clearInterval(id)
   }, [live])
@@ -367,18 +614,24 @@ export function AtlasView({ config }: { config: ViewerConfig }) {
     () => loaded?.atlas.trips.find((t) => t.id === activeTripId) ?? null,
     [loaded, activeTripId],
   )
-  const straysNewestFirst = useMemo(
-    () => (loaded ? [...loaded.atlas.strays].reverse() : []),
-    [loaded],
-  )
+  const shownAtlas = useMemo(() => {
+    if (!loaded) return null
+    const strays = applyStrayChanges(loaded.atlas.strays, strayChanges.pending)
+    return strays === loaded.atlas.strays ? loaded.atlas : { ...loaded.atlas, strays }
+  }, [loaded, strayChanges])
+  const straysNewestFirst = useMemo(() => (shownAtlas ? [...shownAtlas.strays].reverse() : []), [shownAtlas])
+
+  useEffect(() => {
+    if (headingFocus && nothingHasFocus()) strayHeadingRef.current?.focus({ preventScroll: !headingFocus.scroll })
+  }, [headingFocus])
 
   if (error) {
     return (
       <div className="load-state" role="alert">
         <p className="kicker">Wandering OS</p>
-        <p>No atlas here yet — nothing has been published.</p>
+        <p>Couldn't load the trips. Reload the page to try again.</p>
         <p className="load-hint">
-          Try <a href="?trip=fixtures/sf-archived">the archived fixture</a> or{' '}
+          If none is published yet, try <a href="?trip=fixtures/sf-archived">the archived fixture</a> or{' '}
           <a href="?trip=fixtures/sf-live">the live fixture</a>.
         </p>
       </div>
@@ -393,17 +646,47 @@ export function AtlasView({ config }: { config: ViewerConfig }) {
     )
   }
 
-  const { atlas, source } = loaded
+  const { source } = loaded
+  const atlas = shownAtlas ?? loaded.atlas
   const assetBase = atlasAssetBase(source, import.meta.env.BASE_URL)
   const colorOf = (tripId: string) =>
     tripStrokeColor(atlas.trips.findIndex((t) => t.id === tripId))
+  const owner = ownerToken && config.apiBase ? { token: ownerToken, apiBase: config.apiBase } : null
+  // The row says that an edit is saved. The line under the heading speaks for a delete, whose row
+  // leaves, and for an edit whose dialog was closed, as it said that the edit was being saved.
+  const onStrayAccepted = (stray: AtlasStrayEntry, change: OwnerChange, onScreen: boolean) => {
+    const hadFocus = !nothingHasFocus()
+    commitStrayChanges(recordStrayChange(strayChangesRef.current, change))
+    if (change.kind !== 'delete') {
+      setStrayOutcome(onScreen ? '' : straySavedStatus(stray))
+      // The button that opened the edit is gone when an atlas had left the stray out for a while.
+      if (onScreen) setHeadingFocus({ scroll: false })
+      return
+    }
+    setStrayOutcome(strayDeletedStatus(stray))
+    if (onScreen || hadFocus) setHeadingFocus({ scroll: onScreen })
+  }
+  const strayLines = [
+    ...dialogs.linesOf((action) => atlas.strays.some((s) => s.eventId === action.stray.eventId)),
+    strayOutcome || strayCatchUpStatus(strayChanges.expired),
+  ]
+  const editPending = (stray: AtlasStrayEntry) =>
+    strayChanges.pending.some((change) => change.kind === 'text' && change.eventId === stray.eventId)
+  const popupStray = popup && atlas.strays.find((s) => s.eventId === popup.eventId)
 
   return (
     <div className="viewer atlas">
       <header className="intro atlas-intro">
-        <p className="kicker">
-          Wandering OS{live && <span className="kicker-live"> · ● live now</span>}
-        </p>
+        <div className="intro-top">
+          <p className="kicker">
+            Wandering OS{live && <span className="kicker-live"> · ● live now</span>}
+          </p>
+          <OwnerGear
+            token={ownerToken}
+            onToken={onToken}
+            hint="Lists the hidden and held trips on this page, and unlocks Edit and Delete on the stray captures."
+          />
+        </div>
         <h1 className="trip-name">The Atlas</h1>
         <p className="trip-facts">
           {atlas.trips.length} trip{atlas.trips.length === 1 ? '' : 's'} ·{' '}
@@ -424,7 +707,22 @@ export function AtlasView({ config }: { config: ViewerConfig }) {
             onTripHover={setHoverTripId}
             onTripSelect={setSelectedTripId}
             openStrayRef={openStrayRef}
+            onPopup={setPopup}
           />
+          {owner &&
+            popup &&
+            popupStray &&
+            createPortal(
+              <StrayOwnerActions
+                key={popup.eventId}
+                stray={popupStray}
+                dialogs={dialogs}
+                apiBase={owner.apiBase}
+                token={owner.token}
+                editPending={editPending(popupStray)}
+              />,
+              popup.slot,
+            )}
           {activeTrip && (
             <a
               className="atlas-trip-card"
@@ -444,6 +742,9 @@ export function AtlasView({ config }: { config: ViewerConfig }) {
             </a>
           )}
         </section>
+        {ownerToken && config.apiBase ? (
+          <OwnerTripList key={ownerToken} apiBase={config.apiBase} token={ownerToken} poll={live} />
+        ) : null}
         <aside className="atlas-panel">
           <section className="atlas-panel-section" aria-label="Trips">
             <h2 className="atlas-panel-heading">Trips</h2>
@@ -482,8 +783,15 @@ export function AtlasView({ config }: { config: ViewerConfig }) {
             </ul>
           </section>
           <section className="atlas-panel-section" aria-label="Stray captures">
-            <h2 className="atlas-panel-heading">Stray captures</h2>
+            <h2 ref={strayHeadingRef} tabIndex={-1} className="atlas-panel-heading">
+              Stray captures
+            </h2>
             <p className="atlas-panel-hint">Moments logged between trips.</p>
+            {owner && (
+              <p className="atlas-stray-status" role="status">
+                {strayLines.filter(Boolean).join('\n')}
+              </p>
+            )}
             {straysNewestFirst.length === 0 && (
               <p className="atlas-panel-empty">Nothing yet — strays land here automatically.</p>
             )}
@@ -497,7 +805,7 @@ export function AtlasView({ config }: { config: ViewerConfig }) {
                       style={{ background: typeColor(stray.type) }}
                     />
                     <span className="atlas-row-main">
-                      <span className="atlas-row-name">
+                      <span className="atlas-row-name" id={`${strayIds}-${stray.eventId}`}>
                         {stray.text ?? typeLabel(stray.type)}
                       </span>
                       <span className="atlas-row-facts">
@@ -509,13 +817,13 @@ export function AtlasView({ config }: { config: ViewerConfig }) {
                   </>
                 )
                 return (
-                  <li key={stray.eventId}>
+                  <li key={stray.eventId} data-event-id={stray.eventId}>
                     {stray.coords ? (
                       <button
                         type="button"
                         className="atlas-stray-row"
                         data-type={stray.type}
-                        onClick={() => openStrayRef.current?.(stray)}
+                        onClick={(e) => openStrayRef.current?.(stray, e.currentTarget)}
                       >
                         {body}
                       </button>
@@ -533,6 +841,16 @@ export function AtlasView({ config }: { config: ViewerConfig }) {
                         className="media-player atlas-stray-media"
                       />
                     )}
+                    {owner && (
+                      <StrayOwnerActions
+                        stray={stray}
+                        dialogs={dialogs}
+                        apiBase={owner.apiBase}
+                        token={owner.token}
+                        editPending={editPending(stray)}
+                        describedBy={`${strayIds}-${stray.eventId}`}
+                      />
+                    )}
                   </li>
                 )
               })}
@@ -540,6 +858,16 @@ export function AtlasView({ config }: { config: ViewerConfig }) {
           </section>
         </aside>
       </main>
+      {owner && (
+        <StrayDialogs
+          dialogs={dialogs}
+          strays={atlas.strays}
+          apiBase={owner.apiBase}
+          token={owner.token}
+          onAccepted={onStrayAccepted}
+          onDone={(show) => setHeadingFocus({ scroll: show })}
+        />
+      )}
     </div>
   )
 }

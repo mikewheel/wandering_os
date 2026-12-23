@@ -9,7 +9,9 @@ import Observation
 /// motion activity resumes the profile; camped = emit nothing).
 ///
 /// App-scoped so a session survives navigation and backgrounding
-/// (`CLBackgroundActivitySession` + the `location` background mode).
+/// (`CLBackgroundActivitySession` + the `location` background mode). When the
+/// app stops during a trip, the next launch goes on with a new session
+/// (`restartAfterLaunch`).
 @MainActor
 @Observable
 final class LocationStreamEngine: NSObject, @preconcurrency CLLocationManagerDelegate {
@@ -19,7 +21,40 @@ final class LocationStreamEngine: NSObject, @preconcurrency CLLocationManagerDel
         case camped
     }
 
-    private(set) var phase: Phase = .idle
+    /// One live update from CoreLocation.
+    struct Update {
+        let fix: CLLocation?
+        /// Updates are held back because the phone is at rest.
+        let isStationary: Bool
+    }
+
+    /// The CoreLocation calls that need the owner's permission, replaced in
+    /// `LocationStreamEngineTests`.
+    struct Host {
+        var authorization: @MainActor (CLLocationManager) -> CLAuthorizationStatus
+        var requestAuthorization: @MainActor (CLLocationManager) -> Void
+        /// Keeps updates coming in the background until the returned closure runs.
+        var beginBackgroundSession: @MainActor () -> @MainActor () -> Void
+        var liveUpdates: @MainActor (CLLocationUpdate.LiveConfiguration) -> any AsyncSequence<Update, any Error>
+
+        static var coreLocation: Host {
+            Host(authorization: { $0.authorizationStatus },
+                 requestAuthorization: { $0.requestWhenInUseAuthorization() },
+                 beginBackgroundSession: {
+                     let session = CLBackgroundActivitySession()
+                     return { session.invalidate() }
+                 },
+                 liveUpdates: { configuration in
+                     CLLocationUpdate.liveUpdates(configuration)
+                         .map { Update(fix: $0.location, isStationary: $0.stationary) }
+                 })
+        }
+    }
+
+    /// Whether tracking is on is also stored, for `restartAfterLaunch`.
+    private(set) var phase: Phase = .idle {
+        didSet { defaults.set(isStreaming, forKey: Key.isOn) }
+    }
     private(set) var sessionFixCount = 0
     private(set) var bufferedCount = 0
     private(set) var lastFlushAt: Date?
@@ -60,10 +95,12 @@ final class LocationStreamEngine: NSObject, @preconcurrency CLLocationManagerDel
     @ObservationIgnored private let store: EventStore
     @ObservationIgnored private let producer: EventProducer
     @ObservationIgnored private let zones: PrivacyZoneStore
+    @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored private let host: Host
 
     @ObservationIgnored private var updatesTask: Task<Void, Never>?
     @ObservationIgnored private var flushTimerTask: Task<Void, Never>?
-    @ObservationIgnored private var backgroundSession: CLBackgroundActivitySession?
+    @ObservationIgnored private var endBackgroundSession: (@MainActor () -> Void)?
     @ObservationIgnored private var buffer: [Event] = []
     @ObservationIgnored private var oldestBufferedAt: Date?
     @ObservationIgnored private var lastEmitted: CLLocation?
@@ -78,11 +115,14 @@ final class LocationStreamEngine: NSObject, @preconcurrency CLLocationManagerDel
     /// the background-location flags the PRD asks for.
     @ObservationIgnored private let wakeManager = CLLocationManager()
 
-    init(settings: AppSettings, store: EventStore, producer: EventProducer, zones: PrivacyZoneStore) {
+    init(settings: AppSettings, store: EventStore, producer: EventProducer, zones: PrivacyZoneStore,
+         defaults: UserDefaults = .standard, host: Host = .coreLocation) {
         self.settings = settings
         self.store = store
         self.producer = producer
         self.zones = zones
+        self.defaults = defaults
+        self.host = host
         super.init()
         wakeManager.delegate = self
     }
@@ -91,8 +131,13 @@ final class LocationStreamEngine: NSObject, @preconcurrency CLLocationManagerDel
 
     func start() {
         guard phase == .idle else { return }
-        let status = wakeManager.authorizationStatus
-        if status == .notDetermined { wakeManager.requestWhenInUseAuthorization() }
+        // A position inside a zone the phone does not know would be queued.
+        guard zones.areKnown else {
+            lastError = LocationError.zonesUnreadable.errorDescription
+            return
+        }
+        let status = host.authorization(wakeManager)
+        if status == .notDetermined { host.requestAuthorization(wakeManager) }
         if status == .denied || status == .restricted {
             lastError = LocationError.denied.errorDescription
             return
@@ -106,12 +151,38 @@ final class LocationStreamEngine: NSObject, @preconcurrency CLLocationManagerDel
         lowSpeedSince = nil
         phase = .streaming
 
-        backgroundSession = CLBackgroundActivitySession()
+        endBackgroundSession = host.beginBackgroundSession()
         wakeManager.allowsBackgroundLocationUpdates = true
         wakeManager.showsBackgroundLocationIndicator = true
 
         startLiveUpdates()
         startFlushTimer()
+    }
+
+    /// Starts tracking again when it was on as the app stopped and a trip is
+    /// under way and not paused. Otherwise tracking stays off, at later
+    /// launches too, until it is switched on or a trip is resumed.
+    ///
+    /// The trip may have been deleted on the website meanwhile, so `tripState`
+    /// asks the server about it. The root view asks too, but a launch in the
+    /// background has none. The returned task ends with the answer.
+    ///
+    /// Called from `didFinishLaunching`: iOS shows no screen when it launches
+    /// the app in the background, and lets the app take up its background
+    /// session again only in the first seconds.
+    @discardableResult
+    func restartAfterLaunch(during trips: TripManager, asking tripState: TripStateService) -> Task<Void, Never>? {
+        // Before the first unlock after a restart of the phone nothing stored
+        // can be read, so this reads false, and nothing is written.
+        guard defaults.bool(forKey: Key.isOn) else { return nil }
+        if let trip = trips.activeTrip, trip.pausedAt == nil, !trips.isDeleted(trip.id) {
+            start()
+        }
+        guard isStreaming else {
+            defaults.set(false, forKey: Key.isOn)
+            return nil
+        }
+        return Task { await tripState.checkActiveTrip() }
     }
 
     /// Stops tracking. The returned task ends once the fixes still buffered
@@ -124,8 +195,8 @@ final class LocationStreamEngine: NSObject, @preconcurrency CLLocationManagerDel
         flushTimerTask?.cancel()
         flushTimerTask = nil
         stopCampMonitoring()
-        backgroundSession?.invalidate()
-        backgroundSession = nil
+        endBackgroundSession?()
+        endBackgroundSession = nil
         wakeManager.allowsBackgroundLocationUpdates = false
         phase = .idle
         isStationary = false
@@ -149,12 +220,12 @@ final class LocationStreamEngine: NSObject, @preconcurrency CLLocationManagerDel
         let configuration = settings.locationProfile.liveConfiguration
         updatesTask?.cancel()
         isStationary = false
-        updatesTask = Task { [weak self] in
+        updatesTask = Task { [weak self, host] in
             do {
-                for try await update in CLLocationUpdate.liveUpdates(configuration) {
+                for try await update in host.liveUpdates(configuration) {
                     guard let self, self.phase == .streaming, !Task.isCancelled else { break }
-                    self.isStationary = update.stationary
-                    guard let fix = update.location else { continue }
+                    self.isStationary = update.isStationary
+                    guard let fix = update.fix else { continue }
                     self.handle(fix)
                 }
             } catch {
@@ -165,6 +236,10 @@ final class LocationStreamEngine: NSObject, @preconcurrency CLLocationManagerDel
 
     private func handle(_ fix: CLLocation) {
         latestFix = fix
+        // A session can begin with the last position CoreLocation knew, from
+        // before the app was closed or the trip was paused. It tells neither
+        // where the phone is now nor how long it has been at rest.
+        if lastEmitted == nil, Date().timeIntervalSince(fix.timestamp) > CaptureLocationPolicy.maxFixAge { return }
         updateCampDwell(with: fix)
 
         // Client capture-drop (PRD §4.6): fixes inside any privacy zone are
@@ -187,7 +262,8 @@ final class LocationStreamEngine: NSObject, @preconcurrency CLLocationManagerDel
         // pending) but upload as one `events` batch, not one POST per fix.
         let event = store.create(type: .locationStream,
                                  metadata: LocationService.metadata(for: fix),
-                                 streamSessionId: currentSessionId)
+                                 streamSessionId: currentSessionId,
+                                 trip: .active)
         buffer.append(event)
         bufferedCount = buffer.count
         if oldestBufferedAt == nil { oldestBufferedAt = Date() }
@@ -303,5 +379,9 @@ final class LocationStreamEngine: NSObject, @preconcurrency CLLocationManagerDel
 
     func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
         // Significant-change wake errors are non-fatal; motion wake still runs.
+    }
+
+    private enum Key {
+        static let isOn = "locationStream.isOn"
     }
 }

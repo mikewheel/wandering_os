@@ -4,6 +4,7 @@
     "name": "SF · Aug 2026",
     "startedAt": "2026-08-14T03:15:00.000Z",
     "endedAt": "2026-08-14T03:52:29.461Z",
+    "tzOffsetMin": -420,
     "summary": "An evening walk down the Embarcadero from the Ferry Building to the foot of the Bay Bridge, timed for the bridge lights.",
     "status": "archived",
     "stats": {
@@ -358,6 +359,7 @@
         -122.393711,
         37.795539
       ],
+      "coordsFrom": "route",
       "asset": null,
       "replyTo": null
     },
@@ -370,6 +372,7 @@
         -122.393193,
         37.794538
       ],
+      "coordsFrom": "route",
       "asset": null,
       "replyTo": null
     },
@@ -382,6 +385,7 @@
         -122.390284,
         37.791971
       ],
+      "coordsFrom": "route",
       "asset": {
         "src": "assets/1fecabe5-6de8-83cf-a6e1-594779509133.jpg",
         "thumb": "assets/1fecabe5-6de8-83cf-a6e1-594779509133.thumb.jpg",
@@ -406,6 +410,7 @@
         -122.387607,
         37.787906
       ],
+      "coordsFrom": "route",
       "asset": null,
       "replyTo": null
     },
@@ -418,6 +423,7 @@
         -122.386975,
         37.78697
       ],
+      "coordsFrom": "route",
       "asset": null,
       "replyTo": null
     }
