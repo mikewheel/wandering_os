@@ -1,8 +1,9 @@
 import type { Ev, LineString } from '../types'
 
 /**
- * Places in the owner's edit dialog. A place is `[lon, lat]` in degrees, the
- * order data.json and MapLibre use; people type and paste latitude first.
+ * Places in the owner's edit dialog and on the maps. A place is `[lon, lat]` in
+ * degrees, the order data.json and MapLibre use; people type and paste
+ * latitude first.
  */
 export type LonLat = [number, number]
 
@@ -63,12 +64,30 @@ const mercator = ([lon, lat]: LonLat): [number, number] => [
   0.5 - Math.log(Math.tan(Math.PI / 4 + (lat * Math.PI) / 360)) / (2 * Math.PI),
 ]
 
-/** How far apart two places are on a map at `zoom`, in CSS pixels. MapLibre draws the world 512 px wide at zoom 0. */
+/** The width and height at which MapLibre draws the world at zoom 0, in CSS pixels. Each zoom level doubles them. */
+const WORLD_PX = 512
+
+/** How far apart two places are on a map at `zoom`, in CSS pixels. */
 export function pixelsApart(a: LonLat, b: LonLat, zoom: number): number {
   const [ax, ay] = mercator(a)
   const [bx, by] = mercator(b)
   const across = Math.abs(ax - bx)
-  return Math.hypot(Math.min(across, 1 - across), ay - by) * 512 * 2 ** zoom
+  return Math.hypot(Math.min(across, 1 - across), ay - by) * WORLD_PX * 2 ** zoom
+}
+
+/**
+ * The least zoom at which a map reaches `px` CSS pixels up from a place before
+ * the world ends. It is 0 for a place past 85° north, where the map has ended.
+ */
+export function zoomWithRoomAbove(place: LonLat, px: number): number {
+  const above = mercator(place)[1] * WORLD_PX
+  return above > 0 ? Math.log2(px / above) : 0
+}
+
+/** The same down from a place. It is 0 for one past 85° south. */
+export function zoomWithRoomBelow(place: LonLat, px: number): number {
+  const below = (1 - mercator(place)[1]) * WORLD_PX
+  return below > 0 ? Math.log2(px / below) : 0
 }
 
 /**

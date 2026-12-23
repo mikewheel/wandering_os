@@ -1,5 +1,6 @@
 import type { Locator, Page } from '@playwright/test'
 import { expect, test } from './harness'
+import { serveTiles } from './tiles'
 
 /**
  * MapLibre on both map pages, in the browser: the atlas at `/` and a trip page.
@@ -27,12 +28,6 @@ type MapProbe = {
   isSourceLoaded(id: string): boolean
   queryRenderedFeatures(options: { layers: string[] }): unknown[]
 }
-
-/** A 1×1 PNG, the answer to every OpenStreetMap tile request. */
-const TILE = Buffer.from(
-  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
-  'base64',
-)
 
 /** Contrast (WCAG 2) of a color with a translucent background laid over white, the lightest a tile gets. */
 function contrastOverWhite(color: string, background: string): number {
@@ -103,9 +98,7 @@ for (const { name, path, routeLayer, rest } of PAGES) {
 
   test(`${name}: the map credit is legible over light tiles on a phone`, async ({ page }) => {
     await page.setViewportSize({ width: 393, height: 740 })
-    await page.route('https://tile.openstreetmap.org/**', (route) =>
-      route.fulfill({ contentType: 'image/png', body: TILE }),
-    )
+    await serveTiles(page)
     await page.goto(`${path}${path.includes('?') ? '&' : '?'}style=osm`)
 
     const credit = page.locator('.maplibregl-ctrl-attrib.maplibregl-compact-show')
@@ -120,11 +113,7 @@ for (const { name, path, routeLayer, rest } of PAGES) {
   })
 
   test(`${name}: the OpenStreetMap fallback fetches its tiles`, async ({ page }) => {
-    const tiles: string[] = []
-    await page.route('https://tile.openstreetmap.org/**', (route) => {
-      tiles.push(route.request().url())
-      return route.fulfill({ contentType: 'image/png', body: TILE })
-    })
+    const tiles = await serveTiles(page)
     await page.goto(`${path}${path.includes('?') ? '&' : '?'}style=osm`)
 
     // MapLibre fetches raster tiles as it fetches vector ones, so the site's

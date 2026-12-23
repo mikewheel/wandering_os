@@ -8,7 +8,7 @@
  */
 import { act, fireEvent, renderHook } from '@testing-library/react'
 import { beforeEach, describe, expect, it } from 'vitest'
-import type { RefObject } from 'react'
+import { useLayoutEffect, type RefObject } from 'react'
 import type { MapPort } from '../lib/mapPort'
 import type { Ev } from '../types'
 import { indexOfHash, useBrushLink } from './useBrushLink'
@@ -76,6 +76,21 @@ describe('useBrushLink writers', () => {
     fireEvent.keyDown(window, { key: 'ArrowLeft' })
     expect(result.current.state.activeIndex).toBe(0) // clamped
     expect(window.location.hash).toBe('#e=ev-0')
+  })
+
+  it('keyboard nav hears a key pressed as soon as the page is drawn', () => {
+    // The browser draws the page after the layout effects and before the other
+    // effects, one of which builds the trip page's map.
+    const events = makeEvents(5)
+    const { result } = renderHook(() => {
+      const brush = useBrushLink(events, false, portRef(null))
+      useLayoutEffect(() => {
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
+      }, [])
+      return brush
+    })
+    expect(result.current.state.activeIndex).toBe(1)
+    expect(window.location.hash).toBe('#e=ev-1')
   })
 
   it('keyboard nav ignores typing surfaces (composer inputs, the scrubber)', () => {
