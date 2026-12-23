@@ -20,6 +20,7 @@ const MOVED_TRIP = 'test-wb6-golden-moved'
 const CAPTURED_TRIP = 'test-wb6-golden-captured'
 const REPLIES_TRIP = 'test-wb6-golden-replies'
 const PLACES_TRIP = 'test-wb6-golden-places'
+const ANCHORS_TRIP = 'test-wb6-golden-anchors'
 
 const fixes = [
   { lat: 37.7833, lon: -122.4021 },
@@ -375,5 +376,46 @@ describe.skipIf(!dockerUp && !external)('publisher golden vs a seeded graph (PRD
     ])
     const trip = await createGraphTripSource(h.graph).load(REPLIES_TRIP)
     expect(trip.events.find((event) => event.id === eid(107))).toMatchObject({ replyTo: eid(106) })
+  })
+
+  it('gives an event once, with the nearer of two anchors, and a reply once with two edges to its question', async () => {
+    const ports = h.makePorts()
+    const question = (n: number, tripId: string | null, sec: number) =>
+      makeEnvelope({ eventId: eid(n), type: 'note', tripId, text: '@bot where am I?', createdAt: at(sec) })
+    const answer = (n: number, tripId: string | null, sec: number, asked: number) =>
+      makeEnvelope({
+        eventId: eid(n), type: 'bot_reply', tripId, text: 'By the pier.', createdAt: at(sec),
+        meta: { replyTo: eid(asked) },
+      })
+    const seed = [
+      makeEnvelope({ eventId: eid(120), type: 'trip_start', tripId: ANCHORS_TRIP, text: 'Anchors', createdAt: at(0) }),
+      makeEnvelope({ eventId: eid(121), type: 'location_stream', tripId: ANCHORS_TRIP, createdAt: at(60), meta: fixes[0]! }),
+      question(122, ANCHORS_TRIP, 100),
+      answer(123, ANCHORS_TRIP, 130, 122),
+      makeEnvelope({ eventId: eid(124), type: 'location_stream', tripId: ANCHORS_TRIP, createdAt: at(300), meta: fixes[1]! }),
+      question(125, null, 30_000),
+      answer(126, null, 30_060, 125),
+    ]
+    for (const envelope of seed) expect(await writeEnvelope(envelope, ports)).toBe('graphed')
+    // What graph writes that overlapped can leave behind.
+    await h.graph.transaction(async (run) => {
+      await run(
+        `MATCH (e:Event {eventId:$note}) MATCH (g:Event {eventId:$fix}) CREATE (e)-[:AT {dtSec: 200.0}]->(g)`,
+        { note: eid(122), fix: eid(124) },
+      )
+      for (const [reply, asked] of [[123, 122], [126, 125]] as const) {
+        await run(
+          `MATCH (r:Event {eventId:$reply}) MATCH (q:Event {eventId:$question}) CREATE (r)-[:REPLIES_TO]->(q)`,
+          { reply: eid(reply), question: eid(asked) },
+        )
+      }
+    })
+
+    const { events } = await createGraphTripSource(h.graph).load(ANCHORS_TRIP)
+    expect(events.map((event) => event.id)).toEqual([eid(120), eid(122), eid(123)])
+    expect(events[1]).toMatchObject({ ...fixes[0]!, anchorId: eid(121) })
+    expect(events[2]).toMatchObject({ replyTo: eid(122) })
+    const strays = await createGraphStraySource(h.graph).loadStrays()
+    expect(strays.filter((row) => row.id === eid(126))).toMatchObject([{ replyTo: eid(125) }])
   })
 })

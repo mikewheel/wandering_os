@@ -101,12 +101,22 @@ const num = (v: unknown): number | null => (typeof v === 'number' ? v : null)
 const str = (v: unknown): string | null => (typeof v === 'string' ? v : null)
 
 /**
+ * Cypher: puts the id of the question that the event in `e` answers in
+ * `question`, null when no edge names one, and keeps the variables in `kept`.
+ * A graph that holds the question twice gives the reply an edge to each.
+ */
+const withQuestion = (kept: string): string =>
+  `OPTIONAL MATCH (e)-[:REPLIES_TO]->(q:Event)
+         WITH ${kept}, min(q.eventId) AS question`
+
+/**
  * Reads the projection the graph-writer maintains (PRD §6): route from the
  * trip's :Geo members, km from the writer-computed TRACK edge weights, content
  * events with coords from self or the AT anchor, and for a bot reply its
- * question, from REPLIES_TO or else the `replyTo` the reply node keeps. An
- * event with coordinates of its own keeps them and has no `anchorId`, also
- * when graph writes that overlapped left it an AT edge.
+ * question, from REPLIES_TO or else the `replyTo` the reply node keeps. Graph
+ * writes that overlapped can leave an event more edges than it should have. An
+ * event with coordinates of its own keeps them and has no `anchorId`, and one
+ * with two anchors takes the nearer in time.
  * Queries stay inside the openCypher common subset (aura + neptune).
  */
 export function createGraphTripSource(graph: GraphClient): TripSource {
@@ -142,14 +152,16 @@ export function createGraphTripSource(graph: GraphClient): TripSource {
       const eventRows = await graph.read(
         `MATCH (t:Trip {tripId:$tripId})-[:INCLUDES]->(e:Event)
          WHERE e.type IN $types
-         OPTIONAL MATCH (e)-[:AT]->(g:Geo)
-         OPTIONAL MATCH (e)-[:REPLIES_TO]->(q:Event)
-         WITH e, g, q ORDER BY e.t, e.seq
+         OPTIONAL MATCH (e)-[at:AT]->(g:Geo)
+         WITH e, g, at.dtSec AS anchorSec ORDER BY anchorSec, g.t, g.eventId
+         WITH e, head(collect(g)) AS g
+         ${withQuestion('e, g')}
+         WITH e, g, question ORDER BY e.t, e.seq
          RETURN e.eventId AS id, e.type AS type, e.createdAt AS createdAt,
                 e.text AS text, coalesce(e.lat, g.lat) AS lat,
                 coalesce(e.lon, g.lon) AS lon,
                 CASE WHEN e.lat IS NULL OR e.lon IS NULL THEN g.eventId END AS anchorId,
-                e.s3Key AS s3Key, coalesce(q.eventId, e.replyTo) AS replyTo,
+                e.s3Key AS s3Key, coalesce(question, e.replyTo) AS replyTo,
                 e.transcript AS transcript`,
         { tripId, types: [...PUBLISHED_EVENT_TYPES] },
       )
@@ -428,11 +440,11 @@ export function createGraphStraySource(graph: GraphClient): StraySource {
          WHERE e.type IN $types AND NOT e:Synthetic
          OPTIONAL MATCH (t:Trip)-[:INCLUDES]->(e)
          WITH e, t WHERE t IS NULL
-         OPTIONAL MATCH (e)-[:REPLIES_TO]->(q:Event)
-         WITH e, q ORDER BY e.t, e.seq
+         ${withQuestion('e')}
+         WITH e, question ORDER BY e.t, e.seq
          RETURN e.eventId AS id, e.type AS type, e.createdAt AS createdAt,
                 e.text AS text, e.lat AS lat, e.lon AS lon, e.s3Key AS s3Key,
-                coalesce(q.eventId, e.replyTo) AS replyTo`,
+                coalesce(question, e.replyTo) AS replyTo`,
         { types: [...PUBLISHED_EVENT_TYPES] },
       )
       return rows.map((row) => {

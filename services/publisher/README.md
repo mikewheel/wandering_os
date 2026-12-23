@@ -192,7 +192,7 @@ Set in [infra/lib/web-stack.ts](../../infra/lib/web-stack.ts). For the CLI, expo
 npm test --workspace services/publisher
 ```
 
-- [test/golden.int.test.ts](test/golden.int.test.ts) publishes a trip from a Neo4j container, compares the places marked `coordsFrom` with those of the archive source, and reads the question of each bot reply from the graph's trip and stray queries, with and without the `REPLIES_TO` edge. It needs Docker or `WOS_GRAPH_URI`.
+- [test/golden.int.test.ts](test/golden.int.test.ts) publishes a trip from a Neo4j container, compares the places marked `coordsFrom` with those of the archive source, and reads the question of each bot reply from the graph's trip and stray queries, with and without the `REPLIES_TO` edge. An event with two anchors and a reply with two edges to its question come back once. It needs Docker or `WOS_GRAPH_URI`.
 - [test/assets.exif.test.ts](test/assets.exif.test.ts) writes GPS and camera tags into a photo and checks that they are gone afterwards. It needs `exiftool` (`brew install exiftool`).
 - [test/media.exif.test.ts](test/media.exif.test.ts) does the same for voice notes and videos, including the timed location track of an iPhone clip, and for a video whose cover art carries a place and a camera: neither its poster nor its stored copy keeps them. It also needs `exiftool`. Its sample files and the scripts that made them are in [test/fixtures](test/fixtures/README.md).
 - [src/scrub.ts](src/scrub.ts) and [src/media.ts](src/media.ts) must keep 100% branch coverage.
