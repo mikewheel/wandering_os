@@ -12,7 +12,7 @@ Each file in [src/](src/) exports `handler`, plus a `create…Handler(deps)` fac
 |---|---|---|
 | `POST /v1/produce` | [produce.ts](src/produce.ts) | Reads and writes the assets bucket, writes the ledger table and `wos.events.v1` |
 | `POST /v1/uploads` | [uploads.ts](src/uploads.ts) | Signs a link that writes one object under `uploads/` in the assets bucket |
-| `GET /v1/consume` | [consume.ts](src/consume.ts) | Reads the inbox table, and what was deleted from the ledger table |
+| `GET /v1/consume` | [consume.ts](src/consume.ts) | Reads the inbox table, and the ledger table to leave out replies that were deleted |
 | `GET`, `PUT /v1/privacy-zones` | [zones.ts](src/zones.ts) | Reads and writes the zones table |
 | `GET`, `POST /v1/live` | [live.ts](src/live.ts) | Reads, starts and stops the Flink application |
 | `GET /v1/trips` | [trips.ts](src/trips.ts) | Scans the ledger table for every trip's row |
