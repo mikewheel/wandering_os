@@ -387,6 +387,67 @@ test.describe('time and place', () => {
   })
 })
 
+test.describe('fingers on the place map', () => {
+  // With isMobile, Chromium scrolls from touches as a phone does.
+  test.use({ viewport: { width: 402, height: 754 }, hasTouch: true, isMobile: true })
+
+  /** Moves the fingers up or down together. Playwright's own touchscreen only taps. */
+  async function swipe(page: Page, fingers: Array<{ x: number; y: number }>, dy: number) {
+    const devtools = await page.context().newCDPSession(page)
+    const steps = 12
+    const at = (step: number) => fingers.map(({ x, y }, id) => ({ id, x, y: y + (dy * step) / steps }))
+    await devtools.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: at(0) })
+    for (let step = 1; step <= steps; step += 1) {
+      await devtools.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: at(step) })
+    }
+    await devtools.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+    await devtools.detach()
+  }
+
+  /** Opens the photo's edit dialog, and gives the middle of its map once the dialog is still. */
+  async function openPicker(page: Page) {
+    await openCard(page, 2)
+    await page.getByRole('button', { name: 'Edit caption' }).click()
+    const dialog = page.getByRole('dialog', { name: 'Edit caption' })
+    const map = dialog.getByRole('region', { name: 'Map. Pan so the pin marks the place.' })
+    await map.click({ trial: true })
+    const box = (await map.boundingBox())!
+    return {
+      dialog,
+      latitude: dialog.getByRole('textbox', { name: 'Latitude' }),
+      middle: { x: box.x + box.width / 2, y: box.y + box.height / 2 },
+      scrolled: () => dialog.evaluate((node) => node.scrollTop),
+    }
+  }
+
+  test('owner mode: a swipe that starts on the place map scrolls the dialog and keeps the place', async ({ page }) => {
+    const sent = await mockProduce(page)
+    const { dialog, latitude, middle, scrolled } = await openPicker(page)
+    await swipe(page, [middle], -200)
+
+    await expect.poll(scrolled).toBeGreaterThan(100)
+    await expect(latitude).toHaveValue(PHOTO.coords![1].toFixed(6))
+    await dialog.getByRole('textbox', { name: 'Caption' }).fill('A corrected caption')
+    await dialog.getByRole('button', { name: 'Save' }).click()
+    await expect(dialog).toHaveCount(0)
+    expect(sent.map((s) => s.envelope)).toEqual([
+      expect.objectContaining({ text: 'A corrected caption', meta: { targetEventId: PHOTO.id } }),
+    ])
+  })
+
+  test('owner mode: two fingers move the place map, and a tap picks a point on it', async ({ page }) => {
+    const { latitude, middle, scrolled } = await openPicker(page)
+    const top = await scrolled()
+    await swipe(page, [{ ...middle, x: middle.x - 40 }, { ...middle, x: middle.x + 40 }], -60)
+    await expect(latitude).not.toHaveValue(PHOTO.coords![1].toFixed(6))
+    expect(await scrolled()).toBe(top)
+
+    const moved = await latitude.inputValue()
+    await page.touchscreen.tap(middle.x + 50, middle.y + 50)
+    await expect(latitude).not.toHaveValue(moved)
+  })
+})
+
 test.describe('on a phone', () => {
   test.use({ viewport: { width: 375, height: 667 } })
 

@@ -61,6 +61,11 @@ const fake = vi.hoisted(() => {
       this.center = { lng, lat }
       this.fire('moveend', { originalEvent: new MouseEvent('mouseup') })
     }
+    /** The owner zooms. The center stays, but for the last digits of the arithmetic. */
+    zoom() {
+      this.center = { lng: this.center.lng + 1e-12, lat: this.center.lat - 1e-12 }
+      this.fire('moveend', { originalEvent: new WheelEvent('wheel') })
+    }
     addSource(id: string, source: unknown) {
       this.sources.set(id, source)
     }
@@ -184,6 +189,23 @@ describe('PlacePicker', () => {
     expect(latitude().value).toBe('37.790000')
     expect(longitude().value).toBe('-122.410000')
     expect(onChange).toHaveBeenLastCalledWith([-122.41, 37.79])
+  })
+
+  it('leaves one finger and the plain wheel to the dialog, which scrolls', () => {
+    renderPicker()
+    expect(map().options.cooperativeGestures).toBe(true)
+  })
+
+  it('takes no place from a zoom, which keeps the center', () => {
+    const { onChange } = renderPicker({ initial: null })
+    act(() => map().zoom())
+    expect(onChange).not.toHaveBeenCalled()
+    expect(latitude().value).toBe('')
+    expect(pin()).toBeNull()
+
+    act(() => map().drag(-122.41, 37.79))
+    act(() => map().zoom())
+    expect(onChange.mock.calls).toEqual([[[-122.41, 37.79]]])
   })
 
   it('brings a longitude from a copy of the world back into range', () => {

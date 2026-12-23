@@ -103,9 +103,15 @@ function addPickerLayers(map: MLMap, route: LineString, current: LonLat | null, 
  * Two fields beneath show the place to six decimals and take typed or pasted
  * coordinates. Without WebGL the fields work alone.
  *
- * Zoom keeps the center, and the map does not rotate or tilt. MapLibre's
- * keyboard handler pans the focused map with the arrow keys and zooms with
- * `+` and `-`. `window.__wosPicker` holds the map for browser tests.
+ * One finger on the map scrolls the dialog, and two fingers pan it: on a
+ * phone the map fills the screen's width above Save, so a swipe to reach Save
+ * starts on it. The mouse wheel scrolls the dialog too, and zooms with Cmd or
+ * Ctrl. MapLibre shows a hint over the map when a gesture needs the other form.
+ *
+ * Zoom keeps the center and takes no place, and the map does not rotate or
+ * tilt. MapLibre's keyboard handler pans the focused map with the arrow keys
+ * and zooms with `+` and `-`. `window.__wosPicker` holds the map for browser
+ * tests.
  */
 export function PlacePicker({
   initial,
@@ -182,6 +188,8 @@ export function PlacePicker({
         zoom: center ? 15 : 1,
         attributionControl: { compact: true },
         locale: { 'Map.Title': MAP_LABEL },
+        // One finger and the plain wheel scroll the dialog; two fingers, or Cmd or Ctrl with the wheel, work the map.
+        cooperativeGestures: true,
         dragRotate: false,
         pitchWithRotate: false,
         touchPitch: false,
@@ -214,10 +222,17 @@ export function PlacePicker({
       }
     })
     // The owner's own moves carry the input event; the picker's jumps and eases do not.
-    map.on('moveend', (e: { originalEvent?: unknown }) => {
-      if (!e.originalEvent || disabledRef.current) return
+    // A zoom ends in a move that keeps the center, and takes no place.
+    const centerOf = (): LonLat => {
       const { lng, lat: centerLat } = map.getCenter()
-      pickRef.current([lng, centerLat])
+      return [round6(lng), round6(centerLat)]
+    }
+    let settled = centerOf()
+    map.on('moveend', (e: { originalEvent?: unknown }) => {
+      const now = centerOf()
+      const moved = now[0] !== settled[0] || now[1] !== settled[1]
+      settled = now
+      if (moved && e.originalEvent && !disabledRef.current) pickRef.current(now)
     })
     map.on('click', (e: { lngLat: { lng: number; lat: number } }) => {
       if (disabledRef.current) return
