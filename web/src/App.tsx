@@ -358,6 +358,8 @@ function Viewer({ initial, initialLive, config, initialStatus }: ViewerProps) {
     }
     const host = current ? kept : { ...kept, onClose: closeGone }
     if (action.kind === 'edit') {
+      // The question asked over the form says what becomes of an event that has left the page.
+      if (!current && dialogs.isShown(dialogKey({ kind: 'delete', event }))) return null
       return (
         <EditEventDialog
           key={key}
@@ -374,7 +376,7 @@ function Viewer({ initial, initialLive, config, initialStatus }: ViewerProps) {
         />
       )
     }
-    // Once the delete is sent, an edit dialog under the question has nothing to edit.
+    // An edit dialog under the question has nothing to edit once the delete is sent, or the event has left.
     const closeEditDialog = () => {
       const edit = dialogKey({ kind: 'edit', event })
       if (dialogs.isShown(key) && dialogs.isShown(edit)) dialogs.close(edit)
@@ -395,6 +397,10 @@ function Viewer({ initial, initialLive, config, initialStatus }: ViewerProps) {
         onLeave={() => {
           closeEditDialog()
           host.onLeave()
+        }}
+        onClose={() => {
+          if (!current) closeEditDialog()
+          host.onClose()
         }}
       />
     )

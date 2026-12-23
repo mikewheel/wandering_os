@@ -619,14 +619,15 @@ describe('Viewer: a dialog closed while its request runs', () => {
     expect(document.activeElement).toBe(screen.getByTestId('event-card'))
   })
 
-  describe("the edit dialog's Delete", () => {
-    const openFormAndAsk = () => {
-      press('Edit caption')
-      fireEvent.change(caption(), { target: { value: CAPTION } })
-      answerDialog('Delete photo…')
-      expect(dialogs()).toHaveLength(2)
-    }
+  /** Changes the caption in the edit dialog of the photo on the card, and asks from there to delete the photo. */
+  const openFormAndAsk = () => {
+    press('Edit caption')
+    fireEvent.change(caption(), { target: { value: CAPTION } })
+    answerDialog('Delete photo…')
+    expect(dialogs()).toHaveLength(2)
+  }
 
+  describe("the edit dialog's Delete", () => {
     it('asks over the form, and goes back to it on Cancel', async () => {
       await openTrip(`${OWNER_PAGE}#e=${PHOTO.id}`)
       openFormAndAsk()
@@ -776,6 +777,44 @@ describe('Viewer: a dialog closed while its request runs', () => {
 
   describe('on a live trip', () => {
     beforeEach(serveLiveTrip)
+    /** The next poll no longer has the newest card, a photo. */
+    const takeHeadAway = async () => {
+      site.published = { ...live, events: live.events.slice(0, -1) }
+      await advance(POLL_MS)
+      expect(counterText()).toBe(`Event ${live.events.length - 1} / ${live.events.length - 1}`)
+    }
+
+    it('keeps the question of a delete on top when a poll takes its event off the page, and closes the form with it', async () => {
+      await openTrip(LIVE_PAGE)
+      openFormAndAsk()
+      waitToConfirm()
+      const answer = holdEvent()
+      answerDialog('Delete')
+      await advance(0)
+      await takeHeadAway()
+      const question = screen.getByRole('alertdialog')
+      expect(dialogs()).toEqual([question])
+      expect(question.contains(document.activeElement)).toBe(true)
+
+      await answer.drop()
+      expect(within(question).getByRole('alert').textContent).toMatch(/^Delete: couldn't reach the API/)
+      expect(question.contains(document.activeElement)).toBe(true)
+      await advance(1_000)
+      answerDialog('Cancel')
+      expect(dialogs()).toEqual([])
+      expect(document.activeElement).toBe(screen.getByTestId('event-card'))
+    })
+
+    it('says once that an event has left when its question was open over the form', async () => {
+      await openTrip(LIVE_PAGE)
+      openFormAndAsk()
+      await takeHeadAway()
+      expect(dialogs()).toHaveLength(1)
+      expect(dialogs()[0]!.textContent).toContain('This event is no longer on the page.')
+      answerDialog('Close')
+      expect(dialogs()).toEqual([])
+      expect(document.activeElement).toBe(screen.getByTestId('event-card'))
+    })
 
     it('drops the failure of an insert when no gap on the page has its time', async () => {
       await openTrip(`${LIVE_PAGE}#e=${live.events[0]!.id}`)
