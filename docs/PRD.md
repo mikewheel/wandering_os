@@ -300,7 +300,7 @@ Enforcement is layered: (a) **client capture-drop** — fixes inside any zone wi
 ### 4.7 Blog tab (in-app mirror)
 New tab: WKWebView loading the trip's published URL — **byte-identical to what friends see, by construction.** Pull-to-refresh; LIVE badge when the active trip is live; owner token injected (query param on first load → viewer stores it) so owner mode (§9.4) works in-app. Its configuration sets `allowsInlineMediaPlayback`, so a video plays inside its card (§9.5) instead of full screen. Requires connectivity; capture tabs remain the offline workhorse. During a trip started with **"Publish while live"** off (§9.3), the tab opens the home page and the badge reads HELD, since the server holds the trip's page.
 
-The app asks `GET /v1/trips/{tripId}` (§5.6) about the active trip when it comes to the foreground, when a launch starts tracking again (§4.3), when the tab opens and on pull to refresh:
+The app asks `GET /v1/trips/{tripId}` (§5.6) about the active trip when it comes to the foreground, when a launch starts tracking again (§4.3), when the network returns during tracking, when the tab opens and on pull to refresh:
 - An answer with `holdReleasedAt` releases a held trip on the phone: the tab opens the trip's page and the badge reads LIVE. `withheld` alone decides nothing, because a held trip the owner also hid reads `hidden`.
 - `410` means the trip was deleted on another device (§3.2). The phone ends it without sending `trip_end` or a summary, stops tracking, sends none of its unsent events, and tells the owner once. The Outbox shows the trip as deleted (§4.1).
 - A `404`, any other failure or no network changes nothing.

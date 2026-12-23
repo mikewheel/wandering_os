@@ -222,6 +222,23 @@ final class LocationStreamEngineTests: XCTestCase {
         assertALaunchLeavesTrackingOff("the trip is gone")
     }
 
+    func testAQuestionWithoutAnAnswerIsAskedAgainWhenTheNetworkReturns() async throws {
+        let trip = try XCTUnwrap(app.trips.activeTrip)
+        app.engine.start()
+        app = app.relaunched()   // the server cannot be reached
+        await app.questionAtLaunch?.value
+        XCTAssertTrue(app.engine.isStreaming)
+
+        app.server.answers[trip.id] = .success(.deleted)
+        await app.tripState.checkTrackedTrip()
+        XCTAssertEqual(app.server.asked, [trip.id, trip.id])
+        XCTAssertFalse(app.engine.isStreaming)
+
+        app.trips.startTrip(named: "The next trip")
+        await app.tripState.checkTrackedTrip()
+        XCTAssertEqual(app.server.asked.count, 2, "nothing is asked while tracking is off")
+    }
+
     func testAPausedTripStaysOffUntilItsResume() {
         app.engine.start()
         app.lifecycle.pause()
