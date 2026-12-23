@@ -214,6 +214,18 @@ for (const viewport of [{ width: 375, height: 667 }, { width: 1280, height: 800 
   }
 }
 
+test("a line under the owner's buttons keeps what it pushes out of view in reach", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 568 })
+  await mockSite(page)
+  await page.route('**/mock-api/v1/events/**', (route) => route.fulfill({ status: 404, json: { error: 'not archived yet' } }))
+  await page.goto(OWNER_URL)
+  const popup = await openPopup(page, 'photo', 'list', true)
+  expect(await faults(page)).toEqual([])
+  await popup.getByRole('button', { name: 'Edit caption' }).click()
+  await expect(popup.getByRole('status')).toContainText('Loading the text failed')
+  expect(await faults(page)).toEqual([])
+})
+
 test('a trip card pinned on a narrow map lies under the popup', async ({ page }) => {
   await page.setViewportSize({ width: 500, height: 700 })
   await mockSite(page)

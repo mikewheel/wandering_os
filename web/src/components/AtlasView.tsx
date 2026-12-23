@@ -373,7 +373,8 @@ function AtlasMap({
       shown.setLngLat(coords).setDOMContent(root).addTo(map)
       const fit = () => fitPopup(map, shown, coords)
       popupShownRef.current = { stray, root, fit }
-      onPopupRef.current({ eventId: stray.eventId, slot: root.querySelector<HTMLElement>('.atlas-popup-owner')! })
+      const owner = root.querySelector<HTMLElement>('.atlas-popup-owner')!
+      onPopupRef.current({ eventId: stray.eventId, slot: owner })
       fit()
       // On a phone the list that the stray was opened from lies below the map.
       // Focus alone does not bring the popup into view there: Safari on an
@@ -384,6 +385,9 @@ function AtlasMap({
       // loads or the owner's buttons arrive, and when the map does.
       const sizes = new ResizeObserver(fit)
       sizes.observe(root)
+      // A popup as high as the map allows keeps its size when a line appears
+      // under the owner's buttons. Its capture may then have to scroll.
+      sizes.observe(owner)
       map.on('resize', fit)
       shown.once('close', () => {
         sizes.disconnect()
