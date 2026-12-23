@@ -70,12 +70,11 @@ describe('the Content-Security-Policy', () => {
     expect(CONTENT_SECURITY_POLICY).not.toMatch(/'unsafe-|\*|https?:(?:;|\s|$)/)
   })
 
-  it('starts workers from the site and from blob: URLs', () => {
-    // MapLibre 6 loads its worker from a file on the site. MapLibre 5 starts
-    // its workers from a blob: URL, so blob: stays while production may
-    // serve a MapLibre 5 build. Safari before 15.5 reads child-src for them.
-    expect(sourcesOf('worker-src')).toEqual(["'self'", 'blob:'])
-    expect(sourcesOf('child-src')).toEqual(["'self'", 'blob:'])
+  it('starts workers only from the site', () => {
+    // MapLibre loads its worker from a file on the site. Safari before 15.5
+    // reads child-src for workers.
+    expect(sourcesOf('worker-src')).toEqual(["'self'"])
+    expect(sourcesOf('child-src')).toEqual(["'self'"])
   })
 
   it('keeps the page out of frames and plugins, and its links and forms on the site', () => {

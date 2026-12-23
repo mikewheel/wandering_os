@@ -319,7 +319,7 @@ The policy lets the page load:
 | Scripts, stylesheets, fonts, recordings and videos | The site |
 | Images | The site, and `data:` URLs: the favicon and MapLibre's control icons |
 | Requests (`fetch`) | The site; the owner API, `DEFAULT_API_BASE` in [src/config.ts](src/config.ts); `https://tiles.openfreemap.org`, for the map styles, tiles, sprites and fonts; `https://tile.openstreetmap.org`, for the raster fallback. MapLibre fetches every tile, raster ones included. |
-| Workers | The site, which serves MapLibre 6's worker file, and `blob:` URLs, from which MapLibre 5 starts its workers |
+| Workers | The site, which serves MapLibre's worker file |
 
 It blocks plugins (`object-src 'none'`), other sites framing the page (`frame-ancestors 'none'`), and a `<base>` element or a form that points to another site.
 
@@ -367,7 +367,7 @@ WebKit has no such switch. There a request that a spec's route passes on with `r
 
 A route handler that calls `route.fetch()` sends the request again from Node, outside both guards; the harness still fails the test.
 
-[e2e/harness.spec.ts](e2e/harness.spec.ts) checks the dialog and production rules, the abort and the resolver rules. It also checks that every file Playwright runs, in subfolders of `e2e/` too, takes `test` from the harness, using Playwright's own file pattern, `TEST_FILES` in `playwright.config.ts`. [e2e/csp.spec.ts](e2e/csp.spec.ts) checks the policy rule, in a page and at a worker's first line, in both browsers, and that a worker starts from a `blob:` URL, as MapLibre 5 starts its workers.
+[e2e/harness.spec.ts](e2e/harness.spec.ts) checks the dialog and production rules, the abort and the resolver rules. It also checks that every file Playwright runs, in subfolders of `e2e/` too, takes `test` from the harness, using Playwright's own file pattern, `TEST_FILES` in `playwright.config.ts`. [e2e/csp.spec.ts](e2e/csp.spec.ts) checks the policy rule, in a page and at a worker's first line, in both browsers, and that no worker starts from a `blob:` URL.
 
 ## Deploy
 
