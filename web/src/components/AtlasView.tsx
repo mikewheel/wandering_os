@@ -2,6 +2,7 @@ import { maplibregl, type MLMap } from '../lib/maplibre'
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { MAP_STYLE_KEY, type ViewerConfig } from '../config'
+import { useOwnerDialogs } from '../hooks/useOwnerDialogs'
 import {
   anyLive,
   atlasAssetBase,
@@ -17,6 +18,7 @@ import {
 } from '../lib/atlas'
 import { OSM_RASTER_STYLE, basemapNameOf, flattenBuildings, styleOf } from '../lib/basemap'
 import { typeColor, typeLabel } from '../lib/colors'
+import { nothingHasFocus } from '../lib/focusTrap'
 import { formatDateRange, formatDayTime, formatDuration } from '../lib/format'
 import { assetUrl, mediaLabel, playableMedia, playerSource } from '../lib/media'
 import type { OwnerChange } from '../lib/ownerChanges'
@@ -35,7 +37,7 @@ import { BasemapSwitcher } from './BasemapSwitcher'
 import { MediaPlayer } from './MediaPlayer'
 import { loadOwnerToken, OwnerGear, storeOwnerToken } from './OwnerMode'
 import { OwnerTripList } from './OwnerTripList'
-import { StrayOwnerActions } from './StrayOwner'
+import { StrayDialogs, strayDialogKey, StrayOwnerActions, type StrayAction } from './StrayOwner'
 
 const POLL_MS = 30_000
 
@@ -64,6 +66,8 @@ interface OpenPopup {
 
 const strayDeletedStatus = (stray: AtlasStrayEntry): string =>
   `Deleted: ${eventName(stray)}. The public homepage drops it within two minutes.`
+const straySavedStatus = (stray: AtlasStrayEntry): string =>
+  `Saved: ${eventName(stray)}. The public homepage shows it within two minutes.`
 
 const NO_TRIP = '__none__'
 
@@ -541,9 +545,11 @@ export function AtlasView({ config }: { config: ViewerConfig }) {
   const [selectedTripId, setSelectedTripId] = useState<string | null>(null)
   const openStrayRef = useRef<StrayOpener | null>(null)
   const [ownerToken, setOwnerToken] = useState<string | null>(() => loadOwnerToken())
+  const dialogs = useOwnerDialogs<StrayAction>(strayDialogKey)
   const onToken = (token: string | null) => {
     storeOwnerToken(token)
     setOwnerToken(token)
+    if (!token) dialogs.clear()
   }
   // The owner's accepted edits and deletes of strays that the atlas may not show yet.
   const [strayChanges, setStrayChanges] = useState<StraySettlement>({ pending: [], expired: [] })
@@ -553,10 +559,13 @@ export function AtlasView({ config }: { config: ViewerConfig }) {
     strayChangesRef.current = changes
     setStrayChanges(changes)
   }
-  // The line about the owner's last delete. It replaces the line about expired changes until one more expires.
-  const [strayDeleted, setStrayDeleted] = useState('')
-  // Counts deletes: each one moves focus to the heading when the row that had it leaves.
-  const [strayFocus, setStrayFocus] = useState(0)
+  // What became of the owner's last change, where its row does not say it. It
+  // replaces the line about expired changes until one more expires.
+  const [strayOutcome, setStrayOutcome] = useState('')
+  // Set when the buttons that had the focus can have left with their stray. The heading takes the focus
+  // when no control has it. A page that the owner has scrolled on since they closed the dialog stays
+  // where it is.
+  const [headingFocus, setHeadingFocus] = useState<{ scroll: boolean } | null>(null)
   const [popup, setPopup] = useState<OpenPopup | null>(null)
   const strayHeadingRef = useRef<HTMLHeadingElement>(null)
   const strayIds = useId()
@@ -595,7 +604,7 @@ export function AtlasView({ config }: { config: ViewerConfig }) {
       const { pending, expired } = strayChangesRef.current
       const unshown = settleStrayChanges(result.atlas.strays, [...expired, ...pending], Date.now())
       commitStrayChanges(unshown)
-      if (unshown.expired.some((change) => !expired.includes(change))) setStrayDeleted('')
+      if (unshown.expired.some((change) => !expired.includes(change))) setStrayOutcome('')
     }, POLL_MS)
     return () => clearInterval(id)
   }, [live])
@@ -612,12 +621,9 @@ export function AtlasView({ config }: { config: ViewerConfig }) {
   }, [loaded, strayChanges])
   const straysNewestFirst = useMemo(() => (shownAtlas ? [...shownAtlas.strays].reverse() : []), [shownAtlas])
 
-  // A deleted stray takes the buttons that had focus with it.
   useEffect(() => {
-    if (strayFocus === 0) return
-    const active = document.activeElement
-    if (active === null || active === document.body) strayHeadingRef.current?.focus()
-  }, [strayFocus])
+    if (headingFocus && nothingHasFocus()) strayHeadingRef.current?.focus({ preventScroll: !headingFocus.scroll })
+  }, [headingFocus])
 
   if (error) {
     return (
@@ -646,12 +652,24 @@ export function AtlasView({ config }: { config: ViewerConfig }) {
   const colorOf = (tripId: string) =>
     tripStrokeColor(atlas.trips.findIndex((t) => t.id === tripId))
   const owner = ownerToken && config.apiBase ? { token: ownerToken, apiBase: config.apiBase } : null
-  // The row says that an edit is saved. The line under the heading speaks for a delete, whose row leaves.
-  const onStrayAccepted = (stray: AtlasStrayEntry) => (change: OwnerChange) => {
+  // The row says that an edit is saved. The line under the heading speaks for a delete, whose row
+  // leaves, and for an edit whose dialog was closed, as it said that the edit was being saved.
+  const onStrayAccepted = (stray: AtlasStrayEntry, change: OwnerChange, onScreen: boolean) => {
+    const hadFocus = !nothingHasFocus()
     commitStrayChanges(recordStrayChange(strayChangesRef.current, change))
-    setStrayDeleted(change.kind === 'delete' ? strayDeletedStatus(stray) : '')
-    if (change.kind === 'delete') setStrayFocus((n) => n + 1)
+    if (change.kind !== 'delete') {
+      setStrayOutcome(onScreen ? '' : straySavedStatus(stray))
+      // The button that opened the edit is gone when an atlas had left the stray out for a while.
+      if (onScreen) setHeadingFocus({ scroll: false })
+      return
+    }
+    setStrayOutcome(strayDeletedStatus(stray))
+    if (onScreen || hadFocus) setHeadingFocus({ scroll: onScreen })
   }
+  const strayLines = [
+    ...dialogs.linesOf((action) => atlas.strays.some((s) => s.eventId === action.stray.eventId)),
+    strayOutcome || strayCatchUpStatus(strayChanges.expired),
+  ]
   const editPending = (stray: AtlasStrayEntry) =>
     strayChanges.pending.some((change) => change.kind === 'text' && change.eventId === stray.eventId)
   const popupStray = popup && atlas.strays.find((s) => s.eventId === popup.eventId)
@@ -698,9 +716,9 @@ export function AtlasView({ config }: { config: ViewerConfig }) {
               <StrayOwnerActions
                 key={popup.eventId}
                 stray={popupStray}
+                dialogs={dialogs}
                 apiBase={owner.apiBase}
                 token={owner.token}
-                onAccepted={onStrayAccepted(popupStray)}
                 editPending={editPending(popupStray)}
               />,
               popup.slot,
@@ -771,7 +789,7 @@ export function AtlasView({ config }: { config: ViewerConfig }) {
             <p className="atlas-panel-hint">Moments logged between trips.</p>
             {owner && (
               <p className="atlas-stray-status" role="status">
-                {strayDeleted || strayCatchUpStatus(strayChanges.expired)}
+                {strayLines.filter(Boolean).join('\n')}
               </p>
             )}
             {straysNewestFirst.length === 0 && (
@@ -826,9 +844,9 @@ export function AtlasView({ config }: { config: ViewerConfig }) {
                     {owner && (
                       <StrayOwnerActions
                         stray={stray}
+                        dialogs={dialogs}
                         apiBase={owner.apiBase}
                         token={owner.token}
-                        onAccepted={onStrayAccepted(stray)}
                         editPending={editPending(stray)}
                         describedBy={`${strayIds}-${stray.eventId}`}
                       />
@@ -840,6 +858,16 @@ export function AtlasView({ config }: { config: ViewerConfig }) {
           </section>
         </aside>
       </main>
+      {owner && (
+        <StrayDialogs
+          dialogs={dialogs}
+          strays={atlas.strays}
+          apiBase={owner.apiBase}
+          token={owner.token}
+          onAccepted={onStrayAccepted}
+          onDone={(show) => setHeadingFocus({ scroll: show })}
+        />
+      )}
     </div>
   )
 }

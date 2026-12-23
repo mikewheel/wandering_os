@@ -9,6 +9,7 @@ const edit = (eventId: string, acceptedAt: number): OwnerChange => ({
   kind: 'text',
   eventId,
   text: 'Corrected caption',
+  from: 'Badge pickup',
   acceptedAt,
 })
 

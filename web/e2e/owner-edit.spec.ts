@@ -20,7 +20,10 @@ import { serveTiles } from './tiles'
  */
 
 const fixturesDir = join(dirname(fileURLToPath(import.meta.url)), '..', 'public', 'fixtures')
-const archived = JSON.parse(readFileSync(join(fixturesDir, 'sf-archived', 'data.json'), 'utf8')) as TripData
+const readTrip = (slug: string) =>
+  JSON.parse(readFileSync(join(fixturesDir, slug, 'data.json'), 'utf8')) as TripData
+const archived = readTrip('sf-archived')
+const live = readTrip('sf-live')
 
 const OWNER_URL = '/?trip=fixtures/sf-archived&api=/mock-api&token=owner-secret'
 const START = archived.events[0]!
@@ -210,7 +213,9 @@ test("owner mode: a deleted question takes the bot's reply off the page with it"
   await openCard(page, 7)
   await expect(page.locator('.trip-facts')).toContainText(`${archived.trip.stats.events} events`)
   await page.getByRole('button', { name: 'Delete photo' }).click()
-  await page.getByRole('alertdialog', { name: 'Delete this photo?' }).getByRole('button', { name: 'Delete' }).click()
+  const question = page.getByRole('alertdialog', { name: 'Delete this photo?' })
+  await expect(question).toContainText("The bot's reply to it is deleted too.")
+  await question.getByRole('button', { name: 'Delete' }).click()
 
   await expect(counter(page)).toHaveText(`Event 7 / ${CARDS - 2}`)
   await expect(card(page)).toContainText(FERRY.text!)
@@ -322,6 +327,44 @@ test('owner mode: nothing behind an open dialog takes focus, the dialog under a 
   await expect(edit).toHaveCount(0)
   await expect(editButton).toBeFocused()
   expect(await focusableOutside(page)).toContain('Basemap style')
+})
+
+test('owner mode: the dialogs over an event keep the focus when a poll takes the event away and brings it back', async ({
+  page,
+}) => {
+  await page.clock.install({ time: new Date('2026-07-02T16:45:41.886Z') }) // sf-live is live for 6 hours after its last event
+  let listed = live.events
+  await page.route('**/fixtures/sf-live/data.json', (route) => route.fulfill({ json: { ...live, events: listed } }))
+  const poll = async (events: TripData['events']) => {
+    listed = events
+    await expect(async () => {
+      await page.clock.fastForward(30_000)
+      await expect(counter(page)).toHaveText(new RegExp(` / ${events.length}$`), { timeout: 2_000 })
+    }).toPass({ timeout: 20_000 })
+  }
+  await page.goto('/?trip=fixtures/sf-live&api=/mock-api&token=owner-secret')
+  await page.getByRole('button', { name: 'Edit caption' }).click()
+  const edit = page.getByRole('dialog', { name: 'Edit caption' })
+  await edit.getByRole('textbox', { name: 'Caption' }).fill('Gulls on every table.')
+  await edit.getByRole('button', { name: 'Delete photo…' }).click()
+  const question = page.getByRole('alertdialog', { name: 'Delete this photo?' })
+  await expect(question.getByRole('button', { name: 'Cancel' })).toBeFocused()
+
+  await poll(live.events.slice(0, -1))
+  const note = page.getByRole('dialog', { name: 'Delete this photo?' })
+  await expect(note).toContainText('This event is no longer on the page.')
+  await expect(note.getByRole('button', { name: 'Close' })).toBeFocused()
+
+  await poll(live.events)
+  await expect(question.getByRole('button', { name: 'Cancel' })).toBeFocused()
+  await question.getByRole('button', { name: 'Cancel' }).click()
+  await expect(edit.getByRole('button', { name: 'Delete photo…' })).toBeFocused()
+
+  // The card's own button left with the event, so the card takes the focus.
+  await expect(edit.getByRole('textbox', { name: 'Caption' })).toHaveValue('Gulls on every table.')
+  await edit.getByRole('button', { name: 'Cancel' }).click()
+  await expect(edit).toHaveCount(0)
+  await expect(card(page)).toBeFocused()
 })
 
 test.describe('time and place', () => {

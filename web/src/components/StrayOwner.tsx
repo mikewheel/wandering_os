@@ -1,27 +1,18 @@
-import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent, type MouseEvent } from 'react'
+import { useId, useRef, useState, type FormEvent, type KeyboardEvent, type MouseEvent } from 'react'
+import { useDialogRequest, type DialogHost } from '../hooks/useDialogRequest'
+import { useMounted } from '../hooks/useMounted'
+import type { OwnerDialogs } from '../hooks/useOwnerDialogs'
 import type { AtlasStrayEntry } from '../lib/atlas'
-import { buildEditEnvelope, postEvent, requestEvent, type EditEnvelope, type OwnerEvent } from '../lib/owner'
-import type { OwnerChange } from '../lib/ownerChanges'
-import { deleteLabel, editLabel, fieldLabel } from '../lib/ownerRules'
+import { buildEditEnvelope, messageOf, postEvent, requestEvent, type EditEnvelope, type OwnerEvent } from '../lib/owner'
+import { repliesTo, type OwnerChange } from '../lib/ownerChanges'
+import { deleteLabel, editLabel, eventName, fieldLabel } from '../lib/ownerRules'
 import type { Ev } from '../types'
 import { Dialog } from './Dialog'
-import { DeleteEventDialog } from './OwnerEdit'
+import { DeleteEventDialog, GoneDialog } from './OwnerEdit'
 
 const EDIT_NOTE = 'The homepage and the AI tools show the new text. The private archive keeps the original.'
 const SAVED = 'Saved. The public homepage shows it within two minutes.'
 const ALREADY_DELETED = 'This capture is already deleted. It leaves the homepage within two minutes.'
-
-/** False once the component has unmounted, for work that finishes after a request. */
-function useMounted() {
-  const mounted = useRef(true)
-  useEffect(() => {
-    mounted.current = true
-    return () => {
-      mounted.current = false
-    }
-  }, [])
-  return mounted
-}
 
 /** The stray as the delete dialog takes an event. */
 const strayEvent = (stray: AtlasStrayEntry): Ev => ({
@@ -31,15 +22,24 @@ const strayEvent = (stray: AtlasStrayEntry): Ev => ({
   text: stray.text,
   coords: stray.coords,
   asset: null,
-  replyTo: null,
+  replyTo: stray.replyTo,
 })
+
+/** A dialog that a button of a stray opens. An editor starts from `event`, the API's answer. */
+export type StrayAction =
+  | { kind: 'edit'; stray: AtlasStrayEntry; event: OwnerEvent }
+  | { kind: 'delete'; stray: AtlasStrayEntry }
+
+/** Each stray has one editor and one question, for its row and its popup. */
+export const strayDialogKey = ({ kind, stray }: Pick<StrayAction, 'kind' | 'stray'>): string =>
+  `${kind} ${stray.eventId}`
 
 export interface StrayOwnerActionsProps {
   stray: AtlasStrayEntry
+  /** The page's dialogs, which `StrayDialogs` draws. */
+  dialogs: OwnerDialogs<StrayAction>
   apiBase: string
   token: string
-  /** The API accepted an edit or a delete of the stray. */
-  onAccepted: (change: OwnerChange) => void
   /** The page draws an accepted edit of the stray over the atlas. The line that says "Saved" stays that long. */
   editPending: boolean
   /** Id of the element that names the stray, for a list of several. */
@@ -59,26 +59,30 @@ export interface StrayOwnerActionsProps {
  *   may be typing there.
  * - Delete asks in an in-page dialog and sends an `event_delete`.
  *
- * The edit and the delete carry the stray's trip, which is none.
+ * A dialog that is closed while its request runs comes back at the next press
+ * of its button. Until then the buttons have the request's progress under
+ * them. The line under the "Stray captures" heading speaks it, so it has no
+ * live region here.
  */
 export function StrayOwnerActions({
   stray,
+  dialogs,
   apiBase,
   token,
-  onAccepted,
   editPending,
   describedBy,
 }: StrayOwnerActionsProps) {
   const [loading, setLoading] = useState(false)
-  const [editing, setEditing] = useState<OwnerEvent | null>(null)
-  const [deleting, setDeleting] = useState(false)
-  const [message, setMessage] = useState('')
+  // Why the last press of Edit opened no editor.
+  const [refusal, setRefusal] = useState('')
   // A second press can come before the render that shows the first.
   const loadingRef = useRef(false)
   const mountedRef = useMounted()
   const rootRef = useRef<HTMLDivElement>(null)
   const edit = editLabel(stray.type)
   const remove = deleteLabel(stray.type)
+  const kept = dialogs.dialogs.filter(({ action }) => action.stray.eventId === stray.eventId)
+  const editing = loading || kept.some(({ action }) => action.kind === 'edit')
 
   /** Focus is on a control outside the stray's buttons: in a dialog, a text field, another stray's buttons. */
   const movedOn = () => {
@@ -90,32 +94,28 @@ export function StrayOwnerActions({
     // Safari does not focus a clicked button; the editor returns focus here.
     e.currentTarget.focus()
     if (loadingRef.current) return
+    setRefusal('')
+    if (dialogs.resume(strayDialogKey({ kind: 'edit', stray }))) return
     loadingRef.current = true
     setLoading(true)
-    setMessage('')
     let answer: OwnerEvent | null = null
     try {
       answer = await requestEvent({ apiBase, token, eventId: stray.eventId })
     } catch (err) {
-      if (mountedRef.current) setMessage(err instanceof Error ? err.message : String(err))
+      if (mountedRef.current) setRefusal(messageOf(err))
     }
     loadingRef.current = false
     if (!mountedRef.current) return
     setLoading(false)
-    if (answer?.deleted) setMessage(ALREADY_DELETED)
-    else if (answer && !movedOn()) setEditing(answer)
+    if (answer?.deleted) setRefusal(ALREADY_DELETED)
+    else if (answer && !movedOn()) dialogs.open({ kind: 'edit', stray, event: answer })
   }
 
   const startDelete = (e: MouseEvent<HTMLButtonElement>) => {
     // The confirmation returns focus here.
     e.currentTarget.focus()
-    setMessage('')
-    setDeleting(true)
-  }
-
-  const saved = (text: string) => {
-    onAccepted({ kind: 'text', eventId: stray.eventId, text, acceptedAt: Date.now() })
-    setMessage(SAVED)
+    setRefusal('')
+    dialogs.open({ kind: 'delete', stray })
   }
 
   return (
@@ -144,83 +144,124 @@ export function StrayOwnerActions({
         )}
       </div>
       <p className="atlas-stray-owner-status" role="status">
-        {message === SAVED && !editPending ? '' : message}
+        {refusal || (editPending && !editing ? SAVED : '')}
       </p>
-      {editing && (
-        <StrayEditDialog
-          stray={stray}
-          event={editing}
-          apiBase={apiBase}
-          token={token}
-          onSaved={saved}
-          onClose={() => setEditing(null)}
-        />
-      )}
-      {deleting && (
-        <DeleteEventDialog
-          event={strayEvent(stray)}
-          tripId={null}
-          apiBase={apiBase}
-          token={token}
-          onAccepted={onAccepted}
-          onClose={() => setDeleting(false)}
-        />
+      {kept.map(({ key, away }) =>
+        away ? (
+          <p key={key} className="atlas-stray-owner-status">
+            {away.note}
+          </p>
+        ) : null,
       )}
     </div>
   )
 }
 
-interface StrayEditDialogProps {
+export interface StrayDialogsProps {
+  dialogs: OwnerDialogs<StrayAction>
+  /** The strays on the page. */
+  strays: readonly AtlasStrayEntry[]
+  apiBase: string
+  token: string
+  /** The API accepted an edit or a delete of the stray, whose dialog was on the screen or had been closed. */
+  onAccepted: (stray: AtlasStrayEntry, change: OwnerChange, onScreen: boolean) => void
+  /**
+   * A dialog is done or off the screen, and the buttons that opened it can have left with the stray. `show` is set
+   * when the stray is gone and the dialog was on the screen.
+   */
+  onDone: (show: boolean) => void
+}
+
+/**
+ * The dialogs that the buttons of the strays open. The page draws them once,
+ * outside the rows and the popup, which can go while a request runs. The edit
+ * and the delete carry the stray's trip, which is none.
+ */
+export function StrayDialogs({ dialogs, strays, apiBase, token, onAccepted, onDone }: StrayDialogsProps) {
+  // The dialogs that were on the screen when their request went through. `accept` closes them before `onClose` runs.
+  const closedOnScreen = useRef(new Set<string>())
+  return dialogs.dialogs.map((dialog) => {
+    const { key, action } = dialog
+    const current = strays.find((s) => s.eventId === action.stray.eventId)
+    const stray = current ?? action.stray
+    const host = dialogs.hostOf(dialog, eventName(stray))
+    const onClose = () => {
+      const shown = dialogs.isShown(key)
+      host.onClose()
+      // A stray that left while its dialog was open can be back by now, without the button that had the focus.
+      if (!current || shown) onDone(!current && (shown || closedOnScreen.current.has(key)))
+    }
+    const onLeave = () => {
+      host.onLeave()
+      onDone(!current)
+    }
+    const accept = (change: OwnerChange) => {
+      const onScreen = dialogs.isShown(key)
+      if (onScreen) closedOnScreen.current.add(key)
+      else closedOnScreen.current.delete(key)
+      dialogs.close(key)
+      onAccepted(stray, change, onScreen)
+    }
+    const props = { ...host, onClose, onLeave, gone: !current, apiBase, token }
+    if (action.kind === 'edit') {
+      return <StrayEditDialog key={key} {...props} stray={stray} event={action.event} onAccepted={accept} />
+    }
+    const replied = strays.some((other) => repliesTo(other, stray.eventId))
+    return (
+      <DeleteEventDialog
+        key={key}
+        {...props}
+        event={strayEvent(stray)}
+        replied={replied}
+        tripId={null}
+        onAccepted={accept}
+      />
+    )
+  })
+}
+
+interface StrayEditDialogProps extends DialogHost {
+  /** The stray as the page has it now, or as it was when it left. */
   stray: AtlasStrayEntry
+  /** The stray has left the page. */
+  gone: boolean
   /** The API's answer, whose text the editor starts from. */
   event: OwnerEvent
   apiBase: string
   token: string
   /** The API accepted the edit. */
-  onSaved: (text: string) => void
-  /** Cancel or Escape was pressed, or the edit was accepted. The caller unmounts the dialog. */
-  onClose: () => void
+  onAccepted: (change: OwnerChange) => void
 }
 
 /** Edits the text of one stray: a note, or the caption of a photo, voice note or video. */
-function StrayEditDialog({ stray, event, apiBase, token, onSaved, onClose }: StrayEditDialogProps) {
+function StrayEditDialog({ stray, gone, event, apiBase, token, onAccepted, ...host }: StrayEditDialogProps) {
   const initial = event.text ?? ''
   const [draft, setDraft] = useState(initial)
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const { busy, error, send, close } = useDialogRequest(host)
   // The envelope of the last attempt. The same text sends it again, so a
   // retry after a lost answer reaches the API as a duplicate.
   const sentRef = useRef<EditEnvelope | null>(null)
-  const inFlightRef = useRef(false)
-  const mountedRef = useMounted()
   const formRef = useRef<HTMLFormElement>(null)
   const fieldId = useId()
   const noteId = useId()
+  const title = editLabel(stray.type) ?? 'Edit'
+  // Once an edit was sent, the form stays to say what became of it.
+  if (gone && !sentRef.current) return <GoneDialog title={title} onClose={host.onClose} />
 
   const text = draft.trim()
   const changed = text !== initial.trim()
 
-  const submit = async (e: FormEvent) => {
-    e.preventDefault()
-    if (!changed || inFlightRef.current) return
-    inFlightRef.current = true
+  const save = async () => {
     if (sentRef.current?.text !== text) {
       sentRef.current = buildEditEnvelope({ tripId: null, targetEventId: stray.eventId, text, now: new Date() })
     }
-    const envelope = sentRef.current
-    setBusy(true)
-    setError(null)
-    try {
-      await postEvent({ apiBase, token, envelope })
-    } catch (err) {
-      inFlightRef.current = false
-      if (!mountedRef.current) return
-      setError(err instanceof Error ? err.message : String(err))
-      setBusy(false)
-      return
-    }
-    onSaved(text)
-    if (mountedRef.current) onClose()
+    await postEvent({ apiBase, token, envelope: sentRef.current })
+    onAccepted({ kind: 'text', eventId: stray.eventId, text, from: stray.text ?? '', acceptedAt: Date.now() })
+  }
+
+  const submit = (e: FormEvent) => {
+    e.preventDefault()
+    if (changed) void send(save)
   }
 
   // Enter adds a line in the text area; Cmd+Enter or Ctrl+Enter saves.
@@ -231,7 +272,7 @@ function StrayEditDialog({ stray, event, apiBase, token, onSaved, onClose }: Str
   }
 
   return (
-    <Dialog role="dialog" title={editLabel(stray.type) ?? 'Edit'} describedBy={noteId} busy={busy} onClose={onClose}>
+    <Dialog role="dialog" title={title} describedBy={noteId} busy={busy} hidden={host.hidden} onClose={close}>
       <form ref={formRef} className="dialog-form" onSubmit={submit}>
         <p id={noteId} className="composer-context">
           {EDIT_NOTE}
@@ -256,8 +297,8 @@ function StrayEditDialog({ stray, event, apiBase, token, onSaved, onClose }: Str
           <button type="submit" disabled={busy || !changed}>
             {busy ? 'Saving…' : 'Save'}
           </button>
-          <button type="button" disabled={busy} onClick={onClose}>
-            Cancel
+          <button type="button" onClick={close}>
+            {busy ? 'Close' : 'Cancel'}
           </button>
         </div>
       </form>

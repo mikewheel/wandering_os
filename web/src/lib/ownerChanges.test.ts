@@ -10,7 +10,10 @@ import {
   catchUpStatus,
   changeTarget,
   recordChange,
+  replaces,
+  repliesTo,
   settle,
+  unshownStatus,
   type OwnerChange,
   type Settlement,
 } from './ownerChanges'
@@ -52,16 +55,26 @@ const DATA: TripData = {
 }
 
 const ACCEPTED = 1_000_000
-const text = (eventId: string, value: string, acceptedAt = ACCEPTED): OwnerChange => ({
+/** What DATA shows as the event's text: the trip's name for its trip_start. */
+const textIn = (eventId: string): string =>
+  eventId === 'start' ? DATA.trip.name : (DATA.events.find((e) => e.id === eventId)?.text ?? '')
+const text = (eventId: string, value: string, acceptedAt = ACCEPTED, from = textIn(eventId)): OwnerChange => ({
   kind: 'text',
   eventId,
   text: value,
+  from,
   acceptedAt,
 })
 const remove = (eventId: string, acceptedAt = ACCEPTED): OwnerChange => ({ kind: 'delete', eventId, acceptedAt })
 const INSERTED = ev('inserted', 'note', 15, 'The missing quarter hour')
 const insert = (event: Ev = INSERTED, acceptedAt = ACCEPTED): OwnerChange => ({ kind: 'insert', event, acceptedAt })
-const move = (eventId: string, t: string, acceptedAt = ACCEPTED): OwnerChange => ({ kind: 'time', eventId, t, acceptedAt })
+const move = (eventId: string, t: string, acceptedAt = ACCEPTED): OwnerChange => ({
+  kind: 'time',
+  eventId,
+  t,
+  from: DATA.events.find((e) => e.id === eventId)?.t ?? at(0),
+  acceptedAt,
+})
 const PICK: [number, number] = [-122.4058, 37.8024]
 const place = (
   eventId: string,
@@ -73,6 +86,15 @@ const place = (
 /** The note at a place the route lends it, as data.json marks it. */
 const LENT: [number, number] = [-122.393, 37.795]
 const LENT_NOTE: Ev = { ...NOTE, coords: LENT, coordsFrom: 'route' }
+/** A pick for the note while the route lends it a place. */
+const placeLent = (coords: [number, number]): OwnerChange => ({
+  kind: 'place',
+  eventId: 'note',
+  coords,
+  from: LENT,
+  lent: true,
+  acceptedAt: ACCEPTED,
+})
 
 const ids = (data: TripData): string[] => data.events.map((e) => e.id)
 const result = (parts: Partial<Settlement>): Settlement => ({
@@ -251,7 +273,23 @@ describe('recordChange', () => {
     const older = text('photo', 'Corrected caption', ACCEPTED)
     const other = text('note', 'Ferry Building', ACCEPTED)
     const newer = text('photo', 'Corrected caption, again', ACCEPTED + 5_000)
-    expect(recordChange([older, other], newer)).toEqual([other, newer])
+    expect(recordChange([older, other], newer)).toMatchObject([other, newer])
+  })
+
+  it('gives a second text or time change what the page showed before the first, and the value it replaced', () => {
+    const caption = text('photo', 'Second', ACCEPTED + 5_000, 'First')
+    expect(recordChange([text('photo', 'First')], caption)).toEqual([
+      { ...caption, from: 'Badge pickup at Moscone', superseded: ['First'] },
+    ])
+    const later: OwnerChange = { kind: 'time', eventId: 'note', t: at(6), from: at(5), acceptedAt: ACCEPTED + 5_000 }
+    expect(recordChange([move('note', at(5))], later)).toEqual([{ ...later, from: NOTE.t, superseded: [at(5)] }])
+  })
+
+  it('takes over from a change that has left the page unshown', () => {
+    const left = [text('photo', 'First'), text('note', 'Coffee at the pier')]
+    const caption = text('photo', 'Second', ACCEPTED + 500_000)
+    expect(recordChange([], caption, left)).toEqual([{ ...caption, superseded: ['First'] }])
+    expect(recordChange([], text('photo', 'First'), [remove('photo')])).toEqual([text('photo', 'First')])
   })
 
   it('lets a delete replace every change for its event', () => {
@@ -273,10 +311,17 @@ describe('recordChange', () => {
   })
 
   it('lists every pick a place change replaced, a removal included', () => {
-    const changes = [place('photo', PICK), place('photo', null, PICK, ACCEPTED + 5_000)].reduce(recordChange, [])
-    const third = recordChange(changes, place('photo', [-122.39, 37.8], null, ACCEPTED + 9_000))
+    const second = recordChange([place('photo', PICK)], place('photo', null, PICK, ACCEPTED + 5_000))
+    const third = recordChange(second, place('photo', [-122.39, 37.8], null, ACCEPTED + 9_000))
     expect(third).toEqual([
       { ...place('photo', [-122.39, 37.8], [-122.401, 37.784], ACCEPTED + 9_000), superseded: [PICK, null] },
+    ])
+  })
+
+  it('keeps that the route lent the event its place when a second pick replaces the first', () => {
+    const second = place('note', [-122.39, 37.8], PICK, ACCEPTED + 5_000)
+    expect(recordChange([placeLent(PICK)], second)).toEqual([
+      { ...second, from: LENT, lent: true, superseded: [PICK] },
     ])
   })
 
@@ -284,6 +329,27 @@ describe('recordChange', () => {
     const changes = [text('photo', 'Corrected caption')]
     recordChange(changes, remove('photo'))
     expect(changes).toEqual([text('photo', 'Corrected caption')])
+  })
+})
+
+describe('replaces', () => {
+  it('is true for a change of the same kind to the same event, and for a delete of it', () => {
+    const older = text('photo', 'Corrected caption')
+    expect(replaces(text('photo', 'Again'), older)).toBe(true)
+    expect(replaces(remove('photo'), older)).toBe(true)
+    expect(replaces(move('photo', at(5)), older)).toBe(false)
+    expect(replaces(text('note', 'Again'), older)).toBe(false)
+    expect(replaces(remove('note'), older)).toBe(false)
+  })
+})
+
+describe('repliesTo', () => {
+  it("is true for the bot's reply to the event, in any case of the id, and for nothing else", () => {
+    expect(repliesTo(REPLY, 'photo')).toBe(true)
+    expect(repliesTo(REPLY, 'PHOTO')).toBe(true)
+    expect(repliesTo(REPLY, 'note')).toBe(false)
+    expect(repliesTo({ ...REPLY, replyTo: null }, 'photo')).toBe(false)
+    expect(repliesTo({ ...REPLY, type: 'note' }, 'photo')).toBe(false)
   })
 })
 
@@ -396,6 +462,50 @@ describe('settle', () => {
     expect(settle(changes, withEvents([START, NOTE, SUMMARY, END]), now)).toEqual(result({ settled: changes }))
   })
 
+  describe('a change that a newer edit made elsewhere replaced', () => {
+    const ttl = ACCEPTED + OVERLAY_TTL_MS
+    const showing = (id: string, shown: Partial<Ev>) =>
+      withEvents(DATA.events.map((e) => (e.id === id ? { ...e, ...shown } : e)))
+
+    it.each<[string, OwnerChange, TripData]>([
+      ['a caption', text('photo', 'From the website'), showing('photo', { text: 'From the phone' })],
+      ['a caption the phone cleared', text('photo', 'From the website'), showing('photo', { text: null })],
+      ['a cleared caption the phone wrote again', text('photo', ''), showing('photo', { text: 'From the phone' })],
+      ["the trip's name", text('start', 'From the website'), withEvents(DATA.events, { name: 'From the phone' })],
+      ['a time', move('note', at(5)), showing('note', { t: at(7) })],
+      [
+        "a place, which the phone removed and the route now lends",
+        place('photo', PICK),
+        showing('photo', { coords: LENT, coordsFrom: 'route' }),
+      ],
+    ])('stays on the page for as long as any other, and is then done: %s', (_what, change, file) => {
+      // The file may show an older edit first, so a third value ends nothing early.
+      expect(settle([change], file, ttl - 1)).toEqual(result({ pending: [change] }))
+      expect(settle([change], file, ttl)).toEqual(result({ settled: [change] }))
+    })
+
+    it('is not done while the page shows what it had, or an earlier value the owner gave it', () => {
+      const second = recordChange([text('photo', 'First')], text('photo', 'Second', ACCEPTED, 'First'))[0]!
+      const moved = recordChange([move('note', at(5))], move('note', at(6)))[0]!
+      const cases: [OwnerChange, TripData][] = [
+        [second, DATA],
+        [second, showing('photo', { text: 'First' })],
+        [moved, DATA],
+        [moved, showing('note', { t: at(5) })],
+      ]
+      for (const [change, file] of cases) expect(settle([change], file, ttl)).toEqual(result({ expired: [change] }))
+      expect(settle([second], showing('photo', { text: 'From the phone' }), ttl).settled).toEqual([second])
+    })
+
+    it("is not done while the page shows a place as the route's that had the mark, or takes it from a removal", () => {
+      const file = showing('note', { coords: LENT, coordsFrom: 'route' })
+      const afterRemoval = recordChange([place('note', null, PICK)], place('note', [-122.39, 37.8], null))[0]!
+      for (const change of [placeLent(PICK), place('note', PICK, null), afterRemoval]) {
+        expect(settle([change], file, ttl)).toEqual(result({ expired: [change] }))
+      }
+    })
+  })
+
   it('keeps a place change pending while the page shows the place it had', () => {
     const change = place('photo', PICK)
     expect(settle([change], DATA, now)).toEqual(result({ pending: [change] }))
@@ -484,7 +594,7 @@ describe('settle', () => {
     })
 
     it('does not show a new place, wherever the route puts the event', () => {
-      const pick = place('note', PICK, LENT)
+      const pick = placeLent(PICK)
       const corrected = recordChange([pick], place('note', ELSEWHERE, PICK, ACCEPTED))[0]!
       for (const change of [pick, corrected]) {
         for (const coords of [LENT, ELSEWHERE, PICK]) {
@@ -552,53 +662,55 @@ describe('status lines', () => {
   })
 
   it('says the public page is up to date once every change has settled', () => {
-    const change = remove('photo')
-    expect(catchUpStatus(result({ settled: [change] }), true)).toBe('The public page is up to date.')
+    expect(catchUpStatus(result({ settled: [remove('photo')] }))).toBe('The public page is up to date.')
   })
 
   it('says nothing while a change is pending, or when nothing settled', () => {
-    expect(catchUpStatus(result({ pending: [remove('note')], settled: [remove('photo')] }), true)).toBeNull()
-    expect(catchUpStatus(result({ pending: [remove('note')] }), true)).toBeNull()
-    expect(catchUpStatus(result({}), true)).toBeNull()
+    expect(catchUpStatus(result({ pending: [remove('note')], settled: [remove('photo')] }))).toBeNull()
+    expect(catchUpStatus(result({ pending: [remove('note')] }))).toBeNull()
+    expect(catchUpStatus(result({}))).toBeNull()
   })
 
-  it('names the changes the public page does not show when they expire', () => {
-    expect(catchUpStatus(result({ expired: [remove('photo')] }), true)).toBe(
+  it('leaves the line to the changes the page does not show once the others have settled', () => {
+    expect(catchUpStatus(result({ settled: [remove('photo')], expired: [remove('note')] }))).toBe('')
+    expect(catchUpStatus(result({ settled: [remove('photo')], unmoved: [place('note', null)] }))).toBe('')
+    expect(catchUpStatus(result({ expired: [remove('note')] }))).toBeNull()
+  })
+
+  it('says that the page shows a new place somewhere else, while other changes wait', () => {
+    const moved = place('photo', PICK)
+    const line =
+      'The public page shows a different place. A privacy zone may cover the one you picked, or a newer edit replaced it.'
+    expect(catchUpStatus(result({ settled: [moved], elsewhere: [moved] }))).toBe(line)
+    expect(catchUpStatus(result({ pending: [remove('note')], settled: [moved], elsewhere: [moved] }))).toBe(line)
+  })
+
+  /** What the line says of changes that left the page, by default after a load that worked. */
+  const unshown = (parts: Partial<Settlement>, checked = true) =>
+    unshownStatus({ expired: [], unmoved: [], checked, ...parts })
+
+  it('counts the changes the public page does not show once they have left the page', () => {
+    expect(unshown({})).toBeNull()
+    expect(unshown({ expired: [remove('photo')] })).toBe(
       'The public page does not show 1 change yet. Reload to check, or Re-publish from the gear menu.',
     )
-    expect(
-      catchUpStatus(result({ settled: [remove('note')], expired: [remove('photo'), text('summary', 'x')] }), true),
-    ).toBe('The public page does not show 2 changes yet. Reload to check, or Re-publish from the gear menu.')
+    expect(unshown({ expired: [remove('photo'), text('summary', 'x')] })).toBe(
+      'The public page does not show 2 changes yet. Reload to check, or Re-publish from the gear menu.',
+    )
   })
 
-  it('says the page could not be checked when the changes expire after a failed fetch', () => {
-    expect(catchUpStatus(result({ expired: [remove('photo')] }), false)).toBe(
+  it('says the page could not be checked when the changes left after a failed load', () => {
+    expect(unshown({ expired: [remove('photo')] }, false)).toBe(
       'The public page could not be checked for 1 change. Reload to check, or Re-publish from the gear menu.',
     )
   })
 
-  it('says a privacy zone moved the place when one settles elsewhere, while other changes wait', () => {
-    const moved = place('photo', PICK)
-    expect(catchUpStatus(result({ settled: [moved], elsewhere: [moved] }), true)).toBe(
-      'A privacy zone covers that spot, so the public page shows a different place.',
-    )
-    expect(catchUpStatus(result({ pending: [remove('note')], settled: [moved], elsewhere: [moved] }), true)).toBe(
-      'A privacy zone covers that spot, so the public page shows a different place.',
-    )
-  })
-
-  it('puts changes the page does not show ahead of a place a privacy zone moved', () => {
-    const moved = place('photo', PICK)
-    expect(catchUpStatus(result({ settled: [moved], elsewhere: [moved], expired: [remove('note')] }), true)).toBe(
-      'The public page does not show 1 change yet. Reload to check, or Re-publish from the gear menu.',
-    )
-  })
-
   it('says why the page can keep an earlier place: a privacy zone over the pick, or the route', () => {
-    expect(catchUpStatus(result({ unmoved: [place('photo', PICK)] }), true)).toBe(
+    expect(unshown({ unmoved: [place('photo', PICK)] })).toBe(
       'The public page does not show the new place. A privacy zone may cover it; if not, Re-publish from the gear menu.',
     )
-    expect(catchUpStatus(result({ unmoved: [place('note', null)] }), true)).toBe(
+    expect(unshown({ unmoved: [place('note', null)] })).toBe(ROUTE_PLACE_STATUS)
+    expect(ROUTE_PLACE_STATUS).toBe(
       'The public page still shows a place for the event. An event without a place of its own sits on the route ' +
         'at the point nearest its time; if this one had its own place, Re-publish from the gear menu.',
     )
@@ -607,23 +719,16 @@ describe('status lines', () => {
   it('points to Re-publish for every change that leaves the page before the page shows it', () => {
     // The page cannot tell a change that never reached it from one that left the place as it was.
     const left = [
-      result({ expired: [remove('photo')] }),
-      result({ unmoved: [place('photo', PICK)] }),
-      result({ unmoved: [place('photo', null)] }),
+      { expired: [remove('photo')] },
+      { unmoved: [place('photo', PICK)] },
+      { unmoved: [place('photo', null)] },
     ]
-    for (const settlement of left) {
-      expect(catchUpStatus(settlement, true)).toContain('Re-publish from the gear menu.')
-    }
+    for (const changes of left) expect(unshown(changes)).toContain('Re-publish from the gear menu.')
   })
 
-  it('puts changes the page does not show ahead of an earlier place it keeps, and that ahead of a privacy zone', () => {
-    const kept = place('note', null)
-    const moved = place('photo', PICK)
-    expect(catchUpStatus(result({ unmoved: [kept], expired: [remove('summary')] }), true)).toBe(
+  it('puts the count ahead of an earlier place the page keeps', () => {
+    expect(unshown({ unmoved: [place('note', null)], expired: [remove('summary')] })).toBe(
       'The public page does not show 1 change yet. Reload to check, or Re-publish from the gear menu.',
-    )
-    expect(catchUpStatus(result({ unmoved: [kept], settled: [moved], elsewhere: [moved] }), true)).toBe(
-      ROUTE_PLACE_STATUS,
     )
   })
 })

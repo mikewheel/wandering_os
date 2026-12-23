@@ -60,17 +60,49 @@ button {
   padding: 0.35rem 0.8rem;
   cursor: pointer;
 }
-button:hover:not(:disabled) {
+button:hover:not(:disabled, [aria-disabled='true']) {
   border-color: var(--ink-faint);
   background: rgba(236, 231, 222, 0.04);
 }
-button:disabled {
+/* A button with `aria-disabled` keeps its focus and its place in the Tab order. */
+button:disabled,
+button[aria-disabled='true'] {
   opacity: 0.35;
   cursor: default;
 }
 :focus-visible {
   outline: 2px solid var(--note);
   outline-offset: 2px;
+}
+
+/* Every text that a person wrote or a server sent. It can hold a link or a
+   word wider than a phone, which breaks where the line ends. `anywhere` lets a
+   grid column get narrower than the word; `break-word` does not. */
+.trip-name,
+.trip-summary,
+.trip-switcher li,
+.load-state p,
+.card-note,
+.card figcaption,
+.audio-caption,
+.transcript-text,
+.bot-quote,
+.bot-reply,
+.owner-status,
+.owner-hint,
+.dialog-title,
+.dialog-subject,
+.composer-error,
+.atlas-row-name,
+.atlas-trip-card-name,
+.atlas-popup-text,
+.atlas-owner-name,
+.atlas-owner-left,
+.atlas-owner-status,
+.atlas-owner-refused,
+.atlas-stray-status,
+.atlas-stray-owner-status {
+  overflow-wrap: anywhere;
 }
 
 /* ---------- load / error states ---------- */
@@ -524,6 +556,8 @@ button:disabled {
   font-size: 0.85rem;
   color: var(--ink-dim);
   text-align: center;
+  /* A line for the trip, and one for the changes to its events. */
+  white-space: pre-line;
 }
 @media (max-width: 899px), (pointer: coarse) {
   /* Touch targets, as for dialog buttons: the iPhone app's Blog tab shows
@@ -735,6 +769,34 @@ button:disabled {
   border-radius: 50%;
   background: var(--note);
 }
+/* What the closed panel has to say: a ring while a request runs, a "!" for what
+   the owner has to know. The margins keep both centered on the dot. */
+.gear-dot.is-running {
+  width: 11px;
+  height: 11px;
+  margin: -2px;
+  border: 2px solid var(--note);
+  background: none;
+  animation: live-blink 1.4s ease-in-out infinite;
+}
+.gear-dot.is-alert {
+  width: 15px;
+  height: 15px;
+  margin: -4px;
+  background: var(--end);
+}
+.gear-dot.is-alert::before {
+  content: '!';
+  display: block;
+  color: var(--bg);
+  font: 700 11px / 15px var(--sans);
+  text-align: center;
+}
+@media (prefers-reduced-motion: reduce) {
+  .gear-dot.is-running {
+    animation: none;
+  }
+}
 .owner-panel {
   position: absolute;
   right: 0;
@@ -748,6 +810,10 @@ button:disabled {
   display: grid;
   gap: 0.55rem;
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+}
+/* A closed panel keeps the trip's actions, out of sight. */
+.owner-panel[hidden] {
+  display: none;
 }
 .owner-token-form {
   display: grid;
@@ -845,6 +911,10 @@ button:disabled {
   /* The app's tab bar covers the end of its web view. */
   padding-bottom: calc(1rem + var(--viewport-covered, 0px));
 }
+/* Closed while its request runs, a dialog keeps its state out of sight. */
+.composer-backdrop[hidden] {
+  display: none;
+}
 .composer {
   width: min(480px, 100%);
   background: var(--bg-card);
@@ -893,14 +963,11 @@ button:disabled {
   font-family: var(--serif);
   font-weight: 500;
   font-size: 1.17rem;
-  /* It can hold a trip's name, which can be one long word. */
-  overflow-wrap: anywhere;
 }
 /* What a confirmation is about: a note's first words and time, or a trip's dates. */
 .dialog-subject {
   margin: 0;
   font-size: 0.95rem;
-  overflow-wrap: anywhere;
 }
 .dialog-form {
   display: grid;
@@ -916,11 +983,6 @@ button:disabled {
 /* Delete sits apart from Save and Cancel, at the start of the row. */
 .dialog-delete {
   margin-right: auto;
-}
-/* A confirmation's button, until it takes presses (components/ConfirmDialog.tsx). */
-.dialog button[aria-disabled='true'] {
-  opacity: 0.35;
-  cursor: default;
 }
 .dialog-hint {
   font-size: 0.8rem;
@@ -1304,7 +1366,6 @@ button:disabled {
 .atlas-owner-name {
   font-size: 0.95rem;
   line-height: 1.35;
-  overflow-wrap: anywhere;
 }
 .atlas-owner .owner-trip-admin {
   border-top: none;
@@ -1491,6 +1552,8 @@ video.atlas-stray-media {
   margin: -0.4rem 0 0.7rem;
   font-size: 0.9rem;
   color: var(--ink-dim);
+  /* A line for each request that runs or failed, and one for the last change. */
+  white-space: pre-line;
 }
 .atlas-stray-owner-status:empty,
 .atlas-stray-status:empty {
