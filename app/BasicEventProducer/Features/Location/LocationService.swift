@@ -6,13 +6,13 @@ enum LocationError: LocalizedError {
     case denied
     case timedOut
     case superseded
-    case zonesUnreadable
+    case zonesUnknown
     var errorDescription: String? {
         switch self {
         case .denied: return "Location access denied. Enable it in Settings."
         case .timedOut: return "Couldn't get a location fix in time."
         case .superseded: return "Replaced by a newer location request."
-        case .zonesUnreadable: return "Tracking is off because the privacy zones on this phone could not be read. It can start once they have synced (Settings → Privacy zones)."
+        case .zonesUnknown: return "Tracking is off because privacy zones may be missing on this phone. It can start once Settings → Privacy zones shows no warning."
         }
     }
 }

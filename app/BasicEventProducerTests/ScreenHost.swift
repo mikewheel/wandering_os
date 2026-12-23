@@ -37,8 +37,10 @@ final class ScreenHost {
         func state(of tripId: UUID) async throws -> TripServerState { throw TripStateError.notConfigured }
     }
 
-    init() throws {
+    /// `storedZones` is what the phone finds as its list of privacy zones.
+    init(storedZones: Data? = nil) throws {
         let fixture = try StoreFixture()
+        if let storedZones { fixture.defaults.set(storedZones, forKey: "privacyZones.list") }
         fixture.settings.produceURLString = "https://example.test/v1/produce"
         let server = Server()
         let zones = PrivacyZoneStore(settings: fixture.settings, defaults: fixture.defaults,

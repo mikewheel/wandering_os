@@ -231,7 +231,7 @@ marker carries is accurate to 100 m, so a vaguer fix in hand counts as no fix:
 | The newest fix in hand is at most 60 s old | That fix |
 | Tracking is camped, or CoreLocation reports the phone at rest | The newest fix, whatever its age |
 | Anything else: tracking off, a resume, an older fix while moving | A new fix, if one arrives within 15 s and is accurate to 100 m |
-| The fix is inside a privacy zone that drops coordinates | None |
+| The fix is inside a privacy zone that drops coordinates, or privacy zones may be missing on the phone | None |
 
 - Automatic sends leave the marker alone until its place is known and the last fixes are sent, with no screen waiting. A summary waits with
   its `trip_end` and goes out just before it. "Send all" sends them at once, without the place.
@@ -252,7 +252,7 @@ marker carries is accurate to 100 m, so a vaguer fix in hand counts as no fix:
 | The trip is paused | Off. Resuming the trip starts it again |
 | No trip is under way | Off |
 | The app may no longer use the location | Off, and the Location screen says why |
-| The privacy zones stored on the phone cannot be read | Off, and the Location screen says why |
+| [Privacy zones may be missing on the phone](#zones-the-phone-cannot-read) | Off, and the Location screen says why |
 
 After a launch that left it off, tracking stays off until you switch it on or resume the trip, whatever changes in the meantime.
 
@@ -265,8 +265,7 @@ After a launch that left it off, tracking stays off until you switch it on or re
   first one after it with a straight line.
 - A session begins with a position at most 60 s old. CoreLocation can first hand over the last one it knew, from before the app was closed.
 - When iOS has no answer on the location permission, for example because "Allow Once" has run out, the launch asks for it.
-- When the privacy zones stored on the phone cannot be read, for example because an older version of the app was installed, the switch and
-  "Resume" leave tracking off too, until a sync has brought every zone from the server.
+- While privacy zones may be missing on the phone, the switch and "Resume" leave tracking off too.
 - A launch that starts tracking also asks the server about the trip, and the app asks again when the network returns. Once the server answers
   that the trip was deleted on the website, tracking stops and the phone sends nothing more of it.
 
@@ -491,6 +490,26 @@ server, and while no server is set, every decoy zone counts as one the server ma
 - A zone leaves the phone when you delete it there, or when the server deletes a zone this phone had already synced. Zones the server has never had
   are uploaded, which also covers a change of server or an emptied list.
 
+### Zones the phone cannot read
+
+The phone may be unable to read a zone it stored, for example because an older version of the app was installed. Until it has all of its zones
+again, it saves no position:
+
+- Location tracking stays off, and "Capture location now" is disabled.
+- Other captures and trip markers are saved and sent without a place. A library photo or video also loses the position in its file.
+- An edit cannot give an event a new place.
+
+The Privacy zones screen says what is missing:
+
+| Missing | What brings it back |
+| --- | --- |
+| Zones that were in sync with the server | The next sync, if the app can read every zone on the server |
+| A zone or a change that the server had not confirmed | You. Add or change the zone again, then tap "The list is complete" |
+| Any zone, when the server's list does not go on from the phone's last sync: another server, or one that lost its list | You, in the same way |
+
+- The zones that the phone can still read stay in the list, and their waiting edits are uploaded.
+- With no server set, the screen asks you to check the list at once.
+
 ## Settings and local data
 
 | Setting | Default | Notes |
@@ -551,7 +570,7 @@ does, for tests of what a screen does and says.
 | Files over 4 MiB: upload links, progress, cancelling | `LargeAttachmentTests` |
 | Edits, deletions | `EventRevisionTests`, `ServerValuesTests` (accepted, refused and discarded edits), `EventDraftTests` (the edit sheet while its event changes), `EventTimeEditTests`, `PlaceEditTests`, `OutboxDeleteConfirmationTests` |
 | Stores saved before `Event` gained an attribute | `EarlierStoreTests` |
-| Privacy zones | `ZoneFilterTests`, `ZoneSyncTests`, `PolygonZoneTests`, `ZoneGeometryTests`, `PrivacyZoneStoreTests`, `PrivacyZoneEditorTests`, `PrivacyZoneMapOverlayTests` |
+| Privacy zones | `ZoneFilterTests`, `ZoneSyncTests`, `PolygonZoneTests`, `ZoneGeometryTests`, `PrivacyZoneStoreTests`, `PrivacyZoneEditorTests`, `PrivacyZoneMapOverlayTests`, `MissingZonesScreenTests` (screens of a phone that cannot read its zones) |
 | Location | `LocationServiceTests`, `CaptureLocationPolicyTests`, `LocationStreamEngineTests` (tracking, and what a launch does with it) |
 | Library photos and videos | `MediaOriginTests`, `LibraryCapturePlanTests` |
 | Video preparation and length, voice-note length | `VideoOptimizerTests` (re-encodes a clip it writes with an iPhone's metadata), `VideoLengthTests`, `AudioRecorderTests` |

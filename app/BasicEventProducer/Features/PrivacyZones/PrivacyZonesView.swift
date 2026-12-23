@@ -12,6 +12,8 @@ struct PrivacyZonesView: View {
 
     var body: some View {
         List {
+            if let gap = zoneStore.gap { gapSection(gap) }
+
             Section {
                 zoneMap
                     .frame(height: 320)
@@ -22,7 +24,7 @@ struct PrivacyZonesView: View {
 
             Section("Zones") {
                 if zoneStore.zones.isEmpty {
-                    Text("No zones yet. Add your home first.")
+                    Text(zoneStore.areKnown ? "No zones yet. Add your home first." : "No zones on this phone.")
                         .foregroundStyle(.secondary)
                 } else {
                     ForEach(zoneStore.zones) { zone in
@@ -67,6 +69,19 @@ struct PrivacyZonesView: View {
             ZoneEditorSheet(zone: zone, otherZones: zoneStore.zones) { edited in
                 zoneStore.update(edited, openedWith: zone)
             }
+        }
+    }
+
+    /// What the phone may lack, and the button that ends the wait once the
+    /// owner has checked the list.
+    private func gapSection(_ gap: PrivacyZoneStore.Gap) -> some View {
+        Section {
+            Label(gap.explanation, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+            if case .lost = gap {
+                Button("The list is complete") { zoneStore.confirmList() }
+            }
+        } footer: {
+            Text("Until then location tracking stays off, and captures are saved without a place.")
         }
     }
 
@@ -161,6 +176,23 @@ struct PrivacyZonesView: View {
             Text("Synced \(synced.formatted(date: .omitted, time: .standard))")
         } else {
             Text("Zones sync as a full list with the owner token.")
+        }
+    }
+}
+
+extension PrivacyZoneStore.Gap {
+    /// What happened to the zones, and what has to happen before the phone
+    /// counts them as complete.
+    var explanation: String {
+        let cause = "This phone could not read all of its privacy zones."
+        switch self {
+        case .unread:
+            return cause + " They are back once a sync has brought every zone."
+        case .lost(let changes) where changes.isEmpty:
+            return cause + " Some may be missing from the list below. Add them again, then tap “The list is complete”."
+        case .lost(let changes):
+            let names = changes.map { $0.name ?? "a new zone" }.joined(separator: ", ")
+            return cause + " Changes that had not synced are lost: \(names). Make them again, then tap “The list is complete”."
         }
     }
 }
