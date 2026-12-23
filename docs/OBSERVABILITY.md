@@ -327,7 +327,10 @@ A trip held until it ends gets its first page from the live-publisher's `trip_en
 2. Fix the cause. A trip with too many photos to encode in five minutes logs `Task timed out`. Publish it with `just publish --trip <tripId>`, which has no time limit.
 3. Press **Re-publish** again. Nothing but an edit or a delete rebuilds the page of an ended trip otherwise.
 
-A publish succeeds while the graph does not answer. It builds the page from the archive, which can lack recent events, and logs `primary trip source failed — falling back to the S3 archive`. Press **Re-publish** again once `/v1/health` shows the graph as reachable.
+A publish succeeds while the graph does not answer. It builds the page from the archive, which can lack recent events, and logs `primary trip source failed — falling back to the S3 archive`. Once `/v1/health` shows the graph as reachable:
+
+- After an outage of up to about ten minutes, press **Re-publish** again.
+- After a longer one, run `just replay --trip <tripId>` ([GETTING_STARTED §18.5](GETTING_STARTED.md#185-fill-gaps-in-the-graph)). The graph lacks the events that arrived meanwhile, so **Re-publish** would drop them from the page. The replay adds them to the graph and rebuilds the page.
 
 ### Scheduled rebuilds keep failing
 
