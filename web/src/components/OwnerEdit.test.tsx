@@ -88,19 +88,20 @@ function respondLater() {
 
 /** What a page is told of its dialog. */
 const hostMocks = () => ({ onClose: vi.fn(), onLeave: vi.fn(), onFail: vi.fn<(message: string) => void>() })
-/** How the page shows its dialog: without its event once that has left the page, and off the screen. */
+/** How the page shows its dialog: without its event once that has left the page, off the screen, and with a newer event. */
 interface Shown {
   gone?: boolean
   hidden?: boolean
+  now?: Ev
 }
 
 function renderEdit(event: Ev = PHOTO, trip: TripMeta = TRIP) {
   const onAccepted = vi.fn<(changes: OwnerChange[]) => void>()
   const onDelete = vi.fn()
   const host = hostMocks()
-  const dialogFor = ({ gone = false, hidden = false }: Shown = {}) => (
+  const dialogFor = ({ gone = false, hidden = false, now = event }: Shown = {}) => (
     <EditEventDialog
-      event={event}
+      event={now}
       gone={gone}
       trip={trip}
       events={[START, PLACED]}
@@ -152,6 +153,15 @@ describe('EditEventDialog', () => {
     type('  Badge pickup at Moscone \n')
     expect(save().disabled).toBe(true)
     type('Corrected caption')
+    expect(save().disabled).toBe(false)
+  })
+
+  it('counts a text that the page has got meanwhile as no change', () => {
+    const { rerender } = renderEdit()
+    type('Corrected caption')
+    rerender({ now: { ...PHOTO, text: 'Corrected caption' } })
+    expect(save().disabled).toBe(true)
+    type('Corrected caption, again')
     expect(save().disabled).toBe(false)
   })
 
@@ -607,6 +617,28 @@ describe('EditEventDialog: time and place', () => {
     await act(async () => fireEvent.click(save()))
     expect(fetchMock).toHaveBeenCalledTimes(2)
     expect((await sent(1)).eventId).toBe((await sent(0)).eventId)
+  })
+
+  it('leaves alone a text that the owner did not touch and the page got anew while the dialog was open', async () => {
+    const { onAccepted, rerender } = renderEdit(PLACED)
+    rerender({ now: { ...PLACED, text: 'From the phone.' } })
+    expect(save().disabled).toBe(true)
+    setTime('2026-06-26T10:41:05')
+    await act(async () => fireEvent.click(save()))
+    expect((await sent()).text).toBeNull()
+    expect(onAccepted.mock.calls[0]?.[0]).toMatchObject([{ kind: 'time' }])
+  })
+
+  it('sends the same event again after a failure, also when the page has got a newer text meanwhile', async () => {
+    fetchMock.mockImplementationOnce(async () => new Response('<html>bad gateway</html>', { status: 502 }))
+    const { rerender } = renderEdit(PLACED)
+    setTime('2026-06-26T10:41:05')
+    await act(async () => fireEvent.click(save()))
+    rerender({ now: { ...PLACED, text: 'From the phone.' } })
+    await act(async () => fireEvent.click(save()))
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect((await sent(0)).text).toBeNull()
+    expect(await sent(1)).toEqual(await sent(0))
   })
 
   it("shows the API's reason when it refuses a time", async () => {

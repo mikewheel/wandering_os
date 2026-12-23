@@ -141,7 +141,7 @@ On the page, an event with a place change has no `coordsFrom`: a new place is it
 | Where the picker opens, typed and pasted coordinates, rounding, comparing places | [lib/place.ts](lib/place.ts) |
 | The request | `buildEditEnvelope` in `lib/owner.ts` leaves out the keys of fields that stay, and sends `text: null` when the text stays |
 
-The time and place compare with the values the dialog opened with, so a fetch that moves the event while the dialog is open sends no time or place the owner has not touched. Browser tests reach the picker's map through `window.__wosPicker`.
+The text, time and place each compare with the value the dialog opened with, so Save sends no field the owner has not touched, also when a fetch has changed the event since. Browser tests reach the picker's map through `window.__wosPicker`.
 
 The map follows the list it is given: [lib/markerDiff.ts](lib/markerDiff.ts) turns a new list into marker adds, moves, relabels and removes, and the route and stays sources take each new `data`.
 

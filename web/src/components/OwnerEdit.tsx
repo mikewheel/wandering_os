@@ -68,9 +68,10 @@ export function EditEventDialog({
   const initial = (event.type === 'trip_start' ? trip.name : event.text) ?? ''
   const movable = canMove(event.type)
   const offset = trip.tzOffsetMin ?? null
-  // The time and place the dialog opened with. A later fetch can change the
-  // event; a field the owner has not touched still sends nothing.
+  // The values the dialog opened with. A later fetch can change the event; a
+  // field the owner has not touched still sends nothing.
   const [opened] = useState(() => ({
+    text: initial.trim(),
     time: toLocalInputValue(event.t, offset),
     coords: event.coords,
     lent: event.coordsFrom === 'route',
@@ -95,7 +96,8 @@ export function EditEventDialog({
   if (gone && !sentRef.current) return <GoneDialog title={title} onClose={host.onClose} />
 
   const text = draft.trim()
-  const textChanged = text !== initial.trim() && !(event.type === 'trip_start' && text === '')
+  const textChanged =
+    text !== opened.text && text !== initial.trim() && !(event.type === 'trip_start' && text === '')
 
   // A value that names the same instant, such as one without its ":00"
   // seconds, is no change.
