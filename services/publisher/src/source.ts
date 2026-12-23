@@ -266,6 +266,13 @@ export function createGraphTripSource(graph: GraphClient): TripSource {
 // S3-archive source
 // ---------------------------------------------------------------------------
 
+/**
+ * How long a publish tries to reach the graph before it reads the archive
+ * instead, in milliseconds. The driver alone would wait for 30
+ * seconds or more, and an edit or delete reaches the page only after that.
+ */
+export const GRAPH_WAIT_MS = 5_000
+
 /** The archive as the source needs it — S3 in production, in-memory in tests. */
 export interface ArchiveReader {
   /** keys of `events/…/event.json` objects */
@@ -273,8 +280,11 @@ export interface ArchiveReader {
   get(key: string): Promise<string>
 }
 
-/** Events read from the archive at a time: as many connections as the AWS SDK opens. */
-const ARCHIVE_READS = 50
+/**
+ * Events read from the archive at a time. The AWS SDK opens 50 connections,
+ * but has retries for only 35 requests that fail at the same moment.
+ */
+const ARCHIVE_READS = 25
 
 /** Every archived envelope, in the order of the keys. The first failure ends the reading. */
 async function readArchive(reader: ArchiveReader): Promise<Envelope[]> {

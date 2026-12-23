@@ -65,6 +65,41 @@ Open work in priority order: sections first, then items within each section. Eac
    - on iOS 26 the toolbar cuts "3 pending" to "3 pe…";
    - a photo or voice note of up to 4 MB that waits for the network shows "Sending…" and cannot be cancelled, except by deleting it;
    - a batch of edits or deletions that the server keeps answering with a 5xx ends each automatic pass it is part of, so the notes and photos wait for a pass without it.
+5. **The battery saver for stops never lasts** · Decide. When the phone has been still for five minutes, the app stops recording positions and waits for movement, which the code calls camping (LocationStreamEngine.swift). iOS usually answers that wait at once with the last position it knows, the app takes it for movement, and recording goes on. So camping saves no battery, and the question it leads to after a night's stay cannot come. Finished when the app does what PRD §4.3 says about a stop, with a test.
+
+   Background:
+   - **Recorded positions** make the trip's line. iOS pauses them by itself while the phone is at rest and goes on when it moves, which saves battery without camping.
+   - **Camping** waits for iOS to report a move of 500 metres or more, which costs next to no battery. The app also listens for walking and driving, but iOS passes that on only while the app is awake.
+   - **The question after a night's stay** offers a privacy zone around the place, so that positions at a hotel or at a friend's home never leave the phone. It needs a camp of more than six hours.
+
+   Options:
+   1. **Remove camping.** The pause that iOS makes stays, and the question comes after a night without movement.
+      - Pros: the line goes on with the first metres after a stop, as it does now; the question works; less code.
+      - Cons: a long rest may use more battery than camping would. Nobody has measured it.
+   2. **Make camping last.** The app ignores the position that iOS sends at the start.
+      - Pros: the least battery at every stop; the question works.
+      - Cons: after each stop of five minutes the line can lack the next 500 metres.
+   3. **Camp only after an hour of rest.**
+      - Pros: a night costs next to no battery, and the line stays whole after a short stop; the question works.
+      - Cons: after a long rest the line can still lack the first 500 metres; two ways to wait have to be kept working.
+
+   Recommended: option 1, because iOS already pauses at rest and a whole line is what a trip is recorded for. The battery use on your next trip shows whether that is enough.
+
+6. **Nothing says that tracking has stopped** · Decide. When you swipe the app closed during a trip, iOS does not start it again for the next position. The trip's line has a gap until you open the app, and the phone gives no sign of it. Finished when the chosen behavior works, with a test.
+
+   Background:
+   - **Tracking** goes on while other apps are in front, and iOS starts the app again when it has ended the app itself. After a swipe in the app switcher it waits until you open the app.
+   - **A notification** can be planned ahead: iOS shows it at its time, also when the app no longer runs. The app has to ask once for the permission to send notifications.
+
+   Options:
+   1. **A notification ten minutes after a swipe.** While it tracks, the app keeps moving a planned "Tracking has stopped. Open the app to go on." ten minutes ahead, and takes it back when the phone comes to rest.
+      - Pros: a gap stays short.
+      - Cons: one more permission; a swipe while the phone is at rest still goes unnoticed.
+   2. **Leave it.**
+      - Pros: nothing to build, and no notification that could come by mistake.
+      - Cons: a gap lasts until you happen to open the app.
+
+   Recommended: option 1, because a swipe is easy to make and a missed part of the line cannot be recorded later.
 
 ## Backfill past places
 
@@ -97,13 +132,6 @@ Open work in priority order: sections first, then items within each section. Eac
 ## Look and feel
 
 1. **Polish the UI** · Decide. Candidates and where the code is: [UI_POLISH.md](docs/plans/UI_POLISH.md).
-2. **Small faults of the website on a phone** · Claude. Finished when each is fixed, with a test where one can catch it:
-   - in the owner's popup of a stray capture the basemap menu covers the first line of the text, and a popup taller than the map loses its top on a small phone;
-   - in the edit dialog, the Time field is 21 px wider than its column on iOS;
-   - the map credit stays open over the edit dialog's small map until a drag folds it;
-   - "Use two fingers to move the map" covers a correct two-finger drag when the second finger lands a moment late;
-   - the arrows above the iPhone's keyboard leave an open dialog and reach the page's basemap menu;
-   - an arrow key pressed within about a tenth of a second after a trip page draws is lost, on a computer too.
 
 ## Claude and MCP
 
@@ -153,6 +181,10 @@ Open work in priority order: sections first, then items within each section. Eac
 
 ## Done recently
 
+- 2026-12-23 · A page that is built while the graph is paused takes about ten seconds instead of two minutes: a publish gives up on the graph after five to eight seconds, and it reads the archived events twenty-five at a time
+- 2026-12-23 · On a phone the whole popup of a stray capture shows on the homepage's map, with Edit and Delete in view and the basemap menu clear of it, and a tap in the list brings the map onto the screen
+- 2026-12-23 · In the website's edit dialog on an iPhone the Time field keeps to its column, the map credit starts folded, "Use two fingers" no longer covers a correct gesture, and the arrows above the keyboard stay in the dialog
+- 2026-12-23 · The arrow keys move through a trip page's events as soon as the page shows
 - 2026-12-23 · An email arrives when a publish from the website or the app has failed three times and Lambda gives up on it. Before, only the function's log showed it
 - 2026-12-23 · The tests that run against a Neo4j of your own remove what they wrote, so a second run on the same graph passes, and the tests against a container have two minutes each, also on a busy machine
 - 2026-12-23 · The alarm on failing page rebuilds also fires when the live-publisher does not start, as after a deploy with a broken bundle, or runs out of memory, and the dashboard lists such runs of every function

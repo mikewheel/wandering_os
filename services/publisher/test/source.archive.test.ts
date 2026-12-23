@@ -297,10 +297,10 @@ describe('reading the archive', () => {
     ['a trip', async (reader) => (await createArchiveTripSource(reader).load(TRIP)).events, 100],
     ['the strays', (reader) => createArchiveStraySource(reader).loadStrays(), 100],
     ['the list of trips', (reader) => createArchiveTripLister(reader).listTripIds(), 1],
-  ])('asks for fifty events at a time to load %s', async (_, load, found) => {
+  ])('asks for twenty-five events at a time to load %s', async (_, load, found) => {
     const { reader, requests } = slowArchive(many)
     expect(await load(reader)).toHaveLength(found)
-    expect(requests).toEqual({ sent: 200, open: 0, mostOpen: 50 })
+    expect(requests).toEqual({ sent: 200, open: 0, mostOpen: 25 })
   })
 
   it('gives the same trip whatever order the answers come in', async () => {
@@ -327,6 +327,6 @@ describe('reading the archive', () => {
     }).load(TRIP)
     await expect(load).rejects.toThrow('access denied')
     await new Promise((resolve) => setTimeout(resolve, 20))
-    expect(requests).toMatchObject({ sent: 49, open: 0 })
+    expect(requests).toMatchObject({ sent: 24, open: 0 })
   })
 })

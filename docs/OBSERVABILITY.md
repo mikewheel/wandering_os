@@ -345,7 +345,7 @@ Every minute the schedule invokes the live-publisher, which rebuilds the pages m
    |---|---|---|
    | `flush failed` | The function | The rebuild of one page threw. `err` holds the error, and the tick went on to the next page |
    | `Invoke Error` | Lambda | The run threw outside a page's rebuild, and the function logged nothing about it: the query for pending pages, a marker read or a claim failed, or the function could not read its secrets. The line holds the error. The pages the run did not reach wait for a run that succeeds. A Kafka batch that threw writes the same line, and a batch that keeps failing also leaves a record in `wos-events-dlt` |
-   | `Task timed out` | Lambda | The run used its five minutes, usually on a rebuild from the S3 archive while the graph does not answer, or on the `trip_end` batch of a held trip with hundreds of photos. Photos already in the blog bucket are skipped, so the retried batch resumes where the run stopped |
+   | `Task timed out` | Lambda | The run used its five minutes, usually on the `trip_end` batch of a held trip with hundreds of photos. Photos already in the blog bucket are skipped, so the retried batch resumes where the run stopped |
    | `Init Error`, `Uncaught Exception` | Lambda | The function does not start, so no page rebuilds. After a deploy, [roll it back](DELIVERY.md#5-rollback) |
    | `Runtime exited` | Lambda | The process ended during the run. `signal: killed` means that it needed more than its 1536 MB |
 

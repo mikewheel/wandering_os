@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, it } from 'vitest'
+import { createServer, type AddressInfo, type Socket } from 'node:net'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { mockClient } from 'aws-sdk-client-mock'
 import {
   DeleteObjectsCommand,
@@ -17,6 +18,7 @@ import {
   createS3WebWriter,
 } from '../src/aws.js'
 import { portsFromEnv, handler } from '../src/handler.js'
+import { eid, makeEnvelope } from './helpers.js'
 
 const s3Mock = mockClient(S3Client)
 const ddbMock = mockClient(DynamoDBDocumentClient)
@@ -330,6 +332,37 @@ describe('publisher λ wiring (manual invoke, PRD §9.2)', () => {
         WOS_ARCHIVE_BUCKET: 'archive',
       }).source,
     ).toBeDefined()
+  })
+
+  it('waits five seconds for a graph that does not answer, then loads the trip from the archive', async () => {
+    const note = makeEnvelope({ eventId: eid(1), tripId: 't1', text: 'from the archive' })
+    s3Mock
+      .on(ListObjectsV2Command)
+      .resolves({ Contents: [{ Key: `events/2026/06/26/${note.eventId}/event.json` }] })
+    s3Mock.on(GetObjectCommand).resolves({
+      Body: { transformToString: async () => JSON.stringify(note) } as never,
+    })
+    const sockets: Socket[] = []
+    const silent = createServer((socket) => void sockets.push(socket.on('error', () => {})))
+    await new Promise<void>((resolve) => silent.listen(0, '127.0.0.1', resolve))
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const { source } = portsFromEnv({
+        ...base,
+        WOS_ARCHIVE_BUCKET: 'archive',
+        WOS_GRAPH_URI: `bolt://127.0.0.1:${(silent.address() as AddressInfo).port}`,
+      })
+      const loaded = vi.fn()
+      void source.load('t1').then(loaded, loaded)
+      await vi.advanceTimersByTimeAsync(4_900)
+      expect(loaded).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(200)
+      expect(loaded.mock.lastCall?.[0]).toMatchObject({ events: [{ text: 'from the archive' }] })
+    } finally {
+      vi.useRealTimers()
+      for (const socket of sockets) socket.destroy()
+      silent.close()
+    }
   })
 
   it('the handler demands a tripId', async () => {

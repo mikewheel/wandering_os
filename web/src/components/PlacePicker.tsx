@@ -12,6 +12,7 @@ import {
   wrapLon,
   type LonLat,
 } from '../lib/place'
+import { timeTouchHint } from '../lib/touchHint'
 import type { LineString } from '../types'
 
 const MAP_LABEL = 'Map. Pan so the pin marks the place.'
@@ -134,7 +135,8 @@ function addPickerLayers(map: MLMap, route: LineString, current: LonLat | null, 
  * One finger on the map scrolls the dialog, and two fingers pan it: on a
  * phone the map fills the screen's width above Save, so a swipe to reach Save
  * starts on it. The mouse wheel scrolls the dialog too, and zooms with Cmd or
- * Ctrl. MapLibre shows a hint over the map when a gesture needs the other form.
+ * Ctrl. MapLibre shows a hint over the map when a gesture needs the other form,
+ * and `timeTouchHint` keeps the one on two fingers off a correct gesture.
  *
  * Zoom takes no place: it keeps the center, and when the fingers of a pinch
  * move the map a little, it goes back to where it was. The map does not rotate
@@ -243,6 +245,10 @@ export function PlacePicker({
     map.keyboard.disableRotation()
     map.touchZoomRotate.disableRotation()
     map.touchZoomRotate.setZoomThreshold(PINCH_THRESHOLD)
+    // MapLibre opens a compact credit once, over the map. One that is marked
+    // compact from the start stays folded to its button, which opens it. The
+    // page has shown the same credit on the map behind the dialog.
+    container.querySelector('.maplibregl-ctrl-attrib')?.classList.add('maplibregl-compact')
     mapRef.current = map
     ;(window as unknown as { __wosPicker?: unknown }).__wosPicker = { map }
 
@@ -286,8 +292,10 @@ export function PlacePicker({
       if (again || disabledRef.current) return
       map.jumpTo({ center: pickRef.current([e.lngLat.lng, e.lngLat.lat]) })
     })
+    const stopHint = timeTouchHint(map, container)
 
     return () => {
+      stopHint()
       mapRef.current = null
       delete (window as unknown as { __wosPicker?: unknown }).__wosPicker
       map.remove()
