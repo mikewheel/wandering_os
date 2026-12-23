@@ -41,7 +41,8 @@ Open work in priority order: sections first, then items within each section. Eac
    - the `trip_delete` steps in pull requests 122, 124, 139 and 140, and a delete of the three hidden trips the checks left: `test-held-202612230707`, `test-live-202612230901` and `test-move-202612230643`, which has no `trip_start` and so is missing from the owner list;
    - an edit of a time alone and of a place alone, on the website;
    - the backend deploy, then the website deploy, of what has merged since, with the checks that pull requests 142, 146 and 151 list;
-   - `flink-deploy.yml` between trips, so that Flink stops counting a `trip_delete` as activity.
+   - `flink-deploy.yml` between trips, so that Flink stops counting a `trip_delete` as activity;
+   - `just flash` with the app changes that have merged since, with the checks that pull request 153 lists.
 
    Finished when they pass and the three test trips are deleted.
 
@@ -58,8 +59,13 @@ Open work in priority order: sections first, then items within each section. Eac
 
 1. **Apple Watch workouts** · Claude. The server accepts a `workout` event and shows it on trip pages, and the app never sends one. The app imports the workouts the watch records during a trip, each as a card, with its GPS route added to the trip's line where the phone has no fixes of its own. Route points pass the same filters as the phone's fixes (trip span, pauses, privacy zones). Workouts outside a trip are skipped. Finished when the import is merged and the first `just flash` with HealthKit has run with you present: Xcode creates the app's own signing profile, and you allow Health access on the phone.
 2. **Prepare videos after the capture screen closes** · Claude. "Preparing video…" holds the capture screen until the 720p conversion ends, which may take several seconds for a minute of 4K. Finished when the phone's timings are known and, if the wait is long, the screen closes at Send while the Outbox shows the conversion.
-3. **A capture saved as its trip is deleted becomes a stray** · Claude. The app stamps a capture's trip when it is saved. If the phone learns that the active trip was deleted while a capture screen is open, the capture is saved with no trip, sent, and published among the homepage's strays. Finished when such a capture stays with the deleted trip, with a test. Pull request 121 changes the same capture screens.
-4. **Tracking stays off after the app is closed during a trip** · Claude. Swiping the app closed, a restart of the phone, or iOS ending the app stops location tracking, and the next launch leaves it off: only the "Track location" switch and Resume start it (LocationStreamEngine.swift). The trip's line then has a gap until someone notices. Finished when a launch during an active, unpaused trip starts tracking again if it was on, with a test, and iOS may relaunch the app in the background for it.
+3. **Tracking stays off after the app is closed during a trip** · Claude. Swiping the app closed, a restart of the phone, or iOS ending the app stops location tracking, and the next launch leaves it off: only the "Track location" switch and Resume start it (LocationStreamEngine.swift). The trip's line then has a gap until someone notices. Finished when a launch during an active, unpaused trip starts tracking again if it was on, with a test, and iOS may relaunch the app in the background for it.
+4. **Small faults of the Outbox and the Inbox** · Claude. Finished when each is fixed, with a test where one can catch it:
+   - `@bot`'s replies about a deleted trip stay in the Inbox;
+   - after Cancel on the swipe-delete of a trip's only unsent event, the trip's section stays in the Outbox without a row until the list refreshes;
+   - on iOS 26 the toolbar cuts "3 pending" to "3 pe…";
+   - a photo or voice note of up to 4 MB that waits for the network shows "Sending…" and cannot be cancelled, except by deleting it;
+   - a batch of edits or deletions that the server keeps answering with a 5xx ends every automatic pass before the notes and photos.
 
 ## Backfill past places
 
@@ -68,14 +74,13 @@ Open work in priority order: sections first, then items within each section. Eac
 
 ## Editing trips
 
-1. **Delete a whole trip from the phone** · Claude. The website deletes a trip that has ended (pull request 142). The app cannot yet: it needs a Delete action, refused for a live trip, that also deals with the trip's copy on the phone. Finished when the owner can delete an ended trip from the phone.
-2. **The bot's reply to a deleted stray question** · Claude. On the homepage a deleted question to `@bot` leaves at once, and its reply stays among the strays until the page reads an atlas built after the delete, because the atlas does not say which question a reply belongs to. The question before a delete does not mention the reply either, on the homepage and on trip pages. Finished when both leave together and the question names the reply, with tests.
-3. **The phone does not learn of edits made on the website** · Claude. The Outbox keeps the text, time and place the phone sent, and the website can now change all three. A later edit on the phone starts from the phone's copy, and its text wins, because revisions are ordered by the editing device's clock. Finished when the phone shows the text, time and place the server has, and an edit on the phone starts from them.
-4. **A refused edit stays on the phone** · Claude. When the server refuses an `event_edit`, the app shows its reason under "Edits and deletions" and keeps the new text, time or place, so the phone's copy no longer matches the page. Finished when a refused edit puts the phone's copy back, or offers to, with a test.
-5. **A publish can put an old time or place back** · Claude. A publish reads the graph, and a time or place that was just edited reaches the graph seconds later, or only through `just replay` when the graph was paused. Re-publish pressed right after such an edit can write the old place over the new one, and an ended trip is not rebuilt again. Finished when a publish applies the edits in the ledger (`REV#` rows) to what it reads, with a test.
-6. **An edit or delete while the graph is paused** · Claude. AuraDB pauses after 3 days without use. A photo or note deleted meanwhile stays on its page until `just replay`. After an edit of a deleted event's time or place, its page and MCP can also show a stay around it, or leave out one that remains, until the graph has the delete. Finished when the page follows the ledger while the graph is paused, and the API stores an event's capture time with its delete, with tests.
-7. **A question holds the page while its request runs** · Claude. After Publish now, Unpublish or Delete, the website's dialog waits for the API, for up to 35 seconds on a weak connection. Cancel is off meanwhile, and the page behind does not scroll. Finished when the dialog can be closed during the request and the page then reports the outcome, with a test.
-8. **Small faults of owner mode** · Claude. Finished when each is fixed, with a test:
+1. **The bot's reply to a deleted stray question** · Claude. On the homepage a deleted question to `@bot` leaves at once, and its reply stays among the strays until the page reads an atlas built after the delete, because the atlas does not say which question a reply belongs to. The question before a delete does not mention the reply either, on the homepage and on trip pages. Finished when both leave together and the question names the reply, with tests.
+2. **The phone does not learn of edits made on the website** · Claude. The Outbox keeps the text, time and place the phone sent, and the website can now change all three. A later edit on the phone starts from the phone's copy, and its text wins, because revisions are ordered by the editing device's clock. Finished when the phone shows the text, time and place the server has, and an edit on the phone starts from them.
+3. **A refused edit stays on the phone** · Claude. When the server refuses an `event_edit`, the app shows its reason under "Edits and deletions" and keeps the new text, time or place, so the phone's copy no longer matches the page. Finished when a refused edit puts the phone's copy back, or offers to, with a test.
+4. **A publish can put an old time or place back** · Claude. A publish reads the graph, and a time or place that was just edited reaches the graph seconds later, or only through `just replay` when the graph was paused. Re-publish pressed right after such an edit can write the old place over the new one, and an ended trip is not rebuilt again. Finished when a publish applies the edits in the ledger (`REV#` rows) to what it reads, with a test.
+5. **An edit or delete while the graph is paused** · Claude. AuraDB pauses after 3 days without use. A photo or note deleted meanwhile stays on its page until `just replay`. After an edit of a deleted event's time or place, its page and MCP can also show a stay around it, or leave out one that remains, until the graph has the delete. Finished when the page follows the ledger while the graph is paused, and the API stores an event's capture time with its delete, with tests.
+6. **A question holds the page while its request runs** · Claude. After Publish now, Unpublish or Delete, the website's dialog waits for the API, for up to 35 seconds on a weak connection. Cancel is off meanwhile, and the page behind does not scroll. Finished when the dialog can be closed during the request and the page then reports the outcome, with a test.
+7. **Small faults of owner mode** · Claude. Finished when each is fixed, with a test:
    - the gear's Re-publish asks nothing on a page that was loaded before the trip was hidden elsewhere, so one tap publishes it again;
    - after Delete trip… in the gear, the page behind it still offers to edit the trip's cards, and a change that was waiting ends in the advice to Re-publish;
    - Enter held down on a confirm button counts again with each repeat, so a press that came too early still confirms;
@@ -155,6 +160,8 @@ Open work in priority order: sections first, then items within each section. Eac
 
 ## Done recently
 
+- 2026-12-23 · The app deletes a trip that has ended, from its section in the Outbox, after a question that names it and counts its events
+- 2026-12-23 · A capture saved after its trip was deleted stays on the phone with that trip. Before, it went out without a trip and showed among the homepage's stray captures
 - 2026-12-23 · MCP leaves out a deleted event, the bot's reply to it and the stays around it within about a minute of the delete, also while the graph is paused
 - 2026-12-23 · The type checks and tests run on TypeScript 7, Vitest 5 and jsdom 31. The type check of all workspaces takes three seconds, where it took half a minute
 - 2026-12-23 · In owner mode the website deletes a whole trip that has ended, after a question that names it, and the homepage edits and deletes stray captures
