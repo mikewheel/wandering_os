@@ -21,8 +21,10 @@ type ListState =
   | { kind: 'refused'; message: string }
   | { kind: 'loaded'; trips: readonly OwnerTrip[] }
 
-/** An answer to a request sent at `askedAt`: the trips, or the API refusing the token. */
-type ListAnswer = Extract<ListState, { kind: 'refused' | 'loaded' }> & { askedAt: number }
+/** What the API answered: a refusal of the token, or the trips, asked for at `askedAt`. */
+type ListAnswer =
+  | { kind: 'refused'; message: string }
+  | { kind: 'loaded'; trips: readonly OwnerTrip[]; askedAt: number }
 
 /** What a row says about its last Re-publish, and when the API accepted it. */
 type RowNote = { accepted: true; at: number } | { accepted: false; message: string }
@@ -110,7 +112,7 @@ export function OwnerTripList({ apiBase, token, poll = false }: OwnerTripListPro
       } catch (err) {
         if (stopped || request !== sent) return
         if (err instanceof OwnerRequestError && (err.status === 401 || err.status === 403)) {
-          setAnswer({ kind: 'refused', message: err.message, askedAt })
+          setAnswer({ kind: 'refused', message: err.message })
         } else {
           setList((prev) => (prev.kind === 'loaded' ? prev : { kind: 'failed' }))
         }
@@ -123,6 +125,7 @@ export function OwnerTripList({ apiBase, token, poll = false }: OwnerTripListPro
     }
   }, [apiBase, token])
 
+  // Shows the newest answer once no question is open.
   useEffect(() => {
     if (!answer || asking) return
     setAnswer(null)
