@@ -283,12 +283,12 @@ describe('OwnerTripList', () => {
   })
 
   it('shows a refused Re-publish in its row, keeps the trip, and does not ask for the list again', async () => {
-    publishAnswer = { status: 410, body: { error: 'this trip was deleted' } }
+    publishAnswer = { status: 404, body: { error: 'no trip sf-jul-2026' } }
     await renderList()
     await republish('SF · Jul 2026')
 
     expect(within(rowOf('SF · Jul 2026')).getByRole('status').textContent).toBe(
-      'Publish failed: this trip was deleted',
+      'Publish failed: no trip sf-jul-2026',
     )
     await advance(3 * OWNER_LIST_POLL_MS)
     expect(listCalls()).toHaveLength(1)
@@ -520,6 +520,24 @@ describe('OwnerTripList: Delete…', () => {
     expect(within(section()).queryAllByRole('listitem')).toEqual([])
     expect(within(section()).getByText('No trip is hidden or held.')).toBeTruthy()
     expect(document.activeElement).toBe(heading())
+  })
+
+  it('drops the row of a trip that was deleted elsewhere, once the API refuses its Re-publish', async () => {
+    await renderList(true)
+    publishAnswer = { status: 410, body: { error: 'this trip was deleted' } }
+    await republish('SF · Jul 2026')
+
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    expect(names()).toEqual(['Lisbon'])
+    expect(sectionStatus().textContent).toBe(
+      `SF · Jul 2026 (${formatTripDates(HIDDEN.startedAt, HIDDEN.endedAt)}) was already deleted.`,
+    )
+    expect(document.activeElement).toBe(heading())
+
+    // an answer to a request the API took before the delete
+    await advance(OWNER_LIST_POLL_MS)
+    expect(listCalls()).toHaveLength(2)
+    expect(names()).toEqual(['Lisbon'])
   })
 
   describe('while the delete runs and its question is closed', () => {

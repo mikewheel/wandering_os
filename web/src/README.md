@@ -79,7 +79,7 @@ A 410 from `requestTrip` or to a Re-publish (`onGone`) ends the wait too. A line
 4. The section's own status line, under the heading, names the trips that the newest answer lists with `withheld: null` and the one before withheld. It also says a failure whose row has left, with the trip's name (`failureOf`). Once a withheld trip has been listed, the section stays when the list empties, and says so.
 5. An answer that arrives while a row's confirmation is open or its request runs (`onAsking`) waits until both are over: the row holds the confirmation, and says how the request went.
 6. When an answer removes the row that holds focus, the browser leaves focus on `<body>`, and the list moves it to its heading (`tabIndex={-1}`). Focus outside the list stays where it is.
-7. A delete accepted from a row (`onDeleted`) drops the row at once and gives the trip's name and dates in the section's status line, and the list leaves the trip out of every later answer. An answer that waited for the confirmation is dropped. Focus that was in the confirmation or on its button moves to the heading.
+7. A delete accepted from a row (`onDeleted`) drops the row at once and gives the trip's name and dates in the section's status line, and the list leaves the trip out of every later answer. An answer that waited for the confirmation is dropped. Focus that was in the confirmation or on its button moves to the heading. A 410 to a row's Re-publish (`onGone`) does the same.
 
 In `styles.css` the list takes the `owner` area of the atlas grid, under the map. Below 900 px the cells stack in page order: the map, the list, the side panel.
 
