@@ -34,6 +34,22 @@ const TILE = Buffer.from(
   'base64',
 )
 
+/** Contrast (WCAG 2) of a color with a translucent background laid over white, the lightest a tile gets. */
+function contrastOverWhite(color: string, background: string): number {
+  const channels = (css: string) => css.match(/[\d.]+/g)!.map(Number)
+  const luminance = (rgb: number[]): number => {
+    const [r, g, b] = rgb.map((value) => {
+      const c = value / 255
+      return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4
+    })
+    return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!
+  }
+  const [r, g, b, alpha = 1] = channels(background)
+  const under = luminance([r!, g!, b!].map((value) => value * alpha + 255 * (1 - alpha)))
+  const over = luminance(channels(color).slice(0, 3))
+  return (Math.max(over, under) + 0.05) / (Math.min(over, under) + 0.05)
+}
+
 test.beforeEach(async ({ page }) => {
   // `vite preview` answers a missing atlas/data.json with index.html. The 404
   // that CloudFront gives sends the atlas to its committed fixture instead.
@@ -83,6 +99,24 @@ for (const { name, path, routeLayer, rest } of PAGES) {
     await expect(page.getByLabel('Basemap style')).toHaveCount(0)
     await expect(rest(page)).toBeVisible()
     expect(pageErrors).toEqual([])
+  })
+
+  test(`${name}: the map credit is legible over light tiles on a phone`, async ({ page }) => {
+    await page.setViewportSize({ width: 393, height: 740 })
+    await page.route('https://tile.openstreetmap.org/**', (route) =>
+      route.fulfill({ contentType: 'image/png', body: TILE }),
+    )
+    await page.goto(`${path}${path.includes('?') ? '&' : '?'}style=osm`)
+
+    const credit = page.locator('.maplibregl-ctrl-attrib.maplibregl-compact-show')
+    await expect(credit.getByRole('link', { name: 'OpenStreetMap' })).toBeVisible()
+    const colors = await credit.evaluate((node) => ({
+      background: getComputedStyle(node).backgroundColor,
+      text: getComputedStyle(node.querySelector('.maplibregl-ctrl-attrib-inner')!).color,
+      link: getComputedStyle(node.querySelector('a')!).color,
+    }))
+    expect(contrastOverWhite(colors.text, colors.background)).toBeGreaterThanOrEqual(4.5)
+    expect(contrastOverWhite(colors.link, colors.background)).toBeGreaterThanOrEqual(4.5)
   })
 
   test(`${name}: the OpenStreetMap fallback fetches its tiles`, async ({ page }) => {
